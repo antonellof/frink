@@ -89,7 +89,7 @@ eligibility test so a new field forces a Metal decision.
 **Next: step 10**, deriving `AUDITED_GENERIC_GQA` from the registry,
 then steps 11 to 15. `gemma3n`, `gemma-embedding` and `dflash` stay in
 the legacy tables until audited (risk 3). Each step's divergences from
-the pin were filed and fixed (#439, #470, #620).
+the pin were filed and fixed (#439, #470, #620, #650).
 
 What the landed steps taught, and every later step follows:
 

@@ -20,7 +20,12 @@ arctic_tiny                              match                        make_arcti
 arctic_wscale_tiny                       match                        make_arctic_fixture.py OUT --weights-scale 2.5
 baichuan13b_tiny                         match                        make_alibi_fixture.py OUT --arch baichuan
 baichuan_tiny                            match                        make_baichuan_fixture.py OUT
+bailingmoe2_nogating_tiny                both-fail                    make_bailingmoe2_fixture.py OUT --no-gating-func  # refusal evidence: bailingmoe2.cpp:11 reads expert_gating_func REQUIRED (#650)
+bailingmoe2_noshared_tiny                both-fail                    make_bailingmoe2_fixture.py OUT --no-shared-count  # refusal evidence: bailingmoe2.cpp:8 reads expert_shared_count REQUIRED (#650)
+bailingmoe2_noused_tiny                  both-fail                    make_bailingmoe2_fixture.py OUT --zero-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0, bailingmoe2.cpp:33 too (#650)
 bailingmoe2_tiny                         match                        make_bailingmoe2_fixture.py OUT
+bailingmoe_noshared_tiny                 both-fail                    make_bailingmoe_fixture.py OUT --no-shared-count  # refusal evidence: bailingmoe.cpp:7 reads expert_shared_count REQUIRED (#650)
+bailingmoe_noused_tiny                   both-fail                    make_bailingmoe_fixture.py OUT --zero-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0, bailingmoe.cpp:44-46 throws (#650)
 bailingmoe_tiny                          match                        make_bailingmoe_fixture.py OUT
 bitnet_scales_tiny                       refused                      make_bitnet_fixture.py OUT --with-scales
 bitnet_tiny                              match                        make_bitnet_fixture.py OUT
@@ -50,12 +55,16 @@ deepseek2_tiny                           match                        make_deeps
 deepseek2_yarn_legacy_tiny               match                        make_deepseek2_fixture.py OUT --legacy-kv-b --yarn 0.707
 deepseek2_yarn_v2_tiny                   match                        make_deepseek2_fixture.py OUT --yarn 0.707
 deepseek2_yarn_v3_tiny                   match                        make_deepseek2_fixture.py OUT --yarn 1.0
+deepseek_noshared_tiny                   both-fail                    make_deepseek_fixture.py OUT --no-shared-count  # refusal evidence: deepseek.cpp:7 reads expert_shared_count REQUIRED (#650)
+deepseek_noused_tiny                     both-fail                    make_deepseek_fixture.py OUT --zero-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0, deepseek.cpp:53-55 throws (#650)
 deepseek_tiny                            match                        make_deepseek_fixture.py OUT
 dflash1_draft_tiny                       both-fail                    make_dflash_fixture.py OUT --dflash1  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash2_draft_tiny                       both-fail                    make_dflash_fixture.py OUT  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash2_swa_draft_tiny                   both-fail                    make_dflash_fixture.py OUT --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash_target_tiny                       match                        make_dflash_fixture.py OUT --target
 dots1_tiny                               match                        make_dots1_fixture.py OUT
+ernie4_5_bias_tiny                       match                        make_ernie4_5_fixture.py OUT --attn-out-bias
+ernie4_5_moe_bias_tiny                   match                        make_ernie4_5_moe_fixture.py OUT --attn-out-bias
 ernie4_5_moe_step2_tiny                  both-fail                    make_ernie4_5_moe_fixture.py OUT --step 2  # refusal evidence: interleave step 2
 ernie4_5_moe_tiny                        match                        make_ernie4_5_moe_fixture.py OUT
 ernie4_5_tiny                            match                        make_ernie4_5_fixture.py OUT

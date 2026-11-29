@@ -34,8 +34,11 @@
 //! `codeshell`, `jais2` -- close on this module
 //! (`tests/proj_bias_graphs.rs`); the rows that create them OPTIONAL
 //! (`llama` itself, `granite`, `deci`, `mistral3`, `minicpm`, `nemotron`,
-//! `apertus`, `ernie4_5`) used to refuse a file that carried them as
-//! unread, where llama.cpp applies them.
+//! `apertus`) used to refuse a file that carried them as unread, where
+//! llama.cpp applies them. `ernie4_5` and `ernie4_5-moe` are NOT among
+//! them: `ernie4-5.cpp:45` creates `attn_output.bias` optional and both
+//! graphs pass `NULL` for it to `build_attn`, so it is loaded and never
+//! added (`crate::unread_tensors`, #650).
 //!
 //! `gpt-oss` (`openai-moe.cpp:51`) REQUIRES `attn_output.bias`, and its
 //! bias used to live on the gpt-oss side table (`GptOssLayer::o_bias`)
@@ -75,7 +78,7 @@ pub const ATTN_OUT_BIAS_CREATORS: &[(&str, Presence)] = &[
     ("apertus", Presence::Optional),
     ("codeshell", Presence::Required),
     ("deci", Presence::Optional),
-    // `ernie4_5` is in `crate::models::ernie4_5` (#403 step 9e).
+    // `ernie4_5` creates it and never adds it: `crate::unread_tensors`.
     // `granite-swa.cpp:79`, optional as every Granite row's is.
     ("granitehybrid", Presence::Optional),
     ("granite-hybrid", Presence::Optional),

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/bailingmoe2_noshared_tiny.gguf
+config: REFUSED: architecture 'bailingmoe2' requires unimplemented feature: `bailingmoe2.expert_shared_count` is absent; bailingmoe2.cpp:8 reads it as a REQUIRED key

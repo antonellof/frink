@@ -11,12 +11,14 @@
 //! - **Default MoE routing**: `norm_w = true` literal (`:88`), softmax
 //!   literal (`:90`), optional `ffn_exp_probs_b` (`ernie4-5.cpp:53`,
 //!   `:86`), and `expert_weights_scale` is never read (`ernie4-5.cpp:8-13`).
-//! - Note (not changed by this refactor): `ernie4-5.cpp:45` also
-//!   creates `wo_b` as `TENSOR_NOT_REQUIRED` while
-//!   `ernie4-5-moe.cpp:51` passes `NULL` to `build_attn`; frink leaves
-//!   `attn_out_bias: None` here, matching the legacy table.
+//! - **`attn_output.bias` is loaded and never added**: `ernie4-5.cpp:45`
+//!   creates `wo_b` as `TENSOR_NOT_REQUIRED` and `ernie4-5-moe.cpp:50-51`
+//!   pass `NULL` as the bias to `build_attn`. A file carrying it is
+//!   served with it unread (`crate::unread_tensors`, #650; frink used to
+//!   refuse it as unread), and `attn_out_bias` stays `None`.
 //!
-//! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//! Evidence: `tests/one_match_arm_graphs.rs`, against libllama, including
+//! a fixture carrying a nonzero `attn_output.bias`.
 
 use super::facts::{ArchFacts, MoeFacts};
 use super::ModelDef;

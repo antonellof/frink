@@ -15,6 +15,27 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ernie4_5` no longer adds an `attn_output.bias` llama.cpp never
+  adds** (#650). `ernie4-5.cpp:45` creates the tensor optional and both
+  ERNIE-4.5 graphs pass `NULL` for it to `build_attn`
+  (`ernie4-5.cpp:118-119`, `ernie4-5-moe.cpp:50-51`). frink added it on
+  `ernie4_5`, a silent wrong answer on any file that carries one, and
+  refused it as unread on `ernie4_5-moe`. Both now load it and leave it
+  unread (`frink_models::unread_tensors`); a fixture with a nonzero bias
+  on each row matches libllama, whose logits for it are byte-identical
+  to the file without it.
+- **`bailingmoe`, `bailingmoe2` and `deepseek` refuse what llama.cpp
+  refuses** (#650): a file without `expert_shared_count`
+  (`bailingmoe.cpp:7`, `bailingmoe2.cpp:8`, `deepseek.cpp:7`), a
+  `bailingmoe2` file without `expert_gating_func` (`bailingmoe2.cpp:11`),
+  or one with `expert_count` or `expert_used_count` zero or absent
+  (`bailingmoe.cpp:41-46`, `bailingmoe2.cpp:32-33`, `deepseek.cpp:50-55`;
+  `deepseek` only when some layer is past its dense prefix) is refused
+  by name, where frink used to default the key or run the file. Each
+  has a refusal fixture libllama refuses too.
+
 ## [0.66.1] - 2026-11-29
 
 ### Changed

@@ -10,15 +10,23 @@
 //! - **Reads both `expert_weights_scale` and `expert_weights_norm`**
 //!   (`:8-9`, passed to `build_moe_ffn` at `:135-136` with the
 //!   `SOFTMAX` literal at `:137`).
-//! - Note (not changed by this refactor): `:7` reads
-//!   `expert_shared_count` as REQUIRED and `:41-46` throws on
-//!   `n_expert == 0` or `n_expert_used == 0`; frink does not currently
-//!   enforce those checks on `bailingmoe`.
+//! - **`expert_shared_count` is REQUIRED** (`:7`), and `:41-46` throws
+//!   on `n_expert == 0` or `n_expert_used == 0`: a file without the key
+//!   or with either count zero (or absent) is refused by name (#650),
+//!   not given one shared expert or a default top-k.
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, MoeFacts};
+use frink_gguf::TensorSource;
+
+use super::facts::{zero_expert_refusal, ArchFacts, HparamRules, MoeFacts};
 use super::ModelDef;
+
+/// `:41-46`, inside the loop over every layer: there is no dense branch,
+/// so any file with a layer throws on a zero count.
+fn load_checks(file: &dyn TensorSource, arch: &str, _n_layers: usize) -> Option<String> {
+    zero_expert_refusal(file, arch, "bailingmoe.cpp:41-46")
+}
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -26,6 +34,11 @@ pub const FACTS: ArchFacts = ArchFacts {
         reads_expert_weights_scale: true,
         leading_dense_key_is_inert: true,
         ..ArchFacts::DEFAULT.moe
+    },
+    rules: HparamRules {
+        load_checks,
+        required_keys: &[("expert_shared_count", "bailingmoe.cpp:7")],
+        ..HparamRules::LEGACY
     },
     ..ArchFacts::DEFAULT
 };

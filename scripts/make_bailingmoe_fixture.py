@@ -48,7 +48,14 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_bailingmoe_fixture.py OUT.gguf
+        python3 scripts/make_bailingmoe_fixture.py OUT.gguf [--no-shared-count | --zero-used-count]
+
+The flags write the REFUSAL fixtures of #650, each the default file with
+one thing llama.cpp throws on: `--no-shared-count` leaves out
+`expert_shared_count` (bailingmoe.cpp:7 reads it REQUIRED), and
+`--zero-used-count` writes `expert_used_count = 0` (bailingmoe.cpp:41-46
+throws on it; llama-model.cpp:1446 aborts on it first, measured).
+libllama refuses each, and so does frink, by name.
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -84,7 +91,7 @@ LEADING_DENSE = 1
 EXPERT_WEIGHTS_SCALE = 2.5
 
 
-def main(out_path: str) -> None:
+def main(out_path: str, flag) -> None:
     rng = np.random.default_rng(0xBA111)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -107,9 +114,10 @@ def main(out_path: str) -> None:
     w.add_rope_freq_base(ROPE_BASE)
     w.add_rope_dimension_count(HEAD_DIM)
     w.add_expert_count(N_EXPERT)
-    w.add_expert_used_count(N_EXPERT_USED)
+    w.add_expert_used_count(0 if flag == "--zero-used-count" else N_EXPERT_USED)
     w.add_expert_feed_forward_length(N_FF_EXP)
-    w.add_expert_shared_count(N_EXPERT_SHARED)
+    if flag != "--no-shared-count":
+        w.add_expert_shared_count(N_EXPERT_SHARED)
     w.add_expert_weights_scale(EXPERT_WEIGHTS_SCALE)
     # False, against frink's architecture-name default of true.
     w.add_expert_weights_norm(False)
@@ -174,4 +182,7 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "bailingmoe-fixture.gguf")
+    flags = sys.argv[2:]
+    if len(flags) > 1 or any(f not in ("--no-shared-count", "--zero-used-count") for f in flags):
+        raise SystemExit(f"unknown or repeated flag in {flags}")
+    main(sys.argv[1] if len(sys.argv) > 1 else "bailingmoe-fixture.gguf", flags[0] if flags else None)

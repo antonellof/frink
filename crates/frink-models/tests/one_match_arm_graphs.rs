@@ -791,6 +791,79 @@ fn ernie4_5_moe_matches_llama_cpp_on_all_three_paths() {
     assert_all_three_paths_match("ernie4_5_moe", &ERNIE4_5_MOE_GOLDEN);
 }
 
+/// llama.cpp's logits for `ernie4_5_moe_bias_tiny.gguf`: the step-1
+/// file plus a nonzero `blk.N.attn_output.bias` (sd 1.0, its own seed,
+/// every other weight the same). `ernie4-5.cpp:45` creates the tensor
+/// and `ernie4-5-moe.cpp:50-51` never add it, so libllama's answer is
+/// `ERNIE4_5_MOE_GOLDEN` to the bit (measured at the pin; the oracle
+/// regenerates both).
+const ERNIE4_5_MOE_BIAS_GOLDEN: [f32; 48] = [
+    -0.08447625,
+    -0.12077317,
+    0.34613043,
+    0.03877828,
+    0.037789084,
+    -0.18150453,
+    -0.016461063,
+    0.123786785,
+    0.018926805,
+    0.010408605,
+    -5.1606377e-4,
+    0.20932025,
+    -0.09644128,
+    -0.09167313,
+    -0.047137674,
+    0.32158756,
+    0.42049405,
+    -0.10163629,
+    0.24967228,
+    -0.17491005,
+    -0.23651567,
+    0.061103027,
+    -0.025830623,
+    0.30918807,
+    -0.18258056,
+    -0.32253858,
+    -0.04022187,
+    -0.07561384,
+    -0.22288801,
+    0.2532389,
+    0.3253422,
+    0.1982599,
+    0.1800408,
+    -0.0014230456,
+    -0.13664317,
+    -0.09072188,
+    -0.19590256,
+    -0.22582309,
+    -0.062144432,
+    -0.087381646,
+    -0.33621082,
+    0.20399752,
+    0.18209141,
+    -0.08127112,
+    0.20059398,
+    -0.23522364,
+    -1.6790349e-5,
+    0.016684819,
+];
+
+/// frink loads the bias and leaves it unread, as libllama does (#650).
+/// It used to refuse the file as carrying an unread tensor.
+#[test]
+fn ernie4_5_moe_loads_an_attn_output_bias_and_never_adds_it_as_llama_cpp_does() {
+    let file = frink_gguf::GgufFile::open(fixture("ernie4_5_moe_bias")).expect("opens");
+    assert!(
+        file.find_tensor("blk.0.attn_output.bias").is_some(),
+        "the fixture must carry the bias, or the test measures nothing"
+    );
+    assert_eq!(
+        ERNIE4_5_MOE_BIAS_GOLDEN, ERNIE4_5_MOE_GOLDEN,
+        "libllama never adds the bias (ernie4-5-moe.cpp:50-51)"
+    );
+    assert_all_three_paths_match("ernie4_5_moe_bias", &ERNIE4_5_MOE_BIAS_GOLDEN);
+}
+
 /// What the loader decided about the row's own facts.
 ///
 /// The interleave step is in the file at 1, the leading-dense prefix is

@@ -10,16 +10,25 @@
 //!   (`:11,170`).
 //! - **Skips trailing NextN / MTP blocks** (`:35-40,74-82`), subtracting
 //!   `nextn_predict_layers` from `block_count` (`reads_nextn`).
-//! - Note (not changed by this refactor): `:8,11` read
-//!   `expert_shared_count` and `expert_gating_func` as REQUIRED and
-//!   `:32-33` assert `n_expert > 0` and `n_expert_used > 0`; frink does
-//!   not currently refuse a file omitting those keys on `bailingmoe2`.
+//! - **`expert_shared_count` and `expert_gating_func` are REQUIRED**
+//!   (`:8,11`), and `:32-33` assert `n_expert > 0` and
+//!   `n_expert_used > 0`: a file without either key or with either count
+//!   zero (or absent) is refused by name (#650), not defaulted.
 //!
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, MoeFacts, TensorFacts, TopologyFacts};
+use frink_gguf::TensorSource;
+
+use super::facts::{
+    zero_expert_refusal, ArchFacts, HparamRules, MoeFacts, TensorFacts, TopologyFacts,
+};
 use super::ModelDef;
 use crate::qkv_fused::QkvTensors;
+
+/// `:32-33`, before the layer loop: unconditional.
+fn load_checks(file: &dyn TensorSource, arch: &str, _n_layers: usize) -> Option<String> {
+    zero_expert_refusal(file, arch, "bailingmoe2.cpp:32-33")
+}
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -34,6 +43,14 @@ pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
         qkv_tensors: QkvTensors::Fused(None),
         ..ArchFacts::DEFAULT.tensors
+    },
+    rules: HparamRules {
+        load_checks,
+        required_keys: &[
+            ("expert_shared_count", "bailingmoe2.cpp:8"),
+            ("expert_gating_func", "bailingmoe2.cpp:11"),
+        ],
+        ..HparamRules::LEGACY
     },
     ..ArchFacts::DEFAULT
 };
