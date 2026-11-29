@@ -35,7 +35,10 @@ manifest outside it names the crate. This is `ggml-hip`'s
   `hipFreeAsync` where the device has the stream-ordered allocator,
   views, a tuple launch through `hipModuleLaunchKernel`) and `libhiprtc`
   with the prelude. The R1 beachhead crate is folded in (`src/rocm/`:
-  prelude, targets, census) and deleted.
+  prelude, targets, census) and deleted. Each ROCm library is opened
+  once and held for the process: both carry LLVM, and closing one and
+  opening it again aborts in LLVM's option registry (`Option
+  'disassemble' registered more than once`, found by CI's ROCm job).
 - Kernel selection names the vendor:
   `capability::nvidia_only_body_runs` never selects the f16 tensor-core
   GEMM, the tensor-core prefill attention or the int8 GEMM (`mmq`) on
