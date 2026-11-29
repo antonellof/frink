@@ -5,7 +5,11 @@
 
 #[cfg(feature = "metal")]
 use frink_core::weight_matrix::WeightMatrix;
-#[cfg(any(feature = "metal", feature = "cuda", feature = "vulkan"))]
+#[cfg(any(
+    feature = "metal",
+    any(feature = "cuda", feature = "rocm"),
+    feature = "vulkan"
+))]
 use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
@@ -86,7 +90,11 @@ impl Decoder {
     /// resident prefill layer (`decoder/cuda_prefill.rs`, #259) asks the
     /// same question through `fused_view`, because the facts are
     /// properties of the model and not of the kernel language.
-    #[cfg(any(feature = "metal", feature = "cuda", feature = "vulkan"))]
+    #[cfg(any(
+        feature = "metal",
+        any(feature = "cuda", feature = "rocm"),
+        feature = "vulkan"
+    ))]
     pub(super) fn metal_can_serve_model(config: &ModelConfig, lora_attached: bool) -> bool {
         Self::metal_can_serve_layers(config, lora_attached) && config.layer_shapes.is_uniform()
     }
@@ -96,7 +104,11 @@ impl Decoder {
     /// head counts. The Metal prefill run takes each layer's own counts
     /// and its own KV mirror (`frink_metal::gdn_prefill_attn`), so it
     /// asks this; everything else asks the whole predicate.
-    #[cfg(any(feature = "metal", feature = "cuda", feature = "vulkan"))]
+    #[cfg(any(
+        feature = "metal",
+        any(feature = "cuda", feature = "rocm"),
+        feature = "vulkan"
+    ))]
     pub(super) fn metal_can_serve_layers(config: &ModelConfig, lora_attached: bool) -> bool {
         // Every fused launch runs attention alone on its layer but the
         // recurrent decode stack (`decoder::metal_hybrid`); a parallel
@@ -107,7 +119,11 @@ impl Decoder {
     /// [`Self::metal_can_serve_layers`] without the parallel Mamba-2
     /// fence, for the one launch that runs that block beside attention
     /// (`frink_metal::attn::TokenMixer::Parallel`).
-    #[cfg(any(feature = "metal", feature = "cuda", feature = "vulkan"))]
+    #[cfg(any(
+        feature = "metal",
+        any(feature = "cuda", feature = "rocm"),
+        feature = "vulkan"
+    ))]
     pub(super) fn metal_can_serve_mixed_layers(config: &ModelConfig, lora_attached: bool) -> bool {
         Self::metal_can_serve_scaled_layers(config, lora_attached)
             && config.residual_scale.is_none()
@@ -117,7 +133,11 @@ impl Decoder {
     /// Granite's `residual_scale` itself: the hybrid decode stack
     /// (`frink_metal::attn::DenseLayerMetal::residual_scale`) and the
     /// Metal prefill run (`frink_metal::gdn_prefill::RunOptions`).
-    #[cfg(any(feature = "metal", feature = "cuda", feature = "vulkan"))]
+    #[cfg(any(
+        feature = "metal",
+        any(feature = "cuda", feature = "rocm"),
+        feature = "vulkan"
+    ))]
     pub(super) fn metal_can_serve_scaled_layers(config: &ModelConfig, lora_attached: bool) -> bool {
         !lora_attached
             // `minimax-01.cpp:249,428`: the residual a fused kernel

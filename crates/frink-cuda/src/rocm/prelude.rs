@@ -14,7 +14,7 @@
 
 /// Prepended to every `frink-cuda` translation unit compiled for AMD.
 pub const HIP_PRELUDE: &str = r#"
-// frink-rocm prelude (crates/frink-rocm/src/prelude.rs).
+// frink prelude (crates/frink-cuda/src/rocm/prelude.rs).
 #define __shfl_sync(mask, var, lane, ...) __shfl(var, lane, ##__VA_ARGS__)
 #define __shfl_up_sync(mask, var, delta, ...) __shfl_up(var, delta, ##__VA_ARGS__)
 #define __shfl_down_sync(mask, var, delta, ...) __shfl_down(var, delta, ##__VA_ARGS__)
@@ -37,7 +37,7 @@ mod tests {
     /// mapping, so a kernel cannot reach `hiprtc` with an unmapped one.
     #[test]
     fn every_sync_shuffle_the_census_uses_is_mapped() {
-        for k in crate::census::kernels() {
+        for k in crate::rocm::census::kernels() {
             for name in [
                 "__shfl_sync",
                 "__shfl_up_sync",

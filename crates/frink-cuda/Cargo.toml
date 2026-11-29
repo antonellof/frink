@@ -40,6 +40,8 @@ cudarc = { version = "=0.11.9", optional = true, default-features = false, featu
     "nvrtc",
     "cuda-11080",
 ] }
+# Named only by `src/drv/` (the vendor seam); every other crate reaches
+# it through `frink_cuda::drv`, and `drv`'s test fails if one does not.
 # The device probe opens the driver library itself before cudarc does,
 # under cudarc's own names, so a host without one is a `None` rather
 # than a panic cudarc raises (already in the tree through cudarc).
@@ -51,6 +53,11 @@ half = { workspace = true }
 [features]
 default = []
 cuda = ["dep:cudarc", "dep:libloading"]
+# The same kernels and host code over AMD's HIP: `libamdhip64` and
+# `libhiprtc` are opened with dlopen at RUN time, so this builds with no
+# ROCm installed, as `cuda` builds with no toolkit. Exclusive with
+# `cuda` (a compile error in `src/drv/mod.rs`): one vendor a binary.
+rocm = ["dep:libloading"]
 
 # Times the batched GEMM on a real device; needs the `cuda` feature.
 [[example]]

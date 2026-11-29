@@ -317,11 +317,9 @@ fn xverse_matches_llama_cpp_on_all_three_paths() {
 // head_dim may disagree with `n_embd / n_head`, and this fixture makes
 // it disagree (8 against 6).
 //
-// DELIBERATELY ABSENT from the fixture: the OPTIONAL `attn_output.bias`
-// at :45. frink has no slot for one outside the gpt-oss path and
-// refuses a checkpoint carrying it BY NAME through the unread-tensor
-// gate, which is the correct behaviour and is why the fixture must not
-// have one. `ernie4_5-moe` is a separate row and still refuses.
+// The OPTIONAL `attn_output.bias` (:45) is absent from this fixture and
+// present in `ernie4_5_bias_tiny.gguf`, below: llama.cpp creates it and
+// never adds it (`:118-119` pass `NULL` to `build_attn`).
 
 const ERNIE4_5_GOLDEN: [f32; 48] = [
     0.03883054,
@@ -377,6 +375,79 @@ const ERNIE4_5_GOLDEN: [f32; 48] = [
 #[test]
 fn ernie4_5_matches_llama_cpp_on_all_three_paths() {
     assert_all_three_paths_match("ernie4_5", &ERNIE4_5_GOLDEN);
+}
+
+/// llama.cpp's logits for `ernie4_5_bias_tiny.gguf`: the file above
+/// plus a nonzero `blk.N.attn_output.bias` (sd 1.0, its own seed, every
+/// other weight the same). `ernie4-5.cpp:45` creates the tensor and
+/// `:118-119` never add it, so libllama's answer is `ERNIE4_5_GOLDEN`
+/// to the bit (measured at the pin; the oracle regenerates both).
+const ERNIE4_5_BIAS_GOLDEN: [f32; 48] = [
+    0.03883054,
+    -0.22302249,
+    -0.17906801,
+    0.15218028,
+    -0.02055931,
+    -0.070127405,
+    0.1165026,
+    -0.034907892,
+    -0.12018872,
+    -0.048992664,
+    0.016463999,
+    0.08155338,
+    -0.07699711,
+    -0.12543437,
+    0.28277662,
+    0.38459194,
+    0.13750306,
+    -0.41823462,
+    -0.043292582,
+    -0.12194319,
+    -0.09083214,
+    0.071103305,
+    0.01813967,
+    0.2717319,
+    0.031989187,
+    -0.024477273,
+    0.18046162,
+    -0.09042182,
+    -0.22470418,
+    0.2138165,
+    -0.22854619,
+    0.008390563,
+    -0.12621851,
+    -0.4525338,
+    0.47459865,
+    -0.22544149,
+    0.48321664,
+    0.0048647877,
+    -0.038895264,
+    -0.11535422,
+    -0.048806466,
+    0.031679325,
+    0.103515804,
+    0.15141746,
+    -0.08237043,
+    0.10312017,
+    -0.1163362,
+    -0.32099646,
+];
+
+/// frink loads the bias and leaves it unread, as libllama does (#650).
+/// It used to ADD it here, which this fixture's bias moves far past
+/// `GRAPH_TOL`.
+#[test]
+fn ernie4_5_loads_an_attn_output_bias_and_never_adds_it_as_llama_cpp_does() {
+    let file = frink_gguf::GgufFile::open(graph_fixture_path("ernie4_5_bias")).expect("opens");
+    assert!(
+        file.find_tensor("blk.0.attn_output.bias").is_some(),
+        "the fixture must carry the bias, or the test measures nothing"
+    );
+    assert_eq!(
+        ERNIE4_5_BIAS_GOLDEN, ERNIE4_5_GOLDEN,
+        "libllama never adds the bias (ernie4-5.cpp:118-119)"
+    );
+    assert_all_three_paths_match("ernie4_5_bias", &ERNIE4_5_BIAS_GOLDEN);
 }
 
 /// head_dim comes from `attention.key_length`, not from n_embd/n_head.

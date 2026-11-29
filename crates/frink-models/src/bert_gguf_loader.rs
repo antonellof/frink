@@ -181,11 +181,10 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
         .map(|(_, s)| *s)
         .expect("check_arch admitted this architecture");
     let ffn = spec.ffn;
-    let n_layer = crate::mtp_blocks::checked_block_count(
-        file,
-        &p("block_count"),
-        meta_u64(file, &p("block_count"))? as usize,
-    )?;
+    let block_count = meta_u64(file, &p("block_count"))? as usize;
+    let n_layer = crate::mtp_blocks::checked_block_count(file, &p("block_count"), block_count)?;
+    // The common loader's expert asserts (`crate::expert_counts`, #655).
+    let experts = crate::expert_counts::read_expert_counts(file, &arch, block_count)?;
     let n_embd = meta_u64(file, &p("embedding_length"))? as usize;
     let n_ff = meta_u64(file, &p("feed_forward_length"))? as usize;
     let n_head = meta_u64(file, &p("attention.head_count"))? as usize;
@@ -238,9 +237,7 @@ pub fn read_bert_hparams(file: &impl TensorSource) -> Result<BertHparams, LoadEr
             "embedding_length {n_embd} is not divisible by head_count {n_head}"
         )));
     }
-    if file.metadata_u64(&p("expert_count")).unwrap_or(0) != 0
-        || file.metadata_u64(&p("moe_every_n_layers")).unwrap_or(0) != 0
-    {
+    if experts.n_expert != 0 || file.metadata_u64(&p("moe_every_n_layers")).unwrap_or(0) != 0 {
         return Err(refuse(
             "expert layers (nomic-bert-moe's moe_every_n_layers) are not implemented",
         ));

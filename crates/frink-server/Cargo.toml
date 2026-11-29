@@ -80,6 +80,7 @@ default = []
 # this feature, FRINK_GPU_VRAM_BUDGET_BYTES still works but every
 # expert always runs on CPU regardless of placement.
 cuda = ["frink-models/cuda"]
+rocm = ["frink-models/rocm"]
 # Apple Silicon Metal kernels through the same WeightMatrix::apply_gpu /
 # ExpertPlacement::GpuDevice path. macOS only.
 metal = ["frink-models/metal"]

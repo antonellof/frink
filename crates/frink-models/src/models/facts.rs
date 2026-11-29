@@ -306,6 +306,36 @@ pub fn no_load_checks(_: &dyn TensorSource, _: &str, _: usize) -> Option<String>
     None
 }
 
+/// The `n_expert == 0` / `n_expert_used == 0` throw a MoE graph's
+/// `load_arch_tensors` makes (`line`), for [`HparamRules::load_checks`].
+///
+/// Both counts as `LLAMA_LOAD_LOCALS` sees them: the common loader reads
+/// `expert_count` and `expert_used_count` OPTIONAL into zero-filled slots
+/// (`llama-model.cpp:1413-1415`), so an absent key is 0, and an array
+/// `expert_used_count` is read at layer 0 (`hparams.n_expert_used()`,
+/// `llama-hparams.cpp:82`). With `n_expert > 0` the common loader's own
+/// `GGML_ASSERT(n_expert_used_max > 0)` (`llama-model.cpp:1446`) aborts
+/// first (measured on the `*_noused` fixtures), so the message names both.
+/// Through `ModelConfig::from_gguf` that assert is
+/// `crate::expert_counts` and refuses first there too (#655); this throw
+/// is what is left for a file with no experts at all.
+pub fn zero_expert_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> Option<String> {
+    let count = |suffix: &str| match file.metadata(&format!("{arch}.{suffix}")) {
+        Some(frink_gguf::GgufValue::Array(items)) => items.first().and_then(|v| v.as_u64()),
+        Some(v) => v.as_u64(),
+        None => None,
+    };
+    let n_expert = count("expert_count").unwrap_or(0);
+    let n_expert_used = count("expert_used_count").unwrap_or(0);
+    (n_expert == 0 || n_expert_used == 0).then(|| {
+        format!(
+            "`{arch}.expert_count` is {n_expert} and `{arch}.expert_used_count` is \
+             {n_expert_used} (an absent key is 0); {line} throws unless both are > 0, and \
+             llama-model.cpp:1446 asserts the used count positive wherever there are experts"
+        )
+    })
+}
+
 impl HparamRules {
     /// Today's name-keyed functions.
     pub const LEGACY: Self = Self {

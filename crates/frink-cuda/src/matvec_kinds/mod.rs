@@ -445,7 +445,7 @@ mod tests {
 /// (`Q5_0`, and everything added on 2026-09-09) each needed someone to
 /// remember. A kind added to the table is on this list the moment it
 /// exists.
-#[cfg(all(test, feature = "cuda"))]
+#[cfg(all(test, any(feature = "cuda", feature = "rocm")))]
 mod hardware_tests {
     /// Every CUDA matvec against `frink_quant`'s fused dot, on weights
     /// built by the shared `mul_mm` fixtures -- the same bytes the GEMM

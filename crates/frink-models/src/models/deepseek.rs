@@ -5,21 +5,42 @@
 //!   literal `norm_w = false` to `build_moe_ffn` (`SOFTMAX` at `:154`),
 //!   and `load_arch_hparams` (`:3-15`) never reads `expert_weights_norm`.
 //! - **Reads `expert_weights_scale`** (`:8`, passed at `:153`).
-//! - Note (not changed by this refactor): `:7` reads
-//!   `expert_shared_count` as REQUIRED and `:50-55` throws on
-//!   `n_expert == 0` or `n_expert_used == 0`; frink does not currently
-//!   enforce those checks on `deepseek`.
+//! - **`expert_shared_count` is REQUIRED** (`:7`), and `:50-55` throws
+//!   on `n_expert == 0` or `n_expert_used == 0` in the MoE branch, which
+//!   every layer past `leading_dense_block_count` takes: such a file is
+//!   refused by name (#650). A file whose every layer is dense never
+//!   reaches the throw upstream and is not refused for it here.
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, MoeFacts};
+use frink_gguf::TensorSource;
+
+use super::facts::{zero_expert_refusal, ArchFacts, HparamRules, MoeFacts};
 use super::ModelDef;
+
+/// `:50-55`, inside the MoE branch (the `else` of `:43`),
+/// so it fires only when some layer is past the dense prefix
+/// (`leading_dense_block_count`, OPTIONAL, `:5`).
+fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<String> {
+    let dense_lead = file
+        .metadata_u64(&format!("{arch}.leading_dense_block_count"))
+        .unwrap_or(0);
+    if (n_layers as u64) <= dense_lead {
+        return None;
+    }
+    zero_expert_refusal(file, arch, "deepseek.cpp:50-55")
+}
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
         reads_expert_weights_scale: true,
         no_topk_renormalize: true,
         ..ArchFacts::DEFAULT.moe
+    },
+    rules: HparamRules {
+        load_checks,
+        required_keys: &[("expert_shared_count", "deepseek.cpp:7")],
+        ..HparamRules::LEGACY
     },
     ..ArchFacts::DEFAULT
 };

@@ -20,10 +20,10 @@ use super::enqueue::{
     enqueue_moe_group, enqueue_moe_topk, enqueue_router_f32,
 };
 use super::{ExpertProjCuda, Held, RouterCuda};
+use crate::drv::{CudaDevice, CudaSlice, CudaViewMut, DevicePtr};
 use crate::gpu::{glu_mul_device, CudaError, GluCuda, MatvecInput, MultiShape};
 use crate::mul_mm_launch::GroupedShape;
 use crate::resident::ResidentCuda;
-use cudarc::driver::{CudaDevice, CudaSlice, CudaViewMut, DevicePtr};
 use frink_quant::fingerprint::WeightFingerprint;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -463,7 +463,7 @@ pub(crate) fn moe_mmq_enabled() -> bool {
 pub(super) fn grouped_proj(
     dev: &Arc<CudaDevice>,
     shape: &GroupedShape<'static>,
-    table: &cudarc::driver::CudaView<'_, u64>,
+    table: &crate::drv::CudaView<'_, u64>,
     n: usize,
     group_off: &CudaSlice<i32>,
     gather: Option<&CudaSlice<i32>>,

@@ -1,22 +1,23 @@
 //! Every `frink-cuda` kernel compiled for AMD, as text.
 //!
 //! The census is what the `hiprtc` gate compiles for every served target
-//! (`rtc::tests::every_census_kernel_compiles_for_every_served_target`),
+//! (`drv::hip::rtc::tests::census_every_kernel_compiles_for_every_served_target`),
 //! so a kernel added to `frink-cuda` that HIP cannot compile fails CI
 //! rather than the first AMD user. Built from `frink-cuda`'s own tables,
 //! so a new quant kind joins it without an edit here.
 //!
-//! Left out, deliberately: the tensor-core `mul_mm` body
-//! (`mul_mm_tc`, `mma.sync` / `ldmatrix`) and the tensor-core prefill
-//! attention (`prefill_attn_tc`, the same PTX), which are NVIDIA's
-//! instruction set. AMD prefills through the generic `mul_mm` and the
-//! SIMT prefill attention until a WMMA (RDNA3+) or MFMA (CDNA) body
-//! exists. The kernels `frink-cuda` keeps behind its
-//! `cuda` feature (attention, prefill, elementwise) are added by the
-//! gate test itself, which sees them through a dev-dependency.
+//! Left out, deliberately: the bodies written in NVIDIA's instruction
+//! set, which `crate::capability::NvidiaOnlyBody` lists and never
+//! selects on AMD: the tensor-core `mul_mm` (`mul_mm_tc`, `mma.sync` /
+//! `ldmatrix`), the tensor-core prefill attention (`prefill_attn_tc`)
+//! and the int8 GEMM (`mmq`). AMD prefills through the generic
+//! `mul_mm` and the SIMT prefill attention until a WMMA (RDNA3+) or
+//! MFMA (CDNA) body exists. The kernels `frink-cuda` compiles only with
+//! a GPU vendor (attention, prefill, elementwise) are added by the gate
+//! test itself.
 
-use frink_cuda::matvec_kinds::coalesced::{MatvecWidth, COALESCED};
-use frink_cuda::matvec_kinds::dp4a::{Dp4aGeometry, DP4A};
+use crate::matvec_kinds::coalesced::{MatvecWidth, COALESCED};
+use crate::matvec_kinds::dp4a::{Dp4aGeometry, DP4A};
 
 /// One translation unit to compile.
 #[derive(Debug, Clone)]
@@ -65,7 +66,7 @@ impl Kernel {
 /// gather and the split-K decode attention.
 pub fn kernels() -> Vec<Kernel> {
     let mut out = Vec::new();
-    for k in frink_cuda::matvec_kinds::KINDS {
+    for k in crate::matvec_kinds::KINDS {
         out.push(Kernel::new(
             format!("matvec {}", k.name),
             k.source().to_string(),
@@ -93,7 +94,7 @@ pub fn kernels() -> Vec<Kernel> {
     // and the routed form.
     out.push(Kernel::new(
         "quantize_q8_1",
-        frink_cuda::matvec_kinds::dp4a::quantize_source(),
+        crate::matvec_kinds::dp4a::quantize_source(),
     ));
     for k in DP4A {
         for (rows, multi, tag) in [(1, false, "x1"), (4, false, "x4"), (1, true, "routed")] {
@@ -104,19 +105,19 @@ pub fn kernels() -> Vec<Kernel> {
             ));
         }
     }
-    for k in frink_cuda::mul_mm::KINDS {
+    for k in crate::mul_mm::KINDS {
         out.push(Kernel::new(
             format!("mul_mm {}", k.name),
-            frink_cuda::mul_mm::kernel_src(k),
+            crate::mul_mm::kernel_src(k),
         ));
         out.push(Kernel::new(
             format!("get_rows {}", k.name),
-            frink_cuda::get_rows::kernel_src(k),
+            crate::get_rows::kernel_src(k),
         ));
     }
     out.push(Kernel::new(
         "decode_attn",
-        frink_cuda::decode_attn::DECODE_ATTN_KERNEL_SRC.to_string(),
+        crate::decode_attn::DECODE_ATTN_KERNEL_SRC.to_string(),
     ));
     out
 }
@@ -128,10 +129,10 @@ mod tests {
     #[test]
     fn the_census_covers_every_table_and_no_tensor_core_body() {
         let ks = kernels();
-        let n_mm = frink_cuda::mul_mm::KINDS.len();
+        let n_mm = crate::mul_mm::KINDS.len();
         assert_eq!(
             ks.len(),
-            frink_cuda::matvec_kinds::KINDS.len()
+            crate::matvec_kinds::KINDS.len()
                 + 6 * COALESCED.len()
                 + 1
                 + 3 * DP4A.len()
@@ -156,7 +157,7 @@ mod tests {
             );
         }
         // The table's own entry name is among what the source defines.
-        for (k, kind) in ks.iter().zip(frink_cuda::matvec_kinds::KINDS) {
+        for (k, kind) in ks.iter().zip(crate::matvec_kinds::KINDS) {
             assert!(k.entries.iter().any(|e| e == kind.fn_name), "{}", k.name);
         }
     }

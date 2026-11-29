@@ -4,8 +4,8 @@
 //! (`super::decode_graph`) allocates once and keeps, so every replay
 //! writes the addresses its graph froze.
 
+use crate::drv::{CudaDevice, CudaSlice};
 use crate::gpu::CudaError;
-use cudarc::driver::{CudaDevice, CudaSlice};
 use std::sync::Arc;
 
 /// Most experts a device-routed token picks (`moe_topk` takes up to 16):

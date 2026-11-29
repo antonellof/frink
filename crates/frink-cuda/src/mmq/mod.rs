@@ -14,12 +14,12 @@
 pub mod kernel;
 pub mod quantize;
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod launch {
     use super::kernel::{self, MmqKind};
     use super::quantize;
+    use crate::drv::{CudaDevice, CudaSlice, LaunchAsync, LaunchConfig};
     use crate::gpu::CudaError;
-    use cudarc::driver::{CudaDevice, CudaSlice, LaunchAsync, LaunchConfig};
     use std::sync::Arc;
 
     /// `out[t][r] = w[r] . x[t]` for `batch` rows `x` of `n_cols`: the
@@ -144,7 +144,7 @@ mod launch {
     pub(crate) unsafe fn enqueue_mmq_grouped(
         dev: &Arc<CudaDevice>,
         kind: MmqKind,
-        table: &cudarc::driver::CudaView<'_, u64>,
+        table: &crate::drv::CudaView<'_, u64>,
         n_groups: usize,
         group_off: &CudaSlice<i32>,
         y: &CudaSlice<u8>,
@@ -217,9 +217,9 @@ mod launch {
     }
 }
 
-#[cfg(all(test, feature = "cuda"))]
+#[cfg(all(test, any(feature = "cuda", feature = "rocm")))]
 pub(crate) use launch::enqueue_mmq_cols;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub(crate) use launch::{enqueue_mmq, enqueue_mmq_grouped};
 
 /// The int8 GEMM's arithmetic on the host, in its order: per output,
@@ -429,7 +429,7 @@ pub(crate) fn mmq_mxfp4_twin(
     out
 }
 
-#[cfg(all(test, feature = "cuda"))]
+#[cfg(all(test, any(feature = "cuda", feature = "rocm")))]
 mod hw_tests;
 
 #[cfg(test)]

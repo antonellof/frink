@@ -491,7 +491,6 @@ version = "0.66.1"
 dependencies = [
  "anyhow",
  "clap",
- "cudarc",
  "frink-cuda",
  "frink-gguf",
  "frink-metal",
@@ -597,17 +596,6 @@ name = "frink-quant"
 version = "0.66.1"
 dependencies = [
  "half",
- "thiserror",
-]
-
-[[package]]
-name = "frink-rocm"
-version = "0.66.1"
-dependencies = [
- "frink-cuda",
- "frink-quant",
- "half",
- "libloading",
  "thiserror",
 ]
 

@@ -115,7 +115,7 @@ pub enum CudaError {
 /// (`cudarc::panic_no_lib_found`/`driver::sys::lib`). That is a
 /// meaningfully different failure mode than "library loaded, but no
 /// device present," so this function opens the library itself first
-/// ([`driver_library_opens`]) and returns `None` when it will not, and
+/// ([`crate::drv::driver_library_opens`]) and returns `None` when it will not, and
 /// keeps a `catch_unwind` behind that for a driver cudarc cannot use.
 /// The process's panic hook is left alone.
 pub fn probe() -> Option<CudaInfo> {
@@ -125,15 +125,15 @@ pub fn probe() -> Option<CudaInfo> {
     // that window, a server's journal record included. Opening the
     // library first, as cudarc does, keeps a GPU-less host quiet without
     // touching the hook.
-    if !driver_library_opens() {
+    if !crate::drv::driver_library_opens() {
         return None;
     }
     // A backstop for a driver that opens but lacks a symbol cudarc needs:
     // that panics with cudarc's message, which is worth seeing.
     std::panic::catch_unwind(|| {
-        let dev = cudarc::driver::CudaDevice::new(0).ok()?;
+        let dev = crate::drv::CudaDevice::new(0).ok()?;
         let name = dev.name().ok();
-        let (free, total) = cudarc::driver::result::mem_get_info().ok()?;
+        let (free, total) = crate::drv::mem_get_info().ok()?;
         Some(CudaInfo {
             device_count: 1,
             first_device_name: name,
@@ -142,18 +142,6 @@ pub fn probe() -> Option<CudaInfo> {
         })
     })
     .unwrap_or(None)
-}
-
-/// Whether the CUDA driver library opens under the names cudarc 0.11
-/// tries (`driver::sys::lib`: `cuda`, then `nvcuda`), so that cudarc's
-/// own open, which panics on failure, will succeed.
-fn driver_library_opens() -> bool {
-    ["cuda", "nvcuda"].iter().any(|name| {
-        // SAFETY: opening the driver library runs its initialisers, the
-        // same open cudarc makes next; the handle is dropped at once and
-        // cudarc's own handle keeps the library loaded.
-        unsafe { libloading::Library::new(libloading::library_filename(name)) }.is_ok()
-    })
 }
 
 /// Process-wide CUDA device handle, created once and reused for every
@@ -169,54 +157,54 @@ fn driver_library_opens() -> bool {
 /// first-call failure) is not available on this project's pinned
 /// minimum rustc (1.75, see Cargo.toml); this only locks briefly to
 /// clone the `Arc` or initialize once, never for the actual kernel work.
-static CUDA_DEVICE: std::sync::Mutex<Option<std::sync::Arc<cudarc::driver::CudaDevice>>> =
+static CUDA_DEVICE: std::sync::Mutex<Option<std::sync::Arc<crate::drv::CudaDevice>>> =
     std::sync::Mutex::new(None);
 
 /// The shared device's compute capability major, asked once. `0` when
 /// the query fails, which no capability gate treats as "new enough".
-pub(crate) fn compute_capability_major(dev: &std::sync::Arc<cudarc::driver::CudaDevice>) -> i32 {
+pub(crate) fn compute_capability_major(dev: &std::sync::Arc<crate::drv::CudaDevice>) -> i32 {
     static CC_MAJOR: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    *CC_MAJOR.get_or_init(|| {
-        dev.attribute(
-            cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
-        )
-        .unwrap_or(0)
-    })
+    *CC_MAJOR.get_or_init(|| crate::drv::compute_capability_major(dev).unwrap_or(0))
+}
+
+/// Whether `body`, NVIDIA's PTX, may be selected on the shared device:
+/// the vendor rule in [`crate::capability::nvidia_only_body_runs`], at
+/// the device's compute capability.
+pub(crate) fn nvidia_only_body_runs(
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
+    body: crate::capability::NvidiaOnlyBody,
+) -> bool {
+    crate::capability::nvidia_only_body_runs(
+        crate::drv::VENDOR,
+        body,
+        compute_capability_major(dev),
+    )
 }
 
 /// The shared device's compute capability `(major, minor)`, asked once;
 /// `(0, 0)` when the query fails.
-pub(crate) fn compute_capability(dev: &std::sync::Arc<cudarc::driver::CudaDevice>) -> (i32, i32) {
+pub(crate) fn compute_capability(dev: &std::sync::Arc<crate::drv::CudaDevice>) -> (i32, i32) {
     static CC: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
     *CC.get_or_init(|| {
-        let minor = dev
-            .attribute(
-                cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
-            )
-            .unwrap_or(0);
+        let minor = crate::drv::compute_capability_minor(dev).unwrap_or(0);
         (compute_capability_major(dev), minor)
     })
 }
 
 /// The shared device's multiprocessor count, asked once; `1` when the
 /// query fails.
-pub(crate) fn multiprocessor_count(dev: &std::sync::Arc<cudarc::driver::CudaDevice>) -> usize {
+pub(crate) fn multiprocessor_count(dev: &std::sync::Arc<crate::drv::CudaDevice>) -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| {
-        dev.attribute(
-            cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
-        )
-        .map_or(1, |n| n.max(1) as usize)
-    })
+    *N.get_or_init(|| crate::drv::multiprocessor_count(dev).map_or(1, |n| n.max(1) as usize))
 }
 
-pub(crate) fn shared_device() -> Result<std::sync::Arc<cudarc::driver::CudaDevice>, CudaError> {
+pub(crate) fn shared_device() -> Result<std::sync::Arc<crate::drv::CudaDevice>, CudaError> {
     let mut guard = CUDA_DEVICE.lock().unwrap();
     if let Some(dev) = guard.as_ref() {
         return Ok(dev.clone());
     }
     let dev =
-        cudarc::driver::CudaDevice::new(0).map_err(|e| CudaError::DriverInit(format!("{e:?}")))?;
+        crate::drv::CudaDevice::new(0).map_err(|e| CudaError::DriverInit(format!("{e:?}")))?;
     *guard = Some(dev.clone());
     Ok(dev)
 }
@@ -499,7 +487,7 @@ pub fn launch_fused_add_rmsnorm(
     weight: &[f32],
     eps: f32,
 ) -> Result<Vec<f32>, CudaError> {
-    use cudarc::driver::LaunchAsync;
+    use crate::drv::LaunchAsync;
 
     assert_eq!(x.len(), residual.len());
     assert_eq!(x.len(), weight.len());
@@ -531,7 +519,7 @@ pub fn launch_fused_add_rmsnorm(
         .map_err(|e| CudaError::Launch(format!("fused_add_rmsnorm out alloc: {e:?}")))?;
 
     let block = 256u32;
-    let cfg = cudarc::driver::LaunchConfig {
+    let cfg = crate::drv::LaunchConfig {
         grid_dim: (1, 1, 1),
         block_dim: (block, 1, 1),
         shared_mem_bytes: 256 * std::mem::size_of::<f32>() as u32,

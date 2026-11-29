@@ -15,7 +15,7 @@
 mod attn_block;
 mod batch;
 mod construct;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod cuda_prefill;
 #[cfg(feature = "metal")]
 mod device_attention;
@@ -28,7 +28,11 @@ mod forward_token;
 mod fused_attention;
 #[cfg(feature = "metal")]
 mod fused_recurrent;
-#[cfg(any(feature = "metal", feature = "cuda", feature = "vulkan"))]
+#[cfg(any(
+    feature = "metal",
+    any(feature = "cuda", feature = "rocm"),
+    feature = "vulkan"
+))]
 mod fused_view;
 #[cfg(feature = "metal")]
 mod gdn_prefill;
@@ -89,7 +93,7 @@ pub(crate) fn config_alibi_slopes(config: &ModelConfig) -> Option<Vec<f32>> {
 /// Whether the CUDA `gqa_decode` kernel should serve the per-token GQA
 /// reduction (`FRINK_CUDA_GQA=1`). Off by default and only compiled with
 /// `--features cuda`; the host path is byte-identical when unset.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 fn cuda_gqa_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();

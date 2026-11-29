@@ -25,5 +25,6 @@ frink-cuda = { workspace = true }
 [features]
 default = []
 cuda = ["frink-core/cuda"]
+rocm = ["frink-core/rocm"]
 metal = ["frink-core/metal"]
 vulkan = ["frink-core/vulkan"]

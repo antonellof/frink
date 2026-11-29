@@ -77,7 +77,12 @@ used to load and drop the key, so no golden is checked in for it.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_deepseek2_fixture.py OUT.gguf [--temperature] [--legacy-kv-b] [--yarn MSCALE_ALL_DIM]
+        python3 scripts/make_deepseek2_fixture.py OUT.gguf [--temperature] [--legacy-kv-b] [--yarn MSCALE_ALL_DIM] [--no-used-count]
+
+`--no-used-count` leaves out `expert_used_count` (#655): libllama aborts
+on it in the common loader (`llama-model.cpp:1446` asserts the used
+count positive wherever there are experts), and the MLA engine, which
+used to default it to 6, refuses it by name.
 
 The golden values that go with the default and `--legacy-kv-b` files
 are produced by llama.cpp itself (`scripts/gptoss_reference_logits.cpp`
@@ -130,6 +135,7 @@ def main(
     temperature: bool = False,
     legacy_kv_b: bool = False,
     yarn_mscale_all_dim: float | None = None,
+    no_used_count: bool = False,
 ) -> None:
     rng = np.random.default_rng(0xD5002)
 
@@ -174,7 +180,8 @@ def main(
         w.add_value_length_mla(V_HEAD_DIM)
     w.add_expert_feed_forward_length(N_FF_EXP)
     w.add_expert_count(N_EXPERT)
-    w.add_expert_used_count(N_EXPERT_USED)
+    if not no_used_count:
+        w.add_expert_used_count(N_EXPERT_USED)
     w.add_expert_shared_count(N_EXPERT_SHARED)
     w.add_expert_weights_scale(EXPERT_WEIGHTS_SCALE)
     w.add_expert_weights_norm(True)
@@ -275,4 +282,5 @@ if __name__ == "__main__":
         temperature="--temperature" in args,
         legacy_kv_b="--legacy-kv-b" in args,
         yarn_mscale_all_dim=yarn,
+        no_used_count="--no-used-count" in args,
     )

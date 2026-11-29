@@ -1,33 +1,27 @@
 //! `ernie4_5` (ERNIE-4.5 dense): `src/models/ernie4-5.cpp` at the
 //! pinned commit.
 //!
-//! - **Optional `attn_output.bias`** (`:45`, `TENSOR_NOT_REQUIRED`):
-//!   the rest of the dense graph (`:95-149`) is plain pre-norm GQA with
-//!   NORM RoPE and SwiGLU.
-//! - Note (not changed by this refactor): `:45` creates `wo_b` as
-//!   `TENSOR_NOT_REQUIRED` while `:119` passes `NULL` to `build_attn`;
-//!   frink loads and applies `attn_output.bias` when present, matching
-//!   what `ATTN_OUT_BIAS_CREATORS` stated before this move.
+//! - Plain pre-norm GQA with NORM RoPE and SwiGLU (`:95-149`), Q and
+//!   `wo` sized from `n_embd_head_k * n_head` rather than `n_embd`.
+//!   No legacy table has a row for it, so every fact is the default.
+//! - **`attn_output.bias` is loaded and never added**: `:45` creates
+//!   `wo_b` as `TENSOR_NOT_REQUIRED` and `:118-119` pass `NULL` as the
+//!   bias to `build_attn`. A file carrying it is served with it unread
+//!   (`crate::unread_tensors`), so `attn_out_bias` is `None` here
+//!   (#650; frink used to add it).
 //!
-//! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+//! Evidence: `tests/fixture_away_graphs.rs`, against libllama, including
+//! a fixture carrying a nonzero `attn_output.bias`.
 
-use super::facts::{ArchFacts, TensorFacts};
+use super::facts::ArchFacts;
 use super::ModelDef;
-use crate::proj_bias::Presence;
-
-pub const FACTS: ArchFacts = ArchFacts {
-    tensors: TensorFacts {
-        attn_out_bias: Some(Presence::Optional),
-        ..ArchFacts::DEFAULT.tensors
-    },
-    ..ArchFacts::DEFAULT
-};
 
 pub const DEF: ModelDef = ModelDef {
     names: &["ernie4_5"],
     source: "src/models/ernie4-5.cpp",
-    facts: FACTS,
+    facts: ArchFacts::DEFAULT,
     evidence: Some(
-        "tests/fixture_away_graphs.rs: dense ERNIE-4.5 fixture against libllama's logits",
+        "tests/fixture_away_graphs.rs: dense ERNIE-4.5 fixture, with and without an unread \
+         attn_output.bias, against libllama's logits",
     ),
 };

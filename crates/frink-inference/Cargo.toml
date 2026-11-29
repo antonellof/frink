@@ -36,3 +36,4 @@ api = ["dep:frink-api"]
 metal = ["frink-core/metal", "frink-models/metal"]
 # CUDA/NVRTC kernels. Needs a CUDA toolkit at build time.
 cuda = ["frink-core/cuda", "frink-models/cuda"]
+rocm = ["frink-core/rocm", "frink-models/rocm"]

@@ -12,6 +12,12 @@
 //! fact. It does **not** mean the CUDA kernels in `gpu.rs` have ever
 //! executed successfully; see that module's docs for exactly what has
 //! and has not been verified.
+//!
+//! `--features rocm` compiles the same modules for AMD over HIP instead
+//! (`drv`, the vendor seam, is the only module that names a runtime;
+//! `rocm` holds the HIP prelude, the served targets and the census).
+//! The two features are exclusive, and nothing under `rocm` has run on
+//! an AMD GPU yet.
 
 pub mod capability;
 pub mod coalesced_twin;
@@ -57,39 +63,43 @@ pub mod mul_mm_tc;
 /// and its host twin, always compiled so the host check can run it. Its
 /// `launch` module (behind `cuda`) runs it on `sm_80` and up.
 pub mod prefill_attn_tc;
+/// AMD: the HIP prelude, the served targets, the kernel census.
+pub mod rocm;
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod attn;
 /// The dp4a decode matvecs on the device, the default decode path.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod dp4a_launch;
-#[cfg(feature = "cuda")]
+/// The vendor seam: the only module that names the GPU runtime.
+pub mod drv;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod gen_launch;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod get_rows_launch;
 /// The gated activations of a fused FFN (SwiGLU, GeGLU, gpt-oss's).
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod glu;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod gpu;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod graph;
 /// The decode matvec launch path: plan, enqueue, multi and fused FFN.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod matvec_launch;
 /// The NVRTC module cache: compile once, load once per device object.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod modules;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod mul_mm_launch;
 /// One dense prefill layer resident on the device (#259).
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod prefill;
 /// Process-resident device copies of host weight buffers.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod resident;
 /// The counted door every bus copy and host wait goes through.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod xfer;
 
 pub use capability::{HardwareProfile, SimdCaps};

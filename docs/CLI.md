@@ -23,6 +23,7 @@ Two rules hold for every flag:
 
 ```bash
 cargo build --release -p frink-cli --features metal   # macOS Metal + CPU
+cargo build --release -p frink-cli --features rocm    # AMD RDNA GPUs (never run on one yet)
 cargo build --release -p frink-cli                    # CPU only
 ```
 
@@ -39,7 +40,7 @@ flag of its tool.
 |---|---|---|---|
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
-| cli, server | `-dev` | One of `auto`, `none`, `cpu`, `metal`, `cuda`, `vulkan`; llama.cpp takes a device list (`CUDA0,Vulkan1`) | frink places a model on one backend. `vulkan` runs on `Vulkan0`; pick another with `GGML_VK_VISIBLE_DEVICES`, read as llama.cpp reads it (unset is every discrete and integrated GPU, so a CPU driver such as lavapipe must be named). Unlike llama.cpp, a token that is not an index is an error, a device without 16-bit storage buffers is not dropped, and one GPU exposed by two drivers (RADV and AMDVLK) is not merged |
+| cli, server | `-dev` | One of `auto`, `none`, `cpu`, `metal`, `cuda`, `rocm`, `vulkan`; llama.cpp takes a device list (`CUDA0,ROCm0,Vulkan1`) | frink places a model on one backend. `rocm` runs on `ROCm0`, the first device `HIP_VISIBLE_DEVICES` leaves visible, as llama.cpp's HIP build does; a CDNA (wave64) device is refused by name. `vulkan` runs on `Vulkan0`; pick another with `GGML_VK_VISIBLE_DEVICES`, read as llama.cpp reads it (unset is every discrete and integrated GPU, so a CPU driver such as lavapipe must be named). Unlike llama.cpp, a token that is not an index is an error, a device without 16-bit storage buffers is not dropped, and one GPU exposed by two drivers (RADV and AMDVLK) is not merged |
 | cli, server | `-ngl` | `0`, `auto`, `all`, or a count at or above the layer count. A PARTIAL count is refused | frink has no partial layer placement. Use `-ngl 0` for CPU or `-ngl all` for the whole model |
 | bench | `-ngl` | A count: `0` (the default) is CPU, the layer count or more offloads every layer, a partial count is refused | Same |
 | cli, server | `-ctk` | llama.cpp's types are accepted; `f16`, `q8_0`, `q4_0` and frink's `fp8` are served, the rest fall back and the banner says so. See [`--ctk` on each backend](#completion-flags) | Only Metal's device store takes a quantized type |
@@ -216,7 +217,10 @@ by n-gram lookup; its hit rate says nothing about a real drafter.
 
 **Devices.** `--device none` (or `cpu`) and `-ngl 0` force CPU, Vulkan
 included. `--device vulkan` runs on Vulkan (a build with cargo's
-`vulkan` feature). The default is `--device auto -ngl auto`, under which
+`vulkan` feature). `--device rocm` runs on an AMD RDNA GPU (a build with
+`--features rocm`, which excludes `cuda`); `--list-devices` names each
+visible one `ROCm<i>` with its `gfx` target. A `cuda` build refuses
+`-dev rocm` and a `rocm` build refuses `-dev cuda`, by name. The default is `--device auto -ngl auto`, under which
 Vulkan stays opt-in (`FRINK_VULKAN=1`). `auto`, `all`, or a count at or
 above the layer count enable all supported ops on the selected backend;
 a partial count is refused.

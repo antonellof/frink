@@ -39,7 +39,7 @@ own. Checked 2026-11-13, at 0.63.0.
 |---|---|---|
 | 1. Loads | `frink archs`, `tests/arch_coverage.rs`, the triage in [`MODELS.md`](../MODELS.md) | Every text-generation architecture llama.cpp names runs or refuses by name. A few refuse as unaudited and need new code (#538). |
 | 2. Same tokens | `frink parity` and CI's oracle job (`scripts/oracle.sh`); the render census for prompts | Every served architecture matches on its fixtures on the CPU. The Metal decode agrees with the CPU within rounding on every graph fixture; `hrm_text` amplifies that rounding past the line and is listed (`KNOWN_METAL_DIVERGENCES`). Some pre-tokenizer arms still fall back to GPT-2's (#629). The chat-prompt differences left are listed deviations |
-| 3. Backend | [`KERNELS.md`](../KERNELS.md), generated and drift-tested | Every kind has a kernel on CPU, Metal and CUDA. Some CUDA kinds have never run on a GPU (#405). Vulkan serves a decode and prefill stack for its kinds, opt-in (#409) |
+| 3. Backend | [`KERNELS.md`](../KERNELS.md), generated and drift-tested | Every kind has a kernel on CPU, Metal and CUDA. Some CUDA kinds have never run on a GPU (#405). Vulkan serves a decode and prefill stack for its kinds, opt-in (#651) |
 | 4. Not slower | `frink bench --render`, [`RESULTS.md`](../../benchmarks/RESULTS.md) | On an M5 Max, Metal is level with or ahead of llama.cpp on prefill and decode for every family measured (dense 135M to 12B, Gemma-2/3/4, gpt-oss, OLMoE, Qwen3-30B-A3B), in best-of interleaved runs on a shared host (#631). The recurrent families (Mamba-1.4B, FalconMamba-7B, Granite-4.0-H, Falcon-H1, LFM2) are ahead on decode and on prefill except LFM2, whose prefill is at 98%: its GEMMs run at llama.cpp's rate, and most of the rest is the host copying the conv history (every row, 40 MB for 512 tokens) into the layers' caches; a quiet-host run by a person is still owed (ADR 0006). CPU is close on decode and behind on some prefill. CUDA is behind on both (#133, #259). Many published rows predate the current code (#542) |
 | 5. Same command | `crates/frink-cli/src/llama_flags.rs`, which pins the gap | The common flags work. A tail of `llama-cli` / `llama-server` flags and `LLAMA_ARG_*` variables is still unaccepted (#404) |
 
@@ -76,9 +76,11 @@ oracle makes each of these cheap to verify.
    against master says when.
 4. **Every quant kind on every backend, and a test that says which do
    not** (#405). The matrix is generated; the open half is receipts and
-   `frink inspect-plan` naming a host fallback. Draft PR #619 adds CUDA
-   routed-expert kernels for every kind: decide first whether it should
-   reuse the resident stack's kernels instead (ADR 0004).
+   `frink inspect-plan` naming a host fallback. A CUDA MoE layer that
+   falls out of the resident stack runs its routed experts on the host
+   path one at a time; it should reuse the stack's routed matvec and
+   grouped GEMM rather than a second kernel family (ADR 0004; #619 was
+   closed for that reason, its branch `feat/cuda-moe-id` kept).
 
 ### C. Metal
 
@@ -119,10 +121,10 @@ without a rental.
     that have never run on a GPU (#405). The largest speed gap, on the
     hardware most people own.
 12. **Run the queued CUDA hardware tests**: the commands in the bodies
-    of #606, #613, #615, #578 and #619. CUDA graph decode replay
+    of #606, #613, #615 and #578. CUDA graph decode replay
     (`FRINK_CUDA_GRAPH=1`, #537) stays off until its test passes and
     the replay is measured.
-13. **Vulkan beyond its current stack** (#409), and **AMD**: ROCm on
+13. **Vulkan beyond its current stack** (#651), and **AMD**: ROCm on
     RDNA and CDNA, the Ryzen AI NPU spike (#494, [`amd.md`](amd.md)).
     Vulkan has run only on MoltenVK and lavapipe. Queued for a real
     driver (RADV, AMDVLK, or an Intel iGPU if no AMD rental exists):

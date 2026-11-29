@@ -160,11 +160,13 @@ fn budget_backend_for(args: &InferArgs) -> frink_models::BudgetBackend {
     let offload = args.n_gpu_layers.offload_enabled();
     match args.device {
         Some(OffloadDevice::Metal) => BudgetBackend::Metal,
-        Some(OffloadDevice::Cuda) => BudgetBackend::Cuda,
+        Some(OffloadDevice::Cuda | OffloadDevice::Rocm) => BudgetBackend::Cuda,
         None | Some(OffloadDevice::Auto) if offload && cfg!(feature = "metal") => {
             BudgetBackend::Metal
         }
-        None | Some(OffloadDevice::Auto) if offload && cfg!(feature = "cuda") => {
+        None | Some(OffloadDevice::Auto)
+            if offload && cfg!(any(feature = "cuda", feature = "rocm")) =>
+        {
             BudgetBackend::Cuda
         }
         _ => BudgetBackend::Cpu,
@@ -219,6 +221,7 @@ fn banner_line(args: &InferArgs, device: OffloadDevice) -> String {
             OffloadDevice::Cpu => "cpu",
             OffloadDevice::Metal => "Metal",
             OffloadDevice::Cuda => "CUDA",
+            OffloadDevice::Rocm => "ROCm",
             OffloadDevice::Vulkan => "Vulkan",
         },
         gpu_layers_note(args, device),

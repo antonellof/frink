@@ -26,6 +26,7 @@ pub fn print_available_devices() {
     }
 
     let cuda = frink_cuda::HardwareProfile::detect();
+    #[cfg(not(feature = "rocm"))]
     if cuda.cuda_available {
         let name = cuda.cuda_device_name.as_deref().unwrap_or("unknown device");
         println!("  CUDA: {name}");
@@ -33,6 +34,12 @@ pub fn print_available_devices() {
             println!("        ({} devices detected)", cuda.cuda_device_count);
         }
     }
+    #[cfg(feature = "rocm")]
+    for line in rocm_lines(frink_cuda::drv::hip::api::devices()) {
+        println!("  {line}");
+    }
+    #[cfg(feature = "rocm")]
+    let _ = cuda;
 
     #[cfg(feature = "vulkan")]
     for line in vulkan_lines(frink_vulkan::device::list()) {
@@ -69,6 +76,68 @@ fn vulkan_lines(
             })
             .collect(),
         Err(e) => vec![format!("Vulkan: none usable ({e})")],
+    }
+}
+
+/// The `--list-devices` rows for what the HIP runtime answered: every
+/// visible AMD GPU, named `ROCm<i>` as llama.cpp names them
+/// (`GGML_CUDA_NAME` is `ROCm` under HIP), with its `gfx` target and
+/// whether frink serves it. frink runs on `ROCm0`; `HIP_VISIBLE_DEVICES`
+/// is the runtime's, so the indices are the visible ones, as in
+/// llama.cpp. A CDNA GPU is listed with the reason it is refused.
+#[cfg(feature = "rocm")]
+fn rocm_lines(
+    list: Result<Vec<frink_cuda::drv::hip::api::DeviceProps>, frink_cuda::drv::DriverError>,
+) -> Vec<String> {
+    match list {
+        Ok(devices) if devices.is_empty() => vec!["ROCm: no AMD GPU visible".to_string()],
+        Ok(devices) => devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let gfx = d.gcn_arch.split(':').next().unwrap_or("");
+                let verdict = match frink_cuda::rocm::targets::lookup(&d.gcn_arch) {
+                    Ok(_) if i == 0 => ", used".to_string(),
+                    Ok(_) => String::new(),
+                    Err(why) => format!(", not used: {why}"),
+                };
+                format!("ROCm{i}: {} ({gfx}, wave{}{verdict})", d.name, d.warp_size)
+            })
+            .collect(),
+        Err(e) => vec![format!("ROCm: none usable ({e})")],
+    }
+}
+
+#[cfg(all(test, feature = "rocm"))]
+mod rocm_tests {
+    use super::*;
+    use frink_cuda::drv::hip::api::DeviceProps;
+
+    /// Each visible AMD GPU is a `ROCm<i>` row with its `gfx` target;
+    /// the first is the one used, and a CDNA GPU says why it is not.
+    #[test]
+    fn every_visible_amd_gpu_is_a_row_named_as_llama_cpp_names_it() {
+        let dev = |name: &str, arch: &str, wave| DeviceProps {
+            name: name.into(),
+            gcn_arch: arch.into(),
+            total_mem: 24 << 30,
+            warp_size: wave,
+        };
+        let rows = rocm_lines(Ok(vec![
+            dev("AMD Radeon RX 7900 XTX", "gfx1100:sramecc-:xnack-", 32),
+            dev("AMD Instinct MI300X", "gfx942:sramecc+:xnack-", 64),
+        ]));
+        assert_eq!(
+            rows[0],
+            "ROCm0: AMD Radeon RX 7900 XTX (gfx1100, wave32, used)"
+        );
+        assert!(
+            rows[1].starts_with("ROCm1: AMD Instinct MI300X (gfx942, wave64, not used: ")
+                && rows[1].contains("wave64"),
+            "{}",
+            rows[1]
+        );
+        assert_eq!(rocm_lines(Ok(vec![])), ["ROCm: no AMD GPU visible"]);
     }
 }
 

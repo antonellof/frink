@@ -166,7 +166,7 @@ pub fn current_backend() -> &'static str {
             return "metal";
         }
     }
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     {
         if crate::weight_matrix::cuda_dense_enabled() {
             return "cuda";

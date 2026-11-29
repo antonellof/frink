@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/bailingmoe2_nogating_tiny.gguf
+config: REFUSED: architecture 'bailingmoe2' requires unimplemented feature: `bailingmoe2.expert_gating_func` is absent; bailingmoe2.cpp:11 reads it as a REQUIRED key

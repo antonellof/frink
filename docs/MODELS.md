@@ -22,8 +22,8 @@ can do is [`FEATURES.md`](FEATURES.md).
 | OLMo (`olmo`), OLMo-2 / Olmo-3 (`olmo2`), OLMoE (`olmoe`), SmolLM3 (`smollm3`) | |
 | ChatGLM (`chatglm`), GLM-4-0414 / Z1 / OCR (`glm4`), GLM-4.5 / 4.5-Air / 4.6 (`glm4moe`) | A vision tower's `rope.dimension_sections` is refused by name on `glm4`, served on `glm4moe` |
 | DeepSeek-V2 / V3, Mistral-Large-3, PLM (`deepseek2`, `mistral4`, `plm`) | MLA engine, both tensor forms, YaRN as real exports declare it. Any other scaling type is refused by name |
-| Baichuan 7B and 13B (`baichuan`), InternLM2 (`internlm2`), XVERSE (`xverse`), Orion-14B (`orion`), MiniCPM (`minicpm`), Hunyuan dense (`hunyuan-dense`), ERNIE-4.5 (`ernie4_5`), Seed-OSS (`seed_oss`), EXAONE-3 (`exaone`), openPangu-Embedded (`pangu-embedded`) | openPangu-Embedded is a decoder, not an embedding model. Baichuan-13B runs on ALiBi, picked by its 40-layer depth |
-| DeepSeek-V1 (`deepseek`), dots.llm1 (`dots1`), Ling (`bailingmoe`, `bailingmoe2`), Hunyuan-MoE (`hunyuan-moe`), ERNIE-4.5-MoE (`ernie4_5-moe`), DBRX (`dbrx`), Arctic (`arctic`), Grok-1 / Grok-2 (`grok`) | An ERNIE-4.5-MoE file whose experts interleave with dense layers is refused by name, as llama.cpp's own loader cannot load one |
+| Baichuan 7B and 13B (`baichuan`), InternLM2 (`internlm2`), XVERSE (`xverse`), Orion-14B (`orion`), MiniCPM (`minicpm`), Hunyuan dense (`hunyuan-dense`), ERNIE-4.5 (`ernie4_5`), Seed-OSS (`seed_oss`), EXAONE-3 (`exaone`), openPangu-Embedded (`pangu-embedded`) | openPangu-Embedded is a decoder, not an embedding model. Baichuan-13B runs on ALiBi, picked by its 40-layer depth. An ERNIE-4.5 `attn_output.bias` is loaded and not added, as llama.cpp does |
+| DeepSeek-V1 (`deepseek`), dots.llm1 (`dots1`), Ling (`bailingmoe`, `bailingmoe2`), Hunyuan-MoE (`hunyuan-moe`), ERNIE-4.5-MoE (`ernie4_5-moe`), DBRX (`dbrx`), Arctic (`arctic`), Grok-1 / Grok-2 (`grok`) | An ERNIE-4.5-MoE file whose experts interleave with dense layers is refused by name, as llama.cpp's own loader cannot load one; its `attn_output.bias` is loaded and not added, as llama.cpp does. A Ling or DeepSeek-V1 file without `expert_shared_count`, a Ling-2.0 one without `expert_gating_func`, or one routing to zero experts is refused by name, as llama.cpp refuses it |
 | AFMoE (`afmoe`), Laguna (`laguna`), SmallThinker (`smallthinker`), MiMo-V2 (`mimo2`), Step-3.5 (`step35`), MiniMax-M2 (`minimax-m2`), MiniMax-Text-01 (`minimax-01`) | |
 | Command-R, Aya-23 (`command-r`), Command-R7B / Command-A (`cohere2`), Cohere2 MoE (`cohere2moe`) | Command-R+ (64 layers) is refused: it needs a per-head QK LayerNorm |
 | EXAONE-4 (`exaone4`), EXAONE-MoE (`exaone-moe`) | |
@@ -67,7 +67,7 @@ counted separately. `frink archs` is the authoritative list.
 A model whose graph Frink only partly implements would load, run fast,
 and return fluent text computed by the wrong maths, with nothing in the
 output to tell you. The loader refuses such a model with an error
-instead. The message names the reason, which is one of these six.
+instead. The message names the reason, which is one of these seven.
 
 1. **The architecture is unknown.** It is not in the capability registry.
 
@@ -97,6 +97,17 @@ instead. The message names the reason, which is one of these six.
    shared generic-GQA decoder is a guess, so it is opt-in.
    `FRINK_ALLOW_UNAUDITED_ARCH=1` runs one anyway; compare the output
    against llama.cpp yourself before trusting it.
+
+7. **The file's expert counts are ones llama.cpp's loader asserts
+   against.** For every architecture, and in every engine, a file with
+   experts but no `expert_used_count` (or one of 0), a used count above
+   `expert_count`, more than 1024 experts, or expert groups that do not
+   fit (`expert_group_count` not below and dividing `expert_count`,
+   `expert_group_used_count` not between 1 and the group count less
+   one, groups on a file with no experts) is refused by name with the
+   `llama-model.cpp` line that aborts on it. Frink used to default a
+   missing used count (to 2, to 6 in the MLA engine, to 8 in GLM-5.2)
+   and route the file to a width nobody declared.
 
 ## The unaudited architectures
 

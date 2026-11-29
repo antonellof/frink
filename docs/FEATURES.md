@@ -67,6 +67,7 @@ Limits that affect model choice:
 | **CPU** | Dense and MoE. An integer dot against quantized activations for every weight kind (ggml's `vec_dot_type`, ADR 0009), with AVX2 and NEON bodies; on by default where it measured faster (aarch64), `FRINK_CPU_INT_DOT` overrides. Interleaved Q4_Kx8 / Q8_0x4 GEMV, a Q8_0x4 batch GEMM for prefill, and a thread pool sized to the performance cores. Attention over the f16 KV cache is ggml's CPU flash attention (the one-chunk f16 kernel under 64 query rows and in decode, the tiled f32 kernel from 64) and RoPE takes ggml's angles, so pure Q2_K, Q3_K and Q8_0 checkpoints match libllama bit for bit (#584) |
 | **Metal** | FA-vec attention (decode and prefill d=64/96/128/256/512), concurrent FFN/QKV encode, fused MoE groups, `mul_mm_id` prefill. Every decode and prefill attention kernel (the tensor one included) takes attention sinks and a sliding window, so a windowed layer's prefill chunk may be any length; the MoE decode stack and the prefill stack carry gpt-oss's `wo` bias, router bias, expert biases and clamped SwiGLU. On an M5 the prefill GEMMs (dense and MoE) and prefill flash attention run on the GPU's matrix units through the Metal 4 tensor API, as llama.cpp's tensor kernels do (`FRINK_METAL_TENSOR`); quantized KV (`q8_0` / `fp8` / `q4_0`, the last with a Hadamard rotation on K). A gated delta-net model (Qwen3.5 dense and MoE, Qwen3-Next, Bonsai) prefills a prompt batch as one command buffer and decodes a token with one wait, the residual resident across the stack: the recurrent layers, the attention layers between them with their QK norms, RoPE and gated attention against the sequence's f16 KV mirror, a routed FFN with its shared expert, and, in decode, the output head. An LFM2 short-convolution hybrid, a Mamba, FalconMamba or Mamba-2 model, Granite 4.0 hybrid and Falcon-H1 prefill a prompt batch as one command buffer (the conv, Mamba-1 and Mamba-2 layers with their GEMMs, batched conv and scan, the attention layers between them whole, Falcon-H1's attention beside its Mamba-2 block) and decode a token as one command buffer (the dense stack runs the same blocks as token mixers), on layers with or without an FFN, the recurrent state advanced in place in host memory and a conv layer's history handed back to its host cache. Granite's `residual_scale` and `attention.scale` and FalconMamba's dt/B/C norms are uniforms of both launches. A server decodes on the private loop, with attention on the device, unless continuous batching is turned on |
 | **CUDA** | Resident weights and a resident stack for prefill and decode (`--features cuda`): norms, QKV bias, QK norm, RoPE, attention, SwiGLU or GeGLU and residuals on the device, K/V rows back to the host cache through page-locked memory. Prefill multiplies `Q8_0` and `Q4_K` on the int8 tensor cores and the other kinds on the f16 ones, and a prefill batch's attention runs on the tensor cores at head widths 64, 128 and 256 (`sm_80` and up). Decode matvecs for `Q4_K`, `Q6_K`, `Q8_0` and `MXFP4` dot a q8_1 activation with `dp4a`, as llama.cpp does. Routed MoE layers route on the device for plain softmax and gpt-oss routing, and a prefill batch's experts run as one grouped GEMM per projection. gpt-oss runs with its sinks, biases and clamped SwiGLU on the device. `FRINK_CUDA_GRAPH=1` replays a decode token from a CUDA graph; it is off by default and has not run on a GPU |
+| **ROCm** | The CUDA backend's code and kernels compiled for AMD RDNA GPUs over HIP (`--features rocm`, exclusive with `cuda`; `--device rocm`), as llama.cpp's `ggml-hip` is `ggml-cuda`. Prefill and decode take the generic bodies: the int8 and f16 tensor-core GEMMs and the tensor-core attention are NVIDIA PTX and never selected on AMD; graph replay is refused. Compiles in CI and every kernel compiles for every RDNA target there; **it has not run on an AMD GPU**: see below |
 | **Vulkan** | Matvec, prefill GEMM and embedding gather for every weight kind, resident weights, and a decode and prefill stack (`--features vulkan`, opt-in with `--device vulkan` or `FRINK_VULKAN=1`). Correct, not yet faster than the CPU: see below |
 
 [`KERNELS.md`](KERNELS.md) shows which quant kinds each backend runs per
@@ -97,7 +98,9 @@ It is held to the CPU and llama.cpp's decode goldens on lavapipe
 `frink parity` is MATCH on Llama-3.2-3B Q4_K_M at a 300-token prompt.
 It stays opt-in until measured against the CPU on rented hardware (ADR
 0006). It gives AMD and Intel GPUs a path, including ones ROCm does not
-support (#409).
+support. `frink verify --backend vulkan` is token-identical to the CPU
+on Llama-3.2-1B Q8_0 and Q4_K_M, decode and a 300-token prefill, on
+MoltenVK (#409). What is left is #651.
 
 ### CUDA
 
@@ -114,6 +117,26 @@ hardware (#405, #537).
 CUDA is correct but behind llama.cpp on speed; the gap per card is in
 [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md). `/health` reports
 each capability with a reason string.
+
+### ROCm
+
+A `--features rocm` build drives an AMD GPU through the same stack:
+`frink_cuda::drv` is the one module that names a GPU runtime, and under
+`rocm` it gives the names the code uses over a `dlopen`ed `libamdhip64`
+and `libhiprtc` (no ROCm needed to build). The kernels are `frink-cuda`'s
+text behind a four-line HIP prelude, compiled by `hiprtc` for the
+device's `gfx` target. RDNA2 to RDNA4 (wave32) are served; CDNA (wave64,
+MI200/MI300) is refused when the device opens, because 37 kernel sites
+assume a 32-lane warp. The kernel rows in [`KERNELS.md`](KERNELS.md) are
+the `cuda` column: one dispatch table serves both builds. `/health`
+reports a `rocm` capability with the device's `gfx`.
+
+Verified: CI builds and lints the stack with `rocm`, compiles every
+kernel for every served target under ROCm 6.4's `hiprtc`, and checks the
+HIP enum values and struct offsets the seam uses against ROCm's
+headers. Not verified: anything on an AMD GPU. The Q8_0 launch and a
+dense decode token-identical to the CPU are written and `#[ignore]`d
+(`docs/plans/amd.md` lists the commands).
 
 ## Quantization
 

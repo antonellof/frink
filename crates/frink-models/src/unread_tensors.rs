@@ -37,8 +37,19 @@ use frink_gguf::ShardedGguf;
 ///   (`TENSOR_NOT_REQUIRED`) and `:154` passes `NULL` as `wo_b` into
 ///   `build_attn`, so a file that carries it is loaded and never adds
 ///   it. `conversion/falcon_h1.py` writes no attention bias.
+///
+/// * `ernie4_5` and `ernie4_5-moe`: the shared `ernie4-5.cpp:45` creates
+///   `attn_output.bias` (`TENSOR_NOT_REQUIRED`), and both graphs pass
+///   `NULL` as `wo_b` into `build_attn` (`ernie4-5.cpp:118-119`,
+///   `ernie4-5-moe.cpp:50-51`). frink used to ADD it on `ernie4_5` and
+///   refuse it on `ernie4_5-moe` (#650). `ernie4_5_bias_tiny.gguf` and
+///   `ernie4_5_moe_bias_tiny.gguf` carry a nonzero one, and libllama's
+///   logits for each are byte-identical to the file without it
+///   (`tests/fixture_away_graphs.rs`, `tests/one_match_arm_graphs.rs`).
 pub const UNREAD_LAYER_TENSORS: &[(&str, &[&str])] = &[
     ("apertus", &["attn_q_norm.bias", "attn_k_norm.bias"]),
+    ("ernie4_5", &["attn_output.bias"]),
+    ("ernie4_5-moe", &["attn_output.bias"]),
     ("falcon-h1", &["attn_output.bias"]),
 ];
 
@@ -74,15 +85,18 @@ pub fn note_unread_layer_tensors(file: &ShardedGguf, arch: &str, n_layers: usize
 mod tests {
     use super::*;
 
-    /// The table answers for the one row it has and for nobody else,
-    /// and every suffix is a `.bias` -- a weight llama.cpp ignored
-    /// would be a different finding.
+    /// The table answers for its rows and for nobody else, and every
+    /// suffix is a `.bias` -- a weight llama.cpp ignored would be a
+    /// different finding.
     #[test]
-    fn only_apertus_has_unread_slots_and_they_are_the_two_qk_norm_biases() {
+    fn only_the_tabled_rows_have_unread_slots_and_each_is_a_bias() {
         assert_eq!(
             unread_layer_tensors("apertus"),
             ["attn_q_norm.bias", "attn_k_norm.bias"]
         );
+        for arch in ["ernie4_5", "ernie4_5-moe", "falcon-h1"] {
+            assert_eq!(unread_layer_tensors(arch), ["attn_output.bias"], "{arch}");
+        }
         for arch in ["llama", "qwen3", "arcee", "olmo2", "step35"] {
             assert!(unread_layer_tensors(arch).is_empty(), "{arch}");
         }

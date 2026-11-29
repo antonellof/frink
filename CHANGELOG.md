@@ -36,6 +36,38 @@ are the ones worth reading twice.
   NEON dot. This changes CPU tokens for every model on an f16 cache (the
   default), toward llama.cpp's; the remaining deviations are listed in
   ADR 0009.
+- **`ernie4_5` no longer adds an `attn_output.bias` llama.cpp never
+  adds** (#650). `ernie4-5.cpp:45` creates the tensor optional and both
+  ERNIE-4.5 graphs pass `NULL` for it to `build_attn`
+  (`ernie4-5.cpp:118-119`, `ernie4-5-moe.cpp:50-51`). frink added it on
+  `ernie4_5`, a silent wrong answer on any file that carries one, and
+  refused it as unread on `ernie4_5-moe`. Both now load it and leave it
+  unread (`frink_models::unread_tensors`); a fixture with a nonzero bias
+  on each row matches libllama, whose logits for it are byte-identical
+  to the file without it.
+- **`bailingmoe`, `bailingmoe2` and `deepseek` refuse what llama.cpp
+  refuses** (#650): a file without `expert_shared_count`
+  (`bailingmoe.cpp:7`, `bailingmoe2.cpp:8`, `deepseek.cpp:7`), a
+  `bailingmoe2` file without `expert_gating_func` (`bailingmoe2.cpp:11`),
+  or one with `expert_count` or `expert_used_count` zero or absent
+  (`bailingmoe.cpp:41-46`, `bailingmoe2.cpp:32-33`, `deepseek.cpp:50-55`;
+  `deepseek` only when some layer is past its dense prefix) is refused
+  by name, where frink used to default the key or run the file. Each
+  has a refusal fixture libllama refuses too.
+- **A MoE file with no `expert_used_count` is refused, not routed to a
+  guessed width** (#655). llama.cpp's common loader asserts on the
+  expert counts of every architecture (`llama-model.cpp:1443-1455`):
+  at most `LLAMA_MAX_EXPERTS` (1024) experts, a used count (the maximum
+  over the layers when it is an array) above 0 and at most
+  `expert_count` wherever there are experts, and expert groups that
+  fit. frink defaulted a missing used count to 2 in the shared loader,
+  6 in the MLA engine and 8 in the GLM-5.2 engine, a silent wrong
+  answer on such a file, and checked none of the rest. Every GGUF
+  loader now reads the four keys through one check
+  (`frink_models::expert_counts`) and refuses by name the file
+  libllama aborts on, with the line. One refusal fixture per assert
+  (`granitemoe_*`, `deepseek2_noused`) is held `both-fail`, the dumper
+  aborting on each at the line frink names.
 
 ## [0.66.1] - 2026-11-29
 

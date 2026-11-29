@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/deepseek_noused_tiny.gguf
+config: REFUSED: GGUF hparam 'deepseek.expert_used_count' = 0 is impossible for this file: routes to no expert on a file with 6 experts; llama-model.cpp:1446 asserts the used count positive wherever there are experts (an absent key is 0; llama.cpp aborts on this file too)

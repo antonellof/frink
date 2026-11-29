@@ -170,7 +170,7 @@ fn the_dp4a_matvec_is_within_the_q8_1_rounding_of_the_f32_one() {
 #[test]
 #[ignore = "requires real CUDA hardware. Passed 2026-11-09 on an A100 (sm_80, Hugging Face Jobs)"]
 fn several_experts_in_one_dp4a_launch_equal_one_launch_each() {
-    use cudarc::driver::DevicePtr;
+    use crate::drv::DevicePtr;
     let dev = crate::gpu::shared_device().expect("device");
     let (rows, k) = (37usize, 3usize);
     for kind in DP4A {
@@ -263,11 +263,11 @@ fn the_switch_routes_the_dp4a_kinds_through_one_quantized_input() {
             kind.entry
         );
         let (b, _wb) = if dp4a_enabled() {
-            let first = *cudarc::driver::DevicePtr::device_ptr(input.q8(&dev).unwrap());
+            let first = *crate::drv::DevicePtr::device_ptr(input.q8(&dev).unwrap());
             let direct = enqueue_dp4a(&dev, kind, &launch, &input).expect("direct");
             assert_eq!(
                 first,
-                *cudarc::driver::DevicePtr::device_ptr(input.q8(&dev).unwrap())
+                *crate::drv::DevicePtr::device_ptr(input.q8(&dev).unwrap())
             );
             direct
         } else {

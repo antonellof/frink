@@ -285,54 +285,16 @@ impl ModelConfig {
                 1e-5
             });
 
-        let n_experts = metadata_u64_any(file, &[key("expert_count")]).unwrap_or(0) as usize;
+        // The four common expert keys, read and asserted as
+        // `llama-model.cpp:1412-1456` does for every architecture
+        // (`crate::expert_counts`): a MoE file with no
+        // `expert_used_count` is refused there, never defaulted (#655).
+        // `block_count` is `n_layer_all`, MTP blocks included.
+        let expert_counts = crate::expert_counts::read_expert_counts(file, &arch, block_count)?;
+        let n_experts = expert_counts.n_expert as usize;
         let is_moe = n_experts > 1;
-
-        // `expert_used_count` is scalar OR an array at `block_count`
-        // length: `llama-model.cpp:1266` reads it with `get_key_or_arr`
-        // in the COMMON loader, for every architecture, and
-        // `gguf_writer.py:869-873` writes whichever it is handed.
-        // `conversion/nemotron.py:574` hands it a LIST (Nemotron-H
-        // Puzzle, one entry per block), and `nemotron_h` is an
-        // architecture frink serves -- so before 2026-09-19 such a
-        // file read no scalar here, fell into the default, and routed
-        // top-2 on every layer whatever the file said. A uniform array
-        // is that one value; a varying one needs a per-layer top-k the
-        // MoE layer does not have and stops by name rather than
-        // picking a number.
         let n_experts_active = if is_moe {
-            match crate::layer_shapes::read_u64_per_layer(
-                file,
-                &key("expert_used_count"),
-                // `n_layer_all`, i.e. `block_count` including any MTP
-                // blocks, which is the length llama.cpp asks for at
-                // `llama-model.cpp:1415`.
-                block_count,
-            )? {
-                Some(per_layer) => {
-                    let first = per_layer[0];
-                    if per_layer.iter().any(|v| *v != first) {
-                        return Err(LoadError::UnsupportedFeature(
-                            key("expert_used_count"),
-                            format!(
-                                "a PER-LAYER expert count ({per_layer:?}). llama.cpp reads this \
-                                 key with `get_key_or_arr` for every architecture \
-                                 (llama-model.cpp:1266) and routes layer `il` to \
-                                 `n_expert_used_arr[il]` experts; frink carries one top-k for \
-                                 the model, so it would route every layer to {first} and answer \
-                                 something else. conversion/nemotron.py:574 writes the array for \
-                                 Nemotron-H Puzzle"
-                            ),
-                        ));
-                    }
-                    first as usize
-                }
-                None => {
-                    best_effort_fields
-                        .push("moe.n_experts_active (no expert_used_count key; defaulted to 2)");
-                    2
-                }
-            }
+            expert_counts.uniform_used(&arch)? as usize
         } else {
             1
         };
@@ -1356,11 +1318,8 @@ impl ModelConfig {
                 expert_ffn_dim,
                 gating,
                 norm_topk_prob,
-                expert_group_count: metadata_u64_any(file, &[key("expert_group_count")])
-                    .map(|v| v as usize)
-                    .filter(|&c| c > 1),
-                expert_group_used_count: metadata_u64_any(file, &[key("expert_group_used_count")])
-                    .map(|v| v as usize)
+                expert_group_count: Some(expert_counts.n_expert_groups as usize).filter(|&c| c > 1),
+                expert_group_used_count: Some(expert_counts.n_group_used as usize)
                     .filter(|&c| c > 0),
                 selection: facts.moe.selection,
                 expert_weights_scale,

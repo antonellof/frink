@@ -199,7 +199,7 @@ fn the_grouped_int8_gemm_equals_one_gemm_per_group() {
             .collect();
         let ptrs: Vec<u64> = held
             .iter()
-            .map(|w| *cudarc::driver::DevicePtr::device_ptr(&w.slice))
+            .map(|w| *crate::drv::DevicePtr::device_ptr(&w.slice))
             .collect();
         let d_tab = xfer::htod(&dev, "g tab", &ptrs).unwrap();
         // SAFETY: the table points at `held`, alive past the download; the

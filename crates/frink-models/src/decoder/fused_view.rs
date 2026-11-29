@@ -29,9 +29,15 @@ pub(crate) struct FusedAttnExtras<'a> {
     /// Only under caps that apply them ([`FusedAttnCaps`]); `None`
     /// otherwise, because a layer carrying one was refused. Read by the
     /// CUDA stack and the Metal stacks.
-    #[cfg_attr(not(any(feature = "cuda", feature = "metal")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(any(feature = "cuda", feature = "rocm"), feature = "metal")),
+        allow(dead_code)
+    )]
     pub sinks: Option<&'a std::sync::Arc<[f32]>>,
-    #[cfg_attr(not(any(feature = "cuda", feature = "metal")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(any(feature = "cuda", feature = "rocm"), feature = "metal")),
+        allow(dead_code)
+    )]
     pub o_bias: Option<&'a std::sync::Arc<[f32]>>,
 }
 
@@ -76,7 +82,7 @@ impl FusedAttnCaps {
         q_gate: false,
         attention_scale: false,
     };
-    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "cuda", feature = "rocm")), allow(dead_code))]
     pub(crate) const CUDA: Self = Self {
         sinks: true,
         o_bias: true,

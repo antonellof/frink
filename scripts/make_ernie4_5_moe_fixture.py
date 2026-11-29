@@ -6,6 +6,7 @@ Two files, because this row has two things to prove:
 
     python3 scripts/make_ernie4_5_moe_fixture.py OUT.gguf
     python3 scripts/make_ernie4_5_moe_fixture.py OUT.gguf --step 2
+    python3 scripts/make_ernie4_5_moe_fixture.py OUT.gguf --attn-out-bias
 
 The default (`--step 1`) is the fixture the golden logits come from: the
 value both published ERNIE-4.5 MoE checkpoints carry, and the only value
@@ -50,9 +51,16 @@ DELIBERATELY ABSENT from both files: `{arch}.expert_gating_func` and
 `{arch}.expert_weights_norm`. llama.cpp hardcodes both for this
 architecture, so frink has to reach SOFTMAX and renormalised top-k
 through its architecture-name defaults, and a file carrying the keys
-would test the file rather than the defaults. Also absent: the OPTIONAL
-`attn_output.bias` (ernie4-5.cpp:45), which frink refuses by name
-outside the gpt-oss path rather than dropping.
+would test the file rather than the defaults.
+
+`attn_output.bias` (ernie4-5.cpp:45, OPTIONAL) is absent from the
+default files and present in the `--attn-out-bias` one. llama.cpp
+CREATES it and never ADDS it: `build_attn` at ernie4-5-moe.cpp:50-51
+takes `NULL` where the bias goes, so libllama's logits for that file are
+the step-1 file's, and frink loads the tensor and leaves it unread
+(`crate::unread_tensors`, #650). The bias comes from its own generator
+so every other weight is the step-1 file's, and it is large (sd 1.0) so
+a graph that did add it could not hide the difference.
 
 Weights are pseudo-random from a fixed seed so the files are
 byte-stable.
@@ -98,8 +106,10 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
 
 
-def main(out_path: str, step: int) -> None:
+def main(out_path: str, step: int, attn_out_bias: bool) -> None:
     rng = np.random.default_rng(0xE45E)
+    # Its own stream, so adding the bias moves no other weight.
+    bias_rng = np.random.default_rng(0xE45EB)
 
     def rnd(*shape: int) -> np.ndarray:
         # Small magnitudes keep the synthetic logits in a range where a
@@ -164,8 +174,13 @@ def main(out_path: str, step: int) -> None:
         w.add_tensor(p + "attn_q.weight", rnd(n_embd_q, N_EMBD) * 4.0)
         w.add_tensor(p + "attn_k.weight", rnd(n_embd_kv, N_EMBD) * 4.0)
         w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD))
-        # NOTE: no `attn_output.bias`. See the module docstring.
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, n_embd_q))
+        # Created at ernie4-5.cpp:45, never added (ernie4-5-moe.cpp:50-51).
+        if attn_out_bias:
+            w.add_tensor(
+                p + "attn_output.bias",
+                bias_rng.standard_normal(N_EMBD).astype(np.float32),
+            )
         w.add_tensor(p + "ffn_norm.weight", rnd(N_EMBD))
 
         # THE INTERLEAVE, written the way a converter would write it:
@@ -218,7 +233,8 @@ def main(out_path: str, step: int) -> None:
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--step"]
+    bias = "--attn-out-bias" in sys.argv[1:]
+    args = [a for a in sys.argv[1:] if a not in ("--step", "--attn-out-bias")]
     out = args[0] if args else "ernie4-5-moe-fixture.gguf"
     st = int(args[1]) if len(args) > 1 else 1
-    main(out, st)
+    main(out, st, bias)

@@ -24,13 +24,15 @@ frink's generic GQA path refusing as UNAUDITED, triaged FIXTURE-AWAY.
   * RoPE is **NORM** (`LLM_ARCH_ERNIE4_5` in `llama_model_rope_type`'s
     NORM group, llama-model.cpp:2602). The test sabotages exactly that.
 
-DELIBERATELY ABSENT: the OPTIONAL `attn_output.bias` at :45. frink has
-no slot for an output-projection bias outside the gpt-oss path, and a
-checkpoint carrying one is refused BY NAME by
-`assert_every_tensor_consumed` rather than run unbiased -- which is the
-correct behaviour and is why this fixture must not carry one. Shipping it
-here would either fail the load or, worse, pass while the bias was
-dropped.
+`attn_output.bias` (:45, OPTIONAL) is absent from the default file and
+present in the `--attn-out-bias` one. llama.cpp CREATES it and never
+ADDS it: `build_attn` at :118-119 takes `NULL` where the bias goes, so
+the two files must give libllama the same logits, and frink loads the
+tensor and leaves it unread (`crate::unread_tensors`, #650). The bias is
+drawn from its own generator, after every other weight, so the rest of
+the file is byte-for-byte the default one's, and it is large (sd 1.0
+against weights of sd 0.25) so a graph that did add it could not hide
+the difference.
 
 Because `create_tensor_qkv` is sized from `n_embd_head_k * n_head` rather
 than `n_embd`, this architecture CAN carry a head_dim that disagrees with
@@ -41,7 +43,7 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_ernie4_5_fixture.py OUT.gguf
+        python3 scripts/make_ernie4_5_fixture.py OUT.gguf [--attn-out-bias]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -69,8 +71,10 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
 
 
-def main(out_path: str) -> None:
+def main(out_path: str, attn_out_bias: bool) -> None:
     rng = np.random.default_rng(0xE4E45)
+    # Its own stream, so adding the bias moves no other weight.
+    bias_rng = np.random.default_rng(0xE4E45B)
 
     def rnd(*shape: int) -> np.ndarray:
         # Small magnitudes keep the synthetic logits in a range where a
@@ -130,8 +134,13 @@ def main(out_path: str) -> None:
         w.add_tensor(p + "attn_q.weight", rnd(n_embd_q, N_EMBD) * 4.0)
         w.add_tensor(p + "attn_k.weight", rnd(n_embd_kv, N_EMBD) * 4.0)
         w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD))
-        # NOTE: no `attn_output.bias`. See the module docstring.
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, n_embd_q))
+        # Created at :45, never added (:118-119). See the module docstring.
+        if attn_out_bias:
+            w.add_tensor(
+                p + "attn_output.bias",
+                bias_rng.standard_normal(N_EMBD).astype(np.float32),
+            )
 
         w.add_tensor(p + "ffn_norm.weight", rnd(N_EMBD))
         w.add_tensor(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
@@ -149,4 +158,7 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ernie4-5-fixture.gguf")
+    main(
+        sys.argv[1] if len(sys.argv) > 1 else "ernie4-5-fixture.gguf",
+        attn_out_bias="--attn-out-bias" in sys.argv[2:],
+    )

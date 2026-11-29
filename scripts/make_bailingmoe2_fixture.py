@@ -57,7 +57,15 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_bailingmoe2_fixture.py OUT.gguf
+        python3 scripts/make_bailingmoe2_fixture.py OUT.gguf [--no-shared-count | --no-gating-func | --zero-used-count]
+
+The flags write the REFUSAL fixtures of #650, each the default file with
+one thing llama.cpp throws on: `--no-shared-count` leaves out
+`expert_shared_count` (bailingmoe2.cpp:8 reads it REQUIRED), `--no-gating-func`
+leaves out `expert_gating_func` (bailingmoe2.cpp:11, REQUIRED), and
+`--zero-used-count` writes `expert_used_count = 0` (bailingmoe2.cpp:32-33
+asserts it positive; llama-model.cpp:1446 aborts on it first, measured).
+libllama refuses each, and so does frink, by name.
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -94,7 +102,7 @@ LEADING_DENSE = 1
 EXPERT_WEIGHTS_SCALE = 2.5
 
 
-def main(out_path: str) -> None:
+def main(out_path: str, flag) -> None:
     rng = np.random.default_rng(0xBA1112)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -117,8 +125,9 @@ def main(out_path: str) -> None:
     w.add_rope_freq_base(ROPE_BASE)
     w.add_rope_dimension_count(HEAD_DIM)
     w.add_expert_count(N_EXPERT)
-    w.add_expert_used_count(N_EXPERT_USED)
-    w.add_expert_shared_count(N_EXPERT_SHARED)
+    w.add_expert_used_count(0 if flag == "--zero-used-count" else N_EXPERT_USED)
+    if flag != "--no-shared-count":
+        w.add_expert_shared_count(N_EXPERT_SHARED)
     w.add_expert_feed_forward_length(N_FF_EXP)
     w.add_expert_shared_feed_forward_length(N_FF_SHEXP)
     w.add_leading_dense_block_count(LEADING_DENSE)
@@ -126,7 +135,8 @@ def main(out_path: str) -> None:
     w.add_expert_weights_norm(True)
     # REQUIRED by bailingmoe2.cpp:11, and the only thing that can tell
     # frink not to use its softmax default.
-    w.add_expert_gating_func(gguf.ExpertGatingFuncType.SIGMOID)
+    if flag != "--no-gating-func":
+        w.add_expert_gating_func(gguf.ExpertGatingFuncType.SIGMOID)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
 
     # Minimal SPM-flavoured vocab: llama.cpp needs tokens/scores/types to
@@ -204,4 +214,7 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "bailingmoe2-fixture.gguf")
+    flags = sys.argv[2:]
+    if len(flags) > 1 or any(f not in ("--no-shared-count", "--zero-used-count", "--no-gating-func") for f in flags):
+        raise SystemExit(f"unknown or repeated flag in {flags}")
+    main(sys.argv[1] if len(sys.argv) > 1 else "bailingmoe2-fixture.gguf", flags[0] if flags else None)

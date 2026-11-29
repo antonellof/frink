@@ -2,11 +2,11 @@
 //! object, through ROCm's runtime compiler opened with `dlopen`.
 
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::sync::OnceLock;
 
 use libloading::Library;
 
-use crate::prelude::hip_translation_unit;
-use crate::RocmError;
+use crate::rocm::prelude::hip_translation_unit;
 
 type Program = *mut c_void;
 type CreateFn = unsafe extern "C" fn(
@@ -22,8 +22,8 @@ type SizeFn = unsafe extern "C" fn(Program, *mut usize) -> c_int;
 type BytesFn = unsafe extern "C" fn(Program, *mut c_char) -> c_int;
 type DestroyFn = unsafe extern "C" fn(*mut Program) -> c_int;
 
-const LIB: &str = "libhiprtc";
-const ENV: &str = "FRINK_HIPRTC_LIB";
+/// `FRINK_HIPRTC_LIB` overrides the search.
+pub const LIB_ENV: &str = "FRINK_HIPRTC_LIB";
 const CANDIDATES: &[&str] = &[
     "libhiprtc.so.6",
     "libhiprtc.so.7",
@@ -35,48 +35,65 @@ const CANDIDATES: &[&str] = &[
     "hiprtc0603.dll",
 ];
 
-/// ROCm's runtime compiler.
+/// ROCm's runtime compiler: the library and its seven entry points.
 pub struct Hiprtc {
-    lib: Library,
+    _lib: Library,
+    create: CreateFn,
+    compile: CompileFn,
+    log_size: SizeFn,
+    log: BytesFn,
+    code_size: SizeFn,
+    code: BytesFn,
+    destroy: DestroyFn,
 }
 
-fn sym<T: Copy>(lib: &Library, name: &'static str) -> Result<T, RocmError> {
+// SAFETY: function pointers into a library held as long as they are;
+// a hiprtc program is created and destroyed inside one call.
+unsafe impl Send for Hiprtc {}
+// SAFETY: as above; nothing is mutated after loading.
+unsafe impl Sync for Hiprtc {}
+
+fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
     let cname = format!("{name}\0");
     // SAFETY: `T` is the C signature ROCm's `hip/hiprtc.h` declares for
-    // `name`; the symbol lives as long as `lib`, which outlives every
-    // call made through the copy returned here (both are owned by the
-    // same `Hiprtc`).
+    // `name`; the symbol lives as long as `lib`, which the same
+    // `Hiprtc` holds.
     unsafe {
         lib.get::<T>(cname.as_bytes())
             .map(|s| *s)
-            .map_err(|e| RocmError::Symbol {
-                lib: LIB,
-                symbol: name,
-                detail: e.to_string(),
-            })
+            .map_err(|e| format!("libhiprtc has no {name}: {e}"))
     }
 }
 
 impl Hiprtc {
     /// Opens `libhiprtc` (`FRINK_HIPRTC_LIB` overrides the search).
-    pub fn open() -> Result<Self, RocmError> {
+    /// Private: the library is opened once, by [`Self::shared`], and
+    /// held, because closing and reopening a ROCm library aborts the
+    /// process (see `api::library_opens`).
+    fn open() -> Result<Self, String> {
+        let lib = super::api::open_library(LIB_ENV, CANDIDATES)?;
         Ok(Self {
-            lib: crate::open_library(LIB, ENV, CANDIDATES)?,
+            create: sym(&lib, "hiprtcCreateProgram")?,
+            compile: sym(&lib, "hiprtcCompileProgram")?,
+            log_size: sym(&lib, "hiprtcGetProgramLogSize")?,
+            log: sym(&lib, "hiprtcGetProgramLog")?,
+            code_size: sym(&lib, "hiprtcGetCodeSize")?,
+            code: sym(&lib, "hiprtcGetCode")?,
+            destroy: sym(&lib, "hiprtcDestroyProgram")?,
+            _lib: lib,
         })
+    }
+
+    /// The process's compiler, opened once.
+    pub fn shared() -> Result<&'static Self, String> {
+        static RTC: OnceLock<Result<Hiprtc, String>> = OnceLock::new();
+        RTC.get_or_init(Self::open).as_ref().map_err(Clone::clone)
     }
 
     /// Compiles `src` (a `frink-cuda` translation unit, without the
     /// prelude) for `gfx` and returns the code object `hipModuleLoadData`
-    /// takes.
-    pub fn compile(&self, name: &str, src: &str, gfx: &str) -> Result<Vec<u8>, RocmError> {
-        let create: CreateFn = sym(&self.lib, "hiprtcCreateProgram")?;
-        let compile: CompileFn = sym(&self.lib, "hiprtcCompileProgram")?;
-        let log_size: SizeFn = sym(&self.lib, "hiprtcGetProgramLogSize")?;
-        let log: BytesFn = sym(&self.lib, "hiprtcGetProgramLog")?;
-        let code_size: SizeFn = sym(&self.lib, "hiprtcGetCodeSize")?;
-        let code: BytesFn = sym(&self.lib, "hiprtcGetCode")?;
-        let destroy: DestroyFn = sym(&self.lib, "hiprtcDestroyProgram")?;
-
+    /// takes. The error carries hiprtc's log.
+    pub fn compile(&self, name: &str, src: &str, gfx: &str) -> Result<Vec<u8>, String> {
         let tu = CString::new(hip_translation_unit(src)).expect("kernel text has no NUL");
         let file = CString::new(format!("{}.cu", name.replace(' ', "_"))).expect("no NUL");
         let opts: Vec<CString> = [format!("--offload-arch={gfx}"), "-O3".to_string()]
@@ -89,7 +106,7 @@ impl Hiprtc {
         // SAFETY: every pointer is a live, NUL-terminated C string owned
         // above; zero headers means the two header arrays are not read.
         let rc = unsafe {
-            create(
+            (self.create)(
                 &mut prog,
                 tu.as_ptr(),
                 file.as_ptr(),
@@ -99,44 +116,38 @@ impl Hiprtc {
             )
         };
         if rc != 0 {
-            return Err(RocmError::Compile {
-                name: name.into(),
-                gfx: gfx.into(),
-                log: format!("hiprtcCreateProgram returned {rc}"),
-            });
+            return Err(format!(
+                "{name} for {gfx}: hiprtcCreateProgram returned {rc}"
+            ));
         }
         // SAFETY: `prog` was created above; `opt_ptrs` holds
         // `opt_ptrs.len()` live C strings.
-        let rc = unsafe { compile(prog, opt_ptrs.len() as c_int, opt_ptrs.as_ptr()) };
+        let rc = unsafe { (self.compile)(prog, opt_ptrs.len() as c_int, opt_ptrs.as_ptr()) };
         let result = if rc == 0 {
             let mut n = 0usize;
             // SAFETY: `prog` compiled successfully; `buf` is sized to the
             // length hiprtc reports before it writes that many bytes.
             unsafe {
-                code_size(prog, &mut n);
+                (self.code_size)(prog, &mut n);
                 let mut buf = vec![0u8; n];
-                code(prog, buf.as_mut_ptr() as *mut c_char);
+                (self.code)(prog, buf.as_mut_ptr() as *mut c_char);
                 Ok(buf)
             }
         } else {
             let mut n = 0usize;
             // SAFETY: as above, for the compile log.
             let text = unsafe {
-                log_size(prog, &mut n);
+                (self.log_size)(prog, &mut n);
                 let mut buf = vec![0u8; n.max(1)];
-                log(prog, buf.as_mut_ptr() as *mut c_char);
+                (self.log)(prog, buf.as_mut_ptr() as *mut c_char);
                 String::from_utf8_lossy(&buf)
                     .trim_end_matches('\0')
                     .to_string()
             };
-            Err(RocmError::Compile {
-                name: name.into(),
-                gfx: gfx.into(),
-                log: text,
-            })
+            Err(format!("hiprtc could not compile {name} for {gfx}: {text}"))
         };
         // SAFETY: `prog` is destroyed exactly once, after its last use.
-        unsafe { destroy(&mut prog) };
+        unsafe { (self.destroy)(&mut prog) };
         result
     }
 }
@@ -144,20 +155,20 @@ impl Hiprtc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::census::{kernels, Kernel};
+    use crate::rocm::census::{kernels, Kernel};
 
-    /// The kernels `frink-cuda` keeps behind its `cuda` feature, which
-    /// this test sees through the dev-dependency that enables it.
+    /// The kernels `frink-cuda` compiles only with a GPU vendor
+    /// (attention, prefill, elementwise), which `rocm` is.
     fn feature_gated() -> Vec<Kernel> {
         let k = |name: &str, src: &str| Kernel::new(name, src);
-        use frink_cuda::prefill::kernels as p;
+        use crate::prefill::kernels as p;
         vec![
-            k("gqa_decode", frink_cuda::attn::GQA_DECODE_KERNEL_SRC),
-            k("silu_mul", frink_cuda::gpu::SILU_MUL_KERNEL_SRC),
-            k("swiglu_oai", frink_cuda::gpu::SWIGLU_OAI_SRC),
+            k("gqa_decode", crate::attn::GQA_DECODE_KERNEL_SRC),
+            k("silu_mul", crate::gpu::SILU_MUL_KERNEL_SRC),
+            k("swiglu_oai", crate::gpu::SWIGLU_OAI_SRC),
             k(
                 "fused_add_rmsnorm",
-                frink_cuda::gpu::FUSED_ADD_RMSNORM_KERNEL_SRC,
+                crate::gpu::FUSED_ADD_RMSNORM_KERNEL_SRC,
             ),
             k("prefill rmsnorm_rows", p::RMSNORM_ROWS_KERNEL_SRC),
             k("prefill add_bias_rows", p::ADD_BIAS_ROWS_KERNEL_SRC),
@@ -177,14 +188,14 @@ mod tests {
     /// Needs `libhiprtc` and no GPU: CI runs it in a ROCm container.
     /// Reports every failure, not the first, so one run is the list.
     #[test]
-    #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-rocm --features rocm -- --ignored census"]
+    #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored census"]
     fn census_every_kernel_compiles_for_every_served_target() {
-        let rtc = Hiprtc::open().expect("libhiprtc");
+        let rtc = Hiprtc::shared().expect("libhiprtc");
         let mut all = kernels();
         all.extend(feature_gated());
         let mut failures = Vec::new();
         let mut compiled = 0usize;
-        for arch in crate::targets::served() {
+        for arch in crate::rocm::targets::served() {
             for k in &all {
                 match rtc.compile(&k.name, &k.source, arch.gfx) {
                     Ok(code) => {
@@ -196,7 +207,7 @@ mod tests {
                         );
                         compiled += 1;
                     }
-                    Err(e) => failures.push(e.to_string()),
+                    Err(e) => failures.push(e),
                 }
             }
         }
@@ -213,30 +224,29 @@ mod tests {
     /// The prelude is load-bearing: a `_sync` shuffle compiles with it
     /// and not without it, so a refactor that dropped it fails here.
     #[test]
-    #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-rocm --features rocm -- --ignored census"]
+    #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored census"]
     fn census_the_prelude_is_what_makes_a_sync_shuffle_compile() {
-        let rtc = Hiprtc::open().expect("libhiprtc");
+        let rtc = Hiprtc::shared().expect("libhiprtc");
         let src = r#"extern "C" __global__ void k(float* v) {
             float x = v[threadIdx.x];
             x += __shfl_down_sync(0xffffffff, x, 1);
             v[threadIdx.x] = x;
         }"#;
         assert!(rtc.compile("with_prelude", src, "gfx1100").is_ok());
-        let bare = Hiprtc::open().expect("libhiprtc");
-        let err = bare
+        let err = rtc
             .compile_without_prelude("no_prelude", src, "gfx1100")
             .unwrap_err();
-        assert!(err.to_string().contains("__shfl_down_sync"), "{err}");
+        assert!(err.contains("__shfl_down_sync"), "{err}");
     }
 
     impl Hiprtc {
-        /// Test-only: compile without [`crate::prelude::HIP_PRELUDE`].
+        /// Test-only: compile without [`crate::rocm::prelude::HIP_PRELUDE`].
         fn compile_without_prelude(
             &self,
             name: &str,
             src: &str,
             gfx: &str,
-        ) -> Result<Vec<u8>, RocmError> {
+        ) -> Result<Vec<u8>, String> {
             // The prelude is `#define`s only, so undefining them after it
             // is the same translation unit as compiling without it.
             let undo = "#undef __shfl_sync\n#undef __shfl_up_sync\n#undef __shfl_down_sync\n#undef __shfl_xor_sync\n";
