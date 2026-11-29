@@ -60,6 +60,18 @@ Usage:
     PYTHONPATH=... python3 scripts/make_granitemoe_fixture.py OUT.gguf \\
         --arch granite-moe
     PYTHONPATH=... python3 scripts/make_granitemoe_fixture.py OUT.gguf --no-rope
+    PYTHONPATH=... python3 scripts/make_granitemoe_fixture.py OUT.gguf \\
+        --counts expert_used_count=-,expert_group_count=2
+
+**`--counts`** writes the REFUSAL fixtures of #655: the same file with
+the common expert keys llama.cpp reads for every architecture
+(`llama-model.cpp:1412-1417`) overridden, `KEY=N` writing N and `KEY=-`
+leaving the key out. Each such file fails one of the asserts at
+`llama-model.cpp:1443-1455` (an expert count above `LLAMA_MAX_EXPERTS`,
+a used count of 0 or above the expert count, expert groups that do not
+fit), so libllama aborts on it before reading a tensor, and frink
+refuses it by name (`crate::expert_counts`). The tensors stay the
+four-expert ones: nothing reads them.
 
 The golden logits that go with the `granitemoe` file are produced by
 llama.cpp itself (see `scripts/gptoss_reference_logits.cpp`), not by
@@ -96,7 +108,27 @@ EMBEDDING_SCALE = 2.0
 ATTENTION_SCALE = 0.9
 
 
-def main(out_path: str, arch: str, no_rope: bool = False) -> None:
+# The keys `--counts` may override, and their defaults (None: unwritten).
+COUNT_KEYS = {
+    "expert_count": N_EXPERT,
+    "expert_used_count": N_EXPERT_USED,
+    "expert_group_count": None,
+    "expert_group_used_count": None,
+}
+
+
+def parse_counts(spec: str) -> dict:
+    counts = dict(COUNT_KEYS)
+    for item in spec.split(","):
+        key, value = item.split("=")
+        if key not in counts:
+            raise SystemExit(f"--counts: unknown key {key}")
+        counts[key] = None if value == "-" else int(value)
+    return counts
+
+
+def main(out_path: str, arch: str, no_rope: bool = False, counts=None) -> None:
+    counts = counts or COUNT_KEYS
     rng = np.random.default_rng(0x62471)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -115,8 +147,9 @@ def main(out_path: str, arch: str, no_rope: bool = False) -> None:
     w.add_layer_norm_rms_eps(RMS_EPS)
     w.add_rope_freq_base(ROPE_BASE)
     w.add_rope_dimension_count(HEAD_DIM)
-    w.add_expert_count(N_EXPERT)
-    w.add_expert_used_count(N_EXPERT_USED)
+    for key, value in counts.items():
+        if value is not None:
+            w.add_uint32(f"{arch}.{key}", value)
     # GraniteMoeShared's one extra key (granite-moe.cpp:23).
     # `expert_shared_count` is deliberately absent: the Granite converter
     # never writes it, so frink has to infer the single shared expert
@@ -190,6 +223,11 @@ if __name__ == "__main__":
         i = argv.index("--arch")
         arch = argv[i + 1]
         del argv[i : i + 2]
+    counts = None
+    if "--counts" in argv:
+        i = argv.index("--counts")
+        counts = parse_counts(argv[i + 1])
+        del argv[i : i + 2]
     no_rope = "--no-rope" in argv
     argv = [a for a in argv if a != "--no-rope"]
-    main(argv[0] if argv else "granitemoe-fixture.gguf", arch, no_rope)
+    main(argv[0] if argv else "granitemoe-fixture.gguf", arch, no_rope, counts)

@@ -50,6 +50,7 @@ deci_attn_ffnfree_tiny                   refused                      make_deci_
 deci_kv_only_tiny                        match                        make_deci_fixture.py OUT --kv-only
 deci_tiny                                match                        make_deci_fixture.py OUT
 deepseek2_legacy_tiny                    match                        make_deepseek2_fixture.py OUT --legacy-kv-b
+deepseek2_noused_tiny                    both-fail                    make_deepseek2_fixture.py OUT --no-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0 with experts; the MLA engine defaulted it to 6 (#655)
 deepseek2_temp_tiny                      refused                      make_deepseek2_fixture.py OUT --temperature
 deepseek2_tiny                           match                        make_deepseek2_fixture.py OUT
 deepseek2_yarn_legacy_tiny               match                        make_deepseek2_fixture.py OUT --legacy-kv-b --yarn 0.707
@@ -115,7 +116,15 @@ granite_tiny                             match                        make_grani
 granitehybrid_moe_tiny                   match                        make_granite_hybrid_fixture.py OUT --moe
 granitehybrid_rope_tiny                  match                        make_granite_hybrid_fixture.py OUT --rope
 granitehybrid_tiny                       match                        make_granite_hybrid_fixture.py OUT
+granitemoe_1025e_tiny                    both-fail                    make_granitemoe_fixture.py OUT --counts expert_count=1025  # refusal evidence: llama-model.cpp:1443 asserts expert_count <= LLAMA_MAX_EXPERTS (1024) (#655)
+granitemoe_dense_groups_tiny             both-fail                    make_granitemoe_fixture.py OUT --counts expert_count=-,expert_used_count=-,expert_group_count=2  # refusal evidence: llama-model.cpp:1455 asserts no expert_group_count without experts (#655)
+granitemoe_groups3_tiny                  both-fail                    make_granitemoe_fixture.py OUT --counts expert_group_count=3,expert_group_used_count=1  # refusal evidence: llama-model.cpp:1449 asserts expert_group_count divides expert_count (#655)
+granitemoe_groups4_tiny                  both-fail                    make_granitemoe_fixture.py OUT --counts expert_group_count=4,expert_group_used_count=1  # refusal evidence: llama-model.cpp:1447 asserts expert_group_count < expert_count (#655)
+granitemoe_groupused2_tiny               both-fail                    make_granitemoe_fixture.py OUT --counts expert_group_count=2,expert_group_used_count=2  # refusal evidence: llama-model.cpp:1451 asserts expert_group_used_count < expert_group_count (#655)
+granitemoe_nogroupused_tiny              both-fail                    make_granitemoe_fixture.py OUT --counts expert_group_count=2  # refusal evidence: llama-model.cpp:1450 asserts expert_group_used_count > 0 with groups (#655)
 granitemoe_norope_tiny                   match                        make_granitemoe_fixture.py OUT --no-rope
+granitemoe_noused_tiny                   both-fail                    make_granitemoe_fixture.py OUT --counts expert_used_count=-  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0 with experts; frink defaulted it to 2 (#655)
+granitemoe_overused_tiny                 both-fail                    make_granitemoe_fixture.py OUT --counts expert_used_count=5  # refusal evidence: llama-model.cpp:1444 asserts expert_used_count <= expert_count (#655)
 granitemoe_tiny                          match                        make_granitemoe_fixture.py OUT
 grok_declared_tiny                       match                        make_grok_fixture.py OUT --declared
 grok_dense_ffn_tiny                      match                        make_grok_fixture.py OUT --dense-ffn

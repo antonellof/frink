@@ -35,6 +35,20 @@ are the ones worth reading twice.
   `deepseek` only when some layer is past its dense prefix) is refused
   by name, where frink used to default the key or run the file. Each
   has a refusal fixture libllama refuses too.
+- **A MoE file with no `expert_used_count` is refused, not routed to a
+  guessed width** (#655). llama.cpp's common loader asserts on the
+  expert counts of every architecture (`llama-model.cpp:1443-1455`):
+  at most `LLAMA_MAX_EXPERTS` (1024) experts, a used count (the maximum
+  over the layers when it is an array) above 0 and at most
+  `expert_count` wherever there are experts, and expert groups that
+  fit. frink defaulted a missing used count to 2 in the shared loader,
+  6 in the MLA engine and 8 in the GLM-5.2 engine, a silent wrong
+  answer on such a file, and checked none of the rest. Every GGUF
+  loader now reads the four keys through one check
+  (`frink_models::expert_counts`) and refuses by name the file
+  libllama aborts on, with the line. One refusal fixture per assert
+  (`granitemoe_*`, `deepseek2_noused`) is held `both-fail`, the dumper
+  aborting on each at the line frink names.
 
 ## [0.66.1] - 2026-11-29
 

@@ -67,7 +67,7 @@ counted separately. `frink archs` is the authoritative list.
 A model whose graph Frink only partly implements would load, run fast,
 and return fluent text computed by the wrong maths, with nothing in the
 output to tell you. The loader refuses such a model with an error
-instead. The message names the reason, which is one of these six.
+instead. The message names the reason, which is one of these seven.
 
 1. **The architecture is unknown.** It is not in the capability registry.
 
@@ -97,6 +97,17 @@ instead. The message names the reason, which is one of these six.
    shared generic-GQA decoder is a guess, so it is opt-in.
    `FRINK_ALLOW_UNAUDITED_ARCH=1` runs one anyway; compare the output
    against llama.cpp yourself before trusting it.
+
+7. **The file's expert counts are ones llama.cpp's loader asserts
+   against.** For every architecture, and in every engine, a file with
+   experts but no `expert_used_count` (or one of 0), a used count above
+   `expert_count`, more than 1024 experts, or expert groups that do not
+   fit (`expert_group_count` not below and dividing `expert_count`,
+   `expert_group_used_count` not between 1 and the group count less
+   one, groups on a file with no experts) is refused by name with the
+   `llama-model.cpp` line that aborts on it. Frink used to default a
+   missing used count (to 2, to 6 in the MLA engine, to 8 in GLM-5.2)
+   and route the file to a width nobody declared.
 
 ## The unaudited architectures
 

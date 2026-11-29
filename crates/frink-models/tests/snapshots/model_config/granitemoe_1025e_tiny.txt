@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/granitemoe_1025e_tiny.gguf
+config: REFUSED: GGUF hparam 'granitemoe.expert_count' = 1025 is impossible for this file: above LLAMA_MAX_EXPERTS (1024, llama-hparams.h:12), which llama-model.cpp:1443 asserts (an absent key is 0; llama.cpp aborts on this file too)

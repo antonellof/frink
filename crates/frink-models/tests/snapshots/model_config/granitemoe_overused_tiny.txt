@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/granitemoe_overused_tiny.gguf
+config: REFUSED: GGUF hparam 'granitemoe.expert_used_count' = 5 is impossible for this file: routes to more experts than `granitemoe.expert_count` (4) declares; llama-model.cpp:1444 asserts the used count at most the expert count (an absent key is 0; llama.cpp aborts on this file too)
