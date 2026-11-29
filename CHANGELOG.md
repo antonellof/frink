@@ -15,6 +15,26 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.66.1] - 2026-11-29
+
+### Changed
+
+- **`arctic`, `bailingmoe`, `bailingmoe2`, `deepseek`, `ernie4_5`,
+  `ernie4_5-moe` and `seed_oss` each state their architecture in one
+  file** (`crates/frink-models/src/models/`), the remaining
+  one-match-arm and parallel-dense MoE graphs (#403 step 9e, #649,
+  contributed by @njetty). The new `MoeFacts::interleave_step_required`
+  carries `ernie4_5-moe`'s REQUIRED `interleave_moe_layer_step`
+  (`ernie4-5.cpp:11`). No tokens change: every libllama golden for the
+  seven passes unchanged. The public tables
+  `PARALLEL_DENSE_FFN_ARCHITECTURES`, `ROUTER_INPUT_TABLE` and
+  `INTERLEAVE_STEP_IS_REQUIRED` are gone from `frink-models` (Arctic's
+  row is the new `parallel_dense_ffn::ARCTIC`), and
+  `moe_interleave::interleave_step_refusal_for` takes the new flag as
+  a third argument; ask `ArchFacts::of(arch)` or the lookup function
+  that replaced each. Two divergences from the pin found during the
+  move are kept as they were and tracked in #650.
+
 ## [0.66.0] - 2026-11-27
 
 ### Changed
