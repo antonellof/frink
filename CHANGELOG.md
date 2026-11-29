@@ -17,6 +17,28 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **The MLA engine (`deepseek2`, `mistral4`) and the GLM-5.2 engine
+  (`glm-dsa`) apply group-limited expert routing** (#658). llama.cpp's
+  `build_moe_ffn` splits the experts into `expert_group_count` groups,
+  scores each by the sum of its top two selection scores, masks every
+  group outside the best `expert_group_used_count` to `-inf`, and only
+  then takes the top-k (`llama-graph.cpp:2294-2316`). Neither engine
+  read the two keys, so a DeepSeek-V3 / R1 file (8 groups, 4 kept) was
+  routed over all experts: a silent wrong answer on every token whose
+  ungrouped top-k reaches outside the surviving groups. Both engines
+  now route through `frink_moe::route_top_k_grouped_biased`, the router
+  the generic decoder's grouped arm already used, so the group filter,
+  the selection bias, the renormalisation and the scale are one
+  function across all three. On the MLA engine that also fixes three
+  routing deviations the old per-gating branches had: a softmax file's
+  `exp_probs_b` was dropped, a sigmoid file without one was always
+  renormalised, and `expert_weights_norm` was read through an integer
+  accessor that never matches a GGUF bool and so defaulted to true on
+  every file. It now defaults to false, as `deepseek2.cpp:21` does, and
+  a DeepSeek-V2 export (which carries no key, `conversion/deepseek.py:
+  371-372`) is no longer renormalised. A `deepseek2_groups` fixture
+  whose grouped and ungrouped answers differ by 0.135 matches libllama
+  on first-token logits and a 32-step greedy decode.
 - **`ernie4_5` no longer adds an `attn_output.bias` llama.cpp never
   adds** (#650). `ernie4-5.cpp:45` creates the tensor optional and both
   ERNIE-4.5 graphs pass `NULL` for it to `build_attn`

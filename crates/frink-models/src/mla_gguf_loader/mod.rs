@@ -59,6 +59,11 @@ pub struct Deepseek2Hparams {
     pub gating: GatingFunction,
     pub norm_topk_prob: bool,
     pub expert_weights_scale: f32,
+    /// `expert_group_count` / `expert_group_used_count`, 0 when absent,
+    /// already checked against upstream's asserts by
+    /// `crate::expert_counts` (#658).
+    pub n_expert_groups: usize,
+    pub n_group_used: usize,
 }
 
 fn meta_u64(file: &impl TensorSource, key: &str) -> Result<u64, LoadError> {
@@ -199,10 +204,14 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
         }
         _ => GatingFunction::Softmax,
     };
+    // `deepseek2.cpp:21` reads the key optionally into a `false` default
+    // (`llama-hparams.h:135`), and `conversion/deepseek.py:371-372`
+    // writes it only when `norm_topk_prob` is true, so a DeepSeek-V2
+    // export (`norm_topk_prob: false`) carries no key and is NOT
+    // renormalised. This defaulted to true (#658).
     let norm_topk_prob = file
-        .metadata_u64(&p("expert_weights_norm"))
-        .map(|v| v != 0)
-        .unwrap_or(true);
+        .metadata_bool(&p("expert_weights_norm"))
+        .unwrap_or(false);
     let expert_weights_scale = meta_f32(file, &p("expert_weights_scale"), 1.0);
     // The per-position attention temperature: `deepseek2.cpp:46-47`
     // reads `attention.temperature_scale` and `attention.temperature_length`
@@ -266,6 +275,8 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
         gating,
         norm_topk_prob,
         expert_weights_scale,
+        n_expert_groups: experts.n_expert_groups as usize,
+        n_group_used: experts.n_group_used as usize,
     })
 }
 
@@ -562,6 +573,8 @@ pub fn load_mla_engine(file: &impl TensorSource) -> Result<MlaEngine, LoadError>
             gating: hp.gating,
             norm_topk_prob: hp.norm_topk_prob,
             expert_weights_scale: hp.expert_weights_scale,
+            n_expert_groups: hp.n_expert_groups,
+            n_group_used: hp.n_group_used,
         })
     } else {
         None
