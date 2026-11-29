@@ -259,10 +259,14 @@ mod tests {
     /// parity --prompt-tokens 80 --dump-tensors`), query head 11 over KV
     /// head 2: Q after RoPE (f32), K after RoPE and V as the f16 cache
     /// holds them, then `kqv_out-0` (f32), 80 rows of 64 each.
+    #[cfg(target_vendor = "apple")]
     const LLAMA32_80: &[u8] = include_bytes!("llama32_1b_q2k_layer0_head11_80tok.bin");
+    #[cfg(target_vendor = "apple")]
     const T: usize = 80;
+    #[cfg(target_vendor = "apple")]
     const HD: usize = 64;
 
+    #[cfg(target_vendor = "apple")]
     fn f32s(b: &[u8]) -> Vec<f32> {
         b.as_chunks::<4>()
             .0
@@ -271,6 +275,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(target_vendor = "apple")]
     fn f16s_wide(b: &[u8]) -> Vec<f32> {
         b.as_chunks::<2>()
             .0

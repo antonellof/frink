@@ -75,6 +75,8 @@ const ARR: usize = 4;
 /// scalar tail: products summed in f64 for the dot, f32 for the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum F16Form {
+    // Built only by an aarch64 probe, and by the tests on every host.
+    #[cfg_attr(not(any(target_arch = "aarch64", test)), allow(dead_code))]
     NeonFp16,
     /// `fused`: whether ggml's `GGML_F32x*_FMA` is a fused multiply-add
     /// on this host (it is on NEON, and on x86 when built with FMA).

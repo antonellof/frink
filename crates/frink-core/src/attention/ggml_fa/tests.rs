@@ -220,8 +220,10 @@ fn the_threshold_is_ggmls_tile() {
 /// `frink parity --dump-tensors` wrote it; little-endian f32 in order:
 /// `rope_freqs` (32), then per token `Qcur-0` before RoPE, `Qcur-0`
 /// after, `Kcur-0` after, `Vcur-0` and `kqv_out-0` (64 each).
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 const LLAMA32_HEAD: &[u8] = include_bytes!("llama32_1b_q2k_layer0_head11.f32");
 
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 struct Llama32Head {
     rope_freqs: Vec<f32>,
     q_pre: Vec<f32>,
@@ -231,9 +233,12 @@ struct Llama32Head {
     kqv_out: Vec<f32>,
 }
 
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 const TOKENS: usize = 6;
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 const HD: usize = 64;
 
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 fn llama32_head() -> Llama32Head {
     let all: Vec<f32> = LLAMA32_HEAD
         .as_chunks::<4>()
@@ -258,6 +263,7 @@ fn llama32_head() -> Llama32Head {
     }
 }
 
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
 fn bits(x: &[f32]) -> Vec<u32> {
     x.iter().map(|v| v.to_bits()).collect()
 }
