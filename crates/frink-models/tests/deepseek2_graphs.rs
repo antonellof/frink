@@ -22,6 +22,7 @@
 //! | `deepseek2_yarn_v2` | the split file plus YaRN as a DeepSeek-V2 export declares it: factor 4, `original_context_length = 16`, `yarn_log_multiplier = 0.1 * 0.707` (`frink_models::mla_yarn`) |
 //! | `deepseek2_yarn_v3` | the same with `yarn_log_multiplier = 0.1 * 1.0`, DeepSeek-V3 / R1's value; its golden differs from `_v2`'s by 1.5e-3, which is `mscale^2` in `kq_scale` |
 //! | `deepseek2_yarn_legacy` | the combined file plus V2's YaRN: the naive branch under the same rewrite; agrees with `_v2` to 1.78e-7 |
+//! | `deepseek2_groups` | the split file plus `expert_group_count = 3`, `expert_group_used_count = 1`: the routed pair confined to the best group of two (#658); its golden is 0.135 from the plain one's |
 //!
 //! The split tensors are DERIVED from the combined matrix exactly as
 //! `conversion/deepseek.py:420-427` derives them, so the two files
@@ -47,6 +48,7 @@
 //! | `deepseek2_yarn_v2` | 2.98e-15 | 2.38e-07 |
 //! | `deepseek2_yarn_v3` | 4.42e-15 | 2.38e-07 |
 //! | `deepseek2_yarn_legacy` | 2.94e-15 | 2.38e-07 |
+//! | `deepseek2_groups` | 1.88e-15 | 1.79e-07 |
 //!
 //! YaRN moves the plain file's logits by 3.6e-3 (measured on the
 //! goldens), so a YaRN dropped or half-applied is visible at the
@@ -72,6 +74,8 @@
 //!     crates/frink-models/tests/fixtures/deepseek2_yarn_v3_tiny.gguf --yarn 1.0
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_deepseek2_fixture.py \
 //!     crates/frink-models/tests/fixtures/deepseek2_yarn_legacy_tiny.gguf --yarn 0.707 --legacy-kv-b
+//! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_deepseek2_fixture.py \
+//!     crates/frink-models/tests/fixtures/deepseek2_groups_tiny.gguf --groups
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/<name>_tiny.gguf 3 7 11 19 23 5
 //! ```
 
@@ -86,6 +90,7 @@ const LEGACY: &str = "deepseek2_legacy";
 const YARN_V2: &str = "deepseek2_yarn_v2";
 const YARN_V3: &str = "deepseek2_yarn_v3";
 const YARN_LEGACY: &str = "deepseek2_yarn_legacy";
+const GROUPS: &str = "deepseek2_groups";
 
 const DEEPSEEK2_GOLDEN: [f32; 48] = [
     -0.4785164,
@@ -342,6 +347,59 @@ const DEEPSEEK2_YARN_LEGACY_GOLDEN: [f32; 48] = [
     -0.19711521,
 ];
 
+/// `deepseek2_groups`: the split file plus `expert_group_count = 3`,
+/// `expert_group_used_count = 1` (#658).
+const DEEPSEEK2_GROUPS_GOLDEN: [f32; 48] = [
+    -0.5650575,
+    0.3809129,
+    -0.22064827,
+    -0.19855097,
+    -0.9358791,
+    -0.7964988,
+    -0.35507232,
+    -0.056309134,
+    0.1918945,
+    0.12743293,
+    -0.5017135,
+    0.267317,
+    -0.23827046,
+    0.12039799,
+    -0.004586667,
+    0.32640913,
+    -0.3166505,
+    -0.11600633,
+    -0.3940894,
+    0.09392506,
+    -0.35906255,
+    0.3913687,
+    0.35502678,
+    0.5384567,
+    -0.02519755,
+    -0.21035567,
+    -0.46274772,
+    0.20071054,
+    -0.8476879,
+    0.12412505,
+    0.76308537,
+    0.20904572,
+    -0.2571972,
+    0.44836444,
+    0.1679793,
+    0.14431924,
+    -0.18572152,
+    0.37846532,
+    0.1831156,
+    0.16929048,
+    -0.14914672,
+    -0.54190093,
+    -0.13368098,
+    -0.4713654,
+    -0.48096067,
+    0.3073553,
+    0.4144935,
+    -0.29318148,
+];
+
 fn load(name: &str) -> Result<MlaEngine, LoadError> {
     match load_mla_engine_from_path(std::path::Path::new(&graph_fixture_path(name)))? {
         ServedEngine::Mla(m) => Ok(m),
@@ -390,6 +448,7 @@ fn report_kl_against_llama_cpp() {
         (YARN_V2, &DEEPSEEK2_YARN_V2_GOLDEN),
         (YARN_V3, &DEEPSEEK2_YARN_V3_GOLDEN),
         (YARN_LEGACY, &DEEPSEEK2_YARN_LEGACY_GOLDEN),
+        (GROUPS, &DEEPSEEK2_GROUPS_GOLDEN),
     ] {
         let out = decode(&load(name).unwrap());
         println!(
@@ -406,6 +465,10 @@ fn report_kl_against_llama_cpp() {
         "plain vs yarn_v2 golden: max |delta| = {:.3e}; yarn_v2 vs yarn_v3: {:.3e}",
         worst_vs(&DEEPSEEK2_GOLDEN, &DEEPSEEK2_YARN_V2_GOLDEN),
         worst_vs(&DEEPSEEK2_YARN_V2_GOLDEN, &DEEPSEEK2_YARN_V3_GOLDEN)
+    );
+    println!(
+        "plain vs groups golden: max |delta| = {:.3e}",
+        worst_vs(&DEEPSEEK2_GOLDEN, &DEEPSEEK2_GROUPS_GOLDEN)
     );
 }
 
@@ -609,4 +672,50 @@ fn each_seam_is_visible_in_the_logits() {
     split.moe.as_mut().unwrap().expert_weights_scale = scale;
 
     assert_close(&decode(&split), &DEEPSEEK2_GOLDEN, GRAPH_TOL, "restored");
+}
+
+/// DeepSeek-V3 / R1 files declare `expert_group_count = 8`,
+/// `expert_group_used_count = 4`, and `build_moe_ffn` keeps only the
+/// experts of the best groups before the top-k
+/// (`llama-graph.cpp:2294-2316`). The MLA engine read neither key and
+/// routed over every expert (#658). `deepseek2_groups` is the split
+/// file's model with three groups of two and one kept; its two routed
+/// experts must come from one group.
+#[test]
+fn group_limited_routing_matches_llama_cpp() {
+    let engine = load(GROUPS).expect("the grouped file loads");
+    let moe = engine.moe.as_ref().expect("the file has an MoE layer");
+    assert_eq!((moe.n_expert_groups, moe.n_group_used), (3, 1));
+    assert_close(
+        &decode(&engine),
+        &DEEPSEEK2_GROUPS_GOLDEN,
+        GRAPH_TOL,
+        "deepseek2: grouped routing",
+    );
+}
+
+/// The fixture binds: the grouped file holds the split file's weights
+/// to the bit, so with the group filter switched off it IS the split
+/// file and gives the split golden, which is far from the grouped one.
+/// Without this, a grouped golden that happened to equal the ungrouped
+/// answer would let the bug through.
+#[test]
+fn the_group_filter_is_what_moves_the_grouped_file() {
+    let apart = worst_vs(&DEEPSEEK2_GROUPS_GOLDEN, &DEEPSEEK2_GOLDEN);
+    assert!(
+        apart > 100.0 * GRAPH_TOL,
+        "the grouped and ungrouped goldens differ by only {apart:.3e}"
+    );
+    let mut engine = load(GROUPS).unwrap();
+    let moe = engine.moe.as_mut().unwrap();
+    moe.n_expert_groups = 0;
+    moe.n_group_used = 0;
+    let ungrouped = decode(&engine);
+    assert_close(
+        &ungrouped,
+        &DEEPSEEK2_GOLDEN,
+        GRAPH_TOL,
+        "deepseek2_groups with the filter off is deepseek2",
+    );
+    assert!(worst_vs(&ungrouped, &DEEPSEEK2_GROUPS_GOLDEN) > 100.0 * GRAPH_TOL);
 }

@@ -77,12 +77,23 @@ used to load and drop the key, so no golden is checked in for it.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_deepseek2_fixture.py OUT.gguf [--temperature] [--legacy-kv-b] [--yarn MSCALE_ALL_DIM] [--no-used-count]
+        python3 scripts/make_deepseek2_fixture.py OUT.gguf [--temperature] [--legacy-kv-b] [--yarn MSCALE_ALL_DIM] [--no-used-count] [--groups]
 
 `--no-used-count` leaves out `expert_used_count` (#655): libllama aborts
 on it in the common loader (`llama-model.cpp:1446` asserts the used
 count positive wherever there are experts), and the MLA engine, which
 used to default it to 6, refuses it by name.
+
+`--groups` writes `expert_group_count = 3` and `expert_group_used_count
+= 1` (`conversion/base.py:1697-1701`, DeepSeek-V3 / R1's `n_group` and
+`topk_group`; theirs are 8 and 4) on otherwise the same model (#658).
+`build_moe_ffn` then scores each group of two experts by the sum of its
+top two biased selection scores, masks the other two groups to `-inf`
+and takes the top 2 from what is left (`llama-graph.cpp:2294-2316`), so
+both routed experts come from one group. The weights are the plain
+file's to the bit, and the two goldens differ by 0.135 (max abs), so
+the filter binds on the reference prompt. The MLA engine read neither
+key until #658 and routed this file over all six experts.
 
 The golden values that go with the default and `--legacy-kv-b` files
 are produced by llama.cpp itself (`scripts/gptoss_reference_logits.cpp`
@@ -110,6 +121,10 @@ V_HEAD_DIM = 8
 N_EXPERT = 6
 N_EXPERT_USED = 2
 N_EXPERT_SHARED = 1
+# `--groups`: three groups of two, one kept (`llama-model.cpp:1449-1453`
+# asserts groups < experts, experts % groups == 0, 0 < used < groups).
+N_EXPERT_GROUPS = 3
+N_GROUP_USED = 1
 N_FF = 40
 N_FF_EXP = 16
 N_VOCAB = 48
@@ -136,6 +151,7 @@ def main(
     legacy_kv_b: bool = False,
     yarn_mscale_all_dim: float | None = None,
     no_used_count: bool = False,
+    groups: bool = False,
 ) -> None:
     rng = np.random.default_rng(0xD5002)
 
@@ -183,6 +199,9 @@ def main(
     if not no_used_count:
         w.add_expert_used_count(N_EXPERT_USED)
     w.add_expert_shared_count(N_EXPERT_SHARED)
+    if groups:
+        w.add_expert_group_count(N_EXPERT_GROUPS)
+        w.add_expert_group_used_count(N_GROUP_USED)
     w.add_expert_weights_scale(EXPERT_WEIGHTS_SCALE)
     w.add_expert_weights_norm(True)
     w.add_expert_gating_func(gguf.ExpertGatingFuncType.SIGMOID)
@@ -283,4 +302,5 @@ if __name__ == "__main__":
         legacy_kv_b="--legacy-kv-b" in args,
         yarn_mscale_all_dim=yarn,
         no_used_count="--no-used-count" in args,
+        groups="--groups" in args,
     )

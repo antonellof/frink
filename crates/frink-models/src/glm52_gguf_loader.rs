@@ -412,6 +412,9 @@ pub struct Glm52FileMeta {
     pub n_experts_active: usize,
     pub moe_renormalize: bool,
     pub routed_scaling_factor: f32,
+    /// `expert_group_count` / `expert_group_used_count`, 0 when absent.
+    pub n_expert_groups: usize,
+    pub n_group_used: usize,
 }
 
 /// Read GLM-5.2 hparams from an opened GGUF (`glm-dsa`).
@@ -494,6 +497,8 @@ pub fn read_glm52_hparams(
             .metadata_u64(&p("expert_norm_topk_prob"))
             .is_some_and(|v| v != 0),
         routed_scaling_factor: meta_f32(file, &p("expert_routing_scale"), 2.5),
+        n_expert_groups: experts.n_expert_groups as usize,
+        n_group_used: experts.n_group_used as usize,
     };
     Ok((hp, meta))
 }
@@ -591,6 +596,8 @@ pub fn load_glm52_engine(
         n_experts_active: meta.n_experts_active,
         moe_renormalize: meta.moe_renormalize,
         routed_scaling_factor: meta.routed_scaling_factor,
+        n_expert_groups: meta.n_expert_groups,
+        n_group_used: meta.n_group_used,
     };
     Ok(crate::engine::Glm52Engine { weights, cfg })
 }

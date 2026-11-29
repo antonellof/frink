@@ -664,3 +664,40 @@ fn moe_after_dense_fails_closed_without_expert_tensors() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+/// `expert_weights_norm` is a GGUF bool that `deepseek2.cpp:21` reads
+/// into a `false` default, and `conversion/deepseek.py:371-372` writes
+/// only when it is true, so a DeepSeek-V2 export carries none and is
+/// routed without renormalisation. The loader read the bool through
+/// `metadata_u64`, which never matches a bool, and defaulted to true:
+/// every file renormalised, whatever it said (#658).
+#[test]
+fn expert_weights_norm_is_read_as_the_bool_it_is_and_defaults_to_false() {
+    let path = write_temp(&synthetic_dense_deepseek2(0), "no_norm_key");
+    let hp = read_deepseek2_hparams(&GgufFile::open(&path).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(!hp.norm_topk_prob, "no key is llama.cpp's false");
+
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/deepseek2_tiny.gguf"
+    );
+    let hp = read_deepseek2_hparams(&GgufFile::open(fixture).unwrap()).unwrap();
+    assert!(hp.norm_topk_prob, "`expert_weights_norm bool = true`");
+    assert_eq!((hp.n_expert_groups, hp.n_group_used), (0, 0));
+}
+
+/// The group keys reach the engine's router (#658): read through
+/// `crate::expert_counts` and carried into `MlaMoeRuntime`.
+#[test]
+fn the_group_keys_reach_the_router() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/deepseek2_groups_tiny.gguf"
+    );
+    let file = GgufFile::open(fixture).unwrap();
+    let hp = read_deepseek2_hparams(&file).unwrap();
+    assert_eq!((hp.n_expert_groups, hp.n_group_used), (3, 1));
+    let moe = load_mla_engine(&file).unwrap().moe.unwrap();
+    assert_eq!((moe.n_expert_groups, moe.n_group_used), (3, 1));
+}

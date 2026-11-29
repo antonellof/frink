@@ -28,11 +28,10 @@
 //! (`noaux_tc`, confirmed against the real `config.json`:
 //! `"scoring_func": "sigmoid"`, `"topk_method": "noaux_tc"` -- see
 //! docs/MODELS.md) plus a shared expert, reusing
-//! `frink_moe::route_top_k_sigmoid_with_bias`/`run_expert`/
+//! `frink_moe::route_top_k_grouped_biased`/`run_expert`/
 //! `combine_expert_outputs` directly rather than re-deriving that math
-//! here (it's already independently tested there, and it's exactly the
-//! same real convention DeepSeek-V3/Kimi K3 use for their own
-//! `noaux_tc` routing).
+//! here: the router is the one the MLA engine and the generic decoder
+//! call, `expert_group_count` filter included (#658).
 //!
 //! Not yet run against a real GLM-5.2 checkpoint (~744B params, no
 //! feasible download in this environment) -- tested here against
@@ -48,7 +47,8 @@ use frink_core::matmul::{rms_norm, swiglu};
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::{
-    combine_expert_outputs, route_top_k_sigmoid_with_bias, run_expert, ExpertWeights, GluAct,
+    combine_expert_outputs, route_top_k_grouped_biased, run_expert, ExpertWeights, GatingFunction,
+    GluAct, SelectionRule,
 };
 
 use crate::glm_dsa::{Glm52AttnState, Glm52AttnWeights, Glm52MlaConfig, IndexerConfig};
@@ -113,6 +113,11 @@ pub struct Glm52DecoderConfig {
     /// (2.5 in the real published config -- see docs/MODELS.md).
     pub moe_renormalize: bool,
     pub routed_scaling_factor: f32,
+    /// `expert_group_count` / `expert_group_used_count`, 0 when absent
+    /// (`crate::expert_counts`): above one group, the top-k only reaches
+    /// the `n_group_used` best groups (`llama-graph.cpp:2294-2316`, #658).
+    pub n_expert_groups: usize,
+    pub n_group_used: usize,
 }
 
 pub struct Glm52DecodeState {
@@ -133,10 +138,16 @@ impl Glm52DecodeState {
 
 fn moe_ffn_forward(weights: &Glm52MoeFfnWeights, cfg: &Glm52DecoderConfig, x: &[f32]) -> Vec<f32> {
     let router_logits = weights.router_weight.apply(x);
-    let decision = route_top_k_sigmoid_with_bias(
+    // `build_moe_ffn` (`glm-dsa.cpp:458-467`): the router the MLA engine
+    // and the generic decoder's grouped arm call, group filter included.
+    let decision = route_top_k_grouped_biased(
         &router_logits,
-        &weights.e_score_correction_bias,
+        Some(&weights.e_score_correction_bias),
+        SelectionRule::BiasAfterGating,
+        cfg.n_expert_groups,
+        cfg.n_group_used,
         cfg.n_experts_active,
+        GatingFunction::Sigmoid,
         cfg.moe_renormalize,
         cfg.routed_scaling_factor,
     );
@@ -391,6 +402,8 @@ mod tests {
             n_experts_active: N_EXPERTS_ACTIVE,
             moe_renormalize: true,
             routed_scaling_factor: 2.5,
+            n_expert_groups: 0,
+            n_group_used: 0,
         }
     }
 
@@ -415,6 +428,84 @@ mod tests {
             },
             0,
         );
+    }
+
+    /// `expert_group_count` binds on this engine as `build_moe_ffn`
+    /// applies it (`llama-graph.cpp:2294-2316`): two groups of two, one
+    /// kept, so the routed pair comes from one group. The router reads
+    /// `x[0]` alone, giving logits `[3, -3, 2, 1.5]`: the ungrouped
+    /// top two are experts 0 and 2, but group {2, 3} wins on its top-two
+    /// sum (sigmoid 0.88 + 0.82 against 0.95 + 0.05), so the grouped
+    /// pair is 2 and 3. The engine ignored both keys until #658.
+    #[test]
+    fn expert_groups_confine_the_routed_experts_to_the_kept_group() {
+        let mut weights = make_weights();
+        let Glm52LayerFfn::Moe(moe) = weights.layers.pop().expect("two layers").ffn else {
+            panic!("layer 1 is the MoE layer");
+        };
+        let mut moe = *moe;
+        let logits = [3.0f32, -3.0, 2.0, 1.5];
+        let mut router = vec![0.0; N_EXPERTS * HIDDEN_DIM];
+        for (e, &l) in logits.iter().enumerate() {
+            router[e * HIDDEN_DIM] = l;
+        }
+        moe.router_weight = wm(router, N_EXPERTS, HIDDEN_DIM);
+        moe.e_score_correction_bias = vec![0.0; N_EXPERTS];
+        let mut x = vec![0.0; HIDDEN_DIM];
+        x[0] = 1.0;
+        let expected = |ids: [usize; 2]| {
+            let sig = |l: f32| 1.0 / (1.0 + (-l).exp());
+            let sum: f32 = ids.iter().map(|&e| sig(logits[e])).sum();
+            let routed: Vec<(Vec<f32>, f32)> = ids
+                .iter()
+                .map(|&e| {
+                    (
+                        run_expert(&x, &moe.experts[e], GluAct::Swiglu),
+                        sig(logits[e]) / sum * 2.5,
+                    )
+                })
+                .collect();
+            let shared = run_expert(&x, &moe.shared_expert, GluAct::Swiglu);
+            combine_expert_outputs(&routed, &[shared], x.len())
+        };
+        let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-6);
+
+        let mut cfg = decoder_cfg();
+        let flat = moe_ffn_forward(&moe, &cfg, &x);
+        assert!(close(&flat, &expected([0, 2])), "ungrouped: experts 0, 2");
+        cfg.n_expert_groups = 2;
+        cfg.n_group_used = 1;
+        let grouped = moe_ffn_forward(&moe, &cfg, &x);
+        assert!(close(&grouped, &expected([2, 3])), "grouped: experts 2, 3");
+        assert!(!close(&grouped, &flat), "the filter binds");
+    }
+
+    /// The loader carries the two keys to the router config the test
+    /// above exercises.
+    #[test]
+    fn the_glm52_loader_reads_the_group_keys() {
+        use crate::test_source::StubSource;
+        use frink_gguf::GgufValue::{String as S, U32};
+        let mut file =
+            StubSource::with_tensors(&[]).with_key("general.architecture", S("glm-dsa".into()));
+        for (k, v) in [
+            ("block_count", 2),
+            ("expert_count", 4),
+            ("expert_used_count", 2),
+            ("expert_group_count", 2),
+            ("expert_group_used_count", 1),
+            ("embedding_length", 8),
+            ("feed_forward_length", 8),
+            ("attention.head_count", 2),
+            ("attention.q_lora_rank", 4),
+            ("attention.kv_lora_rank", 4),
+            ("attention.qk_nope_head_dim", 4),
+            ("attention.qk_rope_head_dim", 2),
+        ] {
+            file = file.with_key(&format!("glm-dsa.{k}"), U32(v));
+        }
+        let (_, meta) = crate::glm52_gguf_loader::read_glm52_hparams(&file).expect("reads");
+        assert_eq!((meta.n_expert_groups, meta.n_group_used), (2, 1));
     }
 
     #[test]

@@ -49,6 +49,7 @@ dbrx_tiny                                match                        make_dbrx_
 deci_attn_ffnfree_tiny                   refused                      make_deci_fixture.py OUT --attn-ffnfree
 deci_kv_only_tiny                        match                        make_deci_fixture.py OUT --kv-only
 deci_tiny                                match                        make_deci_fixture.py OUT
+deepseek2_groups_tiny                    match                        make_deepseek2_fixture.py OUT --groups  # #658: expert_group_count = 3, used = 1; the grouped top-k differs from the plain file's
 deepseek2_legacy_tiny                    match                        make_deepseek2_fixture.py OUT --legacy-kv-b
 deepseek2_noused_tiny                    both-fail                    make_deepseek2_fixture.py OUT --no-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0 with experts; the MLA engine defaulted it to 6 (#655)
 deepseek2_temp_tiny                      refused                      make_deepseek2_fixture.py OUT --temperature

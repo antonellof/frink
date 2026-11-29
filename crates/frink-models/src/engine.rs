@@ -171,13 +171,21 @@ pub struct MlaEngine {
     pub yarn: Option<crate::mla_yarn::MlaYarn>,
 }
 
-/// MoE routing knobs shared by every MoE layer (DeepSeek-2 / Mistral-4).
+/// MoE routing knobs shared by every MoE layer (DeepSeek-2 / Mistral-4):
+/// the arguments `deepseek2.cpp:649-661` hands `build_moe_ffn`, plus the
+/// two group keys it reads from `hparams` (`llama-graph.cpp:2294-2316`).
 #[derive(Debug, Clone)]
 pub struct MlaMoeRuntime {
     pub n_experts_active: usize,
     pub gating: frink_moe::GatingFunction,
+    /// `expert_weights_norm`, false when the file has no key (#658).
     pub norm_topk_prob: bool,
     pub expert_weights_scale: f32,
+    /// `expert_group_count`, 0 when absent; above 1 the top-k only
+    /// reaches the `n_group_used` best groups.
+    pub n_expert_groups: usize,
+    /// `expert_group_used_count`, 0 when absent.
+    pub n_group_used: usize,
 }
 
 /// One dense layer's FFN: the gate / up / down triple and the
@@ -225,39 +233,32 @@ impl MlaEngine {
         }
     }
 
+    /// `build_moe_ffn` as `deepseek2.cpp:649-661` calls it: the gated
+    /// scores plus `exp_probs_b` rank (`llama-graph.cpp:2276-2280`), the
+    /// group filter masks every group outside the best `n_group_used`
+    /// (`:2294-2316`), and the weights are the unbiased gated scores at
+    /// the chosen ids, renormalised under `expert_weights_norm` and
+    /// scaled. One call to the router the generic decoder's grouped
+    /// arm uses (`frink_moe::route_top_k_grouped_biased`), so the two
+    /// engines cannot disagree about any of those steps (#658).
     fn moe_ffn_forward(&self, ffn: &MlaMoeFfn, x: &[f32]) -> Vec<f32> {
-        use frink_moe::{
-            combine_expert_outputs, route_top_k, route_top_k_sigmoid_with_bias, run_expert,
-            GatingFunction, GluAct,
-        };
+        use frink_moe::{combine_expert_outputs, run_expert, GluAct, SelectionRule};
         let moe = self
             .moe
             .as_ref()
             .expect("MlaLayerFfn::Moe requires MlaEngine.moe");
         let router_logits = ffn.router.apply(x);
-        let decision = match (moe.gating, ffn.exp_probs_bias.as_deref()) {
-            (GatingFunction::Sigmoid, Some(bias)) => route_top_k_sigmoid_with_bias(
-                &router_logits,
-                bias,
-                moe.n_experts_active,
-                moe.norm_topk_prob,
-                moe.expert_weights_scale,
-            ),
-            _ => {
-                let mut d = route_top_k(
-                    &router_logits,
-                    moe.n_experts_active,
-                    moe.gating,
-                    moe.norm_topk_prob,
-                );
-                if (moe.expert_weights_scale - 1.0).abs() > f32::EPSILON {
-                    for w in d.weights.iter_mut() {
-                        *w *= moe.expert_weights_scale;
-                    }
-                }
-                d
-            }
-        };
+        let decision = frink_moe::route_top_k_grouped_biased(
+            &router_logits,
+            ffn.exp_probs_bias.as_deref(),
+            SelectionRule::BiasAfterGating,
+            moe.n_expert_groups,
+            moe.n_group_used,
+            moe.n_experts_active,
+            moe.gating,
+            moe.norm_topk_prob,
+            moe.expert_weights_scale,
+        );
         let routed: Vec<(Vec<f32>, f32)> = decision
             .expert_ids
             .iter()
