@@ -63,6 +63,8 @@ pub mod attn;
 /// The dp4a decode matvecs on the device, the default decode path.
 #[cfg(feature = "cuda")]
 mod dp4a_launch;
+/// The vendor seam: the only module that names the GPU runtime.
+pub mod drv;
 #[cfg(feature = "cuda")]
 mod gen_launch;
 #[cfg(feature = "cuda")]

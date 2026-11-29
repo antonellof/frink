@@ -50,19 +50,6 @@ serde = { workspace = true }
 # cannot drift between them.
 serde_json = { workspace = true }
 
-# `expert_pool::CudaExpertPool` is the CUDA side of the `SlotDevice`
-# seam. It lives here rather than in frink-cuda because frink-core
-# already depends on frink-cuda, so the reverse edge would be a cycle,
-# and because the Metal pool the out-of-core plan calls for belongs
-# beside it. Same pin as frink-cuda's: see that crate's comment for
-# why 0.11.9.
-cudarc = { version = "=0.11.9", optional = true, default-features = false, features = [
-    "std",
-    "driver",
-    "nvrtc",
-    "cuda-11080",
-] }
-
 # `statvfs` for kv_disk's free-space budget. Unix only; elsewhere the
 # probe reports "unknown" and the configured byte budget is the only
 # ceiling.
@@ -81,7 +68,7 @@ argv = ["dep:clap"]
 # Propagates to frink-cuda's own `cuda` feature (real NVRTC-compiled
 # kernel dispatch, dynamic-loaded -- builds fine without a CUDA
 # toolkit/GPU present, see frink-cuda's Cargo.toml comment).
-cuda = ["frink-cuda/cuda", "dep:cudarc"]
+cuda = ["frink-cuda/cuda"]
 # Propagates to frink-metal's `metal` feature (Apple Silicon only;
 # see frink-metal's Cargo.toml). Shares WeightMatrix::apply_gpu with CUDA.
 metal = ["frink-metal/metal"]

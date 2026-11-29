@@ -118,17 +118,17 @@ pub fn time_mul_mm(
 /// it is handed, and both callers check it first.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_mul_mm(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     kind: &MulMmKind,
     weights: &[u8],
-    d_x: &cudarc::driver::CudaSlice<f32>,
+    d_x: &crate::drv::CudaSlice<f32>,
     n_rows: usize,
     n_cols: usize,
     batch: usize,
     row_bytes: usize,
 ) -> Result<
     (
-        cudarc::driver::CudaSlice<f32>,
+        crate::drv::CudaSlice<f32>,
         std::sync::Arc<crate::gpu::ResidentCudaWeights>,
     ),
     CudaError,
@@ -150,7 +150,7 @@ pub(crate) fn enqueue_mul_mm(
 /// f16 body (`tc` or `simt`), on a device with the int8 tensor cores it
 /// needs (`sm_80`); the switch is read once.
 pub(crate) fn mmq_kind(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     kind: &MulMmKind,
 ) -> Option<crate::mmq::kernel::MmqKind> {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -172,23 +172,23 @@ pub(crate) fn mmq_kind(
 /// pick.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_mul_mm_with_body(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     body: MulMmBody,
     kind: &MulMmKind,
     weights: &[u8],
-    d_x: &cudarc::driver::CudaSlice<f32>,
+    d_x: &crate::drv::CudaSlice<f32>,
     n_rows: usize,
     n_cols: usize,
     batch: usize,
     row_bytes: usize,
 ) -> Result<
     (
-        cudarc::driver::CudaSlice<f32>,
+        crate::drv::CudaSlice<f32>,
         std::sync::Arc<crate::gpu::ResidentCudaWeights>,
     ),
     CudaError,
 > {
-    use cudarc::driver::LaunchAsync;
+    use crate::drv::LaunchAsync;
 
     let (module_name, fn_name, src): (&'static str, &'static str, Box<dyn FnOnce() -> String>) =
         match body {
@@ -228,7 +228,7 @@ pub(crate) fn enqueue_mul_mm_with_body(
             (x, y, THREADS)
         }
     };
-    let cfg = cudarc::driver::LaunchConfig {
+    let cfg = crate::drv::LaunchConfig {
         grid_dim: (grid_x as u32, grid_y as u32, 1),
         block_dim: (threads as u32, 1, 1),
         // The tiles are declared `__shared__` inside the kernel, so the
@@ -304,10 +304,10 @@ pub(crate) fn enqueue_mul_mm_with_body(
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_mul_mm_grouped(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     kind: &MulMmKind,
     weights: &[&[u8]],
-    x16: &cudarc::driver::CudaSlice<u16>,
+    x16: &crate::drv::CudaSlice<u16>,
     group_off: &[i32],
     gather: &[i32],
     n_rows: usize,
@@ -315,12 +315,12 @@ pub(crate) fn enqueue_mul_mm_grouped(
     row_bytes: usize,
 ) -> Result<
     (
-        cudarc::driver::CudaSlice<f32>,
+        crate::drv::CudaSlice<f32>,
         Vec<std::sync::Arc<crate::gpu::ResidentCudaWeights>>,
     ),
     CudaError,
 > {
-    use cudarc::driver::DevicePtr;
+    use crate::drv::DevicePtr;
     if MulMmBody::select(dev) != MulMmBody::TensorCore {
         return Err(CudaError::Unsupported(
             "grouped mul_mm: the tensor-core body needs sm_80".to_string(),
@@ -401,17 +401,17 @@ pub(crate) struct GroupedShape<'k> {
 /// entry (or every pair, without one) is a row of `x16`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn enqueue_mul_mm_grouped_dev(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     shape: &GroupedShape<'_>,
-    table: &cudarc::driver::CudaView<'_, u64>,
+    table: &crate::drv::CudaView<'_, u64>,
     n_groups: usize,
-    group_off: &cudarc::driver::CudaSlice<i32>,
-    gather: Option<&cudarc::driver::CudaSlice<i32>>,
-    x16: &cudarc::driver::CudaSlice<u16>,
+    group_off: &crate::drv::CudaSlice<i32>,
+    gather: Option<&crate::drv::CudaSlice<i32>>,
+    x16: &crate::drv::CudaSlice<u16>,
     pairs: usize,
     max_group: usize,
-) -> Result<cudarc::driver::CudaSlice<f32>, CudaError> {
-    use cudarc::driver::{DevicePtr, LaunchAsync};
+) -> Result<crate::drv::CudaSlice<f32>, CudaError> {
+    use crate::drv::{DevicePtr, LaunchAsync};
     let GroupedShape {
         kind,
         n_rows,
@@ -439,7 +439,7 @@ pub(crate) unsafe fn enqueue_mul_mm_grouped_dev(
     // the groups' pairs are `0 .. pairs`.
     let mut d_out = unsafe { crate::gpu::alloc_out(dev, pairs * n_rows, "grouped mul_mm output") }?;
     let (gx, gy) = crate::mul_mm_tc::tc_grid_dims(n_rows, max_group.max(1));
-    let cfg = cudarc::driver::LaunchConfig {
+    let cfg = crate::drv::LaunchConfig {
         grid_dim: (gx as u32, gy as u32, n_groups as u32),
         block_dim: (crate::mul_mm_tc::TTHREADS as u32, 1, 1),
         shared_mem_bytes: 0,
@@ -470,11 +470,11 @@ pub(crate) unsafe fn enqueue_mul_mm_grouped_dev(
 
 /// `x[..n]` as f16 (round to nearest even), on the device.
 pub(crate) fn f32_to_f16(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
-    x: &cudarc::driver::CudaSlice<f32>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
+    x: &crate::drv::CudaSlice<f32>,
     n: usize,
-) -> Result<cudarc::driver::CudaSlice<u16>, CudaError> {
-    use cudarc::driver::LaunchAsync;
+) -> Result<crate::drv::CudaSlice<u16>, CudaError> {
+    use crate::drv::LaunchAsync;
     let (module, name) = crate::mul_mm_tc::F32_TO_F16;
     crate::gpu::ensure_module_loaded(dev, crate::mul_mm_tc::F32_TO_F16_SRC, module, name)?;
     let func = dev
@@ -485,7 +485,7 @@ pub(crate) fn f32_to_f16(
     // GEMM reads it.
     let mut y = unsafe { dev.alloc::<u16>(n) }
         .map_err(|e| CudaError::Launch(format!("f16 activation alloc: {e:?}")))?;
-    let cfg = cudarc::driver::LaunchConfig {
+    let cfg = crate::drv::LaunchConfig {
         grid_dim: ((n as u32).div_ceil(256).max(1), 1, 1),
         block_dim: (256, 1, 1),
         shared_mem_bytes: 0,
@@ -514,7 +514,7 @@ impl MulMmBody {
     /// `FRINK_CUDA_MUL_MM` does not say `simt`; the SIMT body otherwise.
     /// `FRINK_CUDA_MUL_MM=tc` on a device below `sm_80` still answers
     /// SIMT, because a PTX the driver cannot load is not an A/B.
-    pub fn select(dev: &std::sync::Arc<cudarc::driver::CudaDevice>) -> Self {
+    pub fn select(dev: &std::sync::Arc<crate::drv::CudaDevice>) -> Self {
         let forced_simt = std::env::var("FRINK_CUDA_MUL_MM")
             .map(|v| v.eq_ignore_ascii_case("simt"))
             .unwrap_or(false);

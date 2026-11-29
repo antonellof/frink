@@ -45,7 +45,7 @@ use crate::expert_slots::{SlotDevice, SlotGeometry};
 #[cfg(feature = "cuda")]
 use crate::residency::CopyRoute;
 #[cfg(feature = "cuda")]
-use cudarc::driver::{CudaDevice, CudaSlice, DeviceSlice};
+use frink_cuda::drv::{CudaDevice, CudaSlice, DeviceSlice};
 
 /// Borrows two distinct slots of one bank at once: the source shared,
 /// the destination mutable.

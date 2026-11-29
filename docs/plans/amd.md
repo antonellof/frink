@@ -11,6 +11,17 @@ hardware. Phase V moved on under #409: Vulkan serves a decode and
 prefill stack, verified on MoltenVK and lavapipe only. R2, R3 and N
 have not started.
 
+**R2 step 1, the vendor seam.** `frink_cuda::drv` is the only module in
+the workspace that names `cudarc`: it re-exports cudarc's device, slice,
+function and launch types and wraps every raw driver call (attribute
+queries, page-locked host memory, the async download, graph capture and
+replay, the NVRTC compile) in a named function. `frink-cuda`'s other
+modules and `frink-core`'s expert pool go through it, and `frink-core`
+no longer depends on `cudarc`. A test in `drv` fails if any source or
+manifest outside it names the crate. This is `ggml-hip`'s
+`vendors/hip.h` position: step 2 gives the same names over HIP behind a
+`rocm` feature, so the kernels and host code are shared, not copied.
+
 ## Three kinds of AMD silicon, three different answers
 
 | Silicon | Examples | Path | Why |

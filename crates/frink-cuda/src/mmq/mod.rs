@@ -18,8 +18,8 @@ pub mod quantize;
 mod launch {
     use super::kernel::{self, MmqKind};
     use super::quantize;
+    use crate::drv::{CudaDevice, CudaSlice, LaunchAsync, LaunchConfig};
     use crate::gpu::CudaError;
-    use cudarc::driver::{CudaDevice, CudaSlice, LaunchAsync, LaunchConfig};
     use std::sync::Arc;
 
     /// `out[t][r] = w[r] . x[t]` for `batch` rows `x` of `n_cols`: the
@@ -144,7 +144,7 @@ mod launch {
     pub(crate) unsafe fn enqueue_mmq_grouped(
         dev: &Arc<CudaDevice>,
         kind: MmqKind,
-        table: &cudarc::driver::CudaView<'_, u64>,
+        table: &crate::drv::CudaView<'_, u64>,
         n_groups: usize,
         group_off: &CudaSlice<i32>,
         y: &CudaSlice<u8>,

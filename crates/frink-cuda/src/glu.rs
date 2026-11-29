@@ -109,13 +109,13 @@ extern "C" __global__ void gelu_mul_f32(
 /// two FFN input projections; the result feeds straight into the down
 /// projection without ever touching host memory.
 pub(crate) fn glu_mul_device(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     glu: GluCuda,
-    gate: &cudarc::driver::CudaSlice<f32>,
-    up: &cudarc::driver::CudaSlice<f32>,
+    gate: &crate::drv::CudaSlice<f32>,
+    up: &crate::drv::CudaSlice<f32>,
     n: usize,
-) -> Result<cudarc::driver::CudaSlice<f32>, CudaError> {
-    use cudarc::driver::LaunchAsync;
+) -> Result<crate::drv::CudaSlice<f32>, CudaError> {
+    use crate::drv::LaunchAsync;
 
     let (src, module, name) = glu.module();
     ensure_module_loaded(dev, src, module, name)?;
@@ -127,7 +127,7 @@ pub(crate) fn glu_mul_device(
     let mut d_out = unsafe { alloc_out(dev, n, name) }?;
     let block = 256u32;
     let grid = (n as u32).div_ceil(block);
-    let cfg = cudarc::driver::LaunchConfig {
+    let cfg = crate::drv::LaunchConfig {
         grid_dim: (grid.max(1), 1, 1),
         block_dim: (block, 1, 1),
         shared_mem_bytes: 0,

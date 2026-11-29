@@ -1,7 +1,7 @@
 //! CUDA graph capture and replay through the driver API, for a decode
 //! token of the resident stack (`FRINK_CUDA_GRAPH=1`, #537).
 //!
-//! `cudarc` 0.11.9 has no safe graph API, so this wraps the raw
+//! `cudarc` 0.11.9 has no safe graph API, so this goes through the raw driver calls `crate::drv` wraps:
 //! `cuStreamBeginCapture_v2` / `cuStreamEndCapture` /
 //! `cuGraphInstantiateWithFlags` / `cuGraphLaunch` calls. What a decode
 //! token captures, and when, is `crate::prefill::decode_graph`'s; this
@@ -46,9 +46,8 @@
 //! reaches the driver, so a body that would upload a missing weight or
 //! wait for a router's logits fails cleanly and the token runs eagerly.
 
+use crate::drv::{self, CudaDevice, DriverError, RawGraph, RawGraphExec, RawStream};
 use crate::gpu::{shared_device, CudaError};
-use cudarc::driver::sys::{self, lib};
-use cudarc::driver::CudaDevice;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
@@ -88,9 +87,7 @@ pub(crate) fn decode_graphs() -> Result<bool, CudaError> {
 pub(crate) fn device_supports(dev: &Arc<CudaDevice>) -> bool {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OK.get_or_init(|| {
-        let pools = dev
-            .attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED)
-            .unwrap_or(0);
+        let pools = drv::memory_pools_supported(dev).unwrap_or(0);
         crate::gpu::compute_capability_major(dev) >= 7 && pools > 0
     })
 }
@@ -110,16 +107,15 @@ pub(crate) fn capturing() -> bool {
 /// The lock is held for a whole capture, so one runs at a time.
 static CAPTURE_DEVICE: Mutex<Option<Arc<CudaDevice>>> = Mutex::new(None);
 
-fn driver(what: &str, r: sys::CUresult) -> Result<(), CudaError> {
-    r.result()
-        .map_err(|e| CudaError::Launch(format!("{what}: {e:?}")))
+fn driver<T>(what: &str, r: Result<T, DriverError>) -> Result<T, CudaError> {
+    r.map_err(|e| CudaError::Launch(format!("{what}: {e:?}")))
 }
 
 /// One instantiated graph and the graph it came from, destroyed
 /// together.
 pub(crate) struct Graph {
-    graph: sys::CUgraph,
-    exec: sys::CUgraphExec,
+    graph: RawGraph,
+    exec: RawGraphExec,
     /// The shared device, bound before the destroy calls.
     dev: Arc<CudaDevice>,
 }
@@ -136,7 +132,7 @@ unsafe impl Sync for Graph {}
 /// Ends a capture still open when its scope is left, a panic in the body
 /// included, so the capture stream is never left capturing.
 struct Recording<'a> {
-    stream: sys::CUstream,
+    stream: RawStream,
     dev: &'a Arc<CudaDevice>,
     open: bool,
 }
@@ -144,15 +140,13 @@ struct Recording<'a> {
 impl Recording<'_> {
     /// Ends the capture and takes its graph (null if the capture was
     /// invalidated).
-    fn end(&mut self) -> Result<sys::CUgraph, CudaError> {
+    fn end(&mut self) -> Result<RawGraph, CudaError> {
         self.open = false;
         CAPTURING.with(|c| c.set(false));
-        let mut graph: sys::CUgraph = std::ptr::null_mut();
         // SAFETY: `stream` is the capture device's own stream, capturing
-        // since `capture` began it; `graph` is a valid out-pointer.
-        let r = unsafe { lib().cuStreamEndCapture(self.stream, &mut graph) };
-        driver("cuStreamEndCapture", r)?;
-        Ok(graph)
+        // since `capture` began it.
+        let r = unsafe { drv::stream_end_capture(self.stream) };
+        driver("cuStreamEndCapture", r)
     }
 }
 
@@ -167,11 +161,11 @@ impl Drop for Recording<'_> {
     }
 }
 
-fn destroy_graph(graph: sys::CUgraph) {
+fn destroy_graph(graph: RawGraph) {
     if !graph.is_null() {
         // SAFETY: `graph` came from `cuStreamEndCapture` and is
         // destroyed once, here.
-        let _ = unsafe { lib().cuGraphDestroy(graph) };
+        let _ = unsafe { drv::graph_destroy(graph) };
     }
 }
 
@@ -198,19 +192,14 @@ impl Graph {
         crate::gpu::preload_modules(&cap)?;
         cap.bind_to_thread()
             .map_err(|e| CudaError::Launch(format!("capture bind: {e:?}")))?;
-        let stream = *cap.cu_stream();
+        let stream = drv::stream(&cap);
         // Relaxed, as llama.cpp captures (`cudaStreamCaptureModeRelaxed`):
         // other threads keep the shared stream and their own calls, and
         // nothing they do reaches this stream.
         // SAFETY: `stream` is the capture device's non-blocking stream,
         // not capturing (the lock above admits one capture at a time and
         // `Recording` ends every one).
-        let r = unsafe {
-            lib().cuStreamBeginCapture_v2(
-                stream,
-                sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_RELAXED,
-            )
-        };
+        let r = unsafe { drv::stream_begin_capture_relaxed(stream) };
         driver("cuStreamBeginCapture", r)?;
         let mut rec = Recording {
             stream,
@@ -232,14 +221,16 @@ impl Graph {
                 ));
             }
         };
-        let mut exec: sys::CUgraphExec = std::ptr::null_mut();
-        // SAFETY: `graph` is the capture's live graph and `exec` a valid
-        // out-pointer; flags 0 is the default instantiation.
-        let r = unsafe { lib().cuGraphInstantiateWithFlags(&mut exec, graph, 0) };
-        if let Err(e) = driver("cuGraphInstantiateWithFlags", r) {
-            destroy_graph(graph);
-            return Err(e);
-        }
+        // SAFETY: `graph` is the capture's live graph; flags 0 is the
+        // default instantiation.
+        let r = unsafe { drv::graph_instantiate(graph) };
+        let exec = match driver("cuGraphInstantiateWithFlags", r) {
+            Ok(exec) => exec,
+            Err(e) => {
+                destroy_graph(graph);
+                return Err(e);
+            }
+        };
         Ok((
             Graph {
                 graph,
@@ -257,7 +248,7 @@ impl Graph {
             .map_err(|e| CudaError::Launch(format!("graph launch bind: {e:?}")))?;
         // SAFETY: `exec` is this value's live instantiation; the stream
         // is the shared device's, on the same context.
-        let r = unsafe { lib().cuGraphLaunch(self.exec, *dev.cu_stream()) };
+        let r = unsafe { drv::graph_launch(self.exec, drv::stream(dev)) };
         driver("cuGraphLaunch", r)
     }
 }
@@ -269,7 +260,7 @@ impl Drop for Graph {
         // exec still in flight "will not be terminated, but rather freed
         // asynchronously on completion" (`cuGraphExecDestroy`).
         unsafe {
-            let _ = lib().cuGraphExecDestroy(self.exec);
+            let _ = drv::graph_exec_destroy(self.exec);
         }
         destroy_graph(self.graph);
     }

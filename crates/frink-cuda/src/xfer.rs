@@ -3,7 +3,7 @@
 //!
 //! A counter that one call site bypasses reads as a measurement and
 //! is not one, which is the shape of the host-check tool that checked
-//! nothing for a day. So the raw `cudarc` calls (`htod_copy`,
+//! nothing for a day. So the raw device calls (`htod_copy`,
 //! `htod_sync_copy_into`, `dtoh_sync_copy`, `dtod_copy`,
 //! `synchronize`) appear in this file and in tests only, and
 //! `counters::tests::no_transfer_bypasses_the_counted_door` fails if a
@@ -16,8 +16,8 @@
 //! copies, which a graph records, pass.
 
 use crate::counters;
+use crate::drv::{CudaDevice, CudaSlice, DevicePtr, DevicePtrMut, DeviceRepr};
 use crate::gpu::CudaError;
-use cudarc::driver::{CudaDevice, CudaSlice, DevicePtr, DevicePtrMut, DeviceRepr};
 use std::sync::Arc;
 
 fn err(what: &str, e: impl std::fmt::Debug) -> CudaError {
@@ -71,7 +71,7 @@ pub(crate) fn htod_into<T: DeviceRepr + Unpin + Clone>(
     dst: &mut CudaSlice<T>,
 ) -> Result<(), CudaError> {
     host_side(what)?;
-    let len = cudarc::driver::DeviceSlice::len(dst);
+    let len = crate::drv::DeviceSlice::len(dst);
     if len != src.len() {
         return Err(CudaError::Launch(format!(
             "{what}: {} values into a buffer of {len}",
@@ -177,7 +177,7 @@ pub(crate) fn dtoh_staged(
     src: &CudaSlice<f32>,
 ) -> Result<Download, CudaError> {
     host_side(what)?;
-    let len = cudarc::driver::DeviceSlice::len(src);
+    let len = crate::drv::DeviceSlice::len(src);
     let bytes = std::mem::size_of::<f32>() * len;
     let guard = if bytes <= PINNED_MAX_BYTES {
         match PINNED.try_lock() {
@@ -196,18 +196,13 @@ pub(crate) fn dtoh_staged(
     if guard.as_ref().is_none_or(|p| p.cap < len) {
         dev.bind_to_thread().map_err(|e| err(what, e))?;
         if let Some(old) = guard.take() {
-            // SAFETY: `old.ptr` came from `cuMemHostAlloc` below and no
+            // SAFETY: `old.ptr` came from `drv::host_alloc` below and no
             // `Download` borrows it: this thread holds the lock.
-            unsafe { cudarc::driver::sys::lib().cuMemFreeHost(old.ptr.cast()) }
-                .result()
-                .map_err(|e| err(what, e))?;
+            unsafe { crate::drv::host_free(old.ptr.cast()) }.map_err(|e| err(what, e))?;
         }
         let cap = len.next_power_of_two().min(PINNED_MAX_BYTES / 4).max(len);
-        let mut p: *mut std::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `p` is a valid out-pointer and the context is bound.
-        unsafe { cudarc::driver::sys::lib().cuMemHostAlloc(&mut p, cap * 4, 0) }
-            .result()
-            .map_err(|e| err(what, e))?;
+        // SAFETY: the context is bound above.
+        let p = unsafe { crate::drv::host_alloc(cap * 4) }.map_err(|e| err(what, e))?;
         *guard = Some(Pinned { ptr: p.cast(), cap });
     }
     let pinned = guard.as_ref().expect("allocated above");
@@ -218,7 +213,7 @@ pub(crate) fn dtoh_staged(
     let dst = unsafe { std::slice::from_raw_parts_mut(pinned.ptr, len) };
     counters::record_d2h(bytes);
     counters::record_sync();
-    unsafe { cudarc::driver::result::memcpy_dtoh_async(dst, *src.device_ptr(), *dev.cu_stream()) }
+    unsafe { crate::drv::memcpy_dtoh_async(dst, *src.device_ptr(), crate::drv::stream(dev)) }
         .map_err(|e| err(what, e))?;
     dev.synchronize().map_err(|e| err(what, e))?;
     Ok(Download {

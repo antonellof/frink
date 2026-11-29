@@ -6,10 +6,10 @@ use super::{
     device_takes, grid, heads_per_block, simt_requested, variant_for, AttnArgs, Variant,
     STATIC_SMEM_LIMIT, THREADS,
 };
-use crate::gpu::{compute_capability_major, CudaError};
-use cudarc::driver::{
+use crate::drv::{
     CudaDevice, CudaFunction, CudaSlice, DevicePtr, DeviceSlice, LaunchAsync, LaunchConfig,
 };
+use crate::gpu::{compute_capability_major, CudaError};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Which body a batched prefill attention runs.
@@ -50,10 +50,9 @@ pub fn forced_simt() -> bool {
 /// The dynamic shared memory one block may opt in to on the shared
 /// device, asked once. 48 KiB when the driver does not say.
 fn smem_optin(dev: &Arc<CudaDevice>) -> usize {
-    use cudarc::driver::sys::CUdevice_attribute_enum as Dev;
     static OPTIN: OnceLock<usize> = OnceLock::new();
     *OPTIN.get_or_init(|| {
-        dev.attribute(Dev::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)
+        crate::drv::max_shared_memory_per_block_optin(dev)
             .map_or(STATIC_SMEM_LIMIT, |v| v.max(0) as usize)
     })
 }
@@ -62,7 +61,6 @@ fn smem_optin(dev: &Arc<CudaDevice>) -> usize {
 /// opted in to its dynamic shared memory once when that is above what a
 /// launch gets without asking.
 fn function(dev: &Arc<CudaDevice>, v: &'static Variant) -> Result<CudaFunction, CudaError> {
-    use cudarc::driver::sys::CUfunction_attribute_enum as Fun;
     static OPTED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let (module, entry) = v.names;
     crate::gpu::ensure_module_loaded_lazy_for_arch(
@@ -78,16 +76,14 @@ fn function(dev: &Arc<CudaDevice>, v: &'static Variant) -> Result<CudaFunction, 
     if v.smem_bytes() > STATIC_SMEM_LIMIT {
         let mut opted = OPTED.lock().unwrap_or_else(|p| p.into_inner());
         if !opted.contains(&module) {
-            func.set_attribute(
-                Fun::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                v.smem_bytes() as i32,
-            )
-            .map_err(|e| {
-                CudaError::Launch(format!(
-                    "{entry}: opting in to {} shared bytes: {e:?}",
-                    v.smem_bytes()
-                ))
-            })?;
+            crate::drv::set_max_dynamic_shared_bytes(&func, v.smem_bytes() as i32).map_err(
+                |e| {
+                    CudaError::Launch(format!(
+                        "{entry}: opting in to {} shared bytes: {e:?}",
+                        v.smem_bytes()
+                    ))
+                },
+            )?;
             opted.push(module);
         }
     }

@@ -8,10 +8,10 @@
 //! and the matvec kernels are the decode arm that has run on hardware.
 
 use super::MulMmWeights;
+use crate::drv::{CudaDevice, CudaSlice};
 use crate::gpu::{enqueue_matvec_in, CudaError, MatvecInput, MatvecLaunch, ResidentCudaWeights};
 use crate::mul_mm::MulMmKind;
 use crate::mul_mm_launch::enqueue_mul_mm;
-use cudarc::driver::{CudaDevice, CudaSlice};
 use std::sync::Arc;
 
 /// A projection as the stack takes it: the GEMM's view of the bytes,
