@@ -42,7 +42,7 @@
 
 pub mod kernel;
 /// The launch, and the choice between this kernel and the SIMT one.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod launch;
 pub mod twin;
 
@@ -227,11 +227,21 @@ pub fn variant_for(args: &AttnArgs) -> Option<&'static Variant> {
     variant(args.head_dim).filter(|_| heads_ok)
 }
 
-/// Whether a device of compute capability `cc_major`, which lets one
-/// block opt in to `smem_optin` bytes of shared memory, runs `variant`.
-pub fn device_takes(variant: &Variant, cc_major: i32, smem_optin: usize) -> bool {
-    cc_major >= crate::mul_mm_tc::MIN_CC_MAJOR
-        && variant.smem_bytes() <= smem_optin.max(STATIC_SMEM_LIMIT)
+/// Whether a device of `vendor` and compute capability `cc_major`,
+/// which lets one block opt in to `smem_optin` bytes of shared memory,
+/// runs `variant`. Never on AMD: the kernel is NVIDIA's PTX
+/// (`crate::capability::nvidia_only_body_runs`).
+pub fn device_takes(
+    variant: &Variant,
+    vendor: crate::capability::GpuVendor,
+    cc_major: i32,
+    smem_optin: usize,
+) -> bool {
+    crate::capability::nvidia_only_body_runs(
+        vendor,
+        crate::capability::NvidiaOnlyBody::PrefillAttnTensorCore,
+        cc_major,
+    ) && variant.smem_bytes() <= smem_optin.max(STATIC_SMEM_LIMIT)
 }
 
 /// `FRINK_CUDA_PREFILL_ATTN`'s value asks for the SIMT kernel.
@@ -375,14 +385,20 @@ mod tests {
         assert!(variant_for(&args(30, 8, 128)).is_none(), "uneven GQA");
         assert!(variant_for(&args(8, 0, 128)).is_none(), "no KV heads");
         let (d128, d256) = (variant(128).unwrap(), variant(256).unwrap());
+        use crate::capability::GpuVendor::{Amd, Nvidia};
         assert!(
-            !device_takes(d128, 7, 99 * 1024),
+            !device_takes(d128, Nvidia, 7, 99 * 1024),
             "sm_75 has no m16n8k16.f16"
         );
-        assert!(device_takes(d128, 8, 0), "128 needs no opt-in");
-        assert!(!device_takes(d256, 8, 48 * 1024), "256 needs an opt-in");
-        assert!(device_takes(d256, 8, 99 * 1024));
-        assert!(device_takes(d256, 9, 227 * 1024));
+        assert!(device_takes(d128, Nvidia, 8, 0), "128 needs no opt-in");
+        assert!(
+            !device_takes(d256, Nvidia, 8, 48 * 1024),
+            "256 needs an opt-in"
+        );
+        assert!(device_takes(d256, Nvidia, 8, 99 * 1024));
+        assert!(device_takes(d256, Nvidia, 9, 227 * 1024));
+        // gfx1100 reports compute capability 11 through HIP.
+        assert!(!device_takes(d128, Amd, 11, 64 * 1024), "NVIDIA PTX on AMD");
     }
 
     #[test]

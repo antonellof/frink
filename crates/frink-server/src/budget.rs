@@ -362,7 +362,7 @@ pub(crate) fn server_backend() -> frink_models::BudgetBackend {
     use frink_models::BudgetBackend;
     if cfg!(feature = "metal") {
         BudgetBackend::Metal
-    } else if cfg!(feature = "cuda") {
+    } else if cfg!(any(feature = "cuda", feature = "rocm")) {
         BudgetBackend::Cuda
     } else {
         BudgetBackend::Cpu

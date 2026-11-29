@@ -32,7 +32,12 @@ impl PrefillAttnBody {
         match variant_for(args) {
             Some(v)
                 if !forced_simt()
-                    && device_takes(v, compute_capability_major(dev), smem_optin(dev)) =>
+                    && device_takes(
+                        v,
+                        crate::drv::VENDOR,
+                        compute_capability_major(dev),
+                        smem_optin(dev),
+                    ) =>
             {
                 Self::TensorCore
             }
@@ -140,10 +145,11 @@ pub(crate) fn enqueue_prefill_attn_tc_with_group(
         )));
     }
     let (cc, optin) = (compute_capability_major(dev), smem_optin(dev));
-    if !device_takes(v, cc, optin) {
+    if !device_takes(v, crate::drv::VENDOR, cc, optin) {
         return Err(CudaError::Unsupported(format!(
-            "prefill_attn_tc: compute capability {cc} with {optin} bytes of shared memory a \
-             block (the kernel needs sm_80 and {} bytes)",
+            "prefill_attn_tc: {:?} device of compute capability {cc} with {optin} bytes of \
+             shared memory a block (the kernel is NVIDIA PTX and needs sm_80 and {} bytes)",
+            crate::drv::VENDOR,
             v.smem_bytes()
         )));
     }

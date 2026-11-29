@@ -289,7 +289,9 @@ mod tests {
     /// The counter is only a measurement if nothing goes around it.
     /// Every non-test line of this crate that copies across the bus or
     /// waits on the stream must do it through `crate::xfer`; a new
-    /// raw call anywhere else is a step the counts silently miss.
+    /// raw call anywhere else is a step the counts silently miss. The
+    /// vendor seam (`src/drv/`) is where those calls are defined, for
+    /// each vendor, not where they are made, so it is not walked.
     #[test]
     fn no_transfer_bypasses_the_counted_door() {
         const RAW: &[&str] = &[
@@ -300,6 +302,7 @@ mod tests {
             ".synchronize()",
             ".sync_reclaim(",
             "cuMemcpy",
+            "memcpy_dtoh_async(",
             "cuStreamSynchronize",
         ];
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -317,9 +320,10 @@ mod tests {
         walk(&src, &mut files);
         assert!(files.len() > 10, "found the crate's sources: {files:?}");
         let mut offenders = Vec::new();
+        let seam = src.join("drv");
         for f in &files {
             let name = f.file_name().unwrap().to_string_lossy();
-            if name == "xfer.rs" || name == "tests.rs" {
+            if name == "xfer.rs" || name == "tests.rs" || f.starts_with(&seam) {
                 continue;
             }
             let text = std::fs::read_to_string(f).unwrap();

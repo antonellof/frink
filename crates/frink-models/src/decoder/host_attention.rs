@@ -6,7 +6,7 @@ use frink_core::attention::{
 };
 use frink_core::kv_store::KvRows;
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 use super::cuda_gqa_enabled;
 use super::Decoder;
 
@@ -100,7 +100,7 @@ impl Decoder {
         head_dim: usize,
         seq_len: usize,
     ) -> Vec<f32> {
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             // The CUDA kernels read f32 rows; an f16 host store takes the
             // host kernel below rather than being widened per token.

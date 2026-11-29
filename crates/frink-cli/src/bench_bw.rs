@@ -112,8 +112,8 @@ pub fn run_bench_bw(args: BenchBwArgs) -> Result<()> {
             eprintln!("\nno profile written: {why}");
             eprintln!(
                 "{}",
-                if cfg!(feature = "cuda") {
-                    "this is a CUDA build, so the device side should have been \
+                if cfg!(any(feature = "cuda", feature = "rocm")) {
+                    "this is a GPU build, so the device side should have been \
                      measurable: check that a GPU is visible."
                 } else {
                     "the PCIe side needs a CUDA build. Rebuild with \
@@ -228,7 +228,7 @@ fn measure_cpu_stream(bytes: usize, reps: usize) -> f64 {
 ///
 /// `None` without CUDA, which is what stops a half-profile being
 /// written: see the module doc.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 fn measure_pcie_gather(_bytes: usize, _reps: usize) -> Option<f64> {
     // Deliberately not implemented against a device that is not here.
     // frink holds CUDA to a must-compile bar and its hardware tests
@@ -244,7 +244,7 @@ fn measure_pcie_gather(_bytes: usize, _reps: usize) -> Option<f64> {
     None
 }
 
-#[cfg(not(feature = "cuda"))]
+#[cfg(not(any(feature = "cuda", feature = "rocm")))]
 fn measure_pcie_gather(_bytes: usize, _reps: usize) -> Option<f64> {
     None
 }

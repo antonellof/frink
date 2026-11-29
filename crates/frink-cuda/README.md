@@ -8,6 +8,19 @@ is needed to compile; the driver and NVRTC libraries are opened at run
 time. Run the hardware tests only on a machine with a
 GPU.
 
+`--features rocm` builds the same kernels and host code for AMD RDNA
+GPUs over HIP, as llama.cpp's `ggml-hip` builds `ggml-cuda`: the vendor
+seam `src/drv/` is the only module that names a runtime (`cudarc`, or
+`libamdhip64` and `libhiprtc` opened with `dlopen`), and the two
+features are exclusive. `src/rocm/` holds the HIP prelude, the served
+targets and the kernel census.
+
+```bash
+cargo test -p frink-cuda --features rocm                        # host tests
+cargo test -p frink-cuda --features rocm -- --ignored census    # needs libhiprtc and ROCm headers, no GPU
+cargo test -p frink-cuda --features rocm -- --ignored hip_gpu   # needs an RDNA GPU
+```
+
 `mul_mm`, the batched quantized GEMM, is wired into batched prefill:
 `frink-core`'s `weight_matrix.rs` calls
 `mul_mm_launch::launch_mul_mm` when the batch is wide enough. On

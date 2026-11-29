@@ -43,17 +43,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p frink-cuda --features cuda --verbose
 
-  # docs/plans/amd.md, phase R1: every frink-cuda kernel frink would run
-  # on an AMD GPU must compile under ROCm's hiprtc for every served RDNA
-  # target. hiprtc needs no GPU, so this is a real compile on a stock
+  # docs/plans/amd.md, R1 and R2: every frink-cuda kernel frink would
+  # run on an AMD GPU must compile under ROCm's hiprtc for every served
+  # RDNA target, and the HIP seam's ABI constants must match ROCm's
+  # headers. hiprtc needs no GPU, so this is a real compile on a stock
   # runner; a kernel HIP cannot take fails here, not on the first AMD
-  # user. The launch test stays ignored (it needs an AMD GPU).
+  # user. The ROCm build of the whole stack is built and linted here
+  # too. The hardware tests stay ignored (they need an RDNA GPU).
   rocm-hiprtc-census:
-    name: frink-rocm hiprtc census (every kernel x every RDNA target, no GPU)
+    name: ROCm build + hiprtc census (every kernel x every RDNA target, no GPU)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install ROCm hiprtc (6.4)
         run: |
@@ -62,8 +66,12 @@ jobs:
           echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/6.4 noble main" | sudo tee /etc/apt/sources.list.d/rocm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends hip-runtime-amd hip-dev
-      - run: cargo clippy -p frink-rocm --features rocm --all-targets -- -D warnings
-      - run: cargo test -p frink-rocm --features rocm -- --ignored census --nocapture
+      - run: cargo clippy -p frink-cuda --features rocm --all-targets -- -D warnings
+      - run: cargo clippy -p frink-cli -p frink-server --features rocm -- -D warnings
+      - run: cargo clippy -p frink-models --features rocm --all-targets -- -D warnings
+      - run: cargo build -p frink-cli --features rocm
+      - run: cargo test -p frink-cuda --features rocm
+      - run: cargo test -p frink-cuda --features rocm -- --ignored census --nocapture
         env:
           LD_LIBRARY_PATH: /opt/rocm/lib
 

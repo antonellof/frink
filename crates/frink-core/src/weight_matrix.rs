@@ -22,7 +22,11 @@ pub mod hadamard;
 pub mod lora;
 mod repack_cache;
 
-#[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+#[cfg(any(
+    any(feature = "cuda", feature = "rocm"),
+    feature = "metal",
+    feature = "vulkan"
+))]
 use gpu_backend::BackendDispatch;
 use gpu_backend::{with_gpu_backend_caps, with_gpu_backends, BackendCaps, Cuda, Metal};
 pub use lora::{LoraDelta, LoraScale, LoraShapeError, LoraStack};
@@ -484,7 +488,7 @@ pub fn metal_dense_enabled() -> bool {
 /// - `FRINK_CUDA=0|false|off|cpu` — force skip CUDA dense
 /// - `FRINK_CUDA=1|true|on|cuda` — force CUDA attempt
 /// - unset / `auto` — CUDA when a device probe succeeds
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub fn cuda_dense_enabled() -> bool {
     Cuda::dense_enabled()
 }
@@ -1395,7 +1399,7 @@ impl WeightMatrix {
     /// constructor of [`frink_cuda::prefill::MulMmWeights`]: the row
     /// byte count comes from the same `block_bytes_per_row` the matvec
     /// seam is held to, so a kind added there is a kind added here.
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     pub fn cuda_mul_mm_view(&self) -> Option<frink_cuda::prefill::MulMmWeights<'_>> {
         let WeightMatrix::Quantized {
             data,
@@ -1430,7 +1434,7 @@ impl WeightMatrix {
     /// `weights` borrows the mmap / owned storage, never a `to_vec()`
     /// copy: `resident_cuda_weights` keys by pointer and length, and a
     /// per-call clone would re-upload the matrix every token.
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     pub fn cuda_matvec_launch(&self) -> Option<frink_cuda::gpu::MatvecLaunch<'_>> {
         let WeightMatrix::Quantized {
             data,
@@ -1461,7 +1465,7 @@ impl WeightMatrix {
     /// Both now cover every weight kind (#405); the predicate stays
     /// derived so a kind added to `QuantKind` without a GEMM answers
     /// `false` and keeps the per-position path.
-    #[cfg(any(feature = "metal", feature = "cuda"))]
+    #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub fn prefers_gpu_batch(&self) -> bool {
         let WeightMatrix::Quantized { kind, .. } = self.base() else {
             return true;
@@ -1503,7 +1507,7 @@ impl WeightMatrix {
         if let WeightMatrix::Folded { base, fold } = self {
             return base.apply(&fold.transform_input(x));
         }
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             if cuda_dense_enabled() {
                 if let Some(out) = self.apply_gpu(x) {
@@ -1616,7 +1620,11 @@ impl WeightMatrix {
     /// is what this saves.
     pub fn apply_three(a: &Self, b: &Self, c: &Self, x: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         if Self::gpu_dense_active() {
-            #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+            #[cfg(any(
+                any(feature = "cuda", feature = "rocm"),
+                feature = "metal",
+                feature = "vulkan"
+            ))]
             if let Some(mut outs) = Self::apply_gpu_multi(&[a, b, c], x) {
                 let c = outs.pop().unwrap();
                 let b = outs.pop().unwrap();
@@ -1632,7 +1640,11 @@ impl WeightMatrix {
     /// pair (a gated delta-net's `qkv` and `z`, a GLU's gate and up).
     pub fn apply_pair(a: &Self, b: &Self, x: &[f32]) -> (Vec<f32>, Vec<f32>) {
         if Self::gpu_dense_active() {
-            #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+            #[cfg(any(
+                any(feature = "cuda", feature = "rocm"),
+                feature = "metal",
+                feature = "vulkan"
+            ))]
             if let Some(mut outs) = Self::apply_gpu_multi(&[a, b], x) {
                 let b = outs.pop().unwrap();
                 let a = outs.pop().unwrap();
@@ -1649,7 +1661,7 @@ impl WeightMatrix {
         let gpu = metal_dense_enabled();
         #[cfg(not(feature = "metal"))]
         let gpu = false;
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         let gpu = gpu || cuda_dense_enabled();
         #[cfg(feature = "vulkan")]
         let gpu = gpu || {
@@ -2368,7 +2380,7 @@ impl WeightMatrix {
                 return None;
             }
         }
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             if cuda_dense_enabled() && matches!(self, WeightMatrix::Quantized { .. }) {
                 return None;
@@ -2590,7 +2602,7 @@ impl WeightMatrix {
         // the wrong shape for a wide prefill, but it is the GPU rather
         // than 26 idle SMs, and the fallback now records a
         // `GEMM_PREFILL` miss instead of degrading silently.
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             // The batched GEMM first, when the kind has one and the
             // batch is wide enough to pay for it. Below that threshold a
@@ -3389,7 +3401,11 @@ impl WeightMatrix {
     /// upload (`frink_metal::gpu` weight cache); activations still
     /// upload per call. When both `cuda` and `metal` are enabled, CUDA
     /// is tried first and Metal is the fallback.
-    #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        any(feature = "cuda", feature = "rocm"),
+        feature = "metal",
+        feature = "vulkan"
+    ))]
     pub fn apply_gpu(&self, x: &[f32]) -> Option<Vec<f32>> {
         assert_eq!(
             x.len(),
@@ -3500,7 +3516,11 @@ impl WeightMatrix {
     /// projections. Returns `None` if no GPU backend is enabled, any
     /// matrix lacks a GPU kernel, or all fused launches fail — caller
     /// should fall back to sequential [`Self::apply`].
-    #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        any(feature = "cuda", feature = "rocm"),
+        feature = "metal",
+        feature = "vulkan"
+    ))]
     pub fn apply_gpu_multi(mats: &[&WeightMatrix], x: &[f32]) -> Option<Vec<Vec<f32>>> {
         Self::apply_gpu_multi_folded(mats, x, None)
     }
@@ -3524,7 +3544,11 @@ impl WeightMatrix {
     /// `fold` is Metal-only: the rotation kernel is
     /// `frink_metal::hadamard`, and a CUDA or Vulkan caller takes the
     /// host butterfly rather than a rotation nothing there implements.
-    #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        any(feature = "cuda", feature = "rocm"),
+        feature = "metal",
+        feature = "vulkan"
+    ))]
     pub(crate) fn apply_gpu_multi_folded(
         mats: &[&WeightMatrix],
         x: &[f32],
@@ -3583,7 +3607,7 @@ impl WeightMatrix {
         }
 
         // Try CUDA first if enabled.
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         if cuda_dense_enabled() {
             let mut launches = Vec::with_capacity(mats.len());
             for m in mats {
@@ -3672,14 +3696,18 @@ impl WeightMatrix {
     /// [`gpu_backend::gpu_backend_table`] order. Returns `None` if no GPU
     /// path applies — caller falls back to [`Self::apply`] /
     /// multi-matvec.
-    #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        any(feature = "cuda", feature = "rocm"),
+        feature = "metal",
+        feature = "vulkan"
+    ))]
     pub fn apply_gpu_dense_ffn_swiglu(
         gate: &WeightMatrix,
         up: &WeightMatrix,
         down: &WeightMatrix,
         x: &[f32],
     ) -> Option<Vec<f32>> {
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             if cuda_dense_enabled() {
                 if let (Some(g), Some(u), Some(d)) = (
@@ -4116,7 +4144,7 @@ impl WeightMatrix {
     /// fallback. `every_cuda_or_vulkan_matvec_kind_has_a_block_size`
     /// calls it for every claimed kind so that lands as a red test
     /// instead.
-    #[cfg(any(feature = "cuda", feature = "vulkan"))]
+    #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "vulkan"))]
     pub(crate) fn block_bytes_for_kind(kind: QuantKind) -> usize {
         match kind {
             QuantKind::Q8_0 => frink_quant::Q8_0_BLOCK_BYTES,
@@ -4238,7 +4266,7 @@ pub(crate) mod tests {
     /// not exist; under-claiming leaves a kernel nothing calls. The
     /// dispatch seam only `debug_assert!`s the agreement at the moment
     /// a matmul happens to run, which in release is no check at all.
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     #[test]
     fn every_cuda_matvec_kind_has_a_launcher() {
         use super::gpu_backend::cuda_matvec_launch;
@@ -4260,7 +4288,7 @@ pub(crate) mod tests {
     /// deliberately not checked -- it claims IQ4_XS, asks
     /// `frink_metal::gpu::matvec_launch_meta` for its block size, and
     /// never touches this function.
-    #[cfg(any(feature = "cuda", feature = "vulkan"))]
+    #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "vulkan"))]
     #[test]
     fn every_cuda_or_vulkan_matvec_kind_has_a_block_size() {
         use super::gpu_backend::{BackendCaps, Cuda, Vulkan};
@@ -4302,7 +4330,7 @@ pub(crate) mod tests {
     ///
     /// Gated like its neighbour: `block_bytes_for_kind` itself only
     /// exists when a backend that calls it is compiled in.
-    #[cfg(any(feature = "cuda", feature = "vulkan"))]
+    #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "vulkan"))]
     #[test]
     fn the_two_block_size_functions_agree_for_every_gpu_kind() {
         use super::gpu_backend::{BackendCaps, Cuda, Vulkan};
@@ -4890,7 +4918,10 @@ pub(crate) mod tests {
         // `int_dot_batch_matches_dequant_dot_reference`, and is still far
         // inside a mis-pack, which decorrelates the two outputs entirely.
         let mixed = cpu_int_dot_for(IntDotShape::Matvec) != cpu_int_dot_for(IntDotShape::BatchGemm);
-        let bound = if cfg!(any(feature = "metal", feature = "cuda")) {
+        let bound = if cfg!(any(
+            feature = "metal",
+            any(feature = "cuda", feature = "rocm")
+        )) {
             5e-3
         } else if mixed {
             6e-2
@@ -5352,7 +5383,11 @@ pub(crate) mod tests {
         assert!(out.is_empty());
     }
 
-    #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        any(feature = "cuda", feature = "rocm"),
+        feature = "metal",
+        feature = "vulkan"
+    ))]
     mod gpu_dispatch {
         use super::*;
 
@@ -5423,9 +5458,9 @@ pub(crate) mod tests {
             // The CPU dots what the device's matvec reads: on CUDA its
             // q8_1 rounding under the dp4a default, by the switch the
             // launch reads (`frink_cuda::matvec_kinds::dp4a::matvec_reads`).
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             let reads = frink_cuda::matvec_kinds::dp4a::matvec_reads("q8_0_matvec", 2, &x);
-            #[cfg(not(feature = "cuda"))]
+            #[cfg(not(any(feature = "cuda", feature = "rocm")))]
             let reads = x.clone();
             let cpu = matrix.apply_cpu(&reads);
             let gpu = matrix

@@ -243,7 +243,7 @@ fn metal_matvec_launch(kind: QuantKind) -> Option<MetalMatvecLaunchFn> {
 /// [`Cuda::matvec_kernel`] for EVERY kind, without a GPU. It was inline
 /// in `launch_matvec` and therefore had no guard at all — the hole that
 /// cost Metal a Q5_0 decode path.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub(crate) fn cuda_matvec_launch(kind: QuantKind) -> Option<CudaMatvecLaunchFn> {
     match kind {
         QuantKind::Q8_0 => Some(frink_cuda::gpu::launch_q8_0_matvec),
@@ -541,7 +541,12 @@ impl BackendCaps for Vulkan {
 ///
 /// Compiled when a backend needs it, and under `test` so the grammar
 /// stays checked on the CPU-only builds that run `cargo test`.
-#[cfg(any(feature = "metal", feature = "cuda", feature = "vulkan", test))]
+#[cfg(any(
+    feature = "metal",
+    any(feature = "cuda", feature = "rocm"),
+    feature = "vulkan",
+    test
+))]
 fn env_or_probe(value: Option<&str>, on_alias: &str, probe: impl FnOnce() -> bool) -> bool {
     match value {
         Some("0") | Some("false") | Some("off") | Some("cpu") => false,
@@ -560,7 +565,7 @@ type MetalMatvecLaunchFn =
 
 /// A `frink_cuda::gpu::launch_*_matvec` function pointer's signature
 /// (all five real kernels share it exactly).
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 type CudaMatvecLaunchFn =
     fn(&[u8], &[f32], usize, usize, usize) -> Result<Vec<f32>, frink_cuda::gpu::CudaError>;
 
@@ -641,7 +646,7 @@ impl BackendDispatch for Metal {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 impl BackendDispatch for Cuda {
     const MATVEC_FALLBACK: &'static str = "trying next backend / CPU";
 
@@ -993,7 +998,11 @@ impl crate::weight_matrix::WeightMatrix {
 /// it has one kernel; a native backend must win over a translation
 /// layer wrapping it.
 ///
-/// Each row is `(enum variant, feature / registry name, seam type)`.
+/// Each row is `(enum variant, feature / registry name, second feature,
+/// seam type)`. The second feature also compiles the backend: `rocm`
+/// builds the CUDA row, because ROCm is `frink-cuda`'s stack compiled
+/// for HIP (as ggml-hip is ggml-cuda), and the kernel registry reports
+/// it as `cuda`; for the others it repeats the first.
 /// The three are the same string in three grammars, and that is exactly
 /// why they are written once: the cargo feature, the
 /// [`crate::kernel_registry::Backend`] variant and the type were three
@@ -1009,9 +1018,9 @@ macro_rules! gpu_backend_table {
     ($mac:path $(, $extra:tt)*) => {
         $mac! {
             [$($extra),*]
-            (Cuda, "cuda", Cuda),
-            (Metal, "metal", Metal),
-            (Vulkan, "vulkan", Vulkan),
+            (Cuda, "cuda", "rocm", Cuda),
+            (Metal, "metal", "metal", Metal),
+            (Vulkan, "vulkan", "vulkan", Vulkan),
         }
     };
 }
@@ -1041,9 +1050,9 @@ pub(crate) use with_gpu_backends;
 /// built from the table's own name column, so a backend cannot be in
 /// the list under one feature and gated on another.
 macro_rules! gpu_backend_dispatch_rows {
-    ([$mac:ident] $(($variant:ident, $feature:literal, $ty:ident)),* $(,)?) => {
+    ([$mac:ident] $(($variant:ident, $feature:literal, $also:literal, $ty:ident)),* $(,)?) => {
         $(
-            #[cfg(feature = $feature)]
+            #[cfg(any(feature = $feature, feature = $also))]
             $mac!($crate::weight_matrix::gpu_backend::$ty);
         )*
     };
@@ -1074,7 +1083,7 @@ pub(crate) use with_gpu_backend_caps;
 
 /// [`with_gpu_backend_caps`]'s row expander.
 macro_rules! gpu_backend_caps_rows {
-    ([$mac:ident] $(($variant:ident, $feature:literal, $ty:ident)),* $(,)?) => {
+    ([$mac:ident] $(($variant:ident, $feature:literal, $also:literal, $ty:ident)),* $(,)?) => {
         $(
             $mac!($crate::weight_matrix::gpu_backend::$ty);
         )*

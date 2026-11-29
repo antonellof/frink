@@ -167,7 +167,7 @@ pub struct KvCache {
     /// authority, reset by a clone, and used only while it holds
     /// exactly this cache's rows (checked by row count AND by the
     /// newest K row, so a truncate grown back by a host path is caught).
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     pub cuda_attn: Option<frink_cuda::prefill::CudaKvMirror>,
     /// This sequence's KV on the Vulkan device, for the decode stack
     /// (`crate::vulkan_kv`). The same contract as `cuda_attn`: a mirror,
@@ -267,7 +267,7 @@ impl Clone for KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
@@ -385,7 +385,7 @@ impl KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
@@ -420,7 +420,7 @@ impl KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
@@ -491,7 +491,7 @@ impl KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,

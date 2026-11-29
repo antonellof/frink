@@ -58,6 +58,7 @@ byteorder = { workspace = true }
 [features]
 default = []
 cuda = ["frink-moe/cuda", "frink-cuda/cuda"]
+rocm = ["frink-moe/rocm", "frink-cuda/rocm"]
 # The Hugging Face downloader. Optional because it drags a TLS stack in,
 # and a consumer that only loads a local GGUF should not pay for it.
 hub = ["dep:ureq"]

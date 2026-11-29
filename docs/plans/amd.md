@@ -4,15 +4,16 @@ What this page is: the plan for running frink on AMD hardware, the
 research it rests on, and what each phase can and cannot be verified
 with. Dated 2026-11-07. Tracked as #494.
 
-**Status, 2026-11-29.** R1 landed: `frink-rocm` compiles every
-`frink-cuda` kernel for every RDNA target through `hiprtc`, held by
-CI's `rocm-hiprtc-census` job (no GPU); its launch test has not run on
-hardware. Phase V met #409's bar: Vulkan serves a decode and prefill
-stack, token-identical to the CPU under `frink verify` on Q8_0 and
-Q4_K_M, verified on MoltenVK and lavapipe only; the rest is #651.
-R2, R3 and N have not started.
+**Status, 2026-11-29.** R1 landed (the census) and R2 is compiled but
+has not run on an AMD GPU. `--features rocm` builds `frink-cuda`'s whole
+stack over HIP; CI's `rocm-hiprtc-census` job builds and lints it,
+compiles every kernel for every RDNA target and checks the seam's HIP
+ABI constants against ROCm 6.4's headers (no GPU). Phase V met #409's
+bar: Vulkan serves a decode and prefill stack, token-identical to the
+CPU under `frink verify` on Q8_0 and Q4_K_M, verified on MoltenVK and
+lavapipe only; the rest is #651. R3 and N have not started.
 
-**R2 step 1, the vendor seam.** `frink_cuda::drv` is the only module in
+**R2, step 1: the vendor seam (#653).** `frink_cuda::drv` is the only module in
 the workspace that names `cudarc`: it re-exports cudarc's device, slice,
 function and launch types and wraps every raw driver call (attribute
 queries, page-locked host memory, the async download, graph capture and
@@ -22,6 +23,52 @@ no longer depends on `cudarc`. A test in `drv` fails if any source or
 manifest outside it names the crate. This is `ggml-hip`'s
 `vendors/hip.h` position: step 2 gives the same names over HIP behind a
 `rocm` feature, so the kernels and host code are shared, not copied.
+
+**R2, step 2: HIP behind the seam.** What landed:
+
+- `frink-cuda`'s `rocm` feature (plumbed as `rocm` through `frink-core`,
+  `frink-moe`, `frink-models`, `frink-server`, `frink-cli` and
+  `frink-inference`, as `cuda` is). `cuda` and `rocm` together is a
+  `compile_error!`: one vendor a binary, as llama.cpp builds.
+- `drv/hip/`: cudarc's shape over a `dlopen`ed `libamdhip64` (device,
+  stream, module table, slices freed on the stream with
+  `hipFreeAsync` where the device has the stream-ordered allocator,
+  views, a tuple launch through `hipModuleLaunchKernel`) and `libhiprtc`
+  with the prelude. The R1 beachhead crate is folded in (`src/rocm/`:
+  prelude, targets, census) and deleted.
+- Kernel selection names the vendor:
+  `capability::nvidia_only_body_runs` never selects the f16 tensor-core
+  GEMM, the tensor-core prefill attention or the int8 GEMM (`mmq`) on
+  AMD, whatever compute capability HIP reports (gfx1100 reports 11).
+  The generic `mul_mm`, the SIMT prefill attention and the dp4a
+  kernels' portable integer path serve there.
+- CDNA (wave64) and any `gfx` not in `targets.rs` are refused when the
+  device opens, by name; so is a device whose reported wavefront is not
+  the table's.
+- Graph replay does not map yet: `FRINK_CUDA_GRAPH=1` on a `rocm` build
+  is refused by name.
+- `-dev rocm` and `-ngl` select it. `--list-devices` prints each visible
+  AMD GPU as `ROCm<i>` with its `gfx` and verdict, llama.cpp's
+  `GGML_CUDA_NAME` naming; `HIP_VISIBLE_DEVICES` is the runtime's, as in
+  llama.cpp. `/health` reports a `rocm` capability. `FRINK_CUDA` is the
+  switch, because it is the CUDA backend's code.
+
+Hardware commands still to run, on an RDNA GPU with ROCm 6.x:
+
+```bash
+cargo test -p frink-cuda --features rocm -- --ignored hip_gpu --nocapture
+FRINK_TEST_SMOLLM2_GGUF=/path/SmolLM2-135M-Instruct-Q8_0.gguf \
+  cargo test -p frink-models --features rocm --test rocm_dense_decode -- --ignored --nocapture
+cargo build --release -p frink-cli --features rocm
+./target/release/frink --list-devices
+./target/release/frink -m model.gguf -p "Hi" -n 64 --temp 0 --no-cnv -dev rocm -ngl 99
+./target/release/frink verify -m model.gguf --backend rocm --prompt-tokens 300
+FRINK_CUDA=1 ./target/release/frink parity -m model.gguf \
+    --dumper target/llama_logits --dumper target/llama_logits_scratch
+```
+
+What is left for R2: those runs; then a WMMA (RDNA3+) body for the
+prefill GEMM against llama.cpp's, and graph replay over `hipGraph`.
 
 ## Three kinds of AMD silicon, three different answers
 
@@ -61,16 +108,17 @@ GGUF, and frink's parity guarantee would not cover a single token.
 
 | Phase | Deliverable | Verified by | Hardware needed |
 |---|---|---|---|
-| R1 | `frink-rocm`: HIP prelude, served-target table, `hiprtc` compile of **every** `frink-cuda` kernel for every RDNA target, `dlopen`ed HIP runtime, a Q8_0 matvec launch against its scalar twin | A CI job compiles the whole census in a ROCm container (no GPU); the launch test is `#[ignore]`d | none for the census; an RDNA GPU for the launch |
-| R2 | ROCm as a `frink-core` backend: the kernel matrix column, dense decode through the shared dispatch | Kernel-matrix tests; `frink parity` on hardware | RDNA GPU (rental: AMD Developer Cloud, or a Radeon host) |
+| R1 | `frink-rocm` (folded into `frink-cuda` in R2): HIP prelude, served-target table, `hiprtc` compile of **every** `frink-cuda` kernel for every RDNA target, `dlopen`ed HIP runtime, a Q8_0 matvec launch against its scalar twin | A CI job compiles the whole census in a ROCm container (no GPU); the launch test is `#[ignore]`d | none for the census; an RDNA GPU for the launch |
+| R2 | ROCm as a backend: `frink-cuda`'s stack over HIP behind the vendor seam, dense decode and prefill through the shared dispatch (the kernel matrix's `cuda` column serves both builds) | CI: the `rocm` build, the census and the ABI check; `frink parity` and the ignored hardware tests on hardware | RDNA GPU (rental: AMD Developer Cloud, or a Radeon host) |
 | R3 | CDNA: each 32-lane assumption made width-aware, the matrix column for gfx942 | The census for gfx942; hardware tests on an MI300 | MI300 |
 | V | Vulkan backend (#409, then #651), the path for every AMD GPU without ROCm | MoltenVK here; RADV in CI | any Vulkan driver |
 | N | NPU spike: detect `amdxdna`, an IRON quantized GEMV, loaded via XRT from Rust, against its scalar twin | A written GO/NO-GO, as the Vulkan beachhead had | an XDNA2 laptop |
 
-The tensor-core `mul_mm` body (`mma.sync`, `ldmatrix`) is NVIDIA-only
-and is never compiled for AMD; the generic `mul_mm` serves prefill there
-until a WMMA (RDNA3+) or MFMA (CDNA) body is written against
-llama.cpp's.
+The tensor-core `mul_mm` body (`mma.sync`, `ldmatrix`), the tensor-core
+prefill attention and the int8 GEMM are NVIDIA-only and are never
+selected on AMD (`capability::nvidia_only_body_runs`, tested); the
+generic `mul_mm` serves prefill there until a WMMA (RDNA3+) or MFMA
+(CDNA) body is written against llama.cpp's.
 
 Agents do not rent hardware (CLAUDE.md), so every phase lands with its
 hardware tests ignored and the exact commands to run them listed, as

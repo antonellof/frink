@@ -500,7 +500,7 @@ pub const BUILT_WITH_METAL: bool = cfg!(feature = "metal");
 
 /// Whether this build of the server has the CUDA kernels compiled in.
 /// See [`BUILT_WITH_METAL`].
-pub const BUILT_WITH_CUDA: bool = cfg!(feature = "cuda");
+pub const BUILT_WITH_CUDA: bool = cfg!(any(feature = "cuda", feature = "rocm"));
 
 /// `argv` as clap should see it: llama.cpp's single-dash names
 /// rewritten from the command's own spellings ([`frink_core::argv`]),

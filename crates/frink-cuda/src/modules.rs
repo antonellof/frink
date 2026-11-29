@@ -20,7 +20,7 @@ use crate::gpu::CudaError;
 #[derive(Default)]
 struct ModuleCache {
     /// Each module's PTX and its one entry point.
-    ptx: std::collections::HashMap<&'static str, (crate::drv::Ptx, &'static str)>,
+    ptx: std::collections::HashMap<&'static str, (crate::drv::Compiled, &'static str)>,
     /// `(device object, module)` pairs already loaded.
     loaded: std::collections::HashSet<(usize, &'static str)>,
 }
@@ -73,7 +73,7 @@ pub(crate) fn ensure_module_loaded_lazy_for_arch(
     let ptx = match cache.ptx.get(module_name) {
         Some((ptx, _)) => ptx.clone(),
         None => {
-            let ptx = crate::drv::compile(src(), arch).map_err(CudaError::KernelCompile)?;
+            let ptx = crate::drv::compile(dev, src(), arch).map_err(CudaError::KernelCompile)?;
             cache.ptx.insert(module_name, (ptx.clone(), fn_name));
             ptx
         }
@@ -94,7 +94,7 @@ pub(crate) fn preload_modules(
     let mut guard = MODULES.lock().unwrap();
     let cache = guard.get_or_insert_with(ModuleCache::default);
     let d = device_key(dev);
-    let missing: Vec<(&'static str, crate::drv::Ptx, &'static str)> = cache
+    let missing: Vec<(&'static str, crate::drv::Compiled, &'static str)> = cache
         .ptx
         .iter()
         .filter(|(m, _)| !cache.loaded.contains(&(d, **m)))

@@ -12,7 +12,8 @@ pub use cudarc::driver::{
     CudaDevice, CudaFunction, CudaSlice, CudaView, CudaViewMut, DevicePtr, DevicePtrMut,
     DeviceRepr, DeviceSlice, DriverError, LaunchAsync, LaunchConfig,
 };
-pub use cudarc::nvrtc::Ptx;
+/// A compiled module: NVRTC's PTX.
+pub use cudarc::nvrtc::Ptx as Compiled;
 
 /// A device address as a kernel argument takes it (`CUdeviceptr`).
 pub type RawDevicePtr = sys::CUdeviceptr;
@@ -41,8 +42,14 @@ pub fn mem_get_info() -> Result<(usize, usize), DriverError> {
 }
 
 /// Compiles `src` with NVRTC for `arch` (`None`: NVRTC's default
-/// target). The error is the compiler's, formatted.
-pub fn compile(src: String, arch: Option<&'static str>) -> Result<Ptx, String> {
+/// target). The error is the compiler's, formatted. NVRTC compiles for a
+/// target, not a device, so `_dev` is unused here (HIP's compile reads
+/// the device's `gfx`).
+pub fn compile(
+    _dev: &CudaDevice,
+    src: String,
+    arch: Option<&'static str>,
+) -> Result<Compiled, String> {
     let opts = cudarc::nvrtc::CompileOptions {
         arch,
         ..Default::default()
@@ -191,4 +198,11 @@ pub unsafe fn graph_launch(exec: RawGraphExec, stream: RawStream) -> Result<(), 
 pub unsafe fn graph_exec_destroy(exec: RawGraphExec) -> Result<(), DriverError> {
     // SAFETY: the caller's contract.
     unsafe { lib().cuGraphExecDestroy(exec) }.result()
+}
+
+/// The first device's architecture name, which `--list-devices` and
+/// `/health` print beside its name on AMD. CUDA's rows name the
+/// device only, as they always have.
+pub fn first_device_arch() -> Option<String> {
+    None
 }

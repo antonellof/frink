@@ -7,15 +7,36 @@
 //! one body of kernels and host code serves both vendors and a vendor
 //! is chosen per binary (#494, `docs/plans/amd.md`).
 //!
-//! Under `cuda`, [`cuda`] re-exports `cudarc`'s types as they are and
+//! Under `cuda`, `cuda.rs` re-exports `cudarc`'s types as they are and
 //! wraps each raw `sys` call the crate makes in a named function, so no
 //! caller touches `sys`. Nothing else in the workspace may name
 //! `cudarc`; the test below fails if anything does.
+//!
+//! Under `rocm`, `hip/` gives the same names over a `dlopen`ed
+//! `libamdhip64` and `libhiprtc`. One vendor per binary, as llama.cpp
+//! builds one: asking for both is a compile error, not a silent choice.
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", feature = "rocm"))]
+compile_error!(
+    "frink-cuda: the `cuda` and `rocm` features are exclusive; a binary drives one GPU vendor \
+     (llama.cpp builds ggml-cuda for CUDA or for HIP, never both)"
+);
+
+#[cfg(all(feature = "cuda", not(feature = "rocm")))]
 mod cuda;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "rocm")))]
 pub use cuda::*;
+/// The vendor this binary drives.
+#[cfg(all(feature = "cuda", not(feature = "rocm")))]
+pub const VENDOR: crate::capability::GpuVendor = crate::capability::GpuVendor::Nvidia;
+
+#[cfg(all(feature = "rocm", not(feature = "cuda")))]
+pub mod hip;
+#[cfg(all(feature = "rocm", not(feature = "cuda")))]
+pub use hip::*;
+/// The vendor this binary drives.
+#[cfg(all(feature = "rocm", not(feature = "cuda")))]
+pub const VENDOR: crate::capability::GpuVendor = crate::capability::GpuVendor::Amd;
 
 #[cfg(test)]
 mod tests {

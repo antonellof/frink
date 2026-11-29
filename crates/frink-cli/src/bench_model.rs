@@ -521,10 +521,11 @@ pub fn active_backend() -> &'static str {
             return "Metal";
         }
     }
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     {
+        // `CUDA`, or `ROCm` on an AMD build of the same stack.
         if frink_core::weight_matrix::cuda_dense_enabled() {
-            return "CUDA";
+            return frink_cuda::drv::VENDOR.backend_name();
         }
     }
     "CPU"
@@ -534,7 +535,7 @@ pub fn active_backend() -> &'static str {
 pub fn active_budget_backend() -> frink_models::BudgetBackend {
     match active_backend() {
         "Metal" => frink_models::BudgetBackend::Metal,
-        "CUDA" => frink_models::BudgetBackend::Cuda,
+        "CUDA" | "ROCm" => frink_models::BudgetBackend::Cuda,
         _ => frink_models::BudgetBackend::Cpu,
     }
 }

@@ -134,6 +134,7 @@ impl Detection {
                     cpu_capability(),
                     timed_out_capability(capability::METAL),
                     timed_out_capability(capability::CUDA),
+                    timed_out_capability(capability::ROCM),
                 ],
             },
             // Still inside the budget: the only honest answer is the
@@ -166,7 +167,12 @@ fn cpu_capability() -> Capability {
 
 /// Synchronous device enumeration. Called once, off the reactor.
 pub fn probe_backends() -> Vec<Capability> {
-    vec![cpu_capability(), metal_capability(), cuda_capability()]
+    vec![
+        cpu_capability(),
+        metal_capability(),
+        cuda_capability(),
+        rocm_capability(),
+    ]
 }
 
 #[cfg(feature = "metal")]
@@ -233,7 +239,9 @@ fn cuda_capability() -> Capability {
 #[cfg(not(feature = "cuda"))]
 fn cuda_capability() -> Capability {
     let profile = frink_cuda::HardwareProfile::detect();
-    let detail = if profile.cuda_available {
+    // On a `rocm` build the profile describes the AMD GPU, which says
+    // nothing about an NVIDIA one.
+    let detail = if profile.cuda_available && !cfg!(feature = "rocm") {
         let name = profile
             .cuda_device_name
             .unwrap_or_else(|| "unknown device".to_string());
@@ -245,6 +253,41 @@ fn cuda_capability() -> Capability {
         "This binary was built without --features cuda.".to_string()
     };
     Capability::unavailable(capability::CUDA, reason::CUDA_NOT_BUILT, detail)
+}
+
+/// The AMD GPU a `rocm` build drives, named with its `gfx` target.
+#[cfg(feature = "rocm")]
+fn rocm_capability() -> Capability {
+    let profile = frink_cuda::HardwareProfile::detect();
+    if !profile.cuda_available {
+        return Capability::unavailable(
+            capability::ROCM,
+            reason::ROCM_UNAVAILABLE,
+            "This build has ROCm kernels but no served AMD GPU was found (RDNA2-4; \
+             HIP_VISIBLE_DEVICES chooses among the visible ones).",
+        );
+    }
+    Capability::available(capability::ROCM, rocm_detail(&profile))
+}
+
+/// What `/health` says about the AMD GPU it found: name and `gfx`.
+#[cfg(feature = "rocm")]
+fn rocm_detail(profile: &frink_cuda::HardwareProfile) -> String {
+    let name = profile
+        .cuda_device_name
+        .as_deref()
+        .unwrap_or("unknown device");
+    let arch = profile.gpu_arch.as_deref().unwrap_or("unknown gfx");
+    format!("ROCm kernels on {name} ({arch}).")
+}
+
+#[cfg(not(feature = "rocm"))]
+fn rocm_capability() -> Capability {
+    Capability::unavailable(
+        capability::ROCM,
+        reason::ROCM_NOT_BUILT,
+        "This binary was built without --features rocm.",
+    )
 }
 
 #[cfg(test)]
@@ -317,15 +360,34 @@ mod tests {
         let caps = probe_backends();
         let metal = caps.iter().find(|c| c.id == capability::METAL).unwrap();
         let cuda = caps.iter().find(|c| c.id == capability::CUDA).unwrap();
+        let rocm = caps.iter().find(|c| c.id == capability::ROCM).unwrap();
         #[cfg(not(feature = "metal"))]
         assert_eq!(metal.reason, reason::METAL_NOT_BUILT);
         #[cfg(not(feature = "cuda"))]
         assert_eq!(cuda.reason, reason::CUDA_NOT_BUILT);
+        #[cfg(not(feature = "rocm"))]
+        assert_eq!(rocm.reason, reason::ROCM_NOT_BUILT);
         #[cfg(feature = "metal")]
         assert_ne!(metal.reason, reason::METAL_NOT_BUILT);
         #[cfg(feature = "cuda")]
         assert_ne!(cuda.reason, reason::CUDA_NOT_BUILT);
-        let _ = (metal, cuda);
+        #[cfg(feature = "rocm")]
+        assert_ne!(rocm.reason, reason::ROCM_NOT_BUILT);
+        let _ = (metal, cuda, rocm);
+    }
+
+    /// An AMD GPU is named with its `gfx` target, which is what decides
+    /// whether frink serves it.
+    #[cfg(feature = "rocm")]
+    #[test]
+    fn the_amd_gpu_is_named_with_its_gfx_target() {
+        let mut p = frink_cuda::HardwareProfile::detect();
+        p.cuda_device_name = Some("AMD Radeon RX 7900 XTX".into());
+        p.gpu_arch = Some("gfx1100".into());
+        assert_eq!(
+            rocm_detail(&p),
+            "ROCm kernels on AMD Radeon RX 7900 XTX (gfx1100)."
+        );
     }
 
     #[tokio::test]
