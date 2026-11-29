@@ -138,7 +138,11 @@ fn the_dp4a_matvec_is_within_the_q8_1_rounding_of_the_f32_one() {
         let input = MatvecInput::new(&d_x);
         let (d_q, _wq) = enqueue_dp4a(&dev, kind, &launch, &input).expect("dp4a");
         let ck = coalesced_kind(kind.base_fn).expect("a coalesced kernel");
-        let wpr = wpr_for(rows, n_blocks, 32 / ck.lanes(MatvecWidth::Wide));
+        let wpr = wpr_for(
+            rows,
+            n_blocks,
+            crate::warp::WARP_SIZE / ck.lanes(MatvecWidth::Wide),
+        );
         let (d_f, _wf) =
             crate::matvec_launch::enqueue_matvec_at(&dev, &launch, &d_x, MatvecWidth::Wide, wpr)
                 .expect("f32");
@@ -273,8 +277,9 @@ fn the_switch_routes_the_dp4a_kinds_through_one_quantized_input() {
         } else {
             let width = MatvecWidth::from_env();
             let ck = coalesced_kind(kind.base_fn).expect("a coalesced kernel");
-            let wpr = matvec_wpr_override()
-                .unwrap_or_else(|| wpr_for(rows, n_blocks, 32 / ck.lanes(width)));
+            let wpr = matvec_wpr_override().unwrap_or_else(|| {
+                wpr_for(rows, n_blocks, crate::warp::WARP_SIZE / ck.lanes(width))
+            });
             crate::matvec_launch::enqueue_matvec_at(&dev, &launch, &d_x, width, wpr).expect("f32")
         };
         let (a, b) = (

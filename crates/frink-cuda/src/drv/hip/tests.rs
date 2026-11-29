@@ -1,6 +1,6 @@
-//! The HIP seam on hardware. Every test here needs an RDNA GPU and is
-//! `#[ignore]`d until it has run on one (docs/plans/amd.md lists the
-//! commands).
+//! The HIP seam on hardware. Every test here needs an RDNA or CDNA GPU
+//! and is `#[ignore]`d until it has run on one (docs/plans/amd.md
+//! lists the commands).
 
 use super::slice::bounds;
 use super::*;
@@ -12,9 +12,9 @@ use super::*;
 /// shared memory, so it assumes no warp width. Shapes cover a
 /// non-4-byte-aligned row stride and several blocks a row.
 #[test]
-#[ignore = "needs an RDNA GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored hip_gpu"]
+#[ignore = "needs an RDNA or CDNA GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored hip_gpu"]
 fn hip_gpu_q8_0_matvec_matches_the_scalar_twin() {
-    let dev = CudaDevice::new(0).expect("a served (RDNA) AMD GPU");
+    let dev = CudaDevice::new(0).expect("a served (RDNA or CDNA) AMD GPU");
     eprintln!("device: {} ({})", dev.name().unwrap(), dev.gcn_arch());
     let kind = crate::matvec_kinds::KINDS
         .iter()
@@ -76,7 +76,7 @@ fn hip_gpu_q8_0_matvec_matches_the_scalar_twin() {
 
 /// Lists the AMD GPUs the runtime sees and whether each is served.
 #[test]
-#[ignore = "needs an RDNA GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored hip_gpu --nocapture"]
+#[ignore = "needs an RDNA or CDNA GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored hip_gpu --nocapture"]
 fn hip_gpu_devices_are_listed_with_their_verdict() {
     let devices = api::devices().expect("libamdhip64");
     assert!(!devices.is_empty(), "no AMD GPU visible");

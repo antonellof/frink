@@ -17,7 +17,9 @@
 /// `n_rows = batch * n_heads`, a whole-vector one with `n = n_heads *
 /// head_dim`, which is how the loader's length rule reads them
 /// (`frink_models::capability::QkNormStyle`).
-pub const RMSNORM_ROWS_KERNEL_SRC: &str = r#"
+pub const RMSNORM_ROWS_KERNEL_SRC: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 // One block per row, any multiple of 32 threads up to 1024: each warp
 // reduces its sum of squares by shuffles, warp 0 reduces the warps'
 // sums, and the block scales its row. Two barriers, where the old tree
@@ -31,28 +33,26 @@ extern "C" __global__ void rmsnorm_rows_f32(
     int n,
     float eps
 ) {
-    __shared__ float partial[32];
+    __shared__ float partial[1024 / FRINK_WARP_SIZE];
     const int row = blockIdx.x;
     if (row >= n_rows) return;
     const float* xr = x + (size_t)row * n;
     float* orow = out + (size_t)row * n;
     const int tid = threadIdx.x;
     const int tg = blockDim.x;
-    const int lane = tid & 31;
-    const int warp = tid >> 5;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
     float acc = 0.0f;
     for (int i = tid; i < n; i += tg) {
         const float v = xr[i];
         acc += v * v;
     }
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, off);
+    acc = frink_warp_sum(acc);
     if (lane == 0) partial[warp] = acc;
     __syncthreads();
     if (warp == 0) {
-        float total = lane < (tg >> 5) ? partial[lane] : 0.0f;
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1) total += __shfl_xor_sync(0xffffffffu, total, off);
+        float total = lane < (int)(blockDim.x / FRINK_WARP_SIZE) ? partial[lane] : 0.0f;
+        total = frink_warp_sum(total);
         if (lane == 0) partial[0] = total;
     }
     __syncthreads();
@@ -61,7 +61,8 @@ extern "C" __global__ void rmsnorm_rows_f32(
         orow[i] = xr[i] * inv_rms * w[i];
     }
 }
-"#;
+"#
+);
 
 /// `x[r][i] += bias[i]` for every row: the QKV biases (Qwen2) that
 /// `Decoder::apply_qkv_bias_and_clamp` adds on the host. Elementwise
@@ -167,7 +168,9 @@ extern "C" __global__ void add_bias_tab_rows_f32(
 ///
 /// A tie goes to the lower expert id. `n_experts <= 256`, `k <= 16`;
 /// the launch refuses more.
-pub const MOE_TOPK_KERNEL_SRC: &str = r#"
+pub const MOE_TOPK_KERNEL_SRC: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 #define FX_TOPK_PER_LANE 8
 #define FX_TOPK_MAX_K 16
 
@@ -186,25 +189,24 @@ extern "C" __global__ void moe_topk_f32(
 ) {
     const int t = blockIdx.x;
     const int lane = threadIdx.x;
-    const unsigned FULL = 0xffffffffu;
     const float* lg = logits + (size_t)t * n_experts;
     float v[FX_TOPK_PER_LANE];
 #pragma unroll
     for (int j = 0; j < FX_TOPK_PER_LANE; j++) {
-        const int e = lane + 32 * j;
+        const int e = lane + FRINK_WARP_SIZE * j;
         v[j] = e < n_experts ? lg[e] + (bias != nullptr ? bias[e] : 0.0f) : -frink_inf_tk();
     }
     // The softmax over every expert (modes 0 and 1).
     float mx = -frink_inf_tk();
 #pragma unroll
     for (int j = 0; j < FX_TOPK_PER_LANE; j++) mx = fmaxf(mx, v[j]);
-    for (int off = 16; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_xor_sync(FULL, mx, off));
+    mx = frink_warp_max(mx);
     float sum = 0.0f;
 #pragma unroll
     for (int j = 0; j < FX_TOPK_PER_LANE; j++) {
-        if (lane + 32 * j < n_experts) sum += expf(v[j] - mx);
+        if (lane + FRINK_WARP_SIZE * j < n_experts) sum += expf(v[j] - mx);
     }
-    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(FULL, sum, off);
+    sum = frink_warp_sum(sum);
 
     float cv[FX_TOPK_MAX_K];
     int ci[FX_TOPK_MAX_K];
@@ -213,15 +215,15 @@ extern "C" __global__ void moe_topk_f32(
         int bi = 0x7fffffff;
 #pragma unroll
         for (int j = 0; j < FX_TOPK_PER_LANE; j++) {
-            const int e = lane + 32 * j;
+            const int e = lane + FRINK_WARP_SIZE * j;
             if (e < n_experts && (v[j] > bv || (v[j] == bv && e < bi))) {
                 bv = v[j];
                 bi = e;
             }
         }
-        for (int off = 16; off > 0; off >>= 1) {
-            const float ov = __shfl_xor_sync(FULL, bv, off);
-            const int oi = __shfl_xor_sync(FULL, bi, off);
+        for (int off = FRINK_WARP_SIZE / 2; off > 0; off >>= 1) {
+            const float ov = frink_shfl_xor(bv, off);
+            const int oi = frink_shfl_xor(bi, off);
             if (ov > bv || (ov == bv && oi < bi)) {
                 bv = ov;
                 bi = oi;
@@ -231,7 +233,7 @@ extern "C" __global__ void moe_topk_f32(
         ci[s] = bi;
 #pragma unroll
         for (int j = 0; j < FX_TOPK_PER_LANE; j++) {
-            if (lane + 32 * j == bi) v[j] = -frink_inf_tk();
+            if (lane + FRINK_WARP_SIZE * j == bi) v[j] = -frink_inf_tk();
         }
     }
     if (lane != 0) return;
@@ -258,7 +260,8 @@ extern "C" __global__ void moe_topk_f32(
         for (int s = 0; s < k; s++) w[s] = w[s] / ts;
     }
 }
-"#;
+"#
+);
 
 /// A routed prefill batch's pairs grouped by expert on the device:
 /// `moe_count_i32` counts each expert's pairs, `moe_offsets_i32` turns
@@ -353,7 +356,9 @@ extern "C" __global__ void moe_combine_rows_f32(
 /// `out[r] = w[r] . x` for an f32 matrix, one warp per row: an MoE
 /// router, which a GGUF keeps in f32 (`llama-quantize` leaves
 /// `ffn_gate_inp` alone).
-pub const ROUTER_F32_KERNEL_SRC: &str = r#"
+pub const ROUTER_F32_KERNEL_SRC: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 extern "C" __global__ void router_f32_matvec(
     const float* w,
     const float* x_rows,
@@ -364,17 +369,17 @@ extern "C" __global__ void router_f32_matvec(
     // Token blockIdx.y of the batch: its input row and its logits.
     const float* x = x_rows + (size_t)blockIdx.y * cols;
     float* out = out_rows + (size_t)blockIdx.y * rows;
-    const int warp = (int)((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
-    const int lane = threadIdx.x & 31;
+    const int warp = (int)((blockIdx.x * blockDim.x + threadIdx.x) / FRINK_WARP_SIZE);
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
     if (warp >= rows) return;
     const float* wr = w + (size_t)warp * cols;
     float acc = 0.0f;
-    for (int i = lane; i < cols; i += 32) acc += wr[i] * x[i];
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, off);
+    for (int i = lane; i < cols; i += FRINK_WARP_SIZE) acc += wr[i] * x[i];
+    acc = frink_warp_sum(acc);
     if (lane == 0) out[warp] = acc;
 }
-"#;
+"#
+);
 
 /// RoPE over a `[n_rows, n_heads, head_dim]` batch, one thread per
 /// (row, head, band). The CUDA spelling of `Decoder::apply_rope_head_
@@ -460,7 +465,9 @@ extern "C" __global__ void rope_rows_f32(
 /// most 256 (two `float4` per lane); the first version of this kernel,
 /// one warp per block and scalar loads, measured 2.5 ms per
 /// Llama-3.2-3B layer at pp512 on an RTX 3090, a sixth of the step.
-pub const CAUSAL_GQA_PREFILL_KERNEL_SRC: &str = r#"
+pub const CAUSAL_GQA_PREFILL_KERNEL_SRC: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 __device__ __forceinline__ float frink_inf_pf() {
     return __int_as_float(0x7f800000);
 }
@@ -506,15 +513,15 @@ extern "C" __global__ void causal_gqa_prefill_f32(
     const int n_kv_heads = heads >> 16;
     const int rpw = tile & 0xff;
     const int bc = tile >> 8;
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
     const int h = blockIdx.y;
     const int rows_per_block = FX_ATTN_WARPS * rpw;
     const int r0 = blockIdx.x * rows_per_block;
     const int group_size = n_heads / max(n_kv_heads, 1);
     const int kv_h = h / max(group_size, 1);
     const int d4 = head_dim >> 2;
-    const int n_slices = (d4 + 31) >> 5;   // float4s per lane, 1 or 2
+    const int n_slices = (d4 + FRINK_WARP_SIZE - 1) / FRINK_WARP_SIZE;   // float4s per lane, 1 or 2
     const int ks = head_dim + 4;           // padded K row, in floats
 
     float* q_s = fx_smem;
@@ -550,7 +557,6 @@ extern "C" __global__ void causal_gqa_prefill_f32(
     int t_lo = 0;
     if (window > 0 && seq_first > window) t_lo = seq_first - window;
     const int t_hi = start_pos + r_last + 1;
-    const unsigned mask = 0xffffffffu;
 
     for (int t0 = t_lo; t0 < t_hi; t0 += bc) {
         const int n_t = min(bc, t_hi - t0);
@@ -590,16 +596,14 @@ extern "C" __global__ void causal_gqa_prefill_f32(
                 if (softcap > 0.f) score = softcap * tanhf(score / softcap);
             }
             float tmax = score;
-#pragma unroll
-            for (int off = 16; off > 0; off >>= 1) tmax = fmaxf(tmax, __shfl_xor_sync(mask, tmax, off));
+            tmax = frink_warp_max(tmax);
             if (tmax == -frink_inf_pf()) continue;   // no key of this tile is the row's
 
             const float m2 = fmaxf(m[i], tmax);
             const float alpha = (m[i] == -frink_inf_pf()) ? 0.f : expf(m[i] - m2);
             const float p = (score == -frink_inf_pf()) ? 0.f : expf(score - m2);
             float psum = p;
-#pragma unroll
-            for (int off = 16; off > 0; off >>= 1) psum += __shfl_xor_sync(mask, psum, off);
+            psum = frink_warp_sum(psum);
             l[i] = l[i] * alpha + psum;
             m[i] = m2;
 #pragma unroll
@@ -608,12 +612,14 @@ extern "C" __global__ void causal_gqa_prefill_f32(
                 acc[i][s].z *= alpha; acc[i][s].w *= alpha;
             }
             // Key j's probability from lane j, every lane taking part:
-            // the shuffle is outside the lanes' channel condition.
+            // the shuffle is outside the lanes' channel condition, and
+            // reads lane j of this logical warp (on a wave64 GPU, not
+            // the wavefront's lane j).
             for (int j = 0; j < n_t; j++) {
-                const float pj = __shfl_sync(mask, p, j);
+                const float pj = frink_shfl(p, j);
 #pragma unroll
                 for (int s = 0; s < 2; s++) {
-                    const int c = lane + 32 * s;
+                    const int c = lane + FRINK_WARP_SIZE * s;
                     if (s < n_slices && c < d4) {
                         const float4 vv = ((const float4*)(v_s + j * head_dim))[c];
                         acc[i][s].x += pj * vv.x; acc[i][s].y += pj * vv.y;
@@ -644,7 +650,7 @@ extern "C" __global__ void causal_gqa_prefill_f32(
         float4* out_h = (float4*)(out + ((size_t)r * n_heads + h) * head_dim);
 #pragma unroll
         for (int s = 0; s < 2; s++) {
-            const int c = lane + 32 * s;
+            const int c = lane + FRINK_WARP_SIZE * s;
             if (s < n_slices && c < d4) {
                 const float4 a4 = acc[i][s];
                 out_h[c] = make_float4(a4.x * ai * inv, a4.y * ai * inv,
@@ -653,7 +659,8 @@ extern "C" __global__ void causal_gqa_prefill_f32(
         }
     }
 }
-"#;
+"#
+);
 
 /// One decode token's K and V rows into its KV mirror at the row the
 /// device word `pos` names: the append a decode token captured into a

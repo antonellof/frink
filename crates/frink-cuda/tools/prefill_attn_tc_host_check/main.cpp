@@ -43,18 +43,11 @@ template <typename F>
 static void run_grid(unsigned grid_x, unsigned grid_y, unsigned threads, F body) {
     blockDim = {threads, 1, 1};
     gridDim = {grid_x, grid_y, 1};
-    const unsigned warps = (threads + 31) / 32;
     for (unsigned by = 0; by < grid_y; by++) {
         for (unsigned bx = 0; bx < grid_x; bx++) {
             Barrier bar(threads);
             g_bar = &bar;
-            std::vector<std::unique_ptr<Barrier>> wb;
-            std::vector<Barrier*> wbp;
-            for (unsigned i = 0; i < warps; i++) {
-                wb.emplace_back(new Barrier(32));
-                wbp.push_back(wb.back().get());
-            }
-            g_warp_bar = wbp.data();
+            ShimWarps warps_of_block(threads);
             std::vector<std::thread> ts;
             for (unsigned t = 0; t < threads; t++) {
                 ts.emplace_back([&, t]() {
