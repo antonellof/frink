@@ -17,9 +17,9 @@ use super::{
     run_expert, DeviceRouting, ExpertBiasCuda, ExpertProjCuda, Held, ProjWeights, RouteFn,
     RouterCuda,
 };
+use crate::drv::{CudaDevice, CudaSlice, CudaViewMut};
 use crate::gpu::{glu_mul_device, shared_device, CudaError, GluCuda, MatvecInput};
 use crate::xfer;
-use cudarc::driver::{CudaDevice, CudaSlice, CudaViewMut};
 use std::sync::Arc;
 
 /// A routed layer's FFN over `normed2` (`batch` rows): the summed,
@@ -223,7 +223,7 @@ fn run_routed_batch(
         let mut ptrs = Vec::with_capacity(experts.len());
         for e in &experts {
             let w = crate::gpu::resident_cuda_weights(dev, which.of(e).gemm.data)?;
-            ptrs.push(*cudarc::driver::DevicePtr::device_ptr(&w.slice));
+            ptrs.push(*crate::drv::DevicePtr::device_ptr(&w.slice));
             held.weights.push(w);
         }
         let shape = crate::mul_mm_launch::GroupedShape {
@@ -332,7 +332,7 @@ fn bias_tables(
             .flatten()
             .map(|b| {
                 let v = held.vector(dev, [b.gate, b.up, b.down][which])?;
-                Ok(*cudarc::driver::DevicePtr::device_ptr(&v.slice))
+                Ok(*crate::drv::DevicePtr::device_ptr(&v.slice))
             })
             .collect::<Result<Vec<u64>, CudaError>>()?;
         xfer::htod(dev, "routed bias table", &ptrs)

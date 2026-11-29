@@ -46,11 +46,11 @@ pub mod proj;
 mod shapes;
 mod stage;
 
+use crate::drv::{CudaDevice, CudaSlice};
 pub use crate::gpu::GluCuda;
 use crate::gpu::{shared_device, CudaError};
 use crate::mul_mm::{validate_shape, MulMmKind};
 use crate::xfer;
-use cudarc::driver::{CudaDevice, CudaSlice};
 pub use decode_graph::GraphUse;
 // The tests reach the enqueues through `super::*`, as before the move.
 #[cfg(test)]

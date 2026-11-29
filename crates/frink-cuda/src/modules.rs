@@ -20,19 +20,19 @@ use crate::gpu::CudaError;
 #[derive(Default)]
 struct ModuleCache {
     /// Each module's PTX and its one entry point.
-    ptx: std::collections::HashMap<&'static str, (cudarc::nvrtc::Ptx, &'static str)>,
+    ptx: std::collections::HashMap<&'static str, (crate::drv::Ptx, &'static str)>,
     /// `(device object, module)` pairs already loaded.
     loaded: std::collections::HashSet<(usize, &'static str)>,
 }
 
 static MODULES: std::sync::Mutex<Option<ModuleCache>> = std::sync::Mutex::new(None);
 
-fn device_key(dev: &std::sync::Arc<cudarc::driver::CudaDevice>) -> usize {
+fn device_key(dev: &std::sync::Arc<crate::drv::CudaDevice>) -> usize {
     std::sync::Arc::as_ptr(dev) as usize
 }
 
 pub(crate) fn ensure_module_loaded(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     kernel_src: &str,
     module_name: &'static str,
     fn_name: &'static str,
@@ -45,7 +45,7 @@ pub(crate) fn ensure_module_loaded(
 /// bodies). `src` is called only on a cache miss, so a per-token launch
 /// does not re-format a translation unit it will not compile.
 pub(crate) fn ensure_module_loaded_lazy(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     module_name: &'static str,
     fn_name: &'static str,
     src: impl FnOnce() -> String,
@@ -58,7 +58,7 @@ pub(crate) fn ensure_module_loaded_lazy(
 /// `compute_80`); `None` is NVRTC's default target, which every other
 /// kernel here compiles for.
 pub(crate) fn ensure_module_loaded_lazy_for_arch(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     module_name: &'static str,
     fn_name: &'static str,
     arch: Option<&'static str>,
@@ -73,12 +73,7 @@ pub(crate) fn ensure_module_loaded_lazy_for_arch(
     let ptx = match cache.ptx.get(module_name) {
         Some((ptx, _)) => ptx.clone(),
         None => {
-            let opts = cudarc::nvrtc::CompileOptions {
-                arch,
-                ..Default::default()
-            };
-            let ptx = cudarc::nvrtc::compile_ptx_with_opts(src(), opts)
-                .map_err(|e| CudaError::KernelCompile(format!("{e:?}")))?;
+            let ptx = crate::drv::compile(src(), arch).map_err(CudaError::KernelCompile)?;
             cache.ptx.insert(module_name, (ptx.clone(), fn_name));
             ptx
         }
@@ -94,12 +89,12 @@ pub(crate) fn ensure_module_loaded_lazy_for_arch(
 /// capture, so the warm token's kernels are all there and none is
 /// loaded inside the capture.
 pub(crate) fn preload_modules(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
 ) -> Result<(), CudaError> {
     let mut guard = MODULES.lock().unwrap();
     let cache = guard.get_or_insert_with(ModuleCache::default);
     let d = device_key(dev);
-    let missing: Vec<(&'static str, cudarc::nvrtc::Ptx, &'static str)> = cache
+    let missing: Vec<(&'static str, crate::drv::Ptx, &'static str)> = cache
         .ptx
         .iter()
         .filter(|(m, _)| !cache.loaded.contains(&(d, **m)))

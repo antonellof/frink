@@ -11,8 +11,8 @@
 //! both element types, over two maps, so the identity check below is
 //! the same check for a 12 KB norm as for a 50 MB projection.
 
+use crate::drv::{CudaDevice, CudaSlice, DeviceRepr};
 use crate::gpu::CudaError;
-use cudarc::driver::{CudaDevice, CudaSlice, DeviceRepr};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

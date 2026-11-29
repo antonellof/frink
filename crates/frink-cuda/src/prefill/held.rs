@@ -2,8 +2,8 @@
 //! two ways a layer adds to it.
 
 use super::ProjWeights;
+use crate::drv::{CudaDevice, CudaSlice};
 use crate::gpu::{resident_cuda_f32, CudaError, MatvecInput};
-use cudarc::driver::{CudaDevice, CudaSlice};
 use std::sync::Arc;
 
 /// Every resident buffer a launch reads, held until the stack's one

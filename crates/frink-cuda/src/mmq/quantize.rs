@@ -136,8 +136,8 @@ pub fn geometry(k: usize, ncols_pad: usize) -> ((u32, u32, u32), (u32, u32, u32)
 #[cfg(feature = "cuda")]
 mod launch {
     use super::*;
+    use crate::drv::{CudaDevice, CudaSlice, DevicePtr, LaunchAsync, LaunchConfig};
     use crate::gpu::CudaError;
-    use cudarc::driver::{CudaDevice, CudaSlice, DevicePtr, LaunchAsync, LaunchConfig};
     use std::sync::Arc;
 
     /// Quantizes `ncols` rows of `k` f32 (row `gather[c]` for column `c`

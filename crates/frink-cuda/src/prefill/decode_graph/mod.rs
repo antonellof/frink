@@ -66,10 +66,10 @@ use super::{
     enqueue_body, finish, run_eager, BodyInput, CudaKvMirror, PrefillDenseLayerCuda, PrefillParams,
     PrefillStackOut, RouteFn, StackFfn, StackInput, StackKv,
 };
+use crate::drv::{CudaDevice, CudaSlice, DevicePtr};
 use crate::gpu::CudaError;
 use crate::graph::Graph;
 use crate::xfer;
-use cudarc::driver::{CudaDevice, CudaSlice, DevicePtr};
 use std::sync::Arc;
 
 /// How a token of the stack ran.
@@ -331,7 +331,7 @@ fn capture<'e>(
     route: Option<&mut RouteFn<'_, 'e>>,
     key: Vec<u64>,
 ) -> Result<Box<DecodeGraph>, CudaError> {
-    let alloc = |e: cudarc::driver::DriverError| {
+    let alloc = |e: crate::drv::DriverError| {
         CudaError::Launch(format!("decode graph buffers alloc: {e:?}"))
     };
     let mut bufs = StepBuffers {

@@ -99,7 +99,7 @@ pub(crate) fn matvec_launch_plan(
             // The same grid at both widths: `wpr` warps per row. Width
             // changes what a warp does inside its row, not which row
             // it owns, so the A/B varies exactly one thing.
-            cfg: cudarc::driver::LaunchConfig {
+            cfg: crate::drv::LaunchConfig {
                 grid_dim: (rows.div_ceil(COALESCED_WARPS_PER_BLOCK / wpr) as u32, 1, 1),
                 block_dim: ((COALESCED_WARPS_PER_BLOCK * 32) as u32, 1, 1),
                 shared_mem_bytes: 0,
@@ -109,7 +109,7 @@ pub(crate) fn matvec_launch_plan(
             source: PlanSource::Static(kernel_src),
             module: module_name,
             entry: fn_name,
-            cfg: cudarc::driver::LaunchConfig {
+            cfg: crate::drv::LaunchConfig {
                 grid_dim: (rows as u32, 1, 1),
                 block_dim: (256, 1, 1),
                 shared_mem_bytes: 256 * std::mem::size_of::<f32>() as u32,
@@ -124,7 +124,7 @@ pub(crate) struct MatvecPlan {
     source: PlanSource,
     pub(crate) module: &'static str,
     pub(crate) entry: &'static str,
-    pub(crate) cfg: cudarc::driver::LaunchConfig,
+    pub(crate) cfg: crate::drv::LaunchConfig,
 }
 
 /// A block-per-row kernel is a literal; a coalesced one is generated
@@ -161,12 +161,12 @@ impl MatvecPlan {
 /// `d_x` here, for this launch alone; a caller with several matvecs on
 /// one vector calls [`enqueue_matvec_in`] with one [`MatvecInput`].
 pub(crate) fn enqueue_matvec(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     launch: &MatvecLaunch<'_>,
-    d_x: &cudarc::driver::CudaSlice<f32>,
+    d_x: &crate::drv::CudaSlice<f32>,
 ) -> Result<
     (
-        cudarc::driver::CudaSlice<f32>,
+        crate::drv::CudaSlice<f32>,
         std::sync::Arc<ResidentCudaWeights>,
     ),
     CudaError,
@@ -178,12 +178,12 @@ pub(crate) fn enqueue_matvec(
 /// kernel when [`dp4a_route`] says so (the input's q8_1 copy made by
 /// the first matvec that needs it), the f32 kernels otherwise.
 pub(crate) fn enqueue_matvec_in(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     launch: &MatvecLaunch<'_>,
     input: &MatvecInput<'_>,
 ) -> Result<
     (
-        cudarc::driver::CudaSlice<f32>,
+        crate::drv::CudaSlice<f32>,
         std::sync::Arc<ResidentCudaWeights>,
     ),
     CudaError,
@@ -233,18 +233,18 @@ pub fn time_matvec(launch: &MatvecLaunch<'_>, x: &[f32], iters: usize) -> Result
 /// coalesced one (`every_dp4a_kind_has_a_coalesced_kernel`), so the
 /// gate is the same whichever kernels the switch picks.
 pub(crate) fn enqueue_matvec_multi(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     launches: &[MatvecLaunch<'_>],
     input: &MatvecInput<'_>,
     x_stride: usize,
 ) -> Result<
     (
-        cudarc::driver::CudaSlice<f32>,
+        crate::drv::CudaSlice<f32>,
         Vec<std::sync::Arc<ResidentCudaWeights>>,
     ),
     CudaError,
 > {
-    use cudarc::driver::DevicePtr;
+    use crate::drv::DevicePtr;
     let Some(first) = launches.first() else {
         return Err(CudaError::Unsupported(
             "matvec multi: no experts".to_string(),
@@ -314,14 +314,14 @@ impl MultiShape {
 /// the stream has run the launch; `input` covers `(k - 1) * x_stride +
 /// shape.n_blocks_per_row` blocks of activations.
 pub(crate) unsafe fn enqueue_matvec_multi_table(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     shape: &MultiShape,
-    table: &cudarc::driver::CudaView<'_, u64>,
+    table: &crate::drv::CudaView<'_, u64>,
     k: usize,
     input: &MatvecInput<'_>,
     x_stride: usize,
-) -> Result<cudarc::driver::CudaSlice<f32>, CudaError> {
-    use cudarc::driver::{DeviceSlice, LaunchAsync};
+) -> Result<crate::drv::CudaSlice<f32>, CudaError> {
+    use crate::drv::{DeviceSlice, LaunchAsync};
     if let Some(dk) = dp4a_route(
         shape.fn_name,
         shape.n_blocks_per_row,
@@ -362,7 +362,7 @@ pub(crate) unsafe fn enqueue_matvec_multi_table(
     // SAFETY: as for `enqueue_matvec_at`, per expert: each `blockIdx.y`
     // slot writes every one of its `rows` outputs.
     let mut d_out = unsafe { alloc_out(dev, k * shape.rows, "matvec multi output") }?;
-    let cfg = cudarc::driver::LaunchConfig {
+    let cfg = crate::drv::LaunchConfig {
         grid_dim: (
             shape.rows.div_ceil(COALESCED_WARPS_PER_BLOCK / wpr) as u32,
             k as u32,
@@ -398,19 +398,19 @@ pub(crate) unsafe fn enqueue_matvec_multi_table(
 /// hardware test can hold every geometry against the twins whatever
 /// the environment says.
 pub(crate) fn enqueue_matvec_at(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     launch: &MatvecLaunch<'_>,
-    d_x: &cudarc::driver::CudaSlice<f32>,
+    d_x: &crate::drv::CudaSlice<f32>,
     width: MatvecWidth,
     wpr: usize,
 ) -> Result<
     (
-        cudarc::driver::CudaSlice<f32>,
+        crate::drv::CudaSlice<f32>,
         std::sync::Arc<ResidentCudaWeights>,
     ),
     CudaError,
 > {
-    use cudarc::driver::LaunchAsync;
+    use crate::drv::LaunchAsync;
 
     let plan = matvec_launch_plan(
         launch.fn_name,
@@ -465,10 +465,10 @@ pub(crate) fn enqueue_matvec_at(
 /// writes every one of its `n` elements before anything reads one, and
 /// says why in its own `SAFETY` comment.
 pub(crate) unsafe fn alloc_out(
-    dev: &std::sync::Arc<cudarc::driver::CudaDevice>,
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
     n: usize,
     what: &str,
-) -> Result<cudarc::driver::CudaSlice<f32>, CudaError> {
+) -> Result<crate::drv::CudaSlice<f32>, CudaError> {
     // SAFETY: forwarded to the caller, per the contract above.
     unsafe { dev.alloc::<f32>(n) }.map_err(|e| CudaError::Launch(format!("{what} alloc: {e:?}")))
 }

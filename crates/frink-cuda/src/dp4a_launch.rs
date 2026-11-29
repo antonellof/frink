@@ -6,6 +6,7 @@
 //! [`crate::matvec_launch`] decides per launch whether a matvec runs
 //! here ([`dp4a_route`]) or on the f32 kernels; nothing else does.
 
+use crate::drv::{CudaDevice, CudaFunction, CudaSlice, CudaView, LaunchAsync, LaunchConfig};
 use crate::gpu::{
     alloc_out, ensure_module_loaded_lazy_for_arch, resident_cuda_weights, CudaError, MatvecLaunch,
     MultiShape, ResidentCudaWeights,
@@ -15,7 +16,6 @@ use crate::matvec_kinds::dp4a::{
     nvrtc_arch, quantize_source, Dp4aGeometry, Dp4aKind, Q8_1_BLOCK_BYTES, Q8_1_BLOCK_ELEMS,
     QUANTIZE_ENTRY, QUANTIZE_MODULE, QUANTIZE_THREADS,
 };
-use cudarc::driver::{CudaDevice, CudaFunction, CudaSlice, CudaView, LaunchAsync, LaunchConfig};
 use std::cell::OnceCell;
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ impl<'x> MatvecInput<'x> {
 
     /// Floats in the activation.
     pub(crate) fn len(&self) -> usize {
-        cudarc::driver::DeviceSlice::len(self.x)
+        crate::drv::DeviceSlice::len(self.x)
     }
 
     /// The q8_1 copy of the whole vector, quantized on the first call.
@@ -73,11 +73,7 @@ impl<'x> MatvecInput<'x> {
 fn compute_capability(dev: &Arc<CudaDevice>) -> (i32, i32) {
     static CC: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
     *CC.get_or_init(|| {
-        let minor = dev
-            .attribute(
-                cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
-            )
-            .unwrap_or(0);
+        let minor = crate::drv::compute_capability_minor(dev).unwrap_or(0);
         (crate::gpu::compute_capability_major(dev), minor)
     })
 }
@@ -118,7 +114,7 @@ pub(crate) fn enqueue_quantize_q8_1(
     dev: &Arc<CudaDevice>,
     x: &CudaSlice<f32>,
 ) -> Result<CudaSlice<u8>, CudaError> {
-    let n = cudarc::driver::DeviceSlice::len(x);
+    let n = crate::drv::DeviceSlice::len(x);
     if n == 0 || !n.is_multiple_of(Q8_1_BLOCK_ELEMS) || i32::try_from(n).is_err() {
         return Err(CudaError::Unsupported(format!(
             "q8_1 quantizer: {n} values is not a whole number of 32-value blocks"
@@ -202,7 +198,7 @@ pub(crate) fn enqueue_dp4a_at(
     g: Dp4aGeometry,
 ) -> Result<(CudaSlice<f32>, Arc<ResidentCudaWeights>), CudaError> {
     let shape = MultiShape::of(launch);
-    check_shape(kind, &shape, cudarc::driver::DeviceSlice::len(y), 0, 1)?;
+    check_shape(kind, &shape, crate::drv::DeviceSlice::len(y), 0, 1)?;
     if launch.weights.len() != shape.rows * shape.row_bytes {
         return Err(CudaError::Unsupported(format!(
             "{}: {} weight bytes for {} rows of {}",
@@ -262,20 +258,14 @@ pub(crate) unsafe fn enqueue_dp4a_multi_table(
     input: &MatvecInput<'_>,
     x_stride: usize,
 ) -> Result<CudaSlice<f32>, CudaError> {
-    if k == 0 || cudarc::driver::DeviceSlice::len(table) < k || u32::try_from(k).is_err() {
+    if k == 0 || crate::drv::DeviceSlice::len(table) < k || u32::try_from(k).is_err() {
         return Err(CudaError::Unsupported(
             "dp4a multi: the table is shorter than its slots".to_string(),
         ));
     }
     let y = input.q8(dev)?;
     let y_stride = x_stride / Q8_1_BLOCK_ELEMS;
-    check_shape(
-        kind,
-        shape,
-        cudarc::driver::DeviceSlice::len(y),
-        y_stride,
-        k,
-    )?;
+    check_shape(kind, shape, crate::drv::DeviceSlice::len(y), y_stride, k)?;
     let g = kind.geometry(compute_capability(dev), shape.n_blocks_per_row);
     let module = kind.module_for(g, true);
     let func = load(dev, module, kind.entry, || kind.source(g, true))?;

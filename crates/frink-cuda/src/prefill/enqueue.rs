@@ -13,12 +13,12 @@ use super::kernels::{
     ROPE_ROWS_KERNEL_SRC, ROUTER_F32, ROUTER_F32_KERNEL_SRC,
 };
 use crate::decode_attn;
-use crate::gpu::{ensure_module_loaded, CudaError};
-use crate::prefill_attn_tc::launch::{enqueue_prefill_attn_tc, PrefillAttnBody};
-use cudarc::driver::{
+use crate::drv::{
     CudaDevice, CudaFunction, CudaSlice, CudaView, CudaViewMut, DevicePtr, DeviceSlice,
     LaunchAsync, LaunchConfig,
 };
+use crate::gpu::{ensure_module_loaded, CudaError};
+use crate::prefill_attn_tc::launch::{enqueue_prefill_attn_tc, PrefillAttnBody};
 use std::sync::Arc;
 
 /// Threads per block for the elementwise kernels and the row norm.
@@ -223,7 +223,7 @@ pub(crate) fn enqueue_add_bias_tab_rows(
         block_dim: (BLOCK, 1, 1),
         shared_mem_bytes: 0,
     };
-    let row_group = row_group.map_or(0u64, |g| *cudarc::driver::DevicePtr::device_ptr(g));
+    let row_group = row_group.map_or(0u64, |g| *crate::drv::DevicePtr::device_ptr(g));
     // SAFETY: (float*, const u64*, const int* or null, int) matched
     // positionally; a grid row per row of `x` and thread `i < n` of it;
     // every `row_group` entry (or, without one, every row index) indexes
@@ -261,7 +261,7 @@ pub(crate) fn enqueue_moe_topk(
     let func = func_for(dev, MOE_TOPK_KERNEL_SRC, MOE_TOPK)?;
     // SAFETY: lane 0 of each token's warp writes all `k` of its weights.
     let mut w = unsafe { crate::gpu::alloc_out(dev, batch * k, "moe weights") }?;
-    let bias = bias.map_or(0u64, |b| *cudarc::driver::DevicePtr::device_ptr(b));
+    let bias = bias.map_or(0u64, |b| *crate::drv::DevicePtr::device_ptr(b));
     let cfg = LaunchConfig {
         grid_dim: (batch as u32, 1, 1),
         block_dim: (32, 1, 1),
@@ -478,8 +478,8 @@ pub(crate) fn enqueue_rope_rows(
     let cfg = elementwise_cfg(total);
     // A null pointer for "no divisors": the kernel tests it. cudarc has
     // no `Option<&CudaSlice>` argument, so an absent table is a zero
-    // device pointer, which `sys::CUdeviceptr` spells as 0.
-    let ff_ptr: cudarc::driver::sys::CUdeviceptr = match rope.freq_factors {
+    // device pointer, which `drv::RawDevicePtr` spells as 0.
+    let ff_ptr: crate::drv::RawDevicePtr = match rope.freq_factors {
         Some(ff) => *ff.device_ptr(),
         None => 0,
     };
@@ -539,19 +539,14 @@ pub(crate) fn prefill_attn_tile(head_dim: usize, limit: usize) -> Option<(usize,
 /// the device's opt-in limit, which the function is opted into once
 /// (above 48 KiB a launch must be). 48 KiB on a driver that refuses.
 fn prefill_attn_smem_limit(dev: &Arc<CudaDevice>, func: &CudaFunction) -> Result<usize, CudaError> {
-    use cudarc::driver::sys::{CUdevice_attribute_enum as Dev, CUfunction_attribute_enum as Fun};
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     if let Some(&limit) = LIMIT.get() {
         return Ok(limit);
     }
-    let optin = dev
-        .attribute(Dev::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN)
+    let optin = crate::drv::max_shared_memory_per_block_optin(dev)
         .map(|v| v.max(0) as usize)
         .unwrap_or(48 * 1024);
-    let limit = match func.set_attribute(
-        Fun::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-        optin as i32,
-    ) {
+    let limit = match crate::drv::set_max_dynamic_shared_bytes(func, optin as i32) {
         Ok(()) => optin,
         Err(_) => 48 * 1024,
     };
@@ -677,7 +672,7 @@ pub(crate) fn enqueue_causal_gqa_prefill_simt(
 /// address, or null. The caller keeps the slice alive until the stream
 /// has run the launch (the stack holds it until its one wait).
 fn sink_ptr(s: Option<&CudaSlice<f32>>) -> u64 {
-    use cudarc::driver::DevicePtr;
+    use crate::drv::DevicePtr;
     s.map_or(0, |s| *s.device_ptr())
 }
 

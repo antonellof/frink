@@ -491,7 +491,6 @@ version = "0.66.1"
 dependencies = [
  "anyhow",
  "clap",
- "cudarc",
  "frink-cuda",
  "frink-gguf",
  "frink-metal",

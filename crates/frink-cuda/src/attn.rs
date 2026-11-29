@@ -14,7 +14,7 @@
 //! CUDA-graph capture lives in [`crate::graph`].
 
 use super::gpu::{ensure_module_loaded, shared_device, CudaError};
-use cudarc::driver::{CudaSlice, LaunchAsync, LaunchConfig};
+use crate::drv::{CudaSlice, LaunchAsync, LaunchConfig};
 use std::sync::Mutex;
 
 /// Online-softmax GQA decode: `q` [n_heads * head_dim],

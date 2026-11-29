@@ -3,12 +3,12 @@
 //! ([`crate::prefill`]) enqueues it ahead of its first layer; the
 //! host-slice entry point is for the hardware test.
 
+use crate::drv::{CudaDevice, CudaSlice};
 use crate::get_rows::{grid_dims, kernel_src, names, validate, THREADS};
 use crate::gpu::{
     ensure_module_loaded_lazy, resident_cuda_weights, shared_device, CudaError, ResidentCudaWeights,
 };
 use crate::mul_mm::MulMmKind;
-use cudarc::driver::{CudaDevice, CudaSlice};
 use std::sync::Arc;
 
 /// Enqueues the gather of `n_ids` rows (`d_ids` already on the device)
@@ -23,7 +23,7 @@ pub(crate) fn enqueue_get_rows(
     n_cols: usize,
     row_bytes: usize,
 ) -> Result<(CudaSlice<f32>, Arc<ResidentCudaWeights>), CudaError> {
-    use cudarc::driver::{DeviceSlice, LaunchAsync};
+    use crate::drv::{DeviceSlice, LaunchAsync};
 
     let n_ids = d_ids.len();
     let (module, entry) = names(kind);
@@ -36,7 +36,7 @@ pub(crate) fn enqueue_get_rows(
         .alloc_zeros::<f32>(n_ids * n_cols)
         .map_err(|e| CudaError::Launch(format!("get_rows output alloc: {e:?}")))?;
     let (gx, gy) = grid_dims(n_ids, n_cols);
-    let cfg = cudarc::driver::LaunchConfig {
+    let cfg = crate::drv::LaunchConfig {
         grid_dim: (gx as u32, gy as u32, 1),
         block_dim: (THREADS as u32, 1, 1),
         shared_mem_bytes: 0,

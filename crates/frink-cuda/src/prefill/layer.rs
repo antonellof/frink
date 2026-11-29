@@ -11,9 +11,9 @@ use super::{
     moe, CudaKvMirror, ExpertProjCuda, PrefillDenseLayerCuda, PrefillParams, RopeLayoutCuda,
     RouteFn, StackFfn,
 };
+use crate::drv::{CudaDevice, CudaSlice, CudaViewMut};
 use crate::gpu::{glu_mul_device, CudaError, GluCuda, MatvecInput};
 use crate::xfer;
-use cudarc::driver::{CudaDevice, CudaSlice, CudaViewMut};
 use std::sync::Arc;
 
 /// What one layer of a run varies by beside its weights: the batch,

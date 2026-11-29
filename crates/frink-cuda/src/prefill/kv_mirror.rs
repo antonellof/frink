@@ -29,9 +29,9 @@
 //! row depends only on (token, position) and could agree between two
 //! histories that every later layer tells apart.
 
+use crate::drv::{CudaDevice, CudaSlice};
 use crate::gpu::CudaError;
 use crate::xfer;
-use cudarc::driver::{CudaDevice, CudaSlice};
 use std::sync::Arc;
 
 /// Smallest capacity a mirror is allocated at, in rows.
