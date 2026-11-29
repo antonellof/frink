@@ -3,7 +3,8 @@
 //! and `rms_norm_per_head`, RoPE through [`crate::rope_table`] to the
 //! rotations in [`crate::attention`], and the f16 KV append plus
 //! attention to [`crate::attention::causal_gqa_attention_row`] over the
-//! CPU's own f16 store.
+//! f16 store's values (in f32, the shader's arithmetic; the CPU's f16
+//! store itself takes ggml's f16 flash attention, #584).
 //!
 //! These open their own `Runtime` rather than the process-wide one, so
 //! they need no `FRINK_VULKAN`; with no device they skip through
@@ -124,7 +125,11 @@ fn the_vulkan_rope_is_the_cpu_rope() {
 }
 
 /// Every position appended through the device's f16 store, then
-/// attention, against the CPU's attention over its own f16 rows.
+/// attention, against the CPU's f32 attention over the same f16 values.
+/// Not the CPU's f16-store kernel: that one is ggml's CPU flash
+/// attention, Q and the V accumulator rounded to f16 (#584), where the
+/// shader keeps both in f32, so the two differ by f16 rounding and the
+/// f32 kernel is the shader's twin.
 #[test]
 fn the_vulkan_attention_over_its_f16_cache_is_the_cpu_attention() {
     let Some(mut rt) = runtime() else { return };
@@ -167,8 +172,8 @@ fn the_vulkan_attention_over_its_f16_cache_is_the_cpu_attention() {
     );
     rt.submit_batch(&b).unwrap();
 
-    let k16: Vec<f16> = k.iter().map(|x| f16::from_f32(*x)).collect();
-    let v16: Vec<f16> = v.iter().map(|x| f16::from_f32(*x)).collect();
+    let k16: Vec<f32> = k.iter().map(|x| f16::from_f32(*x).to_f32()).collect();
+    let v16: Vec<f32> = v.iter().map(|x| f16::from_f32(*x).to_f32()).collect();
     let want = crate::attention::causal_gqa_attention_row(
         &q,
         &k16[..],

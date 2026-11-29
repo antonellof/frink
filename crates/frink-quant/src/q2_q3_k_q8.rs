@@ -51,6 +51,29 @@ fn q3_k_scales(block: &[u8; Q3_K_BLOCK_BYTES]) -> [i8; 16] {
     q3_k_unpack_scales(raw).map(|s| s - 32)
 }
 
+/// One Q2_K block folded into the row sum, in the f32 order of ggml's
+/// NEON `ggml_vec_dot_q2_K_q8_K`: `d = y.d * x.d`, `dmin = -y.d *
+/// x.dmin`, then `sum += dmin * summs` and `sum += d * isum`, each a
+/// fused multiply-add (clang contracts both). The integer sums are
+/// exact, so this order is all that is left between the two engines:
+/// `y.d * (d * isum - dmin * summs)` rounds three more times and moved
+/// `Qcur-0` of a pure Q2_K Llama-3.2-1B by 8e-8 from bit-identical
+/// inputs, enough to flip a Q8_K rounding downstream (#584). frink's
+/// Q8_K block is ggml's with `d` and the codes negated together
+/// (`quantize_activations_q8_k`), so every product here is the same.
+#[inline]
+fn q2_k_block_close(sum: f32, y_d: f32, d: f32, dmin: f32, isum: i32, summs: i32) -> f32 {
+    let (dall, dmin) = (y_d * d, -y_d * dmin);
+    dall.mul_add(isum as f32, dmin.mul_add(summs as f32, sum))
+}
+
+/// One Q3_K block folded into the row sum, as ggml's NEON
+/// `ggml_vec_dot_q3_K_q8_K`: `sum += (y.d * x.d) * isum`, fused.
+#[inline]
+fn q3_k_block_close(sum: f32, y_d: f32, d: f32, isum: i32) -> f32 {
+    (y_d * d).mul_add(isum as f32, sum)
+}
+
 /// Q2_K row x Q8_K activations. Dispatches to the SIMD arm the host has
 /// (AVX2 on x86, SDOT on aarch64) and falls back to the scalar twin.
 pub fn dot_q2_k_q8_k(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
@@ -130,7 +153,7 @@ pub fn dot_q2_k_q8_k_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
                 }
             }
         }
-        acc += act.d[b] * (d * isum as f32 - dmin * summs as f32);
+        acc = q2_k_block_close(acc, act.d[b], d, dmin, isum, summs);
     }
     acc
 }
@@ -174,7 +197,7 @@ pub fn dot_q3_k_q8_k_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
                 }
             }
         }
-        acc += d * act.d[b] * isum as f32;
+        acc = q3_k_block_close(acc, act.d[b], d, isum);
     }
     acc
 }
@@ -243,7 +266,7 @@ mod aarch64 {
                     isum += pb * (*sc.add(is + 1) & 0xF) as i32;
                 }
             }
-            acc += act.d[b] * (d * isum as f32 - dmin * summs as f32);
+            acc = q2_k_block_close(acc, act.d[b], d, dmin, isum, summs);
         }
         acc
     }
@@ -299,7 +322,7 @@ mod aarch64 {
                     isum += pa * scales[is] as i32 + pb * scales[is + 1] as i32;
                 }
             }
-            acc += d * act.d[b] * isum as f32;
+            acc = q3_k_block_close(acc, act.d[b], d, isum);
         }
         acc
     }
@@ -629,6 +652,91 @@ mod tests {
             dot_q3_k_q8_k_scalar(&q3, &act),
             1e-5,
             "q3 extremes",
+        );
+    }
+
+    /// ggml's NEON body folds each block into the running sum as two
+    /// statements, `sum += dmin * summs; sum += d * isum`, each one
+    /// fused multiply-add, and Q3_K's as one. Written out here per block
+    /// in that order and held to the row dot bit for bit, over rows long
+    /// enough that a per-block close summed separately, or the old
+    /// `y.d * (d*isum - dmin*summs)`, lands elsewhere (#584).
+    #[test]
+    fn a_row_folds_each_block_in_ggmls_statement_order() {
+        let n_blocks = 9;
+        let act = crate::quantize_activations_q8_k(&lossy_acts(n_blocks * Q2_K_BLOCK_ELEMS));
+        let (q2, q3) = (q2_row(n_blocks, 77), q3_row(n_blocks, 78));
+        let mut want2 = 0f32;
+        let mut want3 = 0f32;
+        let mut old2 = 0f32;
+        for b in 0..n_blocks {
+            let blk2 = &q2[b * Q2_K_BLOCK_BYTES..(b + 1) * Q2_K_BLOCK_BYTES];
+            let y = Q8KActivations {
+                q: act.q[b * 256..(b + 1) * 256].to_vec(),
+                d: vec![act.d[b]],
+                bsums: act.bsums[b * 16..(b + 1) * 16].to_vec(),
+            };
+            // The two integer sums, exact, spelled out from the block.
+            let summs: i32 = blk2[..16]
+                .iter()
+                .zip(&y.bsums)
+                .map(|(&s, &bs)| (s >> 4) as i32 * bs as i32)
+                .sum();
+            let mut isum = 0i32;
+            for half in 0..2 {
+                for plane in 0..4 {
+                    for sub in 0..2 {
+                        let is = half * 8 + plane * 2 + sub;
+                        let s: i32 = (0..16)
+                            .map(|l| {
+                                let i = sub * 16 + l;
+                                let code = (blk2[16 + half * 32 + i] >> (2 * plane)) & 3;
+                                y.q[half * 128 + plane * 32 + i] as i32 * code as i32
+                            })
+                            .sum();
+                        isum += (blk2[is] & 0xF) as i32 * s;
+                    }
+                }
+            }
+            let d = f16::from_le_bytes([blk2[80], blk2[81]]).to_f32();
+            let dmin = f16::from_le_bytes([blk2[82], blk2[83]]).to_f32();
+            let (dall, dm) = (y.d[0] * d, -y.d[0] * dmin);
+            want2 = dm.mul_add(summs as f32, want2);
+            want2 = dall.mul_add(isum as f32, want2);
+            old2 += y.d[0] * (d * isum as f32 - dmin * summs as f32);
+
+            let blk3 = &q3[b * Q3_K_BLOCK_BYTES..(b + 1) * Q3_K_BLOCK_BYTES];
+            let d3 = f16::from_le_bytes([blk3[108], blk3[109]]).to_f32();
+            let one_block_unit = {
+                // `isum` of a Q3_K block: its dot with `d` = 1 and
+                // `y.d` = 1 is exact, being an integer below 2^24.
+                let mut unit = blk3.to_vec();
+                unit[108..110].copy_from_slice(&f16::ONE.to_le_bytes());
+                let y1 = Q8KActivations { d: vec![1.0], ..y };
+                dot_q3_k_q8_k_scalar(&unit, &y1)
+            };
+            want3 = (act.d[b] * d3).mul_add(one_block_unit, want3);
+        }
+        assert_eq!(dot_q2_k_q8_k_scalar(&q2, &act).to_bits(), want2.to_bits());
+        // The NEON arm is ggml's NEON body; the AVX2 arm keeps its own
+        // lane order (ADR 0009 lists it).
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!(
+            dot_q2_k_q8_k(&q2, &act).to_bits(),
+            want2.to_bits(),
+            "q2 dispatch"
+        );
+        assert_ne!(
+            old2.to_bits(),
+            want2.to_bits(),
+            "the row does not tell the orders apart"
+        );
+        assert_eq!(dot_q3_k_q8_k_scalar(&q3, &act).to_bits(), want3.to_bits());
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!(
+            dot_q3_k_q8_k(&q3, &act).to_bits(),
+            want3.to_bits(),
+            "q3 dispatch"
         );
     }
 }

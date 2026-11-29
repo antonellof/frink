@@ -173,8 +173,10 @@ fn gpu_a_bias_is_added_to_every_position() {
     assert_eq!(rt.read_f32(ob, 0, n * positions).unwrap(), want);
 }
 
-/// `frink_core::attention::apply_rope_interleaved` and `apply_rope`
-/// (NeoX) over the first `rot_dim` channels, from the same table.
+/// The shader's rotation over the first `rot_dim` channels, from the
+/// same table: Norm or NeoX pairs, each product rounded on its own.
+/// `frink_core::attention` rotates with fused multiply-adds as ggml does
+/// (#584), one rounding away, which `vulkan_ops_seam` allows for.
 fn rope_twin(x: &[f32], head_dim: usize, rot_dim: usize, tab: &[f32], neox: bool) -> Vec<f32> {
     let mut out = x.to_vec();
     let half = rot_dim / 2;

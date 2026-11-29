@@ -35,6 +35,12 @@ frink uses.
   order in f64.
 - KV cache precision defaults to llama.cpp's (f16), and the sampler
   chain runs in llama.cpp's order with its semantics.
+- CPU attention over an f16 cache is ggml's flash attention for the
+  shape llama.cpp picks: under 64 query rows (every decode step) the
+  one-chunk kernel, Q rounded to f16 and the K·Q dot and V accumulator
+  in the host ggml's f16 form (`frink_core::attention::ggml_fa`); from
+  64 rows the tiled f32 kernel (`ggml_fa::tiled`). RoPE's angles are
+  `ggml_rope_cache_init`'s, rotated with clang's fused multiply-adds.
 - Tokenisation follows `llama-vocab.cpp` at the pin, including its
   pre-tokenizer regexes.
 - Accumulation order and fused kernels may differ when the result stays
@@ -57,10 +63,23 @@ first-token KL.
 ## Known deviations
 
 Measured with `frink parity --dump-tensors` against libllama at the
-pin, CPU, BLAS off, on an M2 Pro (#476).
+pin, CPU, BLAS off, on an M2 Pro (#476) and an M5 Max (#584).
+
+With the attention, RoPE and Q2_K/Q3_K rows of this table closed
+(#584), a pure Q2_K, Q3_K or Q8_0 Llama-3.2-1B-Instruct matches
+libllama bit for bit on the CPU: every per-layer tensor, the first
+token and an 8-step decode at KL 0, at 6 and at 80 prompt tokens. The
+cause was the f32 attention: 5.5e-4 relative at `kqv_out-0`, which a
+2-bit file amplifies through each Q8_K rounding it flips into a decode
+KL of 1.8e-2. With attention matched, RoPE's angles (2-5e-7) and the
+Q2_K dot's f32 close (8e-8 at `Qcur-0`) were each still enough to keep
+the file over the WRONG line, so all three follow ggml now.
 
 | Where | llama.cpp | frink | Measured |
 |---|---|---|---|
-| CPU attention, under 64 query rows and in decode | flash attention rounds Q to f16; on ARM the K·Q dot and the V accumulator run in f16 (`vfmaq_f16`) | Q and both accumulators in f32 over the f16 cache | `kqv_out-0` 8e-4 relative on Llama-3.2-1B Q4_K_M, 6-token prompt, with Q/K/V matching to 2e-7. From 64 rows llama.cpp takes a tiled f32 path and the step is gone. On pure Q2_K it alone puts decode over the WRONG line: worst KL 1.8e-2 with every projection matching to 1e-7, while an f16 against an f32 cache moves frink's own first token by KL 1.0e-2 on that file (#584) |
-| RoPE | `ggml_rope_cache_init`'s angles | frink's own | 2-5e-7 relative on bit-identical Q/K |
-| K-quant and MXFP4 GEMMs | the build's repack kernel (`q4_K_8x4` portable, `8x8` with i8mm) | its own reduction order | from bit-identical inputs, Q4_K rows 1.1e-7 relative (median), what the two llama.cpp builds measure against each other; Q6_K rows 6e-8, where the two builds agree bit for bit. Q8_0 rows are bit-identical |
+| CPU decode over 512 or more cells | split-KV flash attention: one chunk per thread, each with its own f16 accumulator, merged in f32 | the one-chunk kernel over the whole range | not measured; the chunk boundaries follow llama.cpp's thread count, which frink cannot know |
+| CPU attention with sinks, or a chunked window, from 64 query rows | the tiled f32 kernel | the per-query f32 online kernel | not measured |
+| CPU attention on x86 | the tiled softmax through AVX2 `ggml_v_expf`, summed eight lanes at a time; on AVX-512, the one-chunk f16 dot in 16-lane registers | the tiled softmax in its NEON form; the one-chunk dot in AVX's 8-lane form | not measured: the oracle runs on arm64 |
+| CPU attention over an f32 cache (`--ctk f32`) | casts K and V to f16 before flash attention | keeps them f32, with the f32 online kernel | not measured |
+| RoPE with YaRN or an attention factor | `rope_yarn` mixes interpolated and extrapolated angles and scales cos and sin by `mscale` | per-band divisors (`yarn_freq_factors`) and a separate scale of Q and K | meant to be the same values in exact arithmetic; the roundings are not measured |
+| K-quant and MXFP4 GEMMs | the build's repack kernel (`q4_K_8x4` portable, `8x8` with i8mm) | its own reduction order | from bit-identical inputs, Q4_K rows 1.1e-7 relative (median), what the two llama.cpp builds measure against each other; Q6_K rows 6e-8, where the two builds agree bit for bit. Q8_0 rows are bit-identical, and so are Q2_K and Q3_K on ARM, whose blocks close in the NEON body's order (`q2_k_block_close`, `q3_k_block_close`); their AVX2 arms keep their own lane order. Pure Q4_K, Q5_K, Q6_K and Q4_1 Llama-3.2-1B read DRIFT at 6 prompt tokens (decode KL 2.6e-3 to 6.3e-3) |

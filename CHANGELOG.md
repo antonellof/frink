@@ -15,6 +15,28 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pure Q2_K and Q3_K checkpoints match libllama bit for bit on the
+  CPU** (#584). `frink parity` called a pure Q2_K Llama-3.2-1B WRONG
+  (decode KL 1.8e-2) and a pure Q3_K one WRONG (2.3e-2); both now read
+  KL 0 against the pin's libllama, every per-layer tensor identical, at
+  6 and at 80 prompt tokens, and pure Q8_0 with them. The Q2_K and
+  Q3_K kernels were correct. The cause was CPU attention: frink kept Q
+  and both accumulators in f32 over the f16 cache, where llama.cpp's
+  CPU flash attention rounds Q to f16 and keeps the V accumulator in
+  f16 (`vfmaq_f16` on ARM), 5.5e-4 relative at `kqv_out-0`, which a
+  2-bit file amplifies through every Q8_K rounding it flips. Over an
+  f16 cache the CPU now runs ggml's one-chunk kernel under 64 query
+  rows and its tiled f32 kernel from 64 (`frink_core::attention::ggml_fa`).
+  With attention matched, two smaller differences were each still
+  enough to keep Q2_K over the line, and follow ggml too: RoPE's angles
+  (`ggml_rope_cache_init`'s running product, `__sincosf_stret` on Apple,
+  fused rotation), and the f32 close of each Q2_K and Q3_K block in the
+  NEON dot. This changes CPU tokens for every model on an f16 cache (the
+  default), toward llama.cpp's; the remaining deviations are listed in
+  ADR 0009.
+
 ## [0.66.1] - 2026-11-29
 
 ### Changed

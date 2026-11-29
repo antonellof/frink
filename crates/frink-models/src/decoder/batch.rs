@@ -7,6 +7,7 @@
 use crate::skip_stream::SkipStream;
 use frink_core::attention::causal_gqa_attention_row;
 use frink_core::cache::KvCache;
+use frink_core::kv_store::KvRows;
 #[cfg(feature = "metal")]
 use frink_core::matmul::rms_norm;
 #[cfg(feature = "metal")]
@@ -755,9 +756,28 @@ impl Decoder {
                 // prefix; K/V slices are immutable after the pushes above).
                 // f32 for the blocked kernel's many reads of each row;
                 // borrowed for an f32 store, widened once for f16.
-                let (cache_k_wide, cache_v_wide) =
-                    (cache.k_rows().to_f32_cow(), cache.v_rows().to_f32_cow());
+                //
+                // Under 64 query rows an f16 store is read as f16 instead:
+                // that is ggml's one-chunk flash attention, the arithmetic
+                // llama.cpp runs for this batch (#584,
+                // `frink_core::attention::ggml_fa`).
+                let one_chunk = self.prefill_takes_f16_one_chunk(
+                    batch_size,
+                    cache.k_rows().dtype(),
+                    head_dim,
+                    v_head_dim,
+                );
+                let (cache_k_wide, cache_v_wide) = if one_chunk {
+                    (Default::default(), Default::default())
+                } else {
+                    (cache.k_rows().to_f32_cow(), cache.v_rows().to_f32_cow())
+                };
                 let (cache_k, cache_v) = (&*cache_k_wide, &*cache_v_wide);
+                let (rows_k, rows_v): (KvRows<'_>, KvRows<'_>) = if one_chunk {
+                    (cache.k_rows(), cache.v_rows())
+                } else {
+                    (cache_k.into(), cache_v.into())
+                };
                 let softcap = self.config.attn_logit_softcap;
                 let batch_window = self.config.batch_window(l, start_pos, batch_size);
                 // A layer with sinks takes the per-query path, windowed
@@ -777,6 +797,7 @@ impl Decoder {
                 // `pp512` the 512-wide window covers the whole prompt.
                 let sinks = layer.attn.sinks.as_deref();
                 let blocked = match (batch_window, sinks) {
+                    _ if one_chunk => None,
                     (crate::config::BatchWindow::Uniform(window), None) => Some(window),
                     (crate::config::BatchWindow::Uniform(_), Some(_))
                     | (crate::config::BatchWindow::PerQuery, _) => None,
@@ -794,6 +815,7 @@ impl Decoder {
                         base_seq_len,
                         softcap,
                         window,
+                        cache.k_rows().dtype(),
                     ),
                     None => {
                         let mut out = vec![0f32; batch_size * out_width];
@@ -803,8 +825,8 @@ impl Decoder {
                                 let seq_len_b = base_seq_len + b + 1;
                                 let attn_out = causal_gqa_attention_row(
                                     &q_batch[b * q_width..(b + 1) * q_width],
-                                    &cache_k[..seq_len_b * kv_width],
-                                    &cache_v[..seq_len_b * v_width],
+                                    rows_k.slice(0..seq_len_b * kv_width),
+                                    rows_v.slice(0..seq_len_b * v_width),
                                     n_heads,
                                     n_kv_heads,
                                     head_dim,

@@ -12,43 +12,117 @@
 use crate::cache::PagedKvStore;
 use crate::kv_store::KvRows;
 
-/// The RoPE frequency table for `(theta, dim)`, computed once per
-/// thread.
+pub mod ggml_fa;
+
+/// RoPE's `(cos, sin)` for each of the `dim / 2` bands at `pos`, the way
+/// `ggml_rope_cache_init` builds them (`ggml-cpu/ops.cpp`) with
+/// `freq_scale` 1, `ext_factor` 0 and `mscale` 1: the angle starts at
+/// `pos` and is multiplied by `theta_scale = powf(base, -2/dim)` once per
+/// band, each band's angle divided by its `freq_factors` entry (Llama
+/// 3's `rope_freqs`), then `cosf` and `sinf`.
 ///
-/// `1.0 / theta.powf(2i/dim)` depends on nothing but the band index and
-/// two values that are fixed for the life of a model, yet it was
-/// evaluated inside the band loop on every call. For Llama-3-8B decode
-/// that is (32 query + 8 kv heads) x 64 bands x 32 layers, roughly 82k
-/// `powf` per token, all producing the same couple of 64-entry tables.
-///
-/// Thread-local rather than a shared map because this is a per-token
-/// path and a mutex here would trade one cost for another. The tables
-/// are tens of floats, so the duplication across worker threads is
-/// nothing.
-///
-/// The expression is unchanged, so the values are bit-identical to what
-/// the loop produced.
-pub(crate) fn rope_freqs(theta: f32, dim: usize) -> std::rc::Rc<Vec<f32>> {
-    /// Keyed on `(theta bits, dim)`, both of which are fixed per model.
-    type FreqTables = std::collections::HashMap<(u32, usize), std::rc::Rc<Vec<f32>>>;
-    thread_local! {
-        static CACHE: std::cell::RefCell<FreqTables> =
-            std::cell::RefCell::new(FreqTables::new());
+/// The running product is the point (#584). frink used to take each
+/// band's frequency as `1 / base^(2i/dim)` and multiply it by `pos`,
+/// which is the same number in exact arithmetic and a different f32:
+/// 2-5e-7 relative on bit-identical Q and K, the first difference on a
+/// pure Q2_K Llama-3.2-1B once its projections matched ggml's. With
+/// this cache and [`rope_rotate`], llama.cpp's `Qcur-0` and `Kcur-0`
+/// after RoPE are reproduced bit for bit.
+#[inline]
+pub(crate) fn rope_cache(
+    pos: usize,
+    theta: f32,
+    dim: usize,
+    freq_factors: Option<&[f32]>,
+    mut band: impl FnMut(usize, f32, f32),
+) {
+    let half = dim / 2;
+    if let Some(ff) = freq_factors {
+        assert_eq!(
+            ff.len(),
+            half,
+            "freq_factors must have one entry per rotation band (dim/2)"
+        );
     }
-    // Keyed on the bit pattern: theta is a config value copied around,
-    // never computed, so equal thetas are bit-equal.
-    let key = (theta.to_bits(), dim);
-    CACHE.with(|c| {
-        if let Some(hit) = c.borrow().get(&key) {
-            return std::rc::Rc::clone(hit);
+    let theta_scale = theta.powf(-2.0 / dim as f32);
+    let mut angle = pos as f32;
+    for i in 0..half {
+        let a = match freq_factors {
+            Some(ff) => angle / ff[i],
+            None => angle,
+        };
+        let (sin, cos) = ggml_sin_cos(a);
+        band(i, cos, sin);
+        angle *= theta_scale;
+    }
+}
+
+/// `(sinf(x), cosf(x))` as ggml's compiled `rope_yarn` gets them.
+///
+/// `rope_yarn` calls `cosf(theta)` and `sinf(theta)` on one angle, and
+/// clang folds the pair into one `sincosf` call; on Apple platforms that
+/// is `__sincosf_stret`, which differs from `sinf`/`cosf` in the last bit
+/// for about one angle in twelve (`libggml-cpu.dylib` imports it). LLVM
+/// folds Rust's `sin` and `cos` the same way only when it happens to see
+/// both, so this asks for it by name instead of depending on the
+/// optimizer. Elsewhere it is the two calls: glibc's `sincosf` shares
+/// `sinf`'s and `cosf`'s code.
+#[inline]
+pub(crate) fn ggml_sin_cos(x: f32) -> (f32, f32) {
+    #[cfg(target_vendor = "apple")]
+    {
+        #[repr(C)]
+        struct SinCos {
+            sin: f32,
+            cos: f32,
         }
-        let table: Vec<f32> = (0..dim / 2)
-            .map(|i| 1.0 / theta.powf((2 * i) as f32 / dim as f32))
-            .collect();
-        let table = std::rc::Rc::new(table);
-        c.borrow_mut().insert(key, std::rc::Rc::clone(&table));
-        table
-    })
+        unsafe extern "C" {
+            fn __sincosf_stret(x: f32) -> SinCos;
+        }
+        // SAFETY: a pure libSystem function of one float, returning both
+        // results by value; its scalar twin (`x.sin()`, `x.cos()`) is
+        // held to it in `ggml_sin_cos_is_sin_and_cos`.
+        let r = unsafe { __sincosf_stret(x) };
+        (r.sin, r.cos)
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        (x.sin(), x.cos())
+    }
+}
+
+/// One RoPE pair rotated as ggml's `rotate_pairs` computes it, as
+/// clang compiles it: `x0*cos - x1*sin` and `x0*sin + x1*cos`, each
+/// contracted into a fused multiply-add on its first product. The
+/// unfused form differs in the last bit of about one value in ten.
+#[inline]
+pub(crate) fn rope_rotate(x0: f32, x1: f32, cos: f32, sin: f32) -> (f32, f32) {
+    (x0.mul_add(cos, -(x1 * sin)), x0.mul_add(sin, x1 * cos))
+}
+
+/// Rotates every pair `(first(i), second(i))` of `vec` by band `i` at
+/// `pos`; `sin_sign` -1 is ggml's backward rotation.
+#[inline]
+fn rope_pairs(
+    vec: &mut [f32],
+    pos: usize,
+    theta: f32,
+    freq_factors: Option<&[f32]>,
+    neox: bool,
+    sin_sign: f32,
+) {
+    let dim = vec.len();
+    let half = dim / 2;
+    rope_cache(pos, theta, dim, freq_factors, |i, cos, sin| {
+        let (a, b) = if neox {
+            (i, i + half)
+        } else {
+            (2 * i, 2 * i + 1)
+        };
+        let (x0, x1) = rope_rotate(vec[a], vec[b], cos, sin * sin_sign);
+        vec[a] = x0;
+        vec[b] = x1;
+    });
 }
 
 /// Applies rotary position embedding in place to a single head's vector,
@@ -58,18 +132,7 @@ pub(crate) fn rope_freqs(theta: f32, dim: usize) -> std::rc::Rc<Vec<f32>> {
 /// DeepSeek-V3.2's lightning indexer); see [`apply_rope_interleaved`]
 /// for the other real convention.
 pub fn apply_rope(vec: &mut [f32], pos: usize, theta: f32) {
-    let dim = vec.len();
-    let half = dim / 2;
-    let freqs = rope_freqs(theta, dim);
-    for i in 0..half {
-        let freq = freqs[i];
-        let angle = pos as f32 * freq;
-        let (sin, cos) = angle.sin_cos();
-        let a = vec[i];
-        let b = vec[i + half];
-        vec[i] = a * cos - b * sin;
-        vec[i + half] = a * sin + b * cos;
-    }
+    rope_pairs(vec, pos, theta, None, true, 1.0);
 }
 
 /// Inverse of [`apply_rope`] (split-half / NeoX): rotates each pair by
@@ -77,35 +140,12 @@ pub fn apply_rope(vec: &mut [f32], pos: usize, theta: f32) {
 /// to the rope slice of attention output before the grouped `wo_a`
 /// projection — see `.scratch/NOTES_DS4_INFERENCE.md`.
 pub fn apply_rope_back(vec: &mut [f32], pos: usize, theta: f32) {
-    let dim = vec.len();
-    let half = dim / 2;
-    let freqs = rope_freqs(theta, dim);
-    for i in 0..half {
-        let freq = freqs[i];
-        let angle = pos as f32 * freq;
-        let (sin, cos) = angle.sin_cos();
-        let a = vec[i];
-        let b = vec[i + half];
-        // Inverse of (a,b) -> (a cos - b sin, a sin + b cos).
-        vec[i] = a * cos + b * sin;
-        vec[i + half] = -a * sin + b * cos;
-    }
+    rope_pairs(vec, pos, theta, None, true, -1.0);
 }
 
 /// Inverse of [`apply_rope_interleaved`] (adjacent-pair / Norm RoPE).
 pub fn apply_rope_interleaved_back(vec: &mut [f32], pos: usize, theta: f32) {
-    let dim = vec.len();
-    let half = dim / 2;
-    let freqs = rope_freqs(theta, dim);
-    for i in 0..half {
-        let freq = freqs[i];
-        let angle = pos as f32 * freq;
-        let (sin, cos) = angle.sin_cos();
-        let a = vec[2 * i];
-        let b = vec[2 * i + 1];
-        vec[2 * i] = a * cos + b * sin;
-        vec[2 * i + 1] = -a * sin + b * cos;
-    }
+    rope_pairs(vec, pos, theta, None, false, -1.0);
 }
 
 /// SIMD `q·k` for one attention head. NEON (`vfmaq_f32`) / AVX2+FMA
@@ -528,23 +568,7 @@ unsafe fn scale_inplace_avx2(x: &mut [f32], s: f32) {
 /// correction, an error that compounds with position and eventually
 /// produces wrong logits.
 pub fn apply_rope_with_freq_factors(vec: &mut [f32], pos: usize, theta: f32, freq_factors: &[f32]) {
-    let dim = vec.len();
-    let half = dim / 2;
-    assert_eq!(
-        freq_factors.len(),
-        half,
-        "freq_factors must have one entry per rotation band (dim/2)"
-    );
-    let freqs = rope_freqs(theta, dim);
-    for i in 0..half {
-        let freq = freqs[i];
-        let angle = pos as f32 * freq / freq_factors[i];
-        let (sin, cos) = angle.sin_cos();
-        let a = vec[i];
-        let b = vec[i + half];
-        vec[i] = a * cos - b * sin;
-        vec[i + half] = a * sin + b * cos;
-    }
+    rope_pairs(vec, pos, theta, Some(freq_factors), true, 1.0);
 }
 
 /// Applies rotary position embedding in place, interleaved (GPT-J /
@@ -557,18 +581,7 @@ pub fn apply_rope_with_freq_factors(vec: &mut [f32], pos: usize, theta: f32, fre
 /// #25407, which rotates the indexer with `LLAMA_ROPE_TYPE_NORM` where
 /// DeepSeek-V3.2's PR #23346 uses `LLAMA_ROPE_TYPE_NEOX`.
 pub fn apply_rope_interleaved(vec: &mut [f32], pos: usize, theta: f32) {
-    let dim = vec.len();
-    let half = dim / 2;
-    let freqs = rope_freqs(theta, dim);
-    for i in 0..half {
-        let freq = freqs[i];
-        let angle = pos as f32 * freq;
-        let (sin, cos) = angle.sin_cos();
-        let a = vec[2 * i];
-        let b = vec[2 * i + 1];
-        vec[2 * i] = a * cos - b * sin;
-        vec[2 * i + 1] = a * sin + b * cos;
-    }
+    rope_pairs(vec, pos, theta, None, false, 1.0);
 }
 
 /// Interleaved (GPT-J / `LLAMA_ROPE_TYPE_NORM`) RoPE with Llama 3/3.1/3.2's
@@ -586,23 +599,7 @@ pub fn apply_rope_interleaved_with_freq_factors(
     theta: f32,
     freq_factors: &[f32],
 ) {
-    let dim = vec.len();
-    let half = dim / 2;
-    assert_eq!(
-        freq_factors.len(),
-        half,
-        "freq_factors must have one entry per rotation band (dim/2)"
-    );
-    let freqs = rope_freqs(theta, dim);
-    for i in 0..half {
-        let freq = freqs[i];
-        let angle = pos as f32 * freq / freq_factors[i];
-        let (sin, cos) = angle.sin_cos();
-        let a = vec[2 * i];
-        let b = vec[2 * i + 1];
-        vec[2 * i] = a * cos - b * sin;
-        vec[2 * i + 1] = a * sin + b * cos;
-    }
+    rope_pairs(vec, pos, theta, Some(freq_factors), false, 1.0);
 }
 
 /// YaRN RoPE scaling exactly as a checkpoint declares it, in the shape
@@ -1436,6 +1433,22 @@ fn softmax_row_exp_sum_scalar(x: &mut [f32]) -> f32 {
 /// max itself contributes `exp(0) == 1.0` exactly, so a clamped term is
 /// at most `1.6e-38` of the sum) while pinning `n` to `[-125.5, 0]`,
 /// where the fast path is the only path.
+/// [`expf_neon`] over a slice four lanes at a time, for the tests that
+/// hold the tiled kernel's lane-by-lane `ggml_v_expf` to it.
+///
+/// # Safety
+/// The CPU has NEON (baseline on aarch64); `x.len()` is a multiple of 4.
+#[cfg(all(test, target_arch = "aarch64"))]
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn expf_neon_lanes(x: &mut [f32]) {
+    use std::arch::aarch64::*;
+    assert!(x.len().is_multiple_of(4));
+    for lanes in x.as_chunks_mut::<4>().0 {
+        // SAFETY: `lanes` is four f32 wide.
+        unsafe { vst1q_f32(lanes.as_mut_ptr(), expf_neon(vld1q_f32(lanes.as_ptr()))) };
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 #[inline]
@@ -2444,6 +2457,22 @@ trait KvRowSource: Sync {
         k_scratch: &'s mut Vec<f32>,
         v_scratch: &'s mut Vec<f32>,
     ) -> (&'s [f32], &'s [f32]);
+
+    /// The same rows borrowed as f16, when both K and V are stored that
+    /// way: what ggml's one-chunk kernel reads ([`ggml_fa`]).
+    fn rows_f16(&self, t: usize, kv_h: usize) -> Option<(&[half::f16], &[half::f16])>;
+
+    /// Whether every row is f16, so [`Self::rows_f16`] always answers.
+    fn is_f16(&self) -> bool;
+}
+
+/// Both halves of a K/V row pair as f16, or `None` when either is f32.
+#[inline]
+fn both_f16<'a>(k: KvRows<'a>, v: KvRows<'a>) -> Option<(&'a [half::f16], &'a [half::f16])> {
+    match (k, v) {
+        (KvRows::F16(k), KvRows::F16(v)) => Some((k, v)),
+        _ => None,
+    }
 }
 
 /// `causal_gqa_attention_row`'s rows: `[seq_len, n_kv_heads, width]`.
@@ -2470,6 +2499,20 @@ impl KvRowSource for ContiguousRows<'_> {
             self.k.read(row * hd..(row + 1) * hd, k_scratch),
             self.v.read(row * vd..(row + 1) * vd, v_scratch),
         )
+    }
+
+    #[inline]
+    fn rows_f16(&self, t: usize, kv_h: usize) -> Option<(&[half::f16], &[half::f16])> {
+        let row = t * self.n_kv_heads + kv_h;
+        let (hd, vd) = (self.head_dim, self.v_head_dim);
+        both_f16(
+            self.k.slice(row * hd..(row + 1) * hd),
+            self.v.slice(row * vd..(row + 1) * vd),
+        )
+    }
+
+    fn is_f16(&self) -> bool {
+        both_f16(self.k, self.v).is_some()
     }
 }
 
@@ -2504,6 +2547,25 @@ impl KvRowSource for PagedRows<'_> {
                 .read(kv_h * vd..(kv_h + 1) * vd, v_scratch),
         )
     }
+
+    #[inline]
+    fn rows_f16(&self, t: usize, kv_h: usize) -> Option<(&[half::f16], &[half::f16])> {
+        let block_id = self.block_table[t / self.block_size];
+        let offset = t % self.block_size;
+        let (hd, vd) = (self.head_dim, self.v_head_dim);
+        both_f16(
+            self.store
+                .k_row(block_id, offset)
+                .slice(kv_h * hd..(kv_h + 1) * hd),
+            self.store
+                .v_row(block_id, offset)
+                .slice(kv_h * vd..(kv_h + 1) * vd),
+        )
+    }
+
+    fn is_f16(&self) -> bool {
+        self.store.dtype() == crate::kv_store::KvDtype::F16
+    }
 }
 
 /// The per-query-head terms of one attention row.
@@ -2533,6 +2595,10 @@ struct HeadTerms<'a> {
 /// Each head still sees the same rows, in the same order, through the
 /// same [`OnlineSoftmax`] as [`online_attn_accumulate`], so the result
 /// is bit-identical whatever `per_task` is (tests pin 1, 2 and 4).
+///
+/// An f16 store goes to [`attend_in_head_runs_f16`] instead, ggml's
+/// one-chunk flash attention, which reads the rows as f16 and widens
+/// nothing.
 #[allow(clippy::too_many_arguments)]
 fn attend_in_head_runs(
     rows: &impl KvRowSource,
@@ -2550,6 +2616,12 @@ fn attend_in_head_runs(
         "a run of {per_task} heads must not straddle a KV head (group of {group_size})"
     );
     let hd = head.head_dim;
+    if rows.is_f16() {
+        attend_in_head_runs_f16(
+            rows, head, out, group_size, v_head_dim, keys, per_task, spread,
+        );
+        return;
+    }
     let attend_run = |task: usize, out_run: &mut [f32]| {
         let h0 = task * per_task;
         let kv_h = h0 / group_size;
@@ -2584,6 +2656,74 @@ fn attend_in_head_runs(
             .enumerate()
         {
             state.finish(out_h, head.sinks.map(|s| s[h0 + j]));
+        }
+    };
+    match spread {
+        Spread::Workers => crate::par::chunks_mut(out, per_task * v_head_dim, 1, attend_run),
+        Spread::ThisThread => {
+            for (task, out_run) in out.chunks_mut(per_task * v_head_dim).enumerate() {
+                attend_run(task, out_run);
+            }
+        }
+    }
+}
+
+/// [`attend_in_head_runs`] over an f16 store: ggml's one-chunk flash
+/// attention ([`ggml_fa`]), the arithmetic llama.cpp's CPU runs for a
+/// decode step and for any batch of fewer than
+/// [`ggml_fa::GGML_FA_TILE_Q`] query rows. Same runs, same tasks, same
+/// keys in the same order; only the per-key arithmetic is ggml's: Q
+/// rounded to f16 once, the K·Q dot and the V accumulator in the host
+/// ggml's f16 form.
+#[allow(clippy::too_many_arguments)]
+fn attend_in_head_runs_f16(
+    rows: &impl KvRowSource,
+    head: &HeadTerms<'_>,
+    out: &mut [f32],
+    group_size: usize,
+    v_head_dim: usize,
+    keys: std::ops::Range<usize>,
+    per_task: usize,
+    spread: Spread,
+) {
+    use ggml_fa::{alibi_mask, kq_scale, F16Head, F16Ops};
+    let hd = head.head_dim;
+    let ops = F16Ops::host();
+    // `q_to_vec_dot`: the F16 type's `from_float`, round to nearest even.
+    let q16: Vec<half::f16> = head.q.iter().map(|&x| half::f16::from_f32(x)).collect();
+    let (scale, softcap) = kq_scale(head.scale, head.attn_softcap);
+    let attend_run = |task: usize, out_run: &mut [f32]| {
+        let h0 = task * per_task;
+        let kv_h = h0 / group_size;
+        let mut states: Vec<F16Head> = (0..out_run.len() / v_head_dim)
+            .map(|_| F16Head::new(v_head_dim))
+            .collect();
+        for t in keys.clone() {
+            let (k_t, v_t) = rows
+                .rows_f16(t, kv_h)
+                .expect("an f16 store answers every row as f16");
+            for (j, state) in states.iter_mut().enumerate() {
+                let h = h0 + j;
+                let mask = head
+                    .alibi
+                    .map_or(0.0, |s| alibi_mask(s[h], t as f32 - head.q_pos));
+                state.visit(
+                    ops,
+                    &q16[h * hd..(h + 1) * hd],
+                    scale,
+                    softcap,
+                    k_t,
+                    v_t,
+                    mask,
+                );
+            }
+        }
+        for (j, (state, out_h)) in states
+            .into_iter()
+            .zip(out_run.chunks_mut(v_head_dim))
+            .enumerate()
+        {
+            state.finish(ops, out_h, head.sinks.map(|s| s[h0 + j]));
         }
     };
     match spread {
@@ -4385,6 +4525,36 @@ mod tests {
         let start = window.map_or(0, |w| seq_len.saturating_sub(w));
         let q_pos = seq_len as f32 - 1.0;
         let mut out = vec![0f32; n_heads * head_dim];
+        // An f16 store is ggml's one-chunk kernel (`ggml_fa`), one head
+        // at a time over the same keys.
+        if let (KvRows::F16(k), KvRows::F16(v)) = (k, v) {
+            use super::ggml_fa::{alibi_mask, kq_scale, F16Head, F16Ops};
+            let ops = F16Ops::host();
+            let (kscale, cap) = kq_scale(scale, softcap);
+            for (h, out_h) in out.chunks_mut(head_dim).enumerate() {
+                let kv_h = h / group_size;
+                let q16: Vec<half::f16> = q[h * head_dim..(h + 1) * head_dim]
+                    .iter()
+                    .map(|&x| half::f16::from_f32(x))
+                    .collect();
+                let mut head = F16Head::new(head_dim);
+                for t in start..seq_len {
+                    let r = (t * n_kv_heads + kv_h) * head_dim;
+                    let mask = alibi.map_or(0.0, |s| alibi_mask(s[h], t as f32 - q_pos));
+                    head.visit(
+                        ops,
+                        &q16,
+                        kscale,
+                        cap,
+                        &k[r..r + head_dim],
+                        &v[r..r + head_dim],
+                        mask,
+                    );
+                }
+                head.finish(ops, out_h, sinks.map(|s| s[h]));
+            }
+            return out;
+        }
         for (h, out_h) in out.chunks_mut(head_dim).enumerate() {
             let kv_h = h / group_size;
             let slope = alibi.map_or(0.0, |s| s[h]);
