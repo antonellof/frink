@@ -97,7 +97,9 @@ It is held to the CPU and llama.cpp's decode goldens on lavapipe
 `frink parity` is MATCH on Llama-3.2-3B Q4_K_M at a 300-token prompt.
 It stays opt-in until measured against the CPU on rented hardware (ADR
 0006). It gives AMD and Intel GPUs a path, including ones ROCm does not
-support (#409).
+support. `frink verify --backend vulkan` is token-identical to the CPU
+on Llama-3.2-1B Q8_0 and Q4_K_M, decode and a 300-token prefill, on
+MoltenVK (#409). What is left is #651.
 
 ### CUDA
 
