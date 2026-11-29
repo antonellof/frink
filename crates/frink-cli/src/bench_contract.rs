@@ -156,8 +156,10 @@ pub fn backend_label_agrees(label: &str, active: &str) -> bool {
 /// because an unnamed card is what made ten CUDA rows unattributable.
 pub(crate) fn accelerator_name(backend: &str) -> Option<String> {
     match backend {
-        #[cfg(feature = "cuda")]
-        "CUDA" => frink_cuda::gpu::probe().and_then(|i| i.first_device_name),
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        b if b == frink_cuda::drv::VENDOR.backend_name() => {
+            frink_cuda::gpu::probe().and_then(|i| i.first_device_name)
+        }
         #[cfg(feature = "metal")]
         "Metal" => frink_metal::gpu::probe(),
         _ => None,

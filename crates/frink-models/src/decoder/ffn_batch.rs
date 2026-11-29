@@ -238,13 +238,13 @@ impl Decoder {
         // On a GPU backend this only wins when the weights have a real
         // batched GEMM; otherwise `apply_batch` is a batched matvec and
         // loses to the fused per-position launch.
-        #[cfg(any(feature = "metal", feature = "cuda"))]
+        #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
         {
             #[cfg(feature = "metal")]
             let gpu_dense = frink_core::weight_matrix::metal_dense_enabled();
             #[cfg(not(feature = "metal"))]
             let gpu_dense = false;
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             let gpu_dense = gpu_dense || frink_core::weight_matrix::cuda_dense_enabled();
             if gpu_dense {
                 let all_gemm = layer.moe.with_expert(0, |ex| {

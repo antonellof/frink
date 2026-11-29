@@ -540,7 +540,7 @@ const _: () = assert!(
     "frink-cli's `metal` feature must forward to frink-server: \
      metal = [.., \"frink-server?/metal\"]"
 );
-#[cfg(all(feature = "serve", feature = "cuda"))]
+#[cfg(all(feature = "serve", any(feature = "cuda", feature = "rocm")))]
 const _: () = assert!(
     frink_server::BUILT_WITH_CUDA,
     "frink-cli's `cuda` feature must forward to frink-server: \

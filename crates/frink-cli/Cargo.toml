@@ -45,6 +45,8 @@ default = ["serve"]
 # cuda` does not compile at all. Only ever caught on a real CUDA host,
 # because CI has none.
 cuda = ["frink-cuda/cuda", "frink-models/cuda", "frink-server?/cuda"]
+# AMD GPUs through HIP (docs/plans/amd.md, R2). Exclusive with `cuda`.
+rocm = ["frink-cuda/rocm", "frink-models/rocm", "frink-server?/rocm"]
 # Caps detection + Metal apply_gpu dispatch through frink-models.
 metal = ["frink-metal/metal", "frink-models/metal", "frink-server?/metal"]
 # Vulkan decode matvecs (Q8_0, Q4_0, Q4_K, Q5_K, Q6_K) through

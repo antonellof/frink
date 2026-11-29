@@ -93,7 +93,7 @@ use std::sync::{OnceLock, RwLock};
 /// wanted, this becomes a trait object or a `&'static str`, not a
 /// second list.
 macro_rules! define_backend_enum {
-    ([] $(($variant:ident, $name:literal, $ty:ident)),* $(,)?) => {
+    ([] $(($variant:ident, $name:literal, $also:literal, $ty:ident)),* $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
         pub enum Backend {
             Cpu,

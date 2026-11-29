@@ -105,7 +105,7 @@ pub use matmul::{
     swiglu,
 };
 pub use tensor::Tensor;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub use weight_matrix::cuda_dense_enabled;
 #[cfg(feature = "metal")]
 pub use weight_matrix::metal_dense_enabled;

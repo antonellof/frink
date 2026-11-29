@@ -66,7 +66,10 @@ impl LayerTaps {
     /// the run; the next one does.
     // Only the device bodies fuse runs of layers; a CPU-only build
     // walks one layer at a time and has nothing to cut.
-    #[cfg_attr(not(any(feature = "metal", feature = "cuda")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "metal", any(feature = "cuda", feature = "rocm"))),
+        allow(dead_code)
+    )]
     pub(super) fn run_end(&self, l: usize, n_layers: usize) -> usize {
         self.layers
             .iter()

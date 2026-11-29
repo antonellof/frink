@@ -167,6 +167,20 @@ pub(crate) fn compute_capability_major(dev: &std::sync::Arc<crate::drv::CudaDevi
     *CC_MAJOR.get_or_init(|| crate::drv::compute_capability_major(dev).unwrap_or(0))
 }
 
+/// Whether `body`, NVIDIA's PTX, may be selected on the shared device:
+/// the vendor rule in [`crate::capability::nvidia_only_body_runs`], at
+/// the device's compute capability.
+pub(crate) fn nvidia_only_body_runs(
+    dev: &std::sync::Arc<crate::drv::CudaDevice>,
+    body: crate::capability::NvidiaOnlyBody,
+) -> bool {
+    crate::capability::nvidia_only_body_runs(
+        crate::drv::VENDOR,
+        body,
+        compute_capability_major(dev),
+    )
+}
+
 /// The shared device's compute capability `(major, minor)`, asked once;
 /// `(0, 0)` when the query fails.
 pub(crate) fn compute_capability(dev: &std::sync::Arc<crate::drv::CudaDevice>) -> (i32, i32) {

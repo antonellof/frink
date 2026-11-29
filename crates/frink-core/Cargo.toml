@@ -69,6 +69,9 @@ argv = ["dep:clap"]
 # kernel dispatch, dynamic-loaded -- builds fine without a CUDA
 # toolkit/GPU present, see frink-cuda's Cargo.toml comment).
 cuda = ["frink-cuda/cuda"]
+# The same stack over AMD's HIP (frink-cuda's `rocm`). Exclusive with
+# `cuda`: one GPU vendor a binary.
+rocm = ["frink-cuda/rocm"]
 # Propagates to frink-metal's `metal` feature (Apple Silicon only;
 # see frink-metal's Cargo.toml). Shares WeightMatrix::apply_gpu with CUDA.
 metal = ["frink-metal/metal"]

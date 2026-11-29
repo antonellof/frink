@@ -86,6 +86,78 @@ pub struct HardwareProfile {
     /// this rather than the total -- see
     /// `frink_models::device_budget`.
     pub cuda_vram_free_bytes: u64,
+    /// Whose GPU the `cuda_*` fields describe: `frink-cuda`'s stack is
+    /// one body of code compiled for NVIDIA (`cuda`) or for AMD
+    /// (`rocm`), as ggml-cuda is, so on a `rocm` build those fields are
+    /// the AMD GPU it drives. `None` on a build with neither.
+    pub gpu_vendor: Option<GpuVendor>,
+    /// The device's architecture where the vendor names one the user
+    /// needs to see (`gfx1100` on AMD); `None` on CUDA.
+    pub gpu_arch: Option<String>,
+}
+
+/// The GPU vendor a build drives. One per binary: `cuda` and `rocm`
+/// together are a compile error (`crate::drv`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+}
+
+impl GpuVendor {
+    /// The backend name llama.cpp prints for the vendor
+    /// (`GGML_CUDA_NAME` in `ggml/include/ggml-cuda.h`): devices are
+    /// `CUDA0`, `ROCm0`, ...
+    pub const fn backend_name(self) -> &'static str {
+        match self {
+            GpuVendor::Nvidia => "CUDA",
+            GpuVendor::Amd => "ROCm",
+        }
+    }
+}
+
+/// The kernel bodies written in NVIDIA's instruction set: inline PTX
+/// `mma.sync` / `ldmatrix` / `cvt` that no other vendor's compiler
+/// takes. Each has a generic body beside it that every device runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvidiaOnlyBody {
+    /// `mul_mm_tc`: the f16 tensor-core GEMM (generic: `mul_mm`).
+    MulMmTensorCore,
+    /// `prefill_attn_tc`: tensor-core prefill attention (generic: the
+    /// SIMT causal GQA).
+    PrefillAttnTensorCore,
+    /// `mmq`: the int8 tensor-core GEMM and its q8_1 quantizer
+    /// (generic: `mul_mm`).
+    Mmq,
+}
+
+impl NvidiaOnlyBody {
+    pub const ALL: [NvidiaOnlyBody; 3] = [
+        NvidiaOnlyBody::MulMmTensorCore,
+        NvidiaOnlyBody::PrefillAttnTensorCore,
+        NvidiaOnlyBody::Mmq,
+    ];
+
+    /// The lowest compute capability major the body runs on (`sm_80`:
+    /// `mma.m16n8k16` with f16 and `mma.m16n8k32` with s8 operands).
+    pub fn min_cc_major(self) -> i32 {
+        match self {
+            NvidiaOnlyBody::MulMmTensorCore
+            | NvidiaOnlyBody::PrefillAttnTensorCore
+            | NvidiaOnlyBody::Mmq => crate::mul_mm_tc::MIN_CC_MAJOR,
+        }
+    }
+}
+
+/// Whether `body` may be selected on a device of `vendor` with compute
+/// capability major `cc_major`. Never on AMD, whatever number HIP
+/// reports as a compute capability (gfx1100 reports 11): the rule names
+/// the vendor, so it cannot pass by an accident of a number.
+pub fn nvidia_only_body_runs(vendor: GpuVendor, body: NvidiaOnlyBody, cc_major: i32) -> bool {
+    match vendor {
+        GpuVendor::Nvidia => cc_major >= body.min_cc_major(),
+        GpuVendor::Amd => false,
+    }
 }
 
 impl HardwareProfile {
@@ -101,7 +173,7 @@ impl HardwareProfile {
         let host_ram_total_bytes = detect_total_ram_bytes();
         let simd = SimdCaps::detect();
 
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         let (
             cuda_available,
             cuda_device_count,
@@ -120,7 +192,7 @@ impl HardwareProfile {
                 None => (false, 0, None, 0, 0),
             }
         };
-        #[cfg(not(feature = "cuda"))]
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
         let (
             cuda_available,
             cuda_device_count,
@@ -138,6 +210,14 @@ impl HardwareProfile {
             cuda_device_name,
             cuda_vram_total_bytes,
             cuda_vram_free_bytes,
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            gpu_vendor: Some(crate::drv::VENDOR),
+            #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+            gpu_vendor: None,
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            gpu_arch: cuda_available.then(crate::drv::first_device_arch).flatten(),
+            #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+            gpu_arch: None,
         }
     }
 }
@@ -216,13 +296,75 @@ mod tests {
         assert!(!caps.label().is_empty());
     }
 
+    /// The tensor-core and int8 MMA bodies are NVIDIA's PTX. On AMD they
+    /// are never selected at any compute capability HIP could report
+    /// (gfx1100 reports 11, gfx1201 12), and on NVIDIA from `sm_80`.
     #[test]
-    #[cfg(not(feature = "cuda"))]
+    fn an_nvidia_only_body_is_never_selected_on_amd_at_any_capability() {
+        for body in NvidiaOnlyBody::ALL {
+            for cc in 0..=20 {
+                assert!(
+                    !nvidia_only_body_runs(GpuVendor::Amd, body, cc),
+                    "{body:?} cc {cc}"
+                );
+            }
+            assert!(
+                !nvidia_only_body_runs(GpuVendor::Nvidia, body, 7),
+                "{body:?}"
+            );
+            assert!(
+                nvidia_only_body_runs(GpuVendor::Nvidia, body, 8),
+                "{body:?}"
+            );
+            assert!(
+                nvidia_only_body_runs(GpuVendor::Nvidia, body, 12),
+                "{body:?}"
+            );
+        }
+    }
+
+    /// The list is the bodies whose text is NVIDIA's instruction set:
+    /// every kernel source carrying `mma.sync` or `ldmatrix` belongs to
+    /// one of them, and the census AMD compiles carries none.
+    #[test]
+    fn every_kernel_spelling_nvidia_tensor_core_ptx_is_a_listed_body() {
+        let listed = [
+            (
+                NvidiaOnlyBody::MulMmTensorCore,
+                crate::mul_mm_tc::tc_kernel_src(&crate::mul_mm::KINDS[0]),
+            ),
+            (
+                NvidiaOnlyBody::PrefillAttnTensorCore,
+                crate::prefill_attn_tc::VARIANTS[0].kernel_src(),
+            ),
+            (
+                NvidiaOnlyBody::Mmq,
+                crate::mmq::kernel::MmqKind::Q8_0.source().0,
+            ),
+        ];
+        for (body, src) in &listed {
+            assert!(
+                src.contains("mma.sync"),
+                "{body:?}: its text has no mma.sync, so it may not need to be listed"
+            );
+        }
+        for k in crate::rocm::census::kernels() {
+            assert!(
+                !k.source.contains("mma.sync") && !k.source.contains("ldmatrix"),
+                "{} carries NVIDIA tensor-core PTX but is not a listed body",
+                k.name
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(not(any(feature = "cuda", feature = "rocm")))]
     fn without_cuda_feature_profile_always_reports_no_cuda() {
         let profile = HardwareProfile::detect();
         assert!(!profile.cuda_available);
         assert_eq!(profile.cuda_device_count, 0);
         assert_eq!(profile.cuda_device_name, None);
         assert_eq!(profile.cuda_vram_free_bytes, 0);
+        assert_eq!(profile.gpu_vendor, None);
     }
 }

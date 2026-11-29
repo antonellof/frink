@@ -37,14 +37,14 @@
 //! for: one expert row, one device pointer, which is exactly what a
 //! matvec launch wants.
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 use std::sync::Arc;
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 use crate::expert_slots::{SlotDevice, SlotGeometry};
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 use crate::residency::CopyRoute;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 use frink_cuda::drv::{CudaDevice, CudaSlice, DeviceSlice};
 
 /// Borrows two distinct slots of one bank at once: the source shared,
@@ -82,7 +82,7 @@ pub fn split_pair<T>(slots: &mut [T], dst: usize, src: usize) -> Option<(&T, &mu
 /// [`ExpertSlots`](crate::expert_slots::ExpertSlots) governing it was built
 /// from, so the two cannot disagree about how many slots exist or
 /// how wide a row is.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub struct CudaExpertPool {
     dev: Arc<CudaDevice>,
     /// `[bank][slot]`, one allocation per slot -- see the module
@@ -91,7 +91,7 @@ pub struct CudaExpertPool {
     row_bytes: Vec<usize>,
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 impl CudaExpertPool {
     /// Allocates the whole pool up front.
     ///
@@ -137,7 +137,7 @@ impl CudaExpertPool {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 impl SlotDevice for CudaExpertPool {
     /// Nothing to arrange: every copy below is already synchronous,
     /// so neither route needs a different mode. A future version
@@ -254,7 +254,7 @@ mod split_tests {
     }
 }
 
-#[cfg(all(test, feature = "cuda"))]
+#[cfg(all(test, any(feature = "cuda", feature = "rocm")))]
 mod tests {
     use super::*;
     use crate::expert_cache::{CopyPlan, ExpertId, GatherPlan};

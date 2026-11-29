@@ -80,8 +80,10 @@ git config core.hooksPath .githooks
 - On `macos-latest`, clippy with `--features metal` for `frink-metal`,
   `frink-cli` and `frink-server`, and `frink-metal`'s `--ignored` tests
   on the runner's GPU.
-- `frink-vulkan` on lavapipe, and `frink-rocm` compiling every kernel
-  for every RDNA target through hiprtc.
+- `frink-vulkan` on lavapipe, and the `rocm` build: clippy for
+  `frink-cuda`, `frink-models`, `frink-cli` and `frink-server` with
+  `--features rocm`, every kernel compiled for every RDNA target through
+  hiprtc, and the HIP ABI constants checked against ROCm's headers.
 - `frink-cli` in release with the tarball's features (`serve` on Linux,
   `serve metal` on macOS).
 - The llama.cpp oracle (`scripts/oracle.sh` locally), plus a weekly run

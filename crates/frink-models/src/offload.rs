@@ -23,17 +23,23 @@ pub enum OffloadDevice {
     Cpu,
     Metal,
     Cuda,
+    /// An AMD GPU through HIP: `frink-cuda`'s stack compiled for ROCm,
+    /// as ggml-hip is ggml-cuda compiled for HIP. Its switch is the
+    /// CUDA backend's, `FRINK_CUDA`, because it is that backend's code;
+    /// a build drives one vendor, so the two cannot both be present.
+    Rocm,
     Vulkan,
 }
 
 impl OffloadDevice {
     /// Every value, in the order `--help` lists them.
-    pub const ALL: [OffloadDevice; 6] = [
+    pub const ALL: [OffloadDevice; 7] = [
         OffloadDevice::Auto,
         OffloadDevice::None,
         OffloadDevice::Cpu,
         OffloadDevice::Metal,
         OffloadDevice::Cuda,
+        OffloadDevice::Rocm,
         OffloadDevice::Vulkan,
     ];
 
@@ -45,6 +51,7 @@ impl OffloadDevice {
             OffloadDevice::Cpu => "cpu",
             OffloadDevice::Metal => "metal",
             OffloadDevice::Cuda => "cuda",
+            OffloadDevice::Rocm => "rocm",
             OffloadDevice::Vulkan => "vulkan",
         }
     }
@@ -114,7 +121,7 @@ pub fn switches_for(device: OffloadDevice) -> [(&'static str, Option<&'static st
             (cuda, Some("0")),
             (vulkan, Some("0")),
         ],
-        OffloadDevice::Cuda => [
+        OffloadDevice::Cuda | OffloadDevice::Rocm => [
             (metal, Some("0")),
             (attn, Some("0")),
             (cuda, Some("1")),
@@ -142,10 +149,36 @@ fn check_available(device: OffloadDevice) -> anyhow::Result<()> {
         }
         OffloadDevice::Cuda => {
             #[cfg(not(feature = "cuda"))]
-            anyhow::bail!("CUDA requested but this binary was built without --features cuda");
+            anyhow::bail!(
+                "CUDA requested but this binary was built without --features cuda{}",
+                if cfg!(feature = "rocm") {
+                    " (it drives AMD GPUs: -dev rocm)"
+                } else {
+                    ""
+                }
+            );
             #[cfg(feature = "cuda")]
             if !frink_cuda::HardwareProfile::detect().cuda_available {
                 anyhow::bail!("CUDA requested but no CUDA device is available");
+            }
+        }
+        OffloadDevice::Rocm => {
+            #[cfg(not(feature = "rocm"))]
+            anyhow::bail!(
+                "ROCm requested but this binary was built without --features rocm{}",
+                if cfg!(feature = "cuda") {
+                    " (it drives NVIDIA GPUs: -dev cuda)"
+                } else {
+                    ""
+                }
+            );
+            #[cfg(feature = "rocm")]
+            if !frink_cuda::HardwareProfile::detect().cuda_available {
+                anyhow::bail!(
+                    "ROCm requested but no served AMD GPU is available (frink runs on RDNA2-4; \
+                     `--list-devices` says what the HIP runtime sees, and HIP_VISIBLE_DEVICES \
+                     chooses among them)"
+                );
             }
         }
         OffloadDevice::Vulkan => {
@@ -205,7 +238,8 @@ mod tests {
             assert_eq!(d.as_str().parse::<OffloadDevice>(), Ok(d));
             assert_eq!(d.as_str().to_uppercase().parse::<OffloadDevice>(), Ok(d));
         }
-        assert!("rocm".parse::<OffloadDevice>().is_err());
+        assert_eq!("ROCm".parse::<OffloadDevice>(), Ok(OffloadDevice::Rocm));
+        assert!("hip".parse::<OffloadDevice>().is_err());
     }
 
     #[test]
@@ -238,6 +272,12 @@ mod tests {
             (OffloadDevice::Cuda, "FRINK_CUDA"),
             (OffloadDevice::Vulkan, "FRINK_VULKAN"),
         ];
+        // ROCm is the CUDA backend's code compiled for HIP: it turns on
+        // that backend's switch and turns the others off, as `cuda` does.
+        assert_eq!(
+            switches_for(OffloadDevice::Rocm),
+            switches_for(OffloadDevice::Cuda)
+        );
         for (device, own) in on {
             assert_eq!(value(device, own), Some("1"), "{device}");
             for (other, other_name) in on {

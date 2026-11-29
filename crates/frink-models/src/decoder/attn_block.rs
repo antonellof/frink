@@ -118,7 +118,7 @@ impl Decoder {
     /// (`GdnRun::attn_head`), and then this is not called at all --
     /// but when it is, it must be the same arithmetic.
     fn project_qkv(layer: &LayerWeights, normed: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        #[cfg(any(feature = "cuda", feature = "metal"))]
+        #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
         {
             if let Some(mut outs) = frink_core::WeightMatrix::apply_gpu_multi(
                 &[&layer.attn.q_proj, &layer.attn.k_proj, &layer.attn.v_proj],
@@ -137,7 +137,7 @@ impl Decoder {
                 )
             }
         }
-        #[cfg(not(any(feature = "cuda", feature = "metal")))]
+        #[cfg(not(any(any(feature = "cuda", feature = "rocm"), feature = "metal")))]
         {
             frink_core::weight_matrix::WeightMatrix::apply_three(
                 &layer.attn.q_proj,

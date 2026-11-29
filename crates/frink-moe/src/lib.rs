@@ -1066,7 +1066,11 @@ pub use glu_act::{relu_sqr, ClampForm, GluAct, Ungated, XieluParams};
 ///
 /// `act` is not optional on purpose -- see [`GluAct`].
 pub fn run_expert(hidden: &[f32], expert: &ExpertWeights, act: GluAct) -> Vec<f32> {
-    #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        any(feature = "cuda", feature = "rocm"),
+        feature = "metal",
+        feature = "vulkan"
+    ))]
     if act.is_swiglu() {
         // Full SwiGLU on-device (1× upload + 1× download) when dense GPU
         // is on. SwiGLU-only kernel: a GeGLU expert must not take it.
@@ -1131,7 +1135,11 @@ fn expert_activated(hidden: &[f32], expert: &ExpertWeights, act: GluAct) -> Vec<
 /// BEFORE any activation, which is where a bias lands
 /// (`dense_bias::run_expert_biased`).
 pub(crate) fn gate_up_projections(hidden: &[f32], expert: &ExpertWeights) -> (Vec<f32>, Vec<f32>) {
-    #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]
+    #[cfg(any(
+        any(feature = "cuda", feature = "rocm"),
+        feature = "metal",
+        feature = "vulkan"
+    ))]
     {
         // Gate and up share `hidden` — one GPU upload / multi-matvec.
         // Activation-agnostic: the combine happens on the host below.
@@ -1184,7 +1192,7 @@ pub(crate) fn gate_up_projections(hidden: &[f32], expert: &ExpertWeights) -> (Ve
 /// `placement`), so callers (e.g. `frink-models::decoder::Decoder`)
 /// can call it unconditionally regardless of how this crate was built,
 /// with correct behavior either way.
-#[cfg(any(feature = "cuda", feature = "metal"))]
+#[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
 pub fn run_expert_placed(
     hidden: &[f32],
     expert: &ExpertWeights,
@@ -1192,7 +1200,7 @@ pub fn run_expert_placed(
     act: GluAct,
 ) -> Vec<f32> {
     if matches!(placement, ExpertPlacement::GpuDevice(_)) {
-        #[cfg(any(feature = "cuda", feature = "metal"))]
+        #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
         if act.is_swiglu() {
             // SwiGLU-only fused kernel; a GeGLU expert falls through to
             // the split gate/up launches below, which are activation
@@ -1206,7 +1214,7 @@ pub fn run_expert_placed(
                 return out;
             }
         }
-        #[cfg(any(feature = "cuda", feature = "metal"))]
+        #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
         {
             if let Some(mut outs) =
                 frink_core::WeightMatrix::apply_gpu_multi(&[&expert.gate, &expert.up], hidden)
@@ -1232,7 +1240,7 @@ pub fn run_expert_placed(
     run_expert(hidden, expert, act)
 }
 
-#[cfg(not(any(feature = "cuda", feature = "metal")))]
+#[cfg(not(any(any(feature = "cuda", feature = "rocm"), feature = "metal")))]
 pub fn run_expert_placed(
     hidden: &[f32],
     expert: &ExpertWeights,
@@ -1943,7 +1951,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "cuda", feature = "metal"))]
+    #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
     #[test]
     #[ignore = "requires real GPU hardware (CUDA or Metal) -- run with --ignored; reference now dots the matvec's own input (q8_1 under the dp4a default), not yet run on hardware with it"]
     fn run_expert_placed_on_gpu_matches_cpu_for_a_real_quantized_expert() {
@@ -1978,9 +1986,9 @@ mod tests {
         // under the dp4a default (gate and up read `hidden`, down the
         // gated activation), by the switch the launch reads.
         let reads = |x: &[f32]| -> Vec<f32> {
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             let r = frink_cuda::matvec_kinds::dp4a::matvec_reads("q8_0_matvec", x.len() / 32, x);
-            #[cfg(not(feature = "cuda"))]
+            #[cfg(not(any(feature = "cuda", feature = "rocm")))]
             let r = x.to_vec();
             r
         };

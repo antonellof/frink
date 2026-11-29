@@ -29,6 +29,10 @@ pub mod reason {
     pub const CUDA_UNAVAILABLE: &str = "cuda_unavailable";
     /// This binary was compiled without `--features cuda`.
     pub const CUDA_NOT_BUILT: &str = "cuda_not_built";
+    /// Built with ROCm support, but no served AMD GPU (RDNA2-4) was found.
+    pub const ROCM_UNAVAILABLE: &str = "rocm_unavailable";
+    /// This binary was compiled without `--features rocm`.
+    pub const ROCM_NOT_BUILT: &str = "rocm_not_built";
     /// No GPU backend is usable; work runs on CPU kernels.
     pub const CPU_ONLY: &str = "cpu_only";
     /// Backend probing is still in flight; nothing beside this reason
@@ -50,6 +54,8 @@ pub mod capability {
     pub const CPU: &str = "cpu";
     pub const METAL: &str = "metal";
     pub const CUDA: &str = "cuda";
+    /// An AMD GPU through HIP (`--features rocm`).
+    pub const ROCM: &str = "rocm";
     /// Whether the loaded weights are real, or the synthetic
     /// random-weight demo model that frink falls back to.
     pub const REAL_WEIGHTS: &str = "real_weights";

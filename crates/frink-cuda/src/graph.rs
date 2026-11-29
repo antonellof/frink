@@ -75,9 +75,24 @@ pub fn parse_switch(value: Option<&str>) -> Result<bool, String> {
 /// either way.
 pub(crate) fn decode_graphs() -> Result<bool, CudaError> {
     static ON: std::sync::OnceLock<Result<bool, String>> = std::sync::OnceLock::new();
-    ON.get_or_init(|| parse_switch(std::env::var(SWITCH).ok().as_deref()))
-        .clone()
-        .map_err(CudaError::Unsupported)
+    ON.get_or_init(|| {
+        parse_switch(std::env::var(SWITCH).ok().as_deref())
+            .and_then(|on| vendor_takes(crate::drv::VENDOR, on))
+    })
+    .clone()
+    .map_err(CudaError::Unsupported)
+}
+
+/// `FRINK_CUDA_GRAPH=1` on AMD is refused by name: graph capture is not
+/// wired over HIP (`crate::drv`), and running eagerly under a switch
+/// that asked for replay would be a flag accepted but not honoured.
+fn vendor_takes(vendor: crate::capability::GpuVendor, on: bool) -> Result<bool, String> {
+    if on && vendor == crate::capability::GpuVendor::Amd {
+        return Err(format!(
+            "{SWITCH}=1: graph capture and replay are not wired on ROCm (#494); unset it"
+        ));
+    }
+    Ok(on)
 }
 
 /// Whether the device can replay a captured token: compute capability
@@ -282,6 +297,20 @@ mod tests {
             assert!(e.starts_with("FRINK_CUDA_GRAPH="), "{bad:?}: {e}");
             assert!(e.contains(&format!("{bad:?}")), "{bad:?}: {e}");
         }
+    }
+
+    /// Replay is NVIDIA's only: asking for it on AMD names the switch
+    /// and the vendor rather than running eagerly under it.
+    #[test]
+    fn replay_on_amd_is_refused_by_name() {
+        use crate::capability::GpuVendor::{Amd, Nvidia};
+        assert_eq!(vendor_takes(Nvidia, true), Ok(true));
+        assert_eq!(vendor_takes(Amd, false), Ok(false));
+        let e = vendor_takes(Amd, true).unwrap_err();
+        assert!(
+            e.starts_with("FRINK_CUDA_GRAPH=1") && e.contains("ROCm"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -31,11 +31,11 @@ impl Decoder {
         kv_caches: &mut [KvCache],
         host_kv_authoritative: bool,
     ) -> Vec<f32> {
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         let step = frink_cuda::phases::phase("step");
         let mut device_logits = None;
         let hiddens = {
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             let _t = frink_cuda::phases::phase("layers+norm");
             self.forward_hidden_batch_tapped(
                 tokens,
@@ -52,14 +52,14 @@ impl Decoder {
                 let Some(last) = hiddens.last() else {
                     return Vec::new();
                 };
-                #[cfg(feature = "cuda")]
+                #[cfg(any(feature = "cuda", feature = "rocm"))]
                 let _t = frink_cuda::phases::phase("logits");
                 self.logits_from_normed(last)
             }
         };
         // `FRINK_CUDA_COUNT=1`: this step's syncs and copies;
         // `FRINK_CUDA_TIME=1`: where its wall time went.
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             drop(step);
             frink_cuda::counters::step_end(frink_cuda::counters::StepKind::Prefill);
@@ -232,7 +232,7 @@ impl Decoder {
             taps.capture(l, &hidden_batch);
             // A fused multi-layer run below may not step over the next
             // tap: the stream entering it has to exist on the host.
-            #[cfg(any(feature = "metal", feature = "cuda"))]
+            #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
             let run_end = taps.run_end(l, n_layers);
             let layer = self.layer_for(l);
             // THIS layer's head counts. Zero for the two attention-less
@@ -287,7 +287,7 @@ impl Decoder {
             // resident across them, instead of seven round trips per
             // layer (#259). Declines before touching any cache; the
             // host body below then runs the layer.
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             if let Some((h_out, run_len)) = self.try_cuda_dense_stack(
                 l,
                 frink_cuda::prefill::StackInput::Hidden(&hidden_batch),

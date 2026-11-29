@@ -600,17 +600,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "frink-rocm"
-version = "0.66.1"
-dependencies = [
- "frink-cuda",
- "frink-quant",
- "half",
- "libloading",
- "thiserror",
-]
-
-[[package]]
 name = "frink-safetensors"
 version = "0.66.1"
 dependencies = [

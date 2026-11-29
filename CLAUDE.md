@@ -27,6 +27,8 @@ cargo fmt --all
 
 cargo build --workspace --features cuda
 cargo test -p frink-cuda --features cuda -- --ignored      # needs a GPU
+cargo build -p frink-cli -p frink-server --features rocm   # AMD, exclusive with cuda
+cargo test -p frink-cuda --features rocm -- --ignored census   # needs libhiprtc, no GPU
 cargo build -p frink-cli -p frink-server --features metal
 cargo test -p frink-metal --features metal -- --ignored    # needs Metal
 
@@ -155,7 +157,7 @@ frink-gguf + frink-quant → frink-core → frink-moe → frink-models
                                                   → frink-cli / frink-server
 frink-api        wire DTOs, serde only
 frink-cuda / frink-metal / frink-vulkan   kernels, below frink-core
-frink-rocm          frink-cuda's kernels through hiprtc (beachhead, not yet a backend)
+                    (frink-cuda's `rocm` feature: the same stack over HIP, AMD)
 frink-safetensors   beside frink-gguf
 frink-inference     published facade
 ```

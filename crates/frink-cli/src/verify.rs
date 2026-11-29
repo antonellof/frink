@@ -38,7 +38,8 @@ const PREFILL_MIN_TOKENS: usize = 8;
 
 pub struct VerifyArgs {
     pub model: String,
-    /// Backend to check against the CPU reference: `metal` or `cuda`.
+    /// Backend to check against the CPU reference: `metal`, `cuda` or
+    /// `rocm`.
     pub backend: String,
     /// Emit the token ids rather than a verdict (used by the child).
     pub emit: bool,
@@ -178,7 +179,16 @@ fn child_tokens(
             "FRINK_METAL_ATTN",
             if backend == "cpu" { "0" } else { &metal_attn },
         )
-        .env("FRINK_CUDA", if backend == "cuda" { "1" } else { "0" })
+        // `rocm` is the CUDA backend's code compiled for HIP, so its
+        // switch is `FRINK_CUDA` too.
+        .env(
+            "FRINK_CUDA",
+            if matches!(backend, "cuda" | "rocm") {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .output()
         .with_context(|| format!("spawning verify child for {backend}"))?;
     if !out.status.success() {

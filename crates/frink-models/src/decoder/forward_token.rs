@@ -14,7 +14,7 @@ use crate::norm::NormOp;
 use crate::scalar_multipliers::residual_add;
 
 use super::attn_block;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 use super::cuda_gqa_enabled;
 #[cfg(feature = "metal")]
 use super::lm_head::FoldedLmHead;
@@ -78,11 +78,11 @@ impl Decoder {
         // (`frink_cuda::get_rows`) when the row IS the first hidden state;
         // `hidden` then stays empty until a layer the stack declines, at
         // which point the host embeds as before (#405).
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         let cuda_embd = self.cuda_embedding_gather();
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         let cuda_gathers = cuda_embd.is_some();
-        #[cfg(not(feature = "cuda"))]
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
         let cuda_gathers = false;
         // The same on Vulkan: the decode stack's first op gathers the row
         // (`vulkan_stack::StackInput::Token`).
@@ -102,7 +102,7 @@ impl Decoder {
         } else {
             self.embed_token(token_id, pos)
         };
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         if cuda_gqa_enabled()
             && self.config.layer_shapes.is_uniform()
             && self.alibi_slopes.is_none()
@@ -698,7 +698,7 @@ impl Decoder {
                 // the batched prefill takes, at one row; it declines
                 // before touching any cache, and the body below then
                 // runs the layer. `FRINK_CUDA_DECODE=host` is the A/B.
-                #[cfg(feature = "cuda")]
+                #[cfg(any(feature = "cuda", feature = "rocm"))]
                 {
                     let ids = [token_id as u32];
                     let input = match cuda_embd {
@@ -1360,13 +1360,13 @@ impl Decoder {
         let final_normed = self.final_norm.apply(&hidden, self.config.rms_norm_eps);
 
         let logits = {
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             let _t = frink_cuda::phases::phase("logits");
             self.logits_from_normed(&final_normed)
         };
         // `FRINK_CUDA_COUNT=1`: this token's syncs and copies;
         // `FRINK_CUDA_TIME=1`: where its wall time went.
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             frink_cuda::counters::step_end(frink_cuda::counters::StepKind::Decode);
             frink_cuda::phases::step_end(frink_cuda::counters::StepKind::Decode);

@@ -158,7 +158,7 @@ pub(crate) fn mmq_kind(
         !std::env::var("FRINK_CUDA_MUL_MM")
             .is_ok_and(|v| v.eq_ignore_ascii_case("tc") || v.eq_ignore_ascii_case("simt"))
     });
-    if !asked || crate::gpu::compute_capability_major(dev) < crate::mul_mm_tc::MIN_CC_MAJOR {
+    if !asked || !crate::gpu::nvidia_only_body_runs(dev, crate::capability::NvidiaOnlyBody::Mmq) {
         return None;
     }
     // Q6_K's int8 GEMM measured slower than the f16 tensor-core body on
@@ -518,7 +518,11 @@ impl MulMmBody {
         let forced_simt = std::env::var("FRINK_CUDA_MUL_MM")
             .map(|v| v.eq_ignore_ascii_case("simt"))
             .unwrap_or(false);
-        if forced_simt || crate::gpu::compute_capability_major(dev) < crate::mul_mm_tc::MIN_CC_MAJOR
+        if forced_simt
+            || !crate::gpu::nvidia_only_body_runs(
+                dev,
+                crate::capability::NvidiaOnlyBody::MulMmTensorCore,
+            )
         {
             Self::Simt
         } else {
