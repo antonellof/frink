@@ -41,6 +41,7 @@ falcon_h1_graphs.rs:FH1_OUTPUT_GOLDEN logits $F/falcon_h1_output_tiny.gguf @GRAP
 fixture_away_graphs.rs:INTERNLM2_GOLDEN logits $F/internlm2_tiny.gguf @GRAPH
 fixture_away_graphs.rs:XVERSE_GOLDEN logits $F/xverse_tiny.gguf @GRAPH
 fixture_away_graphs.rs:ERNIE4_5_GOLDEN logits $F/ernie4_5_tiny.gguf @GRAPH
+fixture_away_graphs.rs:ERNIE4_5_BIAS_GOLDEN logits $F/ernie4_5_bias_tiny.gguf @GRAPH
 fixture_away_graphs.rs:BAICHUAN_GOLDEN logits $F/baichuan_tiny.gguf @GRAPH
 fixture_away_graphs.rs:EXAONE_GOLDEN logits $F/exaone_tiny.gguf @GRAPH
 fixture_away_graphs.rs:GEMMA_GOLDEN logits $F/gemma_tiny.gguf @GRAPH
@@ -121,6 +122,7 @@ one_match_arm_graphs.rs:MAINCODER_GOLDEN logits $F/maincoder_tiny.gguf @GRAPH
 one_match_arm_graphs.rs:HUNYUAN_MOE_GOLDEN logits $F/hunyuan_moe_tiny.gguf @GRAPH
 one_match_arm_graphs.rs:HUNYUAN_DENSE_GOLDEN logits $F/hunyuan_dense_tiny.gguf @GRAPH
 one_match_arm_graphs.rs:ERNIE4_5_MOE_GOLDEN logits $F/ernie4_5_moe_tiny.gguf @GRAPH
+one_match_arm_graphs.rs:ERNIE4_5_MOE_BIAS_GOLDEN logits $F/ernie4_5_moe_bias_tiny.gguf @GRAPH
 one_match_arm_graphs.rs:CHATGLM_GOLDEN logits $F/chatglm_tiny.gguf @GRAPH
 one_match_arm_graphs.rs:QWEN_GOLDEN logits $F/qwen_tiny.gguf @GRAPH
 pangu_embedded_graphs.rs:PANGU_GOLDEN logits $F/pangu_embedded_tiny.gguf @GRAPH

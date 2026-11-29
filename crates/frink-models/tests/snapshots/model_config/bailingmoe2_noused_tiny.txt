@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/bailingmoe2_noused_tiny.gguf
+config: REFUSED: architecture 'bailingmoe2' requires unimplemented feature: `bailingmoe2.expert_count` is 6 and `bailingmoe2.expert_used_count` is 0 (an absent key is 0); bailingmoe2.cpp:32-33 throws unless both are > 0, and llama-model.cpp:1446 asserts the used count positive wherever there are experts
