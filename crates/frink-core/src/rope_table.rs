@@ -5,9 +5,8 @@
 //! absolute error of 2^-11 only inside [-pi, pi], and a decode position
 //! times a band's frequency leaves that range for every position past a
 //! few. So the device does not compute the angles. The host computes
-//! them here with the same `rope_freqs` cache, the same `pos * freq /
-//! factor` and the same `sin_cos` as [`crate::attention`]'s rotations,
-//! and the device only multiplies. The test below holds the table to
+//! them here with the same ggml cache (`crate::attention::rope_cache`)
+//! as [`crate::attention`]'s rotations, and the device only multiplies. The test below holds the table to
 //! those rotations bit for bit, because the table and the rotations are
 //! two structures that must agree.
 
@@ -15,21 +14,12 @@
 /// `dim`-wide rotation at `pos`, base `theta`, each band's angle divided
 /// by its `freq_factors` entry when given (Llama 3's `rope_freqs`).
 pub fn rope_cos_sin(pos: usize, theta: f32, dim: usize, freq_factors: Option<&[f32]>) -> Vec<f32> {
-    let half = dim / 2;
-    if let Some(ff) = freq_factors {
-        assert_eq!(ff.len(), half, "one freq factor per rotation band");
-    }
-    let freqs = crate::attention::rope_freqs(theta, dim);
-    (0..half)
-        .flat_map(|i| {
-            let angle = match freq_factors {
-                Some(ff) => pos as f32 * freqs[i] / ff[i],
-                None => pos as f32 * freqs[i],
-            };
-            let (sin, cos) = angle.sin_cos();
-            [cos, sin]
-        })
-        .collect()
+    let mut out = vec![0f32; dim / 2 * 2];
+    crate::attention::rope_cache(pos, theta, dim, freq_factors, |i, cos, sin| {
+        out[2 * i] = cos;
+        out[2 * i + 1] = sin;
+    });
+    out
 }
 
 #[cfg(test)]
@@ -50,8 +40,7 @@ mod tests {
             } else {
                 (2 * k, 2 * k + 1)
             };
-            out[a] = v[a] * c - v[b] * s;
-            out[b] = v[a] * s + v[b] * c;
+            (out[a], out[b]) = crate::attention::rope_rotate(v[a], v[b], c, s);
         }
         out
     }

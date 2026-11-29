@@ -1,10 +1,11 @@
 //! The host attention kernels the decoder bodies call: the blocked
 //! prefill attention and the single-query GQA reduction.
 
+use frink_core::attention::ggml_fa::tiled;
 use frink_core::attention::{
     causal_gqa_attention_prefill_shared_kv_split, causal_gqa_attention_softcap,
 };
-use frink_core::kv_store::KvRows;
+use frink_core::kv_store::{KvDtype, KvRows};
 
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 use super::cuda_gqa_enabled;
@@ -45,12 +46,10 @@ impl Decoder {
         base_seq_len: usize,
         softcap: Option<f32>,
         window: Option<usize>,
+        dtype: KvDtype,
     ) -> Vec<f32> {
         #[cfg(feature = "metal")]
-        if self.alibi_slopes.is_none()
-            && v_head_dim == head_dim
-            && frink_core::weight_matrix::metal_dense_enabled()
-        {
+        if self.metal_takes_blocked_prefill(head_dim, v_head_dim) {
             if let Ok(out) = frink_metal::attn::launch_gqa_prefill_host_ex(
                 q_batch,
                 cache_k,
@@ -66,6 +65,24 @@ impl Decoder {
                 return out;
             }
         }
+        // An f16 store from 64 query rows: ggml's tiled flash attention,
+        // the arithmetic llama.cpp's CPU runs for this batch (#584).
+        if dtype == KvDtype::F16 && tiled::takes_tiled(batch_size, v_head_dim) {
+            return tiled::causal_gqa_attention_prefill_tiled(
+                q_batch,
+                cache_k,
+                cache_v,
+                n_heads,
+                n_kv_heads,
+                head_dim,
+                v_head_dim,
+                batch_size,
+                base_seq_len,
+                softcap,
+                window,
+                self.alibi_slopes.as_deref(),
+            );
+        }
         causal_gqa_attention_prefill_shared_kv_split(
             q_batch,
             cache_k,
@@ -80,6 +97,40 @@ impl Decoder {
             window,
             self.alibi_slopes.as_deref(),
         )
+    }
+
+    /// Whether the blocked prefill attention goes to the Metal flash
+    /// kernel ([`Self::prefill_attention_blocked`]'s first arm).
+    fn metal_takes_blocked_prefill(&self, head_dim: usize, v_head_dim: usize) -> bool {
+        #[cfg(feature = "metal")]
+        {
+            self.alibi_slopes.is_none()
+                && v_head_dim == head_dim
+                && frink_core::weight_matrix::metal_dense_enabled()
+        }
+        #[cfg(not(feature = "metal"))]
+        {
+            let _ = (head_dim, v_head_dim);
+            false
+        }
+    }
+
+    /// Whether a host prefill batch of `batch_size` queries over a store
+    /// of `dtype` takes ggml's one-chunk f16 flash attention, read
+    /// straight from the f16 rows, rather than the blocked f32 kernel.
+    /// That is what llama.cpp's CPU runs under 64 query rows (#584,
+    /// [`frink_core::attention::ggml_fa`]). A batch the Metal kernel
+    /// takes stays there: this is about the host's arithmetic only.
+    pub(super) fn prefill_takes_f16_one_chunk(
+        &self,
+        batch_size: usize,
+        dtype: KvDtype,
+        head_dim: usize,
+        v_head_dim: usize,
+    ) -> bool {
+        dtype == KvDtype::F16
+            && frink_core::attention::ggml_fa::takes_f16_one_chunk(batch_size)
+            && !self.metal_takes_blocked_prefill(head_dim, v_head_dim)
     }
 
     /// GQA decode reduction for one token. Uses the CUDA `gqa_decode`
