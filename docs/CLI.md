@@ -23,7 +23,7 @@ Two rules hold for every flag:
 
 ```bash
 cargo build --release -p frink-cli --features metal   # macOS Metal + CPU
-cargo build --release -p frink-cli --features rocm    # AMD RDNA GPUs (never run on one yet)
+cargo build --release -p frink-cli --features rocm    # AMD RDNA and CDNA GPUs (never run on one yet)
 cargo build --release -p frink-cli                    # CPU only
 ```
 
@@ -217,7 +217,7 @@ by n-gram lookup; its hit rate says nothing about a real drafter.
 
 **Devices.** `--device none` (or `cpu`) and `-ngl 0` force CPU, Vulkan
 included. `--device vulkan` runs on Vulkan (a build with cargo's
-`vulkan` feature). `--device rocm` runs on an AMD RDNA GPU (a build with
+`vulkan` feature). `--device rocm` runs on an AMD RDNA or CDNA GPU (a build with
 `--features rocm`, which excludes `cuda`); `--list-devices` names each
 visible one `ROCm<i>` with its `gfx` target. A `cuda` build refuses
 `-dev rocm` and a `rocm` build refuses `-dev cuda`, by name. The default is `--device auto -ngl auto`, under which

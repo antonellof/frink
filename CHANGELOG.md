@@ -15,6 +15,59 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-11-29
+
+### Added
+
+- **AMD GPUs through ROCm** (#494 R2, #657). `--features rocm` builds
+  `frink-cuda`'s whole stack (resident decode, prefill, attention, MoE)
+  over HIP: the same kernel text, compiled by `hiprtc` behind a HIP
+  prelude, as llama.cpp's `ggml-hip` compiles `ggml-cuda`. `libamdhip64`
+  and `libhiprtc` are opened at run time (`FRINK_HIP_LIB`,
+  `FRINK_HIPRTC_LIB`), so the build needs no ROCm install. `-dev rocm`
+  and `-ngl` select it, `--list-devices` names `ROCm<i>` with its `gfx`
+  target, `HIP_VISIBLE_DEVICES` is HIP's own, `/health` reports a
+  `rocm` capability, and `frink verify --backend rocm` checks it against
+  the CPU. `cuda` and `rocm` in one build is a compile error; a `cuda`
+  build refuses `-dev rocm` and a `rocm` build `-dev cuda`. The
+  tensor-core and int8 GEMM bodies and the tensor-core prefill
+  attention are NVIDIA-only and never selected on AMD
+  (`capability::nvidia_only_body_runs`); `FRINK_CUDA_GRAPH=1` is
+  refused on ROCm. **Compile-verified only**: CI builds and lints the
+  stack, compiles every kernel for every served target in a ROCm 6.4
+  container, and checks the seam's HIP constants against ROCm's
+  headers, but nothing has run on an AMD GPU yet. The hardware commands
+  are in `docs/plans/amd.md`.
+- **CDNA (MI210, MI300X, MI355X; gfx90a, gfx942, gfx950) is served by
+  the same kernel text** (#494 R3, #662). Every kernel reduces over a
+  32-lane logical warp (`FRINK_WARP_SIZE`, llama.cpp's `WARP_SIZE`) and
+  passes that width to each shuffle, so a 64-lane wavefront holds two
+  logical warps. The audit found two width-less broadcasts that read
+  the wrong lane on wave64 (`gqa_decode`, the SIMT prefill attention),
+  now fixed; the census refuses any raw `__shfl`. The host checks run
+  the matvec, quantizer and decode-attention kernels on a 32- and a
+  64-lane wavefront, bit for bit against their twins. Compile-verified
+  only, like RDNA.
+
+### Changed
+
+- **`frink_cuda::drv` is the only module that names `cudarc`** (#494 R2
+  step 1, #653): it re-exports cudarc's types and wraps every raw driver
+  call, and `frink-core` no longer depends on `cudarc`. A test fails if
+  any other source or manifest names it. No CUDA numerics or launch
+  changed.
+- **The `frink-rocm` beachhead crate is folded into `frink-cuda`**
+  (`src/rocm/`: prelude, target table, census) and deleted. It was never
+  published.
+- **The CUDA kernel text changed for the warp-width helpers** (#662):
+  the xor reductions are the same loops, and the shuffle-down trees are
+  now xor butterflies whose lane 0 is the same bits. The CUDA hardware
+  tests should be rerun on a GPU
+  (`cargo test -p frink-cuda --features cuda -- --ignored`).
+- **Vulkan meets #409**: `frink verify --backend vulkan` is
+  token-identical to the CPU on Llama-3.2-1B Q8_0 and Q4_K_M, decode
+  and a 300-token prefill, on MoltenVK. What is left is #651.
+
 ### Fixed
 
 - **Pure Q2_K and Q3_K checkpoints match libllama bit for bit on the
