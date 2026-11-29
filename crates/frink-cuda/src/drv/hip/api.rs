@@ -246,10 +246,16 @@ pub fn api() -> Result<&'static Api, DriverError> {
     loaded.as_ref().map_err(Clone::clone)
 }
 
-/// Whether `libamdhip64` opens at all: the device probe asks this
-/// first, so a host without ROCm is a quiet `None`.
+/// Whether the runtime opened and initialised: the device probe asks
+/// this first, so a host without ROCm is a quiet `None`.
+///
+/// It goes through [`api`], never a second open that is dropped: ROCm's
+/// libraries carry LLVM, and a `dlclose` then `dlopen` of one runs
+/// LLVM's option registration twice in one process and aborts it
+/// (`CommandLine Error: Option 'disassemble' registered more than
+/// once`, CI's ROCm job). So each library is opened once and held.
 pub fn library_opens() -> bool {
-    open_library(LIB_ENV, CANDIDATES).is_ok()
+    api().is_ok()
 }
 
 /// Device `ordinal`'s properties.

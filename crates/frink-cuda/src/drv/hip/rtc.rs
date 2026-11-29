@@ -67,7 +67,10 @@ fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
 
 impl Hiprtc {
     /// Opens `libhiprtc` (`FRINK_HIPRTC_LIB` overrides the search).
-    pub fn open() -> Result<Self, String> {
+    /// Private: the library is opened once, by [`Self::shared`], and
+    /// held, because closing and reopening a ROCm library aborts the
+    /// process (see `api::library_opens`).
+    fn open() -> Result<Self, String> {
         let lib = super::api::open_library(LIB_ENV, CANDIDATES)?;
         Ok(Self {
             create: sym(&lib, "hiprtcCreateProgram")?,
@@ -187,7 +190,7 @@ mod tests {
     #[test]
     #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored census"]
     fn census_every_kernel_compiles_for_every_served_target() {
-        let rtc = Hiprtc::open().expect("libhiprtc");
+        let rtc = Hiprtc::shared().expect("libhiprtc");
         let mut all = kernels();
         all.extend(feature_gated());
         let mut failures = Vec::new();
@@ -223,15 +226,14 @@ mod tests {
     #[test]
     #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored census"]
     fn census_the_prelude_is_what_makes_a_sync_shuffle_compile() {
-        let rtc = Hiprtc::open().expect("libhiprtc");
+        let rtc = Hiprtc::shared().expect("libhiprtc");
         let src = r#"extern "C" __global__ void k(float* v) {
             float x = v[threadIdx.x];
             x += __shfl_down_sync(0xffffffff, x, 1);
             v[threadIdx.x] = x;
         }"#;
         assert!(rtc.compile("with_prelude", src, "gfx1100").is_ok());
-        let bare = Hiprtc::open().expect("libhiprtc");
-        let err = bare
+        let err = rtc
             .compile_without_prelude("no_prelude", src, "gfx1100")
             .unwrap_err();
         assert!(err.contains("__shfl_down_sync"), "{err}");
