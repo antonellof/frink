@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.67.1] - 2026-11-29
+
 ### Fixed
 
 - **A converter-written GLM-5.2 (`glm-dsa`) file loads, and matches
