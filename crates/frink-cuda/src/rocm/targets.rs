@@ -1,21 +1,15 @@
-//! The AMD architectures frink compiles for, and the ones it refuses.
+//! The AMD architectures frink compiles for. Any other is refused.
 //!
-//! `frink-cuda`'s kernels assume a 32-lane warp in 37 places (`% 32`,
-//! `& 31`, `lane = threadIdx.x % 32`, `blockDim.x / 32`). RDNA GPUs run
-//! HIP code as wave32, so those kernels are correct there as written.
-//! CDNA (Instinct) runs only wave64, where the same code reads the wrong
-//! lanes: those targets are refused by name until each assumption is
-//! made width-aware, as llama.cpp's are (`WARP_SIZE`,
-//! `ggml_cuda_get_physical_warp_size`). The families follow llama.cpp's
+//! RDNA GPUs run HIP code as wave32 and CDNA (Instinct) as wave64. Both
+//! are served by one kernel body: every `frink-cuda` kernel reduces over
+//! a logical warp of 32 lanes and passes that width to each shuffle
+//! (`crate::warp`, llama.cpp's `WARP_SIZE` and `warp_reduce_sum<width>`),
+//! so on wave64 two logical warps share a wavefront and neither reads
+//! the other's lanes. `wave` is the hardware's width: the device must
+//! report it when it opens (`crate::drv::hip`), and the HIP prelude
+//! fails the compile when the compiler's disagrees
+//! (`crate::rocm::prelude`). The families follow llama.cpp's
 //! `GGML_CUDA_CC_*` table (`ggml/src/ggml-cuda/common.cuh:69-101`).
-
-/// Whether frink compiles for an architecture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Served {
-    Yes,
-    /// Refused, with the reason the refusal prints.
-    Refused(&'static str),
-}
 
 /// One `gfx` target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,147 +21,122 @@ pub struct AmdArch {
     pub family: &'static str,
     /// Lanes per wavefront under HIP's default.
     pub wave: u32,
-    pub served: Served,
 }
 
-const WAVE64: &str =
-    "a CDNA GPU runs HIP as wave64, and frink's kernels still assume a 32-lane warp \
-     in 37 places (docs/plans/amd.md, phase R3); running them would read the wrong lanes";
-
-/// Every architecture frink knows about. RDNA2 is the oldest served: it
-/// is the first RDNA with `dp4a`, and the oldest ROCm still lists.
+/// Every architecture frink compiles for. RDNA2 is the oldest RDNA: it
+/// is the first with `dp4a`, and the oldest ROCm still lists. CDNA2
+/// (gfx90a) is the oldest Instinct here; MI100 (gfx908) is not listed.
 pub const ARCHS: &[AmdArch] = &[
     AmdArch {
         gfx: "gfx1030",
         family: "RDNA2 (RX 6800/6900)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx1100",
         family: "RDNA3 (RX 7900)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx1101",
         family: "RDNA3 (RX 7800/7700)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx1102",
         family: "RDNA3 (RX 7600)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx1150",
         family: "RDNA3.5 (Radeon 890M, Strix Point)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx1151",
         family: "RDNA3.5 (Radeon 8060S, Strix Halo)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx1200",
         family: "RDNA4 (RX 9060)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx1201",
         family: "RDNA4 (RX 9070)",
         wave: 32,
-        served: Served::Yes,
     },
     AmdArch {
         gfx: "gfx90a",
         family: "CDNA2 (MI210/MI250)",
         wave: 64,
-        served: Served::Refused(WAVE64),
     },
     AmdArch {
         gfx: "gfx942",
         family: "CDNA3 (MI300)",
         wave: 64,
-        served: Served::Refused(WAVE64),
     },
     AmdArch {
         gfx: "gfx950",
         family: "CDNA4 (MI350/MI355)",
         wave: 64,
-        served: Served::Refused(WAVE64),
     },
 ];
 
-/// The served targets, in table order.
-pub fn served() -> impl Iterator<Item = &'static AmdArch> {
-    ARCHS.iter().filter(|a| a.served == Served::Yes)
-}
-
-/// Why an architecture cannot be compiled for.
+/// An architecture frink does not compile for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ArchRefused {
-    #[error("{gfx} ({family}) is refused: {why}")]
-    Refused {
-        gfx: String,
-        family: &'static str,
-        why: &'static str,
-    },
-    #[error(
-        "{0} is not an architecture frink knows: frink compiles for RDNA2-4 (gfx1030, gfx110x, \
-         gfx115x, gfx120x); set FRINK_ROCM_ARCH only to one of those"
-    )]
-    Unknown(String),
-}
+#[error(
+    "{0} is not an architecture frink compiles for: RDNA2-4 (gfx1030, gfx110x, gfx115x, \
+     gfx120x) and CDNA2-4 (gfx90a, gfx942, gfx950) are"
+)]
+pub struct ArchRefused(pub String);
 
-/// The served entry for `gcn_arch_name`, which may carry feature
-/// suffixes (`gfx1100:sramecc-:xnack-`), or why it is refused.
+/// The entry for `gcn_arch_name`, which may carry feature suffixes
+/// (`gfx1100:sramecc-:xnack-`), or the refusal naming it.
 pub fn lookup(gcn_arch_name: &str) -> Result<&'static AmdArch, ArchRefused> {
     let gfx = gcn_arch_name.split(':').next().unwrap_or("").trim();
-    match ARCHS.iter().find(|a| a.gfx == gfx) {
-        Some(a) => match a.served {
-            Served::Yes => Ok(a),
-            Served::Refused(why) => Err(ArchRefused::Refused {
-                gfx: gfx.to_string(),
-                family: a.family,
-                why,
-            }),
-        },
-        None => Err(ArchRefused::Unknown(gfx.to_string())),
-    }
+    ARCHS
+        .iter()
+        .find(|a| a.gfx == gfx)
+        .ok_or_else(|| ArchRefused(gfx.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// RDNA at wave32 and CDNA at wave64: the logical warp of 32 tiles
+    /// both, which is what lets one kernel body serve them.
     #[test]
-    fn rdna_is_served_at_wave32_and_cdna_refused_at_wave64() {
+    fn rdna_is_wave32_cdna_is_wave64_and_the_logical_warp_tiles_both() {
         for a in ARCHS {
-            match a.served {
-                Served::Yes => assert_eq!(a.wave, 32, "{} served at wave{}", a.gfx, a.wave),
-                Served::Refused(_) => assert_eq!(a.wave, 64, "{}", a.gfx),
-            }
+            let want = if a.family.starts_with("CDNA") { 64 } else { 32 };
+            assert_eq!(a.wave, want, "{} ({})", a.gfx, a.family);
+            assert!(
+                (a.wave as usize).is_multiple_of(crate::warp::WARP_SIZE),
+                "{}",
+                a.gfx
+            );
         }
-        assert!(served().count() >= 8);
+        assert_eq!(ARCHS.iter().filter(|a| a.wave == 64).count(), 3);
+        assert!(ARCHS.len() >= 11);
     }
 
     #[test]
-    fn feature_suffixes_are_ignored_and_refusals_name_why() {
+    fn feature_suffixes_are_ignored_and_a_refusal_names_the_target() {
         assert_eq!(lookup("gfx1100:sramecc-:xnack-").unwrap().gfx, "gfx1100");
         assert_eq!(
             lookup("gfx1151").unwrap().family,
             "RDNA3.5 (Radeon 8060S, Strix Halo)"
         );
-        let err = lookup("gfx942:sramecc+:xnack-").unwrap_err().to_string();
-        assert!(err.contains("wave64") && err.contains("MI300"), "{err}");
-        assert!(matches!(lookup("gfx803"), Err(ArchRefused::Unknown(_))));
+        let mi300 = lookup("gfx942:sramecc+:xnack-").unwrap();
+        assert_eq!((mi300.gfx, mi300.wave), ("gfx942", 64));
+        // MI100 (CDNA1) is not in the table.
+        let err = lookup("gfx908:sramecc+").unwrap_err();
+        assert_eq!(err, ArchRefused("gfx908".into()));
+        assert!(err.to_string().contains("gfx942"), "{err}");
+        assert!(lookup("gfx803").is_err());
     }
 
     #[test]

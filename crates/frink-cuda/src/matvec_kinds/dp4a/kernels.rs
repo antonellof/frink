@@ -110,7 +110,9 @@ __device__ __forceinline__ unsigned int fq_perm(unsigned int x, unsigned int y, 
 /// roundf(x / d)`, and `amax == 0` gives `d = 0` and every `q = 0` (the
 /// division is skipped, as upstream skips it). Lane 0 stores `ds` as
 /// two f16s: `make_half2(d, sum)`.
-pub const QUANTIZE_Q8_1_KERNEL_SRC: &str = r#"
+pub const QUANTIZE_Q8_1_KERNEL_SRC: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 extern "C" __global__ void quantize_q8_1(
     const float* __restrict__ x,
     unsigned char* __restrict__ y,
@@ -123,14 +125,8 @@ extern "C" __global__ void quantize_q8_1(
     const float xi = x[i];
     float amax = fabsf(xi);
     float sum = xi;
-    #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
-        amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, o));
-    }
-    #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
-        sum += __shfl_xor_sync(0xffffffff, sum, o);
-    }
+    amax = frink_warp_max(amax);
+    sum = frink_warp_sum(sum);
     const float d = amax / 127.0f;
     const int q = amax == 0.0f ? 0 : (int)roundf(xi / d);
     unsigned char* b = y + (size_t)(i / 32) * FQ_Q8_1_BYTES;
@@ -140,12 +136,15 @@ extern "C" __global__ void quantize_q8_1(
                             | ((unsigned int)fq_f32_to_f16(sum) << 16);
     }
 }
-"#;
+"#
+);
 
 /// The row loop and the reduction every dp4a kernel shares, after
 /// [`Q8_1_COMMON`]. A kind is a trait struct (`block_bytes`,
 /// `q8_per_block`, `qi`, `vdr`, `dot`) handed to `fq_matvec`.
-pub const DP4A_PRELUDE: &str = r#"
+pub const DP4A_PRELUDE: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 #ifndef FQ_NWARPS
 #error "FQ_NWARPS (warps per threadblock) must be defined by the launcher"
 #endif
@@ -161,7 +160,7 @@ pub const DP4A_PRELUDE: &str = r#"
 #ifndef FX_MULTI
 #define FX_MULTI 0
 #endif
-#define FQ_THREADS (FQ_NWARPS * 32)
+#define FQ_THREADS (FQ_NWARPS * FRINK_WARP_SIZE)
 
 #if FX_MULTI
 // One routed expert per blockIdx.y: its weights from a table of device
@@ -183,9 +182,9 @@ pub const DP4A_PRELUDE: &str = r#"
 // its lanes with the xor butterfly (every lane ends with the same sum),
 // and lane `i` stores row `row0 + i`. Every thread of the block calls it.
 __device__ __forceinline__ void fq_store_rows(const float* tmp, float* out, int row0, int rows) {
-    __shared__ float fq_red[FQ_NWARPS > 1 ? FQ_NWARPS - 1 : 1][FQ_ROWS][32];
-    const int warp = threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
+    __shared__ float fq_red[FQ_NWARPS > 1 ? FQ_NWARPS - 1 : 1][FQ_ROWS][FRINK_WARP_SIZE];
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
     if (warp > 0) {
         #pragma unroll
         for (int i = 0; i < FQ_ROWS; ++i) fq_red[warp - 1][i][lane] = tmp[i];
@@ -197,8 +196,7 @@ __device__ __forceinline__ void fq_store_rows(const float* tmp, float* out, int 
         float v = tmp[i];
         #pragma unroll
         for (int l = 0; l < FQ_NWARPS - 1; ++l) v += fq_red[l][i][lane];
-        #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
+        v = frink_warp_sum(v);
         if (lane == i && row0 + i < rows) out[row0 + i] = v;
     }
 }
@@ -229,7 +227,8 @@ __device__ __forceinline__ void fq_matvec(
     }
     fq_store_rows(tmp, out, row0, rows);
 }
-"#;
+"#
+);
 
 /// Q4_K against q8_1: `vec_dot_q4_K_q8_1` and its `_impl_vmmq`. Thread
 /// word `iqs` (even, 0..30) owns `qs` bytes `32*g + 4*r ..+4` and

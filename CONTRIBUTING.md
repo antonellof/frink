@@ -82,8 +82,9 @@ git config core.hooksPath .githooks
   on the runner's GPU.
 - `frink-vulkan` on lavapipe, and the `rocm` build: clippy for
   `frink-cuda`, `frink-models`, `frink-cli` and `frink-server` with
-  `--features rocm`, every kernel compiled for every RDNA target through
-  hiprtc, and the HIP ABI constants checked against ROCm's headers.
+  `--features rocm`, every kernel compiled for every RDNA and CDNA
+  target through hiprtc, and the HIP ABI constants checked against
+  ROCm's headers.
 - `frink-cli` in release with the tarball's features (`serve` on Linux,
   `serve metal` on macOS).
 - The llama.cpp oracle (`scripts/oracle.sh` locally), plus a weekly run

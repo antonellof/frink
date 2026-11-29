@@ -19,7 +19,9 @@ use std::sync::Mutex;
 
 /// Online-softmax GQA decode: `q` [n_heads * head_dim],
 /// `k_cache`/`v_cache` [seq_len * n_kv_heads * head_dim].
-pub const GQA_DECODE_KERNEL_SRC: &str = r#"
+pub const GQA_DECODE_KERNEL_SRC: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 // NVRTC compiles without the C headers, so `INFINITY` is not defined:
 // it is a <math.h> macro, and this kernel used it for the online-softmax
 // running maximum. The kernel therefore never compiled, and
@@ -43,8 +45,8 @@ extern "C" __global__ void gqa_decode(
 ) {
     int h = blockIdx.x;
     if (h >= n_heads || seq_len <= 0) return;
-    int lane = threadIdx.x;      // 0..W-1 (one warp per head)
-    int W = blockDim.x;          // == 32
+    int lane = threadIdx.x;      // 0..W-1 (one logical warp per head)
+    const int W = FRINK_WARP_SIZE; // == blockDim.x
     int group_size = n_heads / max(n_kv_heads, 1);
     int kv_h = h / max(group_size, 1);
     float scale = rsqrtf((float)head_dim);
@@ -56,16 +58,14 @@ extern "C" __global__ void gqa_decode(
 
     float m = -frink_inf();
     float s = 0.f;
-    const unsigned mask = 0xffffffffu;
 
     for (int t = 0; t < seq_len; t++) {
         const float* k_t = k_cache + (t * n_kv_heads + kv_h) * head_dim;
         float pdot = 0.f;
         for (int d = lane; d < head_dim; d += W) pdot += q_h[d] * k_t[d];
-        for (int off = W / 2; off > 0; off >>= 1) {
-            pdot += __shfl_down_sync(mask, pdot, off);
-        }
-        float dot = __shfl_sync(mask, pdot, 0);
+        // Every lane ends with lane 0's sum, the value the broadcast
+        // of a shuffle-down tree's lane 0 gave.
+        float dot = frink_warp_sum(pdot);
         float score = dot * scale;
         float m2 = fmaxf(m, score);
         float a = (m == -frink_inf()) ? 0.f : expf(m - m2);
@@ -87,7 +87,8 @@ extern "C" __global__ void gqa_decode(
         li++;
     }
 }
-"#;
+"#
+);
 
 /// Process-wide resident K/V buffers for dense CUDA decode. Capacity is
 /// fixed at construction; appends grow a host staging mirror and refresh
@@ -274,7 +275,7 @@ pub fn launch_gqa_decode_resident(
         .map_err(|e| CudaError::Launch(format!("gqa out alloc: {e:?}")))?;
     let cfg = LaunchConfig {
         grid_dim: (n_heads as u32, 1, 1),
-        block_dim: (32, 1, 1),
+        block_dim: (crate::warp::WARP_SIZE as u32, 1, 1),
         shared_mem_bytes: 0,
     };
     unsafe {
@@ -342,7 +343,7 @@ pub fn launch_gqa_decode(
 
     let cfg = LaunchConfig {
         grid_dim: (n_heads as u32, 1, 1),
-        block_dim: (32, 1, 1),
+        block_dim: (crate::warp::WARP_SIZE as u32, 1, 1),
         shared_mem_bytes: 0,
     };
     unsafe {

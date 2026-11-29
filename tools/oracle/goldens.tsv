@@ -33,6 +33,7 @@ deepseek2_graphs.rs:DEEPSEEK2_LEGACY_GOLDEN logits $F/deepseek2_legacy_tiny.gguf
 deepseek2_graphs.rs:DEEPSEEK2_YARN_V2_GOLDEN logits $F/deepseek2_yarn_v2_tiny.gguf @GRAPH
 deepseek2_graphs.rs:DEEPSEEK2_YARN_V3_GOLDEN logits $F/deepseek2_yarn_v3_tiny.gguf @GRAPH
 deepseek2_graphs.rs:DEEPSEEK2_YARN_LEGACY_GOLDEN logits $F/deepseek2_yarn_legacy_tiny.gguf @GRAPH
+deepseek2_graphs.rs:DEEPSEEK2_GROUPS_GOLDEN logits $F/deepseek2_groups_tiny.gguf @GRAPH
 falcon_graphs.rs:FALCON_GOLDEN logits $F/falcon_tiny.gguf @GRAPH
 falcon_graphs.rs:FALCON_40B_GOLDEN logits $F/falcon_40b_tiny.gguf @GRAPH
 falcon_h1_graphs.rs:FH1_GOLDEN logits $F/falcon_h1_tiny.gguf @GRAPH

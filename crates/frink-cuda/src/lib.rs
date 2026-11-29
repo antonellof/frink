@@ -65,6 +65,8 @@ pub mod mul_mm_tc;
 pub mod prefill_attn_tc;
 /// AMD: the HIP prelude, the served targets, the kernel census.
 pub mod rocm;
+/// The logical warp (32 lanes on every target) and its reductions.
+pub mod warp;
 
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 pub mod attn;

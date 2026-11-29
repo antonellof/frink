@@ -34,13 +34,7 @@ template <class F>
 static void run_block(unsigned threads, unsigned bx, unsigned by, F body) {
     Barrier bar(threads);
     g_bar = &bar;
-    std::vector<std::unique_ptr<Barrier>> wb;
-    std::vector<Barrier*> wbp;
-    for (unsigned i = 0; i < threads / 32; i++) {
-        wb.emplace_back(new Barrier(32));
-        wbp.push_back(wb.back().get());
-    }
-    g_warp_bar = wbp.data();
+    ShimWarps warps_of_block(threads);
     std::vector<std::thread> ts;
     for (unsigned t = 0; t < threads; t++) {
         ts.emplace_back([&, t]() {

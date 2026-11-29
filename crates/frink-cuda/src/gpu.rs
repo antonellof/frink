@@ -1114,7 +1114,11 @@ mod tests {
                 let warps = (super::COALESCED_WARPS_PER_BLOCK / wpr) as u32;
                 assert_eq!(
                     cfg.block_dim,
-                    (super::COALESCED_WARPS_PER_BLOCK as u32 * 32, 1, 1),
+                    (
+                        super::COALESCED_WARPS_PER_BLOCK as u32 * crate::warp::WARP_SIZE as u32,
+                        1,
+                        1
+                    ),
                     "{kind}: block_dim"
                 );
                 assert_eq!(cfg.shared_mem_bytes, 0, "{kind}: needs no shared memory");

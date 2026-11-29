@@ -10,8 +10,8 @@
 //!
 //! Each twin performs the kernel's float operations in the kernel's
 //! order: one f32 accumulator per lane, walked block by block, then
-//! the `__shfl_down_sync` tree the warp reduces with
-//! ([`warp_sum`]). With contraction off that is bit-for-bit what the
+//! the warp's xor butterfly (`frink_warp_sum`, `crate::warp`) as lane 0
+//! holds it ([`warp_sum`]). With contraction off that is bit-for-bit what the
 //! CUDA C computes, which is what `tools/matvec_host_check` checks by
 //! running the kernel text on a host CPU. A GPU contracts into FMAs,
 //! so the hardware test compares with a relative tolerance instead.
@@ -37,10 +37,11 @@ pub fn q4_k_scale_min(j: usize, scales: &[u8]) -> (u8, u8) {
     }
 }
 
-/// The reduction `fx_warp_sum` performs, as lane 0 sees it:
-/// `acc += shfl_down(acc, s)` for `s = 16, 8, 4, 2, 1`. A lane whose
-/// source is past the warp keeps its own value, but no such lane feeds
-/// lane 0, so the tree below is exact.
+/// The reduction `frink_warp_sum` performs, as lane 0 sees it: `acc +=
+/// shfl_xor(acc, s)` for `s = 16, 8, 4, 2, 1`. Lane 0's partner at step
+/// `s` is lane `s`, which holds the same partial sum the shuffle-down
+/// tree below gives lane `s`, so the tree is exact for lane 0 (the
+/// kernels store lane 0's value).
 pub fn warp_sum(mut lanes: [f32; 32]) -> f32 {
     let mut s = 16;
     while s > 0 {
@@ -539,11 +540,14 @@ mod tests {
         }
     }
 
-    /// The tree must be the one `__shfl_down_sync` builds, not a plain
-    /// sum: the host check compares the kernel to the twin bit for bit,
-    /// and a different association order is a different f32. Checked
-    /// against a simultaneous-update model of the shuffle, in which
-    /// every lane reads its partner's value from BEFORE the step.
+    /// The tree must be lane 0 of the xor butterfly `frink_warp_sum`
+    /// runs, not a plain sum: the host check compares the kernel to the
+    /// twin bit for bit, and a different association order is a
+    /// different f32. Checked against a simultaneous-update model of
+    /// the shuffle, in which every lane reads its partner's value from
+    /// BEFORE the step. (The kernels reduced with `__shfl_down_sync`
+    /// before the warp prelude; lane 0's bits are the same either way,
+    /// which is why the change left the twin's tree as it was.)
     #[test]
     fn warp_sum_is_the_shuffle_tree() {
         let mut lanes = [0f32; 32];
@@ -554,9 +558,7 @@ mod tests {
         for s in [16, 8, 4, 2, 1] {
             let prev = v;
             for l in 0..32 {
-                if l + s < 32 {
-                    v[l] = prev[l] + prev[l + s];
-                }
+                v[l] = prev[l] + prev[l ^ s];
             }
         }
         assert_eq!(warp_sum(lanes).to_bits(), v[0].to_bits());

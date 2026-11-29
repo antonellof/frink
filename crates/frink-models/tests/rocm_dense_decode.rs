@@ -120,9 +120,9 @@ fn run_child(cuda: &str) -> (bool, String) {
 }
 
 /// **The R2 hardware gate.** SmolLM2-135M (a dense llama) decodes the
-/// same 32 greedy tokens on an RDNA GPU as on the CPU.
+/// same 32 greedy tokens on an RDNA or CDNA GPU as on the CPU.
 #[test]
-#[ignore = "needs an RDNA GPU and FRINK_TEST_SMOLLM2_GGUF. Run: cargo test -p frink-models --features rocm --test rocm_dense_decode -- --ignored --nocapture"]
+#[ignore = "needs an RDNA or CDNA GPU and FRINK_TEST_SMOLLM2_GGUF. Run: cargo test -p frink-models --features rocm --test rocm_dense_decode -- --ignored --nocapture"]
 fn rocm_dense_decode_matches_the_cpu() {
     let (cpu_used_gpu, cpu) = run_child("0");
     let (gpu_used_gpu, gpu) = run_child("1");
