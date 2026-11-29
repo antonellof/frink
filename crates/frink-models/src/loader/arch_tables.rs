@@ -90,9 +90,7 @@ pub(super) const GATING_LITERAL_NAMES: &[&str] = &["nemotron_h_moe"];
 /// five it gained are all NEW graphs (`beam`, `flint`, `glm5-next`,
 /// `k2-horizon`, `muse-spark`), every one refused, so no row is added.
 pub(crate) const EXPERT_WEIGHTS_SCALE_READERS: &[&str] = &[
-    "bailingmoe",
-    "bailingmoe2",
-    "deepseek",
+    // `bailingmoe`, `bailingmoe2` and `deepseek` are in `crate::models` (#403 step 9e).
     // `dots1` is in `crate::models::dots1` (#403 step 6).
     // `glm4-moe.cpp:13-14` read both the scale and the norm.
     "glm4moe",
@@ -119,8 +117,7 @@ pub(crate) const EXPERT_WEIGHTS_SCALE_READERS: &[&str] = &[
 /// file declaring `false` would have been renormalised here and not
 /// upstream. The other six are new graphs, all refused.
 pub(crate) const EXPERT_WEIGHTS_NORM_READERS: &[&str] = &[
-    "bailingmoe",
-    "bailingmoe2",
+    // `bailingmoe` and `bailingmoe2` are in `crate::models` (#403 step 9e).
     // `dots1` is in `crate::models::dots1` (#403 step 6).
     "glm4moe",
     // `mellum` is in `crate::models::mellum`.
@@ -192,31 +189,6 @@ pub(super) const DEDICATED_OWNS_ITS_BEHAVIOUR: &[(&str, &str)] = &[
 // `llama4.cpp:228` passes `false` beside its SIGMOID literal
 // (`GATING_LITERAL_ARCHITECTURES`): the top-k sigmoid scores weight
 // the experts unrenormalised.
-// `qwen2moe` and `olmoe` state their rows in `crate::models` (#403
-// steps 4 and 6).
-pub(crate) const NO_TOPK_RENORMALIZE_ARCHITECTURES: &[&str] = &["deepseek", "jamba"];
-
-/// Architectures whose checkpoints carry `{arch}.leading_dense_block_count`
-/// while their reference graph never branches on it: **every** layer is
-/// MoE regardless of what the key says.
-///
-/// `bailingmoe` is the case this list exists for.
-/// `src/models/bailingmoe.cpp:5` reads
-/// `LLM_KV_LEADING_DENSE_BLOCK_COUNT` into `n_layer_dense_lead` and then
-/// `load_arch_tensors` creates `ffn_gate_inp`, the expert tensors and
-/// the shared-expert tensors unconditionally for every layer (:39-54 --
-/// there is no `if (i < n_layer_dense_lead)` anywhere in the file) and
-/// the graph has no dense branch either (:119-152). Meanwhile
-/// `conversion/bailingmoe.py:27` writes `first_k_dense_replace` into the
-/// key verbatim, so real Ling checkpoints DO carry a nonzero value.
-///
-/// Frink's `ModelConfig::layer_is_dense` does branch on it, so without
-/// this list frink looks for `blk.0.ffn_gate.weight` on a layer that
-/// only ships experts and dies on a missing tensor. That is a load
-/// failure rather than wrong logits, which is why it stayed latent.
-///
-/// Do not read this as "the key is meaningless": for `deepseek`,
-/// `dots1`, `glm4moe` and every other leading-dense architecture the key
-/// is load-bearing and must be honoured. Membership here is a statement
-/// about ONE architecture's graph, checked in that graph.
-pub(crate) const LEADING_DENSE_KEY_IS_INERT: &[&str] = &["bailingmoe"];
+// `qwen2moe`, `olmoe` and `deepseek` state their rows in `crate::models`
+// (#403 steps 4, 6 and 9e).
+pub(crate) const NO_TOPK_RENORMALIZE_ARCHITECTURES: &[&str] = &["jamba"];

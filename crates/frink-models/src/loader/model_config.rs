@@ -496,6 +496,7 @@ impl ModelConfig {
         if let Some(reason) = crate::moe_interleave::interleave_step_refusal_for(
             &arch,
             facts.moe.interleave_step_honoured,
+            facts.moe.interleave_step_required,
             metadata_u64_any(file, &[key("interleave_moe_layer_step")]),
         ) {
             return Err(LoadError::UnsupportedFeature(arch.clone(), reason));

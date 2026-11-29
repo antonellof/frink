@@ -1,0 +1,49 @@
+//! `bailingmoe2` (Ling 2.0): `src/models/bailingmoe2.cpp` at the pinned
+//! commit.
+//!
+//! - **Fused unbiased Q/K/V only** (`:46`): creates `attn_qkv.weight`
+//!   with no bias (`QkvTensors::Fused(None)`), followed by per-head
+//!   Q/K RMSNorm before RoPE (`:49-50,120-129`).
+//! - **Honours `leading_dense_block_count`** (`:5,54,153`), unlike
+//!   [`super::bailingmoe`], and reads both `expert_weights_scale` and
+//!   `expert_weights_norm` (`:9-10,168-169`) beside `expert_gating_func`
+//!   (`:11,170`).
+//! - **Skips trailing NextN / MTP blocks** (`:35-40,74-82`), subtracting
+//!   `nextn_predict_layers` from `block_count` (`reads_nextn`).
+//! - Note (not changed by this refactor): `:8,11` read
+//!   `expert_shared_count` and `expert_gating_func` as REQUIRED and
+//!   `:32-33` assert `n_expert > 0` and `n_expert_used > 0`; frink does
+//!   not currently refuse a file omitting those keys on `bailingmoe2`.
+//!
+//! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+
+use super::facts::{ArchFacts, MoeFacts, TensorFacts, TopologyFacts};
+use super::ModelDef;
+use crate::qkv_fused::QkvTensors;
+
+pub const FACTS: ArchFacts = ArchFacts {
+    moe: MoeFacts {
+        reads_expert_weights_norm: true,
+        reads_expert_weights_scale: true,
+        ..ArchFacts::DEFAULT.moe
+    },
+    topology: TopologyFacts {
+        reads_nextn: true,
+        ..ArchFacts::DEFAULT.topology
+    },
+    tensors: TensorFacts {
+        qkv_tensors: QkvTensors::Fused(None),
+        ..ArchFacts::DEFAULT.tensors
+    },
+    ..ArchFacts::DEFAULT
+};
+
+pub const DEF: ModelDef = ModelDef {
+    names: &["bailingmoe2"],
+    source: "src/models/bailingmoe2.cpp",
+    facts: FACTS,
+    evidence: Some(
+        "tests/fixture_away_graphs.rs: fused QKV, sigmoid gating, leading dense and QK norm \
+         fixture against libllama's logits",
+    ),
+};

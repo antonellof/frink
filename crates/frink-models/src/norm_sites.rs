@@ -70,9 +70,10 @@ use frink_gguf::{GgufError, TensorSource};
 /// handed `seed_oss` attention sinks it does not have. Two facts, two
 /// predicates.
 ///
-/// `gpt-oss` states its row in `crate::models::gpt_oss` (#403 step 6b).
+/// `gpt-oss` and `seed_oss` state their rows in `crate::models` (#403
+/// steps 6b and 9e).
 pub const PRE_FFN_NORM_IS_POST_ATTENTION_NORM: &[&str] =
-    &["seed_oss", "glm4moe", "qwen35", "qwen35moe", "qwen3next"];
+    &["glm4moe", "qwen35", "qwen35moe", "qwen3next"];
 
 /// Architectures with NO final norm tensor at all.
 ///

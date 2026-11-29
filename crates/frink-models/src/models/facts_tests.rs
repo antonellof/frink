@@ -32,8 +32,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     names.extend(t::EXPERT_WEIGHTS_NORM_READERS);
     names.extend(t::EXPERT_WEIGHTS_SCALE_READERS);
     names.extend(t::NO_TOPK_RENORMALIZE_ARCHITECTURES);
-    names.extend(t::LEADING_DENSE_KEY_IS_INERT);
-    names.extend(crate::router_input::ROUTER_INPUT_TABLE.iter().map(|r| r.0));
     names.extend(crate::layer_shapes::PURE_RECURRENT.iter().map(|r| r.0));
     names.extend(crate::attn_gate::ATTN_GATE_ARCHS.iter().map(|r| r.0));
     names.extend(crate::act_layers::CLAMP_BEFORE_SILU.iter().map(|r| r.0));
@@ -82,11 +80,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     }
     names.extend(crate::rope_finetuned::ROPE_GATED_ON_FINETUNED);
     names.extend(crate::loader::rope_scaling::YARN_BETA_READERS);
-    names.extend(
-        crate::parallel_dense_ffn::PARALLEL_DENSE_FFN_ARCHITECTURES
-            .iter()
-            .map(|r| r.arch),
-    );
     names.extend(crate::mtp_blocks::NEXTN_READERS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::ATTN_OUT_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::FFN_BIAS_CREATORS.iter().map(|r| r.0));
@@ -229,6 +222,10 @@ fn the_facts_agree_with_every_public_lookup() {
                 ),
                 // No legacy table: only a definition states it.
                 interleave_step_honoured: def.and_then(|f| f.moe.interleave_step_honoured),
+                interleave_step_required: crate::moe_interleave::interleave_step_refusal(
+                    name, None,
+                )
+                .is_some(),
                 reads_expert_weights_norm: def
                     .map_or(t::EXPERT_WEIGHTS_NORM_READERS.contains(&name), |f| {
                         f.moe.reads_expert_weights_norm
@@ -244,10 +241,8 @@ fn the_facts_agree_with_every_public_lookup() {
                     .map_or(t::NO_TOPK_RENORMALIZE_ARCHITECTURES.contains(&name), |f| {
                         f.moe.no_topk_renormalize
                     }),
-                leading_dense_key_is_inert: def
-                    .map_or(t::LEADING_DENSE_KEY_IS_INERT.contains(&name), |f| {
-                        f.moe.leading_dense_key_is_inert
-                    }),
+                // No legacy table: only a definition states it.
+                leading_dense_key_is_inert: def.is_some_and(|f| f.moe.leading_dense_key_is_inert),
                 routed_weight_before_ffn: crate::routed_weight_site::weight_before_ffn(name),
                 router_input: crate::router_input::router_input(name),
                 selection: def.map_or(frink_moe::SelectionRule::BiasAfterGating, |f| {
@@ -505,6 +500,8 @@ fn the_config_loader_reads_the_tables_only_through_the_facts() {
         "resolve_v_head_dim(",
         "resolve_attn_value_scale(",
         "ntk_alpha_scaled_rope_base(",
+        "interleave_step_refusal(",
+        "INTERLEAVE_STEP_IS_REQUIRED",
     ] {
         assert!(
             !src.contains(direct),

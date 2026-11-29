@@ -67,7 +67,8 @@ pub struct MoeFacts {
     pub reads_expert_weights_scale: bool,
     /// `NO_TOPK_RENORMALIZE_ARCHITECTURES`.
     pub no_topk_renormalize: bool,
-    /// `LEADING_DENSE_KEY_IS_INERT`.
+    /// The graph ignores `leading_dense_block_count` (`bailingmoe`,
+    /// `kolibri1`, stated in `crate::models`).
     pub leading_dense_key_is_inert: bool,
     /// `routed_weight_site::weight_before_ffn`.
     pub routed_weight_before_ffn: bool,
@@ -80,6 +81,10 @@ pub struct MoeFacts {
     /// `moe_interleave`: the llama.cpp lines when the loader honours
     /// `interleave_moe_layer_step` (`llama4`).
     pub interleave_step_honoured: Option<&'static str>,
+    /// `moe_interleave`: `ernie4-5.cpp:11` reads `interleave_moe_layer_step`
+    /// as a REQUIRED key even though its loader does not branch on it
+    /// (`ernie4_5-moe`).
+    pub interleave_step_required: bool,
 }
 
 /// Sliding-window rows (`capability`, `swa_geometry`).
@@ -341,6 +346,7 @@ impl ArchFacts {
             router_input: RouterInput::NormedFfnInput,
             selection: SelectionRule::BiasAfterGating,
             interleave_step_honoured: None,
+            interleave_step_required: false,
         },
         swa: SwaFacts {
             default_layout: None,
@@ -439,13 +445,17 @@ impl ArchFacts {
                 reads_expert_weights_norm: t::EXPERT_WEIGHTS_NORM_READERS.contains(&arch),
                 reads_expert_weights_scale: t::EXPERT_WEIGHTS_SCALE_READERS.contains(&arch),
                 no_topk_renormalize: t::NO_TOPK_RENORMALIZE_ARCHITECTURES.contains(&arch),
-                leading_dense_key_is_inert: t::LEADING_DENSE_KEY_IS_INERT.contains(&arch),
+                // No table: `bailingmoe` and `kolibri1` are in `crate::models`.
+                leading_dense_key_is_inert: false,
                 // No table: `llama4` was the only row.
                 routed_weight_before_ffn: false,
-                router_input: crate::router_input::router_input_from_table(arch),
+                // No table: `smallthinker` and `arctic` are in `crate::models`.
+                router_input: RouterInput::NormedFfnInput,
                 selection: SelectionRule::BiasAfterGating,
                 // No table: `llama4` was the only row.
                 interleave_step_honoured: None,
+                // No table: `ernie4_5-moe` was the only row.
+                interleave_step_required: false,
             },
             swa: SwaFacts {
                 default_layout: crate::capability::default_swa_layout_from_table(arch),
@@ -557,7 +567,8 @@ impl ArchFacts {
                 qkv_tensors: crate::qkv_fused::qkv_tensors_from_table(arch),
                 // No table: `falcon` was the only row.
                 attn_norm_2_feeds_attention: false,
-                parallel_dense: crate::parallel_dense_ffn::parallel_dense_ffn_from_table(arch),
+                // No table: `grok` and `arctic` are in `crate::models`.
+                parallel_dense: None,
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
             },

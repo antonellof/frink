@@ -69,12 +69,13 @@ pub enum Presence {
     Optional,
 }
 
-/// Generic-path graphs that create `blk.N.attn_output.bias`.
+/// Generic-path graphs not yet in `crate::models` that create
+/// `blk.N.attn_output.bias`.
 pub const ATTN_OUT_BIAS_CREATORS: &[(&str, Presence)] = &[
     ("apertus", Presence::Optional),
     ("codeshell", Presence::Required),
     ("deci", Presence::Optional),
-    ("ernie4_5", Presence::Optional),
+    // `ernie4_5` is in `crate::models::ernie4_5` (#403 step 9e).
     // `granite-swa.cpp:79`, optional as every Granite row's is.
     ("granitehybrid", Presence::Optional),
     ("granite-hybrid", Presence::Optional),
