@@ -24,10 +24,10 @@
 //! (`ffn_gate`/`ffn_up`/`ffn_down`, `ggml`'s `LLM_FFN_SILU`/
 //! `LLM_FFN_PAR` -- the same convention every other architecture's
 //! dense FFN uses in this codebase, `frink_core::matmul::swiglu`). MoE
-//! layers use real sigmoid gating with an aux-loss-free per-expert bias
-//! (`noaux_tc`, confirmed against the real `config.json`:
-//! `"scoring_func": "sigmoid"`, `"topk_method": "noaux_tc"` -- see
-//! docs/MODELS.md) plus a shared expert, reusing
+//! layers gate by the file's `expert_gating_func` (sigmoid when absent,
+//! `glm-dsa.cpp:54-57`; GLM-5.2's `config.json` says `"scoring_func":
+//! "sigmoid"`) with an optional aux-loss-free per-expert bias
+//! (`exp_probs_b`, `noaux_tc`) plus a shared expert, reusing
 //! `frink_moe::route_top_k_grouped_biased`/`run_expert`/
 //! `combine_expert_outputs` directly rather than re-deriving that math
 //! here: the router is the one the MLA engine and the generic decoder
@@ -74,7 +74,8 @@ impl Glm52DenseFfnWeights {
 /// aux-loss-free bias) plus a shared expert, always active.
 pub struct Glm52MoeFfnWeights {
     pub router_weight: WeightMatrix,
-    pub e_score_correction_bias: Vec<f32>,
+    /// `exp_probs_b`, optional (`glm-dsa.cpp:141`).
+    pub e_score_correction_bias: Option<Vec<f32>>,
     pub experts: Vec<ExpertWeights>,
     pub shared_expert: ExpertWeights,
 }
@@ -109,10 +110,14 @@ pub struct Glm52DecoderConfig {
     pub mla: Glm52MlaConfig,
     pub indexer: IndexerConfig,
     pub n_experts_active: usize,
-    /// GLM-5.2's real `norm_topk_prob`/`routed_scaling_factor`
-    /// (2.5 in the real published config -- see docs/MODELS.md).
-    pub moe_renormalize: bool,
-    pub routed_scaling_factor: f32,
+    /// `expert_gating_func` (sigmoid when absent, `glm-dsa.cpp:54-57`).
+    pub gating: GatingFunction,
+    /// `expert_weights_norm` / `expert_weights_scale` (`glm-dsa.cpp:37-38`;
+    /// GLM-5.2's converter writes `norm_topk_prob` and
+    /// `routed_scaling_factor = 2.5` there). A scale of 0 or 1 leaves the
+    /// weights alone (`llama-graph.cpp:2367`).
+    pub expert_weights_norm: bool,
+    pub expert_weights_scale: f32,
     /// `expert_group_count` / `expert_group_used_count`, 0 when absent
     /// (`crate::expert_counts`): above one group, the top-k only reaches
     /// the `n_group_used` best groups (`llama-graph.cpp:2294-2316`, #658).
@@ -142,14 +147,14 @@ fn moe_ffn_forward(weights: &Glm52MoeFfnWeights, cfg: &Glm52DecoderConfig, x: &[
     // and the generic decoder's grouped arm call, group filter included.
     let decision = route_top_k_grouped_biased(
         &router_logits,
-        Some(&weights.e_score_correction_bias),
+        weights.e_score_correction_bias.as_deref(),
         SelectionRule::BiasAfterGating,
         cfg.n_expert_groups,
         cfg.n_group_used,
         cfg.n_experts_active,
-        GatingFunction::Sigmoid,
-        cfg.moe_renormalize,
-        cfg.routed_scaling_factor,
+        cfg.gating,
+        cfg.expert_weights_norm,
+        cfg.expert_weights_scale,
     );
     let routed_outputs: Vec<(Vec<f32>, f32)> = decision
         .expert_ids
@@ -358,7 +363,7 @@ mod tests {
             ffn_norm_weight: vec![1.0; HIDDEN_DIM],
             ffn: Glm52LayerFfn::Moe(Box::new(Glm52MoeFfnWeights {
                 router_weight: wm(synth(400, N_EXPERTS * HIDDEN_DIM), N_EXPERTS, HIDDEN_DIM),
-                e_score_correction_bias: vec![0.0; N_EXPERTS],
+                e_score_correction_bias: Some(vec![0.0; N_EXPERTS]),
                 experts: (0..N_EXPERTS).map(|e| expert(500 + e * 10)).collect(),
                 shared_expert: expert(900),
             })),
@@ -398,10 +403,12 @@ mod tests {
                 rope_dim: IDX_ROPE_DIM,
                 top_k: TOP_K,
                 rope_theta: 8_000_000.0,
+                k_norm_eps: EPS,
             },
             n_experts_active: N_EXPERTS_ACTIVE,
-            moe_renormalize: true,
-            routed_scaling_factor: 2.5,
+            gating: GatingFunction::Sigmoid,
+            expert_weights_norm: true,
+            expert_weights_scale: 2.5,
             n_expert_groups: 0,
             n_group_used: 0,
         }
@@ -450,7 +457,7 @@ mod tests {
             router[e * HIDDEN_DIM] = l;
         }
         moe.router_weight = wm(router, N_EXPERTS, HIDDEN_DIM);
-        moe.e_score_correction_bias = vec![0.0; N_EXPERTS];
+        moe.e_score_correction_bias = Some(vec![0.0; N_EXPERTS]);
         let mut x = vec![0.0; HIDDEN_DIM];
         x[0] = 1.0;
         let expected = |ids: [usize; 2]| {
@@ -484,26 +491,11 @@ mod tests {
     /// above exercises.
     #[test]
     fn the_glm52_loader_reads_the_group_keys() {
-        use crate::test_source::StubSource;
-        use frink_gguf::GgufValue::{String as S, U32};
-        let mut file =
-            StubSource::with_tensors(&[]).with_key("general.architecture", S("glm-dsa".into()));
-        for (k, v) in [
-            ("block_count", 2),
-            ("expert_count", 4),
-            ("expert_used_count", 2),
-            ("expert_group_count", 2),
-            ("expert_group_used_count", 1),
-            ("embedding_length", 8),
-            ("feed_forward_length", 8),
-            ("attention.head_count", 2),
-            ("attention.q_lora_rank", 4),
-            ("attention.kv_lora_rank", 4),
-            ("attention.qk_nope_head_dim", 4),
-            ("attention.qk_rope_head_dim", 2),
-        ] {
-            file = file.with_key(&format!("glm-dsa.{k}"), U32(v));
-        }
+        use frink_gguf::GgufValue::U32;
+        let file = crate::glm52_gguf_loader::hparams::converter_keys(&[
+            ("expert_group_count", Some(U32(2))),
+            ("expert_group_used_count", Some(U32(1))),
+        ]);
         let (_, meta) = crate::glm52_gguf_loader::read_glm52_hparams(&file).expect("reads");
         assert_eq!((meta.n_expert_groups, meta.n_group_used), (2, 1));
     }

@@ -15,6 +15,34 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A converter-written GLM-5.2 (`glm-dsa`) file loads, and matches
+  libllama** (#660). The loader required `attention.qk_nope_head_dim`
+  and `attention.qk_rope_head_dim`, which are HF `config.json` names no
+  converter writes, so no converter-written file loaded. It now reads
+  what llama.cpp reads (`glm-dsa.cpp:31-70`): the head widths from
+  `attention.key_length_mla`, `value_length_mla` and
+  `rope.dimension_count`; the indexer from `attention.indexer.head_count`,
+  `key_length`, `top_k` and `types` (spelled `indexer_n_heads` etc.
+  before, and defaulted to 4 / 128 / 2048); routing from
+  `expert_weights_norm` (absent: false), `expert_weights_scale` (absent:
+  0, no scaling) and `expert_gating_func` (absent: sigmoid), where it
+  read `expert_norm_topk_prob`, `expert_routing_scale` (absent: 2.5) and
+  hardcoded sigmoid. Full and shared indexer layers come from
+  `indexer.types` (or GLM-5 / 5.2's default by `context_length`) and
+  dense layers from `leading_dense_block_count`, not from which tensors
+  are present; `exp_probs_b` is optional; the indexer key's LayerNorm
+  takes llama.cpp's `f_norm_eps`, 0 for this architecture, not the RMS
+  epsilon; `rope.freq_base` defaults to 10000, not 1e6. A file without
+  the `_mla` keys, with YaRN, with a gating function of 3, or whose
+  first layer is shared is refused by name. `frink parity` now runs the
+  GLM-5.2 engine; four synthetic fixtures (`make_glm_dsa_fixture.py`,
+  one with the indexer's top-k binding) say MATCH on first-token logits
+  and a 32-step greedy decode, and their libllama goldens are in
+  `tests/glm_dsa_graphs.rs`. Nothing has run on a real GLM-5.2
+  checkpoint.
+
 ## [0.67.0] - 2026-11-29
 
 ### Added

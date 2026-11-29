@@ -60,6 +60,10 @@ gguf_roundtrip.rs:GOLDEN_MIXED_LOGITS numpy an independent NumPy reference (ADR 
 glm4_graphs.rs:GLM4_GOLDEN logits $F/glm4_tiny.gguf @GRAPH
 glm4moe_graphs.rs:GLM4MOE_GOLDEN logits $F/glm4moe_tiny.gguf @GRAPH
 glm4moe_graphs.rs:GLM4MOE_AIR_GOLDEN logits $F/glm4moe_air_tiny.gguf @GRAPH
+glm_dsa_graphs.rs:GLM_DSA_GOLDEN logits $F/glm_dsa_tiny.gguf @GRAPH
+glm_dsa_graphs.rs:GLM_DSA_TOPK_GOLDEN logits $F/glm_dsa_topk_tiny.gguf @GRAPH
+glm_dsa_graphs.rs:GLM_DSA_DEFAULTS_GOLDEN logits $F/glm_dsa_defaults_tiny.gguf @GRAPH
+glm_dsa_graphs.rs:GLM_DSA_SOFTMAX_GOLDEN logits $F/glm_dsa_softmax_tiny.gguf @GRAPH
 gptoss_graph.rs:GOLDEN_LOGITS logits $F/gptoss_tiny.gguf @GRAPH
 granite_family_graphs.rs:GRANITE_GOLDEN logits $F/granite_tiny.gguf @GRAPH
 granite_family_graphs.rs:GRANITEMOE_GOLDEN logits $F/granitemoe_tiny.gguf @GRAPH
