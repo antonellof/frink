@@ -114,6 +114,10 @@ pub struct IndexerConfig {
     pub rope_dim: usize,
     pub top_k: usize,
     pub rope_theta: f32,
+    /// The indexer key's LayerNorm epsilon: llama.cpp's `f_norm_eps`,
+    /// which no glm-dsa key sets, so 0 for every real file
+    /// (`glm52_gguf_loader::glm52_indexer_config`).
+    pub k_norm_eps: f32,
 }
 
 /// The real lightning indexer's weights for one layer (only present on
@@ -247,7 +251,7 @@ pub fn glm52_attn_forward_token(
             &indexer_k_raw,
             &indexer.k_norm_weight,
             &indexer.k_norm_bias,
-            rms_norm_eps,
+            indexer_cfg.k_norm_eps,
         );
         let mut idx_rope_part = indexer_k_normed[..idx_rope_dim].to_vec();
         apply_rope_interleaved(&mut idx_rope_part, pos, indexer_cfg.rope_theta);
@@ -698,6 +702,9 @@ mod tests {
             rope_dim: IDX_ROPE_DIM,
             top_k: TOP_K,
             rope_theta: ROPE_THETA,
+            // The independent Python reference these values come from
+            // used the RMS epsilon here.
+            k_norm_eps: EPS,
         }
     }
 

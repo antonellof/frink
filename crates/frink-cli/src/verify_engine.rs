@@ -11,8 +11,8 @@ use frink_models::config::ModelConfig;
 use frink_models::decoder::Decoder;
 use frink_models::engine::Engine;
 use frink_models::engine_factory::{
-    load_gemma4_engine_from_path, load_mla_engine_from_path, select_engine_kind,
-    SelectedEngineKind, ServedEngine,
+    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_mla_engine_from_path,
+    select_engine_kind, SelectedEngineKind, ServedEngine,
 };
 use frink_models::tokenizer::{
     GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer, SpecialTokens,
@@ -172,6 +172,16 @@ fn forced_logits(
         let served = load_mla_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Mla(engine) = served else {
             anyhow::bail!("expected MlaEngine for an MLA checkpoint");
+        };
+        return Ok(engine_rows(&engine, prompt, forced));
+    }
+    // GLM-5.2 (`glm-dsa`) on its own engine, token by token like the
+    // MLA one. Until #660 no converter-written file loaded, so nothing
+    // put this engine in front of `frink parity`.
+    if arch == "glm-dsa" {
+        let served = load_glm52_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Glm52(engine) = served else {
+            anyhow::bail!("expected Glm52Engine for a glm-dsa checkpoint");
         };
         return Ok(engine_rows(&engine, prompt, forced));
     }

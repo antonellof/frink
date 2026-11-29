@@ -102,6 +102,11 @@ glm4_tiny                                match                        make_glm4_
 glm4moe_air_tiny                         match                        make_glm4moe_fixture.py OUT --no-qk-norm
 glm4moe_mrope_tiny                       match                        make_glm4moe_fixture.py OUT --mrope
 glm4moe_tiny                             match                        make_glm4moe_fixture.py OUT
+glm_dsa_defaults_tiny                    match                        make_glm_dsa_fixture.py OUT --defaults
+glm_dsa_hf_names_tiny                    both-fail                    make_glm_dsa_fixture.py OUT --hf-names  # refusal evidence: glm-dsa.cpp:89-91 throws "requires MLA" on the HF names alone; frink's loader required them (#660)
+glm_dsa_softmax_tiny                     match                        make_glm_dsa_fixture.py OUT --softmax
+glm_dsa_tiny                             match                        make_glm_dsa_fixture.py OUT
+glm_dsa_topk_tiny                        match                        make_glm_dsa_fixture.py OUT --top-k 4
 gpt2_split_tiny                          both-fail                    make_gpt2_fixture.py OUT --split  # refusal evidence: gpt2.cpp:37-38 creates only the fused attn_qkv (#461)
 gpt2_tiny                                match                        make_gpt2_fixture.py OUT
 gptneox_sequential_tiny                  match                        make_gptneox_fixture.py OUT --sequential

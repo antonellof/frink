@@ -54,7 +54,8 @@ counted separately. `frink archs` is the authoritative list.
 | | |
 |---|---|
 | MiniMax-M3 | Needs MiniMax Sparse Attention |
-| Kimi K3, GLM-5.2, DeepSeek V4 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
+| Kimi K3, DeepSeek V4 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
+| GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
 | `flint`, `beam`, `maion-coder`, `k2-horizon`, `muse-spark`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
