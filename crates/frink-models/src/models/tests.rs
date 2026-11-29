@@ -195,3 +195,90 @@ fn the_talkie_rows_are_pinned() {
         MultiplierSupport::TALKIE
     );
 }
+
+/// The two graphs whose routed layers sum a dense FFN (`grok`,
+/// `arctic`) and the two whose router reads something other than
+/// `ffn_norm(ffn_inp)` (`smallthinker`, `arctic`). Both tables emptied
+/// into the registry in #403 step 9e, so their membership is pinned
+/// here.
+#[test]
+fn the_registry_parallel_dense_and_router_input_rows_are_pinned() {
+    use crate::parallel_dense_ffn::{ARCTIC, GROK};
+    use crate::router_input::RouterInput;
+    for name in registry_names() {
+        let facts = ArchFacts::of(name);
+        let want_parallel = match name {
+            "grok" => Some(&GROK),
+            "arctic" => Some(&ARCTIC),
+            _ => None,
+        };
+        assert_eq!(facts.tensors.parallel_dense, want_parallel, "{name}");
+        let want_router = match name {
+            "smallthinker" => RouterInput::RawLayerInput,
+            "arctic" => RouterInput::NormedLayerInput,
+            _ => RouterInput::NormedFfnInput,
+        };
+        assert_eq!(facts.moe.router_input, want_router, "{name}");
+    }
+}
+
+/// The two MoE flags whose legacy tables emptied into the registry in
+/// #403 step 9e: `bailingmoe` (`bailingmoe.cpp:5,39-54`) and `kolibri1`
+/// (`kolibri1.cpp:52-61`) ignore `leading_dense_block_count`, and
+/// `ernie4_5-moe` requires `interleave_moe_layer_step` (`ernie4-5.cpp:11`).
+#[test]
+fn the_registry_leading_dense_inert_and_interleave_required_rows_are_pinned() {
+    for name in registry_names() {
+        let facts = ArchFacts::of(name);
+        assert_eq!(
+            facts.moe.leading_dense_key_is_inert,
+            matches!(name, "bailingmoe" | "kolibri1"),
+            "{name}"
+        );
+        assert_eq!(
+            facts.moe.interleave_step_required,
+            name == "ernie4_5-moe",
+            "{name}"
+        );
+    }
+}
+
+/// The remaining step 9e facts (`bailingmoe`, `bailingmoe2`, `deepseek`,
+/// `ernie4_5`, `seed_oss`) pinned against the llama.cpp lines their
+/// files cite.
+#[test]
+fn the_step_9e_rows_are_pinned() {
+    use crate::norm_sites::StoredNorm;
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+
+    let bm = ArchFacts::of("bailingmoe");
+    assert!(bm.moe.reads_expert_weights_scale);
+    assert!(bm.moe.reads_expert_weights_norm);
+    assert!(!bm.moe.no_topk_renormalize);
+
+    let bm2 = ArchFacts::of("bailingmoe2");
+    assert!(bm2.moe.reads_expert_weights_scale);
+    assert!(bm2.moe.reads_expert_weights_norm);
+    assert!(bm2.topology.reads_nextn);
+    assert_eq!(bm2.tensors.qkv_tensors, QkvTensors::Fused(None));
+
+    let ds = ArchFacts::of("deepseek");
+    assert!(ds.moe.reads_expert_weights_scale);
+    assert!(!ds.moe.reads_expert_weights_norm);
+    assert!(ds.moe.no_topk_renormalize);
+
+    assert_eq!(
+        ArchFacts::of("ernie4_5").tensors.attn_out_bias,
+        Some(Presence::Optional)
+    );
+    assert_eq!(ArchFacts::of("ernie4_5-moe").tensors.attn_out_bias, None);
+
+    let seed = ArchFacts::of("seed_oss");
+    assert_eq!(
+        seed.tensors.norm_sites.ffn,
+        Some(StoredNorm::required(&["post_attention_norm"]))
+    );
+    assert_eq!(seed.tensors.norm_sites.post_attn, None);
+    assert!(!seed.tensors.gpt_oss_layers);
+}

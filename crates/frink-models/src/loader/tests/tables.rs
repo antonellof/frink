@@ -122,7 +122,6 @@ fn every_architecture_keyed_behaviour_table_names_a_real_generic_row() {
             "PRE_FFN_NORM_IS_POST_ATTENTION_NORM",
             crate::norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM,
         ),
-        ("LEADING_DENSE_KEY_IS_INERT", LEADING_DENSE_KEY_IS_INERT),
     ];
     for (table, names) in tables {
         for arch in *names {
@@ -151,29 +150,26 @@ fn every_architecture_keyed_behaviour_table_names_a_real_generic_row() {
     }
 }
 
-/// The remaining legacy tables that describe how a layer is BUILT,
-/// rather than how it is routed, only carry architectures that are
+/// The remaining legacy table that describes how a layer is BUILT,
+/// rather than how it is routed, only carries architectures that are
 /// audited (`QK_NORM_AFTER_ROPE_ARCHITECTURES` moved to `crate::models`
-/// in #403 step 9d).
+/// in #403 step 9d, and `LEADING_DENSE_KEY_IS_INERT` in step 9e).
 ///
 /// The distinction matters and is not pedantry. A routing default
 /// (`SIGMOID_GATING_ARCHITECTURES`, `NO_TOPK_RENORMALIZE_ARCHITECTURES`)
 /// is allowed to name an architecture that still refuses: it is
 /// written down ahead of time so a later admission inherits the
-/// right answer, and the tables say so. But the tables below change
-/// which TENSOR a layer reads and in what order, and each was added
+/// right answer, and the tables say so. But the table below changes
+/// which TENSOR a layer reads and in what order, and each row was added
 /// for specific audited architectures whose fixtures prove the change
 /// is right. An unaudited name appearing here would be a guess about
 /// a graph nobody verified.
 #[test]
 fn the_layer_shape_tables_only_name_audited_architectures() {
-    for (table, names) in [
-        (
-            "PRE_FFN_NORM_IS_POST_ATTENTION_NORM",
-            crate::norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM,
-        ),
-        ("LEADING_DENSE_KEY_IS_INERT", LEADING_DENSE_KEY_IS_INERT),
-    ] {
+    for (table, names) in [(
+        "PRE_FFN_NORM_IS_POST_ATTENTION_NORM",
+        crate::norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM,
+    )] {
         for arch in names {
             assert!(
                 crate::capability::is_audited_generic(arch),

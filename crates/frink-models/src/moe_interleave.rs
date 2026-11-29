@@ -74,15 +74,6 @@
 //! nonzero, a file no converter writes and no fixture has a golden
 //! for; it is refused by name rather than served unmeasured.
 
-/// Architectures for which llama.cpp reads the interleave step as a
-/// REQUIRED key, so a file lacking it is one llama.cpp refuses to load.
-///
-/// `ernie4-5.cpp:11` calls `ml.get_key(LLM_KV_INTERLEAVE_MOE_LAYER_STEP,
-/// hparams.n_moe_layer_step)` with no `required = false`, and
-/// `ernie4-5-moe.cpp:26` then asserts the value is positive. Both are
-/// hard failures upstream.
-pub const INTERLEAVE_STEP_IS_REQUIRED: &[&str] = &["ernie4_5-moe"];
-
 /// The step `ModelConfig::layer_is_dense` applies for `arch`, or
 /// `None` where the loader does not branch on it. `n_experts` is the
 /// file's `expert_count`, refused at zero where llama.cpp throws.
@@ -178,26 +169,31 @@ pub fn dense_by_router_absence(
 ///   leading-dense prefix, which frink implements.
 /// * absent-but-required, `0`, or `> 1` -> refused, by name.
 pub fn interleave_step_refusal(arch: &str, step: Option<u64>) -> Option<String> {
+    let moe = crate::models::ArchFacts::of(arch).moe;
     interleave_step_refusal_for(
         arch,
-        crate::models::ArchFacts::of(arch)
-            .moe
-            .interleave_step_honoured,
+        moe.interleave_step_honoured,
+        moe.interleave_step_required,
         step,
     )
 }
 
-/// [`interleave_step_refusal`] given the row (`ArchFacts`).
+/// [`interleave_step_refusal`] given the rows (`ArchFacts`):
+/// `honoured` is the llama.cpp lines when the loader branches on the
+/// step (`llama4`), and `required` is whether `interleave_moe_layer_step`
+/// is a REQUIRED key even when the loader does not branch on it
+/// (`ernie4_5-moe`, `ernie4-5.cpp:11`).
 pub fn interleave_step_refusal_for(
     arch: &str,
-    row: Option<&'static str>,
+    honoured: Option<&'static str>,
+    required: bool,
     step: Option<u64>,
 ) -> Option<String> {
-    if row.is_some() {
+    if honoured.is_some() {
         return None;
     }
     match step {
-        None if INTERLEAVE_STEP_IS_REQUIRED.contains(&arch) => Some(format!(
+        None if required => Some(format!(
             "`{arch}.interleave_moe_layer_step` is missing. llama.cpp reads it as a REQUIRED \
              key for this architecture (src/models/ernie4-5.cpp:11) and asserts it is positive \
              (ernie4-5-moe.cpp:26), so a file without it is one llama.cpp will not load \

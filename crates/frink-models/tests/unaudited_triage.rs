@@ -610,10 +610,11 @@ fn smallthinker_is_audited_and_carries_no_stale_verdict() {
     // (tests/parallel_dense_ffn_graphs.rs).
     assert!(is_audited_generic("arctic"));
     assert!(unaudited_triage("arctic").is_none());
-    assert!(frink_models::router_input::ROUTER_INPUT_TABLE
-        .iter()
-        .any(|(name, input, _)| *name == "arctic"
-            && *input == frink_models::router_input::RouterInput::NormedLayerInput));
+    // (`arctic` states it in `frink_models::models::arctic`.)
+    assert_eq!(
+        frink_models::router_input::router_input("arctic"),
+        frink_models::router_input::RouterInput::NormedLayerInput
+    );
 }
 
 /// `bitnet`'s verdict named four things: the two inner norms, the

@@ -29,9 +29,9 @@
 //! all but two use the dense triple on their LEADING dense layers
 //! (`if (il < n_layer_dense_lead)` or `if (ffn_gate_inp == nullptr)`)
 //! or as `_shexp`. The two that SUM a dense FFN with the routed output
-//! on one layer are `grok.cpp:171-184` and `arctic.cpp:118-154`. So
-//! [`PARALLEL_DENSE_FFN_ARCHITECTURES`] has two rows, and the two free
-//! parameters are the columns: whether the triple is required
+//! on one layer are `grok.cpp:171-184` and `arctic.cpp:118-154`. Both
+//! state their rows in `crate::models` ([`GROK`], [`ARCTIC`]), and the
+//! two free parameters are the columns: whether the triple is required
 //! (`arctic`) or optional (`grok`: Grok-1 has none and takes the
 //! `else`), and the scale on the sum (`sqrt(2)/2` for `grok`, none for
 //! `arctic`). What does NOT differ and so is not a column: the dense
@@ -95,13 +95,14 @@ pub const GROK: ParallelDenseFfn = ParallelDenseFfn {
     lines: "src/models/grok.cpp:66-68,171-184",
 };
 
-/// The graphs not yet in `crate::models`, with the lines.
-pub const PARALLEL_DENSE_FFN_ARCHITECTURES: &[ParallelDenseFfn] = &[ParallelDenseFfn {
+/// Arctic's row, stated by `crate::models::arctic` (#403 step 9e): the
+/// dense triple REQUIRED, the sum unscaled.
+pub const ARCTIC: ParallelDenseFfn = ParallelDenseFfn {
     arch: "arctic",
     presence: DensePresence::Required,
     sum_scale: None,
     lines: "src/models/arctic.cpp:38-42,118-154",
-}];
+};
 
 /// The scale on `moe_out + shexp_out` for `arch`, when its routed
 /// layer carries a shared expert; `None` for a plain sum.
@@ -128,14 +129,6 @@ pub fn sum_scale_on_layer(row: Option<f32>, has_shared_expert: bool) -> Option<f
 /// have no dense branch.
 pub fn parallel_dense_ffn(arch: &str) -> Option<&'static ParallelDenseFfn> {
     crate::models::ArchFacts::of(arch).tensors.parallel_dense
-}
-
-/// [`parallel_dense_ffn`] from [`PARALLEL_DENSE_FFN_ARCHITECTURES`]
-/// alone, for `ArchFacts::from_tables`.
-pub(crate) fn parallel_dense_ffn_from_table(arch: &str) -> Option<&'static ParallelDenseFfn> {
-    PARALLEL_DENSE_FFN_ARCHITECTURES
-        .iter()
-        .find(|row| row.arch == arch)
 }
 
 /// Whether routed layer `l` of `arch` carries the dense triple, by the
@@ -235,11 +228,16 @@ mod tests {
         }
     }
 
-    /// Every row is an audited generic-path architecture, or the seam
-    /// is unevidenced.
+    /// Every registry entry with a parallel dense row is an audited
+    /// generic-path architecture, or the seam is unevidenced.
     #[test]
     fn every_row_is_an_audited_generic_row() {
-        for row in PARALLEL_DENSE_FFN_ARCHITECTURES {
+        let mut count = 0usize;
+        for def in crate::models::REGISTRY {
+            let Some(row) = def.facts.tensors.parallel_dense else {
+                continue;
+            };
+            count += 1;
             let profile = crate::capability::resolve_profile(row.arch).unwrap_or_else(|| {
                 panic!(
                     "`{}` ({}) is not a registered architecture",
@@ -256,5 +254,9 @@ mod tests {
                 row.arch
             );
         }
+        assert!(
+            count > 0,
+            "at least one registry entry states parallel_dense"
+        );
     }
 }

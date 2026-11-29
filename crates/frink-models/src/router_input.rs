@@ -126,34 +126,11 @@ impl RouterInput {
     }
 }
 
-/// Which operand each architecture's router reads. The table behind
-/// the census above, restricted to the generic path; the two rows on
-/// other engines are documented there and not here, because nothing
-/// on those engines asks this question.
-pub const ROUTER_INPUT_TABLE: &[(&str, RouterInput, &str)] = &[
-    // `smallthinker` (`smallthinker.cpp:111,151-161`, the raw layer
-    // input) is in `crate::models::smallthinker`.
-    (
-        "arctic",
-        RouterInput::NormedLayerInput,
-        "src/models/arctic.cpp:45,135-152",
-    ),
-];
-
-/// The router operand for an architecture: the table's entry, or the
-/// default for every architecture the table does not name.
+/// The router operand for an architecture, from its `crate::models`
+/// definition (`smallthinker` and `arctic`), or the default for every
+/// other architecture.
 pub fn router_input(arch: &str) -> RouterInput {
     crate::models::ArchFacts::of(arch).moe.router_input
-}
-
-/// [`router_input`] from [`ROUTER_INPUT_TABLE`] alone, for
-/// `ArchFacts::from_tables`.
-pub(crate) fn router_input_from_table(arch: &str) -> RouterInput {
-    ROUTER_INPUT_TABLE
-        .iter()
-        .find(|(name, _, _)| *name == arch)
-        .map(|(_, input, _)| *input)
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -187,22 +164,34 @@ mod tests {
         assert_eq!(RouterInput::default(), RouterInput::NormedFfnInput);
     }
 
-    /// Every table row is an architecture the generic loader can
-    /// reach, so the seam it names is a seam something asks.
+    /// Every registry entry with a non-default router input is an
+    /// audited generic-path architecture, so the seam it names is a
+    /// seam something asks.
     #[test]
     fn every_table_row_is_on_the_generic_path() {
-        for (arch, _, line) in ROUTER_INPUT_TABLE {
-            let profile = crate::capability::resolve_profile(arch)
-                .unwrap_or_else(|| panic!("`{arch}` ({line}) is not a registered architecture"));
-            assert!(
-                matches!(profile.path, crate::capability::ArchPath::GenericGqa { .. }),
-                "`{arch}` ({line}) is {:?}, and only the generic decoder reads this table",
-                profile.path
-            );
-            assert!(
-                crate::capability::AUDITED_GENERIC_GQA.contains(arch),
-                "`{arch}` is served here and must be audited, or the seam is unevidenced"
-            );
+        let mut count = 0usize;
+        for def in crate::models::REGISTRY {
+            if def.facts.moe.router_input == RouterInput::NormedFfnInput {
+                continue;
+            }
+            for arch in def.names {
+                count += 1;
+                let profile = crate::capability::resolve_profile(arch)
+                    .unwrap_or_else(|| panic!("`{arch}` is not a registered architecture"));
+                assert!(
+                    matches!(profile.path, crate::capability::ArchPath::GenericGqa { .. }),
+                    "`{arch}` is {:?}, and only the generic decoder reads this fact",
+                    profile.path
+                );
+                assert!(
+                    crate::capability::AUDITED_GENERIC_GQA.contains(arch),
+                    "`{arch}` is served here and must be audited, or the seam is unevidenced"
+                );
+            }
         }
+        assert!(
+            count > 0,
+            "at least one registry entry states a non-default router_input"
+        );
     }
 }
