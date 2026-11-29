@@ -42,19 +42,6 @@ fn units(x: f16) -> i128 {
     v as i128
 }
 
-/// The next f16 above (`up`) or below `r`.
-fn f16_step(r: f16, up: bool) -> f16 {
-    let bits = r.to_bits();
-    if bits & 0x7fff == 0 {
-        return f16::from_bits(if up { 0x0001 } else { 0x8001 });
-    }
-    if up != (bits & 0x8000 != 0) {
-        f16::from_bits(bits + 1)
-    } else {
-        f16::from_bits(bits - 1)
-    }
-}
-
 /// `acc + a*b` rounded to nearest-even f16, from exact integers: an
 /// independent reference for `fma_f16` that never rounds in between.
 fn fma_reference(acc: f16, a: f16, b: f16) -> f16 {
@@ -68,6 +55,19 @@ fn fma_reference(acc: f16, a: f16, b: f16) -> f16 {
     let mut ties: Vec<f16> = cands.into_iter().filter(|c| dist(c) == best).collect();
     ties.sort_by_key(|c| c.to_bits() & 1);
     ties[0]
+}
+
+/// The tie `half`'s f32 route rounds the wrong way on x86 (CI's runner
+/// had it), pinned on every host.
+#[test]
+fn a_sliver_past_a_tie_rounds_away_from_it() {
+    let (acc, a, b) = (
+        f16::from_f32(1.1199713e-4),
+        f16::from_f32(-0.375),
+        f16::from_f32(-48064.0),
+    );
+    assert_eq!(fma_f16(acc, a, b).to_f32(), 18032.0);
+    assert_eq!(fma_reference(acc, a, b).to_f32(), 18032.0);
 }
 
 /// `fma_f16` is what `vfmaq_f16` computes, on every host: the NeonFp16

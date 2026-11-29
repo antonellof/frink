@@ -365,10 +365,51 @@ fn scale_neon_fp16_scalar(y: &mut [f16], v: f32) {
     tail_scale(y, v, np);
 }
 
+/// `x` rounded to the nearest f16, ties to even, in ONE rounding.
+///
+/// Not `f16::from_f64`: where the host has F16C but no direct f64 to
+/// f16 conversion (x86), `half` goes through f32, and that double
+/// rounding lands on the wrong side of a tie. `fma_f16(1.12e-4, -0.375,
+/// -48064)` is 18024 + 1.12e-4, just past the midpoint of 18016 and
+/// 18032: through f32 the sliver is gone and the tie goes to 18016
+/// (measured on CI's x86 runner). So the f32 route only proposes a
+/// value, and the nearest of it and its two neighbours, all exact in
+/// f64, is chosen here.
+fn f16_nearest(x: f64) -> f16 {
+    let guess = f16::from_f32(x as f32);
+    if !guess.is_finite() || !x.is_finite() || guess.to_f64() == x {
+        return guess;
+    }
+    let mut best = guess;
+    for cand in [f16_step(guess, true), f16_step(guess, false)] {
+        if !cand.is_finite() {
+            continue;
+        }
+        let (dc, db) = ((cand.to_f64() - x).abs(), (best.to_f64() - x).abs());
+        if dc < db || (dc == db && cand.to_bits() & 1 == 0) {
+            best = cand;
+        }
+    }
+    best
+}
+
+/// The next f16 above (`up`) or below `r`.
+pub(super) fn f16_step(r: f16, up: bool) -> f16 {
+    let bits = r.to_bits();
+    if bits & 0x7fff == 0 {
+        return f16::from_bits(if up { 0x0001 } else { 0x8001 });
+    }
+    if up != (bits & 0x8000 != 0) {
+        f16::from_bits(bits + 1)
+    } else {
+        f16::from_bits(bits - 1)
+    }
+}
+
 /// `a + b` rounded once to f16: the sum of two f16 is exact in f64.
 #[inline]
 fn add_f16(a: f16, b: f16) -> f16 {
-    f16::from_f64(a.to_f64() + b.to_f64())
+    f16_nearest(a.to_f64() + b.to_f64())
 }
 
 /// `acc + a * b` rounded ONCE to f16, which is what `vfmaq_f16` does.
@@ -384,7 +425,7 @@ fn add_f16(a: f16, b: f16) -> f16 {
 /// holds this to integer arithmetic.
 #[inline]
 fn fma_f16(acc: f16, a: f16, b: f16) -> f16 {
-    f16::from_f64(a.to_f64() * b.to_f64() + acc.to_f64())
+    f16_nearest(a.to_f64() * b.to_f64() + acc.to_f64())
 }
 
 /// The `NeonFp16` form as the native instructions. Rust's f16 NEON
