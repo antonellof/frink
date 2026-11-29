@@ -15,7 +15,8 @@
 //! rest return `hipErrorNotSupported`; `crate::graph` refuses
 //! `FRINK_CUDA_GRAPH=1` on this vendor before it gets here), an NVRTC
 //! target such as `compute_80` (the target on AMD is the device's
-//! `gfx`), and CDNA (wave64) devices, refused when the device opens.
+//! `gfx`), and a `gfx` frink does not compile for, refused when the
+//! device opens.
 //!
 //! **Never executed on an AMD GPU.** Everything here compiles and the
 //! kernels compile for every served target in CI's ROCm job; the
@@ -131,14 +132,15 @@ impl CudaDevice {
     fn open(ordinal: usize, own_stream: bool) -> Result<Arc<Self>, DriverError> {
         let api = api()?;
         let props = api::device_props(ordinal)?;
-        // CDNA (wave64) and anything unknown is refused here, by name,
-        // before a kernel that assumes a 32-lane warp can run on it.
+        // A target not in the table is refused here, by name, and so is
+        // a device whose wavefront is not the table's: the HIP prelude
+        // compiles for the table's wave.
         let arch = lookup(&props.gcn_arch).map_err(|e| unsupported("open", e.to_string()))?;
         if props.warp_size != arch.wave as i32 {
             return Err(unsupported(
                 "open",
                 format!(
-                    "{} reports a {}-lane wavefront; frink's kernels need {}",
+                    "{} reports a {}-lane wavefront; frink's table says {}",
                     props.gcn_arch, props.warp_size, arch.wave
                 ),
             ));
@@ -452,7 +454,7 @@ pub fn compile(
     src: String,
     _arch: Option<&'static str>,
 ) -> Result<Compiled, String> {
-    let code = rtc::Hiprtc::shared()?.compile("frink", &src, dev.arch.gfx)?;
+    let code = rtc::Hiprtc::shared()?.compile("frink", &src, dev.arch)?;
     Ok(Compiled {
         code: Arc::new(code),
     })

@@ -18,6 +18,12 @@
 # a relative tolerance instead. `-fno-strict-aliasing` because the
 # kernels read byte buffers through `uint4` / `unsigned short` /
 # `float4` pointers, which CUDA defines and ISO C++ does not.
+#
+# Every unit runs twice: on a 32-lane warp (CUDA, RDNA) and on a 64-lane
+# wavefront (CDNA), where two logical warps share one wavefront and the
+# shim applies HIP's shuffle rules (`FRINK_SHIM_WAVE`, ../mul_mm_host_check/shim.h).
+# The twin is the same at both: a shuffle that left its width to the
+# wavefront would read the other logical warp at 64 and diverge.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
@@ -30,12 +36,14 @@ cargo run -q --manifest-path "$root/Cargo.toml" -p frink-cuda \
     --example matvec_host_check -- "$out"
 
 status=0
+for wave in 32 64; do
+echo "-- wave$wave"
 while read -r unit fn tag rows row_bytes n_blocks warps; do
-    bin="$out/run_$unit"
+    bin="$out/run_${unit}_w$wave"
     if [ ! -x "$bin" ]; then
         { echo '#include "shim.h"'; cat "$out/$unit.cu"; cat "$here/main.cpp"; } > "$out/tu_$unit.cpp"
         "$cxx" -std=c++14 -O1 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra \
-            -Wno-unused-function -I"$shim" -DFX_KERNEL="$fn" \
+            -Wno-unused-function -I"$shim" -DFX_KERNEL="$fn" -DFRINK_SHIM_WAVE="$wave" \
             "$out/tu_$unit.cpp" -o "$bin"
     fi
     "$bin" "$out/$tag" "$rows" "$row_bytes" "$n_blocks" "$warps" || status=1
@@ -45,21 +53,22 @@ done < "$out/manifest.txt"
 # matvecs (`dot` lines, every geometry and the routed form), through
 # their own driver. The remaining fields are the driver's arguments.
 while read -r mode unit fn tag args; do
-    bin="$out/run_$unit"
+    bin="$out/run_${unit}_w$wave"
     if [ ! -x "$bin" ]; then
         quant=""
         [ "$mode" = quant ] && quant="-DFQ_QUANT_DRIVER"
         { echo '#include "shim.h"'; cat "$out/$unit.cu"; cat "$here/dp4a_main.cpp"; } > "$out/tu_$unit.cpp"
         "$cxx" -std=c++14 -O1 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra \
-            -Wno-unused-function -I"$shim" -DFX_KERNEL="$fn" $quant \
+            -Wno-unused-function -I"$shim" -DFX_KERNEL="$fn" -DFRINK_SHIM_WAVE="$wave" $quant \
             "$out/tu_$unit.cpp" -o "$bin"
     fi
     # shellcheck disable=SC2086 # `args` is the driver's argument list.
     "$bin" "$out/$tag" $args || status=1
 done < "$out/dp4a_manifest.txt"
+done
 
 if [ "$status" -eq 0 ]; then
-    echo "OK: every coalesced matvec (both widths), every generated matvec, the q8_1 quantizer and every dp4a matvec (every geometry) match their scalar twins bit for bit"
+    echo "OK: every coalesced matvec (both widths), every generated matvec, the q8_1 quantizer and every dp4a matvec (every geometry) match their scalar twins bit for bit, at wave32 and wave64"
 else
     echo "FAIL: a matvec's CUDA C diverges from its scalar twin" >&2
 fi

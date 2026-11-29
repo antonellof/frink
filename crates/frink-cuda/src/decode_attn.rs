@@ -55,6 +55,8 @@ pub const CHUNK: usize = 64;
 /// Warps per partial block.
 pub const WARPS: usize = 4;
 
+use crate::warp::WARP_SIZE;
+
 /// `(module, entry point)` of the two kernels. One source, two NVRTC
 /// modules, because a module registers only the entry points it was
 /// loaded with.
@@ -96,7 +98,9 @@ pub fn replay_slots(cap_rows: usize, window: Option<usize>) -> usize {
     n_chunks(widest)
 }
 
-pub const DECODE_ATTN_KERNEL_SRC: &str = r#"
+pub const DECODE_ATTN_KERNEL_SRC: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 __device__ __forceinline__ float frink_inf_da() {
     return __int_as_float(0x7f800000);
 }
@@ -141,8 +145,8 @@ extern "C" __global__ void decode_attn_partial_f32(
     __shared__ float sm_acc[FX_DA_WARPS * 256];
     const int n_heads = heads & 0xffff;
     const int n_kv_heads = heads >> 16;
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
     const int h = blockIdx.x;
     const int c = blockIdx.y;
     int seq_len, lo;
@@ -153,14 +157,13 @@ extern "C" __global__ void decode_attn_partial_f32(
     const int group_size = n_heads / max(n_kv_heads, 1);
     const int kv_h = h / max(group_size, 1);
     const int d4 = head_dim >> 2;
-    const int n_slices = (d4 + 31) >> 5;
+    const int n_slices = (d4 + FRINK_WARP_SIZE - 1) / FRINK_WARP_SIZE;
     const float4* q_h = (const float4*)(q + (size_t)h * head_dim);
-    const unsigned mask = 0xffffffffu;
 
     float4 qv[2];
     float4 acc[2];
     for (int s = 0; s < 2; s++) {
-        const int i = lane + 32 * s;
+        const int i = lane + FRINK_WARP_SIZE * s;
         if (s < n_slices && i < d4) {
             qv[s] = q_h[i];
         } else {
@@ -178,15 +181,13 @@ extern "C" __global__ void decode_attn_partial_f32(
         const float4* k_t = (const float4*)(k_all + ((size_t)t * n_kv_heads + kv_h) * head_dim);
         float pdot = 0.f;
         for (int s = 0; s < 2; s++) {
-            const int i = lane + 32 * s;
+            const int i = lane + FRINK_WARP_SIZE * s;
             if (s < n_slices && i < d4) {
                 const float4 kv = k_t[i];
                 pdot += qv[s].x * kv.x + qv[s].y * kv.y + qv[s].z * kv.z + qv[s].w * kv.w;
             }
         }
-        for (int off = 16; off > 0; off >>= 1) {
-            pdot += __shfl_xor_sync(mask, pdot, off);
-        }
+        pdot = frink_warp_sum(pdot);
         float score = pdot * scale;
         if (softcap > 0.f) score = softcap * tanhf(score / softcap);
         const float m2 = fmaxf(m, score);
@@ -195,7 +196,7 @@ extern "C" __global__ void decode_attn_partial_f32(
         l = l * a + b;
         const float4* v_t = (const float4*)(v_all + ((size_t)t * n_kv_heads + kv_h) * head_dim);
         for (int s = 0; s < 2; s++) {
-            const int i = lane + 32 * s;
+            const int i = lane + FRINK_WARP_SIZE * s;
             if (s < n_slices && i < d4) {
                 const float4 vv = v_t[i];
                 acc[s].x = acc[s].x * a + b * vv.x;
@@ -212,7 +213,7 @@ extern "C" __global__ void decode_attn_partial_f32(
         sm_l[warp] = l;
     }
     for (int s = 0; s < 2; s++) {
-        const int i = lane + 32 * s;
+        const int i = lane + FRINK_WARP_SIZE * s;
         if (s < n_slices && i < d4) {
             float* dst = sm_acc + warp * 256 + 4 * i;
             dst[0] = acc[s].x; dst[1] = acc[s].y; dst[2] = acc[s].z; dst[3] = acc[s].w;
@@ -286,7 +287,8 @@ extern "C" __global__ void decode_attn_combine_f32(
     }
     out[(size_t)h * head_dim + d] = (den > 0.f) ? num / den : 0.f;
 }
-"#;
+"#
+);
 
 /// The launch geometry, as the enqueue and the host check use it.
 pub mod geometry {
@@ -294,7 +296,7 @@ pub mod geometry {
     pub fn partial(n_heads: usize, n_slots: usize) -> ((u32, u32, u32), (u32, u32, u32)) {
         (
             (n_heads as u32, n_slots as u32, 1),
-            ((super::WARPS * 32) as u32, 1, 1),
+            ((super::WARPS * crate::warp::WARP_SIZE) as u32, 1, 1),
         )
     }
     /// `(grid, block)` of the combine kernel.
@@ -355,10 +357,10 @@ pub fn decode_attn_twin(
                     let k_t = &k[(t * n_kv_heads + kv_h) * head_dim..][..head_dim];
                     let v_t = &v[(t * n_kv_heads + kv_h) * head_dim..][..head_dim];
                     // Each lane's partial dot over its float4 slices.
-                    let mut pd = [0f32; 32];
+                    let mut pd = [0f32; WARP_SIZE];
                     for (lane, p) in pd.iter_mut().enumerate() {
                         for s in 0..2 {
-                            let i = lane + 32 * s;
+                            let i = lane + WARP_SIZE * s;
                             if i < d4 {
                                 let (qq, kk) = (&q_h[4 * i..4 * i + 4], &k_t[4 * i..4 * i + 4]);
                                 *p += qq[0] * kk[0] + qq[1] * kk[1] + qq[2] * kk[2] + qq[3] * kk[3];
@@ -367,7 +369,7 @@ pub fn decode_attn_twin(
                     }
                     // The xor butterfly: every lane ends with the same
                     // sum, in the same association.
-                    let mut off = 16;
+                    let mut off = WARP_SIZE / 2;
                     while off > 0 {
                         let prev = pd;
                         for (lane, p) in pd.iter_mut().enumerate() {
@@ -389,7 +391,7 @@ pub fn decode_attn_twin(
                     l = l * a + b;
                     for (lane, acc) in acc.iter_mut().enumerate() {
                         for s in 0..2 {
-                            let i = lane + 32 * s;
+                            let i = lane + WARP_SIZE * s;
                             if i < d4 {
                                 for j in 0..4 {
                                     acc[s * 4 + j] = acc[s * 4 + j] * a + b * v_t[4 * i + j];
@@ -404,7 +406,7 @@ pub fn decode_attn_twin(
                 sm_l[w] = l;
                 for (lane, acc) in acc.iter().enumerate() {
                     for s in 0..2 {
-                        let i = lane + 32 * s;
+                        let i = lane + WARP_SIZE * s;
                         if i < d4 {
                             for j in 0..4 {
                                 sm_acc[w * 256 + 4 * i + j] = acc[s * 4 + j];

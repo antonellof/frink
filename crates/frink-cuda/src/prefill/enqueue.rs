@@ -264,7 +264,7 @@ pub(crate) fn enqueue_moe_topk(
     let bias = bias.map_or(0u64, |b| *crate::drv::DevicePtr::device_ptr(b));
     let cfg = LaunchConfig {
         grid_dim: (batch as u32, 1, 1),
-        block_dim: (32, 1, 1),
+        block_dim: (crate::warp::WARP_SIZE as u32, 1, 1),
         shared_mem_bytes: 0,
     };
     // SAFETY: (const float*, const float* or null, int x3, int*, float*)
@@ -432,7 +432,13 @@ pub(crate) fn enqueue_router_f32(
     // writes its token's `out[row]`.
     let mut out = unsafe { crate::gpu::alloc_out(dev, batch * rows, "router logits") }?;
     let cfg = LaunchConfig {
-        grid_dim: ((rows as u32).div_ceil(8).max(1), batch as u32, 1),
+        grid_dim: (
+            (rows as u32)
+                .div_ceil((256 / crate::warp::WARP_SIZE) as u32)
+                .max(1),
+            batch as u32,
+            1,
+        ),
         block_dim: (256, 1, 1),
         shared_mem_bytes: 0,
     };

@@ -11,10 +11,14 @@
 // emitted CUDA C are the arithmetic and index math the Rust scalar twin
 // (`frink_cuda::mul_mm_ref`) was tested against.
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -47,6 +51,8 @@ struct Barrier {
     std::mutex m;
     std::condition_variable cv;
     explicit Barrier(unsigned n) : n(n) {}
+    // A lane that never arrives (a shuffle some lanes of its group do
+    // not reach) would hang the check; it fails it instead.
     void wait() {
         std::unique_lock<std::mutex> lk(m);
         unsigned g = gen;
@@ -54,8 +60,10 @@ struct Barrier {
             count = 0;
             gen++;
             cv.notify_all();
-        } else {
-            cv.wait(lk, [&] { return gen != g; });
+        } else if (!cv.wait_for(lk, std::chrono::seconds(30), [&] { return gen != g; })) {
+            fprintf(stderr, "barrier of %u: %u arrived and the rest never did\n", n, count);
+            fflush(stderr);
+            _Exit(3);
         }
     }
 };
@@ -89,38 +97,107 @@ struct uint4 {
     unsigned int x, y, z, w;
 };
 
-// `__shfl_down_sync` over a full warp: every lane publishes its value,
-// the warp meets at its own barrier, each lane reads `lane + delta`
-// (its own value when that is past the warp, which is CUDA's rule),
-// and the warp meets again before the slot can be reused. A barrier
-// PER WARP, not per block, because a warp whose row is past the end
-// returns before reducing, and a block-wide barrier would wait for it
-// forever. `matvec_host_check/main.cpp` sets `g_warp_bar` up.
-static Barrier** g_warp_bar = nullptr;
-static float g_shfl[1024];
-static inline float __shfl_down_sync(unsigned /*mask*/, float v, unsigned delta) {
+// The warp shuffles, as CUDA defines them on a 32-lane warp and HIP on
+// a wavefront of FRINK_SHIM_WAVE lanes (64 on CDNA; the matvec and
+// decode_attn run.sh build their drivers at 32 and at 64; the NVIDIA-only
+// tensor-core check runs at 32). A shuffle of `width` lanes works inside its
+// own `width`-lane segment of the wavefront; `width` defaults to the
+// wavefront, which is HIP's rule (and CUDA's, whose warp is 32), so a
+// kernel that leaves it out reads across into the other logical warp
+// at 64. The index rules are HIP's `__shfl`, `__shfl_down` and
+// `__shfl_xor` (`amd_warp_functions.h`); at FRINK_SHIM_WAVE 32 they are
+// CUDA's.
+//
+// Every lane publishes its value, the lanes the shuffle spans meet at
+// their barrier, each reads its source, and they meet again before the
+// slot can be reused. The barrier is per 32-lane segment for a shuffle
+// of width 32 or less and per wavefront for a wider one, so a logical
+// warp whose row is past the end may return before reducing without
+// stalling the others; a wider shuffle some lanes of the wavefront do
+// not reach fails the check (`Barrier::wait`). The drivers set the
+// barriers up through `ShimWarps`.
+#ifndef FRINK_SHIM_WAVE
+#define FRINK_SHIM_WAVE 32
+#endif
+static Barrier** g_warp_bar = nullptr;  // per 32 lanes
+static Barrier** g_wave_bar = nullptr;  // per FRINK_SHIM_WAVE lanes
+
+template <typename T>
+static T* shim_slots() {
+    static T slots[1024];
+    return slots;
+}
+
+static inline Barrier* shim_bar(unsigned t, int width) {
+    return width <= 32 ? g_warp_bar[t / 32] : g_wave_bar[t / FRINK_SHIM_WAVE];
+}
+
+// `src` is the wavefront lane `lane` reads; the value comes back once
+// every lane the shuffle spans has published.
+template <typename T>
+static inline T shim_shuffle(T v, unsigned src, int width) {
     const unsigned t = threadIdx.x;
-    const unsigned lane = t % 32;
-    g_shfl[t] = v;
-    g_warp_bar[t / 32]->wait();
-    const float r = lane + delta < 32 ? g_shfl[t + delta] : v;
-    g_warp_bar[t / 32]->wait();
+    const unsigned lane = t % FRINK_SHIM_WAVE;
+    T* slots = shim_slots<T>();
+    slots[t] = v;
+    shim_bar(t, width)->wait();
+    const T r = slots[(t - lane) + src];
+    shim_bar(t, width)->wait();
     return r;
 }
 
-// `__shfl_xor_sync` over a full warp, the butterfly the one-row
-// attention reduces with (`decode_attn`): each lane reads lane
-// `lane ^ mask` of its own warp. Same two-barrier protocol, and the
-// same per-warp barriers, as `__shfl_down_sync` above.
-static inline float __shfl_xor_sync(unsigned /*mask*/, float v, int lane_mask) {
-    const unsigned t = threadIdx.x;
-    const unsigned lane = t % 32;
-    g_shfl[t] = v;
-    g_warp_bar[t / 32]->wait();
-    const float r = g_shfl[(t - lane) + (lane ^ (unsigned)lane_mask)];
-    g_warp_bar[t / 32]->wait();
-    return r;
+static inline unsigned shim_lane() { return threadIdx.x % FRINK_SHIM_WAVE; }
+
+template <typename T>
+static inline T __shfl_down_sync(unsigned /*mask*/, T v, unsigned delta,
+                                 int width = FRINK_SHIM_WAVE) {
+    const unsigned lane = shim_lane();
+    const unsigned w = (unsigned)width;
+    // HIP: past the segment, a lane keeps its own value (CUDA's rule).
+    const unsigned src = (lane % w) + delta < w ? lane + delta : lane;
+    return shim_shuffle(v, src, width);
 }
+
+template <typename T>
+static inline T __shfl_xor_sync(unsigned /*mask*/, T v, int lane_mask,
+                                int width = FRINK_SHIM_WAVE) {
+    const unsigned lane = shim_lane();
+    const unsigned w = (unsigned)width;
+    unsigned src = lane ^ (unsigned)lane_mask;
+    // HIP: a partner past the lane's segment reads the lane itself.
+    if (src >= ((lane + w) & ~(w - 1))) src = lane;
+    return shim_shuffle(v, src, width);
+}
+
+template <typename T>
+static inline T __shfl_sync(unsigned /*mask*/, T v, int src_lane, int width = FRINK_SHIM_WAVE) {
+    const unsigned lane = shim_lane();
+    const unsigned w = (unsigned)width;
+    // HIP and CUDA: lane `src_lane` of the caller's own segment.
+    const unsigned src = (lane & ~(w - 1)) + ((unsigned)src_lane & (w - 1));
+    return shim_shuffle(v, src, width);
+}
+
+// The per-segment and per-wavefront barriers of a block of `threads`,
+// installed while this lives. A last, partial group counts only the
+// threads it has.
+struct ShimWarps {
+    std::vector<std::unique_ptr<Barrier>> own;
+    std::vector<Barrier*> warp, wave;
+    explicit ShimWarps(unsigned threads) {
+        group(threads, 32, warp);
+        group(threads, FRINK_SHIM_WAVE, wave);
+        g_warp_bar = warp.data();
+        g_wave_bar = wave.data();
+    }
+    void group(unsigned threads, unsigned n, std::vector<Barrier*>& out) {
+        for (unsigned i = 0; i * n < threads; i++) {
+            const unsigned in = (i + 1) * n <= threads ? n : threads - i * n;
+            own.emplace_back(new Barrier(in));
+            out.push_back(own.back().get());
+        }
+    }
+};
 
 // CUDA's integer `max`, which device code has without a header.
 static inline int max(int a, int b) { return a > b ? a : b; }

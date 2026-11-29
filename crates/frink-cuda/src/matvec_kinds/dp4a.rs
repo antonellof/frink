@@ -99,7 +99,7 @@ pub struct Dp4aGeometry {
 
 impl Dp4aGeometry {
     pub fn threads(&self) -> usize {
-        32 * self.nwarps
+        crate::warp::WARP_SIZE * self.nwarps
     }
 
     /// Threadblocks along x for a matrix of `rows` rows.
@@ -142,7 +142,7 @@ impl Dp4aKind {
     /// Weight blocks one warp covers per loop trip
     /// (`blocks_per_iter_1warp`).
     pub fn blocks_per_warp_trip(&self) -> usize {
-        self.vdr * 32 / self.qi
+        self.vdr * crate::warp::WARP_SIZE / self.qi
     }
 
     /// `q8_1` blocks per weight block.

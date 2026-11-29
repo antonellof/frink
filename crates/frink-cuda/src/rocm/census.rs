@@ -13,8 +13,7 @@
 //! and the int8 GEMM (`mmq`). AMD prefills through the generic
 //! `mul_mm` and the SIMT prefill attention until a WMMA (RDNA3+) or
 //! MFMA (CDNA) body exists. The kernels `frink-cuda` compiles only with
-//! a GPU vendor (attention, prefill, elementwise) are added by the gate
-//! test itself.
+//! a GPU vendor (attention, prefill, elementwise) are [`gated_kernels`].
 
 use crate::matvec_kinds::coalesced::{MatvecWidth, COALESCED};
 use crate::matvec_kinds::dp4a::{Dp4aGeometry, DP4A};
@@ -122,6 +121,40 @@ pub fn kernels() -> Vec<Kernel> {
     out
 }
 
+/// The kernels `frink-cuda` compiles only with a GPU vendor
+/// (attention, prefill, MoE routing, elementwise): every source the
+/// device path hands the module cache outside [`kernels`] and the
+/// NVIDIA-only bodies.
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub fn gated_kernels() -> Vec<Kernel> {
+    let k = |name: &str, src: &str| Kernel::new(name, src);
+    use crate::prefill::kernels as p;
+    vec![
+        k("gqa_decode", crate::attn::GQA_DECODE_KERNEL_SRC),
+        k("silu_mul", crate::gpu::SILU_MUL_KERNEL_SRC),
+        k("gelu_mul", crate::gpu::GELU_MUL_KERNEL_SRC),
+        k("swiglu_oai", crate::gpu::SWIGLU_OAI_SRC),
+        k(
+            "fused_add_rmsnorm",
+            crate::gpu::FUSED_ADD_RMSNORM_KERNEL_SRC,
+        ),
+        k("prefill rmsnorm_rows", p::RMSNORM_ROWS_KERNEL_SRC),
+        k("prefill add_bias_rows", p::ADD_BIAS_ROWS_KERNEL_SRC),
+        k("prefill add_rows", p::ADD_ROWS_KERNEL_SRC),
+        k("prefill axpy", p::AXPY_KERNEL_SRC),
+        k("prefill moe_combine", p::MOE_COMBINE_KERNEL_SRC),
+        k("prefill moe_combine_rows", p::MOE_COMBINE_ROWS_KERNEL_SRC),
+        k("prefill router_f32", p::ROUTER_F32_KERNEL_SRC),
+        k("prefill rope_rows", p::ROPE_ROWS_KERNEL_SRC),
+        k("prefill kv_append", p::KV_APPEND_KERNEL_SRC),
+        k("prefill causal_gqa", p::CAUSAL_GQA_PREFILL_KERNEL_SRC),
+        k("prefill add_bias_tab_rows", p::ADD_BIAS_TAB_ROWS_KERNEL_SRC),
+        k("prefill moe_topk", p::MOE_TOPK_KERNEL_SRC),
+        k("prefill gather_ptrs", p::GATHER_PTRS_KERNEL_SRC),
+        k("prefill moe_group", p::MOE_GROUP_KERNEL_SRC),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,9 +189,39 @@ mod tests {
                 k.name
             );
         }
+        // No kernel leaves a shuffle's width to HIP's default, which on
+        // a wave64 GPU is the wavefront, not the logical warp.
+        for k in &ks {
+            assert!(
+                !crate::warp::names_a_raw_shuffle(&k.source),
+                "{} calls a shuffle outside the warp prelude (crate::warp)",
+                k.name
+            );
+        }
         // The table's own entry name is among what the source defines.
         for (k, kind) in ks.iter().zip(crate::matvec_kinds::KINDS) {
             assert!(k.entries.iter().any(|e| e == kind.fn_name), "{}", k.name);
+        }
+    }
+
+    /// The device-only kernels carry the width too, and each is listed
+    /// once.
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    #[test]
+    fn no_device_kernel_leaves_a_shuffle_width_to_the_wavefront() {
+        let ks = gated_kernels();
+        let mut names: Vec<&str> = ks.iter().map(|k| k.name.as_str()).collect();
+        names.sort_unstable();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n, "a gated kernel repeats");
+        for k in &ks {
+            assert!(!k.entries.is_empty(), "{} defines no entry point", k.name);
+            assert!(
+                !crate::warp::names_a_raw_shuffle(&k.source),
+                "{} calls a shuffle outside the warp prelude (crate::warp)",
+                k.name
+            );
         }
     }
 }

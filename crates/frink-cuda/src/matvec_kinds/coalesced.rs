@@ -149,7 +149,7 @@ impl CoalescedKind {
     /// `FX_LANES` for `width`.
     pub fn lanes(&self, width: MatvecWidth) -> usize {
         match width {
-            MatvecWidth::Narrow => 32,
+            MatvecWidth::Narrow => crate::warp::WARP_SIZE,
             MatvecWidth::Wide => self.wide_lanes,
         }
     }
@@ -294,14 +294,16 @@ pub fn coalesced_kind(fn_name: &str) -> Option<&'static CoalescedKind> {
 /// `N % 4 == 0`, `fx_load_bytes_a2` a 2-aligned one when `N` is even,
 /// and `fx_load_floats` a 16-aligned one when `N % 4 == 0`. Every call
 /// site below states why its pointer qualifies.
-pub const COALESCED_PRELUDE: &str = r#"
+pub const COALESCED_PRELUDE: &str = concat!(
+    crate::warp::warp_prelude!(),
+    r#"
 #ifndef FX_LANES
 #error "FX_LANES (lanes per block) must be defined by the launcher"
 #endif
-#if FX_LANES < 1 || FX_LANES > 32 || (32 % FX_LANES) != 0
+#if FX_LANES < 1 || FX_LANES > FRINK_WARP_SIZE || (FRINK_WARP_SIZE % FX_LANES) != 0
 #error "FX_LANES must divide the warp"
 #endif
-#define FX_BLOCKS_PER_TRIP (32 / FX_LANES)
+#define FX_BLOCKS_PER_TRIP (FRINK_WARP_SIZE / FX_LANES)
 #ifndef FX_WPR
 #error "FX_WPR (warps per row) must be defined by the launcher"
 #endif
@@ -381,29 +383,21 @@ __device__ __forceinline__ void fx_load_floats(const float* p, float* f) {
     }
 }
 
-__device__ __forceinline__ float fx_warp_sum(float acc) {
-    #pragma unroll
-    for (int s = 16; s > 0; s >>= 1) {
-        acc += __shfl_down_sync(0xffffffff, acc, s);
-    }
-    return acc;
-}
-
 // The row warp `warp` of this block works on: FX_WPR warps per row,
 // each walking every FX_WPR-th trip of the row's blocks.
 __device__ __forceinline__ int fx_row_of_warp(int warp) {
-    return (int)blockIdx.x * ((int)blockDim.x / 32 / FX_WPR) + warp / FX_WPR;
+    return (int)blockIdx.x * ((int)blockDim.x / FRINK_WARP_SIZE / FX_WPR) + warp / FX_WPR;
 }
 
 // Reduces a lane's partial sum over its warp and, when a row has more
 // than one warp, over the row's warps in order, and stores the row.
 // Every thread of the block calls it, past-the-end rows included.
 __device__ __forceinline__ void fx_store_row(float acc, float* out, int row, int rows) {
-    const int warp = threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
-    acc = fx_warp_sum(acc);
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
+    acc = frink_warp_sum(acc);
 #if FX_WPR > 1
-    __shared__ float fx_red[32];
+    __shared__ float fx_red[1024 / FRINK_WARP_SIZE];
     if (lane == 0) fx_red[warp] = acc;
     __syncthreads();
     if (lane == 0 && warp % FX_WPR == 0 && row < rows) {
@@ -415,7 +409,8 @@ __device__ __forceinline__ void fx_store_row(float acc, float* out, int row, int
     if (lane == 0 && row < rows) out[row] = acc;
 #endif
 }
-"#;
+"#
+);
 
 /// CUDA C for the coalesced Q5_K matvec.
 ///
@@ -445,8 +440,8 @@ extern "C" __global__ void q5_k_matvec_coalesced(
 #endif
 ) {
     FX_SLOT_SETUP
-    const int warp = threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
     const int row = fx_row_of_warp(warp);
     // A warp past the last row still reaches the block's reduction.
     const int n_live = row < rows ? n_blocks_per_row : 0;
@@ -521,8 +516,8 @@ extern "C" __global__ void q8_0_matvec_coalesced(
 #endif
 ) {
     FX_SLOT_SETUP
-    const int warp = threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
     const int row = fx_row_of_warp(warp);
     // A warp past the last row still reaches the block's reduction.
     const int n_live = row < rows ? n_blocks_per_row : 0;
@@ -591,8 +586,8 @@ extern "C" __global__ void mxfp4_matvec_coalesced(
 #endif
 ) {
     FX_SLOT_SETUP
-    const int warp = threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
     const int row = fx_row_of_warp(warp);
     // A warp past the last row still reaches the block's reduction.
     const int n_live = row < rows ? n_blocks_per_row : 0;
@@ -657,8 +652,8 @@ extern "C" __global__ void q6_k_matvec_coalesced(
 #endif
 ) {
     FX_SLOT_SETUP
-    const int warp = threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
     const int row = fx_row_of_warp(warp);
     // A warp past the last row still reaches the block's reduction.
     const int n_live = row < rows ? n_blocks_per_row : 0;
@@ -756,8 +751,8 @@ extern "C" __global__ void q4_k_matvec_coalesced(
 #endif
 ) {
     FX_SLOT_SETUP
-    const int warp = threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / FRINK_WARP_SIZE;
+    const int lane = threadIdx.x % FRINK_WARP_SIZE;
     const int row = fx_row_of_warp(warp);
     // A warp past the last row still reaches the block's reduction.
     const int n_live = row < rows ? n_blocks_per_row : 0;

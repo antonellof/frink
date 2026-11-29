@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use libloading::Library;
 
 use crate::rocm::prelude::hip_translation_unit;
+use crate::rocm::targets::AmdArch;
 
 type Program = *mut c_void;
 type CreateFn = unsafe extern "C" fn(
@@ -91,10 +92,11 @@ impl Hiprtc {
     }
 
     /// Compiles `src` (a `frink-cuda` translation unit, without the
-    /// prelude) for `gfx` and returns the code object `hipModuleLoadData`
-    /// takes. The error carries hiprtc's log.
-    pub fn compile(&self, name: &str, src: &str, gfx: &str) -> Result<Vec<u8>, String> {
-        let tu = CString::new(hip_translation_unit(src)).expect("kernel text has no NUL");
+    /// prelude) for `arch` and returns the code object
+    /// `hipModuleLoadData` takes. The error carries hiprtc's log.
+    pub fn compile(&self, name: &str, src: &str, arch: &AmdArch) -> Result<Vec<u8>, String> {
+        let gfx = arch.gfx;
+        let tu = CString::new(hip_translation_unit(src, arch)).expect("kernel text has no NUL");
         let file = CString::new(format!("{}.cu", name.replace(' ', "_"))).expect("no NUL");
         let opts: Vec<CString> = [format!("--offload-arch={gfx}"), "-O3".to_string()]
             .into_iter()
@@ -155,49 +157,24 @@ impl Hiprtc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rocm::census::{kernels, Kernel};
-
-    /// The kernels `frink-cuda` compiles only with a GPU vendor
-    /// (attention, prefill, elementwise), which `rocm` is.
-    fn feature_gated() -> Vec<Kernel> {
-        let k = |name: &str, src: &str| Kernel::new(name, src);
-        use crate::prefill::kernels as p;
-        vec![
-            k("gqa_decode", crate::attn::GQA_DECODE_KERNEL_SRC),
-            k("silu_mul", crate::gpu::SILU_MUL_KERNEL_SRC),
-            k("swiglu_oai", crate::gpu::SWIGLU_OAI_SRC),
-            k(
-                "fused_add_rmsnorm",
-                crate::gpu::FUSED_ADD_RMSNORM_KERNEL_SRC,
-            ),
-            k("prefill rmsnorm_rows", p::RMSNORM_ROWS_KERNEL_SRC),
-            k("prefill add_bias_rows", p::ADD_BIAS_ROWS_KERNEL_SRC),
-            k("prefill add_rows", p::ADD_ROWS_KERNEL_SRC),
-            k("prefill rope_rows", p::ROPE_ROWS_KERNEL_SRC),
-            k("prefill kv_append", p::KV_APPEND_KERNEL_SRC),
-            k("prefill causal_gqa", p::CAUSAL_GQA_PREFILL_KERNEL_SRC),
-            k("prefill add_bias_tab_rows", p::ADD_BIAS_TAB_ROWS_KERNEL_SRC),
-            k("prefill moe_topk", p::MOE_TOPK_KERNEL_SRC),
-            k("prefill gather_ptrs", p::GATHER_PTRS_KERNEL_SRC),
-            k("prefill moe_group", p::MOE_GROUP_KERNEL_SRC),
-        ]
-    }
+    use crate::rocm::census::{gated_kernels, kernels};
 
     /// **The R1 gate.** Every `frink-cuda` kernel frink would run on an
-    /// AMD GPU compiles under ROCm's `hiprtc` for every served target.
+    /// AMD GPU compiles under ROCm's `hiprtc` for every target, the
+    /// wave64 CDNA ones included (R3).
     /// Needs `libhiprtc` and no GPU: CI runs it in a ROCm container.
     /// Reports every failure, not the first, so one run is the list.
     #[test]
     #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored census"]
-    fn census_every_kernel_compiles_for_every_served_target() {
+    fn census_every_kernel_compiles_for_every_target() {
         let rtc = Hiprtc::shared().expect("libhiprtc");
         let mut all = kernels();
-        all.extend(feature_gated());
+        all.extend(gated_kernels());
         let mut failures = Vec::new();
         let mut compiled = 0usize;
-        for arch in crate::rocm::targets::served() {
+        for arch in crate::rocm::targets::ARCHS {
             for k in &all {
-                match rtc.compile(&k.name, &k.source, arch.gfx) {
+                match rtc.compile(&k.name, &k.source, arch) {
                     Ok(code) => {
                         assert!(
                             !code.is_empty(),
@@ -218,7 +195,7 @@ mod tests {
             compiled + failures.len(),
             failures.join("\n\n")
         );
-        eprintln!("census: {compiled} kernels compiled across the served targets");
+        eprintln!("census: {compiled} kernels compiled across the targets");
     }
 
     /// The prelude is load-bearing: a `_sync` shuffle compiles with it
@@ -232,11 +209,30 @@ mod tests {
             x += __shfl_down_sync(0xffffffff, x, 1);
             v[threadIdx.x] = x;
         }"#;
-        assert!(rtc.compile("with_prelude", src, "gfx1100").is_ok());
+        let gfx1100 = crate::rocm::targets::lookup("gfx1100").unwrap();
+        assert!(rtc.compile("with_prelude", src, gfx1100).is_ok());
         let err = rtc
-            .compile_without_prelude("no_prelude", src, "gfx1100")
+            .compile_without_prelude("no_prelude", src, gfx1100)
             .unwrap_err();
         assert!(err.contains("__shfl_down_sync"), "{err}");
+    }
+
+    /// The wave check in the prelude fires: a translation unit told
+    /// the wrong wavefront for its target does not compile, so the
+    /// target table cannot disagree with the compiler unnoticed. Both
+    /// directions: an RDNA target told 64 and a CDNA one told 32.
+    #[test]
+    #[ignore = "needs libhiprtc (ROCm); no GPU. Run: cargo test -p frink-cuda --features rocm -- --ignored census"]
+    fn census_a_wrong_wave_in_the_table_fails_the_compile() {
+        let rtc = Hiprtc::shared().expect("libhiprtc");
+        let src = "extern \"C\" __global__ void k(float* v) { v[0] = 1.0f; }";
+        for (gfx, lie) in [("gfx1100", 64), ("gfx942", 32)] {
+            let real = crate::rocm::targets::lookup(gfx).unwrap();
+            assert!(rtc.compile("true_wave", src, real).is_ok(), "{gfx}");
+            let wrong = AmdArch { wave: lie, ..*real };
+            let err = rtc.compile("wrong_wave", src, &wrong).unwrap_err();
+            assert!(err.contains("FRINK_WAVE_SIZE"), "{gfx}: {err}");
+        }
     }
 
     impl Hiprtc {
@@ -245,12 +241,12 @@ mod tests {
             &self,
             name: &str,
             src: &str,
-            gfx: &str,
+            arch: &AmdArch,
         ) -> Result<Vec<u8>, String> {
             // The prelude is `#define`s only, so undefining them after it
             // is the same translation unit as compiling without it.
             let undo = "#undef __shfl_sync\n#undef __shfl_up_sync\n#undef __shfl_down_sync\n#undef __shfl_xor_sync\n";
-            self.compile(name, &format!("{undo}{src}"), gfx)
+            self.compile(name, &format!("{undo}{src}"), arch)
         }
     }
 }

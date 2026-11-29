@@ -101,7 +101,11 @@ pub(crate) fn matvec_launch_plan(
             // it owns, so the A/B varies exactly one thing.
             cfg: crate::drv::LaunchConfig {
                 grid_dim: (rows.div_ceil(COALESCED_WARPS_PER_BLOCK / wpr) as u32, 1, 1),
-                block_dim: ((COALESCED_WARPS_PER_BLOCK * 32) as u32, 1, 1),
+                block_dim: (
+                    (COALESCED_WARPS_PER_BLOCK * crate::warp::WARP_SIZE) as u32,
+                    1,
+                    1,
+                ),
                 shared_mem_bytes: 0,
             },
         },
@@ -199,7 +203,7 @@ pub(crate) fn enqueue_matvec_in(
             crate::matvec_kinds::coalesced::wpr_for(
                 launch.rows,
                 launch.n_blocks_per_row,
-                32 / k.lanes(width),
+                crate::warp::WARP_SIZE / k.lanes(width),
             )
         })
     });
@@ -348,7 +352,7 @@ pub(crate) unsafe fn enqueue_matvec_multi_table(
         crate::matvec_kinds::coalesced::wpr_for(
             shape.rows,
             shape.n_blocks_per_row,
-            32 / kind.lanes(width),
+            crate::warp::WARP_SIZE / kind.lanes(width),
         )
     });
     let module = kind.multi_module_for(width, wpr);
@@ -368,7 +372,11 @@ pub(crate) unsafe fn enqueue_matvec_multi_table(
             k as u32,
             1,
         ),
-        block_dim: ((COALESCED_WARPS_PER_BLOCK * 32) as u32, 1, 1),
+        block_dim: (
+            (COALESCED_WARPS_PER_BLOCK * crate::warp::WARP_SIZE) as u32,
+            1,
+            1,
+        ),
         shared_mem_bytes: 0,
     };
     // SAFETY: (const void*, const float*, float*, int x4) matched
