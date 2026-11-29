@@ -82,9 +82,11 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
     let p = |suffix: &str| format!("{arch}.{suffix}");
     // The trunk: `block_count` minus the NextN/MTP blocks llama.cpp
     // never runs, decided once for every loader in `crate::mtp_blocks`.
-    let n_layer =
-        crate::mtp_blocks::trunk_layers(file, &arch, meta_u64(file, &p("block_count"))? as usize)?
-            .n_layers;
+    let block_count = meta_u64(file, &p("block_count"))? as usize;
+    let n_layer = crate::mtp_blocks::trunk_layers(file, &arch, block_count)?.n_layers;
+    // The common loader's expert keys and asserts (`crate::expert_counts`,
+    // #655): no used count is refused there, never defaulted.
+    let experts = crate::expert_counts::read_expert_counts(file, &arch, block_count)?;
     let hidden_dim = meta_u64(file, &p("embedding_length"))? as usize;
     let ffn_dim = meta_u64(file, &p("feed_forward_length"))? as usize;
     let n_heads = meta_u64(file, &p("attention.head_count"))? as usize;
@@ -163,10 +165,8 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
     let leading_dense = file
         .metadata_u64(&p("leading_dense_block_count"))
         .unwrap_or(n_layer as u64) as usize;
-    let n_expert = file.metadata_u64(&p("expert_count")).unwrap_or(0) as usize;
-    let n_expert_used = file
-        .metadata_u64(&p("expert_used_count"))
-        .unwrap_or(if n_expert > 0 { 6 } else { 0 }) as usize;
+    let n_expert = experts.n_expert as usize;
+    let n_expert_used = experts.uniform_used(&arch)? as usize;
     let n_shared_experts = file.metadata_u64(&p("expert_shared_count")).unwrap_or(1) as usize;
     let expert_ffn_dim = file
         .metadata_u64(&p("expert_feed_forward_length"))
@@ -260,7 +260,7 @@ pub fn read_deepseek2_hparams(file: &impl TensorSource) -> Result<Deepseek2Hpara
         yarn,
         leading_dense_block_count: leading_dense.min(n_layer),
         n_expert,
-        n_expert_used: n_expert_used.min(n_expert.max(1)),
+        n_expert_used,
         n_shared_experts: n_shared_experts.max(1),
         expert_ffn_dim,
         gating,
@@ -512,14 +512,6 @@ fn load_layer(
 /// Load a DeepSeek-2 / Mistral-4 GGUF into [`MlaEngine`] (dense lead + MoE tail).
 pub fn load_mla_engine(file: &impl TensorSource) -> Result<MlaEngine, LoadError> {
     let hp = read_deepseek2_hparams(file)?;
-    if hp.n_expert > 0 && hp.leading_dense_block_count >= hp.n_layer {
-        // Experts declared but every layer is still dense — ignore MoE.
-    } else if hp.n_expert > 0 && hp.n_expert_used == 0 {
-        return Err(LoadError::UnsupportedArchitecture(format!(
-            "{}: expert_count={} but expert_used_count is 0",
-            hp.arch, hp.n_expert
-        )));
-    }
     if hp.n_layer == 0 {
         return Err(LoadError::UnsupportedArchitecture(format!(
             "{}: no layers to load",

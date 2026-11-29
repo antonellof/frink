@@ -305,6 +305,9 @@ fn a_named_refusal_outranks_the_unaudited_one() {
         ("llama4.attention.key_length", Kv::U32(64)),
         ("llama4.rope.freq_base", Kv::F32(10_000.0)),
         ("llama4.expert_count", Kv::U32(16)),
+        // Without it the file is refused for routing to no expert
+        // (`crate::expert_counts`, #655) before the window is read.
+        ("llama4.expert_used_count", Kv::U32(1)),
         ("llama4.interleave_moe_layer_step", Kv::U32(1)),
         ("llama4.attention.sliding_window", Kv::U32(0)),
     ];

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/granitemoe_nogroupused_tiny.gguf
+config: REFUSED: GGUF hparam 'granitemoe.expert_group_used_count' = 0 is impossible for this file: keeps no group of the 2 `granitemoe.expert_group_count` declares; llama-model.cpp:1450 asserts it positive (an absent key is 0; llama.cpp aborts on this file too)

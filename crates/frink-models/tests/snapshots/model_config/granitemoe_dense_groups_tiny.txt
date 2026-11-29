@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/granitemoe_dense_groups_tiny.gguf
+config: REFUSED: GGUF hparam 'granitemoe.expert_group_count' = 2 is impossible for this file: groups experts on a file whose `granitemoe.expert_count` is 0; llama-model.cpp:1455 asserts no groups without experts (an absent key is 0; llama.cpp aborts on this file too)

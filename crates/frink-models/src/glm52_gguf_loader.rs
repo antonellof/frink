@@ -432,9 +432,11 @@ pub fn read_glm52_hparams(
     let p = |suffix: &str| format!("{arch}.{suffix}");
     // The trunk: `block_count` minus the NextN/MTP blocks llama.cpp
     // never runs, decided once for every loader in `crate::mtp_blocks`.
-    let n_layer =
-        crate::mtp_blocks::trunk_layers(file, &arch, meta_u64(file, &p("block_count"))? as usize)?
-            .n_layers;
+    let block_count = meta_u64(file, &p("block_count"))? as usize;
+    let n_layer = crate::mtp_blocks::trunk_layers(file, &arch, block_count)?.n_layers;
+    // The common loader's expert keys and asserts (`crate::expert_counts`,
+    // #655): no used count is refused there, never defaulted.
+    let experts = crate::expert_counts::read_expert_counts(file, &arch, block_count)?;
     let hidden_dim = meta_u64(file, &p("embedding_length"))? as usize;
     let dense_ffn_dim = meta_u64(file, &p("feed_forward_length"))? as usize;
     let moe_ffn_dim = file
@@ -452,9 +454,9 @@ pub fn read_glm52_hparams(
     let leading_dense = file
         .metadata_u64(&p("leading_dense_block_count"))
         .unwrap_or(0) as usize;
-    let n_experts = file.metadata_u64(&p("expert_count")).unwrap_or(0) as usize;
+    let n_experts = experts.n_expert as usize;
     let n_shared_experts = file.metadata_u64(&p("expert_shared_count")).unwrap_or(1) as usize;
-    let n_experts_active = file.metadata_u64(&p("expert_used_count")).unwrap_or(8) as usize;
+    let n_experts_active = experts.uniform_used(&arch)? as usize;
     let indexer_n_heads = file
         .metadata_u64(&p("attention.indexer_n_heads"))
         .unwrap_or(4) as usize;
@@ -955,5 +957,25 @@ mod tests {
         assert_eq!(applied_e0, vec![1.0, 2.0]);
         assert_eq!(applied_e1, vec![3.0, 4.0]);
         assert_eq!(applied_e2, vec![5.0, 6.0]);
+    }
+
+    /// This loader defaulted an absent `expert_used_count` to 8, routing
+    /// a GLM-5.2 file libllama aborts on (`llama-model.cpp:1446`) top-8.
+    #[test]
+    fn a_moe_file_without_a_used_count_is_refused_not_routed_top_8() {
+        use crate::test_source::StubSource;
+        use frink_gguf::GgufValue;
+        let file = StubSource::with_tensors(&[])
+            .with_key("general.architecture", GgufValue::String("glm-dsa".into()))
+            .with_key("glm-dsa.block_count", GgufValue::U32(2))
+            .with_key("glm-dsa.expert_count", GgufValue::U32(4));
+        let err = read_glm52_hparams(&file)
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(
+            err.contains("'glm-dsa.expert_used_count' = 0") && err.contains("llama-model.cpp:1446"),
+            "{err}"
+        );
     }
 }

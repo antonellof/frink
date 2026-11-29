@@ -34,6 +34,7 @@ pub mod encoder;
 pub mod engine;
 pub mod engine_factory;
 pub mod execution_plan;
+pub mod expert_counts;
 pub mod gdn;
 /// A gated delta-net layer as the Metal prefill run takes it.
 #[cfg(feature = "metal")]
