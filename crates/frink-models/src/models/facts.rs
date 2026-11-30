@@ -270,6 +270,10 @@ pub struct TensorFacts {
     /// `shortconv`: the short-conv block's output is post-normed with
     /// `attn_post_norm` before the residual add (`lfm3.cpp:178-181`).
     pub conv_output_post_normed: bool,
+    /// `unread_tensors`: per-layer tensor suffixes llama.cpp creates
+    /// and never reads in its graph (`apertus`, `ernie4_5`, `ernie4_5-moe`,
+    /// `falcon-h1`).
+    pub unread_layer_tensors: &'static [&'static str],
 }
 
 /// The decisions that are code rather than rows: each takes a
@@ -449,6 +453,7 @@ impl ArchFacts {
             attn_norm_2_feeds_attention: false,
             parallel_dense: None,
             conv_output_post_normed: false,
+            unread_layer_tensors: &[],
         },
         rules: HparamRules::LEGACY,
     };
@@ -513,11 +518,13 @@ impl ArchFacts {
                 // No table: `qwen` was the only row (`crate::models::qwen`).
                 length_counts_gate_and_up: false,
                 geglu: crate::capability::uses_geglu_from_table(arch),
-                relu_sqr: crate::capability::uses_relu_sqr(arch),
-                gelu_ungated: crate::capability::uses_gelu_ungated_from_table(arch),
+                relu_sqr: crate::capability::uses_relu_sqr_from_table(arch),
+                // No table: every ungated GELU graph is in `crate::models`.
+                gelu_ungated: false,
                 // No table: `smallthinker` was the only row.
                 reglu: false,
-                xielu: crate::act_layers::uses_xielu(arch),
+                // No table: `apertus` was the only row.
+                xielu: false,
                 // No table: `maple` and `step35` are in `crate::models`.
                 reads_swiglu_clamps: false,
                 clamp_before_silu: crate::act_layers::clamp_before_silu_from_table(arch),
@@ -601,6 +608,7 @@ impl ArchFacts {
                 parallel_dense: None,
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
+                unread_layer_tensors: crate::unread_tensors::unread_layer_tensors_from_table(arch),
             },
             rules: HparamRules::LEGACY,
         }

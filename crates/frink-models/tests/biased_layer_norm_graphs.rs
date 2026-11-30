@@ -50,7 +50,7 @@ use common::{
     assert_decoder_matches_on_all_three_paths, graph_caches, kl_vs_golden, load_graph_fixture,
     worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
-use frink_models::capability::{resolve_architecture, ArchPath, BIASED_LAYER_NORM};
+use frink_models::capability::{resolve_architecture, uses_biased_layer_norm, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::norm::NormOp;
 use frink_models::{Decoder, FfnActivation};
@@ -266,7 +266,7 @@ fn report_kl_against_llama_cpp() {
 /// FFN are what the graphs read.
 #[test]
 fn the_loaded_layers_are_the_two_graphs() {
-    assert!(BIASED_LAYER_NORM.starts_with(&["orion", "nemotron"]));
+    assert!(uses_biased_layer_norm(ORION) && uses_biased_layer_norm(NEMOTRON));
     for name in [ORION, NEMOTRON] {
         assert!(matches!(
             resolve_architecture(name),

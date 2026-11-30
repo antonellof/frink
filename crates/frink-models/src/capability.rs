@@ -1412,18 +1412,11 @@ pub fn uses_weighted_layer_norm(arch: &str) -> bool {
 /// `position_embd` with no RoPE; `phimoe` an `output.bias` on the LM
 /// head and LongRoPE. `tests/attn_bias.rs` pins both as refused with
 /// the bias named.
-pub const BIASED_LAYER_NORM: &[&str] = &[
-    "orion",
-    "nemotron",
-    "starcoder2",
-    "codeshell",
-    "jais2",
-    // `stablelm`, `gptneox`, `falcon`, `phi2`, `gpt2`, `starcoder`,
-    // `bloom` and `jais` state theirs in `crate::models` (#403 steps 7a
-    // and 8).
-];
-
-/// See [`BIASED_LAYER_NORM`].
+///
+/// Every row (`orion`, `nemotron`, `starcoder2`, `codeshell`, `jais2`,
+/// `stablelm`, `gptneox`, `falcon`, `phi2`, `gpt2`, `starcoder`,
+/// `bloom`, `jais`) now states `NormFunction::LayerNormBias` in
+/// `crate::models`.
 pub fn uses_biased_layer_norm(arch: &str) -> bool {
     crate::models::ArchFacts::of(arch)
         .tensors
@@ -3536,10 +3529,13 @@ pub(crate) fn uses_geglu_from_table(_arch: &str) -> bool {
 /// `mla_arch_and_this_table_agree_about_plm` pins that they agree), the
 /// rest on the generic path.
 pub fn uses_relu_sqr(arch: &str) -> bool {
-    matches!(
-        arch,
-        "arcee" | "plm" | "nemotron" | "jais2" | "nemotron_h" | "nemotron_h_moe"
-    )
+    crate::models::ArchFacts::of(arch).ffn.relu_sqr
+}
+
+/// [`uses_relu_sqr`] from this list alone (`arcee`, `nemotron` and
+/// `jais2` are in `crate::models`, #403 step 9f).
+pub(crate) fn uses_relu_sqr_from_table(arch: &str) -> bool {
+    matches!(arch, "plm" | "nemotron_h" | "nemotron_h_moe")
 }
 
 /// Architectures whose FFN is the UNGATED GELU MLP:
@@ -3559,12 +3555,6 @@ pub fn uses_relu_sqr(arch: &str) -> bool {
 /// five here map to `FfnActivation::GeluUngated`.
 pub fn uses_gelu_ungated(arch: &str) -> bool {
     crate::models::ArchFacts::of(arch).ffn.gelu_ungated
-}
-
-/// [`uses_gelu_ungated`] from this list alone (`gptneox`, `falcon`,
-/// `phi2`, `gpt2`, `starcoder`, `bloom` and `mpt` are in `crate::models`).
-pub(crate) fn uses_gelu_ungated_from_table(arch: &str) -> bool {
-    matches!(arch, "starcoder2" | "codeshell")
 }
 
 #[cfg(test)]

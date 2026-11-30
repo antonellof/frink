@@ -308,14 +308,12 @@ pub fn read_swiglu_clamps(
     )))
 }
 
-/// Architectures whose FFN activation is xIELU: the graphs that call
-/// `ggml_xielu`, measured by `grep -l ggml_xielu src/models/*.cpp` --
-/// `apertus.cpp` alone at this checkout.
-pub const XIELU_ARCHITECTURES: &[&str] = &["apertus"];
-
-/// Does this architecture's FFN run xIELU? See [`XIELU_ARCHITECTURES`].
+/// Does this architecture's FFN run xIELU?
+///
+/// Stated by `crate::models::apertus` (`apertus.cpp` alone calls
+/// `ggml_xielu` at the pin, `grep -l ggml_xielu src/models/*.cpp`).
 pub fn uses_xielu(arch: &str) -> bool {
-    XIELU_ARCHITECTURES.contains(&arch)
+    crate::models::ArchFacts::of(arch).ffn.xielu
 }
 
 /// One layer's FFN activations, by SITE: llama.cpp builds the routed

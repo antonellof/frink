@@ -50,7 +50,11 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
             .iter()
             .map(|r| r.0),
     );
-    names.extend(crate::act_layers::XIELU_ARCHITECTURES);
+    names.extend(
+        crate::unread_tensors::UNREAD_LAYER_TENSORS
+            .iter()
+            .map(|r| r.0),
+    );
     names.extend(
         crate::shortconv::SHORTCONV_ARCHITECTURES
             .iter()
@@ -365,6 +369,7 @@ fn the_facts_agree_with_every_public_lookup() {
                 parallel_dense: crate::parallel_dense_ffn::parallel_dense_ffn(name),
                 attn_norm_2_feeds_attention: crate::norm_sites::attn_norm_2_feeds_attention(name),
                 conv_output_post_normed: crate::shortconv::conv_output_post_normed(name),
+                unread_layer_tensors: crate::unread_tensors::unread_layer_tensors(name),
             },
             rules: HparamRules {
                 swa_window_override: cap::swa_window_override,
@@ -538,6 +543,7 @@ fn the_decoder_loader_reads_the_tables_only_through_the_facts() {
         "post_norm_pairing_refusal(",
         "shared_expert_sum_scale(",
         "weightless_embedding_norm(",
+        "note_unread_layer_tensors(",
     ] {
         assert!(
             !src.contains(direct),

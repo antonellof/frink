@@ -8,11 +8,14 @@
 //! not moved yet. One file per llama.cpp `src/models/<arch>.cpp`.
 
 pub mod afmoe;
+pub mod apertus;
+pub mod arcee;
 pub mod arctic;
 pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
 pub mod bloom;
+pub mod codeshell;
 pub mod cohere2;
 pub mod cohere2moe;
 pub mod command_r;
@@ -37,6 +40,7 @@ pub mod grok;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
 pub mod jais;
+pub mod jais2;
 pub mod kolibri1;
 pub mod laguna;
 pub mod lfm3;
@@ -48,9 +52,12 @@ pub mod mellum;
 pub mod mimo2;
 pub mod mpt;
 pub mod muse_glimmer;
+pub mod nemotron;
 pub mod olmo;
 pub mod olmo2;
 pub mod olmoe;
+pub mod orion;
+pub mod pangu_embedded;
 pub mod phi2;
 pub mod phimoe;
 pub mod plamo;
@@ -67,6 +74,7 @@ pub mod smallthinker;
 pub mod spark2_5;
 pub mod stablelm;
 pub mod starcoder;
+pub mod starcoder2;
 pub mod step35;
 pub mod talkie;
 
@@ -156,6 +164,14 @@ pub const REGISTRY: &[ModelDef] = &[
     ernie4_5::DEF,
     ernie4_5_moe::DEF,
     seed_oss::DEF,
+    apertus::DEF,
+    arcee::DEF,
+    codeshell::DEF,
+    jais2::DEF,
+    nemotron::DEF,
+    orion::DEF,
+    pangu_embedded::DEF,
+    starcoder2::DEF,
 ];
 
 /// The registry entry naming `arch`.

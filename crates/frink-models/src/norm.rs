@@ -164,7 +164,7 @@ pub enum NormOp {
     /// `orion` (`orion.cpp:63-66,104-107,127-130`) and `nemotron`
     /// (`nemotron.cpp:71-74,111-114,136-139`), both with all six per-layer
     /// tensors and both output-norm tensors REQUIRED
-    /// (`capability::BIASED_LAYER_NORM`). The variant every row in the
+    /// (`capability::uses_biased_layer_norm`). The variant every row in the
     /// old "LayerNorm-with-bias group" shares; it arrived when two rows
     /// needed nothing else, and the six that need more say what.
     LayerNormBias { weight: Vec<f32>, bias: Vec<f32> },
@@ -299,7 +299,7 @@ pub enum NormFunction {
     /// (`capability::WEIGHTED_LAYER_NORM`).
     LayerNorm,
     /// `LLM_NORM` with a weight AND a bias: `orion`, `nemotron`
-    /// (`capability::BIASED_LAYER_NORM`), [`NormOp::LayerNormBias`].
+    /// (`capability::uses_biased_layer_norm`), [`NormOp::LayerNormBias`].
     LayerNormBias,
     /// `LLM_NORM` with neither: `olmo`
     /// (`capability::NON_PARAMETRIC_LAYER_NORM`).
@@ -403,14 +403,12 @@ pub fn file_norm_function(
 }
 
 /// The architecture's own function from the legacy lists alone, for
-/// `ArchFacts::from_tables` (`olmo`'s non-parametric LayerNorm is in
-/// `crate::models::olmo`, `talkie`'s non-parametric RMSNorm in
-/// `crate::models::talkie`; `hrm_text`'s is still a legacy row).
+/// `ArchFacts::from_tables` (`olmo`'s non-parametric LayerNorm, `talkie`'s
+/// non-parametric RMSNorm, and every biased LayerNorm graph are in
+/// `crate::models`; `hrm_text`'s is still a legacy row).
 pub(crate) fn norm_function_from_table(arch: &str) -> NormFunction {
     if crate::capability::uses_non_parametric_rms_norm_from_table(arch) {
         NormFunction::RmsNoParams
-    } else if crate::capability::BIASED_LAYER_NORM.contains(&arch) {
-        NormFunction::LayerNormBias
     } else {
         NormFunction::Rms
     }

@@ -46,15 +46,21 @@ use frink_gguf::ShardedGguf;
 ///   `ernie4_5_moe_bias_tiny.gguf` carry a nonzero one, and libllama's
 ///   logits for each are byte-identical to the file without it
 ///   (`tests/fixture_away_graphs.rs`, `tests/one_match_arm_graphs.rs`).
-pub const UNREAD_LAYER_TENSORS: &[(&str, &[&str])] = &[
-    ("apertus", &["attn_q_norm.bias", "attn_k_norm.bias"]),
-    ("ernie4_5", &["attn_output.bias"]),
-    ("ernie4_5-moe", &["attn_output.bias"]),
-    ("falcon-h1", &["attn_output.bias"]),
-];
+///
+/// Legacy rows not yet in `crate::models` (`apertus`, `ernie4_5`, and
+/// `ernie4_5-moe` state theirs in `crate::models`, #403 step 9f).
+pub const UNREAD_LAYER_TENSORS: &[(&str, &[&str])] = &[("falcon-h1", &["attn_output.bias"])];
 
 /// The suffixes llama.cpp leaves unread for `arch`, or an empty slice.
 pub fn unread_layer_tensors(arch: &str) -> &'static [&'static str] {
+    crate::models::ArchFacts::of(arch)
+        .tensors
+        .unread_layer_tensors
+}
+
+/// [`unread_layer_tensors`] from [`UNREAD_LAYER_TENSORS`] alone, for
+/// `ArchFacts::from_tables`.
+pub(crate) fn unread_layer_tensors_from_table(arch: &str) -> &'static [&'static str] {
     UNREAD_LAYER_TENSORS
         .iter()
         .find(|(a, _)| *a == arch)
@@ -65,8 +71,17 @@ pub fn unread_layer_tensors(arch: &str) -> &'static [&'static str] {
 /// Marks every such tensor the file carries as deliberately unread, and
 /// returns their names so the caller can log what was ignored.
 pub fn note_unread_layer_tensors(file: &ShardedGguf, arch: &str, n_layers: usize) -> Vec<String> {
+    note_unread_layer_tensors_for(file, unread_layer_tensors(arch), n_layers)
+}
+
+/// [`note_unread_layer_tensors`] given the row (`ArchFacts`).
+pub(crate) fn note_unread_layer_tensors_for(
+    file: &ShardedGguf,
+    suffixes: &[&str],
+    n_layers: usize,
+) -> Vec<String> {
     let mut noted = Vec::new();
-    for suffix in unread_layer_tensors(arch) {
+    for suffix in suffixes {
         for l in 0..n_layers {
             let name = format!("blk.{l}.{suffix}");
             // `find_tensor` already records the name as consumed; the
@@ -103,6 +118,11 @@ mod tests {
         for (_, suffixes) in UNREAD_LAYER_TENSORS {
             for s in *suffixes {
                 assert!(s.ends_with(".bias"), "{s}");
+            }
+        }
+        for def in crate::models::REGISTRY {
+            for s in def.facts.tensors.unread_layer_tensors {
+                assert!(s.ends_with(".bias"), "{:?}: {s}", def.names);
             }
         }
     }

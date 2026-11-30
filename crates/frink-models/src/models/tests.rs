@@ -434,3 +434,106 @@ mod moe_load_throws {
         assert!(refusal("bailingmoe2", &dense).is_some());
     }
 }
+
+/// Every biased-LayerNorm, ungated-GELU, and xIELU table emptied into
+/// the registry in #403 step 9f, so their membership across the whole
+/// registry is pinned here.
+#[test]
+fn the_registry_step_9f_tables_are_pinned() {
+    use crate::norm::NormFunction;
+
+    let biased_ln = [
+        "bloom",
+        "codeshell",
+        "falcon",
+        "gpt2",
+        "gptneox",
+        "jais",
+        "jais2",
+        "nemotron",
+        "orion",
+        "phi2",
+        "stablelm",
+        "starcoder",
+        "starcoder2",
+    ];
+    let gelu_ungated = [
+        "bloom",
+        "codeshell",
+        "falcon",
+        "gpt2",
+        "gptneox",
+        "mpt",
+        "phi2",
+        "starcoder",
+        "starcoder2",
+    ];
+    let relu_sqr = ["arcee", "jais2", "nemotron"];
+
+    for name in registry_names() {
+        let facts = ArchFacts::of(name);
+        assert_eq!(
+            facts.tensors.norm_sites.function == NormFunction::LayerNormBias,
+            biased_ln.contains(&name),
+            "{name}: LayerNormBias"
+        );
+        assert_eq!(
+            facts.ffn.gelu_ungated,
+            gelu_ungated.contains(&name),
+            "{name}: gelu_ungated"
+        );
+        assert_eq!(
+            facts.ffn.relu_sqr,
+            relu_sqr.contains(&name),
+            "{name}: relu_sqr"
+        );
+        assert_eq!(facts.ffn.xielu, name == "apertus", "{name}: xielu");
+    }
+}
+
+/// The projection biases and unread-tensor slots moved in #403 step 9f
+/// (`apertus`, `codeshell`, `jais2`, `nemotron`, `orion`,
+/// `pangu-embedded`, `starcoder2`, plus `ernie4_5` / `ernie4_5-moe`'s
+/// unread slots).
+#[test]
+fn the_step_9f_bias_and_unread_rows_are_pinned() {
+    use crate::proj_bias::Presence;
+
+    assert_eq!(
+        ArchFacts::of("apertus").tensors.attn_out_bias,
+        Some(Presence::Optional)
+    );
+    assert_eq!(
+        ArchFacts::of("apertus").tensors.unread_layer_tensors,
+        &["attn_q_norm.bias", "attn_k_norm.bias"]
+    );
+    assert_eq!(ArchFacts::of("arcee").tensors.attn_out_bias, None);
+    assert_eq!(ArchFacts::of("orion").tensors.attn_out_bias, None);
+    assert_eq!(ArchFacts::of("orion").tensors.ffn_bias, None);
+
+    let nemotron = ArchFacts::of("nemotron");
+    assert_eq!(nemotron.tensors.attn_out_bias, Some(Presence::Optional));
+    assert_eq!(nemotron.tensors.ffn_bias, Some((Presence::Optional, false)));
+
+    for arch in ["codeshell", "jais2", "starcoder2"] {
+        let f = ArchFacts::of(arch);
+        assert_eq!(f.tensors.attn_out_bias, Some(Presence::Required), "{arch}");
+        assert_eq!(
+            f.tensors.ffn_bias,
+            Some((Presence::Required, false)),
+            "{arch}"
+        );
+    }
+
+    let pangu = ArchFacts::of("pangu-embedded");
+    assert_eq!(pangu.tensors.attn_out_bias, Some(Presence::Required));
+    assert_eq!(pangu.tensors.ffn_bias, None);
+
+    for arch in ["ernie4_5", "ernie4_5-moe"] {
+        assert_eq!(
+            ArchFacts::of(arch).tensors.unread_layer_tensors,
+            &["attn_output.bias"],
+            "{arch}"
+        );
+    }
+}
