@@ -85,7 +85,7 @@ eligibility test so a new field forces a Metal decision.
 | 9c | #647 | `step35`, `mimo2`, `lfm3` |
 | 9d | #648 | `hunyuan-dense`, `hunyuan-moe`, `maincoder`, `talkie` |
 | 9e | #649 | `arctic`, `bailingmoe`, `bailingmoe2`, `deepseek`, `ernie4_5`, `ernie4_5-moe`, `seed_oss` |
-| 9f | TBD | `apertus`, `arcee`, `codeshell`, `jais2`, `nemotron`, `orion`, `pangu-embedded`, `starcoder2` |
+| 9f | #666 | `apertus`, `arcee`, `codeshell`, `jais2`, `nemotron`, `orion`, `pangu-embedded`, `starcoder2` |
 
 **Next: step 10**, deriving `AUDITED_GENERIC_GQA` from the registry,
 then steps 11 to 15. `gemma3n`, `gemma-embedding` and `dflash` stay in
