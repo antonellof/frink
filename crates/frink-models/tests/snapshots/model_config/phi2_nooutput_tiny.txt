@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/phi2_nooutput_tiny.gguf
+config: REFUSED: architecture 'phi2' requires unimplemented feature: output.weight is absent; phi2.cpp:21 creates it REQUIRED for `phi2`, so libllama refuses the file rather than run without it

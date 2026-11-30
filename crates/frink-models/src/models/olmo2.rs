@@ -39,6 +39,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.swa
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("olmo2.cpp:36"),
         norm_sites: NormSites::POST_NORM_ONLY,
         ..ArchFacts::DEFAULT.tensors
     },

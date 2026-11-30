@@ -40,6 +40,11 @@ pub const FACTS: ArchFacts = ArchFacts {
         required_keys: &[("expert_shared_count", "bailingmoe.cpp:7")],
         ..HparamRules::LEGACY
     },
+    tensors: super::facts::TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("bailingmoe.cpp:28"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

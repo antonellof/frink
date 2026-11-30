@@ -45,6 +45,9 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {
+        // `output.weight` with `trunk_flags`, `0` for any file with a
+        // trunk: refused without it (#670).
+        output_head: crate::required_tensors::OutputHead::Required("step35.cpp:48"),
         attn_gate: Some(crate::attn_gate::STEP35),
         ..ArchFacts::DEFAULT.tensors
     },

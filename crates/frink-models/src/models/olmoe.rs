@@ -16,6 +16,11 @@ pub const FACTS: ArchFacts = ArchFacts {
         no_topk_renormalize: true,
         ..ArchFacts::DEFAULT.moe
     },
+    tensors: super::facts::TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("olmoe.cpp:19"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

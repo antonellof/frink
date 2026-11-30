@@ -273,10 +273,11 @@ pub struct TensorFacts {
     /// `shortconv`: the short-conv block's output is post-normed with
     /// `attn_post_norm` before the residual add (`lfm3.cpp:178-181`).
     pub conv_output_post_normed: bool,
-    /// `required_tensors::EMBEDDING_FROM_OUTPUT`: the lines where the
-    /// embedding is created from `output.weight` when the file has no
-    /// `token_embd.weight` (`codeshell.cpp:15-20`).
-    pub embedding_from_output: Option<&'static str>,
+    /// `required_tensors::OUTPUT_HEADS`: how the graph creates
+    /// `output.weight` (tied fallback, REQUIRED, reverse tied as
+    /// `codeshell.cpp:15-25`, or never), read by every loader through
+    /// `required_tensors::load_output_head` (#670).
+    pub output_head: crate::required_tensors::OutputHead,
 }
 
 /// The decisions that are code rather than rows: each takes a
@@ -452,7 +453,7 @@ impl ArchFacts {
             attn_norm_2_feeds_attention: false,
             parallel_dense: None,
             conv_output_post_normed: false,
-            embedding_from_output: None,
+            output_head: crate::required_tensors::OutputHead::TiedFallback,
         },
         rules: HparamRules::LEGACY,
     };
@@ -606,9 +607,7 @@ impl ArchFacts {
                 parallel_dense: None,
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
-                embedding_from_output: crate::required_tensors::embedding_from_output_from_table(
-                    arch,
-                ),
+                output_head: crate::required_tensors::output_head_from_table(arch),
             },
             rules: HparamRules::LEGACY,
         }
@@ -633,6 +632,14 @@ impl ArchFacts {
     /// The catalog row's family, if the name resolved.
     pub fn family(&self) -> Option<DecoderFamily> {
         self.profile.map(|p| p.family)
+    }
+
+    /// The load-time throws a file meets: [`HparamRules::refusal`], then
+    /// the LM head's (`TensorFacts::output_head`).
+    pub fn refusal(&self, file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<String> {
+        self.rules
+            .refusal(file, arch, n_layers)
+            .or_else(|| self.tensors.output_head.refusal(file, arch))
     }
 }
 

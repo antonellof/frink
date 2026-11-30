@@ -47,6 +47,7 @@ cohere2moe_noeps_tiny                    both-fail                    make_coher
 cohere2moe_normw_tiny                    match                        make_cohere2moe_fixture.py OUT --norm-w
 cohere2moe_rms_tiny                      match                        make_cohere2moe_fixture.py OUT --rms
 cohere2moe_tiny                          match                        make_cohere2moe_fixture.py OUT
+command_r_decoy_output_tiny              both-fail                    make_command_r_fixture.py OUT --decoy-output  # refusal evidence: command-r.cpp:21 never creates output.weight; libllama fails its tensor count, frink read the decoy as the head (#670)
 command_r_noscale_tiny                   match                        make_command_r_fixture.py OUT --no-logit-scale
 command_r_plus_tiny                      refused                      make_command_r_fixture.py OUT --plus
 command_r_tiny                           match                        make_command_r_fixture.py OUT
@@ -236,6 +237,7 @@ pangu_embedded_output_tiny               match                        make_pangu
 pangu_embedded_rope_tiny                 match                        make_pangu_fixture.py OUT --rope-freqs
 pangu_embedded_tiny                      match                        make_pangu_fixture.py OUT
 phi2_fused_tiny                          match                        make_phi2_fixture.py OUT --fused
+phi2_nooutput_tiny                       both-fail                    make_phi2_fixture.py OUT --no-output  # refusal evidence: phi2.cpp:21 creates output.weight REQUIRED; frink tied the head to the embedding (#670)
 phi2_tiny                                match                        make_phi2_fixture.py OUT
 phimoe_plain_tiny                        match                        make_phimoe_fixture.py OUT --no-longrope
 phimoe_tiny                              match                        make_phimoe_fixture.py OUT

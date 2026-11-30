@@ -56,6 +56,12 @@ pub const FACTS: ArchFacts = ArchFacts {
         rope_factors: crate::rope_factors::RopeFactors::Applied("exaone-moe.cpp:58,139,151,154"),
         ..ArchFacts::DEFAULT.scaling
     },
+    tensors: super::facts::TensorFacts {
+        // `output.weight` flag `0`; the fallback at `:43-45` is dead
+        // code, the create throws first (#670).
+        output_head: crate::required_tensors::OutputHead::Required("exaone-moe.cpp:41"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

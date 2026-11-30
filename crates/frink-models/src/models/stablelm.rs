@@ -23,6 +23,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("stablelm.cpp:22"),
         norm_sites: NormSites {
             function: NormFunction::LayerNormBias,
             ..NormSites::GENERIC

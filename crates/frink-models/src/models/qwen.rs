@@ -28,6 +28,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.ffn
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("qwen.cpp:20"),
         qkv_tensors: QkvTensors::Fused(Some(Presence::Required)),
         ..ArchFacts::DEFAULT.tensors
     },

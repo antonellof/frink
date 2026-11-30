@@ -18,6 +18,11 @@ pub const FACTS: ArchFacts = ArchFacts {
         reads_expert_weights_scale: true,
         ..ArchFacts::DEFAULT.moe
     },
+    tensors: super::facts::TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("dots1.cpp:27"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

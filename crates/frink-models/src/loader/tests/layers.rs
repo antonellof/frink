@@ -152,10 +152,10 @@ fn nextn_predict_layers_subtracts_the_trunk_for_a_reader_and_zero_is_the_whole_f
             ("exaone-moe.expert_gating_func", Kv::U32(2)),
         ]
     };
-    let cfg = ModelConfig::from_gguf(&open_metadata_gguf("exaone_moe_mtp", &base(1)))
+    let cfg = ModelConfig::from_gguf(&open_metadata_gguf_with_head("exaone_moe_mtp", &base(1)))
         .expect("a reader with an MTP block loads its trunk");
     assert_eq!((cfg.n_layers, cfg.n_mtp_blocks), (4, 1));
-    let cfg = ModelConfig::from_gguf(&open_metadata_gguf("exaone_moe_no_mtp", &base(0)))
+    let cfg = ModelConfig::from_gguf(&open_metadata_gguf_with_head("exaone_moe_no_mtp", &base(0)))
         .expect("zero is the whole file");
     assert_eq!((cfg.n_layers, cfg.n_mtp_blocks), (5, 0));
 
@@ -349,7 +349,7 @@ fn olmo2_is_refused_only_when_it_has_a_window_and_a_rope_scaling_together() {
     // masking alone, which frink implements.
     let mut window_only = base();
     window_only.push(("olmo2.attention.sliding_window", Kv::U32(3)));
-    let file = open_metadata_gguf("olmo2_swa_only", &window_only);
+    let file = open_metadata_gguf_with_head("olmo2_swa_only", &window_only);
     let config = ModelConfig::from_gguf(&file).expect("a window with no scaling must load");
     assert_eq!(config.sliding_window, Some(3));
     // olmo2.cpp:9-11: the period defaults to 4 and `set_swa_pattern`
@@ -364,7 +364,7 @@ fn olmo2_is_refused_only_when_it_has_a_window_and_a_rope_scaling_together() {
     let mut scaling_only = base();
     scaling_only.push(("olmo2.rope.scaling.type", Kv::Str("yarn")));
     scaling_only.push(("olmo2.rope.scaling.factor", Kv::F32(4.0)));
-    let file = open_metadata_gguf("olmo2_yarn_only", &scaling_only);
+    let file = open_metadata_gguf_with_head("olmo2_yarn_only", &scaling_only);
     let config = ModelConfig::from_gguf(&file).expect("scaling with no window must load");
     assert_eq!(config.sliding_window, None);
 }

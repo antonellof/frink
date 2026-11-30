@@ -41,6 +41,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("bailingmoe2.cpp:30"),
         qkv_tensors: QkvTensors::Fused(None),
         ..ArchFacts::DEFAULT.tensors
     },

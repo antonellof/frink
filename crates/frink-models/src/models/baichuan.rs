@@ -33,6 +33,11 @@ pub const FACTS: ArchFacts = ArchFacts {
         rope_layers,
         ..HparamRules::LEGACY
     },
+    tensors: super::facts::TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("baichuan.cpp:23"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

@@ -26,7 +26,7 @@ use crate::engine::{
 use crate::loader::LoadError;
 use crate::loader::{load_f32_vec, load_weight_matrix, split_expert_tensor};
 use crate::mla::{MlaAttnWeights, MlaKvB, MlaQProj};
-use crate::mla_arch::{mla_arch, MlaArch, MlaOutputHead, QProjRule};
+use crate::mla_arch::{mla_arch, MlaArch, QProjRule};
 
 /// Hyperparameters read from `{arch}.*` GGUF metadata.
 #[derive(Debug, Clone)]
@@ -538,29 +538,14 @@ pub fn load_mla_engine(file: &impl TensorSource) -> Result<MlaEngine, LoadError>
         )));
     };
     let final_norm = load_f32_vec(file, "output_norm.weight")?;
-    let output_head = match hp.row.output_head {
-        MlaOutputHead::OutputOrTied => match load_weight_matrix(file, "output.weight") {
-            Ok(w) => w,
-            Err(_) => load_weight_matrix(file, "token_embd.weight")?,
-        },
-        MlaOutputHead::TiedOnly => {
-            if file.find_tensor("output.weight").is_some() {
-                // Measured: libllama refuses `plm_decoy_output_tiny.gguf`
-                // with "done_getting_tensors: wrong number of tensors;
-                // expected 30, got 29".
-                return Err(LoadError::UnsupportedFeature(
-                    hp.arch.clone(),
-                    format!(
-                        "output.weight is present but `{}`'s lm_head is `token_embd` DUPLICATED \
-                         ({}): llama.cpp never creates the tensor and its loader refuses the file \
-                         for it (llama-model-loader.cpp:1309-1313)",
-                        hp.arch, hp.row.lines
-                    ),
-                ));
-            }
-            load_weight_matrix(file, "token_embd.weight")?
-        }
-    };
+    // `deepseek2.cpp:83-86` tie when the file has no head; `plm.cpp:24-25`
+    // never create one, and a file carrying one is refused as libllama
+    // refuses `plm_decoy_output_tiny.gguf` (`crate::required_tensors`).
+    let output_head = crate::required_tensors::load_output_head(
+        file,
+        &hp.arch,
+        crate::required_tensors::output_head(&hp.arch),
+    )?;
 
     let mut layers = Vec::with_capacity(hp.n_layer);
     for i in 0..hp.n_layer {

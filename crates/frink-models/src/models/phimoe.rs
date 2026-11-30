@@ -29,6 +29,8 @@ pub fn swa_window_override(_arch: &str, _block_count: usize) -> SwaWindowOverrid
 
 pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("phimoe.cpp:22"),
         norm_sites: NormSites {
             function: NormFunction::RmsBias,
             ..NormSites::GENERIC

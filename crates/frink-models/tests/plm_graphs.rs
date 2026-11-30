@@ -42,7 +42,8 @@ mod common;
 use common::{assert_close, graph_fixture_path, kl_vs_golden, worst_vs, GRAPH_PROMPT, GRAPH_TOL};
 use frink_models::engine::Engine;
 use frink_models::mla::MlaQProj;
-use frink_models::mla_arch::{mla_arch, MlaOutputHead, QProjRule};
+use frink_models::mla_arch::{mla_arch, QProjRule};
+use frink_models::required_tensors::{output_head, OutputHead};
 use frink_models::{load_mla_engine_from_path, LoadError, MlaEngine, ServedEngine};
 use frink_moe::GluAct;
 
@@ -137,7 +138,7 @@ fn plm_matches_llama_cpp() {
 fn the_loaded_engine_is_the_plm_row() {
     let row = mla_arch("plm").expect("plm is an MLA-engine row");
     assert_eq!(row.q_proj, QProjRule::Direct);
-    assert_eq!(row.output_head, MlaOutputHead::TiedOnly);
+    assert_eq!(output_head("plm"), OutputHead::TiedOnly("plm.cpp:24-25"));
     assert!(matches!(row.dense_act, GluAct::ReluSqr));
 
     let engine = load(FIXTURE).unwrap();
@@ -177,7 +178,7 @@ fn an_output_weight_on_plm_is_refused_as_llama_cpp_refuses_it() {
     let err = load(DECOY).err().expect("the decoy file is refused");
     let msg = err.to_string();
     assert!(
-        msg.contains("output.weight") && msg.contains("llama-model-loader.cpp:1309-1313"),
+        msg.contains("output.weight") && msg.contains("llama-model-loader.cpp:1406-1408"),
         "the refusal names the tensor and the upstream check: {msg}"
     );
 }
