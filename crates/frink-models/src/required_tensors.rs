@@ -1,34 +1,219 @@
 //! Tensors a graph's `load_arch_tensors` creates REQUIRED (flag `0`)
-//! that the generic loader treats as optional, and the one graph whose
-//! embedding falls back to its lm head (#667).
+//! that a loader would otherwise treat as optional (#667), and how each
+//! graph creates its LM head, `output.weight` (#670).
 //!
-//! The generic decoder ties `output.weight` to `token_embd.weight` when
-//! the file has no head, and loads the per-head Q/K norm weights when
-//! present. Both are right for the graphs that create those tensors
-//! `TENSOR_NOT_REQUIRED`, and wrong for a graph that creates them
-//! REQUIRED: libllama refuses a file without one
-//! (`check_tensor_dims: tensor '...' not found`, measured on each
-//! fixture below), and frink used to serve it, tied or unnormed.
+//! # The LM head
 //!
-//! * `apertus`: `apertus.cpp:24` creates `output.weight`, `:49`
-//!   `attn_q_norm.weight` and `:51` `attn_k_norm.weight`, all flag `0`
-//!   (`apertus_nooutput_tiny`, `apertus_noqnorm_tiny`,
-//!   `apertus_noknorm_tiny`).
-//! * `codeshell`: `codeshell.cpp:25` creates `output.weight` flag `0`
-//!   (`codeshell_nooutput_tiny`). Its embedding runs the OTHER way:
-//!   `:15-20` create `token_embd.weight` `TENSOR_NOT_REQUIRED` and,
-//!   when it is absent, create the embedding from `output.weight`
+//! Every graph at the pin creates `output.weight` in one of four ways,
+//! and [`OutputHead`] is the one fact each loader reads:
+//!
+//! * [`OutputHead::TiedFallback`], the common case and the default:
+//!   created `TENSOR_NOT_REQUIRED`, then `TENSOR_DUPLICATED` from
+//!   `token_embd.weight` when the file has none (`llama.cpp:41-46`).
+//! * [`OutputHead::Required`]: created with flag `0`. libllama refuses
+//!   a file without it (`check_tensor_dims: tensor 'output.weight' not
+//!   found`), so frink refuses it too instead of tying the head to the
+//!   embedding. `exaone-moe.cpp:41-45` writes a fallback after the
+//!   create, but the create throws first, so it is Required.
+//! * [`OutputHead::ReverseTied`]: `codeshell` alone. The head is
+//!   REQUIRED and the EMBEDDING falls back to it: `codeshell.cpp:15-20`
+//!   create `token_embd.weight` `TENSOR_NOT_REQUIRED` and, when it is
+//!   absent, create the embedding from `output.weight`
 //!   (`TENSOR_DUPLICATED`). That file is one libllama loads
-//!   (`codeshell_notokenembd_tiny`, a golden), so frink loads it too,
-//!   through [`embedding_from_output`]; no other graph at the pin has
-//!   that fallback (`grep -n "tok_embd == NULL" src/models/*.cpp` is
-//!   `codeshell.cpp:18` alone among served graphs).
+//!   (`codeshell_notokenembd_tiny`, a golden).
+//! * [`OutputHead::TiedOnly`]: the graph never creates `output.weight`;
+//!   the head is `token_embd.weight` DUPLICATED, always. A file carrying
+//!   one fails libllama's tensor count (`llama-model-loader.cpp:1406-1408`,
+//!   "wrong number of tensors"), so frink refuses it by name rather than
+//!   prefer a head llama.cpp never reads.
+//!
+//! The full audit, every graph at the pin with its line, is the table
+//! in `docs/MODELS.md` ("How each graph creates its LM head"). Graphs
+//! with no LM head at all (the BERT family) and the draft heads
+//! (`eagle3`, `dflash`: their own head if present, else the target's)
+//! are listed there; their own loaders handle them.
+//!
+//! Registry architectures state their row in `models/<arch>.rs`
+//! (`TensorFacts::output_head`); [`OUTPUT_HEADS`] holds the rest.
+//!
+//! # Other REQUIRED tensors
+//!
+//! * `apertus`: `apertus.cpp:49` `attn_q_norm.weight` and `:51`
+//!   `attn_k_norm.weight`, both flag `0` (`apertus_noqnorm_tiny`,
+//!   `apertus_noknorm_tiny`). The generic decoder loads the per-head
+//!   Q/K norms when present, right for the graphs that create them
+//!   `TENSOR_NOT_REQUIRED` and wrong here.
 //!
 //! These are legacy rows read through `ArchFacts`
-//! (`HparamRules::load_checks`, `TensorFacts::embedding_from_output`);
-//! a `models/<arch>.rs` states its own.
+//! (`HparamRules::load_checks`); a `models/<arch>.rs` states its own.
 
+use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
+
+use crate::loader::{load_weight_matrix, LoadError};
+
+/// The LM head's tensor.
+pub const OUTPUT: &str = "output.weight";
+/// The embedding's tensor.
+pub const TOKEN_EMBD: &str = "token_embd.weight";
+
+/// How a graph creates `output.weight` (module doc). Each non-default
+/// variant carries the llama.cpp lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputHead {
+    /// `TENSOR_NOT_REQUIRED`, then `token_embd.weight` DUPLICATED.
+    TiedFallback,
+    /// Flag `0`: a file without it is refused.
+    Required(&'static str),
+    /// The head REQUIRED (`head`), and the embedding created from it
+    /// when the file has no `token_embd.weight` (`embedding`).
+    ReverseTied {
+        head: &'static str,
+        embedding: &'static str,
+    },
+    /// Never created: the head is `token_embd.weight`, and a file
+    /// carrying `output.weight` is refused.
+    TiedOnly(&'static str),
+}
+
+impl OutputHead {
+    /// Why libllama refuses `file` for this head rule, or `None`.
+    pub fn refusal(self, file: &dyn TensorSource, arch: &str) -> Option<String> {
+        let has_head = file.find_tensor(OUTPUT).is_some();
+        match self {
+            Self::TiedFallback => None,
+            Self::Required(line) | Self::ReverseTied { head: line, .. } => {
+                missing_required(file, arch, 0, &[model(OUTPUT, line)])
+            }
+            Self::TiedOnly(line) => has_head.then(|| {
+                format!(
+                    "{OUTPUT} is present, but `{arch}`'s lm_head is {TOKEN_EMBD} DUPLICATED \
+                     ({line}): llama.cpp never creates the tensor and its loader refuses the \
+                     file for it (llama-model-loader.cpp:1406-1408, \"wrong number of tensors\")"
+                )
+            }),
+        }
+    }
+
+    /// The lines where the embedding is created from `output.weight`
+    /// when the file has none (`codeshell.cpp:15-20`).
+    pub fn embedding_from_output(self) -> Option<&'static str> {
+        match self {
+            Self::ReverseTied { embedding, .. } => Some(embedding),
+            _ => None,
+        }
+    }
+
+    /// The tensor the head is read from in `file`, after [`Self::refusal`].
+    fn head_tensor(self, file: &dyn TensorSource, arch: &str) -> Result<&'static str, LoadError> {
+        if let Some(why) = self.refusal(file, arch) {
+            return Err(LoadError::UnsupportedFeature(arch.to_string(), why));
+        }
+        Ok(match self {
+            Self::TiedOnly(_) => TOKEN_EMBD,
+            Self::Required(_) | Self::ReverseTied { .. } => OUTPUT,
+            Self::TiedFallback if file.find_tensor(OUTPUT).is_some() => OUTPUT,
+            Self::TiedFallback => TOKEN_EMBD,
+        })
+    }
+
+    /// The tensor the embedding is read from in `file`.
+    fn embedding_tensor(self, file: &dyn TensorSource) -> &'static str {
+        match self {
+            Self::ReverseTied { .. } if file.find_tensor(TOKEN_EMBD).is_none() => OUTPUT,
+            _ => TOKEN_EMBD,
+        }
+    }
+}
+
+/// The LM head every loader builds, as `arch`'s graph creates it: the
+/// refusal first, then the one tensor the rule names. A present
+/// `output.weight` that fails to load is that error, never a silent
+/// fall back to the embedding.
+pub fn load_output_head<F: TensorSource>(
+    file: &F,
+    arch: &str,
+    rule: OutputHead,
+) -> Result<WeightMatrix, LoadError> {
+    load_weight_matrix(file, rule.head_tensor(file, arch)?)
+}
+
+/// The embedding table, as `arch`'s graph creates it.
+pub fn load_embedding<F: TensorSource>(
+    file: &F,
+    rule: OutputHead,
+) -> Result<WeightMatrix, LoadError> {
+    load_weight_matrix(file, rule.embedding_tensor(file))
+}
+
+/// The legacy rows (module doc): every architecture outside
+/// `crate::models` whose head is not [`OutputHead::TiedFallback`].
+/// Rows for graphs frink refuses for another reason are here too, so
+/// the fact is right the day one is served.
+pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
+    ("apertus", OutputHead::Required("apertus.cpp:24")),
+    (
+        "codeshell",
+        OutputHead::ReverseTied {
+            head: "codeshell.cpp:25",
+            embedding: "codeshell.cpp:15-20",
+        },
+    ),
+    ("flint", OutputHead::Required("flint.cpp:28")),
+    ("internlm2", OutputHead::Required("internlm2.cpp:20")),
+    ("maion-coder", OutputHead::Required("maion-coder.cpp:35")),
+    ("minimax-m2", OutputHead::Required("minimax-m2.cpp:21")),
+    ("muse-spark", OutputHead::Required("muse-spark.cpp:33")),
+    ("nemotron", OutputHead::Required("nemotron.cpp:20")),
+    ("orion", OutputHead::Required("orion.cpp:19")),
+    ("xverse", OutputHead::Required("xverse.cpp:20")),
+    // Refused for other reasons today.
+    ("arwkv7", OutputHead::Required("arwkv7.cpp:53")),
+    ("deepseek4", OutputHead::Required("deepseek4.cpp:95")),
+    ("deepseek41", OutputHead::Required("deepseek41.cpp:147")),
+    (
+        "gemma-embedding2",
+        OutputHead::Required("gemma-embedding2.cpp:41"),
+    ),
+    ("glm5-next", OutputHead::Required("glm5-next.cpp:74")),
+    ("hy_v4", OutputHead::Required("hy-v4.cpp:87")),
+    ("kimi-k3", OutputHead::Required("kimi-k3.cpp:61")),
+    ("kimi-linear", OutputHead::Required("kimi-linear.cpp:41")),
+    ("llada-moe", OutputHead::Required("llada-moe.cpp:23")),
+    ("minimax-m3", OutputHead::Required("minimax-m3.cpp:50")),
+    ("rwkv6", OutputHead::Required("rwkv6.cpp:38")),
+    ("rwkv6qwen2", OutputHead::Required("rwkv6qwen2.cpp:33")),
+    ("rwkv7", OutputHead::Required("rwkv7.cpp:58")),
+    (
+        "wavtokenizer-dec",
+        OutputHead::Required("wavtokenizer-dec.cpp:110"),
+    ),
+    // `bitnet.cpp` creates no `output` at all and multiplies by
+    // `tok_embd` (`:15,164`).
+    ("bitnet", OutputHead::TiedOnly("bitnet.cpp:15,164")),
+    ("gemma", OutputHead::TiedOnly("gemma.cpp:20")),
+    (
+        "gemma4-assistant",
+        OutputHead::TiedOnly("gemma4-assistant.cpp:35"),
+    ),
+    ("openelm", OutputHead::TiedOnly("openelm.cpp:23")),
+    // `:24` is the create, commented out; `:25` duplicates.
+    ("plm", OutputHead::TiedOnly("plm.cpp:24-25")),
+    ("pockettts", OutputHead::TiedOnly("pockettts.cpp:24")),
+];
+
+/// The legacy table's answer for `arch` (`ArchFacts::from_tables`).
+pub fn output_head_from_table(arch: &str) -> OutputHead {
+    OUTPUT_HEADS
+        .iter()
+        .find(|(a, _)| *a == arch)
+        .map_or(OutputHead::TiedFallback, |(_, r)| *r)
+}
+
+/// How `arch`'s graph creates its head, as the loaders read it.
+pub fn output_head(arch: &str) -> OutputHead {
+    crate::models::ArchFacts::of(arch).tensors.output_head
+}
 
 /// A REQUIRED tensor: `blk.{il}.` + the suffix on every trunk layer when
 /// `per_layer`, else the model-level name.
@@ -56,22 +241,14 @@ const fn layer(name: &'static str, line: &'static str) -> Required {
     }
 }
 
-/// The legacy rows (module doc).
-pub const REQUIRED_TENSORS: &[(&str, &[Required])] = &[
-    (
-        "apertus",
-        &[
-            model("output.weight", "apertus.cpp:24"),
-            layer("attn_q_norm.weight", "apertus.cpp:49"),
-            layer("attn_k_norm.weight", "apertus.cpp:51"),
-        ],
-    ),
-    ("codeshell", &[model("output.weight", "codeshell.cpp:25")]),
-];
-
-/// The legacy rows' graphs whose `token_embd.weight` is created from
-/// `output.weight` when absent, with the lines.
-pub const EMBEDDING_FROM_OUTPUT: &[(&str, &str)] = &[("codeshell", "codeshell.cpp:15-20")];
+/// The legacy rows (module doc). `output.weight` is [`OutputHead`]'s.
+pub const REQUIRED_TENSORS: &[(&str, &[Required])] = &[(
+    "apertus",
+    &[
+        layer("attn_q_norm.weight", "apertus.cpp:49"),
+        layer("attn_k_norm.weight", "apertus.cpp:51"),
+    ],
+)];
 
 /// The first REQUIRED tensor in `required` that `file` lacks, as a
 /// refusal. `None` loads.
@@ -113,117 +290,6 @@ pub fn load_checks_from_table(
     missing_required(file, arch, n_layers, required)
 }
 
-/// The legacy table's `TensorFacts::embedding_from_output` for `arch`.
-pub fn embedding_from_output_from_table(arch: &str) -> Option<&'static str> {
-    EMBEDDING_FROM_OUTPUT
-        .iter()
-        .find(|(a, _)| *a == arch)
-        .map(|(_, l)| *l)
-}
-
-/// The llama.cpp lines where `arch` creates its embedding from
-/// `output.weight` when the file has none, as the loaders read it.
-pub fn embedding_from_output(arch: &str) -> Option<&'static str> {
-    crate::models::ArchFacts::of(arch)
-        .tensors
-        .embedding_from_output
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_source::StubSource;
-
-    const N_LAYERS: usize = 2;
-
-    fn apertus_without(drop: &str) -> StubSource {
-        let mut names = vec!["token_embd.weight", "output.weight"];
-        let layered = [
-            "blk.0.attn_q_norm.weight",
-            "blk.0.attn_k_norm.weight",
-            "blk.1.attn_q_norm.weight",
-            "blk.1.attn_k_norm.weight",
-        ];
-        names.extend(layered);
-        names.retain(|n| *n != drop);
-        StubSource::with_tensors(&names)
-    }
-
-    fn refusal(file: &StubSource, arch: &str) -> Option<String> {
-        crate::models::ArchFacts::of(arch)
-            .rules
-            .refusal(file, arch, N_LAYERS)
-    }
-
-    /// A complete apertus file loads; the next three tests each drop one
-    /// REQUIRED tensor, which frink used to serve without.
-    #[test]
-    fn a_complete_apertus_file_passes() {
-        assert_eq!(refusal(&apertus_without("none"), "apertus"), None);
-    }
-
-    /// `apertus.cpp:24`: frink tied the head to the embedding instead.
-    #[test]
-    fn apertus_without_output_weight_is_refused_by_name() {
-        let why = refusal(&apertus_without("output.weight"), "apertus").expect("refused");
-        assert!(
-            why.starts_with("output.weight is absent; apertus.cpp:24"),
-            "{why}"
-        );
-    }
-
-    /// `apertus.cpp:49`, on a layer past the first too: frink skipped
-    /// the Q norm.
-    #[test]
-    fn apertus_without_attn_q_norm_is_refused_by_name() {
-        let why =
-            refusal(&apertus_without("blk.1.attn_q_norm.weight"), "apertus").expect("refused");
-        assert!(
-            why.starts_with("blk.1.attn_q_norm.weight is absent; apertus.cpp:49"),
-            "{why}"
-        );
-    }
-
-    /// `apertus.cpp:51`: frink skipped the K norm.
-    #[test]
-    fn apertus_without_attn_k_norm_is_refused_by_name() {
-        let why =
-            refusal(&apertus_without("blk.0.attn_k_norm.weight"), "apertus").expect("refused");
-        assert!(
-            why.starts_with("blk.0.attn_k_norm.weight is absent; apertus.cpp:51"),
-            "{why}"
-        );
-    }
-
-    /// `codeshell.cpp:25`: the head is REQUIRED, and an embedding alone
-    /// does not stand in for it. The reverse is the graph's own
-    /// fallback (`:15-20`) and loads.
-    #[test]
-    fn codeshell_without_output_weight_is_refused_and_without_token_embd_loads() {
-        let no_head = StubSource::with_tensors(&["token_embd.weight"]);
-        let why = refusal(&no_head, "codeshell").expect("refused");
-        assert!(
-            why.starts_with("output.weight is absent; codeshell.cpp:25"),
-            "{why}"
-        );
-        let no_embd = StubSource::with_tensors(&["output.weight"]);
-        assert_eq!(refusal(&no_embd, "codeshell"), None);
-        assert_eq!(
-            embedding_from_output("codeshell"),
-            Some("codeshell.cpp:15-20")
-        );
-    }
-
-    /// The rows answer for their graphs and nobody else's: `llama`
-    /// creates its head `TENSOR_NOT_REQUIRED` and ties, and has no
-    /// reverse fallback.
-    #[test]
-    fn only_the_tabled_graphs_require_or_fall_back() {
-        let empty = StubSource::with_tensors(&[]);
-        for arch in ["llama", "starcoder2", "jais2", "pangu-embedded"] {
-            assert_eq!(refusal(&empty, arch), None, "{arch}");
-            assert_eq!(embedding_from_output(arch), None, "{arch}");
-        }
-        assert_eq!(embedding_from_output("apertus"), None);
-    }
-}
+#[path = "required_tensors_tests.rs"]
+mod tests;

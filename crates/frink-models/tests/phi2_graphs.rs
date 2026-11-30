@@ -13,6 +13,7 @@
 //! |---|---|
 //! | `phi2` | split `attn_q` / `attn_k` / `attn_v` with biases, as the current converter writes |
 //! | `phi2_fused` | the same weights as one `attn_qkv.weight` / `.bias` (older exports); libllama byte-identical to the split file |
+//! | `phi2_nooutput` | `phi2` without `output.weight`, which `:21` creates REQUIRED: libllama refuses it (`check_tensor_dims: tensor 'output.weight' not found`, measured) and so does frink, which used to tie the head to the embedding (#670) |
 //!
 //! # Where the numbers come from
 //!
@@ -31,13 +32,15 @@
 //!     crates/frink-models/tests/fixtures/phi2_tiny.gguf
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_phi2_fixture.py \
 //!     crates/frink-models/tests/fixtures/phi2_fused_tiny.gguf --fused
+//! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_phi2_fixture.py \
+//!     crates/frink-models/tests/fixtures/phi2_nooutput_tiny.gguf --no-output
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/<name>_tiny.gguf 3 7 11 19 23 5
 //! ```
 
 mod common;
 use common::{
     assert_all_three_paths_match_within, assert_decoder_matches_on_all_three_paths, graph_caches,
-    kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT,
+    kl_vs_golden, load_graph_fixture, try_load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
@@ -194,4 +197,18 @@ fn the_output_bias_and_the_residual_are_visible_in_the_logits() {
         l.moe.parallel = Some(ParallelNorm::SharedNorm);
     }
     assert_decoder_matches_on_all_three_paths(&d, &PHI2_GOLDEN, GELU_TABLE_TOL_BIASED, "restored");
+}
+
+/// `phi2.cpp:21` creates the head REQUIRED. libllama refuses the file
+/// without it; frink used to serve it with the head tied to the
+/// embedding, an LM head the file never declared (#670).
+#[test]
+fn a_file_without_output_weight_is_refused_by_name() {
+    let Err(err) = try_load_graph_fixture("phi2_nooutput") else {
+        panic!("phi2_nooutput loaded without its REQUIRED head");
+    };
+    assert!(
+        err.contains("output.weight is absent; phi2.cpp:21 creates it REQUIRED"),
+        "{err}"
+    );
 }

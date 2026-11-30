@@ -91,11 +91,7 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
             .iter()
             .map(|r| r.0),
     );
-    names.extend(
-        crate::required_tensors::EMBEDDING_FROM_OUTPUT
-            .iter()
-            .map(|r| r.0),
-    );
+    names.extend(crate::required_tensors::OUTPUT_HEADS.iter().map(|r| r.0));
     names.sort_unstable();
     names.dedup();
     names
@@ -380,7 +376,11 @@ fn the_facts_agree_with_every_public_lookup() {
                 parallel_dense: crate::parallel_dense_ffn::parallel_dense_ffn(name),
                 attn_norm_2_feeds_attention: crate::norm_sites::attn_norm_2_feeds_attention(name),
                 conv_output_post_normed: crate::shortconv::conv_output_post_normed(name),
-                embedding_from_output: crate::required_tensors::embedding_from_output(name),
+                // The definition's statement, else the legacy row.
+                output_head: def
+                    .map_or(crate::required_tensors::output_head_from_table(name), |f| {
+                        f.tensors.output_head
+                    }),
             },
             rules: HparamRules {
                 swa_window_override: cap::swa_window_override,

@@ -16,6 +16,7 @@
 //! | `command_r` | the served shape with `logit_scale = 0.0625`, as every real export declares |
 //! | `command_r_noscale` | the same weights with no `logit_scale` key: libllama's logits are the scaled file's divided by 0.0625 (measured, ratio 0.0625 to 1e-9), so absent means no scale and not a refusal |
 //! | `command_r_plus` | 64 layers with `attn_q_norm` `{8, 2}` / `attn_k_norm` `{8, 1}`; libllama runs it; refused by name |
+//! | `command_r_decoy_output` | `command_r` plus an `output.weight` the graph never creates (`:21` duplicates `token_embd`): libllama refuses it (`done_getting_tensors: wrong number of tensors; expected 27, got 26`, measured) and so does frink, which used to read the decoy as the head (#670) |
 //!
 //! # Where the numbers come from
 //!
@@ -33,13 +34,15 @@
 //!     crates/frink-models/tests/fixtures/command_r_tiny.gguf
 //! ... command_r_noscale_tiny.gguf --no-logit-scale
 //! ... command_r_plus_tiny.gguf --plus
+//! ... command_r_decoy_output_tiny.gguf --decoy-output
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/<name>_tiny.gguf 3 7 11 19 23 5
 //! ```
 
 mod common;
 use common::{
     assert_all_three_paths_match, assert_decoder_matches_on_all_three_paths, graph_caches,
-    graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
+    graph_fixture_path, kl_vs_golden, load_graph_fixture, try_load_graph_fixture, worst_vs,
+    GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::{ModelConfig, RopeLayout};
@@ -301,4 +304,18 @@ fn each_seam_is_visible_in_the_logits() {
     d.config.logit_multiplier = saved;
 
     assert_decoder_matches_on_all_three_paths(&d, &COMMAND_R_GOLDEN, GRAPH_TOL, "restored");
+}
+
+/// `command-r.cpp:21` never creates `output.weight`: the head is the
+/// embedding, DUPLICATED. libllama refuses a file carrying one for its
+/// tensor count; frink used to read it as the head (#670).
+#[test]
+fn an_output_weight_the_graph_never_creates_is_refused_by_name() {
+    let Err(err) = try_load_graph_fixture("command_r_decoy_output") else {
+        panic!("command_r_decoy_output loaded with a head the graph never creates");
+    };
+    assert!(
+        err.contains("output.weight is present") && err.contains("command-r.cpp:21"),
+        "{err}"
+    );
 }

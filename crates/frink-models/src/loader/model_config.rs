@@ -1234,8 +1234,9 @@ impl ModelConfig {
         }
 
         // The architecture's own `load_arch_hparams` / `load_arch_tensors`
-        // throws that no table states (`HparamRules::refusal`).
-        if let Some(reason) = facts.rules.refusal(file, &arch, n_layers) {
+        // throws that no table states (`HparamRules::refusal`), and its
+        // LM head's (`required_tensors::OutputHead`).
+        if let Some(reason) = facts.refusal(file, &arch, n_layers) {
             return Err(LoadError::UnsupportedFeature(arch.clone(), reason));
         }
 

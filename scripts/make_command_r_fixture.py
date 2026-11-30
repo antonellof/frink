@@ -35,10 +35,14 @@ Shapes:
     depth. Command-R+. REFUSED by name from a file libllama runs.
   * `--no-logit-scale`: the default shape without the key, to pin that
     absent means no scale (`:137` `if (f_logit_scale)`).
+  * `--decoy-output`: the default shape plus an `output.weight` the
+    graph never creates (`:21` duplicates `token_embd`). libllama
+    refuses it for its tensor count, and so does frink (#670); frink
+    used to read the decoy as the head.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_command_r_fixture.py OUT.gguf [--plus] [--no-logit-scale]
+        python3 scripts/make_command_r_fixture.py OUT.gguf [--plus] [--no-logit-scale] [--decoy-output]
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -59,7 +63,7 @@ ROPE_BASE = 8_000_000.0  # Command-R's rope_theta
 LOGIT_SCALE = 0.0625  # Command-R 35B's config.json
 
 
-def main(out_path: str, plus: bool, no_logit_scale: bool) -> None:
+def main(out_path: str, plus: bool, no_logit_scale: bool, decoy_output: bool) -> None:
     rng = np.random.default_rng(0xC0DE)
     if plus:
         n_layer, n_embd, n_head, n_head_kv, head_dim, n_ff = 64, 16, 2, 1, 8, 32
@@ -120,6 +124,8 @@ def main(out_path: str, plus: bool, no_logit_scale: bool) -> None:
         w.add_tensor(p + "ffn_down.weight", rnd(n_embd, n_ff) * 2.0)
 
     w.add_tensor("output_norm.weight", norm_w(n_embd))
+    if decoy_output:
+        w.add_tensor("output.weight", rnd(N_VOCAB, n_embd))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -133,5 +139,6 @@ if __name__ == "__main__":
     ap.add_argument("out", nargs="?", default="command-r-fixture.gguf")
     ap.add_argument("--plus", action="store_true")
     ap.add_argument("--no-logit-scale", action="store_true")
+    ap.add_argument("--decoy-output", action="store_true")
     args = ap.parse_args()
-    main(args.out, args.plus, args.no_logit_scale)
+    main(args.out, args.plus, args.no_logit_scale, args.decoy_output)

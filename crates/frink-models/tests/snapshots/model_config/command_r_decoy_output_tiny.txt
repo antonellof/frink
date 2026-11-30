@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/command_r_decoy_output_tiny.gguf
+config: REFUSED: architecture 'command-r' requires unimplemented feature: output.weight is present, but `command-r`'s lm_head is token_embd.weight DUPLICATED (command-r.cpp:21): llama.cpp never creates the tensor and its loader refuses the file for it (llama-model-loader.cpp:1406-1408, "wrong number of tensors")

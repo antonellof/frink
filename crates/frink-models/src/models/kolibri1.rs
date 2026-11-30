@@ -65,6 +65,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.swa
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("kolibri1.cpp:36"),
         norm_sites: NormSites {
             post_attn: Some(StoredNorm::required(&["post_attention_norm"])),
             post_ffn: Some(StoredNorm::required(&["post_ffw_norm"])),

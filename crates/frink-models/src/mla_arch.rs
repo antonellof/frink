@@ -54,20 +54,9 @@ pub enum QProjRule {
     Direct,
 }
 
-/// What the row does with `output.weight`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MlaOutputHead {
-    /// `output.weight` if present, else `token_embd.weight`
-    /// (`deepseek2.cpp:92-96`, `TENSOR_NOT_REQUIRED` then `DUPLICATED`).
-    OutputOrTied,
-    /// `token_embd.weight` always; an `output.weight` in the file is
-    /// one llama.cpp never creates and its loader REFUSES the file for
-    /// (`llama-model-loader.cpp:1309-1313`, "wrong number of tensors";
-    /// measured on `tests/fixtures/plm_decoy_output_tiny.gguf`).
-    TiedOnly,
-}
-
-/// One architecture the MLA engine serves.
+/// One architecture the MLA engine serves. Its LM head is the
+/// architecture's `crate::required_tensors::OutputHead`, the fact
+/// every loader reads (#670), not a column here.
 #[derive(Debug, Clone, Copy)]
 pub struct MlaArch {
     pub name: &'static str,
@@ -77,7 +66,6 @@ pub struct MlaArch {
     /// `arcee`, so `frink_moe::run_expert` computes them with no
     /// second matmul (`GluAct::ungated`).
     pub dense_act: GluAct,
-    pub output_head: MlaOutputHead,
     /// Whether the loader reads `yarn_log_multiplier`, and whether
     /// the DeepSeek-V2 `mscale` rule applies (`crate::mla_yarn`).
     pub yarn_log_mul: YarnLogMul,
@@ -91,7 +79,6 @@ pub const MLA_ENGINE_ARCHS: &[MlaArch] = &[
         name: "deepseek2",
         q_proj: QProjRule::LoraUnlessLite,
         dense_act: GluAct::Swiglu,
-        output_head: MlaOutputHead::OutputOrTied,
         yarn_log_mul: YarnLogMul::Read {
             deepseek2_mscale_rule: true,
         },
@@ -101,7 +88,6 @@ pub const MLA_ENGINE_ARCHS: &[MlaArch] = &[
         name: "mistral4",
         q_proj: QProjRule::LoraUnlessLite,
         dense_act: GluAct::Swiglu,
-        output_head: MlaOutputHead::OutputOrTied,
         // The key is read through deepseek2's loader, but
         // `llama-context.cpp:210` tests `LLM_ARCH_DEEPSEEK2`.
         yarn_log_mul: YarnLogMul::Read {
@@ -113,7 +99,6 @@ pub const MLA_ENGINE_ARCHS: &[MlaArch] = &[
         name: "plm",
         q_proj: QProjRule::Direct,
         dense_act: GluAct::ReluSqr,
-        output_head: MlaOutputHead::TiedOnly,
         yarn_log_mul: YarnLogMul::NotRead,
         lines: "src/models/plm.cpp:23-24,32,39-40,181-187",
     },
@@ -183,7 +168,10 @@ mod tests {
         let ds = mla_arch("deepseek2").unwrap();
         let m4 = mla_arch("mistral4").unwrap();
         assert_eq!(ds.q_proj, m4.q_proj);
-        assert_eq!(ds.output_head, m4.output_head);
+        assert_eq!(
+            crate::required_tensors::output_head("deepseek2"),
+            crate::required_tensors::output_head("mistral4")
+        );
         // The one column that differs, and why: the loader is shared,
         // the arch test in llama-context.cpp is not.
         assert!(matches!(

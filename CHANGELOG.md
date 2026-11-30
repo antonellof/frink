@@ -17,6 +17,28 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **The LM head is created the way each graph creates it** (#670).
+  Every loader fell back to the tied embedding when a file had no
+  `output.weight`, and preferred a present one. These served graphs create
+  the head REQUIRED (`baichuan`, `bailingmoe`, `bailingmoe2`, `dbrx`,
+  `dots1`, `exaone-moe`, `flint`, `gpt-oss`, `gptneox`, `internlm2`,
+  `jais`, `kolibri1`, `maion-coder`, `maple`, `mellum`, `mimo2`,
+  `minimax-m2`, `muse-glimmer`, `muse-spark`, `nemotron`, `olmo2`,
+  `olmoe`, `orion`, `phi2`, `phimoe`, `plamo`, `qwen`, `qwen2moe`,
+  `stablelm`, `step35`, `talkie`, `xverse`, with `apertus` from #667),
+  so a file without it ran with a head nobody declared where libllama
+  refuses it. These never create it (`bitnet`, `cohere2`,
+  `command-r`, `gemma`, `gemma2`, `gemma4-assistant`, `openelm`), so a
+  file carrying one ran with that head instead of the embedding where
+  libllama fails its tensor count; `plm` already refused it. Both are
+  refused by name now. One fact, `TensorFacts::output_head`
+  (`required_tensors::OutputHead`), states the audit of every
+  `src/models/*.cpp` at the pin and is read by the shared decoder and the
+  MLA, GLM-5.2 and Gemma-4 engines; it replaces `embedding_from_output`
+  and the MLA engine's own head rule. A present `output.weight` that
+  fails to load is now that error, not a silent fall back to the
+  embedding. No existing fixture relied on the fallback. `docs/MODELS.md`
+  has the table, which a test holds to the code.
 - **RoPE factor tensors are applied only where llama.cpp's graph
   applies them** (#667). `ModelConfig::from_gguf` read
   `rope_freqs.weight` and the LongRoPE pair for every architecture and
