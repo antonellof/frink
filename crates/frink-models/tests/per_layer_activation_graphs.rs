@@ -34,6 +34,9 @@
 //!     crates/frink-models/tests/fixtures/apertus_scalar_tiny.gguf --scalar
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_apertus_fixture.py \
 //!     crates/frink-models/tests/fixtures/apertus_qknorm_bias_tiny.gguf --qk-norm-bias
+//! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_apertus_fixture.py \
+//!     crates/frink-models/tests/fixtures/apertus_nooutput_tiny.gguf --no-output
+//!     (and `apertus_noqnorm_tiny` --no-q-norm, `apertus_noknorm_tiny` --no-k-norm)
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/apertus_tiny.gguf 3 7 11 19 23 5
 //! ```
 
@@ -524,4 +527,48 @@ fn a_parameterised_activation_stays_on_the_host_with_metal_switched_on() {
              in this process and the assertions above proved nothing"
         );
     }
+}
+
+/// The config refusal for an apertus fixture missing one REQUIRED
+/// tensor: libllama fails each with `check_tensor_dims: tensor '...'
+/// not found` (measured), and frink names the tensor and the line.
+fn assert_refused_naming(fixture: &str, tensor: &str, line: &str) {
+    let file = frink_gguf::GgufFile::open(graph_fixture_path(fixture)).expect("fixture opens");
+    match ModelConfig::from_gguf(&file) {
+        Err(frink_models::loader::LoadError::UnsupportedFeature(_, msg)) => {
+            assert!(
+                msg.starts_with(&format!("{tensor} is absent; {line}")),
+                "{msg}"
+            );
+        }
+        Err(other) => panic!("{fixture}: expected {tensor} refused by name, got {other:?}"),
+        Ok(_) => panic!("{fixture} loaded without {tensor}"),
+    }
+}
+
+/// `apertus.cpp:24` creates the head REQUIRED; frink tied it to the
+/// embedding instead (#667).
+#[test]
+fn a_file_without_output_weight_is_refused() {
+    assert_refused_naming("apertus_nooutput", "output.weight", "apertus.cpp:24");
+}
+
+/// `apertus.cpp:49` creates the Q norm REQUIRED; frink ran without it.
+#[test]
+fn a_file_without_attn_q_norm_is_refused() {
+    assert_refused_naming(
+        "apertus_noqnorm",
+        "blk.0.attn_q_norm.weight",
+        "apertus.cpp:49",
+    );
+}
+
+/// `apertus.cpp:51` creates the K norm REQUIRED; frink ran without it.
+#[test]
+fn a_file_without_attn_k_norm_is_refused() {
+    assert_refused_naming(
+        "apertus_noknorm",
+        "blk.0.attn_k_norm.weight",
+        "apertus.cpp:51",
+    );
 }

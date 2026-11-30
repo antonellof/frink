@@ -878,6 +878,17 @@ impl ModelConfig {
         // i.e. every layer shares this same array), not per-layer. See
         // `frink_core::attention::apply_rope_with_freq_factors`'s doc
         // comment for why this matters.
+        //
+        // Read only where the graph creates the tensors
+        // (`crate::rope_factors`): a file carrying one that the graph
+        // never creates is refused, as libllama refuses it, and one the
+        // graph creates and ignores is shape-checked below and dropped.
+        let rope_factor_rule = facts.scaling.rope_factors;
+        if let Some(reason) =
+            crate::rope_factors::not_created_refusal(file, &arch, rope_factor_rule)
+        {
+            return Err(LoadError::UnsupportedFeature(arch.clone(), reason));
+        }
         let rope_freqs = load_f32_vec_optional(file, "rope_freqs.weight")?;
 
         // Phi-3/Phi-4 LongRoPE: two per-band factor tensors instead of
@@ -1005,6 +1016,13 @@ impl ModelConfig {
                 ));
             }
         }
+        // A graph that creates the tensors and passes `nullptr` to
+        // `ggml_rope_ext` (`pangu-embed.cpp:91-100`): checked like
+        // `create_tensor` checks them, then not applied.
+        let (rope_freqs, rope_freqs_long, rope_freqs_short) = match rope_factor_rule {
+            crate::rope_factors::RopeFactors::Unread(_) => (None, None, None),
+            _ => (rope_freqs, rope_freqs_long, rope_freqs_short),
+        };
 
         // See `ModelConfig::rope_attn_factor`. `mut` because YaRN's
         // magnitude term is folded into it below.

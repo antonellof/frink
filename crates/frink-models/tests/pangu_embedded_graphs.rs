@@ -24,10 +24,11 @@
 //! | `pangu_embedded` | see `report_kl_against_llama_cpp` | |
 //! | `pangu_embedded_fused` | (fused `attn_qkv`; libllama byte-identical to the split file) | |
 //! | `pangu_embedded_output` | (a separate `output.weight`) | |
+//! | `pangu_embedded_rope` | (a nonzero `rope_freqs.weight`; libllama byte-identical to the default file) | |
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_pangu_fixture.py \
-//!     crates/frink-models/tests/fixtures/pangu_embedded_tiny.gguf [--fused-qkv | --output]
+//!     crates/frink-models/tests/fixtures/pangu_embedded_tiny.gguf [--fused-qkv | --output | --rope-freqs]
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/pangu_embedded_tiny.gguf 3 7 11 19 23 5
 //! ```
 
@@ -43,8 +44,63 @@ use frink_models::Decoder;
 const PANGU: &str = "pangu_embedded";
 const PANGU_FUSED: &str = "pangu_embedded_fused";
 const PANGU_OUTPUT: &str = "pangu_embedded_output";
+const PANGU_ROPE: &str = "pangu_embedded_rope";
 
 const PANGU_GOLDEN: [f32; 48] = [
+    0.36418727,
+    -2.9886916,
+    -0.6848898,
+    -1.2053616,
+    0.07544726,
+    -2.762255,
+    1.3927878,
+    -2.9490185,
+    -1.3029495,
+    -0.53564036,
+    -0.5718189,
+    -0.3481601,
+    -1.6766384,
+    -3.0085373,
+    1.0241673,
+    0.37920648,
+    1.3318384,
+    -1.5700023,
+    -0.1771574,
+    -1.3311372,
+    1.3281722,
+    -1.4164968,
+    -1.2125971,
+    0.32548487,
+    -1.0929202,
+    -2.0692904,
+    -0.9779012,
+    -0.103432566,
+    1.6959395,
+    -2.1802597,
+    2.8027835,
+    -0.30698997,
+    -1.6554761,
+    -2.919616,
+    -1.0220553,
+    -0.5137596,
+    0.90522486,
+    -0.17770344,
+    1.8490144,
+    -0.026609242,
+    2.5837765,
+    2.4408107,
+    -0.8441118,
+    -0.30698708,
+    -0.701975,
+    2.077434,
+    -2.497168,
+    -0.09410006,
+];
+
+/// libllama's answer for the default file plus a nonzero `rope_freqs.weight`.
+/// Its own row in `tools/oracle/goldens.tsv`, so the oracle regenerates it
+/// independently of [`PANGU_GOLDEN`].
+const PANGU_ROPE_GOLDEN: [f32; 48] = [
     0.36418727,
     -2.9886916,
     -0.6848898,
@@ -176,6 +232,7 @@ fn report_kl_against_llama_cpp() {
         (PANGU, &PANGU_GOLDEN),
         (PANGU_FUSED, &PANGU_GOLDEN),
         (PANGU_OUTPUT, &PANGU_OUTPUT_GOLDEN),
+        (PANGU_ROPE, &PANGU_ROPE_GOLDEN),
     ] {
         let out = decode(&load_graph_fixture(name));
         println!(
@@ -219,4 +276,24 @@ fn the_output_bias_is_visible_in_the_logits() {
         l.attn.o_bias = s;
     }
     assert_decoder_matches_on_all_three_paths(&d, &PANGU_GOLDEN, GRAPH_TOL, "restored");
+}
+
+/// `pangu-embed.cpp:41-46` create `rope_freqs.weight` (and the LongRoPE
+/// pair) and `:91-100` pass `nullptr` as `ggml_rope_ext`'s factors, so
+/// libllama loads the tensor and never reads it: its logits for this
+/// file are the default file's, byte for byte. frink read it for every
+/// architecture and rotated by it (#667); it is left unread now
+/// (`frink_models::rope_factors`).
+#[test]
+fn rope_factors_the_graph_never_passes_leave_the_logits_where_llama_cpp_does() {
+    assert_eq!(
+        PANGU_ROPE_GOLDEN, PANGU_GOLDEN,
+        "libllama's logits moved with the rope factors: pangu-embed.cpp now applies them"
+    );
+    assert_all_three_paths_match(PANGU_ROPE, &PANGU_ROPE_GOLDEN);
+    let d = load_graph_fixture(PANGU_ROPE);
+    assert!(
+        d.config.rope_freqs.is_none(),
+        "the factors were read into the config"
+    );
 }

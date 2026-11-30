@@ -14,7 +14,7 @@
 //!
 //! Evidence: `tests/no_rope_layer_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, HparamRules, MoeFacts, SwaFacts, TopologyFacts};
+use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts, TopologyFacts};
 use super::ModelDef;
 use crate::capability::SwaPattern;
 use crate::rope_layers::RopeLayers;
@@ -51,6 +51,10 @@ pub const FACTS: ArchFacts = ArchFacts {
         rope_layers,
         required_keys: &[("expert_gating_func", "exaone-moe.cpp:16")],
         ..HparamRules::LEGACY
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Applied("exaone-moe.cpp:58,139,151,154"),
+        ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
 };

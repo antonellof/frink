@@ -26,12 +26,18 @@ Variants:
   * default          split QKV, `ssm_norm` present, tied output
   * `--no-ssm-norm`  without `ssm_norm` (`:70`, optional)
   * `--output`       a separate `output.weight`
+  * `--rope-freqs`   the default file plus a NONZERO `rope_freqs.weight`.
+                     `:97` creates it (`TENSOR_NOT_REQUIRED`) and
+                     `:142-145` pass `nullptr` as the factors to
+                     `ggml_rope_ext`, so libllama loads it and never
+                     reads it: this file's logits are the default
+                     file's (#667).
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_falcon_h1_fixture.py OUT.gguf [--no-ssm-norm] [--output]
+        python3 scripts/make_falcon_h1_fixture.py OUT.gguf [--no-ssm-norm] [--output] [--rope-freqs]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -65,7 +71,16 @@ CONV_W = D_INNER + 2 * N_GROUP * D_STATE
 D_IN_PROJ = 2 * D_INNER + 2 * N_GROUP * D_STATE + SSM_HEADS
 
 
-def main(out_path: str, ssm_norm: bool, separate_output: bool, ffn_norm_suffix: bool) -> None:
+# Far from 1 in every band, so a graph that applied them would move
+# the logits. Constants, not draws: every other weight stays
+# byte-identical to the default file's.
+ROPE_FREQS = [1.0, 4.0, 0.25]
+assert len(ROPE_FREQS) == HEAD_DIM // 2
+
+
+def main(
+    out_path: str, ssm_norm: bool, separate_output: bool, ffn_norm_suffix: bool, rope_freqs: bool
+) -> None:
     rng = np.random.default_rng(0xFA1C)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -140,6 +155,9 @@ def main(out_path: str, ssm_norm: bool, separate_output: bool, ffn_norm_suffix: 
         w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
 
     w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+    if rope_freqs:
+        # falcon-h1.cpp:97, created and never passed to ggml_rope_ext.
+        w.add_tensor("rope_freqs.weight", np.array(ROPE_FREQS, dtype=np.float32))
     if separate_output:
         w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
 
@@ -149,7 +167,7 @@ def main(out_path: str, ssm_norm: bool, separate_output: bool, ffn_norm_suffix: 
     w.close()
     print(
         f"wrote {out_path} (ssm_norm={ssm_norm}, output={separate_output}, "
-        f"ffn_norm_suffix={ffn_norm_suffix})"
+        f"ffn_norm_suffix={ffn_norm_suffix}, rope_freqs={rope_freqs})"
     )
 
 
@@ -160,4 +178,5 @@ if __name__ == "__main__":
         "--no-ssm-norm" not in sys.argv[1:],
         "--output" in sys.argv[1:],
         "--ffn-norm-suffix" in sys.argv[1:],
+        "--rope-freqs" in sys.argv[1:],
     )

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/apertus_noknorm_tiny.gguf
+config: REFUSED: architecture 'apertus' requires unimplemented feature: blk.0.attn_k_norm.weight is absent; apertus.cpp:51 creates it REQUIRED for `apertus`, so libllama refuses the file rather than run without it

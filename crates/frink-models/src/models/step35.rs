@@ -16,7 +16,9 @@
 //! Evidence: `tests/clamped_swiglu_graphs.rs` and
 //! `tests/gated_attention_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, FfnFacts, MoeFacts, SwaFacts, TensorFacts, TopologyFacts};
+use super::facts::{
+    ArchFacts, FfnFacts, MoeFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
+};
 use super::ModelDef;
 use crate::swa_layers::PatternKeyRead;
 
@@ -45,6 +47,10 @@ pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
         attn_gate: Some(crate::attn_gate::STEP35),
         ..ArchFacts::DEFAULT.tensors
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Applied("step35.cpp:73-76,125-128,236,445"),
+        ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
 };

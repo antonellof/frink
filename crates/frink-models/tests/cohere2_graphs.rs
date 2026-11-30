@@ -16,6 +16,7 @@
 //! | `cohere2` | 4 layers, window 3 over the 6-token prompt, the seeded period (layers 0-2 slide and rotate, layer 3 is full and unrotated), `logit_scale 0.25` |
 //! | `cohere2_pattern` | the same weights with `sliding_window_pattern = 2` (layers 0 and 2 slide); libllama's logits move by 0.36, so the scalar key is live and honoured |
 //! | `cohere2_nowindow` | the REQUIRED window key left out; libllama refuses the file, and so does frink |
+//! | `cohere2_rope` | a `rope_freqs.weight` the tensor loader never creates; libllama refuses the file, and so does frink |
 //!
 //! # Where the numbers come from
 //!
@@ -52,6 +53,7 @@ use frink_models::Decoder;
 const COHERE2: &str = "cohere2";
 const PATTERN: &str = "cohere2_pattern";
 const NOWINDOW: &str = "cohere2_nowindow";
+const ROPE_FREQS: &str = "cohere2_rope";
 
 const COHERE2_GOLDEN: [f32; 48] = [
     -0.053444654,
@@ -245,6 +247,25 @@ fn a_file_without_the_window_key_is_refused() {
         }
         Err(other) => panic!("expected the missing window refused by name, got {other:?}"),
         Ok(_) => panic!("a windowless cohere2 file loaded"),
+    }
+}
+
+/// `cohere2.cpp:83` asks `get_rope_factors`, but its tensor loader
+/// creates no `rope_freqs` (nor the LongRoPE pair), so the factors are
+/// always `nullptr` and a file carrying one fails libllama's tensor
+/// count (`wrong number of tensors; expected 35, got 34`, measured on
+/// this fixture). frink read it and rotated the sliding layers by it
+/// (#667); it refuses the file by name now.
+#[test]
+fn a_rope_freqs_tensor_the_graph_never_creates_is_refused() {
+    let file = frink_gguf::GgufFile::open(graph_fixture_path(ROPE_FREQS)).expect("fixture opens");
+    match ModelConfig::from_gguf(&file) {
+        Err(LoadError::UnsupportedFeature(_, msg)) => {
+            assert!(msg.starts_with("rope_freqs.weight is present"), "{msg}");
+            assert!(msg.contains("never creates it"), "{msg}");
+        }
+        Err(other) => panic!("expected rope_freqs refused by name, got {other:?}"),
+        Ok(_) => panic!("a cohere2 file with rope_freqs loaded"),
     }
 }
 
