@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/mistral3_longrope_freqs_tiny.gguf
+config: REFUSED: architecture 'mistral3' requires unimplemented feature: rope_freqs.weight is present, but llama.cpp's `mistral3` tensor loader creates only rope_factors_long.weight and rope_factors_short.weight when rope.scaling.type is "longrope" (LongRoPE's pair only for "longrope"), so libllama refuses the file (llama-model-loader.cpp:1406-1408, wrong number of tensors) rather than rotate by it

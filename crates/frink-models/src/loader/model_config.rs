@@ -881,12 +881,16 @@ impl ModelConfig {
         //
         // Read only where the graph creates the tensors
         // (`crate::rope_factors`): a file carrying one that the graph
-        // never creates is refused, as libllama refuses it, and one the
-        // graph creates and ignores is shape-checked below and dropped.
+        // does not create (at all, or for this `rope.scaling.type`) is
+        // refused, as libllama refuses it, and one the graph creates and
+        // ignores is shape-checked below and dropped.
         let rope_factor_rule = facts.scaling.rope_factors;
-        if let Some(reason) =
-            crate::rope_factors::not_created_refusal(file, &arch, rope_factor_rule)
-        {
+        if let Some(reason) = crate::rope_factors::uncreated_factor_refusal(
+            file,
+            &arch,
+            rope_factor_rule,
+            file.metadata_str(&key("rope.scaling.type")),
+        ) {
             return Err(LoadError::UnsupportedFeature(arch.clone(), reason));
         }
         let rope_freqs = load_f32_vec_optional(file, "rope_freqs.weight")?;
@@ -1020,7 +1024,7 @@ impl ModelConfig {
         // `ggml_rope_ext` (`pangu-embed.cpp:91-100`): checked like
         // `create_tensor` checks them, then not applied.
         let (rope_freqs, rope_freqs_long, rope_freqs_short) = match rope_factor_rule {
-            crate::rope_factors::RopeFactors::Unread(_) => (None, None, None),
+            crate::rope_factors::RopeFactors::Unread(..) => (None, None, None),
             _ => (rope_freqs, rope_freqs_long, rope_freqs_short),
         };
 

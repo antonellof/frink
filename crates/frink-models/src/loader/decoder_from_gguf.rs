@@ -912,7 +912,7 @@ impl Decoder {
         // them leaves them for the gate below to refuse.
         if matches!(
             raw_facts.scaling.rope_factors,
-            crate::rope_factors::RopeFactors::Applied(_)
+            crate::rope_factors::RopeFactors::Applied(..)
         ) {
             for name in crate::config::MODEL_LEVEL_TENSORS_READ_BY_CONFIG {
                 file.note_consumed(name);

@@ -93,7 +93,7 @@ pub fn note_unread_rope_factors(
     file: &ShardedGguf,
     rule: crate::rope_factors::RopeFactors,
 ) -> Vec<String> {
-    if !matches!(rule, crate::rope_factors::RopeFactors::Unread(_)) {
+    if !matches!(rule, crate::rope_factors::RopeFactors::Unread(..)) {
         return Vec::new();
     }
     crate::rope_factors::ROPE_FACTOR_TENSORS

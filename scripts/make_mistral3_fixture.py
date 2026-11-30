@@ -50,6 +50,17 @@ keys under test:
                   (`mistral3.cpp:9`), which turns the magnitude into
                   `(1 + 0.1 ln 4) / (1 + 0.05 ln 4)`. Real Ministral-3
                   files write this key (`conversion/mistral3.py:28`).
+  --longrope-pair   the plain file plus LongRoPE's `rope_factors_long` /
+                  `rope_factors_short`, with no `rope.scaling.type` key.
+                  `mistral3.cpp:65-71` create the pair only when the
+                  type is `longrope` (absent reads as `linear`,
+                  `llama-model.cpp:1499-1502`) and `rope_freqs`
+                  otherwise, so libllama refuses the file (wrong number
+                  of tensors); frink refuses it by name (#669).
+  --longrope-freqs  the plain file plus `rope.scaling.type = longrope`
+                  and a `rope_freqs.weight`, the other branch: libllama
+                  creates the pair and not `rope_freqs`, and refuses the
+                  file; so does frink (#669).
 
 Weights are pseudo-random from a fixed seed so every file is byte-stable.
 
@@ -90,7 +101,14 @@ YARN_FACTOR = 4.0
 YARN_ORIG_CTX = 4096
 YARN_LOG_MUL = 0.5
 
-VARIANTS = ("--temp", "--temp-ctx", "--yarn", "--yarn-logmul")
+TEMP_VARIANTS = ("--temp", "--temp-ctx", "--yarn", "--yarn-logmul")
+FACTOR_VARIANTS = ("--longrope-pair", "--longrope-freqs")
+VARIANTS = TEMP_VARIANTS + FACTOR_VARIANTS
+
+# Far from 1 in every band, so a graph that applied them would move the
+# logits. Constants, not draws: every other weight is the plain file's.
+ROPE_FACTORS = [1.0, 4.0, 0.25, 2.0]
+assert len(ROPE_FACTORS) == HEAD_DIM // 2
 
 
 def main(out_path: str, variant: str | None) -> None:
@@ -119,7 +137,7 @@ def main(out_path: str, variant: str | None) -> None:
     w.add_rope_dimension_count(HEAD_DIM)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
 
-    if variant is not None:
+    if variant in TEMP_VARIANTS:
         # `conversion/mistral.py:110` / `mistral3.py:29`, verbatim.
         w.add_attn_temperature_scale(TEMP_SCALE)
     if variant == "--temp":
@@ -135,6 +153,8 @@ def main(out_path: str, variant: str | None) -> None:
         w.add_rope_scaling_orig_ctx_len(YARN_ORIG_CTX)
     if variant == "--yarn-logmul":
         w.add_rope_scaling_yarn_log_mul(YARN_LOG_MUL)
+    if variant == "--longrope-freqs":
+        w.add_rope_scaling_type(gguf.RopeScalingType.LONGROPE)
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
     w.add_tokenizer_model("llama")
@@ -170,6 +190,12 @@ def main(out_path: str, variant: str | None) -> None:
 
     w.add_tensor("output_norm.weight", rnd(N_EMBD))
     w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+    factors = np.array(ROPE_FACTORS, dtype=np.float32)
+    if variant == "--longrope-pair":
+        w.add_tensor("rope_factors_long.weight", factors)
+        w.add_tensor("rope_factors_short.weight", factors)
+    if variant == "--longrope-freqs":
+        w.add_tensor("rope_freqs.weight", factors)
 
     w.write_header_to_file()
     w.write_kv_data_to_file()

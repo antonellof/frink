@@ -30,6 +30,7 @@ pub const FACTS: ArchFacts = ArchFacts {
     },
     scaling: ScalingFacts {
         rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::ByScalingType,
             "granite-moe.cpp:48-54; granite.cpp:217-225",
         ),
         ..super::granite::FACTS.scaling

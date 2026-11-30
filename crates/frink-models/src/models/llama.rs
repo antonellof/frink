@@ -21,7 +21,10 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.tensors
     },
     scaling: ScalingFacts {
-        rope_factors: crate::rope_factors::RopeFactors::Applied("llama.cpp:61-67,140-153"),
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::ByScalingType,
+            "llama.cpp:61-67,140-153",
+        ),
         ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT

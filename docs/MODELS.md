@@ -133,10 +133,27 @@ third row cannot carry them, so no file libllama loads changes answer.
 Fixtures with nonzero factors hold each row to libllama:
 `pangu_embedded_rope_tiny` and `falcon_h1_rope_tiny` (byte-identical
 logits to the files without them) and `cohere2_rope_tiny` (refused by
-both). Not modelled: inside the first row, which of the tensors a graph
-creates (most pick `rope_freqs` or the LongRoPE pair by
-`rope.scaling.type`, `phi3` only the pair); Frink reads whichever the
-file has, `rope_freqs` first, as `get_rope_factors` does.
+both).
+
+The graphs of the first two rows do not create all three tensors
+either (#669). Each creates one kind, and a file carrying the other
+fails libllama's tensor count the same way, so Frink refuses it by name:
+
+| Created | Architectures |
+|---|---|
+| the LongRoPE pair when `rope.scaling.type` is exactly `longrope`, else `rope_freqs` (an absent key reads as `linear`) | `apertus`, `deci`, `granite`, `granitemoe`, `granite_swa`, `llama`, `minicpm`, `mistral3`, `step35`, `pangu-embedded`, `refact` |
+| `rope_freqs` only, whatever the key says | `arcee`, `exaone`, `exaone4`, `exaone-moe`, `granitehybrid`, `llama4`, `lfm3`, `nanbeige`, `falcon-h1` |
+| the LongRoPE pair only | `phi3`, `phimoe` |
+
+Frink read whichever the file carried, `rope_freqs` first, so a
+`phimoe` file with a stray `rope_freqs` was rotated by it where libllama
+refuses the file. One both-fail fixture per branch:
+`mistral3_longrope_pair_tiny` (pair, no key), `mistral3_longrope_freqs_tiny`
+(`rope_freqs` under `longrope`), `exaone_longrope_pair_tiny` and
+`phimoe_rope_freqs_tiny`. Not modelled: `lfm3` creates `rope_freqs` on
+full-attention layers only, so a file with no full-attention layer
+creates none; no such checkpoint exists, and Frink would apply the
+factors on none of its layers.
 
 ## The unaudited architectures
 

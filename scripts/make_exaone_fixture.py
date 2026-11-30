@@ -37,11 +37,19 @@ llama-arch.cpp:386). It is llama3-style RoPE frequency scaling, which
 EXAONE 3.x does not ship, and frink loads it on a shared path already
 exercised by the Llama-3.x parity runs.
 
+Variant:
+
+  * `--longrope-pair`: the default file plus `rope.scaling.type =
+    longrope` and LongRoPE's `rope_factors_long` / `rope_factors_short`.
+    `:35` creates `rope_freqs` and nothing else, whatever the scaling
+    type says, so libllama refuses the file (wrong number of tensors);
+    frink refuses it by name (#669).
+
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_exaone_fixture.py OUT.gguf
+        python3 scripts/make_exaone_fixture.py OUT.gguf [--longrope-pair]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -68,7 +76,13 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
 
 
-def main(out_path: str) -> None:
+# Far from 1 in every band. Constants, not draws: every other weight
+# stays byte-identical to the default file's.
+ROPE_FACTORS = [1.0, 4.0, 0.25, 2.0]
+assert len(ROPE_FACTORS) == HEAD_DIM // 2
+
+
+def main(out_path: str, longrope_pair: bool = False) -> None:
     rng = np.random.default_rng(0xE7A04E)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -90,6 +104,8 @@ def main(out_path: str) -> None:
     w.add_layer_norm_rms_eps(RMS_EPS)
     w.add_rope_freq_base(ROPE_BASE)
     w.add_rope_dimension_count(HEAD_DIM)
+    if longrope_pair:
+        w.add_rope_scaling_type(gguf.RopeScalingType.LONGROPE)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
 
     # Minimal SPM-flavoured vocab: llama.cpp needs tokens/scores/types to
@@ -139,6 +155,10 @@ def main(out_path: str) -> None:
     w.add_tensor("output_norm.weight", rnd(N_EMBD))
     # NOTE: no `output.weight`. exaone.cpp:19-24 falls back to the token
     # embedding, and this file is the tied case.
+    if longrope_pair:
+        factors = np.array(ROPE_FACTORS, dtype=np.float32)
+        w.add_tensor("rope_factors_long.weight", factors)
+        w.add_tensor("rope_factors_short.weight", factors)
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -148,4 +168,5 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "exaone-fixture.gguf")
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    main(args[0] if args else "exaone-fixture.gguf", "--longrope-pair" in sys.argv[1:])

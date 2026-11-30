@@ -40,7 +40,10 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.tensors
     },
     scaling: ScalingFacts {
-        rope_factors: crate::rope_factors::RopeFactors::Applied("lfm3.cpp:80,113"),
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::Freqs,
+            "lfm3.cpp:80,113",
+        ),
         ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
