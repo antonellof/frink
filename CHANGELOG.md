@@ -28,6 +28,16 @@ are the ones worth reading twice.
   per-architecture fact (`ArchFacts::scaling.rope_factors`) states the
   audit of every `src/models/*.cpp` at the pin; `docs/MODELS.md` has the
   table.
+- **A RoPE factor tensor the graph does not create is refused** (#669).
+  The graphs that create RoPE factor tensors create one kind: the
+  LongRoPE pair or `rope_freqs.weight`, chosen by `rope.scaling.type`
+  (`llama`, `mistral3`, `granite`, ...), or always the same one
+  (`rope_freqs` for `arcee`, `exaone`, `llama4`, ...; the pair for
+  `phi3` and `phimoe`). Frink read whichever the file carried, so a
+  `phimoe` file with a stray `rope_freqs.weight` was rotated by it,
+  and other mismatched files loaded, where libllama fails its tensor
+  count. `ArchFacts::scaling.rope_factors` now states which tensors each
+  graph creates, and a file carrying any other is refused by name.
 - **Apertus and CodeShell files missing a REQUIRED tensor are refused by
   name** (#667). An Apertus file without `output.weight`
   (`apertus.cpp:24`), `attn_q_norm.weight` (`:49`) or

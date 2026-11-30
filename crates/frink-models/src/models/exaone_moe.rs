@@ -53,7 +53,10 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..HparamRules::LEGACY
     },
     scaling: ScalingFacts {
-        rope_factors: crate::rope_factors::RopeFactors::Applied("exaone-moe.cpp:58,139,151,154"),
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::Freqs,
+            "exaone-moe.cpp:58,139,151,154",
+        ),
         ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT

@@ -43,6 +43,7 @@ pub const FACTS: ArchFacts = ArchFacts {
     },
     scaling: ScalingFacts {
         rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::LongRopePair,
             "phimoe.cpp:43-44; phi3.cpp:97-114",
         ),
         ..ArchFacts::DEFAULT.scaling

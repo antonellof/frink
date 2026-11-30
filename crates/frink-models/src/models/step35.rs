@@ -49,7 +49,10 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.tensors
     },
     scaling: ScalingFacts {
-        rope_factors: crate::rope_factors::RopeFactors::Applied("step35.cpp:73-76,125-128,236,445"),
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::ByScalingType,
+            "step35.cpp:73-76,125-128,236,445",
+        ),
         ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT

@@ -29,6 +29,7 @@ pub const FACTS: ArchFacts = ArchFacts {
     },
     scaling: ScalingFacts {
         rope_factors: crate::rope_factors::RopeFactors::Unread(
+            crate::rope_factors::FactorTensors::ByScalingType,
             "refact.cpp:42-48 create; the graph has no RoPE (ALiBi)",
         ),
         ..ArchFacts::DEFAULT.scaling

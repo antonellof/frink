@@ -81,6 +81,7 @@ exaone4_32b_mtp_tiny                     match                        make_exaon
 exaone4_32b_nowindow_tiny                match                        make_exaone4_fixture.py OUT --layers 64 --no-window
 exaone4_32b_tiny                         match                        make_exaone4_fixture.py OUT --layers 64
 exaone4_tiny                             match                        make_exaone4_fixture.py OUT
+exaone_longrope_pair_tiny                both-fail                    make_exaone_fixture.py OUT --longrope-pair  # refusal evidence: exaone.cpp:35 creates rope_freqs only, whatever rope.scaling.type says; libllama fails its tensor count, frink loaded the file (#669)
 exaone_moe_array_flipped_tiny            match                        make_exaone_moe_fixture.py OUT --window-array disagree
 exaone_moe_array_tiny                    match                        make_exaone_moe_fixture.py OUT --window-array agree
 exaone_moe_mtp_tiny                      match                        make_exaone_moe_fixture.py OUT --window-array agree --mtp
@@ -204,6 +205,8 @@ minimax_01_output_tiny                   match                        make_minim
 minimax_01_tiny                          match                        make_minimax_01_fixture.py OUT
 minimax_01_unit_scale_tiny               match                        make_minimax_01_fixture.py OUT --unit-scale
 minimax_m2_tiny                          match                        make_minimax_fixture.py OUT
+mistral3_longrope_freqs_tiny             both-fail                    make_mistral3_fixture.py OUT --longrope-freqs  # refusal evidence: mistral3.cpp:65-67 create only the LongRoPE pair under rope.scaling.type longrope; libllama fails its tensor count, frink rotated by rope_freqs (#669)
+mistral3_longrope_pair_tiny              both-fail                    make_mistral3_fixture.py OUT --longrope-pair  # refusal evidence: mistral3.cpp:69-71 create only rope_freqs without rope.scaling.type longrope; libllama fails its tensor count, frink loaded the file (#669)
 mistral3_temp_ctx_tiny                   match                        make_mistral3_fixture.py OUT --temp-ctx
 mistral3_temp_tiny                       match                        make_mistral3_fixture.py OUT --temp
 mistral3_tiny                            match                        make_mistral3_fixture.py OUT
@@ -238,6 +241,7 @@ pangu_embedded_tiny                      match                        make_pangu
 phi2_fused_tiny                          match                        make_phi2_fixture.py OUT --fused
 phi2_tiny                                match                        make_phi2_fixture.py OUT
 phimoe_plain_tiny                        match                        make_phimoe_fixture.py OUT --no-longrope
+phimoe_rope_freqs_tiny                   both-fail                    make_phimoe_fixture.py OUT --rope-freqs  # refusal evidence: phimoe.cpp:43-44 create only the LongRoPE pair; libllama fails its tensor count, frink rotated by rope_freqs (#669)
 phimoe_tiny                              match                        make_phimoe_fixture.py OUT
 plamo2_scalar_heads_tiny                 match                        make_plamo2_fixture.py OUT --scalar-heads
 plamo2_tiny                              timeout                      make_plamo2_fixture.py OUT  # libllama 604cc430 spins in ggml_compute_forward_rope_flt on the converter's head_count array (n_rot 0); the golden is plamo2_scalar_heads
