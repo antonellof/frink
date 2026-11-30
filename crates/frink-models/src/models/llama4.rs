@@ -65,6 +65,7 @@ pub const FACTS: ArchFacts = ArchFacts {
     },
     scaling: ScalingFacts {
         attn_temperature_literal: Some(crate::attn_temperature::LLAMA4),
+        rope_factors: crate::rope_factors::RopeFactors::Applied("llama4.cpp:73,155-169"),
         ..ArchFacts::DEFAULT.scaling
     },
     rules: HparamRules {

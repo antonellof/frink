@@ -16,7 +16,7 @@
 //!
 //! Evidence: `tests/lfm3_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, SwaFacts, TensorFacts, TopologyFacts};
+use super::facts::{ArchFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::swa_layers::PatternKeyRead;
 
@@ -38,6 +38,10 @@ pub const FACTS: ArchFacts = ArchFacts {
         attn_gate: Some(crate::attn_gate::LFM3),
         conv_output_post_normed: true,
         ..ArchFacts::DEFAULT.tensors
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Applied("lfm3.cpp:80,113"),
+        ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
 };

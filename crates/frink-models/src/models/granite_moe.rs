@@ -20,13 +20,19 @@
 //! `granitemoe`), evidenced by a byte-identical fixture asserted against
 //! `granitemoe`'s libllama golden.
 
-use super::facts::{ArchFacts, TopologyFacts};
+use super::facts::{ArchFacts, ScalingFacts, TopologyFacts};
 use super::ModelDef;
 
 pub const FACTS: ArchFacts = ArchFacts {
     topology: TopologyFacts {
         rope_gated_on_finetuned: false,
         ..super::granite::FACTS.topology
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            "granite-moe.cpp:48-54; granite.cpp:217-225",
+        ),
+        ..super::granite::FACTS.scaling
     },
     ..super::granite::FACTS
 };

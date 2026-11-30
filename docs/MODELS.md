@@ -22,20 +22,20 @@ can do is [`FEATURES.md`](FEATURES.md).
 | OLMo (`olmo`), OLMo-2 / Olmo-3 (`olmo2`), OLMoE (`olmoe`), SmolLM3 (`smollm3`) | |
 | ChatGLM (`chatglm`), GLM-4-0414 / Z1 / OCR (`glm4`), GLM-4.5 / 4.5-Air / 4.6 (`glm4moe`) | A vision tower's `rope.dimension_sections` is refused by name on `glm4`, served on `glm4moe` |
 | DeepSeek-V2 / V3, Mistral-Large-3, PLM (`deepseek2`, `mistral4`, `plm`) | MLA engine, both tensor forms, YaRN as real exports declare it. Any other scaling type is refused by name. MoE routing is llama.cpp's `build_moe_ffn`: `exp_probs_b` on the gated scores, group-limited selection when the file declares `expert_group_count` (DeepSeek-V3 / R1: 8 groups, 4 kept), and renormalisation only when `expert_weights_norm` is true (absent is false, as on a DeepSeek-V2 export) |
-| Baichuan 7B and 13B (`baichuan`), InternLM2 (`internlm2`), XVERSE (`xverse`), Orion-14B (`orion`), MiniCPM (`minicpm`), Hunyuan dense (`hunyuan-dense`), ERNIE-4.5 (`ernie4_5`), Seed-OSS (`seed_oss`), EXAONE-3 (`exaone`), openPangu-Embedded (`pangu-embedded`) | openPangu-Embedded is a decoder, not an embedding model. Baichuan-13B runs on ALiBi, picked by its 40-layer depth. An ERNIE-4.5 `attn_output.bias` is loaded and not added, as llama.cpp does |
+| Baichuan 7B and 13B (`baichuan`), InternLM2 (`internlm2`), XVERSE (`xverse`), Orion-14B (`orion`), MiniCPM (`minicpm`), Hunyuan dense (`hunyuan-dense`), ERNIE-4.5 (`ernie4_5`), Seed-OSS (`seed_oss`), EXAONE-3 (`exaone`), openPangu-Embedded (`pangu-embedded`) | openPangu-Embedded is a decoder, not an embedding model; its `rope_freqs.weight` is loaded and not applied, as llama.cpp does. Baichuan-13B runs on ALiBi, picked by its 40-layer depth. An ERNIE-4.5 `attn_output.bias` is loaded and not added, as llama.cpp does |
 | DeepSeek-V1 (`deepseek`), dots.llm1 (`dots1`), Ling (`bailingmoe`, `bailingmoe2`), Hunyuan-MoE (`hunyuan-moe`), ERNIE-4.5-MoE (`ernie4_5-moe`), DBRX (`dbrx`), Arctic (`arctic`), Grok-1 / Grok-2 (`grok`) | An ERNIE-4.5-MoE file whose experts interleave with dense layers is refused by name, as llama.cpp's own loader cannot load one; its `attn_output.bias` is loaded and not added, as llama.cpp does. A Ling or DeepSeek-V1 file without `expert_shared_count`, a Ling-2.0 one without `expert_gating_func`, or one routing to zero experts is refused by name, as llama.cpp refuses it |
 | AFMoE (`afmoe`), Laguna (`laguna`), SmallThinker (`smallthinker`), MiMo-V2 (`mimo2`), Step-3.5 (`step35`), MiniMax-M2 (`minimax-m2`), MiniMax-Text-01 (`minimax-01`) | |
 | Command-R, Aya-23 (`command-r`), Command-R7B / Command-A (`cohere2`), Cohere2 MoE (`cohere2moe`) | Command-R+ (64 layers) is refused: it needs a per-head QK LayerNorm |
 | EXAONE-4 (`exaone4`), EXAONE-MoE (`exaone-moe`) | |
 | Granite 3 (`granite`, `granitemoe`, `granite-moe`), Granite 4.1 (`granite_swa`), Granite 4.0 hybrid (`granitehybrid`, `granite-hybrid`) | Granite 4.0 hybrid is recurrent: no prefix-cache reuse; speculates on the private loop only |
 | Nemotron-4 (`nemotron`), Nemotron-H and Nemotron-3 Nano dense (`nemotron_h`), Nemotron-3 Nano 30B-A3B (`nemotron_h_moe`) | The hybrids are recurrent. Nemotron-3 Super's `moe_latent_size` is refused by name, and so is the `domyn-small` pre-tokenizer |
-| Jamba (`jamba`), Mamba and FalconMamba (`mamba`), Mamba-2 (`mamba2`), Falcon-H1 (`falcon-h1`), PLaMo-2 (`plamo2`) | Recurrent |
+| Jamba (`jamba`), Mamba and FalconMamba (`mamba`), Mamba-2 (`mamba2`), Falcon-H1 (`falcon-h1`), PLaMo-2 (`plamo2`) | Recurrent. A Falcon-H1 `rope_freqs.weight` is loaded and not applied, as llama.cpp does |
 | PLaMo (`plamo`), PLaMo-3 (`plamo3`) | |
 | LFM2 (`lfm2`), LFM2-MoE (`lfm2moe`) | A file declaring `attention.sliding_window` is refused by name, and so is an LFM2-d1 decision head (`decision.block_count`) |
 | gpt-oss (`gpt-oss`) | Runs in CUDA's resident stack and in Metal's MoE decode stack and prefill stack, with its sinks, biases, sliding window and clamped SwiGLU on the device (#627) |
-| GPT-2 (`gpt2`), GPT-NeoX / Pythia (`gptneox`), StarCoder (`starcoder`), StarCoder2 (`starcoder2`), CodeShell (`codeshell`), Jais-2 (`jais2`), Falcon (`falcon`), StableLM (`stablelm`) | StableLM-2-12B is refused: it needs a per-head QK LayerNorm |
+| GPT-2 (`gpt2`), GPT-NeoX / Pythia (`gptneox`), StarCoder (`starcoder`), StarCoder2 (`starcoder2`), CodeShell (`codeshell`), Jais-2 (`jais2`), Falcon (`falcon`), StableLM (`stablelm`) | StableLM-2-12B is refused: it needs a per-head QK LayerNorm. A CodeShell file without `output.weight` is refused by name; one without `token_embd.weight` embeds through `output.weight`, as llama.cpp does |
 | BLOOM (`bloom`), MPT (`mpt`), Refact (`refact`), Jais (`jais`) | ALiBi in place of RoPE |
-| BitNet (`bitnet`), Apertus (`apertus`), Mellum (`mellum`), Nanbeige (`nanbeige`), Talkie (`talkie`), Arcee (`arcee`), Deci (`deci`), OpenELM (`openelm`), Maincoder (`maincoder`) | |
+| BitNet (`bitnet`), Apertus (`apertus`), Mellum (`mellum`), Nanbeige (`nanbeige`), Talkie (`talkie`), Arcee (`arcee`), Deci (`deci`), OpenELM (`openelm`), Maincoder (`maincoder`) | An Apertus file without `output.weight`, `attn_q_norm.weight` or `attn_k_norm.weight` is refused by name, as llama.cpp refuses it |
 | Spark-2.5 (`spark2_5`), Maple-20B (`maple`), `muse-glimmer`, DFM Mimir (`hrm_text`) | |
 | LFM3 (`lfm3`), Kolibri-1 (`kolibri1`) | Kolibri-1's router ranks `logits + exp_probs_b` before the sigmoid (`kolibri1.cpp:138`); under Metal its biased routing runs on the host |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
@@ -109,6 +109,34 @@ instead. The message names the reason, which is one of these seven.
    `llama-model.cpp` line that aborts on it. Frink used to default a
    missing used count (to 2, to 6 in the MLA engine, to 8 in GLM-5.2)
    and route the file to a width nobody declared.
+
+## RoPE factor tensors
+
+`rope_freqs.weight` (Llama 3's per-band divisors) and LongRoPE's
+`rope_factors_long.weight` / `rope_factors_short.weight` are read only
+where llama.cpp's graph reads them (#667). Each graph's own tensor
+loader decides whether the tensors exist, and its graph decides whether
+`ggml_rope_ext` receives them, so there are three answers, one per
+architecture (`frink_models::rope_factors`):
+
+| llama.cpp at the pin | Architectures | Frink |
+|---|---|---|
+| creates them and passes them to `ggml_rope_ext` | `apertus`, `arcee`, `deci`, `exaone`, `exaone4`, `exaone-moe`, `granite`, `granitemoe`, `granite_swa`, `granitehybrid`, `llama`, `llama4`, `lfm3` (full layers), `minicpm`, `mistral3`, `nanbeige`, `phi3`, `phimoe`, `step35` (full layers) | applies them |
+| creates them and passes `nullptr` | `pangu-embedded`, `falcon-h1`, `refact` (ALiBi, no RoPE at all) | checks their shape, loads them, does not apply them |
+| never creates them | every other architecture, including the eight graphs that call `get_rope_factors` with nothing for it to return (`bailingmoe`, `cohere2`, `cohere2moe`, `deepseek`, `granite-switch`, `hunyuan-moe`, `hunyuan-vl`, `hy-v3`) | refuses a file carrying one by name; libllama fails its tensor count on it |
+
+Frink used to read the tensors for every architecture and rotate by
+them, so a `pangu-embedded` or `falcon-h1` file carrying them was
+rotated differently from libllama, and a file of any other architecture
+carrying them ran where libllama refuses it. Real checkpoints of the
+third row cannot carry them, so no file libllama loads changes answer.
+Fixtures with nonzero factors hold each row to libllama:
+`pangu_embedded_rope_tiny` and `falcon_h1_rope_tiny` (byte-identical
+logits to the files without them) and `cohere2_rope_tiny` (refused by
+both). Not modelled: inside the first row, which of the tensors a graph
+creates (most pick `rope_freqs` or the LongRoPE pair by
+`rope.scaling.type`, `phi3` only the pair); Frink reads whichever the
+file has, `rope_freqs` first, as `get_rope_factors` does.
 
 ## The unaudited architectures
 

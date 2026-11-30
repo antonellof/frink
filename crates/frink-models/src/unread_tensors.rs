@@ -81,6 +81,31 @@ pub fn note_unread_layer_tensors(file: &ShardedGguf, arch: &str, n_layers: usize
     noted
 }
 
+/// The model-level RoPE factor tensors a graph creates and never passes
+/// to `ggml_rope_ext` (`crate::rope_factors::RopeFactors::Unread`):
+/// `pangu-embed.cpp:91-100`, `falcon-h1.cpp:142-145` and `refact`'s
+/// ALiBi graph. `pangu_embedded_rope_tiny.gguf` and
+/// `falcon_h1_rope_tiny.gguf` carry nonzero factors, and libllama's
+/// logits for each are byte-identical to the file without them
+/// (`tests/pangu_embedded_graphs.rs`, `tests/falcon_h1_graphs.rs`).
+/// Marks each one the file carries and returns their names.
+pub fn note_unread_rope_factors(
+    file: &ShardedGguf,
+    rule: crate::rope_factors::RopeFactors,
+) -> Vec<String> {
+    if !matches!(rule, crate::rope_factors::RopeFactors::Unread(_)) {
+        return Vec::new();
+    }
+    crate::rope_factors::ROPE_FACTOR_TENSORS
+        .iter()
+        .filter(|n| file.find_tensor(n).is_some())
+        .map(|n| {
+            file.note_consumed(n);
+            n.to_string()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

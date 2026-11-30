@@ -61,6 +61,7 @@ use frink_models::{Decoder, FfnActivation};
 
 const STARCODER2: &str = "starcoder2";
 const CODESHELL: &str = "codeshell";
+const CODESHELL_NOTOKENEMBD: &str = "codeshell_notokenembd";
 const JAIS2: &str = "jais2";
 const LLAMA_BIASES: &str = "llama_biases";
 
@@ -176,6 +177,59 @@ const CODESHELL_GOLDEN: [f32; 48] = [
     1.3824697,
     1.7117229,
     2.711112,
+];
+
+/// `codeshell_notokenembd`: no `token_embd.weight`, so `codeshell.cpp:15-20`
+/// embed through `output.weight`.
+const CODESHELL_NOTOKENEMBD_GOLDEN: [f32; 48] = [
+    -0.25600296,
+    -0.44372728,
+    3.1810184,
+    1.8058128,
+    -2.2138026,
+    -5.2941284,
+    -0.6998818,
+    4.248012,
+    -4.5611887,
+    -2.820532,
+    3.0966864,
+    -5.295435,
+    -0.987998,
+    -3.179926,
+    -2.9720597,
+    3.0710456,
+    -2.5863104,
+    -0.63921905,
+    4.04711,
+    -0.98027825,
+    -1.2359517,
+    0.055295646,
+    2.7455704,
+    -0.5391052,
+    2.7293732,
+    -0.52242255,
+    5.1404343,
+    -5.9636507,
+    -2.0889535,
+    3.4258137,
+    0.6947522,
+    3.8978677,
+    -2.8969765,
+    -2.4132838,
+    0.3744723,
+    0.17437518,
+    1.2448573,
+    0.748851,
+    -3.1856863,
+    -3.3030477,
+    -3.5245018,
+    0.90735173,
+    -1.6473205,
+    -1.0029486,
+    -2.8347466,
+    1.4320056,
+    1.8892387,
+    6.243945,
 ];
 
 const JAIS2_GOLDEN: [f32; 48] = [
@@ -474,4 +528,32 @@ fn llama_embed_is_refused_by_name_because_llama_cpp_builds_no_head() {
     // The same weights spelled `llama` still run: it is the name, not
     // the file, that is refused.
     assert_all_three_paths_match(LLAMA_BIASES, &LLAMA_BIASES_GOLDEN);
+}
+
+/// `codeshell.cpp:25` creates `output.weight` REQUIRED: libllama fails a
+/// file without it (`check_tensor_dims: tensor 'output.weight' not
+/// found`, measured), and frink tied the head to the embedding (#667).
+#[test]
+fn codeshell_without_output_weight_is_refused() {
+    let err = match common::try_load_graph_fixture("codeshell_nooutput") {
+        Ok(_) => panic!("codeshell loaded without its head"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("output.weight is absent; codeshell.cpp:25"),
+        "the refusal must name the tensor: {err}"
+    );
+}
+
+/// The other direction is the graph's own: `codeshell.cpp:15-20` create
+/// the embedding FROM `output.weight` when `token_embd.weight` is
+/// absent, and libllama runs the file. frink required the embedding
+/// (#667); it embeds through the head now, and matches.
+#[test]
+fn codeshell_without_token_embd_embeds_through_the_head() {
+    assert_all_three_paths_match_within(
+        CODESHELL_NOTOKENEMBD,
+        &CODESHELL_NOTOKENEMBD_GOLDEN,
+        GELU_TABLE_TOL_BIASED,
+    );
 }

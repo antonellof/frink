@@ -13,7 +13,7 @@ norm). One script, because the three graphs differ in three cells:
 |---|---|---|---|
 | FFN | `LLM_FFN_GELU, LLM_FFN_SEQ` (`:125-131`), ungated | the same (`:120-126`) | `LLM_FFN_RELU_SQR, LLM_FFN_SEQ` (`:130-136`), ungated |
 | rope keys | `rope.dimension_count` (`conversion/starcoder.py`, the base class) | none: `n_rot = head_dim`; `rope.scaling.type = linear`, factor 1.0 (`conversion/codeshell.py:19-21`) | `rope.dimension_count = head_dim` (`conversion/jais.py:20-21`) |
-| lm_head | `output` optional, `tok_embd` when absent (`:24-27`) | `output` REQUIRED (`:22`) | `output` optional (`:16-19`) |
+| lm_head | `output` optional, `tok_embd` when absent (`:24-27`) | `output` REQUIRED (`:25`); `tok_embd` from `output` when absent (`:15-20`) | `output` optional (`:16-19`) |
 
 `llama` is the fourth shape, and it is the OPTIONAL case: `llama.cpp`'s
 own graph creates `attn_output.bias` and all three FFN biases as
@@ -33,9 +33,18 @@ by far more than the tolerance; the GELU rows are compared at the
 GeGLU tolerance because llama.cpp's f16 GELU table is the approximate
 side.
 
+`codeshell` has two lm-head variants (#667). `--no-output` drops
+`output.weight`, which `codeshell.cpp:25` creates REQUIRED: refusal
+evidence, libllama fails on the missing tensor. `--no-token-embd` drops
+`token_embd.weight` instead: `:15-20` then create the embedding FROM
+`output.weight` (`TENSOR_DUPLICATED`), so the file loads and embeds
+through the lm head. Both draw every weight the default file draws, so
+the only difference is the tensor left out.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_proj_bias_fixture.py {starcoder2,codeshell,jais2,llama} OUT.gguf
+        python3 scripts/make_proj_bias_fixture.py {starcoder2,codeshell,jais2,llama} OUT.gguf \\
+            [--spelled ARCH] [--nextn] [--no-output | --no-token-embd]
 
 The golden values that go with them are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -68,7 +77,14 @@ SEEDS = {"starcoder2": 0x5C02, "codeshell": 0xC0DE, "jais2": 0x3A15, "llama": 0x
 KV_HEADS = {"starcoder2": N_HEAD_KV, "codeshell": N_HEAD_KV, "jais2": N_HEAD, "llama": N_HEAD_KV}
 
 
-def main(arch: str, out_path: str, spelled: str | None = None, nextn: bool = False) -> None:
+def main(
+    arch: str,
+    out_path: str,
+    spelled: str | None = None,
+    nextn: bool = False,
+    output: bool = True,
+    token_embd: bool = True,
+) -> None:
     # `nextn` appends one more block with a `nextn.eh_proj` head and
     # writes `nextn_predict_layers = 1`: refusal evidence (#441). The
     # common loader subtracts it (`llama-model.cpp:1411`) but llama's
@@ -129,7 +145,9 @@ def main(arch: str, out_path: str, spelled: str | None = None, nextn: bool = Fal
     w.add_add_bos_token(False)
     w.add_add_eos_token(False)
 
-    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
+    embd = rnd(N_VOCAB, N_EMBD)
+    if token_embd:
+        w.add_tensor("token_embd.weight", embd)
 
     gated = arch == "llama"
     layer_norm = arch != "llama"
@@ -168,7 +186,9 @@ def main(arch: str, out_path: str, spelled: str | None = None, nextn: bool = Fal
     w.add_tensor("output_norm.weight", norm_w())
     if layer_norm:
         w.add_tensor("output_norm.bias", away_from_zero(N_EMBD))
-    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+    head = rnd(N_VOCAB, N_EMBD)
+    if output:
+        w.add_tensor("output.weight", head)
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -187,5 +207,15 @@ if __name__ == "__main__":
         help="write this architecture string instead, keeping the row's weights",
     )
     ap.add_argument("--nextn", action="store_true", help="append one NextN/MTP block")
+    lm = ap.add_mutually_exclusive_group()
+    lm.add_argument("--no-output", action="store_true", help="leave out output.weight")
+    lm.add_argument("--no-token-embd", action="store_true", help="leave out token_embd.weight")
     args = ap.parse_args()
-    main(args.arch, args.out, args.spelled, args.nextn)
+    main(
+        args.arch,
+        args.out,
+        args.spelled,
+        args.nextn,
+        output=not args.no_output,
+        token_embd=not args.no_token_embd,
+    )

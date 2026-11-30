@@ -20,12 +20,18 @@ Variants:
   * default          split `attn_q/k/v`, tied output
   * `--fused-qkv`    the fused `attn_qkv.weight`
   * `--output`       a separate `output.weight`
+  * `--rope-freqs`   the default file plus a NONZERO `rope_freqs.weight`.
+                     `:45` creates it (`TENSOR_NOT_REQUIRED`) and
+                     `:91-100` pass `nullptr` as the factors to
+                     `ggml_rope_ext`, so libllama loads it and never
+                     reads it: this file's logits are the default
+                     file's, byte for byte (#667).
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_pangu_fixture.py OUT.gguf [--fused-qkv] [--output]
+        python3 scripts/make_pangu_fixture.py OUT.gguf [--fused-qkv] [--output] [--rope-freqs]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -51,7 +57,14 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
 
 
-def main(out_path: str, fused_qkv: bool, separate_output: bool) -> None:
+# Far from 1 in every band, so a graph that applied them would move
+# the logits well past any tolerance. Constants, not draws: every other
+# weight stays byte-identical to the default file's.
+ROPE_FREQS = [1.0, 4.0, 0.25]
+assert len(ROPE_FREQS) == HEAD_DIM // 2
+
+
+def main(out_path: str, fused_qkv: bool, separate_output: bool, rope_freqs: bool) -> None:
     rng = np.random.default_rng(0x9A6C)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -109,6 +122,9 @@ def main(out_path: str, fused_qkv: bool, separate_output: bool) -> None:
         w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
 
     w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+    if rope_freqs:
+        # pangu-embed.cpp:45, created and never passed to ggml_rope_ext.
+        w.add_tensor("rope_freqs.weight", np.array(ROPE_FREQS, dtype=np.float32))
     if separate_output:
         w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
 
@@ -116,7 +132,10 @@ def main(out_path: str, fused_qkv: bool, separate_output: bool) -> None:
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
     w.close()
-    print(f"wrote {out_path} (fused_qkv={fused_qkv}, output={separate_output})")
+    print(
+        f"wrote {out_path} (fused_qkv={fused_qkv}, output={separate_output}, "
+        f"rope_freqs={rope_freqs})"
+    )
 
 
 if __name__ == "__main__":
@@ -125,4 +144,5 @@ if __name__ == "__main__":
         args[0] if args else "pangu-embedded-fixture.gguf",
         "--fused-qkv" in sys.argv[1:],
         "--output" in sys.argv[1:],
+        "--rope-freqs" in sys.argv[1:],
     )

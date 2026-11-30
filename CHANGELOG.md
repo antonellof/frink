@@ -15,6 +15,29 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **RoPE factor tensors are applied only where llama.cpp's graph
+  applies them** (#667). `ModelConfig::from_gguf` read
+  `rope_freqs.weight` and the LongRoPE pair for every architecture and
+  rotated by them. `pangu-embedded`, `falcon-h1` and `refact` create the
+  tensors and pass `nullptr` to `ggml_rope_ext`, so a file carrying them
+  was a silent wrong answer: they are loaded and not applied now. Every
+  architecture whose tensor loader never creates them refuses a file
+  carrying one by name, as libllama does (wrong number of tensors). A
+  per-architecture fact (`ArchFacts::scaling.rope_factors`) states the
+  audit of every `src/models/*.cpp` at the pin; `docs/MODELS.md` has the
+  table.
+- **Apertus and CodeShell files missing a REQUIRED tensor are refused by
+  name** (#667). An Apertus file without `output.weight`
+  (`apertus.cpp:24`), `attn_q_norm.weight` (`:49`) or
+  `attn_k_norm.weight` (`:51`), and a CodeShell file without
+  `output.weight` (`codeshell.cpp:25`), loaded with the head tied to the
+  embedding or the norm skipped; libllama refuses each.
+- **A CodeShell file without `token_embd.weight` loads** (#667), embedding
+  through `output.weight` as `codeshell.cpp:15-20` do, and matches
+  libllama. Frink required the embedding.
+
 ## [0.67.1] - 2026-11-29
 
 ### Fixed

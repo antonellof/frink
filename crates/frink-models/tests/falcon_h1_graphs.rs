@@ -44,8 +44,63 @@ use frink_models::Decoder;
 const FH1: &str = "falcon_h1";
 const FH1_NOSSMNORM: &str = "falcon_h1_nossmnorm";
 const FH1_OUTPUT: &str = "falcon_h1_output";
+const FH1_ROPE: &str = "falcon_h1_rope";
 
 const FH1_GOLDEN: [f32; 48] = [
+    -0.6961461,
+    1.3732871,
+    0.062281482,
+    1.3522964,
+    -2.6813776,
+    1.1528902,
+    -0.62408954,
+    2.1664424,
+    -0.75196624,
+    -0.9272255,
+    -1.0419033,
+    -0.5210315,
+    -0.69825053,
+    -2.181869,
+    0.5292149,
+    -0.13669077,
+    1.0152586,
+    -1.2236295,
+    -0.19279458,
+    -1.8496673,
+    -0.35045373,
+    -0.5213676,
+    -0.056952618,
+    0.8210954,
+    -0.19537,
+    1.2204739,
+    2.7426062,
+    0.68990123,
+    1.9693447,
+    -1.1470805,
+    -1.7101523,
+    -2.3020487,
+    -0.15774225,
+    -0.5011668,
+    0.15089671,
+    -0.42031997,
+    -0.4905998,
+    -1.923659,
+    -0.65335613,
+    -0.2645383,
+    -1.5037391,
+    0.5134231,
+    0.5425779,
+    -0.8949485,
+    0.6149525,
+    -0.30624473,
+    1.7502667,
+    0.21057636,
+];
+
+/// libllama's answer for the default file plus a nonzero `rope_freqs.weight`.
+/// Its own row in `tools/oracle/goldens.tsv`, regenerated independently of
+/// [`FH1_GOLDEN`].
+const FH1_ROPE_GOLDEN: [f32; 48] = [
     -0.6961461,
     1.3732871,
     0.062281482,
@@ -262,6 +317,24 @@ fn without_ssm_norm_matches_llama_cpp() {
 #[test]
 fn a_separate_output_weight_matches_llama_cpp() {
     assert_all_three_paths_match(FH1_OUTPUT, &FH1_OUTPUT_GOLDEN);
+}
+
+/// `falcon-h1.cpp:97` creates `rope_freqs.weight` and `:142-145` pass
+/// `nullptr` as `ggml_rope_ext`'s factors: libllama's logits for a file
+/// carrying nonzero factors are the default file's. frink rotated by
+/// them (#667); it leaves them unread now (`frink_models::rope_factors`).
+#[test]
+fn rope_factors_the_graph_never_passes_leave_the_logits_where_llama_cpp_does() {
+    assert_eq!(
+        FH1_ROPE_GOLDEN, FH1_GOLDEN,
+        "libllama's logits moved with the rope factors: falcon-h1.cpp now applies them"
+    );
+    assert_all_three_paths_match(FH1_ROPE, &FH1_ROPE_GOLDEN);
+    let d = load_graph_fixture(FH1_ROPE);
+    assert!(
+        d.config.rope_freqs.is_none(),
+        "the factors were read into the config"
+    );
 }
 
 #[test]

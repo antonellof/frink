@@ -85,6 +85,17 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     names.extend(crate::proj_bias::FFN_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::OUTPUT_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::qkv_fused::QKV_TENSOR_CREATORS.iter().map(|r| r.0));
+    names.extend(crate::rope_factors::ROPE_FACTOR_GRAPHS.iter().map(|r| r.0));
+    names.extend(
+        crate::required_tensors::REQUIRED_TENSORS
+            .iter()
+            .map(|r| r.0),
+    );
+    names.extend(
+        crate::required_tensors::EMBEDDING_FROM_OUTPUT
+            .iter()
+            .map(|r| r.0),
+    );
     names.sort_unstable();
     names.dedup();
     names
@@ -320,6 +331,10 @@ fn the_facts_agree_with_every_public_lookup() {
                     128,
                     Some(50.0),
                 ) != 10_000.0,
+                // The definition's statement, else the legacy row.
+                rope_factors: def.map_or(crate::rope_factors::rope_factors_from_table(name), |f| {
+                    f.scaling.rope_factors
+                }),
             },
             topology: TopologyFacts {
                 pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(name),
@@ -365,12 +380,15 @@ fn the_facts_agree_with_every_public_lookup() {
                 parallel_dense: crate::parallel_dense_ffn::parallel_dense_ffn(name),
                 attn_norm_2_feeds_attention: crate::norm_sites::attn_norm_2_feeds_attention(name),
                 conv_output_post_normed: crate::shortconv::conv_output_post_normed(name),
+                embedding_from_output: crate::required_tensors::embedding_from_output(name),
             },
             rules: HparamRules {
                 swa_window_override: cap::swa_window_override,
                 attention_scale_override: cap::attention_scale_override,
                 rope_layers: crate::rope_layers::rope_layers,
-                load_checks: def.map_or(super::no_load_checks, |f| f.rules.load_checks),
+                load_checks: def.map_or(crate::required_tensors::load_checks_from_table, |f| {
+                    f.rules.load_checks
+                }),
                 weightless_qk_norm: crate::weightless_qk_norm::weightless_qk_norm,
                 required_keys: def.map_or(&[], |f| f.rules.required_keys),
             },

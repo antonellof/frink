@@ -15,7 +15,7 @@
 //!
 //! Evidence: `tests/phimoe_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, HparamRules, TensorFacts};
+use super::facts::{ArchFacts, HparamRules, ScalingFacts, TensorFacts};
 use super::ModelDef;
 use crate::capability::SwaWindowOverride;
 use crate::norm::NormFunction;
@@ -40,6 +40,12 @@ pub const FACTS: ArchFacts = ArchFacts {
     rules: HparamRules {
         swa_window_override,
         ..HparamRules::LEGACY
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            "phimoe.cpp:43-44; phi3.cpp:97-114",
+        ),
+        ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
 };

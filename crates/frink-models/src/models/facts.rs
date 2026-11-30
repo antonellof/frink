@@ -182,6 +182,9 @@ pub struct ScalingFacts {
     /// `{arch}.rope.scaling.alpha` (`hunyuan-vl.cpp:8-12`, inherited by
     /// `hunyuan-dense`).
     pub rope_ntk_alpha: bool,
+    /// `rope_factors`: whether the graph creates `rope_freqs.weight` and
+    /// the LongRoPE pair, and whether `ggml_rope_ext` receives them.
+    pub rope_factors: crate::rope_factors::RopeFactors,
 }
 
 /// Layer-topology rows read at config time.
@@ -270,6 +273,10 @@ pub struct TensorFacts {
     /// `shortconv`: the short-conv block's output is post-normed with
     /// `attn_post_norm` before the residual add (`lfm3.cpp:178-181`).
     pub conv_output_post_normed: bool,
+    /// `required_tensors::EMBEDDING_FROM_OUTPUT`: the lines where the
+    /// embedding is created from `output.weight` when the file has no
+    /// `token_embd.weight` (`codeshell.cpp:15-20`).
+    pub embedding_from_output: Option<&'static str>,
 }
 
 /// The decisions that are code rather than rows: each takes a
@@ -299,11 +306,6 @@ pub struct HparamRules {
     /// `weightless_qk_norm(arch, n_experts)`: Q and K normed with no
     /// weight (`llama4.cpp:43`).
     pub weightless_qk_norm: fn(&str, usize) -> bool,
-}
-
-/// [`HparamRules::load_checks`] for an architecture with none.
-pub fn no_load_checks(_: &dyn TensorSource, _: &str, _: usize) -> Option<String> {
-    None
 }
 
 /// The `n_expert == 0` / `n_expert_used == 0` throw a MoE graph's
@@ -342,7 +344,7 @@ impl HparamRules {
         swa_window_override: crate::capability::swa_window_override_from_table,
         attention_scale_override: crate::capability::attention_scale_override_from_table,
         rope_layers: crate::rope_layers::rope_layers_from_table,
-        load_checks: no_load_checks,
+        load_checks: crate::required_tensors::load_checks_from_table,
         weightless_qk_norm: crate::weightless_qk_norm::no_weightless_qk_norm,
         required_keys: &[],
     };
@@ -415,6 +417,7 @@ impl ArchFacts {
             attn_temperature_literal: None,
             reads_attn_value_scale: false,
             rope_ntk_alpha: false,
+            rope_factors: crate::rope_factors::RopeFactors::NotCreated,
         },
         topology: TopologyFacts {
             pure_recurrent_block: None,
@@ -449,6 +452,7 @@ impl ArchFacts {
             attn_norm_2_feeds_attention: false,
             parallel_dense: None,
             conv_output_post_normed: false,
+            embedding_from_output: None,
         },
         rules: HparamRules::LEGACY,
     };
@@ -545,6 +549,7 @@ impl ArchFacts {
                 // No table: `mimo2` was the only row.
                 reads_attn_value_scale: false,
                 rope_ntk_alpha: crate::rope_ntk_alpha::rescales_rope_base_from_table(arch),
+                rope_factors: crate::rope_factors::rope_factors_from_table(arch),
             },
             topology: TopologyFacts {
                 pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(arch),
@@ -601,6 +606,9 @@ impl ArchFacts {
                 parallel_dense: None,
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
+                embedding_from_output: crate::required_tensors::embedding_from_output_from_table(
+                    arch,
+                ),
             },
             rules: HparamRules::LEGACY,
         }
