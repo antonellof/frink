@@ -935,8 +935,11 @@ impl Decoder {
         }
         // Slots llama.cpp creates and never reads (`crate::unread_tensors`):
         // ignored as upstream ignores them, and said so.
-        let mut ignored =
-            crate::unread_tensors::note_unread_layer_tensors(&file, &arch, n_physical);
+        let mut ignored = crate::unread_tensors::note_unread_layer_tensors_for(
+            &file,
+            facts.tensors.unread_layer_tensors,
+            n_physical,
+        );
         ignored.extend(crate::unread_tensors::note_unread_rope_factors(
             &file,
             raw_facts.scaling.rope_factors,

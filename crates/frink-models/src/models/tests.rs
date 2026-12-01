@@ -434,3 +434,144 @@ mod moe_load_throws {
         assert!(refusal("bailingmoe2", &dense).is_some());
     }
 }
+
+/// Every biased-LayerNorm, ungated-GELU, and xIELU table emptied into
+/// the registry in #403 step 9f, so their membership across the whole
+/// registry is pinned here.
+#[test]
+fn the_registry_step_9f_tables_are_pinned() {
+    use crate::norm::NormFunction;
+
+    let biased_ln = [
+        "bloom",
+        "codeshell",
+        "falcon",
+        "gpt2",
+        "gptneox",
+        "jais",
+        "jais2",
+        "nemotron",
+        "orion",
+        "phi2",
+        "stablelm",
+        "starcoder",
+        "starcoder2",
+    ];
+    let gelu_ungated = [
+        "bloom",
+        "codeshell",
+        "falcon",
+        "gpt2",
+        "gptneox",
+        "mpt",
+        "phi2",
+        "starcoder",
+        "starcoder2",
+    ];
+    let relu_sqr = ["arcee", "jais2", "nemotron"];
+
+    for name in registry_names() {
+        let facts = ArchFacts::of(name);
+        assert_eq!(
+            facts.tensors.norm_sites.function == NormFunction::LayerNormBias,
+            biased_ln.contains(&name),
+            "{name}: LayerNormBias"
+        );
+        assert_eq!(
+            facts.ffn.gelu_ungated,
+            gelu_ungated.contains(&name),
+            "{name}: gelu_ungated"
+        );
+        assert_eq!(
+            facts.ffn.relu_sqr,
+            relu_sqr.contains(&name),
+            "{name}: relu_sqr"
+        );
+        assert_eq!(facts.ffn.xielu, name == "apertus", "{name}: xielu");
+    }
+}
+
+/// The projection biases, unread-tensor slots, RoPE factor rules, and
+/// LM-head rules moved in #403 step 9f (`apertus`, `arcee`,
+/// `codeshell`, `jais2`, `nemotron`, `orion`, `pangu-embedded`,
+/// `starcoder2`, plus `ernie4_5` / `ernie4_5-moe`'s unread slots).
+#[test]
+fn the_step_9f_bias_and_unread_rows_are_pinned() {
+    use crate::proj_bias::Presence;
+    use crate::required_tensors::OutputHead;
+    use crate::rope_factors::{FactorTensors, RopeFactors};
+
+    let apertus = ArchFacts::of("apertus");
+    assert_eq!(apertus.tensors.attn_out_bias, Some(Presence::Optional));
+    assert_eq!(
+        apertus.tensors.unread_layer_tensors,
+        &["attn_q_norm.bias", "attn_k_norm.bias"]
+    );
+    assert_eq!(
+        apertus.tensors.output_head,
+        OutputHead::Required("apertus.cpp:24")
+    );
+    assert_eq!(
+        apertus.scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::ByScalingType, "apertus.cpp:30-36,87,99,102")
+    );
+
+    let arcee = ArchFacts::of("arcee");
+    assert_eq!(arcee.tensors.attn_out_bias, None);
+    assert_eq!(
+        arcee.scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::Freqs, "arcee.cpp:37,80,87,93")
+    );
+
+    let orion = ArchFacts::of("orion");
+    assert_eq!(orion.tensors.attn_out_bias, None);
+    assert_eq!(orion.tensors.ffn_bias, None);
+    assert_eq!(
+        orion.tensors.output_head,
+        OutputHead::Required("orion.cpp:19")
+    );
+
+    let nemotron = ArchFacts::of("nemotron");
+    assert_eq!(nemotron.tensors.attn_out_bias, Some(Presence::Optional));
+    assert_eq!(nemotron.tensors.ffn_bias, Some((Presence::Optional, false)));
+    assert_eq!(
+        nemotron.tensors.output_head,
+        OutputHead::Required("nemotron.cpp:20")
+    );
+
+    for arch in ["codeshell", "jais2", "starcoder2"] {
+        let f = ArchFacts::of(arch);
+        assert_eq!(f.tensors.attn_out_bias, Some(Presence::Required), "{arch}");
+        assert_eq!(
+            f.tensors.ffn_bias,
+            Some((Presence::Required, false)),
+            "{arch}"
+        );
+    }
+    assert_eq!(
+        ArchFacts::of("codeshell").tensors.output_head,
+        OutputHead::ReverseTied {
+            head: "codeshell.cpp:25",
+            embedding: "codeshell.cpp:15-20",
+        }
+    );
+
+    let pangu = ArchFacts::of("pangu-embedded");
+    assert_eq!(pangu.tensors.attn_out_bias, Some(Presence::Required));
+    assert_eq!(pangu.tensors.ffn_bias, None);
+    assert_eq!(
+        pangu.scaling.rope_factors,
+        RopeFactors::Unread(
+            FactorTensors::ByScalingType,
+            "pangu-embed.cpp:41-46 create, :91-100 pass nullptr"
+        )
+    );
+
+    for arch in ["ernie4_5", "ernie4_5-moe"] {
+        assert_eq!(
+            ArchFacts::of(arch).tensors.unread_layer_tensors,
+            &["attn_output.bias"],
+            "{arch}"
+        );
+    }
+}

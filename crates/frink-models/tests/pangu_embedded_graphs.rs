@@ -8,7 +8,7 @@
 //! `embedding_model::NOT_YET`, so a real file was refused as an encoder
 //! this crate does not have. `pangu-embed.cpp` is `llama.cpp`'s graph
 //! with ONE difference: a REQUIRED `attn_output.bias` (`:37`, flag 0;
-//! `proj_bias::ATTN_OUT_BIAS_CREATORS`). NEOX RoPE
+//! `models::pangu_embedded`). NEOX RoPE
 //! (llama-model.cpp:2675), `n_rot == n_embd_head` (`:59`), fused or
 //! split QKV (`:35`), SwiGLU (`:118-123`), `output` tied when absent
 //! (`:22-27`).

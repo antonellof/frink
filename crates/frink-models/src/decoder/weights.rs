@@ -97,7 +97,8 @@ pub struct AttnWeights {
     /// `blk.N.attn_output.bias`, added right after `wo` (and after
     /// `o_scale`, the order `build_attn` has). Loaded for the
     /// architectures whose graph creates the tensor
-    /// (`crate::proj_bias::ATTN_OUT_BIAS_CREATORS`), which includes
+    /// (`crate::proj_bias::attn_out_presence`, from `crate::models` or
+    /// `ATTN_OUT_BIAS_CREATORS`), which includes
     /// gpt-oss, whose bias used to live on its side table; `None`
     /// everywhere else, where a present tensor is refused as unread.
     /// The fused Metal launches refuse a layer that has one through

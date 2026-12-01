@@ -38,14 +38,9 @@
 //!
 //! # Other REQUIRED tensors
 //!
-//! * `apertus`: `apertus.cpp:49` `attn_q_norm.weight` and `:51`
-//!   `attn_k_norm.weight`, both flag `0` (`apertus_noqnorm_tiny`,
-//!   `apertus_noknorm_tiny`). The generic decoder loads the per-head
-//!   Q/K norms when present, right for the graphs that create them
-//!   `TENSOR_NOT_REQUIRED` and wrong here.
-//!
-//! These are legacy rows read through `ArchFacts`
-//! (`HparamRules::load_checks`); a `models/<arch>.rs` states its own.
+//! `apertus` (`apertus.cpp:49,51`: `attn_q_norm.weight` and
+//! `attn_k_norm.weight`, both flag `0`) states its check in
+//! `models/apertus.rs` through [`missing_required`].
 
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
@@ -151,21 +146,13 @@ pub fn load_embedding<F: TensorSource>(
 /// Rows for graphs frink refuses for another reason are here too, so
 /// the fact is right the day one is served.
 pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
-    ("apertus", OutputHead::Required("apertus.cpp:24")),
-    (
-        "codeshell",
-        OutputHead::ReverseTied {
-            head: "codeshell.cpp:25",
-            embedding: "codeshell.cpp:15-20",
-        },
-    ),
+    // `apertus`, `codeshell`, `nemotron` and `orion` state theirs in
+    // `crate::models` (#403 step 9f).
     ("flint", OutputHead::Required("flint.cpp:28")),
     ("internlm2", OutputHead::Required("internlm2.cpp:20")),
     ("maion-coder", OutputHead::Required("maion-coder.cpp:35")),
     ("minimax-m2", OutputHead::Required("minimax-m2.cpp:21")),
     ("muse-spark", OutputHead::Required("muse-spark.cpp:33")),
-    ("nemotron", OutputHead::Required("nemotron.cpp:20")),
-    ("orion", OutputHead::Required("orion.cpp:19")),
     ("xverse", OutputHead::Required("xverse.cpp:20")),
     // Refused for other reasons today.
     ("arwkv7", OutputHead::Required("arwkv7.cpp:53")),
@@ -233,22 +220,13 @@ const fn model(name: &'static str, line: &'static str) -> Required {
     }
 }
 
-const fn layer(name: &'static str, line: &'static str) -> Required {
+pub(crate) const fn layer(name: &'static str, line: &'static str) -> Required {
     Required {
         name,
         per_layer: true,
         line,
     }
 }
-
-/// The legacy rows (module doc). `output.weight` is [`OutputHead`]'s.
-pub const REQUIRED_TENSORS: &[(&str, &[Required])] = &[(
-    "apertus",
-    &[
-        layer("attn_q_norm.weight", "apertus.cpp:49"),
-        layer("attn_k_norm.weight", "apertus.cpp:51"),
-    ],
-)];
 
 /// The first REQUIRED tensor in `required` that `file` lacks, as a
 /// refusal. `None` loads.
@@ -275,19 +253,6 @@ pub fn missing_required(
         }
     }
     None
-}
-
-/// [`crate::models::HparamRules::load_checks`] for the legacy rows.
-pub fn load_checks_from_table(
-    file: &dyn TensorSource,
-    arch: &str,
-    n_layers: usize,
-) -> Option<String> {
-    let required = REQUIRED_TENSORS
-        .iter()
-        .find(|(a, _)| *a == arch)
-        .map_or(&[][..], |(_, r)| *r);
-    missing_required(file, arch, n_layers, required)
 }
 
 #[cfg(test)]

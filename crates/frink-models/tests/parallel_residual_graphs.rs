@@ -25,7 +25,7 @@
 //! Metal launches refuse on.
 //!
 //! `gptneox` also needed three things that were already seams: the
-//! biased LayerNorm (`capability::BIASED_LAYER_NORM`), the fused
+//! biased LayerNorm (`capability::uses_biased_layer_norm`), the fused
 //! `attn_qkv` with its bias (`qkv_fused`), and the REQUIRED
 //! `attn_output.bias` / `ffn_up.bias` / `ffn_down.bias`
 //! (`frink_models::proj_bias`) with the ungated GELU FFN.

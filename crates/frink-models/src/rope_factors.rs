@@ -185,16 +185,9 @@ pub const ROPE_FACTOR_TENSORS: &[&str] = crate::config::MODEL_LEVEL_TENSORS_READ
 
 /// The legacy rows: every architecture not yet in `crate::models` whose
 /// graph creates the tensors (module doc's table). Registry
-/// architectures state theirs in their own file.
+/// architectures state theirs in their own file (`apertus`, `arcee` and
+/// `pangu-embedded` moved in #403 step 9f).
 pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
-    (
-        "apertus",
-        RopeFactors::Applied(FactorTensors::ByScalingType, "apertus.cpp:30-36,87,99,102"),
-    ),
-    (
-        "arcee",
-        RopeFactors::Applied(FactorTensors::Freqs, "arcee.cpp:37,80,87,93"),
-    ),
     (
         "deci",
         RopeFactors::Applied(FactorTensors::ByScalingType, "deci.cpp:55-61,122,128,131"),
@@ -229,13 +222,6 @@ pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
     (
         "phi3",
         RopeFactors::Applied(FactorTensors::LongRopePair, "phi3.cpp:54-55,97-114"),
-    ),
-    (
-        "pangu-embedded",
-        RopeFactors::Unread(
-            FactorTensors::ByScalingType,
-            "pangu-embed.cpp:41-46 create, :91-100 pass nullptr",
-        ),
     ),
     (
         "falcon-h1",

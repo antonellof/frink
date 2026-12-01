@@ -13,13 +13,21 @@
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama, including
 //! a fixture carrying a nonzero `attn_output.bias`.
 
-use super::facts::ArchFacts;
+use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+
+pub const FACTS: ArchFacts = ArchFacts {
+    tensors: TensorFacts {
+        unread_layer_tensors: &["attn_output.bias"],
+        ..ArchFacts::DEFAULT.tensors
+    },
+    ..ArchFacts::DEFAULT
+};
 
 pub const DEF: ModelDef = ModelDef {
     names: &["ernie4_5"],
     source: "src/models/ernie4-5.cpp",
-    facts: ArchFacts::DEFAULT,
+    facts: FACTS,
     evidence: Some(
         "tests/fixture_away_graphs.rs: dense ERNIE-4.5 fixture, with and without an unread \
          attn_output.bias, against libllama's logits",
