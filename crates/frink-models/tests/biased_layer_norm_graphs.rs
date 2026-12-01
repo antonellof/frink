@@ -7,7 +7,7 @@
 //! il)` multiplies by `w` and then adds `b`. `tests/attn_bias.rs` had
 //! them all refused with the bias named. Read one by one, two of them
 //! need NOTHING ELSE of the generic decoder, and those two close here
-//! on `NormOp::LayerNormBias` (`capability::BIASED_LAYER_NORM`):
+//! on `NormOp::LayerNormBias` (`capability::uses_biased_layer_norm`):
 //!
 //! - `orion` (Orion-14B): a Llama with NEOX RoPE, no `rope.dimension_count`
 //!   and no `rope.freq_base` in the file (`conversion/orion.py:13-37`).

@@ -29,10 +29,13 @@ Shapes:
 
   * (default) split Q/K/V with biases, as the current converter writes.
   * `--fused`: one `attn_qkv.weight` / `.bias` (older exports).
+  * `--no-output`: the default shape without `output.weight`, which
+    `:21` creates REQUIRED. libllama refuses it, and so does frink
+    (#670); frink used to tie the head to the embedding instead.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_phi2_fixture.py OUT.gguf [--fused]
+        python3 scripts/make_phi2_fixture.py OUT.gguf [--fused | --no-output]
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -57,7 +60,7 @@ CTX = 64
 LN_EPS = 1e-5
 
 
-def main(out_path: str, fused: bool) -> None:
+def main(out_path: str, fused: bool, no_output: bool) -> None:
     rng = np.random.default_rng(0x9412)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -121,7 +124,9 @@ def main(out_path: str, fused: bool) -> None:
 
     w.add_tensor("output_norm.weight", norm_w(N_EMBD))
     w.add_tensor("output_norm.bias", norm_b(N_EMBD))
-    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+    head = rnd(N_VOCAB, N_EMBD)
+    if not no_output:
+        w.add_tensor("output.weight", head)
     # :22 -- REQUIRED, and drawn wide enough that dropping it moves the
     # argmax, not only the logits.
     w.add_tensor("output.bias", rnd(N_VOCAB) * 4.0)
@@ -137,5 +142,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default="phi2-fixture.gguf")
     ap.add_argument("--fused", action="store_true")
+    ap.add_argument("--no-output", action="store_true")
     args = ap.parse_args()
-    main(args.out, args.fused)
+    main(args.out, args.fused, args.no_output)

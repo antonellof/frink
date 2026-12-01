@@ -3,6 +3,7 @@
 //! - **Biased LayerNorm at every norm site** (`:17-18,24-25,30-31`,
 //!   applied at `:65-67,104-106,127-129`): weight and bias REQUIRED
 //!   ([`NormFunction::LayerNormBias`]).
+//! - **REQUIRED `output.weight`** (`:19`, flag `0`).
 //! - Everything else (`:73-138`) is plain pre-norm GQA with NEOX RoPE,
 //!   SwiGLU, and no projection biases (`:93` passes `NULL` for `wo_b`).
 //!
@@ -12,6 +13,7 @@ use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
+use crate::required_tensors::OutputHead;
 
 pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
@@ -19,6 +21,7 @@ pub const FACTS: ArchFacts = ArchFacts {
             function: NormFunction::LayerNormBias,
             ..NormSites::GENERIC
         },
+        output_head: OutputHead::Required("orion.cpp:19"),
         ..ArchFacts::DEFAULT.tensors
     },
     ..ArchFacts::DEFAULT

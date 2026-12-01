@@ -1,0 +1,260 @@
+//! Tensors a graph's `load_arch_tensors` creates REQUIRED (flag `0`)
+//! that a loader would otherwise treat as optional (#667), and how each
+//! graph creates its LM head, `output.weight` (#670).
+//!
+//! # The LM head
+//!
+//! Every graph at the pin creates `output.weight` in one of four ways,
+//! and [`OutputHead`] is the one fact each loader reads:
+//!
+//! * [`OutputHead::TiedFallback`], the common case and the default:
+//!   created `TENSOR_NOT_REQUIRED`, then `TENSOR_DUPLICATED` from
+//!   `token_embd.weight` when the file has none (`llama.cpp:41-46`).
+//! * [`OutputHead::Required`]: created with flag `0`. libllama refuses
+//!   a file without it (`check_tensor_dims: tensor 'output.weight' not
+//!   found`), so frink refuses it too instead of tying the head to the
+//!   embedding. `exaone-moe.cpp:41-45` writes a fallback after the
+//!   create, but the create throws first, so it is Required.
+//! * [`OutputHead::ReverseTied`]: `codeshell` alone. The head is
+//!   REQUIRED and the EMBEDDING falls back to it: `codeshell.cpp:15-20`
+//!   create `token_embd.weight` `TENSOR_NOT_REQUIRED` and, when it is
+//!   absent, create the embedding from `output.weight`
+//!   (`TENSOR_DUPLICATED`). That file is one libllama loads
+//!   (`codeshell_notokenembd_tiny`, a golden).
+//! * [`OutputHead::TiedOnly`]: the graph never creates `output.weight`;
+//!   the head is `token_embd.weight` DUPLICATED, always. A file carrying
+//!   one fails libllama's tensor count (`llama-model-loader.cpp:1406-1408`,
+//!   "wrong number of tensors"), so frink refuses it by name rather than
+//!   prefer a head llama.cpp never reads.
+//!
+//! The full audit, every graph at the pin with its line, is the table
+//! in `docs/MODELS.md` ("How each graph creates its LM head"). Graphs
+//! with no LM head at all (the BERT family) and the draft heads
+//! (`eagle3`, `dflash`: their own head if present, else the target's)
+//! are listed there; their own loaders handle them.
+//!
+//! Registry architectures state their row in `models/<arch>.rs`
+//! (`TensorFacts::output_head`); [`OUTPUT_HEADS`] holds the rest.
+//!
+//! # Other REQUIRED tensors
+//!
+//! `apertus` (`apertus.cpp:49,51`: `attn_q_norm.weight` and
+//! `attn_k_norm.weight`, both flag `0`) states its check in
+//! `models/apertus.rs` through [`missing_required`].
+
+use frink_core::weight_matrix::WeightMatrix;
+use frink_gguf::TensorSource;
+
+use crate::loader::{load_weight_matrix, LoadError};
+
+/// The LM head's tensor.
+pub const OUTPUT: &str = "output.weight";
+/// The embedding's tensor.
+pub const TOKEN_EMBD: &str = "token_embd.weight";
+
+/// How a graph creates `output.weight` (module doc). Each non-default
+/// variant carries the llama.cpp lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputHead {
+    /// `TENSOR_NOT_REQUIRED`, then `token_embd.weight` DUPLICATED.
+    TiedFallback,
+    /// Flag `0`: a file without it is refused.
+    Required(&'static str),
+    /// The head REQUIRED (`head`), and the embedding created from it
+    /// when the file has no `token_embd.weight` (`embedding`).
+    ReverseTied {
+        head: &'static str,
+        embedding: &'static str,
+    },
+    /// Never created: the head is `token_embd.weight`, and a file
+    /// carrying `output.weight` is refused.
+    TiedOnly(&'static str),
+}
+
+impl OutputHead {
+    /// Why libllama refuses `file` for this head rule, or `None`.
+    pub fn refusal(self, file: &dyn TensorSource, arch: &str) -> Option<String> {
+        let has_head = file.find_tensor(OUTPUT).is_some();
+        match self {
+            Self::TiedFallback => None,
+            Self::Required(line) | Self::ReverseTied { head: line, .. } => {
+                missing_required(file, arch, 0, &[model(OUTPUT, line)])
+            }
+            Self::TiedOnly(line) => has_head.then(|| {
+                format!(
+                    "{OUTPUT} is present, but `{arch}`'s lm_head is {TOKEN_EMBD} DUPLICATED \
+                     ({line}): llama.cpp never creates the tensor and its loader refuses the \
+                     file for it (llama-model-loader.cpp:1406-1408, \"wrong number of tensors\")"
+                )
+            }),
+        }
+    }
+
+    /// The lines where the embedding is created from `output.weight`
+    /// when the file has none (`codeshell.cpp:15-20`).
+    pub fn embedding_from_output(self) -> Option<&'static str> {
+        match self {
+            Self::ReverseTied { embedding, .. } => Some(embedding),
+            _ => None,
+        }
+    }
+
+    /// The tensor the head is read from in `file`, after [`Self::refusal`].
+    fn head_tensor(self, file: &dyn TensorSource, arch: &str) -> Result<&'static str, LoadError> {
+        if let Some(why) = self.refusal(file, arch) {
+            return Err(LoadError::UnsupportedFeature(arch.to_string(), why));
+        }
+        Ok(match self {
+            Self::TiedOnly(_) => TOKEN_EMBD,
+            Self::Required(_) | Self::ReverseTied { .. } => OUTPUT,
+            Self::TiedFallback if file.find_tensor(OUTPUT).is_some() => OUTPUT,
+            Self::TiedFallback => TOKEN_EMBD,
+        })
+    }
+
+    /// The tensor the embedding is read from in `file`.
+    fn embedding_tensor(self, file: &dyn TensorSource) -> &'static str {
+        match self {
+            Self::ReverseTied { .. } if file.find_tensor(TOKEN_EMBD).is_none() => OUTPUT,
+            _ => TOKEN_EMBD,
+        }
+    }
+}
+
+/// The LM head every loader builds, as `arch`'s graph creates it: the
+/// refusal first, then the one tensor the rule names. A present
+/// `output.weight` that fails to load is that error, never a silent
+/// fall back to the embedding.
+pub fn load_output_head<F: TensorSource>(
+    file: &F,
+    arch: &str,
+    rule: OutputHead,
+) -> Result<WeightMatrix, LoadError> {
+    load_weight_matrix(file, rule.head_tensor(file, arch)?)
+}
+
+/// The embedding table, as `arch`'s graph creates it.
+pub fn load_embedding<F: TensorSource>(
+    file: &F,
+    rule: OutputHead,
+) -> Result<WeightMatrix, LoadError> {
+    load_weight_matrix(file, rule.embedding_tensor(file))
+}
+
+/// The legacy rows (module doc): every architecture outside
+/// `crate::models` whose head is not [`OutputHead::TiedFallback`].
+/// Rows for graphs frink refuses for another reason are here too, so
+/// the fact is right the day one is served.
+pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
+    // `apertus`, `codeshell`, `nemotron` and `orion` state theirs in
+    // `crate::models` (#403 step 9f).
+    ("flint", OutputHead::Required("flint.cpp:28")),
+    ("internlm2", OutputHead::Required("internlm2.cpp:20")),
+    ("maion-coder", OutputHead::Required("maion-coder.cpp:35")),
+    ("minimax-m2", OutputHead::Required("minimax-m2.cpp:21")),
+    ("muse-spark", OutputHead::Required("muse-spark.cpp:33")),
+    ("xverse", OutputHead::Required("xverse.cpp:20")),
+    // Refused for other reasons today.
+    ("arwkv7", OutputHead::Required("arwkv7.cpp:53")),
+    ("deepseek4", OutputHead::Required("deepseek4.cpp:95")),
+    ("deepseek41", OutputHead::Required("deepseek41.cpp:147")),
+    (
+        "gemma-embedding2",
+        OutputHead::Required("gemma-embedding2.cpp:41"),
+    ),
+    ("glm5-next", OutputHead::Required("glm5-next.cpp:74")),
+    ("hy_v4", OutputHead::Required("hy-v4.cpp:87")),
+    ("kimi-k3", OutputHead::Required("kimi-k3.cpp:61")),
+    ("kimi-linear", OutputHead::Required("kimi-linear.cpp:41")),
+    ("llada-moe", OutputHead::Required("llada-moe.cpp:23")),
+    ("minimax-m3", OutputHead::Required("minimax-m3.cpp:50")),
+    ("rwkv6", OutputHead::Required("rwkv6.cpp:38")),
+    ("rwkv6qwen2", OutputHead::Required("rwkv6qwen2.cpp:33")),
+    ("rwkv7", OutputHead::Required("rwkv7.cpp:58")),
+    (
+        "wavtokenizer-dec",
+        OutputHead::Required("wavtokenizer-dec.cpp:110"),
+    ),
+    // `bitnet.cpp` creates no `output` at all and multiplies by
+    // `tok_embd` (`:15,164`).
+    ("bitnet", OutputHead::TiedOnly("bitnet.cpp:15,164")),
+    ("gemma", OutputHead::TiedOnly("gemma.cpp:20")),
+    (
+        "gemma4-assistant",
+        OutputHead::TiedOnly("gemma4-assistant.cpp:35"),
+    ),
+    ("openelm", OutputHead::TiedOnly("openelm.cpp:23")),
+    // `:24` is the create, commented out; `:25` duplicates.
+    ("plm", OutputHead::TiedOnly("plm.cpp:24-25")),
+    ("pockettts", OutputHead::TiedOnly("pockettts.cpp:24")),
+];
+
+/// The legacy table's answer for `arch` (`ArchFacts::from_tables`).
+pub fn output_head_from_table(arch: &str) -> OutputHead {
+    OUTPUT_HEADS
+        .iter()
+        .find(|(a, _)| *a == arch)
+        .map_or(OutputHead::TiedFallback, |(_, r)| *r)
+}
+
+/// How `arch`'s graph creates its head, as the loaders read it.
+pub fn output_head(arch: &str) -> OutputHead {
+    crate::models::ArchFacts::of(arch).tensors.output_head
+}
+
+/// A REQUIRED tensor: `blk.{il}.` + the suffix on every trunk layer when
+/// `per_layer`, else the model-level name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Required {
+    pub name: &'static str,
+    pub per_layer: bool,
+    /// The llama.cpp line that creates it with flag `0`.
+    pub line: &'static str,
+}
+
+const fn model(name: &'static str, line: &'static str) -> Required {
+    Required {
+        name,
+        per_layer: false,
+        line,
+    }
+}
+
+pub(crate) const fn layer(name: &'static str, line: &'static str) -> Required {
+    Required {
+        name,
+        per_layer: true,
+        line,
+    }
+}
+
+/// The first REQUIRED tensor in `required` that `file` lacks, as a
+/// refusal. `None` loads.
+pub fn missing_required(
+    file: &dyn TensorSource,
+    arch: &str,
+    n_layers: usize,
+    required: &[Required],
+) -> Option<String> {
+    for r in required {
+        let missing = if r.per_layer {
+            (0..n_layers)
+                .map(|il| format!("blk.{il}.{}", r.name))
+                .find(|n| file.find_tensor(n).is_none())
+        } else {
+            Some(r.name.to_string()).filter(|n| file.find_tensor(n).is_none())
+        };
+        if let Some(name) = missing {
+            return Some(format!(
+                "{name} is absent; {} creates it REQUIRED for `{arch}`, so libllama refuses \
+                 the file rather than run without it",
+                r.line
+            ));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "required_tensors_tests.rs"]
+mod tests;

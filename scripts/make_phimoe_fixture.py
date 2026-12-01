@@ -40,10 +40,15 @@ Shapes:
     attn factor is `sqrt(1 + ln 2 / ln 32) = 1.0955`), a window of 8
     the graph ignores.
   * `--no-longrope`: no factor tensors, no attn factor, context = orig.
+  * `--rope-freqs`: the default file plus a `rope_freqs.weight`.
+    `:43-44` create the LongRoPE pair and nothing else, so libllama
+    refuses the file (wrong number of tensors); frink, which let
+    `rope_freqs` outrank the pair as `get_rope_factors` does, refuses it
+    by name (#669).
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_phimoe_fixture.py OUT.gguf [--no-longrope]
+        python3 scripts/make_phimoe_fixture.py OUT.gguf [--no-longrope] [--rope-freqs]
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -74,7 +79,7 @@ ROPE_BASE = 10_000.0
 WINDOW = 8
 
 
-def main(out_path: str, no_longrope: bool) -> None:
+def main(out_path: str, no_longrope: bool, rope_freqs: bool = False) -> None:
     rng = np.random.default_rng(0x9E0E)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -158,6 +163,9 @@ def main(out_path: str, no_longrope: bool) -> None:
     w.add_tensor("output_norm.bias", norm_b(N_EMBD))
     w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
     w.add_tensor("output.bias", rnd(N_VOCAB) * 4.0)
+    if rope_freqs:
+        # A constant, not a draw: every other weight is the default file's.
+        w.add_tensor("rope_freqs.weight", np.full(HEAD_DIM // 2, 4.0, dtype=np.float32))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -170,5 +178,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default="phimoe-fixture.gguf")
     ap.add_argument("--no-longrope", action="store_true")
+    ap.add_argument("--rope-freqs", action="store_true")
     args = ap.parse_args()
-    main(args.out, args.no_longrope)
+    main(args.out, args.no_longrope, args.rope_freqs)

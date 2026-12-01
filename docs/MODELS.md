@@ -22,20 +22,20 @@ can do is [`FEATURES.md`](FEATURES.md).
 | OLMo (`olmo`), OLMo-2 / Olmo-3 (`olmo2`), OLMoE (`olmoe`), SmolLM3 (`smollm3`) | |
 | ChatGLM (`chatglm`), GLM-4-0414 / Z1 / OCR (`glm4`), GLM-4.5 / 4.5-Air / 4.6 (`glm4moe`) | A vision tower's `rope.dimension_sections` is refused by name on `glm4`, served on `glm4moe` |
 | DeepSeek-V2 / V3, Mistral-Large-3, PLM (`deepseek2`, `mistral4`, `plm`) | MLA engine, both tensor forms, YaRN as real exports declare it. Any other scaling type is refused by name. MoE routing is llama.cpp's `build_moe_ffn`: `exp_probs_b` on the gated scores, group-limited selection when the file declares `expert_group_count` (DeepSeek-V3 / R1: 8 groups, 4 kept), and renormalisation only when `expert_weights_norm` is true (absent is false, as on a DeepSeek-V2 export) |
-| Baichuan 7B and 13B (`baichuan`), InternLM2 (`internlm2`), XVERSE (`xverse`), Orion-14B (`orion`), MiniCPM (`minicpm`), Hunyuan dense (`hunyuan-dense`), ERNIE-4.5 (`ernie4_5`), Seed-OSS (`seed_oss`), EXAONE-3 (`exaone`), openPangu-Embedded (`pangu-embedded`) | openPangu-Embedded is a decoder, not an embedding model. Baichuan-13B runs on ALiBi, picked by its 40-layer depth. An ERNIE-4.5 `attn_output.bias` is loaded and not added, as llama.cpp does |
+| Baichuan 7B and 13B (`baichuan`), InternLM2 (`internlm2`), XVERSE (`xverse`), Orion-14B (`orion`), MiniCPM (`minicpm`), Hunyuan dense (`hunyuan-dense`), ERNIE-4.5 (`ernie4_5`), Seed-OSS (`seed_oss`), EXAONE-3 (`exaone`), openPangu-Embedded (`pangu-embedded`) | openPangu-Embedded is a decoder, not an embedding model; its `rope_freqs.weight` is loaded and not applied, as llama.cpp does. Baichuan-13B runs on ALiBi, picked by its 40-layer depth. An ERNIE-4.5 `attn_output.bias` is loaded and not added, as llama.cpp does |
 | DeepSeek-V1 (`deepseek`), dots.llm1 (`dots1`), Ling (`bailingmoe`, `bailingmoe2`), Hunyuan-MoE (`hunyuan-moe`), ERNIE-4.5-MoE (`ernie4_5-moe`), DBRX (`dbrx`), Arctic (`arctic`), Grok-1 / Grok-2 (`grok`) | An ERNIE-4.5-MoE file whose experts interleave with dense layers is refused by name, as llama.cpp's own loader cannot load one; its `attn_output.bias` is loaded and not added, as llama.cpp does. A Ling or DeepSeek-V1 file without `expert_shared_count`, a Ling-2.0 one without `expert_gating_func`, or one routing to zero experts is refused by name, as llama.cpp refuses it |
 | AFMoE (`afmoe`), Laguna (`laguna`), SmallThinker (`smallthinker`), MiMo-V2 (`mimo2`), Step-3.5 (`step35`), MiniMax-M2 (`minimax-m2`), MiniMax-Text-01 (`minimax-01`) | |
 | Command-R, Aya-23 (`command-r`), Command-R7B / Command-A (`cohere2`), Cohere2 MoE (`cohere2moe`) | Command-R+ (64 layers) is refused: it needs a per-head QK LayerNorm |
 | EXAONE-4 (`exaone4`), EXAONE-MoE (`exaone-moe`) | |
 | Granite 3 (`granite`, `granitemoe`, `granite-moe`), Granite 4.1 (`granite_swa`), Granite 4.0 hybrid (`granitehybrid`, `granite-hybrid`) | Granite 4.0 hybrid is recurrent: no prefix-cache reuse; speculates on the private loop only |
 | Nemotron-4 (`nemotron`), Nemotron-H and Nemotron-3 Nano dense (`nemotron_h`), Nemotron-3 Nano 30B-A3B (`nemotron_h_moe`) | The hybrids are recurrent. Nemotron-3 Super's `moe_latent_size` is refused by name, and so is the `domyn-small` pre-tokenizer |
-| Jamba (`jamba`), Mamba and FalconMamba (`mamba`), Mamba-2 (`mamba2`), Falcon-H1 (`falcon-h1`), PLaMo-2 (`plamo2`) | Recurrent |
+| Jamba (`jamba`), Mamba and FalconMamba (`mamba`), Mamba-2 (`mamba2`), Falcon-H1 (`falcon-h1`), PLaMo-2 (`plamo2`) | Recurrent. A Falcon-H1 `rope_freqs.weight` is loaded and not applied, as llama.cpp does |
 | PLaMo (`plamo`), PLaMo-3 (`plamo3`) | |
 | LFM2 (`lfm2`), LFM2-MoE (`lfm2moe`) | A file declaring `attention.sliding_window` is refused by name, and so is an LFM2-d1 decision head (`decision.block_count`) |
 | gpt-oss (`gpt-oss`) | Runs in CUDA's resident stack and in Metal's MoE decode stack and prefill stack, with its sinks, biases, sliding window and clamped SwiGLU on the device (#627) |
-| GPT-2 (`gpt2`), GPT-NeoX / Pythia (`gptneox`), StarCoder (`starcoder`), StarCoder2 (`starcoder2`), CodeShell (`codeshell`), Jais-2 (`jais2`), Falcon (`falcon`), StableLM (`stablelm`) | StableLM-2-12B is refused: it needs a per-head QK LayerNorm |
+| GPT-2 (`gpt2`), GPT-NeoX / Pythia (`gptneox`), StarCoder (`starcoder`), StarCoder2 (`starcoder2`), CodeShell (`codeshell`), Jais-2 (`jais2`), Falcon (`falcon`), StableLM (`stablelm`) | StableLM-2-12B is refused: it needs a per-head QK LayerNorm. A CodeShell file without `output.weight` is refused by name; one without `token_embd.weight` embeds through `output.weight`, as llama.cpp does |
 | BLOOM (`bloom`), MPT (`mpt`), Refact (`refact`), Jais (`jais`) | ALiBi in place of RoPE |
-| BitNet (`bitnet`), Apertus (`apertus`), Mellum (`mellum`), Nanbeige (`nanbeige`), Talkie (`talkie`), Arcee (`arcee`), Deci (`deci`), OpenELM (`openelm`), Maincoder (`maincoder`) | |
+| BitNet (`bitnet`), Apertus (`apertus`), Mellum (`mellum`), Nanbeige (`nanbeige`), Talkie (`talkie`), Arcee (`arcee`), Deci (`deci`), OpenELM (`openelm`), Maincoder (`maincoder`) | An Apertus file without `output.weight`, `attn_q_norm.weight` or `attn_k_norm.weight` is refused by name, as llama.cpp refuses it |
 | Spark-2.5 (`spark2_5`), Maple-20B (`maple`), `muse-glimmer`, DFM Mimir (`hrm_text`) | |
 | LFM3 (`lfm3`), Kolibri-1 (`kolibri1`) | Kolibri-1's router ranks `logits + exp_probs_b` before the sigmoid (`kolibri1.cpp:138`); under Metal its biased routing runs on the host |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
@@ -109,6 +109,146 @@ instead. The message names the reason, which is one of these seven.
    `llama-model.cpp` line that aborts on it. Frink used to default a
    missing used count (to 2, to 6 in the MLA engine, to 8 in GLM-5.2)
    and route the file to a width nobody declared.
+
+## RoPE factor tensors
+
+`rope_freqs.weight` (Llama 3's per-band divisors) and LongRoPE's
+`rope_factors_long.weight` / `rope_factors_short.weight` are read only
+where llama.cpp's graph reads them (#667). Each graph's own tensor
+loader decides whether the tensors exist, and its graph decides whether
+`ggml_rope_ext` receives them, so there are three answers, one per
+architecture (`frink_models::rope_factors`):
+
+| llama.cpp at the pin | Architectures | Frink |
+|---|---|---|
+| creates them and passes them to `ggml_rope_ext` | `apertus`, `arcee`, `deci`, `exaone`, `exaone4`, `exaone-moe`, `granite`, `granitemoe`, `granite_swa`, `granitehybrid`, `llama`, `llama4`, `lfm3` (full layers), `minicpm`, `mistral3`, `nanbeige`, `phi3`, `phimoe`, `step35` (full layers) | applies them |
+| creates them and passes `nullptr` | `pangu-embedded`, `falcon-h1`, `refact` (ALiBi, no RoPE at all) | checks their shape, loads them, does not apply them |
+| never creates them | every other architecture, including the eight graphs that call `get_rope_factors` with nothing for it to return (`bailingmoe`, `cohere2`, `cohere2moe`, `deepseek`, `granite-switch`, `hunyuan-moe`, `hunyuan-vl`, `hy-v3`) | refuses a file carrying one by name; libllama fails its tensor count on it |
+
+Frink used to read the tensors for every architecture and rotate by
+them, so a `pangu-embedded` or `falcon-h1` file carrying them was
+rotated differently from libllama, and a file of any other architecture
+carrying them ran where libllama refuses it. Real checkpoints of the
+third row cannot carry them, so no file libllama loads changes answer.
+Fixtures with nonzero factors hold each row to libllama:
+`pangu_embedded_rope_tiny` and `falcon_h1_rope_tiny` (byte-identical
+logits to the files without them) and `cohere2_rope_tiny` (refused by
+both).
+
+The graphs of the first two rows do not create all three tensors
+either (#669). Each creates one kind, and a file carrying the other
+fails libllama's tensor count the same way, so Frink refuses it by name:
+
+| Created | Architectures |
+|---|---|
+| the LongRoPE pair when `rope.scaling.type` is exactly `longrope`, else `rope_freqs` (an absent key reads as `linear`) | `apertus`, `deci`, `granite`, `granitemoe`, `granite_swa`, `llama`, `minicpm`, `mistral3`, `step35`, `pangu-embedded`, `refact` |
+| `rope_freqs` only, whatever the key says | `arcee`, `exaone`, `exaone4`, `exaone-moe`, `granitehybrid`, `llama4`, `lfm3`, `nanbeige`, `falcon-h1` |
+| the LongRoPE pair only | `phi3`, `phimoe` |
+
+Frink read whichever the file carried, `rope_freqs` first, so a
+`phimoe` file with a stray `rope_freqs` was rotated by it where libllama
+refuses the file. One both-fail fixture per branch:
+`mistral3_longrope_pair_tiny` (pair, no key), `mistral3_longrope_freqs_tiny`
+(`rope_freqs` under `longrope`), `exaone_longrope_pair_tiny` and
+`phimoe_rope_freqs_tiny`. Not modelled: `lfm3` creates `rope_freqs` on
+full-attention layers only, so a file with no full-attention layer
+creates none; no such checkpoint exists, and Frink would apply the
+factors on none of its layers.
+
+## How each graph creates its LM head
+
+llama.cpp's tensor loader creates `output.weight` in one of four ways,
+per graph, and every Frink loader (the shared decoder, the MLA, GLM-5.2
+and Gemma-4 engines) reads the same per-architecture fact
+(`frink_models::required_tensors::OutputHead`, #670):
+
+* **tied fallback**: `TENSOR_NOT_REQUIRED`, then `token_embd`
+  duplicated when the file has none. The common case.
+* **REQUIRED**: flag `0`. libllama refuses a file without it
+  (`check_tensor_dims: tensor 'output.weight' not found`).
+* **reverse tied**: `codeshell` alone. The head is REQUIRED and the
+  embedding falls back to it.
+* **tied only**: the graph never creates `output.weight`. A file
+  carrying one fails libllama's tensor count
+  (`llama-model-loader.cpp:1406-1408`, "wrong number of tensors").
+
+Frink used to fall back to the embedding for every graph, so a file
+without the head of a REQUIRED graph ran with an LM head nobody
+declared, and a file carrying a head a tied-only graph never reads ran
+with that head instead of the embedding. Both are refused by name now,
+as libllama refuses them. Every checkpoint libllama loads answers as
+before. Fixtures refused by both: `apertus_nooutput_tiny`,
+`codeshell_nooutput_tiny` and `phi2_nooutput_tiny` (REQUIRED),
+`command_r_decoy_output_tiny` and `plm_decoy_output_tiny` (tied only).
+A test (`required_tensors_tests.rs`) holds the table below to the code,
+row for row, and fails on a catalog name without a row.
+
+<!-- output-head-audit:start -->
+| Graph | Head | llama.cpp at the pin | Frink |
+|---|---|---|---|
+| `apertus` | REQUIRED | `apertus.cpp:24`, flag `0` | refuses a file without it, by name |
+| `baichuan` | REQUIRED | `baichuan.cpp:23`, flag `0` | refuses a file without it, by name |
+| `bailingmoe` | REQUIRED | `bailingmoe.cpp:28`, flag `0` | refuses a file without it, by name |
+| `bailingmoe2` | REQUIRED | `bailingmoe2.cpp:30`, flag `0` | refuses a file without it, by name |
+| `dbrx` | REQUIRED | `dbrx.cpp:24`, flag `0` | refuses a file without it, by name |
+| `dots1` | REQUIRED | `dots1.cpp:27`, flag `0` | refuses a file without it, by name |
+| `exaone-moe` | REQUIRED | `exaone-moe.cpp:41`, flag `0` (the fallback at `:43-45` is dead: the create throws first) | refuses a file without it, by name |
+| `flint` | REQUIRED | `flint.cpp:28`, flag `0` | refuses a file without it, by name |
+| `gpt-oss` | REQUIRED | `openai-moe.cpp:31`, flag `0` | refuses a file without it, by name |
+| `gptneox` | REQUIRED | `gptneox.cpp:58`, flag `0` | refuses a file without it, by name |
+| `internlm2` | REQUIRED | `internlm2.cpp:20`, flag `0` | refuses a file without it, by name |
+| `jais` | REQUIRED | `jais.cpp:23`, flag `0` | refuses a file without it, by name |
+| `kolibri1` | REQUIRED | `kolibri1.cpp:36`, flag `0` | refuses a file without it, by name |
+| `maion-coder` | REQUIRED | `maion-coder.cpp:35`, flag `0` | refuses a file without it, by name |
+| `maple` | REQUIRED | `maple.cpp:33`, flag `0` | refuses a file without it, by name |
+| `mellum` | REQUIRED | `mellum.cpp:43`, flag `0` | refuses a file without it, by name |
+| `mimo2` | REQUIRED | `mimo2.cpp:36`, flag `0` | refuses a file without it, by name |
+| `minimax-m2` | REQUIRED | `minimax-m2.cpp:21`, flag `0` | refuses a file without it, by name |
+| `muse-glimmer` | REQUIRED | `muse-glimmer.cpp:26`, flag `0` | refuses a file without it, by name |
+| `muse-spark` | REQUIRED | `muse-spark.cpp:33`, flag `0` | refuses a file without it, by name |
+| `nemotron` | REQUIRED | `nemotron.cpp:20`, flag `0` | refuses a file without it, by name |
+| `olmo2` | REQUIRED | `olmo2.cpp:36`, flag `0` | refuses a file without it, by name |
+| `olmoe` | REQUIRED | `olmoe.cpp:19`, flag `0` | refuses a file without it, by name |
+| `orion` | REQUIRED | `orion.cpp:19`, flag `0` | refuses a file without it, by name |
+| `phi2` | REQUIRED | `phi2.cpp:21`, flag `0` | refuses a file without it, by name |
+| `phimoe` | REQUIRED | `phimoe.cpp:22`, flag `0` | refuses a file without it, by name |
+| `plamo` | REQUIRED | `plamo.cpp:19`, flag `0` | refuses a file without it, by name |
+| `qwen` | REQUIRED | `qwen.cpp:20`, flag `0` | refuses a file without it, by name |
+| `qwen2moe` | REQUIRED | `qwen2moe.cpp:23`, flag `0` | refuses a file without it, by name |
+| `stablelm` | REQUIRED | `stablelm.cpp:22`, flag `0` | refuses a file without it, by name |
+| `step35` | REQUIRED | `step35.cpp:48`, flag `0` (`trunk_flags`: `0` for any file with a trunk) | refuses a file without it, by name |
+| `talkie` | REQUIRED | `talkie.cpp:17`, flag `0` | refuses a file without it, by name |
+| `xverse` | REQUIRED | `xverse.cpp:20`, flag `0` | refuses a file without it, by name |
+| `arwkv7` | REQUIRED | `arwkv7.cpp:53`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `deepseek4` | REQUIRED | `deepseek4.cpp:95`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `deepseek41` | REQUIRED | `deepseek41.cpp:147`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `gemma-embedding2` | REQUIRED | `gemma-embedding2.cpp:41`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `glm5-next` | REQUIRED | `glm5-next.cpp:74`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `hy_v4` | REQUIRED | `hy-v4.cpp:87`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `kimi-k3` | REQUIRED | `kimi-k3.cpp:61`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `kimi-linear` | REQUIRED | `kimi-linear.cpp:41`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `llada-moe` | REQUIRED | `llada-moe.cpp:23`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `minimax-m3` | REQUIRED | `minimax-m3.cpp:50`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `rwkv6` | REQUIRED | `rwkv6.cpp:38`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `rwkv6qwen2` | REQUIRED | `rwkv6qwen2.cpp:33`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `rwkv7` | REQUIRED | `rwkv7.cpp:58`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `wavtokenizer-dec` | REQUIRED | `wavtokenizer-dec.cpp:110`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `codeshell` | reverse tied | `codeshell.cpp:25` REQUIRED; `codeshell.cpp:15-20` create the embedding from it when `token_embd.weight` is absent | refuses a file without `output.weight`; embeds through it when the file has no `token_embd.weight` |
+| `bitnet` | tied only | `bitnet.cpp:15,164`: never creates `output`; the graph multiplies by `tok_embd` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `cohere2` | tied only | `cohere2.cpp:29`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `command-r` | tied only | `command-r.cpp:21`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `gemma` | tied only | `gemma.cpp:20`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `gemma2` | tied only | `gemma2.cpp:37`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `gemma4-assistant` | tied only | `gemma4-assistant.cpp:35`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `openelm` | tied only | `openelm.cpp:23`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `plm` | tied only | `plm.cpp:24-25`: the create is commented out (`:24`); the head is `token_embd` `TENSOR_DUPLICATED` (`:25`) | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
+| `pockettts` | tied only | `pockettts.cpp:24`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | refused for another reason; the row is stated for the day it runs |
+| `afmoe`, `arcee`, `arctic`, `bailingmoe3`, `beam`, `bloom`, `chameleon`, `chatglm`, `clef`, `cogvlm`, `cohere2moe`, `deci`, `deepseek`, `deepseek2`, `deepseek2-ocr`, `deepseek32`, `dots3note`, `dream`, `ernie4_5`, `ernie4_5-moe`, `exaone`, `exaone4`, `falcon`, `falcon-h1`, `ferroxtest`, `ferroxtestmixed`, `ferroxtestmoe`, `gemma-embedding`, `gemma3`, `gemma3n`, `gemma4`, `glm-dsa`, `glm4`, `glm4moe`, `gpt2`, `granite`, `granite-hybrid`, `granite-moe`, `granite_swa`, `granitehybrid`, `granitemoe`, `graniteswitch`, `grok`, `grovemoe`, `hrm_text`, `hunyuan-dense`, `hunyuan-moe`, `hunyuan_vl`, `hy_v3`, `jais2`, `jamba`, `k2-horizon`, `laguna`, `lfm2`, `lfm2moe`, `lfm3`, `llada`, `llama`, `llama-embed`, `llama4`, `maincoder`, `mamba`, `mamba2`, `minicpm`, `minicpm3`, `minimax-01`, `mistral3`, `mistral4`, `mpt`, `nanbeige`, `nemotron_h`, `nemotron_h_moe`, `olmo`, `paddleocr`, `pangu-embedded`, `phi3`, `phi4`, `plamo2`, `plamo3`, `qwen2`, `qwen2vl`, `qwen3`, `qwen35`, `qwen35moe`, `qwen3moe`, `qwen3next`, `qwen3tts`, `qwen3vl`, `qwen3vlmoe`, `qwen4exp`, `refact`, `rnd1`, `seed_oss`, `sensenova_u1`, `smallthinker`, `smollm3`, `spark2_5`, `starcoder`, `starcoder2`, `t5`, `t5encoder`, `vllm-decision2` | tied fallback | each graph's own `load_arch_tensors`: `TENSOR_NOT_REQUIRED`, then `token_embd` `TENSOR_DUPLICATED` when absent (`clef`, `vllm-decision2`, `llama-embed`, `mistral4`, `ernie4_5-moe`, `paddleocr`, `hunyuan-dense`, `nemotron_h_moe` and `qwen3tts` through the graph they inherit; the frink aliases and test graphs as their target) | reads `output.weight` when present, else the embedding |
+| `bert`, `eurobert`, `jina-bert-v2`, `jina-bert-v3`, `modern-bert`, `neo-bert`, `nomic-bert`, `nomic-bert-moe` | no head | encoders: no `output` at all | an encoder, not a language model: no head is built or read |
+| `eagle3` | draft head | `eagle3.cpp:67`: `TENSOR_NOT_REQUIRED` with no tied fallback; a draft without its own head uses its target's | refused |
+| `dflash` | draft head | `dflash.cpp:251-253`: `TENSOR_NOT_REQUIRED` with no tied fallback; a draft without its own head uses its target's | the DFlash draft loader reads its own head when present, else its target's |
+| `mistral`, `mixtral`, `yi`, `yi-vl`, `clip`, `gptj`, `(unknown)` | no graph | `gptj` and `(unknown)` have no graph at the pin, `clip.cpp:12` aborts, `mistral`, `mixtral`, `yi` and `yi-vl` are frink names | refused |
+<!-- output-head-audit:end -->
 
 ## The unaudited architectures
 

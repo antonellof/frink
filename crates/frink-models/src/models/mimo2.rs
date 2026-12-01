@@ -41,6 +41,11 @@ pub const FACTS: ArchFacts = ArchFacts {
         split_kv_head_dims: true,
         ..ArchFacts::DEFAULT.topology
     },
+    tensors: super::facts::TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("mimo2.cpp:36"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

@@ -6,7 +6,7 @@
 //!
 //! Evidence: `tests/alibi_graphs.rs`, against libllama.
 
-use super::facts::{ArchFacts, HparamRules, TopologyFacts};
+use super::facts::{ArchFacts, HparamRules, ScalingFacts, TopologyFacts};
 use super::ModelDef;
 use crate::alibi::MaxAlibiBias;
 use crate::rope_layers::RopeLayers;
@@ -26,6 +26,13 @@ pub const FACTS: ArchFacts = ArchFacts {
     rules: HparamRules {
         rope_layers,
         ..HparamRules::LEGACY
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Unread(
+            crate::rope_factors::FactorTensors::ByScalingType,
+            "refact.cpp:42-48 create; the graph has no RoPE (ALiBi)",
+        ),
+        ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
 };

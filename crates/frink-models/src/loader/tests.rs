@@ -131,6 +131,26 @@ fn open_metadata_gguf(tag: &str, kvs: &[(&str, Kv)]) -> frink_gguf::GgufFile {
     file
 }
 
+/// [`open_metadata_gguf`] plus one `output.weight` (`[1]`, f32): the
+/// head a graph that creates it REQUIRED refuses a file without
+/// (`crate::required_tensors::OutputHead`, #670), for the header tests
+/// of those graphs.
+fn open_metadata_gguf_with_head(tag: &str, kvs: &[(&str, Kv)]) -> frink_gguf::GgufFile {
+    let mut buf = build_metadata_gguf(kvs);
+    buf[8..16].copy_from_slice(&1u64.to_le_bytes()); // tensor_count
+    write_string(&mut buf, "output.weight");
+    buf.write_u32::<LittleEndian>(1).unwrap(); // n_dims
+    buf.write_u64::<LittleEndian>(1).unwrap(); // ne[0]
+    buf.write_u32::<LittleEndian>(0).unwrap(); // GGML_TYPE_F32
+    buf.write_u64::<LittleEndian>(0).unwrap(); // offset
+    buf.resize(buf.len().div_ceil(32) * 32 + 4, 0);
+    let tmp = std::env::temp_dir().join(format!("frink_test_meta_head_{tag}.gguf"));
+    std::fs::write(&tmp, buf).unwrap();
+    let file = frink_gguf::GgufFile::open(&tmp).expect("header-plus-head file must parse");
+    std::fs::remove_file(&tmp).ok();
+    file
+}
+
 /// A minimal `llama` hparam set (64-wide single head, base 10000)
 /// plus whatever RoPE-scaling keys a test wants to add.
 fn llama_config_with(tag: &str, extra: &[(&str, Kv)]) -> ModelConfig {

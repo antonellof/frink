@@ -67,11 +67,17 @@ never read; the test measures that libllama's logits do not move and
 pins that frink leaves them deliberately unread rather than applying
 or refusing them.
 
+`--no-output`, `--no-q-norm` and `--no-k-norm` each leave out one
+tensor `apertus.cpp` creates REQUIRED (flag 0): `output.weight` (`:24`),
+`attn_q_norm.weight` (`:49`) and `attn_k_norm.weight` (`:51`). Refusal
+evidence (#667): libllama fails on the missing tensor, and frink used
+to tie the lm head to the embedding and skip the norm.
+
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_apertus_fixture.py OUT.gguf [--scalar | --qk-norm-bias]
+        python3 scripts/make_apertus_fixture.py OUT.gguf [--scalar | --qk-norm-bias | --no-output | --no-q-norm | --no-k-norm]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -173,8 +179,12 @@ def main(out_path: str, variant: str) -> None:
         w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD))
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, n_embd_q))
         # QK-norm weights centred away from 1 so the norm is visible.
-        w.add_tensor(p + "attn_q_norm.weight", (1.5 + rnd(HEAD_DIM)).astype(np.float32))
-        w.add_tensor(p + "attn_k_norm.weight", (1.5 + rnd(HEAD_DIM)).astype(np.float32))
+        q_norm = (1.5 + rnd(HEAD_DIM)).astype(np.float32)
+        k_norm = (1.5 + rnd(HEAD_DIM)).astype(np.float32)
+        if variant != "--no-q-norm":
+            w.add_tensor(p + "attn_q_norm.weight", q_norm)
+        if variant != "--no-k-norm":
+            w.add_tensor(p + "attn_k_norm.weight", k_norm)
         if variant == "--qk-norm-bias":
             # Created at apertus.cpp:50,52 and never passed to build_norm.
             w.add_tensor(p + "attn_q_norm.bias", bias_rng.standard_normal(HEAD_DIM).astype(np.float32))
@@ -186,7 +196,9 @@ def main(out_path: str, variant: str) -> None:
         w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
 
     w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
-    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+    head = rnd(N_VOCAB, N_EMBD)
+    if variant != "--no-output":
+        w.add_tensor("output.weight", head)
 
     w.write_header_to_file()
     w.write_kv_data_to_file()

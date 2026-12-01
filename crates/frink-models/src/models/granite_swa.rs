@@ -27,6 +27,10 @@ pub const FACTS: ArchFacts = ArchFacts {
     },
     scaling: ScalingFacts {
         multipliers: MultiplierSupport::GRANITE,
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::ByScalingType,
+            "granite-swa.cpp:86-92,213-221",
+        ),
         ..ArchFacts::DEFAULT.scaling
     },
     topology: TopologyFacts {

@@ -19,36 +19,18 @@
 
 use frink_gguf::ShardedGguf;
 
-/// Per-architecture: the per-layer tensor suffixes (after `blk.N.`)
-/// that llama.cpp creates and never reads, with the evidence.
-///
-/// * `apertus`: `apertus.cpp:50,52` create `attn_q_norm.bias` and
-///   `attn_k_norm.bias` (`TENSOR_NOT_REQUIRED`); `:93,96` call
-///   `build_norm(Qcur, attn_q_norm, NULL, LLM_NORM_RMS, il)` -- the
-///   bias argument is the literal `NULL`, so the tensors are loaded
-///   and never enter the graph. `conversion/llama.py:424-457` never
-///   writes them (the checkpoint's QK-norms are RMSNorm, which has no
-///   bias), so only a hand-written file can carry them.
-///   `tests/fixtures/apertus_qknorm_bias_tiny.gguf` does, and
-///   libllama's logits for it are byte-identical to the base file's
-///   (`tests/per_layer_activation_graphs.rs`).
+/// Legacy per-architecture table of per-layer tensor suffixes (after
+/// `blk.N.`) that llama.cpp creates and never reads, for architectures
+/// not yet in `crate::models`.
 ///
 /// * `falcon-h1`: `falcon-h1.cpp:76` creates `attn_output.bias`
 ///   (`TENSOR_NOT_REQUIRED`) and `:154` passes `NULL` as `wo_b` into
 ///   `build_attn`, so a file that carries it is loaded and never adds
 ///   it. `conversion/falcon_h1.py` writes no attention bias.
 ///
-/// * `ernie4_5` and `ernie4_5-moe`: the shared `ernie4-5.cpp:45` creates
-///   `attn_output.bias` (`TENSOR_NOT_REQUIRED`), and both graphs pass
-///   `NULL` as `wo_b` into `build_attn` (`ernie4-5.cpp:118-119`,
-///   `ernie4-5-moe.cpp:50-51`). frink used to ADD it on `ernie4_5` and
-///   refuse it on `ernie4_5-moe` (#650). `ernie4_5_bias_tiny.gguf` and
-///   `ernie4_5_moe_bias_tiny.gguf` carry a nonzero one, and libllama's
-///   logits for each are byte-identical to the file without it
-///   (`tests/fixture_away_graphs.rs`, `tests/one_match_arm_graphs.rs`).
-///
-/// Legacy rows not yet in `crate::models` (`apertus`, `ernie4_5`, and
-/// `ernie4_5-moe` state theirs in `crate::models`, #403 step 9f).
+/// `apertus`, `ernie4_5` and `ernie4_5-moe` state their unread slots
+/// (with their llama.cpp lines and fixture evidence) in
+/// `crate::models` (#403 step 9f).
 pub const UNREAD_LAYER_TENSORS: &[(&str, &[&str])] = &[("falcon-h1", &["attn_output.bias"])];
 
 /// The suffixes llama.cpp leaves unread for `arch`, or an empty slice.
@@ -94,6 +76,31 @@ pub(crate) fn note_unread_layer_tensors_for(
         }
     }
     noted
+}
+
+/// The model-level RoPE factor tensors a graph creates and never passes
+/// to `ggml_rope_ext` (`crate::rope_factors::RopeFactors::Unread`):
+/// `pangu-embed.cpp:91-100`, `falcon-h1.cpp:142-145` and `refact`'s
+/// ALiBi graph. `pangu_embedded_rope_tiny.gguf` and
+/// `falcon_h1_rope_tiny.gguf` carry nonzero factors, and libllama's
+/// logits for each are byte-identical to the file without them
+/// (`tests/pangu_embedded_graphs.rs`, `tests/falcon_h1_graphs.rs`).
+/// Marks each one the file carries and returns their names.
+pub fn note_unread_rope_factors(
+    file: &ShardedGguf,
+    rule: crate::rope_factors::RopeFactors,
+) -> Vec<String> {
+    if !matches!(rule, crate::rope_factors::RopeFactors::Unread(..)) {
+        return Vec::new();
+    }
+    crate::rope_factors::ROPE_FACTOR_TENSORS
+        .iter()
+        .filter(|n| file.find_tensor(n).is_some())
+        .map(|n| {
+            file.note_consumed(n);
+            n.to_string()
+        })
+        .collect()
 }
 
 #[cfg(test)]

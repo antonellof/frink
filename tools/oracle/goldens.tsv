@@ -39,6 +39,7 @@ falcon_graphs.rs:FALCON_40B_GOLDEN logits $F/falcon_40b_tiny.gguf @GRAPH
 falcon_h1_graphs.rs:FH1_GOLDEN logits $F/falcon_h1_tiny.gguf @GRAPH
 falcon_h1_graphs.rs:FH1_NOSSMNORM_GOLDEN logits $F/falcon_h1_nossmnorm_tiny.gguf @GRAPH
 falcon_h1_graphs.rs:FH1_OUTPUT_GOLDEN logits $F/falcon_h1_output_tiny.gguf @GRAPH
+falcon_h1_graphs.rs:FH1_ROPE_GOLDEN logits $F/falcon_h1_rope_tiny.gguf @GRAPH
 fixture_away_graphs.rs:INTERNLM2_GOLDEN logits $F/internlm2_tiny.gguf @GRAPH
 fixture_away_graphs.rs:XVERSE_GOLDEN logits $F/xverse_tiny.gguf @GRAPH
 fixture_away_graphs.rs:ERNIE4_5_GOLDEN logits $F/ernie4_5_tiny.gguf @GRAPH
@@ -132,6 +133,7 @@ one_match_arm_graphs.rs:CHATGLM_GOLDEN logits $F/chatglm_tiny.gguf @GRAPH
 one_match_arm_graphs.rs:QWEN_GOLDEN logits $F/qwen_tiny.gguf @GRAPH
 pangu_embedded_graphs.rs:PANGU_GOLDEN logits $F/pangu_embedded_tiny.gguf @GRAPH
 pangu_embedded_graphs.rs:PANGU_OUTPUT_GOLDEN logits $F/pangu_embedded_output_tiny.gguf @GRAPH
+pangu_embedded_graphs.rs:PANGU_ROPE_GOLDEN logits $F/pangu_embedded_rope_tiny.gguf @GRAPH
 parallel_dense_ffn_graphs.rs:ARCTIC_GOLDEN logits $F/arctic_tiny.gguf @GRAPH
 parallel_dense_ffn_graphs.rs:GROK2_GOLDEN logits $F/grok_dense_ffn_tiny.gguf @GRAPH
 parallel_residual_graphs.rs:GPTNEOX_GOLDEN logits $F/gptneox_tiny.gguf @GRAPH
@@ -153,6 +155,7 @@ post_norm_only_graphs.rs:OLMO2_GOLDEN logits $F/olmo2_tiny.gguf @GRAPH
 post_norm_only_graphs.rs:EXAONE4_GOLDEN logits $F/exaone4_tiny.gguf @GRAPH
 proj_bias_graphs.rs:STARCODER2_GOLDEN logits $F/starcoder2_tiny.gguf @GRAPH
 proj_bias_graphs.rs:CODESHELL_GOLDEN logits $F/codeshell_tiny.gguf @GRAPH
+proj_bias_graphs.rs:CODESHELL_NOTOKENEMBD_GOLDEN logits $F/codeshell_notokenembd_tiny.gguf @GRAPH
 proj_bias_graphs.rs:JAIS2_GOLDEN logits $F/jais2_tiny.gguf @GRAPH
 proj_bias_graphs.rs:LLAMA_BIASES_GOLDEN logits $F/llama_biases_tiny.gguf @GRAPH
 qwen35_graphs.rs:Q35_GOLDEN logits $F/qwen35_tiny.gguf @GRAPH

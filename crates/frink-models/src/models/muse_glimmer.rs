@@ -48,6 +48,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.scaling
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("muse-glimmer.cpp:26"),
         attn_gate: Some(crate::attn_gate::MUSE_GLIMMER),
         weightless_embedding_norm: true,
         ..ArchFacts::DEFAULT.tensors

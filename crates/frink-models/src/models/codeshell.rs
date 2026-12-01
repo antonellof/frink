@@ -9,18 +9,19 @@
 //! - **REQUIRED projection biases**: `attn_output.bias` (`:36`),
 //!   `ffn_down.bias` (`:42`), and `ffn_up.bias` (`:45`), all created
 //!   with flag `0`.
-//! - Note (not changed by this refactor): `:15-20` ties `token_embd`
-//!   from `output.weight` when `token_embd.weight` is absent (reverse
-//!   tying) while `:25` requires `output.weight`; frink requires
-//!   `token_embd.weight` and allows tied `output.weight`.
+//! - **Reverse-tied LM head** (`OutputHead::ReverseTied`): `:25`
+//!   requires `output.weight` and `:15-20` tie `token_embd.weight` from
+//!   `output.weight` when `token_embd.weight` is absent.
 //!
-//! Evidence: `tests/proj_bias_graphs.rs`, against libllama.
+//! Evidence: `tests/proj_bias_graphs.rs`, against libllama, including
+//! `codeshell_notokenembd_tiny` and `codeshell_nooutput_tiny`.
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
+use crate::required_tensors::OutputHead;
 
 pub const FACTS: ArchFacts = ArchFacts {
     ffn: FfnFacts {
@@ -34,6 +35,10 @@ pub const FACTS: ArchFacts = ArchFacts {
         },
         attn_out_bias: Some(Presence::Required),
         ffn_bias: Some((Presence::Required, false)),
+        output_head: OutputHead::ReverseTied {
+            head: "codeshell.cpp:25",
+            embedding: "codeshell.cpp:15-20",
+        },
         ..ArchFacts::DEFAULT.tensors
     },
     ..ArchFacts::DEFAULT

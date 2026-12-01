@@ -10,7 +10,7 @@
 //! `capability::canonical_architecture` folds it to `llama` for the
 //! decoder's tensor rows, so it reads this definition there.
 
-use super::facts::{ArchFacts, TensorFacts};
+use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
 use crate::proj_bias::Presence;
 
@@ -19,6 +19,13 @@ pub const FACTS: ArchFacts = ArchFacts {
         attn_out_bias: Some(Presence::Optional),
         ffn_bias: Some((Presence::Optional, true)),
         ..ArchFacts::DEFAULT.tensors
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::ByScalingType,
+            "llama.cpp:61-67,140-153",
+        ),
+        ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
 };

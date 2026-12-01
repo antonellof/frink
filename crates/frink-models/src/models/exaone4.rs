@@ -24,7 +24,7 @@
 //! `tests/no_rope_layer_graphs.rs` (the 64-layer shape), against
 //! libllama.
 
-use super::facts::{ArchFacts, HparamRules, SwaFacts, TensorFacts, TopologyFacts};
+use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::capability::{SwaPattern, SwaWindowOverride};
 use crate::norm_sites::NormSites;
@@ -72,6 +72,13 @@ pub const FACTS: ArchFacts = ArchFacts {
         swa_window_override,
         rope_layers,
         ..HparamRules::LEGACY
+    },
+    scaling: ScalingFacts {
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::Freqs,
+            "exaone4.cpp:52,117,128,131",
+        ),
+        ..ArchFacts::DEFAULT.scaling
     },
     ..ArchFacts::DEFAULT
 };

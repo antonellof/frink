@@ -343,10 +343,14 @@ fn refuse_moe_layer(
 pub fn load_gemma4_engine(file: &impl TensorSource) -> Result<Gemma4Engine, LoadError> {
     let hp = read_gemma4_hparams(file)?;
     let token_embd = load_weight_matrix(file, "token_embd.weight")?;
-    let output_head = match load_weight_matrix(file, "output.weight") {
-        Ok(w) => w,
-        Err(_) => load_weight_matrix(file, "token_embd.weight")?,
-    };
+    // `gemma4.cpp:50-54` tie when the file has no head;
+    // `gemma4-assistant.cpp:35` never creates one, and a file carrying
+    // one is refused (`crate::required_tensors`, #670).
+    let output_head = crate::required_tensors::load_output_head(
+        file,
+        &hp.arch,
+        crate::required_tensors::output_head(&hp.arch),
+    )?;
     let (per_layer_token_embd, per_layer_model_proj, per_layer_proj_norm) = if hp.embd_per_layer > 0
     {
         (

@@ -182,6 +182,9 @@ pub struct ScalingFacts {
     /// `{arch}.rope.scaling.alpha` (`hunyuan-vl.cpp:8-12`, inherited by
     /// `hunyuan-dense`).
     pub rope_ntk_alpha: bool,
+    /// `rope_factors`: whether the graph creates `rope_freqs.weight` and
+    /// the LongRoPE pair, and whether `ggml_rope_ext` receives them.
+    pub rope_factors: crate::rope_factors::RopeFactors,
 }
 
 /// Layer-topology rows read at config time.
@@ -274,6 +277,11 @@ pub struct TensorFacts {
     /// and never reads in its graph (`apertus`, `ernie4_5`, `ernie4_5-moe`,
     /// `falcon-h1`).
     pub unread_layer_tensors: &'static [&'static str],
+    /// `required_tensors::OUTPUT_HEADS`: how the graph creates
+    /// `output.weight` (tied fallback, REQUIRED, reverse tied as
+    /// `codeshell.cpp:15-25`, or never), read by every loader through
+    /// `required_tensors::load_output_head` (#670).
+    pub output_head: crate::required_tensors::OutputHead,
 }
 
 /// The decisions that are code rather than rows: each takes a
@@ -419,6 +427,7 @@ impl ArchFacts {
             attn_temperature_literal: None,
             reads_attn_value_scale: false,
             rope_ntk_alpha: false,
+            rope_factors: crate::rope_factors::RopeFactors::NotCreated,
         },
         topology: TopologyFacts {
             pure_recurrent_block: None,
@@ -454,6 +463,7 @@ impl ArchFacts {
             parallel_dense: None,
             conv_output_post_normed: false,
             unread_layer_tensors: &[],
+            output_head: crate::required_tensors::OutputHead::TiedFallback,
         },
         rules: HparamRules::LEGACY,
     };
@@ -552,6 +562,7 @@ impl ArchFacts {
                 // No table: `mimo2` was the only row.
                 reads_attn_value_scale: false,
                 rope_ntk_alpha: crate::rope_ntk_alpha::rescales_rope_base_from_table(arch),
+                rope_factors: crate::rope_factors::rope_factors_from_table(arch),
             },
             topology: TopologyFacts {
                 pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(arch),
@@ -609,6 +620,7 @@ impl ArchFacts {
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
                 unread_layer_tensors: crate::unread_tensors::unread_layer_tensors_from_table(arch),
+                output_head: crate::required_tensors::output_head_from_table(arch),
             },
             rules: HparamRules::LEGACY,
         }
@@ -633,6 +645,14 @@ impl ArchFacts {
     /// The catalog row's family, if the name resolved.
     pub fn family(&self) -> Option<DecoderFamily> {
         self.profile.map(|p| p.family)
+    }
+
+    /// The load-time throws a file meets: [`HparamRules::refusal`], then
+    /// the LM head's (`TensorFacts::output_head`).
+    pub fn refusal(&self, file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<String> {
+        self.rules
+            .refusal(file, arch, n_layers)
+            .or_else(|| self.tensors.output_head.refusal(file, arch))
     }
 }
 

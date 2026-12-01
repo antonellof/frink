@@ -238,7 +238,7 @@ const LLAMA_REQUIRED_BIASES: &[(&str, &[&str], &str)] = &[
 const GPT_OSS_EXEMPTION: &str = "gpt-oss";
 
 /// The three LayerNorm biases, applied for exactly the architectures
-/// `capability::BIASED_LAYER_NORM` names (`NormOp::LayerNormBias`), and
+/// `capability::uses_biased_layer_norm` accepts (`NormOp::LayerNormBias`), and
 /// dropped everywhere else -- so they are not in
 /// [`GENERIC_DECODER_APPLIES`], which is architecture-blind, and the
 /// filter below asks the capability list instead.

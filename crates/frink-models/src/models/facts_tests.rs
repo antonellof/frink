@@ -89,6 +89,8 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     names.extend(crate::proj_bias::FFN_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::OUTPUT_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::qkv_fused::QKV_TENSOR_CREATORS.iter().map(|r| r.0));
+    names.extend(crate::rope_factors::ROPE_FACTOR_GRAPHS.iter().map(|r| r.0));
+    names.extend(crate::required_tensors::OUTPUT_HEADS.iter().map(|r| r.0));
     names.sort_unstable();
     names.dedup();
     names
@@ -271,10 +273,18 @@ fn the_facts_agree_with_every_public_lookup() {
                 // No legacy table: only a definition states it.
                 length_counts_gate_and_up: def.is_some_and(|f| f.ffn.length_counts_gate_and_up),
                 geglu: cap::uses_geglu(name),
-                relu_sqr: cap::uses_relu_sqr(name),
-                gelu_ungated: cap::uses_gelu_ungated(name),
+                // Explicit legacy rows outside `crate::models` so
+                // `uses_relu_sqr` (which routes through `ArchFacts::of`)
+                // is not compared with itself.
+                relu_sqr: def.map_or(
+                    matches!(name, "plm" | "nemotron_h" | "nemotron_h_moe"),
+                    |f| f.ffn.relu_sqr,
+                ),
+                // No legacy table: every ungated GELU graph is in `crate::models`.
+                gelu_ungated: def.is_some_and(|f| f.ffn.gelu_ungated),
                 reglu: cap::uses_reglu(name),
-                xielu: crate::act_layers::uses_xielu(name),
+                // No legacy table: `apertus` is in `crate::models`.
+                xielu: def.is_some_and(|f| f.ffn.xielu),
                 reads_swiglu_clamps: crate::act_layers::reads_swiglu_clamps(name),
                 clamp_before_silu: crate::act_layers::clamp_form(name)
                     == frink_moe::ClampForm::BeforeSilu,
@@ -324,6 +334,10 @@ fn the_facts_agree_with_every_public_lookup() {
                     128,
                     Some(50.0),
                 ) != 10_000.0,
+                // The definition's statement, else the legacy row.
+                rope_factors: def.map_or(crate::rope_factors::rope_factors_from_table(name), |f| {
+                    f.scaling.rope_factors
+                }),
             },
             topology: TopologyFacts {
                 pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(name),
@@ -369,7 +383,22 @@ fn the_facts_agree_with_every_public_lookup() {
                 parallel_dense: crate::parallel_dense_ffn::parallel_dense_ffn(name),
                 attn_norm_2_feeds_attention: crate::norm_sites::attn_norm_2_feeds_attention(name),
                 conv_output_post_normed: crate::shortconv::conv_output_post_normed(name),
-                unread_layer_tensors: crate::unread_tensors::unread_layer_tensors(name),
+                // Explicit legacy row outside `crate::models` so
+                // `unread_layer_tensors` (which routes through
+                // `ArchFacts::of`) is not compared with itself.
+                unread_layer_tensors: def.map_or(
+                    if name == "falcon-h1" {
+                        &["attn_output.bias"][..]
+                    } else {
+                        &[]
+                    },
+                    |f| f.tensors.unread_layer_tensors,
+                ),
+                // The definition's statement, else the legacy row.
+                output_head: def
+                    .map_or(crate::required_tensors::output_head_from_table(name), |f| {
+                        f.tensors.output_head
+                    }),
             },
             rules: HparamRules {
                 swa_window_override: cap::swa_window_override,
@@ -381,6 +410,26 @@ fn the_facts_agree_with_every_public_lookup() {
             },
         };
         assert_same(name, ArchFacts::of(name), want);
+        assert_eq!(
+            cap::uses_relu_sqr(name),
+            want.ffn.relu_sqr,
+            "{name}: uses_relu_sqr"
+        );
+        assert_eq!(
+            cap::uses_gelu_ungated(name),
+            want.ffn.gelu_ungated,
+            "{name}: uses_gelu_ungated"
+        );
+        assert_eq!(
+            crate::act_layers::uses_xielu(name),
+            want.ffn.xielu,
+            "{name}: uses_xielu"
+        );
+        assert_eq!(
+            crate::unread_tensors::unread_layer_tensors(name),
+            want.tensors.unread_layer_tensors,
+            "{name}: unread_layer_tensors"
+        );
     }
 }
 

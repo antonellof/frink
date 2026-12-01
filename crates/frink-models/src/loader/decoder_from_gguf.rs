@@ -122,7 +122,10 @@ impl Decoder {
         // table stays quantized (zero-copy mmap) and token lookup
         // dequantizes one row via `WeightMatrix::dequant_row`, instead
         // of the whole vocabulary tensor being widened to f32 up front.
-        let embedding = load_weight_matrix(&file, "token_embd.weight")?;
+        // `codeshell.cpp:15-20` create the embedding FROM `output.weight`
+        // when the file has none (`crate::required_tensors::OutputHead`);
+        // everywhere else `token_embd.weight` is required.
+        let embedding = crate::required_tensors::load_embedding(&file, facts.tensors.output_head)?;
         // The learned position table (`crate::position_embd`), one row
         // per trained position, for the graphs that add one.
         let position_embd = crate::position_embd::load_position_embd(
@@ -768,14 +771,12 @@ impl Decoder {
         } else {
             norm_sites.load_pre_norm(norm_sites.embedding, &file, None)?
         };
-        // Many small Llama/Gemma-family GGUFs tie the lm-head to
-        // `token_embd.weight` and omit `output.weight` (llama.cpp
-        // `llama_model_loader` falls back the same way). Prefer the
-        // explicit head when present.
-        let output_head = match load_weight_matrix(&file, "output.weight") {
-            Ok(w) => w,
-            Err(_) => load_weight_matrix(&file, "token_embd.weight")?,
-        };
+        // The head as the graph creates it (`crate::required_tensors::
+        // OutputHead`): tied to the embedding when the file has none
+        // only where llama.cpp ties it, REQUIRED where it is flag `0`,
+        // and never read where the graph never creates it (#670).
+        let output_head =
+            crate::required_tensors::load_output_head(&file, &arch, facts.tensors.output_head)?;
         // `output.bias` for the graphs that create it (`crate::proj_bias`).
         let output_bias = crate::proj_bias::load_output_bias(
             &file,
@@ -898,9 +899,17 @@ impl Decoder {
         // here), so the model-level tensors it consumed were recorded on
         // that handle, not this one. Replay them before the gate, or
         // every Llama-3.x checkpoint reads as carrying an unread
-        // `rope_freqs.weight` it in fact uses on every RoPE call.
-        for name in crate::config::MODEL_LEVEL_TENSORS_READ_BY_CONFIG {
-            file.note_consumed(name);
+        // `rope_freqs.weight` it in fact uses on every RoPE call. Only
+        // where the graph applies them (`crate::rope_factors`, keyed on
+        // the RAW name as the config was): a graph that never creates
+        // them leaves them for the gate below to refuse.
+        if matches!(
+            raw_facts.scaling.rope_factors,
+            crate::rope_factors::RopeFactors::Applied(..)
+        ) {
+            for name in crate::config::MODEL_LEVEL_TENSORS_READ_BY_CONFIG {
+                file.note_consumed(name);
+            }
         }
         // The NextN/MTP blocks llama.cpp creates `TENSOR_SKIP` and never
         // runs (`crate::mtp_blocks`): deliberately unread, and said so,
@@ -926,11 +935,15 @@ impl Decoder {
         }
         // Slots llama.cpp creates and never reads (`crate::unread_tensors`):
         // ignored as upstream ignores them, and said so.
-        let ignored = crate::unread_tensors::note_unread_layer_tensors_for(
+        let mut ignored = crate::unread_tensors::note_unread_layer_tensors_for(
             &file,
             facts.tensors.unread_layer_tensors,
             n_physical,
         );
+        ignored.extend(crate::unread_tensors::note_unread_rope_factors(
+            &file,
+            raw_facts.scaling.rope_factors,
+        ));
         if !ignored.is_empty() {
             eprintln!(
                 "frink: ignoring {} tensor(s) llama.cpp creates and never reads for `{}` \

@@ -26,6 +26,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("phi2.cpp:21"),
         norm_sites: NormSites {
             function: NormFunction::LayerNormBias,
             ..NormSites::GENERIC

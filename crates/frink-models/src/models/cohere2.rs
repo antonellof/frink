@@ -50,6 +50,9 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {
+        // Never creates `output.weight`; the head is `token_embd`
+        // DUPLICATED, and a file carrying one is refused (#670).
+        output_head: crate::required_tensors::OutputHead::TiedOnly("cohere2.cpp:29"),
         norm_sites: NormSites {
             function: NormFunction::LayerNorm,
             ..NormSites::GENERIC

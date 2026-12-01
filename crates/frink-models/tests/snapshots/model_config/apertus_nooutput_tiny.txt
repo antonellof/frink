@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/apertus_nooutput_tiny.gguf
+config: REFUSED: architecture 'apertus' requires unimplemented feature: output.weight is absent; apertus.cpp:24 creates it REQUIRED for `apertus`, so libllama refuses the file rather than run without it

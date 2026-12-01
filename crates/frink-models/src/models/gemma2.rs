@@ -60,6 +60,12 @@ pub const FACTS: ArchFacts = ArchFacts {
         swa_window_override,
         ..HparamRules::LEGACY
     },
+    tensors: super::facts::TensorFacts {
+        // Never creates `output.weight`; the head is `token_embd`
+        // DUPLICATED, and a file carrying one is refused (#670).
+        output_head: crate::required_tensors::OutputHead::TiedOnly("gemma2.cpp:37"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

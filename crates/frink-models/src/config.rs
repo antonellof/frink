@@ -8,9 +8,10 @@ use frink_moe::{GatingFunction, MoeLayerConfig};
 ///
 /// The config is parsed from its own file handle, so these lookups are
 /// invisible to the handle the weight loader tracks consumption on.
-/// `loader::assert_every_tensor_consumed` replays them; anything added
-/// here must actually be *used*, not merely read, or the gate stops
-/// meaning what it says.
+/// `loader::assert_every_tensor_consumed` replays them where the graph
+/// applies them (`crate::rope_factors`); anything added here must
+/// actually be *used*, not merely read, or the gate stops meaning what
+/// it says.
 pub const MODEL_LEVEL_TENSORS_READ_BY_CONFIG: &[&str] = &[
     "rope_freqs.weight",
     "rope_factors_long.weight",

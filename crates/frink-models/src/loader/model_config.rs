@@ -878,6 +878,21 @@ impl ModelConfig {
         // i.e. every layer shares this same array), not per-layer. See
         // `frink_core::attention::apply_rope_with_freq_factors`'s doc
         // comment for why this matters.
+        //
+        // Read only where the graph creates the tensors
+        // (`crate::rope_factors`): a file carrying one that the graph
+        // does not create (at all, or for this `rope.scaling.type`) is
+        // refused, as libllama refuses it, and one the graph creates and
+        // ignores is shape-checked below and dropped.
+        let rope_factor_rule = facts.scaling.rope_factors;
+        if let Some(reason) = crate::rope_factors::uncreated_factor_refusal(
+            file,
+            &arch,
+            rope_factor_rule,
+            file.metadata_str(&key("rope.scaling.type")),
+        ) {
+            return Err(LoadError::UnsupportedFeature(arch.clone(), reason));
+        }
         let rope_freqs = load_f32_vec_optional(file, "rope_freqs.weight")?;
 
         // Phi-3/Phi-4 LongRoPE: two per-band factor tensors instead of
@@ -1005,6 +1020,13 @@ impl ModelConfig {
                 ));
             }
         }
+        // A graph that creates the tensors and passes `nullptr` to
+        // `ggml_rope_ext` (`pangu-embed.cpp:91-100`): checked like
+        // `create_tensor` checks them, then not applied.
+        let (rope_freqs, rope_freqs_long, rope_freqs_short) = match rope_factor_rule {
+            crate::rope_factors::RopeFactors::Unread(..) => (None, None, None),
+            _ => (rope_freqs, rope_freqs_long, rope_freqs_short),
+        };
 
         // See `ModelConfig::rope_attn_factor`. `mut` because YaRN's
         // magnitude term is folded into it below.
@@ -1212,8 +1234,9 @@ impl ModelConfig {
         }
 
         // The architecture's own `load_arch_hparams` / `load_arch_tensors`
-        // throws that no table states (`HparamRules::refusal`).
-        if let Some(reason) = facts.rules.refusal(file, &arch, n_layers) {
+        // throws that no table states (`HparamRules::refusal`), and its
+        // LM head's (`required_tensors::OutputHead`).
+        if let Some(reason) = facts.refusal(file, &arch, n_layers) {
             return Err(LoadError::UnsupportedFeature(arch.clone(), reason));
         }
 

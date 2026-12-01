@@ -37,6 +37,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.swa
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("openai-moe.cpp:31"),
         gpt_oss_layers: true,
         norm_sites: NormSites {
             ffn: Some(StoredNorm::required(&["post_attention_norm"])),

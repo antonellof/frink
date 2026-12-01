@@ -19,7 +19,7 @@ on a dense model (`src/models/plm.cpp`). What the graph is:
     `ffn_down` alone (the `arcee` shape).
   * `:23-24`: `output` is `tok_embd` DUPLICATED -- the graph never reads
     an `output.weight`, and llama.cpp's loader refuses a file that
-    carries one (`llama-model-loader.cpp:1309-1313`, "wrong number of
+    carries one (`llama-model-loader.cpp:1406-1408`, "wrong number of
     tensors").
 
 Keys, as `conversion/plm.py:14-19` writes them: `attention.key_length`
@@ -130,7 +130,7 @@ def main(out_path: str, decoy_output: bool) -> None:
 
     w.add_tensor("output_norm.weight", away_from_one(N_EMBD))
     if decoy_output:
-        # :23-24 never read it; llama-model-loader.cpp:1309-1313 refuses
+        # :23-24 never read it; llama-model-loader.cpp:1406-1408 refuses
         # the file for it.
         w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
 

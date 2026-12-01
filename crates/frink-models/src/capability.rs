@@ -1000,7 +1000,7 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     "glm4",
     // tests/biased_layer_norm_graphs.rs: the two rows of the old
     // "LayerNorm-with-bias group" that needed only the norm
-    // (`BIASED_LAYER_NORM`, `NormOp::LayerNormBias`). `orion`
+    // (`uses_biased_layer_norm`, `NormOp::LayerNormBias`). `orion`
     // (Orion-14B): a Llama whose every norm is `build_norm(x, w, b,
     // LLM_NORM)` (`orion.cpp:63-66,104-107,127-130`), NEOX RoPE with no
     // `rope.dimension_count` and no `rope.freq_base` in the file. `nemotron`
@@ -2742,7 +2742,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // devices. It was filed here as "embedding variant; deferred"
         // and in `embedding_model::NOT_YET` from the name alone.
         // `pangu-embed.cpp` is `llama.cpp`'s graph with one REQUIRED
-        // `attn_output.bias` (`:37`; `proj_bias::ATTN_OUT_BIAS_CREATORS`),
+        // `attn_output.bias` (`:37`; `crate::models::pangu_embedded`),
         // NEOX RoPE (llama-model.cpp:2675). Audited on
         // tests/pangu_embedded_graphs.rs.
         v.push(gqa_neox("pangu-embedded"));
@@ -4594,7 +4594,7 @@ mod tests {
         // still has to hold is that neither they nor the archs below
         // are refused for a *residual* reason they do not have.
         // `nemotron` and `starcoder2` are generic again
-        // (`BIASED_LAYER_NORM`, `crate::proj_bias`); `phimoe` is not.
+        // (`uses_biased_layer_norm`, `crate::proj_bias`); `phimoe` is not.
         for arch in [
             "phi3",
             "plamo3",

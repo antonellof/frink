@@ -15,6 +15,61 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The LM head is created the way each graph creates it** (#670).
+  Every loader fell back to the tied embedding when a file had no
+  `output.weight`, and preferred a present one. These served graphs create
+  the head REQUIRED (`baichuan`, `bailingmoe`, `bailingmoe2`, `dbrx`,
+  `dots1`, `exaone-moe`, `flint`, `gpt-oss`, `gptneox`, `internlm2`,
+  `jais`, `kolibri1`, `maion-coder`, `maple`, `mellum`, `mimo2`,
+  `minimax-m2`, `muse-glimmer`, `muse-spark`, `nemotron`, `olmo2`,
+  `olmoe`, `orion`, `phi2`, `phimoe`, `plamo`, `qwen`, `qwen2moe`,
+  `stablelm`, `step35`, `talkie`, `xverse`, with `apertus` from #667),
+  so a file without it ran with a head nobody declared where libllama
+  refuses it. These never create it (`bitnet`, `cohere2`,
+  `command-r`, `gemma`, `gemma2`, `gemma4-assistant`, `openelm`), so a
+  file carrying one ran with that head instead of the embedding where
+  libllama fails its tensor count; `plm` already refused it. Both are
+  refused by name now. One fact, `TensorFacts::output_head`
+  (`required_tensors::OutputHead`), states the audit of every
+  `src/models/*.cpp` at the pin and is read by the shared decoder and the
+  MLA, GLM-5.2 and Gemma-4 engines; it replaces `embedding_from_output`
+  and the MLA engine's own head rule. A present `output.weight` that
+  fails to load is now that error, not a silent fall back to the
+  embedding. No existing fixture relied on the fallback. `docs/MODELS.md`
+  has the table, which a test holds to the code.
+- **RoPE factor tensors are applied only where llama.cpp's graph
+  applies them** (#667). `ModelConfig::from_gguf` read
+  `rope_freqs.weight` and the LongRoPE pair for every architecture and
+  rotated by them. `pangu-embedded`, `falcon-h1` and `refact` create the
+  tensors and pass `nullptr` to `ggml_rope_ext`, so a file carrying them
+  was a silent wrong answer: they are loaded and not applied now. Every
+  architecture whose tensor loader never creates them refuses a file
+  carrying one by name, as libllama does (wrong number of tensors). A
+  per-architecture fact (`ArchFacts::scaling.rope_factors`) states the
+  audit of every `src/models/*.cpp` at the pin; `docs/MODELS.md` has the
+  table.
+- **A RoPE factor tensor the graph does not create is refused** (#669).
+  The graphs that create RoPE factor tensors create one kind: the
+  LongRoPE pair or `rope_freqs.weight`, chosen by `rope.scaling.type`
+  (`llama`, `mistral3`, `granite`, ...), or always the same one
+  (`rope_freqs` for `arcee`, `exaone`, `llama4`, ...; the pair for
+  `phi3` and `phimoe`). Frink read whichever the file carried, so a
+  `phimoe` file with a stray `rope_freqs.weight` was rotated by it,
+  and other mismatched files loaded, where libllama fails its tensor
+  count. `ArchFacts::scaling.rope_factors` now states which tensors each
+  graph creates, and a file carrying any other is refused by name.
+- **Apertus and CodeShell files missing a REQUIRED tensor are refused by
+  name** (#667). An Apertus file without `output.weight`
+  (`apertus.cpp:24`), `attn_q_norm.weight` (`:49`) or
+  `attn_k_norm.weight` (`:51`), and a CodeShell file without
+  `output.weight` (`codeshell.cpp:25`), loaded with the head tied to the
+  embedding or the norm skipped; libllama refuses each.
+- **A CodeShell file without `token_embd.weight` loads** (#667), embedding
+  through `output.weight` as `codeshell.cpp:15-20` do, and matches
+  libllama. Frink required the embedding.
+
 ## [0.67.1] - 2026-11-29
 
 ### Fixed

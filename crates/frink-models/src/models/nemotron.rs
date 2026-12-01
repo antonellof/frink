@@ -9,6 +9,7 @@
 //! - **Optional projection biases**: `attn_output.bias` (`:35`),
 //!   `ffn_down.bias` (`:44`), and `ffn_up.bias` (`:45`), all created
 //!   with `TENSOR_NOT_REQUIRED`.
+//! - **REQUIRED `output.weight`** (`:20`, flag `0`).
 //!
 //! Evidence: `tests/biased_layer_norm_graphs.rs`, against libllama.
 
@@ -17,6 +18,7 @@ use super::ModelDef;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
+use crate::required_tensors::OutputHead;
 
 pub const FACTS: ArchFacts = ArchFacts {
     ffn: FfnFacts {
@@ -30,6 +32,7 @@ pub const FACTS: ArchFacts = ArchFacts {
         },
         attn_out_bias: Some(Presence::Optional),
         ffn_bias: Some((Presence::Optional, false)),
+        output_head: OutputHead::Required("nemotron.cpp:20"),
         ..ArchFacts::DEFAULT.tensors
     },
     ..ArchFacts::DEFAULT

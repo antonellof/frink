@@ -14,6 +14,11 @@ pub const FACTS: ArchFacts = ArchFacts {
         parallel_residual: Some(&crate::parallel_residual::PLAMO),
         ..ArchFacts::DEFAULT.topology
     },
+    tensors: super::facts::TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("plamo.cpp:19"),
+        ..ArchFacts::DEFAULT.tensors
+    },
     ..ArchFacts::DEFAULT
 };
 

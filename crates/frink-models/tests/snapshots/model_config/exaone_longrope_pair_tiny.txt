@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/exaone_longrope_pair_tiny.gguf
+config: REFUSED: architecture 'exaone' requires unimplemented feature: rope_factors_long.weight is present, but llama.cpp's `exaone` tensor loader creates only rope_freqs.weight, so libllama refuses the file (llama-model-loader.cpp:1406-1408, wrong number of tensors) rather than rotate by it

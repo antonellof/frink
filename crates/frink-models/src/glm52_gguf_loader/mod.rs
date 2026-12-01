@@ -418,10 +418,13 @@ pub fn load_glm52_engine(
     let (hp, meta) = read_glm52_hparams(file)?;
     let embedding = load_embedding_tensor(file, hp.hidden_dim)?;
     let final_norm_weight = load_f32_vec(file, "output_norm.weight")?;
-    let output_head = match load_weight_matrix(file, "output.weight") {
-        Ok(w) => w,
-        Err(_) => load_weight_matrix(file, "token_embd.weight")?,
-    };
+    // `glm-dsa.cpp:104-107`: tied when the file has no head
+    // (`crate::required_tensors`).
+    let output_head = crate::required_tensors::load_output_head(
+        file,
+        "glm-dsa",
+        crate::required_tensors::output_head("glm-dsa"),
+    )?;
 
     let mut layers = Vec::with_capacity(meta.n_layer);
     for layer_idx in 0..meta.n_layer {

@@ -29,6 +29,8 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.scaling
     },
     tensors: TensorFacts {
+        // `output.weight` flag `0`: a file without it is refused (#670).
+        output_head: crate::required_tensors::OutputHead::Required("dbrx.cpp:24"),
         norm_sites: NormSites {
             function: NormFunction::LayerNorm,
             ffn: Some(StoredNorm::required(&["attn_output_norm"])),

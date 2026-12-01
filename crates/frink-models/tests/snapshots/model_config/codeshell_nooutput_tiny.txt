@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/codeshell_nooutput_tiny.gguf
+config: REFUSED: architecture 'codeshell' requires unimplemented feature: output.weight is absent; codeshell.cpp:25 creates it REQUIRED for `codeshell`, so libllama refuses the file rather than run without it

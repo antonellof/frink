@@ -23,6 +23,10 @@ use crate::scalar_multipliers::MultiplierSupport;
 pub const FACTS: ArchFacts = ArchFacts {
     scaling: ScalingFacts {
         multipliers: MultiplierSupport::GRANITE,
+        rope_factors: crate::rope_factors::RopeFactors::Applied(
+            crate::rope_factors::FactorTensors::ByScalingType,
+            "granite.cpp:86-92,217-225",
+        ),
         ..ArchFacts::DEFAULT.scaling
     },
     topology: TopologyFacts {
