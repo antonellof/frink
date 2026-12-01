@@ -207,6 +207,7 @@ pub struct BenchArgs {
     /// Also run `llama-bench` on the same GGUF with matching flags and
     /// report the gap, instead of leaving the comparison to the reader.
     pub compare: bool,
+    pub verbose: bool,
     /// Backend label recorded in the receipt (`cpu` / `metal` / `cuda`).
     pub backend: String,
     /// Where to write the JSON receipt, if anywhere.
@@ -279,6 +280,12 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
     }
 
     let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if args.verbose {
+        eprintln!(
+            "frink bench: loading {model} ({size_bytes} bytes, architecture {arch}, backend {})",
+            active_backend()
+        );
+    }
     let (params_b, load_s, rows) = match kind {
         SelectedEngineKind::GenericDecoder => {
             let mut config = ModelConfig::from_gguf(&file)
@@ -411,15 +418,7 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
 
     let ngl = if backend == "CPU" { 0 } else { 99 };
     let llama = if args.compare {
-        match bench_llama::run_llama_bench(
-            &model,
-            args.n_prompt,
-            args.n_gen,
-            args.depth,
-            args.pg,
-            args.reps,
-            ngl,
-        ) {
+        match bench_llama::run_llama_bench(&model, &args, ngl) {
             Ok(v) => Some(v),
             Err(e) => {
                 eprintln!("frink bench: llama-bench comparison unavailable: {e}");

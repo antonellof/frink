@@ -242,24 +242,20 @@ impl Reference {
 /// flatters frink.
 pub(crate) fn run_llama_bench(
     model: &str,
-    n_prompt: usize,
-    n_gen: usize,
-    n_depth: usize,
-    pg: Option<(usize, usize)>,
-    reps: usize,
+    bench: &crate::bench_model::BenchArgs,
     ngl: usize,
 ) -> anyhow::Result<LlamaRun> {
     let mut args: Vec<String> = [
         "-m",
         model,
         "-p",
-        &n_prompt.to_string(),
+        &bench.n_prompt.to_string(),
         "-n",
-        &n_gen.to_string(),
+        &bench.n_gen.to_string(),
         "-d",
-        &n_depth.to_string(),
+        &bench.depth.to_string(),
         "-r",
-        &reps.to_string(),
+        &bench.reps.to_string(),
         "-ngl",
         &ngl.to_string(),
         "-o",
@@ -268,10 +264,15 @@ pub(crate) fn run_llama_bench(
     .iter()
     .map(|s| s.to_string())
     .collect();
-    if let Some((pp, tg)) = pg {
+    if let Some((pp, tg)) = bench.pg {
         args.extend(["-pg".to_string(), format!("{pp},{tg}")]);
     }
-    let out = std::process::Command::new("llama-bench")
+    let mut cmd = std::process::Command::new("llama-bench");
+    if bench.verbose {
+        args.push("--verbose".into());
+        cmd.stderr(std::process::Stdio::inherit());
+    }
+    let out = cmd
         .args(&args)
         .output()
         .map_err(|e| anyhow::anyhow!("could not run llama-bench (is it on PATH?): {e}"))?;

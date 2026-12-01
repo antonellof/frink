@@ -34,6 +34,7 @@ pub struct SuiteArgs {
     /// Forwarded to every child `bench` run: the 1-minute load average
     /// above which a timed run refuses to start.
     pub max_load: f64,
+    pub verbose: bool,
 }
 
 /// A filesystem-safe short name for a host label.
@@ -252,8 +253,12 @@ pub fn run_suite(args: SuiteArgs) -> anyhow::Result<()> {
                 eprintln!("skip {} {backend}: {why}", entry.id);
                 continue;
             }
-            let status = std::process::Command::new(&exe)
-                .arg("bench")
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("bench");
+            if args.verbose {
+                cmd.arg("--verbose");
+            }
+            let status = cmd
                 .args(["-m", &entry.gguf])
                 .args(["-p", &args.n_prompt.to_string()])
                 .args(["-n", &args.n_gen.to_string()])
