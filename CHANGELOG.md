@@ -15,6 +15,13 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`frink bench -v` / `--verbose`** (#404) shows the GGUF path, size,
+  architecture and active backend on stderr. Suite runs pass it to each
+  child, and `--compare` shows llama-bench's verbose diagnostics while
+  still reading its JSON output.
+
 ### Fixed
 
 - **The LM head is created the way each graph creates it** (#670).

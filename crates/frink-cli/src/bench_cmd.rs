@@ -173,6 +173,9 @@ pub struct BenchCmd {
     /// llama-bench's `--progress`: print each test's progress to stderr.
     #[arg(long, default_value_t = false)]
     pub progress: bool,
+    /// Print extra model and backend diagnostics to stderr.
+    #[arg(short = 'v', long, conflicts_with_all = ["render", "list_devices"])]
+    pub verbose: bool,
     /// llama-bench's `-o`: `md` (the table, the default), `csv`, `json`,
     /// `jsonl` or `sql` on stdout, with llama-bench's field names. Under
     /// anything but `md`, every other line `frink bench` prints goes to
@@ -321,6 +324,7 @@ impl BenchCmd {
             delay,
             prio: _, // applied in `main`, before any worker thread
             progress,
+            verbose,
             output,
             output_err,
         } = self;
@@ -348,6 +352,7 @@ impl BenchCmd {
                 fit_host,
                 skip_missing,
                 max_load,
+                verbose,
             });
         }
         if let Some(model) = model {
@@ -369,6 +374,7 @@ impl BenchCmd {
                 reps,
                 ctx_size,
                 compare,
+                verbose,
                 backend: backend_label,
                 receipt: receipt.map(Into::into),
                 id: suite_id,
@@ -387,6 +393,9 @@ impl BenchCmd {
                 output_err,
                 cache_type_k,
             });
+        }
+        if verbose {
+            anyhow::bail!("--verbose requires a GGUF model (-m or -hf) or --suite");
         }
         synthetic(hidden, ffn_dim, iters);
         Ok(())

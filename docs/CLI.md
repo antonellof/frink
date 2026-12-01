@@ -1024,6 +1024,7 @@ the median and population stddev; each keeps its raw `frink_samples`.)
 | `--delay` | Seconds to sleep before each test |
 | `--prio` | Process priority: `-1` low, `0` normal, `1` medium, `2` high, `3` realtime (`nice` 5, 0, -5, -10, -20, as llama.cpp sets it). A priority the OS refuses is an error |
 | `--progress` | Print each test's progress to stderr, in llama-bench's words |
+| `-v/--verbose` | Print GGUF load diagnostics to stderr. Forwarded by `--suite` and passed to the reference under `--compare` |
 | `-hf/--hf-repo`, `-hff/--hf-file`, `-hft/--hf-token` | Benchmark a Hugging Face repo (`user/repo[:QUANT]`), fetched into the frink cache first |
 | `--offline` | Resolve `-hf` from the frink cache alone, no network |
 | `-ctk`, `-ctv` | KV cache type; only types the active backend's store holds, and `-ctv` equal to `-ctk` |
