@@ -24,6 +24,16 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`response_format: json_object` stops when the object closes** (#682).
+  It was a mask over characters that allowed letters and forbade `<`,
+  which is how every chat model's end-of-generation token renders, so a
+  finished `{"a": 5}` ran on to `max_tokens` and the request ended in a
+  400. It is now the grammar llama.cpp builds for the schema
+  `{"type": "object"}`: end-of-generation is legal once the object
+  closes, and the turn ends with `finish_reason: "stop"`. A `grammar`
+  beside `json_object` is now a 400 (two constraints), as one beside a
+  `json_schema` already was.
+
 - **The LM head is created the way each graph creates it** (#670).
   Every loader fell back to the tied embedding when a file had no
   `output.weight`, and preferred a present one. These served graphs create

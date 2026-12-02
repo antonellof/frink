@@ -37,7 +37,7 @@ fn accepts_whole(src: &str, text: &str) -> bool {
     }
 }
 
-// -- the thing json_mode.rs cannot do --
+// -- the thing a character-class mask cannot do --
 
 #[test]
 fn json_grammar_tracks_brace_depth() {
@@ -45,7 +45,7 @@ fn json_grammar_tracks_brace_depth() {
     assert!(accepts_whole(JSON_GBNF, r#"{"a": {"b": [1, 2, null]}}"#));
     assert!(accepts_whole(JSON_GBNF, "{}"));
 
-    // Every one of these passes `json_mode.rs`'s character filter: each
+    // Every one of these passes a character-class filter: each
     // is built only from JSON-safe characters. Only a machine that knows
     // what was opened can refuse them.
     assert!(

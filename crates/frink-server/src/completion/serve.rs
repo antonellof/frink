@@ -122,7 +122,6 @@ pub(crate) async fn serve(
             })?,
         seed: req.seed(),
         stop: req.stop.clone().unwrap_or_default(),
-        json_object: false,
         grammar: req.constraint()?,
         stop_token_ids: Vec::new(),
         cancel: None,
