@@ -100,9 +100,14 @@ It is held to the CPU and llama.cpp's decode goldens on lavapipe
 `frink parity` is MATCH on Llama-3.2-3B Q4_K_M at a 300-token prompt.
 It stays opt-in until measured against the CPU on rented hardware (ADR
 0006). It gives AMD and Intel GPUs a path, including ones ROCm does not
-support. `frink verify --backend vulkan` is token-identical to the CPU
-on Llama-3.2-1B Q8_0 and Q4_K_M, decode and a 300-token prefill, on
-MoltenVK (#409). What is left is #651.
+support. The `frink verify --backend vulkan` result #409 closed on
+(Llama-3.2-1B Q8_0 and Q4_K_M) is void: until #651 the verify children
+never set `FRINK_VULKAN`, so that run compared the CPU with itself, Vulkan
+with itself, or Metal with the CPU. With the routing fixed, Qwen3-1.7B
+Q8_0 is token-identical to the CPU on MoltenVK (Apple M5 Max) for 128
+tokens after a 5-token and after a 300-token prompt, and for 256 after a
+17-token one. The Llama-3.2-1B Q8_0 and Q4_K_M runs must be re-taken.
+What is left is #651.
 
 ### CUDA
 

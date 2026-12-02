@@ -255,9 +255,21 @@ enum Commands {
         /// GGUF to check.
         #[arg(short = 'm', long)]
         model: String,
-        /// Backend to compare against the CPU reference.
+        /// Backend to compare against the CPU reference: metal, cuda,
+        /// rocm or vulkan. One this build lacks, or this machine cannot
+        /// open, is refused.
         #[arg(long, default_value = "metal")]
         backend: String,
+        /// Tokens to greedy-decode and compare on each backend. At the
+        /// first divergent token both backends' top-2 logits and margin
+        /// are printed.
+        #[arg(
+            short = 'n',
+            long = "n-predict",
+            visible_alias = "predict",
+            default_value_t = verify::DEFAULT_N_PREDICT
+        )]
+        n_predict: usize,
         /// Internal: print token ids for one backend and exit.
         #[arg(long, hide = true)]
         emit: bool,
@@ -890,6 +902,7 @@ fn main() -> anyhow::Result<()> {
         Commands::Verify {
             model,
             backend,
+            n_predict,
             emit,
             prompt_tokens,
             prompt,
@@ -900,6 +913,7 @@ fn main() -> anyhow::Result<()> {
                 emit,
                 prompt_tokens,
                 prompt,
+                n_predict,
                 allow_multiple_instances,
             });
         }

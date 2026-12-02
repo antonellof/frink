@@ -424,7 +424,7 @@ pending a benchmark host.
 ## Correctness (`verify`, `parity`)
 
 ```bash
-# Do frink's own backends agree? (CPU reference vs Metal/CUDA)
+# Do frink's own backends agree? (CPU reference vs Metal, CUDA, ROCm or Vulkan)
 ./target/release/frink verify -m models/tinyllama-1.1b-chat-v1.0.Q8_0.gguf \
   --backend metal --prompt-tokens 64
 
@@ -434,7 +434,14 @@ pending a benchmark host.
 ```
 
 `verify` greedy-decodes the same prompt on two frink backends and diffs
-the token ids; it cannot catch a bug both share. `parity` compares
+the token ids; it cannot catch a bug both share. `--backend` is `metal`
+(the default), `cuda`, `rocm` or `vulkan`; one this build lacks or this
+machine cannot open is refused. The CPU child turns every GPU backend
+off and the candidate turns on only the named one, and a candidate
+whose matvecs selected another backend is refused. `-n` /
+`--n-predict` (default 24) sets how many tokens are compared; at the
+first divergent token both backends' top-1 and top-2 logits and their
+margin are printed, which tells a near tie from a wrong kernel. `parity` compares
 against llama.cpp on the same GGUF: the tokenizer first, then the graph.
 
 ### The tokenizer half
@@ -577,7 +584,9 @@ L's norm/QKV projection or in its input. `--tol` defaults to `1e-3`.
 `--at all` (default) scores every prompt position, `--at last` only the
 final one. MoE checkpoints also get the total-variation distance between
 the backends' expert-selection histograms (`no counts`: one side
-recorded none).
+recorded none). Its children are routed as `verify`'s are, and
+`--backend` takes the same names plus `cpu`, the self-test, where every
+ratio must be exactly 1.
 
 ```bash
 ./target/release/frink quant-sensitivity -m models/Llama-3.2-1B-Instruct-Q4_K_M.gguf \
