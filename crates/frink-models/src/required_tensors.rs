@@ -185,6 +185,20 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
         "wavtokenizer-dec",
         OutputHead::Required("wavtokenizer-dec.cpp:110"),
     ),
+    // New at the `ee467158` pin (refused, triaged or dedicated); the
+    // lines are at that pin. `inkling2_loop` creates its head through
+    // `inkling2`'s loader (`inkling2-loop.cpp:44`).
+    ("ergo", OutputHead::Required("ergo.cpp:36")),
+    ("hy_v4_flash", OutputHead::Required("hy-v4-flash.cpp:221")),
+    ("inkling2", OutputHead::Required("inkling2.cpp:99")),
+    ("inkling2_loop", OutputHead::Required("inkling2.cpp:99")),
+    ("kimi-k31", OutputHead::Required("kimi-k31.cpp:75")),
+    (
+        "mistral-large4",
+        OutputHead::Required("mistral-large4.cpp:80"),
+    ),
+    ("moshi", OutputHead::Required("moshi.cpp:33")),
+    ("raon1", OutputHead::Required("raon1-mini.cpp:85")),
     // `bitnet.cpp` creates no `output` at all and multiplies by
     // `tok_embd` (`:15,164`).
     ("bitnet", OutputHead::TiedOnly("bitnet.cpp:15,164")),
@@ -197,6 +211,9 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // `:24` is the create, commented out; `:25` duplicates.
     ("plm", OutputHead::TiedOnly("plm.cpp:24-25")),
     ("pockettts", OutputHead::TiedOnly("pockettts.cpp:24")),
+    ("kokoro", OutputHead::TiedOnly("kokoro.cpp:33")),
+    ("tiny-voca", OutputHead::TiedOnly("tiny-voca.cpp:26")),
+    ("zonos3", OutputHead::TiedOnly("zonos3.cpp:48")),
 ];
 
 /// The legacy table's answer for `arch` (`ArchFacts::from_tables`).

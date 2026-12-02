@@ -61,6 +61,9 @@ pub struct GgufPlamo2Tokenizer {
 impl GgufPlamo2Tokenizer {
     pub fn from_gguf(file: &impl frink_gguf::TensorSource) -> Result<Self, TokenizerLoadError> {
         let vocab = ScoredVocab::from_gguf(file)?;
+        // Read and ignored, as upstream does for this vocabulary type;
+        // a value upstream does not know is still refused.
+        super::metaspace::PrependScheme::from_gguf(file)?;
         let n = vocab.len();
 
         // Byte tokens by type, as `vocab.is_byte` reads them (`:1373`).

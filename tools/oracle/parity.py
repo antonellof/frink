@@ -60,8 +60,8 @@ def observe(frink, dumper, path):
     env = dict(os.environ, FRINK_METAL="0", FRINK_CUDA="0", FRINK_CTK="f32",
                LLAMA_LOGITS_FLASH_ATTN="0")
     # Its own process group, so a reference that never returns (libllama
-    # spins in `ggml_compute_forward_rope_flt` on `plamo2_tiny` at
-    # 604cc430) is killed with frink rather than orphaned. Every fixture
+    # 604cc430 spun in `ggml_compute_forward_rope_flt` on `plamo2_tiny`)
+    # is killed with frink rather than orphaned. Every fixture
     # finishes in seconds; a minute is a hang, not a slow file.
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          env=env, start_new_session=True)

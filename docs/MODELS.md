@@ -15,7 +15,7 @@ can do is [`FEATURES.md`](FEATURES.md).
 | Llama 3.x, TinyLlama, Mistral, Mixtral, Yi, SmolLM2, MiroThinker (`llama`); Ministral 3 (`mistral3`) | |
 | Llama 4 Scout, Llama 4 Maverick (`llama4`) | CPU only: its window is chunked, and the fused Metal launches take one window per layer |
 | Qwen-1 (`qwen`), Qwen2.5 (`qwen2`), Qwen3 (`qwen3`), Qwen1.5-MoE / Qwen2-MoE (`qwen2moe`), Qwen3-MoE (`qwen3moe`) | |
-| Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`), Qwen3-Next (`qwen3next`) | Recurrent: no prefix-cache reuse; speculates on the private loop only |
+| Qwen3.5 and Qwen3.8 dense, Qwen3.5 MoE (`qwen35`, `qwen35moe`), Qwen3-Next (`qwen3next`) | Recurrent: no prefix-cache reuse; speculates on the private loop only |
 | Gemma-1, Gemma-2, Gemma-3 (`gemma`, `gemma2`, `gemma3`) | |
 | Gemma-4-E2B | Dedicated engine, `gemma4` BPE tokenizer. Three fixtures hold it to libllama past its sliding window, one with a layer that reads K as V and one rotating a RoPE width narrower than its heads (`rope.dimension_count`) |
 | Phi-2 / Phi-1.5 (`phi2`), Phi-3 / Phi-4-mini (`phi3`), Phi-3.5-MoE (`phimoe`) | |
@@ -57,7 +57,10 @@ counted separately. `frink archs` is the authoritative list.
 | Kimi K3, DeepSeek V4 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
-| `flint`, `beam`, `maion-coder`, `k2-horizon`, `muse-spark`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
+| `flint`, `beam`, `maion-coder`, `k2-horizon`, `muse-spark`, `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
+| Inkling 2 (`inkling2`, `inkling2_loop`) | Relative attention, a short convolution, a depth-attention residual and (for the loop) a repeated core; refused by name until its own graph lands ([#693](https://github.com/antonellof/frink/issues/693)) |
+| `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
+| `kokoro`, `tiny-voca`, `zonos3`, `moshi` | Speech models; deferred with the audio scope |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
 | `dflash` | A speculative draft, not a model: load it with `-md` beside its target |
 | Vision | Frink finds an mmproj file and warns. An `image_url` in a request is an error |
@@ -233,6 +236,14 @@ row for row, and fails on a catalog name without a row.
 | `rwkv6qwen2` | REQUIRED | `rwkv6qwen2.cpp:33`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `rwkv7` | REQUIRED | `rwkv7.cpp:58`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `wavtokenizer-dec` | REQUIRED | `wavtokenizer-dec.cpp:110`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `ergo` | REQUIRED | `ergo.cpp:36`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `hy_v4_flash` | REQUIRED | `hy-v4-flash.cpp:221`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `inkling2` | REQUIRED | `inkling2.cpp:99`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `inkling2_loop` | REQUIRED | `inkling2.cpp:99`, flag `0` (through `inkling2`'s loader, `inkling2-loop.cpp:44`) | refused for another reason; the row is stated for the day it runs |
+| `kimi-k31` | REQUIRED | `kimi-k31.cpp:75`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `mistral-large4` | REQUIRED | `mistral-large4.cpp:80`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `moshi` | REQUIRED | `moshi.cpp:33`, flag `0` | refused for another reason; the row is stated for the day it runs |
+| `raon1` | REQUIRED | `raon1-mini.cpp:85`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `codeshell` | reverse tied | `codeshell.cpp:25` REQUIRED; `codeshell.cpp:15-20` create the embedding from it when `token_embd.weight` is absent | refuses a file without `output.weight`; embeds through it when the file has no `token_embd.weight` |
 | `bitnet` | tied only | `bitnet.cpp:15,164`: never creates `output`; the graph multiplies by `tok_embd` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
 | `cohere2` | tied only | `cohere2.cpp:29`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
@@ -243,7 +254,10 @@ row for row, and fails on a catalog name without a row.
 | `openelm` | tied only | `openelm.cpp:23`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
 | `plm` | tied only | `plm.cpp:24-25`: the create is commented out (`:24`); the head is `token_embd` `TENSOR_DUPLICATED` (`:25`) | reads the embedding; refuses a file carrying `output.weight`, by name, as libllama fails its tensor count on it |
 | `pockettts` | tied only | `pockettts.cpp:24`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | refused for another reason; the row is stated for the day it runs |
-| `afmoe`, `arcee`, `arctic`, `bailingmoe3`, `beam`, `bloom`, `chameleon`, `chatglm`, `clef`, `cogvlm`, `cohere2moe`, `deci`, `deepseek`, `deepseek2`, `deepseek2-ocr`, `deepseek32`, `dots3note`, `dream`, `ernie4_5`, `ernie4_5-moe`, `exaone`, `exaone4`, `falcon`, `falcon-h1`, `ferroxtest`, `ferroxtestmixed`, `ferroxtestmoe`, `gemma-embedding`, `gemma3`, `gemma3n`, `gemma4`, `glm-dsa`, `glm4`, `glm4moe`, `gpt2`, `granite`, `granite-hybrid`, `granite-moe`, `granite_swa`, `granitehybrid`, `granitemoe`, `graniteswitch`, `grok`, `grovemoe`, `hrm_text`, `hunyuan-dense`, `hunyuan-moe`, `hunyuan_vl`, `hy_v3`, `jais2`, `jamba`, `k2-horizon`, `laguna`, `lfm2`, `lfm2moe`, `lfm3`, `llada`, `llama`, `llama-embed`, `llama4`, `maincoder`, `mamba`, `mamba2`, `minicpm`, `minicpm3`, `minimax-01`, `mistral3`, `mistral4`, `mpt`, `nanbeige`, `nemotron_h`, `nemotron_h_moe`, `olmo`, `paddleocr`, `pangu-embedded`, `phi3`, `phi4`, `plamo2`, `plamo3`, `qwen2`, `qwen2vl`, `qwen3`, `qwen35`, `qwen35moe`, `qwen3moe`, `qwen3next`, `qwen3tts`, `qwen3vl`, `qwen3vlmoe`, `qwen4exp`, `refact`, `rnd1`, `seed_oss`, `sensenova_u1`, `smallthinker`, `smollm3`, `spark2_5`, `starcoder`, `starcoder2`, `t5`, `t5encoder`, `vllm-decision2` | tied fallback | each graph's own `load_arch_tensors`: `TENSOR_NOT_REQUIRED`, then `token_embd` `TENSOR_DUPLICATED` when absent (`clef`, `vllm-decision2`, `llama-embed`, `mistral4`, `ernie4_5-moe`, `paddleocr`, `hunyuan-dense`, `nemotron_h_moe` and `qwen3tts` through the graph they inherit; the frink aliases and test graphs as their target) | reads `output.weight` when present, else the embedding |
+| `kokoro` | tied only | `kokoro.cpp:33`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | refused for another reason; the row is stated for the day it runs |
+| `tiny-voca` | tied only | `tiny-voca.cpp:26`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | refused for another reason; the row is stated for the day it runs |
+| `zonos3` | tied only | `zonos3.cpp:48`: never creates `output.weight`; the head is `token_embd` `TENSOR_DUPLICATED` | refused for another reason; the row is stated for the day it runs |
+| `afmoe`, `arcee`, `arctic`, `bailingmoe3`, `beam`, `bloom`, `chameleon`, `chatglm`, `clef`, `clef-omni`, `clover_moe`, `cogvlm`, `cohere2moe`, `deci`, `deepseek`, `deepseek2`, `deepseek2-ocr`, `deepseek32`, `domynedge`, `dots3note`, `dream`, `ernie4_5`, `ernie4_5-moe`, `exaone`, `exaone4`, `falcon`, `falcon-h1`, `ferroxtest`, `ferroxtestmixed`, `ferroxtestmoe`, `gemma-embedding`, `gemma3`, `gemma3n`, `gemma4`, `glm-dsa`, `glm4`, `glm4moe`, `gpt2`, `granite`, `granite-hybrid`, `granite-moe`, `granite_swa`, `granitehybrid`, `granitemoe`, `graniteswitch`, `grok`, `grovemoe`, `hrm_text`, `hunyuan-dense`, `hunyuan-moe`, `hunyuan_vl`, `hy_v3`, `jais2`, `jamba`, `k2-horizon`, `laguna`, `lfm2`, `lfm2moe`, `lfm3`, `limite`, `llada`, `llama`, `llama-embed`, `llama4`, `maincoder`, `mamba`, `mamba2`, `metis16`, `minicpm`, `minicpm3`, `minicpm5_moe`, `minimax-01`, `mistral3`, `mistral4`, `mpt`, `nanbeige`, `nemotron_h`, `nemotron_h_moe`, `olmo`, `paddleocr`, `pangu-embedded`, `phi3`, `phi4`, `plamo2`, `plamo3`, `qwen2`, `qwen2vl`, `qwen3`, `qwen35`, `qwen35moe`, `qwen3moe`, `qwen3next`, `qwen3tts`, `qwen3vl`, `qwen3vlmoe`, `qwen4exp`, `refact`, `ricursive`, `rnd1`, `seed_oss`, `sensenova_u1`, `smallthinker`, `smollm3`, `spark2_5`, `starcoder`, `starcoder2`, `t5`, `t5encoder`, `vllm-decision2`, `xing4_0`, `zaya1` | tied fallback | each graph's own `load_arch_tensors`: `TENSOR_NOT_REQUIRED`, then `token_embd` `TENSOR_DUPLICATED` when absent (`clef`, `clef-omni`, `vllm-decision2`, `llama-embed`, `mistral4`, `ernie4_5-moe`, `paddleocr`, `hunyuan-dense`, `nemotron_h_moe` and `qwen3tts` through the graph they inherit; the frink aliases and test graphs as their target) | reads `output.weight` when present, else the embedding |
 | `bert`, `eurobert`, `jina-bert-v2`, `jina-bert-v3`, `modern-bert`, `neo-bert`, `nomic-bert`, `nomic-bert-moe` | no head | encoders: no `output` at all | an encoder, not a language model: no head is built or read |
 | `eagle3` | draft head | `eagle3.cpp:67`: `TENSOR_NOT_REQUIRED` with no tied fallback; a draft without its own head uses its target's | refused |
 | `dflash` | draft head | `dflash.cpp:251-253`: `TENSOR_NOT_REQUIRED` with no tied fallback; a draft without its own head uses its target's | the DFlash draft loader reads its own head when present, else its target's |
@@ -252,22 +266,23 @@ row for row, and fails on a catalog name without a row.
 
 ## The unaudited architectures
 
-None of the 9 is a fixture away or a single match arm away; each
-needs code or a reading nobody has done. All 9 have now been read on
-both sides. Each
+None of the 15 is a fixture away. One, `minicpm5_moe`, is a single
+match arm away (table rows on served seams); each of the others needs
+code or a reading nobody has done. All 15 have now been read on both
+sides. Each
 refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
 line that decides it, so trust `frink -m <file>` over this table.
 
 | Class | Count |
 |---|---|
 | fixture-away | 0 |
-| one match arm | 0 |
-| new code | 8 |
+| one match arm | 1 |
+| new code | 13 |
 | unknown | 1 |
 
 Upstream keeps adding architectures, so this count rises whenever the
 llama.cpp pin moves
-([`plans/parity-audit-2026-10-28.md`](plans/parity-audit-2026-10-28.md)
+([`plans/parity-audit-2026-12-02.md`](plans/parity-audit-2026-12-02.md)
 is the last move's audit).
 
 | Architecture | What is missing |
@@ -277,6 +292,12 @@ is the last move's audit).
 | `maion-coder` | A latent MoE (the experts run between `ffn_latent_down` and `ffn_latent_up`) |
 | `k2-horizon` | A grouped RMS norm, a base-2 softplus attention gate, and value experts (MoVA) |
 | `muse-spark` | A norm-preserving residual with per-channel alpha/beta tensors, and a latent MoE with a post-expert norm |
+| `minicpm5_moe` | Table rows only: a per-element attention output gate from its own `attn_gate` tensor, sigmoid routing with `exp_probs_b`, leading dense layers and a shared expert |
+| `ergo` | Learned per-channel residual scales, ungated ReLU-squared experts, and a per-expert post norm |
+| `limite` | Dense cross-layer connections (MUDD), a gated value embedding, exclusive self-attention, and a sigmoid logit cap |
+| `domynedge` | Per-layer head counts and head widths, and a separate rotary width for the sliding layers |
+| `ricursive` | A value residual: every layer's V mixes in the token embeddings |
+| `clover_moe` | `qwen35moe`'s hybrid with a per-layer expert width |
 | `graniteswitch` | A per-token adapter selection the decoder has no site for |
 | `qwen4exp` | A delta-net over a hybrid memory index, a memory class frink does not have |
 | `grovemoe` | A second expert bank, and llama.cpp's graph and the reference model disagree about it. There is no single graph to match |
