@@ -784,6 +784,14 @@ impl Decoder {
             facts.tensors.output_bias,
             output_head.rows(),
         )?;
+        // `{arch}.vocab_size_out`, read where the graph reads it.
+        let output_pad = crate::required_tensors::vocab_pad(
+            &file,
+            &arch,
+            facts.tensors.vocab_size_out,
+            config.vocab_size,
+            output_head.rows(),
+        )?;
 
         // Second pass: attach the one shared store to every
         // store-backed layer. Opening the shard files fresh (plain
@@ -870,6 +878,7 @@ impl Decoder {
             final_norm,
             output_head,
             output_bias,
+            output_pad,
             gpu_vram_budget_bytes: None,
             gpt_oss: if is_gpt_oss {
                 Some(crate::decoder::GptOssWeights {

@@ -30,6 +30,8 @@
 use frink_core::matmul::softcap_inplace;
 use frink_core::weight_matrix::WeightMatrix;
 
+use crate::required_tensors::VocabPad;
+
 /// A vocabulary of logits that has already had `final_logit_softcap`
 /// applied (or has none to apply).
 ///
@@ -60,11 +62,17 @@ impl Logits {
     /// right after `build_lora_mm`), and it goes before both: it belongs
     /// to the matmul. `raw` may be `[batch, vocab]`; the bias is added to
     /// every row.
+    ///
+    /// `pad` is [`crate::decoder::Decoder::output_pad`], the head's rows
+    /// widened to the vocabulary with `-FLT_MAX` (`apertus.cpp:168-173`),
+    /// and it goes LAST: upstream concatenates it onto the head's
+    /// result, the graph's `result_output`.
     pub(crate) fn from_output_head(
         mut raw: Vec<f32>,
         bias: Option<&[f32]>,
         softcap: Option<f32>,
         multiplier: Option<f32>,
+        pad: Option<VocabPad>,
     ) -> Self {
         if let Some(b) = bias {
             debug_assert!(!b.is_empty() && raw.len().is_multiple_of(b.len()));
@@ -82,7 +90,10 @@ impl Logits {
         if let Some(sc) = softcap {
             softcap_inplace(&mut raw, sc);
         }
-        Logits(raw)
+        Logits(match pad {
+            Some(p) => p.apply(raw),
+            None => raw,
+        })
     }
 
     /// Project one final-normed hidden state through `head` and apply
@@ -99,12 +110,13 @@ impl Logits {
         bias: Option<&[f32]>,
         softcap: Option<f32>,
         multiplier: Option<f32>,
+        pad: Option<VocabPad>,
     ) -> Self {
-        match (bias, softcap, multiplier) {
+        match (bias, softcap, multiplier, pad) {
             // The fused cap runs on the raw projection, so a bias, which
             // goes BEFORE the cap, keeps the head on the plain path.
-            (None, Some(cap), None) => Logits(head.apply_softcapped(x, cap)),
-            _ => Self::from_output_head(head.apply(x), bias, softcap, multiplier),
+            (None, Some(cap), None, None) => Logits(head.apply_softcapped(x, cap)),
+            _ => Self::from_output_head(head.apply(x), bias, softcap, multiplier, pad),
         }
     }
 
@@ -213,6 +225,7 @@ impl<L> FoldedLmHead<L> {
         vocab_size: usize,
         softcap: Option<f32>,
         multiplier: Option<f32>,
+        pad: Option<VocabPad>,
     ) -> Vec<f32> {
         debug_assert!(
             multiplier.is_none_or(|m| m > 0.0),
@@ -221,7 +234,7 @@ impl<L> FoldedLmHead<L> {
         );
         if out.len() == vocab_size {
             // No bias: `permit` refused the fold for a head that has one.
-            Logits::from_output_head(out, None, softcap, multiplier).into_vec()
+            Logits::from_output_head(out, None, softcap, multiplier, pad).into_vec()
         } else {
             out
         }
@@ -241,8 +254,8 @@ mod tests {
 
     #[test]
     fn logits_cannot_be_built_without_the_cap_being_applied() {
-        let out =
-            Logits::from_output_head(vec![100.0, -100.0, 0.5], None, Some(30.0), None).into_vec();
+        let out = Logits::from_output_head(vec![100.0, -100.0, 0.5], None, Some(30.0), None, None)
+            .into_vec();
         for (got, &raw) in out.iter().zip([100.0f32, -100.0, 0.5].iter()) {
             assert!(
                 (got - capped(raw, 30.0)).abs() < 1e-5,
@@ -250,7 +263,7 @@ mod tests {
             );
         }
         assert_eq!(
-            Logits::from_output_head(vec![100.0, -100.0], None, None, None).into_vec(),
+            Logits::from_output_head(vec![100.0, -100.0], None, None, None, None).into_vec(),
             vec![100.0, -100.0],
             "no cap configured must leave the head's output exactly alone"
         );
@@ -272,15 +285,16 @@ mod tests {
             .collect();
         let head = WeightMatrix::F32(Tensor::new(data, vec![rows, cols]));
         let x = [1.0f32, -2.0, 0.5, 3.0];
-        let via_project = Logits::project(&head, &x, None, Some(30.0), None).into_vec();
-        let via_raw = Logits::from_output_head(head.apply(&x), None, Some(30.0), None).into_vec();
+        let via_project = Logits::project(&head, &x, None, Some(30.0), None, None).into_vec();
+        let via_raw =
+            Logits::from_output_head(head.apply(&x), None, Some(30.0), None, None).into_vec();
         assert_eq!(via_project, via_raw);
         for v in &via_project {
             assert!(v.abs() < 30.0, "a capped logit is inside (-cap, cap): {v}");
         }
         // Without a cap there is only the raw route.
         assert_eq!(
-            Logits::project(&head, &x, None, None, None).into_vec(),
+            Logits::project(&head, &x, None, None, None, None).into_vec(),
             head.apply(&x)
         );
     }
@@ -297,7 +311,7 @@ mod tests {
     #[test]
     fn the_logit_multiplier_multiplies_and_runs_before_the_cap() {
         assert_eq!(
-            Logits::from_output_head(vec![8.0, -4.0, 1.0], None, None, Some(0.25)).into_vec(),
+            Logits::from_output_head(vec![8.0, -4.0, 1.0], None, None, Some(0.25), None).into_vec(),
             vec![2.0, -1.0, 0.25]
         );
 
@@ -305,7 +319,8 @@ mod tests {
         // cap of 3.0, `cap(0.25 * 100)` is 3.0 * tanh(25/3) and
         // `0.25 * cap(100)` would be 0.75 -- far enough apart that a
         // swapped order cannot pass.
-        let got = Logits::from_output_head(vec![100.0], None, Some(3.0), Some(0.25)).into_vec();
+        let got =
+            Logits::from_output_head(vec![100.0], None, Some(3.0), Some(0.25), None).into_vec();
         assert!(
             (got[0] - capped(25.0, 3.0)).abs() < 1e-5,
             "got {got:?}, want cap applied to the SCALED logit"
@@ -351,7 +366,7 @@ mod tests {
         let folded = FoldedLmHead::permit(true, &rms(), None, Some(())).unwrap();
         let vocab = 4;
         let raw = vec![100.0f32, -100.0, 31.0, 0.25];
-        let got = folded.interpret(raw.clone(), vocab, Some(30.0), None);
+        let got = folded.interpret(raw.clone(), vocab, Some(30.0), None, None);
         for (i, (g, r)) in got.iter().zip(raw.iter()).enumerate() {
             assert!(
                 (g - capped(*r, 30.0)).abs() < 1e-4,
@@ -374,7 +389,7 @@ mod tests {
     fn a_folded_stack_returning_an_argmax_id_is_passed_through_untouched() {
         let folded = FoldedLmHead::permit(true, &rms(), None, Some(())).unwrap();
         assert_eq!(
-            folded.interpret(vec![100.0], 32_000, Some(30.0), None),
+            folded.interpret(vec![100.0], 32_000, Some(30.0), None, None),
             vec![100.0],
             "a 1-element argmax id must not be softcapped"
         );
@@ -405,8 +420,58 @@ mod tests {
     #[test]
     fn the_output_bias_is_added_per_row_before_the_other_transforms() {
         let bias = [1.0f32, -1.0];
-        let out = Logits::from_output_head(vec![1.0, 1.0, 2.0, 2.0], Some(&bias), None, Some(2.0));
+        let out =
+            Logits::from_output_head(vec![1.0, 1.0, 2.0, 2.0], Some(&bias), None, Some(2.0), None);
         assert_eq!(out.as_slice(), &[4.0, 0.0, 6.0, 2.0]);
+    }
+
+    /// `apertus.cpp:168-173`: a head narrower than the vocabulary is
+    /// widened with `-FLT_MAX`, per row of a batch, and AFTER the other
+    /// transforms (a capped `-FLT_MAX` would be `-cap`, a token the
+    /// sampler could draw).
+    #[test]
+    fn a_narrow_head_is_padded_per_row_with_minus_flt_max_last() {
+        let pad = VocabPad {
+            head_rows: 2,
+            n_vocab: 3,
+        };
+        let m = -f32::MAX;
+        // The padded entries exactly, the capped ones to the kernel's
+        // rounding.
+        let check = |got: &[f32], want: &[f32]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                if *w == m {
+                    assert_eq!(*g, m, "{got:?}");
+                } else {
+                    assert!((g - w).abs() < 1e-5, "{got:?} vs {want:?}");
+                }
+            }
+        };
+        let out =
+            Logits::from_output_head(vec![1.0, 2.0, 3.0, 4.0], None, Some(30.0), None, Some(pad));
+        let want: Vec<f32> = [1.0, 2.0, m, 3.0, 4.0, m]
+            .iter()
+            .map(|&v| if v == m { m } else { capped(v, 30.0) })
+            .collect();
+        check(out.as_slice(), &want);
+        // A fold's full-vocabulary download is the head's rows: padded
+        // too. An argmax id is not.
+        let folded = FoldedLmHead::permit(false, &rms(), None, Some(())).unwrap();
+        check(
+            &folded.interpret(vec![1.0, 2.0], 2, None, None, Some(pad)),
+            &[1.0, 2.0, m],
+        );
+        assert_eq!(
+            folded.interpret(vec![1.0], 2, None, None, Some(pad)),
+            vec![1.0]
+        );
+        let x = [1.0f32];
+        let head = WeightMatrix::F32(frink_core::tensor::Tensor::new(vec![5.0, 6.0], vec![2, 1]));
+        check(
+            &Logits::project(&head, &x, None, Some(30.0), None, Some(pad)).into_vec(),
+            &[capped(5.0, 30.0), capped(6.0, 30.0), m],
+        );
     }
 
     #[test]

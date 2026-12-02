@@ -41,6 +41,16 @@
 //! `apertus` (`apertus.cpp:49,51`: `attn_q_norm.weight` and
 //! `attn_k_norm.weight`, both flag `0`) states its check in
 //! `models/apertus.rs` through [`missing_required`].
+//!
+//! # A head narrower than the vocabulary
+//!
+//! `llama-model.cpp:1609` reads `{arch}.vocab_size_out` for every
+//! architecture, and only `apertus` uses it (`TensorFacts::vocab_size_out`;
+//! the key is dead on every other graph and stays dead here).
+//! `apertus.cpp:22-31` creates `output.weight` with that many rows and
+//! `:168-173` widens the logits back to the tokenizer's vocabulary with
+//! `-FLT_MAX`. [`vocab_pad`] reads it as the graph does and [`VocabPad`]
+//! is the widening `decoder::lm_head::Logits` applies, last.
 
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
@@ -200,6 +210,73 @@ pub fn output_head_from_table(arch: &str) -> OutputHead {
 /// How `arch`'s graph creates its head, as the loaders read it.
 pub fn output_head(arch: &str) -> OutputHead {
     crate::models::ArchFacts::of(arch).tensors.output_head
+}
+
+/// The head's rows widened to the tokenizer's vocabulary: rows
+/// `head_rows..n_vocab` of every logit row are `-FLT_MAX`
+/// (`apertus.cpp:168-173`, `ggml_concat` of a `ggml_fill(-FLT_MAX)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VocabPad {
+    /// `{arch}.vocab_size_out`, `output.weight`'s row count.
+    pub head_rows: usize,
+    /// `tokenizer.ggml.tokens`' length, the logits' width.
+    pub n_vocab: usize,
+}
+
+impl VocabPad {
+    /// Widen every `head_rows`-long row of `raw` (`[batch, head_rows]`)
+    /// to `n_vocab`.
+    pub fn apply(self, raw: Vec<f32>) -> Vec<f32> {
+        debug_assert!(self.head_rows > 0 && raw.len().is_multiple_of(self.head_rows));
+        let mut out = Vec::with_capacity(raw.len() / self.head_rows * self.n_vocab);
+        for row in raw.chunks(self.head_rows) {
+            out.extend_from_slice(row);
+            out.resize(out.len() + self.n_vocab - self.head_rows, -f32::MAX);
+        }
+        out
+    }
+}
+
+/// `{arch}.vocab_size_out` for a graph that reads it (`line`, from
+/// `TensorFacts::vocab_size_out`), checked as libllama checks it:
+/// `n_vocab_out` is the key when it is nonzero, else `n_vocab`
+/// (`apertus.cpp:22`); wider than the vocabulary is refused (`:23-25`),
+/// and `output.weight` must have exactly that many rows (`:31`,
+/// `create_tensor`'s shape check). `Some` only when the head is
+/// narrower, the one case `:168` pads.
+pub fn vocab_pad(
+    file: &dyn TensorSource,
+    arch: &str,
+    line: Option<&'static str>,
+    n_vocab: usize,
+    head_rows: usize,
+) -> Result<Option<VocabPad>, LoadError> {
+    let Some(line) = line else {
+        return Ok(None);
+    };
+    let key = format!("{arch}.vocab_size_out");
+    let refuse = |why: String| Err(LoadError::UnsupportedFeature(arch.to_string(), why));
+    let declared = file.metadata_u64(&key).filter(|&v| v > 0);
+    let n_vocab_out = match declared {
+        Some(v) if v > n_vocab as u64 => {
+            return refuse(format!(
+                "{key} = {v} exceeds the tokenizer's {n_vocab} tokens; libllama refuses it \
+                 (\"output vocabulary size exceeds tokenizer vocabulary size\", {line})"
+            ))
+        }
+        Some(v) => v as usize,
+        None => n_vocab,
+    };
+    if head_rows != n_vocab_out {
+        return refuse(format!(
+            "{OUTPUT} has {head_rows} rows where {line} creates it with {n_vocab_out} \
+             ({key}, else the tokenizer's {n_vocab} tokens); libllama refuses the shape"
+        ));
+    }
+    Ok((n_vocab_out < n_vocab).then_some(VocabPad {
+        head_rows: n_vocab_out,
+        n_vocab,
+    }))
 }
 
 /// A REQUIRED tensor: `blk.{il}.` + the suffix on every trunk layer when

@@ -145,11 +145,17 @@ pub struct Decoder {
     pub output_head: WeightMatrix, // [vocab_size, hidden_dim]
     /// `output.bias`, `[vocab_size]`, added to the logits right after
     /// the head (`crate::proj_bias::OUTPUT_BIAS_CREATORS`: `phi2` and
-    /// `phimoe` REQUIRE it, `qwen2` creates it optional). Applied in
+    /// `phimoe` REQUIRE it, `qwen2` and `gpt2` create it optional). Applied in
     /// `decoder::lm_head::Logits`, the one place the head's
     /// post-projection transforms run; a head with a bias is never
     /// folded into a fused Metal decode stack (`FoldedLmHead::permit`).
     pub output_bias: Option<Vec<f32>>,
+    /// The head's rows widened to the vocabulary with `-FLT_MAX` when
+    /// `{arch}.vocab_size_out` narrows it (`apertus.cpp:168-173`,
+    /// `crate::required_tensors::vocab_pad`), `None` for every other
+    /// head. Applied last in `decoder::lm_head::Logits`, so the logits
+    /// are always `config.vocab_size` wide.
+    pub output_pad: Option<crate::required_tensors::VocabPad>,
     /// ALiBi's per-head slopes, `[n_heads]`, `Some` exactly when
     /// `ModelConfig::alibi_max_bias` is (`frink_core::alibi::slopes`),
     /// handed to every host attention kernel as its additive per-key

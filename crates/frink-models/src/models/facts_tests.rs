@@ -399,6 +399,8 @@ fn the_facts_agree_with_every_public_lookup() {
                     .map_or(crate::required_tensors::output_head_from_table(name), |f| {
                         f.tensors.output_head
                     }),
+                // No legacy table: only a definition states it.
+                vocab_size_out: def.and_then(|f| f.tensors.vocab_size_out),
             },
             rules: HparamRules {
                 swa_window_override: cap::swa_window_override,
