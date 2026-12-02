@@ -362,6 +362,13 @@ export type ChatRequest = {
    * for a trailing assistant message; Studio still says so explicitly.
    */
   continue_final_message?: boolean;
+  /**
+   * Variables for the checkpoint's own chat template. Studio sends only
+   * the object `/v1/models` advertises for the think level picked
+   * (`reasoning_effort_kwargs[gear]`, see `lib/think-gears.ts`), and
+   * nothing while the server's default gear is the one in use.
+   */
+  chat_template_kwargs?: Record<string, unknown>;
 };
 
 /** One SSE frame's payload, as far as this client reads it. */

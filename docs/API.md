@@ -173,8 +173,15 @@ Rules applied before rendering:
 
 `GET /v1/models` reports the probe: `supported_reasoning_efforts`
 (least thinking first: `off`, `adaptive`, then the gears, or a bare `on`
-for a toggle with no ladder) and `default_reasoning_effort`. A
-checkpoint that says nothing about thinking carries neither field.
+for a toggle with no ladder), `default_reasoning_effort` and
+`reasoning_effort_kwargs`, which maps each gear to the exact
+`chat_template_kwargs` object that selects it. To pick a gear, a client
+sends that object as the request's `chat_template_kwargs`; that is what
+`frink`'s `/think` and Frink Studio's think level do. The default is the
+gear a request with no thinking knob renders in, with the server's
+`-rea`, `--reasoning-effort` and `--chat-template-kwargs` applied: under
+`-rea off` it is `off`. A checkpoint that says nothing about thinking
+carries none of the three fields.
 
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at
