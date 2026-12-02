@@ -152,9 +152,8 @@ DFlash drafts with it (#606, #608).
 16. **Scheduling**: preemption on by default after a measurement
     (#408), and a request priority (#541).
 17. **Memory**: sliding-window eviction in the paged store and the pool
-    (#61); KV quantization on the host and CUDA stores (#535); the disk
-    KV tier wired into serving, or deleted (#536); continuous batching
-    on by default off Metal once a receipt exists.
+    (#61); KV quantization on the host and CUDA stores (#535);
+    continuous batching on by default off Metal once a receipt exists.
 
 ### H. Reach
 

@@ -41,9 +41,7 @@
 //!
 //! Every fused Metal launch takes ONE head width -- the KV buffers, the
 //! attention kernel's tile, the `wo` fold -- so `metal_can_serve_model`
-//! refuses a split model, the CUDA resident KV refuses it, and the KV
-//! block-file format (one `head_dim` in its header) refuses to stamp
-//! it (`frink_core::kv_signature::SignatureError::SplitKvHeadWidth`).
+//! refuses a split model, and the CUDA resident KV refuses it.
 
 use crate::LoadError;
 

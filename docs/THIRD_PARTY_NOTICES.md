@@ -434,9 +434,8 @@ Adding either is mechanical: both slot into the same `ReasoningFormat` /
 `ToolCallFormat` tables as the nine families that are here.
 
 Where frink already had a mechanism the port would have duplicated, the
-port plugs into it rather than shadowing it. `frink-core::kv_block`
-(content-addressed KV blocks), `frink-core::expert_store` (the SSD
-expert tier), `frink-server::serving::batch` (continuous batching),
+port plugs into it rather than shadowing it. `frink-core::expert_store`
+(the SSD expert tier), `frink-server::serving::batch` (continuous batching),
 `frink-server::stop` (which delegates its withhold rule to
 `policy::detokenize` so there is one implementation of it in the
 workspace).
