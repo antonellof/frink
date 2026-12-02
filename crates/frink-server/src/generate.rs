@@ -2935,6 +2935,15 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     if let Some(at) = first_token_at {
         usage = usage.with_ttft(at.duration_since(prefill_start).as_secs_f64());
     }
+    // These engines serve thinking checkpoints (Kimi, GLM-5.2), so they
+    // price the thinking the same way the `Decoder` path does.
+    let usage = crate::reasoning_tokens::priced(
+        usage,
+        params.reasoning,
+        prompt.text(),
+        &generated_ids,
+        |ids| tokenizer.decode(ids),
+    );
     // No distributions: these engines refuse `n` > 1 above and their
     // logprobs row is not wired either.
     // `generate_engine` takes the prompt verbatim: the engines it
@@ -2986,6 +2995,51 @@ mod tests {
 
     fn small_decoder() -> Decoder {
         Decoder::new_random_small(test_dense_fixture(), 2, 256)
+    }
+
+    /// The dedicated engines (Kimi, MLA, GLM-5.2) serve thinking
+    /// checkpoints and reported no `reasoning_tokens` at all (#681).
+    /// `Decoder` is an `Engine` too, so the same weights run through
+    /// both entry points and must price the thinking identically.
+    #[test]
+    fn a_dedicated_engine_prices_thinking_like_the_decoder_path() {
+        let decoder = small_decoder();
+        let mut params = greedy_params(6);
+        params.reasoning = Some(crate::policy::parser::ReasoningFormat::Think);
+        let prompt = "q<think>";
+        let (.., engine) = generate_engine(
+            &decoder,
+            &ServerTokenizer::Byte,
+            &StopTokens::default(),
+            None,
+            prompt.into(),
+            &params,
+            |_| {},
+        )
+        .expect("engine path");
+        let (.., private) = generate(
+            &decoder,
+            &ServerTokenizer::Byte,
+            &StopTokens::default(),
+            None,
+            prompt,
+            &params,
+            None,
+            None,
+            None,
+            None,
+            None,
+            |_, _| {},
+        )
+        .expect("decoder path");
+        let reasoning = |u: &Usage| {
+            u.completion_tokens_details
+                .as_ref()
+                .map(|d| d.reasoning_tokens)
+        };
+        assert!(reasoning(&private).is_some(), "{private:?}");
+        assert_eq!(engine.completion_tokens, private.completion_tokens);
+        assert_eq!(reasoning(&engine), reasoning(&private), "{engine:?}");
     }
 
     /// The server really speculates, and says so in `usage`.
