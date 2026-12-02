@@ -20,17 +20,21 @@
 //! tool marker appears mid-reasoning the text from the marker on is
 //! *held*, not emitted, until enough of it has arrived to tell a real
 //! tool call from the model quoting one in its own reasoning
-//! ([`TOOL_HOLD_MAX`]). A complete `</think>` always wins over a tool
-//! marker, which is what keeps a quoted marker inside a properly closed
-//! reasoning block classified as reasoning.
+//! ([`TOOL_HOLD_MAX`]). A complete `</think>` within that window wins
+//! over a tool marker, which is what keeps a quoted marker inside a
+//! properly closed reasoning block classified as reasoning.
 //!
 //! **Some templates open the block in the prompt.** A model whose
-//! prompt already ends in `<think>` never emits the opening marker, so
-//! the parser has to start *inside* the block. That is
-//! `force_reasoning`, and it is read off the rendered prompt
-//! ([`ReasoningFormat::prompt_opens_reasoning`]) rather than guessed
+//! generation prompt already ends in `<think>` never emits the opening
+//! marker, so the parser has to start *inside* the block; one whose
+//! generation prompt opened and closed it (Qwen3 with thinking off)
+//! writes only the answer. That is [`PromptBlock`], and it is read off
+//! the generation prompt, the tail the template appended after the last
+//! message ([`ReasoningFormat::prompt_block`]), rather than guessed
 //! from the model name, because the same checkpoint does it or does not
-//! depending on how the request was rendered. The same rule decides
+//! depending on how the request was rendered, and rather than off the
+//! whole prompt, where a `<think>` a user typed would count. The same
+//! rule decides
 //! muse-glimmer's `header_open`: its template ends *inside* an
 //! assistant channel header, so the turn's first bytes are the tail of
 //! a header nobody emitted.
@@ -79,6 +83,19 @@ pub enum ReasoningFormat {
     /// recipient, bodies closed by `<|eot|>` / `<|eom|>` /
     /// `<|end_of_text|>`.
     MuseGlimmer,
+}
+
+/// What the template's generation prompt did with the reasoning block,
+/// which is where the output grammar starts
+/// ([`ReasoningFormat::prompt_block`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptBlock {
+    /// No opener: the output may open a block, at its very start only.
+    Absent,
+    /// Opened and left open: the output starts inside the block.
+    Open,
+    /// Opened and closed: the output is all answer.
+    Closed,
 }
 
 impl ReasoningFormat {
@@ -156,32 +173,62 @@ impl ReasoningFormat {
         None
     }
 
-    /// Does a rendered prompt leave the model *inside* a reasoning
-    /// block?
+    /// Where the template's generation prompt leaves the reasoning
+    /// block: not opened, opened and still open, or opened and closed.
     ///
-    /// This is the honest way to decide `force_reasoning`: some
-    /// templates open the block in the prompt when thinking is enabled,
-    /// so the model's first token is already reasoning and no opening
-    /// marker will ever arrive. Which templates do that is not
-    /// derivable from the family (Qwen3 does it on one revision and not
-    /// the next) -- but it is plainly *observable* in the text that was
-    /// actually rendered, so this reads that instead of assuming.
+    /// `generation_prompt` is what the template appended AFTER the last
+    /// message (llama.cpp's `generation_prompt`,
+    /// `common/chat.cpp:1124-1144`: the render with
+    /// `add_generation_prompt` minus the render without it), never the
+    /// whole prompt. A `<think>` a user or system message merely
+    /// mentions is conversation text, and reading it as the template's
+    /// opener forced the closer at once under a budget and handed a
+    /// plain answer to `reasoning_content`.
+    ///
+    /// The first opener in the generation prompt is the one that counts,
+    /// as in `chat-auto-parser-generator.cpp:49-50`
+    /// (`generation_prompt.find(reasoning.start)`): a closer after it
+    /// means the template closed the block itself (Qwen3 with thinking
+    /// off renders `<think>\n\n</think>\n\n`), and then the optional
+    /// reasoning block of the output grammar
+    /// (`chat-auto-parser-generator.cpp:148`) has been consumed by the
+    /// prompt and everything the model writes is the answer.
     ///
     /// A family whose block is always open needs no evidence, and the
     /// harmony format is not marker-delimited at all, so neither
-    /// consults the prompt.
-    pub fn prompt_opens_reasoning(self, prompt: &str) -> bool {
+    /// consults the prompt. muse-glimmer asks the same question with its
+    /// channel header's two markers, and `Open` is its `header_open`.
+    pub fn prompt_block(self, generation_prompt: &str) -> PromptBlock {
         let m = self.markers();
         if m.always_open {
-            return true;
+            return PromptBlock::Open;
         }
         if m.start.is_empty() {
-            return false;
+            return PromptBlock::Absent;
         }
-        match prompt.rfind(m.start) {
-            None => false,
-            Some(start) => prompt.rfind(m.end).is_none_or(|end| end < start),
+        if self == ReasoningFormat::MuseGlimmer {
+            // A channel grammar's generation prompt may hold whole
+            // headers before the one it leaves open, so the LAST
+            // `<|start|>` is the one that asks whether the render
+            // stopped inside a header.
+            return match generation_prompt.rfind(m.start) {
+                Some(at) if !generation_prompt[at..].contains(m.end) => PromptBlock::Open,
+                _ => PromptBlock::Absent,
+            };
         }
+        match generation_prompt.find(m.start) {
+            None => PromptBlock::Absent,
+            Some(at) if generation_prompt[at + m.start.len()..].contains(m.end) => {
+                PromptBlock::Closed
+            }
+            Some(_) => PromptBlock::Open,
+        }
+    }
+
+    /// Whether the generation prompt leaves the model inside the block
+    /// ([`Self::prompt_block`] is `Open`).
+    pub fn prompt_opens_reasoning(self, generation_prompt: &str) -> bool {
+        self.prompt_block(generation_prompt) == PromptBlock::Open
     }
 
     /// The opener and closer a chain of thought can be *written back*
@@ -581,18 +628,44 @@ impl AtemState {
     }
 }
 
+/// Where the marker families' scan is in the output grammar
+/// `optional(optspace(start) + reasoning(until(end)) + optspace(end)) +
+/// content(rest)` (`chat-auto-parser-generator.cpp:148`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// The start of the output, where a block may still open. Leading
+    /// whitespace is held until the first other byte says which.
+    Head,
+    /// Inside the block. `begun` is false until the first byte of
+    /// reasoning that is not whitespace: the whitespace after an opener
+    /// belongs to the opener.
+    Reasoning { begun: bool },
+    /// The answer. `begun` is false right after a closer, whose
+    /// trailing whitespace belongs to the closer.
+    Content { begun: bool },
+}
+
 /// Splits a model's output into reasoning and answer.
+///
+/// For the marker families the output is read the way llama.cpp's
+/// generated parser reads it (`chat-auto-parser-generator.cpp:148`):
+/// a reasoning block is recognised only at the start of the output
+/// (after optional whitespace), or from the start when the generation
+/// prompt opened it; whitespace inside the block next to its markers,
+/// and after the closer, is the markers' (`optspace`), not text. A
+/// `<think>` anywhere later is the answer quoting the tag. Every rule
+/// commits only what no later byte can change, so the concatenated
+/// stream equals [`Self::parse_complete`] however the output is cut.
 #[derive(Debug)]
 pub struct ReasoningParser {
     format: ReasoningFormat,
     markers: Markers,
-    /// Whether output is currently inside a reasoning block.
-    in_reasoning: bool,
+    /// Where the marker scan is. Unused by the channel grammars.
+    phase: Phase,
     /// Whether to stream reasoning as it arrives, or hold it until the
     /// block closes.
     stream_reasoning: bool,
     buffer: String,
-    stripped_start: bool,
     harmony: HarmonyState,
     atem: AtemState,
     /// MiniMax-M3 only: the template may or may not have opened the
@@ -604,25 +677,45 @@ pub struct ReasoningParser {
 
 impl ReasoningParser {
     /// `force_reasoning` starts the parser inside the block, for a
-    /// template that opened it in the prompt.
+    /// template that opened it in the prompt; `false` is a generation
+    /// prompt with no opener. [`Self::with_block`] takes the third case.
     ///
     /// For the ATEM channel format the same flag means "the prompt
     /// ended inside a channel header", which is the same fact read the
-    /// same way ([`ReasoningFormat::prompt_opens_reasoning`]) and is
-    /// what seeds [`AtemState::synthetic_open`].
+    /// same way ([`ReasoningFormat::prompt_block`]) and is what seeds
+    /// [`AtemState::synthetic_open`].
     pub fn new(format: ReasoningFormat, force_reasoning: bool, stream_reasoning: bool) -> Self {
+        let block = if force_reasoning {
+            PromptBlock::Open
+        } else {
+            PromptBlock::Absent
+        };
+        Self::with_block(format, block, stream_reasoning)
+    }
+
+    /// A parser positioned where the generation prompt left the block.
+    pub fn with_block(format: ReasoningFormat, block: PromptBlock, stream_reasoning: bool) -> Self {
         let markers = format.markers();
-        let force = force_reasoning || markers.always_open;
+        let block = if markers.always_open {
+            PromptBlock::Open
+        } else {
+            block
+        };
+        let phase = match block {
+            PromptBlock::Absent => Phase::Head,
+            PromptBlock::Open => Phase::Reasoning { begun: false },
+            PromptBlock::Closed => Phase::Content { begun: true },
+        };
         ReasoningParser {
             format,
             markers,
-            in_reasoning: force,
+            phase,
             stream_reasoning,
             buffer: String::new(),
-            stripped_start: false,
             harmony: HarmonyState::default(),
-            atem: AtemState::new(force),
-            leading_closer_pending: format == ReasoningFormat::MiniMaxM3 && !force,
+            atem: AtemState::new(block == PromptBlock::Open),
+            leading_closer_pending: format == ReasoningFormat::MiniMaxM3
+                && block == PromptBlock::Absent,
             head_buffer: String::new(),
         }
     }
@@ -636,18 +729,19 @@ impl ReasoningParser {
     /// Runs the streaming machinery on a fresh parser rather than
     /// having a second implementation: two implementations of a rule
     /// this fiddly disagree eventually, and the disagreement shows up
-    /// as a streamed answer that differs from the non-streamed one.
+    /// as a streamed answer that differs from the non-streamed one. For
+    /// the same reason nothing is trimmed here: the whitespace rules
+    /// live in the scan, so this is exactly the concatenated stream.
     pub fn parse_complete(&self, text: &str) -> ReasoningDelta {
-        let mut clone = ReasoningParser::new(self.format, self.in_reasoning, true);
+        let mut clone = ReasoningParser::new(self.format, false, true);
+        clone.phase = self.phase;
+        clone.atem = AtemState::new(self.atem.header_open);
         clone.leading_closer_pending = self.leading_closer_pending;
         let mut out = clone.push(text);
         let tail = clone.flush();
         out.reasoning.push_str(&tail.reasoning);
         out.content.push_str(&tail.content);
-        ReasoningDelta {
-            reasoning: out.reasoning.trim().to_string(),
-            content: out.content.trim().to_string(),
-        }
+        out
     }
 
     /// Feed one increment of model output.
@@ -697,31 +791,30 @@ impl ReasoningParser {
             return delta;
         }
         let held = std::mem::take(&mut self.buffer);
-        if held.is_empty() {
-            return ReasoningDelta::default();
-        }
-        // A held run that begins with a tool marker is a tool call,
-        // whatever the block state said.
-        if let Some(tool) = self.markers.tool_start {
-            if held.trim_start().starts_with(tool) {
-                self.in_reasoning = false;
-                return ReasoningDelta {
-                    content: held,
-                    ..Default::default()
-                };
+        let mut out = ReasoningDelta::default();
+        match self.phase {
+            // Whitespace, or a partial opener, that never became a
+            // block: it was the answer.
+            Phase::Head => out.content = held,
+            // Only whitespace is ever left held here; it was the
+            // marker's.
+            Phase::Reasoning { begun: false } | Phase::Content { begun: false } => {}
+            Phase::Reasoning { begun: true } => {
+                // A held run from a tool marker on is a tool call,
+                // whatever the block state said.
+                let tool_at = self.markers.tool_start.and_then(|tool| held.find(tool));
+                match tool_at {
+                    Some(at) => {
+                        out.reasoning.push_str(held[..at].trim_end());
+                        out.content.push_str(&held[at..]);
+                        self.phase = Phase::Content { begun: true };
+                    }
+                    None => out.reasoning.push_str(held.trim_end()),
+                }
             }
+            Phase::Content { begun: true } => out.content = held,
         }
-        if self.in_reasoning {
-            ReasoningDelta {
-                reasoning: held,
-                ..Default::default()
-            }
-        } else {
-            ReasoningDelta {
-                content: held,
-                ..Default::default()
-            }
-        }
+        out
     }
 
     /// Consume as much of the ATEM buffer as is decided.
@@ -916,11 +1009,13 @@ impl ReasoningParser {
             let rest = rest.to_string();
             self.head_buffer.clear();
             self.leading_closer_pending = false;
-            self.in_reasoning = false;
+            self.phase = Phase::Content { begun: false };
             return Some(self.push_marker(&rest));
         }
-        if is_partial_prefix(head, self.markers.end) {
-            // Still could become the bare closer; keep holding.
+        if head.is_empty() || is_partial_prefix(head, self.markers.end) {
+            // Still could become the bare closer; keep holding. Leading
+            // whitespace decides nothing, and deciding on it would make
+            // the answer depend on where the stream was cut.
             return Some(ReasoningDelta::default());
         }
         // It diverged: replay the held head verbatim through the normal
@@ -930,95 +1025,137 @@ impl ReasoningParser {
         Some(self.push_marker(&head))
     }
 
+    /// The marker families' scan: see [`Phase`]. Loops because one
+    /// chunk can cross several phases (`<think>a</think>b`).
     fn push_marker(&mut self, chunk: &str) -> ReasoningDelta {
         self.buffer.push_str(chunk);
-
-        if !self.stripped_start && !self.markers.start.is_empty() {
-            if let Some(index) = self.buffer.find(self.markers.start) {
-                let mut rebuilt = String::with_capacity(self.buffer.len());
-                rebuilt.push_str(&self.buffer[..index]);
-                rebuilt.push_str(&self.buffer[index + self.markers.start.len()..]);
-                self.buffer = rebuilt;
-                self.stripped_start = true;
-                self.in_reasoning = true;
-            }
-        }
-
-        // A complete closing marker beats everything: it is the only
-        // thing that definitively ends the block, and honouring a tool
-        // marker first would misclassify a tool marker the model merely
-        // quoted inside its reasoning.
-        if self.in_reasoning && !self.markers.end.is_empty() {
-            if let Some(end) = self.buffer.find(self.markers.end) {
-                let reasoning = self.buffer[..end].trim_end().to_string();
-                let content = self.buffer[end + self.markers.end.len()..].to_string();
-                self.buffer.clear();
-                self.in_reasoning = false;
-                return ReasoningDelta { reasoning, content };
-            }
-        }
-
-        // A tool marker while still in reasoning: hold from the marker
-        // on, and commit only once enough has arrived to be sure.
-        if self.in_reasoning {
-            if let Some(tool) = self.markers.tool_start {
-                if let Some(index) = self.buffer.find(tool) {
-                    let reasoning = self.buffer[..index].to_string();
-                    let held = self.buffer[index..].to_string();
-                    self.buffer = held.clone();
-                    if held.len() > TOOL_HOLD_MAX {
-                        self.buffer.clear();
-                        self.in_reasoning = false;
-                        return ReasoningDelta {
-                            reasoning,
-                            content: held,
-                        };
+        let mut out = ReasoningDelta::default();
+        loop {
+            match self.phase {
+                Phase::Head => {
+                    let body = self.buffer.trim_start();
+                    if body.is_empty() || is_partial_prefix(body, self.markers.start) {
+                        return out;
                     }
-                    return ReasoningDelta {
-                        reasoning,
-                        ..Default::default()
-                    };
+                    if !self.markers.start.is_empty() && body.starts_with(self.markers.start) {
+                        // The opener, and the whitespace before it, go.
+                        self.buffer = body[self.markers.start.len()..].to_string();
+                        self.phase = Phase::Reasoning { begun: false };
+                    } else {
+                        // No block: the output was the answer from its
+                        // first byte, leading whitespace included.
+                        self.phase = Phase::Content { begun: true };
+                    }
+                }
+                Phase::Content { begun } => {
+                    if !begun {
+                        let body = self.buffer.trim_start();
+                        if body.is_empty() {
+                            self.buffer.clear();
+                            return out;
+                        }
+                        self.buffer = body.to_string();
+                        self.phase = Phase::Content { begun: true };
+                    }
+                    out.content.push_str(&std::mem::take(&mut self.buffer));
+                    return out;
+                }
+                Phase::Reasoning { begun } => {
+                    if !begun {
+                        let body = self.buffer.trim_start();
+                        if body.is_empty() {
+                            self.buffer.clear();
+                            return out;
+                        }
+                        self.buffer = body.to_string();
+                        self.phase = Phase::Reasoning { begun: true };
+                    }
+                    if !self.scan_reasoning(&mut out) {
+                        return out;
+                    }
                 }
             }
         }
+    }
 
-        let hold = self.trailing_partial_len();
-        let safe_end = self.buffer.len() - hold;
-        if self.in_reasoning && !self.stream_reasoning {
+    /// One step inside the block. Returns whether the phase changed and
+    /// the scan should run again.
+    ///
+    /// A complete closer beats a tool marker -- honouring the tool
+    /// marker first would misclassify one the model merely quoted in
+    /// its reasoning -- but only a closer that completes within
+    /// [`TOOL_HOLD_MAX`] bytes of the tool marker. Past that a stream
+    /// has already committed the tool call, so the whole-text parse
+    /// must too, or the two would disagree on where the stream was cut.
+    fn scan_reasoning(&mut self, out: &mut ReasoningDelta) -> bool {
+        let end_at = if self.markers.end.is_empty() {
+            None
+        } else {
+            self.buffer.find(self.markers.end)
+        };
+        let tool_at = self
+            .markers
+            .tool_start
+            .and_then(|tool| self.buffer.find(tool));
+        let closer = match (end_at, tool_at) {
+            (Some(end), Some(tool))
+                if end < tool || end + self.markers.end.len() - tool <= TOOL_HOLD_MAX =>
+            {
+                Some(end)
+            }
+            (Some(end), None) => Some(end),
+            _ => None,
+        };
+        if let Some(end) = closer {
+            out.reasoning.push_str(self.buffer[..end].trim_end());
+            self.buffer.drain(..end + self.markers.end.len());
+            self.phase = Phase::Content { begun: false };
+            return true;
+        }
+        if let Some(tool) = tool_at {
+            let before = self.buffer[..tool].trim_end().len();
+            if self.buffer.len() - tool > TOOL_HOLD_MAX {
+                out.reasoning.push_str(&self.buffer[..before]);
+                out.content.push_str(&self.buffer[tool..]);
+                self.buffer.clear();
+                self.phase = Phase::Content { begun: true };
+                return true;
+            }
+            // Hold from the marker on, and the whitespace before it,
+            // which is reasoning's trailing whitespace if a closer
+            // follows, until it is clear which this is.
+            if self.stream_reasoning {
+                out.reasoning.push_str(&self.buffer[..before]);
+                self.buffer.drain(..before);
+            }
+            return false;
+        }
+        if !self.stream_reasoning {
             // Reasoning is being withheld wholesale; nothing goes out
             // until the block closes.
-            return ReasoningDelta::default();
+            return false;
         }
-        let safe: String = self.buffer.drain(..safe_end).collect();
-        if safe.is_empty() {
-            return ReasoningDelta::default();
-        }
-        if self.in_reasoning {
-            ReasoningDelta {
-                reasoning: safe,
-                ..Default::default()
-            }
-        } else {
-            ReasoningDelta {
-                content: safe,
-                ..Default::default()
-            }
-        }
+        // Hold a trailing run that could still grow into a marker, and
+        // the whitespace before it: if a closer follows, that
+        // whitespace is the closer's.
+        let hold = self.trailing_partial_len();
+        let safe_end = self.buffer[..self.buffer.len() - hold].trim_end().len();
+        out.reasoning.push_str(&self.buffer[..safe_end]);
+        self.buffer.drain(..safe_end);
+        false
     }
 
     /// The longest trailing run of the buffer that could still grow
     /// into one of the markers this parser tracks.
     fn trailing_partial_len(&self) -> usize {
-        let mut candidates: Vec<&str> = vec![self.markers.end];
-        if !self.stripped_start && !self.markers.start.is_empty() {
-            candidates.push(self.markers.start);
+        let mut candidates: Vec<String> = Vec::new();
+        if !self.markers.end.is_empty() {
+            candidates.push(self.markers.end.to_string());
         }
         if let Some(tool) = self.markers.tool_start {
-            candidates.push(tool);
+            candidates.push(tool.to_string());
         }
-        candidates.retain(|c| !c.is_empty());
-        let owned: Vec<String> = candidates.iter().map(|c| c.to_string()).collect();
-        let hold = crate::policy::detokenize::stop_prefix_holdback(&self.buffer, &owned);
+        let hold = crate::policy::detokenize::stop_prefix_holdback(&self.buffer, &candidates);
         let split =
             crate::policy::detokenize::floor_char_boundary(&self.buffer, self.buffer.len() - hold);
         self.buffer.len() - split
@@ -1443,6 +1580,136 @@ mod tests {
         assert!(!ReasoningFormat::GptOss.prompt_opens_reasoning("<think>"));
     }
 
+    /// The three things a generation prompt can do with the block. The
+    /// FIRST opener decides (`chat-auto-parser-generator.cpp:50`), so a
+    /// closed block is closed even when nothing follows its closer.
+    ///
+    /// Sabotage: return `Open` for any opener (the old `rfind` rule
+    /// without the closer check); the `Closed` row goes red.
+    #[test]
+    fn the_generation_prompt_leaves_the_block_absent_open_or_closed() {
+        let f = ReasoningFormat::Think;
+        assert_eq!(
+            f.prompt_block("<|im_start|>assistant\n"),
+            PromptBlock::Absent
+        );
+        assert_eq!(
+            f.prompt_block("<|im_start|>assistant\n<think>\n"),
+            PromptBlock::Open
+        );
+        assert_eq!(
+            f.prompt_block("<|im_start|>assistant\n<think>\n\n</think>\n\n"),
+            PromptBlock::Closed
+        );
+    }
+
+    /// A generation prompt that closed the block leaves the model
+    /// nothing but the answer: the optional block of the output grammar
+    /// was consumed by the prompt, so a block the model writes anyway is
+    /// answer text, as upstream parses it.
+    #[test]
+    fn after_a_closed_block_everything_is_the_answer() {
+        let parser = ReasoningParser::with_block(ReasoningFormat::Think, PromptBlock::Closed, true);
+        let split = parser.parse_complete("<think>x</think>Paris.");
+        assert_eq!(split.reasoning, "");
+        assert_eq!(split.content, "<think>x</think>Paris.");
+    }
+
+    /// #679 item 2: a `<think>` the answer quotes is content. Upstream
+    /// recognises a block only at the start of the output
+    /// (`chat-auto-parser-generator.cpp:148`); the old parser stripped
+    /// the first opener anywhere and turned the rest of the answer into
+    /// reasoning.
+    ///
+    /// Sabotage: in `Phase::Head`, look for the opener with
+    /// `body.find(start)` instead of `starts_with`; this goes red.
+    #[test]
+    fn a_think_tag_later_in_the_answer_is_content() {
+        let parser = ReasoningParser::new(ReasoningFormat::Think, false, true);
+        let text = "Use the <think> tag to reason. Then answer.";
+        let split = parser.parse_complete(text);
+        assert_eq!(split.reasoning, "");
+        assert_eq!(split.content, text);
+
+        // Text before the opener in the same chunk is not reasoning
+        // either: the block was not at the start.
+        let mut streamed = ReasoningParser::new(ReasoningFormat::Think, false, true);
+        let out = stream(&mut streamed, &["Sure. <think>x</think>y"]);
+        assert_eq!(out.reasoning, "");
+        assert_eq!(out.content, "Sure. <think>x</think>y");
+    }
+
+    /// After a forced-open block closes, a quoted `<think>` stays in the
+    /// answer, buffered and streamed alike. Before, the buffered parse
+    /// deleted it and the stream sent the rest of the answer to
+    /// reasoning.
+    #[test]
+    fn a_think_tag_after_a_forced_block_closes_is_content() {
+        let text = "weighing</think>Use <think> here, then stop.";
+        let parser = ReasoningParser::new(ReasoningFormat::Think, true, true);
+        let split = parser.parse_complete(text);
+        assert_eq!(split.reasoning, "weighing");
+        assert_eq!(split.content, "Use <think> here, then stop.");
+        let mut streamed = ReasoningParser::new(ReasoningFormat::Think, true, true);
+        let out = stream(
+            &mut streamed,
+            &["weighing</think>Use ", "<think>", " here, then stop."],
+        );
+        assert_eq!(out, split);
+    }
+
+    /// #679 item 3: the whitespace next to the markers is the markers'
+    /// (upstream's `optspace`), in the stream as in the whole-text
+    /// parse. Live, Qwen3 streamed reasoning starting with `"\n"` and a
+    /// first content delta of `"\n\n"` while the buffered answer had
+    /// neither.
+    ///
+    /// Sabotage: drop the `Content { begun: false }` trim after a
+    /// closer; the first content delta carries `"\n\n"` again.
+    #[test]
+    fn whitespace_around_the_markers_is_dropped_in_the_stream_too() {
+        let mut parser = ReasoningParser::new(ReasoningFormat::Think, true, true);
+        let chunks = [
+            "\n", "Okay", ", so", "\n", "</think>", "\n\n", "Hello", "!\n",
+        ];
+        let mut deltas = Vec::new();
+        for chunk in chunks {
+            let delta = parser.push(chunk);
+            if !delta.is_empty() {
+                deltas.push(delta);
+            }
+        }
+        let tail = parser.flush();
+        if !tail.is_empty() {
+            deltas.push(tail);
+        }
+        assert_eq!(deltas[0].reasoning, "Okay", "no leading newline");
+        let first_content = deltas.iter().find(|d| !d.content.is_empty()).unwrap();
+        assert_eq!(first_content.content, "Hello", "no leading blank line");
+        let reasoning: String = deltas.iter().map(|d| d.reasoning.as_str()).collect();
+        let content: String = deltas.iter().map(|d| d.content.as_str()).collect();
+        assert_eq!(reasoning, "Okay, so");
+        // The answer's own tail is the answer's: only the markers'
+        // whitespace goes.
+        assert_eq!(content, "Hello!\n");
+        let whole = ReasoningParser::new(ReasoningFormat::Think, true, true)
+            .parse_complete(&chunks.concat());
+        assert_eq!((whole.reasoning, whole.content), (reasoning, content));
+    }
+
+    /// Optional whitespace before the opener, as the model writes it
+    /// when a template ends in a newline.
+    #[test]
+    fn leading_whitespace_before_the_opener_still_opens_the_block() {
+        let parser = ReasoningParser::new(ReasoningFormat::Think, false, true);
+        let split = parser.parse_complete("\n <think>\nhmm\n</think>\n\nAnswer.");
+        assert_eq!(split.reasoning, "hmm");
+        assert_eq!(split.content, "Answer.");
+        // Whitespace with no block after it was the answer's.
+        let split = parser.parse_complete("\n Answer.");
+        assert_eq!(split.content, "\n Answer.");
+    }
+
     // ---- muse-glimmer / ATEM ----
 
     fn atem(name: &str, params: &[(&str, &str)]) -> String {
@@ -1553,7 +1820,9 @@ mod tests {
         let split = muse(true).parse_complete(
             " to=self<|message|>quick thought to=user<|message|>Here you go.<|eot|>",
         );
-        assert_eq!(split.reasoning, "quick thought");
+        // The body is every byte up to the switch, the separating space
+        // included: the whole-text parse is the stream, untrimmed.
+        assert_eq!(split.reasoning, "quick thought ");
         assert_eq!(split.content, "Here you go.");
     }
 

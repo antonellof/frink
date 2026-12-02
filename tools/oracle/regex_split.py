@@ -43,7 +43,12 @@ def c_strings(line):
         i += 1
         buf = []
         while line[i] != '"':
-            if line[i] == "\\":
+            if line[i] == "\\" and line[i + 1] == "u":
+                # a universal character name: the codepoint, as UTF-8 in
+                # the narrow literal (the raon list spells its CJK so)
+                buf.append(chr(int(line[i + 2:i + 6], 16)))
+                i += 6
+            elif line[i] == "\\":
                 e = line[i + 1]
                 buf.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}[e])
                 i += 2

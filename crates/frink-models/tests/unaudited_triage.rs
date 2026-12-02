@@ -67,7 +67,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 9,
+        n, 15,
         "the unaudited count moved. It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
@@ -188,11 +188,14 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          when the pin moved again (`5b59b83` to `604cc430`, 913 commits, 155 graphs to \
          169): seven of its thirteen new names are generic-path candidates, read and \
          triaged the same day -- `kolibri1`, `lfm3`, `flint`, `beam`, `maion-coder`, \
-         `k2-horizon`, `muse-spark` (docs/plans/parity-audit-2026-10-28.md), and 11 to 10 \
+         `k2-horizon`, `muse-spark` (the 2026-10-28 audit, at a1579e53), and 11 to 10 \
          the same day when `lfm3` closed on exactly the rows its verdict named \
          (tests/lfm3_graphs.rs), and 10 to 9 on 2026-10-29 when `kolibri1` closed on a \
          second selection rule in `frink_moe` (`SelectionRule::BiasBeforeGating`, \
-         tests/kolibri1_graphs.rs)"
+         tests/kolibri1_graphs.rs), and 9 to 15 on 2026-12-02 when the pin moved to \
+         `ee467158` (985 commits, 169 graphs to 192): six of its twenty new names are \
+         generic-path candidates -- `minicpm5_moe`, `ergo`, `limite`, `domynedge`, \
+         `ricursive`, `clover_moe` (docs/plans/parity-audit-2026-12-02.md)"
     );
 }
 
@@ -455,7 +458,8 @@ fn the_remaining_work_is_counted() {
     // plus the seven generic-path candidates the 2026-10-28 move to
     // `604cc430` brought in, less `lfm3`, which closed the same day,
     // and `kolibri1`, which closed the next.
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 9);
+    // Plus the six the 2026-12-02 move to `ee467158` brought in.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 15);
 }
 
 /// `minicpm3` is refused as an MLA model, not as an unaudited one.
@@ -1225,9 +1229,12 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 0, 8, 1),
+        (0, 1, 13, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 0, 8, 1) since 2026-10-29, \
+         update this and docs/MODELS.md together. It is (0, 1, 13, 1) since 2026-12-02, \
+         when the pin move to `ee467158` added `minicpm5_moe` to ONE MATCH ARM (an \
+         attention gate row and routing keys) and `ergo`, `limite`, `domynedge`, \
+         `ricursive` and `clover_moe` to NEW CODE. It was (0, 0, 8, 1) from 2026-10-29, \
          when `kolibri1` closed on `frink_moe::SelectionRule::BiasBeforeGating` \
          (tests/kolibri1_graphs.rs). It was (0, 0, 9, 1) from the day the pin moved: `lfm3` closed on its table rows, and `kolibri1` moved to NEW CODE \
          when wiring it showed its router ranks `logits + exp_probs_b` BEFORE the sigmoid \
@@ -1339,7 +1346,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 9);
+    assert_eq!(fixture + arm + new_code + unknown, 15);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

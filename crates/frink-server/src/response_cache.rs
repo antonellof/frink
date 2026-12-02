@@ -96,6 +96,7 @@ pub struct GenerationKey {
     pub stop: Vec<String>,
     pub stop_token_ids: Vec<usize>,
     pub grammar: Option<GrammarKey>,
+    pub grammar_type: Option<crate::grammar_request::GrammarType>,
     pub ignore_eos: bool,
     /// The requested reasoning budget, `None` when unrestricted. A
     /// budget cuts the thought and so changes the answer.
@@ -225,6 +226,7 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         stop,
         stop_token_ids,
         grammar,
+        grammar_type,
         // NOT KEYED. A cancel token is this request's own handle, not a
         // parameter of the answer: two identical requests hold two
         // different tokens, so keying on it would give every request a
@@ -264,6 +266,9 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // about today's call order, not a property of the field.
         stop_token_ids: stop_token_ids.clone(),
         grammar: grammar.clone().map(GrammarKey),
+        // KEYED: the same rules from a `response_format` wait for the
+        // reasoning block to close and from a `grammar` field do not.
+        grammar_type: grammar.as_ref().map(|_| *grammar_type),
         ignore_eos: *ignore_eos,
         // The number, not the plan: the plan is derived from the number,
         // the model and the prompt, all three already keyed.
@@ -635,6 +640,7 @@ mod tests {
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,

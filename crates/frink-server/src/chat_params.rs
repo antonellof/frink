@@ -46,7 +46,7 @@ impl ChatCompletionRequest {
         tools: &[ToolDef],
         kwargs: serde_json::Map<String, serde_json::Value>,
         served_model: &str,
-    ) -> Result<String, ApiError> {
+    ) -> Result<crate::prompt_input::RenderedPrompt, ApiError> {
         match self.continue_final_message.resolve(history) {
             None => prompt_from_messages(history, template, tools, kwargs),
             Some((mode, implied)) => continuation::prompt_continuing_final_message(
@@ -119,6 +119,7 @@ impl ChatCompletionRequest {
                 self.grammar.as_deref(),
                 self.response_format.as_ref(),
             )?,
+            grammar_type: grammar_request::type_for(self.grammar.as_deref()),
             // Filled in by the handler that owns the request id --
             // the request body cannot name its own cancel token.
             cancel: None,
@@ -182,6 +183,7 @@ impl ChatCompletionRequest {
                 &self.tool_specs(),
                 policy::parser::ToolCallFormat::infer(served_model),
             )?);
+            params.grammar_type = grammar_request::GrammarType::ToolCalls;
         }
         Ok(params)
     }
@@ -298,6 +300,58 @@ mod tests {
         );
     }
 
+    /// Each grammar is tagged with where it came from, because that
+    /// decides whether it waits for the reasoning block (#680): the
+    /// caller's GBNF does not, a `response_format` schema and a forced
+    /// tool call do, and JSON mode does with no grammar at all.
+    ///
+    /// Sabotage: tagging the forced tool grammar `OutputFormat` fails the
+    /// third row.
+    #[test]
+    fn a_grammar_says_whether_it_waits_for_the_reasoning_block() {
+        use crate::grammar_request::GrammarType;
+        let template = chat_template::PromptTemplate::plain();
+        let base = || {
+            serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+        };
+        let resolve = |extra: serde_json::Value| {
+            let mut body = base();
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            chat_request(body)
+                .generation_params_for_template(
+                    &template,
+                    "Qwen3-8B",
+                    crate::sampling_knobs::SamplerModel::absent(),
+                )
+                .expect("params")
+        };
+        let user = resolve(serde_json::json!({"grammar": "root ::= \"a\""}));
+        assert_eq!(user.grammar_type, GrammarType::User);
+        assert!(!user.constraint_waits_for_reasoning());
+
+        let schema = resolve(serde_json::json!({"response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "x", "schema": {"type": "object"}},
+        }}));
+        assert_eq!(schema.grammar_type, GrammarType::OutputFormat);
+        assert!(schema.constraint_waits_for_reasoning());
+
+        let forced = resolve(serde_json::json!({
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}],
+            "tool_choice": "required",
+        }));
+        assert_eq!(forced.grammar_type, GrammarType::ToolCalls);
+        assert!(forced.constraint_waits_for_reasoning());
+
+        let json_mode = resolve(serde_json::json!({"response_format": {"type": "json_object"}}));
+        assert!(json_mode.constraint_waits_for_reasoning());
+    }
+
     /// The request-level half of `continuation`: the field reaches the
     /// render, and the family is taken from the SERVED model, the same
     /// name the output parser reads. A trailing assistant turn WITHOUT
@@ -333,7 +387,10 @@ mod tests {
                 "DeepSeek-R1-Distill",
             )
             .expect("renders");
-        assert_eq!(prompt, "<|user|>why<|assistant|><|assistant|><think>\n");
+        assert_eq!(
+            prompt.text(),
+            "<|user|>why<|assistant|><|assistant|><think>\n"
+        );
 
         let implied = chat_request(body.clone());
         let prompt = implied
@@ -346,7 +403,8 @@ mod tests {
             )
             .expect("renders");
         assert_eq!(
-            prompt, "<|user|>why<|assistant|><think>Let me",
+            prompt.text(),
+            "<|user|>why<|assistant|><think>Let me",
             "a trailing assistant message is continued by default"
         );
 
@@ -362,7 +420,7 @@ mod tests {
                 "DeepSeek-R1-Distill",
             )
             .expect("renders");
-        assert_eq!(prompt, "<|user|>why<|assistant|><think>Let me");
+        assert_eq!(prompt.text(), "<|user|>why<|assistant|><think>Let me");
         // Under a served model with no reasoning family the same body
         // is a refusal, not a guess. The family comes from the name OR
         // the template, so the template here must be silent about

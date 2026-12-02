@@ -1689,6 +1689,10 @@ pub struct GenerationParams {
     /// the grammar for the schema `{"type": "object"}`
     /// (`crate::grammar_request`), the way llama.cpp serves it.
     pub grammar: Option<std::sync::Arc<frink_models::grammar::Grammar>>,
+    /// Where `grammar` came from, which decides whether it waits for a
+    /// reasoning block to close (`crate::grammar_request::GrammarType`).
+    /// Ignored when `grammar` is `None`.
+    pub grammar_type: crate::grammar_request::GrammarType,
     /// Cooperative stop flag, polled once per decoded token.
     ///
     /// It rides on the params rather than being a separate argument
@@ -1735,6 +1739,16 @@ pub struct GenerationParams {
 }
 
 impl GenerationParams {
+    /// Whether a constraint on this generation waits for the reasoning
+    /// block to close: a grammar that did not come from the caller's own
+    /// `grammar` field (`crate::grammar_request::GrammarType`), JSON
+    /// mode's included. The one rule both the seam that arms the block
+    /// tracker and the sampler that obeys it ask, so the tracker exists
+    /// exactly when something reads it.
+    pub(crate) fn constraint_waits_for_reasoning(&self) -> bool {
+        self.grammar.is_some() && self.grammar_type != crate::grammar_request::GrammarType::User
+    }
+
     /// Whether a canceller has asked this generation to stop.
     ///
     /// `None` -- no cancellation wired up -- is never cancelled, so a
@@ -2210,7 +2224,7 @@ pub fn generate<'p>(
     // (`/infill`) is prefilled as its route assembled it.
     let prompt: crate::prompt_input::Prompt<'_> = prompt.into();
     let mut tokens = prompt.tokens(tokenizer, bos_id);
-    let prompt = prompt.text();
+    let generation_prompt = prompt.generation_prompt();
     // Before anything is prefilled, so the truncated sequence is the
     // only one that ever exists: the KV, the usage, the prefix cache
     // and `echo` all read the prompt that was ANSWERED.
@@ -2764,7 +2778,7 @@ pub fn generate<'p>(
         decoder,
         tokenizer,
         params,
-        prompt,
+        generation_prompt,
         tokens,
         generated_ids,
         completion_tokens,
@@ -2911,7 +2925,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     let usage = crate::reasoning_tokens::priced(
         usage,
         params.reasoning,
-        prompt.text(),
+        prompt.generation_prompt(),
         &generated_ids,
         |ids| tokenizer.decode(ids),
     );
@@ -3598,6 +3612,7 @@ mod tests {
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -3995,6 +4010,7 @@ mod tests {
                 stop: vec!["ZZ_NEVER_MATCHES_ZZ".to_string()],
                 stop_token_ids: Vec::new(),
                 grammar: None,
+                grammar_type: crate::grammar_request::GrammarType::User,
                 cancel: None,
                 serving: None,
                 ignore_eos: false,
@@ -4171,6 +4187,7 @@ mod tests {
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -4478,6 +4495,7 @@ mod tests {
                 stop: vec![stop_str.clone()],
                 stop_token_ids: Vec::new(),
                 grammar: None,
+                grammar_type: crate::grammar_request::GrammarType::User,
                 cancel: None,
                 serving: None,
                 ignore_eos: false,

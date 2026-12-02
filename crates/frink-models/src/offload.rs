@@ -137,7 +137,9 @@ pub fn switches_for(device: OffloadDevice) -> [(&'static str, Option<&'static st
 }
 
 /// Refuse a named device this build or machine cannot run on, by name.
-fn check_available(device: OffloadDevice) -> anyhow::Result<()> {
+/// [`select`] calls it; so does `frink verify`, which routes its
+/// children's switches itself and must refuse the same devices.
+pub fn check_available(device: OffloadDevice) -> anyhow::Result<()> {
     match device {
         OffloadDevice::Metal => {
             #[cfg(not(feature = "metal"))]
