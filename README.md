@@ -179,7 +179,7 @@ unrelated). Features, none on by default: `metal`, `cuda`, `api`.
 
 ```toml
 [dependencies]
-frink-inference = "0.67"
+frink-inference = "0.68"
 ```
 
 ```rust
