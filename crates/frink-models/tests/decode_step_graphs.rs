@@ -38,20 +38,22 @@
 //! Generated against `libllama.0.4.1` built from `.scratch/llama.cpp` at
 //! `5b59b83`, except `lfm3` and `kolibri1`, whose graphs landed after
 //! that pin and were generated against a `libllama` built at `604cc430`
-//! (and are CI's answer since, `tools/oracle/goldens.tsv`); for every fixture
+//! (and are CI's answer since, `tools/oracle/goldens.tsv`), and
+//! `qwen35_fused`, whose fused tensors only `ee467158` reads; for every fixture
 //! below the non-decode output is byte-identical to the last-position
 //! golden already committed for it.
 //!
 //! # What is covered
 //!
-//! Eight fixtures, chosen for where decode can part from prefill: two
+//! Nine fixtures, chosen for where decode can part from prefill: two
 //! plain dense GQA graphs (`mistral3`, `glm4`), three sliding windows of 3
 //! (`cohere2` dense, `smallthinker_swa2` and `kolibri1` MoE) so 32 steps cross the
 //! window ten times over, two hybrids whose recurrent state is a
 //! reduction over the whole prefix (`qwen35`'s gated delta net,
 //! `granitehybrid`'s Mamba-2), and one whose state is a window of its
 //! inputs beside a window of 3 on its sliding layers (`lfm3`'s short
-//! convolution). Four decode bodies: prefill then the CPU
+//! convolution), and `qwen35` again over the fused projections a newer
+//! converter writes (`qwen35_fused`, #705). Four decode bodies: prefill then the CPU
 //! row body (`forward_token`), the row body from position 0, the paged
 //! body (`forward_token_paged`), and continuous batching
 //! (`forward_multi_seq`) with two sequences at DIFFERENT positions in
@@ -114,6 +116,11 @@ const GOLDENS: &[(&str, f32)] = &[
     // the router that ranks `logits + exp_probs_b` before the sigmoid
     // (`kolibri1.cpp:138`), so every step routes on the rule.
     ("kolibri1", GRAPH_TOL),
+    // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
+    // `ssm_beta_alpha` the converter writes from that pin on. libllama
+    // answers it with `qwen35`'s bytes; this row holds frink's decode
+    // over the fused spelling to that answer.
+    ("qwen35_fused", RECURRENT_DECODE_TOL),
 ];
 
 /// Paged block size. Does not divide the six-token prompt, so the

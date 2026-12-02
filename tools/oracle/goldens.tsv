@@ -185,6 +185,7 @@ fixtures/decode_steps/glm4.txt decode REF_DECODE_STEPS=32 $F/glm4_tiny.gguf @GRA
 fixtures/decode_steps/granitehybrid.txt decode REF_DECODE_STEPS=32 $F/granitehybrid_tiny.gguf @GRAPH
 fixtures/decode_steps/mistral3.txt decode REF_DECODE_STEPS=32 $F/mistral3_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen35.txt decode REF_DECODE_STEPS=32 $F/qwen35_tiny.gguf @GRAPH
+fixtures/decode_steps/qwen35_fused.txt decode REF_DECODE_STEPS=32 $F/qwen35_fused_tiny.gguf @GRAPH
 fixtures/decode_steps/smallthinker_swa2.txt decode REF_DECODE_STEPS=32 $F/smallthinker_swa2_tiny.gguf @GRAPH
 lfm3_graphs.rs:LFM3_GOLDEN logits $F/lfm3_tiny.gguf @GRAPH
 lfm3_graphs.rs:LFM3_NO_POST_NORM_GOLDEN logits $F/lfm3_no_post_norm_tiny.gguf @GRAPH

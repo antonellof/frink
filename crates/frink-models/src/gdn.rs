@@ -46,7 +46,11 @@
 //! (`:96,422-436`), which the loader splits into the two
 //! [`BetaAlpha`] matrices by row. Its legacy fused `ssm_in`
 //! (q/k/v/z in one, `:88-90,336-360`) is refused by name: every
-//! current export splits it (`conversion/qwen.py:389-416`).
+//! current export splits it (`conversion/qwen.py:389-416`). `qwen35`
+//! alone may store `[attn_qkv | attn_gate]` and `[ssm_beta |
+//! ssm_alpha]` as one tensor each (`qwen35.cpp:85-97`), as its converter
+//! does by default from llama.cpp `ee467158` on; [`crate::gdn_fused`]
+//! cuts them by row into the same matrices.
 
 use frink_core::gdn::{delta_step, l2_normalize, DeltaDims, HeadMap};
 use frink_core::mamba2::{conv_step, softplus};
@@ -220,7 +224,9 @@ fn take_rows(m: &WeightMatrix, rows: &[usize]) -> Option<WeightMatrix> {
     }
 }
 
-/// One GDN layer's weights (`qwen35.cpp:66-74`).
+/// One GDN layer's weights (`qwen35.cpp:66-74`). `qkv` and `z_proj`,
+/// and the [`BetaAlpha`] pair, may come cut from one fused tensor
+/// each ([`crate::gdn_fused`]).
 pub struct Gdn {
     pub h: GdnHparams,
     /// `blk.N.attn_qkv.weight`, `[conv_dim, n_embd]`.
@@ -275,9 +281,13 @@ impl Gdn {
             }
             Ok(v)
         };
+        // `qwen35.cpp:85-97`: each pair may come fused instead
+        // (`crate::gdn_fused`), the halves cut by row at load.
+        let fused = crate::gdn_fused::FusedProjections::load(file, arch, layer, h, hidden_dim)?;
         // `:66` creates `attn_qkv` TENSOR_NOT_REQUIRED because qwen3next
-        // may store it fused as `ssm_in`; qwen35 has no other spelling.
-        if file.find_tensor(&name("attn_qkv.weight")).is_none() {
+        // may store it fused as `ssm_in`; qwen35 spells it only as
+        // itself or inside `attn_qkv_gate`.
+        if fused.qkv_z.is_none() && file.find_tensor(&name("attn_qkv.weight")).is_none() {
             return Err(LoadError::UnsupportedFeature(
                 name("attn_qkv.weight"),
                 "absent: the gated delta net's fused q/k/v projection (qwen35.cpp:66); the \
@@ -285,7 +295,9 @@ impl Gdn {
                     .to_string(),
             ));
         }
-        let beta_alpha = if file.find_tensor(&name("ssm_ba.weight")).is_some() {
+        let beta_alpha = if let Some(ba) = fused.beta_alpha {
+            ba
+        } else if file.find_tensor(&name("ssm_ba.weight")).is_some() {
             let ba = matrix("ssm_ba.weight", 2 * h.n_v_heads, hidden_dim)?;
             let (beta_rows, alpha_rows) = split_ba_rows(h.n_k_heads, h.n_v_heads);
             let refuse = || {
@@ -304,10 +316,17 @@ impl Gdn {
                 alpha: matrix("ssm_alpha.weight", h.n_v_heads, hidden_dim)?,
             }
         };
+        let (qkv, z_proj) = match fused.qkv_z {
+            Some(pair) => pair,
+            None => (
+                matrix("attn_qkv.weight", h.conv_dim(), hidden_dim)?,
+                matrix("attn_gate.weight", h.value_dim(), hidden_dim)?,
+            ),
+        };
         Ok(Self {
             h,
-            qkv: matrix("attn_qkv.weight", h.conv_dim(), hidden_dim)?,
-            z_proj: matrix("attn_gate.weight", h.value_dim(), hidden_dim)?,
+            qkv,
+            z_proj,
             conv1d: vector("ssm_conv1d.weight", h.d_conv * h.conv_dim())?.into(),
             dt_bias: vector("ssm_dt.bias", h.n_v_heads)?.into(),
             a: vector("ssm_a", h.n_v_heads)?.into(),
