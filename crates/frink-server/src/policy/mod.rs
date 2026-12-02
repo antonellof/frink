@@ -32,8 +32,7 @@
 //! | [`footprint`] | what this process is actually costing in RSS or PSS |
 //!
 //! Where frink already had a mechanism the port would have duplicated
-//! -- content-addressed KV blocks ([`frink_core::kv_block`]),
-//! continuous batching ([`crate::serving::batch`]) -- these modules
+//! -- continuous batching ([`crate::serving::batch`]) -- these modules
 //! plug into it instead of shadowing it. Each module's docs say which.
 //!
 //! The MoE expert-residency half of the same port lives in
