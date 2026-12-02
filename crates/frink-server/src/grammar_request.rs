@@ -178,10 +178,7 @@ pub(crate) fn for_request(
     grammar: Option<&str>,
     response_format: Option<&serde_json::Value>,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
-    // Whitespace is not a grammar. Left as `None` rather than sent to
-    // the parser, which would 400 on an empty string a client library
-    // sent by defaulting the field.
-    let gbnf = grammar.map(str::trim).filter(|s| !s.is_empty());
+    let gbnf = user_gbnf(grammar);
     let from_format = match response_format {
         Some(fmt) => schema_grammar(fmt)?,
         None => None,
@@ -191,6 +188,48 @@ pub(crate) fn for_request(
         (Some(src), None) => compile(src).map(Some),
         (None, from_format @ Some(_)) => Ok(from_format),
         (None, None) => Ok(None),
+    }
+}
+
+/// Whitespace is not a grammar. Left as `None` rather than sent to the
+/// parser, which would 400 on an empty string a client library sent by
+/// defaulting the field.
+fn user_gbnf(grammar: Option<&str>) -> Option<&str> {
+    grammar.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Where a generation's grammar came from: llama.cpp's
+/// `common_grammar_type` (`common/common.h`), and for the same reason it
+/// has one. The source decides whether the grammar waits for a reasoning
+/// block to close ([`crate::sample_step`]):
+///
+/// - [`GrammarType::User`]: the caller's own GBNF. Applied from the first
+///   token, exactly as written. Upstream neither prefills it nor gates it
+///   (`common_grammar_needs_prefill`; `grammar_should_apply` is true for
+///   every eager grammar, `common/sampling.cpp:461-473`), so a caller who
+///   wants a thought before the constrained text writes it into the
+///   grammar.
+/// - [`GrammarType::OutputFormat`]: compiled from `response_format`.
+///   Upstream's grammar is `reasoning_parser + space + response_format`
+///   (`common/chat-auto-parser-generator.cpp:121`), so the model may think
+///   first and the schema binds after the block closes.
+/// - [`GrammarType::ToolCalls`]: the forced `tool_choice` grammar. Lazy
+///   here (`crate::tool_grammar`), and a lazy grammar applies only
+///   outside the block (`grammar_should_apply`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GrammarType {
+    User,
+    OutputFormat,
+    ToolCalls,
+}
+
+/// The [`GrammarType`] of what [`for_request`] compiled from the same
+/// two fields: the caller's GBNF when there is one, the response format
+/// otherwise. Meaningless when [`for_request`] returned no grammar.
+pub(crate) fn type_for(grammar: Option<&str>) -> GrammarType {
+    match user_gbnf(grammar) {
+        Some(_) => GrammarType::User,
+        None => GrammarType::OutputFormat,
     }
 }
 

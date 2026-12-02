@@ -1695,6 +1695,10 @@ pub struct GenerationParams {
     /// set both, and a `json_object` request whose grammar is
     /// `json.gbnf` is simply the strict version of itself.
     pub grammar: Option<std::sync::Arc<frink_models::grammar::Grammar>>,
+    /// Where `grammar` came from, which decides whether it waits for a
+    /// reasoning block to close (`crate::grammar_request::GrammarType`).
+    /// Ignored when `grammar` is `None`.
+    pub grammar_type: crate::grammar_request::GrammarType,
     /// Cooperative stop flag, polled once per decoded token.
     ///
     /// It rides on the params rather than being a separate argument
@@ -1741,6 +1745,18 @@ pub struct GenerationParams {
 }
 
 impl GenerationParams {
+    /// Whether a constraint on this generation waits for the reasoning
+    /// block to close: JSON mode, or a grammar that did not come from
+    /// the caller's own `grammar` field
+    /// (`crate::grammar_request::GrammarType`). The one rule both the
+    /// seam that arms the block tracker and the sampler that obeys it
+    /// ask, so the tracker exists exactly when something reads it.
+    pub(crate) fn constraint_waits_for_reasoning(&self) -> bool {
+        self.json_object
+            || (self.grammar.is_some()
+                && self.grammar_type != crate::grammar_request::GrammarType::User)
+    }
+
     /// Whether a canceller has asked this generation to stop.
     ///
     /// `None` -- no cancellation wired up -- is never cancelled, so a
@@ -3558,6 +3574,7 @@ mod tests {
             stop_token_ids: Vec::new(),
             json_object: false,
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -3956,6 +3973,7 @@ mod tests {
                 stop_token_ids: Vec::new(),
                 json_object: false,
                 grammar: None,
+                grammar_type: crate::grammar_request::GrammarType::User,
                 cancel: None,
                 serving: None,
                 ignore_eos: false,
@@ -4133,6 +4151,7 @@ mod tests {
             stop_token_ids: Vec::new(),
             json_object: false,
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -4441,6 +4460,7 @@ mod tests {
                 stop_token_ids: Vec::new(),
                 json_object: false,
                 grammar: None,
+                grammar_type: crate::grammar_request::GrammarType::User,
                 cancel: None,
                 serving: None,
                 ignore_eos: false,
