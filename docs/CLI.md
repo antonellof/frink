@@ -767,8 +767,8 @@ variables are in [CONFIG.md](CONFIG.md#hugging-face).
 straight away:
 
 ```bash
-frink serve -hf bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M
-frink -hf bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M -p "Hi" -n 64
+frink serve -hf unsloth/Qwen3.8-27B-GGUF:Q4_K_M
+frink -hf Qwen/Qwen3-1.7B-GGUF:Q8_0 -p "Hi" -n 64
 ```
 
 The tag after the colon is a quant label, not a git revision, matched
@@ -786,8 +786,8 @@ Downloads land in the frink cache under `hub/<owner>__<repo>/` (root:
 `repo:QUANT` shape. The file goes to `--local-dir` (default `models/`):
 
 ```bash
-frink download bartowski/Llama-3.2-3B-Instruct-GGUF \
-  Llama-3.2-3B-Instruct-Q4_K_M.gguf --local-dir models
+frink download unsloth/Qwen3.8-27B-GGUF \
+  Qwen3.8-27B-UD-Q4_K_M.gguf --local-dir models
 ```
 
 `pull` is the older spelling and prints the local path. It stores under
