@@ -285,6 +285,17 @@ shipped bundle:
 | `class-variance-authority` | Apache-2.0 |
 | `lucide-react` | ISC |
 
+Fetched at runtime, not distributed: running a Python code block from
+an answer loads [Pyodide](https://github.com/pyodide/pyodide) 314.0.8
+(MPL-2.0, which carries CPython under the PSF License and the packages
+in its lock file under their own licences) into the user's browser from
+jsDelivr, hash-pinned. It is not an npm dependency, nothing of it is in
+`dist/`, and `npm run licenses` therefore never sees it; a deployment
+that self-hosts those files (`VITE_FRINK_PYODIDE_URL`, see
+[`ui/README.md`](../ui/README.md#where-pyodide-comes-from)) is the one
+redistributing them and takes on MPL-2.0's source-availability terms for
+them, which an unmodified copy of the upstream release satisfies.
+
 Build-time only (Vite, TypeScript, ESLint and their trees) is MIT and
 Apache-2.0, with two exceptions that contribute no code to the bundle
 and are allow-listed by name in the licence checker: `lightningcss`

@@ -93,7 +93,12 @@ cannot show you:
   every speed under an answer is the server's `usage`, but how long
   the model THOUGHT is the gap between the first reasoning delta and
   the first content delta, which `usage` does not measure and only the
-  stream's consumer can.
+  stream's consumer can;
+- the code runner in `lib/run-code.ts` and `lib/sandbox-runtime.ts`:
+  which fences get a Run button, the output cap, that a malformed
+  message from the sandbox is dropped rather than rendered, and the
+  JavaScript worker itself, evaluated in a `node:vm` context from the
+  same source text the sandbox receives (below).
 
 CI runs `npm run licenses`, `npm run typecheck`, `npm run lint` and
 `npm run build`. It does not run `npm test`, so run `npm run check`
@@ -148,8 +153,12 @@ src/
   lib/think-gears.ts    the think level: /v1/models gears to request kwargs
   lib/use-tab-activity  the heartbeat that measures "away"
   lib/format.ts         "unknown" is an em dash, never a zero
+  lib/run-code.ts       runnable fences, output cap, sandbox protocol
+  lib/sandbox-runtime   what runs inside the code sandbox, as source text
   components/           app shell, server status, shadcn-style primitives
-  screens/chat/         assistant-ui runtime, markdown, math, thread
+  screens/chat/         assistant-ui runtime, markdown, math, thread, the
+                        Run button (run-code-block) and the sandbox
+                        iframe (code-sandbox, loaded on first Run)
   screens/{models,activity,connect}.tsx
 ```
 
@@ -316,6 +325,118 @@ browser fetches only the woff2 files for the glyph sets a formula uses.
 Known edge: prose that escapes square brackets, `\[1\]`, renders the
 1 as display math. That is the price of supporting `\[...\]`.
 
+## Running code from an answer
+
+A fenced block tagged `js`, `javascript` or `mjs`, or `py`, `python` or
+`python3`, has a **Run** button. Nothing runs until it is pressed, and
+it runs in this browser, never on the server. The output appears under
+the block: stdout, stderr in red, the value of the last expression
+after `⇒` (a JavaScript completion value, or a Python `repr`), and the
+error if there was one, as a traceback trimmed to the cell's own
+frames. **Stop** ends a run, **Run again** starts a fresh one, and the
+cross clears the panel.
+
+A run is limited to **10 seconds** once the code starts
+(`RUN_TIMEOUT_MS`) and **64 K characters** of output across all
+streams (`OUTPUT_CAP_CHARS`), both in `lib/run-code.ts`. Loading has
+its own, longer limit, two minutes, because the first Python run
+downloads the interpreter. The cap is enforced twice, by the worker
+before it posts and by the page on what it receives, with one function
+(`takeWithin`) shipped to both.
+
+### The sandbox
+
+Model output is untrusted, so the code runs behind three walls:
+
+1. **An opaque origin.** One hidden `<iframe sandbox="allow-scripts">`,
+   created on the first Run and shared by every block after it. Without
+   `allow-same-origin` its origin is `null`, so it cannot read this
+   app's DOM, `localStorage` (the API key, the conversations), cookies
+   or IndexedDB, cannot navigate the app, and cannot open popups or
+   submit forms. It talks to the page only by `postMessage`, and the
+   page accepts a message only from that iframe's window, only with
+   origin `null`, and only after `parseSandboxEvent` has checked its
+   shape: nothing it says becomes markup.
+2. **A Content-Security-Policy** in the iframe's document, inherited by
+   its `blob:` workers: `default-src 'none'`, and `connect-src` limited
+   to Pyodide's pinned directory. Code cannot call the frink API (which
+   would carry no key anyway, being cross-origin from `null`), cannot
+   post what it computed anywhere else, cannot open a WebSocket, and
+   cannot `import()` or `importScripts` a URL from anywhere else.
+3. **A Web Worker per run.** The iframe's own script only starts
+   workers and relays their messages; model code never runs on a thread
+   that renders anything, so an infinite loop freezes nothing, and Stop
+   or the timeout is `worker.terminate()`. JavaScript gets a new worker
+   each run. Python gets a new interpreter each run too: the next one is
+   loaded in the background as a spare, never used before, so one run
+   cannot leave state, or a patched `print`, for the next.
+
+What it does **not** protect against:
+
+- **Wasting your machine.** Ten seconds of a busy CPU core, a few
+  hundred MB of memory before the browser kills the worker, and a flood
+  of messages until the cap is reached are all possible. The timeout
+  and Stop end them.
+- **Misleading output.** The code decides what it prints. A block can
+  print "all tests passed" without testing anything.
+- **Its own text.** The sandbox protects this app from the code, not
+  you from advice. Running a block that the answer says will, for
+  example, contact a service tells you nothing about that service.
+- **A browser bug** in sandboxed iframes, CSP or workers. The design
+  leans on those features working as specified.
+- **Requests to Pyodide's CDN directory** are allowed, so code can make
+  a request there; it has nothing of this app's to put in it.
+
+### Where Pyodide comes from
+
+Python is [Pyodide](https://pyodide.org) `314.0.8` (CPython 3.14 in
+WebAssembly), fetched by the Python worker from jsDelivr
+(`https://cdn.jsdelivr.net/pyodide/v314.0.8/full/`) the first time
+Python runs, about 13 MB, and cached by the browser after that. It is
+**not** an npm dependency and not in `dist/`: the core files alone are
+about 13 MB, which would multiply the app's size for a feature most
+sessions never use, and Pyodide is MPL-2.0 with the CPython
+distribution and its own package set inside, so shipping it would make
+this app a redistributor of all of that. Fetched at runtime by the
+user's browser, it is used, not distributed.
+
+It is pinned by hash, not by trust in the CDN. The five core files
+(`pyodide.mjs`, `pyodide.asm.mjs`, `pyodide.asm.wasm`,
+`python_stdlib.zip`, `pyodide-lock.json`) carry sha384
+subresource-integrity hashes in `PYODIDE_INTEGRITY`
+(`lib/sandbox-runtime.ts`). The two JavaScript files are fetched with
+`integrity` and imported from a `blob:` of the verified bytes; the
+others go through a `fetch` wrapper that adds their hash. A file that
+does not match fails the load at once, naming the file. Packages an
+import pulls in (`import numpy` loads numpy before the cell runs) are
+checked by Pyodide against the sha256 in the pinned lock file.
+
+**Offline, or no third-party CDN.** The hashes match the
+`pyodide@314.0.8` npm tarball byte for byte, so a self-hosted copy of
+that tarball's files works with them unchanged. Build with
+
+```bash
+VITE_FRINK_PYODIDE_URL=https://static.example/pyodide/v314.0.8/ npm run build
+```
+
+and serve that directory with `Access-Control-Allow-Origin: *` (the
+sandbox's origin is `null`, so it fetches cross-origin). The npm
+tarball holds the interpreter and the standard library but no extra
+packages, so `import numpy` needs those wheels next to it. A value that
+is not a plain http(s) directory URL makes Python runs fail with an
+error naming the variable rather than loosening the policy. Changing
+the Pyodide version means changing `PYODIDE_VERSION` and all five
+hashes together; `lib/sandbox-runtime.test.ts` checks that each file
+has one.
+
+Pyodide 314 refuses to start in a classic worker, and Chrome refuses a
+module worker whose script is a `blob:` minted by an opaque origin. The
+Python worker is therefore classic, imports `pyodide.asm.mjs` itself
+(dynamic `import()` works in a classic worker) and hands it to
+`loadPyodide` as `createPyodideModule`, and hides `importScripts`,
+which is how Pyodide tells the two kinds apart. `input()` raises
+`OSError` rather than blocking.
+
 ## Think level
 
 For a thinking model the Chat header shows a **think level**, one
@@ -344,7 +465,7 @@ non-default gear is stored; picking the default forgets the entry, and
 a stored gear the model no longer offers falls back to the default
 rather than being sent.
 
-## Three things not to undo
+## Four things not to undo
 
 - **No client stopwatch.** Every number under an answer comes from the
   server's `usage` block. assistant-ui offers a `useMessageTiming()`
@@ -364,3 +485,10 @@ rather than being sent.
   alone. Nothing here computes a download rate either. The server's
   estimator reports `null` until it is confident, and that null renders
   as words rather than a number.
+- **The code sandbox keeps its opaque origin.** `allow-same-origin` on
+  its iframe, a `connect-src` wider than Pyodide's directory, or model
+  code run on the page's own thread would each hand an answer's code
+  this app's key and conversations. `SANDBOX_FLAGS` and the policy are
+  asserted by `lib/sandbox-runtime.test.ts`. The "Finished in" under a
+  run is the one other client-side clock: it times the code, never the
+  model.

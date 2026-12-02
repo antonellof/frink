@@ -297,6 +297,13 @@
   .aui-md .aui-code-header + pre {
     @apply mt-0 rounded-t-none border-t-0;
   }
+  /* A run's output joins the same card from below. */
+  .aui-md pre:has(+ .aui-code-output) {
+    @apply rounded-b-none;
+  }
+  .aui-md .aui-code-output {
+    @apply mt-0 rounded-b-lg border border-t-0 border-line bg-raised;
+  }
 
   /* A code block is the one place a long line may push a horizontal
    * scrollbar; the page body never scrolls sideways. */
