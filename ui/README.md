@@ -141,6 +141,7 @@ src/
   lib/api.ts            the ONLY place that talks HTTP
   lib/api.test.ts       stream recovery, against a stubbed fetch
   lib/entry-state.ts    what Chat opens with, and why
+  lib/think-gears.ts    the think level: /v1/models gears to request kwargs
   lib/use-tab-activity  the heartbeat that measures "away"
   lib/format.ts         "unknown" is an em dash, never a zero
   components/           app shell, server status, shadcn-style primitives
@@ -273,6 +274,34 @@ sends the cut-off turn back as the trailing assistant message with
 with what was already there, and the server renders the turn as one
 still being written, thought re-opened, so the model carries on rather
 than starting over. The cut-off version stays as the previous branch.
+
+## Think level
+
+For a thinking model the Chat header shows a **think level**, one
+segment per gear. The gears are the server's, never a list in this app:
+`/v1/models` states, per checkpoint, `supported_reasoning_efforts`
+(least thinking first, `["off", "on"]` for Qwen3, a `low`/`medium`/`high`
+ladder for a graded family), `default_reasoning_effort`, and
+`reasoning_effort_kwargs`, the exact `chat_template_kwargs` object that
+selects each gear. A model with none of those fields gets no control.
+`lib/think-gears.ts` reads them, and the CLI's `/think` reads the same.
+
+The request carries the picked gear's advertised object, verbatim, as
+`chat_template_kwargs`. That is the server's client contract, and a
+thinking key inside `chat_template_kwargs` wins over the top-level
+`reasoning_effort`, which could not say "off" to a Qwen3 anyway. The
+default gear sends **nothing**: a user who never touches the control
+sends the request this app sent before it had one, and the server's own
+default, which an operator can move with `-rea` or
+`--reasoning-effort`, is the one that applies. The server folds those
+flags into the default it advertises, so the segment shown as the
+default is the one a bare request gets.
+
+The choice is kept per model id in `localStorage`
+(`frink.studio.think.v1`), beside the sampling settings. Only a
+non-default gear is stored; picking the default forgets the entry, and
+a stored gear the model no longer offers falls back to the default
+rather than being sent.
 
 ## Three things not to undo
 

@@ -1,0 +1,136 @@
+// Tests for the think-level control's parsing and wire mapping.
+//
+// Both failures this guards are silent. A gear list parsed wrong offers
+// a gear the template does not grade (or hides one it does), and a
+// kwargs object dropped on the way to the wire makes the control a
+// decoration: the model thinks the same whatever is picked.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  effectiveGear,
+  parseThinkGears,
+  rememberGear,
+  thinkToWire,
+} from "./think-gears.ts";
+
+/** The entry a real server sends for Qwen3-1.7B. */
+const QWEN3 = {
+  id: "Qwen3 1.7B Instruct",
+  object: "model",
+  supported_reasoning_efforts: ["off", "on"],
+  default_reasoning_effort: "on",
+  reasoning_effort_kwargs: {
+    off: { enable_thinking: false, thinking_mode: "disabled" },
+    on: { enable_thinking: true, thinking_mode: "enabled" },
+  },
+};
+
+const GRADED = {
+  id: "graded",
+  supported_reasoning_efforts: ["off", "low", "medium", "high"],
+  default_reasoning_effort: "medium",
+  reasoning_effort_kwargs: {
+    off: { enable_thinking: false },
+    low: { enable_thinking: true, reasoning_effort: "low" },
+    medium: { enable_thinking: true, reasoning_effort: "medium" },
+    high: { enable_thinking: true, reasoning_effort: "high" },
+  },
+};
+
+test("the gears are read in the server's order with its default", () => {
+  const gears = parseThinkGears(GRADED);
+  assert.deepEqual(gears?.supported, ["off", "low", "medium", "high"]);
+  assert.equal(gears?.defaultGear, "medium");
+  assert.deepEqual(gears?.kwargs.high, {
+    enable_thinking: true,
+    reasoning_effort: "high",
+  });
+});
+
+test("a model with no thinking fields has no gears", () => {
+  assert.equal(parseThinkGears({ id: "llama", object: "model" }), null);
+  assert.equal(parseThinkGears(null), null);
+  assert.equal(parseThinkGears("nope"), null);
+  // Half the contract is not a gear list.
+  assert.equal(
+    parseThinkGears({ supported_reasoning_efforts: ["off", "on"] }),
+    null,
+  );
+  assert.equal(
+    parseThinkGears({
+      supported_reasoning_efforts: [],
+      reasoning_effort_kwargs: {},
+    }),
+    null,
+  );
+});
+
+test("a gear with nothing to send is dropped, and an empty object is kept", () => {
+  const gears = parseThinkGears({
+    supported_reasoning_efforts: ["off", 7, "low", "low", "on"],
+    default_reasoning_effort: "off",
+    reasoning_effort_kwargs: { low: { reasoning_effort: "low" }, on: {} },
+  });
+  assert.deepEqual(gears?.supported, ["low", "on"]);
+  // The advertised default was dropped with its gear, so none is named.
+  assert.equal(gears?.defaultGear, null);
+  assert.deepEqual(gears?.kwargs.on, {});
+});
+
+test("a default outside the list is not a default", () => {
+  const gears = parseThinkGears({ ...QWEN3, default_reasoning_effort: "high" });
+  assert.equal(gears?.defaultGear, null);
+  const absent = parseThinkGears({ ...QWEN3, default_reasoning_effort: undefined });
+  assert.equal(absent?.defaultGear, null);
+});
+
+test("the shown gear is the saved one while the model still offers it", () => {
+  const gears = parseThinkGears(QWEN3);
+  assert.equal(effectiveGear(gears, undefined), "on");
+  assert.equal(effectiveGear(gears, "off"), "off");
+  // Saved for a graded checkpoint that was swapped out under this id.
+  assert.equal(effectiveGear(gears, "high"), "on");
+  assert.equal(effectiveGear(null, "off"), null);
+});
+
+test("only a non-default gear goes on the wire, as its advertised kwargs", () => {
+  const gears = parseThinkGears(QWEN3);
+  assert.deepEqual(thinkToWire(gears, "off"), {
+    chat_template_kwargs: { enable_thinking: false, thinking_mode: "disabled" },
+  });
+  // The default is the request with nothing in it.
+  assert.deepEqual(thinkToWire(gears, "on"), {});
+  assert.deepEqual(thinkToWire(gears, null), {});
+  assert.deepEqual(thinkToWire(gears, "high"), {}, "a gear not on offer");
+  assert.deepEqual(thinkToWire(null, "off"), {});
+
+  const graded = parseThinkGears(GRADED);
+  assert.deepEqual(thinkToWire(graded, "high"), {
+    chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" },
+  });
+});
+
+test("with no default named, any chosen gear is sent", () => {
+  const gears = parseThinkGears({ ...GRADED, default_reasoning_effort: null });
+  assert.deepEqual(thinkToWire(gears, "medium"), {
+    chat_template_kwargs: { enable_thinking: true, reasoning_effort: "medium" },
+  });
+});
+
+test("the wire object is a copy, not the parsed table", () => {
+  const gears = parseThinkGears(QWEN3);
+  const wire = thinkToWire(gears, "off");
+  wire.chat_template_kwargs!.enable_thinking = true;
+  assert.equal(gears?.kwargs.off.enable_thinking, false);
+});
+
+test("picking the default forgets the choice; another gear is kept per model", () => {
+  const gears = parseThinkGears(QWEN3)!;
+  let saved = rememberGear({}, "qwen", "off", gears);
+  assert.deepEqual(saved, { qwen: "off" });
+  saved = rememberGear({ ...saved, other: "high" }, "qwen", "on", gears);
+  assert.deepEqual(saved, { other: "high" });
+  assert.deepEqual(rememberGear({}, "qwen", "bogus", gears), {});
+});
