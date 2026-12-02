@@ -115,7 +115,6 @@ impl ChatCompletionRequest {
             // tokenizer: a request body names stop strings, and only
             // the model can say which of them are single tokens.
             stop_token_ids: Vec::new(),
-            json_object: self.json_object_mode(),
             grammar: grammar_request::for_request(
                 self.grammar.as_deref(),
                 self.response_format.as_ref(),
