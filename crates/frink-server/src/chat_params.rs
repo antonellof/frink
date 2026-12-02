@@ -46,7 +46,7 @@ impl ChatCompletionRequest {
         tools: &[ToolDef],
         kwargs: serde_json::Map<String, serde_json::Value>,
         served_model: &str,
-    ) -> Result<String, ApiError> {
+    ) -> Result<crate::prompt_input::RenderedPrompt, ApiError> {
         match self.continue_final_message.resolve(history) {
             None => prompt_from_messages(history, template, tools, kwargs),
             Some((mode, implied)) => continuation::prompt_continuing_final_message(
@@ -387,7 +387,10 @@ mod tests {
                 "DeepSeek-R1-Distill",
             )
             .expect("renders");
-        assert_eq!(prompt, "<|user|>why<|assistant|><|assistant|><think>\n");
+        assert_eq!(
+            prompt.text(),
+            "<|user|>why<|assistant|><|assistant|><think>\n"
+        );
 
         let implied = chat_request(body.clone());
         let prompt = implied
@@ -400,7 +403,8 @@ mod tests {
             )
             .expect("renders");
         assert_eq!(
-            prompt, "<|user|>why<|assistant|><think>Let me",
+            prompt.text(),
+            "<|user|>why<|assistant|><think>Let me",
             "a trailing assistant message is continued by default"
         );
 
@@ -416,7 +420,7 @@ mod tests {
                 "DeepSeek-R1-Distill",
             )
             .expect("renders");
-        assert_eq!(prompt, "<|user|>why<|assistant|><think>Let me");
+        assert_eq!(prompt.text(), "<|user|>why<|assistant|><think>Let me");
         // Under a served model with no reasoning family the same body
         // is a refusal, not a guess. The family comes from the name OR
         // the template, so the template here must be silent about

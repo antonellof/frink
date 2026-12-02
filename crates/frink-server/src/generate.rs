@@ -2224,7 +2224,7 @@ pub fn generate<'p>(
     // (`/infill`) is prefilled as its route assembled it.
     let prompt: crate::prompt_input::Prompt<'_> = prompt.into();
     let mut tokens = prompt.tokens(tokenizer, bos_id);
-    let prompt = prompt.text();
+    let generation_prompt = prompt.generation_prompt();
     // Before anything is prefilled, so the truncated sequence is the
     // only one that ever exists: the KV, the usage, the prefix cache
     // and `echo` all read the prompt that was ANSWERED.
@@ -2778,7 +2778,7 @@ pub fn generate<'p>(
         decoder,
         tokenizer,
         params,
-        prompt,
+        generation_prompt,
         tokens,
         generated_ids,
         completion_tokens,
@@ -2925,7 +2925,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     let usage = crate::reasoning_tokens::priced(
         usage,
         params.reasoning,
-        prompt.text(),
+        prompt.generation_prompt(),
         &generated_ids,
         |ids| tokenizer.decode(ids),
     );
