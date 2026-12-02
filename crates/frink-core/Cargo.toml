@@ -38,7 +38,6 @@ frink-vulkan = { workspace = true }
 half = { workspace = true }
 memmap2 = { workspace = true }
 rayon = { workspace = true }
-sha2 = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 # `qstar::BandwidthProfile` is read back from the profile `frink bench
@@ -50,15 +49,13 @@ serde = { workspace = true }
 # cannot drift between them.
 serde_json = { workspace = true }
 
-# `statvfs` for kv_disk's free-space budget. Unix only; elsewhere the
-# probe reports "unknown" and the configured byte budget is the only
-# ceiling.
 # `argv`: llama.cpp's single-dash flag grammar over a clap `Command`,
 # for the two front ends (frink-cli, frink-server) that must read the
 # same command line the same way. Optional so the engine crates that
 # never parse a command line do not compile clap for it.
 clap = { workspace = true, optional = true }
 
+# `sched_getaffinity` for the CPU count `threads` reads on Linux.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 

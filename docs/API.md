@@ -78,25 +78,25 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `presence_penalty`, `frequency_penalty` | Supported |
 | `stream` | Supported (SSE). `usage` rides the final chunk, so `stream_options` needs nothing more |
 | `tools` / `tool_choice: none\|auto` | Supported, parsed in the checkpoint's own wire format (see [Tool-call formats](#tool-call-formats)) |
-| `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses` |
+| `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses`, and on `/v1/messages` as `tool_choice.disable_parallel_tool_use: true` |
 | `tool_choice: required` / named function | Supported by a lazy grammar; `muse_glimmer` is a 501 (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
 | `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). Taken over the distribution the sampler drew from, so penalties and a grammar mask are in it; a candidate the chain removed is omitted, not `null`. Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache |
 | `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. Streamed on chat, choices are interleaved and each chunk carries its index. **501** on `/completion` |
 | `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400 |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
 | `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires |
-| `logit_bias` | All three generation wires. `{"<token id>": <bias>}`, added before sampling, range `-100..100`; outside is a **400**. `{}` and `null` accepted. Cannot lift a token a grammar, JSON mode, `allowed_token_ids` or `bad_words` forbade |
+| `logit_bias` | All three generation wires. `{"<token id>": <bias>}`, added before sampling, range `-100..100`; outside is a **400**. `{}` and `null` accepted. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
 | `allowed_token_ids`, `bad_words` | All three generation wires, in the grammar's mask. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
 | `echo` | On `/v1/completions`; **501** on the two message wires. Prompt and completion come back as one `text`; with `logprobs` the arrays cover both. After truncation it echoes the kept tokens |
 | `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` see the truncated prompt. Below 1 is a **400** |
 | `skip_special_tokens` | All three generation wires. `false` keeps the end-of-generation token in the text and counts it; it still ends the answer. A single-token `stop` string still stops before the token |
 | `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged |
 | `use_beam_search`, `prompt_embeds` | 501 naming the field on all three generation wires. `use_beam_search: false` is served |
-| `response_format: json_object` | Supported (character-class mask plus validation) |
+| `response_format: json_object` | Supported: the grammar for the schema `{"type": "object"}`, as llama.cpp builds it, so a closed object ends the turn. An answer cut short of a closed object (`max_tokens`, a stop string) is a 400 |
 | `grammar` | Supported. llama.cpp's GBNF field, enforced per token |
 | `response_format: json_schema` | Supported: compiled to GBNF and enforced per token |
 | Other `response_format` types | 400 naming the type, `text` included on this route |
-| `session_id` | Frink extension (server-side history) |
+| `session_id` | Frink extension (server-side history). The reply is stored split as the response returned it: `content`, `reasoning_content` and `tool_calls` (choice 0 after `best_of` ranking), so the next turn renders as if the client had replayed that response |
 | `stream_resumable` | Frink extension: keep a replay buffer so a client can reconnect (see [Resumable streams](#resumable-streams)) |
 | `lora` | llama.cpp's per-request adapter scales (see [LoRA adapters](#lora-adapters)) |
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
@@ -234,7 +234,7 @@ and decode reported separately.
 | Field | Meaning |
 |---|---|
 | `prompt_tokens`, `completion_tokens`, `total_tokens` | OpenAI convention |
-| `completion_tokens_details.reasoning_tokens` | completion tokens inside a reasoning block; present only when the reasoning split ran |
+| `completion_tokens_details.reasoning_tokens` | completion tokens inside a reasoning block; present only when the reasoning split ran, on every decode path (the private loop, continuous batching and the dedicated engines) |
 | `prompt_eval_duration_ms` | wall time on the prompt |
 | `generation_duration_ms` | wall time in the decode loop |
 | `time_to_first_token_ms` | prefill start to first token |
@@ -887,9 +887,8 @@ different model on `model` or the first differing shape field.
 llama.cpp's own slot file (`src/llama-context.cpp:3081-3141`) carries no
 identity.
 
-The file is framed with a length-and-digest prefix like
-`frink_core::kv_disk`'s blocks, so a truncated, edited or foreign file
-is refused before parsing. Filenames are a whitelist (`[A-Za-z0-9._-]`,
+The file is framed with a length-and-digest prefix, so a truncated,
+edited or foreign file is refused before parsing. Filenames are a whitelist (`[A-Za-z0-9._-]`,
 no leading dot), so a name cannot leave `--slot-save-path`.
 
 Slots work on the generic GGUF decoder. Dedicated engines and a server
@@ -988,6 +987,15 @@ Whether the block is already open is read from the rendered prompt: a
 template asked to think can open it there, and then the model's first
 token is reasoning.
 
+On `/v1/responses`, a replayed `reasoning` item joins the assistant turn
+just before it as that turn's `reasoning_content`, replacing any it had,
+and a `function_call` item joins it as a call, as llama.cpp's
+conversion does (`server-chat.cpp`, `merge_prev`). After any other turn
+a `reasoning` item opens the next assistant turn. One difference
+remains: an assistant `message` item after an assistant turn that
+already has text or calls opens a new turn, where llama.cpp appends its
+text to the previous one.
+
 ## Tool-call formats
 
 When the template does not consume `tools`, the server adds a system
@@ -998,7 +1006,8 @@ differs from llama-server's: on DeepSeek-R1-Distill, DeepSeek V3.1,
 SmolLM3, Phi-3.5 and RWKV World, the render census lists it under
 `deviation:tool-preamble`. Parsing uses the format the checkpoint
 implies: the one its template prints, else the one the model's name
-implies. A forced `tool_choice` makes the call schema-constrained (see
+implies, resolved the same way on `/v1/chat/completions`,
+`/v1/messages` and `/v1/responses`. A forced `tool_choice` makes the call schema-constrained (see
 [Grammar-constrained decoding](#grammar-constrained-decoding)).
 
 | Family | Shape |
@@ -1253,9 +1262,12 @@ the text under both `content` (llama.cpp) and `text` (frink).
 `/v1/chat/completions`, `/v1/completions` and `/completion`, compiled
 once per request and enforced per token by a stack machine.
 
-- `response_format: json_object` is a character-class mask (it cannot
-  check that a `}` closes an open object; a grammar can). The two
-  compose; neither un-masks what the other forbids.
+- `response_format: json_object` is the grammar llama.cpp builds for
+  the schema `{"type": "object"}`: end-of-generation is legal once the
+  object closes, and nothing may follow it. It is a constraint of its
+  own, so a `grammar` beside it is a 400. Under a thinking template the
+  grammar applies from the first token, so no reasoning is produced
+  before the object (#680).
 - A satisfied grammar with no legal continuation ends normally
   (`finish_reason: "stop"`). A grammar that dead-ends unsatisfied is a
   400 with `failure_code: "invalid_grammar"`; under continuous batching

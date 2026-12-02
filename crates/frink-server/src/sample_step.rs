@@ -32,7 +32,6 @@ use frink_models::sampling::Sampler;
 use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, GenerationParams};
-use crate::json_mode::mask_logits_for_json;
 
 /// Everything a decode loop carries between token steps for ONE request:
 /// the seeded sampler, and the live grammar parse when there is one.
@@ -200,7 +199,6 @@ pub(crate) fn sample_next(
         grammar,
         budget,
     } = state;
-    let json_object = params.json_object;
     let grammar_ref = grammar.as_ref();
     let budget_ref = budget.as_ref();
     // The mask cannot return an error through a callback the sampler
@@ -216,20 +214,16 @@ pub(crate) fn sample_next(
             // because the result depends on it: a bias is finite and
             // every mask below writes `-f32::INFINITY`, so the
             // intersection is the same whichever runs first. That is
-            // the same argument the comment below makes for the three
+            // the same argument the comment below makes for the other
             // masks, and `crate::logit_bias` records the sabotage that
             // proved it.
             params.logit_bias.apply(scores);
             // Order does not matter and must not: no mask here ever
             // clears a `-inf`, so the result is the intersection either
             // way. The budget goes first only because llama.cpp applies
-            // it first (`common/sampling.cpp:616-620`), and JSON mode
-            // next because it is the cheaper of the other two.
+            // it first (`common/sampling.cpp:616-620`).
             if let Some(b) = budget_ref {
                 b.mask(scores);
-            }
-            if json_object {
-                mask_logits_for_json(scores, decode_token);
             }
             // `allowed_token_ids` / `bad_words`. `history` rather than
             // the window: a bad word's prefix is what THIS completion
@@ -319,9 +313,10 @@ mod tests {
         let logits = vec![0.5f32, 2.0, 0.25, 1.0];
         let stop = StopTokens::default();
 
-        for (json_object, path) in [(false, "plain"), (true, "masked")] {
+        let masked = with_grammar(params(0.8), r#"root ::= [{0]+"#);
+        for (base, path) in [(params(0.8), "plain"), (masked, "masked")] {
             for (wants, expect_some) in [(false, false), (true, true)] {
-                let mut p = params(json_object, 0.8);
+                let mut p = base.clone();
                 p.wants_logprobs = wants;
                 let mut state = SampleState::new(p.seed);
                 let step = sample_next(
@@ -351,7 +346,7 @@ mod tests {
         }
     }
 
-    fn params(json_object: bool, temperature: f32) -> GenerationParams {
+    fn params(temperature: f32) -> GenerationParams {
         GenerationParams {
             cache_salt: None,
             prompt_logprobs: None,
@@ -371,7 +366,6 @@ mod tests {
             seed: 7,
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object,
             grammar: None,
             cancel: None,
             serving: None,
@@ -431,49 +425,81 @@ mod tests {
         sample_next(state, logits, params, &[], history, stops, decode)
     }
 
-    /// The assertion neither decode path had. Token 0 wins the argmax by
-    /// a mile and is not JSON-safe; a masked greedy sample must not
-    /// return it. `temperature: 0` because that is how callers actually
-    /// ask for structured output, and it is the case the Metal greedy
-    /// fold used to break.
-    #[test]
-    fn json_mode_masks_at_temperature_zero() {
-        let logits = vec![9.0, 1.0, 0.5];
-        let mut state = SampleState::new(7);
-        let chosen = token(
-            step(
-                &mut state,
-                &logits,
-                &params(true, 0.0),
-                &[],
-                &StopTokens::default(),
-                &decode_token,
-            )
-            .expect("json mode has a legal token here"),
-        );
-        assert_ne!(chosen, 0, "a non-JSON-safe token was sampled in json mode");
-        assert_eq!(chosen, 1);
+    /// A vocabulary for `response_format: json_object`: a brace each
+    /// way, a letter no JSON document may hold outside a string, and an
+    /// end-of-generation token rendered the way a chat model's is,
+    /// with characters (`<`, `|`) that are not JSON either.
+    fn json_piece(id: usize) -> String {
+        match id {
+            0 => "{".to_string(),
+            1 => "}".to_string(),
+            2 => "x".to_string(),
+            _ => "<|im_end|>".to_string(),
+        }
+    }
+    const JSON_EOG: usize = 3;
+
+    /// `params` under the grammar `response_format: json_object`
+    /// compiles to, built by the same function the server calls.
+    fn json_object_params(temperature: f32) -> GenerationParams {
+        let mut p = params(temperature);
+        p.grammar = crate::grammar_request::for_request(
+            None,
+            Some(&serde_json::json!({"type": "json_object"})),
+        )
+        .expect("json_object compiles");
+        p
     }
 
-    /// Same logits, sampled rather than greedy: the mask is not a
-    /// greedy-only path.
+    /// #682: a complete object ends the turn. End-of-generation wins the
+    /// argmax at every step and `x` is next, so an unconstrained sampler
+    /// stops at once and the character mask this replaced (which let
+    /// letters through and forbade the `<|im_end|>` piece) answers `x`
+    /// forever. The grammar must instead hold EOG back until the object
+    /// closes, then allow it: `{`, `}`, EOG. `temperature: 0` because
+    /// that is how callers ask for structured output.
+    ///
+    /// Sabotage to confirm: forbidding every stop token in
+    /// `sample_next`'s mask, as the old character mask did in effect,
+    /// makes the third step `GrammarComplete` instead of the model's
+    /// own EOG.
     #[test]
-    fn json_mode_masks_when_sampling_too() {
-        let logits = vec![9.0, 1.0, 0.5];
+    fn json_object_ends_the_turn_once_the_object_closes() {
+        let logits = vec![2.0, 1.0, 5.0, 9.0];
+        let stops = StopTokens::from_eos(Some(JSON_EOG));
+        let p = json_object_params(0.0);
+        let mut state = SampleState::new(7);
+        let mut history = Vec::new();
+        for want in [0, 1, JSON_EOG] {
+            let got = token(
+                step(&mut state, &logits, &p, &history, &stops, &json_piece)
+                    .expect("a JSON object has a legal next token"),
+            );
+            assert_eq!(got, want, "after {history:?}");
+            history.push(got);
+        }
+    }
+
+    /// Sampled rather than greedy: the grammar is not a greedy-only
+    /// path, and nothing but `{` may open the answer.
+    #[test]
+    fn json_object_masks_when_sampling_too() {
+        let logits = vec![0.5, 1.0, 9.0, 9.0];
+        let stops = StopTokens::from_eos(Some(JSON_EOG));
         for seed in 0..16u64 {
             let mut state = SampleState::new(seed);
             let chosen = token(
                 step(
                     &mut state,
                     &logits,
-                    &params(true, 1.0),
+                    &json_object_params(1.0),
                     &[],
-                    &StopTokens::default(),
-                    &decode_token,
+                    &stops,
+                    &json_piece,
                 )
-                .expect("json mode has a legal token here"),
+                .expect("`{` is legal here"),
             );
-            assert_ne!(chosen, 0, "seed {seed} sampled a non-JSON-safe token");
+            assert_eq!(chosen, 0, "seed {seed} did not open an object");
         }
     }
 
@@ -487,7 +513,7 @@ mod tests {
             step(
                 &mut state,
                 &logits,
-                &params(false, 0.0),
+                &params(0.0),
                 &[],
                 &StopTokens::default(),
                 &decode_token,
@@ -507,7 +533,7 @@ mod tests {
             step(
                 &mut state,
                 &logits,
-                &with_grammar(params(false, 0.0), r#"root ::= "ac""#),
+                &with_grammar(params(0.0), r#"root ::= "ac""#),
                 &[],
                 &letter_stops(),
                 &letter,
@@ -525,7 +551,7 @@ mod tests {
     #[test]
     fn a_grammar_advances_between_steps() {
         let logits = vec![1.0, 9.0, 0.5, 0.1, 0.0];
-        let params = with_grammar(params(false, 0.0), r#"root ::= "ac""#);
+        let params = with_grammar(params(0.0), r#"root ::= "ac""#);
         let mut state = SampleState::new(7);
         let first = token(
             step(&mut state, &logits, &params, &[], &letter_stops(), &letter)
@@ -554,7 +580,7 @@ mod tests {
     #[test]
     fn a_grammar_holds_end_of_generation_back_until_it_is_satisfied() {
         let logits = vec![1.0, 0.5, 0.4, 0.1, 9.0];
-        let params = with_grammar(params(false, 0.0), r#"root ::= "a""#);
+        let params = with_grammar(params(0.0), r#"root ::= "a""#);
         let mut state = SampleState::new(7);
         let first = token(
             step(&mut state, &logits, &params, &[], &letter_stops(), &letter)
@@ -580,7 +606,7 @@ mod tests {
     #[test]
     fn a_finished_grammar_with_nothing_left_to_say_ends_the_generation() {
         let logits = vec![1.0, 9.0, 0.5, 0.1, 0.0];
-        let params = with_grammar(params(false, 0.0), r#"root ::= "a""#);
+        let params = with_grammar(params(0.0), r#"root ::= "a""#);
         let mut state = SampleState::new(7);
         let first = token(
             step(
@@ -617,7 +643,7 @@ mod tests {
         let err = step(
             &mut state,
             &logits,
-            &with_grammar(params(false, 0.0), r#"root ::= "zz""#),
+            &with_grammar(params(0.0), r#"root ::= "zz""#),
             &[],
             &letter_stops(),
             &letter,
@@ -629,54 +655,33 @@ mod tests {
         );
     }
 
-    /// The two masks intersect rather than replace each other. Piece 0
-    /// is `<html>`, which json mode forbids; piece 1 is `{`, which the
-    /// grammar below forbids; piece 2 is `0`, allowed by both.
-    #[test]
-    fn a_grammar_and_json_mode_intersect_rather_than_replace_each_other() {
-        let logits = vec![9.0, 8.0, 0.5];
-        let mut state = SampleState::new(7);
-        let chosen = token(
-            step(
-                &mut state,
-                &logits,
-                &with_grammar(params(true, 0.0), r#"root ::= [0-9]+"#),
-                &[],
-                &StopTokens::default(),
-                &decode_token,
-            )
-            .expect("\"0\" is legal under both"),
-        );
-        assert_eq!(chosen, 2);
-    }
-
     /// The coupling that keeps [`sample_next`]'s `debug_assert` true,
     /// checked in the default build because the fold it constrains is
     /// `#[cfg(feature = "metal")]`.
     ///
     /// `temperature <= 0` alone used to permit the fold. It must not: a
     /// JSON-mode request at temperature 0 would then be handed a
-    /// one-element vector and masked into nothing. A grammar request is
-    /// the same statement and is checked beside it, because a folded
-    /// grammar request is unconstrained text served as constrained.
+    /// one-element vector and masked into nothing. Any grammar request
+    /// is the same statement, because a folded grammar request is
+    /// unconstrained text served as constrained.
     #[test]
     fn a_constrained_request_may_never_fold_lm_head_into_a_gpu_argmax() {
         use crate::generate::greedy_gpu_fold_allowed;
 
-        assert!(greedy_gpu_fold_allowed(&params(false, 0.0)));
-        assert!(!greedy_gpu_fold_allowed(&params(true, 0.0)));
+        assert!(greedy_gpu_fold_allowed(&params(0.0)));
+        assert!(!greedy_gpu_fold_allowed(&json_object_params(0.0)));
         assert!(!greedy_gpu_fold_allowed(&with_grammar(
-            params(false, 0.0),
+            params(0.0),
             r#"root ::= "a""#
         )));
         // Not greedy: never folded either way, whatever the constraints.
-        assert!(!greedy_gpu_fold_allowed(&params(false, 0.8)));
-        assert!(!greedy_gpu_fold_allowed(&params(true, 0.8)));
+        assert!(!greedy_gpu_fold_allowed(&params(0.8)));
+        assert!(!greedy_gpu_fold_allowed(&json_object_params(0.8)));
         // A LAZY grammar is the case that looks unconstrained and is
         // not: its trigger can fire on any token, so it needs the whole
         // vocabulary from the first one.
         assert!(!greedy_gpu_fold_allowed(&with_lazy_grammar(
-            params(false, 0.0),
+            params(0.0),
             r#"root ::= "cd""#,
             "c",
         )));
@@ -697,7 +702,7 @@ mod tests {
                 ..frink_models::SamplingParams::default()
             },
         ] {
-            let mut p = params(false, 0.0);
+            let mut p = params(0.0);
             p.sampling = live;
             assert!(
                 !greedy_gpu_fold_allowed(&p),
@@ -732,7 +737,7 @@ mod tests {
                 ..frink_models::SamplingParams::default()
             },
         ] {
-            let mut p = params(false, 0.0);
+            let mut p = params(0.0);
             p.sampling = penalised;
             assert!(
                 !greedy_gpu_fold_allowed(&p),
@@ -741,7 +746,7 @@ mod tests {
             );
         }
         // A penalty with no window is no penalty, so the fold stands.
-        let mut windowless = params(false, 0.0);
+        let mut windowless = params(0.0);
         windowless.sampling = frink_models::SamplingParams {
             repetition_penalty: 1.1,
             penalty_last_n: 0,
@@ -777,7 +782,7 @@ mod tests {
     /// does.
     #[test]
     fn a_mandatory_lazy_grammar_forbids_only_the_ending_until_it_fires() {
-        let params = with_lazy_grammar(params(false, 0.0), r#"root ::= "cd""#, "c");
+        let params = with_lazy_grammar(params(0.0), r#"root ::= "cd""#, "c");
         let stops = letter_stops();
         let mut state = SampleState::new(7);
 
@@ -809,7 +814,7 @@ mod tests {
     #[test]
     fn an_optional_lazy_grammar_lets_the_turn_end_before_the_trigger() {
         use frink_models::grammar::LazyTriggers;
-        let mut params = params(false, 0.0);
+        let mut params = params(0.0);
         params.grammar = Some(Arc::new(
             Grammar::from_str_with_root(r#"root ::= "cd""#, "root")
                 .unwrap()
@@ -840,7 +845,7 @@ mod tests {
         // dethrone it can only come from the PROMPT, since nothing has
         // been generated yet.
         let logits = vec![9.0, 8.0, 0.5];
-        let mut p = params(false, 0.0);
+        let mut p = params(0.0);
         p.sampling.repetition_penalty = 50.0;
         p.sampling.penalty_last_n = 64;
 
@@ -908,7 +913,7 @@ mod tests {
         // is always last.
         let opener_first = vec![1.0, 5.0, 0.5, 9.0, -9.0];
         let words = vec![1.0, 5.0, 0.5, 0.2, -9.0];
-        let p = with_budget(params(false, 0.0), 2, &[]);
+        let p = with_budget(params(0.0), 2, &[]);
         let mut state = SampleState::new(7);
         let stops = StopTokens::default();
         let mut out = Vec::new();
@@ -941,7 +946,7 @@ mod tests {
     fn the_forced_closer_survives_sampling_at_temperature_one() {
         let words = vec![1.0, 5.0, 0.5, 0.2, -9.0];
         for seed in 0..8u64 {
-            let p = with_budget(params(false, 1.0), 0, &[OPEN]);
+            let p = with_budget(params(1.0), 0, &[OPEN]);
             let mut state = SampleState::new(seed);
             let chosen = token(
                 step(
@@ -962,7 +967,7 @@ mod tests {
     /// thought served unbounded: the seam that arms it was skipped.
     #[test]
     fn a_requested_budget_that_was_never_armed_is_an_error_not_a_passthrough() {
-        let mut p = params(false, 0.0);
+        let mut p = params(0.0);
         p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Requested(5);
         let mut state = SampleState::new(7);
         let err = step(

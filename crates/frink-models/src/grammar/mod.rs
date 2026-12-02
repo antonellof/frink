@@ -8,11 +8,12 @@
 //! repetition rewrites produce observable rule ids, and a token piece that
 //! ends mid-codepoint has to stay viable rather than be rejected.
 //!
-//! What this replaces, and why it is not the same kind of thing:
-//! `crates/frink-server/src/json_mode.rs` masks logits by a fixed
-//! character class. It has no state, so it cannot know whether a `}`
-//! closes an object that was opened. This is a pushdown machine over a
-//! parsed grammar, so it can.
+//! What this replaced, and why it is not the same kind of thing:
+//! `response_format: json_object` used to mask logits by a fixed
+//! character class. That had no state, so it could not know whether a
+//! `}` closed an object that was opened, nor when end-of-generation was
+//! legal (#682). This is a pushdown machine over a parsed grammar, so it
+//! can, and `json_object` now runs on it.
 //!
 //! # Layout
 //!

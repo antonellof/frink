@@ -1677,10 +1677,6 @@ pub struct GenerationParams {
     /// renders as. Empty when no stop string is a single token, or when
     /// the caller has no tokenizer to resolve them with.
     pub stop_token_ids: Vec<usize>,
-    /// When true, constrain sampling toward JSON-safe token pieces and
-    /// validate the emitted text is a JSON object (best-effort; see
-    /// `json_mode` module).
-    pub json_object: bool,
     /// A GBNF grammar every sampled token must keep parseable.
     ///
     /// The *initial* machine, shared: a request's live parse state is
@@ -1689,11 +1685,9 @@ pub struct GenerationParams {
     /// `GenerationParams` is cloned per request and a compiled grammar
     /// is a rule table, not a flag.
     ///
-    /// This is the real constraint; `json_object` above is the
-    /// stateless character-class approximation that predates it. They
-    /// compose (both masks run, neither can unmask), so a request may
-    /// set both, and a `json_object` request whose grammar is
-    /// `json.gbnf` is simply the strict version of itself.
+    /// `response_format: {"type": "json_object"}` arrives here too, as
+    /// the grammar for the schema `{"type": "object"}`
+    /// (`crate::grammar_request`), the way llama.cpp serves it.
     pub grammar: Option<std::sync::Arc<frink_models::grammar::Grammar>>,
     /// Cooperative stop flag, polled once per decoded token.
     ///
@@ -1760,27 +1754,21 @@ impl GenerationParams {
     /// `FoldedLmHead::permit`). That is a large win, and it is only
     /// sound when nothing downstream needs the vocabulary.
     ///
-    /// JSON-object mode needs it: [`crate::json_mode::mask_logits_for_json`]
-    /// scores every vocabulary entry. Handed a one-element vector it
-    /// masks one number that is not a logit, the constraint silently
-    /// does nothing, and the caller gets a 200 carrying unstructured
-    /// text. That was the live bug -- and `temperature: 0` with
-    /// `response_format: {"type":"json_object"}` is the ORDINARY way to
-    /// ask for structured output, so it was the common case rather than
-    /// a corner.
+    /// A grammar needs it: its mask scores every vocabulary entry, and
+    /// handed a one-element vector it masks one number that is not a
+    /// logit, the constraint silently does nothing, and the caller gets
+    /// a 200 carrying unstructured text. That was the live bug for
+    /// `response_format: {"type":"json_object"}` (then a character mask,
+    /// now a grammar) -- and `temperature: 0` with it is the ORDINARY
+    /// way to ask for structured output, so it was the common case
+    /// rather than a corner.
     ///
     /// It is a predicate rather than a second clause on the fold's own
-    /// condition so that the next thing to need the vocabulary -- a
-    /// grammar, `logit_bias`, a min-p that must see the full
-    /// distribution -- is one arm added here and is then true everywhere
-    /// the question is asked. Both askers are named in the doc of
+    /// condition so that the next thing to need the vocabulary --
+    /// `logit_bias`, a min-p that must see the full distribution -- is
+    /// one arm added here and is then true everywhere the question is
+    /// asked. Both askers are named in the doc of
     /// [`greedy_gpu_fold_allowed`].
-    ///
-    /// The grammar arm is that next thing, and it needs the vocabulary
-    /// even harder than JSON mode does: a grammar's mask is the ONLY
-    /// reason its output parses, so a folded argmax under a grammar is
-    /// unconstrained text served against a `response_format` the caller
-    /// was told was honoured.
     ///
     /// The sampler arm is the third such thing, and it arrived with
     /// llama.cpp's `xtc` and `typ_p`. Both of those can remove the
@@ -1802,8 +1790,7 @@ impl GenerationParams {
     /// `frequency_penalty` therefore needs the vocabulary even at
     /// `temperature: 0`.
     pub(crate) fn needs_vocab_logits(&self) -> bool {
-        self.json_object
-            || !self.logit_bias.is_empty()
+        !self.logit_bias.is_empty()
             || !self.token_mask.is_empty()
             || self.grammar.is_some()
             || self.reasoning_budget.needs_vocab_logits()
@@ -2355,7 +2342,7 @@ pub fn generate<'p>(
     // DFlash draft at startup, so that is a drift), and a grammar turns
     // speculation off below. `None` otherwise, and for every other
     // drafter.
-    let mut dflash_base = (restored.is_none() && params.grammar.is_none() && !params.json_object)
+    let mut dflash_base = (restored.is_none() && params.grammar.is_none())
         .then(|| draft.and_then(|d| d.dflash(decoder)))
         .flatten();
 
@@ -2552,7 +2539,7 @@ pub fn generate<'p>(
     // never emitted. That is the one sampler feature the verify-by-
     // agreement rule does not get for free, and refusing is honest
     // where a silent fallback would not be.
-    let draft_max = if params.grammar.is_some() || params.json_object {
+    let draft_max = if params.grammar.is_some() {
         0
     } else {
         draft.map_or(crate::sampling_loop::DEFAULT_DRAFT_MAX, |d| d.max)
@@ -2919,6 +2906,15 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     if let Some(at) = first_token_at {
         usage = usage.with_ttft(at.duration_since(prefill_start).as_secs_f64());
     }
+    // These engines serve thinking checkpoints (Kimi, GLM-5.2), so they
+    // price the thinking the same way the `Decoder` path does.
+    let usage = crate::reasoning_tokens::priced(
+        usage,
+        params.reasoning,
+        prompt.text(),
+        &generated_ids,
+        |ids| tokenizer.decode(ids),
+    );
     // No distributions: these engines refuse `n` > 1 above and their
     // logprobs row is not wired either.
     // `generate_engine` takes the prompt verbatim: the engines it
@@ -2970,6 +2966,51 @@ mod tests {
 
     fn small_decoder() -> Decoder {
         Decoder::new_random_small(test_dense_fixture(), 2, 256)
+    }
+
+    /// The dedicated engines (Kimi, MLA, GLM-5.2) serve thinking
+    /// checkpoints and reported no `reasoning_tokens` at all (#681).
+    /// `Decoder` is an `Engine` too, so the same weights run through
+    /// both entry points and must price the thinking identically.
+    #[test]
+    fn a_dedicated_engine_prices_thinking_like_the_decoder_path() {
+        let decoder = small_decoder();
+        let mut params = greedy_params(6);
+        params.reasoning = Some(crate::policy::parser::ReasoningFormat::Think);
+        let prompt = "q<think>";
+        let (.., engine) = generate_engine(
+            &decoder,
+            &ServerTokenizer::Byte,
+            &StopTokens::default(),
+            None,
+            prompt.into(),
+            &params,
+            |_| {},
+        )
+        .expect("engine path");
+        let (.., private) = generate(
+            &decoder,
+            &ServerTokenizer::Byte,
+            &StopTokens::default(),
+            None,
+            prompt,
+            &params,
+            None,
+            None,
+            None,
+            None,
+            None,
+            |_, _| {},
+        )
+        .expect("decoder path");
+        let reasoning = |u: &Usage| {
+            u.completion_tokens_details
+                .as_ref()
+                .map(|d| d.reasoning_tokens)
+        };
+        assert!(reasoning(&private).is_some(), "{private:?}");
+        assert_eq!(engine.completion_tokens, private.completion_tokens);
+        assert_eq!(reasoning(&engine), reasoning(&private), "{engine:?}");
     }
 
     /// The server really speculates, and says so in `usage`.
@@ -3556,7 +3597,6 @@ mod tests {
             token_mask: crate::token_mask::TokenMask::default(),
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
             cancel: None,
             serving: None,
@@ -3954,7 +3994,6 @@ mod tests {
                 token_mask: crate::token_mask::TokenMask::default(),
                 stop: vec!["ZZ_NEVER_MATCHES_ZZ".to_string()],
                 stop_token_ids: Vec::new(),
-                json_object: false,
                 grammar: None,
                 cancel: None,
                 serving: None,
@@ -4131,7 +4170,6 @@ mod tests {
             token_mask: crate::token_mask::TokenMask::default(),
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
             cancel: None,
             serving: None,
@@ -4439,7 +4477,6 @@ mod tests {
                 token_mask: crate::token_mask::TokenMask::default(),
                 stop: vec![stop_str.clone()],
                 stop_token_ids: Vec::new(),
-                json_object: false,
                 grammar: None,
                 cancel: None,
                 serving: None,

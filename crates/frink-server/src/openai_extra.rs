@@ -635,7 +635,6 @@ pub async fn completions(
             })?,
         seed: req.seed.unwrap_or(0),
         stop: req.stop_sequences(),
-        json_object: false,
         grammar: crate::grammar_request::for_request(req.grammar.as_deref(), None)?,
         // `/v1/completions` is buffered rather than streamed here, so
         // there is no first chunk on which to state a request id and

@@ -53,9 +53,6 @@ pub mod host_memory;
 pub mod instance;
 pub mod kernel_matrix;
 pub mod kernel_registry;
-pub mod kv_block;
-pub mod kv_disk;
-pub mod kv_signature;
 pub mod kv_store;
 pub mod kv_swa;
 pub mod mamba2;
@@ -90,16 +87,7 @@ pub use cache::{
 pub use csa_hca_compress::{channel_gated_pool, compress_block};
 pub use deepseek_v4_attention::{csa_attention, hca_attention};
 pub use kernel_registry::Registry as KernelRegistry;
-pub use kv_block::{full_blocks, BlockHash, BlockHasher};
-pub use kv_disk::{
-    decode_block, encode_block, encoded_len, BlockFormatError, DiskConfig, DiskKvStore, DiskStats,
-    ReadHandle, ReadOutcome, StoreError,
-};
-pub use kv_signature::{
-    CacheSignature, KvBlock, KvDtype, SignatureError, UnverifiedBlock, BLOCK_FORMAT_VERSION,
-    READABLE_FORMAT_VERSIONS,
-};
-pub use kv_swa::{aligned_block_size, BlockLayout, BlockLayoutError};
+pub use kv_store::KvDtype;
 pub use matmul::{
     geglu, gelu, matmul_f32, rms_norm, rms_norm_per_head, silu, situ_and_mul, softcap_inplace,
     swiglu,

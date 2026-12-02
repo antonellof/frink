@@ -1175,6 +1175,23 @@ impl ChatCompletionRequest {
             .one_call(self.parallel_tool_calls == Some(false))
     }
 
+    /// [`Self::output_posture`] for the checkpoint `active` serves: both
+    /// formats from its template (`ActiveModel::reasoning_format`,
+    /// `ActiveModel::tool_call_format`), never from the served name
+    /// alone. The one resolver `/v1/chat/completions`, `/v1/responses`
+    /// and `/v1/messages` all call, so the three cannot read the same
+    /// generation three ways. The Responses and Messages routes used to
+    /// take the tool format from the name, which under `--alias` left a
+    /// template's `<function=` calls as text and dropped
+    /// `parallel_tool_calls: false` (#681).
+    pub(crate) fn posture_for(
+        &self,
+        active: &loaded::ActiveModel,
+        prompt: &str,
+    ) -> output::OutputPosture {
+        self.output_posture(active.reasoning_format(), active.tool_call_format(), prompt)
+    }
+
     /// `max_completion_tokens`, else `max_tokens`, else a whole answer
     /// ([`DEFAULT_CHAT_MAX_TOKENS`]). Two that disagree are refused in
     /// `validate_supported_fields` before this is read.
@@ -1541,22 +1558,17 @@ impl ChatCompletionRequest {
             // one we happen to compile last is not answering either.
             //
             // Asked of the RESOLVED grammar rather than of
-            // `self.grammar`: a `response_format` json_schema states one
-            // too, and a check spelled against one field would have let
-            // the other through -- `generation_params_for_template`
-            // overwrites `params.grammar` with the tool-call grammar on
-            // the strength of this refusal having happened.
+            // `self.grammar`: a `response_format` json_schema or
+            // json_object states one too, and a check spelled against
+            // one field would have let the other through --
+            // `generation_params_for_template` overwrites `params.grammar`
+            // with the tool-call grammar on the strength of this refusal
+            // having happened.
             if stated_grammar.is_some() {
                 return Err(invalid_request(
                     "a forced tool_choice and a \"grammar\" or response_format \"json_schema\" \
-                     are two different constraints on the same generation; send one",
-                    "tool_choice",
-                ));
-            }
-            if self.json_object_mode() {
-                return Err(invalid_request(
-                    "a forced tool_choice cannot be combined with response_format json_object: \
-                     the tool-call markers are not JSON",
+                     or \"json_object\" are two different constraints on the same generation; \
+                     send one",
                     "tool_choice",
                 ));
             }
@@ -1612,6 +1624,39 @@ struct ChatCompletionResponseMessage {
     reasoning_content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<ToolCallOut>>,
+}
+
+impl ChatCompletionResponseMessage {
+    /// This reply as the assistant turn a `session_id` stores.
+    ///
+    /// Split exactly as the response returned it: the thought in
+    /// `reasoning_content`, the calls in `tool_calls`, the answer in
+    /// `content`. The next turn then renders the same history a client
+    /// replaying this response would send, so `preserve_reasoning` and a
+    /// template that reads `reasoning_content` (GLM, DeepSeek) behave
+    /// the same either way. Storing the raw generation instead replayed
+    /// a reply cut off mid-thought whole, markers included (#681).
+    fn session_turn(&self) -> ChatMessage {
+        ChatMessage {
+            role: self.role.to_string(),
+            content: self.content.clone().map(MessageContent::Text),
+            tool_calls: self.tool_calls.as_ref().map(|calls| {
+                calls
+                    .iter()
+                    .map(|call| ToolCallIn {
+                        id: call.id.clone(),
+                        kind: call.kind.to_string(),
+                        function: ToolCallFunctionIn {
+                            name: call.function.name.clone(),
+                            arguments: call.function.arguments.clone(),
+                        },
+                    })
+                    .collect()
+            }),
+            tool_call_id: None,
+            reasoning_content: self.reasoning_content.clone(),
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -2277,7 +2322,7 @@ fn run_generation_emit(
         Model::Gguf(m) => {
             if let Some(batcher) = continuous_batcher {
                 let tokens = prompt.tokens(m.tokenizer.as_ref(), m.bos_id);
-                let (finish, _generated_ids, text, usage) = if synthetic {
+                let (finish, generated_ids, text, usage) = if synthetic {
                     batcher.generate(tokens, params.clone(), m.stop_tokens.clone())?
                 } else {
                     batcher.generate_streaming(
@@ -2295,6 +2340,16 @@ fn run_generation_emit(
                 if !text.is_empty() && chunks[0].is_empty() {
                     chunks[0].push(text);
                 }
+                // Priced here, beside the tokenizer and the rendered
+                // prompt the worker thread never sees, by the same
+                // counter the private loop uses.
+                let usage = reasoning_tokens::priced(
+                    usage,
+                    params.reasoning,
+                    prompt.text(),
+                    &generated_ids,
+                    |ids| m.tokenizer.decode(ids),
+                );
                 // One choice: the batch scheduler serves `n = 1` only,
                 // and `crate::unimplemented_fields` refuses the rest on
                 // the wire.
@@ -2881,39 +2936,16 @@ async fn chat_completions_full(
         };
         (completion, cache_status)
     };
-    // Choice 0's text is what a session stores and what JSON mode
-    // validates: both describe one reply.
-    let content = completion.first_text().to_string();
-
+    // Choice 0's text is what JSON mode validates.
     if req.json_object_mode() {
-        json_mode::validate_json_object_output(&content)?;
-    }
-
-    // Stored regardless of cache hit/miss, so a session's history is
-    // always consistent with what a client would see, whether or not
-    // this exact prompt happened to be served from cache.
-    if let Some(id) = &req.session_id {
-        state.sessions.store_reply(
-            id,
-            ChatMessage {
-                role: "assistant".to_string(),
-                content: Some(MessageContent::Text(content.clone())),
-                tool_calls: None,
-                tool_call_id: None,
-                reasoning_content: None,
-            },
-        );
+        json_mode::validate_json_object_output(completion.first_text())?;
     }
 
     // One `choices[]` entry per generated choice, each parsed for tool
     // calls and reasoning in its own right: a tool call in choice 2 is
     // a tool call, and reading only choice 0 would return the others
     // as raw marker text.
-    let posture = req.output_posture(
-        active.reasoning_format(),
-        active.tool_call_format(),
-        &prompt,
-    );
+    let posture = req.posture_for(&active, &prompt);
     let tools: &[_] = if tools_active { &req.tools } else { &[] };
     // The winners when `best_of` generated more than were asked back.
     // Scored on the DISTRIBUTIONS, which is why `wants_logprobs` is on
@@ -2970,6 +3002,14 @@ async fn chat_completions_full(
             }
         })
         .collect();
+
+    // Stored regardless of cache hit/miss, so a session's history is
+    // always consistent with what a client would see, whether or not
+    // this exact prompt happened to be served from cache. Choice 0 as
+    // RETURNED (`session_turn`): after `best_of` ranking, and split.
+    if let (Some(id), Some(first)) = (&req.session_id, rendered.first()) {
+        state.sessions.store_reply(id, first.message.session_turn());
+    }
 
     state.record_request(stats::Record {
         request_id: &request_id,
@@ -3047,11 +3087,7 @@ async fn chat_completions_stream(
     // How to read this stream, fixed before the first token: the family
     // from the served checkpoint, and whether the prompt that was
     // actually rendered left the model inside a reasoning block.
-    let posture = req.output_posture(
-        active.reasoning_format(),
-        active.tool_call_format(),
-        &prompt,
-    );
+    let posture = req.posture_for(&active, &prompt);
     // The offered tools, captured for the terminal parse: the request
     // itself does not outlive the closure that consumes it.
     let offered_tools: Vec<ToolDef> = if tools_active {
@@ -3238,17 +3274,16 @@ async fn chat_completions_stream(
                 // is one conversation, and appending four assistant
                 // turns for one question would make the next request's
                 // prompt a conversation that never happened.
+                // Split the way the buffered response would have returned
+                // it (`session_turn`); the finish reason is not stored.
                 if let Some(id) = &session_id {
-                    sessions.store_reply(
-                        id,
-                        ChatMessage {
-                            role: "assistant".to_string(),
-                            content: Some(MessageContent::Text(produced[0].1.clone())),
-                            tool_calls: None,
-                            tool_call_id: None,
-                            reasoning_content: None,
-                        },
+                    let (message, _) = build_response_message(
+                        produced[0].1.clone(),
+                        &offered_tools,
+                        posture,
+                        "stop",
                     );
+                    sessions.store_reply(id, message.session_turn());
                 }
                 for (index, (finish, full_text)) in produced.iter().enumerate() {
                     let (finish, full_text) = (finish.clone(), full_text.as_str());
@@ -5028,7 +5063,6 @@ pub(crate) mod tests {
             seed: 1,
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
             cancel: None,
             serving: None,
@@ -5074,6 +5108,46 @@ pub(crate) mod tests {
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
         })
+    }
+
+    /// `docs/API.md`: `reasoning_tokens` is present whenever the
+    /// reasoning split ran. It was set on the private loop only, so a
+    /// `--cont-batching` server answered a thinking model with the field
+    /// absent (#681). The prompt opens the block, so every generated
+    /// byte that does not close it is thinking, and the batched path has
+    /// to price it exactly as the private one does.
+    #[test]
+    fn the_batched_path_prices_thinking_like_the_private_loop() {
+        let model = test_byte_model(None, false);
+        let Model::Gguf(m) = &model else {
+            unreachable!()
+        };
+        let tok = Arc::clone(&m.tokenizer);
+        let batcher = serving::batch::ContinuousBatcher::spawn_with_config(
+            Arc::clone(&m.decoder),
+            Arc::new(move |ids: &[usize]| tok.decode_bytes(ids)),
+            serving::batch::BatcherConfig::default(),
+        );
+        let mut params = greedy_params(6);
+        params.reasoning = Some(policy::parser::ReasoningFormat::Think);
+        let prompt = "q<think>";
+        let run = |batcher| {
+            run_generation(
+                &model, prompt, &params, None, None, None, batcher, None, None, None,
+            )
+            .unwrap()
+            .usage
+        };
+        let private = run(None);
+        let batched = run(Some(&batcher));
+        let reasoning = |u: &generate::Usage| {
+            u.completion_tokens_details
+                .as_ref()
+                .map(|d| d.reasoning_tokens)
+        };
+        assert!(reasoning(&private).is_some(), "{private:?}");
+        assert_eq!(batched.completion_tokens, private.completion_tokens);
+        assert_eq!(reasoning(&batched), reasoning(&private), "{batched:?}");
     }
 
     /// The synthetic byte-vocabulary fixture with these header facts,
@@ -9098,6 +9172,55 @@ pub(crate) mod tests {
         );
     }
 
+    /// A session stores the assistant turn SPLIT, the way the response
+    /// returned it, on the buffered route and on the stream (#681). The
+    /// prompt opens a `<think>` block and the budget runs out inside
+    /// it, so the reply is a thought cut off mid-way: it belongs in
+    /// `reasoning_content`, and `content` is the empty answer. Storing
+    /// the raw generation put the thought in `content`, where the next
+    /// turn replayed it whatever `preserve_reasoning` said.
+    #[tokio::test]
+    async fn a_session_stores_the_reply_split_as_it_was_returned() {
+        let template = "{% for m in messages %}<{{ m.role }}>{{ m.content }}{% endfor %}\
+             {% if add_generation_prompt %}<assistant><think>{% endif %}";
+        for stream in [false, true] {
+            let mut model = model_with_template("qwen3-session", template);
+            if let Model::Gguf(m) = &mut model {
+                m.is_synthetic = false;
+            }
+            let state = Arc::new(test_state(
+                model,
+                ResponseCache::new(4, Duration::from_secs(60)),
+            ));
+            let app = test_app_with_state(Arc::clone(&state));
+            let body = serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+                "session_id": "s",
+                "max_tokens": 6,
+                "temperature": 0,
+                "stream": stream,
+            });
+            let returned = if stream {
+                post_sse_raw(&app, body).await;
+                None
+            } else {
+                Some(post_json(&app, body).await["choices"][0]["message"].clone())
+            };
+            let history = state.sessions.extend_and_get("s", &[]);
+            let turn = history.last().expect("the reply was stored");
+            assert_eq!(turn.role, "assistant");
+            let content = turn.content.as_ref().map(MessageContent::as_text);
+            assert_eq!(content.as_deref(), Some(""), "stream={stream}: {turn:?}");
+            let thought = turn.reasoning_content.as_deref().unwrap_or_default();
+            assert!(!thought.is_empty(), "stream={stream}: {turn:?}");
+            if let Some(message) = returned {
+                assert_eq!(message["reasoning_content"], thought);
+                assert_eq!(message["content"], "");
+            }
+        }
+    }
+
     /// The real proof for session reuse:
     /// a two-request session where the second request sends only its
     /// new message must produce exactly the same output as manually
@@ -9327,6 +9450,53 @@ pub(crate) mod tests {
         assert!(posture(serde_json::json!({"parallel_tool_calls": false})));
         assert!(!posture(serde_json::json!({"parallel_tool_calls": true})));
         assert!(!posture(serde_json::json!({})));
+    }
+
+    /// The resolver every route calls (`posture_for`) reads the tool
+    /// grammar off the TEMPLATE: a checkpoint served under a name that
+    /// says nothing about its family still has its `<function=` calls
+    /// parsed, and `parallel_tool_calls: false` still keeps one. The
+    /// Responses and Messages routes took the format from the name and
+    /// skipped the flag (#681); the name-only constructor is now
+    /// test-only, so a route cannot go back to it.
+    #[test]
+    fn the_posture_reads_the_tool_format_off_the_template_not_the_name() {
+        let template = "{% for t in tools %}<function={{ t.function.name }}>\
+                        <parameter=x>{% endfor %}{{ messages[0].content }}";
+        let active = loaded::ActiveModel {
+            id: None,
+            loaded: Loaded::Generative(Arc::new(model_with_template("plain-name", template))),
+            batcher: None,
+            ceiling: None,
+            checkpoint_path: None,
+        };
+        let tools: Vec<ToolDef> = serde_json::from_value(serde_json::json!([
+            {"type": "function", "function": {"name": "a", "parameters":
+                {"type": "object", "properties": {"x": {"type": "string"}}}}},
+            {"type": "function", "function": {"name": "b", "parameters":
+                {"type": "object", "properties": {"x": {"type": "string"}}}}},
+        ]))
+        .unwrap();
+        let text = "<tool_call><function=a><parameter=x>\n1\n</parameter></function></tool_call>\
+                    <tool_call><function=b><parameter=x>\n2\n</parameter></function></tool_call>";
+        let calls = |extra: serde_json::Value| {
+            let mut body =
+                serde_json::json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let posture = chat_request(body).posture_for(&active, "");
+            output::parse_output(text, &tools, posture)
+                .calls
+                .into_iter()
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(calls(serde_json::json!({})), ["a", "b"]);
+        assert_eq!(
+            calls(serde_json::json!({"parallel_tool_calls": false})),
+            ["a"]
+        );
     }
 
     /// `parallel_tool_calls: false` on the stream: the second call's
@@ -9607,10 +9777,6 @@ pub(crate) mod tests {
         let mut g = (*grammar).clone();
         g.accept_token(0, b"true").expect("a boolean is accepted");
         assert!(g.allows_eog(), "and completes the parse");
-        assert!(
-            !params.json_object,
-            "a schema is not the json_object character-class mask"
-        );
     }
 
     /// A schema the converter will not compile is a 400 naming the
