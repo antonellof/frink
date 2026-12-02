@@ -25,5 +25,5 @@ pub(crate) async fn apply_template(
     let template = active.generative()?.chat_template();
     let kwargs = req.resolve_template_kwargs(&template);
     let prompt = req.render_prompt(&history, &template, &req.tools, kwargs, active.name())?;
-    Ok(Json(serde_json::json!({ "prompt": prompt })))
+    Ok(Json(serde_json::json!({ "prompt": prompt.text() })))
 }

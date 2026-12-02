@@ -1,0 +1,28 @@
+<｜hy_begin_of_sentence:opensource｜># Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
+</tools>
+
+For function call returns, you should first print <tool_calls:opensource>
+For each function call, you should return object like:
+<tool_call:opensource>{function-name}<tool_sep:opensource>
+<arg_key:opensource>{arg-key-1}</arg_key:opensource>
+<arg_value:opensource>{arg-value-1}</arg_value:opensource>
+<arg_key:opensource>{arg-key-2}</arg_key:opensource>
+<arg_value:opensource>{arg-value-2}</arg_value:opensource>
+...
+</tool_call:opensource>
+At the end of function call returns, you should print </tool_calls:opensource><｜reasoning_mode:opensource｜>reasoning_effort:no_think<｜hy_User:opensource｜>Weather in Rome?<｜hy_Assistant:opensource｜><think:opensource></think:opensource><tool_calls:opensource>
+<tool_call:opensource>get_weather<tool_sep:opensource>
+<arg_key:opensource>city</arg_key:opensource>
+<arg_value:opensource>Rome</arg_value:opensource>
+</tool_call:opensource>
+</tool_calls:opensource><｜hy_eos:opensource｜><tool_responses:opensource>
+<tool_response:opensource>
+Sunny
+</tool_response:opensource>
+</tool_responses:opensource><｜hy_Assistant:opensource｜><think:opensource></think:opensource>It is sunny.<｜hy_eos:opensource｜><｜hy_User:opensource｜>And tomorrow?<｜hy_Assistant:opensource｜><think:opensource></think:opensource>

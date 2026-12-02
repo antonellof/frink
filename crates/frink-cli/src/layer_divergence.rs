@@ -49,6 +49,7 @@
 
 use anyhow::Context;
 use frink_core::cache::KvCache;
+use frink_models::offload::OffloadDevice;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
@@ -113,8 +114,15 @@ pub fn run(args: DivergenceArgs) -> anyhow::Result<()> {
         other => anyhow::bail!("--at expects `all` or `last`, got `{other}`"),
     };
 
-    let reference = child_probe(&args, "cpu", &prompt)?;
-    let candidate = child_probe(&args, &args.backend, &prompt)?;
+    // `cpu` against the CPU is this tool's self-test; anything else is
+    // checked as `verify` checks it.
+    let device = if args.backend.eq_ignore_ascii_case("cpu") {
+        OffloadDevice::Cpu
+    } else {
+        crate::verify::parse_backend(&args.backend)?
+    };
+    let reference = child_probe(&args, OffloadDevice::Cpu, &prompt)?;
+    let candidate = child_probe(&args, device, &prompt)?;
     report(&args, at, &reference, &candidate)
 }
 
@@ -399,7 +407,12 @@ fn short(model: &str) -> String {
 }
 
 /// Runs one backend in a child and parses back its payload.
-fn child_probe(args: &DivergenceArgs, backend: &str, prompt: &str) -> anyhow::Result<Value> {
+fn child_probe(
+    args: &DivergenceArgs,
+    device: OffloadDevice,
+    prompt: &str,
+) -> anyhow::Result<Value> {
+    let backend = device.as_str();
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(&exe);
     cmd.arg("layer-divergence")
@@ -413,18 +426,14 @@ fn child_probe(args: &DivergenceArgs, backend: &str, prompt: &str) -> anyhow::Re
     if args.allow_multiple_instances {
         cmd.env("FRINK_ALLOW_MULTIPLE_INSTANCES", "1");
     }
-    // Same reasoning as `verify`: `FRINK_METAL` alone turns on only the
-    // Metal matvecs, and the fused attention block that owns the
-    // device-resident KV this tool reads is behind `FRINK_METAL_ATTN`.
-    // A run that leaves it unset probes a graph nobody runs.
-    let metal_attn = std::env::var("FRINK_METAL_ATTN").unwrap_or_else(|_| "1".to_string());
+    // The switches `verify` gives its children: the reference turns
+    // every GPU off and the candidate turns on only its own, with the
+    // Metal attention block (which owns the device-resident KV this
+    // tool reads) on unless the shell ablated it. A copy of that
+    // routing here missed `FRINK_VULKAN`, as verify's did (#651).
+    let metal_attn = std::env::var("FRINK_METAL_ATTN").ok();
+    cmd.envs(crate::verify::child_env(device, metal_attn.as_deref()));
     let out = cmd
-        .env("FRINK_METAL", if backend == "cpu" { "0" } else { "1" })
-        .env(
-            "FRINK_METAL_ATTN",
-            if backend == "cpu" { "0" } else { &metal_attn },
-        )
-        .env("FRINK_CUDA", if backend == "cuda" { "1" } else { "0" })
         .output()
         .with_context(|| format!("spawning layer-divergence child for {backend}"))?;
     if !out.status.success() {

@@ -43,9 +43,9 @@ pub(crate) struct RequestTail<'a> {
     pub(crate) decoder: &'a Decoder,
     pub(crate) tokenizer: &'a ServerTokenizer,
     pub(crate) params: &'a GenerationParams,
-    /// The rendered prompt, read only to ask whether it already opened
-    /// a reasoning block.
-    pub(crate) prompt: &'a str,
+    /// The template's generation prompt (`Prompt::generation_prompt`),
+    /// read only to ask where it left the reasoning block.
+    pub(crate) generation_prompt: &'a str,
     /// The prompt's ids. CONSUMED: the prefix-cache store extends them
     /// with the generated ids and keeps the whole sequence.
     pub(crate) tokens: Vec<usize>,
@@ -90,7 +90,7 @@ impl RequestTail<'_> {
             decoder,
             tokenizer,
             params,
-            prompt,
+            generation_prompt,
             mut tokens,
             generated_ids,
             completion_tokens,
@@ -134,7 +134,7 @@ impl RequestTail<'_> {
         usage = crate::reasoning_tokens::priced(
             usage,
             params.reasoning,
-            prompt,
+            generation_prompt,
             &generated_ids,
             |ids| tokenizer.decode(ids),
         );

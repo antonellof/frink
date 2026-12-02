@@ -43,7 +43,7 @@
 
 use frink_api::usage::Usage;
 
-use crate::policy::parser::reasoning::{ReasoningFormat, ReasoningParser};
+use crate::policy::parser::reasoning::{PromptBlock, ReasoningFormat, ReasoningParser};
 
 /// `usage` with `completion_tokens_details.reasoning_tokens` filled in.
 ///
@@ -53,21 +53,24 @@ use crate::policy::parser::reasoning::{ReasoningFormat, ReasoningParser};
 /// whenever the reasoning split ran" holds on each by construction
 /// rather than by three call sites remembering to.
 ///
-/// Whether the prompt already opened the block is read off the rendered
-/// prompt, not guessed from the family: a template asked to think opens
-/// it itself, and then the first generated token is already reasoning
-/// with no marker to find. Left untouched (the field ABSENT) when this
+/// Where the block stands is read off the template's generation prompt
+/// (`Prompt::generation_prompt`), not guessed from the family and not
+/// off the whole prompt: a template asked to think opens it itself, and
+/// then the first generated token is already reasoning with no marker to
+/// find, while a `<think>` a user wrote opens nothing. Left untouched (the field ABSENT) when this
 /// checkpoint has no reasoning format, since a zero there reads as "this
 /// model did not think" rather than "nobody counted" (#120).
 pub(crate) fn priced(
     usage: Usage,
     format: Option<ReasoningFormat>,
-    prompt: &str,
+    generation_prompt: &str,
     ids: &[usize],
     decode: impl FnMut(&[usize]) -> String,
 ) -> Usage {
-    let opened = format.is_some_and(|f| f.prompt_opens_reasoning(prompt));
-    match count(format, opened, ids, decode) {
+    let block = format
+        .map(|f| f.prompt_block(generation_prompt))
+        .unwrap_or(PromptBlock::Absent);
+    match count(format, block, ids, decode) {
         Some(reasoning) => usage.with_reasoning_tokens(reasoning),
         None => usage,
     }
@@ -81,7 +84,7 @@ pub(crate) fn priced(
 /// reports the field as absent rather than as a zero it did not earn.
 pub(crate) fn count(
     format: Option<ReasoningFormat>,
-    prompt_opened_reasoning: bool,
+    block: PromptBlock,
     ids: &[usize],
     mut decode: impl FnMut(&[usize]) -> String,
 ) -> Option<usize> {
@@ -92,10 +95,10 @@ pub(crate) fn count(
         .collect();
     let raw: String = pieces.concat();
 
-    // Untrimmed on purpose: `parse_complete` trims both sides, and a
-    // trimmed length cannot be subtracted from a raw one to get an
-    // offset into that raw text.
-    let mut parser = ReasoningParser::new(format, prompt_opened_reasoning, true);
+    // The content is a suffix of the raw text: the parser drops only
+    // the whitespace right after a closer (the closer's own), never the
+    // answer's tail, so its length locates the boundary.
+    let mut parser = ReasoningParser::with_block(format, block, true);
     let head = parser.push(&raw);
     let tail = parser.flush();
     let content_len = head.content.len() + tail.content.len();
@@ -129,7 +132,12 @@ mod tests {
 
     fn count_pieces(pieces: &'static [&'static str]) -> Option<usize> {
         let ids: Vec<usize> = (0..pieces.len()).collect();
-        count(Some(ReasoningFormat::Think), false, &ids, decoder(pieces))
+        count(
+            Some(ReasoningFormat::Think),
+            PromptBlock::Absent,
+            &ids,
+            decoder(pieces),
+        )
     }
 
     #[test]
@@ -161,7 +169,10 @@ mod tests {
     #[test]
     fn no_format_means_no_number_rather_than_zero() {
         let ids = [0usize, 1];
-        assert_eq!(count(None, false, &ids, decoder(&["a", "b"])), None);
+        assert_eq!(
+            count(None, PromptBlock::Absent, &ids, decoder(&["a", "b"])),
+            None
+        );
     }
 
     /// A generation that is still inside its thinking when it runs out

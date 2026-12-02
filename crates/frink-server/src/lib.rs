@@ -1169,9 +1169,9 @@ impl ChatCompletionRequest {
         &self,
         reasoning: Option<crate::policy::parser::ReasoningFormat>,
         tools: crate::policy::parser::ToolCallFormat,
-        prompt: &str,
+        generation_prompt: &str,
     ) -> output::OutputPosture {
-        output::OutputPosture::resolve_full(reasoning, tools, prompt)
+        output::OutputPosture::resolve_full(reasoning, tools, generation_prompt)
             .one_call(self.parallel_tool_calls == Some(false))
     }
 
@@ -1187,9 +1187,13 @@ impl ChatCompletionRequest {
     pub(crate) fn posture_for(
         &self,
         active: &loaded::ActiveModel,
-        prompt: &str,
+        prompt: &prompt_input::RenderedPrompt,
     ) -> output::OutputPosture {
-        self.output_posture(active.reasoning_format(), active.tool_call_format(), prompt)
+        self.output_posture(
+            active.reasoning_format(),
+            active.tool_call_format(),
+            prompt.generation_prompt(),
+        )
     }
 
     /// `max_completion_tokens`, else `max_tokens`, else a whole answer
@@ -1355,17 +1359,14 @@ impl ChatCompletionRequest {
     ///   not think" into "think a little". Same for the DeepSeek-wire
     ///   `thinking: {"type": "disabled"}`, which beats any effort.
     ///
-    /// * **Effort is quantized onto what this checkpoint grades.** A
-    ///   template that accepts only the OpenAI triple must not be sent
-    ///   `minimal`; it is mapped to the nearest gear, or dropped when no
-    ///   gear is close enough, rather than interpolated verbatim into
-    ///   the prompt ([`crate::policy::effort::sanitize_effort`], against the
-    ///   profile probed at load).
-    /// * **One value, every spelling.** The graded-strength dialect
-    ///   reads `reasoning_strength`; a Jinja template ignores variables
-    ///   it does not declare, so broadcasting costs nothing and removes
-    ///   a per-family routing table
-    ///   ([`crate::policy::effort::broadcast_effort_spellings`]).
+    /// * **Effort reaches the template as sent**, as llama-server passes
+    ///   it (`oaicompat_chat_params_parse`): a value the template does
+    ///   not know renders its own fallback, or its refusal, there as
+    ///   here. An empty string is no effort.
+    /// * **`on` and `adaptive` are states, not levels**, where the
+    ///   template has them: they select the same kwargs as the gear
+    ///   `/v1/models` advertises under that name
+    ///   ([`crate::policy::effort::thinking_state_kwargs`]).
     ///
     /// Every render path has to do this identically -- a request that
     /// validates against one prompt and generates from another is the
@@ -1426,24 +1427,16 @@ impl ChatCompletionRequest {
                 }
                 None => {}
             }
-            if let Some(effort) = &self.reasoning_effort {
-                kwargs.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+            if let Some(effort) = self.reasoning_effort.as_deref() {
+                match template.thinking_state_kwargs(effort) {
+                    Some(state) => kwargs.extend(state),
+                    None if !effort.is_empty() => {
+                        kwargs.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+                    }
+                    None => {}
+                }
             }
         }
-
-        match crate::policy::effort::sanitize_effort(&mut kwargs, template.efforts()) {
-            crate::policy::effort::EffortMapping::Mapped(to) => {
-                tracing::debug!("reasoning_effort quantized to {}", to.as_str());
-            }
-            crate::policy::effort::EffortMapping::Dropped => {
-                tracing::debug!(
-                    "reasoning_effort dropped: this checkpoint's template grades no gear close \
-                     enough, so its own default applies"
-                );
-            }
-            crate::policy::effort::EffortMapping::Unchanged => {}
-        }
-        crate::policy::effort::broadcast_effort_spellings(&mut kwargs);
         kwargs
     }
 
@@ -1558,22 +1551,17 @@ impl ChatCompletionRequest {
             // one we happen to compile last is not answering either.
             //
             // Asked of the RESOLVED grammar rather than of
-            // `self.grammar`: a `response_format` json_schema states one
-            // too, and a check spelled against one field would have let
-            // the other through -- `generation_params_for_template`
-            // overwrites `params.grammar` with the tool-call grammar on
-            // the strength of this refusal having happened.
+            // `self.grammar`: a `response_format` json_schema or
+            // json_object states one too, and a check spelled against
+            // one field would have let the other through --
+            // `generation_params_for_template` overwrites `params.grammar`
+            // with the tool-call grammar on the strength of this refusal
+            // having happened.
             if stated_grammar.is_some() {
                 return Err(invalid_request(
                     "a forced tool_choice and a \"grammar\" or response_format \"json_schema\" \
-                     are two different constraints on the same generation; send one",
-                    "tool_choice",
-                ));
-            }
-            if self.json_object_mode() {
-                return Err(invalid_request(
-                    "a forced tool_choice cannot be combined with response_format json_object: \
-                     the tool-call markers are not JSON",
+                     or \"json_object\" are two different constraints on the same generation; \
+                     send one",
                     "tool_choice",
                 ));
             }
@@ -2260,9 +2248,10 @@ fn run_generation_emit(
     mut emit: impl FnMut(usize, &str),
 ) -> Result<generate::Generated, generate::DecodeError> {
     let synthetic = model.is_synthetic();
-    // The two readers of the prompt's TEXT are the reasoning budget and
-    // the reasoning-token count, and an id prompt has no text to give
-    // them (`prompt_input::Prompt::text`). The one route that sends ids,
+    // The two readers of the prompt's generation prompt are the
+    // reasoning budget and the reasoning-token count, and an id prompt
+    // has none to give them (`prompt_input::Prompt::generation_prompt`).
+    // The one route that sends ids,
     // `/infill`, sets neither, so this is the guard that keeps it that
     // way rather than a refusal any caller meets.
     if prompt.is_ids()
@@ -2303,14 +2292,20 @@ fn run_generation_emit(
             .resolve(|text| model.encode(text, SpecialTokens::Parse));
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
-        // and whether the prompt already opened the block is a fact
-        // about the rendered prompt, which this is the last place to
-        // hold beside the tokenizer.
+        // and whether the template opened the block is a fact about its
+        // generation prompt, which this is the last place to hold beside
+        // the tokenizer.
+        // A constraint that waits for the block to close needs the
+        // machine as a tracker even with no budget (#680).
+        let gates_constraint = resolved.constraint_waits_for_reasoning();
         resolved.reasoning_budget = resolved
             .reasoning_budget
-            .armed(resolved.reasoning, prompt.text(), |text| {
-                model.encode(text, SpecialTokens::Parse)
-            })
+            .armed(
+                resolved.reasoning,
+                prompt.generation_prompt(),
+                |text| model.encode(text, SpecialTokens::Parse),
+                gates_constraint,
+            )
             .map_err(|detail| generate::DecodeError::ReasoningBudget { detail })?;
         resolved.serving = serving.cloned();
         resolved
@@ -2351,7 +2346,7 @@ fn run_generation_emit(
                 let usage = reasoning_tokens::priced(
                     usage,
                     params.reasoning,
-                    prompt.text(),
+                    prompt.generation_prompt(),
                     &generated_ids,
                     |ids| m.tokenizer.decode(ids),
                 );
@@ -2556,9 +2551,9 @@ pub(crate) fn prompt_from_messages(
     template: &chat_template::PromptTemplate,
     tools: &[ToolDef],
     extra: serde_json::Map<String, serde_json::Value>,
-) -> Result<String, ApiError> {
+) -> Result<prompt_input::RenderedPrompt, ApiError> {
     let rendered = if tools.is_empty() || template.handles_tools() {
-        template.render(messages, tools, extra)
+        template.render_split(messages, tools, extra)
     } else {
         let mut with_preamble = Vec::with_capacity(messages.len() + 1);
         with_preamble.push(ChatMessage {
@@ -2569,9 +2564,11 @@ pub(crate) fn prompt_from_messages(
             reasoning_content: None,
         });
         with_preamble.extend_from_slice(messages);
-        template.render(&with_preamble, &[], extra)
+        template.render_split(&with_preamble, &[], extra)
     };
-    rendered.map_err(template_error_response)
+    rendered
+        .map(|(text, at)| prompt_input::RenderedPrompt::new(text, at))
+        .map_err(template_error_response)
 }
 
 /// A template that will not render is a request failure, never a
@@ -2884,7 +2881,9 @@ async fn chat_completions_full(
     let mut params =
         req.generation_params_for_template(&template, active.name(), active.sampler_model())?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
-    let key = req.is_cacheable().then(|| req.cache_key(&prompt, &params));
+    let key = req
+        .is_cacheable()
+        .then(|| req.cache_key(prompt.text(), &params));
 
     // Per choice, alongside `completion`: a cache HIT carries none,
     // and cannot -- which is safe only because a request that asked
@@ -2941,16 +2940,20 @@ async fn chat_completions_full(
         };
         (completion, cache_status)
     };
-    // Choice 0's text is what JSON mode validates.
+    let posture = req.posture_for(&active, &prompt);
+    // Choice 0's ANSWER is what JSON mode validates, not the reply: the
+    // constraint waits for the reasoning block to close (#680), so the
+    // thought before the object is prose and not what the mode promised.
     if req.json_object_mode() {
-        json_mode::validate_json_object_output(completion.first_text())?;
+        json_mode::validate_json_object_output(
+            &output::parse_output(completion.first_text(), &[], posture).content,
+        )?;
     }
 
     // One `choices[]` entry per generated choice, each parsed for tool
     // calls and reasoning in its own right: a tool call in choice 2 is
     // a tool call, and reading only choice 0 would return the others
-    // as raw marker text.
-    let posture = req.posture_for(&active, &prompt);
+    // as raw marker text. `posture` is resolved above.
     let tools: &[_] = if tools_active { &req.tools } else { &[] };
     // The winners when `best_of` generated more than were asked back.
     // Scored on the DISTRIBUTIONS, which is why `wants_logprobs` is on
@@ -3184,7 +3187,7 @@ async fn chat_completions_stream(
         let emit_choices = Rc::clone(&emitters);
         let result = run_generation_emit(
             &model,
-            prompt_input::Prompt::Text(&prompt),
+            prompt_input::Prompt::Chat(&prompt),
             &params,
             kv_pool.as_ref(),
             paged_kv.as_ref(),
@@ -5068,8 +5071,8 @@ pub(crate) mod tests {
             seed: 1,
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -5376,7 +5379,9 @@ pub(crate) mod tests {
         let entry = &models["data"][0];
         assert_eq!(
             entry["supported_reasoning_efforts"],
-            serde_json::json!(["off", "low", "medium", "high"])
+            // `on`: thinking at the template's own effort, which no
+            // level renders.
+            serde_json::json!(["off", "on", "low", "medium", "high"])
         );
         assert_eq!(entry["default_reasoning_effort"], serde_json::json!("off"));
     }
@@ -7150,7 +7155,8 @@ pub(crate) mod tests {
         let kwargs = req.resolve_template_kwargs(&template);
         let want = req
             .render_prompt(&req.messages, &template, &req.tools, kwargs, active.name())
-            .unwrap();
+            .unwrap()
+            .into_text();
         assert_eq!(answer["prompt"], want);
         assert!(
             want.contains("hello") && want.contains("Be brief."),
@@ -9491,7 +9497,10 @@ pub(crate) mod tests {
             body.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            let posture = chat_request(body).posture_for(&active, "");
+            let posture = chat_request(body).posture_for(
+                &active,
+                &prompt_input::RenderedPrompt::new(String::new(), 0),
+            );
             output::parse_output(text, &tools, posture)
                 .calls
                 .into_iter()
@@ -9783,10 +9792,6 @@ pub(crate) mod tests {
         let mut g = (*grammar).clone();
         g.accept_token(0, b"true").expect("a boolean is accepted");
         assert!(g.allows_eog(), "and completes the parse");
-        assert!(
-            !params.json_object,
-            "a schema is not the json_object character-class mask"
-        );
     }
 
     /// A schema the converter will not compile is a 400 naming the
@@ -10074,38 +10079,39 @@ pub(crate) mod tests {
         assert_eq!(kwargs["enable_thinking"], serde_json::json!(true));
     }
 
-    /// The acceptance criterion for effort plumbing: an off-vocabulary
-    /// value is quantized onto the nearest gear the checkpoint really
-    /// grades, and the request renders instead of failing.
+    /// An effort reaches the template as sent, as llama-server passes
+    /// it: one the template does not grade is the template's to refuse,
+    /// never rounded onto a level it does (#677).
     #[test]
-    fn an_off_vocabulary_reasoning_effort_is_quantized_rather_than_interpolated() {
+    fn an_effort_reaches_the_template_as_sent() {
         let template = graded_template();
-        let req = chat_request(serde_json::json!({
+        let top_level = chat_request(serde_json::json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
             "reasoning_effort": "minimal",
         }));
-        let kwargs = req.resolve_template_kwargs(&template);
-        assert_eq!(kwargs["reasoning_effort"], serde_json::json!("low"));
-        let prompt = prompt_from_messages(&req.messages, &template, &[], kwargs).expect("renders");
-        assert!(prompt.starts_with("E:low|"), "{prompt}");
-    }
-
-    /// The other half of the same rule: a value no gear is close enough
-    /// to is dropped, so the checkpoint's own default applies rather
-    /// than an unknown string reaching the prompt.
-    #[test]
-    fn an_effort_with_no_near_gear_is_dropped_so_the_template_default_applies() {
-        let template = graded_template();
-        let req = chat_request(serde_json::json!({
+        // A kwarg `none` is a value like any other (Cohere2MoE reads it
+        // to turn reasoning off); only the top-level field means "off".
+        let kwarg = chat_request(serde_json::json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
             "chat_template_kwargs": {"reasoning_effort": "none"},
         }));
-        let kwargs = req.resolve_template_kwargs(&template);
-        assert!(!kwargs.contains_key("reasoning_effort"));
-        let prompt = prompt_from_messages(&req.messages, &template, &[], kwargs).expect("renders");
-        assert_eq!(prompt, "hi");
+        for (req, sent) in [(top_level, "minimal"), (kwarg, "none")] {
+            let kwargs = req.resolve_template_kwargs(&template);
+            assert_eq!(kwargs["reasoning_effort"], serde_json::json!(sent));
+            assert!(prompt_from_messages(&req.messages, &template, &[], kwargs).is_err());
+        }
+
+        // An empty effort is no effort, as upstream.
+        let req = chat_request(serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "",
+        }));
+        assert!(!req
+            .resolve_template_kwargs(&template)
+            .contains_key("reasoning_effort"));
     }
 
     /// A template with `--chat-template-kwargs`-style defaults.
@@ -10225,7 +10231,7 @@ pub(crate) mod tests {
     #[test]
     fn a_prompt_that_opens_the_reasoning_block_makes_the_first_token_reasoning() {
         let opener = chat_template::PromptTemplate::from_gguf_metadata(
-            Some("{{ messages[0].content }}{% if enable_thinking %}<think>{% endif %}"),
+            Some("{{ messages[0].content }}{% if add_generation_prompt and enable_thinking %}<think>{% endif %}"),
             Some("qwen3"),
             false,
             true,
@@ -10238,12 +10244,13 @@ pub(crate) mod tests {
             "chat_template_kwargs": {"enable_thinking": true},
         }));
         let kwargs = req.resolve_template_kwargs(&opener);
-        let prompt = prompt_from_messages(&req.messages, &opener, &[], kwargs).expect("renders");
+        let rendered = prompt_from_messages(&req.messages, &opener, &[], kwargs).expect("renders");
+        let prompt = rendered.text();
         assert!(prompt.ends_with("<think>"), "{prompt}");
 
         // No opening marker will ever arrive, so unparsed this whole
         // deliberation would have been served as the answer.
-        let posture = output::OutputPosture::resolve("Qwen3-8B", &prompt);
+        let posture = output::OutputPosture::resolve("Qwen3-8B", rendered.generation_prompt());
         let (message, _) = build_response_message(
             "weighing it up</think>Paris.".to_string(),
             &[],

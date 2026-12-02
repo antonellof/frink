@@ -28,7 +28,7 @@ become ADRs and the plan is deleted; git history is the archive
 
 Each is held to the code by a test, so it stays until it is replaced.
 
-- **[`parity-audit-2026-10-28.md`](parity-audit-2026-10-28.md)**, the
+- **[`parity-audit-2026-12-02.md`](parity-audit-2026-12-02.md)**, the
   llama.cpp surface at the pinned commit. `tests/oracle_manifest.rs`
   holds its title to `tools/llama_cpp_pin`; the next pin move replaces
   it with that pin's audit.

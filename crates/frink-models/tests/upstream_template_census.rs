@@ -43,6 +43,19 @@ const EXPECTED_REFUSALS: &[(&str, &str)] = &[
         "fireworks-ai-llama-3-firefunction-v2.jinja",
         "+ operator on unsupported types string and undefined",
     ),
+    // Text-to-speech templates new at the `ee467158` pin, for models
+    // frink defers (`kokoro`, `tiny-voca`, `zonos3`, MiniMax Music). They
+    // call text normalisers llama.cpp's engine defines for them alone
+    // (`tts_dict`, `tts_norm_sub`) or raise on anything but their lyric
+    // format, and libllama refuses every chat shape the census sends
+    // them too (scripts/oracle.sh's render census writes the `.error`).
+    ("hexgrad-Kokoro-82M-tts.jinja", "tts_dict is unknown"),
+    ("n4ze3m-tiny-voca-tts.jinja", "tts_norm_sub is unknown"),
+    ("Zyphra-ZONOS3-Mini-tts.jinja", "tts_norm_sub is unknown"),
+    (
+        "MiniMaxAI-MiniMax-Music3-tts.jinja",
+        "MiniMax Music 3 expects",
+    ),
 ];
 
 fn opts(tools: Vec<Value>) -> RenderOptions {

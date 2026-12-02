@@ -175,8 +175,10 @@ pub struct ServerArgs {
     reasoning: Option<String>,
 
     /// The `reasoning_effort` template variable for every request,
-    /// llama.cpp's `--reasoning-effort`. `default` leaves the template's
-    /// own. Wins over the same key in `--chat-template-kwargs`.
+    /// llama.cpp's `--reasoning-effort`, passed to the template as given.
+    /// `default` leaves the template's own. Refused beside a
+    /// `--chat-template-kwargs` that sets `reasoning_effort` to another
+    /// value.
     #[arg(long = "reasoning-effort", value_name = "LEVEL")]
     reasoning_effort: Option<String>,
 

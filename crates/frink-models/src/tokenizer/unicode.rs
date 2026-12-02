@@ -13,12 +13,14 @@
 //! codepoints and therefore has to carry the surrogate range; a Rust
 //! `char` cannot be a surrogate, so those rows are simply never hit.
 
+use super::unicode_case_data as case_data;
 use super::unicode_data as data;
 
 /// The category bits of upstream's `unicode_cpt_flags` for one
 /// codepoint: the low byte, `MASK_CATEGORIES`. The whitespace, case and
 /// NFD bits above it are not carried; whitespace has its own lookup,
-/// [`is_whitespace`], as upstream ORs it on separately.
+/// [`is_whitespace`], as upstream ORs it on separately, and case has
+/// [`case`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CptFlags(u8);
 
@@ -76,6 +78,17 @@ pub(super) fn flags(c: char) -> CptFlags {
 /// control).
 pub(super) fn is_whitespace(c: char) -> bool {
     data::WHITESPACE.binary_search(&(c as u32)).is_ok()
+}
+
+/// Upstream's `is_lowercase` / `is_uppercase` bits for `c`, as
+/// [`case_data::LOWER`], [`case_data::UPPER`] or 0: the general
+/// categories `Ll` and `Lu`, nothing else (a titlecase or modifier
+/// letter is neither). Searched like [`flags`].
+pub(super) fn case(c: char) -> u8 {
+    let cpt = c as u32;
+    let i = case_data::RANGES_CASE.partition_point(|&(start, _)| start <= cpt);
+    debug_assert!(i > 0, "RANGES_CASE must start at codepoint 0");
+    case_data::RANGES_CASE[i - 1].1
 }
 
 /// UnicodeData's *simple* lowercase mapping, or `c` unchanged.
@@ -183,6 +196,21 @@ mod tests {
         assert!(!is_whitespace('a'));
     }
 
+    /// `Lu` and `Ll` only, ASCII or not; a letter of neither case and a
+    /// non-letter are 0.
+    #[test]
+    fn case_is_the_lu_and_ll_categories() {
+        for c in ['A', 'Z', 'É', 'Д', 'Σ'] {
+            assert_eq!(case(c), case_data::UPPER, "{c:?} is Lu");
+        }
+        for c in ['a', 'z', 'é', 'д', 'ß', 'µ'] {
+            assert_eq!(case(c), case_data::LOWER, "{c:?} is Ll");
+        }
+        for c in ['日', 'ǅ', 'ʰ', '1', ' ', '@', '\u{301}'] {
+            assert_eq!(case(c), 0, "{c:?} is neither Lu nor Ll");
+        }
+    }
+
     #[test]
     fn simple_lowercase_folds_the_cases_std_would_expand() {
         assert_eq!(to_lower('A'), 'a');
@@ -221,6 +249,13 @@ mod tests {
             "RANGES_FLAGS must ascend by start"
         );
         assert_eq!(data::RANGES_FLAGS[0].0, 0, "must cover codepoint 0");
+        assert!(
+            case_data::RANGES_CASE
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 && w[0].1 != w[1].1),
+            "RANGES_CASE must ascend by start, one row per change"
+        );
+        assert_eq!(case_data::RANGES_CASE[0].0, 0, "must cover codepoint 0");
         assert!(
             data::WHITESPACE.windows(2).all(|w| w[0] < w[1]),
             "WHITESPACE must ascend"

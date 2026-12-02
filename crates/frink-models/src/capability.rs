@@ -1700,7 +1700,7 @@ const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // --- Landed upstream AFTER the 2026-09-19 pin, read on 2026-10-28
     // when the pin moved from `5b59b83` to `604cc430` (913 commits, 14
     // new graph files, 13 new names). See
-    // docs/plans/parity-audit-2026-10-28.md section 1.
+    // that pin's audit, docs/plans/parity-audit-2026-10-28.md at a1579e53.
     (
         "muse-spark",
         TriageClass::NewCode,
@@ -1716,6 +1716,36 @@ const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
          gate, RoPE on the sliding layers only, `logit_scale` with a final softcap, and the \
          post-norm epsilon, which is now a KEY (`post_norm_epsilon`, `:5`) rather than \
          `muse-glimmer`'s literal",
+    ),
+    // --- Landed upstream AFTER the 2026-10-28 pin, read on 2026-12-02
+    // when the pin moved from `604cc430` to `ee467158` (985 commits, 23
+    // new graph files, 20 new names). See
+    // docs/plans/parity-audit-2026-12-02.md section 1. Line numbers are
+    // at `ee467158`.
+    (
+        "ergo",
+        TriageClass::NewCode,
+        "a SCALED residual, ungated ReLU-squared experts and a per-expert post norm. \
+         `src/models/ergo.cpp:133,180` multiply the residual by learned per-channel \
+         `attn_resid_scale` / `ffn_resid_scale` (`:45,55`), which no decoder body here has; \
+         the dense lead layers, the routed experts and the shared expert are all ReLU-squared \
+         with no gate (`:140-145,155,164-169`); `:68,161` pass a `{n_embd, n_expert}` \
+         `ffn_post_exp_norm` into `build_moe_ffn`, a norm on each expert's output before its \
+         router weight (`muse-spark`'s `post_exp_norm`). The rest is table rows: a window \
+         period of 4 with NoPE full layers (`:20-25`), QK norm, sandwich norms, sigmoid \
+         routing with `exp_probs_b`",
+    ),
+    (
+        "limite",
+        TriageClass::NewCode,
+        "a cross-layer residual and three attention ops the decoder does not have. \
+         `src/models/limite.cpp:18-29,117-154` mix the history of earlier layer inputs \
+         through a GELU MLP (MUDD dense connections, `ggml_dsv4_hc_pre` for four taps); \
+         `:41,104-106,166-172` add a sigmoid-gated VALUE embedding into V; `:190-204` \
+         subtract each head output's projection on its own normalised V (exclusive \
+         self-attention); `:255-261` cap the logits as `scale * sigmoid((x + shift) / temp)`. \
+         Every norm is weightless RMS (`:108,159,174-175,229,248`) and the residual carries \
+         scalar learned scales (`:62-63,224,240`)",
     ),
 ];
 
@@ -2027,6 +2057,51 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // message its verdict named is gone with it:
     // `layer_shapes::read_u64_per_layer` reads the arrays
     // `conversion/openelm.py:57-59` writes.
+    // --- Landed upstream AFTER the 2026-10-28 pin, read on 2026-12-02
+    // against `ee467158` (see the NORM group); line numbers at that pin.
+    (
+        "minicpm5_moe",
+        TriageClass::OneMatchArm,
+        "no new op, only table rows (MiniCPM5 MoE). `src/models/minicpm5-moe.cpp:50,119,\
+         133-140` gate the attention output per ELEMENT by `sigmoid(attn_gate(x))` before \
+         `wo`, from a separate `attn_gate` tensor on the layer input (`crate::attn_gate`'s \
+         per-element width, one row); `:8-18` read leading dense layers, a shared expert, \
+         `expert_weights_scale` / `_norm` and the gating function with SIGMOID as the seed, \
+         and `:58` makes `exp_probs_b` REQUIRED (the DeepSeek-V3 selection bias). \
+         `expert_feed_forward_length` may be a per-layer ARRAY (`:10`, `get_key_or_arr`), \
+         which stays refused until a file needs it. Its `minicpm5` pre-tokenizer is served",
+    ),
+    (
+        "domynedge",
+        TriageClass::NewCode,
+        "PER-LAYER head geometry. `src/models/domyn-edge.cpp:42,87-89` read `n_head(il)` and \
+         `n_embd_head_k(il)` per layer, and `:7-11` a REQUIRED separate rotary width for the \
+         sliding layers (`n_rot_swa`), neither of which the decoder's one head shape has. \
+         RoPE runs on the sliding layers only with the GLOBAL base (`:16,65-73`); the Q norm \
+         has no weight while the K norm has one (`:101,105`); sandwich norms (`:121,145`). \
+         Its `domyn-edge` pre-tokenizer is QWEN2's arm and is served",
+    ),
+    (
+        "ricursive",
+        TriageClass::NewCode,
+        "a VALUE residual. `src/models/ricursive.cpp:87,148-155` feed V from \
+         `lerp(x0, attn_norm(x), sigmoid(lambda))` where `x0` is the scaled token embeddings \
+         (`:121`), the same tensor mixed into every layer's value, which no attention block \
+         here has. The rest is table rows: RoPE on \
+         the sliding layers only with its own base (`:39-52`), QK norm, an optional \
+         per-element sigmoid gate (`:176-182`), sandwich norms, and a per-layer SwiGLU \
+         clamp array that clamps the gate before the SiLU (`:7-12,204-206`)",
+    ),
+    (
+        "clover_moe",
+        TriageClass::NewCode,
+        "`qwen35moe`'s gated-delta-net hybrid (`src/models/clover-moe.cpp`, a line-for-line \
+         relative of `qwen35moe.cpp`) with three differences: the expert width is PER LAYER \
+         (`:9,70`), the recurrent layers come from `recurrent_layers` or \
+         `full_attention_interval` (`:22-47`), and there is no M-RoPE and no MTP. The \
+         per-layer expert width is what frink's MoE, one `expert_feed_forward_length` for \
+         every layer, does not have; the rest is the served Qwen3.5 seam",
+    ),
 ];
 
 /// Full inventory keyed by GGUF `general.architecture` string.
@@ -2947,6 +3022,83 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
              several residual streams; `llama-graph.cpp:2023,2449` also send it to \
              `ggml_swiglu_clamp` (the gate clamped before the SiLU)",
         ));
+        // Landed upstream after the 2026-10-28 pin (`604cc430`), read on
+        // 2026-12-02 against `ee467158` (line numbers at that pin). Each
+        // needs an attention, residual or recurrence this engine does not
+        // have, so the generic decoder is not a candidate.
+        v.push(dedicated(
+            "inkling2",
+            "Inkling 2: relative attention with no RoPE (src/models/inkling2.cpp:11-15,357-386: \
+             a clipped per-token relative query against a learned bias table, a row-norm clip on \
+             Q and K, a log position scale on full layers, sink logits folded into the bias), a \
+             short convolution on K, V and both sublayer outputs (`:210-260`), attention over \
+             DEPTH for the residual (`:176-206,398-403`, `attn_res.block_size`), per-layer head \
+             counts and the `situ` expert activation (`:24-25,415-428`). Its own file comes \
+             with #693",
+        ));
+        v.push(dedicated(
+            "inkling2_loop",
+            "Inkling 2 with a LOOPED core (src/models/inkling2-loop.cpp:10-40,76-123): layers \
+             `loop.start..loop.end` run `loop.count` times over shared weights, each pass \
+             restarting from the prelude under a low-rank controller (`inkling2.cpp:263-273`, \
+             `loop.gate_rank`), on top of everything `inkling2` needs. Its own file comes with \
+             #693",
+        ));
+        v.push(dedicated(
+            "hy_v4_flash",
+            "`hy_v4`'s independent hyper-connections (src/models/hy-v4-flash.cpp:543-626, \
+             several residual streams) plus a gated MLA with sinks (`:813-912`), a pooled \
+             lightning indexer (`:715-811`), a latent MoE (`:914-955`) and `deepseek41`'s \
+             Engram n-gram memory (`:337-391,457-513`). Every decoder here carries ONE residual \
+             stream",
+        ));
+        v.push(dedicated(
+            "kimi-k31",
+            "Kimi-K3 (refused above) with a gated DSA on its full-attention layers \
+             (src/models/kimi-k31.cpp:7-13,563-605): KDA recurrent layers, cross-layer residual \
+             attention, `situ`, a sigmoid MLA output gate and a latent MoE, plus a lightning \
+             indexer top-k",
+        ));
+        v.push(dedicated(
+            "mistral-large4",
+            "an MLA with a DSA lightning indexer (src/models/mistral-large4.cpp:25-33,239-305, \
+             `glm-dsa`'s family), a per-head `s * log(pos + 1) + b` scale on Q (`:190-199,345`), \
+             learned RoPE frequencies shared across layers (`:90`), NoPE layers by \
+             `rope_pattern` and cross-layer KV sharing (`:36-42`). frink's DSA lives in the \
+             GLM-5.2 engine, which has none of the rest",
+        ));
+        v.push(dedicated(
+            "metis16",
+            "a recurrent-depth hybrid (src/models/metis16.cpp:32-35,117-386): Mamba2 and \
+             attention layers run for several passes over shared weights, with multi-stream \
+             hyper-connections, a depth-memory bank, per-pass QKV LoRA deltas, a latent MoE \
+             routed on extra route features, and a continuation head",
+        ));
+        v.push(dedicated(
+            "raon1",
+            "`kimi-k3`'s family (src/models/raon1-mini.cpp:18-28,202-258,264-341): a gated delta \
+             net with separate q/k/v short convolutions and a low-rank decay gate on the \
+             recurrent layers, a nope MLA with a sigmoid output gate, DeepSeek-V4-style \
+             hyper-connections with a Helmert-parametrised comb, and `situ` FFNs",
+        ));
+        v.push(dedicated(
+            "xing4_0",
+            "DeepSeek-V3's MLA and MoE (src/models/xing4-0.cpp:641-719) under four \
+             hyper-connection residual streams with a Sinkhorn comb (`:440-577`, \
+             `deepseek4`'s mHC without its compressed attention), averaged before the head \
+             (`:797`). Every decoder here carries ONE residual stream",
+        ));
+        // `zaya1` is in llama.cpp's NEOX group (`llama_model_rope_type`).
+        v.push(ArchProfile {
+            rope: RopeLayout::Neox,
+            ..dedicated(
+            "zaya1",
+            "a convolutional attention block with a delayed-value KV head and a recurrent \
+             conv state (src/models/zaya1.cpp:130-238), an MLP router with a recurrent router \
+             state and a skip class (`:240-283`), and learned residual scales; no attention \
+             or MoE body here has any of the three",
+        )
+        });
         // Qwen3.5 dense (`qwen35`: 0.8B / 2B / 4B / 9B / 27B) left the
         // hybrid group on 2026-09-14: the gated delta net is a block
         // where attention would be (`crate::gdn`, `AttnShape::Gdn`,
@@ -3211,6 +3363,42 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
                 "vision-language (src/models/sensenova-u1.cpp:3-25 and tools/mtmd): its text \
                  positions are [t, 0, 0, 0] across the M-RoPE sections, not the generic \
                  [t, t, t, 0], so even a text-only prompt is not NEOX band for band; deferred",
+            ),
+            // Landed upstream after the 2026-10-28 pin, read on
+            // 2026-12-02 (`ee467158`). `clef-omni` is `clef`'s decision
+            // head on Qwen3-VL-MoE's layers; the other four are speech
+            // models whose decoders live in the mmproj.
+            (
+                "clef-omni",
+                DeferredEncoderEmbedding,
+                "decision model (src/models/clef-omni.cpp:4-9,93): Qwen3-VL-MoE's layers under \
+                 `clef`'s joint decision head, one score per span and no LM head, with no \
+                 memory; deferred with `clef`",
+            ),
+            (
+                "kokoro",
+                DeferredAudio,
+                "text-to-speech (src/models/kokoro.cpp:32-131): an ALBERT-style phoneme encoder \
+                 with one shared layer and no LM head; the voice pipeline is in the mmproj; \
+                 deferred",
+            ),
+            (
+                "tiny-voca",
+                DeferredAudio,
+                "text-to-speech (src/models/tiny-voca.cpp:5-8,95): a bidirectional phoneme \
+                 encoder with no KV cache; deferred",
+            ),
+            (
+                "zonos3",
+                DeferredAudio,
+                "text-to-speech backbone (src/models/zonos3.cpp:4): its ten audio heads are in \
+                 the mmproj; deferred",
+            ),
+            (
+                "moshi",
+                DeferredAudio,
+                "speech-to-speech backbone (src/models/moshi.cpp:3-4): the input rows mix text \
+                 and audio codes built by mtmd; deferred",
             ),
             ("yi-vl", DeferredMultimodal, "Yi vision-language; deferred"),
             ("qwen2vl", DeferredMultimodal, "vision-language; deferred"),
@@ -4075,7 +4263,7 @@ mod audit_tests {
             }
         }
         assert!(
-            seen == 9,
+            seen == 15,
             "every unaudited generic architecture is triaged; found {seen}. \
              It was 47 until the triage found `minicpm3` was an MLA model on the \
              generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -4230,7 +4418,11 @@ mod audit_tests {
              `logits + exp_probs_b` BEFORE the sigmoid (`kolibri1.cpp:138`), where every \
              router here adds the bias after it. And 9 on 2026-10-29, when that became \
              `frink_moe::SelectionRule::BiasBeforeGating` and `kolibri1` closed on it \
-             (tests/kolibri1_graphs.rs)"
+             (tests/kolibri1_graphs.rs). And 15 on 2026-12-02, when the pin moved from \
+             `604cc430` to `ee467158` (985 commits, 169 graphs to 192, 20 new names): \
+             six are generic-path candidates and triaged here -- `minicpm5_moe` ONE MATCH \
+             ARM, `ergo`, `limite`, `domynedge`, `ricursive` and `clover_moe` NEW CODE \
+             (docs/plans/parity-audit-2026-12-02.md)"
         );
     }
 
