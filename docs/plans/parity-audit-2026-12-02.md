@@ -141,11 +141,17 @@ scales by name except `talkie`'s (`crate::weight_scales`).
 - **Letter classes** (`unicode.cpp:1648-1677`): `\p{Lu}`, `\p{Ll}` and
   the other letters are three markers now, not one. It reaches the
   arms that spell `\p{Lu}` / `\p{Ll}` (FLINT, YOUTU, TINY_AYA), so on
-  `cohere2moe`, which is served, `HelloWorld` splits in two upstream and
-  not here. **#703.**
+  `cohere2moe`, which is served, `HelloWorld` splits in two upstream.
+  **Fixed (#703)**: frink's regex split takes the case bits from
+  upstream's table (`tokenizer/unicode_case_data.rs`), the three arms'
+  split goldens were re-dumped from libllama at this pin with a
+  case-boundary text, and `tools/oracle/regex_split.py` reads the pin's
+  `\u` escapes and finds no differing pre-tokenizer.
 - **Metaspace prepend scheme** (`llama-vocab.cpp:3837-3859,710`): SPM
   prefixes the first raw fragment only; BPE with `always` runs instead
-  of throwing. **#704.**
+  of throwing. **Fixed (#704)**: frink reads the key, honours `first` on
+  SPM and BPE as upstream does, and refuses a BPE `always` (and any
+  value upstream does not know) by name.
 
 ### 2.4 Chat templates and the server request
 
@@ -185,8 +191,8 @@ gone.
 | `olmo2` legacy YaRN magnitude | yes | #700 |
 | `apertus` `vocab_size_out` | yes | #701 |
 | `gpt2` `output.bias` | yes (over-refusal) | #702 |
-| letter classes in the regex split | `cohere2moe` | #703 |
-| metaspace prepend scheme | SPM `llama` files carrying `first` | #704 |
+| letter classes in the regex split | `cohere2moe` | fixed (#703) |
+| metaspace prepend scheme | SPM `llama` files carrying `first` | fixed (#704); BPE `always` refused by name |
 | `qwen35` fused tensors | yes (over-refusal) | #705 |
 | Apertus 1.5 thinking default and kept reasoning | prompt bytes | #698 |
 | `none` is a probed effort level (`common/jinja/caps.cpp:596,634-637`) | `/v1/models` effort gears | #715 |
@@ -282,6 +288,6 @@ portable at `ee467158`:
    files without a refusal in front of it.
 3. **#705** (Qwen3.5 fused tensors): new Qwen3.5 exports are refused
    until it lands.
-4. **#703, #704** (tokenizer), **#700, #701** (one architecture each),
+4. **#700, #701** (one architecture each),
    **#698** (one template), **#702** (an over-refusal).
 5. **`minicpm5_moe`**, the one ONE MATCH ARM row.
