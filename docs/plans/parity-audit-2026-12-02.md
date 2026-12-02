@@ -189,6 +189,7 @@ gone.
 | metaspace prepend scheme | SPM `llama` files carrying `first` | #704 |
 | `qwen35` fused tensors | yes (over-refusal) | #705 |
 | Apertus 1.5 thinking default and kept reasoning | prompt bytes | #698 |
+| `none` is a probed effort level (`common/jinja/caps.cpp:596,634-637`) | `/v1/models` effort gears | #715 |
 | `tojson(sort_keys=true)` | Inkling templates | fixed |
 | `domyn-edge` pre-tokenizer | new | served on QWEN2's arm |
 | `inkling2`, `raon`, `tekken-num3`, `zonos3` pre-tokenizers | new | refused by name |
@@ -262,10 +263,14 @@ portable at `ee467158`:
   these fixtures' head widths are not), and `plamo2_tiny` aborts at
   `ggml-backend.cpp:535` where `604cc430` hung. `tools/oracle/fixtures.tsv`
   records each.
-- **Chat renders**: 85 templates x 7 requests, 30 refused by libllama
-  (the four speech templates and two older role-alternation ones). 23
-  prompts differ, every one listed: 8 under #698, 8
+- **Chat renders** (with #687's effort shapes, after merging main): 85
+  templates x 12 requests, 59 refused by libllama (the speech templates,
+  two role-alternation ones, and effort levels a template rejects). 40
+  prompts differ, every one listed: 13 under #698, 7 under #715, 13
   `deviation:string-plus-undefined`, 7 `deviation:tool-preamble`.
+  The checked-in renders took the oracle's new answer: Cohere2MoE now
+  lists `none` as an effort level, and Hy3's three rejected levels fail
+  with the new "not supported by the chat template" refusal.
 - **Template census**: every bundled template renders every shape, the
   four speech templates refusing as libllama does.
 
