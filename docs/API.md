@@ -1306,6 +1306,31 @@ once per request and enforced per token by a stack machine.
 - A `grammar` and a `json_schema` together, or a forced `tool_choice`
   beside either, is a 400.
 
+### Constraints and the reasoning block
+
+On a checkpoint whose reasoning is a marker pair (`<think>` /
+`</think>` and the like), a constraint waits for the block to close,
+as llama.cpp's do:
+
+| Constraint | Inside the block | After it closes |
+|---|---|---|
+| `response_format` (`json_schema`, `json_object`) | not applied; the turn may not end there | whitespace, then the schema |
+| forced `tool_choice` | not applied; the turn may not end there | applied (a `<tool_call>` written while thinking does not fire it) |
+| the caller's own `grammar` | applied | applied |
+
+A `response_format` follows llama.cpp's
+`reasoning_parser + space + response_format`: the model may open one
+block before the constrained text (on a toggle template with thinking
+on), starts inside it when the prompt opened it (a forced-open
+template), and starts after it when the prompt closed it (thinking
+off). The caller's own GBNF is applied from the first token, as
+llama.cpp applies a user grammar; write the thought into it to allow
+one. When a family's tool-call opener also ends the thought, that
+opener is replayed into the forced grammar and fires it. A channel
+family (`gpt_oss`, `muse_glimmer`) has no marker pair to track, so its
+constraints apply from the first token. JSON mode validates the answer
+after the reasoning split, not the thought.
+
 ### Forced tool calls
 
 `tool_choice: "required"` and a named `tool_choice` use a lazy grammar

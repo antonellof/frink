@@ -2290,11 +2290,17 @@ fn run_generation_emit(
         // and whether the prompt already opened the block is a fact
         // about the rendered prompt, which this is the last place to
         // hold beside the tokenizer.
+        // A constraint that waits for the block to close needs the
+        // machine as a tracker even with no budget (#680).
+        let gates_constraint = resolved.constraint_waits_for_reasoning();
         resolved.reasoning_budget = resolved
             .reasoning_budget
-            .armed(resolved.reasoning, prompt.text(), |text| {
-                model.encode(text, SpecialTokens::Parse)
-            })
+            .armed(
+                resolved.reasoning,
+                prompt.text(),
+                |text| model.encode(text, SpecialTokens::Parse),
+                gates_constraint,
+            )
             .map_err(|detail| generate::DecodeError::ReasoningBudget { detail })?;
         resolved.serving = serving.cloned();
         resolved
@@ -2925,16 +2931,20 @@ async fn chat_completions_full(
         };
         (completion, cache_status)
     };
-    // Choice 0's text is what JSON mode validates.
+    let posture = req.posture_for(&active, &prompt);
+    // Choice 0's ANSWER is what JSON mode validates, not the reply: the
+    // constraint waits for the reasoning block to close (#680), so the
+    // thought before the object is prose and not what the mode promised.
     if req.json_object_mode() {
-        json_mode::validate_json_object_output(completion.first_text())?;
+        json_mode::validate_json_object_output(
+            &output::parse_output(completion.first_text(), &[], posture).content,
+        )?;
     }
 
     // One `choices[]` entry per generated choice, each parsed for tool
     // calls and reasoning in its own right: a tool call in choice 2 is
     // a tool call, and reading only choice 0 would return the others
-    // as raw marker text.
-    let posture = req.posture_for(&active, &prompt);
+    // as raw marker text. `posture` is resolved above.
     let tools: &[_] = if tools_active { &req.tools } else { &[] };
     // The winners when `best_of` generated more than were asked back.
     // Scored on the DISTRIBUTIONS, which is why `wants_logprobs` is on
@@ -5053,6 +5063,7 @@ pub(crate) mod tests {
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
