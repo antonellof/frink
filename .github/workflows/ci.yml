@@ -34,6 +34,20 @@ jobs:
       # llama.cpp's do, so check the clock in a zone with an offset.
       - run: TZ=America/New_York cargo test -p frink-models --lib local_time_is_localtime_r
 
+  # #674: AArch64 Linux, the host where `qwen3next`'s decode first
+  # missed its own prefill (3.3e-5 against GRAPH_TOL's 3e-5) while x86
+  # Linux and macOS on Apple silicon passed. Only the decode suite, in
+  # debug as `test` runs it; `--nocapture` puts every fixture's per-step
+  # worst |decode - prefill| in the log, so the log is the measurement.
+  decode-aarch64-linux:
+    name: decode_step_graphs on AArch64 Linux
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p frink-models --test decode_step_graphs -- --nocapture
+
   cuda-scaffolding:
     name: build --features cuda (compile only, no GPU on CI)
     runs-on: ubuntu-latest
