@@ -101,7 +101,6 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::generate::{DecodeError, Usage};
-use crate::output::OutputPosture;
 use crate::{
     attribution, output, run_generation_emit, sse, stats, ApiError, AppState,
     ChatCompletionRequest, ChatMessage, MessageContent, ToolCallFunctionIn, ToolCallIn, ToolChoice,
@@ -266,10 +265,9 @@ struct ConvertedCall {
 
 /// One conversation turn under construction.
 ///
-/// `reasoning` exists here and nowhere downstream: it is what decides
-/// whether an item *opens* a turn ([`merge_assistant_run`]), and it is
-/// dropped when the turn is lowered to a [`ChatMessage`] -- see
-/// [`Turn::lower`].
+/// `reasoning` becomes [`ChatMessage::reasoning_content`] when the
+/// turn is lowered ([`Turn::lower`]); [`merge_assistant_run`] decides
+/// which turn it lands on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Turn {
     role: String,
@@ -308,8 +306,8 @@ impl Turn {
     /// A turn that held NOTHING but reasoning still lowers to `None`.
     /// It has no content and no calls, so there is no message for the
     /// reasoning to hang off; what is kept is the half that shapes the
-    /// conversation, since a reasoning item still opens its assistant
-    /// turn and the following message merges into it.
+    /// conversation, since a reasoning item that follows no assistant
+    /// turn opens one and the following message merges into it.
     fn lower(self) -> Option<ChatMessage> {
         if !self.has_text() && self.tool_calls.is_empty() && self.reasoning.is_some() {
             return None;
@@ -430,13 +428,16 @@ fn convert_input_item(item: &Value) -> Vec<Turn> {
 /// Coalesce one assistant *run* -- reasoning, then a message, then any
 /// function calls -- into a single assistant turn.
 ///
-/// The slot rules are what keep genuinely distinct turns apart: a
-/// reasoning item **always opens** a turn, and a message item only ever
-/// fills a turn that has neither content nor calls yet. Merging on role
-/// alone would fuse two separate assistant answers; not merging at all
-/// shows the model three turns where it took one, and a model shown a
-/// history it could not have produced answers the next question in that
-/// shape.
+/// A reasoning item and a function call join the assistant turn before
+/// them, as llama-server's conversion does
+/// (`tools/server/server-chat.cpp`, `merge_prev`): the reasoning becomes
+/// that turn's `reasoning_content`, replacing any it had, and the call is
+/// appended to its calls. A message item only fills a turn that has
+/// neither content nor calls yet, so two assistant answers stay two
+/// turns; llama-server concatenates them into one (`docs/API.md`, the
+/// Responses deviations). Not merging at all shows the model three turns
+/// where it took one, and a model shown a history it could not have
+/// produced answers the next question in that shape.
 fn merge_assistant_run(turns: Vec<Turn>) -> Vec<Turn> {
     let mut merged: Vec<Turn> = Vec::with_capacity(turns.len());
     for turn in turns {
@@ -444,8 +445,8 @@ fn merge_assistant_run(turns: Vec<Turn>) -> Vec<Turn> {
             Some(prev) => {
                 turn.role == "assistant"
                     && prev.role == "assistant"
-                    && turn.reasoning.is_none()
-                    && (!turn.tool_calls.is_empty()
+                    && (turn.reasoning.is_some()
+                        || !turn.tool_calls.is_empty()
                         || (turn.has_text() && !prev.has_text() && prev.tool_calls.is_empty()))
             }
             None => false,
@@ -460,6 +461,9 @@ fn merge_assistant_run(turns: Vec<Turn>) -> Vec<Turn> {
             .expect("mergeable is only true when there is a previous turn");
         if has_text {
             prev.content = turn.content;
+        }
+        if turn.reasoning.is_some() {
+            prev.reasoning = turn.reasoning;
         }
         prev.tool_calls.extend(turn.tool_calls);
     }
@@ -1481,10 +1485,7 @@ async fn responses_full(
     let kwargs = chat.resolve_template_kwargs(&template);
     let offered = offered_tools(&chat);
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, active.name())?;
-    let posture = chat.reasoning_posture(
-        OutputPosture::resolve_with(active.reasoning_format(), active.name(), &prompt),
-        &prompt,
-    );
+    let posture = chat.posture_for(&active, &prompt);
     let params =
         chat.generation_params_for_template(&template, active.name(), active.sampler_model())?;
 
@@ -1554,10 +1555,7 @@ async fn responses_stream(
     let offered = offered_tools(&chat);
     let served_model = active.name().to_string();
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, &served_model)?;
-    let posture = chat.reasoning_posture(
-        OutputPosture::resolve_with(active.reasoning_format(), &served_model, &prompt),
-        &prompt,
-    );
+    let posture = chat.posture_for(&active, &prompt);
     let mut params =
         chat.generation_params_for_template(&template, &served_model, active.sampler_model())?;
 
@@ -1964,14 +1962,17 @@ mod tests {
         assert_eq!(text_of(&chat.messages[1]), "second");
     }
 
-    /// A reasoning item always OPENS a turn: the message before it
-    /// belongs to the previous turn, not to the one the reasoning
-    /// starts. Merging on role alone would collapse both turns into one.
+    /// A reasoning item after an assistant message joins that turn, as
+    /// llama-server's `merge_prev` does (`server-chat.cpp`), and so does
+    /// the call after it: one assistant turn, not two. Opening a turn
+    /// for the reasoning showed the model two consecutive assistant
+    /// turns it never took (#681).
     #[test]
-    fn a_reasoning_item_always_opens_a_new_assistant_turn() {
+    fn a_reasoning_item_after_an_assistant_message_joins_that_turn() {
         let chat = converted(json!({
             "model": "m",
             "input": [
+                {"type": "message", "role": "user", "content": "go"},
                 {"type": "message", "role": "assistant", "content": "done thinking"},
                 {"type": "reasoning", "content": [
                     {"type": "reasoning_text", "text": "now the call"}
@@ -1980,9 +1981,35 @@ mod tests {
             ],
         }));
         assert_eq!(chat.messages.len(), 2, "{:?}", chat.messages);
-        assert_eq!(text_of(&chat.messages[0]), "done thinking");
-        assert!(chat.messages[0].tool_calls.is_none());
-        assert!(chat.messages[1].tool_calls.is_some());
+        let turn = &chat.messages[1];
+        assert_eq!(text_of(turn), "done thinking");
+        assert_eq!(turn.reasoning_content.as_deref(), Some("now the call"));
+        assert_eq!(turn.tool_calls.as_ref().map(Vec::len), Some(1));
+    }
+
+    /// After a tool result the previous turn is not the assistant's, so
+    /// the reasoning opens the next assistant turn there.
+    #[test]
+    fn a_reasoning_item_after_a_tool_result_opens_the_next_turn() {
+        let chat = converted(json!({
+            "model": "m",
+            "input": [
+                {"type": "function_call", "call_id": "c1", "name": "t", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "42"},
+                {"type": "reasoning", "content": [
+                    {"type": "reasoning_text", "text": "got it"}
+                ]},
+                {"type": "message", "role": "assistant", "content": "It is 42."},
+            ],
+        }));
+        let roles: Vec<&str> = chat.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["assistant", "tool", "assistant"]);
+        assert_eq!(chat.messages[0].reasoning_content, None);
+        assert_eq!(
+            chat.messages[2].reasoning_content.as_deref(),
+            Some("got it")
+        );
+        assert_eq!(text_of(&chat.messages[2]), "It is 42.");
     }
 
     /// Two calls in one assistant turn stay in one turn, in order.
