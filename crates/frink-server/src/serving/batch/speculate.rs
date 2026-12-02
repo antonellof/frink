@@ -45,14 +45,14 @@ pub(super) enum RowDrafter {
 
 impl RowDrafter {
     /// The drafter for a row, or `None` where the row must not draft:
-    /// a grammar or `json_object` request (as on the private loop), a
+    /// a grammar request, `json_object` included (as on the private loop), a
     /// recurrent target (whose batched state has no checkpoint).
     pub(super) fn for_row(
         draft: Option<&ServerDraft>,
         decoder: &Arc<Decoder>,
         params: &GenerationParams,
     ) -> Option<Self> {
-        if params.grammar.is_some() || params.json_object || decoder.config.has_recurrent_layers() {
+        if params.grammar.is_some() || decoder.config.has_recurrent_layers() {
             return None;
         }
         if let Some(d) = draft.and_then(|d| d.dflash(Arc::clone(decoder))) {

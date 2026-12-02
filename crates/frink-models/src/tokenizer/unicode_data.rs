@@ -48,9 +48,11 @@
 //! ```
 //!
 //! For `RANGES_FLAGS` only, mask each row's flags with `0xFF` (the
-//! category bits; upstream's rows carry nothing above them) and drop the
-//! `0x110000` sentinel row. Nothing is reordered or deduplicated beyond
-//! that, so a regenerated table diffs against this one row for row.
+//! category bits; the `Ll`/`Lu` bits above them are
+//! [`super::unicode_case_data`]'s), drop a row whose masked flags equal
+//! the previous row's (upstream starts a row at every case change), and
+//! drop the `0x110000` sentinel row. Nothing is reordered beyond that,
+//! so a regenerated table diffs against this one row for row.
 
 /// `\p{N}`, a number.
 pub(super) const NUMBER: u8 = 0x02;

@@ -1677,10 +1677,6 @@ pub struct GenerationParams {
     /// renders as. Empty when no stop string is a single token, or when
     /// the caller has no tokenizer to resolve them with.
     pub stop_token_ids: Vec<usize>,
-    /// When true, constrain sampling toward JSON-safe token pieces and
-    /// validate the emitted text is a JSON object (best-effort; see
-    /// `json_mode` module).
-    pub json_object: bool,
     /// A GBNF grammar every sampled token must keep parseable.
     ///
     /// The *initial* machine, shared: a request's live parse state is
@@ -1689,12 +1685,14 @@ pub struct GenerationParams {
     /// `GenerationParams` is cloned per request and a compiled grammar
     /// is a rule table, not a flag.
     ///
-    /// This is the real constraint; `json_object` above is the
-    /// stateless character-class approximation that predates it. They
-    /// compose (both masks run, neither can unmask), so a request may
-    /// set both, and a `json_object` request whose grammar is
-    /// `json.gbnf` is simply the strict version of itself.
+    /// `response_format: {"type": "json_object"}` arrives here too, as
+    /// the grammar for the schema `{"type": "object"}`
+    /// (`crate::grammar_request`), the way llama.cpp serves it.
     pub grammar: Option<std::sync::Arc<frink_models::grammar::Grammar>>,
+    /// Where `grammar` came from, which decides whether it waits for a
+    /// reasoning block to close (`crate::grammar_request::GrammarType`).
+    /// Ignored when `grammar` is `None`.
+    pub grammar_type: crate::grammar_request::GrammarType,
     /// Cooperative stop flag, polled once per decoded token.
     ///
     /// It rides on the params rather than being a separate argument
@@ -1741,6 +1739,16 @@ pub struct GenerationParams {
 }
 
 impl GenerationParams {
+    /// Whether a constraint on this generation waits for the reasoning
+    /// block to close: a grammar that did not come from the caller's own
+    /// `grammar` field (`crate::grammar_request::GrammarType`), JSON
+    /// mode's included. The one rule both the seam that arms the block
+    /// tracker and the sampler that obeys it ask, so the tracker exists
+    /// exactly when something reads it.
+    pub(crate) fn constraint_waits_for_reasoning(&self) -> bool {
+        self.grammar.is_some() && self.grammar_type != crate::grammar_request::GrammarType::User
+    }
+
     /// Whether a canceller has asked this generation to stop.
     ///
     /// `None` -- no cancellation wired up -- is never cancelled, so a
@@ -1760,27 +1768,21 @@ impl GenerationParams {
     /// `FoldedLmHead::permit`). That is a large win, and it is only
     /// sound when nothing downstream needs the vocabulary.
     ///
-    /// JSON-object mode needs it: [`crate::json_mode::mask_logits_for_json`]
-    /// scores every vocabulary entry. Handed a one-element vector it
-    /// masks one number that is not a logit, the constraint silently
-    /// does nothing, and the caller gets a 200 carrying unstructured
-    /// text. That was the live bug -- and `temperature: 0` with
-    /// `response_format: {"type":"json_object"}` is the ORDINARY way to
-    /// ask for structured output, so it was the common case rather than
-    /// a corner.
+    /// A grammar needs it: its mask scores every vocabulary entry, and
+    /// handed a one-element vector it masks one number that is not a
+    /// logit, the constraint silently does nothing, and the caller gets
+    /// a 200 carrying unstructured text. That was the live bug for
+    /// `response_format: {"type":"json_object"}` (then a character mask,
+    /// now a grammar) -- and `temperature: 0` with it is the ORDINARY
+    /// way to ask for structured output, so it was the common case
+    /// rather than a corner.
     ///
     /// It is a predicate rather than a second clause on the fold's own
-    /// condition so that the next thing to need the vocabulary -- a
-    /// grammar, `logit_bias`, a min-p that must see the full
-    /// distribution -- is one arm added here and is then true everywhere
-    /// the question is asked. Both askers are named in the doc of
+    /// condition so that the next thing to need the vocabulary --
+    /// `logit_bias`, a min-p that must see the full distribution -- is
+    /// one arm added here and is then true everywhere the question is
+    /// asked. Both askers are named in the doc of
     /// [`greedy_gpu_fold_allowed`].
-    ///
-    /// The grammar arm is that next thing, and it needs the vocabulary
-    /// even harder than JSON mode does: a grammar's mask is the ONLY
-    /// reason its output parses, so a folded argmax under a grammar is
-    /// unconstrained text served against a `response_format` the caller
-    /// was told was honoured.
     ///
     /// The sampler arm is the third such thing, and it arrived with
     /// llama.cpp's `xtc` and `typ_p`. Both of those can remove the
@@ -1802,8 +1804,7 @@ impl GenerationParams {
     /// `frequency_penalty` therefore needs the vocabulary even at
     /// `temperature: 0`.
     pub(crate) fn needs_vocab_logits(&self) -> bool {
-        self.json_object
-            || !self.logit_bias.is_empty()
+        !self.logit_bias.is_empty()
             || !self.token_mask.is_empty()
             || self.grammar.is_some()
             || self.reasoning_budget.needs_vocab_logits()
@@ -2223,7 +2224,7 @@ pub fn generate<'p>(
     // (`/infill`) is prefilled as its route assembled it.
     let prompt: crate::prompt_input::Prompt<'_> = prompt.into();
     let mut tokens = prompt.tokens(tokenizer, bos_id);
-    let prompt = prompt.text();
+    let generation_prompt = prompt.generation_prompt();
     // Before anything is prefilled, so the truncated sequence is the
     // only one that ever exists: the KV, the usage, the prefix cache
     // and `echo` all read the prompt that was ANSWERED.
@@ -2355,7 +2356,7 @@ pub fn generate<'p>(
     // DFlash draft at startup, so that is a drift), and a grammar turns
     // speculation off below. `None` otherwise, and for every other
     // drafter.
-    let mut dflash_base = (restored.is_none() && params.grammar.is_none() && !params.json_object)
+    let mut dflash_base = (restored.is_none() && params.grammar.is_none())
         .then(|| draft.and_then(|d| d.dflash(decoder)))
         .flatten();
 
@@ -2552,7 +2553,7 @@ pub fn generate<'p>(
     // never emitted. That is the one sampler feature the verify-by-
     // agreement rule does not get for free, and refusing is honest
     // where a silent fallback would not be.
-    let draft_max = if params.grammar.is_some() || params.json_object {
+    let draft_max = if params.grammar.is_some() {
         0
     } else {
         draft.map_or(crate::sampling_loop::DEFAULT_DRAFT_MAX, |d| d.max)
@@ -2777,7 +2778,7 @@ pub fn generate<'p>(
         decoder,
         tokenizer,
         params,
-        prompt,
+        generation_prompt,
         tokens,
         generated_ids,
         completion_tokens,
@@ -2924,7 +2925,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     let usage = crate::reasoning_tokens::priced(
         usage,
         params.reasoning,
-        prompt.text(),
+        prompt.generation_prompt(),
         &generated_ids,
         |ids| tokenizer.decode(ids),
     );
@@ -3610,8 +3611,8 @@ mod tests {
             token_mask: crate::token_mask::TokenMask::default(),
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -4008,8 +4009,8 @@ mod tests {
                 token_mask: crate::token_mask::TokenMask::default(),
                 stop: vec!["ZZ_NEVER_MATCHES_ZZ".to_string()],
                 stop_token_ids: Vec::new(),
-                json_object: false,
                 grammar: None,
+                grammar_type: crate::grammar_request::GrammarType::User,
                 cancel: None,
                 serving: None,
                 ignore_eos: false,
@@ -4185,8 +4186,8 @@ mod tests {
             token_mask: crate::token_mask::TokenMask::default(),
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -4493,8 +4494,8 @@ mod tests {
                 token_mask: crate::token_mask::TokenMask::default(),
                 stop: vec![stop_str.clone()],
                 stop_token_ids: Vec::new(),
-                json_object: false,
                 grammar: None,
+                grammar_type: crate::grammar_request::GrammarType::User,
                 cancel: None,
                 serving: None,
                 ignore_eos: false,

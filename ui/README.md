@@ -66,7 +66,7 @@ npm run check       # typecheck + lint + test
 
 `npm test` runs `node --test` over `src/lib/*.test.ts`, node strips the
 types itself, so there is no test framework in the dependency tree and
-nothing for the licence check to weigh. It covers five things a browser
+nothing for the licence check to weigh. It covers what a browser
 cannot show you:
 
 - the stream recovery paths in `lib/api.ts`, the half of SSE hardening
@@ -80,6 +80,9 @@ cannot show you:
 - the entry rule in `lib/entry-state.ts` (below), where being too eager
   throws away the conversation you were in and being too lazy resurrects
   one for ever. Both failures are silent;
+- the math pre-pass in `lib/math-delimiters.ts` (below), where a wrong
+  rule either renders "$5 and $10" as a formula or rewrites a dollar
+  inside a code block;
 - the thought clock in `lib/thought.ts`: the words a duration turns
   into ("Thought for 15 seconds", "1 min 20 s"), that a running clock
   ticks from its stamp rather than freezing at the last delta, and
@@ -130,8 +133,8 @@ URL.
 
 React 19 · Vite · Tailwind v4 · Radix UI primitives (the shadcn/ui
 foundation) · `@assistant-ui/react` for the chat transcript ·
-TanStack Table for the Activity log · lucide-react icons. Every runtime
-dependency is MIT / Apache-2.0 / ISC / BSD, see
+TanStack Table for the Activity log · KaTeX for math · lucide-react
+icons. Every runtime dependency is MIT / Apache-2.0 / ISC / BSD, see
 [`docs/THIRD_PARTY_NOTICES.md`](../docs/THIRD_PARTY_NOTICES.md), and
 `npm run licenses` enforces it in CI. The bundle is distributed, so a
 copyleft dependency is not a lockfile detail.
@@ -146,13 +149,14 @@ src/
   lib/api.ts            the ONLY place that talks HTTP
   lib/api.test.ts       stream recovery, against a stubbed fetch
   lib/entry-state.ts    what Chat opens with, and why
+  lib/math-delimiters   \[ \] and \( \) to dollars, prose dollars escaped
   lib/think-gears.ts    the think level: /v1/models gears to request kwargs
   lib/use-tab-activity  the heartbeat that measures "away"
   lib/format.ts         "unknown" is an em dash, never a zero
   lib/run-code.ts       runnable fences, output cap, sandbox protocol
   lib/sandbox-runtime   what runs inside the code sandbox, as source text
   components/           app shell, server status, shadcn-style primitives
-  screens/chat/         assistant-ui runtime, markdown, thread, the
+  screens/chat/         assistant-ui runtime, markdown, math, thread, the
                         Run button (run-code-block) and the sandbox
                         iframe (code-sandbox, loaded on first Run)
   screens/{models,activity,connect}.tsx
@@ -284,6 +288,43 @@ with what was already there, and the server renders the turn as one
 still being written, thought re-opened, so the model carries on rather
 than starting over. The cut-off version stays as the previous branch.
 
+## Math in answers
+
+Answers render LaTeX with KaTeX (`remark-math` + `rehype-katex`). The
+stylesheet and fonts are bundled from the `katex` package by Vite;
+nothing is loaded from a CDN. Before parsing, `lib/math-delimiters.ts`
+rewrites what models actually emit into the two forms remark-math
+reads:
+
+| Written | Rendered as |
+|---|---|
+| `$$...$$` opening a line, or on its own lines | display (block), prose after the closer moves below it |
+| `$$...$$` mid-line | inline |
+| `\[...\]` | as `$$...$$` |
+| `\(...\)` and `$...$` | inline |
+
+A single `$` is math only under Pandoc's rule: the opener is not
+followed by a space, the closer is not preceded by a space or followed
+by a digit, and the pair stays inside one paragraph. Every other `$` is
+escaped, so "costs $5 and $10" and "$5-$10" stay prose. Fenced code and
+inline code spans pass through unchanged, and so does `\$`.
+
+While a stream is mid-formula, the opener has no closer yet; it is shown
+as typed until the closer arrives, never as a KaTeX error. A formula
+KaTeX cannot parse renders as its source in the text colour. KaTeX runs
+with `trust: false`, `strict: "ignore"` and a `maxSize` cap on
+user-specified dimensions (`screens/chat/math.ts`).
+
+The thinking block is not markdown (see `screens/chat/reasoning.tsx`),
+so math in a model's reasoning shows as its LaTeX source.
+
+KaTeX adds about 280 kB of JavaScript (83 kB gzipped) and 29 kB of CSS
+to the bundle, plus its fonts in three formats (1.1 MB on disk); a
+browser fetches only the woff2 files for the glyph sets a formula uses.
+
+Known edge: prose that escapes square brackets, `\[1\]`, renders the
+1 as display math. That is the price of supporting `\[...\]`.
+
 ## Running code from an answer
 
 A fenced block tagged `js`, `javascript` or `mjs`, or `py`, `python` or
@@ -401,16 +442,18 @@ which is how Pyodide tells the two kinds apart. `input()` raises
 For a thinking model the Chat header shows a **think level**, one
 segment per gear. The gears are the server's, never a list in this app:
 `/v1/models` states, per checkpoint, `supported_reasoning_efforts`
-(least thinking first, `["off", "on"]` for Qwen3, a `low`/`medium`/`high`
-ladder for a graded family), `default_reasoning_effort`, and
+(least thinking first: `["off", "on"]` for Qwen3, `["off", "on", "max"]`
+for DeepSeek-V4, only the effort levels the template renders
+distinctly), `default_reasoning_effort`, and
 `reasoning_effort_kwargs`, the exact `chat_template_kwargs` object that
 selects each gear. A model with none of those fields gets no control.
 `lib/think-gears.ts` reads them, and the CLI's `/think` reads the same.
 
 The request carries the picked gear's advertised object, verbatim, as
-`chat_template_kwargs`. That is the server's client contract, and a
-thinking key inside `chat_template_kwargs` wins over the top-level
-`reasoning_effort`, which could not say "off" to a Qwen3 anyway. The
+`chat_template_kwargs`, and no top-level `reasoning_effort`. That is the
+server's client contract. A top-level `reasoning_effort` would win over
+an effort in `chat_template_kwargs`, as in llama.cpp, so the app never
+sends one beside the gear's object. The
 default gear sends **nothing**: a user who never touches the control
 sends the request this app sent before it had one, and the server's own
 default, which an operator can move with `-rea` or
@@ -422,7 +465,9 @@ The choice is kept per model id in `localStorage`
 (`frink.studio.think.v1`), beside the sampling settings. Only a
 non-default gear is stored; picking the default forgets the entry, and
 a stored gear the model no longer offers falls back to the default
-rather than being sent.
+rather than being sent. A model whose bare render is none of its gears
+(Hy3, Solar-Open) has no `default_reasoning_effort`: no segment is
+selected until the user picks one, and until then nothing is sent.
 
 ## Four things not to undo
 
@@ -435,7 +480,10 @@ rather than being sent.
   element tree and has no raw-HTML path unless `rehype-raw` is added to
   the pipeline. Do not add it. A lint rule fails the build on
   `innerHTML` and `dangerouslySetInnerHTML`, so nobody has to remember
-  the rule.
+  the rule. Math is the one place HTML is generated, and KaTeX
+  generates it from its own parse of the formula with `trust: false`
+  (`screens/chat/math.ts`), so `\href`, `\url` and `\htmlClass` render
+  as their source rather than as a link or an attribute.
 - **`duration_ms` and `decode_ms` are never combined.** Duration carries
   queue wait and prefill, so the `tok/s` column divides by `decode_ms`
   alone. Nothing here computes a download rate either. The server's

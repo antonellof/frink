@@ -15,11 +15,11 @@ use crate::penalty_window::PenaltyWindow;
 /// Sets logits a caller wants to forbid to `-inf`, in place, before the
 /// sampler looks at them.
 ///
-/// Two callers today, and they COMPOSE rather than exclude each other --
-/// a masked logit stays masked, so the order they run in cannot matter:
-/// JSON-object mode's character-class filter
-/// (`frink_server::json_mode`), and grammar-constrained decoding
-/// ([`crate::grammar_sampler::GrammarSampler::mask_logits`]).
+/// Its masks COMPOSE rather than exclude each other -- a masked logit
+/// stays masked, so the order they run in cannot matter: the reasoning
+/// budget, `allowed_token_ids` / `bad_words`, and grammar-constrained
+/// decoding ([`crate::grammar_sampler::GrammarSampler::mask_logits`]),
+/// which also serves `response_format: json_object`.
 ///
 /// The signature returns nothing because the callback runs from inside
 /// the sampler, which has no error to return one through. A mask that

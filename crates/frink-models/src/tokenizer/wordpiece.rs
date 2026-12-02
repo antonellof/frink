@@ -123,6 +123,9 @@ pub struct GgufWordPieceTokenizer {
 
 impl GgufWordPieceTokenizer {
     pub fn from_gguf(file: &impl frink_gguf::TensorSource) -> Result<Self, TokenizerLoadError> {
+        // Read and ignored, as upstream does for this vocabulary type;
+        // a value upstream does not know is still refused.
+        super::metaspace::PrependScheme::from_gguf(file)?;
         let tokens_value = file
             .metadata("tokenizer.ggml.tokens")
             .ok_or(TokenizerLoadError::MissingTokens)?;

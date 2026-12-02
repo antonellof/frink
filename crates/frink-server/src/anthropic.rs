@@ -744,6 +744,11 @@ fn prepare_prompt(
         // lowering says nothing and gets the one rule every route gets.
         continue_final_message: Default::default(),
         reasoning_budget_tokens,
+        // llama.cpp's Anthropic lowering passes neither through
+        // (`server-chat.cpp:600-605`); only `extra_params` would, and
+        // this wire does not read it.
+        reasoning_budget_message: None,
+        reasoning_format: None,
         logprobs: None,
         top_logprobs: None,
         unimplemented: Default::default(),
@@ -1600,7 +1605,7 @@ async fn messages_stream(
         let mut tools = (!offered.is_empty()).then(|| posture.tool_call_parser(&offered));
         let result = run_generation_emit(
             &model,
-            crate::prompt_input::Prompt::Text(&prompt),
+            crate::prompt_input::Prompt::Chat(&prompt),
             &params,
             kv_pool.as_ref(),
             paged_kv.as_ref(),
@@ -1825,7 +1830,7 @@ pub(crate) async fn count_tokens(
         // (`generate::generate` calls `prepend_bos`). `Model` exposes no
         // BOS id, so this can read one token low on a checkpoint that
         // has one; it is stated rather than guessed at.
-        let input_tokens = model.encode(&prompt, SpecialTokens::Parse).len();
+        let input_tokens = model.encode(prompt.text(), SpecialTokens::Parse).len();
         Ok::<Value, ApiError>(json!({"input_tokens": input_tokens}))
     })();
 

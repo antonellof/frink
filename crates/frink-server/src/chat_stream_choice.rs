@@ -47,7 +47,7 @@ impl Delta {
 
 /// One choice's parsers, and whether it has sent anything yet.
 pub(crate) struct ChoiceEmitter {
-    reasoning: Option<crate::policy::parser::ReasoningParser>,
+    reasoning: Option<crate::output::ReasoningReader>,
     tools: Option<crate::policy::parser::ToolCallParser>,
     /// How many calls have been opened on the wire, so the terminal
     /// chunk knows whether to say `tool_calls` and does not repeat what
@@ -64,7 +64,7 @@ pub(crate) struct ChoiceEmitter {
 
 impl ChoiceEmitter {
     pub(crate) fn new(
-        reasoning: Option<crate::policy::parser::ReasoningParser>,
+        reasoning: Option<crate::output::ReasoningReader>,
         tools: Option<crate::policy::parser::ToolCallParser>,
         one_call: bool,
     ) -> Self {

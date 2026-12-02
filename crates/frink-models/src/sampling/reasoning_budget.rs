@@ -162,6 +162,10 @@ pub struct ReasoningBudget {
     remaining: u32,
     state: BudgetState,
     force_pos: usize,
+    /// Index into the end sequences of the one that took the machine to
+    /// `Done`; `None` before that and again after a re-arm
+    /// (`end_match` upstream, `common/reasoning-budget.cpp:67`).
+    end_match: Option<usize>,
 }
 
 impl ReasoningBudget {
@@ -175,6 +179,7 @@ impl ReasoningBudget {
             remaining: plan.budget,
             state: BudgetState::Idle,
             force_pos: 0,
+            end_match: None,
         };
         for &token in &plan.prefill {
             // Prompt text is whole characters, so every prefill piece is
@@ -186,6 +191,28 @@ impl ReasoningBudget {
 
     pub fn state(&self) -> BudgetState {
         self.state
+    }
+
+    /// The end sequence that closed the block, while the machine is
+    /// `Done`: `common_reasoning_budget_get_end_match`
+    /// (`common/reasoning-budget.cpp:278-289`). A caller gating a lazy
+    /// grammar on the block replays it, because a tool-call opener that
+    /// ended the thought is also the grammar's trigger
+    /// (`common/sampling.cpp:486-498`).
+    pub fn end_match(&self) -> Option<&[usize]> {
+        match self.state {
+            BudgetState::Done => self.end_match.map(|i| self.end.seqs[i].as_slice()),
+            _ => None,
+        }
+    }
+
+    /// The sequences that open the block. A constraint that admits an
+    /// optional thought before its own text (llama.cpp's
+    /// `reasoning_parser + space + response_format`,
+    /// `common/chat-auto-parser-generator.cpp:121`) lets the model start
+    /// one of these.
+    pub fn start_seqs(&self) -> &[Vec<usize>] {
+        &self.start.seqs
     }
 
     /// The token the next draw MUST produce, when the machine is forcing.
@@ -217,6 +244,7 @@ impl ReasoningBudget {
         self.state = BudgetState::Counting;
         self.remaining = self.budget;
         self.end.reset();
+        self.end_match = None;
         if self.remaining == 0 {
             self.state = BudgetState::Forcing;
             self.force_pos = 0;
@@ -240,8 +268,9 @@ impl ReasoningBudget {
                 }
             }
             BudgetState::Counting | BudgetState::WaitingUtf8 => {
-                if self.end.advance(token).is_some() {
+                if let Some(hit) = self.end.advance(token) {
                     self.state = BudgetState::Done;
+                    self.end_match = Some(hit);
                     return;
                 }
                 if self.state == BudgetState::WaitingUtf8 {
@@ -269,7 +298,7 @@ impl ReasoningBudget {
                 // upstream then counts the newline as the closer and
                 // never forces it. Checked here instead, so the closer
                 // is forced whatever the prompt put after the opener.
-                self.end.advance(token);
+                let hit = self.end.advance(token);
                 if self.forced.get(self.force_pos) == Some(&token) {
                     self.force_pos += 1;
                 } else {
@@ -277,6 +306,9 @@ impl ReasoningBudget {
                 }
                 if self.force_pos >= self.forced.len() {
                     self.state = BudgetState::Done;
+                    // Upstream records the match on this token too
+                    // (`:137-141`), so a forced closer is reported.
+                    self.end_match = hit;
                 }
             }
         }
@@ -401,6 +433,34 @@ mod tests {
         assert_eq!(m.state(), BudgetState::Counting);
         m.accept(TOOL_B, true);
         assert_eq!(m.state(), BudgetState::Done);
+    }
+
+    /// `common_reasoning_budget_get_end_match`: which end sequence
+    /// closed the block, natural or forced, and nothing before `Done`
+    /// or after a re-arm. A lazy grammar gated on the block is replayed
+    /// this sequence, so getting the index wrong fires the wrong
+    /// trigger.
+    #[test]
+    fn the_end_match_names_the_sequence_that_closed_the_block() {
+        let mut m = ReasoningBudget::new(&plan(10, &[]));
+        assert_eq!(m.end_match(), None, "idle");
+        trace(&mut m, &[OPEN, 1, TOOL_A]);
+        assert_eq!(m.end_match(), None, "still counting");
+        m.accept(TOOL_B, true);
+        assert_eq!(m.end_match(), Some(&[TOOL_A, TOOL_B][..]));
+        m.accept(OPEN, true);
+        assert_eq!(m.state(), BudgetState::Counting);
+        assert_eq!(m.end_match(), None, "a re-arm forgets the last close");
+        m.accept(CLOSE, true);
+        assert_eq!(m.end_match(), Some(&[CLOSE][..]));
+
+        let mut forced = ReasoningBudget::new(&plan(1, &[]));
+        trace(&mut forced, &[OPEN, 1]);
+        assert_eq!(forced.state(), BudgetState::Forcing);
+        forced.accept(CLOSE, true);
+        assert_eq!(forced.state(), BudgetState::Done);
+        assert_eq!(forced.end_match(), Some(&[CLOSE][..]), "a forced close");
+        assert_eq!(forced.start_seqs(), &[vec![OPEN]][..]);
     }
 
     /// The prompt's own opener starts the count, and what the template

@@ -24,6 +24,59 @@ pub(crate) enum Prompt<'a> {
     /// Ids prefilled exactly as given, BOS included or not: the route
     /// that assembled them already decided.
     Ids(&'a [usize]),
+    /// A chat template's render, tokenized like [`Prompt::Text`], which
+    /// also knows where the template's generation prompt begins.
+    Chat(&'a RenderedPrompt),
+}
+
+/// A chat prompt as the template rendered it, and where in it the
+/// generation prompt begins: what the template appended after the last
+/// message (llama.cpp's `generation_prompt`, `common/chat.cpp:1124-1144`),
+/// or, for a continued message, the tail written in its place
+/// (`chat-auto-parser-generator.cpp:45-62`).
+///
+/// Kept apart from the text because only that tail says whether the
+/// template opened a reasoning block. A `<think>` in a user or system
+/// message is conversation, and the whole prompt cannot tell the two
+/// apart. Deliberately not `Deref<Target = str>`: a route that hands
+/// on the bare text must say so with [`Self::text`], so none can drop
+/// the boundary by accident.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenderedPrompt {
+    text: String,
+    generation_at: usize,
+}
+
+impl RenderedPrompt {
+    /// `generation_at` is clamped to the text and to a char boundary
+    /// below it, so a caller's arithmetic cannot make the tail panic.
+    pub(crate) fn new(text: String, generation_at: usize) -> Self {
+        let generation_at =
+            crate::policy::detokenize::floor_char_boundary(&text, generation_at.min(text.len()));
+        RenderedPrompt {
+            text,
+            generation_at,
+        }
+    }
+
+    /// The whole prompt.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// What the template appended after the last message.
+    pub(crate) fn generation_prompt(&self) -> &str {
+        &self.text[self.generation_at..]
+    }
+
+    /// Byte offset of [`Self::generation_prompt`] in [`Self::text`].
+    pub(crate) fn generation_at(&self) -> usize {
+        self.generation_at
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        self.text
+    }
 }
 
 impl<'a> Prompt<'a> {
@@ -39,20 +92,26 @@ impl<'a> Prompt<'a> {
                 prepend_bos(&mut tokens, bos_id);
                 tokens
             }
+            Prompt::Chat(rendered) => Prompt::Text(rendered.text()).tokens(tokenizer, bos_id),
             Prompt::Ids(ids) => ids.to_vec(),
         }
     }
 
-    /// The rendered text, for the two checks that read it: whether the
-    /// prompt already opened a reasoning block, which arms a reasoning
-    /// budget and counts reasoning tokens.
+    /// The generation prompt, for the two checks that read it: whether
+    /// the template already opened a reasoning block, which arms a
+    /// reasoning budget and counts reasoning tokens.
     ///
-    /// Empty for an id prompt. That is not a guess about what the ids
-    /// say: `run_generation_emit` refuses an id prompt that carries a
-    /// reasoning format or budget, so neither check is reached with one.
-    pub(crate) fn text(self) -> &'a str {
+    /// A raw text prompt went through no template, so all of it is what
+    /// the caller put before the model's first token; only the chat
+    /// routes resolve a reasoning format, and they pass
+    /// [`Prompt::Chat`]. Empty for an id prompt. That is not a guess
+    /// about what the ids say: `run_generation_emit` refuses an id
+    /// prompt that carries a reasoning format or budget, so neither
+    /// check is reached with one.
+    pub(crate) fn generation_prompt(self) -> &'a str {
         match self {
             Prompt::Text(text) => text,
+            Prompt::Chat(rendered) => rendered.generation_prompt(),
             Prompt::Ids(_) => "",
         }
     }
@@ -71,6 +130,12 @@ impl<'a> From<&'a str> for Prompt<'a> {
 impl<'a> From<&'a String> for Prompt<'a> {
     fn from(text: &'a String) -> Self {
         Prompt::Text(text)
+    }
+}
+
+impl<'a> From<&'a RenderedPrompt> for Prompt<'a> {
+    fn from(rendered: &'a RenderedPrompt) -> Self {
+        Prompt::Chat(rendered)
     }
 }
 
@@ -96,6 +161,6 @@ mod tests {
         let ids = vec![200, 97];
         assert_eq!(Prompt::from(&ids).tokens(&tok, Some(1)), vec![200, 97]);
         assert!(Prompt::from(&ids).is_ids());
-        assert_eq!(Prompt::from(&ids).text(), "");
+        assert_eq!(Prompt::from(&ids).generation_prompt(), "");
     }
 }

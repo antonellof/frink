@@ -397,22 +397,17 @@ impl Gdn {
         let mut o = vec![0.0f32; value_dim];
         let mut g = vec![0.0f32; n_v];
         let mut beta = vec![0.0f32; n_v];
-        // A PREFILL batch takes the CHUNKED delta rule
-        // (`frink_core::gdn_chunk`): the same recurrence with the
-        // state read once per chunk of rows instead of once per row.
-        // The sequential step is bandwidth-bound (36 GB/s of state,
-        // measured) and a 128-token Bonsai prefill moves 38 GB through
-        // it, so trading 1.5x the multiply-adds for a 32nd of the
-        // traffic is 2.1x on the step. A decode token still steps one
-        // row at a time, where there is no traffic to amortise, and
-        // running the row step on the GPU is a loss three ways
+        // A PREFILL batch goes through `delta_chunk_rows`, the one
+        // place the choice is made: the CHUNKED delta rule
+        // (`frink_core::gdn_chunk`) on the device, the state read once
+        // per chunk of rows instead of once per row, which is what
+        // makes the GPU worth it (the step is compute-dense once the
+        // traffic is amortised, the thing the three earlier attempts
+        // never had). On the host it steps once per row, as ggml's CPU
+        // kernel does, so a host prefill is the host decode bit for
+        // bit in the recurrence (#674). Running the row step on the
+        // GPU is a loss three ways
         // (`1ebda4fc:docs/plans/gdn-resident-state.md`).
-        //
-        // Chunking is also what finally makes the GPU worth it, and
-        // for the same reason it made the host faster: with the
-        // traffic amortised the step is compute-dense, which is the
-        // thing the three earlier attempts never had.
-        // `delta_chunk_rows` is the one place that choice is made.
         // A DECODE token takes the whole branch on the device when
         // the shapes allow, which is what removes the host step INSIDE
         // a recurrent layer -- the thing that, priced in
@@ -1462,17 +1457,17 @@ mod tests {
         for (a, b) in batched.iter().zip(&seq) {
             assert!((a - b).abs() < 1e-6, "{a} vs {b}");
         }
-        // Close, not identical: a batch takes the CHUNKED delta rule
-        // (`frink_core::gdn_chunk`), which is the same recurrence
-        // with the rank-one updates unrolled across the chunk, so the
-        // float association differs from stepping row by row. The
-        // chunked module pins the two against each other directly; what
-        // this test is for is that the batched path has not lost a
-        // FEATURE, which a tolerance still catches.
+        // Identical, not close: a host batch steps the delta rule once
+        // per row, as ggml's CPU kernel does and as a decode token does
+        // (`frink_core::gdn_chunk::delta_chunk_rows`, #674). The chunked
+        // rule here left the state off in the last bit, and a prefill parted
+        // from its own decode by 3.3e-5 on the `qwen3next` fixture.
         assert_eq!(s_batch.conv, s_seq.conv, "the conv window is exact");
-        for (a, b) in s_batch.ssm.iter().zip(s_seq.ssm.iter()) {
-            assert!((a - b).abs() < 1e-6, "state: {a} vs {b}");
-        }
+        assert_eq!(
+            s_batch.ssm[..],
+            s_seq.ssm[..],
+            "the delta state is the row-by-row one, bit for bit"
+        );
         let again = m.forward_rows(&flat, 4, &mut s_batch, 1e-5);
         assert!(again
             .iter()

@@ -9,9 +9,13 @@ but have not run on an AMD GPU. `--features rocm` builds `frink-cuda`'s
 whole stack over HIP; CI's `rocm-hiprtc-census` job builds and lints it,
 compiles every kernel for every RDNA (wave32) and CDNA (wave64) target
 and checks the seam's HIP ABI constants against ROCm 6.4's headers (no
-GPU). Phase V met #409's bar: Vulkan serves a decode and prefill stack,
-token-identical to the CPU under `frink verify` on Q8_0 and Q4_K_M,
-verified on MoltenVK and lavapipe only; the rest is #651. N has not
+GPU). Phase V: Vulkan serves a decode and prefill stack, held to the
+CPU and llama.cpp's decode goldens on lavapipe. The `frink verify`
+evidence #409 closed on (Q8_0 and Q4_K_M) is void, because the verify
+children never set `FRINK_VULKAN` (#651); with that fixed, Qwen3-1.7B
+Q8_0 is token-identical to the CPU for 128 tokens on MoltenVK, and the
+Q4_K_M run must be re-taken. MoltenVK and lavapipe only; the rest is
+#651. N has not
 started.
 
 **R2, step 1: the vendor seam (#653).** `frink_cuda::drv` is the only module in

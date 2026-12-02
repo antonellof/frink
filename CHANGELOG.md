@@ -22,6 +22,20 @@ are the ones worth reading twice.
   child, and `--compare` shows llama-bench's verbose diagnostics while
   still reading its JSON output.
 
+### Changed
+
+- **The llama.cpp reference moved to `ee467158` (2026-12-02)**, 985
+  commits past `604cc430` (#693 step 1). Every census was re-run
+  (`docs/plans/parity-audit-2026-12-02.md`). The 20 new architecture
+  names each refuse or defer by name, Inkling 2 (`inkling2`,
+  `inkling2_loop`) included until its own graphs land. `domyn-edge`
+  joins the QWEN2 pre-tokenizer arm; `inkling2`, `raon`, `tekken-num3`
+  and `zonos3` are refused by name. The chat template filter
+  `tojson(sort_keys=true)` now sorts keys as llama.cpp does, so the
+  Inkling templates render tools. Of the divergences the move found in
+  served paths, #703, #704 and #705 are fixed below; #698 to #702 and
+  #715 are open.
+
 ### Removed
 
 - **The unwired disk KV tier** (#536). `frink_core::kv_disk`,
@@ -54,6 +68,54 @@ are the ones worth reading twice.
   for bit. `qwen35moe` and `qwen3next` create only the pairs upstream,
   and a file of either with the fused tensors is still refused, by name.
 
+- **`frink verify --backend vulkan` compares the CPU with Vulkan** (#651).
+  The verify children set only `FRINK_METAL` and `FRINK_CUDA`: the
+  Vulkan child got `FRINK_METAL=1` and no `FRINK_VULKAN`, and the CPU
+  child inherited the shell's `FRINK_VULKAN`. So the run compared the
+  CPU with itself, Vulkan with itself, or Metal with the CPU, never the
+  CPU with Vulkan, and the 0.67.0 entry "Vulkan meets #409" rests on
+  that void evidence. Each child now gets every backend switch from
+  `-dev`'s table, reports the backend its matvecs selected, and a
+  mismatch is refused. `--backend` takes only `metal`, `cuda`, `rocm` or
+  `vulkan`, and refuses one this build lacks or this machine cannot
+  open. `-n` / `--n-predict` (default 24) sets how many tokens are
+  compared, and a divergence prints both backends' top-2 logits and
+  margin at the first divergent token. Re-taken on MoltenVK (Apple M5
+  Max): Qwen3-1.7B Q8_0 is token-identical to the CPU for 128 tokens
+  after a 5-token and a 300-token prompt. `frink layer-divergence`
+  carried a copy of the same routing and now shares verify's.
+- **`response_format: json_object` stops when the object closes** (#682).
+  It was a mask over characters that allowed letters and forbade `<`,
+  which is how every chat model's end-of-generation token renders, so a
+  finished `{"a": 5}` ran on to `max_tokens` and the request ended in a
+  400. It is now the grammar llama.cpp builds for the schema
+  `{"type": "object"}`: end-of-generation is legal once the object
+  closes, and the turn ends with `finish_reason: "stop"`. A `grammar`
+  beside `json_object` is now a 400 (two constraints), as one beside a
+  `json_schema` already was.
+- **The regex split tells upper- from lower-case letters** (#703). At
+  the `ee467158` pin llama.cpp collapses letters into three classes
+  (`\p{Lu}`, `\p{Ll}`, and every other letter) where it had one, so the
+  arms that spell `\p{Lu}`/`\p{Ll}` (`flint`, `youtu`, `tiny_aya` and the
+  served `cohere2moe`) cut `HelloWorld` into `Hello` and `World`; frink
+  kept it whole. The case bits come from upstream's own table
+  (`tokenizer/unicode_case_data.rs`), the split goldens of those arms
+  were re-dumped from libllama at the new pin with a case-boundary text
+  added, and `tools/oracle/regex_split.py` reads the new pin's `\u`
+  escapes.
+- **`tokenizer.ggml.metaspace.prepend_scheme` is read** (#704). It was
+  ignored. An SPM file declaring `first` (Mistral and Llama
+  tokenizer.json conversions write it) now gets the `▁` prefix on its
+  opening text only, and not when that text already starts with a
+  space, as llama.cpp does at `ee467158`; before, every text run after a
+  special token got one, so a prompt with a special token mid-text
+  tokenized differently. A BPE file declaring `first` gets the `▁` on
+  its first fragment, as upstream has done since before the pin. A BPE
+  file declaring `always` is refused by name (upstream runs a metaspace
+  word splitter frink does not port), and a value llama.cpp does not
+  know is refused for every tokenizer type, as llama.cpp refuses it.
+  Detokenizing still keeps the leading space, as frink's decode always
+  has for SPM.
 - **The LM head is created the way each graph creates it** (#670).
   Every loader fell back to the tied embedding when a file had no
   `output.weight`, and preferred a present one. These served graphs create

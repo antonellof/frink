@@ -87,6 +87,9 @@ git config core.hooksPath .githooks
   ROCm's headers.
 - `frink-cli` in release with the tarball's features (`serve` on Linux,
   `serve metal` on macOS).
+- On `ubuntu-24.04-arm` (AArch64 Linux), `frink-models`'
+  `decode_step_graphs`, with each fixture's per-step decode-against-
+  prefill delta in the log.
 - The llama.cpp oracle (`scripts/oracle.sh` locally), plus a weekly run
   against llama.cpp `master` that reports drift.
 - `ui/`: `npm run licenses`, `typecheck`, `lint` and `build`, but not

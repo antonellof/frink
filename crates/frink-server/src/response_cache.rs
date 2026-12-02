@@ -95,12 +95,13 @@ pub struct GenerationKey {
     pub sampling: SamplingKey,
     pub stop: Vec<String>,
     pub stop_token_ids: Vec<usize>,
-    pub json_object: bool,
     pub grammar: Option<GrammarKey>,
+    pub grammar_type: Option<crate::grammar_request::GrammarType>,
     pub ignore_eos: bool,
-    /// The requested reasoning budget, `None` when unrestricted. A
-    /// budget cuts the thought and so changes the answer.
-    pub reasoning_budget: Option<u32>,
+    /// The requested reasoning budget and its message, `None` when
+    /// unrestricted. A budget cuts the thought and so changes the
+    /// answer; the message is forced into it.
+    pub reasoning_budget: Option<(u32, crate::reasoning_budget::BudgetMessage)>,
     /// The LoRA scales the generation ran under, by adapter id, as f32
     /// bits; `None` when the model holds no adapter. KEYED because the
     /// scales are the weights: `POST /lora-adapters` changes the answer
@@ -225,8 +226,8 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         seed: _,
         stop,
         stop_token_ids,
-        json_object,
         grammar,
+        grammar_type,
         // NOT KEYED. A cancel token is this request's own handle, not a
         // parameter of the answer: two identical requests hold two
         // different tokens, so keying on it would give every request a
@@ -265,8 +266,10 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // two answers that are the same -- and "empty here" is a fact
         // about today's call order, not a property of the field.
         stop_token_ids: stop_token_ids.clone(),
-        json_object: *json_object,
         grammar: grammar.clone().map(GrammarKey),
+        // KEYED: the same rules from a `response_format` wait for the
+        // reasoning block to close and from a `grammar` field do not.
+        grammar_type: grammar.as_ref().map(|_| *grammar_type),
         ignore_eos: *ignore_eos,
         // The number, not the plan: the plan is derived from the number,
         // the model and the prompt, all three already keyed.
@@ -637,8 +640,8 @@ mod tests {
             seed: 0,
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -852,32 +855,6 @@ mod tests {
              produced under a yes/no grammar"
         );
         assert_eq!(cache.get(&yes_no), Some(cc("yes")));
-    }
-
-    /// JSON-object mode is the other logit mask, and its failure is
-    /// louder than the grammar one: `validate_json_object_output` runs
-    /// against whatever the cache handed back, so a `json_object`
-    /// request that hit a cached prose answer got a hard 400 for a body
-    /// that would have succeeded (#35).
-    #[test]
-    fn a_json_object_request_is_not_served_the_unconstrained_answer() {
-        let mut cache = ResponseCache::new(10, Duration::from_secs(60));
-
-        let plain = key("same prompt");
-        cache.put(plain.clone(), cacheable("Sure! Here are a few options..."));
-
-        let json = key_under("same prompt", |p| p.json_object = true);
-
-        assert_eq!(
-            cache.get(&json),
-            None,
-            "a json_object request must not be answered with prose the JSON \
-             mask never saw"
-        );
-        assert_eq!(
-            cache.get(&plain),
-            Some(cc("Sure! Here are a few options..."))
-        );
     }
 
     /// `ignore_eos` suppresses the model's own end-of-generation set so

@@ -56,6 +56,7 @@
 use serde::Deserialize;
 
 use crate::policy::parser::ReasoningFormat;
+use crate::prompt_input::RenderedPrompt;
 use crate::{chat_template, invalid_request, unsupported_feature, ApiError, ChatMessage, ToolDef};
 
 /// A continuation mode: `true`, `"reasoning_content"` or `"content"`.
@@ -200,7 +201,7 @@ pub(crate) fn prompt_continuing_final_message(
     extra: serde_json::Map<String, serde_json::Value>,
     format: Option<ReasoningFormat>,
     mode: Continuation,
-) -> Result<String, ApiError> {
+) -> Result<RenderedPrompt, ApiError> {
     let Some((last, head)) = messages.split_last() else {
         return Err(invalid_request(
             "continue_final_message needs a message to continue",
@@ -277,16 +278,20 @@ pub(crate) fn prompt_continuing_final_message(
         }
     }
 
-    let mut prompt = crate::prompt_from_messages(head, template, tools, extra)?;
-    if let Some((format, (start, end))) = markers {
-        // The template may already have opened the block in its
-        // generation prompt. Cut it off and open it once, here, with the
-        // thought inside -- what llama.cpp's generator does with its
-        // `generation_prompt.find(reasoning.start)`.
-        if format.prompt_opens_reasoning(&prompt) {
-            if let Some(at) = prompt.rfind(start) {
-                prompt.truncate(at);
-            }
+    let rendered = crate::prompt_from_messages(head, template, tools, extra)?;
+    let generation_at = rendered.generation_at();
+    let mut prompt = rendered.into_text();
+    if let Some((_, (start, end))) = markers {
+        // The template may already have written the block, opened or
+        // opened and closed, in its generation prompt. Cut the
+        // generation prompt at its first opener and write the block
+        // once, here, with the thought inside -- what llama.cpp's
+        // generator does (`chat-auto-parser-generator.cpp:49-54`:
+        // `generation_prompt.find(reasoning.start)`). Only the
+        // generation prompt is searched: an opener in a message is the
+        // conversation's, and cutting there drops the rest of the turn.
+        if let Some(at) = prompt[generation_at..].find(start) {
+            prompt.truncate(generation_at + at);
         }
         prompt.push_str(start);
         prompt.push_str(reasoning);
@@ -297,7 +302,11 @@ pub(crate) fn prompt_continuing_final_message(
     if mode == Continuation::Content {
         prompt.push_str(&content);
     }
-    Ok(prompt)
+    // The tail written in place of the template's generation prompt is
+    // this request's generation prompt, as llama.cpp's is
+    // (`chat-auto-parser-generator.cpp:45-62`): whether the block is
+    // open is read off it, and nothing before it.
+    Ok(RenderedPrompt::new(prompt, generation_at))
 }
 
 #[cfg(test)]
@@ -335,7 +344,7 @@ mod tests {
         messages: &[ChatMessage],
         format: Option<ReasoningFormat>,
         mode: Continuation,
-    ) -> Result<String, ApiError> {
+    ) -> Result<RenderedPrompt, ApiError> {
         prompt_continuing_final_message(
             messages,
             &template(source),
@@ -374,15 +383,17 @@ mod tests {
         )
         .expect("renders");
         assert_eq!(
-            prompt, "<|User|>why<|Assistant|><think>Let me think about",
+            prompt.text(),
+            "<|User|>why<|Assistant|><think>Let me think about",
             "the template's own opener must not be doubled"
         );
         // The parser the server will read the stream with is built off
         // this prompt: the continuation's first tokens are reasoning.
-        let split = OutputPosture::resolve("DeepSeek-R1-Distill-Qwen-1.5B", &prompt)
-            .reasoning_parser()
-            .expect("R1 has a format")
-            .parse_complete(" this.</think>Because.");
+        let split =
+            OutputPosture::resolve("DeepSeek-R1-Distill-Qwen-1.5B", prompt.generation_prompt())
+                .reasoning_parser()
+                .expect("R1 has a format")
+                .parse_complete(" this.</think>Because.");
         assert_eq!(
             split.reasoning, "this.",
             "the parser must pick up inside the block"
@@ -406,18 +417,75 @@ mod tests {
         )
         .expect("renders");
         assert_eq!(
-            prompt,
+            prompt.text(),
             "<|User|>why<|Assistant|><think>thought</think>Because"
         );
-        let split = OutputPosture::resolve("DeepSeek-R1-Distill-Qwen-1.5B", &prompt)
-            .reasoning_parser()
-            .expect("R1 has a format")
-            .parse_complete(" it is so.");
+        let split =
+            OutputPosture::resolve("DeepSeek-R1-Distill-Qwen-1.5B", prompt.generation_prompt())
+                .reasoning_parser()
+                .expect("R1 has a format")
+                .parse_complete(" it is so.");
         assert_eq!(
             split.reasoning, "",
             "the block is closed; nothing is reasoning"
         );
-        assert_eq!(split.content, "it is so.");
+        // The continuation's own leading space is the answer's: it
+        // follows "Because", not a closer.
+        assert_eq!(split.content, " it is so.");
+    }
+
+    /// #679: an opener in a USER message is the conversation's. The old
+    /// cut searched the whole prompt, found the user's `<think>`, and
+    /// truncated there, losing the rest of the user turn and the
+    /// assistant header: `"<|im_start|>user\nWhat does <think></think>It
+    /// is"`. Only the generation prompt is searched now
+    /// (`chat-auto-parser-generator.cpp:49-54`).
+    ///
+    /// Sabotage: search `prompt` instead of `prompt[generation_at..]`
+    /// for the cut; this goes red.
+    #[test]
+    fn an_opener_in_a_user_message_does_not_cut_the_prompt() {
+        let prompt = render(
+            CHATML,
+            &[
+                msg("user", "What does <think> do? Explain.", None),
+                msg("assistant", "It is", None),
+            ],
+            Some(ReasoningFormat::Think),
+            Continuation::Content,
+        )
+        .expect("renders");
+        assert_eq!(
+            prompt.text(),
+            "<|im_start|>user\nWhat does <think> do? Explain.<|im_end|>\n\
+             <|im_start|>assistant\n<think></think>It is"
+        );
+        // The block the continuation wrote is closed, so the rest is
+        // answer, quoted tags and all.
+        let split = OutputPosture::resolve("Qwen3-8B", prompt.generation_prompt())
+            .reasoning_parser()
+            .expect("qwen3 has a format")
+            .parse_complete(" a tag, <think>, that opens a block.");
+        assert_eq!(split.reasoning, "");
+        assert_eq!(split.content, " a tag, <think>, that opens a block.");
+
+        // A template that opens the block itself is cut at ITS opener,
+        // with the user's left alone.
+        let prompt = render(
+            R1,
+            &[
+                msg("user", "What does <think> do?", None),
+                msg("assistant", "", Some("Let me")),
+            ],
+            Some(ReasoningFormat::Think),
+            Continuation::Auto,
+        )
+        .expect("renders");
+        assert_eq!(
+            prompt.text(),
+            "<|User|>What does <think> do?<|Assistant|><think>Let me"
+        );
+        assert!(ReasoningFormat::Think.prompt_opens_reasoning(prompt.generation_prompt()));
     }
 
     /// The explicit modes override auto's rule.
@@ -434,7 +502,7 @@ mod tests {
             Continuation::Reasoning,
         )
         .expect("renders");
-        assert_eq!(reasoning, "<|User|>why<|Assistant|><think>thought");
+        assert_eq!(reasoning.text(), "<|User|>why<|Assistant|><think>thought");
         let content = render(
             R1,
             &[
@@ -445,7 +513,10 @@ mod tests {
             Continuation::Content,
         )
         .expect("renders");
-        assert_eq!(content, "<|User|>why<|Assistant|><think>thought</think>");
+        assert_eq!(
+            content.text(),
+            "<|User|>why<|Assistant|><think>thought</think>"
+        );
     }
 
     /// A model with no reasoning format continues its text and nothing
@@ -460,7 +531,7 @@ mod tests {
         )
         .expect("renders");
         assert_eq!(
-            prompt,
+            prompt.text(),
             "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\nHello, I"
         );
     }
