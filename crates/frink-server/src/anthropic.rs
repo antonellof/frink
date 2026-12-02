@@ -90,7 +90,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::generate::Usage;
-use crate::output::{OutputPosture, ParsedOutput};
+use crate::output::ParsedOutput;
 use crate::{
     attribution, decode_error_response, output, run_generation_emit, sse, stats, ApiError,
     AppState, ChatCompletionRequest, ChatMessage, MessageContent, StopParam, ThinkingSwitch,
@@ -222,6 +222,10 @@ struct ToolChoiceIn {
     kind: String,
     #[serde(default)]
     name: Option<String>,
+    /// Anthropic's spelling of `parallel_tool_calls: false`: at most
+    /// one `tool_use` block comes back.
+    #[serde(default)]
+    disable_parallel_tool_use: bool,
 }
 
 /// The prompt side of a Messages request: exactly the fields
@@ -700,7 +704,9 @@ fn prepare_prompt(
         messages: convert_prompt(prompt),
         max_tokens: Some(max_tokens),
         max_completion_tokens: None,
-        parallel_tool_calls: None,
+        parallel_tool_calls: choice
+            .is_some_and(|c| c.disable_parallel_tool_use)
+            .then_some(false),
         temperature: None,
         top_p: None,
         // Neither wire has a min_p; 0.0 (off) is what None resolves to.
@@ -1475,7 +1481,7 @@ async fn messages_full(
             active.name(),
         )
         .map_err(anthropic_shape)?;
-    let posture = OutputPosture::resolve_with(active.reasoning_format(), active.name(), &prompt);
+    let posture = chat.posture_for(&active, &prompt);
     // The client's own list, kept apart from `params.stop`, which the
     // template adds its end-of-turn marker to. See `caller_stop`.
     let caller_stops = chat.stop_sequences();
@@ -1551,7 +1557,7 @@ async fn messages_stream(
             &served_model,
         )
         .map_err(anthropic_shape)?;
-    let posture = OutputPosture::resolve_with(active.reasoning_format(), &served_model, &prompt);
+    let posture = chat.posture_for(&active, &prompt);
     // See `messages_full`: the client's list, not the template's.
     let caller_stops = chat.stop_sequences();
     let mut params =
@@ -2305,6 +2311,33 @@ mod tests {
             json!("object"),
             "a schema with no type is given one"
         );
+    }
+
+    /// `tool_choice.disable_parallel_tool_use` is this wire's
+    /// `parallel_tool_calls: false`, and reaches the same posture the
+    /// chat route reads it from (#681).
+    #[test]
+    fn disable_parallel_tool_use_is_parallel_tool_calls_false() {
+        let parallel = |choice: Value| {
+            converted(json!({
+                "model": "m",
+                "max_tokens": 16,
+                "tools": tools_fixture(),
+                "tool_choice": choice,
+                "messages": [{"role": "user", "content": "hi"}],
+            }))
+            .chat
+            .parallel_tool_calls
+        };
+        assert_eq!(
+            parallel(json!({"type": "auto", "disable_parallel_tool_use": true})),
+            Some(false)
+        );
+        assert_eq!(
+            parallel(json!({"type": "auto", "disable_parallel_tool_use": false})),
+            None
+        );
+        assert_eq!(parallel(json!({"type": "any"})), None);
     }
 
     // -----------------------------------------------------------------
