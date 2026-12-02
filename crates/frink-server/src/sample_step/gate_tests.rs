@@ -26,14 +26,16 @@ const CLOSE: usize = 4;
 
 fn with_budget(mut p: GenerationParams, budget: u32, prefill: &[usize]) -> GenerationParams {
     use frink_models::sampling::reasoning_budget::ReasoningBudgetPlan;
-    p.reasoning_budget =
-        crate::reasoning_budget::ReasoningBudget::Armed(Arc::new(ReasoningBudgetPlan {
+    p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Armed(
+        Arc::new(ReasoningBudgetPlan {
             start_seqs: vec![vec![OPEN]],
             end_seqs: vec![vec![CLOSE]],
             forced: vec![CLOSE],
             budget,
             prefill: prefill.to_vec(),
-        }));
+        }),
+        None,
+    );
     p
 }
 
@@ -106,7 +108,7 @@ fn the_forced_closer_survives_sampling_at_temperature_one() {
 #[test]
 fn a_requested_budget_that_was_never_armed_is_an_error_not_a_passthrough() {
     let mut p = params(0.0);
-    p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Requested(5);
+    p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Requested(5, None);
     let mut state = SampleState::new(7);
     let err = step(
         &mut state,
@@ -208,14 +210,16 @@ fn tracked(mut p: GenerationParams, prefill: &[usize], tool_ends: bool) -> Gener
     if tool_ends {
         end_seqs.push(vec![CALL]);
     }
-    p.reasoning_budget =
-        crate::reasoning_budget::ReasoningBudget::Armed(Arc::new(ReasoningBudgetPlan {
+    p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Armed(
+        Arc::new(ReasoningBudgetPlan {
             start_seqs: vec![vec![OPEN]],
             end_seqs,
             forced: vec![CLOSE],
             budget: TRACKER,
             prefill: prefill.to_vec(),
-        }));
+        }),
+        None,
+    );
     p
 }
 

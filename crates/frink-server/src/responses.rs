@@ -222,6 +222,12 @@ pub(crate) struct ResponsesRequest {
     /// sampler as on `/v1/chat/completions`.
     #[serde(default, alias = "thinking_budget_tokens")]
     reasoning_budget_tokens: Option<crate::reasoning_budget::BudgetTokens>,
+    /// llama.cpp's `reasoning_budget_message` and `reasoning_format`,
+    /// copied onto the chat body like the budget above.
+    #[serde(default)]
+    reasoning_budget_message: Option<String>,
+    #[serde(default)]
+    reasoning_format: Option<crate::reasoning_format::RequestReasoningFormat>,
     #[serde(default)]
     chat_template_kwargs: Option<Map<String, Value>>,
     /// Stateful features. Accepted so a client that always sends them
@@ -673,6 +679,8 @@ fn to_chat_request(req: &ResponsesRequest) -> Result<ChatCompletionRequest, ApiE
         // spelled at the top level of a Responses request reaches the
         // sampler there too.
         reasoning_budget_tokens: req.reasoning_budget_tokens,
+        reasoning_budget_message: req.reasoning_budget_message.clone(),
+        reasoning_format: req.reasoning_format,
         logprobs: None,
         top_logprobs: None,
         unimplemented: Default::default(),
@@ -2146,6 +2154,24 @@ mod tests {
             "reasoning": {"effort": "high"},
         }));
         assert_eq!(chat.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    /// llama.cpp copies every field a Responses body carries onto the
+    /// chat body (`server-chat.cpp:41`), so `reasoning_format` and
+    /// `reasoning_budget_message` reach the chat request here too.
+    #[test]
+    fn the_reasoning_format_and_budget_message_reach_the_chat_request() {
+        let chat = converted(json!({
+            "model": "m",
+            "input": "hi",
+            "reasoning_format": "none",
+            "reasoning_budget_message": "time is up",
+        }));
+        assert_eq!(
+            chat.reasoning_format,
+            Some(crate::reasoning_format::RequestReasoningFormat::None)
+        );
+        assert_eq!(chat.reasoning_budget_message.as_deref(), Some("time is up"));
     }
 
     // -----------------------------------------------------------------
