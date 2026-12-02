@@ -1148,7 +1148,7 @@ pub(crate) struct ThinkingSwitch {
 /// Every spelling a caller can use to steer the template's thinking
 /// themselves. If any of these is already present in
 /// `chat_template_kwargs`, the protocol-level knobs stand down.
-const THINKING_KWARG_KEYS: [&str; 4] = [
+pub(crate) const THINKING_KWARG_KEYS: [&str; 4] = [
     "enable_thinking",
     "thinking",
     "thinking_mode",

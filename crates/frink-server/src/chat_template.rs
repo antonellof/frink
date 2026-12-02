@@ -369,7 +369,62 @@ impl PromptTemplate {
     /// gear with no kwargs -- there is nothing to send, and the point is
     /// only to stop a reasoning model looking like one with no gears.
     pub(crate) fn think_gears(&self, parser_configured: bool) -> ThinkGears {
-        derive_think_gears(&self.inner.thinking, parser_configured)
+        let mut gears = derive_think_gears(&self.inner.thinking, parser_configured);
+        if let Some(default) = self.flagged_default(&gears) {
+            gears.default = Some(default);
+        }
+        gears
+    }
+
+    /// The gear a request with no thinking knob really renders in when
+    /// the server's own flags (`-rea`, `--reasoning-effort`,
+    /// `--chat-template-kwargs`) set a thinking variable. The load-time
+    /// probe renders the bare template, so without this a server started
+    /// with `-rea off` advertised `on` as its default while every such
+    /// request rendered `off`, and a client that labels the default gear
+    /// labelled the wrong one.
+    ///
+    /// The answer is read off the prompt rather than off the flags: the
+    /// default is the gear whose kwargs, layered over the flags exactly
+    /// as a request's are, render the same probe prompt as the flags
+    /// alone. Highest gear wins a tie, as in the effort probe. `None`
+    /// (no flag touches thinking, the probe does not render, or no gear
+    /// reproduces the flags) leaves the probed default, which is chosen
+    /// by the same fallback a flagless server uses.
+    fn flagged_default(&self, gears: &ThinkGears) -> Option<String> {
+        let flags = &self.inner.default_kwargs;
+        if !crate::THINKING_KWARG_KEYS
+            .iter()
+            .any(|k| flags.contains_key(*k))
+        {
+            return None;
+        }
+        let probe = [ChatMessage {
+            role: "user".to_string(),
+            content: Some(crate::MessageContent::Text("probe".to_string())),
+            tool_calls: None,
+            tool_call_id: None,
+            reasoning_content: None,
+        }];
+        let render = |gear: &Map<String, Value>| {
+            let mut kwargs = flags.clone();
+            kwargs.extend(gear.clone());
+            crate::policy::effort::sanitize_effort(&mut kwargs, self.efforts());
+            crate::policy::effort::broadcast_effort_spellings(&mut kwargs);
+            self.render(&probe, &[], kwargs).ok()
+        };
+        let bare = render(&Map::new())?;
+        gears
+            .supported
+            .iter()
+            .rev()
+            .find(|gear| {
+                gears
+                    .kwargs_for(gear)
+                    .and_then(render)
+                    .is_some_and(|text| text == bare)
+            })
+            .cloned()
     }
 
     /// Render a conversation into a prompt.
@@ -1194,6 +1249,59 @@ mod tests {
         let plain =
             PromptTemplate::from_gguf_metadata(None, Some("olmoe"), false, false, None, None);
         assert_eq!(plain.end_of_turn(), Some("\nuser:"));
+    }
+
+    /// The advertised default is the gear a knob-less request renders
+    /// in, server flags included: `-rea off` makes it `off`, and
+    /// `--reasoning-effort high` makes it `high`. Without the flags the
+    /// probed default stands.
+    #[test]
+    fn the_advertised_default_follows_the_server_flags() {
+        // The toggle follows the user's turn, as Qwen3's does, which is
+        // what llama.cpp's `supports_thinking` asks for.
+        let toggle = "{{ messages[0].content }}<|assistant|>\
+             {% if enable_thinking is false %}<think></think>{% endif %}";
+        let flags = |v: Value| v.as_object().cloned().unwrap();
+        let plain = PromptTemplate::with_default_kwargs(toggle, Map::new());
+        let gears = plain.think_gears(false);
+        assert_eq!(gears.supported, vec!["off", "on"]);
+        assert_eq!(gears.default.as_deref(), Some("on"));
+
+        let off =
+            PromptTemplate::with_default_kwargs(toggle, flags(json!({"enable_thinking": false})));
+        assert_eq!(off.think_gears(false).default.as_deref(), Some("off"));
+
+        let graded = "{{ messages[0].content }}<|assistant|>\
+             {% if enable_thinking %}<think>{% endif %}\
+             {% if reasoning_effort %}\
+               {% if reasoning_effort not in ['low','medium','high'] %}\
+                 {{ raise_exception('bad effort') }}\
+               {% endif %}[{{ reasoning_effort }}]\
+             {% endif %}";
+        let unflagged = PromptTemplate::with_default_kwargs(graded, Map::new());
+        let gears = unflagged.think_gears(false);
+        assert_eq!(gears.supported, vec!["off", "low", "medium", "high"]);
+        assert_eq!(gears.default.as_deref(), Some("medium"));
+        let high =
+            PromptTemplate::with_default_kwargs(graded, flags(json!({"reasoning_effort": "high"})));
+        assert_eq!(high.think_gears(false).default.as_deref(), Some("high"));
+        let off =
+            PromptTemplate::with_default_kwargs(graded, flags(json!({"enable_thinking": false})));
+        assert_eq!(off.think_gears(false).default.as_deref(), Some("off"));
+
+        // Flags no gear reproduces (thinking on with no effort) keep the
+        // fallback a flagless server states for the same render.
+        let bare_on =
+            PromptTemplate::with_default_kwargs(graded, flags(json!({"enable_thinking": true})));
+        assert_eq!(
+            bare_on.think_gears(false).default.as_deref(),
+            Some("medium")
+        );
+
+        // A flag that is not about thinking leaves the probe's answer.
+        let unrelated =
+            PromptTemplate::with_default_kwargs(toggle, flags(json!({"custom_var": 1})));
+        assert_eq!(unrelated.think_gears(false).default.as_deref(), Some("on"));
     }
 
     /// The probe is what makes `reasoning_effort` mean anything: a
