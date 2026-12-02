@@ -29,6 +29,7 @@ import {
   type Usage,
 } from "@/lib/api";
 import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
+import { historyToWire } from "@/lib/history-wire";
 import { samplingToWire } from "@/lib/sampling-wire";
 import { THOUGHT_KEY, type Thought } from "@/lib/thought";
 import { useLatest } from "@/lib/use-latest";
@@ -186,20 +187,14 @@ export function statLine(
 
 /** Flattens assistant-ui's parts back into the wire format. */
 function toWire(messages: readonly ThreadMessage[]): ChatMessage[] {
-  const wire: ChatMessage[] = [];
-  for (const message of messages) {
-    if (message.role !== "user" && message.role !== "assistant") continue;
-    // A message that failed carries no answer worth replaying.
-    if (message.status?.type === "incomplete" && message.status.reason === "error")
-      continue;
-    // History carries the answer only. A turn that was cut off inside
-    // its thought has no answer and is not replayed; `Continue` on that
-    // turn is the path that sends the thought back.
-    const { text } = partsText(message.content);
-    if (!text) continue;
-    wire.push({ role: message.role, content: text });
-  }
-  return wire;
+  return historyToWire(
+    messages.map((message) => ({
+      role: message.role,
+      text: partsText(message.content).text,
+      failed:
+        message.status?.type === "incomplete" && message.status.reason === "error",
+    })),
+  );
 }
 
 /** A callback stream turned into something `for await` can drain. */
