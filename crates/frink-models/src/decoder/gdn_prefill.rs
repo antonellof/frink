@@ -177,9 +177,10 @@ impl Decoder {
     }
 
     /// Below its device crossover the host body is the faster one: the
-    /// chunked recurrence's for a gated delta-net model, where
-    /// `delta_chunk_rows` would have sent these rows anyway, and the
-    /// device scan's for the Mamba and conv models.
+    /// chunked recurrence's for a gated delta-net model (the floor
+    /// `delta_chunk_rows` sends rows to the device at, below which the
+    /// host steps them one at a time), and the device scan's for the
+    /// Mamba and conv models.
     fn prefill_rows_take_device(&self, rows: usize) -> bool {
         let min = if self.has_gdn_layers() {
             frink_core::gdn_chunk::DEVICE_ROWS
