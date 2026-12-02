@@ -225,7 +225,17 @@ impl GrammarSampler {
     /// may not end, and nothing else is decided yet. A vocabulary with
     /// nothing left but its end-of-generation tokens is refused rather
     /// than sampled, for the same reason the ordinary path refuses one.
-    fn mask_eog_only(&self, logits: &mut [f32]) -> Result<MaskOutcome, ConstraintError> {
+    ///
+    /// Public for the same situation one layer up: a caller holding the
+    /// grammar back while a reasoning block is open has a parse that is
+    /// not finished, so the turn may not end there either.
+    pub fn mask_eog_only(&self, logits: &mut [f32]) -> Result<MaskOutcome, ConstraintError> {
+        if logits.len() != self.pieces.len() {
+            return Err(ConstraintError::VocabMismatch {
+                got: logits.len(),
+                expected: self.pieces.len(),
+            });
+        }
         let mut survivors = 0usize;
         for (id, logit) in logits.iter_mut().enumerate() {
             if *logit == f32::NEG_INFINITY {
