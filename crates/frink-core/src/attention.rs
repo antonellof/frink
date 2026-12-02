@@ -638,6 +638,12 @@ pub struct YarnScaling {
     /// case the `low == high` nudge in [`yarn_correction_range`] exists
     /// for.
     pub truncate: bool,
+    /// `rope.scaling.yarn_ext_factor`, ggml `rope_yarn`'s `ext_factor`:
+    /// how much of the extrapolation side of the ramp is mixed back in.
+    /// `1.0` (llama.cpp's default under YaRN, `llama-context.cpp:267-269`)
+    /// is the plain YaRN ramp; `0.0` interpolates every band by the whole
+    /// factor (linear scaling); values between scale the ramp toward that.
+    pub ext_factor: f32,
 }
 
 impl YarnScaling {
@@ -653,6 +659,7 @@ impl YarnScaling {
             beta_slow: 1.0,
             orig_max_pos,
             truncate: true,
+            ext_factor: 1.0,
         }
     }
 }
@@ -766,11 +773,19 @@ pub fn yarn_freq_factors(scaling: YarnScaling, rotary_dim: usize, base: f32) -> 
     );
     let (low, high) = yarn_correction_range(scaling, rotary_dim, base);
     let factor = scaling.factor as f64;
+    let ext = scaling.ext_factor as f64;
     (0..rotary_dim / 2)
         .map(|band| {
-            let ramp = ((band as f64 - low) / (high - low)).clamp(0.0, 1.0);
-            // Reference form: inv_freq * (ramp / factor + (1 - ramp)).
-            let freq_scale = ramp / factor + (1.0 - ramp);
+            // ggml's `rope_yarn_ramp` divides by `max(0.001, high - low)`
+            // (`ggml-cpu/ops.cpp:6311-6313`), so a declared beta pair
+            // that puts `high` below `low` is a step, not a negative
+            // slope.
+            let ramp = ((band as f64 - low) / (high - low).max(0.001)).clamp(0.0, 1.0);
+            // ggml mixes `(1 - ramp) * ext_factor` of the extrapolated
+            // angle back in (`rope_yarn`, :6325-6326); at `ext = 1` this
+            // is the reference form inv_freq * (ramp / factor + 1 - ramp).
+            let interp = 1.0 - (1.0 - ramp) * ext;
+            let freq_scale = interp / factor + (1.0 - interp);
             (1.0 / freq_scale) as f32
         })
         .collect()
@@ -4142,6 +4157,77 @@ mod tests {
              give 1.7414); got {}",
             factors[23]
         );
+    }
+
+    /// `ext_factor` scales the extrapolated share of each band the way
+    /// ggml's `rope_yarn` does (`ramp_mix = (1 - ramp) * ext_factor`,
+    /// `ggml-cpu/ops.cpp:6325-6326`): `0` interpolates every band by
+    /// the whole factor, `0.5` lands each partly ramped band halfway
+    /// between that and the plain YaRN divisor's frequency. Expected
+    /// values are the ggml formula evaluated here, with `low = 22`,
+    /// `high = 35` from the hand computation above.
+    ///
+    /// Sabotage to confirm: drop `* ext` from `yarn_freq_factors` and
+    /// both arms fail.
+    #[test]
+    fn yarn_ext_factor_mixes_the_extrapolated_angle_as_ggml_does() {
+        let linear = yarn_freq_factors(
+            YarnScaling {
+                ext_factor: 0.0,
+                ..YarnScaling::new(8.0, 131_072)
+            },
+            64,
+            10_000.0,
+        );
+        for (band, d) in linear.iter().enumerate() {
+            assert!((d - 8.0).abs() < 1e-5, "band {band}: {d}, ext 0 is linear");
+        }
+        let half = yarn_freq_factors(
+            YarnScaling {
+                ext_factor: 0.5,
+                ..YarnScaling::new(8.0, 131_072)
+            },
+            64,
+            10_000.0,
+        );
+        for band in [0usize, 22, 27, 31] {
+            let ramp = ((band as f64 - 22.0) / 13.0).clamp(0.0, 1.0);
+            let mix = (1.0 - ramp) * 0.5;
+            let want = 1.0 / ((1.0 - mix) / 8.0 + mix);
+            assert!(
+                (half[band] as f64 - want).abs() < 1e-4,
+                "band {band}: {} vs ggml {want}",
+                half[band]
+            );
+        }
+    }
+
+    /// A declared beta pair can put the slow end BELOW the fast end;
+    /// ggml then divides by `max(0.001, high - low)` and the ramp is a
+    /// step at `low`, where a raw `high - low` would be negative and
+    /// invert the ramp.
+    ///
+    /// Sabotage to confirm: drop the `.max(0.001)`.
+    #[test]
+    fn yarn_with_high_below_low_is_a_step_as_in_ggml() {
+        let scaling = YarnScaling {
+            beta_fast: 1.0,
+            beta_slow: 32.0,
+            ..YarnScaling::new(8.0, 4096)
+        };
+        let (low, high) = yarn_correction_range(scaling, 64, 10_000.0);
+        // Hand-computed: floor(corr_dim(1)) = 22, ceil(corr_dim(32)) = 11.
+        assert_eq!((low, high), (22.0, 11.0));
+        let f = yarn_freq_factors(scaling, 64, 10_000.0);
+        let step = low as usize;
+        assert!((f[step] - 1.0).abs() < 1e-6, "band {step}: {}", f[step]);
+        assert!(
+            (f[step + 1] - 8.0).abs() < 1e-4,
+            "band {}: {}",
+            step + 1,
+            f[step + 1]
+        );
+        assert!((f[0] - 1.0).abs() < 1e-6, "band 0: {}", f[0]);
     }
 
     /// `factor = 1.0` means "the served context is the trained context":

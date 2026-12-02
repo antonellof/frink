@@ -43,6 +43,25 @@
 //! load time so that it rides the existing `apply_rope_attn_factor`
 //! helper and the Metal `mscale` uniform unchanged.
 //!
+//! # When the YaRN term is replaced: `ext_factor` and OLMo 3 (#699, #700)
+//!
+//! At `ee467158` the arithmetic above lives in
+//! `llama_model::get_yarn_attn_factor` (`llama-model.cpp:2968-2996`),
+//! called from `llama-context.cpp:271`, and two inputs bypass it:
+//!
+//! * an effective `yarn_ext_factor` of `0` (declared, or the default
+//!   under a non-YaRN scaling type) returns the
+//!   `rope.scaling.yarn_attn_factor` key unchanged (`:2973-2975`), and
+//!   neither the cancel nor ggml's re-multiplication happens; that key
+//!   reaches the rotation nowhere else;
+//! * `olmo2` overrides the method (`src/models/olmo2.cpp:3-17`, llama.cpp
+//!   issue 33191): under YaRN with `rope.scaling.attn_factor != 1`, old
+//!   OLMo 3 converters stored the FINAL magnitude in that key, so the
+//!   YaRN term is `1` and the key alone is what reaches the rotation
+//!   ([`LEGACY_FINAL_MAGNITUDE`]).
+//!
+//! [`rope_magnitude`] is the one resolver for all three cases.
+//!
 //! The `DEEPSEEK2` special case at :210-212 (`mscale = mscale_all_dims`
 //! when it is not 1) belongs to the MLA engine and is not written here:
 //! that engine reads no YaRN key at all today.
@@ -117,6 +136,49 @@ pub fn yarn_attn_magnitude(factor: f32, log_mul: f32) -> f32 {
     }
 }
 
+/// Generic-path architectures that override `get_yarn_attn_factor` to
+/// treat a non-unit `rope.scaling.attn_factor` under YaRN as the FINAL
+/// magnitude, with the line.
+pub const LEGACY_FINAL_MAGNITUDE: &[(&str, &str)] = &[("olmo2", "src/models/olmo2.cpp:3-17")];
+
+/// The scalar every rotated channel of q and k is multiplied by: what
+/// `cparams.yarn_attn_factor` comes to (`llama-context.cpp:271-278`)
+/// after ggml's `rope_yarn` re-applies the term `:276` cancels.
+///
+/// * `ext_factor`: the effective `yarn_ext_factor`
+///   (`crate::loader::rope_scaling::yarn_ext_factor`).
+/// * `yarn_factor`: `rope.scaling.factor` when frink applies YaRN to
+///   this file, `None` otherwise (where every YaRN term is `1`).
+/// * `yarn_attn_key`: `rope.scaling.yarn_attn_factor`, `1` when absent.
+/// * `log_mul`: [`yarn_log_mul_for`].
+/// * `rope_attn_factor`: `rope.scaling.attn_factor`, `1` when absent.
+pub fn rope_magnitude(
+    arch: &str,
+    ext_factor: f32,
+    yarn_factor: Option<f32>,
+    yarn_attn_key: f32,
+    log_mul: f32,
+    rope_attn_factor: f32,
+) -> f32 {
+    let yarn = if ext_factor == 0.0 {
+        // `llama-model.cpp:2973-2975`; no cancel either (`:272`).
+        yarn_attn_key
+    } else {
+        match yarn_factor {
+            // `olmo2.cpp:7-17`: the override returns 1 under YaRN.
+            Some(_)
+                if rope_attn_factor != 1.0
+                    && LEGACY_FINAL_MAGNITUDE.iter().any(|(a, _)| *a == arch) =>
+            {
+                1.0
+            }
+            Some(factor) => yarn_attn_magnitude(factor, log_mul),
+            None => 1.0,
+        }
+    };
+    yarn * rope_attn_factor
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +221,43 @@ mod tests {
             assert_eq!(yarn_attn_magnitude(f, 0.0), 1.0);
             assert_eq!(yarn_attn_magnitude(f, 0.5), 1.0);
         }
+    }
+
+    /// `olmo2` under YaRN with `rope.scaling.attn_factor != 1` takes the
+    /// key alone (`olmo2.cpp:7-17`); the same declaration on `llama`
+    /// takes the key times the YaRN term; `olmo2` with the key at `1`
+    /// takes the YaRN term like everyone else.
+    ///
+    /// Sabotage to confirm: empty `LEGACY_FINAL_MAGNITUDE` and the first
+    /// assertion fails.
+    #[test]
+    fn olmo2_takes_a_legacy_attn_factor_as_the_final_magnitude() {
+        let term = yarn_attn_magnitude(4.0, 0.0);
+        assert_eq!(rope_magnitude("olmo2", 1.0, Some(4.0), 1.0, 0.0, 0.8), 0.8);
+        assert_eq!(
+            rope_magnitude("llama", 1.0, Some(4.0), 1.0, 0.0, 0.8),
+            term * 0.8
+        );
+        assert_eq!(rope_magnitude("olmo2", 1.0, Some(4.0), 1.0, 0.0, 1.0), term);
+        // Not YaRN: no override, no term.
+        assert_eq!(rope_magnitude("olmo2", 0.0, None, 1.0, 0.0, 0.8), 0.8);
+    }
+
+    /// `yarn_attn_factor` reaches the rotation only at an effective
+    /// `ext_factor` of 0 (`llama-model.cpp:2973-2975`), and there it
+    /// replaces the YaRN term; at any other `ext_factor` it is ignored.
+    ///
+    /// Sabotage to confirm: return `yarn_attn_magnitude` for
+    /// `ext_factor == 0` too.
+    #[test]
+    fn the_yarn_attn_factor_key_replaces_the_term_only_at_ext_factor_zero() {
+        assert_eq!(rope_magnitude("qwen3", 0.0, Some(4.0), 0.7, 0.0, 1.0), 0.7);
+        assert_eq!(rope_magnitude("qwen3", 0.0, None, 0.7, 0.0, 2.0), 1.4);
+        assert_eq!(
+            rope_magnitude("qwen3", 0.5, Some(4.0), 0.7, 0.0, 1.0),
+            yarn_attn_magnitude(4.0, 0.0)
+        );
+        assert_eq!(rope_magnitude("qwen3", 1.0, None, 0.7, 0.0, 1.0), 1.0);
     }
 
     /// The census and the resolver agree, in both directions: every

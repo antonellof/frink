@@ -108,6 +108,24 @@ pub fn resolve_mla_yarn(
     rope_theta: f32,
 ) -> Result<Option<MlaYarn>, LoadError> {
     let key = |suffix: &str| format!("{arch}.{suffix}");
+    let refuse = |reason: String| LoadError::UnsupportedFeature(arch.to_string(), reason);
+    // The generic loader reads `yarn_ext_factor` / `yarn_attn_factor`
+    // for every architecture (`llama-model.cpp:1737-1738` at
+    // `ee467158`, #699). This engine builds the YaRN arithmetic for
+    // `ext_factor != 0` only; at 0, `get_yarn_attn_factor` returns the
+    // `yarn_attn_factor` key and the graph's `attn_factor_org` /
+    // `kq_scale` follow it (`deepseek2.cpp:433-438`), which is not
+    // written here.
+    let ext_factor = crate::loader::rope_scaling::yarn_ext_factor(file, arch).map_err(refuse)?;
+    let yarn_attn_key =
+        crate::loader::rope_scaling::yarn_attn_factor_key(file, arch).map_err(refuse)?;
+    if ext_factor == 0.0 && yarn_attn_key != 1.0 {
+        return Err(refuse(format!(
+            "`{arch}.rope.scaling.yarn_attn_factor` = {yarn_attn_key} with an ext_factor of 0: \
+             llama.cpp scales the `pe` slices and kq_scale by it (llama-model.cpp:2973-2975, \
+             deepseek2.cpp:433-438) and the MLA engine does not"
+        )));
+    }
     let Some(kind) = file
         .metadata_str(&key("rope.scaling.type"))
         .filter(|k| !k.eq_ignore_ascii_case("none"))
@@ -137,7 +155,16 @@ pub fn resolve_mla_yarn(
             ),
         ));
     }
-    let Some(scaling) = crate::loader::yarn_scaling_from_gguf(file, arch, orig_ctx) else {
+    if ext_factor == 0.0 {
+        return Err(refuse(format!(
+            "`{arch}.rope.scaling.yarn_ext_factor` = 0 under YaRN: llama.cpp then rotates by \
+             plain interpolation with the `yarn_attn_factor` key as the magnitude \
+             (llama-model.cpp:2973-2975), and the MLA engine builds only the YaRN form"
+        )));
+    }
+    let Some(scaling) =
+        crate::loader::yarn_scaling_from_gguf(file, arch, orig_ctx).map_err(refuse)?
+    else {
         // `yarn` with a factor at or below 1: llama.cpp's `get_mscale`
         // floors at 1 and its ramp is the identity, so the file is a
         // plain one.
@@ -242,5 +269,42 @@ mod tests {
             kq_scale: 0.3,
         };
         assert_eq!(kq_scale(Some(&y), 16), 0.3);
+    }
+
+    /// The MLA engine builds YaRN for `ext_factor != 0` only: a declared
+    /// `yarn_ext_factor = 0` under YaRN, and a `yarn_attn_factor` that
+    /// reaches the rotation because the effective ext factor is 0, are
+    /// refused by name; the same keys at values that change nothing
+    /// load.
+    ///
+    /// Sabotage to confirm: drop either `ext_factor == 0.0` refusal.
+    #[test]
+    fn ext_factor_zero_and_a_live_yarn_attn_factor_are_refused() {
+        use frink_gguf::GgufValue as V;
+        let yarn = || {
+            crate::test_source::StubSource::with_tensors(&[])
+                .with_key("deepseek2.rope.scaling.type", V::String("yarn".into()))
+                .with_key("deepseek2.rope.scaling.factor", V::F32(4.0))
+                .with_key("deepseek2.rope.scaling.original_context_length", V::U32(16))
+        };
+        let resolve = |f: &crate::test_source::StubSource| {
+            resolve_mla_yarn(f, "deepseek2", YarnLogMul::NotRead, 4, 8, 10_000.0)
+        };
+        let err = resolve(&yarn().with_key("deepseek2.rope.scaling.yarn_ext_factor", V::F32(0.0)))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("yarn_ext_factor"), "{err}");
+        assert!(
+            resolve(&yarn().with_key("deepseek2.rope.scaling.yarn_attn_factor", V::F32(0.7)))
+                .unwrap()
+                .is_some()
+        );
+        let plain = crate::test_source::StubSource::with_tensors(&[])
+            .with_key("deepseek2.rope.scaling.yarn_attn_factor", V::F32(0.7));
+        let err = resolve(&plain).unwrap_err().to_string();
+        assert!(err.contains("yarn_attn_factor"), "{err}");
+        let plain_one = crate::test_source::StubSource::with_tensors(&[])
+            .with_key("deepseek2.rope.scaling.yarn_attn_factor", V::F32(1.0));
+        assert!(resolve(&plain_one).unwrap().is_none());
     }
 }

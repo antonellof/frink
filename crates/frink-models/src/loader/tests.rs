@@ -6,7 +6,6 @@ use super::arch_tables::{
     GATING_LITERAL_ARCHITECTURES, GATING_LITERAL_NAMES, NO_TOPK_RENORMALIZE_ARCHITECTURES,
     SIGMOID_GATING_ARCHITECTURES,
 };
-use super::rope_scaling::YARN_BETA_READERS;
 use super::*;
 use crate::config::ModelConfig;
 use byteorder::{LittleEndian, WriteBytesExt};

@@ -231,6 +231,8 @@ nemotron_tiny                            match                        make_nemot
 neo_bert_tiny                            refused                      make_neo_bert_fixture.py OUT
 nomic_bert_tiny                          refused                      make_nomic_bert_fixture.py OUT
 olmo2_tiny                               match                        make_olmo2_fixture.py OUT
+olmo2_yarn_legacy_tiny                   match                        make_olmo2_fixture.py OUT --yarn-legacy
+olmo2_yarn_tiny                          match                        make_olmo2_fixture.py OUT --yarn
 olmo_clamped_tiny                        match                        make_olmo_fixture.py OUT --clamp
 olmo_tiny                                match                        make_olmo_fixture.py OUT
 openelm_tiny                             match                        make_openelm_fixture.py OUT
@@ -259,6 +261,10 @@ qwen35_q8_tiny                           match                        make_qwen3
 qwen35_tiny                              match                        make_qwen35_fixture.py OUT
 qwen35moe_fused_tiny                     both-fail                    make_qwen35_fixture.py OUT --moe --fused  # refusal evidence: qwen35moe.cpp:83-89 creates only the separate projections; the fused ones are qwen35.cpp:85,93's (#705)
 qwen35moe_tiny                           match                        make_qwen35_fixture.py OUT --moe
+qwen3_yarn_betas_tiny                    match                        make_qwen3_yarn_fixture.py OUT --yarn-betas
+qwen3_yarn_ext0_tiny                     match                        make_qwen3_yarn_fixture.py OUT --yarn-ext0
+qwen3_yarn_ext_tiny                      match                        make_qwen3_yarn_fixture.py OUT --yarn-ext
+qwen3_yarn_tiny                          match                        make_qwen3_yarn_fixture.py OUT --yarn
 qwen3moe_tiny                            match                        make_qwen3moe_fixture.py OUT
 qwen3next_tiny                           match                        make_qwen35_fixture.py OUT --next
 qwen_nobias_tiny                         both-fail                    make_qwen_fixture.py OUT --no-qkv-bias  # refusal evidence: qwen.cpp:28 creates attn_qkv.bias REQUIRED (#447)
