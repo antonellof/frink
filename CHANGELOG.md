@@ -15,8 +15,27 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-03
+
 ### Added
 
+- **Frink Studio: a think level for thinking models** (#675). The Chat
+  header shows one segment per gear the server advertises on
+  `/v1/models` (`supported_reasoning_efforts`, `default_reasoning_effort`,
+  `reasoning_effort_kwargs`) and sends the picked gear's advertised
+  `chat_template_kwargs`. The default gear sends nothing. The advertised
+  default now follows the server's own `-rea`, `--reasoning-effort` and
+  `--chat-template-kwargs` flags.
+- **Frink Studio: LaTeX math in answers** (#676), rendered with KaTeX
+  (bundled, no CDN, `trust: false`). `$$...$$`, `$...$`, `\[...\]` and
+  `\(...\)` are read; code and prose dollar amounts are left alone, and
+  a formula still streaming shows as typed.
+- **Frink Studio: run JavaScript and Python code blocks** (#683). A Run
+  button on `js` / `py` fences runs the code in the browser only: a
+  sandboxed, opaque-origin iframe with no network, one worker per run, a
+  10 s timeout, a Stop button and a 64K-character output cap. Python is
+  Pyodide 314.0.8, fetched on first use from a pinned URL with integrity
+  hashes (`VITE_FRINK_PYODIDE_URL` points it at a self-hosted copy).
 - **`frink bench -v` / `--verbose`** (#404) shows the GGUF path, size,
   architecture and active backend on stderr. Suite runs pass it to each
   child, and `--compare` shows llama-bench's verbose diagnostics while
@@ -57,6 +76,41 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A host gated delta-net prefill steps the delta rule per row** (#674),
+  as ggml's CPU kernel does, instead of the chunked rule. Prefill and
+  decode of the same sequence now agree to 7.2e-7 for `qwen3next` and
+  `qwen35` on macOS and Linux arm64 (it was 3.3e-5 on AArch64 Linux, past
+  the 3e-5 line). The Metal kernel still takes the chunked rule. CI gains
+  an `ubuntu-24.04-arm` job for `decode_step_graphs`.
+- **Thinking: the advertised effort levels are the ones the template
+  renders** (#677). A level is listed only when its render differs from
+  an unknown level's, as llama.cpp's probe decides, and requested
+  efforts reach the template unchanged instead of being rounded to the
+  nearest listed one: DeepSeek-V4's `max` and Cohere2MoE's `none` now
+  take effect. `on` and `adaptive` work when sent as `reasoning_effort`.
+  `frink run` and the server read `--reasoning-effort` the same way.
+- **Thinking: request fields behave as llama.cpp's** (#678). A string
+  `enable_thinking` is a 400; per-request `reasoning_format`
+  (`none` / `auto` / `deepseek` / `deepseek-legacy`) and
+  `reasoning_budget_message` are honoured; a top-level `reasoning_effort`
+  wins over the one in `chat_template_kwargs`.
+- **Thinking: `<think>` is read only where the template opens it**
+  (#679). Whether the block is open comes from the generation prompt the
+  template appended, never from user or system text, and reasoning is
+  recognised only at the start of the output, so a literal `<think>` in
+  an answer stays content. Streamed and buffered splits are identical,
+  whitespace included.
+- **Thinking: constraints wait for the reasoning block to close** (#680).
+  `response_format` (schema and `json_object`) and forced tool-call
+  grammars apply after the thought, as llama.cpp's grammar gating does;
+  a user `grammar` still applies from the first token, as upstream.
+- **Thinking: `reasoning_tokens` on every path, sessions keep the split,
+  one tool-format resolver** (#681). Continuous batching and the
+  dedicated engines report `reasoning_tokens`; `session_id` stores the
+  turn as content / reasoning / tool calls; `/v1/responses` and
+  `/v1/messages` take the tool-call format from the template, as chat
+  completions does. Studio keeps an answer cut off mid-thought in the
+  history, so roles still alternate.
 - **`frink verify --backend vulkan` compares the CPU with Vulkan** (#651).
   The verify children set only `FRINK_METAL` and `FRINK_CUDA`: the
   Vulkan child got `FRINK_METAL=1` and no `FRINK_VULKAN`, and the CPU
