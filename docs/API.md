@@ -998,8 +998,18 @@ curl localhost:8383/v1/chat/completions -d '{"model":"m",
 For a family that reasons inside markers (`<think>`, DeepSeek's DSML
 variant, Gemma's channels, MiniMax-M3's namespaced pair, the gpt-oss
 harmony `analysis` channel), the block is split out of `content` into
-`reasoning_content`, on the message and on each streamed delta, with the
-same result buffered or streamed.
+`reasoning_content`, on the message and on each streamed delta. The
+split the deltas concatenate to is the buffered message's, however the
+output was cut into tokens.
+
+For the marker families the output is read as llama.cpp reads it
+(`chat-auto-parser-generator.cpp:148`): a block is recognised only at
+the start of the output, after optional whitespace, or from the start
+when the template opened it. A `<think>` later in the answer is answer
+text. The whitespace between a marker and the text beside it, and after
+the closer, belongs to the marker and is dropped in both modes; the
+answer's own leading (when no block came first) and trailing whitespace
+is kept.
 
 The family comes from the served model's name, else from the chat
 template. A model for which neither implies a family gets no reasoning
@@ -1015,9 +1025,16 @@ assistant messages and passed to the template under both keys
 for Qwen and gpt-oss). An empty string is dropped. It is never folded
 into `content`.
 
-Whether the block is already open is read from the rendered prompt: a
-template asked to think can open it there, and then the model's first
-token is reasoning.
+Where the block stands is read from the template's generation prompt,
+the tail it appends after the last message (llama.cpp's
+`generation_prompt`: the render with `add_generation_prompt` minus the
+render without it), never from a message. A template asked to think can
+open the block there, and then the model's first token is reasoning
+and the reasoning budget counts from the opener; one that opens and
+closes it (Qwen3 with thinking off) leaves the model only the answer. A
+`<think>` in a user or system message opens nothing. A continued
+assistant message (`continue_final_message`) cuts the generation prompt
+at its first opener and writes the block there, as llama.cpp does.
 
 On `/v1/responses`, a replayed `reasoning` item joins the assistant turn
 just before it as that turn's `reasoning_content`, replacing any it had,

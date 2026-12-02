@@ -1181,11 +1181,11 @@ impl ChatCompletionRequest {
         &self,
         reasoning: Option<crate::policy::parser::ReasoningFormat>,
         tools: crate::policy::parser::ToolCallFormat,
-        prompt: &str,
+        generation_prompt: &str,
     ) -> output::OutputPosture {
         self.reasoning_posture(
-            output::OutputPosture::resolve_full(reasoning, tools, prompt),
-            prompt,
+            output::OutputPosture::resolve_full(reasoning, tools, generation_prompt),
+            generation_prompt,
         )
         .one_call(self.parallel_tool_calls == Some(false))
     }
@@ -1196,11 +1196,11 @@ impl ChatCompletionRequest {
     pub(crate) fn reasoning_posture(
         &self,
         posture: output::OutputPosture,
-        prompt: &str,
+        generation_prompt: &str,
     ) -> output::OutputPosture {
         match self.reasoning_format {
             Some(reasoning_format::RequestReasoningFormat::None) => {
-                posture.verbatim_reasoning(prompt)
+                posture.verbatim_reasoning(generation_prompt)
             }
             Some(reasoning_format::RequestReasoningFormat::Split) | None => posture,
         }
@@ -1218,9 +1218,13 @@ impl ChatCompletionRequest {
     pub(crate) fn posture_for(
         &self,
         active: &loaded::ActiveModel,
-        prompt: &str,
+        prompt: &prompt_input::RenderedPrompt,
     ) -> output::OutputPosture {
-        self.output_posture(active.reasoning_format(), active.tool_call_format(), prompt)
+        self.output_posture(
+            active.reasoning_format(),
+            active.tool_call_format(),
+            prompt.generation_prompt(),
+        )
     }
 
     /// `max_completion_tokens`, else `max_tokens`, else a whole answer
@@ -2321,9 +2325,10 @@ fn run_generation_emit(
     mut emit: impl FnMut(usize, &str),
 ) -> Result<generate::Generated, generate::DecodeError> {
     let synthetic = model.is_synthetic();
-    // The two readers of the prompt's TEXT are the reasoning budget and
-    // the reasoning-token count, and an id prompt has no text to give
-    // them (`prompt_input::Prompt::text`). The one route that sends ids,
+    // The two readers of the prompt's generation prompt are the
+    // reasoning budget and the reasoning-token count, and an id prompt
+    // has none to give them (`prompt_input::Prompt::generation_prompt`).
+    // The one route that sends ids,
     // `/infill`, sets neither, so this is the guard that keeps it that
     // way rather than a refusal any caller meets.
     if prompt.is_ids()
@@ -2364,9 +2369,9 @@ fn run_generation_emit(
             .resolve(|text| model.encode(text, SpecialTokens::Parse));
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
-        // and whether the prompt already opened the block is a fact
-        // about the rendered prompt, which this is the last place to
-        // hold beside the tokenizer.
+        // and whether the template opened the block is a fact about its
+        // generation prompt, which this is the last place to hold beside
+        // the tokenizer.
         // A constraint that waits for the block to close needs the
         // machine as a tracker even with no budget (#680).
         let gates_constraint = resolved.constraint_waits_for_reasoning();
@@ -2374,7 +2379,7 @@ fn run_generation_emit(
             .reasoning_budget
             .armed(
                 resolved.reasoning,
-                prompt.text(),
+                prompt.generation_prompt(),
                 |text| model.encode(text, SpecialTokens::Parse),
                 gates_constraint,
             )
@@ -2418,7 +2423,7 @@ fn run_generation_emit(
                 let usage = reasoning_tokens::priced(
                     usage,
                     params.reasoning,
-                    prompt.text(),
+                    prompt.generation_prompt(),
                     &generated_ids,
                     |ids| m.tokenizer.decode(ids),
                 );
@@ -2623,9 +2628,9 @@ pub(crate) fn prompt_from_messages(
     template: &chat_template::PromptTemplate,
     tools: &[ToolDef],
     extra: serde_json::Map<String, serde_json::Value>,
-) -> Result<String, ApiError> {
+) -> Result<prompt_input::RenderedPrompt, ApiError> {
     let rendered = if tools.is_empty() || template.handles_tools() {
-        template.render(messages, tools, extra)
+        template.render_split(messages, tools, extra)
     } else {
         let mut with_preamble = Vec::with_capacity(messages.len() + 1);
         with_preamble.push(ChatMessage {
@@ -2636,9 +2641,11 @@ pub(crate) fn prompt_from_messages(
             reasoning_content: None,
         });
         with_preamble.extend_from_slice(messages);
-        template.render(&with_preamble, &[], extra)
+        template.render_split(&with_preamble, &[], extra)
     };
-    rendered.map_err(template_error_response)
+    rendered
+        .map(|(text, at)| prompt_input::RenderedPrompt::new(text, at))
+        .map_err(template_error_response)
 }
 
 /// A template that will not render is a request failure, never a
@@ -2951,7 +2958,9 @@ async fn chat_completions_full(
     let mut params =
         req.generation_params_for_template(&template, active.name(), active.sampler_model())?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
-    let key = req.is_cacheable().then(|| req.cache_key(&prompt, &params));
+    let key = req
+        .is_cacheable()
+        .then(|| req.cache_key(prompt.text(), &params));
 
     // Per choice, alongside `completion`: a cache HIT carries none,
     // and cannot -- which is safe only because a request that asked
@@ -3255,7 +3264,7 @@ async fn chat_completions_stream(
         let emit_choices = Rc::clone(&emitters);
         let result = run_generation_emit(
             &model,
-            prompt_input::Prompt::Text(&prompt),
+            prompt_input::Prompt::Chat(&prompt),
             &params,
             kv_pool.as_ref(),
             paged_kv.as_ref(),
@@ -7224,7 +7233,8 @@ pub(crate) mod tests {
         let kwargs = req.resolve_template_kwargs(&template);
         let want = req
             .render_prompt(&req.messages, &template, &req.tools, kwargs, active.name())
-            .unwrap();
+            .unwrap()
+            .into_text();
         assert_eq!(answer["prompt"], want);
         assert!(
             want.contains("hello") && want.contains("Be brief."),
@@ -9565,7 +9575,10 @@ pub(crate) mod tests {
             body.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            let posture = chat_request(body).posture_for(&active, "");
+            let posture = chat_request(body).posture_for(
+                &active,
+                &prompt_input::RenderedPrompt::new(String::new(), 0),
+            );
             output::parse_output(text, &tools, posture)
                 .calls
                 .into_iter()
@@ -10296,7 +10309,10 @@ pub(crate) mod tests {
                 tool_call_id: None,
                 reasoning_content: None,
             }];
-            prompt_from_messages(&messages, &template, &[], kwargs).expect("renders")
+            prompt_from_messages(&messages, &template, &[], kwargs)
+                .expect("renders")
+                .text()
+                .to_string()
         };
         assert_eq!(
             render(serde_json::json!({
@@ -10489,7 +10505,7 @@ pub(crate) mod tests {
     #[test]
     fn a_prompt_that_opens_the_reasoning_block_makes_the_first_token_reasoning() {
         let opener = chat_template::PromptTemplate::from_gguf_metadata(
-            Some("{{ messages[0].content }}{% if enable_thinking %}<think>{% endif %}"),
+            Some("{{ messages[0].content }}{% if add_generation_prompt and enable_thinking %}<think>{% endif %}"),
             Some("qwen3"),
             false,
             true,
@@ -10502,12 +10518,13 @@ pub(crate) mod tests {
             "chat_template_kwargs": {"enable_thinking": true},
         }));
         let kwargs = req.resolve_template_kwargs(&opener);
-        let prompt = prompt_from_messages(&req.messages, &opener, &[], kwargs).expect("renders");
+        let rendered = prompt_from_messages(&req.messages, &opener, &[], kwargs).expect("renders");
+        let prompt = rendered.text();
         assert!(prompt.ends_with("<think>"), "{prompt}");
 
         // No opening marker will ever arrive, so unparsed this whole
         // deliberation would have been served as the answer.
-        let posture = output::OutputPosture::resolve("Qwen3-8B", &prompt);
+        let posture = output::OutputPosture::resolve("Qwen3-8B", rendered.generation_prompt());
         let (message, _) = build_response_message(
             "weighing it up</think>Paris.".to_string(),
             &[],

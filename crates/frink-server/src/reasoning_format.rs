@@ -20,7 +20,8 @@
 //! `chat-peg-parser.cpp:876-884`): a template that opened the block in
 //! the prompt has the opener at the head of `content`, and one that
 //! wrote an empty block to turn thinking off has that block there too.
-//! [`verbatim_prefix`] is that rule.
+//! [`verbatim_prefix`] is that rule, read off the template's generation
+//! prompt as #679 made every reader do.
 
 use serde::Deserialize;
 
@@ -76,28 +77,19 @@ pub(crate) fn unsupported_none_for(format: Option<ReasoningFormat>) -> Option<St
 }
 
 /// What llama.cpp's `none` puts at the head of `content` before the
-/// generated text: the prompt's tail from the last reasoning opener,
-/// when that tail is the generation prompt's own block (the opener,
-/// optionally its closer, and whitespace). Empty when the prompt did
-/// not open a block, or when the last opener belongs to an earlier turn.
-pub(crate) fn verbatim_prefix(format: Option<ReasoningFormat>, prompt: &str) -> String {
-    let Some((start, end)) = format.and_then(ReasoningFormat::continuation_markers) else {
+/// generated text: the template's generation prompt (the tail it
+/// appended after the last message, `Prompt::generation_prompt`) from
+/// its reasoning opener on, which is `prefix(generation_prompt,
+/// reasoning_start)` leaving the rest to `content`. Empty when that tail
+/// opens no block.
+pub(crate) fn verbatim_prefix(format: Option<ReasoningFormat>, generation_prompt: &str) -> String {
+    let Some((start, _)) = format.and_then(ReasoningFormat::continuation_markers) else {
         return String::new();
     };
-    let Some(at) = prompt.rfind(start) else {
-        return String::new();
-    };
-    let tail = &prompt[at..];
-    let after_open = &tail[start.len()..];
-    let rest = after_open
-        .trim_start()
-        .strip_prefix(end)
-        .unwrap_or(after_open);
-    if rest.trim().is_empty() {
-        tail.to_string()
-    } else {
-        String::new()
-    }
+    generation_prompt
+        .find(start)
+        .map(|at| generation_prompt[at..].to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -129,8 +121,7 @@ mod tests {
     }
 
     /// The prefix rule, on the three shapes a generation prompt takes:
-    /// opened, opened and closed empty, and none at all (the last
-    /// opener belongs to a replayed turn).
+    /// opened, opened and closed empty, and no block at all.
     #[test]
     fn the_verbatim_prefix_is_the_generation_prompts_own_block() {
         let think = Some(ReasoningFormat::Think);
@@ -141,13 +132,6 @@ mod tests {
         assert_eq!(
             verbatim_prefix(think, "<|im_start|>assistant\n<think>\n\n</think>\n\n"),
             "<think>\n\n</think>\n\n"
-        );
-        assert_eq!(
-            verbatim_prefix(
-                think,
-                "<think>old</think>hi<|im_end|>\n<|im_start|>assistant\n"
-            ),
-            ""
         );
         assert_eq!(verbatim_prefix(think, "<|im_start|>assistant\n"), "");
         assert_eq!(verbatim_prefix(None, "<think>\n"), "");

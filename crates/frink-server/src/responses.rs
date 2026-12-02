@@ -1595,7 +1595,7 @@ async fn responses_stream(
         let mut tools = (!offered.is_empty()).then(|| posture.tool_call_parser(&offered));
         let result = run_generation_emit(
             &model,
-            crate::prompt_input::Prompt::Text(&prompt),
+            crate::prompt_input::Prompt::Chat(&prompt),
             &params,
             kv_pool.as_ref(),
             paged_kv.as_ref(),

@@ -25,7 +25,9 @@
 
 use crate::policy::parser::reasoning::ReasoningDelta;
 use crate::policy::parser::tool_call::ToolSchema;
-use crate::policy::parser::{ReasoningFormat, ReasoningParser, ToolCallFormat, ToolCallParser};
+use crate::policy::parser::{
+    PromptBlock, ReasoningFormat, ReasoningParser, ToolCallFormat, ToolCallParser,
+};
 
 use crate::{ToolDef, ToolFunctionDef};
 
@@ -76,17 +78,20 @@ pub(crate) fn tool_schemas(tools: &[ToolDef]) -> Vec<ToolSchema> {
 /// does not reason: an unconditional `<think>` splitter would silently
 /// eat a literal `<think>` a non-reasoning model wrote in a code block.
 ///
-/// Whether the block is *already open* comes from the prompt that was
-/// actually rendered. Now that `chat_template_kwargs` reaches the
-/// template, a template asked to think can open the reasoning block in
-/// the prompt -- and then the model's first token is reasoning and no
-/// opening marker will ever arrive. Reading it off the rendered text
-/// (`ReasoningFormat::prompt_opens_reasoning`) is the only way to know
-/// that is not a guess about a family.
+/// Where the block stands when the model starts comes from the
+/// template's generation prompt, the tail it appended after the last
+/// message. Now that `chat_template_kwargs` reaches the template, a
+/// template asked to think can open the reasoning block there -- and
+/// then the model's first token is reasoning and no opening marker will
+/// ever arrive -- or open and close it, and then nothing the model
+/// writes is reasoning. Reading it off that tail
+/// (`ReasoningFormat::prompt_block`) is the only way to know that is
+/// not a guess about a family, and reading only the tail is what keeps
+/// a `<think>` in a user message from counting as the template's.
 #[derive(Debug, Clone)]
 pub(crate) struct OutputPosture {
     reasoning: Option<ReasoningFormat>,
-    reasoning_open: bool,
+    block: PromptBlock,
     /// The request's `reasoning_format: "none"`: the thought stays in
     /// `content`, after this prefix ([`crate::reasoning_format`]).
     /// `None` splits it out, the default.
@@ -102,8 +107,12 @@ impl OutputPosture {
     /// template's evidence joined the decision. Tests that pin a family
     /// by name use it; every route goes through `ChatCompletionRequest::posture_for`.
     #[cfg(test)]
-    pub(crate) fn resolve(model_name: &str, prompt: &str) -> Self {
-        Self::resolve_with(ReasoningFormat::infer(model_name), model_name, prompt)
+    pub(crate) fn resolve(model_name: &str, generation_prompt: &str) -> Self {
+        Self::resolve_with(
+            ReasoningFormat::infer(model_name),
+            model_name,
+            generation_prompt,
+        )
     }
 
     /// The posture with the reasoning format decided elsewhere and the
@@ -114,9 +123,13 @@ impl OutputPosture {
     pub(crate) fn resolve_with(
         reasoning: Option<ReasoningFormat>,
         model_name: &str,
-        prompt: &str,
+        generation_prompt: &str,
     ) -> Self {
-        Self::resolve_full(reasoning, ToolCallFormat::infer(model_name), prompt)
+        Self::resolve_full(
+            reasoning,
+            ToolCallFormat::infer(model_name),
+            generation_prompt,
+        )
     }
 
     /// The posture with BOTH formats decided elsewhere
@@ -127,27 +140,29 @@ impl OutputPosture {
     pub(crate) fn resolve_full(
         reasoning: Option<ReasoningFormat>,
         tools: ToolCallFormat,
-        prompt: &str,
+        generation_prompt: &str,
     ) -> Self {
         OutputPosture {
             reasoning,
-            reasoning_open: reasoning.is_some_and(|f| f.prompt_opens_reasoning(prompt)),
+            block: reasoning
+                .map(|f| f.prompt_block(generation_prompt))
+                .unwrap_or(PromptBlock::Absent),
             verbatim: None,
             tools,
             one_call: false,
         }
     }
 
-    /// `reasoning_format: "none"` for the request that rendered
-    /// `prompt`: no split, and `content` opens with the generation
-    /// prompt's own block, as llama.cpp's does
+    /// `reasoning_format: "none"` for the request whose template
+    /// appended `generation_prompt`: no split, and `content` opens with
+    /// that tail's own block, as llama.cpp's does
     /// ([`crate::reasoning_format::verbatim_prefix`]). A model with no
     /// reasoning format has nothing to leave in place.
-    pub(crate) fn verbatim_reasoning(mut self, prompt: &str) -> Self {
+    pub(crate) fn verbatim_reasoning(mut self, generation_prompt: &str) -> Self {
         if self.reasoning.is_some() {
             self.verbatim = Some(crate::reasoning_format::verbatim_prefix(
                 self.reasoning,
-                prompt,
+                generation_prompt,
             ));
         }
         self
@@ -180,7 +195,7 @@ impl OutputPosture {
             return Some(ReasoningReader::Verbatim(prefix.clone()));
         }
         self.reasoning.map(|format| {
-            ReasoningReader::Split(ReasoningParser::new(format, self.reasoning_open, true))
+            ReasoningReader::Split(ReasoningParser::with_block(format, self.block, true))
         })
     }
 

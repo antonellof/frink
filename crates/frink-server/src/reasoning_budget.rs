@@ -28,7 +28,7 @@ use std::sync::Arc;
 use frink_models::sampling::reasoning_budget::ReasoningBudgetPlan;
 use serde::Deserialize;
 
-use crate::policy::parser::ReasoningFormat;
+use crate::policy::parser::{PromptBlock, ReasoningFormat};
 
 /// Env var `--reasoning-budget` lowers to; llama.cpp's own is
 /// `LLAMA_ARG_THINK_BUDGET`.
@@ -159,8 +159,9 @@ impl ReasoningBudget {
         ))
     }
 
-    /// Resolve a requested budget against the checkpoint and the prompt
-    /// it will decode from. `encode` is the model's tokenizer with
+    /// Resolve a requested budget against the checkpoint and the
+    /// template's generation prompt (`Prompt::generation_prompt`), the
+    /// tail it appended after the last message. `encode` is the model's tokenizer with
     /// special-token parsing on, so `<think>` is the control token and
     /// not five pieces of punctuation -- llama.cpp tokenizes its tags
     /// the same way (`server-schema.cpp:391,404`: `parse_special =
@@ -179,7 +180,7 @@ impl ReasoningBudget {
     pub(crate) fn armed(
         &self,
         format: Option<ReasoningFormat>,
-        prompt: &str,
+        generation_prompt: &str,
         encode: impl Fn(&str) -> Vec<usize>,
         gates_constraint: bool,
     ) -> Result<Self, String> {
@@ -225,7 +226,7 @@ impl ReasoningBudget {
                 end_seqs,
                 forced,
                 budget,
-                prefill: prompt_prefill(format, prompt, start, end, &encode),
+                prefill: prompt_prefill(format, generation_prompt, start, &encode),
             }),
             message,
         ))
@@ -236,36 +237,34 @@ impl ReasoningBudget {
 /// spends (`common/sampling.cpp:321`).
 const UNRESTRICTED_TRACKER: u32 = i32::MAX as u32;
 
-/// What the prompt already put at and after the opener, fed to the
-/// machine before the first draw: llama.cpp feeds it the generation
-/// prompt (`prefill_tokens`, `common/sampling.cpp:283-297,324-327`).
+/// What the template's generation prompt put at and after its opener,
+/// fed to the machine before the first draw: llama.cpp feeds it the
+/// generation prompt alone (`prefill_tokens`,
+/// `common/sampling.cpp:282-297,320-327`), never a message, so a
+/// `<think>` a user typed starts nothing (#679).
 ///
-/// - A prompt the reply parser reads as OPEN
-///   ([`ReasoningFormat::prompt_opens_reasoning`], asked here so the two
-///   cannot disagree) starts the count. A family whose parser reads every
-///   turn as open gets its opener fed even when the prompt never wrote
-///   one.
-/// - A prompt whose tail CLOSES the block (`<think>\n\n</think>\n\n`, a
-///   toggle template with thinking off) leaves the machine `Done`, so
-///   nothing waits for a block that already ended.
-/// - Anything else, including an opener that belongs to an earlier turn,
-///   feeds nothing and the machine waits at `Idle`.
+/// Decided by [`ReasoningFormat::prompt_block`], the rule the reply
+/// parser starts from, so the two cannot disagree:
+///
+/// - `Open` starts the count from the opener. A family whose parser
+///   reads every turn as open gets its opener fed even when the
+///   generation prompt never wrote one.
+/// - `Closed` (`<think>\n\n</think>\n\n`, a toggle template with
+///   thinking off) feeds the opener and the closer, leaving the machine
+///   `Done`, so nothing waits for a block that already ended.
+/// - `Absent` feeds nothing and the machine waits at `Idle`.
 fn prompt_prefill(
     format: ReasoningFormat,
-    prompt: &str,
+    generation_prompt: &str,
     start: &str,
-    end: &str,
     encode: &impl Fn(&str) -> Vec<usize>,
 ) -> Vec<usize> {
-    let opener = (!start.is_empty()).then(|| prompt.rfind(start)).flatten();
-    if format.prompt_opens_reasoning(prompt) {
-        return match opener {
-            Some(at) if !prompt[at..].contains(end) => encode(&prompt[at..]),
-            _ => encode(start),
-        };
-    }
-    match opener {
-        Some(at) if !end.is_empty() && prompt.trim_end().ends_with(end) => encode(&prompt[at..]),
+    let opener = (!start.is_empty())
+        .then(|| generation_prompt.find(start))
+        .flatten();
+    match (format.prompt_block(generation_prompt), opener) {
+        (PromptBlock::Open | PromptBlock::Closed, Some(at)) => encode(&generation_prompt[at..]),
+        (PromptBlock::Open, None) => encode(start),
         _ => Vec::new(),
     }
 }
@@ -397,6 +396,52 @@ mod tests {
         ));
     }
 
+    /// #679, reproduced live on Qwen3-1.7B: a user asking about the
+    /// `<think>` tag under `reasoning_budget_tokens: 10` got ONE
+    /// reasoning token, because the user's tag was read as the
+    /// template's opener and the prefill started the count inside a
+    /// block nobody opened. The seam `run_generation_emit` reads
+    /// (`Prompt::generation_prompt`) now carries only the template's
+    /// tail.
+    ///
+    /// Sabotage: make `Prompt::Chat`'s `generation_prompt` return the
+    /// whole text; the user's opener comes back as prefill and this
+    /// goes red.
+    #[test]
+    fn an_opener_in_a_user_message_starts_no_count() {
+        let template = crate::chat_template::PromptTemplate::from_gguf_metadata(
+            Some(
+                "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n\
+                 {% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}",
+            ),
+            Some("qwen3"),
+            false,
+            true,
+            None,
+            None,
+        );
+        let messages = [crate::ChatMessage {
+            role: "user".into(),
+            content: Some(crate::MessageContent::Text(
+                "What is the <think> tag used for?".into(),
+            )),
+            tool_calls: None,
+            tool_call_id: None,
+            reasoning_content: None,
+        }];
+        let rendered = crate::prompt_from_messages(&messages, &template, &[], Default::default())
+            .expect("renders");
+        assert!(rendered.text().contains("<think>"));
+        let seam = crate::prompt_input::Prompt::from(&rendered).generation_prompt();
+        let armed = ReasoningBudget::Requested(10, None)
+            .armed(Some(ReasoningFormat::Think), seam, encode, false)
+            .expect("resolves");
+        let ReasoningBudget::Armed(plan, _) = armed else {
+            panic!("expected a plan");
+        };
+        assert!(plan.prefill.is_empty(), "{:?}", plan.prefill);
+    }
+
     /// A family whose tool opener can arrive inside the thought lists
     /// it as a second end sequence (`common/chat.cpp:2142`).
     #[test]
@@ -489,14 +534,10 @@ mod tests {
             "opener to the end"
         );
 
-        let on = plan(
-            "<think>old</think>answer<|im_end|>\n<|im_start|>assistant\n",
-            ReasoningFormat::Think,
-        );
-        assert!(
-            on.prefill.is_empty(),
-            "an earlier turn's block is not this one"
-        );
+        // An earlier turn's block is in the prompt, not in the
+        // generation prompt this is handed (`Prompt::generation_prompt`).
+        let on = plan("<|im_start|>assistant\n", ReasoningFormat::Think);
+        assert!(on.prefill.is_empty(), "nothing opened this turn");
 
         let always = plan("<|im_start|>assistant\n", ReasoningFormat::ThinkAlwaysOpen);
         assert_eq!(always.prefill, vec![1000], "the parser reads it as open");
