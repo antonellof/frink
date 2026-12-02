@@ -32,6 +32,7 @@
 
 mod fim;
 mod kimi_k2_split;
+mod metaspace;
 mod plamo2;
 mod pre_patterns;
 mod pretokenize;
@@ -39,6 +40,7 @@ mod regex_split;
 mod scored_vocab;
 mod special;
 mod unicode;
+mod unicode_case_data;
 mod unicode_data;
 mod wordpiece;
 
@@ -399,6 +401,10 @@ pub struct GgufBpeTokenizer {
     /// vocabulary entry is that one token, whatever the merges would
     /// have made of it.
     ignore_merges: bool,
+    /// `tokenizer.ggml.metaspace.prepend_scheme = first`: the input's
+    /// first fragment, when it is raw text, gets a leading `▁`
+    /// (`llama-vocab.cpp:3904-3908`). `always` is refused at load.
+    prepend_first: bool,
     style: BpeEncodingStyle,
 }
 
@@ -427,6 +433,19 @@ pub enum TokenizerLoadError {
          fluently and wrongly"
     )]
     UnservedPreTokenizer { pre: String, reason: &'static str },
+    #[error(
+        "tokenizer.ggml.metaspace.prepend_scheme is {value}: llama.cpp knows only \"never\", \
+         \"first\" and \"always\" and refuses the file (llama-vocab.cpp:3030-3043)"
+    )]
+    UnknownPrependScheme { value: String },
+    #[error(
+        "tokenizer.ggml.metaspace.prepend_scheme = {scheme:?} on a BPE vocabulary is not \
+         implemented: {reason}"
+    )]
+    UnservedPrependScheme {
+        scheme: &'static str,
+        reason: &'static str,
+    },
 }
 
 impl GgufBpeTokenizer {
@@ -477,6 +496,9 @@ impl GgufBpeTokenizer {
             BpeEncodingStyle::SpmWhitespace => (pretokenize::newline_regex(), false),
         };
 
+        let prepend_first =
+            metaspace::PrependScheme::for_bpe(file)? == metaspace::PrependScheme::First;
+
         let mut merge_rank = std::collections::HashMap::new();
         if let Some(frink_gguf::GgufValue::Array(items)) = file.metadata("tokenizer.ggml.merges") {
             for (rank, item) in items.iter().enumerate() {
@@ -500,6 +522,7 @@ impl GgufBpeTokenizer {
             special_tokens,
             pretokenize_pattern,
             ignore_merges,
+            prepend_first,
             style,
         })
     }
@@ -588,14 +611,25 @@ impl GgufBpeTokenizer {
     /// then style-specific pretokenize + `encode_word`. Gemma-4 escapes
     /// spaces to `▁` and splits only on newlines; newline-only chunks
     /// look up the whole string in vocab (multi-newline tokens) before
-    /// BPE.
+    /// BPE. With `prepend_scheme = first` the first fragment, if it is
+    /// text, is given a `▁` first.
     pub fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<u32> {
+        // Gemma-4 style is upstream's `escape_whitespaces`.
+        let escaped = self.style == BpeEncodingStyle::SpmWhitespace;
         self.special_tokens
             .split(text, specials)
             .into_iter()
-            .flat_map(|seg| -> Vec<u32> {
+            .enumerate()
+            .flat_map(|(i, seg)| -> Vec<u32> {
                 match seg {
                     TextOrSpecial::Special(id) => vec![id],
+                    TextOrSpecial::Text(t)
+                        if i == 0
+                            && self.prepend_first
+                            && metaspace::bpe_first_prefix(t, escaped) =>
+                    {
+                        self.encode_text_run(&format!("{SPM_SPACE}{t}"))
+                    }
                     TextOrSpecial::Text(t) => self.encode_text_run(t),
                 }
             })
@@ -780,6 +814,10 @@ pub struct GgufSpmTokenizer {
     /// GGUFs set this to `false` so `<start_of_turn>user` encodes as
     /// `[start_of_turn, user]` not `[start_of_turn, ▁user]`.
     add_space_prefix: bool,
+    /// `tokenizer.ggml.metaspace.prepend_scheme`, which decides with
+    /// `add_space_prefix` which runs get the `▁` (see
+    /// [`metaspace::SpmPrefix`]).
+    prepend_scheme: metaspace::PrependScheme,
 }
 
 /// A merge candidate in the priority queue: pairs of currently-adjacent
@@ -841,10 +879,13 @@ impl GgufSpmTokenizer {
             _ => true,
         };
 
+        let prepend_scheme = metaspace::PrependScheme::from_gguf(file)?;
+
         Ok(GgufSpmTokenizer {
             vocab,
             special_tokens,
             add_space_prefix,
+            prepend_scheme,
         })
     }
 
@@ -865,26 +906,33 @@ impl GgufSpmTokenizer {
     /// substrings, matching real llama.cpp's `tokenizer_st_partition`
     /// behavior, so they're never shattered into byte-fallback pieces;
     /// each remaining raw-text run between them is merged
-    /// independently. A leading dummy `▁` is applied to a run only when
-    /// [`Self::add_space_prefix`] is true (llama.cpp `add_space_prefix
-    /// && is_prev_special` for each fragment).
+    /// independently. Which runs get a leading dummy `▁` is decided by
+    /// `add_space_prefix` and the metaspace `prepend_scheme` together,
+    /// as llama.cpp decides it ([`metaspace::SpmPrefix`]).
     pub fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<u32> {
-        self.special_tokens
-            .split(text, specials)
-            .into_iter()
-            .flat_map(|seg| match seg {
-                TextOrSpecial::Special(id) => vec![id],
-                TextOrSpecial::Text(t) => self.encode_normal_run(t),
-            })
-            .collect()
+        let mut prefix = metaspace::SpmPrefix::new(self.add_space_prefix, self.prepend_scheme);
+        let mut out = Vec::new();
+        for seg in self.special_tokens.split(text, specials) {
+            match seg {
+                TextOrSpecial::Special(id) => {
+                    out.push(id);
+                    prefix.special();
+                }
+                TextOrSpecial::Text(t) => {
+                    let dummy = prefix.text(t);
+                    out.extend(self.encode_normal_run(t, dummy));
+                }
+            }
+        }
+        out
     }
 
-    fn encode_normal_run(&self, text: &str) -> Vec<u32> {
+    fn encode_normal_run(&self, text: &str, dummy_prefix: bool) -> Vec<u32> {
         let replaced: String = text
             .chars()
             .map(|c| if c == ' ' { '\u{2581}' } else { c })
             .collect();
-        let normalized = if self.add_space_prefix {
+        let normalized = if dummy_prefix {
             format!("\u{2581}{replaced}")
         } else {
             replaced
@@ -1123,6 +1171,9 @@ pub struct GgufUnigramTokenizer {
 impl GgufUnigramTokenizer {
     pub fn from_gguf(file: &impl frink_gguf::TensorSource) -> Result<Self, TokenizerLoadError> {
         let vocab = ScoredVocab::from_gguf(file)?;
+        // Read and ignored, as upstream does for this vocabulary type;
+        // a value upstream does not know is still refused.
+        metaspace::PrependScheme::from_gguf(file)?;
 
         let unk_id = file
             .metadata("tokenizer.ggml.unknown_token_id")

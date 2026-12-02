@@ -4,14 +4,19 @@
 //! Hangul and bopomofo, Greek, fullwidth and CJK punctuation, combining
 //! marks, contractions, NBSP and U+3000, CRLF, tabs, a trailing space,
 //! Chameleon's sentinel and image tokens, case boundaries, a long
-//! whitespace run).
+//! whitespace run), and for the arms that spell `\p{Lu}`/`\p{Ll}` (flint,
+//! youtu, tiny_aya) a text of ASCII, Latin-1 and Cyrillic case boundaries
+//! and a titlecase letter (#703).
 //!
 //! Dumped from `unicode_regex_split` in `libllama.dylib` built at the
 //! `604cc430` pin, called with each arm's `regex_exprs` as
 //! `tools/oracle/regex_split.py` reads them out of `llama-vocab.cpp`.
 //! ADR 0011: these are the oracle's answers, never frink's. The script's
 //! full corpus (the hand cases, every `models/ggml-vocab-*.gguf.inp` and
-//! 3000 random strings over the categories) is the wider check.
+//! 3000 random strings over the categories) is the wider check. The
+//! flint, youtu and tiny_aya rows were re-dumped at the `ee467158` pin,
+//! where those arms first tell `\p{Lu}` from `\p{Ll}` (#703); every other
+//! row is unchanged between the two pins.
 
 /// `(pre, text, pieces)`; `""` is a file with no `tokenizer.ggml.pre`.
 #[rustfmt::skip]
@@ -40,10 +45,11 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("viking", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")…", "y", "。", " a", ".", "b", ",", "c"]),
     ("viking", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ！？", " e\u{301}té"]),
     ("viking", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}", "b", "\u{3000}", "c", "  \n\n", " x", "\r\n\t", "1", "2", "3", "4", " "]),
-    ("tiny_aya", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
+    ("tiny_aya", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("tiny_aya", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("tiny_aya", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd", " ", "١٢", "٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("tiny_aya", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "234", " "]),
+    ("tiny_aya", "HelloWorld ÉtéÉcole iPhone HTTPServer ДомКот ǅemal", &["Hello", "World", " Été", "École", " i", "Phone", " HTTPServer", " Дом", "Кот", " ǅemal"]),
     ("superbpe", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek-V", "3", " has ", "671", "000", "000", " params; 日本語のテキスト和中文!"]),
     ("superbpe", "I'm sure DON'T (x)…y。 a.b,c", &["I'm sure DON'T (x)…y。 a.b,c"]),
     ("superbpe", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd ", "١٢٣٤٥", " x", "²³", " Ελληνικά ＡＢ！？ e\u{301}té"]),
@@ -74,16 +80,18 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("spark2_5", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("spark2_5", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r", "\n", "\t", "1", "2", "3", "4", " "]),
     ("spark2_5", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello", "世界", " CamelCase", " ae\u{301}B", " $", "5", "+", "3", "|x", "        ", " y"]),
-    ("youtu", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " ", "日本語のテキスト和中文", "!"]),
+    ("youtu", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " ", "日本語のテキスト和中文", "!"]),
     ("youtu", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")", "…", "y", "。", " a", ".b", ",c"]),
     ("youtu", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！", "？", " e\u{301}té"]),
     ("youtu", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "2", "3", "4", " "]),
-    ("youtu", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " ", "한국ㄱ", "ㄅ", "…“", "x", "”", " Hello", "世界", " CamelCase", " ae\u{301}B", " $", "5", "+", "3", "|x", "        ", " y"]),
-    ("flint", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["DeepSeek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " ", "日本語のテキスト和中文", "!"]),
+    ("youtu", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " ", "한국ㄱ", "ㄅ", "…“", "x", "”", " Hello", "世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("youtu", "HelloWorld ÉtéÉcole iPhone HTTPServer ДомКот ǅemal", &["Hello", "World", " Été", "École", " i", "Phone", " HTTPServer", " Дом", "Кот", " ǅemal"]),
+    ("flint", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " ", "日本語のテキスト和中文", "!"]),
     ("flint", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("flint", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣", "٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("flint", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "123", "4", " "]),
-    ("flint", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello", "世界", " CamelCase", " ae\u{301}B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("flint", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello", "世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("flint", "HelloWorld ÉtéÉcole iPhone HTTPServer ДомКот ǅemal", &["Hello", "World", " Été", "École", " i", "Phone", " HTTPServer", " Дом", "Кот", " ǅemal"]),
     ("tekken", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "6", "7", "1", "0", "0", "0", "0", "0", "0", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("tekken", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'m", " sure", " DON", "'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("tekken", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),

@@ -81,7 +81,29 @@ are the ones worth reading twice.
   closes, and the turn ends with `finish_reason: "stop"`. A `grammar`
   beside `json_object` is now a 400 (two constraints), as one beside a
   `json_schema` already was.
-
+- **The regex split tells upper- from lower-case letters** (#703). At
+  the `ee467158` pin llama.cpp collapses letters into three classes
+  (`\p{Lu}`, `\p{Ll}`, and every other letter) where it had one, so the
+  arms that spell `\p{Lu}`/`\p{Ll}` (`flint`, `youtu`, `tiny_aya` and the
+  served `cohere2moe`) cut `HelloWorld` into `Hello` and `World`; frink
+  kept it whole. The case bits come from upstream's own table
+  (`tokenizer/unicode_case_data.rs`), the split goldens of those arms
+  were re-dumped from libllama at the new pin with a case-boundary text
+  added, and `tools/oracle/regex_split.py` reads the new pin's `\u`
+  escapes.
+- **`tokenizer.ggml.metaspace.prepend_scheme` is read** (#704). It was
+  ignored. An SPM file declaring `first` (Mistral and Llama
+  tokenizer.json conversions write it) now gets the `▁` prefix on its
+  opening text only, and not when that text already starts with a
+  space, as llama.cpp does at `ee467158`; before, every text run after a
+  special token got one, so a prompt with a special token mid-text
+  tokenized differently. A BPE file declaring `first` gets the `▁` on
+  its first fragment, as upstream has done since before the pin. A BPE
+  file declaring `always` is refused by name (upstream runs a metaspace
+  word splitter frink does not port), and a value llama.cpp does not
+  know is refused for every tokenizer type, as llama.cpp refuses it.
+  Detokenizing still keeps the leading space, as frink's decode always
+  has for SPM.
 - **The LM head is created the way each graph creates it** (#670).
   Every loader fell back to the tied embedding when a file had no
   `output.weight`, and preferred a present one. These served graphs create
