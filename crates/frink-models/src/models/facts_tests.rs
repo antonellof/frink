@@ -83,7 +83,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
         }
     }
     names.extend(crate::rope_finetuned::ROPE_GATED_ON_FINETUNED);
-    names.extend(crate::loader::rope_scaling::YARN_BETA_READERS);
     names.extend(crate::mtp_blocks::NEXTN_READERS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::ATTN_OUT_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::FFN_BIAS_CREATORS.iter().map(|r| r.0));
@@ -315,10 +314,6 @@ fn the_facts_agree_with_every_public_lookup() {
                     Ok(Some(_))
                 )
                 .then(|| crate::clamp_kqv::resolve_clamp(name, None).is_err()),
-                reads_yarn_beta: def.map_or(
-                    crate::loader::rope_scaling::YARN_BETA_READERS.contains(&name),
-                    |f| f.scaling.reads_yarn_beta,
-                ),
                 // No legacy table: only a definition states it.
                 attn_temperature_literal: def.and_then(|f| f.scaling.attn_temperature_literal),
                 reads_attn_value_scale: crate::attn_value_scale::resolve_attn_value_scale(
