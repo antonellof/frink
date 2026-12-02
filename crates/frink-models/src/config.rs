@@ -816,15 +816,11 @@ impl ModelConfig {
         }
     }
 
-    /// The narrowest sliding window any layer of this model uses, or
-    /// `None` if every layer is full-causal.
+    /// The sliding window of the first layer that has one, or `None`
+    /// if every layer is full-causal.
     ///
-    /// For an alternating-SWA model (gpt-oss, Gemma-3) the
-    /// full-attention layers impose no constraint on the KV block
-    /// layout and the sliding ones impose the window -- so the model's
-    /// constraint is simply the window, present as soon as *any* layer
-    /// slides. A model that is 5/6 full-attention is not 5/6 exempt:
-    /// one mis-aligned sliding layer corrupts the answer.
+    /// For an alternating-SWA model (gpt-oss, Gemma-3) this is the
+    /// window, present as soon as *any* layer slides.
     pub fn kv_block_window(&self) -> Option<usize> {
         (0..self.n_layers).find_map(|il| self.layer_sliding_window(il))
     }
@@ -834,8 +830,7 @@ impl ModelConfig {
     ///
     /// This is the opposite question to [`Self::kv_block_window`], and
     /// the difference is the whole reason both exist. That one asks
-    /// "does any layer constrain the block layout", so one sliding layer
-    /// is enough. This one asks "may a page that has fallen behind the
+    /// "does any layer slide", so one sliding layer is enough. This one asks "may a page that has fallen behind the
     /// window be taken away", and there one *full-attention* layer is
     /// enough to say no.
     ///
@@ -853,20 +848,6 @@ impl ModelConfig {
         (1..self.n_layers)
             .all(|il| self.layer_sliding_window(il) == Some(first))
             .then_some(first)
-    }
-
-    /// The KV cache block layout to use for this model, given the block
-    /// size an operator asked for.
-    ///
-    /// The requested size is rounded *down* to something that divides
-    /// the window (see [`frink_core::kv_swa`]), so a config that would
-    /// straddle the window boundary becomes a smaller block rather than
-    /// a startup failure or -- much worse -- a silently wrong mask.
-    pub fn kv_block_layout(&self, desired_block_size: usize) -> frink_core::BlockLayout {
-        let window = self.kv_block_window();
-        let block_size = frink_core::aligned_block_size(desired_block_size, window);
-        frink_core::BlockLayout::new(block_size, window)
-            .expect("aligned_block_size returns a size BlockLayout accepts")
     }
 
     /// ALL THREE halves of layer `il`'s RoPE: the frequency base, the
@@ -1631,28 +1612,16 @@ mod tests {
     }
 
     /// gpt-oss's real shape: a 128-token window on every other layer.
-    /// A KV block size of 128 or any divisor of it is fine; 48 or 256
-    /// are not, and the config layer must round down rather than hand
-    /// the cache something it will refuse (or, worse, accept).
+    /// Half the layers are full-attention, and the model still has a
+    /// window.
     #[test]
-    fn an_alternating_swa_model_constrains_the_block_layout() {
+    fn an_alternating_swa_model_has_a_window() {
         let mut cfg = test_dense_fixture();
         cfg.n_layers = 24;
         cfg.sliding_window = Some(128);
         cfg.swa_layers = crate::swa_layers::SwaLayers::period(2, false);
-
-        // Half the layers are full-attention, but the model is still
-        // constrained: one mis-aligned sliding layer is enough.
         assert!(cfg.layer_sliding_window(1).is_none() || cfg.layer_sliding_window(0).is_none());
         assert_eq!(cfg.kv_block_window(), Some(128));
-
-        let layout = cfg.kv_block_layout(256);
-        assert_eq!(layout.block_size(), 128, "256 must round down, not up");
-        assert_eq!(layout.sliding_window(), Some(128));
-        assert_eq!(layout.blocks_per_window(), Some(1));
-
-        assert_eq!(cfg.kv_block_layout(48).block_size(), 32);
-        assert_eq!(cfg.kv_block_layout(32).block_size(), 32);
     }
 
     /// Gemma-3: window 512, every 6th layer full-attention.
@@ -1667,15 +1636,12 @@ mod tests {
             "every 6th layer is full-attention"
         );
         assert_eq!(cfg.kv_block_window(), Some(512));
-        assert_eq!(cfg.kv_block_layout(100).block_size(), 64);
-        assert_eq!(cfg.kv_block_layout(64).blocks_per_window(), Some(8));
     }
 
     /// The two window questions give OPPOSITE answers on an alternating
     /// model, and that is the point of having both.
     ///
-    /// "Does any layer constrain the block layout" is yes, so the block
-    /// size rounds down to the window. "May a page behind the window be
+    /// "Does any layer slide" is yes. "May a page behind the window be
     /// taken away" is no, because the group holds the full-attention
     /// layers' blocks too and those layers still read position 0. A
     /// serving path that read `kv_block_window` for the second question
@@ -1724,14 +1690,11 @@ mod tests {
     }
 
     #[test]
-    fn a_full_causal_model_keeps_the_block_size_it_was_given() {
+    fn a_full_causal_model_has_no_window() {
         let mut cfg = test_dense_fixture();
         cfg.sliding_window = None;
         cfg.swa_layers = crate::swa_layers::SwaLayers::All;
         assert_eq!(cfg.kv_block_window(), None);
-        let layout = cfg.kv_block_layout(48);
-        assert_eq!(layout.block_size(), 48);
-        assert_eq!(layout.sliding_window(), None);
     }
 
     #[test]

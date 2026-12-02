@@ -22,6 +22,25 @@ are the ones worth reading twice.
   child, and `--compare` shows llama-bench's verbose diagnostics while
   still reading its JSON output.
 
+### Removed
+
+- **The unwired disk KV tier** (#536). `frink_core::kv_disk`,
+  `frink_core::kv_block` and `frink_core::kv_signature` had no caller:
+  nothing in serving spilled to or read from them, so a long conversation
+  evicted from the prefix cache was always prefilled again. They are
+  deleted rather than wired. Breaking for code that imported them
+  through `frink_core` or `frink_inference::core`: `DiskKvStore`,
+  `DiskConfig`, `DiskStats`, `ReadHandle`, `ReadOutcome`, `StoreError`,
+  `encode_block`, `decode_block`, `encoded_len`, `BlockFormatError`,
+  `BlockHash`, `BlockHasher`, `full_blocks`, `CacheSignature`, `KvBlock`,
+  `UnverifiedBlock`, `SignatureError`, `BLOCK_FORMAT_VERSION` and
+  `READABLE_FORMAT_VERSIONS` are gone, and so are the block-layout
+  helpers only they used (`kv_swa::BlockLayout`, `BlockLayoutError`,
+  `aligned_block_size`, `ModelConfig::kv_block_layout`). `KvDtype` is
+  still exported, from `frink_core::kv_store`. The manual slot save and
+  restore (`POST /slots/{id}?action=save|restore`) is unchanged and is
+  the only KV that reaches disk, as before.
+
 ### Fixed
 
 - **The LM head is created the way each graph creates it** (#670).

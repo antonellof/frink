@@ -887,9 +887,8 @@ different model on `model` or the first differing shape field.
 llama.cpp's own slot file (`src/llama-context.cpp:3081-3141`) carries no
 identity.
 
-The file is framed with a length-and-digest prefix like
-`frink_core::kv_disk`'s blocks, so a truncated, edited or foreign file
-is refused before parsing. Filenames are a whitelist (`[A-Za-z0-9._-]`,
+The file is framed with a length-and-digest prefix, so a truncated,
+edited or foreign file is refused before parsing. Filenames are a whitelist (`[A-Za-z0-9._-]`,
 no leading dot), so a name cannot leave `--slot-save-path`.
 
 Slots work on the generic GGUF decoder. Dedicated engines and a server
