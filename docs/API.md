@@ -78,7 +78,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `presence_penalty`, `frequency_penalty` | Supported |
 | `stream` | Supported (SSE). `usage` rides the final chunk, so `stream_options` needs nothing more |
 | `tools` / `tool_choice: none\|auto` | Supported, parsed in the checkpoint's own wire format (see [Tool-call formats](#tool-call-formats)) |
-| `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses` |
+| `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses`, and on `/v1/messages` as `tool_choice.disable_parallel_tool_use: true` |
 | `tool_choice: required` / named function | Supported by a lazy grammar; `muse_glimmer` is a 501 (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
 | `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). Taken over the distribution the sampler drew from, so penalties and a grammar mask are in it; a candidate the chain removed is omitted, not `null`. Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache |
 | `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. Streamed on chat, choices are interleaved and each chunk carries its index. **501** on `/completion` |
@@ -96,7 +96,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `grammar` | Supported. llama.cpp's GBNF field, enforced per token |
 | `response_format: json_schema` | Supported: compiled to GBNF and enforced per token |
 | Other `response_format` types | 400 naming the type, `text` included on this route |
-| `session_id` | Frink extension (server-side history) |
+| `session_id` | Frink extension (server-side history). The reply is stored split as the response returned it: `content`, `reasoning_content` and `tool_calls` (choice 0 after `best_of` ranking), so the next turn renders as if the client had replayed that response |
 | `stream_resumable` | Frink extension: keep a replay buffer so a client can reconnect (see [Resumable streams](#resumable-streams)) |
 | `lora` | llama.cpp's per-request adapter scales (see [LoRA adapters](#lora-adapters)) |
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
@@ -190,11 +190,17 @@ llama.cpp's `reasoning_effort_levels` rule (`common/jinja/caps.cpp`),
 which keeps a level only when its prompt differs from an unknown
 level's, and of levels that render alike the highest. DeepSeek-V4,
 which moves only on `max`, lists `off`, `on`, `max`; Solar-Open lists
-`low`. `reasoning_effort_kwargs` gives, per gear, the
-`chat_template_kwargs` that select it. `default_reasoning_effort` is the
-gear the template renders when asked for nothing, and is absent when
-that is none of them (Hy3 defaults to `no_think`). A checkpoint that
-says nothing about thinking carries none of these fields.
+`low`. `reasoning_effort_kwargs` maps each gear to the exact
+`chat_template_kwargs` object that selects it. To pick a gear, a client
+sends that object as the request's `chat_template_kwargs`; that is what
+`frink`'s `/think` and Frink Studio's think level do.
+`default_reasoning_effort` is the gear a request with no thinking knob
+renders in, with the server's `-rea`, `--reasoning-effort` and
+`--chat-template-kwargs` applied: under `-rea off` it is `off`. It is
+absent when that render is none of the gears (Hy3 defaults to
+`no_think`, Solar-Open to a `high` it renders like an unknown value). A
+checkpoint that says nothing about thinking carries none of these
+fields.
 
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at
@@ -247,7 +253,7 @@ and decode reported separately.
 | Field | Meaning |
 |---|---|
 | `prompt_tokens`, `completion_tokens`, `total_tokens` | OpenAI convention |
-| `completion_tokens_details.reasoning_tokens` | completion tokens inside a reasoning block; present only when the reasoning split ran |
+| `completion_tokens_details.reasoning_tokens` | completion tokens inside a reasoning block; present only when the reasoning split ran, on every decode path (the private loop, continuous batching and the dedicated engines) |
 | `prompt_eval_duration_ms` | wall time on the prompt |
 | `generation_duration_ms` | wall time in the decode loop |
 | `time_to_first_token_ms` | prefill start to first token |
@@ -1001,6 +1007,15 @@ Whether the block is already open is read from the rendered prompt: a
 template asked to think can open it there, and then the model's first
 token is reasoning.
 
+On `/v1/responses`, a replayed `reasoning` item joins the assistant turn
+just before it as that turn's `reasoning_content`, replacing any it had,
+and a `function_call` item joins it as a call, as llama.cpp's
+conversion does (`server-chat.cpp`, `merge_prev`). After any other turn
+a `reasoning` item opens the next assistant turn. One difference
+remains: an assistant `message` item after an assistant turn that
+already has text or calls opens a new turn, where llama.cpp appends its
+text to the previous one.
+
 ## Tool-call formats
 
 When the template does not consume `tools`, the server adds a system
@@ -1011,7 +1026,8 @@ differs from llama-server's: on DeepSeek-R1-Distill, DeepSeek V3.1,
 SmolLM3, Phi-3.5 and RWKV World, the render census lists it under
 `deviation:tool-preamble`. Parsing uses the format the checkpoint
 implies: the one its template prints, else the one the model's name
-implies. A forced `tool_choice` makes the call schema-constrained (see
+implies, resolved the same way on `/v1/chat/completions`,
+`/v1/messages` and `/v1/responses`. A forced `tool_choice` makes the call schema-constrained (see
 [Grammar-constrained decoding](#grammar-constrained-decoding)).
 
 | Family | Shape |

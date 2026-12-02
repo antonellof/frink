@@ -3,9 +3,12 @@ import {
   MarkdownTextPrimitive,
   unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
   type CodeHeaderProps,
+  type SyntaxHighlighterProps,
 } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
 import { CopyButton } from "@/components/ui/copy-button";
+import { runnableLanguage } from "@/lib/run-code";
+import { RunCodeBlock } from "./run-code-block";
 
 // Rendering untrusted model output.
 //
@@ -22,8 +25,14 @@ import { CopyButton } from "@/components/ui/copy-button";
 // `urlTransform` drops anything that is not a safe scheme, so a
 // `javascript:` href in a model's answer renders inert. The `rel` below
 // is belt-and-braces on top of that.
+//
+// A JavaScript or Python fence is rendered whole by `RunCodeBlock`,
+// header included, so it can put a Run button above the code and the
+// output below it. Running is an explicit click, in a browser sandbox;
+// see `lib/run-code.ts`.
 
 function CodeHeader({ language, code }: CodeHeaderProps) {
+  if (runnableLanguage(language)) return null;
   return (
     <div className="aui-code-header flex items-center gap-2 bg-inset px-3 py-1.5">
       <span className="font-mono text-2xs tracking-wide text-faint uppercase">
@@ -35,8 +44,20 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
   );
 }
 
+function SyntaxHighlighter(props: SyntaxHighlighterProps) {
+  const run = runnableLanguage(props.language);
+  if (run) return <RunCodeBlock {...props} run={run} />;
+  const { Pre, Code } = props.components;
+  return (
+    <Pre>
+      <Code>{props.code}</Code>
+    </Pre>
+  );
+}
+
 const components = memoizeMarkdownComponents({
   CodeHeader,
+  SyntaxHighlighter,
   a: (props) => (
     <a target="_blank" rel="noopener noreferrer nofollow" {...props} />
   ),

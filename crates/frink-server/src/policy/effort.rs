@@ -277,7 +277,6 @@ impl ThinkGears {
     }
 
     /// The kwargs that select `gear`, if it is on offer.
-    #[cfg(test)]
     pub fn kwargs_for(&self, gear: &str) -> Option<&Map<String, Value>> {
         self.kwargs.get(gear)
     }
