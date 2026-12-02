@@ -275,6 +275,9 @@ shipped bundle:
 | `react-router` | MIT |
 | `@assistant-ui/react`, `@assistant-ui/react-markdown`, `assistant-stream` | MIT |
 | `remark-gfm` (and the `react-markdown` / unified tree under it) | MIT |
+| `remark-math`, `rehype-katex` (and `mdast-util-math`, `micromark-extension-math`, `hast-util-from-html-isomorphic` under them) | MIT |
+| `hast-util-from-dom` (under `rehype-katex`) | ISC |
+| `katex`, including the KaTeX fonts and stylesheet bundled from it | MIT |
 | `@radix-ui/react-*` (dialog, label, popover, separator, slider, slot, tabs, tooltip) | MIT |
 | `@tanstack/react-table` | MIT |
 | `tailwindcss`, `@tailwindcss/vite`, `tw-animate-css` | MIT |

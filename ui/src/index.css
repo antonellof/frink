@@ -303,6 +303,12 @@
   .aui-md pre code {
     @apply block min-w-0;
   }
+  /* Display math is the other: a formula wider than the column scrolls
+   * inside its own box. The vertical padding keeps tall glyphs (sums,
+   * fractions) from being clipped by the overflow box. */
+  .aui-md .katex-display {
+    @apply my-0 overflow-x-auto overflow-y-hidden py-1;
+  }
 }
 
 @keyframes indeterminate {

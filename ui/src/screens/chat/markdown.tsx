@@ -6,6 +6,11 @@ import {
 } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
 import { CopyButton } from "@/components/ui/copy-button";
+import {
+  mathRehypePlugins,
+  mathRemarkPlugins,
+  normaliseMath,
+} from "@/screens/chat/math";
 
 // Rendering untrusted model output.
 //
@@ -16,7 +21,10 @@ import { CopyButton } from "@/components/ui/copy-button";
 // by sanitising: it builds a React element tree from the mdast and has
 // no raw-HTML path at all unless `rehype-raw` is added to the pipeline.
 // It is not added here, and must not be. `remark-gfm` only adds tables,
-// strikethrough, task lists and autolinks — no HTML.
+// strikethrough, task lists and autolinks — no HTML. Math (`./math.ts`)
+// adds remark-math and rehype-katex: KaTeX builds its own element tree
+// from a parse of the formula, with `trust: false`, so it is not a raw
+// HTML path either.
 //
 // Links get the same treatment they had before: react-markdown's default
 // `urlTransform` drops anything that is not a safe scheme, so a
@@ -46,7 +54,9 @@ export const MarkdownText = memo(function MarkdownText() {
   return (
     <MarkdownTextPrimitive
       className="aui-md"
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm, ...mathRemarkPlugins]}
+      rehypePlugins={mathRehypePlugins}
+      preprocess={normaliseMath}
       components={components}
       // Smooth reveal is assistant-ui's own animation over text it has
       // already received. It is a rendering rate, not a measurement, and
