@@ -56,6 +56,11 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     // and `glm5-next` NONE. `bailingmoe3` moved from the NORM group to
     // a per-checkpoint arm (MROPE when the file carries sections) and
     // was never in this table, because it is `dedicated`.
+    // Added 2026-12-02 with the pin move to `ee467158`: twelve of the
+    // twenty new names are in the NORM or NEOX group; `inkling2`,
+    // `inkling2_loop`, `kimi-k31`, `kokoro`, `metis16` and `raon1`
+    // answer NONE, `clef-omni` IMROPE, and `hy_v4_flash` is a
+    // per-checkpoint arm (IMROPE with sections, else NORM) and `dedicated`.
     ("afmoe", RopeLayout::Neox),
     ("apertus", RopeLayout::Neox),
     ("arcee", RopeLayout::Norm),
@@ -68,6 +73,7 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("bitnet", RopeLayout::Neox),
     ("chameleon", RopeLayout::Norm),
     ("chatglm", RopeLayout::Norm),
+    ("clover_moe", RopeLayout::Neox),
     ("codeshell", RopeLayout::Neox),
     ("cogvlm", RopeLayout::Neox),
     ("cohere2", RopeLayout::Norm),
@@ -81,9 +87,11 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("deepseek32", RopeLayout::Norm),
     ("deepseek4", RopeLayout::Norm),
     ("deepseek41", RopeLayout::Norm),
+    ("domynedge", RopeLayout::Neox),
     ("dots1", RopeLayout::Neox),
     ("dream", RopeLayout::Neox),
     ("eagle3", RopeLayout::Norm),
+    ("ergo", RopeLayout::Norm),
     ("ernie4_5", RopeLayout::Norm),
     ("ernie4_5-moe", RopeLayout::Norm),
     ("eurobert", RopeLayout::Neox),
@@ -124,6 +132,7 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("lfm2", RopeLayout::Neox),
     ("lfm2moe", RopeLayout::Neox),
     ("lfm3", RopeLayout::Neox),
+    ("limite", RopeLayout::Norm),
     ("llada", RopeLayout::Norm),
     ("llada-moe", RopeLayout::Neox),
     ("llama", RopeLayout::Norm),
@@ -136,12 +145,15 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("mimo2", RopeLayout::Neox),
     ("minicpm", RopeLayout::Norm),
     ("minicpm3", RopeLayout::Neox),
+    ("minicpm5_moe", RopeLayout::Neox),
     ("minimax-01", RopeLayout::Neox),
     ("minimax-m2", RopeLayout::Neox),
     ("minimax-m3", RopeLayout::Neox),
+    ("mistral-large4", RopeLayout::Norm),
     ("mistral3", RopeLayout::Norm),
     ("mistral4", RopeLayout::Norm),
     ("modern-bert", RopeLayout::Neox),
+    ("moshi", RopeLayout::Norm),
     ("muse-glimmer", RopeLayout::Norm),
     ("muse-spark", RopeLayout::Norm),
     ("nanbeige", RopeLayout::Norm),
@@ -168,6 +180,7 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("qwen3", RopeLayout::Neox),
     ("qwen3moe", RopeLayout::Neox),
     ("qwen3next", RopeLayout::Neox),
+    ("ricursive", RopeLayout::Neox),
     ("rnd1", RopeLayout::Neox),
     ("seed_oss", RopeLayout::Neox),
     ("smallthinker", RopeLayout::Neox),
@@ -178,8 +191,12 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("starcoder2", RopeLayout::Neox),
     ("step35", RopeLayout::Neox),
     ("talkie", RopeLayout::Neox),
+    ("tiny-voca", RopeLayout::Norm),
     ("vllm-decision2", RopeLayout::Neox),
+    ("xing4_0", RopeLayout::Norm),
     ("xverse", RopeLayout::Norm),
+    ("zaya1", RopeLayout::Neox),
+    ("zonos3", RopeLayout::Norm),
 ];
 
 /// `llama_model_rope_type`'s `LLAMA_ROPE_TYPE_NONE` group, transcribed
@@ -214,6 +231,14 @@ const LLAMA_NO_ROPE: &[&str] = &[
     "kimi-linear",
     // Added 2026-10-28 (`604cc430`); a `dedicated` refusal.
     "glm5-next",
+    // Added 2026-12-02 (`ee467158`): `dedicated` refusals, and
+    // `kokoro` deferred.
+    "inkling2",
+    "inkling2_loop",
+    "kimi-k31",
+    "kokoro",
+    "metis16",
+    "raon1",
 ];
 
 /// Every architecture frink actually routes through a RoPE kernel must

@@ -1,7 +1,7 @@
 # llama.cpp command-line flags, pinned.
 #
-# Source: common/arg.cpp and tools/llama-bench/llama-bench.cpp at 604cc430239c76ff636c443e3400bf552b750421
-# (the pin docs/plans/parity-audit-2026-10-28.md records).
+# Source: common/arg.cpp and tools/llama-bench/llama-bench.cpp at ee4671584cbb7da8a281e7ee846c61083fb63f58
+# (the pin docs/plans/parity-audit-2026-12-02.md records).
 # Regenerate with scripts/llama_cpp_flags.py; the command is in its docstring.
 #
 # Committed rather than derived at test time because CI has no llama.cpp
@@ -11,7 +11,7 @@
 # Columns: tools (cli = llama-cli, server = llama-server, bench = llama-bench),
 # spellings, negated spellings, env var. `-` is empty.
 #
-# Count: cli 208, server 261, bench 46
+# Count: cli 209, server 268, bench 46
 cli,server	-h,--help,--usage	-	-
 cli,server	--version	-	-
 cli,server	-cl,--cache-list	-	-
@@ -111,7 +111,6 @@ cli,server	--repack	-nr,--no-repack	LLAMA_ARG_REPACK
 cli,server	--no-host	-	LLAMA_ARG_NO_HOST
 cli,server	-ctk,--cache-type-k	-	LLAMA_ARG_CACHE_TYPE_K
 cli,server	-ctv,--cache-type-v	-	LLAMA_ARG_CACHE_TYPE_V
-cli,server	-dt,--defrag-thold	-	LLAMA_ARG_DEFRAG_THOLD
 cli,server	-np,--parallel	-	LLAMA_ARG_N_PARALLEL
 server	-cb,--cont-batching	-nocb,--no-cont-batching	LLAMA_ARG_CONT_BATCHING
 cli,server	-mm,--mmproj	-	LLAMA_ARG_MMPROJ
@@ -136,6 +135,7 @@ cli,server	-ot,--override-tensor	-	LLAMA_ARG_OVERRIDE_TENSOR
 cli,server	-cmoe,--cpu-moe	-	LLAMA_ARG_CPU_MOE
 cli,server	-ncmoe,--n-cpu-moe	-	LLAMA_ARG_N_CPU_MOE
 cli,server	--moe-cache-mib	-	LLAMA_ARG_MOE_CACHE_MIB
+cli,server	--moe-cache-cpu-share	-	LLAMA_ARG_MOE_CACHE_CPU_SHARE
 cli,server	-ncffn,--n-cpu-ffn	-	LLAMA_ARG_N_CPU_FFN
 cli,server	-ngl,--gpu-layers,--n-gpu-layers	-	LLAMA_ARG_N_GPU_LAYERS
 cli,server	-sm,--split-mode	-	LLAMA_ARG_SPLIT_MODE
@@ -155,6 +155,7 @@ cli,server	--control-vector-layer-range	-	-
 server	-a,--alias	-	LLAMA_ARG_ALIAS
 server	--tags	-	LLAMA_ARG_TAGS
 cli,server	-m,--model	-	LLAMA_ARG_MODEL
+cli,server	--ple,--shard	-	LLAMA_ARG_SHARD
 cli,server	-mu,--model-url	-	LLAMA_ARG_MODEL_URL
 cli,server	-dr,--docker-repo	-	LLAMA_ARG_DOCKER_REPO
 cli,server	-hf,-hfr,--hf-repo	-	LLAMA_ARG_HF_REPO
@@ -174,11 +175,14 @@ server	--api-prefix	-	LLAMA_ARG_API_PREFIX
 server	--ui-config,--webui-config	-	LLAMA_ARG_UI_CONFIG
 server	--ui-config-file,--webui-config-file	-	LLAMA_ARG_UI_CONFIG_FILE
 server	--ui-mcp-proxy,--webui-mcp-proxy	--no-ui-mcp-proxy,--no-webui-mcp-proxy	LLAMA_ARG_UI_MCP_PROXY
+server	--ui-mcp-proxy-allow-private-urls	-	LLAMA_ARG_UI_MCP_PROXY_ALLOW_PRIVATE_URLS
 server	--tools	-	LLAMA_ARG_TOOLS
 server	--tools-runtime	-	LLAMA_ARG_TOOLS_RUNTIME
+server	--allow-unauthenticated-tools	-	LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS
 server	--mcp-servers-config	-	LLAMA_ARG_MCP_SERVERS_CONFIG
 server	--mcp-servers-json	-	LLAMA_ARG_MCP_SERVERS_JSON
 server	-ag,--agent	-no-ag,--no-agent	LLAMA_ARG_AGENT
+server	--ui-agent	-	LLAMA_ARG_UI_AGENT
 server	--ui,--webui	--no-ui,--no-webui	LLAMA_ARG_UI
 server	--connect	-	LLAMA_ARG_CONNECT
 server	--connect-code	-	LLAMA_ARG_CONNECT_CODE
@@ -199,6 +203,7 @@ server	--props	-	LLAMA_ARG_ENDPOINT_PROPS
 server	--slots	--no-slots	LLAMA_ARG_ENDPOINT_SLOTS
 server	--slot-save-path	-	LLAMA_ARG_SLOT_SAVE_PATH
 server	--media-path	-	-
+server	--media-allow-private-urls	-	LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS
 server	--models-dir	-	LLAMA_ARG_MODELS_DIR
 server	--models-preset	-	LLAMA_ARG_MODELS_PRESET
 server	--models-max	-	LLAMA_ARG_MODELS_MAX
@@ -276,6 +281,8 @@ cli,server	--draft-min,--draft-n-min	-	LLAMA_ARG_DRAFT_MIN
 server	--spec-ngram-size-n	-	-
 server	--spec-ngram-size-m	-	-
 server	--spec-ngram-min-hits	-	-
+server	--tts-lang	-	-
+server	--tts-voice	-	-
 server	--embd-gemma-default	-	-
 server	--fim-qwen-1.5b-default	-	-
 server	--fim-qwen-3b-default	-	-

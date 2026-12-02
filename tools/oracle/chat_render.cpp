@@ -24,6 +24,7 @@
 #include "chat.h"
 #include "common.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <iostream>
@@ -66,13 +67,13 @@ int main(int argc, char ** argv) {
 
         // server-common.cpp, oaicompat_chat_params_parse
         const common_json tools       = body.value("tools", common_json());
-        const std::string tool_choice = body.value("tool_choice", std::string("auto"));
+        const common_json tool_choice = body.value("tool_choice", common_json("auto"));
         const auto        caps        = common_chat_templates_get_caps(tmpls.get());
 
         common_chat_templates_inputs inputs;
         inputs.messages               = common_chat_msgs_parse_oaicompat(body.at("messages"));
         inputs.tools                  = common_chat_tools_parse_oaicompat(tools);
-        inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice);
+        inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice, inputs.tools);
         inputs.use_jinja              = params.use_jinja;
         inputs.parallel_tool_calls    = body.value("parallel_tool_calls", caps.at("supports_parallel_tool_calls").get<bool>());
         inputs.add_generation_prompt  = body.value("add_generation_prompt", true);
@@ -105,10 +106,21 @@ int main(int argc, char ** argv) {
         }
         if (body.contains("reasoning_effort")) {
             const std::string effort = body.value("reasoning_effort", std::string(""));
+            const auto        levels = caps.at("reasoning_effort_levels").get<std::vector<std::string>>();
             if (effort == "none") {
                 inputs.enable_thinking = false;
-                inputs.chat_template_kwargs.erase("reasoning_effort");
+                // A template that renders "none" as a level gets it; any other drops the kwarg.
+                if (std::find(levels.begin(), levels.end(), effort) != levels.end()) {
+                    inputs.chat_template_kwargs["reasoning_effort"] = common_json::make(effort).dump();
+                } else {
+                    inputs.chat_template_kwargs.erase("reasoning_effort");
+                }
             } else if (!effort.empty()) {
+                const auto rejected = caps.at("reasoning_effort_rejected").get<std::vector<std::string>>();
+                if (std::find(rejected.begin(), rejected.end(), effort) != rejected.end()) {
+                    throw std::invalid_argument("reasoning_effort \"" + effort +
+                                                "\" is not supported by the chat template");
+                }
                 inputs.chat_template_kwargs["reasoning_effort"] = common_json::make(effort).dump();
             }
         }

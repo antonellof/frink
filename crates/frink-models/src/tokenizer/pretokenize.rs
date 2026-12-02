@@ -84,7 +84,7 @@ const ARMS: &[Arm] = &[
         "mellum", "modern-bert", "jina-v1-en", "jina-v2-code", "roberta-bpe", "mpt", "olmo", "jais",
         "exaone4", "trillion", "granite-docling",
     ], &[GPT2], false),
-    arm(&["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "megrez", "stablelm2", "hunyuan", "solar-open", "grok-2"], &[QWEN2], false),
+    arm(&["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "megrez", "stablelm2", "hunyuan", "solar-open", "grok-2"], &[QWEN2], false),
     arm(&["qwen35"], &[QWEN35], false),
     arm(&["poro-chat", "bloom", "gpt3-finnish"], PORO, false),
     arm(&["viking"], VIKING, false),
@@ -190,6 +190,32 @@ pub(super) const UNSERVED_PRE: &[(&str, &str)] = &[
         "sarvam-moe",
         "`LLAMA_VOCAB_PRE_TYPE_SARVAM_MOE` (llama-vocab.cpp:2547-2550, `:547-555`): SPM-style \
          BPE over raw UTF-8 with `escape_whitespaces`, not the GPT-2 byte map",
+    ),
+    // New at the `ee467158` pin (docs/plans/parity-audit-2026-12-02.md
+    // section 2.3). `domyn-edge` joined the QWEN2 arm and is served.
+    (
+        "inkling2",
+        "`LLAMA_VOCAB_PRE_TYPE_GPT4O` with `special_bos_id = LLAMA_TOKEN_NULL` and \
+         `ignore_merges` (llama-vocab.cpp:2679-2684 at `ee467158`): the gpt-4o regex, but no \
+         BOS and whole-word lookups first; its arm lands with the Inkling 2 graphs (#693)",
+    ),
+    (
+        "raon",
+        "`LLAMA_VOCAB_PRE_TYPE_RAON` (llama-vocab.cpp:404-409,2578-2580 at `ee467158`): run by \
+         `unicode_regex_split_custom_raon` (unicode.cpp:1206-1300), a hand-written splitter \
+         frink has no port of",
+    ),
+    (
+        "tekken-num3",
+        "`LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3` (llama-vocab.cpp:443-449,2628-2633 at `ee467158`): \
+         the tekken pattern with digits grouped in threes from the right, a list frink has \
+         no constant for and no split golden of",
+    ),
+    (
+        "zonos3",
+        "`LLAMA_VOCAB_PRE_TYPE_ZONOS3` (llama-vocab.cpp:597-602,2777-2780 at `ee467158`): a \
+         SuperBPE-style list with no letter or whitespace split, for a text-to-speech \
+         backbone frink defers",
     ),
     (
         "soprano",
@@ -433,15 +459,15 @@ mod tests {
         "jina-es", "jina-de", "gigachat", "jina-v2-es", "jina-v2-de", "a.x-4.0", "mellum",
         "modern-bert", "jais-2", "gemma4", "granite-embed-multi-311m", "mmbert", "sarvam-moe",
         "jina-v1-en", "jina-v2-code", "roberta-bpe", "whitespace", "refact", "command-r",
-        "qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "qwen35", "stablelm2", "olmo", "dbrx",
+        "qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "raon", "qwen35", "stablelm2", "olmo", "dbrx",
         "smaug-bpe", "poro-chat", "chatglm-bpe", "glm4", "glm5", "viking", "jais", "tekken",
-        "pixtral", "smollm", "codeshell", "bloom", "gpt3-finnish", "exaone", "exaone4",
+        "pixtral", "tekken-num3", "smollm", "codeshell", "bloom", "gpt3-finnish", "exaone", "exaone4",
         "exaone-moe", "chameleon", "minerva-7b", "domyn-small", "megrez", "gpt-4o", "llama4",
         "kanana2", "talkie", "granite-embed-multi-97m", "tiny_aya", "cohere2moe", "superbpe",
         "trillion", "granite-docling", "bailingmoe", "bailingmoe2", "llada-moe", "seed-coder",
         "hunyuan", "hunyuan-dense", "hy_v4", "joyai-llm", "kimi-k2", "ufakzeka", "grok-2",
         "afmoe", "laguna", "minimax-m2", "solar-open", "mellum2", "k2-horizon",
-        "nemotron-3.5-embed", "soprano",
+        "nemotron-3.5-embed", "soprano", "inkling2", "zonos3",
     ];
 
     #[test]

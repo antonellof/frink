@@ -70,7 +70,7 @@ oracle makes each of these cheap to verify.
 3. **Keep the oracle on llama.cpp's head.** Move `tools/llama_cpp_pin`
    when upstream adds architectures or changes served behaviour, run
    `scripts/oracle.sh`, and replace
-   [`parity-audit-2026-10-28.md`](parity-audit-2026-10-28.md) with the
+   [`parity-audit-2026-12-02.md`](parity-audit-2026-12-02.md) with the
    new pin's audit (its title is held to the pin by
    `tests/oracle_manifest.rs`). The scheduled `--report-only` run
    against master says when.

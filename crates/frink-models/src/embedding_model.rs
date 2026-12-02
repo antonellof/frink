@@ -87,6 +87,13 @@ const NOT_YET: &[(&str, &str)] = &[
         "a decision head over qwen3's layers that emits one score per token \
          (vllm-decision2.cpp:7-15); it is a scorer, not an embedding",
     ),
+    // Landed upstream after the 2026-10-28 pin, read on 2026-12-02
+    // (`ee467158`).
+    (
+        "clef-omni",
+        "clef's decision head over Qwen3-VL-MoE's layers (clef-omni.cpp:4-9,93); it is a \
+         scorer, not an embedding",
+    ),
 ];
 
 /// True when `general.architecture` names an encoder / embedding model

@@ -995,7 +995,7 @@ turn of its own that describes them and asks for a Hermes-style
 `<tool_call>{"name": …, "arguments": {…}}</tool_call>`. llama-server
 renders such a template without describing the tools, so this prompt
 differs from llama-server's: on DeepSeek-R1-Distill, DeepSeek V3.1,
-SmolLM3, Phi-3.5 and RWKV World, the render census lists it under
+SmolLM3, Phi-3.5, Qwen3-ASR and RWKV World, the render census lists it under
 `deviation:tool-preamble`. Parsing uses the format the checkpoint
 implies: the one its template prints, else the one the model's name
 implies. A forced `tool_choice` makes the call schema-constrained (see

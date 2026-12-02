@@ -1,7 +1,7 @@
 # llama.cpp LLM_ARCH_NAMES, pinned.
 #
-# Source: src/llama-arch.cpp at 604cc430 (the pin docs/plans/parity-audit-2026-10-28.md records;
-# moved from 5b59b83 on 2026-10-28: +13 names, none removed).
+# Source: src/llama-arch.cpp at ee467158 (the pin docs/plans/parity-audit-2026-12-02.md records;
+# moved from 604cc430 on 2026-12-02: +20 names, none removed).
 # Regenerate with the #[ignore]d test in tests/arch_coverage.rs, which
 # re-derives this from a checkout and diffs it against this file.
 #
@@ -9,7 +9,7 @@
 # llama.cpp checkout: a coverage claim that only holds on the one
 # machine with the source beside it is a claim nothing enforces.
 #
-# Count: 166
+# Count: 186
 (unknown)
 afmoe
 apertus
@@ -27,7 +27,9 @@ bloom
 chameleon
 chatglm
 clef
+clef-omni
 clip
+clover_moe
 codeshell
 cogvlm
 cohere2
@@ -42,10 +44,12 @@ deepseek32
 deepseek4
 deepseek41
 dflash
+domynedge
 dots1
 dots3note
 dream
 eagle3
+ergo
 ernie4_5
 ernie4_5-moe
 eurobert
@@ -84,6 +88,9 @@ hunyuan-moe
 hunyuan_vl
 hy_v3
 hy_v4
+hy_v4_flash
+inkling2
+inkling2_loop
 internlm2
 jais
 jais2
@@ -92,12 +99,15 @@ jina-bert-v2
 jina-bert-v3
 k2-horizon
 kimi-k3
+kimi-k31
 kimi-linear
+kokoro
 kolibri1
 laguna
 lfm2
 lfm2moe
 lfm3
+limite
 llada
 llada-moe
 llama
@@ -109,15 +119,19 @@ mamba
 mamba2
 maple
 mellum
+metis16
 mimo2
 minicpm
 minicpm3
+minicpm5_moe
 minimax-01
 minimax-m2
 minimax-m3
+mistral-large4
 mistral3
 mistral4
 modern-bert
+moshi
 mpt
 muse-glimmer
 muse-spark
@@ -156,7 +170,9 @@ qwen3tts
 qwen3vl
 qwen3vlmoe
 qwen4exp
+raon1
 refact
+ricursive
 rnd1
 rwkv6
 rwkv6qwen2
@@ -173,6 +189,10 @@ step35
 t5
 t5encoder
 talkie
+tiny-voca
 vllm-decision2
 wavtokenizer-dec
+xing4_0
 xverse
+zaya1
+zonos3

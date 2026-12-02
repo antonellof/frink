@@ -22,6 +22,19 @@ are the ones worth reading twice.
   child, and `--compare` shows llama-bench's verbose diagnostics while
   still reading its JSON output.
 
+### Changed
+
+- **The llama.cpp reference moved to `ee467158` (2026-12-02)**, 985
+  commits past `604cc430` (#693 step 1). Every census was re-run
+  (`docs/plans/parity-audit-2026-12-02.md`). The 20 new architecture
+  names each refuse or defer by name, Inkling 2 (`inkling2`,
+  `inkling2_loop`) included until its own graphs land. `domyn-edge`
+  joins the QWEN2 pre-tokenizer arm; `inkling2`, `raon`, `tekken-num3`
+  and `zonos3` are refused by name. The chat template filter
+  `tojson(sort_keys=true)` now sorts keys as llama.cpp does, so the
+  Inkling templates render tools. The divergences the move found in
+  served paths are #698 to #705.
+
 ### Fixed
 
 - **The LM head is created the way each graph creates it** (#670).

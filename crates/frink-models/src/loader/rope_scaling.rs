@@ -37,6 +37,12 @@ pub(super) fn linear_scaling_from_gguf(file: &impl TensorSource, arch: &str) -> 
 /// frink was already right.
 ///
 /// `grok` states its row in `crate::models::grok` (#403 step 6).
+///
+/// STALE AT THE `ee467158` PIN: the generic loader there reads both betas
+/// (and `yarn_ext_factor` / `yarn_attn_factor`) for every architecture
+/// (`llama-model.cpp:1737-1740`), and the four per-graph reads above are
+/// gone. Until #699 closes, a served YaRN file outside this table that
+/// declares betas rotates with 32 / 1 here and with its own pair upstream.
 pub(crate) const YARN_BETA_READERS: &[&str] = &["mistral3"];
 
 /// The YaRN RoPE scaling a GGUF declares, or `None` when this file

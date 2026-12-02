@@ -11,8 +11,8 @@ through `common_arg` at all.
 Committed output rather than a parse at test time, for the same reason
 `llama_cpp_arch_names.txt` is: CI has no llama.cpp checkout.
 
-    python3 scripts/llama_cpp_flags.py .scratch/llama.cpp-604cc430 \
-        --commit 604cc430239c76ff636c443e3400bf552b750421 \
+    python3 scripts/llama_cpp_flags.py .scratch/llama.cpp-ee467158 \
+        --commit ee4671584cbb7da8a281e7ee846c61083fb63f58 \
         > crates/frink-cli/tests/llama_cpp_flags.txt
 
 The tree is read as plain files, so an exported checkout with no `.git`
@@ -193,7 +193,7 @@ def main() -> int:
     print("# llama.cpp command-line flags, pinned.")
     print("#")
     print(f"# Source: common/arg.cpp and tools/llama-bench/llama-bench.cpp at {commit}")
-    print("# (the pin docs/plans/parity-audit-2026-10-28.md records).")
+    print("# (the pin docs/plans/parity-audit-2026-12-02.md records).")
     print("# Regenerate with scripts/llama_cpp_flags.py; the command is in its docstring.")
     print("#")
     print("# Committed rather than derived at test time because CI has no llama.cpp")
