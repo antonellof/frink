@@ -44,6 +44,13 @@
 //! substitution, which is 1.5x the multiply-adds of the sequential form
 //! and `1/C` of its state traffic. The step is bandwidth-bound, so that
 //! is the trade worth making.
+//!
+//! # Where it runs
+//!
+//! On the device only. The host prefill steps the state once per row
+//! (`delta_chunk_rows`), because that is what ggml's CPU kernel does
+//! and the chunked order is not ggml's (ADR 0009, #674). The host body
+//! here is the device kernel's twin.
 
 use crate::gdn::DeltaDims;
 
@@ -65,12 +72,26 @@ pub const CHUNK: usize = 32;
 /// where the margin stops being inside the noise of one submission.
 pub const DEVICE_ROWS: usize = 32;
 
-/// The chunked rule on whichever of the two runs it faster, which is
-/// the ONE place that decision is made.
+/// A prefill batch through the delta rule: the chunked rule on the
+/// device when it takes the batch, else the SEQUENTIAL recurrence on the
+/// host, one [`crate::gdn::delta_step`] per row. This is the ONE place
+/// that decision is made.
 ///
-/// The host body below is the definition and the device kernel is
-/// checked against it (`tests::the_device_chunk_matches_this_one`, via
-/// the sequential rule both are measured against). `state` is taken as
+/// The host does not run the chunked rule, because ggml's CPU backend
+/// does not. At the pin, llama.cpp resolves its fused gated delta net
+/// for prefill as well as decode (`llama-context.cpp:325-326,667-668`),
+/// and the CPU kernel steps the state once per token for any batch
+/// (`ggml-cpu/ops.cpp:11195-11248`), so libllama's prefill of a
+/// sequence is its decode of it, bit for bit (measured: 0 on every step
+/// of the `qwen3next`, `qwen35` and `mistral3` fixtures, #674). The
+/// chunked rule is the same recurrence in a different float order, and
+/// on the host it made frink's prefill part from frink's own decode by
+/// up to 3.3e-5 (`qwen3next`, AArch64 Linux; 2.1e-5 on macOS), where
+/// the sequential body agrees to 7e-7 on both.
+///
+/// [`delta_chunk`] stays as the device kernel's host twin
+/// (`tests::the_device_chunk_matches_this_one`, via the sequential rule
+/// both are measured against). `state` is taken as
 /// the page-aligned allocation rather than a slice because the kernel
 /// wraps those very bytes instead of copying them, and a caller that
 /// had only a slice could not say whether that is sound.
@@ -122,7 +143,27 @@ pub fn delta_chunk_rows(
             return;
         }
     }
-    delta_chunk(dims, rows, state, q, k, v, g, beta, out);
+    let key_row = dims.n_k_heads * dims.head_dim;
+    let val_row = dims.n_v_heads * dims.head_dim;
+    let n_v = dims.n_v_heads;
+    assert_eq!(q.len(), rows * key_row);
+    assert_eq!(k.len(), rows * key_row);
+    assert_eq!(v.len(), rows * val_row);
+    assert_eq!(g.len(), rows * n_v);
+    assert_eq!(beta.len(), rows * n_v);
+    assert_eq!(out.len(), rows * val_row);
+    for r in 0..rows {
+        crate::gdn::delta_step(
+            dims,
+            state,
+            &q[r * key_row..(r + 1) * key_row],
+            &k[r * key_row..(r + 1) * key_row],
+            &v[r * val_row..(r + 1) * val_row],
+            &g[r * n_v..(r + 1) * n_v],
+            &beta[r * n_v..(r + 1) * n_v],
+            &mut out[r * val_row..(r + 1) * val_row],
+        );
+    }
 }
 
 /// `rows` consecutive tokens of one sequence through the delta rule,
