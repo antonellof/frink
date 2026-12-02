@@ -13,16 +13,11 @@
 //!                     all K floats followed by all V floats
 //! ```
 //!
-//! Deliberately the same shape as
-//! [`frink_core::kv_disk`](frink_core::kv_disk)'s block file, because
-//! it defends against the same things and there is no reason for two
-//! answers: a length-and-digest prefix that is checked against the real
-//! file size *before* anything is parsed or allocated, an explicit
-//! readable-version set rather than `<= CURRENT`, and identity handled
-//! separately from framing. It is a different file because a slot is a
-//! different thing: `kv_disk` stores exactly one whole block of a fixed
-//! `block_size`, keyed by a content hash, and a slot is an
-//! arbitrary-length prompt prefix named by an operator.
+//! The framing defends against a truncated, edited or foreign file: a
+//! length-and-digest prefix that is checked against the real file size
+//! *before* anything is parsed or allocated, an explicit readable-version
+//! set rather than `<= CURRENT`, and identity handled separately from
+//! framing.
 //!
 //! llama.cpp's equivalent (`src/llama-context.cpp:3081-3141`) is magic +
 //! version + token count + tokens + sequence state, and carries no model
@@ -41,7 +36,7 @@
 //! file the attacker had to supply, before a single `Vec` is reserved.
 
 use frink_core::cache::KvCache;
-use frink_core::kv_signature::KvDtype;
+use frink_core::kv_store::KvDtype;
 use sha2::{Digest, Sha256};
 
 use super::identity::SlotIdentity;
@@ -90,9 +85,8 @@ pub(crate) struct SlotPayload {
 /// A decoded file that has NOT yet been checked against the model this
 /// server is serving.
 ///
-/// Named after [`frink_core::kv_signature::UnverifiedBlock`] and for
-/// the same reason: the type makes it impossible to reach a usable
-/// payload without passing it the reader's own expectation.
+/// The type makes it impossible to reach a usable payload without
+/// passing it the reader's own expectation.
 pub(crate) struct UnverifiedSlot {
     identity: SlotIdentity,
     payload: SlotPayload,

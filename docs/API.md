@@ -85,14 +85,14 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400 |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
 | `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires |
-| `logit_bias` | All three generation wires. `{"<token id>": <bias>}`, added before sampling, range `-100..100`; outside is a **400**. `{}` and `null` accepted. Cannot lift a token a grammar, JSON mode, `allowed_token_ids` or `bad_words` forbade |
+| `logit_bias` | All three generation wires. `{"<token id>": <bias>}`, added before sampling, range `-100..100`; outside is a **400**. `{}` and `null` accepted. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
 | `allowed_token_ids`, `bad_words` | All three generation wires, in the grammar's mask. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
 | `echo` | On `/v1/completions`; **501** on the two message wires. Prompt and completion come back as one `text`; with `logprobs` the arrays cover both. After truncation it echoes the kept tokens |
 | `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` see the truncated prompt. Below 1 is a **400** |
 | `skip_special_tokens` | All three generation wires. `false` keeps the end-of-generation token in the text and counts it; it still ends the answer. A single-token `stop` string still stops before the token |
 | `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged |
 | `use_beam_search`, `prompt_embeds` | 501 naming the field on all three generation wires. `use_beam_search: false` is served |
-| `response_format: json_object` | Supported (character-class mask plus validation) |
+| `response_format: json_object` | Supported: the grammar for the schema `{"type": "object"}`, as llama.cpp builds it, so a closed object ends the turn. An answer cut short of a closed object (`max_tokens`, a stop string) is a 400 |
 | `grammar` | Supported. llama.cpp's GBNF field, enforced per token |
 | `response_format: json_schema` | Supported: compiled to GBNF and enforced per token |
 | Other `response_format` types | 400 naming the type, `text` included on this route |
@@ -887,9 +887,8 @@ different model on `model` or the first differing shape field.
 llama.cpp's own slot file (`src/llama-context.cpp:3081-3141`) carries no
 identity.
 
-The file is framed with a length-and-digest prefix like
-`frink_core::kv_disk`'s blocks, so a truncated, edited or foreign file
-is refused before parsing. Filenames are a whitelist (`[A-Za-z0-9._-]`,
+The file is framed with a length-and-digest prefix, so a truncated,
+edited or foreign file is refused before parsing. Filenames are a whitelist (`[A-Za-z0-9._-]`,
 no leading dot), so a name cannot leave `--slot-save-path`.
 
 Slots work on the generic GGUF decoder. Dedicated engines and a server
@@ -1263,9 +1262,12 @@ the text under both `content` (llama.cpp) and `text` (frink).
 `/v1/chat/completions`, `/v1/completions` and `/completion`, compiled
 once per request and enforced per token by a stack machine.
 
-- `response_format: json_object` is a character-class mask (it cannot
-  check that a `}` closes an open object; a grammar can). The two
-  compose; neither un-masks what the other forbids.
+- `response_format: json_object` is the grammar llama.cpp builds for
+  the schema `{"type": "object"}`: end-of-generation is legal once the
+  object closes, and nothing may follow it. It is a constraint of its
+  own, so a `grammar` beside it is a 400. Under a thinking template the
+  grammar applies from the first token, so no reasoning is produced
+  before the object (#680).
 - A satisfied grammar with no legal continuation ends normally
   (`finish_reason: "stop"`). A grammar that dead-ends unsatisfied is a
   400 with `failure_code: "invalid_grammar"`; under continuous batching

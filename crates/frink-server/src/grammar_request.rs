@@ -8,9 +8,9 @@
 //! |---|---|
 //! | `"grammar": "<GBNF>"` | compiled and applied (llama.cpp's field, same spelling) |
 //! | `response_format: {"type": "json_schema", …}` | the `schema` is compiled to GBNF and applied |
-//! | `response_format: {"type": "json_object"}` | not a grammar; the character-class mask in [`crate::json_mode`], decided by the caller of this module |
+//! | `response_format: {"type": "json_object"}` | the schema `{"type": "object"}` compiled to GBNF and applied, as llama.cpp does |
 //! | `response_format` naming any other `type` | 400, naming the type |
-//! | both a `grammar` and a `json_schema` | 400: two constraints on one generation, send one |
+//! | both a `grammar` and a `json_schema` or `json_object` | 400: two constraints on one generation, send one |
 //!
 //! The schema half used to be a 501, because a JSON schema has to become
 //! a GBNF grammar before any of this can run and that converter did not
@@ -235,10 +235,9 @@ pub(crate) fn type_for(grammar: Option<&str>) -> GrammarType {
 
 /// The whole of what a `response_format` says about a grammar.
 ///
-/// `Ok(None)` means "this format states no grammar", which today is
-/// `json_object`: that is a character-class mask in [`crate::json_mode`],
-/// decided by this module's caller, and it must not be caught by the
-/// schema arm.
+/// Every type this server accepts states a grammar, so this never
+/// returns `Ok(None)` today; the `Option` is the shape `for_request`
+/// composes.
 fn schema_grammar(fmt: &serde_json::Value) -> Result<Option<Arc<Grammar>>, ApiError> {
     let parsed: ResponseFormat = serde_json::from_value(fmt.clone())
         .map_err(|e| invalid(format!("response_format: {e}"), "response_format"))?;
@@ -249,12 +248,22 @@ fn schema_grammar(fmt: &serde_json::Value) -> Result<Option<Arc<Grammar>>, ApiEr
             if json_schema.is_some() {
                 return Err(invalid(
                     "response_format carries a \"json_schema\" but asks for type \"json_object\", \
-                     which enforces nothing but the character class; send type \"json_schema\" to \
-                     have the schema enforced",
+                     which enforces any JSON object; send type \"json_schema\" to have the schema \
+                     enforced",
                     "response_format",
                 ));
             }
-            return Ok(None);
+            // llama.cpp turns `json_object` into the schema
+            // `{"type": "object"}` and that into a grammar
+            // (`tools/server/server-common.cpp`: "an absent or empty
+            // schema means any object"). A grammar rather than a mask
+            // over characters, because only a parse knows when the
+            // object has closed and end-of-generation is legal. The
+            // character mask this replaced forbade every piece holding
+            // `<`, which is how every rendered EOG is spelled, so a
+            // finished object could never end the turn (#682).
+            return from_schema(&serde_json::json!({"type": "object"}), "response_format")
+                .map(Some);
         }
         Some(other) => {
             return Err(invalid(
@@ -300,7 +309,7 @@ fn schema_grammar(fmt: &serde_json::Value) -> Result<Option<Arc<Grammar>>, ApiEr
              one behaviour for a schema, which is to enforce it with a grammar, and serving that \
              under a flag asking for best-effort guidance would report a guarantee the caller \
              declined. Send \"strict\": true to have the schema enforced, or response_format \
-             {\"type\": \"json_object\"} for the best-effort character-class mode.",
+             {\"type\": \"json_object\"} for any JSON object.",
             "response_format.json_schema.strict",
         ));
     }
@@ -326,8 +335,8 @@ fn schema_refused(err: &SchemaError, param: &str) -> ApiError {
 /// Two constraints, one generation.
 fn two_constraints() -> ApiError {
     invalid(
-        "a \"grammar\" and a response_format \"json_schema\" are two different constraints on the \
-         same generation; send one",
+        "a \"grammar\" and a response_format \"json_schema\" or \"json_object\" are two \
+         different constraints on the same generation; send one",
         "response_format",
     )
 }
@@ -583,18 +592,33 @@ mod tests {
         assert_eq!(body["error"]["param"], "response_format.json_schema.schema");
     }
 
-    /// `json_object` is a different feature (a character-class mask) and
-    /// is handled elsewhere; it must not be caught by the schema arm.
+    /// `json_object` is llama.cpp's grammar for `{"type": "object"}`: a
+    /// closed object allows end-of-generation and an open one does not.
+    /// The character mask it replaced could not tell the two apart and
+    /// forbade the EOG piece outright, so a finished `{"a": 5}` ran on
+    /// to `max_tokens` (#682).
+    ///
+    /// Sabotage to confirm: returning `Ok(None)` for `json_object` again
+    /// fails the `expect`.
     #[test]
-    fn json_object_is_not_the_schema_arm() {
+    fn json_object_is_the_any_object_grammar() {
         let fmt = serde_json::json!({"type": "json_object"});
-        assert!(for_request(None, Some(&fmt)).unwrap().is_none());
-        // And it composes with a `grammar` exactly as it did before the
-        // schema arm existed: the mask is not a grammar, so there is no
-        // pair of constraints to refuse.
-        assert!(for_request(Some(r#"root ::= "a""#), Some(&fmt))
+        let g = for_request(None, Some(&fmt))
             .unwrap()
-            .is_some());
+            .expect("json_object states a grammar");
+        assert!(feed(&g, &[r#"{"a": 5}"#]).unwrap(), "a closed object ends");
+        assert!(feed(&g, &["{", r#""a""#, ": 5", "}"]).unwrap());
+        assert!(!feed(&g, &[r#"{"a": 5"#]).unwrap(), "an open one does not");
+        assert!(feed(&g, &["[1]"]).is_err(), "an array is not an object");
+        assert!(
+            feed(&g, &[r#"{"a": 5}x"#]).is_err(),
+            "nothing follows the object"
+        );
+        // Two constraints now, so a `grammar` beside it is refused the
+        // way a `grammar` beside a `json_schema` is.
+        let (status, _) = for_request(Some(r#"root ::= "a""#), Some(&fmt))
+            .expect_err("a grammar and json_object are two constraints");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     /// A `response_format` this server cannot honour is refused by the

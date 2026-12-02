@@ -1558,22 +1558,17 @@ impl ChatCompletionRequest {
             // one we happen to compile last is not answering either.
             //
             // Asked of the RESOLVED grammar rather than of
-            // `self.grammar`: a `response_format` json_schema states one
-            // too, and a check spelled against one field would have let
-            // the other through -- `generation_params_for_template`
-            // overwrites `params.grammar` with the tool-call grammar on
-            // the strength of this refusal having happened.
+            // `self.grammar`: a `response_format` json_schema or
+            // json_object states one too, and a check spelled against
+            // one field would have let the other through --
+            // `generation_params_for_template` overwrites `params.grammar`
+            // with the tool-call grammar on the strength of this refusal
+            // having happened.
             if stated_grammar.is_some() {
                 return Err(invalid_request(
                     "a forced tool_choice and a \"grammar\" or response_format \"json_schema\" \
-                     are two different constraints on the same generation; send one",
-                    "tool_choice",
-                ));
-            }
-            if self.json_object_mode() {
-                return Err(invalid_request(
-                    "a forced tool_choice cannot be combined with response_format json_object: \
-                     the tool-call markers are not JSON",
+                     or \"json_object\" are two different constraints on the same generation; \
+                     send one",
                     "tool_choice",
                 ));
             }
@@ -5078,7 +5073,6 @@ pub(crate) mod tests {
             seed: 1,
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
             grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
@@ -9794,10 +9788,6 @@ pub(crate) mod tests {
         let mut g = (*grammar).clone();
         g.accept_token(0, b"true").expect("a boolean is accepted");
         assert!(g.allows_eog(), "and completes the parse");
-        assert!(
-            !params.json_object,
-            "a schema is not the json_object character-class mask"
-        );
     }
 
     /// A schema the converter will not compile is a 400 naming the

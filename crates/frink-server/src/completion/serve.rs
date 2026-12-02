@@ -122,7 +122,6 @@ pub(crate) async fn serve(
             })?,
         seed: req.seed(),
         stop: req.stop.clone().unwrap_or_default(),
-        json_object: false,
         grammar: req.constraint()?,
         // No reasoning format on a raw completion, so the type gates
         // nothing here; stated for what it is (`json_schema` is

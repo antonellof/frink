@@ -424,7 +424,6 @@ mod tests {
             seed: 1,
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
             grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
@@ -763,6 +762,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #682 through the whole private decode loop: a `json_object`
+    /// answer ends with the model's own EOG, `finish_reason: "stop"`,
+    /// as soon as the object closes, rather than running on to
+    /// `max_tokens`.
+    ///
+    /// The engine answers the same row at every position: EOG is the
+    /// argmax, then `x`, then `}`, then `{`. Unconstrained, that is an
+    /// empty answer; under the old character mask (letters allowed,
+    /// the `<|im_end|>` piece forbidden) it was `xxxx…` to the limit.
+    /// Only a parse that holds EOG back until `}` and then lets it
+    /// through gives `{}` and a stop.
+    ///
+    /// Sabotage to confirm: `json_object` stating no grammar again
+    /// (`grammar_request::schema_grammar` returning `Ok(None)`) makes
+    /// the text empty. The step-level twin,
+    /// `sample_step::tests::json_object_ends_the_turn_once_the_object_closes`,
+    /// tells the model's EOG apart from a grammar that ran out.
+    #[test]
+    fn a_json_object_answer_stops_on_eog_once_the_object_closes() {
+        struct Constant(Vec<f32>);
+        impl DecodeEngine for Constant {
+            fn step(&mut self, _token: usize, _pos: usize) -> Vec<f32> {
+                self.0.clone()
+            }
+        }
+        const EOG: usize = 3;
+        let piece = |id: usize| match id {
+            0 => "{",
+            1 => "}",
+            2 => "x",
+            _ => "<|im_end|>",
+        };
+        let row = vec![1.0f32, 2.0, 5.0, 9.0];
+        let params = GenerationParams {
+            max_tokens: 16,
+            grammar: crate::grammar_request::for_request(
+                None,
+                Some(&serde_json::json!({"type": "json_object"})),
+            )
+            .expect("json_object compiles"),
+            ..greedy_params()
+        };
+        let mut text = String::new();
+        let (finish, ids, _, _) = sample_until_stop(
+            row.clone(),
+            0,
+            &[],
+            &StopTokens::from_eos(Some(EOG)),
+            &params,
+            |ids: &[usize]| ids.iter().flat_map(|&i| piece(i).bytes()).collect(),
+            &mut Constant(row),
+            |c| text.push_str(c),
+            &|id| piece(id).to_string(),
+            0,
+        )
+        .expect("a JSON object can be finished");
+        assert_eq!(text, "{}");
+        assert_eq!(ids, vec![0, 1], "the EOG is not part of the answer");
+        assert!(
+            matches!(finish, FinishReason::Stop),
+            "ended by {finish:?}, not by the model's EOG"
+        );
     }
 
     /// An empty draft is the ordinary loop: one row, one token, nothing

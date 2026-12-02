@@ -69,7 +69,6 @@ fn greedy_params(max_tokens: usize, seed: u64) -> GenerationParams {
         seed,
         stop: vec![],
         stop_token_ids: Vec::new(),
-        json_object: false,
         grammar: None,
         grammar_type: crate::grammar_request::GrammarType::User,
         cancel: None,

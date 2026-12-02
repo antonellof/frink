@@ -46,18 +46,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # writes it feeds -- and default-features = false so it brings rustls
 # and webpki-roots rather than a second async runtime.
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
-# SHA-256 for KV-block content addressing (frink-core::kv_block). Pure
-# Rust, no C toolchain; used for cache identity, not for security.
+# SHA-256 for the slot file's digest and checkpoint identity
+# (frink-server::slots). Pure Rust, no C toolchain; used for cache
+# identity, not for security.
 sha2 = { version = "0.10", default-features = false }
 # Jinja2 evaluator for `tokenizer.chat_template` (crates/frink-models/src/chat_template.rs).
 # `loop_controls` for `{% break %}`/`{% continue %}`, which real templates use.
 # `preserve_order` keeps a map's keys in the order serde_json gave them (#513).
 minijinja = { version = "2.24", features = ["loop_controls", "json", "preserve_order"] }
-# `statvfs` only, for the KV disk tier's free-space budget
-# (frink-core::kv_disk). std has no portable free-space call, and the
-# alternative -- letting the filesystem be the thing that says "full" --
-# is exactly what that budget exists to avoid. Already in the tree via
-# memmap2/rayon; the probe is injectable, so nothing else depends on it.
+# The few POSIX calls std has no portable form of: CPU affinity
+# (frink-core::threads), process priority and SIGINT (frink-cli), local time for chat
+# templates (frink-models). Already
+# in the tree via memmap2/rayon.
 libc = "0.2"
 
 # Internal crates — path for local builds, version for crates.io.

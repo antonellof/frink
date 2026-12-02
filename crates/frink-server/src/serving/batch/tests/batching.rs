@@ -75,7 +75,6 @@ fn continuous_batching_composes_with_paged_kv() {
             seed: params[i].seed,
             stop: vec![],
             stop_token_ids: Vec::new(),
-            json_object: params[i].json_object,
             grammar: None,
             grammar_type: crate::grammar_request::GrammarType::User,
             cancel: params[i].cancel.clone(),
@@ -272,7 +271,6 @@ fn continuous_batch_matches_sequential_generate_token_ids() {
             seed: params[i].seed,
             stop: vec![],
             stop_token_ids: Vec::new(),
-            json_object: params[i].json_object,
             grammar: None,
             grammar_type: crate::grammar_request::GrammarType::User,
             cancel: params[i].cancel.clone(),
@@ -617,9 +615,9 @@ fn max_seqs_cap_counts_prefilling_prompts_and_still_serves_both() {
     assert_eq!(got[1], expected[1]);
 }
 
-/// The other constrained-decoding feature, on the other decode loop.
+/// Constrained decoding, on the other decode loop.
 ///
-/// A grammar rides on `GenerationParams` exactly as `json_object` does,
+/// A grammar rides on `GenerationParams` (`json_object` is one too),
 /// so the way it gets dropped here is the same way JSON mode did: the
 /// batcher sampling for itself instead of through `sample_step`. The
 /// detokenizer makes every EVEN id render as `b` and every odd id as
@@ -724,68 +722,4 @@ fn a_batched_row_whose_grammar_dead_ends_is_refused_by_itself() {
         )
         .expect("the worker survives a row it had to refuse");
     assert_eq!(after.1.len(), 4);
-}
-
-/// A per-request feature must not depend on a server-side env var.
-///
-/// `response_format: {"type": "json_object"}` was honoured by the
-/// private decode loop and dropped here, so the same body got a
-/// constrained answer or an unconstrained one depending on whether
-/// `FRINK_CONTINUOUS_BATCHING=1` was set -- which the caller cannot
-/// see. The only visible symptom was the final
-/// `validate_json_object_output` turning into a 400 for output the
-/// server itself had failed to constrain.
-///
-/// The detokenizer here makes every EVEN token id render as `<`, which
-/// no JSON document may contain, and every odd id render as `a`, which
-/// any of them may. So "the mask was applied" is decidable from the ids
-/// alone, with no model behaviour assumed.
-///
-/// Both halves are asserted, and the second is what stops this passing
-/// vacuously: the SAME prompt and seed without `json_object` must reach
-/// at least one even id, or the constrained run proves nothing.
-#[test]
-fn json_object_mode_constrains_a_batched_row_as_it_does_a_private_one() {
-    let decoder = tiny_decoder();
-    let decode: DecodeFn = Arc::new(|ids: &[usize]| {
-        ids.iter()
-            .map(|id| if id % 2 == 0 { b'<' } else { b'a' })
-            .collect()
-    });
-    let batcher = ContinuousBatcher::spawn_with_config(
-        Arc::clone(&decoder),
-        decode,
-        BatcherConfig {
-            prefill_chunk: 1,
-            ..BatcherConfig::default()
-        },
-    );
-
-    let prompt = vec![1usize, 2, 3];
-    let run = |json_object: bool| {
-        let mut params = greedy_params(12, 5);
-        params.json_object = json_object;
-        batcher
-            .generate(prompt.clone(), params, StopTokens::default())
-            .expect("generate")
-            .1
-    };
-
-    let unconstrained = run(false);
-    assert!(
-        unconstrained.iter().any(|id| id % 2 == 0),
-        "the unconstrained run reached no forbidden token, so the \
-         constrained run below would prove nothing"
-    );
-
-    let constrained = run(true);
-    assert!(
-        !constrained.is_empty(),
-        "a json-mode batched row must still produce tokens"
-    );
-    assert!(
-        constrained.iter().all(|id| id % 2 == 1),
-        "a batched json-mode row sampled a token that renders as `<`: \
-         the logit mask was not applied ({constrained:?})"
-    );
 }

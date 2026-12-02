@@ -22,7 +22,36 @@ are the ones worth reading twice.
   child, and `--compare` shows llama-bench's verbose diagnostics while
   still reading its JSON output.
 
+### Removed
+
+- **The unwired disk KV tier** (#536). `frink_core::kv_disk`,
+  `frink_core::kv_block` and `frink_core::kv_signature` had no caller:
+  nothing in serving spilled to or read from them, so a long conversation
+  evicted from the prefix cache was always prefilled again. They are
+  deleted rather than wired. Breaking for code that imported them
+  through `frink_core` or `frink_inference::core`: `DiskKvStore`,
+  `DiskConfig`, `DiskStats`, `ReadHandle`, `ReadOutcome`, `StoreError`,
+  `encode_block`, `decode_block`, `encoded_len`, `BlockFormatError`,
+  `BlockHash`, `BlockHasher`, `full_blocks`, `CacheSignature`, `KvBlock`,
+  `UnverifiedBlock`, `SignatureError`, `BLOCK_FORMAT_VERSION` and
+  `READABLE_FORMAT_VERSIONS` are gone, and so are the block-layout
+  helpers only they used (`kv_swa::BlockLayout`, `BlockLayoutError`,
+  `aligned_block_size`, `ModelConfig::kv_block_layout`). `KvDtype` is
+  still exported, from `frink_core::kv_store`. The manual slot save and
+  restore (`POST /slots/{id}?action=save|restore`) is unchanged and is
+  the only KV that reaches disk, as before.
+
 ### Fixed
+
+- **`response_format: json_object` stops when the object closes** (#682).
+  It was a mask over characters that allowed letters and forbade `<`,
+  which is how every chat model's end-of-generation token renders, so a
+  finished `{"a": 5}` ran on to `max_tokens` and the request ended in a
+  400. It is now the grammar llama.cpp builds for the schema
+  `{"type": "object"}`: end-of-generation is legal once the object
+  closes, and the turn ends with `finish_reason: "stop"`. A `grammar`
+  beside `json_object` is now a 400 (two constraints), as one beside a
+  `json_schema` already was.
 
 - **The LM head is created the way each graph creates it** (#670).
   Every loader fell back to the tied embedding when a file had no

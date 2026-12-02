@@ -51,7 +51,7 @@ fn the_budget_forces_the_closer_after_n_tokens_of_thought_on_both_loops_path() {
     // is always last.
     let opener_first = vec![1.0, 5.0, 0.5, 9.0, -9.0];
     let words = vec![1.0, 5.0, 0.5, 0.2, -9.0];
-    let p = with_budget(params(false, 0.0), 2, &[]);
+    let p = with_budget(params(0.0), 2, &[]);
     let mut state = SampleState::new(7);
     let stops = StopTokens::default();
     let mut out = Vec::new();
@@ -84,7 +84,7 @@ fn the_budget_forces_the_closer_after_n_tokens_of_thought_on_both_loops_path() {
 fn the_forced_closer_survives_sampling_at_temperature_one() {
     let words = vec![1.0, 5.0, 0.5, 0.2, -9.0];
     for seed in 0..8u64 {
-        let p = with_budget(params(false, 1.0), 0, &[OPEN]);
+        let p = with_budget(params(1.0), 0, &[OPEN]);
         let mut state = SampleState::new(seed);
         let chosen = token(
             step(
@@ -105,7 +105,7 @@ fn the_forced_closer_survives_sampling_at_temperature_one() {
 /// thought served unbounded: the seam that arms it was skipped.
 #[test]
 fn a_requested_budget_that_was_never_armed_is_an_error_not_a_passthrough() {
-    let mut p = params(false, 0.0);
+    let mut p = params(0.0);
     p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Requested(5);
     let mut state = SampleState::new(7);
     let err = step(
@@ -257,7 +257,7 @@ fn forced_call_grammar(mut p: GenerationParams) -> GenerationParams {
 #[test]
 fn a_response_format_lets_the_model_think_first_on_a_toggle_template() {
     let mut run = Run::new(tracked(
-        object_grammar(params(false, 0.0), GrammarType::OutputFormat),
+        object_grammar(params(0.0), GrammarType::OutputFormat),
         &[],
         false,
     ));
@@ -290,7 +290,7 @@ fn a_response_format_lets_the_model_think_first_on_a_toggle_template() {
 #[test]
 fn a_response_format_still_binds_when_the_model_skips_the_thought() {
     let mut run = Run::new(tracked(
-        object_grammar(params(false, 0.0), GrammarType::OutputFormat),
+        object_grammar(params(0.0), GrammarType::OutputFormat),
         &[],
         false,
     ));
@@ -312,7 +312,7 @@ fn a_response_format_still_binds_when_the_model_skips_the_thought() {
 #[test]
 fn a_forced_open_template_thinks_before_the_schema_and_before_json_mode() {
     let mut run = Run::new(tracked(
-        object_grammar(params(false, 0.0), GrammarType::OutputFormat),
+        object_grammar(params(0.0), GrammarType::OutputFormat),
         &[OPEN, GAP],
         false,
     ));
@@ -322,9 +322,9 @@ fn a_forced_open_template_thinks_before_the_schema_and_before_json_mode() {
     assert_eq!(run.draw(&[CLOSE, WORD]), CLOSE);
     assert_eq!(run.draw(&[WORD, LBRACE]), LBRACE);
 
-    // JSON mode: `<think>` and `</think>` are not JSON-safe pieces, so
-    // the old mask could not even close the block.
-    let mut run = Run::new(tracked(params(true, 0.0), &[OPEN], false));
+    // JSON mode: the closer is not JSON, so a grammar applied inside
+    // the block could not even close it.
+    let mut run = Run::new(tracked(json_mode(params(0.0)), &[OPEN], false));
     assert_eq!(run.draw(&[CLOSE, LBRACE]), CLOSE, "the closer is not JSON");
     assert_eq!(
         run.draw(&[OPEN, LBRACE]),
@@ -333,13 +333,52 @@ fn a_forced_open_template_thinks_before_the_schema_and_before_json_mode() {
     );
 }
 
+/// `response_format: json_object` exactly as the server builds it,
+/// through the same two functions the chat route calls.
+fn json_mode(mut p: GenerationParams) -> GenerationParams {
+    let format = serde_json::json!({"type": "json_object"});
+    p.grammar = crate::grammar_request::for_request(None, Some(&format)).expect("compiles");
+    p.grammar_type = crate::grammar_request::type_for(None);
+    p
+}
+
+/// JSON mode with thinking ON (a toggle template): the model reasons
+/// first, closes the block, and the answer after the reasoning split is
+/// a JSON object that passes the route's final check. The issue's live
+/// symptom was `reasoning_tokens: 0`.
+///
+/// Sabotage: tagging the json_object grammar `User` (no wait) makes the
+/// first draw `{` instead of the opener.
+#[test]
+fn json_mode_with_thinking_on_reasons_first_and_answers_valid_json() {
+    let mut run = Run::new(tracked(json_mode(params(0.0)), &[], false));
+    assert_eq!(run.draw(&[OPEN, LBRACE]), OPEN, "the thought may open");
+    assert_eq!(run.draw(&[WORD, LBRACE]), WORD);
+    assert_eq!(run.draw(&[EOG, WORD]), WORD, "no ending inside it");
+    assert_eq!(run.draw(&[CLOSE, LBRACE]), CLOSE);
+    assert_eq!(run.draw(&[GAP, LBRACE]), GAP);
+    assert_eq!(run.draw(&[WORD, OPEN, LBRACE]), LBRACE);
+    assert_eq!(run.draw(&[WORD, OPEN, EOG, RBRACE]), RBRACE);
+    assert_eq!(run.draw(&[EOG, WORD]), EOG, "a closed object may end");
+
+    let text: String = run.out[..run.out.len() - 1]
+        .iter()
+        .map(|&id| gate_vocab(id))
+        .collect();
+    let posture = crate::output::OutputPosture::resolve("Qwen3-8B", "<|im_start|>assistant\n");
+    let parsed = crate::output::parse_output(&text, &[], posture);
+    assert_eq!(parsed.reasoning.as_deref(), Some("hmmhmm"));
+    crate::json_mode::validate_json_object_output(&parsed.content)
+        .expect("the answer after the split is a JSON object");
+}
+
 /// A toggle template with thinking OFF renders an empty, CLOSED block
 /// into the prompt, so the machine starts `Done`: the schema binds at
 /// once (after whitespace) and no thought may be opened.
 #[test]
 fn a_template_with_thinking_off_binds_the_schema_at_once() {
     let mut run = Run::new(tracked(
-        object_grammar(params(false, 0.0), GrammarType::OutputFormat),
+        object_grammar(params(0.0), GrammarType::OutputFormat),
         &[OPEN, GAP, CLOSE, GAP],
         false,
     ));
@@ -355,7 +394,7 @@ fn a_template_with_thinking_off_binds_the_schema_at_once() {
 #[test]
 fn the_callers_own_grammar_binds_from_the_first_token() {
     let mut run = Run::new(tracked(
-        object_grammar(params(false, 0.0), GrammarType::User),
+        object_grammar(params(0.0), GrammarType::User),
         &[OPEN],
         false,
     ));
@@ -372,11 +411,7 @@ fn the_callers_own_grammar_binds_from_the_first_token() {
 /// on the first draw and the next draw is `{`.
 #[test]
 fn a_forced_tool_call_cannot_fire_inside_the_thought() {
-    let mut run = Run::new(tracked(
-        forced_call_grammar(params(false, 0.0)),
-        &[OPEN],
-        false,
-    ));
+    let mut run = Run::new(tracked(forced_call_grammar(params(0.0)), &[OPEN], false));
     assert_eq!(run.draw(&[CALL, WORD]), CALL);
     assert_eq!(run.awaiting_trigger(), Some(true), "held, not triggered");
     assert_eq!(run.draw(&[WORD, LBRACE]), WORD, "still free text");
@@ -409,11 +444,7 @@ fn a_forced_tool_call_cannot_fire_inside_the_thought() {
 /// next draw is `hmm`.
 #[test]
 fn a_tool_call_that_ends_the_thought_is_replayed_into_its_grammar() {
-    let mut run = Run::new(tracked(
-        forced_call_grammar(params(false, 0.0)),
-        &[OPEN],
-        true,
-    ));
+    let mut run = Run::new(tracked(forced_call_grammar(params(0.0)), &[OPEN], true));
     assert_eq!(run.draw(&[CALL, WORD]), CALL);
     assert_eq!(run.block(), Some(BudgetState::Done));
     assert_eq!(run.awaiting_trigger(), Some(false), "replayed, and fired");
@@ -424,10 +455,7 @@ fn a_tool_call_that_ends_the_thought_is_replayed_into_its_grammar() {
 /// applies from the first token, as it always did.
 #[test]
 fn without_a_tracker_every_constraint_binds_from_the_first_token() {
-    let mut run = Run::new(object_grammar(
-        params(false, 0.0),
-        GrammarType::OutputFormat,
-    ));
+    let mut run = Run::new(object_grammar(params(0.0), GrammarType::OutputFormat));
     assert_eq!(run.draw(&[OPEN, WORD, LBRACE]), LBRACE);
     assert_eq!(run.block(), None);
 }
