@@ -133,7 +133,6 @@ mod tests {
             seed: 1,
             stop: stop.iter().map(|s| s.to_string()).collect(),
             stop_token_ids: Vec::new(),
-            json_object: false,
             grammar: None,
             cancel: None,
             serving: None,
