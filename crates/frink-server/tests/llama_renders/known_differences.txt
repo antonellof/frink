@@ -14,6 +14,11 @@ deepseek-ai-DeepSeek-R1-Distill-Qwen-32B/tool_round_trip deviation:tool-preamble
 deepseek-ai-DeepSeek-V3.1/tool_round_trip deviation:tool-preamble
 fireworks-ai-llama-3-firefunction-v2/plain deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/reasoning_effort_flag_max deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/reasoning_effort_kwarg_none deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/reasoning_effort_max deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/reasoning_effort_medium deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/reasoning_effort_minimal deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_flag_no_preserve deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_off deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_on deviation:string-plus-undefined

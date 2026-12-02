@@ -122,8 +122,15 @@ pub(crate) async fn serve(
             })?,
         seed: req.seed(),
         stop: req.stop.clone().unwrap_or_default(),
-        json_object: false,
         grammar: req.constraint()?,
+        // No reasoning format on a raw completion, so the type gates
+        // nothing here; stated for what it is (`json_schema` is
+        // upstream's OUTPUT_FORMAT, `grammar` its USER).
+        grammar_type: if req.json_schema.is_some() {
+            crate::grammar_request::GrammarType::OutputFormat
+        } else {
+            crate::grammar_request::GrammarType::User
+        },
         stop_token_ids: Vec::new(),
         cancel: None,
         serving: None,

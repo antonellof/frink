@@ -6,8 +6,11 @@
 // writes the prompt's bytes to <out>, and to <out>.supports_thinking
 // whether llama.cpp's analysis finds the template thinking-capable
 // (common_chat_templates_support_enable_thinking), the default of the
-// enable_thinking every render passes. llama.cpp logs to stdout, so
-// neither can go there.
+// enable_thinking every render passes, and to
+// <out>.reasoning_effort_levels the JSON array of reasoning_effort
+// values the template renders distinctly (common/jinja/caps.cpp, the
+// list /props reports). llama.cpp logs to stdout, so none of them can
+// go there.
 //
 // The flags go through llama.cpp's own parser as llama-server's
 // (common_params_parse), so a default such as preserve_reasoning's
@@ -129,6 +132,15 @@ int main(int argc, char ** argv) {
         if (caps_out == nullptr || fputs(template_supports_thinking ? "true\n" : "false\n", caps_out) < 0 ||
             fclose(caps_out) != 0) {
             fprintf(stderr, "chat_render: cannot write %s\n", caps_path.c_str());
+            return 1;
+        }
+        // The reasoning_effort values the template renders distinctly,
+        // lowest first (common/jinja/caps.cpp), as /props reports them.
+        const std::string levels_path = out_path + ".reasoning_effort_levels";
+        const std::string levels      = caps.at("reasoning_effort_levels").dump() + "\n";
+        FILE * levels_out = fopen(levels_path.c_str(), "wb");
+        if (levels_out == nullptr || fputs(levels.c_str(), levels_out) < 0 || fclose(levels_out) != 0) {
+            fprintf(stderr, "chat_render: cannot write %s\n", levels_path.c_str());
             return 1;
         }
     } catch (const std::exception & e) {

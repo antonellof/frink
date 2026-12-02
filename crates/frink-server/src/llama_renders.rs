@@ -19,7 +19,9 @@
 //! tracking each: a new difference fails, and so does a listed one that
 //! has stopped differing. Beside the prompts, each template's
 //! `supports_thinking` (the default of `enable_thinking`) is held to
-//! llama.cpp's own answer wherever the template reads the variable.
+//! llama.cpp's own answer wherever the template reads the variable, and
+//! the effort levels frink probes (what `/v1/models` advertises) to its
+//! `reasoning_effort_levels`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -101,6 +103,25 @@ fn thinking_disagreement(dir: &Path, name: &str, source: &str, spec: &Spec) -> O
         .then(|| format!("frink says supports_thinking {frink}, llama.cpp {llama}"))
 }
 
+/// Where the effort levels frink probed are not llama.cpp's
+/// `reasoning_effort_levels`, the list `/v1/models` advertises gears
+/// from.
+fn levels_disagreement(dir: &Path, name: &str, source: &str, spec: &Spec) -> Option<String> {
+    let llama = std::fs::read_to_string(dir.join(name).join("reasoning_effort_levels")).ok()?;
+    let llama: Vec<String> = serde_json::from_str(&llama).expect("a JSON array of levels");
+    let frink = frink_levels(source, spec);
+    (frink != llama).then(|| format!("frink probes {frink:?}, llama.cpp {llama:?}"))
+}
+
+fn frink_levels(source: &str, spec: &Spec) -> Vec<String> {
+    PromptTemplate::as_served(source, &spec.bos_token, &spec.eos_token, Default::default())
+        .efforts()
+        .levels
+        .iter()
+        .map(|e| e.as_str().to_string())
+        .collect()
+}
+
 /// libllama's answer, as `chat_renders.py` wrote it.
 fn llama_prompt(dir: &Path, template: &str, shape: &str) -> Result<String, String> {
     let rendered = dir.join(template);
@@ -176,6 +197,11 @@ fn census_of(dir: &Path) -> Census {
             census
                 .differ
                 .insert(format!("{name}/supports_thinking"), line);
+        }
+        if let Some(line) = levels_disagreement(dir, &name, &source, &spec) {
+            census
+                .differ
+                .insert(format!("{name}/reasoning_effort_levels"), line);
         }
         census.templates.insert(name);
     }
@@ -309,4 +335,174 @@ fn census() {
     );
     pin_clock(&dir);
     hold_to_libllama(&dir, true);
+}
+
+/// The templates #677 is about that print the date, so their renders
+/// cannot be checked in beside the others (`chat_renders.py` refuses
+/// them): copies of llama.cpp's `models/templates` at the pin, whose
+/// levels the census holds to libllama's.
+const DATED_EFFORT_TEMPLATES: [(&str, &str); 3] = [
+    (
+        "muse-spark",
+        include_str!("../tests/effort_templates/muse-spark.jinja"),
+    ),
+    (
+        "upstage-Solar-Open-100B",
+        include_str!("../tests/effort_templates/upstage-Solar-Open-100B.jinja"),
+    ),
+    (
+        "openai-gpt-oss-120b",
+        include_str!("../tests/effort_templates/openai-gpt-oss-120b.jinja"),
+    ),
+];
+
+fn effort_template(name: &str) -> String {
+    if let Some((_, source)) = DATED_EFFORT_TEMPLATES.iter().find(|(n, _)| *n == name) {
+        return source.to_string();
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/llama_renders")
+        .join(format!("{name}.jinja"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// What `/v1/models` advertises is exactly the levels the template
+/// renders distinctly (llama.cpp's `reasoning_effort_levels`, held to
+/// libllama by `checked_in_renders_match_libllama` and the census),
+/// plus the thinking states it has, and a default only where the bare
+/// render is one of them. Before #677 an interpolating template was
+/// capped to a fixed ladder (DeepSeek-V4 offered `xhigh` but not `max`,
+/// the one level that moves its prompt) and the default fell to the top
+/// gear when the bare render matched none (Hy3, Solar-Open).
+#[test]
+fn the_advertised_gears_are_what_the_template_renders() {
+    let spec = spec();
+    let cases: [(&str, &[&str], Option<&str>); 8] = [
+        ("deepseek-ai-DeepSeek-V4", &["off", "on", "max"], Some("on")),
+        (
+            "deepseek-ai-DeepSeek-V4-Flash-0731",
+            &["off", "on", "high", "max"],
+            Some("on"),
+        ),
+        ("muse-spark", &["minimal", "low", "medium", "high"], None),
+        ("upstage-Solar-Open-100B", &["low"], None),
+        ("tencent-Hy3", &["low", "high"], None),
+        ("Cohere2MoE", &[], None),
+        ("MiniMax-M3", &["off", "adaptive", "on"], Some("adaptive")),
+        (
+            "openai-gpt-oss-120b",
+            &["minimal", "low", "medium", "high", "xhigh", "max"],
+            Some("medium"),
+        ),
+    ];
+    for (name, supported, default) in cases {
+        let template = PromptTemplate::as_served(
+            &effort_template(name),
+            &spec.bos_token,
+            &spec.eos_token,
+            Default::default(),
+        );
+        let gears = template.think_gears(false);
+        assert_eq!(gears.supported, supported, "{name}");
+        assert_eq!(gears.default.as_deref(), default, "{name}");
+    }
+}
+
+/// The prompt a request renders on one of the templates above.
+fn effort_prompt(name: &str, flags: &[&str], body: Value) -> Result<String, String> {
+    let shape = Shape {
+        name: "effort".to_string(),
+        flags: flags.iter().map(|f| f.to_string()).collect(),
+        body,
+    };
+    frink_prompt(&effort_template(name), &spec(), &shape)
+}
+
+/// A requested effort reaches the template as sent, as llama-server
+/// passes it. `max` used to be rewritten to `xhigh` on DeepSeek-V4,
+/// which never rendered its one effort block, and `minimal` to `low`
+/// on muse-spark (strength 16 instead of 1). The checked-in shapes hold
+/// DeepSeek-V4 to libllama byte for byte; these two print the date.
+#[test]
+fn a_requested_effort_reaches_the_template_as_sent() {
+    let user = serde_json::json!([{"role": "user", "content": "hi"}]);
+    let muse = effort_prompt(
+        "muse-spark",
+        &[],
+        serde_json::json!({"messages": user, "reasoning_effort": "minimal"}),
+    )
+    .unwrap();
+    assert!(muse.contains("Reasoning strength: 1."), "{muse}");
+
+    // `frink run` hands `--reasoning-effort` to the template untouched;
+    // the server does the same, so the two render one prompt.
+    let flag = effort_prompt(
+        "openai-gpt-oss-120b",
+        &["--reasoning-effort", "minimal"],
+        serde_json::json!({"messages": user}),
+    )
+    .unwrap();
+    assert!(flag.contains("Reasoning: minimal"), "{flag}");
+
+    // A value the template does not know is its business, as upstream:
+    // gpt-oss prints it, and Hy3 raises.
+    let odd = effort_prompt(
+        "openai-gpt-oss-120b",
+        &[],
+        serde_json::json!({"messages": user, "reasoning_effort": "High"}),
+    )
+    .unwrap();
+    assert!(odd.contains("Reasoning: High"), "{odd}");
+    assert!(effort_prompt(
+        "tencent-Hy3",
+        &[],
+        serde_json::json!({"messages": user, "reasoning_effort": "medium"}),
+    )
+    .is_err());
+}
+
+/// `on` and `adaptive` are advertised as gears on MiniMax-M3, so
+/// sending either as `reasoning_effort` selects what its advertised
+/// kwargs select, rather than reaching the template as an effort it
+/// does not read.
+#[test]
+fn a_state_gear_sent_as_reasoning_effort_renders_its_kwargs() {
+    let name = "MiniMax-M3";
+    let spec = spec();
+    let gears = PromptTemplate::as_served(
+        &effort_template(name),
+        &spec.bos_token,
+        &spec.eos_token,
+        Default::default(),
+    )
+    .think_gears(false);
+    let user = serde_json::json!([{"role": "user", "content": "hi"}]);
+    for gear in ["on", "adaptive", "off"] {
+        let by_name = effort_prompt(
+            name,
+            &[],
+            serde_json::json!({"messages": user, "reasoning_effort": gear}),
+        )
+        .unwrap();
+        let by_kwargs = effort_prompt(
+            name,
+            &[],
+            serde_json::json!({"messages": user, "chat_template_kwargs": gears.kwargs_for(gear)}),
+        )
+        .unwrap();
+        assert_eq!(by_name, by_kwargs, "{gear}");
+    }
+    let on = effort_prompt(
+        name,
+        &[],
+        serde_json::json!({"messages": user, "reasoning_effort": "on"}),
+    )
+    .unwrap();
+    let adaptive = effort_prompt(
+        name,
+        &[],
+        serde_json::json!({"messages": user, "reasoning_effort": "adaptive"}),
+    )
+    .unwrap();
+    assert_ne!(on, adaptive, "the two states render alike");
 }
