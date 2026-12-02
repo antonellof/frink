@@ -246,7 +246,9 @@ a partial count is refused.
   `frink-server` alike; `-rea off` turns it off.
 - One deviation: whether a template supports thinking is decided by
   asking whether turning thinking on changes what follows the user's
-  turn, a simpler test than llama.cpp's template analysis. On every
+  turn, a simpler test than llama.cpp's template analysis. A family
+  whose llama.cpp handler says so outright is thinking-capable as there:
+  Apertus 1.5, whose switch only rewrites its system block. On every
   template llama.cpp bundles the answers agree wherever it reaches the
   prompt (`llama_renders::census` checks this in CI). A template outside
   that set can get the other default.
@@ -257,8 +259,10 @@ a partial count is refused.
   (`frink_models::chat_template::reshape`): a system turn the template
   does not show folds into the next message; a replayed call's
   `arguments` stay a JSON string unless the template reads them as an
-  object; Ministral 3, Devstral, K2 Horizon, Gemma 4's older template
-  and TranslateGemma get their llama.cpp handler's shape. frink learns
+  object; Apertus 1.5, Ministral 3, Devstral, K2 Horizon, Gemma 4's
+  older template and TranslateGemma get their llama.cpp handler's shape
+  (Apertus 1.5's assistant turns become `thoughts` / `response` /
+  `tool_calls` blocks, so kept reasoning is rendered). frink learns
   both properties at load by checking what a render prints, where
   llama.cpp checks what it reads.
 - One deviation: a string plus an undefined value, or plus `none`, is
