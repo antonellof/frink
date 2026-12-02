@@ -130,28 +130,14 @@ impl RequestTail<'_> {
         if let Some(cached) = cached_tokens {
             usage = usage.with_cached_tokens(cached);
         }
-        // How much of the answer was thinking. `None` when this checkpoint
-        // has no reasoning format, which leaves `completion_tokens_details`
-        // ABSENT -- a zero there reads as "this model did not think" rather
-        // than "nobody counted", and `/v1/responses` shipped exactly that
-        // confusion (#120).
-        //
-        // Where the block stands is read off the template's generation
-        // prompt, not guessed from the family and not off the whole
-        // prompt: a template asked to think opens it itself, and then the
-        // first generated token is already reasoning with no marker to
-        // find, while a `<think>` a user wrote opens nothing.
-        if let Some(reasoning) = crate::reasoning_tokens::count(
+        // How much of the answer was thinking (`reasoning_tokens::priced`).
+        usage = crate::reasoning_tokens::priced(
+            usage,
             params.reasoning,
-            params
-                .reasoning
-                .map(|f| f.prompt_block(generation_prompt))
-                .unwrap_or(crate::policy::parser::PromptBlock::Absent),
+            generation_prompt,
             &generated_ids,
             |ids| tokenizer.decode(ids),
-        ) {
-            usage = usage.with_reasoning_tokens(reasoning);
-        }
+        );
         // A paged request's reuse is the radix tree's, not the contiguous
         // prefix cache's, so it is counted here instead. Reported through
         // the same field because it means the same thing to a caller:

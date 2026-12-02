@@ -29,8 +29,10 @@ import {
   type Usage,
 } from "@/lib/api";
 import { fmtInt, fmtMs, fmtNum, isNum } from "@/lib/format";
+import { historyToWire } from "@/lib/history-wire";
 import { samplingToWire } from "@/lib/sampling-wire";
 import { THOUGHT_KEY, type Thought } from "@/lib/thought";
+import type { ThinkWire } from "@/lib/think-gears";
 import { useLatest } from "@/lib/use-latest";
 
 /** Not re-exported by the react package under its own name. */
@@ -186,20 +188,14 @@ export function statLine(
 
 /** Flattens assistant-ui's parts back into the wire format. */
 function toWire(messages: readonly ThreadMessage[]): ChatMessage[] {
-  const wire: ChatMessage[] = [];
-  for (const message of messages) {
-    if (message.role !== "user" && message.role !== "assistant") continue;
-    // A message that failed carries no answer worth replaying.
-    if (message.status?.type === "incomplete" && message.status.reason === "error")
-      continue;
-    // History carries the answer only. A turn that was cut off inside
-    // its thought has no answer and is not replayed; `Continue` on that
-    // turn is the path that sends the thought back.
-    const { text } = partsText(message.content);
-    if (!text) continue;
-    wire.push({ role: message.role, content: text });
-  }
-  return wire;
+  return historyToWire(
+    messages.map((message) => ({
+      role: message.role,
+      text: partsText(message.content).text,
+      failed:
+        message.status?.type === "incomplete" && message.status.reason === "error",
+    })),
+  );
 }
 
 /** A callback stream turned into something `for await` can drain. */
@@ -234,6 +230,12 @@ export type ChatDeps = {
   /** The model id `/v1/models` reports right now. */
   modelId: () => string | null;
   sampling: () => Sampling;
+  /**
+   * The think level's request fields for the model serving right now:
+   * empty unless the user picked a gear other than the server's
+   * default (`lib/think-gears.ts`).
+   */
+  think: () => ThinkWire;
   /** `ms` when the stream has gone quiet, `null` when it came back. */
   onStall: (ms: number | null) => void;
   /**
@@ -290,6 +292,7 @@ function makeAdapter(deps: ChatDeps): ChatModelAdapter {
           model: deps.modelId() || "frink",
           messages: wire,
           ...samplingToWire(sampling),
+          ...deps.think(),
           ...(resume ? { continue_final_message: true } : {}),
         },
         {
@@ -477,6 +480,7 @@ export function useFrinkRuntime(deps: ChatDeps) {
     makeAdapter({
       modelId: () => ref.current.modelId(),
       sampling: () => ref.current.sampling(),
+      think: () => ref.current.think(),
       onStall: (ms) => ref.current.onStall(ms),
       onTransport: (transport) => ref.current.onTransport(transport),
     }),

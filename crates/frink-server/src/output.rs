@@ -100,7 +100,7 @@ pub(crate) struct OutputPosture {
 impl OutputPosture {
     /// The posture for a name alone: what the live routes did before the
     /// template's evidence joined the decision. Tests that pin a family
-    /// by name use it; every route goes through [`Self::resolve_with`].
+    /// by name use it; every route goes through `ChatCompletionRequest::posture_for`.
     #[cfg(test)]
     pub(crate) fn resolve(model_name: &str, generation_prompt: &str) -> Self {
         Self::resolve_with(
@@ -111,9 +111,10 @@ impl OutputPosture {
     }
 
     /// The posture with the reasoning format decided elsewhere and the
-    /// tool-call format taken from the NAME. Tests and the
-    /// no-template paths; the serving path uses
-    /// [`Self::resolve_full`].
+    /// tool-call format taken from the NAME. Tests only: every route
+    /// resolves through `ChatCompletionRequest::posture_for`, which
+    /// reads the template, because a served name comes from `--alias`.
+    #[cfg(test)]
     pub(crate) fn resolve_with(
         reasoning: Option<ReasoningFormat>,
         model_name: &str,

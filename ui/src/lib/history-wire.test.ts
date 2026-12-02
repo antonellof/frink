@@ -1,0 +1,37 @@
+// Which turns the Studio replays to the server.
+//
+// What is worth pinning: an assistant turn cut off inside its thought
+// still goes back (empty), so the history keeps alternating, and its
+// thought does not; a failed turn does not go back at all.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { historyToWire } from "./history-wire.ts";
+
+test("a turn cut off mid-thought is replayed empty, keeping alternation", () => {
+  const wire = historyToWire([
+    { role: "user", text: "first", failed: false },
+    { role: "assistant", text: "", failed: false },
+    { role: "user", text: "second", failed: false },
+  ]);
+  assert.deepEqual(wire, [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "" },
+    { role: "user", content: "second" },
+  ]);
+});
+
+test("a failed turn and a non-chat role are not replayed", () => {
+  const wire = historyToWire([
+    { role: "user", text: "q", failed: false },
+    { role: "assistant", text: "partial", failed: true },
+    { role: "system", text: "s", failed: false },
+    { role: "user", text: "", failed: false },
+    { role: "assistant", text: "a", failed: false },
+  ]);
+  assert.deepEqual(wire, [
+    { role: "user", content: "q" },
+    { role: "assistant", content: "a" },
+  ]);
+});

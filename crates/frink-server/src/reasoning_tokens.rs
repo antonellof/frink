@@ -41,7 +41,40 @@
 //! and the alternative is to charge the answer for a token it did not
 //! begin.
 
+use frink_api::usage::Usage;
+
 use crate::policy::parser::reasoning::{PromptBlock, ReasoningFormat, ReasoningParser};
+
+/// `usage` with `completion_tokens_details.reasoning_tokens` filled in.
+///
+/// The one place every decode path prices its thinking: the private
+/// loop (`request_tail`), the continuous batcher and the dedicated
+/// engines (Kimi, MLA, GLM-5.2) all call this, so `docs/API.md`'s "present
+/// whenever the reasoning split ran" holds on each by construction
+/// rather than by three call sites remembering to.
+///
+/// Where the block stands is read off the template's generation prompt
+/// (`Prompt::generation_prompt`), not guessed from the family and not
+/// off the whole prompt: a template asked to think opens it itself, and
+/// then the first generated token is already reasoning with no marker to
+/// find, while a `<think>` a user wrote opens nothing. Left untouched (the field ABSENT) when this
+/// checkpoint has no reasoning format, since a zero there reads as "this
+/// model did not think" rather than "nobody counted" (#120).
+pub(crate) fn priced(
+    usage: Usage,
+    format: Option<ReasoningFormat>,
+    generation_prompt: &str,
+    ids: &[usize],
+    decode: impl FnMut(&[usize]) -> String,
+) -> Usage {
+    let block = format
+        .map(|f| f.prompt_block(generation_prompt))
+        .unwrap_or(PromptBlock::Absent);
+    match count(format, block, ids, decode) {
+        Some(reasoning) => usage.with_reasoning_tokens(reasoning),
+        None => usage,
+    }
+}
 
 /// Counts the tokens spent reasoning, replaying `ids` through the split.
 ///

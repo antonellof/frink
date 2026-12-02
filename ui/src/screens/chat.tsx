@@ -3,6 +3,7 @@ import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import * as Popover from "@radix-ui/react-popover";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 import {
+  Brain,
   Check,
   ChevronDown,
   History,
@@ -39,6 +40,13 @@ import {
 } from "@/screens/chat/persistence";
 import { conversationLabel } from "@/lib/conversations";
 import { parseReasoningBudget } from "@/lib/sampling-wire";
+import {
+  effectiveGear,
+  parseThinkGears,
+  rememberGear,
+  thinkToWire,
+  type ThinkGears,
+} from "@/lib/think-gears";
 import { describeAway, RESUME_WINDOW_MS } from "@/lib/entry-state";
 import { useTabActivity } from "@/lib/use-tab-activity";
 
@@ -72,9 +80,42 @@ function saveSampling(value: Sampling) {
   }
 }
 
+/**
+ * The think level picked per model id, `{ [model]: gear }`. Only a
+ * gear other than the server's default is stored (`rememberGear`), so
+ * a model nobody touched follows whatever its server defaults to.
+ * Per model rather than one global value, because gears are per
+ * checkpoint: Qwen3's `off`/`on` is not a graded family's
+ * `low`/`medium`/`high`.
+ */
+const THINK_KEY = "frink.studio.think.v1";
+
+function loadThink(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(THINK_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter(([, v]) => typeof v === "string"),
+    ) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function saveThink(value: Record<string, string>) {
+  try {
+    localStorage.setItem(THINK_KEY, JSON.stringify(value));
+  } catch {
+    /* quota or private browsing: the in-memory choice still applies */
+  }
+}
+
 type Loaded = {
   modelId: string | null;
   synthetic: boolean;
+  /** The served model's thinking gears; `null` for a non-reasoning one. */
+  gears: ThinkGears | null;
   error: string | null;
 };
 
@@ -93,6 +134,7 @@ function useServingModel(healthModelId: string | null): [Loaded, () => void] {
   const [state, setState] = useState<Loaded>({
     modelId: null,
     synthetic: false,
+    gears: null,
     error: null,
   });
   const [nonce, setNonce] = useState(0);
@@ -108,12 +150,18 @@ function useServingModel(healthModelId: string | null): [Loaded, () => void] {
         setState({
           modelId: first?.id ?? null,
           synthetic: !!first?.frink_synthetic_weights,
+          gears: parseThinkGears(first),
           error: null,
         });
       })
       .catch((error: Error) => {
         if (cancelled) return;
-        setState({ modelId: null, synthetic: false, error: error.message });
+        setState({
+          modelId: null,
+          synthetic: false,
+          gears: null,
+          error: error.message,
+        });
       });
     return () => {
       cancelled = true;
@@ -350,6 +398,54 @@ function ModelSwitcher({
   );
 }
 
+/**
+ * The think level, one segment per gear the served model advertises,
+ * least thinking first. Not drawn at all for a model with no gears: a
+ * control that does nothing is worse than none. The server's default
+ * gear is marked, and picking it sends nothing (`thinkToWire`).
+ */
+function ThinkControl({
+  gears,
+  value,
+  onChange,
+}: {
+  gears: ThinkGears;
+  value: string | null;
+  onChange: (gear: string) => void;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Think level"
+      title="How much the model thinks before it answers. The options are the ones this checkpoint's chat template has."
+      className="inline-flex h-7 items-center rounded-md border border-line bg-raised p-0.5"
+    >
+      <Brain className="mx-1 size-3.5 shrink-0 text-faint" aria-hidden />
+      {gears.supported.map((gear) => {
+        const active = gear === value;
+        return (
+          <button
+            key={gear}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => onChange(gear)}
+            title={gear === gears.defaultGear ? `${gear} (server default)` : gear}
+            className={cn(
+              "h-full rounded px-2 text-2xs font-medium transition-colors",
+              active
+                ? "bg-inset text-fg"
+                : "text-muted hover:bg-inset/60 hover:text-fg",
+            )}
+          >
+            {gear}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function SamplingPanel({
   value,
   onChange,
@@ -460,6 +556,8 @@ function SamplingPanel({
 function ChatInner({
   sampling,
   setSampling,
+  gear,
+  setGear,
   serving,
   refreshServing,
   stall,
@@ -468,6 +566,8 @@ function ChatInner({
 }: {
   sampling: Sampling;
   setSampling: (next: Sampling) => void;
+  gear: string | null;
+  setGear: (gear: string) => void;
   serving: Loaded;
   refreshServing: () => void;
   stall: string | null;
@@ -506,6 +606,9 @@ function ChatInner({
           onSwitched={refreshServing}
           onLoadingChange={setLoadingModel}
         />
+        {serving.gears ? (
+          <ThinkControl gears={serving.gears} value={gear} onChange={setGear} />
+        ) : null}
         <SamplingPanel value={sampling} onChange={setSampling} />
         <Button
           variant="ghost"
@@ -612,17 +715,38 @@ export function ChatScreen() {
   const [stall, setStall] = useState<string | null>(null);
   const [transport, setTransport] = useState<string | null>(null);
 
+  const [think, setThinkState] = useState<Record<string, string>>(loadThink);
+  const gear = effectiveGear(
+    serving.gears,
+    serving.modelId ? think[serving.modelId] : null,
+  );
+
   const samplingRef = useLatest(sampling);
   const servingRef = useLatest(serving);
+  const gearRef = useLatest(gear);
 
   const setSampling = useCallback((next: Sampling) => {
     setSamplingState(next);
     saveSampling(next);
   }, []);
 
+  const setGear = useCallback(
+    (next: string) => {
+      const { modelId, gears } = servingRef.current;
+      if (!modelId || !gears) return;
+      setThinkState((saved) => {
+        const updated = rememberGear(saved, modelId, next, gears);
+        saveThink(updated);
+        return updated;
+      });
+    },
+    [servingRef],
+  );
+
   const runtime = useFrinkRuntime({
     modelId: () => servingRef.current.modelId,
     sampling: () => samplingRef.current,
+    think: () => thinkToWire(servingRef.current.gears, gearRef.current),
     // A stream that has gone quiet is not the same as a slow model — the
     // server sends a keep-alive comment every 15 s, so silence on the
     // wire means the connection, not the decode. Said out loud rather
@@ -695,6 +819,8 @@ export function ChatScreen() {
       <ChatInner
         sampling={sampling}
         setSampling={setSampling}
+        gear={gear}
+        setGear={setGear}
         serving={serving}
         refreshServing={refreshServing}
         stall={stall}
