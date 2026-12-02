@@ -127,8 +127,8 @@ scales by name except `talkie`'s (`crate::weight_scales`).
 |---|---|---|
 | the four YaRN keys read for every architecture (`llama-model.cpp:1737-1740`), the per-graph reads gone | every YaRN file | **#699**: `loader::YARN_BETA_READERS` is the old census, marked stale in its doc |
 | `get_yarn_attn_factor` is a virtual (`llama-model.cpp:2968`); `olmo2.cpp:3-17` overrides it for legacy OLMo 3 files | `olmo2` | **#700** |
-| new generic key `{arch}.vocab_size_out` (`llama-model.cpp:1609`) | `apertus` (`apertus.cpp:22-31,168-173`) | **#701** |
-| optional `output.bias` on `gpt2` (`gpt2.cpp:25,144-145`) | `gpt2` | **#702** (an over-refusal) |
+| new generic key `{arch}.vocab_size_out` (`llama-model.cpp:1609`) | `apertus` (`apertus.cpp:22-31,168-173`) | **Fixed (#701)**: `required_tensors::vocab_pad` reads it for `apertus` alone and `decoder::lm_head::Logits` pads with `-FLT_MAX`; wider than the vocabulary is refused by name (`apertus_vocab_out_tiny`, `apertus_vocab_out_wide_tiny`) |
+| optional `output.bias` on `gpt2` (`gpt2.cpp:25,144-145`) | `gpt2` | **Fixed (#702)**: `models/gpt2.rs` declares it optional (`gpt2_outbias_tiny`) |
 | optional fused `attn_qkv_gate` / `ssm_beta_alpha`, written by default by `conversion/qwen.py:761-764` | `qwen35`, `qwen35moe` | **#705** (new exports are refused, never misread) |
 | weight scales generic (`llama-model.cpp:2521-2563`), applied before the bias in `build_ffn` | any file carrying scales | none: refused by name |
 | non-flash attention `kq` and three `ffn_down` accumulators moved to a BF16 precision policy | precision only | none; the five encoder goldens moved by 1.0e-3 to 1.5e-3 (section 4), inside their 5e-3 line |
@@ -189,8 +189,8 @@ gone.
 |---|---|---|
 | YaRN keys for every architecture | yes | #699 |
 | `olmo2` legacy YaRN magnitude | yes | #700 |
-| `apertus` `vocab_size_out` | yes | #701 |
-| `gpt2` `output.bias` | yes (over-refusal) | #702 |
+| `apertus` `vocab_size_out` | yes | fixed (#701) |
+| `gpt2` `output.bias` | yes (over-refusal) | fixed (#702) |
 | letter classes in the regex split | `cohere2moe` | fixed (#703) |
 | metaspace prepend scheme | SPM `llama` files carrying `first` | fixed (#704); BPE `always` refused by name |
 | `qwen35` fused tensors | yes (over-refusal) | #705 |
@@ -235,7 +235,7 @@ gone.
 | `proj_bias` | `ATTN_OUT, "bias"` / `FFN_UP, "bias"` | 36 -> 38 / 6 -> 6 | lost: `dflash` |
 | LayerNorm users, ReLU, exact GELU | `LLM_NORM,` / `LLM_FFN_RELU[^_]` / `LLM_FFN_GELU_ERF` | 34 -> 38 / 4 -> 4 / 1 -> 2 | none |
 | rope factor tensors created | `ROPE_FREQS\|ROPE_FACTORS_(LONG\|SHORT)` | 29 -> 30 | none (`mistral-large4`) |
-| head narrower than the vocabulary | `n_vocab_out` | 1 -> 3 | gained: `apertus` (#701) |
+| head narrower than the vocabulary | `n_vocab_out` | 1 -> 3 | gained: `apertus` (fixed, #701) |
 | `router_input`, `xielu`, residual scale, output bias, chunked SWA, `moe_interleave` | as in the module docs | unchanged | none |
 
 Module docs that state a count "at `604cc430`" are measurements at that
@@ -288,6 +288,6 @@ portable at `ee467158`:
    files without a refusal in front of it.
 3. **#705** (Qwen3.5 fused tensors): new Qwen3.5 exports are refused
    until it lands.
-4. **#700, #701** (one architecture each),
-   **#698** (one template), **#702** (an over-refusal).
+4. **#700** (one architecture), **#698** (one template). #701 and
+   #702 are fixed.
 5. **`minicpm5_moe`**, the one ONE MATCH ARM row.
