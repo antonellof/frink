@@ -155,6 +155,26 @@ full-attention layers only, so a file with no full-attention layer
 creates none; no such checkpoint exists, and Frink would apply the
 factors on none of its layers.
 
+## YaRN keys
+
+llama.cpp's loader reads four YaRN keys for every architecture
+(`rope.scaling.yarn_ext_factor`, `yarn_attn_factor`, `yarn_beta_fast`,
+`yarn_beta_slow`), and so does Frink (#699). Only that `yarn_` spelling
+of the betas is a key; an unprefixed `rope.scaling.beta_fast` is
+ignored, as llama.cpp ignores it. `yarn_ext_factor` scales how much of
+each band's extrapolated angle is mixed back in (1 under YaRN when
+absent, so a value of 0 is plain linear interpolation).
+`yarn_attn_factor` matters only where that factor is 0, and there it
+replaces YaRN's magnitude term. A non-zero `yarn_ext_factor` on a
+`linear` or `longrope` file with a factor is refused by name, and the
+MLA engine refuses a `yarn_ext_factor` of 0 under YaRN and a
+`yarn_attn_factor` it would have to apply.
+
+`olmo2` follows llama.cpp's legacy OLMo 3 rule (#700): under YaRN, a
+`rope.scaling.attn_factor` other than 1 is the whole magnitude, with no
+YaRN term on top. The `qwen3_yarn_*` and `olmo2_yarn_*` fixtures hold
+each case to libllama (`tests/yarn_keys_graphs.rs`).
+
 ## How each graph creates its LM head
 
 llama.cpp's tensor loader creates `output.weight` in one of four ways,

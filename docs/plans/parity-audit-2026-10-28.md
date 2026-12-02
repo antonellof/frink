@@ -190,6 +190,12 @@ checkpoint it emits as `llama` or as `deepseek2`, and neither graph reads them.
 YaRN goes through the same reader (`mla_yarn.rs`), so `deepseek2` /
 `mistral4` keep the seeded pair too, as `deepseek2.cpp` does.
 
+**Reversed at `ee467158` (#699).** The generic loader there reads all
+four YaRN keys for every architecture (`llama-model.cpp:1737-1740`) and
+the per-graph reads are gone, so `YARN_BETA_READERS` was removed and
+`loader::rope_scaling` reads the betas (and `yarn_ext_factor`,
+`yarn_attn_factor`) everywhere. See `docs/MODELS.md#yarn-keys`.
+
 ### 2.6 Behaviour that changed and needs nothing here
 
 - **`nemotron` non-standard GQA** (#23343, `nemotron.cpp:27-33`): `wq`

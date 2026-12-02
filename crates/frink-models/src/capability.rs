@@ -1827,8 +1827,7 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
          `:283-291` gate the attention output by a BASE-2 softplus (`softplus(x ln 2) / \
          ln 2`), a third `GateAct`; and `:26-34,137-190` route each token's V projection to \
          `value_expert_used_count` of `value_expert_count` experts (MoVA), an attention \
-         block frink does not have. It is also the fourth reader of \
-         `rope.scaling.yarn_beta_fast` (`:4-5`)",
+         block frink does not have.",
     ),
     // --- Landed upstream AFTER the 2026-08-04 pin (see the NORM group).
     // `maple` was HERE for one PR, ONE MATCH ARM on the per-layer RoPE

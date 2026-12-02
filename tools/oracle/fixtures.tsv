@@ -231,6 +231,8 @@ nemotron_tiny                            match                        make_nemot
 neo_bert_tiny                            refused                      make_neo_bert_fixture.py OUT
 nomic_bert_tiny                          refused                      make_nomic_bert_fixture.py OUT
 olmo2_tiny                               match                        make_olmo2_fixture.py OUT
+olmo2_yarn_legacy_tiny                   match                        make_olmo2_fixture.py OUT --yarn-legacy  # olmo2.cpp:3-17 at ee467158; mismatches at the 604cc430 pin (#700, needs #706)
+olmo2_yarn_tiny                          match                        make_olmo2_fixture.py OUT --yarn
 olmo_clamped_tiny                        match                        make_olmo_fixture.py OUT --clamp
 olmo_tiny                                match                        make_olmo_fixture.py OUT
 openelm_tiny                             match                        make_openelm_fixture.py OUT
@@ -255,6 +257,10 @@ qwen35_array_tiny                        match                        make_qwen3
 qwen35_output_tiny                       match                        make_qwen35_fixture.py OUT --output
 qwen35_tiny                              match                        make_qwen35_fixture.py OUT
 qwen35moe_tiny                           match                        make_qwen35_fixture.py OUT --moe
+qwen3_yarn_betas_tiny                    match                        make_qwen3_yarn_fixture.py OUT --yarn-betas  # llama-model.cpp:1739-1740 at ee467158; mismatches at the 604cc430 pin (#699, needs #706)
+qwen3_yarn_ext0_tiny                     match                        make_qwen3_yarn_fixture.py OUT --yarn-ext0  # llama-model.cpp:1737-1738 at ee467158; mismatches at the 604cc430 pin (#699, needs #706)
+qwen3_yarn_ext_tiny                      match                        make_qwen3_yarn_fixture.py OUT --yarn-ext  # llama-model.cpp:1737 at ee467158; mismatches at the 604cc430 pin (#699, needs #706)
+qwen3_yarn_tiny                          match                        make_qwen3_yarn_fixture.py OUT --yarn
 qwen3moe_tiny                            match                        make_qwen3moe_fixture.py OUT
 qwen3next_tiny                           match                        make_qwen35_fixture.py OUT --next
 qwen_nobias_tiny                         both-fail                    make_qwen_fixture.py OUT --no-qkv-bias  # refusal evidence: qwen.cpp:28 creates attn_qkv.bias REQUIRED (#447)
