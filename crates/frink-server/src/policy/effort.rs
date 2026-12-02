@@ -1,36 +1,35 @@
-//! Reasoning-effort dialect handling.
+//! Reasoning-effort levels and thinking states, learned from the
+//! checkpoint's own template.
 //!
-//! Each checkpoint's chat template accepts only its own effort
-//! vocabulary and hard-fails on the rest, while clients speak whatever
-//! dialect their provider taught them. Named levels project onto the
-//! numeric scale the OpenAI-compatible servers share, and
-//! out-of-vocabulary values
-//! quantize to the nearest supported gear instead of failing the
-//! request.
+//! A request's `reasoning_effort` reaches the template as the client
+//! sent it, as llama-server passes it
+//! (`tools/server/server-common.cpp`, `oaicompat_chat_params_parse`):
+//! nothing here rewrites a value. What this module decides is what to
+//! ADVERTISE on `/v1/models`, so a client picks a gear the template
+//! really renders instead of guessing one.
 //!
-//! The vocabulary is *probed* from the checkpoint's own template, never
-//! read from a static table keyed by model family: a family registry
-//! cannot be keyed correctly, because two checkpoints that resolve to
-//! the same parser can differ on whether they grade effort at all.
-//! `probe_effort_profile` renders a handful of probe conversations
-//! through the template and learns the answer from what moved and what
-//! raised.
+//! The effort levels are llama.cpp's (`common/jinja/caps.cpp`, the
+//! `reasoning_effort_levels` capability): each candidate is rendered
+//! and kept only when its prompt differs from the prompt of a level the
+//! template does not know, because a level that renders the same as an
+//! unknown one is not honoured. Levels that share a prompt are aliases
+//! and the highest one is kept. A template that interpolates any string
+//! and one that validates its vocabulary need no separate rule: both
+//! answer the same question.
 //!
-//! Ported 1:1 from FreeToken's `python/freetoken/tokenizer/effort.py`
-//! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
+//! The thinking toggle (`off` / `on` / `adaptive`) is probed the same
+//! way, by rendering the broadcast kwargs and comparing. That half, and
+//! the gear list built from both, is ported from FreeToken's
+//! `python/freetoken/tokenizer/effort.py` (Apache-2.0); see
+//! `docs/THIRD_PARTY_NOTICES.md`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-/// One gear on the shared effort scale.
-///
-/// The numeric positions must match the table the other
-/// OpenAI-compatible servers use, so the ecosystem agrees on what
-/// "medium" means relative to "xhigh".
+/// One effort level a template may render distinctly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Effort {
-    None,
     Minimal,
     Low,
     Medium,
@@ -39,11 +38,8 @@ pub enum Effort {
     Max,
 }
 
-/// Every gear, in scale order. `Max` and `XHigh` deliberately share a
-/// position (0.99); see [`quantize_effort`] for why that is not a
-/// problem.
-pub const KNOWN_REASONING_EFFORTS: [Effort; 7] = [
-    Effort::None,
+/// The levels llama.cpp tries, lowest first (`common/jinja/caps.cpp`).
+pub const EFFORT_CANDIDATES: [Effort; 6] = [
     Effort::Minimal,
     Effort::Low,
     Effort::Medium,
@@ -52,38 +48,14 @@ pub const KNOWN_REASONING_EFFORTS: [Effort; 7] = [
     Effort::Max,
 ];
 
-/// OpenAI's effort triple -- the common-denominator vocabulary every
-/// dialect understands.
-pub const OPENAI_EFFORT_TRIPLE: [Effort; 3] = [Effort::Low, Effort::Medium, Effort::High];
-
-/// The graded ladder served to a template that grades effort *without*
-/// validating it. Such a template interpolates any string, so its
-/// probed `supported` set is the whole scale -- but the checkpoint's
-/// trained levels are the ladder names, and never-advertised dialects
-/// (`minimal` / `none` / `max`) must quantize onto them instead of
-/// reaching the model verbatim.
-pub const GRADED_EFFORT_LADDER: [Effort; 4] =
-    [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
+/// The level llama.cpp renders to see what a template does with a
+/// value it does not know.
+const UNKNOWN_EFFORT: &str = "REASONING_EFFORT_UNKNOWN";
 
 impl Effort {
-    /// Position on the shared numeric scale.
-    pub fn scale(self) -> f32 {
-        match self {
-            Effort::None => 0.0,
-            Effort::Minimal => 0.1,
-            Effort::Low => 0.2,
-            Effort::Medium => 0.7,
-            Effort::High => 0.9,
-            Effort::XHigh => 0.99,
-            Effort::Max => 0.99,
-        }
-    }
-
-    /// The wire spelling, as a client sends it and as a template reads
-    /// it.
+    /// The spelling a client sends and a template reads.
     pub fn as_str(self) -> &'static str {
         match self {
-            Effort::None => "none",
             Effort::Minimal => "minimal",
             Effort::Low => "low",
             Effort::Medium => "medium",
@@ -92,50 +64,66 @@ impl Effort {
             Effort::Max => "max",
         }
     }
-
-    /// Parse a client's spelling. An unknown string is not an error
-    /// here -- it is a value with no position on the scale, which
-    /// [`quantize_effort`] resolves to "send nothing".
-    pub fn parse(value: &str) -> Option<Effort> {
-        KNOWN_REASONING_EFFORTS
-            .iter()
-            .copied()
-            .find(|e| e.as_str() == value)
-    }
 }
 
-/// What one checkpoint's template accepts, learned by probing it.
+/// The effort levels one checkpoint's template renders distinctly.
 ///
-/// `default` is the supported gear whose rendering is byte-identical to
-/// passing no effort at all. `consumes_effort == false` means no probe
-/// round ever changed the template's output or raised -- the template
-/// ignores the knob, so requests should not carry it. `validates ==
-/// true` means the probe observed a rejection: only then is `supported`
-/// a real vocabulary rather than "this template interpolates anything".
-/// `strength_dialect == true` means the template reads the
-/// `reasoning_strength` spelling (a family whose documented ladder tops
-/// out at `xhigh`) rather than only `reasoning_effort`.
+/// `levels` is llama.cpp's `reasoning_effort_levels`, lowest first.
+/// `default` is the level whose prompt is the one the template renders
+/// when no effort is sent, if any level's is: a template whose own
+/// default is a value outside the candidates (Hy3's `no_think`), or the
+/// same as an unknown value (Solar-Open's `high`), has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffortProfile {
-    pub supported: BTreeSet<Effort>,
+    pub levels: Vec<Effort>,
     pub default: Option<Effort>,
-    pub consumes_effort: bool,
-    pub validates: bool,
-    pub strength_dialect: bool,
 }
 
 impl EffortProfile {
-    /// The profile of a template that ignores effort entirely: nothing
-    /// is supported and nothing should be sent.
+    /// A template that renders no level distinctly.
+    #[cfg(test)]
     pub fn inert() -> Self {
         EffortProfile {
-            supported: BTreeSet::new(),
+            levels: Vec::new(),
             default: None,
-            consumes_effort: false,
-            validates: false,
-            strength_dialect: false,
         }
     }
+}
+
+/// Learn which effort levels a template renders distinctly.
+///
+/// `render(Some(level))` renders llama.cpp's probe (one user turn,
+/// thinking on, the level as `reasoning_effort`) and `render(None)` the
+/// same turn with no effort; an error means the template raised. The
+/// rule is `common/jinja/caps.cpp`'s: a level that raises, or renders
+/// what an unknown level renders, is not honoured, and of levels that
+/// render alike the highest is kept.
+pub fn probe_effort_profile<E>(
+    mut render: impl FnMut(Option<&str>) -> Result<String, E>,
+) -> EffortProfile {
+    let unknown = render(Some(UNKNOWN_EFFORT)).ok();
+    let mut levels: Vec<Effort> = Vec::new();
+    let mut renders: Vec<String> = Vec::new();
+    for level in EFFORT_CANDIDATES {
+        let Ok(rendered) = render(Some(level.as_str())) else {
+            continue;
+        };
+        if unknown.as_ref() == Some(&rendered) {
+            continue;
+        }
+        match renders.iter().position(|r| *r == rendered) {
+            Some(alias) => levels[alias] = level,
+            None => {
+                renders.push(rendered);
+                levels.push(level);
+            }
+        }
+    }
+    let default = render(None)
+        .ok()
+        .and_then(|bare| renders.iter().position(|r| *r == bare))
+        .map(|i| levels[i]);
+    EffortProfile { levels, default }
 }
 
 /// A checkpoint's thinking controls, learned by probing its template.
@@ -184,209 +172,29 @@ pub fn thinking_adaptive_kwargs() -> Map<String, Value> {
     m
 }
 
-/// The vocabulary a checkpoint is actually served (and advertised)
-/// with.
+/// The kwargs that put a template in the thinking state `name` names
+/// (`off`, `on`, `adaptive`, any case), when the probe found that state
+/// distinct on this template. `None` for anything else, including a
+/// state the template does not have: such a name is an effort value
+/// like any other and reaches the template as sent.
 ///
-/// A *narrowed* `supported` set is authoritative -- narrowing only ever
-/// comes from observed rejections. A grader that accepted the whole
-/// scale validated nothing, so pass-through would interpolate
-/// off-vocabulary values (`minimal`, `max`) into the prompt verbatim;
-/// it is capped to its dialect's ladder instead. The strength dialect's
-/// documented levels top out at `xhigh`; a plain effort grader keeps the
-/// OpenAI triple, the only vocabulary such a template is known to
-/// understand.
-pub fn effective_efforts(profile: &EffortProfile) -> BTreeSet<Effort> {
-    if !profile.consumes_effort {
-        return BTreeSet::new();
-    }
-    let all: BTreeSet<Effort> = KNOWN_REASONING_EFFORTS.iter().copied().collect();
-    if profile.validates || profile.supported != all {
-        return profile.supported.clone();
-    }
-    let ladder: &[Effort] = if profile.strength_dialect {
-        &GRADED_EFFORT_LADDER
-    } else {
-        &OPENAI_EFFORT_TRIPLE
-    };
-    let mut vocab: BTreeSet<Effort> = ladder
-        .iter()
-        .copied()
-        .filter(|e| profile.supported.contains(e))
-        .collect();
-    if let Some(default) = profile.default {
-        vocab.insert(default);
-    }
-    vocab
-}
-
-/// A gear farther than this on the scale misrepresents the request;
-/// drop the value and let the template default apply. Keeps OpenAI's
-/// `medium` from escalating to an encoder's absolute-maximum `high` gear
-/// (0.2 away), while `high` still reaches `xhigh` (0.09 away).
-const MAX_QUANTIZE_DISTANCE: f32 = 0.15;
-
-/// Map a client's effort onto `profile`; `None` means "send nothing".
-///
-/// In-vocabulary values pass through untouched. Other named levels land
-/// on the nearest supported gear within [`MAX_QUANTIZE_DISTANCE`] --
-/// except `max`, which is reachable only by its own name: an extreme
-/// opt-in gear must never be entered by rounding. Everything else drops
-/// to the template default. With `max` excluded the remaining scale
-/// positions are unique, so quantization is deterministic across
-/// processes.
-pub fn quantize_effort(value: &str, profile: &EffortProfile) -> Option<Effort> {
-    let supported = effective_efforts(profile);
-    if supported.is_empty() {
-        return None;
-    }
-    let asked = Effort::parse(value)?;
-    if supported.contains(&asked) {
-        return Some(asked);
-    }
-    let position = asked.scale();
-    let mut ranked: Vec<Effort> = supported
-        .iter()
-        .copied()
-        .filter(|e| *e != Effort::Max)
-        .collect();
-    // Nearest gear wins; a tie goes to the higher one, matching the
-    // `(distance, -scale)` sort key upstream.
-    ranked.sort_by(|a, b| {
-        let da = (a.scale() - position).abs();
-        let db = (b.scale() - position).abs();
-        da.total_cmp(&db)
-            .then_with(|| b.scale().total_cmp(&a.scale()))
-    });
-    match ranked.first() {
-        Some(best) if (best.scale() - position).abs() <= MAX_QUANTIZE_DISTANCE => Some(*best),
+/// The ONE place a state name becomes kwargs: [`derive_think_gears`]
+/// advertises these, and a request's `reasoning_effort` naming one of
+/// them selects the same, so a gear in `supported_reasoning_efforts`
+/// means one thing whichever way a client asks for it.
+pub fn thinking_state_kwargs(profile: &ThinkingProfile, name: &str) -> Option<Map<String, Value>> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "off" if profile.toggleable => Some(thinking_off_kwargs()),
+        "on" if profile.toggleable => Some(thinking_on_kwargs()),
+        "adaptive" if profile.has_adaptive => Some(thinking_adaptive_kwargs()),
         _ => None,
     }
 }
 
-/// One tool flips tool-conditional paths: an encoder may grade effort
-/// only in thinking mode, which tools force.
-fn probe_tools() -> Vec<Value> {
-    vec![json!({
-        "type": "function",
-        "function": {
-            "name": "noop",
-            "description": "No-op probe tool.",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    })]
-}
-
-/// One probe: the `chat_template_kwargs` to render with, and the tools
-/// to offer alongside them.
-type ProbeRound<'a> = (Map<String, Value>, Option<&'a [Value]>);
-
-/// Learn a checkpoint's effort vocabulary by rendering probes through
-/// it.
-///
-/// `render(chat_template_kwargs, tools)` returns a comparable rendering
-/// and errors on rejection. A round whose no-effort baseline errors is
-/// skipped: the template rejected the probe *conversation shape*, not
-/// the effort.
-pub fn probe_effort_profile<E>(
-    mut render: impl FnMut(&Map<String, Value>, Option<&[Value]>) -> Result<String, E>,
-) -> EffortProfile {
-    let tools = probe_tools();
-    // Templates read effort unconditionally, under tool-forced
-    // thinking, or only under an explicit thinking opt-in -- one round
-    // per shape.
-    let rounds: [ProbeRound; 3] = [
-        (Map::new(), None),
-        (Map::new(), Some(tools.as_slice())),
-        (
-            {
-                let mut m = Map::new();
-                m.insert("enable_thinking".into(), json!(true));
-                m
-            },
-            None,
-        ),
-    ];
-
-    let mut rejected: BTreeSet<Effort> = BTreeSet::new();
-    let mut diverged: BTreeSet<Effort> = BTreeSet::new();
-    let mut matches_baseline: Vec<(Effort, bool)> =
-        KNOWN_REASONING_EFFORTS.iter().map(|e| (*e, true)).collect();
-    let mut ran_rounds = 0usize;
-
-    for (base_kwargs, round_tools) in rounds.iter() {
-        let baseline = match render(base_kwargs, *round_tools) {
-            Ok(text) => text,
-            // The template rejects this probe shape, not the effort.
-            Err(_) => continue,
-        };
-        ran_rounds += 1;
-        for effort in KNOWN_REASONING_EFFORTS {
-            let mut kwargs = base_kwargs.clone();
-            kwargs.insert("reasoning_effort".into(), json!(effort.as_str()));
-            match render(&kwargs, *round_tools) {
-                // Any error means "not accepted".
-                Err(_) => {
-                    rejected.insert(effort);
-                    set_match(&mut matches_baseline, effort, false);
-                }
-                Ok(rendering) => {
-                    if rendering != baseline {
-                        diverged.insert(effort);
-                        set_match(&mut matches_baseline, effort, false);
-                    }
-                }
-            }
-        }
-    }
-
-    if ran_rounds == 0 {
-        // Nothing learnable: sending no effort is the only safe
-        // rendering.
-        return EffortProfile::inert();
-    }
-
-    // Which spelling does the template read? A render that moves on the
-    // `reasoning_strength` kwarg alone marks the graded-strength
-    // dialect, whose ladder differs.
-    let strength_dialect = match (render(&Map::new(), None), {
-        let mut m = Map::new();
-        m.insert("reasoning_strength".into(), json!("low"));
-        render(&m, None)
-    }) {
-        (Ok(baseline), Ok(moved)) => moved != baseline,
-        // A rejecting template is not this dialect.
-        _ => false,
-    };
-
-    let supported: BTreeSet<Effort> = KNOWN_REASONING_EFFORTS
-        .iter()
-        .copied()
-        .filter(|e| !rejected.contains(e))
-        .collect();
-    let consumes = !rejected.is_empty() || !diverged.is_empty();
-    let mut default = None;
-    if consumes {
-        default = supported
-            .iter()
-            .copied()
-            .filter(|e| matches(&matches_baseline, *e))
-            // The bare render can match several gears; the highest of
-            // them is the one the template actually defaults to.
-            .max_by(|a, b| a.scale().total_cmp(&b.scale()));
-    }
-    EffortProfile {
-        supported,
-        default,
-        consumes_effort: consumes,
-        validates: !rejected.is_empty(),
-        strength_dialect,
-    }
-}
-
 /// Learn a checkpoint's thinking-toggle behaviour by rendering the
-/// broadcast kwargs through its template. Same contract as
-/// [`probe_effort_profile`]; a template that rejects any toggle probe is
-/// treated as not toggleable.
+/// broadcast kwargs through its template. `render(kwargs, tools)`
+/// returns a comparable rendering and errors on rejection; a template
+/// that rejects any toggle probe is treated as not toggleable.
 pub fn probe_thinking_profile<E>(
     mut render: impl FnMut(&Map<String, Value>, Option<&[Value]>) -> Result<String, E>,
     efforts: EffortProfile,
@@ -435,55 +243,13 @@ pub fn probe_thinking_profile<E>(
     }
 }
 
-/// What `sanitize_effort` did to a request's `reasoning_effort`, so the
-/// caller can log a mapping once instead of per request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EffortMapping {
-    /// The value was already in the checkpoint's vocabulary.
-    Unchanged,
-    /// Quantized onto the nearest supported gear.
-    Mapped(Effort),
-    /// Dropped: no gear is close enough, so the template default
-    /// applies.
-    Dropped,
-}
-
-/// Quantize a request's `reasoning_effort` onto what this checkpoint
-/// accepts, in place.
-///
-/// Every render path -- the worker, request validation, token counting
-/// -- must quantize identically, or a request validates against one
-/// prompt and generates from another. Absent means absent: a request
-/// that carried no effort is returned untouched.
-pub fn sanitize_effort(
-    chat_template_kwargs: &mut Map<String, Value>,
-    profile: &EffortProfile,
-) -> EffortMapping {
-    let raw = match chat_template_kwargs.get("reasoning_effort") {
-        Some(value) => value.clone(),
-        None => return EffortMapping::Unchanged,
-    };
-    let asked = raw.as_str().unwrap_or("");
-    let mapped = quantize_effort(asked, profile);
-    match mapped {
-        Some(effort) if effort.as_str() == asked => EffortMapping::Unchanged,
-        Some(effort) => {
-            chat_template_kwargs.insert("reasoning_effort".into(), json!(effort.as_str()));
-            EffortMapping::Mapped(effort)
-        }
-        None => {
-            chat_template_kwargs.remove("reasoning_effort");
-            EffortMapping::Dropped
-        }
-    }
-}
-
 /// What a checkpoint can be *asked for*, as a client would list it.
 ///
 /// One flat vocabulary rather than two fields, because a client picking
 /// a control does not care whether "off" is a toggle and "high" is a
-/// gear -- both are things it may send, and sending either is one
-/// string in `reasoning_effort`.
+/// level. Sending any of them as `reasoning_effort` selects it: a level
+/// reaches the template as sent, and a state name is turned into its
+/// kwargs by [`thinking_state_kwargs`].
 ///
 /// `kwargs` is what makes the list usable without per-family knowledge:
 /// it says, for each gear, exactly what `chat_template_kwargs` selects
@@ -494,8 +260,8 @@ pub fn sanitize_effort(
 pub struct ThinkGears {
     /// In the order a UI would show them: least thinking first.
     pub supported: Vec<String>,
-    /// Which one the checkpoint is already in when asked for nothing.
-    /// Always a member of `supported`.
+    /// Which one the checkpoint is already in when asked for nothing,
+    /// when one of them is. Always a member of `supported`.
     pub default: Option<String>,
     /// Per gear, the `chat_template_kwargs` that select it. Keyed by the
     /// same strings as `supported`.
@@ -511,6 +277,7 @@ impl ThinkGears {
     }
 
     /// The kwargs that select `gear`, if it is on offer.
+    #[cfg(test)]
     pub fn kwargs_for(&self, gear: &str) -> Option<&Map<String, Value>> {
         self.kwargs.get(gear)
     }
@@ -520,9 +287,12 @@ impl ThinkGears {
 ///
 /// The build order is the whole content of this function, and it is
 /// least-thinking-first: `off` if the template can be turned off,
-/// `adaptive` if it has that third state, then the effort ladder
-/// ascending by scale -- or a bare `on` when there is a toggle but no
-/// ladder, since `off` needs a counterpart to be worth offering.
+/// `adaptive` if it has that third state, `on` when the template can be
+/// turned on and no level reproduces thinking at its own default
+/// effort, then the effort levels ascending. Only levels the template
+/// renders distinctly are offered (llama.cpp's rule, see
+/// [`probe_effort_profile`]), so DeepSeek-V4, whose template moves only
+/// on `max`, offers `off`, `on` and `max`.
 ///
 /// `parser_configured` covers the one case the template cannot speak
 /// for: an always-thinking family whose template has no observable knob
@@ -531,270 +301,166 @@ impl ThinkGears {
 /// there is nothing to send, and the point is only to let a client
 /// label the state rather than show a reasoning model as having none.
 ///
-/// A template with no toggle, no adaptive state, no graded effort and
+/// A template with no toggle, no adaptive state, no distinct level and
 /// no parser gets an EMPTY list. It is not a reasoning model with zero
 /// gears; it is a model that was asked and had nothing to say, and a
 /// client should see no such field rather than an empty one.
 ///
-/// The default is what the bare render already matches -- `off` or
-/// `adaptive` when the probe found the template sitting in one of them
-/// -- and otherwise the probed effort default. Failing both, `medium`
-/// if it is on offer (the ecosystem's neutral gear) and otherwise the
-/// last gear, because a ladder with no stated default is one whose top
-/// is its normal operating point.
+/// The default is the gear the bare render already matches: `off` or
+/// `adaptive` when the probe found the template sitting in one of them,
+/// then the level whose render the template's own is, then `on`. A
+/// template whose own default is none of its gears (Hy3 defaults to
+/// `no_think`, Solar-Open to a `high` it renders like an unknown value)
+/// has no default rather than an invented one.
 pub fn derive_think_gears(profile: &ThinkingProfile, parser_configured: bool) -> ThinkGears {
-    let mut supported: Vec<String> = Vec::new();
-    let mut kwargs: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-    let mut offer = |gear: &str, k: Map<String, Value>, list: &mut Vec<String>| {
-        list.push(gear.to_string());
-        kwargs.insert(gear.to_string(), k);
-    };
-
-    if profile.toggleable {
-        offer("off", thinking_off_kwargs(), &mut supported);
+    let mut offered: Vec<(&str, Map<String, Value>)> = Vec::new();
+    let efforts = &profile.efforts;
+    let mut states = vec!["off", "adaptive"];
+    if efforts.default.is_none() {
+        states.push("on");
     }
-    if profile.has_adaptive {
-        offer("adaptive", thinking_adaptive_kwargs(), &mut supported);
-    }
-
-    let efforts = effective_efforts(&profile.efforts);
-    if !efforts.is_empty() {
-        for effort in efforts.iter().copied() {
-            // The toggle and the gear are separate knobs: a template
-            // that can be turned off needs to be told it is ON as well
-            // as how hard, or selecting a gear on a defaults-off
-            // checkpoint renders with no reasoning block at all.
-            let mut k = if profile.toggleable {
-                thinking_on_kwargs()
-            } else {
-                Map::new()
-            };
-            k.insert("reasoning_effort".into(), json!(effort.as_str()));
-            offer(effort.as_str(), k, &mut supported);
+    for state in states {
+        if let Some(k) = thinking_state_kwargs(profile, state) {
+            offered.push((state, k));
         }
-    } else if profile.toggleable {
-        offer("on", thinking_on_kwargs(), &mut supported);
-    } else if parser_configured {
-        offer("on", Map::new(), &mut supported);
     }
+    for effort in efforts.levels.iter().copied() {
+        // The toggle and the level are separate knobs: a template
+        // that can be turned off needs to be told it is ON as well
+        // as how hard, or selecting a level on a defaults-off
+        // checkpoint renders with no reasoning block at all.
+        let mut k = if profile.toggleable {
+            thinking_on_kwargs()
+        } else {
+            Map::new()
+        };
+        k.insert("reasoning_effort".into(), json!(effort.as_str()));
+        offered.push((effort.as_str(), k));
+    }
+    if offered.is_empty() && parser_configured {
+        offered.push(("on", Map::new()));
+    }
+    let supported: Vec<String> = offered.iter().map(|(g, _)| g.to_string()).collect();
+    let kwargs: BTreeMap<String, Map<String, Value>> = offered
+        .into_iter()
+        .map(|(g, k)| (g.to_string(), k))
+        .collect();
 
     let has = |gear: &str| supported.iter().any(|g| g == gear);
     let default = match profile.default_state {
-        ThinkingState::Off if has("off") => Some("off".to_string()),
-        ThinkingState::Adaptive if has("adaptive") => Some("adaptive".to_string()),
+        ThinkingState::Off if has("off") => Some("off"),
+        ThinkingState::Adaptive if has("adaptive") => Some("adaptive"),
         _ => None,
     }
-    .or_else(|| {
-        if efforts.is_empty() {
-            return None;
-        }
-        profile
-            .efforts
-            .default
-            .map(|e| e.as_str().to_string())
-            .filter(|e| has(e))
-            .or_else(|| has("medium").then(|| "medium".to_string()))
-    })
-    .or_else(|| has("on").then(|| "on".to_string()))
-    .or_else(|| supported.last().cloned());
+    .or_else(|| efforts.default.map(Effort::as_str))
+    .or_else(|| has("on").then_some("on"))
+    .map(str::to_string);
 
     ThinkGears {
-        default: default.filter(|_| !supported.is_empty()),
         supported,
+        default,
         kwargs,
     }
-}
-
-/// Broadcast the effort in every spelling the ecosystem's templates
-/// read, the same rule the thinking toggles use: a graded-strength
-/// template reads `reasoning_strength`, and a Jinja template ignores
-/// variables it does not declare. An explicit caller-provided spelling
-/// wins over the broadcast.
-pub fn broadcast_effort_spellings(chat_template_kwargs: &mut Map<String, Value>) {
-    if let Some(effort) = chat_template_kwargs.get("reasoning_effort").cloned() {
-        chat_template_kwargs
-            .entry("reasoning_strength".to_string())
-            .or_insert(effort);
-    }
-}
-
-fn set_match(table: &mut [(Effort, bool)], effort: Effort, value: bool) {
-    if let Some(slot) = table.iter_mut().find(|(e, _)| *e == effort) {
-        slot.1 = value;
-    }
-}
-
-fn matches(table: &[(Effort, bool)], effort: Effort) -> bool {
-    table
-        .iter()
-        .find(|(e, _)| *e == effort)
-        .map(|(_, v)| *v)
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn profile(supported: &[Effort], default: Option<Effort>) -> EffortProfile {
+    fn profile(levels: &[Effort], default: Option<Effort>) -> EffortProfile {
         EffortProfile {
-            supported: supported.iter().copied().collect(),
+            levels: levels.to_vec(),
             default,
-            consumes_effort: true,
-            validates: true,
-            strength_dialect: false,
         }
     }
 
-    #[test]
-    fn in_vocabulary_values_pass_through() {
-        let p = profile(&[Effort::Low, Effort::Medium, Effort::High], None);
-        assert_eq!(quantize_effort("medium", &p), Some(Effort::Medium));
+    /// A render closure for [`probe_effort_profile`] from a table: the
+    /// prompt each value renders, `None` for no effort, and an error
+    /// for a value the table does not list.
+    fn table<'a>(
+        rows: &'a [(Option<&'a str>, &'a str)],
+    ) -> impl FnMut(Option<&str>) -> Result<String, ()> + 'a {
+        move |effort| {
+            rows.iter()
+                .find(|(value, _)| *value == effort)
+                .map(|(_, prompt)| prompt.to_string())
+                .ok_or(())
+        }
     }
 
+    /// A template that interpolates any string (gpt-oss's `Reasoning:
+    /// {{ reasoning_effort }}`) renders every candidate distinctly, and
+    /// its own default is the level whose prompt it prints bare.
     #[test]
-    fn unknown_names_and_inert_templates_send_nothing() {
-        let p = profile(&[Effort::Low, Effort::High], None);
-        assert_eq!(quantize_effort("turbo", &p), None);
-        assert_eq!(quantize_effort("high", &EffortProfile::inert()), None);
-    }
-
-    /// The shared rule for a two-gear encoder: `medium` (0.7) is 0.2 from
-    /// `high` (0.9), past the quantize distance, so it drops to the
-    /// template default rather than silently maxing the model out.
-    #[test]
-    fn medium_does_not_escalate_to_a_far_high() {
-        let p = profile(&[Effort::None, Effort::High], None);
-        assert_eq!(quantize_effort("medium", &p), None);
-    }
-
-    /// ... while `high` (0.9) is only 0.09 from `xhigh` (0.99), so it
-    /// does reach it.
-    #[test]
-    fn high_reaches_xhigh() {
-        let p = profile(&[Effort::Low, Effort::XHigh], None);
-        assert_eq!(quantize_effort("high", &p), Some(Effort::XHigh));
-    }
-
-    /// `max` shares `xhigh`'s position, so rounding would always be
-    /// able to reach it. It must be reachable only by its own name.
-    #[test]
-    fn max_is_never_entered_by_rounding() {
-        let p = profile(&[Effort::Low, Effort::Max], None);
-        assert_eq!(quantize_effort("high", &p), None);
-        assert_eq!(quantize_effort("max", &p), Some(Effort::Max));
-    }
-
-    /// A template that accepted the whole scale validated nothing, so
-    /// it is capped to the OpenAI triple instead of interpolating
-    /// `minimal` verbatim.
-    #[test]
-    fn unvalidated_grader_is_capped_to_its_ladder() {
-        let all: BTreeSet<Effort> = KNOWN_REASONING_EFFORTS.iter().copied().collect();
-        let p = EffortProfile {
-            supported: all.clone(),
-            default: None,
-            consumes_effort: true,
-            validates: false,
-            strength_dialect: false,
-        };
-        assert_eq!(
-            effective_efforts(&p),
-            OPENAI_EFFORT_TRIPLE.iter().copied().collect()
-        );
-        assert_eq!(quantize_effort("minimal", &p), Some(Effort::Low));
-
-        let strength = EffortProfile {
-            strength_dialect: true,
-            ..p
-        };
-        assert_eq!(
-            effective_efforts(&strength),
-            GRADED_EFFORT_LADDER.iter().copied().collect()
-        );
-        // The cap is on what reaches the *template*: `max` is not in
-        // this dialect's ladder, so it quantizes onto `xhigh` (which
-        // shares its position) rather than being interpolated
-        // verbatim. Rounding never enters a *supported* `max` -- that
-        // is the separate rule below.
-        assert_eq!(quantize_effort("max", &strength), Some(Effort::XHigh));
-    }
-
-    /// The probed default stays in the served vocabulary even when the
-    /// dialect ladder would have dropped it.
-    #[test]
-    fn probed_default_is_always_offered() {
-        let all: BTreeSet<Effort> = KNOWN_REASONING_EFFORTS.iter().copied().collect();
-        let p = EffortProfile {
-            supported: all,
-            default: Some(Effort::None),
-            consumes_effort: true,
-            validates: false,
-            strength_dialect: false,
-        };
-        assert!(effective_efforts(&p).contains(&Effort::None));
-    }
-
-    /// A template whose rendering never moves and never raises accepts
-    /// every gear in the sense that nothing errored -- but it *reads*
-    /// none of them, so the served vocabulary is empty and requests
-    /// carry no effort at all.
-    #[test]
-    fn a_template_that_ignores_effort_is_served_no_vocabulary() {
-        let p = probe_effort_profile(|_kwargs, _tools| Ok::<_, ()>("same".to_string()));
-        assert!(!p.consumes_effort);
-        assert!(effective_efforts(&p).is_empty());
-        assert_eq!(quantize_effort("high", &p), None);
-    }
-
-    /// A template that raises on everything -- including the no-effort
-    /// baseline -- teaches nothing, so nothing is sent.
-    #[test]
-    fn a_template_that_rejects_every_shape_is_inert() {
-        let p = probe_effort_profile(|_kwargs, _tools| Err::<String, _>(()));
-        assert_eq!(p, EffortProfile::inert());
-    }
-
-    /// A validating template: it renders three gears and raises on the
-    /// rest, so `supported` is a real vocabulary.
-    #[test]
-    fn probe_learns_a_validated_vocabulary() {
-        let p = probe_effort_profile(|kwargs, _tools| {
-            match kwargs.get("reasoning_effort").and_then(|v| v.as_str()) {
-                None => Ok("base".to_string()),
-                Some(name) if OPENAI_EFFORT_TRIPLE.iter().any(|e| e.as_str() == name) => {
-                    Ok(format!("base+{name}"))
-                }
-                Some(_) => Err(()),
-            }
+    fn an_interpolating_template_keeps_every_level() {
+        let p = probe_effort_profile(|effort| {
+            Ok::<_, ()>(format!("Reasoning: {}", effort.unwrap_or("medium")))
         });
-        assert!(p.consumes_effort);
-        assert!(p.validates);
-        assert_eq!(
-            p.supported,
-            OPENAI_EFFORT_TRIPLE
-                .iter()
-                .copied()
-                .collect::<BTreeSet<_>>()
-        );
-        // Every accepted gear moved the rendering, so none of them is
-        // the bare-render default.
+        assert_eq!(p.levels, EFFORT_CANDIDATES);
+        assert_eq!(p.default, Some(Effort::Medium));
+    }
+
+    /// llama.cpp's rule: a level that renders what an unknown level
+    /// renders is not honoured. DeepSeek-V4 moves only on `max`, so
+    /// `max` is its one level, and its bare render (thinking on, no
+    /// block) is no level's.
+    #[test]
+    fn a_level_rendering_like_an_unknown_one_is_dropped() {
+        let p = probe_effort_profile(|effort| {
+            Ok::<_, ()>(
+                if effort == Some("max") {
+                    "MAX"
+                } else {
+                    "plain"
+                }
+                .to_string(),
+            )
+        });
+        assert_eq!(p.levels, [Effort::Max]);
         assert_eq!(p.default, None);
     }
 
-    /// A gear whose rendering is byte-identical to the bare render is
-    /// the template's own default, and the highest such gear wins.
+    /// Levels that render alike are aliases, and the highest is kept in
+    /// the place of the first: Solar-Open's `minimal` and `low` both
+    /// open an empty think block.
     #[test]
-    fn probe_finds_the_highest_baseline_matching_default() {
-        let p = probe_effort_profile(|kwargs, _tools| {
-            match kwargs.get("reasoning_effort").and_then(|v| v.as_str()) {
-                Some("low") | Some("medium") => Ok("base".to_string()),
-                Some("high") => Ok("hard".to_string()),
-                Some(_) => Err(()),
-                None => Ok("base".to_string()),
-            }
+    fn aliases_keep_the_highest_level() {
+        let p = probe_effort_profile(|effort| {
+            Ok::<_, ()>(
+                match effort {
+                    Some("minimal" | "low") => "short",
+                    Some("xhigh" | "max") => "long",
+                    _ => "plain",
+                }
+                .to_string(),
+            )
         });
-        assert_eq!(p.default, Some(Effort::Medium));
+        assert_eq!(p.levels, [Effort::Low, Effort::Max]);
+    }
+
+    /// A validating template raises on what it does not know, unknown
+    /// included, so every level it renders is kept. Hy3's own default
+    /// (`no_think`) is none of them, so it has no default level.
+    #[test]
+    fn a_validating_template_keeps_what_it_renders() {
+        let p = probe_effort_profile(table(&[
+            (None, "no_think"),
+            (Some("low"), "low"),
+            (Some("high"), "high"),
+        ]));
+        assert_eq!(p.levels, [Effort::Low, Effort::High]);
+        assert_eq!(p.default, None);
+    }
+
+    /// A template that reads no effort renders every level as it
+    /// renders an unknown one, and one that raises on everything
+    /// renders none: both have no levels.
+    #[test]
+    fn a_template_that_ignores_or_refuses_effort_has_no_levels() {
+        let same = probe_effort_profile(|_| Ok::<_, ()>("same".to_string()));
+        assert_eq!(same, EffortProfile::inert());
+        let refuses = probe_effort_profile(|_| Err::<String, _>(()));
+        assert_eq!(refuses, EffortProfile::inert());
     }
 
     #[test]
@@ -815,44 +481,6 @@ mod tests {
         assert!(p.toggleable);
         assert!(p.has_adaptive);
         assert_eq!(p.default_state, ThinkingState::Off);
-    }
-
-    #[test]
-    fn sanitizing_quantizes_in_place_and_drops_what_cannot_map() {
-        let p = profile(&[Effort::Low, Effort::XHigh], None);
-        let mut ctk = Map::new();
-        ctk.insert("reasoning_effort".into(), json!("high"));
-        assert_eq!(
-            sanitize_effort(&mut ctk, &p),
-            EffortMapping::Mapped(Effort::XHigh)
-        );
-        assert_eq!(ctk["reasoning_effort"], json!("xhigh"));
-
-        ctk.insert("reasoning_effort".into(), json!("low"));
-        assert_eq!(sanitize_effort(&mut ctk, &p), EffortMapping::Unchanged);
-
-        ctk.insert("reasoning_effort".into(), json!("medium"));
-        assert_eq!(sanitize_effort(&mut ctk, &p), EffortMapping::Dropped);
-        assert!(!ctk.contains_key("reasoning_effort"));
-
-        // A request that carried no effort is untouched.
-        let mut bare = Map::new();
-        assert_eq!(sanitize_effort(&mut bare, &p), EffortMapping::Unchanged);
-        assert!(bare.is_empty());
-    }
-
-    #[test]
-    fn the_effort_is_broadcast_but_an_explicit_spelling_wins() {
-        let mut ctk = Map::new();
-        ctk.insert("reasoning_effort".into(), json!("high"));
-        broadcast_effort_spellings(&mut ctk);
-        assert_eq!(ctk["reasoning_strength"], json!("high"));
-
-        let mut explicit = Map::new();
-        explicit.insert("reasoning_effort".into(), json!("high"));
-        explicit.insert("reasoning_strength".into(), json!("low"));
-        broadcast_effort_spellings(&mut explicit);
-        assert_eq!(explicit["reasoning_strength"], json!("low"));
     }
 
     #[test]
@@ -894,21 +522,33 @@ mod tests {
         );
         assert_eq!(
             gears.supported,
-            ["off", "adaptive", "low", "medium", "high"]
+            ["off", "adaptive", "on", "low", "medium", "high"]
         );
         assert_eq!(gears.default.as_deref(), Some("off"));
     }
 
-    /// `on` exists only as the counterpart to `off`: a toggle with no
-    /// ladder still needs something to name the other position.
+    /// `on` names thinking at the template's own effort, so it is
+    /// offered only when no level already renders that.
     #[test]
-    fn a_toggle_with_no_ladder_offers_a_bare_on() {
-        let gears = derive_think_gears(
+    fn a_toggle_offers_on_only_when_no_level_is_the_default() {
+        let bare = derive_think_gears(
             &thinking_profile(true, false, ThinkingState::On, EffortProfile::inert()),
             false,
         );
-        assert_eq!(gears.supported, ["off", "on"]);
-        assert_eq!(gears.default.as_deref(), Some("on"));
+        assert_eq!(bare.supported, ["off", "on"]);
+        assert_eq!(bare.default.as_deref(), Some("on"));
+
+        let graded = derive_think_gears(
+            &thinking_profile(
+                true,
+                false,
+                ThinkingState::On,
+                profile(&[Effort::Low, Effort::High], Some(Effort::High)),
+            ),
+            false,
+        );
+        assert_eq!(graded.supported, ["off", "low", "high"]);
+        assert_eq!(graded.default.as_deref(), Some("high"));
     }
 
     /// The distinction the acceptance criterion turns on: a checkpoint
@@ -924,49 +564,22 @@ mod tests {
         assert_eq!(gears.default, None);
     }
 
+    /// No default is invented: a template whose own render is none of
+    /// its levels (Hy3 defaults to `no_think`) advertises its levels
+    /// and no default, rather than the top one.
     #[test]
-    fn the_probed_effort_default_wins_when_the_bare_render_is_thinking() {
+    fn a_default_that_is_no_gear_is_not_advertised() {
         let gears = derive_think_gears(
             &thinking_profile(
                 false,
                 false,
                 ThinkingState::On,
-                profile(
-                    &[Effort::Low, Effort::Medium, Effort::High],
-                    Some(Effort::High),
-                ),
+                profile(&[Effort::Low, Effort::High], None),
             ),
             false,
         );
-        assert_eq!(gears.supported, ["low", "medium", "high"]);
-        assert_eq!(gears.default.as_deref(), Some("high"));
-    }
-
-    /// No stated default: `medium` when it is on offer, and otherwise
-    /// the top of the ladder.
-    #[test]
-    fn a_ladder_with_no_stated_default_falls_back_to_medium_then_to_its_top() {
-        let with_medium = derive_think_gears(
-            &thinking_profile(
-                false,
-                false,
-                ThinkingState::On,
-                profile(&[Effort::Low, Effort::Medium, Effort::High], None),
-            ),
-            false,
-        );
-        assert_eq!(with_medium.default.as_deref(), Some("medium"));
-
-        let without = derive_think_gears(
-            &thinking_profile(
-                false,
-                false,
-                ThinkingState::On,
-                profile(&[Effort::Low, Effort::XHigh], None),
-            ),
-            false,
-        );
-        assert_eq!(without.default.as_deref(), Some("xhigh"));
+        assert_eq!(gears.supported, ["low", "high"]);
+        assert_eq!(gears.default, None);
     }
 
     /// The half a client cannot derive: what to SEND to select a gear.
@@ -980,7 +593,7 @@ mod tests {
                 true,
                 true,
                 ThinkingState::Off,
-                profile(&[Effort::Low, Effort::High], None),
+                profile(&[Effort::Low, Effort::High], Some(Effort::Low)),
             ),
             false,
         );
@@ -998,6 +611,29 @@ mod tests {
         let high = gears.kwargs_for("high").unwrap();
         assert_eq!(high["reasoning_effort"], json!("high"));
         assert_eq!(high["enable_thinking"], json!(true));
+    }
+
+    /// A state gear sent as `reasoning_effort` selects the same kwargs
+    /// it advertises, in any case; a state the template lacks, or a
+    /// level, is not a state.
+    #[test]
+    fn a_state_name_selects_what_its_gear_advertises() {
+        let p = thinking_profile(true, true, ThinkingState::Off, EffortProfile::inert());
+        let gears = derive_think_gears(&p, false);
+        for gear in ["off", "adaptive", "on"] {
+            assert_eq!(
+                thinking_state_kwargs(&p, gear).as_ref(),
+                gears.kwargs_for(gear),
+                "{gear}"
+            );
+        }
+        assert_eq!(
+            thinking_state_kwargs(&p, " On "),
+            Some(thinking_on_kwargs())
+        );
+        assert_eq!(thinking_state_kwargs(&p, "high"), None);
+        let untoggled = thinking_profile(false, false, ThinkingState::On, EffortProfile::inert());
+        assert_eq!(thinking_state_kwargs(&untoggled, "on"), None);
     }
 
     /// A template with no toggle does not need to be told it is on --
@@ -1046,7 +682,7 @@ mod tests {
                 false,
                 false,
                 ThinkingState::Adaptive,
-                profile(&[Effort::Low, Effort::Medium], None),
+                profile(&[Effort::Low, Effort::Medium], Some(Effort::Medium)),
             ),
             false,
         );

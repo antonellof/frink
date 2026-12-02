@@ -339,7 +339,7 @@ code and not the crate name.
 | `serving::batch::status` | `python/freetoken/scheduler/status.py`, the pool-occupancy helpers of `scheduler/scheduler.py` |
 | `policy::parser::reasoning` | `python/freetoken/server/reasoning_parser.py` |
 | `policy::parser::tool_call` | `python/freetoken/server/function_call_parser.py` |
-| `policy::effort` | `python/freetoken/tokenizer/effort.py`, part of `tokenizer/tokenize.py` |
+| `policy::effort` | `python/freetoken/tokenizer/effort.py`, part of `tokenizer/tokenize.py` (the thinking-state probe and the advertised gears; the effort levels follow llama.cpp's `common/jinja/caps.cpp`) |
 | `policy::detokenize` | `python/freetoken/tokenizer/detokenize.py` |
 | `policy::anchor` | `python/freetoken/scheduler/cache.py` (tool-call anchor, window slide) |
 | `policy::pool_budget` | `python/freetoken/engine/cache_budget.py` |

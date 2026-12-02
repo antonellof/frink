@@ -100,7 +100,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `stream_resumable` | Frink extension: keep a replay buffer so a client can reconnect (see [Resumable streams](#resumable-streams)) |
 | `lora` | llama.cpp's per-request adapter scales (see [LoRA adapters](#lora-adapters)) |
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
-| `reasoning_effort` | Supported, quantized onto what the checkpoint grades; `none`/`off` turn thinking off |
+| `reasoning_effort` | Supported, passed to the template as sent (as llama-server); `none`/`off` turn thinking off, and `on`/`adaptive` select those states where the template has them |
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
 | `ignore_eos` | Frink extension: run past the model's end-of-generation tokens to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
@@ -162,19 +162,39 @@ Rules applied before rendering:
 * An explicit knob wins wholesale. If `chat_template_kwargs` sets any of
   `enable_thinking`, `thinking`, `thinking_mode` or `reasoning_effort`,
   the protocol-level knobs are ignored rather than merged.
-* `none` and `off` turn thinking off and are never quantized to a gear.
+* `none` and `off` turn thinking off.
   `thinking: {"type": "disabled"}` does the same and beats any effort.
-* Effort is quantized onto the gears the template grades (probed once at
-  load): a gear outside them maps to the nearest one, or is dropped
-  (template default) when nothing is close. `"minimal"` against
-  `low`/`medium`/`high` renders as `low`.
-* The value is also broadcast as `reasoning_strength` for the
-  graded-strength dialect.
+* Any other effort reaches the template as sent, as llama-server passes
+  it: nothing is rounded onto a level the template grades. A value the
+  template does not know renders its own fallback (gpt-oss prints it,
+  DeepSeek-V4 ignores it) or its refusal (Hy3 raises on `medium`), as
+  in llama.cpp. An empty string is no effort. Inside
+  `chat_template_kwargs`, `reasoning_effort` is a template variable like
+  any other, so `{"reasoning_effort": "none"}` reaches Cohere2MoE, which
+  reads it to turn reasoning off.
+* `on` and `adaptive` (any case) name thinking states, not efforts,
+  where the template has them: they select the same
+  `chat_template_kwargs` as the gear of that name below. On a template
+  without that state they are efforts like any other. This and `off`
+  are where frink parts from llama-server, which passes all three
+  through as efforts: frink advertises them as gears, so a client that
+  sends a gear's name gets that gear.
+* The effort also reaches the template as `reasoning_strength`, as in
+  llama.cpp.
 
-`GET /v1/models` reports the probe: `supported_reasoning_efforts`
-(least thinking first: `off`, `adaptive`, then the gears, or a bare `on`
-for a toggle with no ladder) and `default_reasoning_effort`. A
-checkpoint that says nothing about thinking carries neither field.
+`GET /v1/models` reports the probe. `supported_reasoning_efforts` lists,
+least thinking first, `off` and `adaptive` where the template has those
+states, `on` where it can be turned on and no level renders its own
+default, then the effort levels the template renders distinctly:
+llama.cpp's `reasoning_effort_levels` rule (`common/jinja/caps.cpp`),
+which keeps a level only when its prompt differs from an unknown
+level's, and of levels that render alike the highest. DeepSeek-V4,
+which moves only on `max`, lists `off`, `on`, `max`; Solar-Open lists
+`low`. `reasoning_effort_kwargs` gives, per gear, the
+`chat_template_kwargs` that select it. `default_reasoning_effort` is the
+gear the template renders when asked for nothing, and is absent when
+that is none of them (Hy3 defaults to `no_think`). A checkpoint that
+says nothing about thinking carries none of these fields.
 
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at

@@ -24,7 +24,7 @@
 //! | [`anchor`] | which position an agentic turn will come back to, and what to keep for it |
 //! | [`pool_budget`] | how VRAM is split between the expert cache and the KV pools, and how it is re-split live |
 //! | [`parser`] | where a model's reasoning ends and its answer begins, and which tool it called |
-//! | [`effort`] | which reasoning-effort dialect this checkpoint speaks |
+//! | [`effort`] | which reasoning-effort levels and thinking states this checkpoint's template renders distinctly |
 //! | [`detokenize`] | what text is safe to stream after one more token |
 //! | [`maintenance`] | whether a request, a rebuild, or a stop may proceed right now |
 //! | [`rebuild`] | how a live pool re-split commits, rolls back, or latches |
@@ -61,10 +61,6 @@ pub(crate) mod anchor;
 
 pub(crate) mod detokenize;
 
-/// Wired: effort probing and the thinking-mode resolution behind
-/// `chat_template`. Unwired: `Effort::kwargs_for`, the round-trip a
-/// user-supplied effort override would go through. Closes with #404.
-#[allow(dead_code)]
 pub(crate) mod effort;
 
 // Not dead: `parse_smaps_rollup_pss` and `parse_status_rss` are called
