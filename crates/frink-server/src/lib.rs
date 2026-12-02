@@ -76,6 +76,7 @@ mod prefill_batch;
 mod prompt_input;
 mod props;
 mod reasoning_budget;
+mod reasoning_format;
 mod reasoning_tokens;
 mod request_tail;
 mod rerank;
@@ -1040,8 +1041,8 @@ struct ChatCompletionRequest {
     #[serde(default)]
     chat_template_kwargs: Option<serde_json::Map<String, serde_json::Value>>,
     /// OpenAI's own spelling of the same knob. It is folded into
-    /// `chat_template_kwargs` before rendering, and loses to an explicit
-    /// entry there: a caller who wrote both meant the specific one.
+    /// `chat_template_kwargs` after the merge and wins over an entry
+    /// there, as in llama.cpp (`server-common.cpp:1497-1505`).
     ///
     /// `"none"` and `"off"` are not gears -- they mean *do not think*,
     /// and are handled by [`ChatCompletionRequest::thinking_direction`]
@@ -1077,6 +1078,16 @@ struct ChatCompletionRequest {
     /// value is a 400 naming the field. See [`crate::reasoning_budget`].
     #[serde(default, alias = "thinking_budget_tokens")]
     reasoning_budget_tokens: Option<reasoning_budget::BudgetTokens>,
+    /// llama.cpp's `reasoning_budget_message`: text forced before the
+    /// closer when the budget runs out (`server-schema.cpp:386-398`).
+    /// Vacuous without a budget, as there.
+    #[serde(default)]
+    reasoning_budget_message: Option<String>,
+    /// llama.cpp's per-request `reasoning_format`
+    /// (`server-common.cpp:1469-1471`): `none` leaves the thought in
+    /// `content`. See [`crate::reasoning_format`].
+    #[serde(default)]
+    reasoning_format: Option<reasoning_format::RequestReasoningFormat>,
     /// OpenAI fields we explicitly reject rather than silently ignore.
     #[serde(default)]
     logprobs: Option<bool>,
@@ -1147,7 +1158,8 @@ pub(crate) struct ThinkingSwitch {
 
 /// Every spelling a caller can use to steer the template's thinking
 /// themselves. If any of these is already present in
-/// `chat_template_kwargs`, the protocol-level knobs stand down.
+/// `chat_template_kwargs`, the DeepSeek-wire `thinking` switch stands
+/// down; the top-level `reasoning_effort` does not, as in llama.cpp.
 const THINKING_KWARG_KEYS: [&str; 4] = [
     "enable_thinking",
     "thinking",
@@ -1171,8 +1183,27 @@ impl ChatCompletionRequest {
         tools: crate::policy::parser::ToolCallFormat,
         prompt: &str,
     ) -> output::OutputPosture {
-        output::OutputPosture::resolve_full(reasoning, tools, prompt)
-            .one_call(self.parallel_tool_calls == Some(false))
+        self.reasoning_posture(
+            output::OutputPosture::resolve_full(reasoning, tools, prompt),
+            prompt,
+        )
+        .one_call(self.parallel_tool_calls == Some(false))
+    }
+
+    /// The request's `reasoning_format` applied to a posture: `none`
+    /// keeps the thought in `content`. Every chat-shaped route reads
+    /// through this, so none can split what the request asked to keep.
+    pub(crate) fn reasoning_posture(
+        &self,
+        posture: output::OutputPosture,
+        prompt: &str,
+    ) -> output::OutputPosture {
+        match self.reasoning_format {
+            Some(reasoning_format::RequestReasoningFormat::None) => {
+                posture.verbatim_reasoning(prompt)
+            }
+            Some(reasoning_format::RequestReasoningFormat::Split) | None => posture,
+        }
     }
 
     /// `max_completion_tokens`, else `max_tokens`, else a whole answer
@@ -1326,12 +1357,15 @@ impl ChatCompletionRequest {
     ///
     /// Four rules, all of them from `frink-edge`:
     ///
-    /// * **An explicit knob wins wholesale.** A caller who already set
-    ///   any of `enable_thinking` / `thinking` / `thinking_mode` /
-    ///   `reasoning_effort` inside `chat_template_kwargs` has said what
-    ///   they want; the protocol-level knobs are then ignored entirely
-    ///   rather than merged, because a merge would let a default
-    ///   contradict an explicit request.
+    /// * **The top-level `reasoning_effort` goes on last.** As in
+    ///   llama.cpp (`server-common.cpp:1497-1505`), it is applied after
+    ///   `chat_template_kwargs` is merged, so it wins over a
+    ///   `reasoning_effort` there. Its `none` turns thinking off unless
+    ///   the kwargs carry a switch of their own (`enable_thinking`,
+    ///   `thinking`, `thinking_mode`), which the template sees instead.
+    ///   The DeepSeek-wire `thinking: {"type": …}`, which llama.cpp's
+    ///   chat route does not read, stands down when the kwargs set any
+    ///   of those four.
     /// * **`none` and `off` are not gears.** `reasoning_effort: "none"`
     ///   means *turn thinking off* and broadcasts the off pair; it must
     ///   not be quantized onto the nearest gear, which would turn "do
@@ -1387,10 +1421,20 @@ impl ChatCompletionRequest {
         // count: `--chat-template-kwargs` sits under whatever a request
         // says, including its top-level knobs, as in llama.cpp.
         let caller_steered = THINKING_KWARG_KEYS.iter().any(|k| request.contains_key(*k));
+        // A switch of the caller's own beats the off a top-level
+        // `reasoning_effort: "none"` implies: llama.cpp sets that on
+        // `inputs.enable_thinking`, which the request's kwargs then
+        // overwrite in the template context (`common/chat.cpp:1057-1067`).
+        let caller_switched = THINKING_KWARG_KEYS
+            .iter()
+            .any(|k| *k != "reasoning_effort" && request.contains_key(*k));
         let mut kwargs = template.default_kwargs().clone();
         kwargs.extend(request);
 
-        if !caller_steered {
+        // The DeepSeek wire's `thinking: {"type": ...}` switch, which
+        // llama.cpp's chat route does not read: it stands down when the
+        // kwargs steered, and `disabled` beats any effort.
+        if !caller_steered && self.thinking.is_some() {
             match self.thinking_direction() {
                 Some(false) => {
                     for (k, v) in crate::policy::effort::thinking_off_kwargs() {
@@ -1409,7 +1453,23 @@ impl ChatCompletionRequest {
                 }
                 None => {}
             }
-            if let Some(effort) = &self.reasoning_effort {
+        }
+
+        // The top-level `reasoning_effort` goes on AFTER the merge, so it
+        // wins over `chat_template_kwargs`, as in llama.cpp
+        // (`server-common.cpp:1497-1505`). `none`/`off` turn thinking off
+        // and clear any effort; an empty string says nothing.
+        if let Some(effort) = &self.reasoning_effort {
+            if DISABLE_EFFORTS.contains(&effort.trim().to_ascii_lowercase().as_str()) {
+                if !caller_switched {
+                    for (k, v) in crate::policy::effort::thinking_off_kwargs() {
+                        kwargs.insert(k, v);
+                    }
+                }
+                kwargs.remove("reasoning_effort");
+                return kwargs;
+            }
+            if !effort.is_empty() {
                 kwargs.insert("reasoning_effort".to_string(), serde_json::json!(effort));
             }
         }
@@ -1473,6 +1533,19 @@ impl ChatCompletionRequest {
                     "thinking.type",
                 ));
             }
+        }
+        // A string `enable_thinking` would reach the template truthy,
+        // `"false"` included. llama.cpp refuses exactly the string case
+        // (`server-common.cpp:1487-1495`); any other type it passes on.
+        if let Some(serde_json::Value::String(_)) = self
+            .chat_template_kwargs
+            .as_ref()
+            .and_then(|kwargs| kwargs.get("enable_thinking"))
+        {
+            return Err(invalid_request(
+                "invalid type for \"enable_thinking\" (expected boolean, got string)",
+                "chat_template_kwargs.enable_thinking",
+            ));
         }
         for msg in &self.messages {
             if msg.content.as_ref().is_some_and(MessageContent::has_image) {
@@ -2955,7 +3028,7 @@ async fn chat_completions_full(
         .enumerate()
         .map(|(index, (finish, text))| {
             let (message, finish_reason) =
-                build_response_message(text, tools, posture, finish.as_str());
+                build_response_message(text, tools, posture.clone(), finish.as_str());
             ChatCompletionChoice {
                 index,
                 message,
@@ -3286,7 +3359,8 @@ async fn chat_completions_stream(
                     } else {
                         // The batched path had no incremental stream to
                         // ride on, so the whole answer goes out at once.
-                        let parsed = output::parse_output(full_text, &offered_tools, posture);
+                        let parsed =
+                            output::parse_output(full_text, &offered_tools, posture.clone());
                         let tool_calls: Vec<ToolCallDelta> = parsed
                             .calls
                             .iter()
@@ -9993,20 +10067,213 @@ pub(crate) mod tests {
         assert!(!kwargs.contains_key("reasoning_effort"), "{kwargs:?}");
     }
 
-    /// `chat_template_kwargs` is the specific spelling and wins over the
-    /// top-level one, which is what a caller who wrote both meant.
+    /// llama.cpp applies the top-level field after merging
+    /// `chat_template_kwargs` (`server-common.cpp:1497-1505`), so it
+    /// wins, a kwargs switch beside it included (#678).
     #[test]
-    fn chat_template_kwargs_wins_over_the_top_level_reasoning_effort() {
+    fn the_top_level_reasoning_effort_wins_over_chat_template_kwargs() {
         let template = graded_template();
+        let kwargs = kwargs_for(
+            &template,
+            serde_json::json!({
+                "reasoning_effort": "low",
+                "chat_template_kwargs": {"reasoning_effort": "high"},
+            }),
+        );
+        assert_eq!(kwargs["reasoning_effort"], serde_json::json!("low"));
+        let kwargs = kwargs_for(
+            &template,
+            serde_json::json!({
+                "reasoning_effort": "high",
+                "chat_template_kwargs": {"enable_thinking": true},
+            }),
+        );
+        assert_eq!(kwargs["reasoning_effort"], serde_json::json!("high"));
+        assert_eq!(kwargs["enable_thinking"], serde_json::json!(true));
+    }
+
+    /// `none` at the top level after a kwargs effort: the effort is
+    /// erased and thinking goes off (`server-common.cpp:1499-1501`).
+    #[test]
+    fn a_top_level_none_clears_a_kwargs_effort_and_turns_thinking_off() {
+        let template = graded_template();
+        let kwargs = kwargs_for(
+            &template,
+            serde_json::json!({
+                "reasoning_effort": "none",
+                "chat_template_kwargs": {"reasoning_effort": "high"},
+            }),
+        );
+        assert!(!kwargs.contains_key("reasoning_effort"), "{kwargs:?}");
+        assert_eq!(kwargs["enable_thinking"], serde_json::json!(false));
+    }
+
+    /// Studio's think-level control (#675) sends a gear's advertised
+    /// `reasoning_effort_kwargs` as `chat_template_kwargs` and no
+    /// top-level field; each still renders as the gear it names.
+    #[test]
+    fn a_gear_sent_as_chat_template_kwargs_alone_still_selects() {
+        let template = graded_template();
+        let render = |extra: serde_json::Value| {
+            let kwargs = kwargs_for(&template, extra);
+            let messages = vec![ChatMessage {
+                role: "user".to_string(),
+                content: Some(MessageContent::Text("hi".to_string())),
+                tool_calls: None,
+                tool_call_id: None,
+                reasoning_content: None,
+            }];
+            prompt_from_messages(&messages, &template, &[], kwargs).expect("renders")
+        };
+        assert_eq!(
+            render(serde_json::json!({
+                "chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "high"},
+            })),
+            "E:high|THINK|hi"
+        );
+        assert_eq!(
+            render(serde_json::json!({
+                "chat_template_kwargs": {"enable_thinking": false, "thinking_mode": "disabled"},
+            })),
+            "hi"
+        );
+    }
+
+    /// llama.cpp refuses a string `enable_thinking` with this message
+    /// (`server-common.cpp:1487-1495`); a boolean passes, and so does
+    /// any other type, which llama.cpp hands the template unread.
+    #[test]
+    fn a_string_enable_thinking_is_refused_as_llama_cpp_refuses_it() {
+        let validate = |value: serde_json::Value| {
+            chat_request(serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+                "chat_template_kwargs": {"enable_thinking": value},
+            }))
+            .validate_supported_fields()
+        };
+        for string in ["false", "true", ""] {
+            let (status, Json(body)) = validate(serde_json::json!(string)).expect_err("refused");
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body["error"]["message"],
+                "invalid type for \"enable_thinking\" (expected boolean, got string)"
+            );
+        }
+        for passes in [
+            serde_json::json!(false),
+            serde_json::json!(true),
+            serde_json::json!(1),
+        ] {
+            assert!(validate(passes.clone()).is_ok(), "{passes}");
+        }
+    }
+
+    /// `reasoning_format` reaches the posture: `none` keeps the thought
+    /// in `content`, behind the block the prompt opened; the three
+    /// splitting names split; an unknown name is a 400-shaped serde
+    /// error with llama.cpp's message.
+    #[test]
+    fn reasoning_format_none_leaves_the_thought_in_content() {
+        let read = |format: Option<&str>, prompt: &str, text: &str| {
+            let mut body = serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+            });
+            if let Some(format) = format {
+                body["reasoning_format"] = serde_json::json!(format);
+            }
+            let req = chat_request(body);
+            let posture = req.output_posture(
+                Some(crate::policy::parser::ReasoningFormat::Think),
+                crate::policy::parser::ToolCallFormat::Qwen25,
+                prompt,
+            );
+            output::parse_output(text, &[], posture)
+        };
+        let text = "<think>\nhmm\n</think>\n\nanswer";
+        let kept = read(Some("none"), "<|im_start|>assistant\n", text);
+        assert_eq!(kept.reasoning, None);
+        assert_eq!(kept.content, text);
+        let opened = read(
+            Some("none"),
+            "<|im_start|>assistant\n<think>\n",
+            "hmm\n</think>\nok",
+        );
+        assert_eq!(opened.content, "<think>\nhmm\n</think>\nok");
+        for split in [
+            None,
+            Some("auto"),
+            Some("deepseek"),
+            Some("deepseek-legacy"),
+        ] {
+            let parsed = read(split, "<|im_start|>assistant\n", text);
+            assert_eq!(parsed.reasoning.as_deref(), Some("hmm"), "{split:?}");
+            assert_eq!(parsed.content, "answer", "{split:?}");
+        }
+        let Err(err) = serde_json::from_value::<ChatCompletionRequest>(serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_format": "qwen3",
+        })) else {
+            panic!("an unknown reasoning_format must not deserialize");
+        };
+        assert!(
+            err.to_string().contains("Unknown reasoning format: qwen3"),
+            "{err}"
+        );
+    }
+
+    /// The stream reads `none` the same way: the opener the prompt left
+    /// goes out first, as content, and no chunk carries reasoning.
+    #[test]
+    fn a_streamed_reasoning_format_none_sends_the_thought_as_content() {
         let req = chat_request(serde_json::json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
-            "reasoning_effort": "low",
-            "chat_template_kwargs": {"reasoning_effort": "high"},
+            "reasoning_format": "none",
         }));
-        assert_eq!(
-            req.resolve_template_kwargs(&template)["reasoning_effort"],
-            serde_json::json!("high")
+        let posture = req.output_posture(
+            Some(crate::policy::parser::ReasoningFormat::Think),
+            crate::policy::parser::ToolCallFormat::Qwen25,
+            "<|im_start|>assistant\n<think>\n",
+        );
+        let mut emitter =
+            crate::chat_stream_choice::ChoiceEmitter::new(posture.reasoning_parser(), None, false);
+        let mut content = String::new();
+        for chunk in ["hmm", "\n</thi", "nk>\nok"] {
+            let delta = emitter.push(chunk);
+            assert!(delta.reasoning.is_empty(), "{chunk:?}");
+            content.push_str(&delta.content);
+        }
+        content.push_str(&emitter.flush().content);
+        assert_eq!(content, "<think>\nhmm\n</think>\nok");
+    }
+
+    /// `none` on a channel grammar is refused by name before rendering,
+    /// rather than served split.
+    #[test]
+    fn reasoning_format_none_on_a_channel_grammar_is_refused() {
+        let harmony = chat_template::PromptTemplate::plain();
+        let req = chat_request(serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_format": "none",
+        }));
+        let Err((status, Json(body))) = req.generation_params_for_template(
+            &harmony,
+            "gpt-oss-20b",
+            crate::sampling_knobs::SamplerModel::absent(),
+        ) else {
+            panic!("harmony has no marker pair to keep in content");
+        };
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("gpt_oss"),
+            "{body}"
         );
     }
 

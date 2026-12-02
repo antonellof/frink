@@ -176,13 +176,13 @@ pub(crate) fn sample_next(
     if state.budget.is_none() {
         match &params.reasoning_budget {
             crate::reasoning_budget::ReasoningBudget::Unrestricted => {}
-            crate::reasoning_budget::ReasoningBudget::Armed(plan) => {
+            crate::reasoning_budget::ReasoningBudget::Armed(plan, _) => {
                 state.budget = Some(ReasoningBudget::new(plan));
             }
             // A number nobody tokenized. The seam that turns it into a
             // plan (`run_generation_emit`) was skipped, and running on
             // would serve an unbounded thought as a bounded one.
-            crate::reasoning_budget::ReasoningBudget::Requested(n) => {
+            crate::reasoning_budget::ReasoningBudget::Requested(n, _) => {
                 return Err(DecodeError::ReasoningBudget {
                     detail: format!(
                         "a budget of {n} tokens reached the sampler unresolved; the decode \
@@ -883,14 +883,16 @@ mod tests {
 
     fn with_budget(mut p: GenerationParams, budget: u32, prefill: &[usize]) -> GenerationParams {
         use frink_models::sampling::reasoning_budget::ReasoningBudgetPlan;
-        p.reasoning_budget =
-            crate::reasoning_budget::ReasoningBudget::Armed(Arc::new(ReasoningBudgetPlan {
+        p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Armed(
+            Arc::new(ReasoningBudgetPlan {
                 start_seqs: vec![vec![OPEN]],
                 end_seqs: vec![vec![CLOSE]],
                 forced: vec![CLOSE],
                 budget,
                 prefill: prefill.to_vec(),
-            }));
+            }),
+            None,
+        );
         p
     }
 
@@ -963,7 +965,7 @@ mod tests {
     #[test]
     fn a_requested_budget_that_was_never_armed_is_an_error_not_a_passthrough() {
         let mut p = params(false, 0.0);
-        p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Requested(5);
+        p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Requested(5, None);
         let mut state = SampleState::new(7);
         let err = step(
             &mut state,

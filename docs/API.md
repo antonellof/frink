@@ -100,7 +100,9 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `stream_resumable` | Frink extension: keep a replay buffer so a client can reconnect (see [Resumable streams](#resumable-streams)) |
 | `lora` | llama.cpp's per-request adapter scales (see [LoRA adapters](#lora-adapters)) |
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
-| `reasoning_effort` | Supported, quantized onto what the checkpoint grades; `none`/`off` turn thinking off |
+| `reasoning_effort` | Supported, quantized onto what the checkpoint grades; `none`/`off` turn thinking off. Applied after `chat_template_kwargs`, so it wins over an effort there (see [Chat templates](#chat-templates)) |
+| `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name. Also accepted at the top level of a `/v1/responses` body |
+| `reasoning_budget_message` | llama.cpp's text forced before the closer when `reasoning_budget_tokens` runs out (`server-schema.cpp:386-398`), tokenized with special tokens parsed. Empty or absent forces the closer alone; no effect without a budget. Also accepted at the top level of a `/v1/responses` body |
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
 | `ignore_eos` | Frink extension: run past the model's end-of-generation tokens to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
@@ -159,9 +161,18 @@ time.
 
 Rules applied before rendering:
 
-* An explicit knob wins wholesale. If `chat_template_kwargs` sets any of
-  `enable_thinking`, `thinking`, `thinking_mode` or `reasoning_effort`,
-  the protocol-level knobs are ignored rather than merged.
+* The top-level `reasoning_effort` is applied after
+  `chat_template_kwargs` is merged, as in llama.cpp
+  (`server-common.cpp:1497-1505`), so it wins over a `reasoning_effort`
+  there. Its `none` turns thinking off unless the kwargs set
+  `enable_thinking`, `thinking` or `thinking_mode`, which the template
+  then sees instead (llama.cpp's kwargs overwrite its `enable_thinking`
+  in the template context). `thinking: {"type": …}` stands down when
+  the kwargs set any of those or `reasoning_effort`.
+* A string `enable_thinking` in `chat_template_kwargs` is a 400,
+  `invalid type for "enable_thinking" (expected boolean, got string)`,
+  as in llama.cpp; a boolean is the switch, and any other type reaches
+  the template unread, as there.
 * `none` and `off` turn thinking off and are never quantized to a gear.
   `thinking: {"type": "disabled"}` does the same and beats any effort.
 * Effort is quantized onto the gears the template grades (probed once at
@@ -967,7 +978,9 @@ same result buffered or streamed.
 
 The family comes from the served model's name, else from the chat
 template. A model for which neither implies a family gets no reasoning
-parser, so a literal `<think>` in its output stays in `content`.
+parser, so a literal `<think>` in its output stays in `content`. A
+request's `reasoning_format: "none"` turns the split off for that
+request (see the request field table).
 
 ### Replaying it
 

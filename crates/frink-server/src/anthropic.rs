@@ -738,6 +738,11 @@ fn prepare_prompt(
         // lowering says nothing and gets the one rule every route gets.
         continue_final_message: Default::default(),
         reasoning_budget_tokens,
+        // llama.cpp's Anthropic lowering passes neither through
+        // (`server-chat.cpp:600-605`); only `extra_params` would, and
+        // this wire does not read it.
+        reasoning_budget_message: None,
+        reasoning_format: None,
         logprobs: None,
         top_logprobs: None,
         unimplemented: Default::default(),

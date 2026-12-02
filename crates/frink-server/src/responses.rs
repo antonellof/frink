@@ -223,6 +223,12 @@ pub(crate) struct ResponsesRequest {
     /// sampler as on `/v1/chat/completions`.
     #[serde(default, alias = "thinking_budget_tokens")]
     reasoning_budget_tokens: Option<crate::reasoning_budget::BudgetTokens>,
+    /// llama.cpp's `reasoning_budget_message` and `reasoning_format`,
+    /// copied onto the chat body like the budget above.
+    #[serde(default)]
+    reasoning_budget_message: Option<String>,
+    #[serde(default)]
+    reasoning_format: Option<crate::reasoning_format::RequestReasoningFormat>,
     #[serde(default)]
     chat_template_kwargs: Option<Map<String, Value>>,
     /// Stateful features. Accepted so a client that always sends them
@@ -669,6 +675,8 @@ fn to_chat_request(req: &ResponsesRequest) -> Result<ChatCompletionRequest, ApiE
         // spelled at the top level of a Responses request reaches the
         // sampler there too.
         reasoning_budget_tokens: req.reasoning_budget_tokens,
+        reasoning_budget_message: req.reasoning_budget_message.clone(),
+        reasoning_format: req.reasoning_format,
         logprobs: None,
         top_logprobs: None,
         unimplemented: Default::default(),
@@ -1473,7 +1481,10 @@ async fn responses_full(
     let kwargs = chat.resolve_template_kwargs(&template);
     let offered = offered_tools(&chat);
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, active.name())?;
-    let posture = OutputPosture::resolve_with(active.reasoning_format(), active.name(), &prompt);
+    let posture = chat.reasoning_posture(
+        OutputPosture::resolve_with(active.reasoning_format(), active.name(), &prompt),
+        &prompt,
+    );
     let params =
         chat.generation_params_for_template(&template, active.name(), active.sampler_model())?;
 
@@ -1543,7 +1554,10 @@ async fn responses_stream(
     let offered = offered_tools(&chat);
     let served_model = active.name().to_string();
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, &served_model)?;
-    let posture = OutputPosture::resolve_with(active.reasoning_format(), &served_model, &prompt);
+    let posture = chat.reasoning_posture(
+        OutputPosture::resolve_with(active.reasoning_format(), &served_model, &prompt),
+        &prompt,
+    );
     let mut params =
         chat.generation_params_for_template(&template, &served_model, active.sampler_model())?;
 
@@ -2113,6 +2127,24 @@ mod tests {
             "reasoning": {"effort": "high"},
         }));
         assert_eq!(chat.reasoning_effort.as_deref(), Some("high"));
+    }
+
+    /// llama.cpp copies every field a Responses body carries onto the
+    /// chat body (`server-chat.cpp:41`), so `reasoning_format` and
+    /// `reasoning_budget_message` reach the chat request here too.
+    #[test]
+    fn the_reasoning_format_and_budget_message_reach_the_chat_request() {
+        let chat = converted(json!({
+            "model": "m",
+            "input": "hi",
+            "reasoning_format": "none",
+            "reasoning_budget_message": "time is up",
+        }));
+        assert_eq!(
+            chat.reasoning_format,
+            Some(crate::reasoning_format::RequestReasoningFormat::None)
+        );
+        assert_eq!(chat.reasoning_budget_message.as_deref(), Some("time is up"));
     }
 
     // -----------------------------------------------------------------

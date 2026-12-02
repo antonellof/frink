@@ -98,9 +98,10 @@ pub struct GenerationKey {
     pub json_object: bool,
     pub grammar: Option<GrammarKey>,
     pub ignore_eos: bool,
-    /// The requested reasoning budget, `None` when unrestricted. A
-    /// budget cuts the thought and so changes the answer.
-    pub reasoning_budget: Option<u32>,
+    /// The requested reasoning budget and its message, `None` when
+    /// unrestricted. A budget cuts the thought and so changes the
+    /// answer; the message is forced into it.
+    pub reasoning_budget: Option<(u32, crate::reasoning_budget::BudgetMessage)>,
     /// The LoRA scales the generation ran under, by adapter id, as f32
     /// bits; `None` when the model holds no adapter. KEYED because the
     /// scales are the weights: `POST /lora-adapters` changes the answer

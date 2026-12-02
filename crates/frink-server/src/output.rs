@@ -23,6 +23,7 @@
 //! model implies, and how to say the answer in OpenAI's response
 //! shape.
 
+use crate::policy::parser::reasoning::ReasoningDelta;
 use crate::policy::parser::tool_call::ToolSchema;
 use crate::policy::parser::{ReasoningFormat, ReasoningParser, ToolCallFormat, ToolCallParser};
 
@@ -82,10 +83,14 @@ pub(crate) fn tool_schemas(tools: &[ToolDef]) -> Vec<ToolSchema> {
 /// opening marker will ever arrive. Reading it off the rendered text
 /// (`ReasoningFormat::prompt_opens_reasoning`) is the only way to know
 /// that is not a guess about a family.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct OutputPosture {
     reasoning: Option<ReasoningFormat>,
     reasoning_open: bool,
+    /// The request's `reasoning_format: "none"`: the thought stays in
+    /// `content`, after this prefix ([`crate::reasoning_format`]).
+    /// `None` splits it out, the default.
+    verbatim: Option<String>,
     tools: ToolCallFormat,
     /// The request's `parallel_tool_calls: false`: at most one call
     /// comes back ([`Self::one_call`]).
@@ -126,9 +131,25 @@ impl OutputPosture {
         OutputPosture {
             reasoning,
             reasoning_open: reasoning.is_some_and(|f| f.prompt_opens_reasoning(prompt)),
+            verbatim: None,
             tools,
             one_call: false,
         }
+    }
+
+    /// `reasoning_format: "none"` for the request that rendered
+    /// `prompt`: no split, and `content` opens with the generation
+    /// prompt's own block, as llama.cpp's does
+    /// ([`crate::reasoning_format::verbatim_prefix`]). A model with no
+    /// reasoning format has nothing to leave in place.
+    pub(crate) fn verbatim_reasoning(mut self, prompt: &str) -> Self {
+        if self.reasoning.is_some() {
+            self.verbatim = Some(crate::reasoning_format::verbatim_prefix(
+                self.reasoning,
+                prompt,
+            ));
+        }
+        self
     }
 
     /// `parallel_tool_calls: false`. The caller asked for at most one
@@ -153,9 +174,13 @@ impl OutputPosture {
     }
 
     /// A parser positioned where this request's prompt left the model.
-    pub(crate) fn reasoning_parser(&self) -> Option<ReasoningParser> {
-        self.reasoning
-            .map(|format| ReasoningParser::new(format, self.reasoning_open, true))
+    pub(crate) fn reasoning_parser(&self) -> Option<ReasoningReader> {
+        if let Some(prefix) = &self.verbatim {
+            return Some(ReasoningReader::Verbatim(prefix.clone()));
+        }
+        self.reasoning.map(|format| {
+            ReasoningReader::Split(ReasoningParser::new(format, self.reasoning_open, true))
+        })
     }
 
     pub(crate) fn tool_call_parser(&self, tools: &[ToolDef]) -> ToolCallParser {
@@ -163,10 +188,56 @@ impl OutputPosture {
     }
 }
 
+/// How a request's output is read for reasoning: split by the family's
+/// parser, or left in `content` behind the prefix llama.cpp's
+/// `reasoning_format: "none"` keeps there. One type, so the stream and
+/// the whole-answer parse cannot read a request two ways.
+#[derive(Debug)]
+pub(crate) enum ReasoningReader {
+    Split(ReasoningParser),
+    /// The prefix not yet sent; empty once it has gone out.
+    Verbatim(String),
+}
+
+impl ReasoningReader {
+    /// One increment of model output.
+    pub(crate) fn push(&mut self, chunk: &str) -> ReasoningDelta {
+        match self {
+            ReasoningReader::Split(parser) => parser.push(chunk),
+            ReasoningReader::Verbatim(prefix) => ReasoningDelta {
+                reasoning: String::new(),
+                content: std::mem::take(prefix) + chunk,
+            },
+        }
+    }
+
+    /// Whatever is still held when the stream ends.
+    pub(crate) fn flush(&mut self) -> ReasoningDelta {
+        match self {
+            ReasoningReader::Split(parser) => parser.flush(),
+            ReasoningReader::Verbatim(prefix) => ReasoningDelta {
+                reasoning: String::new(),
+                content: std::mem::take(prefix),
+            },
+        }
+    }
+
+    /// A complete response, read the way the stream reads it.
+    pub(crate) fn parse_complete(&self, text: &str) -> ReasoningDelta {
+        match self {
+            ReasoningReader::Split(parser) => parser.parse_complete(text),
+            ReasoningReader::Verbatim(prefix) => ReasoningDelta {
+                reasoning: String::new(),
+                content: format!("{prefix}{text}"),
+            },
+        }
+    }
+}
+
 /// Split generated text.
 pub(crate) fn parse_output(text: &str, tools: &[ToolDef], posture: OutputPosture) -> ParsedOutput {
-    let (reasoning, remainder) = split_reasoning(text, posture);
-    let (content, mut calls) = extract_tool_calls(&remainder, tools, posture);
+    let (reasoning, remainder) = split_reasoning(text, &posture);
+    let (content, mut calls) = extract_tool_calls(&remainder, tools, &posture);
     if posture.one_call {
         calls.truncate(1);
     }
@@ -178,7 +249,7 @@ pub(crate) fn parse_output(text: &str, tools: &[ToolDef], posture: OutputPosture
 }
 
 /// Cut the chain of thought off the front of the answer.
-fn split_reasoning(text: &str, posture: OutputPosture) -> (Option<String>, String) {
+fn split_reasoning(text: &str, posture: &OutputPosture) -> (Option<String>, String) {
     let Some(parser) = posture.reasoning_parser() else {
         return (None, text.to_string());
     };
@@ -200,7 +271,7 @@ fn split_reasoning(text: &str, posture: OutputPosture) -> (Option<String>, Strin
 fn extract_tool_calls(
     text: &str,
     tools: &[ToolDef],
-    posture: OutputPosture,
+    posture: &OutputPosture,
 ) -> (String, Vec<ParsedToolCall>) {
     let native = posture.tools;
     // The marker list is a shortcut, not the whole test: a Llama 3 call
