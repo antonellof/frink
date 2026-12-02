@@ -33,8 +33,8 @@ are the ones worth reading twice.
   and `zonos3` are refused by name. The chat template filter
   `tojson(sort_keys=true)` now sorts keys as llama.cpp does, so the
   Inkling templates render tools. Of the divergences the move found in
-  served paths, #703 and #704 are fixed below; #698 to #702, #705 and
-  #715 are open.
+  served paths, #698, #703 and #704 are fixed below; #699 to #702, #705
+  and #715 are open.
 
 ### Removed
 

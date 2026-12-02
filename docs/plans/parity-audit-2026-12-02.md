@@ -168,9 +168,11 @@ gone.
   Inkling templates render byte for byte as libllama's.
 - **Apertus 1.5** has a dedicated upstream handler
   (`common/chat.cpp:1380-1384`, `common/parsers/apertus.cpp`) that
-  turns thinking on by default and writes back kept reasoning. **#698**;
-  its eight prompts are listed under it in
-  `crates/frink-server/tests/llama_renders/known_differences.txt`.
+  turns thinking on by default and writes back kept reasoning.
+  **Fixed (#698)**: `chat_template::reshape::Family::Apertus15` mirrors
+  its message rewrite and `supports_thinking` answers `true` for it; the
+  template and its renders are in the checked-in set, every one byte
+  for byte as libllama's.
 - **Qwen3-ASR** ignores `tools`, and frink adds its tool preamble:
   `deviation:tool-preamble`, now named in `docs/API.md`.
 - **Four text-to-speech templates** (Kokoro, tiny-voca, ZONOS3,
@@ -194,7 +196,7 @@ gone.
 | letter classes in the regex split | `cohere2moe` | fixed (#703) |
 | metaspace prepend scheme | SPM `llama` files carrying `first` | fixed (#704); BPE `always` refused by name |
 | `qwen35` fused tensors | yes (over-refusal) | #705 |
-| Apertus 1.5 thinking default and kept reasoning | prompt bytes | #698 |
+| Apertus 1.5 thinking default and kept reasoning | prompt bytes | fixed (#698) |
 | `none` is a probed effort level (`common/jinja/caps.cpp:596,634-637`) | `/v1/models` effort gears | #715 |
 | `tojson(sort_keys=true)` | Inkling templates | fixed |
 | `domyn-edge` pre-tokenizer | new | served on QWEN2's arm |
@@ -272,8 +274,9 @@ portable at `ee467158`:
 - **Chat renders** (with #687's effort shapes, after merging main): 85
   templates x 12 requests, 59 refused by libllama (the speech templates,
   two role-alternation ones, and effort levels a template rejects). 40
-  prompts differ, every one listed: 13 under #698, 7 under #715, 13
-  `deviation:string-plus-undefined`, 7 `deviation:tool-preamble`.
+  prompts differed, every one listed: 13 under #698, 7 under #715, 13
+  `deviation:string-plus-undefined`, 7 `deviation:tool-preamble`. With
+  #698 fixed, 27 differ, the 13 under #698 matching.
   The checked-in renders took the oracle's new answer: Cohere2MoE now
   lists `none` as an effort level, and Hy3's three rejected levels fail
   with the new "not supported by the chat template" refusal.
@@ -289,5 +292,5 @@ portable at `ee467158`:
 3. **#705** (Qwen3.5 fused tensors): new Qwen3.5 exports are refused
    until it lands.
 4. **#700, #701** (one architecture each),
-   **#698** (one template), **#702** (an over-refusal).
+   **#702** (an over-refusal); #698 (one template) is fixed.
 5. **`minicpm5_moe`**, the one ONE MATCH ARM row.
