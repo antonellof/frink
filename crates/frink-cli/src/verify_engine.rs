@@ -54,8 +54,17 @@ impl Tok {
     }
 }
 
-/// Greedy-decodes `n` tokens from `prompt` and returns their ids plus
-/// the prompt's tokenized length.
+/// One greedy step: the two highest logits, best first. `first.0` is
+/// the token taken; `second` is there so a divergence between two
+/// backends can be read as a near tie or as a wrong kernel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Top2 {
+    pub first: (u32, f32),
+    pub second: (u32, f32),
+}
+
+/// Greedy-decodes `n` tokens from `prompt` and returns each step's top
+/// two logits plus the prompt's tokenized length.
 ///
 /// Stops early at EOS — a shorter sequence still compares correctly,
 /// because the caller checks length as well as contents.
@@ -73,7 +82,7 @@ pub fn greedy_token_ids(
     specials: SpecialTokens,
     n: usize,
     prompt_tokens: Option<usize>,
-) -> anyhow::Result<(Vec<u32>, usize)> {
+) -> anyhow::Result<(Vec<Top2>, usize)> {
     let (decoder, tokens, eos) = load_and_tokenize(path, prompt, specials, prompt_tokens)?;
 
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
@@ -82,14 +91,31 @@ pub fn greedy_token_ids(
     let mut logits = decoder.forward_batch_last(&tokens, 0, &mut caches);
     let mut out = Vec::with_capacity(n);
     for pos in (prompt_len..).take(n) {
-        let next = argmax(&logits);
-        out.push(next as u32);
+        let step = top2(&logits);
+        let next = step.first.0 as usize;
+        out.push(step);
         if Some(next) == eos {
             break;
         }
         logits = decoder.forward_token(next, pos, &mut caches);
     }
     Ok((out, prompt_len))
+}
+
+/// The two highest logits. The first index wins a tie, as a greedy
+/// argmax's does.
+fn top2(logits: &[f32]) -> Top2 {
+    let mut first = (0u32, f32::NEG_INFINITY);
+    let mut second = (0u32, f32::NEG_INFINITY);
+    for (i, &v) in logits.iter().enumerate() {
+        if v > first.1 {
+            second = first;
+            first = (i as u32, v);
+        } else if v > second.1 {
+            second = (i as u32, v);
+        }
+    }
+    Top2 { first, second }
 }
 
 /// The prompt token ids and the logit vector at the LAST prompt position
@@ -337,21 +363,21 @@ fn stretch_prompt(
     Ok(out)
 }
 
-fn argmax(logits: &[f32]) -> usize {
-    let mut best = 0usize;
-    let mut best_v = f32::NEG_INFINITY;
-    for (i, &v) in logits.iter().enumerate() {
-        if v > best_v {
-            best_v = v;
-            best = i;
-        }
-    }
-    best
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{llama_n_ctx, stretch_prompt};
+    use super::{llama_n_ctx, stretch_prompt, top2};
+
+    #[test]
+    fn top2_takes_the_argmax_first_and_the_runner_up_second() {
+        let l = [0.5, 3.0, -1.0, 2.5, 3.0];
+        let t = top2(&l);
+        // The first 3.0 wins, as a greedy argmax's; the tie is the
+        // runner-up.
+        assert_eq!(t.first, (1, 3.0));
+        assert_eq!(t.second, (4, 3.0));
+        let t = top2(&[1.0, 4.0, 2.0]);
+        assert_eq!((t.first, t.second), ((1, 4.0), (2, 2.0)));
+    }
 
     #[test]
     fn stretch_repeats_the_body_and_keeps_one_bos() {
