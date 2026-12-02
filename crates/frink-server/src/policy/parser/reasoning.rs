@@ -706,7 +706,7 @@ pub struct ReasoningParser {
     leading_closer_pending: bool,
     head_buffer: String,
     /// Inkling only: the block reader.
-    inkling: Blocks,
+    inkling: Box<Blocks>,
 }
 
 impl ReasoningParser {
@@ -751,7 +751,7 @@ impl ReasoningParser {
             leading_closer_pending: format == ReasoningFormat::MiniMaxM3
                 && block == PromptBlock::Absent,
             head_buffer: String::new(),
-            inkling: Blocks::new(block == PromptBlock::Open, false, true),
+            inkling: Box::new(Blocks::new(block == PromptBlock::Open, false, true)),
         }
     }
 
@@ -761,7 +761,7 @@ impl ReasoningParser {
     /// grammar has no call rule without them, so a call block then ends
     /// the reply. Other families ignore both.
     pub fn with_inkling_request(mut self, keep_thinking: bool, calls: bool) -> Self {
-        self.inkling = self.inkling.for_request(keep_thinking, calls);
+        *self.inkling = self.inkling.for_request(keep_thinking, calls);
         self
     }
 
@@ -782,7 +782,7 @@ impl ReasoningParser {
         clone.phase = self.phase;
         clone.atem = AtemState::new(self.atem.header_open);
         clone.leading_closer_pending = self.leading_closer_pending;
-        clone.inkling = self.inkling.fresh();
+        *clone.inkling = self.inkling.fresh();
         let mut out = clone.push(text);
         let tail = clone.flush();
         out.reasoning.push_str(&tail.reasoning);
