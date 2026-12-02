@@ -20,14 +20,15 @@
 //! 2. `std::regex` over a COLLAPSED copy of the text, when the pattern
 //!    names a Unicode category (`\p{N}`, `\p{L}`, `\p{P}`, `\p{M}`,
 //!    `\p{S}`, `\p{Lu}`/`Ll`/`Lt`/`Lm`/`Lo`). Every non-ASCII codepoint
-//!    becomes one marker per category, and each `\p{..}` in the pattern
-//!    becomes the class "that marker, or the ASCII members of the
-//!    category". This is not Unicode matching: `\p{Lu}` and `\p{Ll}`
-//!    collapse to the same marker, so case is invisible outside ASCII;
-//!    and a codepoint that is in none of the five categories (a
-//!    separator that is not whitespace, a control, an unassigned one)
-//!    matches no `\p{..}` at all. [`Step::Collapsed`] runs the same
-//!    collapse.
+//!    becomes one marker per collapsed class, and each `\p{..}` in the
+//!    pattern becomes the class "those markers, or the ASCII members of
+//!    the category". Letters collapse to three classes: `Lu`, `Ll`, and
+//!    every other letter, so `\p{Lt}`, `\p{Lm}` and `\p{Lo}` are one
+//!    class and each matches all three of those sub-categories. This is
+//!    not Unicode matching: a codepoint that is in none of the five
+//!    categories (a separator that is not whitespace, a control, an
+//!    unassigned one) matches no `\p{..}` at all. [`Step::Collapsed`]
+//!    runs the same collapse.
 //! 3. `std::wregex` over the codepoints, when it names none, with every
 //!    non-ASCII whitespace codepoint replaced by U+000B first.
 //!    [`Step::Codepoints`].
@@ -48,6 +49,7 @@
 //! which tokenizes to nothing; this drops it, which is the same answer.
 
 use super::unicode;
+use super::unicode_case_data as case_data;
 use super::unicode_data as data;
 
 /// One regex of a sequence, compiled for the engine upstream runs it on.
@@ -73,40 +75,57 @@ pub(super) struct PreTokenizer {
     steps: Vec<Step>,
 }
 
+/// One collapsed class of upstream's `unicode_regex_split`: a category,
+/// except that letters are three classes, by the `Lu`/`Ll` bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Number,
+    /// `UCAT_LU`, a letter with upstream's `UPPERCASE` bit.
+    Upper,
+    /// `UCAT_LL`, a letter with upstream's `LOWERCASE` bit.
+    Lower,
+    /// `UCAT_LX`, a letter with neither (`Lt`, `Lm`, `Lo`).
+    OtherLetter,
+    Punctuation,
+    Mark,
+    Symbol,
+}
+
 /// The categories upstream collapses by (`k_ucat_enum`), in the spelling
-/// a pattern names them. Every letter sub-category maps to the one
-/// `\p{L}` marker.
-const CATEGORIES: &[(&str, u8)] = &[
-    (r"\p{N}", data::NUMBER),
-    (r"\p{L}", data::LETTER),
-    (r"\p{P}", data::PUNCTUATION),
-    (r"\p{M}", data::ACCENT_MARK),
-    (r"\p{S}", data::SYMBOL),
-    (r"\p{Lu}", data::LETTER),
-    (r"\p{Ll}", data::LETTER),
-    (r"\p{Lt}", data::LETTER),
-    (r"\p{Lm}", data::LETTER),
-    (r"\p{Lo}", data::LETTER),
+/// a pattern names them, each with the classes it becomes.
+const CATEGORIES: &[(&str, &[Class])] = &[
+    (r"\p{N}", &[Class::Number]),
+    (r"\p{L}", &[Class::Upper, Class::Lower, Class::OtherLetter]),
+    (r"\p{P}", &[Class::Punctuation]),
+    (r"\p{M}", &[Class::Mark]),
+    (r"\p{S}", &[Class::Symbol]),
+    (r"\p{Lu}", &[Class::Upper]),
+    (r"\p{Ll}", &[Class::Lower]),
+    (r"\p{Lt}", &[Class::OtherLetter]),
+    (r"\p{Lm}", &[Class::OtherLetter]),
+    (r"\p{Lo}", &[Class::OtherLetter]),
 ];
 
-/// The marker a category collapses to (`k_ucat_cpt`, there bytes
-/// `0xD1`..`0xD5`; here the codepoints of the same value, which no other
-/// collapsed character can be) and the ASCII members of the category
+/// The marker a class collapses to (`k_ucat_cpt`, there bytes
+/// `0xD1`..`0xD7`; here the codepoints of the same value, which no other
+/// collapsed character can be) and the ASCII members of the class
 /// (`k_ucat_map`), written as the inside of a Rust character class.
-fn collapsed_class(category: u8) -> (char, &'static str) {
-    match category {
-        data::NUMBER => ('\u{D1}', "0-9"),
-        data::LETTER => ('\u{D2}', "A-Za-z"),
+fn collapsed_class(class: Class) -> (char, &'static str) {
+    match class {
+        Class::Number => ('\u{D1}', "0-9"),
+        // No codepoint below 128 is a letter of neither case.
+        Class::OtherLetter => ('\u{D2}', ""),
         // `!-#%-*,-/:-;?-@\[-\]_\{\}` upstream.
-        data::PUNCTUATION => (
+        Class::Punctuation => (
             '\u{D3}',
             r"\x21-\x23\x25-\x2A\x2C-\x2F\x3A-\x3B\x3F-\x40\x5B-\x5D\x5F\x7B\x7D",
         ),
         // No codepoint below 128 is a mark.
-        data::ACCENT_MARK => ('\u{D4}', ""),
+        Class::Mark => ('\u{D4}', ""),
         // `$+<=>^`|~` upstream.
-        data::SYMBOL => ('\u{D5}', r"\x24\x2B\x3C-\x3E\x5E\x60\x7C\x7E"),
-        _ => unreachable!("only the five collapsed categories have a class"),
+        Class::Symbol => ('\u{D5}', r"\x24\x2B\x3C-\x3E\x5E\x60\x7C\x7E"),
+        Class::Upper => ('\u{D6}', "A-Z"),
+        Class::Lower => ('\u{D7}', "a-z"),
     }
 }
 
@@ -119,7 +138,9 @@ fn names_a_category(pattern: &str) -> bool {
     CATEGORIES.iter().any(|(name, _)| pattern.contains(name))
 }
 
-/// One codepoint of upstream's `text_collapsed`.
+/// One codepoint of upstream's `text_collapsed`: its exact category
+/// flags (with the case bits for a letter) looked up in `k_ucat_cpt`, so
+/// a codepoint with two category bits, or none, is [`OTHER`].
 fn collapse_char(c: char) -> char {
     if c.is_ascii() {
         return c;
@@ -127,14 +148,17 @@ fn collapse_char(c: char) -> char {
     if unicode::is_whitespace(c) {
         return '\u{B}';
     }
-    match unicode::flags(c).category() {
-        cat @ (data::NUMBER
-        | data::LETTER
-        | data::PUNCTUATION
-        | data::ACCENT_MARK
-        | data::SYMBOL) => collapsed_class(cat).0,
-        _ => OTHER,
-    }
+    let class = match (unicode::flags(c).category(), unicode::case(c)) {
+        (data::NUMBER, _) => Class::Number,
+        (data::LETTER, case_data::UPPER) => Class::Upper,
+        (data::LETTER, case_data::LOWER) => Class::Lower,
+        (data::LETTER, _) => Class::OtherLetter,
+        (data::PUNCTUATION, _) => Class::Punctuation,
+        (data::ACCENT_MARK, _) => Class::Mark,
+        (data::SYMBOL, _) => Class::Symbol,
+        _ => return OTHER,
+    };
+    collapsed_class(class).0
 }
 
 /// One codepoint of upstream's `wtext`.
@@ -178,13 +202,15 @@ fn collapse_pattern(pattern: &str) -> String {
             if let Some(close) = pattern[i + 3..].find('}').map(|j| i + 3 + j) {
                 if close <= i + 10 {
                     let name = &pattern[i..=close];
-                    if let Some(&(_, cat)) = CATEGORIES.iter().find(|(n, _)| *n == name) {
-                        let (marker, members) = collapsed_class(cat);
+                    if let Some(&(_, classes)) = CATEGORIES.iter().find(|(n, _)| *n == name) {
                         if !inside {
                             out.push('[');
                         }
-                        out.push(marker);
-                        out.push_str(members);
+                        for &class in classes {
+                            let (marker, members) = collapsed_class(class);
+                            out.push(marker);
+                            out.push_str(members);
+                        }
                         if !inside {
                             out.push(']');
                         }
@@ -446,17 +472,22 @@ mod tests {
     }
 
     /// The collapse loop's output for the patterns it has to get right:
-    /// a category outside a class gets brackets, one inside does not, the
-    /// letter sub-categories share `\p{L}`'s marker, and an escaped `[`
-    /// or `]` does not open or close a class.
+    /// a category outside a class gets brackets, one inside does not,
+    /// `\p{L}` is the three letter classes, `\p{Lu}` and `\p{Ll}` are one
+    /// each, `\p{Lt}`/`\p{Lm}`/`\p{Lo}` share the third, and an escaped
+    /// `[` or `]` does not open or close a class.
     #[test]
     fn categories_collapse_as_upstream_collapses_them() {
         assert_eq!(collapse_pattern(r"\p{N}{1,3}"), "[\u{D1}0-9]{1,3}");
         assert_eq!(
             collapse_pattern(r"[^\r\n\p{L}\p{N}]?"),
-            "[^\\r\\n\u{D2}A-Za-z\u{D1}0-9]?"
+            "[^\\r\\n\u{D6}A-Z\u{D7}a-z\u{D2}\u{D1}0-9]?"
         );
-        assert_eq!(collapse_pattern(r"[\p{Lu}\p{M}]+"), "[\u{D2}A-Za-z\u{D4}]+");
+        assert_eq!(collapse_pattern(r"[\p{Lu}\p{M}]+"), "[\u{D6}A-Z\u{D4}]+");
+        assert_eq!(
+            collapse_pattern(r"[\p{Ll}\p{Lm}\p{Lo}]"),
+            "[\u{D7}a-z\u{D2}\u{D2}]"
+        );
         assert_eq!(collapse_pattern(r"\[\p{M}\]"), "\\[[\u{D4}]\\]");
         assert!(names_a_category(r"\s?\p{Lo}"));
         assert!(!names_a_category(r"[一-龥]+|\s+$"));
@@ -466,7 +497,10 @@ mod tests {
     #[test]
     fn a_codepoint_collapses_to_its_category_marker() {
         assert_eq!(collapse_char('a'), 'a', "ASCII is kept");
-        assert_eq!(collapse_char('é'), '\u{D2}');
+        assert_eq!(collapse_char('é'), '\u{D7}', "Ll");
+        assert_eq!(collapse_char('É'), '\u{D6}', "Lu");
+        assert_eq!(collapse_char('日'), '\u{D2}', "Lo");
+        assert_eq!(collapse_char('ǅ'), '\u{D2}', "Lt is neither case");
         assert_eq!(collapse_char('٣'), '\u{D1}');
         assert_eq!(collapse_char('。'), '\u{D3}');
         assert_eq!(collapse_char('\u{301}'), '\u{D4}');
@@ -515,6 +549,24 @@ mod tests {
         let p = PreTokenizer::sequence(&[r"(?=(\d{3})+(?!\d))"], |_| None);
         assert_eq!(split(&p, "1234567"), ["1", "234", "567"]);
         assert_eq!(split(&p, "123456"), ["123", "456"]);
+    }
+
+    /// The case-split arms (flint, youtu, tiny_aya) cut at a lower-to-upper
+    /// boundary, ASCII or not: an upper run then a lower run is one word,
+    /// and the next capital starts another. At the `604cc430` pin every
+    /// letter was one class and `HelloWorld` stayed whole.
+    #[test]
+    fn a_case_boundary_cuts_a_word() {
+        let p = PreTokenizer::sequence(
+            &[
+                r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*",
+            ],
+            |_| None,
+        );
+        assert_eq!(split(&p, "HelloWorld"), ["Hello", "World"]);
+        assert_eq!(split(&p, "ÉtéÉcole"), ["Été", "École"]);
+        assert_eq!(split(&p, "HTTPServer"), ["HTTPServer"]);
+        assert_eq!(split(&p, "日本Word"), ["日本Word"], "Lo is on both sides");
     }
 
     /// The cuts made on the image land on the same codepoints in the

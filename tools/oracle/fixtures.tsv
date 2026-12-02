@@ -53,7 +53,7 @@ command_r_plus_tiny                      refused                      make_comma
 command_r_tiny                           match                        make_command_r_fixture.py OUT
 dbrx_noclamp_tiny                        both-fail                    make_dbrx_fixture.py OUT --no-clamp  # refusal evidence: clamp_kqv is REQUIRED upstream
 dbrx_tiny                                match                        make_dbrx_fixture.py OUT
-deci_attn_ffnfree_tiny                   refused                      make_deci_fixture.py OUT --attn-ffnfree
+deci_attn_ffnfree_tiny                   both-fail                    make_deci_fixture.py OUT --attn-ffnfree  # libllama ee467158 aborts creating its context (the fused-op probe in llama_context::sched_reserve builds a flash-attention graph even with flash attention off): ggml.c:5531 asserts Q row strides are multiples of 16 bytes, which this fixture's head width is not; frink still refuses it by name
 deci_kv_only_tiny                        match                        make_deci_fixture.py OUT --kv-only
 deci_tiny                                match                        make_deci_fixture.py OUT
 deepseek2_groups_tiny                    match                        make_deepseek2_fixture.py OUT --groups  # #658: expert_group_count = 3, used = 1; the grouped top-k differs from the plain file's
@@ -165,7 +165,7 @@ laguna_tiny                              match                        make_lagun
 lfm2_fused_tiny                          match                        make_lfm2_fixture.py OUT --fused-qkv
 lfm2_output_tiny                         match                        make_lfm2_fixture.py OUT --output
 lfm2_tiny                                match                        make_lfm2_fixture.py OUT
-lfm2_window_tiny                         refused                      make_lfm2_fixture.py OUT --window
+lfm2_window_tiny                         both-fail                    make_lfm2_fixture.py OUT --window  # libllama ee467158 aborts creating its context (the fused-op probe in llama_context::sched_reserve builds a flash-attention graph even with flash attention off): ggml.c:5531 asserts Q row strides are multiples of 16 bytes, which this fixture's head width is not; frink still refuses it by name
 lfm2moe_tiny                             match                        make_lfm2_fixture.py OUT --moe
 lfm3_no_post_norm_tiny                   match                        make_lfm3_fixture.py OUT --no-post-norm
 lfm3_non_causal_tiny                     refused                      make_lfm3_fixture.py OUT --non-causal
@@ -197,7 +197,7 @@ mellum_tiny                              match                        make_mellu
 mimo2_novscale_tiny                      match                        make_mimo2_fixture.py OUT --no-value-scale
 mimo2_split_tiny                         match                        make_mimo2_fixture.py OUT --split
 mimo2_tiny                               match                        make_mimo2_fixture.py OUT
-minicpm_attention_scale_tiny             refused                      make_minicpm_fixture.py OUT --attention-scale
+minicpm_attention_scale_tiny             both-fail                    make_minicpm_fixture.py OUT --attention-scale  # libllama ee467158 aborts creating its context (the fused-op probe in llama_context::sched_reserve builds a flash-attention graph even with flash attention off): ggml.c:5531 asserts Q row strides are multiples of 16 bytes, which this fixture's head width is not; frink still refuses it by name
 minicpm_declared_tiny                    match                        make_minicpm_fixture.py OUT --declared
 minicpm_tiny                             match                        make_minicpm_fixture.py OUT
 minimax_01_array_tiny                    match                        make_minimax_01_fixture.py OUT --array
@@ -246,7 +246,7 @@ phimoe_plain_tiny                        match                        make_phimo
 phimoe_rope_freqs_tiny                   both-fail                    make_phimoe_fixture.py OUT --rope-freqs  # refusal evidence: phimoe.cpp:43-44 create only the LongRoPE pair; libllama fails its tensor count, frink rotated by rope_freqs (#669)
 phimoe_tiny                              match                        make_phimoe_fixture.py OUT
 plamo2_scalar_heads_tiny                 match                        make_plamo2_fixture.py OUT --scalar-heads
-plamo2_tiny                              timeout                      make_plamo2_fixture.py OUT  # libllama 604cc430 spins in ggml_compute_forward_rope_flt on the converter's head_count array (n_rot 0); the golden is plamo2_scalar_heads
+plamo2_tiny                              ref-fails                    make_plamo2_fixture.py OUT  # libllama ee467158 aborts at ggml-backend.cpp:535 (tensor buffer not set) on the converter's head_count array (n_rot 0), where 604cc430 spun in ggml_compute_forward_rope_flt; the golden is plamo2_scalar_heads
 plamo3_tiny                              match                        make_plamo3_fixture.py OUT
 plamo_tiny                               match                        make_plamo_fixture.py OUT
 plm_decoy_output_tiny                    both-fail                    make_plm_fixture.py OUT --decoy-output  # refusal evidence

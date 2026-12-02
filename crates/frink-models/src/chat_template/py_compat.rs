@@ -25,7 +25,10 @@ fn invalid(message: impl Into<Cow<'static, str>>) -> Error {
 /// llama.cpp's filter (`common/jinja/value.cpp`, `tojson`): `ensure_ascii`,
 /// `indent`, `separators` and `sort_keys`, by name or in that order. The
 /// default item separator is `", "`, or `","` once `indent` is given.
-/// `sort_keys=true` is refused, as it is there.
+/// `sort_keys=true` orders every object's keys by their UTF-8 bytes, which
+/// is code point order, as `json.dumps(sort_keys=True)` and llama.cpp's
+/// `value_to_json_internal` do (refused there until after the `604cc430`
+/// pin; the Inkling templates serialise their tool list with it).
 ///
 /// Overrides minijinja's builtin, which emits `{"a":1}`. An unknown
 /// argument is an error, because a filter that ignored one would change
@@ -57,9 +60,7 @@ pub(super) fn tojson(
         Some(v) => v.try_iter()?.map(|s| s.to_string()).collect(),
         None => Vec::new(),
     };
-    if arg("sort_keys", 3)?.is_some_and(|v| v.is_true()) {
-        return Err(invalid("tojson: sort_keys=true is not implemented"));
-    }
+    let sort_keys = arg("sort_keys", 3)?.is_some_and(|v| v.is_true());
     kwargs.assert_all_used()?;
 
     let style = JsonStyle {
@@ -71,6 +72,7 @@ pub(super) fn tojson(
         key_sep: separators
             .get(1)
             .map_or_else(|| ": ".to_string(), Clone::clone),
+        sort_keys,
     };
     let json: Value = serde_json::to_value(&value)
         .map_err(|e| invalid(format!("tojson: value is not serialisable: {e}")))?;
@@ -84,6 +86,8 @@ struct JsonStyle {
     indent: Option<usize>,
     item_sep: String,
     key_sep: String,
+    /// Keys in byte order rather than the order they were written in.
+    sort_keys: bool,
 }
 
 impl JsonStyle {
@@ -98,7 +102,12 @@ impl JsonStyle {
         match value {
             Value::Object(map) if !map.is_empty() => {
                 out.push('{');
-                for (i, (key, value)) in map.iter().enumerate() {
+                let mut entries: Vec<_> = map.iter().collect();
+                if self.sort_keys {
+                    // A stable sort on the bytes: `str`'s `Ord`.
+                    entries.sort_by(|a, b| a.0.cmp(b.0));
+                }
+                for (i, (key, value)) in entries.into_iter().enumerate() {
                     if i > 0 {
                         out.push_str(&self.item_sep);
                     }
@@ -505,13 +514,28 @@ mod tests {
     }
 
     #[test]
-    fn tojson_refuses_sort_keys_and_an_argument_it_does_not_know() {
-        for source in [
-            "{{ {} | tojson(sort_keys=true) }}",
-            "{{ {} | tojson(pretty=true) }}",
-        ] {
-            assert!(render(source, Vec::new()).is_err(), "{source} rendered");
-        }
+    fn tojson_refuses_an_argument_it_does_not_know() {
+        let source = "{{ {} | tojson(pretty=true) }}";
+        assert!(render(source, Vec::new()).is_err(), "{source} rendered");
+    }
+
+    /// `sort_keys=true` sorts every level by bytes, as the Inkling
+    /// templates' `tojson(sort_keys=true, separators=(",", ":"))` reads
+    /// at llama.cpp `ee467158` (`common/jinja/value.cpp:1853-1856`):
+    /// upper case before lower, `"é"` after `"z"`, arrays left in order.
+    #[test]
+    fn tojson_sort_keys_orders_every_object_by_bytes() {
+        assert_eq!(
+            rendered(
+                r#"{{ {"b": 1, "a": {"z": [{"y": 1, "x": 2}], "é": 0, "Z": 3}} | tojson(sort_keys=true, separators=(",", ":")) }}"#
+            ),
+            r#"{"a":{"Z":3,"z":[{"x":2,"y":1}],"é":0},"b":1}"#
+        );
+        // Off, the written order stays.
+        assert_eq!(
+            rendered(r#"{{ {"b": 1, "a": 2} | tojson(sort_keys=false) }}"#),
+            r#"{"b": 1, "a": 2}"#
+        );
     }
 
     /// What Qwen3-Coder and Nemotron open with. On a plain chat `tools`

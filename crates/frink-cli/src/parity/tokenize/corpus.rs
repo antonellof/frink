@@ -173,8 +173,8 @@ pub(super) const CORPUS: &[Case] = &[
         name: "special-markers-glued",
         why: "markers at the very start of the input, glued to text, and followed by a \
               newline: the shape a rendered chat template has. Exercises the SPM dummy-prefix \
-              rule after a special (`add_space_prefix && is_prev_special`) as well as which \
-              entries are special at all.",
+              rule after a special (`add_space_prefix`, and no prefix there under the metaspace \
+              `prepend_scheme = first`) as well as which entries are special at all.",
         text: "<s>hello</s><|im_start|>user\nhi<|im_end|>\n<start_of_turn>model\n\
                <|begin_of_text|>[CLS] a [SEP]<|endoftext|>",
     },

@@ -58,6 +58,8 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `jais` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `graniteswitch` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `muse-spark` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `ergo` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `limite` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `olmoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `qwen2` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `qwen2moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
@@ -94,6 +96,10 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `k2-horizon` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `qwen4exp` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `minicpm5_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `domynedge` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `ricursive` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `clover_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `hrm_text` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `muse-glimmer` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `granite_swa` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
@@ -131,6 +137,15 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `hy_v4` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `deepseek41` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `glm5-next` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `inkling2` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `inkling2_loop` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `hy_v4_flash` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `kimi-k31` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `mistral-large4` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `metis16` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `raon1` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `xing4_0` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `zaya1` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `qwen35` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `qwen35moe` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `qwen3next` | TextGeneration | Hybrid | Hybrid | generic-gqa |
@@ -161,6 +176,11 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `clef` | DeferredEncoderEmbedding | StandardGqa | None | deferred |
 | `vllm-decision2` | DeferredEncoderEmbedding | StandardGqa | None | deferred |
 | `sensenova_u1` | DeferredMultimodal | StandardGqa | None | deferred |
+| `clef-omni` | DeferredEncoderEmbedding | StandardGqa | None | deferred |
+| `kokoro` | DeferredAudio | StandardGqa | None | deferred |
+| `tiny-voca` | DeferredAudio | StandardGqa | None | deferred |
+| `zonos3` | DeferredAudio | StandardGqa | None | deferred |
+| `moshi` | DeferredAudio | StandardGqa | None | deferred |
 | `yi-vl` | DeferredMultimodal | StandardGqa | None | deferred |
 | `qwen2vl` | DeferredMultimodal | StandardGqa | None | deferred |
 | `qwen3vl` | DeferredMultimodal | StandardGqa | None | deferred |
