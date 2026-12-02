@@ -58,9 +58,8 @@
 //!
 //! # Three checks, in order
 //!
-//! Mirroring [`frink_core::kv_signature`], whose rule this module
-//! follows rather than reinvents: a stored slot is (1) rejected if it
-//! carries no identity at all -- absence is never agreement; (2) checked
+//! A stored slot is (1) rejected if it carries no identity at all --
+//! absence is never agreement; (2) checked
 //! against its own payload, so a header may not vouch for a width the
 //! floats do not have; and only then (3) compared to what this server
 //! is serving. Step 2 is the easy one to skip: without it, "the header
@@ -97,7 +96,7 @@ pub(crate) struct SlotIdentity {
     /// The KV element type. Only `f32` exists today; carrying it means
     /// a future f16 KV tier invalidates these files rather than
     /// reinterpreting their bytes.
-    pub(crate) dtype: frink_core::kv_signature::KvDtype,
+    pub(crate) dtype: frink_core::kv_store::KvDtype,
     /// Lowercase hex SHA-256 over the checkpoint, as described in the
     /// module note.
     pub(crate) fingerprint: String,
@@ -327,7 +326,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frink_core::kv_signature::KvDtype;
+    use frink_core::kv_store::KvDtype;
 
     fn identity(name: &str, layers: usize, fingerprint: &str) -> SlotIdentity {
         SlotIdentity {

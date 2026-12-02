@@ -317,11 +317,10 @@ impl KvCache {
     /// Test-only: sets the position counter WITHOUT the agreement check
     /// [`Self::set_positions`] makes.
     ///
-    /// Exists for one caller: `kv_signature`'s test that a serialized
-    /// payload whose declared count contradicts its buffers is
-    /// rejected. That contradiction is the thing under test, so it has
-    /// to be constructible, and it must not be constructible anywhere
-    /// else.
+    /// Exists for the test that `rows` is read from the buffer and not
+    /// from the counter. A counter that contradicts the buffer is the
+    /// thing under test, so it has to be constructible, and it must not
+    /// be constructible anywhere else.
     #[cfg(test)]
     pub(crate) fn force_positions_for_test(&mut self, positions: usize) {
         self.positions = positions;
