@@ -100,9 +100,14 @@ It is held to the CPU and llama.cpp's decode goldens on lavapipe
 `frink parity` is MATCH on Llama-3.2-3B Q4_K_M at a 300-token prompt.
 It stays opt-in until measured against the CPU on rented hardware (ADR
 0006). It gives AMD and Intel GPUs a path, including ones ROCm does not
-support. `frink verify --backend vulkan` is token-identical to the CPU
-on Llama-3.2-1B Q8_0 and Q4_K_M, decode and a 300-token prefill, on
-MoltenVK (#409). What is left is #651.
+support. The `frink verify --backend vulkan` result #409 closed on
+(Llama-3.2-1B Q8_0 and Q4_K_M) is void: until #651 the verify children
+never set `FRINK_VULKAN`, so that run compared the CPU with itself, Vulkan
+with itself, or Metal with the CPU. With the routing fixed, Qwen3-1.7B
+Q8_0 is token-identical to the CPU on MoltenVK (Apple M5 Max) for 128
+tokens after a 5-token and after a 300-token prompt, and for 256 after a
+17-token one. The Llama-3.2-1B Q8_0 and Q4_K_M runs must be re-taken.
+What is left is #651.
 
 ### CUDA
 
@@ -244,7 +249,7 @@ has the isolation model and its limits.
 | Reasoning | `reasoning_content` streams separately. `reasoning_budget_tokens` / `thinking_budget_tokens` (`thinking.budget_tokens`, `--reasoning-budget N`) force the closing tag after N tokens (after `reasoning_budget_message` when one is sent); matches llama.cpp token for token on DeepSeek-R1-Distill at temperature 0. `reasoning_format: "none"` keeps the thought in `content` |
 | `continue_final_message` | A trailing assistant message is continued, its thought re-opened. On by default as in llama.cpp; `false` or `--no-prefill-assistant` turns it off |
 | Tool calls | Eleven wire formats: the family's own, then the prompt-engineered one, every call in a response. Five stream arguments as deltas |
-| Chat templates | The checkpoint's `tokenizer.chat_template` is evaluated, with `chat_template_kwargs` and `reasoning_effort` (quantized onto what that template grades) |
+| Chat templates | The checkpoint's `tokenizer.chat_template` is evaluated, with `chat_template_kwargs` and `reasoning_effort` (passed to the template as sent, as llama-server) |
 
 ### Scheduling and KV
 
@@ -309,7 +314,7 @@ budget.
 | `detokenize` | what text is safe to stream after one more token | the stop-string withhold rule, which `frink-server`'s `StopMatcher` delegates to so there is one implementation |
 | `radix` | which prefix of a new prompt is already computed, page-keyed and node-sharing | the paged-KV serving path, where it shares KV pages between prompts by reference count; its occupancy is `pools.prefix_cache` on `/v1/stats` |
 | `anchor` | how far a window may slide, and where a tool call pins it so the next agentic turn rejoins rather than recomputes | the paged-KV serving path, on both the private generate loop and the continuous batcher |
-| `effort` | which reasoning-effort dialect a checkpoint speaks | probed once per checkpoint at load, then applied to every request's `chat_template_kwargs`, and advertised on `/v1/models` |
+| `effort` | which effort levels (llama.cpp's `reasoning_effort_levels` rule) and thinking states a checkpoint's template renders distinctly | probed once per checkpoint at load and advertised on `/v1/models`; a request naming a state gear (`on`, `adaptive`) gets that gear's kwargs |
 | `stats` | what a server may honestly claim about its own throughput and latency | `/v1/stats`, `/v1/requests`, `/admin/stats`. Both decode paths feed the `/v1/stats` rates and request counts |
 | `maintenance` | whether a request, a cache rebuild or a stop may proceed right now | `POST /v1/cache/rebuild` and `POST /v1/admin/prepare-stop` |
 | `pool_budget` | whether a live re-split fits its floors and byte budget, before anything is freed | `POST /v1/cache/rebuild`, which refuses a KV target over `FRINK_KV_BYTE_BUDGET` |

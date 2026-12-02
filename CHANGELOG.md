@@ -43,6 +43,22 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`frink verify --backend vulkan` compares the CPU with Vulkan** (#651).
+  The verify children set only `FRINK_METAL` and `FRINK_CUDA`: the
+  Vulkan child got `FRINK_METAL=1` and no `FRINK_VULKAN`, and the CPU
+  child inherited the shell's `FRINK_VULKAN`. So the run compared the
+  CPU with itself, Vulkan with itself, or Metal with the CPU, never the
+  CPU with Vulkan, and the 0.67.0 entry "Vulkan meets #409" rests on
+  that void evidence. Each child now gets every backend switch from
+  `-dev`'s table, reports the backend its matvecs selected, and a
+  mismatch is refused. `--backend` takes only `metal`, `cuda`, `rocm` or
+  `vulkan`, and refuses one this build lacks or this machine cannot
+  open. `-n` / `--n-predict` (default 24) sets how many tokens are
+  compared, and a divergence prints both backends' top-2 logits and
+  margin at the first divergent token. Re-taken on MoltenVK (Apple M5
+  Max): Qwen3-1.7B Q8_0 is token-identical to the CPU for 128 tokens
+  after a 5-token and a 300-token prompt. `frink layer-divergence`
+  carried a copy of the same routing and now shares verify's.
 - **`response_format: json_object` stops when the object closes** (#682).
   It was a mask over characters that allowed letters and forbade `<`,
   which is how every chat model's end-of-generation token renders, so a

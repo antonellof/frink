@@ -32,9 +32,12 @@
 //!    the same `<tool_call>{…}</tool_call>` marker text the preamble
 //!    asks for -- so a conversation looks consistent to the model on
 //!    every turn regardless of which half of that split it lands in.
-//! 3. **The effort vocabulary.** Probed once at load
-//!    ([`crate::policy::effort::probe_effort_profile`]) rather than per request,
-//!    because it costs ~30 renders and never changes for a checkpoint.
+//! 3. **The effort levels.** Probed once at load
+//!    ([`crate::policy::effort::probe_effort_profile`], llama.cpp's
+//!    `reasoning_effort_levels` rule) rather than per request, because
+//!    it costs a handful of renders and never changes for a checkpoint.
+//!    They decide what `/v1/models` advertises; a request's effort is
+//!    rendered as sent.
 //! 4. **The end-of-turn marker.** Derived by rendering a conversation
 //!    whose assistant turn is closed and diffing it against one that is
 //!    not ([`crate::policy::turn::probe_end_of_turn`]). Gemma IT ends a
@@ -56,8 +59,11 @@
 
 use std::sync::Arc;
 
+#[cfg(test)]
+use crate::policy::effort::EffortProfile;
 use crate::policy::effort::{
-    derive_think_gears, probe_effort_profile, probe_thinking_profile, EffortProfile, ThinkGears,
+    derive_think_gears, probe_effort_profile, probe_thinking_profile, thinking_state_kwargs,
+    ThinkGears,
 };
 use crate::policy::turn::probe_end_of_turn;
 use frink_models::chat_template::reshape::Reshape;
@@ -254,7 +260,7 @@ impl PromptTemplate {
         let supports_thinking = template.supports_thinking(bos, eos);
         let thinking = probe_thinking_profile(
             probe_render(&template, bos, eos, supports_thinking),
-            probe_efforts(&template, bos, eos, supports_thinking),
+            probe_effort_profile(effort_render(&template)),
         );
         let handles_tools = probe_tools_consumed(&template, bos, eos);
         let implied_reasoning =
@@ -353,10 +359,19 @@ impl PromptTemplate {
         self.inner.handles_tools
     }
 
-    /// The effort vocabulary this checkpoint's template actually grades,
+    /// The effort levels this checkpoint's template renders distinctly,
     /// probed at load.
+    #[cfg(test)]
     pub(crate) fn efforts(&self) -> &EffortProfile {
         &self.inner.thinking.efforts
+    }
+
+    /// The kwargs a `reasoning_effort` naming a thinking state (`off`,
+    /// `on`, `adaptive`) selects on this template, the same ones the
+    /// advertised gear carries; `None` when the value is an effort to
+    /// render as sent ([`thinking_state_kwargs`]).
+    pub(crate) fn thinking_state_kwargs(&self, name: &str) -> Option<Map<String, Value>> {
+        thinking_state_kwargs(&self.inner.thinking, name)
     }
 
     /// The thinking controls to advertise on `/v1/models`, so a client
@@ -409,8 +424,6 @@ impl PromptTemplate {
         let render = |gear: &Map<String, Value>| {
             let mut kwargs = flags.clone();
             kwargs.extend(gear.clone());
-            crate::policy::effort::sanitize_effort(&mut kwargs, self.efforts());
-            crate::policy::effort::broadcast_effort_spellings(&mut kwargs);
             self.render(&probe, &[], kwargs).ok()
         };
         let bare = render(&Map::new())?;
@@ -429,10 +442,9 @@ impl PromptTemplate {
 
     /// Render a conversation into a prompt.
     ///
-    /// `extra` is the request's `chat_template_kwargs` -- already
-    /// sanitized by the caller, since every render path has to quantize
-    /// effort identically or a request validates against one prompt and
-    /// generates from another.
+    /// `extra` is the request's `chat_template_kwargs`, as the caller
+    /// resolved them (`ChatCompletionRequest::resolve_template_kwargs`,
+    /// the one resolver every render path shares).
     pub(crate) fn render(
         &self,
         messages: &[ChatMessage],
@@ -743,23 +755,30 @@ fn probe_implied_reasoning(
         .then_some(crate::policy::parser::ReasoningFormat::Think)
 }
 
-/// Learn the effort vocabulary by rendering probes through the template.
-///
-/// A template that rejects the probe shape entirely is reported inert
-/// by [`crate::policy::effort::probe_effort_profile`], which is the safe answer:
-/// send no effort at all.
-fn probe_efforts(
+/// The render llama.cpp probes effort levels with
+/// (`common/jinja/caps.cpp`): one user turn, a generation prompt, empty
+/// `bos_token` / `eos_token`, no tools, thinking on, and the level as
+/// `reasoning_effort` (`reasoning_strength` follows it, as in every
+/// render). `None` renders the same turn with no effort.
+fn effort_render(
     template: &JinjaTemplate,
-    bos_token: Option<&str>,
-    eos_token: Option<&str>,
-    supports_thinking: bool,
-) -> EffortProfile {
-    probe_effort_profile(probe_render(
-        template,
-        bos_token,
-        eos_token,
-        supports_thinking,
-    ))
+) -> impl FnMut(Option<&str>) -> Result<String, TemplateError> + '_ {
+    let messages = vec![json!({"role": "user", "content": "User message"})];
+    move |effort| {
+        let mut extra = Map::new();
+        if let Some(effort) = effort {
+            extra.insert("reasoning_effort".into(), json!(effort));
+        }
+        let opts = RenderOptions {
+            add_generation_prompt: true,
+            bos_token: Some(String::new()),
+            eos_token: Some(String::new()),
+            tools: Vec::new(),
+            extra,
+            enable_thinking: Some(true),
+        };
+        template.render(&messages, &opts)
+    }
 }
 
 /// A render closure that varies the CONVERSATION, for
@@ -1280,8 +1299,10 @@ mod tests {
              {% endif %}";
         let unflagged = PromptTemplate::with_default_kwargs(graded, Map::new());
         let gears = unflagged.think_gears(false);
-        assert_eq!(gears.supported, vec!["off", "low", "medium", "high"]);
-        assert_eq!(gears.default.as_deref(), Some("medium"));
+        // No level renders the template's own thinking-on prompt (each
+        // adds its bracket), so `on` names it and is the default.
+        assert_eq!(gears.supported, vec!["off", "on", "low", "medium", "high"]);
+        assert_eq!(gears.default.as_deref(), Some("on"));
         let high =
             PromptTemplate::with_default_kwargs(graded, flags(json!({"reasoning_effort": "high"})));
         assert_eq!(high.think_gears(false).default.as_deref(), Some("high"));
@@ -1289,14 +1310,10 @@ mod tests {
             PromptTemplate::with_default_kwargs(graded, flags(json!({"enable_thinking": false})));
         assert_eq!(off.think_gears(false).default.as_deref(), Some("off"));
 
-        // Flags no gear reproduces (thinking on with no effort) keep the
-        // fallback a flagless server states for the same render.
+        // Thinking on with no effort is the `on` gear's render.
         let bare_on =
             PromptTemplate::with_default_kwargs(graded, flags(json!({"enable_thinking": true})));
-        assert_eq!(
-            bare_on.think_gears(false).default.as_deref(),
-            Some("medium")
-        );
+        assert_eq!(bare_on.think_gears(false).default.as_deref(), Some("on"));
 
         // A flag that is not about thinking leaves the probe's answer.
         let unrelated =
@@ -1304,11 +1321,11 @@ mod tests {
         assert_eq!(unrelated.think_gears(false).default.as_deref(), Some("on"));
     }
 
-    /// The probe is what makes `reasoning_effort` mean anything: a
-    /// template that grades only the OpenAI triple must not be sent
-    /// `minimal`.
+    /// The levels are probed at load, through the served template: one
+    /// that raises on everything outside the OpenAI triple renders just
+    /// those three distinctly, and ChatML renders none.
     #[test]
-    fn the_effort_vocabulary_is_probed_at_load() {
+    fn the_effort_levels_are_probed_at_load() {
         let graded = "{% set allowed = ['low','medium','high'] %}\
              {% if reasoning_effort %}\
                {% if reasoning_effort not in allowed %}{{ raise_exception('bad effort') }}{% endif %}\
@@ -1323,11 +1340,9 @@ mod tests {
             None,
         );
         let profile = tmpl.efforts();
-        assert!(profile.consumes_effort);
-        assert!(profile.validates);
         assert_eq!(
             profile
-                .supported
+                .levels
                 .iter()
                 .map(|e| e.as_str())
                 .collect::<Vec<_>>(),
@@ -1342,7 +1357,7 @@ mod tests {
             None,
             None,
         );
-        assert!(!inert.efforts().consumes_effort);
+        assert_eq!(*inert.efforts(), EffortProfile::inert());
     }
 
     /// Templates disagree about the key, so both are emitted. The

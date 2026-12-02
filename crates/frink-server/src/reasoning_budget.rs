@@ -165,18 +165,39 @@ impl ReasoningBudget {
     /// not five pieces of punctuation -- llama.cpp tokenizes its tags
     /// the same way (`server-schema.cpp:391,404`: `parse_special =
     /// true`).
+    ///
+    /// `gates_constraint` is whether the generation carries a grammar or
+    /// JSON mode that must wait for the block to close
+    /// (`crate::sample_step`). Such a generation needs the machine even
+    /// with no budget, as a tracker: llama.cpp builds its budget sampler
+    /// for a lazy grammar at an unrestricted budget for exactly this
+    /// (`common/sampling.cpp:314-322`, `INT_MAX` tokens), and its
+    /// response-format grammar spells the same block out in GBNF
+    /// (`common/chat-auto-parser-generator.cpp:121`). A channel family
+    /// has no marker pair to track, so it gets no machine and its
+    /// constraint applies from the first token, as before.
     pub(crate) fn armed(
         &self,
         format: Option<ReasoningFormat>,
         prompt: &str,
         encode: impl Fn(&str) -> Vec<usize>,
+        gates_constraint: bool,
     ) -> Result<Self, String> {
-        let ReasoningBudget::Requested(budget, message) = self else {
-            return Ok(self.clone());
+        let (budget, message) = match self {
+            ReasoningBudget::Requested(budget, message) => {
+                if let Some(why) = Self::unsupported_for(format) {
+                    return Err(why);
+                }
+                (*budget, message.clone())
+            }
+            ReasoningBudget::Unrestricted
+                if gates_constraint
+                    && format.is_some_and(|f| f.continuation_markers().is_some()) =>
+            {
+                (UNRESTRICTED_TRACKER, None)
+            }
+            _ => return Ok(self.clone()),
         };
-        if let Some(why) = Self::unsupported_for(format) {
-            return Err(why);
-        }
         let Some(format) = format else {
             return Ok(ReasoningBudget::Unrestricted);
         };
@@ -198,27 +219,54 @@ impl ReasoningBudget {
             // (`common/chat.cpp:1135,2142`): it ends the thought too.
             end_seqs.push(encode(tool));
         }
-        // What the template already put at and after the opener, so a
-        // prompt that opened the block starts the count -- llama.cpp's
-        // `prefill_tokens` (`common/sampling.cpp:283-297,324-327`).
-        let prefill = if format.prompt_opens_reasoning(prompt) {
-            prompt
-                .rfind(start)
-                .map(|at| encode(&prompt[at..]))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
         Ok(ReasoningBudget::Armed(
             Arc::new(ReasoningBudgetPlan {
                 start_seqs: vec![encode(start)],
                 end_seqs,
                 forced,
-                budget: *budget,
-                prefill,
+                budget,
+                prefill: prompt_prefill(format, prompt, start, end, &encode),
             }),
-            message.clone(),
+            message,
         ))
+    }
+}
+
+/// llama.cpp's budget at `-1`: `INT_MAX` tokens, which no generation
+/// spends (`common/sampling.cpp:321`).
+const UNRESTRICTED_TRACKER: u32 = i32::MAX as u32;
+
+/// What the prompt already put at and after the opener, fed to the
+/// machine before the first draw: llama.cpp feeds it the generation
+/// prompt (`prefill_tokens`, `common/sampling.cpp:283-297,324-327`).
+///
+/// - A prompt the reply parser reads as OPEN
+///   ([`ReasoningFormat::prompt_opens_reasoning`], asked here so the two
+///   cannot disagree) starts the count. A family whose parser reads every
+///   turn as open gets its opener fed even when the prompt never wrote
+///   one.
+/// - A prompt whose tail CLOSES the block (`<think>\n\n</think>\n\n`, a
+///   toggle template with thinking off) leaves the machine `Done`, so
+///   nothing waits for a block that already ended.
+/// - Anything else, including an opener that belongs to an earlier turn,
+///   feeds nothing and the machine waits at `Idle`.
+fn prompt_prefill(
+    format: ReasoningFormat,
+    prompt: &str,
+    start: &str,
+    end: &str,
+    encode: &impl Fn(&str) -> Vec<usize>,
+) -> Vec<usize> {
+    let opener = (!start.is_empty()).then(|| prompt.rfind(start)).flatten();
+    if format.prompt_opens_reasoning(prompt) {
+        return match opener {
+            Some(at) if !prompt[at..].contains(end) => encode(&prompt[at..]),
+            _ => encode(start),
+        };
+    }
+    match opener {
+        Some(at) if !end.is_empty() && prompt.trim_end().ends_with(end) => encode(&prompt[at..]),
+        _ => Vec::new(),
     }
 }
 
@@ -296,6 +344,7 @@ mod tests {
                 Some(ReasoningFormat::Think),
                 "<|User|>hi<|Assistant|><think>\n",
                 encode,
+                false,
             )
             .expect("resolves");
         let ReasoningBudget::Armed(plan, _) = armed else {
@@ -308,7 +357,7 @@ mod tests {
         assert_eq!(plan.prefill, vec![1000, b'\n' as usize], "opener + newline");
 
         let closed = ReasoningBudget::Requested(40, None)
-            .armed(Some(ReasoningFormat::Think), "<|Assistant|>", encode)
+            .armed(Some(ReasoningFormat::Think), "<|Assistant|>", encode, false)
             .expect("resolves");
         let ReasoningBudget::Armed(plan, _) = closed else {
             panic!("expected a plan");
@@ -324,7 +373,7 @@ mod tests {
         let budget = ReasoningBudget::from_tokens(BudgetTokens::Tokens(4), Some("ok"));
         assert_eq!(budget.key(), Some((4, Some(Arc::from("ok")))));
         let armed = budget
-            .armed(Some(ReasoningFormat::Think), "<think>", encode)
+            .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .expect("resolves");
         assert_eq!(armed.key(), Some((4, Some(Arc::from("ok")))));
         let ReasoningBudget::Armed(plan, _) = armed else {
@@ -336,7 +385,7 @@ mod tests {
         let empty = ReasoningBudget::from_tokens(BudgetTokens::Tokens(4), Some(""));
         assert_eq!(empty.key(), Some((4, None)));
         let ReasoningBudget::Armed(plan, _) = empty
-            .armed(Some(ReasoningFormat::Think), "<think>", encode)
+            .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .expect("resolves")
         else {
             panic!("expected a plan");
@@ -353,7 +402,7 @@ mod tests {
     #[test]
     fn a_tool_marker_is_a_second_end_sequence() {
         let armed = ReasoningBudget::Requested(5, None)
-            .armed(Some(ReasoningFormat::DeepSeekV32), "<think>", encode)
+            .armed(Some(ReasoningFormat::DeepSeekV32), "<think>", encode, false)
             .expect("resolves");
         let ReasoningBudget::Armed(plan, _) = armed else {
             panic!("expected a plan");
@@ -369,7 +418,7 @@ mod tests {
     #[test]
     fn no_format_is_vacuous_and_a_channel_grammar_is_refused() {
         let plain = ReasoningBudget::Requested(5, None)
-            .armed(None, "hello", encode)
+            .armed(None, "hello", encode, false)
             .expect("vacuous");
         assert!(matches!(plain, ReasoningBudget::Unrestricted));
         assert_eq!(ReasoningBudget::unsupported_for(None), None);
@@ -378,7 +427,7 @@ mod tests {
             let why = ReasoningBudget::unsupported_for(Some(channel)).expect("refused");
             assert!(why.contains(channel.as_str()), "{why}");
             let err = ReasoningBudget::Requested(5, None)
-                .armed(Some(channel), "x", encode)
+                .armed(Some(channel), "x", encode, false)
                 .expect_err("the seam refuses what the route refuses");
             assert_eq!(err, why);
         }
@@ -393,19 +442,79 @@ mod tests {
     #[test]
     fn resolving_is_idempotent() {
         let none = ReasoningBudget::Unrestricted
-            .armed(Some(ReasoningFormat::Think), "<think>", encode)
+            .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .unwrap();
         assert!(matches!(none, ReasoningBudget::Unrestricted));
         let once = ReasoningBudget::Requested(3, None)
-            .armed(Some(ReasoningFormat::Think), "<think>", encode)
+            .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .unwrap();
         let twice = once
-            .armed(Some(ReasoningFormat::Think), "different", encode)
+            .armed(Some(ReasoningFormat::Think), "different", encode, false)
             .unwrap();
         let (ReasoningBudget::Armed(a, _), ReasoningBudget::Armed(b, _)) = (&once, &twice) else {
             panic!("both armed");
         };
         assert_eq!(a, b);
+    }
+
+    /// A constraint that waits for the block arms the machine as a
+    /// tracker even with no budget (llama.cpp's `INT_MAX`,
+    /// `common/sampling.cpp:314-322`), only for a marker family, and
+    /// only when asked. The prefill says where the prompt left the
+    /// block: open, closed at the tail (thinking off), or not started.
+    ///
+    /// Sabotage: dropping the closed-at-the-tail arm of `prompt_prefill`
+    /// leaves the thinking-off prompt with no prefill, and a schema
+    /// would then admit a second `<think>`.
+    #[test]
+    fn a_waiting_constraint_arms_a_tracker_that_knows_where_the_prompt_left_the_block() {
+        let plan = |prompt: &str, format| match ReasoningBudget::Unrestricted
+            .armed(Some(format), prompt, encode, true)
+            .expect("resolves")
+        {
+            ReasoningBudget::Armed(plan, _) => plan,
+            other => panic!("expected a tracker, got {other:?}"),
+        };
+        let open = plan("<|im_start|>assistant\n<think>\n", ReasoningFormat::Think);
+        assert_eq!(open.budget, i32::MAX as u32);
+        assert_eq!(open.prefill, vec![1000, b'\n' as usize]);
+
+        let off = plan(
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+            ReasoningFormat::Think,
+        );
+        assert_eq!(
+            off.prefill,
+            encode("<think>\n\n</think>\n\n"),
+            "opener to the end"
+        );
+
+        let on = plan(
+            "<think>old</think>answer<|im_end|>\n<|im_start|>assistant\n",
+            ReasoningFormat::Think,
+        );
+        assert!(
+            on.prefill.is_empty(),
+            "an earlier turn's block is not this one"
+        );
+
+        let always = plan("<|im_start|>assistant\n", ReasoningFormat::ThinkAlwaysOpen);
+        assert_eq!(always.prefill, vec![1000], "the parser reads it as open");
+
+        assert!(matches!(
+            ReasoningBudget::Unrestricted
+                .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
+                .unwrap(),
+            ReasoningBudget::Unrestricted
+        ));
+        for no_pair in [None, Some(ReasoningFormat::GptOss)] {
+            assert!(matches!(
+                ReasoningBudget::Unrestricted
+                    .armed(no_pair, "<think>", encode, true)
+                    .unwrap(),
+                ReasoningBudget::Unrestricted
+            ));
+        }
     }
 
     /// The cache key sees the number and nothing else about the plan.
@@ -414,7 +523,7 @@ mod tests {
         assert_eq!(ReasoningBudget::Unrestricted.key(), None);
         assert_eq!(ReasoningBudget::Requested(7, None).key(), Some((7, None)));
         let armed = ReasoningBudget::Requested(7, None)
-            .armed(Some(ReasoningFormat::Think), "<think>", encode)
+            .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .unwrap();
         assert_eq!(armed.key(), Some((7, None)));
         assert!(!ReasoningBudget::Unrestricted.needs_vocab_logits());

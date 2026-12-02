@@ -70,6 +70,12 @@
 //! the turn cannot END until a call has begun, and from the marker onward
 //! the call is forced to be complete and schema-valid.
 //!
+//! On a marker-pair reasoning family the grammar is also held back while
+//! the block is open (`crate::sample_step`'s gate, llama.cpp's
+//! `grammar_should_apply`), so a `<tool_call>` the model writes while
+//! thinking does not fire it; a tool opener that ENDS the thought is
+//! replayed into it and does.
+//!
 //! The cost, stated plainly: a model that writes forever without ever
 //! opening a call runs to `max_tokens` and finishes with
 //! `finish_reason: "length"`. For a caller who said `required`, a visible

@@ -33,6 +33,12 @@ use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, GenerationParams};
 
+mod gate;
+#[cfg(test)]
+mod gate_tests;
+
+use gate::Gate;
+
 /// Everything a decode loop carries between token steps for ONE request:
 /// the seeded sampler, and the live grammar parse when there is one.
 pub(crate) struct SampleState {
@@ -48,6 +54,15 @@ pub(crate) struct SampleState {
     /// and for the same reason: the batcher builds its rows before it
     /// has a step to hand them.
     budget: Option<ReasoningBudget>,
+    /// Whether a constraint that waits for the reasoning block
+    /// ([`GenerationParams::constraint_waits_for_reasoning`]) has taken
+    /// its first token of its own. Until then the model may still open
+    /// the block, or write the whitespace llama.cpp's grammar allows
+    /// before the constrained text ([`Gate::Lead`]).
+    constraint_started: bool,
+    /// The ids whose piece is nothing but whitespace, built the first
+    /// time [`Gate::Lead`] needs them.
+    whitespace: Option<Vec<usize>>,
 }
 
 impl SampleState {
@@ -56,6 +71,8 @@ impl SampleState {
             sampler: Sampler::new(seed),
             grammar: None,
             budget: None,
+            constraint_started: false,
+            whitespace: None,
         }
     }
 
@@ -192,12 +209,19 @@ pub(crate) fn sample_next(
         }
     }
 
+    let gate = Gate::for_step(state, params, history);
+    // `Lead` lets through what the constraint alone would refuse; which
+    // ids those are is decided once here, before the mask runs.
+    let lead_extras = gate.lead_extras(&mut state.whitespace, logits.len(), decode_token);
+
     // Destructured so the sampler can be borrowed mutably while the
     // grammar and the budget are read by the mask closure it is handed.
     let SampleState {
         sampler,
         grammar,
         budget,
+        constraint_started,
+        ..
     } = state;
     let grammar_ref = grammar.as_ref();
     let budget_ref = budget.as_ref();
@@ -214,14 +238,15 @@ pub(crate) fn sample_next(
             // because the result depends on it: a bias is finite and
             // every mask below writes `-f32::INFINITY`, so the
             // intersection is the same whichever runs first. That is
-            // the same argument the comment below makes for the other
+            // the same argument the comment below makes for the
             // masks, and `crate::logit_bias` records the sabotage that
             // proved it.
             params.logit_bias.apply(scores);
-            // Order does not matter and must not: no mask here ever
-            // clears a `-inf`, so the result is the intersection either
-            // way. The budget goes first only because llama.cpp applies
-            // it first (`common/sampling.cpp:616-620`).
+            // Order does not matter among these and must not: no mask
+            // here ever clears a `-inf` another one wrote, so the result
+            // is the intersection either way. The budget goes first only
+            // because llama.cpp applies it first
+            // (`common/sampling.cpp:616-620`).
             if let Some(b) = budget_ref {
                 b.mask(scores);
             }
@@ -230,11 +255,36 @@ pub(crate) fn sample_next(
             // has generated, and a prompt that happens to end with one
             // was supplied rather than drawn.
             params.token_mask.mask(scores, history);
+            if gate == Gate::Held {
+                // Inside the block the constraint is not applied, but a
+                // parse that has not finished still may not END there:
+                // llama.cpp's response-format grammar spans the thought
+                // (`p.until(end)` before the schema), so EOG inside it
+                // is a dead end, and a mandatory tool grammar refuses
+                // EOG before its call.
+                if let Some(g) = grammar_ref.filter(|g| !g.allows_eog()) {
+                    if let Err(e) = g.mask_eog_only(scores) {
+                        refusal = Some(e);
+                    }
+                }
+                return;
+            }
+            // `Gate::Lead`'s extras are a union with the CONSTRAINT, so
+            // they are saved after every other mask and restored after
+            // the constraint's: never a union with a bias or a ban.
+            let saved: Vec<(usize, f32)> = lead_extras
+                .iter()
+                .map(|&id| (id, scores[id]))
+                .filter(|(_, v)| *v != f32::NEG_INFINITY)
+                .collect();
             if let Some(g) = grammar_ref {
                 match g.mask_logits(scores) {
                     Ok(o) => outcome = o,
                     Err(e) => refusal = Some(e),
                 }
+            }
+            for (id, v) in saved {
+                scores[id] = v;
             }
         };
         sampler.sample_reporting(logits, &params.sampling, window, Some(&mut mask))
@@ -244,7 +294,7 @@ pub(crate) fn sample_next(
             detail: e.to_string(),
         });
     }
-    if outcome == MaskOutcome::Complete {
+    if outcome == MaskOutcome::Complete && !lead_extras.contains(&next) {
         // Every logit was `-inf`, so `next` is an artefact of argmax
         // over negative infinity rather than a token anything chose.
         return Ok(Step::GrammarComplete);
@@ -258,10 +308,26 @@ pub(crate) fn sample_next(
     // Including for a token the loop is about to throw away as a stop:
     // every such token ends the generation, so a parse advanced one step
     // past its end is a parse nothing asks another question of.
-    if let Some(g) = grammar.as_mut() {
-        g.accept(next).map_err(|e| DecodeError::GrammarConstraint {
-            detail: e.to_string(),
-        })?;
+    //
+    // Decided on the gate of the step that DREW the token, before the
+    // budget sees it: `common_sampler_accept` computes
+    // `grammar_should_apply` first for the same reason
+    // (`common/sampling.cpp:483-484`), so the opener is fed to a lazy
+    // grammar and the closer is not.
+    let feeds_constraint = match &gate {
+        Gate::Held => false,
+        Gate::Apply => true,
+        // An extra is the thought's opener or the `space` before the
+        // constrained text; neither is the constraint's own.
+        Gate::Lead { .. } => !lead_extras.contains(&next),
+    };
+    if feeds_constraint {
+        *constraint_started = true;
+        if let Some(g) = grammar.as_mut() {
+            g.accept(next).map_err(|e| DecodeError::GrammarConstraint {
+                detail: e.to_string(),
+            })?;
+        }
     }
     // And the budget's: every generated token, the forced ones
     // included, walks the machine (`common/sampling.cpp:482-483`
@@ -270,6 +336,21 @@ pub(crate) fn sample_next(
     // that finishes a character.
     if let Some(b) = budget.as_mut() {
         b.accept(next, lossy_piece_is_complete(&decode_token(next)));
+        // The block just closed under a lazy grammar that was held
+        // back: replay the sequence that closed it, which may be the
+        // grammar's own trigger -- a tool-call opener that ended the
+        // thought (`common/sampling.cpp:486-498`).
+        if gate == Gate::Held {
+            if let (Some(g), Some(end)) = (grammar.as_mut(), b.end_match()) {
+                if g.grammar().is_lazy() {
+                    for &t in end {
+                        g.accept(t).map_err(|e| DecodeError::GrammarConstraint {
+                            detail: e.to_string(),
+                        })?;
+                    }
+                }
+            }
+        }
     }
     Ok(Step::Token {
         id: next,
@@ -346,7 +427,7 @@ mod tests {
         }
     }
 
-    fn params(temperature: f32) -> GenerationParams {
+    pub(super) fn params(temperature: f32) -> GenerationParams {
         GenerationParams {
             cache_salt: None,
             prompt_logprobs: None,
@@ -367,6 +448,7 @@ mod tests {
             stop: Vec::new(),
             stop_token_ids: Vec::new(),
             grammar: None,
+            grammar_type: crate::grammar_request::GrammarType::User,
             cancel: None,
             serving: None,
             ignore_eos: false,
@@ -402,7 +484,7 @@ mod tests {
     /// The id a step produced. A test that asks for a token and is told
     /// the grammar is finished has found a different bug than the one
     /// it was written for, so it says which.
-    fn token(step: Step) -> usize {
+    pub(super) fn token(step: Step) -> usize {
         match step {
             Step::Token { id, .. } => id,
             Step::GrammarComplete => {
@@ -412,7 +494,7 @@ mod tests {
     }
 
     /// One step, with the arguments every test here shares.
-    fn step(
+    pub(super) fn step(
         state: &mut SampleState,
         logits: &[f32],
         params: &GenerationParams,
@@ -872,115 +954,5 @@ mod tests {
             1,
             "a token in the prompt must be penalised on its FIRST generated occurrence"
         );
-    }
-
-    /// A five-token vocabulary with an opener and a closer, for the
-    /// budget tests: 0..=2 are words, 3 opens the block, 4 closes it.
-    fn think_vocab(id: usize) -> String {
-        match id {
-            3 => "<think>".to_string(),
-            4 => "</think>".to_string(),
-            other => format!("w{other}"),
-        }
-    }
-    const OPEN: usize = 3;
-    const CLOSE: usize = 4;
-
-    fn with_budget(mut p: GenerationParams, budget: u32, prefill: &[usize]) -> GenerationParams {
-        use frink_models::sampling::reasoning_budget::ReasoningBudgetPlan;
-        p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Armed(
-            Arc::new(ReasoningBudgetPlan {
-                start_seqs: vec![vec![OPEN]],
-                end_seqs: vec![vec![CLOSE]],
-                forced: vec![CLOSE],
-                budget,
-                prefill: prefill.to_vec(),
-            }),
-            None,
-        );
-        p
-    }
-
-    /// The whole hook under a budget, at temperature 0 with the closer
-    /// the LEAST likely token every step: the model opens the block,
-    /// spends its budget on its own argmax, and the next draw is the
-    /// closer whatever the logits say. Then the mask is gone and the
-    /// argmax is back. This is the property both decode loops get by
-    /// calling here: a loop that kept its own `Sampler` would think
-    /// forever.
-    #[test]
-    fn the_budget_forces_the_closer_after_n_tokens_of_thought_on_both_loops_path() {
-        use frink_models::sampling::reasoning_budget::BudgetState;
-        // Argmax is the opener first, then word 1 forever; the closer
-        // is always last.
-        let opener_first = vec![1.0, 5.0, 0.5, 9.0, -9.0];
-        let words = vec![1.0, 5.0, 0.5, 0.2, -9.0];
-        let p = with_budget(params(0.0), 2, &[]);
-        let mut state = SampleState::new(7);
-        let stops = StopTokens::default();
-        let mut out = Vec::new();
-        let mut draw = |state: &mut SampleState, logits: &[f32]| {
-            let id = token(step(state, logits, &p, &out, &stops, &think_vocab).expect("draws"));
-            out.push(id);
-            id
-        };
-        assert_eq!(draw(&mut state, &opener_first), OPEN);
-        assert_eq!(state.budget_state(), Some(BudgetState::Counting));
-        assert_eq!(draw(&mut state, &words), 1, "first of two");
-        assert_eq!(
-            draw(&mut state, &words),
-            1,
-            "second of two, still the model's own"
-        );
-        assert_eq!(state.budget_state(), Some(BudgetState::Forcing));
-        assert_eq!(
-            draw(&mut state, &words),
-            CLOSE,
-            "the least likely token, forced over the argmax"
-        );
-        assert_eq!(state.budget_state(), Some(BudgetState::Done));
-        assert_eq!(draw(&mut state, &words), 1, "the answer is unconstrained");
-    }
-
-    /// Sampled rather than greedy, and the budget still lands: the
-    /// mask leaves one finite logit, so the draw has one candidate.
-    #[test]
-    fn the_forced_closer_survives_sampling_at_temperature_one() {
-        let words = vec![1.0, 5.0, 0.5, 0.2, -9.0];
-        for seed in 0..8u64 {
-            let p = with_budget(params(1.0), 0, &[OPEN]);
-            let mut state = SampleState::new(seed);
-            let chosen = token(
-                step(
-                    &mut state,
-                    &words,
-                    &p,
-                    &[],
-                    &StopTokens::default(),
-                    &think_vocab,
-                )
-                .expect("draws"),
-            );
-            assert_eq!(chosen, CLOSE, "seed {seed}");
-        }
-    }
-
-    /// A budget nobody tokenized is a refusal at the sampler, not a
-    /// thought served unbounded: the seam that arms it was skipped.
-    #[test]
-    fn a_requested_budget_that_was_never_armed_is_an_error_not_a_passthrough() {
-        let mut p = params(0.0);
-        p.reasoning_budget = crate::reasoning_budget::ReasoningBudget::Requested(5, None);
-        let mut state = SampleState::new(7);
-        let err = step(
-            &mut state,
-            &[1.0, 5.0, 0.5, 0.2, -9.0],
-            &p,
-            &[],
-            &StopTokens::default(),
-            &think_vocab,
-        )
-        .expect_err("unresolved");
-        assert!(matches!(err, DecodeError::ReasoningBudget { .. }), "{err}");
     }
 }

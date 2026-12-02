@@ -100,7 +100,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `stream_resumable` | Frink extension: keep a replay buffer so a client can reconnect (see [Resumable streams](#resumable-streams)) |
 | `lora` | llama.cpp's per-request adapter scales (see [LoRA adapters](#lora-adapters)) |
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
-| `reasoning_effort` | Supported, quantized onto what the checkpoint grades; `none`/`off` turn thinking off. Applied after `chat_template_kwargs`, so it wins over an effort there (see [Chat templates](#chat-templates)) |
+| `reasoning_effort` | Supported, passed to the template as sent (as llama-server); `none`/`off` turn thinking off, and `on`/`adaptive` select those states where the template has them. Applied after `chat_template_kwargs`, so it wins over an effort there (see [Chat templates](#chat-templates)) |
 | `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name. Also accepted at the top level of a `/v1/responses` body |
 | `reasoning_budget_message` | llama.cpp's text forced before the closer when `reasoning_budget_tokens` runs out (`server-schema.cpp:386-398`), tokenized with special tokens parsed. Empty or absent forces the closer alone; no effect without a budget. Also accepted at the top level of a `/v1/responses` body |
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
@@ -164,35 +164,54 @@ Rules applied before rendering:
 * The top-level `reasoning_effort` is applied after
   `chat_template_kwargs` is merged, as in llama.cpp
   (`server-common.cpp:1497-1505`), so it wins over a `reasoning_effort`
-  there. Its `none` turns thinking off unless the kwargs set
-  `enable_thinking`, `thinking` or `thinking_mode`, which the template
-  then sees instead (llama.cpp's kwargs overwrite its `enable_thinking`
+  there. Its `none`, `off`, `on` and `adaptive` set the thinking state
+  unless the kwargs set `enable_thinking`, `thinking` or
+  `thinking_mode`, which the template then sees instead (llama.cpp's kwargs overwrite its `enable_thinking`
   in the template context). `thinking: {"type": …}` stands down when
   the kwargs set any of those or `reasoning_effort`.
 * A string `enable_thinking` in `chat_template_kwargs` is a 400,
   `invalid type for "enable_thinking" (expected boolean, got string)`,
   as in llama.cpp; a boolean is the switch, and any other type reaches
   the template unread, as there.
-* `none` and `off` turn thinking off and are never quantized to a gear.
+* `none` and `off` turn thinking off.
   `thinking: {"type": "disabled"}` does the same and beats any effort.
-* Effort is quantized onto the gears the template grades (probed once at
-  load): a gear outside them maps to the nearest one, or is dropped
-  (template default) when nothing is close. `"minimal"` against
-  `low`/`medium`/`high` renders as `low`.
-* The value is also broadcast as `reasoning_strength` for the
-  graded-strength dialect.
+* Any other effort reaches the template as sent, as llama-server passes
+  it: nothing is rounded onto a level the template grades. A value the
+  template does not know renders its own fallback (gpt-oss prints it,
+  DeepSeek-V4 ignores it) or its refusal (Hy3 raises on `medium`), as
+  in llama.cpp. An empty string is no effort. Inside
+  `chat_template_kwargs`, `reasoning_effort` is a template variable like
+  any other, so `{"reasoning_effort": "none"}` reaches Cohere2MoE, which
+  reads it to turn reasoning off.
+* `on` and `adaptive` (any case) name thinking states, not efforts,
+  where the template has them: they select the same
+  `chat_template_kwargs` as the gear of that name below. On a template
+  without that state they are efforts like any other. This and `off`
+  are where frink parts from llama-server, which passes all three
+  through as efforts: frink advertises them as gears, so a client that
+  sends a gear's name gets that gear.
+* The effort also reaches the template as `reasoning_strength`, as in
+  llama.cpp.
 
-`GET /v1/models` reports the probe: `supported_reasoning_efforts`
-(least thinking first: `off`, `adaptive`, then the gears, or a bare `on`
-for a toggle with no ladder), `default_reasoning_effort` and
-`reasoning_effort_kwargs`, which maps each gear to the exact
+`GET /v1/models` reports the probe. `supported_reasoning_efforts` lists,
+least thinking first, `off` and `adaptive` where the template has those
+states, `on` where it can be turned on and no level renders its own
+default, then the effort levels the template renders distinctly:
+llama.cpp's `reasoning_effort_levels` rule (`common/jinja/caps.cpp`),
+which keeps a level only when its prompt differs from an unknown
+level's, and of levels that render alike the highest. DeepSeek-V4,
+which moves only on `max`, lists `off`, `on`, `max`; Solar-Open lists
+`low`. `reasoning_effort_kwargs` maps each gear to the exact
 `chat_template_kwargs` object that selects it. To pick a gear, a client
 sends that object as the request's `chat_template_kwargs`; that is what
-`frink`'s `/think` and Frink Studio's think level do. The default is the
-gear a request with no thinking knob renders in, with the server's
-`-rea`, `--reasoning-effort` and `--chat-template-kwargs` applied: under
-`-rea off` it is `off`. A checkpoint that says nothing about thinking
-carries none of the three fields.
+`frink`'s `/think` and Frink Studio's think level do.
+`default_reasoning_effort` is the gear a request with no thinking knob
+renders in, with the server's `-rea`, `--reasoning-effort` and
+`--chat-template-kwargs` applied: under `-rea off` it is `off`. It is
+absent when that render is none of the gears (Hy3 defaults to
+`no_think`, Solar-Open to a `high` it renders like an unknown value). A
+checkpoint that says nothing about thinking carries none of these
+fields.
 
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at
@@ -1299,6 +1318,31 @@ once per request and enforced per token by a stack machine.
   compiles upstream to any string).
 - A `grammar` and a `json_schema` together, or a forced `tool_choice`
   beside either, is a 400.
+
+### Constraints and the reasoning block
+
+On a checkpoint whose reasoning is a marker pair (`<think>` /
+`</think>` and the like), a constraint waits for the block to close,
+as llama.cpp's do:
+
+| Constraint | Inside the block | After it closes |
+|---|---|---|
+| `response_format` (`json_schema`, `json_object`) | not applied; the turn may not end there | whitespace, then the schema |
+| forced `tool_choice` | not applied; the turn may not end there | applied (a `<tool_call>` written while thinking does not fire it) |
+| the caller's own `grammar` | applied | applied |
+
+A `response_format` follows llama.cpp's
+`reasoning_parser + space + response_format`: the model may open one
+block before the constrained text (on a toggle template with thinking
+on), starts inside it when the prompt opened it (a forced-open
+template), and starts after it when the prompt closed it (thinking
+off). The caller's own GBNF is applied from the first token, as
+llama.cpp applies a user grammar; write the thought into it to allow
+one. When a family's tool-call opener also ends the thought, that
+opener is replayed into the forced grammar and fires it. A channel
+family (`gpt_oss`, `muse_glimmer`) has no marker pair to track, so its
+constraints apply from the first token. JSON mode validates the answer
+after the reasoning split, not the thought.
 
 ### Forced tool calls
 
