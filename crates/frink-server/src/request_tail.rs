@@ -43,9 +43,9 @@ pub(crate) struct RequestTail<'a> {
     pub(crate) decoder: &'a Decoder,
     pub(crate) tokenizer: &'a ServerTokenizer,
     pub(crate) params: &'a GenerationParams,
-    /// The rendered prompt, read only to ask whether it already opened
-    /// a reasoning block.
-    pub(crate) prompt: &'a str,
+    /// The template's generation prompt (`Prompt::generation_prompt`),
+    /// read only to ask where it left the reasoning block.
+    pub(crate) generation_prompt: &'a str,
     /// The prompt's ids. CONSUMED: the prefix-cache store extends them
     /// with the generated ids and keeps the whole sequence.
     pub(crate) tokens: Vec<usize>,
@@ -90,7 +90,7 @@ impl RequestTail<'_> {
             decoder,
             tokenizer,
             params,
-            prompt,
+            generation_prompt,
             mut tokens,
             generated_ids,
             completion_tokens,
@@ -136,15 +136,17 @@ impl RequestTail<'_> {
         // than "nobody counted", and `/v1/responses` shipped exactly that
         // confusion (#120).
         //
-        // Whether the prompt already opened the block is read off the
-        // rendered prompt, not guessed from the family: a template asked to
-        // think opens it itself, and then the first generated token is
-        // already reasoning with no marker to find.
+        // Where the block stands is read off the template's generation
+        // prompt, not guessed from the family and not off the whole
+        // prompt: a template asked to think opens it itself, and then the
+        // first generated token is already reasoning with no marker to
+        // find, while a `<think>` a user wrote opens nothing.
         if let Some(reasoning) = crate::reasoning_tokens::count(
             params.reasoning,
             params
                 .reasoning
-                .is_some_and(|f| f.prompt_opens_reasoning(prompt)),
+                .map(|f| f.prompt_block(generation_prompt))
+                .unwrap_or(crate::policy::parser::PromptBlock::Absent),
             &generated_ids,
             |ids| tokenizer.decode(ids),
         ) {

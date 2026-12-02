@@ -149,8 +149,9 @@ impl ReasoningBudget {
         ))
     }
 
-    /// Resolve a requested budget against the checkpoint and the prompt
-    /// it will decode from. `encode` is the model's tokenizer with
+    /// Resolve a requested budget against the checkpoint and the
+    /// template's generation prompt (`Prompt::generation_prompt`), the
+    /// tail it appended after the last message. `encode` is the model's tokenizer with
     /// special-token parsing on, so `<think>` is the control token and
     /// not five pieces of punctuation -- llama.cpp tokenizes its tags
     /// the same way (`server-schema.cpp:391,404`: `parse_special =
@@ -158,7 +159,7 @@ impl ReasoningBudget {
     pub(crate) fn armed(
         &self,
         format: Option<ReasoningFormat>,
-        prompt: &str,
+        generation_prompt: &str,
         encode: impl Fn(&str) -> Vec<usize>,
     ) -> Result<Self, String> {
         let ReasoningBudget::Requested(budget) = self else {
@@ -184,13 +185,16 @@ impl ReasoningBudget {
             // (`common/chat.cpp:1135,2142`): it ends the thought too.
             end_seqs.push(encode(tool));
         }
-        // What the template already put at and after the opener, so a
-        // prompt that opened the block starts the count -- llama.cpp's
-        // `prefill_tokens` (`common/sampling.cpp:283-297,324-327`).
-        let prefill = if format.prompt_opens_reasoning(prompt) {
-            prompt
-                .rfind(start)
-                .map(|at| encode(&prompt[at..]))
+        // What the template's generation prompt put at and after its
+        // opener, so a prompt that opened the block starts the count --
+        // llama.cpp's `prefill_tokens`, which come from the generation
+        // prompt alone (`common/sampling.cpp:282-297,320-327`). A
+        // `<think>` in a message is not the template's and starts
+        // nothing.
+        let prefill = if format.prompt_opens_reasoning(generation_prompt) {
+            generation_prompt
+                .find(start)
+                .map(|at| encode(&generation_prompt[at..]))
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -297,6 +301,52 @@ mod tests {
             panic!("expected a plan");
         };
         assert!(plan.prefill.is_empty(), "the prompt did not open the block");
+    }
+
+    /// #679, reproduced live on Qwen3-1.7B: a user asking about the
+    /// `<think>` tag under `reasoning_budget_tokens: 10` got ONE
+    /// reasoning token, because the user's tag was read as the
+    /// template's opener and the prefill started the count inside a
+    /// block nobody opened. The seam `run_generation_emit` reads
+    /// (`Prompt::generation_prompt`) now carries only the template's
+    /// tail.
+    ///
+    /// Sabotage: make `Prompt::Chat`'s `generation_prompt` return the
+    /// whole text; the user's opener comes back as prefill and this
+    /// goes red.
+    #[test]
+    fn an_opener_in_a_user_message_starts_no_count() {
+        let template = crate::chat_template::PromptTemplate::from_gguf_metadata(
+            Some(
+                "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n\
+                 {% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}",
+            ),
+            Some("qwen3"),
+            false,
+            true,
+            None,
+            None,
+        );
+        let messages = [crate::ChatMessage {
+            role: "user".into(),
+            content: Some(crate::MessageContent::Text(
+                "What is the <think> tag used for?".into(),
+            )),
+            tool_calls: None,
+            tool_call_id: None,
+            reasoning_content: None,
+        }];
+        let rendered = crate::prompt_from_messages(&messages, &template, &[], Default::default())
+            .expect("renders");
+        assert!(rendered.text().contains("<think>"));
+        let seam = crate::prompt_input::Prompt::from(&rendered).generation_prompt();
+        let armed = ReasoningBudget::Requested(10)
+            .armed(Some(ReasoningFormat::Think), seam, encode)
+            .expect("resolves");
+        let ReasoningBudget::Armed(plan) = armed else {
+            panic!("expected a plan");
+        };
+        assert!(plan.prefill.is_empty(), "{:?}", plan.prefill);
     }
 
     /// A family whose tool opener can arrive inside the thought lists

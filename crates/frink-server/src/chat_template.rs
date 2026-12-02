@@ -378,11 +378,48 @@ impl PromptTemplate {
     /// sanitized by the caller, since every render path has to quantize
     /// effort identically or a request validates against one prompt and
     /// generates from another.
+    ///
+    /// Tests only: the serving path takes [`Self::render_split`], which
+    /// also says where the generation prompt begins.
+    #[cfg(test)]
     pub(crate) fn render(
         &self,
         messages: &[ChatMessage],
         tools: &[ToolDef],
         extra: Map<String, Value>,
+    ) -> Result<String, TemplateError> {
+        self.render_with(messages, tools, extra, true)
+    }
+
+    /// Render, and find where the generation prompt begins in the
+    /// result: llama.cpp's `common_chat_template_generation_prompt_impl`
+    /// (`common/chat.cpp:1124-1144`), which renders the conversation
+    /// with and without `add_generation_prompt` and takes what follows
+    /// their common prefix. Only that tail says whether the template
+    /// opened a reasoning block; a `<think>` in a message is the
+    /// conversation's.
+    pub(crate) fn render_split(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolDef],
+        extra: Map<String, Value>,
+    ) -> Result<(String, usize), TemplateError> {
+        let without = self.render_with(messages, tools, extra.clone(), false)?;
+        let with = self.render_with(messages, tools, extra, true)?;
+        let common = with
+            .bytes()
+            .zip(without.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        Ok((with, common))
+    }
+
+    fn render_with(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolDef],
+        extra: Map<String, Value>,
+        add_generation_prompt: bool,
     ) -> Result<String, TemplateError> {
         let structured = self.handles_tools() && !tools.is_empty();
         let mut json: Vec<Value> = messages
@@ -394,7 +431,7 @@ impl PromptTemplate {
             .apply(&mut json, &extra)
             .map_err(TemplateError::Render)?;
         let opts = RenderOptions {
-            add_generation_prompt: true,
+            add_generation_prompt,
             bos_token: self.inner.bos_token.clone(),
             eos_token: self.inner.eos_token.clone(),
             tools: if structured {
@@ -1107,6 +1144,54 @@ mod tests {
             None,
         );
         assert!(tmpl.render(&[msg("user", "hi")], &[], Map::new()).is_err());
+    }
+
+    /// Qwen3's generation prompt, reduced: it opens nothing by default
+    /// and writes a closed block when thinking is off.
+    const QWEN3_GEN: &str = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% if enable_thinking is defined and enable_thinking is false %}<think>\n\n</think>\n\n{% endif %}{% endif %}";
+
+    /// #679 item 1: the opener is read off what the template appended
+    /// after the last message, never off a message. Live, a user asking
+    /// "What is the `<think>` tag used for?" had the reasoning budget
+    /// force its closer at once, and an Instruct checkpoint's whole
+    /// answer went to `reasoning_content`, because the old check ran
+    /// `rfind("<think>")` over the whole prompt.
+    ///
+    /// Sabotage: return offset 0 from `render_split`, so the whole
+    /// prompt is read as the generation prompt (the old behaviour); this
+    /// goes red.
+    #[test]
+    fn the_generation_prompt_is_what_follows_the_last_message() {
+        use crate::policy::parser::{PromptBlock, ReasoningFormat};
+        let tmpl = PromptTemplate::from_gguf_metadata(
+            Some(QWEN3_GEN),
+            Some("qwen3"),
+            false,
+            true,
+            None,
+            None,
+        );
+        let think = ReasoningFormat::Think;
+        let asked = [
+            msg("system", "Never print <think> tags."),
+            msg("user", "What is the <think> tag used for?"),
+        ];
+        let (text, at) = tmpl.render_split(&asked, &[], Map::new()).expect("renders");
+        assert_eq!(&text[at..], "<|im_start|>assistant\n");
+        assert_eq!(think.prompt_block(&text[at..]), PromptBlock::Absent);
+        assert!(
+            text.contains("What is the <think> tag"),
+            "the message is still in the prompt, just not in its tail"
+        );
+
+        let mut off = Map::new();
+        off.insert("enable_thinking".into(), Value::Bool(false));
+        let (text, at) = tmpl.render_split(&asked, &[], off).expect("renders");
+        assert_eq!(
+            &text[at..],
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        );
+        assert_eq!(think.prompt_block(&text[at..]), PromptBlock::Closed);
     }
 
     /// Every one of these used to need its own arm in a substring

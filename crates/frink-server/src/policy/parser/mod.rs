@@ -17,7 +17,9 @@
 //! stream with the thinking already removed.
 
 pub mod reasoning;
+#[cfg(test)]
+mod reasoning_agreement;
 pub mod tool_call;
 
-pub use reasoning::{ReasoningFormat, ReasoningParser};
+pub use reasoning::{PromptBlock, ReasoningFormat, ReasoningParser};
 pub use tool_call::{ToolCallEvent, ToolCallFormat, ToolCallParser};

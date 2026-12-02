@@ -1475,7 +1475,11 @@ async fn messages_full(
             active.name(),
         )
         .map_err(anthropic_shape)?;
-    let posture = OutputPosture::resolve_with(active.reasoning_format(), active.name(), &prompt);
+    let posture = OutputPosture::resolve_with(
+        active.reasoning_format(),
+        active.name(),
+        prompt.generation_prompt(),
+    );
     // The client's own list, kept apart from `params.stop`, which the
     // template adds its end-of-turn marker to. See `caller_stop`.
     let caller_stops = chat.stop_sequences();
@@ -1551,7 +1555,11 @@ async fn messages_stream(
             &served_model,
         )
         .map_err(anthropic_shape)?;
-    let posture = OutputPosture::resolve_with(active.reasoning_format(), &served_model, &prompt);
+    let posture = OutputPosture::resolve_with(
+        active.reasoning_format(),
+        &served_model,
+        prompt.generation_prompt(),
+    );
     // See `messages_full`: the client's list, not the template's.
     let caller_stops = chat.stop_sequences();
     let mut params =
@@ -1594,7 +1602,7 @@ async fn messages_stream(
         let mut tools = (!offered.is_empty()).then(|| posture.tool_call_parser(&offered));
         let result = run_generation_emit(
             &model,
-            crate::prompt_input::Prompt::Text(&prompt),
+            crate::prompt_input::Prompt::Chat(&prompt),
             &params,
             kv_pool.as_ref(),
             paged_kv.as_ref(),
@@ -1819,7 +1827,7 @@ pub(crate) async fn count_tokens(
         // (`generate::generate` calls `prepend_bos`). `Model` exposes no
         // BOS id, so this can read one token low on a checkpoint that
         // has one; it is stated rather than guessed at.
-        let input_tokens = model.encode(&prompt, SpecialTokens::Parse).len();
+        let input_tokens = model.encode(prompt.text(), SpecialTokens::Parse).len();
         Ok::<Value, ApiError>(json!({"input_tokens": input_tokens}))
     })();
 

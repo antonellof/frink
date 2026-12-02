@@ -41,7 +41,7 @@
 //! and the alternative is to charge the answer for a token it did not
 //! begin.
 
-use crate::policy::parser::reasoning::{ReasoningFormat, ReasoningParser};
+use crate::policy::parser::reasoning::{PromptBlock, ReasoningFormat, ReasoningParser};
 
 /// Counts the tokens spent reasoning, replaying `ids` through the split.
 ///
@@ -51,7 +51,7 @@ use crate::policy::parser::reasoning::{ReasoningFormat, ReasoningParser};
 /// reports the field as absent rather than as a zero it did not earn.
 pub(crate) fn count(
     format: Option<ReasoningFormat>,
-    prompt_opened_reasoning: bool,
+    block: PromptBlock,
     ids: &[usize],
     mut decode: impl FnMut(&[usize]) -> String,
 ) -> Option<usize> {
@@ -62,10 +62,10 @@ pub(crate) fn count(
         .collect();
     let raw: String = pieces.concat();
 
-    // Untrimmed on purpose: `parse_complete` trims both sides, and a
-    // trimmed length cannot be subtracted from a raw one to get an
-    // offset into that raw text.
-    let mut parser = ReasoningParser::new(format, prompt_opened_reasoning, true);
+    // The content is a suffix of the raw text: the parser drops only
+    // the whitespace right after a closer (the closer's own), never the
+    // answer's tail, so its length locates the boundary.
+    let mut parser = ReasoningParser::with_block(format, block, true);
     let head = parser.push(&raw);
     let tail = parser.flush();
     let content_len = head.content.len() + tail.content.len();
@@ -99,7 +99,12 @@ mod tests {
 
     fn count_pieces(pieces: &'static [&'static str]) -> Option<usize> {
         let ids: Vec<usize> = (0..pieces.len()).collect();
-        count(Some(ReasoningFormat::Think), false, &ids, decoder(pieces))
+        count(
+            Some(ReasoningFormat::Think),
+            PromptBlock::Absent,
+            &ids,
+            decoder(pieces),
+        )
     }
 
     #[test]
@@ -131,7 +136,10 @@ mod tests {
     #[test]
     fn no_format_means_no_number_rather_than_zero() {
         let ids = [0usize, 1];
-        assert_eq!(count(None, false, &ids, decoder(&["a", "b"])), None);
+        assert_eq!(
+            count(None, PromptBlock::Absent, &ids, decoder(&["a", "b"])),
+            None
+        );
     }
 
     /// A generation that is still inside its thinking when it runs out

@@ -70,6 +70,7 @@ fn frink_prompt(source: &str, spec: &Spec, shape: &Shape) -> Result<String, Stri
             kwargs,
             "oracle",
         )
+        .map(crate::prompt_input::RenderedPrompt::into_text)
         .map_err(|e| format!("{e:?}"))
 }
 
