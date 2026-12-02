@@ -442,8 +442,9 @@ which is how Pyodide tells the two kinds apart. `input()` raises
 For a thinking model the Chat header shows a **think level**, one
 segment per gear. The gears are the server's, never a list in this app:
 `/v1/models` states, per checkpoint, `supported_reasoning_efforts`
-(least thinking first, `["off", "on"]` for Qwen3, a `low`/`medium`/`high`
-ladder for a graded family), `default_reasoning_effort`, and
+(least thinking first: `["off", "on"]` for Qwen3, `["off", "on", "max"]`
+for DeepSeek-V4, only the effort levels the template renders
+distinctly), `default_reasoning_effort`, and
 `reasoning_effort_kwargs`, the exact `chat_template_kwargs` object that
 selects each gear. A model with none of those fields gets no control.
 `lib/think-gears.ts` reads them, and the CLI's `/think` reads the same.
@@ -463,7 +464,9 @@ The choice is kept per model id in `localStorage`
 (`frink.studio.think.v1`), beside the sampling settings. Only a
 non-default gear is stored; picking the default forgets the entry, and
 a stored gear the model no longer offers falls back to the default
-rather than being sent.
+rather than being sent. A model whose bare render is none of its gears
+(Hy3, Solar-Open) has no `default_reasoning_effort`: no segment is
+selected until the user picks one, and until then nothing is sent.
 
 ## Four things not to undo
 

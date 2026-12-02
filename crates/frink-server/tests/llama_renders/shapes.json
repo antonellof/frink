@@ -237,6 +237,75 @@
           }
         ]
       }
+    },
+    {
+      "name": "reasoning_effort_minimal",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          }
+        ],
+        "reasoning_effort": "minimal"
+      }
+    },
+    {
+      "name": "reasoning_effort_medium",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          }
+        ],
+        "reasoning_effort": "medium"
+      }
+    },
+    {
+      "name": "reasoning_effort_max",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          }
+        ],
+        "reasoning_effort": "max"
+      }
+    },
+    {
+      "name": "reasoning_effort_flag_max",
+      "flags": [
+        "--reasoning-effort",
+        "max"
+      ],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reasoning_effort_kwarg_none",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          }
+        ],
+        "chat_template_kwargs": {
+          "reasoning_effort": "none"
+        }
+      }
     }
   ]
 }

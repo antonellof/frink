@@ -1355,17 +1355,14 @@ impl ChatCompletionRequest {
     ///   not think" into "think a little". Same for the DeepSeek-wire
     ///   `thinking: {"type": "disabled"}`, which beats any effort.
     ///
-    /// * **Effort is quantized onto what this checkpoint grades.** A
-    ///   template that accepts only the OpenAI triple must not be sent
-    ///   `minimal`; it is mapped to the nearest gear, or dropped when no
-    ///   gear is close enough, rather than interpolated verbatim into
-    ///   the prompt ([`crate::policy::effort::sanitize_effort`], against the
-    ///   profile probed at load).
-    /// * **One value, every spelling.** The graded-strength dialect
-    ///   reads `reasoning_strength`; a Jinja template ignores variables
-    ///   it does not declare, so broadcasting costs nothing and removes
-    ///   a per-family routing table
-    ///   ([`crate::policy::effort::broadcast_effort_spellings`]).
+    /// * **Effort reaches the template as sent**, as llama-server passes
+    ///   it (`oaicompat_chat_params_parse`): a value the template does
+    ///   not know renders its own fallback, or its refusal, there as
+    ///   here. An empty string is no effort.
+    /// * **`on` and `adaptive` are states, not levels**, where the
+    ///   template has them: they select the same kwargs as the gear
+    ///   `/v1/models` advertises under that name
+    ///   ([`crate::policy::effort::thinking_state_kwargs`]).
     ///
     /// Every render path has to do this identically -- a request that
     /// validates against one prompt and generates from another is the
@@ -1426,24 +1423,16 @@ impl ChatCompletionRequest {
                 }
                 None => {}
             }
-            if let Some(effort) = &self.reasoning_effort {
-                kwargs.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+            if let Some(effort) = self.reasoning_effort.as_deref() {
+                match template.thinking_state_kwargs(effort) {
+                    Some(state) => kwargs.extend(state),
+                    None if !effort.is_empty() => {
+                        kwargs.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+                    }
+                    None => {}
+                }
             }
         }
-
-        match crate::policy::effort::sanitize_effort(&mut kwargs, template.efforts()) {
-            crate::policy::effort::EffortMapping::Mapped(to) => {
-                tracing::debug!("reasoning_effort quantized to {}", to.as_str());
-            }
-            crate::policy::effort::EffortMapping::Dropped => {
-                tracing::debug!(
-                    "reasoning_effort dropped: this checkpoint's template grades no gear close \
-                     enough, so its own default applies"
-                );
-            }
-            crate::policy::effort::EffortMapping::Unchanged => {}
-        }
-        crate::policy::effort::broadcast_effort_spellings(&mut kwargs);
         kwargs
     }
 
@@ -5370,7 +5359,9 @@ pub(crate) mod tests {
         let entry = &models["data"][0];
         assert_eq!(
             entry["supported_reasoning_efforts"],
-            serde_json::json!(["off", "low", "medium", "high"])
+            // `on`: thinking at the template's own effort, which no
+            // level renders.
+            serde_json::json!(["off", "on", "low", "medium", "high"])
         );
         assert_eq!(entry["default_reasoning_effort"], serde_json::json!("off"));
     }
@@ -10064,38 +10055,39 @@ pub(crate) mod tests {
         assert_eq!(kwargs["enable_thinking"], serde_json::json!(true));
     }
 
-    /// The acceptance criterion for effort plumbing: an off-vocabulary
-    /// value is quantized onto the nearest gear the checkpoint really
-    /// grades, and the request renders instead of failing.
+    /// An effort reaches the template as sent, as llama-server passes
+    /// it: one the template does not grade is the template's to refuse,
+    /// never rounded onto a level it does (#677).
     #[test]
-    fn an_off_vocabulary_reasoning_effort_is_quantized_rather_than_interpolated() {
+    fn an_effort_reaches_the_template_as_sent() {
         let template = graded_template();
-        let req = chat_request(serde_json::json!({
+        let top_level = chat_request(serde_json::json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
             "reasoning_effort": "minimal",
         }));
-        let kwargs = req.resolve_template_kwargs(&template);
-        assert_eq!(kwargs["reasoning_effort"], serde_json::json!("low"));
-        let prompt = prompt_from_messages(&req.messages, &template, &[], kwargs).expect("renders");
-        assert!(prompt.starts_with("E:low|"), "{prompt}");
-    }
-
-    /// The other half of the same rule: a value no gear is close enough
-    /// to is dropped, so the checkpoint's own default applies rather
-    /// than an unknown string reaching the prompt.
-    #[test]
-    fn an_effort_with_no_near_gear_is_dropped_so_the_template_default_applies() {
-        let template = graded_template();
-        let req = chat_request(serde_json::json!({
+        // A kwarg `none` is a value like any other (Cohere2MoE reads it
+        // to turn reasoning off); only the top-level field means "off".
+        let kwarg = chat_request(serde_json::json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
             "chat_template_kwargs": {"reasoning_effort": "none"},
         }));
-        let kwargs = req.resolve_template_kwargs(&template);
-        assert!(!kwargs.contains_key("reasoning_effort"));
-        let prompt = prompt_from_messages(&req.messages, &template, &[], kwargs).expect("renders");
-        assert_eq!(prompt, "hi");
+        for (req, sent) in [(top_level, "minimal"), (kwarg, "none")] {
+            let kwargs = req.resolve_template_kwargs(&template);
+            assert_eq!(kwargs["reasoning_effort"], serde_json::json!(sent));
+            assert!(prompt_from_messages(&req.messages, &template, &[], kwargs).is_err());
+        }
+
+        // An empty effort is no effort, as upstream.
+        let req = chat_request(serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "",
+        }));
+        assert!(!req
+            .resolve_template_kwargs(&template)
+            .contains_key("reasoning_effort"));
     }
 
     /// A template with `--chat-template-kwargs`-style defaults.
