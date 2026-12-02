@@ -92,22 +92,22 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `skip_special_tokens` | All three generation wires. `false` keeps the end-of-generation token in the text and counts it; it still ends the answer. A single-token `stop` string still stops before the token |
 | `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged |
 | `use_beam_search`, `prompt_embeds` | 501 naming the field on all three generation wires. `use_beam_search: false` is served |
-| `response_format: json_object` | Supported: the grammar for the schema `{"type": "object"}`, as llama.cpp builds it, so a closed object ends the turn. An answer cut short of a closed object (`max_tokens`, a stop string) is a 400 |
+| `response_format: json_object` | Supported: the grammar for the schema `{"type": "object"}`, as llama.cpp builds it, so a closed object ends the turn. An answer cut short of a closed object (`max_tokens`, a stop string) is a 400. 501 on the Inkling format (see [Reasoning content](#reasoning-content)) |
 | `grammar` | Supported. llama.cpp's GBNF field, enforced per token |
-| `response_format: json_schema` | Supported: compiled to GBNF and enforced per token |
+| `response_format: json_schema` | Supported: compiled to GBNF and enforced per token. 501 on the Inkling format |
 | Other `response_format` types | 400 naming the type, `text` included on this route |
 | `session_id` | Frink extension (server-side history). The reply is stored split as the response returned it: `content`, `reasoning_content` and `tool_calls` (choice 0 after `best_of` ranking), so the next turn renders as if the client had replayed that response |
 | `stream_resumable` | Frink extension: keep a replay buffer so a client can reconnect (see [Resumable streams](#resumable-streams)) |
 | `lora` | llama.cpp's per-request adapter scales (see [LoRA adapters](#lora-adapters)) |
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
 | `reasoning_effort` | Supported, passed to the template as sent (as llama-server); `none`/`off` turn thinking off, and `on`/`adaptive` select those states where the template has them. Applied after `chat_template_kwargs`, so it wins over an effort there (see [Chat templates](#chat-templates)) |
-| `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name. Also accepted at the top level of a `/v1/responses` body |
+| `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name; on Inkling the thinking block stays in `content` with its own two markers, as llama.cpp keeps it. Also accepted at the top level of a `/v1/responses` body |
 | `reasoning_budget_message` | llama.cpp's text forced before the closer when `reasoning_budget_tokens` runs out (`server-schema.cpp:386-398`), tokenized with special tokens parsed. Empty or absent forces the closer alone; no effect without a budget. Also accepted at the top level of a `/v1/responses` body |
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
 | `ignore_eos` | Frink extension: run past the model's end-of-generation tokens to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
-| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, a content continuation for an always-open family, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off |
-| `reasoning_budget_tokens` / `thinking_budget_tokens` | llama.cpp's sampler-level budget (`common/reasoning-budget.cpp`). `-1` or absent takes `--reasoning-budget` (default `-1`, unrestricted); `N` allows N tokens of thought after the opener, then forces the closer, so the answer still ends with `finish_reason: "stop"`; `0` forces the closer immediately. The closer is not counted, waits for a split UTF-8 character, and a second block gets a fresh budget. Below `-1` is a 400. Also accepted at the top level of a `/v1/responses` body. No effect on a checkpoint with no reasoning format; the harmony and ATEM channel formats are 501 by name |
+| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, a content continuation for an always-open family, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off |
+| `reasoning_budget_tokens` / `thinking_budget_tokens` | llama.cpp's sampler-level budget (`common/reasoning-budget.cpp`). `-1` or absent takes `--reasoning-budget` (default `-1`, unrestricted); `N` allows N tokens of thought after the opener, then forces the closer, so the answer still ends with `finish_reason: "stop"`; `0` forces the closer immediately. The closer is not counted, waits for a split UTF-8 character, and a second block gets a fresh budget. Below `-1` is a 400. Also accepted at the top level of a `/v1/responses` body. No effect on a checkpoint with no reasoning format; the harmony and ATEM channel formats and Inkling's block format are 501 by name |
 
 ### Where a completion stops
 
@@ -1017,6 +1017,35 @@ parser, so a literal `<think>` in its output stays in `content`. A
 request's `reasoning_format: "none"` turns the split off for that
 request (see the request field table).
 
+### Inkling
+
+Inkling 1 and 2 write a turn as blocks, each opened by
+`<|message_model|>` and closed by `<|end_message|>`: a thinking block
+(`<|content_thinking|>`), a text block (`<|content_text|>`), or a tool
+call (see [Tool-call formats](#tool-call-formats)). The family is chosen
+by the chat template's text, as llama.cpp chooses it (both
+`<|message_user|>` and `<|content_image|>` in the source), whatever the
+served name. The blocks are read as `common/parsers/inkling.cpp` reads
+them:
+
+- Thinking blocks concatenate into `reasoning_content`, text blocks into
+  `content`, with nothing between them.
+- The reply ends at the first byte that is not a block: output with no
+  header, a block of another kind, a text block after a call, and a
+  call when the request offers no tools (or `tool_choice` is `none`)
+  are dropped, not delivered.
+- A block cut off by `max_tokens` keeps what it has.
+- Inkling 1's template writes the first `<|message_model|>` in its
+  generation prompt, Inkling 2's does not; either is read the same.
+- With `reasoning_format: "none"` a thinking block stays in `content`
+  with its `<|content_thinking|>` and `<|end_message|>`; headers and
+  text markers do not.
+
+`response_format`, `reasoning_budget_tokens` and
+`continue_final_message` are 501 on Inkling, by name: llama.cpp writes
+the first into its block grammar, which this server's output grammar
+does not.
+
 ### Replaying it
 
 `reasoning_content` (alias `reasoning`) is accepted on request
@@ -1072,6 +1101,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>` |
 | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>` |
 | muse-glimmer | `<atem:invoke>` / `<atem:parameter>` inside an ATEM channel block |
+| Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>`; the name inside the JSON is the call's, and the one before the marker may be left out |
 
 - Every call is returned, with ids `call_0`, `call_1`, …; correlate by
   index.
@@ -1084,10 +1114,13 @@ implies, resolved the same way on `/v1/chat/completions`,
   `response.output_item.added` then
   `response.function_call_arguments.delta`.
 - The JSON-payload families (Hermes, Llama 3, Mistral, MiniMax-M3,
-  gpt-oss, Gemma) arrive whole.
+  gpt-oss, Gemma, Inkling) arrive whole. Inkling's `arguments` are the
+  `args` object as the model wrote it (`{}` when it is not an object),
+  as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
 - A call naming a tool the request did not offer is dropped; a
-  namespaced name (`skills:read`) is forwarded.
+  namespaced name (`skills:read`) is forwarded. Inkling forwards every
+  name, as llama.cpp's Inkling parser does.
 - In the XML-like formats a value is typed from the tool's `parameters`
   schema; a declared `string` is passed verbatim (`"018956"` stays a
   string).
@@ -1358,7 +1391,8 @@ llama.cpp applies a user grammar; write the thought into it to allow
 one. When a family's tool-call opener also ends the thought, that
 opener is replayed into the forced grammar and fires it. A channel
 family (`gpt_oss`, `muse_glimmer`) has no marker pair to track, so its
-constraints apply from the first token. JSON mode validates the answer
+constraints apply from the first token, and so does `inkling`'s forced
+call (its `response_format` is a 501). JSON mode validates the answer
 after the reasoning split, not the thought.
 
 ### Forced tool calls
@@ -1381,6 +1415,7 @@ a call runs to `max_tokens` and finishes `"length"`.
 | Elements | `qwen3_coder`, `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
 | Harmony | `gpt_oss` | a channel header addressed to `functions.<name>`, then JSON |
 | Pairs | `gemma4` | `call:NAME{k:v,k:v}`, the values in Gemma's own quoting |
+| Inkling | `inkling` | `<\|content_invoke_tool_json\|>{"name":"NAME","args":{…}}<\|end_message\|>`, triggered on the call marker so the header and name before it are free |
 
 The grammar's literals come from the same marker description the
 streaming parser reads, so forced output always parses back.

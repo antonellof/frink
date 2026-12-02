@@ -1188,6 +1188,7 @@ impl ChatCompletionRequest {
             generation_prompt,
         )
         .one_call(self.parallel_tool_calls == Some(false))
+        .calls(self.tools_active())
     }
 
     /// The request's `reasoning_format` applied to a posture: `none`

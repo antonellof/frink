@@ -22,8 +22,24 @@ are the ones worth reading twice.
   child, and `--compare` shows llama-bench's verbose diagnostics while
   still reading its JSON output.
 
+- **The Inkling chat output format** (#693 step 2, server half).
+  frink-server reads Inkling 1 and 2's blocks as llama.cpp's
+  `common/parsers/inkling.cpp` does, chosen by the chat template's text
+  whatever the served name: thinking blocks to `reasoning_content`, text
+  blocks to `content`, call blocks to `tool_calls` (name from the JSON,
+  `args` as written), streamed and whole alike, and output past the
+  grammar dropped as upstream drops it. `reasoning_format: "none"`
+  keeps the thinking block in `content`. A forced `tool_choice` writes
+  the call block; `response_format`, a reasoning budget and
+  `continue_final_message` are 501 by name. Both Inkling templates
+  joined the checked-in render set.
+
 ### Changed
 
+- **A forced `tool_choice` is written in the format the reply is read
+  in**, the template's when it names one, rather than the served
+  name's. Under `--alias` the two could differ, and the grammar then
+  forced a call the parser read back as text.
 - **The llama.cpp reference moved to `ee467158` (2026-12-02)**, 985
   commits past `604cc430` (#693 step 1). Every census was re-run
   (`docs/plans/parity-audit-2026-12-02.md`). The 20 new architecture

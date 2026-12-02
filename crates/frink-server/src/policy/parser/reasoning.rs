@@ -51,6 +51,8 @@
 //! Ported 1:1 from FreeToken's `server/reasoning_parser.py`
 //! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
 
+use super::inkling::Blocks;
+
 /// How much text may be held after a mid-reasoning tool marker before
 /// it is committed as a real tool call.
 ///
@@ -83,6 +85,11 @@ pub enum ReasoningFormat {
     /// recipient, bodies closed by `<|eot|>` / `<|eom|>` /
     /// `<|end_of_text|>`.
     MuseGlimmer,
+    /// Inkling 1 and 2's block grammar: every block opens with
+    /// `<|message_model|>`, says what it is, and closes with
+    /// `<|end_message|>`. Chosen by the template's text, never the
+    /// name; see [`super::inkling`], which this parser runs.
+    Inkling,
 }
 
 /// What the template's generation prompt did with the reasoning block,
@@ -109,6 +116,7 @@ impl ReasoningFormat {
             ReasoningFormat::Gemma4 => "gemma4",
             ReasoningFormat::GptOss => "gpt_oss",
             ReasoningFormat::MuseGlimmer => "muse_glimmer",
+            ReasoningFormat::Inkling => "inkling",
         }
     }
 
@@ -122,6 +130,7 @@ impl ReasoningFormat {
             "gemma4" => Some(ReasoningFormat::Gemma4),
             "gpt_oss" | "gpt-oss" => Some(ReasoningFormat::GptOss),
             "muse_glimmer" => Some(ReasoningFormat::MuseGlimmer),
+            "inkling" => Some(ReasoningFormat::Inkling),
             _ => None,
         }
     }
@@ -199,6 +208,16 @@ impl ReasoningFormat {
     /// consults the prompt. muse-glimmer asks the same question with its
     /// channel header's two markers, and `Open` is its `header_open`.
     pub fn prompt_block(self, generation_prompt: &str) -> PromptBlock {
+        if self == ReasoningFormat::Inkling {
+            // `Open` is "the prompt wrote the first header", the one
+            // fact the block reader needs from it (Inkling 1's template
+            // ends with `<|message_model|>`, Inkling 2's does not).
+            return if super::inkling::prompt_opens_header(generation_prompt) {
+                PromptBlock::Open
+            } else {
+                PromptBlock::Absent
+            };
+        }
         let m = self.markers();
         if m.always_open {
             return PromptBlock::Open;
@@ -246,6 +265,12 @@ impl ReasoningFormat {
             // uses for `prompt_opens_reasoning` and which is not a pair
             // a thought can be written between.
             ReasoningFormat::GptOss | ReasoningFormat::MuseGlimmer => None,
+            // Inkling's thought is a whole block (header, kind, body,
+            // closer), and the block reader does not take one written
+            // back into the prompt; a continuation and a budget are
+            // refused by name. `reasoning_format: "none"` is served
+            // (`crate::reasoning_format::unsupported_none_for`).
+            ReasoningFormat::Inkling => None,
             ReasoningFormat::DeepSeekV32
             | ReasoningFormat::Think
             | ReasoningFormat::ThinkAlwaysOpen
@@ -326,6 +351,13 @@ impl ReasoningFormat {
             ReasoningFormat::MuseGlimmer => Markers {
                 start: ATEM_START,
                 end: ATEM_MESSAGE,
+                tool_start: None,
+                always_open: false,
+            },
+            // Not a marker pair; see `super::inkling::Blocks`.
+            ReasoningFormat::Inkling => Markers {
+                start: "",
+                end: "",
                 tool_start: None,
                 always_open: false,
             },
@@ -673,6 +705,8 @@ pub struct ReasoningParser {
     /// closer.
     leading_closer_pending: bool,
     head_buffer: String,
+    /// Inkling only: the block reader.
+    inkling: Blocks,
 }
 
 impl ReasoningParser {
@@ -717,7 +751,18 @@ impl ReasoningParser {
             leading_closer_pending: format == ReasoningFormat::MiniMaxM3
                 && block == PromptBlock::Absent,
             head_buffer: String::new(),
+            inkling: Blocks::new(block == PromptBlock::Open, false, true),
         }
+    }
+
+    /// An Inkling parser for one request: `keep_thinking` is
+    /// `reasoning_format: "none"`, and `calls` whether the request
+    /// offers tools that `tool_choice` has not turned off. Upstream's
+    /// grammar has no call rule without them, so a call block then ends
+    /// the reply. Other families ignore both.
+    pub fn with_inkling_request(mut self, keep_thinking: bool, calls: bool) -> Self {
+        self.inkling = self.inkling.for_request(keep_thinking, calls);
+        self
     }
 
     pub fn format(&self) -> ReasoningFormat {
@@ -737,6 +782,7 @@ impl ReasoningParser {
         clone.phase = self.phase;
         clone.atem = AtemState::new(self.atem.header_open);
         clone.leading_closer_pending = self.leading_closer_pending;
+        clone.inkling = self.inkling.fresh();
         let mut out = clone.push(text);
         let tail = clone.flush();
         out.reasoning.push_str(&tail.reasoning);
@@ -746,6 +792,9 @@ impl ReasoningParser {
 
     /// Feed one increment of model output.
     pub fn push(&mut self, chunk: &str) -> ReasoningDelta {
+        if self.format == ReasoningFormat::Inkling {
+            return self.inkling.push(chunk);
+        }
         if self.format == ReasoningFormat::GptOss {
             return self.push_harmony(chunk);
         }
@@ -768,6 +817,9 @@ impl ReasoningParser {
     /// truncate every answer whose tail happens to look like the start
     /// of a marker.
     pub fn flush(&mut self) -> ReasoningDelta {
+        if self.format == ReasoningFormat::Inkling {
+            return self.inkling.flush();
+        }
         if self.format == ReasoningFormat::GptOss {
             let (reasoning, content) = self.harmony_scan(false);
             let delta = self.harmony_delta(reasoning, content);
