@@ -76,6 +76,12 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A host gated delta-net prefill steps the delta rule per row** (#674),
+  as ggml's CPU kernel does, instead of the chunked rule. Prefill and
+  decode of the same sequence now agree to 7.2e-7 for `qwen3next` and
+  `qwen35` on macOS and Linux arm64 (it was 3.3e-5 on AArch64 Linux, past
+  the 3e-5 line). The Metal kernel still takes the chunked rule. CI gains
+  an `ubuntu-24.04-arm` job for `decode_step_graphs`.
 - **Thinking: the advertised effort levels are the ones the template
   renders** (#677). A level is listed only when its render differs from
   an unknown level's, as llama.cpp's probe decides, and requested
