@@ -244,8 +244,14 @@ portable at `ee467158`:
   references skipped, and 5 rewritten: the BERT-family embeddings
   (`NOMIC`, `JINA_V2`, `JINA_V3`, `NEO_BERT`, `EUROBERT`), each moved by
   1.0e-3 to 1.5e-3, consistent with the attention precision policy in
-  2.2. frink still meets each within its 5e-3 line. CI's oracle job
-  writes the committed answer for every golden at 3e-6.
+  2.2. frink still meets each within its 5e-3 line. The committed
+  goldens are CI's answer (ubuntu, portable AVX2 libllama, tol 3e-6,
+  run 46969478825's `oracle-rewritten-goldens`): beside the five BERT
+  rows it moved `FH1_GOLDEN`, `FH1_OUTPUT_GOLDEN`, `FH1_ROPE_GOLDEN`
+  (up to 4.0e-6), `JAMBA_GOLDEN` (4.8e-6) and the `granitehybrid`
+  decode (1.8e-5). Main's oracle job passed at `604cc430` on the same
+  runner image the day before, so those moves are the pin's, not the
+  host's; each is far inside its test's line.
 - **`frink parity`** on every fixture (first-token logits and a 32-step
   greedy decode): 190 match, 13 refused by frink as expected, 62 both
   fail as expected, 8 reference failures as expected. Four outcomes
