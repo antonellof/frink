@@ -560,8 +560,7 @@ fn prefill_slot(decoder: &Decoder, tokens: Vec<usize>) -> SlotPayload {
 }
 
 /// Temp file, `fsync`, rename. A reader sees the whole slot or no slot,
-/// never a half-written one -- the same publish `frink_core::kv_disk`
-/// uses, for the same reason.
+/// never a half-written one.
 fn publish(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<u64> {
     use std::io::Write;
     if let Some(parent) = path.parent() {

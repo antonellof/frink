@@ -282,6 +282,17 @@ shipped bundle:
 | `class-variance-authority` | Apache-2.0 |
 | `lucide-react` | ISC |
 
+Fetched at runtime, not distributed: running a Python code block from
+an answer loads [Pyodide](https://github.com/pyodide/pyodide) 314.0.8
+(MPL-2.0, which carries CPython under the PSF License and the packages
+in its lock file under their own licences) into the user's browser from
+jsDelivr, hash-pinned. It is not an npm dependency, nothing of it is in
+`dist/`, and `npm run licenses` therefore never sees it; a deployment
+that self-hosts those files (`VITE_FRINK_PYODIDE_URL`, see
+[`ui/README.md`](../ui/README.md#where-pyodide-comes-from)) is the one
+redistributing them and takes on MPL-2.0's source-availability terms for
+them, which an unmodified copy of the upstream release satisfies.
+
 Build-time only (Vite, TypeScript, ESLint and their trees) is MIT and
 Apache-2.0, with two exceptions that contribute no code to the bundle
 and are allow-listed by name in the licence checker: `lightningcss`
@@ -423,9 +434,8 @@ Adding either is mechanical: both slot into the same `ReasoningFormat` /
 `ToolCallFormat` tables as the nine families that are here.
 
 Where frink already had a mechanism the port would have duplicated, the
-port plugs into it rather than shadowing it. `frink-core::kv_block`
-(content-addressed KV blocks), `frink-core::expert_store` (the SSD
-expert tier), `frink-server::serving::batch` (continuous batching),
+port plugs into it rather than shadowing it. `frink-core::expert_store`
+(the SSD expert tier), `frink-server::serving::batch` (continuous batching),
 `frink-server::stop` (which delegates its withhold rule to
 `policy::detokenize` so there is one implementation of it in the
 workspace).
