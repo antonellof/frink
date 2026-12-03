@@ -47,7 +47,7 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     // Continuous batching.
     (
         "crates/frink-server/src/serving/batch/worker.rs",
-        63,
+        66,
         "fn admit",
     ),
     // Paged KV.
@@ -55,18 +55,18 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     ("crates/frink-server/src/generate.rs", 426, "fn fork"),
     (
         "crates/frink-server/src/serving/batch/prefill.rs",
-        178,
+        181,
         "fn step_chunk",
     ),
     // Per-step token budget.
     (
         "crates/frink-server/src/serving/batch/step_budget.rs",
-        57,
+        58,
         "DEFAULT_MAX_BATCH_TOKENS",
     ),
     (
         "crates/frink-server/src/serving/batch/step_budget.rs",
-        65,
+        66,
         "MIN_PREFILL_CHUNK",
     ),
     // Prefix caching.
@@ -100,21 +100,21 @@ const CITATIONS: &[(&str, usize, &str)] = &[
         275,
         "fn evict",
     ),
-    ("crates/frink-server/src/generate.rs", 887, "tree.evict("),
+    ("crates/frink-server/src/generate.rs", 984, "tree.evict("),
     // Preemption.
     (
         "crates/frink-server/src/serving/batch/preempt.rs",
-        55,
+        56,
         "const MAX_PREEMPTIONS",
     ),
     (
         "crates/frink-server/src/serving/batch/preempt.rs",
-        113,
+        131,
         "fn make_room",
     ),
     (
         "crates/frink-server/src/serving/batch/row.rs",
-        300,
+        306,
         "fn into_parts",
     ),
 ];

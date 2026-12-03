@@ -58,7 +58,10 @@ impl PrefillState {
     ///
     /// Reserved for `prompt + max_tokens` at admission for the same
     /// reason the private path does it: the decode step has nowhere to
-    /// report a store that ran dry mid-answer.
+    /// report a store that ran dry mid-answer. With preemption on it is
+    /// reserved for the prefill alone, and the batcher grows it before
+    /// each step, where a fault does have somewhere to go: an eviction
+    /// (`super::growth`).
     ///
     /// The lease may arrive with a radix prefix already installed. That
     /// is not this constructor's business to know: [`Self::over`] reads
@@ -245,6 +248,8 @@ pub(super) struct Prefill {
     /// Blocks reserved at admission; carried into the `Slot` so the
     /// reservation survives the prefill-to-decode handover.
     pub(super) blocks: usize,
+    /// The request's whole answer in blocks, for `Slot::lifetime_blocks`.
+    pub(super) lifetime_blocks: usize,
     /// What this request has produced, carried into the `Slot` whole.
     ///
     /// Fresh for a new request. For one re-admitted after a preemption
@@ -270,6 +275,7 @@ impl Prefill {
             reply,
             abort,
             blocks,
+            lifetime_blocks,
             mut answer,
             drafter,
         } = self;
@@ -304,6 +310,7 @@ impl Prefill {
             error: None,
             abort,
             blocks,
+            lifetime_blocks,
             drafter: drafter.flatten(),
             pending: None,
         }

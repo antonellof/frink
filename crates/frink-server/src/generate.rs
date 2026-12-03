@@ -644,12 +644,60 @@ impl PagedLease {
             // Safe precisely because the stale index is behind the
             // window and the kernel never reads it -- see
             // `PagedKvCache::append_block`.
-            let blocks = self.store.group_blocks(group);
-            for (cache, &block) in self.caches.iter_mut().zip(&blocks) {
-                cache.append_block(block);
-            }
-            self.groups.push(Some(group));
+            self.install_group(group);
         }
+    }
+
+    /// Appends `group` to every layer's block table and to `groups`, the
+    /// one record `Drop` releases from. The only way a lease takes a
+    /// page after it was acquired, so a table entry no group accounts
+    /// for cannot be written.
+    fn install_group(&mut self, group: PageGroup) {
+        let blocks = self.store.group_blocks(group);
+        for (cache, &block) in self.caches.iter_mut().zip(&blocks) {
+            cache.append_block(block);
+        }
+        self.groups.push(Some(group));
+    }
+
+    /// Positions this lease's pages can hold: how far a forward may
+    /// write before it needs [`Self::grow_to`]. For a lease that does
+    /// not slide; a sliding one extends itself (`before_step`).
+    pub(crate) fn capacity(&self) -> usize {
+        self.groups.len() * self.block_size()
+    }
+
+    /// Takes the page groups `positions` positions need, for a lease
+    /// acquired for less than its whole answer (the batcher's lazy
+    /// growth, `serving::batch::growth`). All or nothing as far as the
+    /// caller can tell: on `Err` the tables may hold some of the new
+    /// groups, which are this lease's and back later positions, and
+    /// none of what was asked is promised.
+    ///
+    /// Short of groups, it first takes back pages only the radix tree
+    /// holds ([`reclaim_from_tree`]), as admission does: a page nobody
+    /// is reading is cheaper to give up than a running answer.
+    pub(crate) fn grow_to(&mut self, positions: usize) -> Result<(), PagedStoreExhausted> {
+        debug_assert!(
+            !self.slides(),
+            "a sliding lease extends itself before each step, from its own spare pages"
+        );
+        let block_size = self.block_size();
+        let want = positions.div_ceil(block_size);
+        while self.groups.len() < want {
+            if let Some(group) = self.store.acquire_group() {
+                self.install_group(group);
+                continue;
+            }
+            let short = want - self.groups.len();
+            let reclaimed = self.radix.as_ref().map_or(0, |radix| {
+                reclaim_from_tree(radix, &self.store, short, block_size)
+            });
+            if reclaimed == 0 {
+                return Err(PagedStoreExhausted);
+            }
+        }
+        Ok(())
     }
 
     /// Every cache's block table names exactly the groups this lease
@@ -872,26 +920,9 @@ pub(crate) fn acquire_paged_caches(
         // Only unlocked nodes are evictable, so a prefix some live
         // lease adopted cannot be taken out from under it. The adopted
         // node above is locked before this point for that reason.
-        let mut reclaimed = 0usize;
-        if let Some(radix) = config.radix.as_ref() {
-            let freed = {
-                let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
-                // The tree counts TOKENS and the shortfall is in
-                // GROUPS, one block per group. Never ask for more than
-                // it holds unlocked: `evict` panics on that, by design,
-                // because it means the caller's arithmetic was wrong.
-                let want = (short * block_size).min(tree.evictable_size());
-                // One index per token, so a page repeats across its
-                // block. Release each group ONCE or the store's
-                // refcount underflows.
-                let per_token = tree.evict(want);
-                per_token.into_iter().collect::<BTreeSet<u32>>()
-            };
-            for g in freed {
-                config.store.release_group(PageGroup(g));
-                reclaimed += 1;
-            }
-        }
+        let reclaimed = config.radix.as_ref().map_or(0, |radix| {
+            reclaim_from_tree(radix, &config.store, short, block_size)
+        });
         // Reclaiming is PROGRESS, not waiting, so retry immediately
         // rather than charging it against the deadline. A caller with
         // `queue_wait = 0` would otherwise evict and then give up
@@ -924,6 +955,40 @@ pub(crate) fn acquire_paged_caches(
         }
         std::thread::sleep(Duration::from_millis(10).min(deadline - now));
     }
+}
+
+/// Evicts up to `short_groups` page groups' worth of unlocked prefixes
+/// from the radix tree and hands their pages back to `store`. Returns
+/// how many groups it released: zero means the tree had nothing left
+/// to give.
+///
+/// One function for admission ([`acquire_paged_caches`]) and for a
+/// lease growing mid-answer ([`PagedLease::grow_to`]), because both are
+/// the same shortage: the tree retains a page for everything it was
+/// published, and nothing but this gives those pages back.
+fn reclaim_from_tree(
+    radix: &Mutex<SaltedRadix>,
+    store: &SharedPagedKv,
+    short_groups: usize,
+    block_size: usize,
+) -> usize {
+    let freed = {
+        let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
+        // The tree counts TOKENS and the shortfall is in GROUPS, one
+        // block per group. Never ask for more than it holds unlocked:
+        // `evict` panics on that, by design, because it means the
+        // caller's arithmetic was wrong.
+        let want = (short_groups * block_size).min(tree.evictable_size());
+        // One index per token, so a page repeats across its block.
+        // Release each group ONCE or the store's refcount underflows.
+        let per_token = tree.evict(want);
+        per_token.into_iter().collect::<BTreeSet<u32>>()
+    };
+    let released = freed.len();
+    for g in freed {
+        store.release_group(PageGroup(g));
+    }
+    released
 }
 
 /// Installs the per-layer block tables for `groups`, with `cached_len`

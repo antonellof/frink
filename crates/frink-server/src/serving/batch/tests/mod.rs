@@ -27,6 +27,7 @@ use super::batcher::ContinuousBatcher;
 use super::block_budget::BlockBudget;
 use super::config::{BatcherConfig, BatcherEvent, DecodeFn, JobResult, DEFAULT_KV_BLOCK_SIZE};
 use super::counters::Counters;
+use super::growth::Reservation;
 use super::prefill::{Prefill, PrefillState};
 use super::queue::{AbortId, AbortInbox, QueueGate};
 use super::row::{Job, RowKv, Rows, Slot};
@@ -36,6 +37,7 @@ use super::worker::{admit, apply_aborts, batch_status};
 mod admission;
 mod batching;
 mod cancel;
+mod growth;
 mod preempt;
 mod queue;
 mod radix;
@@ -164,6 +166,7 @@ fn test_slot(max_tokens: usize, seed: u64) -> (Slot, mpsc::Receiver<BatcherEvent
             reply: tx,
             abort: AbortId(0),
             blocks: 1,
+            lifetime_blocks: 1,
             finish: None,
             error: None,
             drafter: None,

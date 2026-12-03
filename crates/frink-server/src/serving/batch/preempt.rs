@@ -2,15 +2,15 @@
 //! has waited too long, and continue the evicted row later from the
 //! tokens it had produced.
 //!
-//! **Why the trigger is a wait bound and not a block fault.** The usual
-//! trigger is "a running row needs a new KV block and none is free".
-//! That cannot happen here: admission reserves a request's WHOLE
-//! lifetime, `prompt + max_tokens`, before it runs (`block_budget`), so
-//! a running row never asks for a block. What can happen is a job that
-//! does not fit waiting behind rows that hold large reservations for
-//! answers that may run for a long time. So the trigger is the job
-//! admission would take next having waited `preempt_after_ticks`
-//! admission passes (`FRINK_CB_PREEMPT_AFTER_TICKS`, off by default).
+//! **Two triggers.** A job that does not fit, waiting behind rows that
+//! hold large reservations for answers that may run a long time: the
+//! job admission would take next having waited `preempt_after_ticks`
+//! admission passes (`FRINK_CB_PREEMPT_AFTER_TICKS`, off by default)
+//! evicts for itself ([`make_room`]). And a block fault: with
+//! preemption on, a row reserves what its prefill writes rather than
+//! its whole answer, so a running row can need a KV block nobody has,
+//! and it evicts to get one (`super::growth`). Both evict in one order
+//! ([`eviction_order`]).
 //!
 //! **What is evicted.** The most recently admitted decoding rows, as
 //! few as make the job fit, or none at all if even every eligible row
@@ -33,7 +33,8 @@
 //! them and evict nothing.
 //!
 //! **Why it terminates.** A row is preempted at most
-//! [`MAX_PREEMPTIONS`] times. Past that it runs to completion, and with
+//! [`MAX_PREEMPTIONS`] times. Past that it runs to completion, admitted
+//! with its whole answer so it cannot fault (`super::growth`), and with
 //! no preemption left the queue is the strict FIFO that already cannot
 //! starve. Without the bound two rows that cannot both fit evict each
 //! other in turn, each paying a re-prefill per swap, and only make
@@ -73,6 +74,7 @@ impl Slot {
         // runs every generated token, that one included, so it ends on
         // the logits this row would have sampled from next either way.
         let written = self.pos;
+        let held = self.blocks;
         debug_assert_eq!(
             written + usize::from(self.pending.is_some()),
             self.prompt_ids.len() + self.answer.generated_ids.len(),
@@ -88,7 +90,7 @@ impl Slot {
             finish.is_none() && error.is_none(),
             "an ended row leaves through flush_finished, not preemption"
         );
-        budget.release(job.blocks);
+        budget.release(held);
         let answer: &mut Answer = job
             .answer
             .as_mut()
@@ -100,6 +102,22 @@ impl Slot {
         answer.preemptions += 1;
         job
     }
+}
+
+/// The rows preemption may evict, in the order it evicts them: most
+/// recently admitted first, skipping any it may not evict at all.
+///
+/// One order for both reasons to evict: making room for a job that has
+/// waited ([`make_room`]) and a row that cannot get the KV its next step
+/// writes (`super::growth::reserve_step`). Two orders would let the
+/// same pressure evict different rows depending on how it arose.
+pub(super) fn eviction_order(rows: &Rows) -> Vec<super::row::Uid> {
+    rows.order
+        .iter()
+        .rev()
+        .copied()
+        .filter(|&uid| rows.get(uid).is_some_and(Slot::preemptible))
+        .collect()
 }
 
 /// Evicts the most recently admitted decoding rows until `head` fits
@@ -114,6 +132,7 @@ pub(super) fn make_room(
     rows: &mut Rows,
     prefilling: usize,
     head: &Job,
+    head_blocks: usize,
     budget: &BlockBudget,
     config: &BatcherConfig,
 ) -> Vec<Job> {
@@ -124,23 +143,17 @@ pub(super) fn make_room(
         return Vec::new();
     }
     let fits = |free: usize, seats: usize| {
-        seats < config.max_seqs && (budget.total.is_none() || head.blocks <= free)
+        seats < config.max_seqs && (budget.total.is_none() || head_blocks <= free)
     };
     let mut free = budget.free();
     let mut seats = rows.len() + prefilling;
     let mut victims = Vec::new();
-    for &uid in rows.order.iter().rev() {
+    for uid in eviction_order(rows) {
         if fits(free, seats) {
             break;
         }
-        let Some(slot) = rows.get(uid) else {
-            continue;
-        };
-        if !slot.preemptible() {
-            continue;
-        }
         victims.push(uid);
-        free += slot.blocks;
+        free += rows.get(uid).map_or(0, |slot| slot.blocks);
         seats -= 1;
     }
     // All or nothing: evicting rows that still do not make room would
