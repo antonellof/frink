@@ -8,41 +8,41 @@
 # vllm-decision2.expert_used_count 2
 # vllm-decision2.feed_forward_length 512
 # vllm-decision2.rope.dimension_count 64
-dec.blk.0.ffn_down.weight 512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-dec.blk.1.ffn_down.weight 512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-decision.proj.weight      256x32   -    -    -    -    -    -
-output.weight             256x64   Q6K  Q6K  Q6K  Q6K  Q6K  Q8_0
-output_norm.weight        256      -    -    -    -    -    -
-token_embd.weight         256x64   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.0.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.0.attn_norm.weight    256      -    -    -    -    -    -
-blk.0.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.0.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.0.attn_v.weight       256x32   Q5K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.0.ffn_down.weight     512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.0.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.0.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.1.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.1.attn_norm.weight    256      -    -    -    -    -    -
-blk.1.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.1.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.1.attn_v.weight       256x32   Q5K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.1.ffn_down.weight     512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.1.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.1.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.2.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.2.attn_norm.weight    256      -    -    -    -    -    -
-blk.2.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.2.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.2.attn_v.weight       256x32   Q5K  Q6K  Q5K  Q6K  Q6K  Q8_0
-blk.2.ffn_down.weight     512x32   Q4K  Q6K  Q5K  Q6K  Q6K  Q8_0
-blk.2.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.2.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.3.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.3.attn_norm.weight    256      -    -    -    -    -    -
-blk.3.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.3.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.3.attn_v.weight       256x32   Q5K  Q6K  Q5K  Q6K  Q6K  Q8_0
-blk.3.ffn_down.weight     512x32   Q4K  Q6K  Q5K  Q6K  Q6K  Q8_0
-blk.3.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
-blk.3.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+dec.blk.0.ffn_down.weight 512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+dec.blk.1.ffn_down.weight 512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+decision.proj.weight      256x32   -    -    -    -    -    -    -
+output.weight             256x64   Q6K  Q6K  Q6K  Q6K  Q6K  Q8_0 Q6K
+output_norm.weight        256      -    -    -    -    -    -    -
+token_embd.weight         256x64   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.0.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.0.attn_norm.weight    256      -    -    -    -    -    -    -
+blk.0.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.0.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.0.attn_v.weight       256x32   Q5K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.0.ffn_down.weight     512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.0.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.0.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.1.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.1.attn_norm.weight    256      -    -    -    -    -    -    -
+blk.1.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.1.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.1.attn_v.weight       256x32   Q5K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.1.ffn_down.weight     512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.1.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.1.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.2.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.2.attn_norm.weight    256      -    -    -    -    -    -    -
+blk.2.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.2.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.2.attn_v.weight       256x32   Q5K  Q6K  Q5K  Q6K  Q6K  Q8_0 Q4_0
+blk.2.ffn_down.weight     512x32   Q4K  Q6K  Q5K  Q6K  Q6K  Q8_0 Q4_0
+blk.2.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.2.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.3.attn_k.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.3.attn_norm.weight    256      -    -    -    -    -    -    -
+blk.3.attn_output.weight  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.3.attn_q.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.3.attn_v.weight       256x32   Q5K  Q6K  Q5K  Q6K  Q6K  Q8_0 Q4_0
+blk.3.ffn_down.weight     512x32   Q4K  Q6K  Q5K  Q6K  Q6K  Q8_0 Q4_0
+blk.3.ffn_gate.weight     256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0
+blk.3.ffn_up.weight       256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0 Q4_0

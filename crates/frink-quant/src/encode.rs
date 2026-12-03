@@ -1,8 +1,9 @@
 //! Weight *encoders*: f32 in, GGUF block bytes out.
 //!
 //! The rest of this crate reads quantized blocks. This module is the
-//! only place that writes them, and today it writes four formats: Q8_0
-//! here, and Q4_K, Q5_K and Q6_K in [`q4_k`], [`q5_k`] and [`q6_k`].
+//! only place that writes them, and today it writes five formats: Q8_0
+//! here, Q4_0 in [`q4_0`], and Q4_K, Q5_K and Q6_K in [`q4_k`],
+//! [`q5_k`] and [`q6_k`].
 //! The rest is not an oversight, it is the scope: llama.cpp's remaining
 //! K-quant and IQ encoders each need their own transcription (and, for
 //! the IQ tiers, a lattice search over a codebook), and a naive min/max
@@ -33,6 +34,7 @@
 pub mod fit;
 #[cfg(test)]
 mod imatrix_golden;
+pub mod q4_0;
 pub mod q4_k;
 pub mod q5_k;
 pub mod q6_k;

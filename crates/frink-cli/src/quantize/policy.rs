@@ -2,9 +2,9 @@
 //! follow from them:
 //!
 //! 1. **Which target may be written at all.** frink READS every quant
-//!    kind the engine runs and can WRITE four: Q8_0, Q4_K, Q5_K and
-//!    Q6_K. A `quantize` subcommand whose name implies llama.cpp's
-//!    range while it can emit four formats is the half-support this
+//!    kind the engine runs and can WRITE five: Q8_0, Q4_0, Q4_K, Q5_K
+//!    and Q6_K. A `quantize` subcommand whose name implies llama.cpp's
+//!    range while it can emit five formats is the half-support this
 //!    repo refuses, so a target frink cannot encode is refused BY
 //!    NAME, with what it CAN write spelled out.
 //!
@@ -26,9 +26,8 @@
 //!    the pin, with its line order and its per-architecture blocks
 //!    intact rather than reinvented (#750).
 //! 3. **What a shared-KV layer's unused `attn_k` / `attn_v` become.**
-//!    llama.cpp writes them as Q4_0 whatever the mix; frink has no Q4_0
-//!    encoder, so [`unused_kv_type`] names the type and the planner
-//!    refuses.
+//!    llama.cpp writes them as Q4_0 whatever the mix (#768);
+//!    [`unused_kv_type`] names the type and the planner writes it.
 
 use frink_gguf::GgmlType;
 
@@ -36,7 +35,7 @@ use super::arch::QuantArch;
 
 /// The quantization targets `frink quantize` can actually encode.
 ///
-/// Four encoders, six names: `Q4_K_S` and `Q4_K_M` start from the same
+/// Five encoders, seven names: `Q4_K_S` and `Q4_K_M` start from the same
 /// Q4_K blocks (as `Q5_K_S` and `Q5_K_M` do from Q5_K) and differ in
 /// the MIX they apply on top -- see [`super::recipe`] -- and in the
 /// `general.file_type` they record.
@@ -56,6 +55,7 @@ use super::arch::QuantArch;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Q8_0,
+    Q4_0,
     Q4_K_S,
     Q4_K_M,
     Q5_K_S,
@@ -69,6 +69,7 @@ impl Target {
     /// encoder the way a hand-written "we support: Q8_0" string would.
     pub const ALL: &'static [Target] = &[
         Target::Q8_0,
+        Target::Q4_0,
         Target::Q4_K_S,
         Target::Q4_K_M,
         Target::Q5_K_S,
@@ -79,6 +80,7 @@ impl Target {
     pub fn name(self) -> &'static str {
         match self {
             Target::Q8_0 => "Q8_0",
+            Target::Q4_0 => "Q4_0",
             Target::Q4_K_S => "Q4_K_S",
             Target::Q4_K_M => "Q4_K_M",
             Target::Q5_K_S => "Q5_K_S",
@@ -91,6 +93,7 @@ impl Target {
     pub fn ggml_type(self) -> GgmlType {
         match self {
             Target::Q8_0 => GgmlType::Q8_0,
+            Target::Q4_0 => GgmlType::Q4_0,
             Target::Q4_K_S | Target::Q4_K_M => GgmlType::Q4K,
             Target::Q5_K_S | Target::Q5_K_M => GgmlType::Q5K,
             Target::Q6_K => GgmlType::Q6K,
@@ -103,6 +106,7 @@ impl Target {
     pub fn llama_ftype(self) -> u32 {
         match self {
             Target::Q8_0 => 7,    // LLAMA_FTYPE_MOSTLY_Q8_0
+            Target::Q4_0 => 2,    // LLAMA_FTYPE_MOSTLY_Q4_0
             Target::Q4_K_S => 14, // LLAMA_FTYPE_MOSTLY_Q4_K_S
             Target::Q4_K_M => 15, // LLAMA_FTYPE_MOSTLY_Q4_K_M
             Target::Q5_K_S => 16, // LLAMA_FTYPE_MOSTLY_Q5_K_S
@@ -120,6 +124,13 @@ impl Target {
         match self {
             // `tensor_type_fallback` has no Q8_0 arm: it throws.
             Target::Q8_0 => "llama.cpp has no fallback type for Q8_0 either -- it stops here too.",
+            // `fallback_type_for` has nothing below a 32-element block,
+            // so `tensor_type_fallback` writes F16.
+            Target::Q4_0 => {
+                "llama.cpp answers this by writing the tensor as F16 (Q4_0 has no smaller block \
+                 to fall back to); frink stops rather than write a tensor whose type disagrees \
+                 with the plan it printed."
+            }
             // `convert_incompatible_tensor`: Q4_K -> Q5_0, and then
             // -> F16 if the row is not a multiple of 32 either.
             Target::Q4_K_S | Target::Q4_K_M => {
@@ -165,7 +176,7 @@ impl Target {
 const LLAMA_CPP_TARGETS: &[(&str, Option<Target>)] = &[
     ("q1_0", None),
     ("q2_0", None),
-    ("q4_0", None),
+    ("q4_0", Some(Target::Q4_0)),
     ("q4_1", None),
     ("mxfp4_moe", None),
     ("q5_0", None),

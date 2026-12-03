@@ -17,6 +17,7 @@ pub use act_quant::{
     quantize_activations_q8, quantize_activations_q8_k, Q8Activations, Q8KActivations,
 };
 pub mod encode;
+pub use encode::q4_0::{encode_block_q4_0, encode_row_q4_0};
 pub use encode::q4_k::{encode_block_q4_k, encode_row_q4_k};
 pub use encode::q5_k::{encode_block_q5_k, encode_row_q5_k};
 pub use encode::q6_k::{encode_block_q6_k, encode_row_q6_k, probe_q6_k_group};

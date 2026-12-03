@@ -285,21 +285,79 @@ fn an_output_head_with_an_awkward_row_length_goes_to_q8_0() {
 /// through writing a file.
 #[test]
 fn the_recipe_only_promotes_to_types_frink_can_encode() {
-    let writable = [GgmlType::Q8_0, GgmlType::Q4K, GgmlType::Q5K, GgmlType::Q6K];
+    let writable = |t: GgmlType| crate::quantize::row_encoder(t).is_some();
     for p in PROMOTIONS {
         assert!(
-            writable.contains(&p.to),
+            writable(p.to),
             "{:?}/{:?} promotes to {:?}, which has no frink encoder",
             p.role,
             p.ftype,
             p.to
         );
     }
-    assert!(writable.contains(&FALCON_Q4KM_FFN_DOWN_SIXTEENTH));
+    assert!(writable(FALCON_Q4KM_FFN_DOWN_SIXTEENTH));
     // And the post-chain overrides, which are code rather than rows.
     for t in [GgmlType::Q5K, GgmlType::Q8_0, GgmlType::Q6K] {
-        assert!(writable.contains(&t));
+        assert!(writable(t));
     }
+    // The one exception, and why it is one: Q4_0's imatrix arm names a
+    // type frink cannot write, and the planner refuses it by name
+    // (`q4_0_with_an_imatrix_refuses_the_q4_1_ffn_down_by_name`).
+    assert!(!writable(Q4_0_IMATRIX_FFN_DOWN_FIRST_EIGHTH));
+}
+
+/// `--type Q4_0`'s mix (`ee467158:src/llama-quant.cpp:578-600, 710`):
+/// the output head goes to Q6_K (Q8_0 on Falcon), the embedding stays
+/// Q4_0, and only with an imatrix do the first eighth of the `ffn_down`
+/// layers become Q4_1.
+#[test]
+fn the_q4_0_mix_is_upstreams() {
+    let n = 16;
+    let ns = names(n, false);
+    let ty =
+        |got: &[(String, GgmlType)], name: &str| got.iter().find(|(n, _)| n == name).unwrap().1;
+    let plain = walk(Target::Q4_0, shape(n), &ns);
+    assert_eq!(ty(&plain, "output.weight"), GgmlType::Q6K);
+    assert_eq!(ty(&plain, "token_embd.weight"), GgmlType::Q4_0);
+    for (name, t) in &plain {
+        if name != "output.weight" {
+            assert_eq!(*t, GgmlType::Q4_0, "{name}");
+        }
+    }
+    let mut r = Recipe::new(Target::Q4_0, shape(n), &ns).with_imatrix(true);
+    let with_im: Vec<(String, GgmlType)> = ns
+        .iter()
+        .map(|n| {
+            (
+                n.clone(),
+                r.tensor_type(n, &[4096, 4096], GgmlType::F16).unwrap(),
+            )
+        })
+        .collect();
+    for i in 0..n {
+        let want = if i < n / 8 {
+            GgmlType::Q4_1
+        } else {
+            GgmlType::Q4_0
+        };
+        assert_eq!(
+            ty(&with_im, &format!("blk.{i}.ffn_down.weight")),
+            want,
+            "{i}"
+        );
+        assert_eq!(
+            ty(&with_im, &format!("blk.{i}.attn_v.weight")),
+            GgmlType::Q4_0
+        );
+    }
+    let falcon = ModelShape {
+        arch: QuantArch::Falcon,
+        ..shape(n)
+    };
+    assert_eq!(
+        ty(&walk(Target::Q4_0, falcon, &ns), "output.weight"),
+        GgmlType::Q8_0
+    );
 }
 
 /// Every mix in the table is a mix `parse_target` admits, and the
@@ -375,13 +433,14 @@ fn resolve_all_is_independent_of_the_order_it_is_handed_the_tensors() {
         .into_iter()
         .map(|s| (s, vec![4096u64, 4096], GgmlType::F16))
         .collect();
-    let forward = Recipe::resolve_all(Target::Q4_K_M, shape(n), &tensors, |_, _| true).unwrap();
+    let forward =
+        Recipe::resolve_all(Target::Q4_K_M, shape(n), false, &tensors, |_, _| true).unwrap();
 
     let mut reversed = tensors.clone();
     reversed.reverse();
     assert_eq!(
         forward,
-        Recipe::resolve_all(Target::Q4_K_M, shape(n), &reversed, |_, _| true).unwrap()
+        Recipe::resolve_all(Target::Q4_K_M, shape(n), false, &reversed, |_, _| true).unwrap()
     );
 
     // A lexicographic shuffle is the one that actually moved
@@ -390,7 +449,7 @@ fn resolve_all_is_independent_of_the_order_it_is_handed_the_tensors() {
     lexicographic.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         forward,
-        Recipe::resolve_all(Target::Q4_K_M, shape(n), &lexicographic, |_, _| true).unwrap()
+        Recipe::resolve_all(Target::Q4_K_M, shape(n), false, &lexicographic, |_, _| true).unwrap()
     );
 
     // And it is not a constant map: if it were, order-independence

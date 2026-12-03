@@ -1,11 +1,11 @@
 //! `frink quantize`: read a GGUF, write a GGUF whose eligible tensors
 //! are re-encoded to a quantization frink can actually produce.
 //!
-//! Today that is Q8_0, Q4_K, Q5_K and Q6_K, and the six llama.cpp mixes
-//! built from them. See [`policy`] for why the other targets refuse by
-//! name instead of being approximated and for the tensor-eligibility
-//! rules this shares with llama.cpp, and [`recipe`] for the per-tensor
-//! MIX -- the reason a `Q4_K_M` file has a Q6_K output head and Q6_K
+//! Today that is Q8_0, Q4_0, Q4_K, Q5_K and Q6_K, and the seven
+//! llama.cpp targets built from them. See [`policy`] for why the other
+//! targets refuse by name instead of being approximated and for the
+//! tensor-eligibility rules this shares with llama.cpp, and [`recipe`]
+//! for the per-tensor MIX -- the reason a `Q4_K_M` file has a Q6_K output head and Q6_K
 //! `ffn_down` on a quarter of its layers.
 //!
 //! `--imatrix` feeds an importance matrix (`frink imatrix` or
@@ -15,11 +15,14 @@
 //! quantized unweighted with a printed notice, and an entry of the
 //! wrong width is a refusal -- except on `token_embd.weight`, which
 //! upstream exempts because its imatrix is routinely the wrong shape.
-//! Q8_0 ignores the matrix (`ggml-quants.c:2088-2093`), and none of the
-//! mixes this tool writes read `has_imatrix` (upstream consults it only
-//! for the IQ tiers and Q4_0/Q5_0, `llama-quant.cpp:287,343,366,374`),
-//! so the plan is the same with and without one; only the bytes
-//! inside each K-quant tensor change. The four `quantize.imatrix.*`
+//! Q8_0 ignores the matrix (`ggml-quants.c:2088-2093`); Q4_0 takes it
+//! (`quantize_row_q4_0_impl`). Of the targets this tool writes, only
+//! Q4_0 reads `has_imatrix` in the mix (upstream consults it for the IQ
+//! tiers and Q4_0/Q5_0, `ee467158:src/llama-quant.cpp:710`): with one,
+//! the first eighth of the `ffn_down` layers become Q4_1, which frink
+//! cannot write, so that plan is refused. Under every other target the
+//! plan is the same with and without one; only the bytes inside each
+//! K-quant (and Q4_0) tensor change. The four `quantize.imatrix.*`
 //! keys llama.cpp records in the output (`tools/quantize/quantize.cpp:
 //! 532-566`) are written too, with its 127-byte truncation.
 //!
@@ -80,9 +83,9 @@ pub struct QuantizeArgs {
     /// share one; this one does not.)
     pub output: Option<PathBuf>,
 
-    /// Quantization to write: Q8_0, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M or
-    /// Q6_K. Every other llama.cpp target is refused BY NAME -- frink
-    /// reads them all and encodes four, and a subcommand that pretended
+    /// Quantization to write: Q8_0, Q4_0, Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M
+    /// or Q6_K. Every other llama.cpp target is refused BY NAME -- frink
+    /// reads them all and encodes five, and a subcommand that pretended
     /// otherwise would hand back a file that loads and is worse.
     #[arg(long = "type", default_value = "Q8_0")]
     pub ty: String,
@@ -108,7 +111,8 @@ pub struct QuantizeArgs {
 
     /// Importance matrix from `frink imatrix` or `llama-imatrix`, in
     /// either the GGUF or the legacy `.dat` format. Weights the K-quant
-    /// fits by measured activation energy; Q8_0 tensors are unaffected.
+    /// and Q4_0 fits by measured activation energy; Q8_0 tensors are
+    /// unaffected.
     #[arg(long)]
     pub imatrix: Option<PathBuf>,
 }
@@ -162,7 +166,7 @@ pub fn run(args: QuantizeArgs) -> Result<()> {
         }
     }
 
-    let planned = plan(&file, target, args.pure)?;
+    let planned = plan(&file, target, args.pure, args.imatrix.is_some())?;
 
     let imatrix = match &args.imatrix {
         Some(p) => Some(load_imatrix(p)?),
@@ -283,7 +287,7 @@ fn default_output_path(input: &Path, target: Target) -> PathBuf {
 /// single byte is written. The refusals here are the point: a tensor
 /// this build cannot encode must stop the run, not be quietly copied
 /// through at F16 into a file labelled Q8_0.
-fn plan(file: &GgufFile, target: Target, pure: bool) -> Result<Vec<Planned>> {
+fn plan(file: &GgufFile, target: Target, pure: bool, has_imatrix: bool) -> Result<Vec<Planned>> {
     let mut out = Vec::with_capacity(file.tensors.len());
 
     // The mix is positional -- `i_attention_wv` and `i_ffn_down` are
@@ -310,6 +314,7 @@ fn plan(file: &GgufFile, target: Target, pure: bool) -> Result<Vec<Planned>> {
         Recipe::resolve_all(
             target,
             ModelShape::from_header(file)?,
+            has_imatrix,
             &tensors,
             |name, shape| allows_quantization(arch, name, shape).is_none(),
         )?
@@ -344,24 +349,14 @@ fn plan(file: &GgufFile, target: Target, pure: bool) -> Result<Vec<Planned>> {
             continue;
         }
 
-        if let Some(ty) = unused_kv_type(&t.name, t.shape[0], unused_kv_from) {
-            if ty == t.dtype {
-                out.push(copy_through("already the target type"));
-                continue;
-            }
-            bail!(
-                "tensor '{}' belongs to a layer that shares an earlier layer's KV cache \
-                 ({}.attention.shared_kv_layers), so it is never read. llama-quantize writes it \
-                 as {:?} under every mix; frink has no {:?} encoder, so it stops rather than write \
-                 a different type than llama-quantize would.",
-                t.name,
-                arch_name,
-                ty,
-                ty
-            );
-        }
-
-        let chosen = if pure {
+        // A shared-KV layer's unused `attn_k` / `attn_v` take the
+        // planner's override after the mix (which still advanced its
+        // counters for them in `resolve_all`), as upstream overrides
+        // `llama_tensor_get_type`'s answer (`:3419`).
+        let unused_kv = unused_kv_type(&t.name, t.shape[0], unused_kv_from);
+        let chosen = if let Some(ty) = unused_kv {
+            ty
+        } else if pure {
             target.ggml_type()
         } else {
             // Every eligible tensor is in the map: `resolve_all` was
@@ -385,6 +380,26 @@ fn plan(file: &GgufFile, target: Target, pure: bool) -> Result<Vec<Planned>> {
                          checkpoint once. Convert from the original weights instead.",
                         t.name,
                         t.dtype
+                    );
+                }
+                if row_encoder(ty).is_none() {
+                    let why = if unused_kv.is_some() {
+                        format!(
+                            "it belongs to a layer that shares an earlier layer's KV cache \
+                             ({arch_name}.attention.shared_kv_layers), and llama-quantize writes \
+                             such a tensor as {ty:?} under every target"
+                        )
+                    } else if ty == recipe::Q4_0_IMATRIX_FFN_DOWN_FIRST_EIGHTH {
+                        "llama-quantize --type Q4_0 with an imatrix writes the first eighth of \
+                         the ffn_down layers as Q4_1"
+                            .to_string()
+                    } else {
+                        format!("the {} mix chooses it", target.name())
+                    };
+                    bail!(
+                        "tensor '{}' would be {ty:?}: {why}. frink has no {ty:?} encoder, so it \
+                         stops rather than write a different type than llama-quantize would.",
+                        t.name
                     );
                 }
                 let (block_bytes, block_elems) = ty.block_layout();
@@ -478,35 +493,54 @@ fn encode_tensor(p: &Planned, src: &[u8], imatrix: Option<&[f32]>) -> Result<Vec
     Ok(out)
 }
 
-/// The one place a ggml type is turned into the encoder that writes it.
+/// One row's encoder: f32 values and the row's importance weights in,
+/// block bytes appended to `out`, `None` for a row that is not a whole
+/// number of blocks.
+pub(crate) type RowEncoder = fn(&[f32], Option<&[f32]>, &mut Vec<u8>) -> Option<()>;
+
+/// The one place a ggml type is turned into the encoder that writes it,
+/// and so the one answer to "can frink write this type": `plan` refuses
+/// a type this returns `None` for before any byte is written, and
+/// `encode_row` dispatches through it.
 ///
 /// Keyed on the tensor's CHOSEN type, not on the target, because under
 /// a mix they differ per tensor: one `Q4_K_M` run writes Q4_K, Q5_K,
-/// Q6_K and Q8_0 rows. `Err` for a type `plan` should have refused
+/// Q6_K and Q8_0 rows, and every target writes Q4_0 for a shared-KV
+/// layer's unused `attn_k` / `attn_v`.
+///
+/// Q8_0 takes no importance weights, because `quantize_q8_0` discards
+/// its `quant_weights` (`ggml-quants.c:2089`), and passing them through
+/// would read as coverage.
+pub(crate) fn row_encoder(ty: GgmlType) -> Option<RowEncoder> {
+    let enc: RowEncoder = match ty {
+        GgmlType::Q8_0 => |row, _qw, out| frink_quant::encode_row_q8_0(row, out),
+        GgmlType::Q4_0 => frink_quant::encode_row_q4_0,
+        GgmlType::Q4K => frink_quant::encode_row_q4_k,
+        GgmlType::Q5K => frink_quant::encode_row_q5_k,
+        GgmlType::Q6K => frink_quant::encode_row_q6_k,
+        _ => return None,
+    };
+    Some(enc)
+}
+
+/// Encodes one row as `ty`. `Err` for a type `plan` should have refused
 /// before reaching here -- an encoder dispatch whose fallthrough
 /// silently copies or zero-fills is how a format becomes "supported" in
 /// a table and nowhere else.
-///
-/// `qw` is the row's importance weights. Q8_0 takes none, because
-/// `quantize_q8_0` discards its `quant_weights` (`ggml-quants.c:2089`),
-/// and passing them through would read as coverage.
 fn encode_row(
     ty: GgmlType,
     row: &[f32],
     qw: Option<&[f32]>,
     out: &mut Vec<u8>,
 ) -> Result<Option<()>> {
-    Ok(match ty {
-        GgmlType::Q8_0 => frink_quant::encode_row_q8_0(row, out),
-        GgmlType::Q4K => frink_quant::encode_row_q4_k(row, qw, out),
-        GgmlType::Q5K => frink_quant::encode_row_q5_k(row, qw, out),
-        GgmlType::Q6K => frink_quant::encode_row_q6_k(row, qw, out),
-        other => bail!(
-            "the mix chose {other:?} for a tensor and `frink quantize` has no encoder for it. \
-             This is a bug in the recipe table, not in the checkpoint: `plan` refuses an \
-             unwritable type before any byte is written."
-        ),
-    })
+    let Some(enc) = row_encoder(ty) else {
+        bail!(
+            "the plan chose {ty:?} for a tensor and `frink quantize` has no encoder for it. \
+             This is a bug in the planner, not in the checkpoint: `plan` refuses an unwritable \
+             type before any byte is written."
+        );
+    };
+    Ok(enc(row, qw, out))
 }
 
 fn source_bytes_per_element(dtype: GgmlType) -> usize {

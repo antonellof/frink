@@ -40,7 +40,6 @@ use anyhow::Context;
 use frink_core::cache::KvCache;
 use frink_core::weight_matrix::{QuantKind, WeightBytes, WeightMatrix};
 use frink_models::decoder::{Decoder, ExpertBacking};
-use half::f16;
 use std::path::Path;
 
 /// Fixed so runs are comparable across invocations and models.
@@ -118,42 +117,20 @@ impl Candidate {
     }
 }
 
-/// Q4_0, ggml's rounding rule.
-///
-/// The block's scale is taken from the element with the largest
-/// magnitude divided by `-8`, not from `amax / 7.5` or any other
-/// symmetric choice: the code range is `[-8, 7]`, so anchoring on the
-/// negative end is what makes the extreme value representable. Codes
-/// are stored `[0..16)` in the low nibbles and `[16..32)` in the high
-/// nibbles of the same sixteen bytes, which is the layout
-/// `frink_quant::dequant_q4_0` reads back.
+/// Q4_0 through `frink_quant::encode_block_q4_0`, ggml's
+/// `quantize_row_q4_0_ref`, with a ragged tail zero-padded the way
+/// [`frink_quant::quantize_q8_0`] pads one. The encoder is the one
+/// `frink quantize` writes with, not a second spelling of it: this
+/// file used to carry its own copy.
 fn quantize_q4_0(src: &[f32]) -> Vec<u8> {
-    let block = frink_quant::Q4_0_BLOCK_ELEMS;
-    let mut out = Vec::with_capacity(src.len().div_ceil(block) * frink_quant::Q4_0_BLOCK_BYTES);
-    for chunk in src.chunks(block) {
-        let mut amax = 0f32;
-        let mut vmax = 0f32;
-        for &v in chunk {
-            if v.abs() > amax {
-                amax = v.abs();
-                vmax = v;
-            }
-        }
-        let d = vmax / -8.0;
-        let id = if d != 0.0 { 1.0 / d } else { 0.0 };
-        out.extend_from_slice(&f16::from_f32(d).to_le_bytes());
-        for i in 0..block / 2 {
-            let lo = code_q4_0(chunk.get(i).copied().unwrap_or(0.0), id);
-            let hi = code_q4_0(chunk.get(i + block / 2).copied().unwrap_or(0.0), id);
-            out.push(lo | (hi << 4));
-        }
+    let elems = frink_quant::Q4_0_BLOCK_ELEMS;
+    let mut out = Vec::with_capacity(src.len().div_ceil(elems) * frink_quant::Q4_0_BLOCK_BYTES);
+    for chunk in src.chunks(elems) {
+        let mut block = [0f32; frink_quant::Q4_0_BLOCK_ELEMS];
+        block[..chunk.len()].copy_from_slice(chunk);
+        frink_quant::encode_block_q4_0(&block, &mut out);
     }
     out
-}
-
-fn code_q4_0(v: f32, id: f32) -> u8 {
-    let x = v * id + 8.5;
-    (x as i32).clamp(0, 15) as u8
 }
 
 /// What one round trip did to one tensor.

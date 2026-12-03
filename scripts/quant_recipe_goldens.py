@@ -14,15 +14,15 @@ Each checkpoint is written to WORK_DIR as an F32 GGUF whose header carries
 what the architecture's `load_arch_hparams` reads (quantization reads the
 header and never builds the graph, so the tensors only need the names and
 shapes the rules look at). Keys a case does not set are added as the
-loader asks for them (`fill_header`). Then, for each of the six mixes
+loader asks for them (`fill_header`). Then, for each of the seven targets
 frink writes, `llama-quantize --dry-run` prints the type it chose per
 tensor, and that printout is the golden: nothing in the tables comes from
 reading the C.
 
 A golden starts with `# arch <name>` and the header's integer keys as
 `# <key> <value>` (an array key as `# <key> array`). A row is the tensor
-name, its shape, then the type under Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K
-and Q8_0. `-` is a tensor no mix converts (the keep-list); `F32` is a
+name, its shape, then the type under Q4_K_S, Q4_K_M, Q5_K_S, Q5_K_M, Q6_K,
+Q8_0 and Q4_0. `-` is a tensor no mix converts (the keep-list); `F32` is a
 tensor some mix converts and this one leaves at source precision
 (RAON1_MINI's MLA latents under Q6_K and Q8_0). A checkpoint
 `llama-quantize` refuses is `# refused <its message>` and no rows.
@@ -36,7 +36,7 @@ import sys
 import numpy as np
 from gguf import GGUFWriter
 
-MIXES = ["Q4_K_S", "Q4_K_M", "Q5_K_S", "Q5_K_M", "Q6_K", "Q8_0"]
+MIXES = ["Q4_K_S", "Q4_K_M", "Q5_K_S", "Q5_K_M", "Q6_K", "Q8_0", "Q4_0"]
 E = 256  # every matmul input a multiple of 256, so no row-length fallback
 
 
@@ -177,6 +177,20 @@ CASES = {
                       model(2, top=["blk.5.ffn_down.weight:512x32"])),
     # `attention.shared_kv_layers`: the last two layers' attn_k / attn_v go to Q4_0.
     "shared_kv": ("llama", base_kv("llama", 4, {"llama.attention.shared_kv_layers": 2}), model(4)),
+    # The architectures that write the key (#768): Gemma 3n with its
+    # per-layer and AltUp tensors, and Gemma 4 with tied embeddings.
+    "gemma3n": ("gemma3n", base_kv("gemma3n", 4, {"gemma3n.attention.shared_kv_layers": 2}), model(4, per_layer=[
+        "blk.{i}.inp_gate.weight:256x32", "blk.{i}.proj.weight:256x32",
+        "blk.{i}.altup_router.weight:256x32", "blk.{i}.laurel_l.weight:256x32",
+        "blk.{i}.laurel_r.weight:256x32",
+    ], top=["per_layer_token_embd.weight:256x64", "per_layer_model_proj.weight:256x32",
+            "altup_proj.weight:256x256x3", "altup_unembd_proj.weight:256x256x3"])),
+    "gemma4": ("gemma4", base_kv("gemma4", 4, {
+        "gemma4.attention.shared_kv_layers": 2,
+        "gemma4.attention.sliding_window_pattern": [True, False, True, False],
+    }), model(4, per_layer=["blk.{i}.inp_gate.weight:256x32", "blk.{i}.proj.weight:256x32"],
+              top=["per_layer_token_embd.weight:256x64", "per_layer_model_proj.weight:256x32"],
+              output=False)),
 }
 
 

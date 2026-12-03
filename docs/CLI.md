@@ -657,10 +657,10 @@ unevidenced.
 
 ## Quantize (`frink quantize`)
 
-Writes a `Q8_0`, `Q4_K_S`, `Q4_K_M`, `Q5_K_S`, `Q5_K_M` or `Q6_K` GGUF
-from an F32/F16/BF16 one as `llama-quantize` writes it (below), and
-refuses every other target by name (Q2_K/Q3_K, the IQ tiers, MXFP4 and
-the legacy Q4_0 family need their own iterative fits).
+Writes a `Q8_0`, `Q4_0`, `Q4_K_S`, `Q4_K_M`, `Q5_K_S`, `Q5_K_M` or
+`Q6_K` GGUF from an F32/F16/BF16 one as `llama-quantize` writes it
+(below), and refuses every other target by name (Q2_K/Q3_K, the IQ
+tiers, MXFP4, Q4_1, Q5_0 and Q5_1 each need their own encoder).
 
 ```bash
 frink quantize model-f16.gguf model-q4_k_m.gguf --type q4_k_m
@@ -684,17 +684,23 @@ architecture rules: `glm5-next`'s q latents and MTP projection at Q8_0,
 `raon1`'s floors (and its MLA latents left at source precision under
 `Q6_K` and `Q8_0`), `muse-spark`'s `ffn_latent` and `attn_gate` at
 Q8_0, Falcon's arms, and the layer count the FFN fractions divide by
-(`graniteswitch`, `nanbeige` and `inkling2_loop` widen it).
+(`graniteswitch`, `nanbeige` and `inkling2_loop` widen it). A
+`Q4_0` file has a Q6_K output head (Q8_0 on Falcon) and Q4_0
+everywhere else. A checkpoint with `attention.shared_kv_layers`
+(Gemma 3n, Gemma 4) has the unused `attn_k` / `attn_v` of its sharing
+layers written as Q4_0 under every target, `--pure` included, as
+`llama-quantize` writes them (#768).
 `--pure` is `llama-quantize --pure`, which skips the mix and not the
 keep-list.
 
-Two inputs stop the run where `llama-quantize` would write something
-frink cannot. A checkpoint with `attention.shared_kv_layers` (Gemma 3n,
-Gemma 4): llama-quantize writes the unused `attn_k` / `attn_v` of the
-sharing layers as Q4_0 under every target, `--pure` included, and frink
-has no Q4_0 encoder. And, as in `llama-quantize`, a mixture-of-experts
-FFN tensor whose layer cannot be read from its name or is past the
-block count.
+Three inputs stop the run where `llama-quantize` would write something
+frink cannot, or stops itself. `--type Q4_0` with `--imatrix` on a
+checkpoint of 8 or more layers: llama-quantize writes the first eighth
+of the `ffn_down` layers as Q4_1, which frink has no encoder for. An
+unused shared-KV `attn_k` / `attn_v` whose row is not a multiple of 32,
+which llama-quantize writes as F16. And, as in `llama-quantize`, a
+mixture-of-experts FFN tensor whose layer cannot be read from its name
+or is past the block count.
 
 Every tensor of every target matched `llama-quantize` b7650 byte for
 byte on a BF16 Qwen3-0.6B, with and without an imatrix; only the header
@@ -703,13 +709,19 @@ the pin's: `attn_qkv`, Qwen3.5's fused `attn_qkv_gate` and `attn_kv_b`
 take the `attn_v` arm, so under `Q4_K_M` they are Q6_K on the
 `use_more_bits` layers and Q4_K elsewhere where b7650 gave `attn_qkv` a
 flat Q5_K (#714). The type of every tensor is checked against the pin's
-`llama-quantize --dry-run` under all six targets on a synthetic Qwen3.5
-(split and fused, `quantize/recipe_golden_qwen35.rs`) and on one
-synthetic checkpoint per architecture rule above
-(`quantize/goldens/`, written by `scripts/quant_recipe_goldens.py`,
-#750).
+`llama-quantize --dry-run` on a synthetic Qwen3.5 (split and fused,
+`quantize/recipe_golden_qwen35.rs`) and, under all seven targets, on one
+synthetic checkpoint per architecture rule above and on synthetic
+shared-KV llama, Gemma 3n and Gemma 4 checkpoints (`quantize/goldens/`,
+written by `scripts/quant_recipe_goldens.py`, #750, #768). The planner
+itself, shared-KV override included, writes each golden's types.
 
-Q8_0 bytes are the same as every `llama-quantize` build's. K-quant bytes
+Q8_0 and Q4_0 bytes are the same as every `llama-quantize` build's:
+on the shared-KV llama, Gemma 3n and Gemma 4 checkpoints above, every
+Q4_0 block of all seven targets, mixed and `--pure`, matches the pin's
+`llama-quantize` (0 of 1024 to 11776 per file differ). Q4_0 with an
+imatrix runs `make_qx_quants` and depends on the build like the K-quants
+below. K-quant bytes
 depend on the build of ggml, not only its source: the fits in
 `ggml-quants.c` have `a*b + c` expressions that clang may or may not
 fuse into one multiply-add, and the vectorizer decides per loop. frink
@@ -737,8 +749,13 @@ The fitting functions are textually the same at b7650 and at the pin.
 
 The weighted fit is llama.cpp's `quantize_row_q{4,5,6}_K_impl` at
 b7650, implemented as a parameter on the same super-block fit
-(`frink-quant`'s `encode/fit.rs` and `encode/qp_quants.rs`). Q8_0
-ignores the imatrix.
+(`frink-quant`'s `encode/fit.rs` and `encode/qp_quants.rs`), and
+`quantize_row_q4_0_impl` for Q4_0 (`encode/q4_0.rs`, the same
+`make_qx_quants`). Q8_0 ignores the imatrix. Q4_0's weighted fit
+follows the Homebrew bottle's contraction too: on 4096 f16-rounded
+rows of 256, 0 of 32768 blocks differ from the bottle and 34 from the
+pin's release build, which rounds the products in `sum_x2` and in
+`make_qx_quants`' sums (with those rounded, the counts swap).
 
 Each tensor looks up its own name. A tensor with no entry is quantized
 unweighted with a printed notice (usually `output.weight` and
@@ -749,7 +766,8 @@ are accepted.
 
 A tensor whose row width is not a multiple of 256 stops the run:
 llama.cpp switches such a tensor to Q5_0 or F16, and frink has neither
-encoder. SmolLM2-135M (embedding 576 wide) cannot be Q4_K quantized
+encoder. Under `Q4_0`, a row that is not a multiple of 32 stops it the
+same way (llama.cpp writes F16). SmolLM2-135M (embedding 576 wide) cannot be Q4_K quantized
 here.
 
 ## Importance matrix (`frink imatrix`)
