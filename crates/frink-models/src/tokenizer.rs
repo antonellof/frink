@@ -707,9 +707,10 @@ impl GgufBpeTokenizer {
     pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
         match self.style {
             BpeEncodingStyle::Gpt2 => {
-                let bytes: Vec<u8> = ids
-                    .iter()
-                    .filter_map(|&id| self.id_to_token.get(id as usize))
+                let bytes: Vec<u8> = self
+                    .special_tokens
+                    .rendered_ids(ids)
+                    .filter_map(|id| self.id_to_token.get(id as usize))
                     .flat_map(|token| token.chars())
                     .filter_map(|c| self.unicode_to_byte.get(&c).copied())
                     .collect();
@@ -717,7 +718,7 @@ impl GgufBpeTokenizer {
             }
             BpeEncodingStyle::SpmWhitespace => {
                 let mut bytes: Vec<u8> = Vec::new();
-                for &id in ids {
+                for id in self.special_tokens.rendered_ids(ids) {
                     let Some(token) = self.id_to_token.get(id as usize) else {
                         continue;
                     };
@@ -1104,7 +1105,7 @@ impl GgufSpmTokenizer {
         // downloaded checkpoint's generated text was printing literal
         // "<0x0A>" instead of a newline).
         let mut bytes: Vec<u8> = Vec::new();
-        for &id in ids {
+        for id in self.special_tokens.rendered_ids(ids) {
             let Some(token) = self.vocab.token(id) else {
                 continue;
             };
@@ -1362,10 +1363,12 @@ impl GgufUnigramTokenizer {
 
     /// Reverses `encode`'s `' '` <-> `▁` convention. Unigram has no
     /// byte-fallback token convention (see this struct's doc comment),
-    /// so every token here is decoded as plain text.
+    /// so every token here is decoded as plain text, except an UNUSED
+    /// or UNDEFINED one, which spells nothing
+    /// (`SpecialTokenTable::renders_nothing`).
     pub fn decode(&self, ids: &[u32]) -> String {
         let mut out = String::new();
-        for &id in ids {
+        for id in self.special_tokens.rendered_ids(ids) {
             if let Some(token) = self.vocab.token(id) {
                 out.push_str(&token.replace('\u{2581}', " "));
             }

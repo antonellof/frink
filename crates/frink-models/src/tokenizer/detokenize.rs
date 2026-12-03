@@ -369,6 +369,81 @@ mod tests {
         check(UNIGRAM, |_| unreachable!(), None, |ids| t.render(ids));
     }
 
+    /// Fixtures with an UNUSED-typed entry (`l` in SPM, `ll` in BPE and
+    /// Unigram) and an UNDEFINED-typed one (`w`, `Ġw`, `▁the`). Goldens
+    /// from libllama at the pin as for [`SPM`]: both pieces are empty,
+    /// with `special` true or false (`token_to_piece`,
+    /// `llama-vocab.cpp:4116-4159`), so the prompt echo drops them.
+    const SPM_UNUSED: &[(&str, &[u32], &str)] = &[
+        (
+            "Hello world",
+            &[1, 3, 85, 5, 6, 6, 7, 3, 8, 7, 9, 6, 10],
+            "<s> Heo ord",
+        ),
+        (
+            "hello, world!",
+            &[1, 3, 4, 5, 6, 6, 7, 11, 3, 8, 7, 9, 6, 10, 12],
+            "<s> heo, ord!",
+        ),
+        (" low", &[1, 3, 3, 6, 7, 8], "<s>  o"),
+        // An empty first piece still uses up the leading-space rule.
+        ("#", &[6, 3, 5], " e"),
+        ("#", &[3, 5], "e"),
+    ];
+
+    const BPE_UNUSED: &[(&str, &[u32], &str)] = &[
+        (
+            "Hello world",
+            &[260, 256, 257, 111, 259, 258, 108, 100],
+            "<|bos|>Heoorld",
+        ),
+        ("all wall", &[260, 97, 257, 259, 97, 257], "<|bos|>aa"),
+        // `clean_spaces` runs on the joined text: " " + "" + "." closes.
+        ("Hi ll.", &[260, 72, 105, 32, 257, 46], "<|bos|>Hi."),
+    ];
+
+    /// Ids only, as libllama tokenizes the prompts `Hello world` and
+    /// `all the ll` (the trailing `<s>` is the EOS T5 appends).
+    const UNIGRAM_UNUSED: &[(&str, &[u32], &str)] = &[
+        ("#", &[94, 4, 95, 8, 3, 36, 14, 11, 1], "Heo world<s>"),
+        ("#", &[59, 14, 71, 4, 3, 95, 1], "all the <s>"),
+        ("#", &[19, 3, 95], " "),
+    ];
+
+    fn fixture(name: &str) -> frink_gguf::GgufFile {
+        open(&format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+    }
+
+    #[test]
+    fn unused_and_undefined_tokens_render_nothing_as_in_libllama() {
+        let f = fixture("spm-unused-test-vocab.gguf");
+        let t = super::super::GgufSpmTokenizer::from_gguf(&f).unwrap();
+        let encode = |s: &str| t.encode(s, super::super::SpecialTokens::Parse);
+        check(SPM_UNUSED, encode, Some(1), |ids| t.render(ids));
+        // A generated token's streamed piece is the same empty text.
+        assert!(t.decode_bytes(&[6]).is_empty() && t.decode_bytes(&[8]).is_empty());
+        assert_eq!(t.decode(&[4, 5, 6, 6, 7]), "heo");
+
+        let f = fixture("bpe-unused-test-vocab.gguf");
+        let t = super::super::GgufBpeTokenizer::from_gguf(&f).unwrap();
+        let encode = |s: &str| t.encode(s, super::super::SpecialTokens::Parse);
+        check(BPE_UNUSED, encode, Some(260), |ids| t.render(ids));
+        assert!(t.decode_bytes(&[257]).is_empty() && t.decode_bytes(&[259]).is_empty());
+
+        let f = fixture("unigram-unused-test-vocab.gguf");
+        let t = super::super::GgufUnigramTokenizer::from_gguf(&f).unwrap();
+        check(
+            UNIGRAM_UNUSED,
+            |_| unreachable!(),
+            None,
+            |ids| t.render(ids),
+        );
+        assert!(t.decode_bytes(&[95]).is_empty() && t.decode_bytes(&[19]).is_empty());
+    }
+
     /// A special is its own text, never the normal piece decoding: a
     /// DeepSeek-style `<｜begin▁of▁sentence｜>` keeps its `▁` and its
     /// full-width bars, which the SPM unescape and the GPT-2 byte map

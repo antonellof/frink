@@ -1209,7 +1209,11 @@ grammar and stop machinery as `/v1/completions`.
   BOS is in front, and a BPE vocabulary whose `tokenizer.ggml.pre` arm
   keeps `clean_spaces` (llama3, gpt-2 and others) closes ` ,`, ` .`,
   ` 's` and the like, so `"Hello , world"` comes back as
-  `"<|begin_of_text|>Hello, world"`. One difference remains: a prompt
+  `"<|begin_of_text|>Hello, world"`. An entry the vocabulary types
+  UNUSED or UNDEFINED and does not make special spells nothing, as in
+  llama.cpp's `token_to_piece`, here, in `/detokenize` and in generated
+  text (PLaMo-2 excepted, whose upstream piece ignores the type). One
+  difference remains: a prompt
   whose text already opens with the BOS is prefilled with one BOS where
   llama.cpp pushes a second, so its echo has one `<s>` where upstream's
   has two.

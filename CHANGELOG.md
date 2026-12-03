@@ -24,10 +24,10 @@ are the ones worth reading twice.
   Under continuous batching equal lengths are routine: two prompts
   longer than one prefill chunk interleave their chunks round-robin,
   and the second chunk of one attended over the other's prompt; a paged
-  prefix as long as the last prompt did the same. Every `KvCache` now has an identity, the arena
-  records whose rows it holds, and a forward re-uploads it for any
-  other sequence. `Decoder::forget_device_kv`, the prefix cache's
-  workaround for the same mistake, is gone with it.
+  prefix as long as the last prompt did the same. Every `KvCache` now
+  has an identity, the arena records whose rows it holds, and a forward
+  re-uploads it for any other sequence. `Decoder::forget_device_kv`,
+  the prefix cache's workaround for the same mistake, is gone with it.
   `metal_arena_sequences` holds a prefill chunk and a decode step to
   the logits they give alone, on a GPU.
 - **A preempted row recomputed by one batched prefill is checked
@@ -37,6 +37,24 @@ are the ones worth reading twice.
   `serving/batch/tests/recompute.rs` runs each recompute as one chunk,
   on contiguous, paged and prefix-shared KV, and the Metal half is
   bit-identical with the fused attention on.
+
+## [0.70.0] - 2026-12-03
+
+### Fixed
+
+- **UNUSED and UNDEFINED tokens spell nothing** (#743). llama.cpp's
+  `token_to_piece` copies text only for NORMAL, BYTE and special
+  entries, so an entry typed UNUSED (or UNDEFINED, or any type its
+  loader does not know) renders as empty text, with `special` on or
+  off. Frink wrote the entry's text in the `/completion` and `/infill`
+  prompt echo, in `/detokenize` and in generated text. The SPM, BPE,
+  Unigram and WordPiece decoders now skip such ids in one place, the
+  special-token table that already reads the types; an UNUSED entry
+  that upstream makes special (an end-of-generation text, or Gemma-4's
+  `</s>` reset to NORMAL) keeps its text. PLaMo-2 is unchanged, because
+  its upstream piece ignores the type. New vocab-only fixtures
+  `spm-unused-test-vocab`, `bpe-unused-test-vocab` and
+  `unigram-unused-test-vocab`, with libllama goldens.
 - **GeGLU and SwiGLU on x86_64 without AVX2** (#733). A CPU without AVX2
   and FMA (pre-Haswell, or Rosetta on Apple silicon) fell back to the libm
   forms, so its GeGLU was the tanh GELU that loses every significant bit
