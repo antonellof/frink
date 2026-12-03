@@ -1044,9 +1044,11 @@ struct ChatCompletionRequest {
     /// `chat_template_kwargs` after the merge and wins over an entry
     /// there, as in llama.cpp (`server-common.cpp:1497-1505`).
     ///
-    /// `"none"` and `"off"` are not gears -- they mean *do not think*,
-    /// and are handled by [`ChatCompletionRequest::thinking_direction`]
-    /// before any quantization can round them onto a real one.
+    /// `"none"` and `"off"` mean *do not think*, and are handled by
+    /// [`ChatCompletionRequest::thinking_direction`] before any
+    /// quantization can round them onto a thinking gear. `"none"` is
+    /// also a level on a template that lists it, and then reaches the
+    /// template as well.
     #[serde(default)]
     reasoning_effort: Option<String>,
     /// The DeepSeek wire's thinking switch: `{"type": "enabled"}` or
@@ -1387,11 +1389,14 @@ impl ChatCompletionRequest {
     ///   The DeepSeek-wire `thinking: {"type": …}`, which llama.cpp's
     ///   chat route does not read, stands down when the kwargs set any
     ///   of those four.
-    /// * **`none` and `off` are not gears.** `reasoning_effort: "none"`
-    ///   means *turn thinking off* and broadcasts the off pair; it must
-    ///   not be quantized onto the nearest gear, which would turn "do
-    ///   not think" into "think a little". Same for the DeepSeek-wire
-    ///   `thinking: {"type": "disabled"}`, which beats any effort.
+    /// * **`none` and `off` turn thinking off.** `reasoning_effort:
+    ///   "none"` broadcasts the off pair; it must not be quantized onto
+    ///   the nearest gear, which would turn "do not think" into "think
+    ///   a little". Same for the DeepSeek-wire `thinking: {"type":
+    ///   "disabled"}`, which beats any effort. Where the template lists
+    ///   `none` as a level, `reasoning_effort: "none"` also reaches the
+    ///   template as sent, and is dropped elsewhere, as in llama.cpp
+    ///   (`server-common.cpp:1657-1664`).
     ///
     /// * **Effort reaches the template as sent**, as llama-server passes
     ///   it (`oaicompat_chat_params_parse`): a value the template does
@@ -1479,14 +1484,29 @@ impl ChatCompletionRequest {
         // and clear any effort; `on`/`adaptive` select those states where
         // the template has them; an empty string says nothing. A switch
         // the request's kwargs set itself stays what the template sees.
+        // `none` is llama.cpp's (`server-common.cpp:1657-1664`): it sets
+        // `enable_thinking` false and nothing else, and stays the
+        // template's `reasoning_effort` when the template lists it as a
+        // level, and only then. `off` is frink's state name and sets
+        // the whole off broadcast, as its gear does.
         if let Some(effort) = self.reasoning_effort.as_deref() {
-            if DISABLE_EFFORTS.contains(&effort.trim().to_ascii_lowercase().as_str()) {
+            let normalized = effort.trim().to_ascii_lowercase();
+            if DISABLE_EFFORTS.contains(&normalized.as_str()) {
+                let none = crate::policy::effort::Effort::None;
+                let off = if normalized == none.as_str() {
+                    crate::policy::effort::none_kwargs(template.lists_effort(none))
+                } else {
+                    crate::policy::effort::thinking_off_kwargs()
+                };
                 if !caller_switched {
-                    for (k, v) in crate::policy::effort::thinking_off_kwargs() {
-                        kwargs.insert(k, v);
+                    for (k, v) in off.iter().filter(|(k, _)| *k != "reasoning_effort") {
+                        kwargs.insert(k.clone(), v.clone());
                     }
                 }
-                kwargs.remove("reasoning_effort");
+                match off.get("reasoning_effort") {
+                    Some(level) => kwargs.insert("reasoning_effort".to_string(), level.clone()),
+                    None => kwargs.remove("reasoning_effort"),
+                };
                 return kwargs;
             }
             match template.thinking_state_kwargs(effort) {
@@ -10092,21 +10112,35 @@ pub(crate) mod tests {
     #[test]
     fn a_request_can_turn_thinking_off() {
         let template = graded_template();
-        for body in [
-            serde_json::json!({
-                "model": "m",
-                "messages": [{"role": "user", "content": "hi"}],
-                "reasoning_effort": "none",
-            }),
-            serde_json::json!({
-                "model": "m",
-                "messages": [{"role": "user", "content": "hi"}],
-                "thinking": {"type": "disabled"},
-            }),
+        // `none` sets what llama-server sets, `enable_thinking` alone
+        // (#715: MiniMax-M3 reads `thinking_mode`, and at the pin stays
+        // in its own default under `none`); `off` and the DeepSeek
+        // wire's switch broadcast frink's whole off state.
+        for (field, value, thinking_mode) in [
+            ("reasoning_effort", serde_json::json!("none"), None),
+            (
+                "reasoning_effort",
+                serde_json::json!("off"),
+                Some("disabled"),
+            ),
+            (
+                "thinking",
+                serde_json::json!({"type": "disabled"}),
+                Some("disabled"),
+            ),
         ] {
+            let mut body = serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+            });
+            body[field] = value;
             let kwargs = chat_request(body).resolve_template_kwargs(&template);
             assert_eq!(kwargs["enable_thinking"], serde_json::json!(false));
-            assert_eq!(kwargs["thinking_mode"], serde_json::json!("disabled"));
+            assert_eq!(
+                kwargs.get("thinking_mode").and_then(|v| v.as_str()),
+                thinking_mode,
+                "{field}"
+            );
             // And `none` must not have been rounded onto a real gear on
             // the way: "do not think" is not "think a little".
             assert!(!kwargs.contains_key("reasoning_effort"));
@@ -10292,6 +10326,57 @@ pub(crate) mod tests {
         );
         assert!(!kwargs.contains_key("reasoning_effort"), "{kwargs:?}");
         assert_eq!(kwargs["enable_thinking"], serde_json::json!(false));
+    }
+
+    /// #715: a template that lists `none` as a level gets it, with
+    /// thinking off, as llama-server passes it
+    /// (`server-common.cpp:1657-1664`); the graded one above, which
+    /// raises on `none`, does not. And the `none` gear `/v1/models`
+    /// advertises, sent as `chat_template_kwargs` the way Studio and
+    /// `/think` send it, renders what the top-level field renders.
+    #[test]
+    fn a_top_level_none_reaches_a_template_that_lists_it() {
+        const LISTS_NONE: &str = "{% if reasoning_effort %}R:{{ reasoning_effort }}|{% endif %}\
+             {% if enable_thinking %}THINK|{% endif %}{{ messages[0].content }}";
+        let template = chat_template::PromptTemplate::from_gguf_metadata(
+            Some(LISTS_NONE),
+            Some("qwen3"),
+            false,
+            true,
+            None,
+            None,
+        );
+        assert!(template.lists_effort(crate::policy::effort::Effort::None));
+        assert!(!graded_template().lists_effort(crate::policy::effort::Effort::None));
+
+        let render = |kwargs| {
+            let messages = vec![ChatMessage {
+                role: "user".to_string(),
+                content: Some(MessageContent::Text("hi".to_string())),
+                tool_calls: None,
+                tool_call_id: None,
+                reasoning_content: None,
+            }];
+            prompt_from_messages(&messages, &template, &[], kwargs)
+                .expect("renders")
+                .text()
+                .to_string()
+        };
+        let top_level = kwargs_for(&template, serde_json::json!({"reasoning_effort": "none"}));
+        assert_eq!(top_level["reasoning_effort"], serde_json::json!("none"));
+        assert_eq!(top_level["enable_thinking"], serde_json::json!(false));
+        assert_eq!(render(top_level), "R:none|hi");
+
+        let gears = template.think_gears(false);
+        assert!(gears.supported.iter().any(|g| g == "none"), "{gears:?}");
+        let gear = serde_json::Value::Object(gears.kwargs_for("none").unwrap().clone());
+        let via_gear = kwargs_for(&template, serde_json::json!({"chat_template_kwargs": gear}));
+        assert_eq!(render(via_gear), "R:none|hi");
+
+        // `off` is frink's state name, not llama.cpp's level: it still
+        // drops the effort.
+        let off = kwargs_for(&template, serde_json::json!({"reasoning_effort": "off"}));
+        assert!(!off.contains_key("reasoning_effort"), "{off:?}");
     }
 
     /// Studio's think-level control (#675) sends a gear's advertised

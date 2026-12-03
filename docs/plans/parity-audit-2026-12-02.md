@@ -88,10 +88,11 @@ $ diff <(grep -oE 'tokenizer_pre == "[^"]+"' old/src/llama-vocab.cpp | sort -u) 
 
 `domyn-edge` joined the QWEN2 arm (`llama-vocab.cpp:2571-2577`) and is
 served on frink's QWEN2 arm. `inkling2` is the GPT4O regex with no BOS
-and `ignore_merges` (`:2679-2684`); it lands with #693 step 2. `raon`
+and `ignore_merges` (`:2679-2684`); it is served on frink's GPT4O arm
+since #693 step 2, 0 differences in the split census. `raon`
 needs a hand-written splitter (`unicode.cpp:1206-1300`), `tekken-num3`
 a new digit-grouping list (`:443-449`), `zonos3` a SuperBPE-style list
-for a deferred speech model (`:597-602`). The four are in
+for a deferred speech model (`:597-602`). Those three are in
 `pretokenize::UNSERVED_PRE`. No `tokenizer.ggml.model` was added.
 
 ## 2. Served architectures whose upstream behaviour changed
@@ -200,7 +201,8 @@ gone.
 | `none` is a probed effort level (`common/jinja/caps.cpp:596,634-637`) | `/v1/models` effort gears | #715 |
 | `tojson(sort_keys=true)` | Inkling templates | fixed |
 | `domyn-edge` pre-tokenizer | new | served on QWEN2's arm |
-| `inkling2`, `raon`, `tekken-num3`, `zonos3` pre-tokenizers | new | refused by name |
+| `inkling2` pre-tokenizer | new | served on GPT4O's arm (#693 step 2) |
+| `raon`, `tekken-num3`, `zonos3` pre-tokenizers | new | refused by name |
 | twenty new architecture names | new | catalog rows (section 1.2) |
 
 ## 3. Every census, re-run

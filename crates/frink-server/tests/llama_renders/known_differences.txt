@@ -7,10 +7,8 @@
 # line here that now matches, so this list only shrinks. The full census
 # (every template llama.cpp bundles) runs in CI's oracle job,
 # scripts/oracle.sh.
-Cohere2MoE/reasoning_effort_levels #715
 CohereForAI-c4ai-command-r-plus-tool_use/tool_round_trip deviation:string-plus-undefined
 HuggingFaceTB-SmolLM3-3B/tool_round_trip deviation:tool-preamble
-OVHaiLLM-Olala-v1.0-mini/reasoning_effort_levels #715
 Qwen3-ASR/tool_round_trip deviation:tool-preamble
 deepseek-ai-DeepSeek-R1-Distill-Llama-8B/tool_round_trip deviation:tool-preamble
 deepseek-ai-DeepSeek-R1-Distill-Qwen-32B/tool_round_trip deviation:tool-preamble
@@ -22,15 +20,11 @@ fireworks-ai-llama-3-firefunction-v2/reasoning_effort_kwarg_none deviation:strin
 fireworks-ai-llama-3-firefunction-v2/reasoning_effort_max deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_effort_medium deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_effort_minimal deviation:string-plus-undefined
+fireworks-ai-llama-3-firefunction-v2/reasoning_effort_none deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_flag_no_preserve deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_off deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_on deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning_request_no_preserve deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/tool_round_trip deviation:string-plus-undefined
 llama-cpp-rwkv-world/tool_round_trip deviation:tool-preamble
-llm-jp-llm-jp-4.1-8b-thinking/reasoning_effort_levels #715
 microsoft-Phi-3.5-mini-instruct/tool_round_trip deviation:tool-preamble
-muse-glimmer/reasoning_effort_levels #715
-openai-gpt-oss-120b/reasoning_effort_levels #715
-thinkingmachines-Inkling-2-Small/reasoning_effort_levels #715
-thinkingmachines-Inkling/reasoning_effort_levels #715

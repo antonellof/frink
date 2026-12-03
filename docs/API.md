@@ -175,6 +175,12 @@ Rules applied before rendering:
   the template unread, as there.
 * `none` and `off` turn thinking off.
   `thinking: {"type": "disabled"}` does the same and beats any effort.
+  `none` is llama.cpp's (`server-common.cpp:1657-1664`): it sets
+  `enable_thinking` false and no `thinking_mode` (so MiniMax-M3 stays
+  in its own default), and reaches the template as
+  `reasoning_effort: "none"` when the template lists `none` as a level
+  (gpt-oss, Cohere2MoE) and is dropped otherwise. `off` sets
+  `thinking_mode: "disabled"` as well, as its gear does.
 * Any other effort reaches the template as sent, as llama-server passes
   it: nothing is rounded onto a level the template grades. A value the
   template does not know renders its own fallback (gpt-oss prints it,
@@ -198,8 +204,11 @@ least thinking first, `off` and `adaptive` where the template has those
 states, `on` where it can be turned on and no level renders its own
 default, then the effort levels the template renders distinctly:
 llama.cpp's `reasoning_effort_levels` rule (`common/jinja/caps.cpp`),
-which keeps a level only when its prompt differs from an unknown
-level's, and of levels that render alike the highest. DeepSeek-V4,
+which tries `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and
+`max`, keeps a level only when its prompt differs from an unknown
+level's, and of levels that render alike the highest. A `none` gear's
+kwargs are `enable_thinking: false` and `reasoning_effort: "none"`,
+what a request sending that effort resolves to. DeepSeek-V4,
 which moves only on `max`, lists `off`, `on`, `max`; Solar-Open lists
 `low`. `reasoning_effort_kwargs` maps each gear to the exact
 `chat_template_kwargs` object that selects it. To pick a gear, a client
