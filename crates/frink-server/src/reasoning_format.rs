@@ -63,9 +63,13 @@ impl<'de> Deserialize<'de> for RequestReasoningFormat {
 /// headers in `content` and still lifts the final channel out
 /// (`common/parsers/gpt-oss.cpp:79-83`), a parse frink's channel readers
 /// do not have. Refused by name rather than served split.
+///
+/// Inkling has no marker pair either, but its block reader keeps the
+/// thinking block in `content` as upstream does
+/// (`crate::output::OutputPosture::verbatim_reasoning`), so it is served.
 pub(crate) fn unsupported_none_for(format: Option<ReasoningFormat>) -> Option<String> {
     let format = format?;
-    if format.continuation_markers().is_some() {
+    if format.continuation_markers().is_some() || format == ReasoningFormat::Inkling {
         return None;
     }
     Some(format!(

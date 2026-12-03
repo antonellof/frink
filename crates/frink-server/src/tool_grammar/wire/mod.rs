@@ -1,7 +1,7 @@
 //! One root rule per wire format, derived from the description the
 //! PARSER reads that format with.
 //!
-//! # Why this is not a table of eleven framings
+//! # Why this is not a table of twelve framings
 //!
 //! `policy::parser::tool_call` already knows how every family spells a
 //! call, as `Markers`: the block markers, the invoke and parameter
@@ -26,12 +26,14 @@
 //! | [`Shape::Elements`] | qwen3_coder, glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
 //! | [`Shape::Harmony`] | gpt_oss | a channel header addressed to `functions.<name>`, then JSON |
 //! | [`Shape::Pairs`] | gemma4 | a name, then `k:v` pairs in gemma's own quoting |
+//! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
 //!
 //! One module per shape, beside this one. What each does about a
 //! value's TYPE is written where that shape is built.
 //!
 mod elements;
 mod harmony;
+mod inkling;
 mod json;
 mod pairs;
 
@@ -59,11 +61,14 @@ enum Shape {
     /// in gemma's own quoting, which is neither JSON nor an element
     /// grammar.
     Pairs,
+    /// Inkling's call block: the marker, the JSON naming the tool, the
+    /// block's closer.
+    Inkling,
 }
 
 /// The shape a format's root rule takes, or the refusal naming it.
 ///
-/// Exhaustive on purpose: a twelfth wire format must decide what a
+/// Exhaustive on purpose: a thirteenth wire format must decide what a
 /// forced call in it looks like, or say why it cannot, before this
 /// compiles.
 fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
@@ -85,6 +90,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         | ToolCallFormat::MiniMaxM3 => Ok(Shape::Elements),
         ToolCallFormat::GptOss => Ok(Shape::Harmony),
         ToolCallFormat::Gemma4 => Ok(Shape::Pairs),
+        ToolCallFormat::Inkling => Ok(Shape::Inkling),
         // The one that stays refused, for a reason about the format
         // rather than about effort.
         ToolCallFormat::MuseGlimmer => Err(refused(
@@ -119,6 +125,7 @@ pub(super) fn build_root(
         Shape::Elements => elements::elements_root(builder, format, tools),
         Shape::Harmony => harmony::harmony_root(builder, tools),
         Shape::Pairs => pairs::pairs_root(builder, format, tools),
+        Shape::Inkling => inkling::inkling_root(builder, tools),
     }
 }
 

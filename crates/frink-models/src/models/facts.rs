@@ -279,6 +279,12 @@ pub struct TensorFacts {
     /// `codeshell.cpp:15-25`, or never), read by every loader through
     /// `required_tensors::load_output_head` (#670).
     pub output_head: crate::required_tensors::OutputHead,
+    /// The graph sizes `output.weight` by `{arch}.vocab_size_out` and
+    /// pads the logits to the vocabulary with `-FLT_MAX`, with its
+    /// lines (`apertus` alone; `required_tensors::vocab_pad`). `None`:
+    /// the key is dead, as `llama-model.cpp:1609` reads it for every
+    /// architecture and only `apertus.cpp` uses it.
+    pub vocab_size_out: Option<&'static str>,
 }
 
 /// The decisions that are code rather than rows: each takes a
@@ -460,6 +466,7 @@ impl ArchFacts {
             conv_output_post_normed: false,
             unread_layer_tensors: &[],
             output_head: crate::required_tensors::OutputHead::TiedFallback,
+            vocab_size_out: None,
         },
         rules: HparamRules::LEGACY,
     };
@@ -616,6 +623,8 @@ impl ArchFacts {
                 conv_output_post_normed: false,
                 unread_layer_tensors: crate::unread_tensors::unread_layer_tensors_from_table(arch),
                 output_head: crate::required_tensors::output_head_from_table(arch),
+                // No table: `apertus` is in `crate::models`.
+                vocab_size_out: None,
             },
             rules: HparamRules::LEGACY,
         }

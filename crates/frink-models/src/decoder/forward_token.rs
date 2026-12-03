@@ -380,6 +380,7 @@ impl Decoder {
                                             self.output_head.rows(),
                                             self.config.final_logit_softcap,
                                             self.config.logit_multiplier,
+                                            self.output_pad,
                                         );
                                     }
                                     hidden = out;
@@ -572,6 +573,7 @@ impl Decoder {
                                             self.output_head.rows(),
                                             self.config.final_logit_softcap,
                                             self.config.logit_multiplier,
+                                            self.output_pad,
                                         );
                                     }
                                     // Stack downloaded hidden (possibly normalized if
@@ -1344,6 +1346,7 @@ impl Decoder {
                 self.output_bias.as_deref(),
                 self.config.final_logit_softcap,
                 self.config.logit_multiplier,
+                self.output_pad,
             )
             .into_vec();
         }

@@ -11,11 +11,14 @@
 //! - [`tool_call`] recognizes a call in whichever of a dozen wire
 //!   formats the checkpoint was trained on, and streams its arguments
 //!   as prefix-stable JSON fragments.
+//! - [`inkling`] is Inkling's block grammar, whose two halves run
+//!   inside the other two.
 //!
 //! They compose in that order: the reasoning parser runs first and
 //! hands any tool-call text through verbatim, so the tool parser sees a
 //! stream with the thinking already removed.
 
+pub(crate) mod inkling;
 pub mod reasoning;
 #[cfg(test)]
 mod reasoning_agreement;

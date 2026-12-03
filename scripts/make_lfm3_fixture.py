@@ -44,12 +44,15 @@ Variants:
   * `--non-causal`   `attention.causal = false`, the d1 decision graph
                      (`:22-25,92-96`, no memory at `llama-model.cpp:2808`);
                      frink refuses this file by name
+  * `--no-rope-freqs` no `rope_freqs.weight`: `:43,79-82` create it
+                     REQUIRED on the first full layer, so libllama
+                     refuses the file; frink loaded it before #712
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_lfm3_fixture.py OUT.gguf [--no-post-norm] [--non-causal]
+        python3 scripts/make_lfm3_fixture.py OUT.gguf [--no-post-norm] [--non-causal] [--no-rope-freqs]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -84,7 +87,7 @@ KV_PER_LAYER = [0, N_KV, N_KV, 0, N_KV]
 SLIDING = [False, True, False, False, True]
 
 
-def main(out_path: str, post_norm: bool, non_causal: bool) -> None:
+def main(out_path: str, post_norm: bool, non_causal: bool, rope_freqs: bool = True) -> None:
     n_layer = len(KV_PER_LAYER)
     rng = np.random.default_rng(0x1F03)
 
@@ -128,7 +131,8 @@ def main(out_path: str, post_norm: bool, non_causal: bool) -> None:
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
     # conversion/lfm3.py:101-111: one tensor, read by the full layers.
     mask = [1.0] * ROPE_ANGLES + [1e30] * (HEAD_DIM // 2 - ROPE_ANGLES)
-    w.add_tensor("rope_freqs.weight", np.array(mask, dtype=np.float32))
+    if rope_freqs:
+        w.add_tensor("rope_freqs.weight", np.array(mask, dtype=np.float32))
 
     for il, nkv in enumerate(KV_PER_LAYER):
         p = f"blk.{il}."
@@ -179,4 +183,5 @@ if __name__ == "__main__":
         args[0] if args else "lfm3-fixture.gguf",
         "--no-post-norm" not in sys.argv[1:],
         "--non-causal" in sys.argv[1:],
+        "--no-rope-freqs" not in sys.argv[1:],
     )

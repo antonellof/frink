@@ -248,7 +248,7 @@ has the isolation model and its limits.
 | Grammar | llama.cpp's `grammar`, OpenAI's `response_format: json_schema`, the bare `json_schema` on `/completion`, a forced `tool_choice` and `response_format: json_object` (the schema `{"type": "object"}`, as llama.cpp does) all compile to one GBNF stack machine, on chat and completions and all three decode paths. Two constraints in one request are refused |
 | Reasoning | `reasoning_content` streams separately. `reasoning_budget_tokens` / `thinking_budget_tokens` (`thinking.budget_tokens`, `--reasoning-budget N`) force the closing tag after N tokens (after `reasoning_budget_message` when one is sent); matches llama.cpp token for token on DeepSeek-R1-Distill at temperature 0. `reasoning_format: "none"` keeps the thought in `content` |
 | `continue_final_message` | A trailing assistant message is continued, its thought re-opened. On by default as in llama.cpp; `false` or `--no-prefill-assistant` turns it off |
-| Tool calls | Eleven wire formats: the family's own, then the prompt-engineered one, every call in a response. Five stream arguments as deltas |
+| Tool calls | Twelve wire formats: the family's own, then the prompt-engineered one, every call in a response. Five stream arguments as deltas |
 | Chat templates | The checkpoint's `tokenizer.chat_template` is evaluated, with `chat_template_kwargs` and `reasoning_effort` (passed to the template as sent, as llama-server) |
 
 ### Scheduling and KV
@@ -287,7 +287,7 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 | MXFP4 / BF16 | **Yes**, executable. GGUF-block MXFP4 has Metal and CUDA matvec and GEMM kernels; the safetensors two-buffer form is CPU-only. |
 | NVFP4 / FP8 | **Refused by name, not executed.** NVFP4 is recognized and sized by `frink-gguf` (tag 40) and has no execution path. FP8 is only a KV cache wire (`--ctk fp8`), not a weight format. |
 | DeepSeek-V4-Flash, GLM-5.2, Kimi K3 | **Not run on a real checkpoint.** GLM-5.2 matches libllama on converter-shaped synthetic files; DeepSeek-V4-Flash and Kimi K3 have loaders and primitives only. |
-| OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in eleven wire formats. |
+| OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in twelve wire formats. |
 | NVIDIA RTX 30/40/50 | **Runs, correct, behind, and the published receipts are stale.** Receipts on an RTX 3060 and an RTX 3090 (0.17.1 and 0.21.0) and an L40S (0.59.0); correct by `frink verify` and `frink parity`. The RTX receipts read 22x to 43x on prefill and predate the resident prefill and the tensor-core GEMM; the ledger marks every CUDA row stale. The last RTX 3090 prefill number measured after those landed is 4.2x (1932 tok/s against ~8,200), not a receipt. No GPU in CI, and no receipt on this build. |
 
 Frink also runs on Apple Metal, where it is fastest. The largest gap is

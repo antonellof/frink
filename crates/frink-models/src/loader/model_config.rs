@@ -906,8 +906,10 @@ impl ModelConfig {
         // `ModelConfig::apply_runtime_context`, called from `frink run`
         // (`--ctx-size`) and from `verify_engine::load_and_tokenize`
         // (`n_tokens + 8`, matching `tools/llama_logits.c`).
-        let rope_orig_ctx = metadata_u64_any(file, &[key("rope.scaling.original_context_length")])
-            .map(|v| v as usize);
+        //
+        // The threshold is `hparams.n_ctx_orig_yarn`: the key, else
+        // `context_length` (#712).
+        let rope_orig_ctx = super::rope_scaling::n_ctx_orig_yarn(file, &arch);
 
         // The per-position attention temperature (`crate::attn_temperature`).
         // `mistral3.cpp:15` floors it on `hparams.n_ctx_orig_yarn`, which
@@ -923,9 +925,7 @@ impl ModelConfig {
             crate::attn_temperature::DeclaredTemperature {
                 scale: metadata_f32_any(file, &[key("attention.temperature_scale")]),
                 length: metadata_u64_any(file, &[key("attention.temperature_length")]),
-                n_ctx_orig_yarn: rope_orig_ctx
-                    .map(|v| v as u64)
-                    .or_else(|| metadata_u64_any(file, &[key("context_length")])),
+                n_ctx_orig_yarn: rope_orig_ctx.map(|v| v as u64),
             },
         )
         .map_err(|e| LoadError::UnsupportedFeature(arch.clone(), e.message(&arch)))?;
@@ -946,14 +946,25 @@ impl ModelConfig {
         // `--ctx-size` is known, which is the number llama.cpp decides on.
         let rope_freqs = match (rope_freqs, rope_orig_ctx) {
             (Some(f), _) => Some(f),
-            (None, Some(orig)) => {
-                let model_ctx = metadata_u64_any(file, &[key("context_length")])
-                    .unwrap_or(orig as u64) as usize;
-                if model_ctx > orig {
-                    rope_freqs_long.clone().or_else(|| rope_freqs_short.clone())
-                } else {
-                    rope_freqs_short.clone().or_else(|| rope_freqs_long.clone())
-                }
+            // llama.cpp's default `n_ctx` is `context_length`.
+            (None, Some(orig)) => crate::config::longrope_factors(
+                metadata_u64_any(file, &[key("context_length")]).map_or(orig, |v| v as usize),
+                orig,
+                rope_freqs_long.as_ref(),
+                rope_freqs_short.as_ref(),
+            )
+            .cloned(),
+            (None, None) if rope_freqs_long.is_some() || rope_freqs_short.is_some() => {
+                return Err(LoadError::UnsupportedFeature(
+                    arch.clone(),
+                    format!(
+                        "LongRoPE factor tensors with neither \
+                         `{arch}.rope.scaling.original_context_length` nor \
+                         `{arch}.context_length`: llama.cpp picks the long or short set \
+                         against the first, falling back to the second \
+                         (llama-model.cpp:1707-1708,3014), and requires the second"
+                    ),
+                ));
             }
             (None, None) => None,
         };
@@ -1092,7 +1103,7 @@ impl ModelConfig {
             let kind = file
                 .metadata_str(&key("rope.scaling.type"))
                 .unwrap_or("linear");
-            let scales = metadata_f32_any(file, &[key("rope.scaling.factor")])
+            let scales = super::rope_scaling::declared_factor(file, &arch)
                 .is_some_and(|f| f.is_finite() && f > 1.0);
             if scales && !kind.eq_ignore_ascii_case("yarn") && !kind.eq_ignore_ascii_case("none") {
                 return Err(LoadError::UnsupportedFeature(
@@ -1106,7 +1117,9 @@ impl ModelConfig {
             }
         }
 
-        let rope_freqs = match linear_scaling_from_gguf(file, &arch) {
+        let rope_freqs = match linear_scaling_from_gguf(file, &arch)
+            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?
+        {
             None => rope_freqs,
             Some(factor) => {
                 let rotary_dim = rope_dim.unwrap_or(head_dim);
@@ -1147,7 +1160,7 @@ impl ModelConfig {
         // same field so it reaches the CPU helper and the Metal `mscale`
         // uniform through one value. The YaRN term is gated on the same
         // `Some(scaling)` as the frequency half, so a file frink does
-        // not rewrite (no `original_context_length`) takes neither half.
+        // not rewrite (a factor at or below 1) takes neither half.
         rope_attn_factor = crate::yarn_magnitude::rope_magnitude(
             &arch,
             yarn_ext_factor,

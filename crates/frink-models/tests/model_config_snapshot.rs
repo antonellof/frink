@@ -343,6 +343,11 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
     let _ = writeln!(out, "dec.final_norm: {}", norm(&d.final_norm));
     let _ = writeln!(out, "dec.output_head: {}", wm(&d.output_head));
     let _ = writeln!(out, "dec.output_bias: {}", opt_vec(&d.output_bias));
+    // Only where `{arch}.vocab_size_out` narrows the head, so every
+    // other snapshot is unchanged.
+    if let Some(pad) = d.output_pad {
+        let _ = writeln!(out, "dec.output_pad: {pad:?}");
+    }
     let _ = writeln!(out, "dec.alibi_slopes: {}", opt_vec(&d.alibi_slopes));
     let _ = writeln!(
         out,

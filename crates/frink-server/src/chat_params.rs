@@ -177,6 +177,19 @@ impl ChatCompletionRequest {
                 return Err(unsupported_feature(&why));
             }
         }
+        // A `response_format` on Inkling: upstream writes the schema
+        // INTO its block grammar (thinking blocks, then one text block
+        // holding the JSON), and this server's output grammar applies
+        // from the first token, where it would forbid the header every
+        // Inkling block opens with and the reply would read back empty.
+        if params.reasoning == Some(policy::parser::ReasoningFormat::Inkling)
+            && params.grammar.is_some()
+            && params.grammar_type == grammar_request::GrammarType::OutputFormat
+        {
+            return Err(unsupported_feature(
+                "response_format is not implemented for the inkling chat format: llama.cpp                  writes the schema into the block grammar (a text block after the thinking                  blocks), which this server's output grammar does not. Ask for JSON in the                  prompt instead.",
+            ));
+        }
         if let Some(stop) = template.end_of_turn() {
             if !params.stop.iter().any(|s| s == stop) {
                 params.stop.push(stop.to_string());
@@ -186,10 +199,13 @@ impl ChatCompletionRequest {
             // `validate_supported_fields` has already refused the
             // combinations that would put two constraints on one
             // generation, so there is nothing here to overwrite.
+            // The format the reply is READ in, the template's when it
+            // names one: a grammar for any other would force a call
+            // this server then reads as text.
             params.grammar = Some(tool_grammar::build(
                 forced,
                 &self.tool_specs(),
-                policy::parser::ToolCallFormat::infer(served_model),
+                template.tool_call_format(served_model),
             )?);
             params.grammar_type = grammar_request::GrammarType::ToolCalls;
         }
@@ -358,6 +374,60 @@ mod tests {
 
         let json_mode = resolve(serde_json::json!({"response_format": {"type": "json_object"}}));
         assert!(json_mode.constraint_waits_for_reasoning());
+    }
+
+    /// On an Inkling template, under a name that says nothing about it:
+    /// a forced call is written in Inkling's block (the format the reply
+    /// is read in, from the template), and a `response_format` is
+    /// refused by name rather than served as a grammar that forbids the
+    /// header every block opens with.
+    ///
+    /// Sabotage: build the forced grammar from `ToolCallFormat::infer`
+    /// again; the Llama 3 grammar it picks for "oracle" rejects the
+    /// Inkling call and the first assert goes red.
+    #[test]
+    fn an_inkling_template_forces_its_own_call_block_and_refuses_response_format() {
+        let template = chat_template::PromptTemplate::as_served(
+            include_str!("../tests/llama_renders/thinkingmachines-Inkling-2-Small.jinja"),
+            "",
+            "",
+            serde_json::Map::new(),
+        );
+        let params = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            chat_request(body).generation_params_for_template(
+                &template,
+                "oracle",
+                crate::sampling_knobs::SamplerModel::absent(),
+            )
+        };
+        let forced = params(serde_json::json!({
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}],
+            "tool_choice": "required",
+        }))
+        .expect("params");
+        let mut grammar = (**forced.grammar.as_ref().expect("a forced grammar")).clone();
+        grammar
+            .accept_token(
+                0,
+                b"<|message_model|>f<|content_invoke_tool_json|>{\"name\":\"f\",\"args\":{}}<|end_message|>",
+            )
+            .expect("the Inkling call block is the forced call");
+        assert!(grammar.allows_eog());
+
+        let Err((status, axum::Json(body))) = params(serde_json::json!({
+            "response_format": {"type": "json_object"},
+        })) else {
+            panic!("response_format on inkling must be refused");
+        };
+        assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
+        assert!(body.to_string().contains("inkling"), "{body}");
     }
 
     /// The request-level half of `continuation`: the field reaches the

@@ -234,6 +234,7 @@ impl Decoder {
             final_norm,
             output_head,
             output_bias: None,
+            output_pad: None,
             alibi_slopes,
             gpu_vram_budget_bytes: None,
             // Synthetic-weights constructor: no checkpoint, no gpt-oss.

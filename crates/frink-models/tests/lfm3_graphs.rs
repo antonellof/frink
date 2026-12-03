@@ -34,6 +34,7 @@
 //! | `lfm3` | both post norms on every layer, conv layers included |
 //! | `lfm3_no_post_norm` | neither (`:50-55`) |
 //! | `lfm3_non_causal` | `attention.causal = false`, the d1 graph: libllama runs it (logits differ from `lfm3`'s), frink refuses it |
+//! | `lfm3_norope_freqs` | no `rope_freqs.weight` (`:43,79-82` create it REQUIRED): libllama and frink refuse it |
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_lfm3_fixture.py \
@@ -342,4 +343,19 @@ fn the_non_causal_decision_graph_is_refused_by_name() {
     let msg = refusal(LFM3_NON_CAUSAL);
     assert!(msg.contains("attention.causal"), "{msg}");
     assert!(msg.contains("lfm3.cpp:22-25"), "{msg}");
+}
+
+/// `lfm3.cpp:43,79-82` create `rope_freqs.weight` with flag `0` on the
+/// first full-attention layer, so libllama refuses a file without it
+/// (`check_tensor_dims: tensor 'rope_freqs.weight' not found`); frink
+/// loaded it and rotated the full layers by no mask (#712).
+///
+/// Sabotage to confirm: drop `load_checks` from `models/lfm3.rs`'s
+/// `rules` and the file loads.
+#[test]
+fn a_file_without_the_required_rope_freqs_is_refused_by_name() {
+    let msg = refusal("lfm3_norope_freqs");
+    assert!(msg.contains("rope_freqs.weight is absent"), "{msg}");
+    assert!(msg.contains("lfm3.cpp:43,79-82"), "{msg}");
+    assert!(msg.contains("layer 2"), "{msg}");
 }

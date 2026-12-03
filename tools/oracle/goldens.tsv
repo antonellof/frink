@@ -141,6 +141,7 @@ parallel_residual_graphs.rs:GPTNEOX_SEQUENTIAL_GOLDEN logits $F/gptneox_sequenti
 parallel_residual_graphs.rs:PLAMO_GOLDEN logits $F/plamo_tiny.gguf @GRAPH
 per_layer_activation_graphs.rs:APERTUS_GOLDEN logits $F/apertus_tiny.gguf @GRAPH
 per_layer_activation_graphs.rs:APERTUS_SCALAR_GOLDEN logits $F/apertus_scalar_tiny.gguf @GRAPH
+per_layer_activation_graphs.rs:APERTUS_VOCAB_OUT_GOLDEN logits $F/apertus_vocab_out_tiny.gguf @GRAPH
 per_layer_shape_graphs.rs:DECI_GOLDEN logits $F/deci_tiny.gguf @GRAPH
 per_layer_shape_graphs.rs:DECI_KV_ONLY_GOLDEN logits $F/deci_kv_only_tiny.gguf @GRAPH
 per_layer_shape_graphs.rs:OPENELM_GOLDEN logits $F/openelm_tiny.gguf @GRAPH
@@ -151,6 +152,7 @@ plamo2_graphs.rs:P2_GOLDEN logits $F/plamo2_scalar_heads_tiny.gguf @GRAPH
 plm_graphs.rs:PLM_GOLDEN logits $F/plm_tiny.gguf @GRAPH
 position_embd_graphs.rs:GPT2_GOLDEN logits $F/gpt2_tiny.gguf @GRAPH
 position_embd_graphs.rs:STARCODER_GOLDEN logits $F/starcoder_tiny.gguf @GRAPH
+position_embd_graphs.rs:GPT2_OUTBIAS_GOLDEN logits $F/gpt2_outbias_tiny.gguf @GRAPH
 post_norm_only_graphs.rs:OLMO2_GOLDEN logits $F/olmo2_tiny.gguf @GRAPH
 post_norm_only_graphs.rs:EXAONE4_GOLDEN logits $F/exaone4_tiny.gguf @GRAPH
 proj_bias_graphs.rs:STARCODER2_GOLDEN logits $F/starcoder2_tiny.gguf @GRAPH
@@ -163,6 +165,11 @@ qwen35_graphs.rs:Q35_OUTPUT_GOLDEN logits $F/qwen35_output_tiny.gguf @GRAPH
 qwen35_graphs.rs:Q35MOE_GOLDEN logits $F/qwen35moe_tiny.gguf @GRAPH
 qwen35_graphs.rs:Q3NEXT_GOLDEN logits $F/qwen3next_tiny.gguf @GRAPH
 qwen3moe_graph.rs:GOLDEN_LOGITS logits $F/qwen3moe_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:QWEN3_YARN_NOORIG_GOLDEN logits $F/qwen3_yarn_noorig_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_ORIG_LONG_GOLDEN logits $F/llama_longrope_orig_long_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_NO_ORIG_GOLDEN logits $F/llama_longrope_no_orig_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_LONG_MISSING_GOLDEN logits $F/llama_longrope_long_missing_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_SHORT_MISSING_GOLDEN logits $F/llama_longrope_short_missing_tiny.gguf @GRAPH
 router_input_graphs.rs:SMALLTHINKER_GOLDEN logits $F/smallthinker_tiny.gguf @GRAPH
 router_input_graphs.rs:SMALLTHINKER_NOWINDOW_GOLDEN logits $F/smallthinker_nowindow_tiny.gguf @GRAPH
 router_input_graphs.rs:SMALLTHINKER_SWA2_GOLDEN logits $F/smallthinker_swa2_tiny.gguf @GRAPH
@@ -193,6 +200,8 @@ fixtures/decode_steps/lfm3.txt decode REF_DECODE_STEPS=32 $F/lfm3_tiny.gguf @GRA
 kolibri1_graphs.rs:KOLIBRI1_GOLDEN logits $F/kolibri1_tiny.gguf @GRAPH
 kolibri1_graphs.rs:KOLIBRI1_SOFTMAX_GOLDEN logits $F/kolibri1_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/kolibri1.txt decode REF_DECODE_STEPS=32 $F/kolibri1_tiny.gguf @GRAPH
+fixtures/decode_steps/inkling2.txt decode REF_DECODE_STEPS=32 $F/inkling2_tiny.gguf @GRAPH
+fixtures/decode_steps/inkling2_loop.txt decode REF_DECODE_STEPS=32 $F/inkling2_loop_tiny.gguf @GRAPH
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_swa_draft_tiny.gguf 4 4 @GRAPH

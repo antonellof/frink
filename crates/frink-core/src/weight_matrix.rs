@@ -4540,31 +4540,39 @@ pub(crate) mod tests {
             kind: QuantKind::Q8_0,
         };
         let x: Vec<f32> = (0..cols).map(|i| ((i as f32) * 0.031).cos()).collect();
-        let applied = q.apply(&x);
-        // With `FRINK_CPU_INT_DOT` on, `apply` quantizes the ACTIVATION to
-        // int8 as well, so the two sides no longer differ only by float
-        // summation order and a fixed 1e-4 is not the right bar -- it fired
-        // at 6.5e-3 on a result of 5.25, which is the activation error, not
-        // a byte disagreement. The worst case is derivable rather than
-        // guessed: `quantize_activations_q8` rounds to `d = amax/127`, so
-        // each element moves by at most `d/2`, and the dot's error is
-        // bounded by that times the row's L1 norm.
-        let bound = |row: &[f32]| {
-            if !cpu_int_dot_for(IntDotShape::Matvec) {
-                return 1e-4;
+        // `apply` and `bound` each read the process-global int-dot switch,
+        // so the guard is held across both: unguarded, a concurrent
+        // [`ForceIntDot`] holder could turn it on for `apply` and off
+        // again for `bound`, an int-dot result judged by the f32 bar
+        // (#716). Run under both settings.
+        for int_dot in [false, true] {
+            let _g = ForceIntDot::new(int_dot);
+            let applied = q.apply(&x);
+            // With `FRINK_CPU_INT_DOT` on, `apply` quantizes the ACTIVATION to
+            // int8 as well, so the two sides no longer differ only by float
+            // summation order and a fixed 1e-4 is not the right bar -- it fired
+            // at 6.5e-3 on a result of 5.25, which is the activation error, not
+            // a byte disagreement. The worst case is derivable rather than
+            // guessed: `quantize_activations_q8` rounds to `d = amax/127`, so
+            // each element moves by at most `d/2`, and the dot's error is
+            // bounded by that times the row's L1 norm.
+            let bound = |row: &[f32]| {
+                if !cpu_int_dot_for(IntDotShape::Matvec) {
+                    return 1e-4;
+                }
+                let amax = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+                let l1: f32 = row.iter().map(|w| w.abs()).sum();
+                (amax / 127.0 / 2.0) * l1
+            };
+            for (r, &got) in applied.iter().enumerate() {
+                let row = q.dequant_row(r);
+                let via_row: f32 = row.iter().zip(&x).map(|(a, b)| a * b).sum();
+                let bound = bound(&row);
+                assert!(
+                    (got - via_row).abs() < bound,
+                    "row {r}: apply={got} via dequant_row={via_row} (bound {bound:e})"
+                );
             }
-            let amax = x.iter().fold(0f32, |m, v| m.max(v.abs()));
-            let l1: f32 = row.iter().map(|w| w.abs()).sum();
-            (amax / 127.0 / 2.0) * l1
-        };
-        for (r, &got) in applied.iter().enumerate() {
-            let row = q.dequant_row(r);
-            let via_row: f32 = row.iter().zip(&x).map(|(a, b)| a * b).sum();
-            let bound = bound(&row);
-            assert!(
-                (got - via_row).abs() < bound,
-                "row {r}: apply={got} via dequant_row={via_row} (bound {bound:e})"
-            );
         }
     }
 
@@ -4850,15 +4858,24 @@ pub(crate) mod tests {
         let x_batch: Vec<f32> = (0..batch_size * cols)
             .map(|i| ((i % 11) as f32) * 0.04 - 0.25)
             .collect();
+        // `apply`, `apply_batch` and the bound each read the process-global
+        // int-dot switch. Unguarded, a concurrent test holding
+        // [`ForceIntDot`] on could flip it between those reads, so one side
+        // quantized the activation and the other did not: the 4.1e-4 of
+        // #716, which is the activation quantization floor, seen only
+        // under load. Held for the whole body, and run under both settings.
+        for int_dot in [false, true] {
+            let _g = ForceIntDot::new(int_dot);
+            let batched = matrix.apply_batch(&x_batch, batch_size);
+            assert_eq!(batched.len(), batch_size * rows);
 
-        let batched = matrix.apply_batch(&x_batch, batch_size);
-        assert_eq!(batched.len(), batch_size * rows);
-
-        for b in 0..batch_size {
-            let x = &x_batch[b * cols..(b + 1) * cols];
-            let sequential = matrix.apply(x);
-            let from_batch = &batched[b * rows..(b + 1) * rows];
-            assert_batch_row_matches(QuantKind::Q8_0, "", b, &sequential, from_batch);
+            for b in 0..batch_size {
+                let x = &x_batch[b * cols..(b + 1) * cols];
+                let sequential = matrix.apply(x);
+                let from_batch = &batched[b * rows..(b + 1) * rows];
+                let ctx = if int_dot { "int-dot" } else { "f32" };
+                assert_batch_row_matches(QuantKind::Q8_0, ctx, b, &sequential, from_batch);
+            }
         }
     }
 

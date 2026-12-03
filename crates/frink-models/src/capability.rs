@@ -3026,24 +3026,18 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // 2026-12-02 against `ee467158` (line numbers at that pin). Each
         // needs an attention, residual or recurrence this engine does not
         // have, so the generic decoder is not a candidate.
-        v.push(dedicated(
-            "inkling2",
-            "Inkling 2: relative attention with no RoPE (src/models/inkling2.cpp:11-15,357-386: \
-             a clipped per-token relative query against a learned bias table, a row-norm clip on \
-             Q and K, a log position scale on full layers, sink logits folded into the bias), a \
-             short convolution on K, V and both sublayer outputs (`:210-260`), attention over \
-             DEPTH for the residual (`:176-206,398-403`, `attn_res.block_size`), per-layer head \
-             counts and the `situ` expert activation (`:24-25,415-428`). Its own file comes \
-             with #693",
-        ));
-        v.push(dedicated(
-            "inkling2_loop",
-            "Inkling 2 with a LOOPED core (src/models/inkling2-loop.cpp:10-40,76-123): layers \
-             `loop.start..loop.end` run `loop.count` times over shared weights, each pass \
-             restarting from the prelude under a low-rank controller (`inkling2.cpp:263-273`, \
-             `loop.gate_rank`), on top of everything `inkling2` needs. Its own file comes with \
-             #693",
-        ));
+        //
+        // Inkling 2 runs on its own engine (`crate::models::inkling2`,
+        // `crate::models::inkling2_loop`): relative attention with no RoPE,
+        // a short convolution on K, V and both sublayer outputs, attention
+        // over DEPTH for the residual, and (for the loop) a repeated core
+        // under low-rank controllers. `engine_factory` selects it by name.
+        for n in ["inkling2", "inkling2_loop"] {
+            v.push(dedicated(
+                n,
+                "use load_inkling2_engine_from_path / ServedEngine::Inkling2",
+            ));
+        }
         v.push(dedicated(
             "hy_v4_flash",
             "`hy_v4`'s independent hyper-connections (src/models/hy-v4-flash.cpp:543-626, \

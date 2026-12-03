@@ -142,7 +142,7 @@ frink's own:
 | `--ctk fp8` | The Q8_0 wire under another name |
 | `--mtp` | Errors: MTP draft heads (`num_nextn_predict_layers`) are not loaded from GGUF yet |
 
-The dedicated engines (MLA, Gemma-4, GLM-5.2) refuse `--lora` and
+The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2) refuse `--lora` and
 `--model-draft` by name.
 
 Generated text goes to stdout; load and throughput timings go to stderr
@@ -910,7 +910,8 @@ frink's own behaviour:
   `--reasoning-preserve` set `FRINK_CHAT_TEMPLATE_KWARGS`. A request's
   `chat_template_kwargs` and its top-level `reasoning_effort` or
   `thinking` win over them; `reasoning_effort: "none"` clears a default
-  effort.
+  effort, or replaces it with `none` where the template lists that
+  level.
 - `preserve_reasoning` is on unless `--no-reasoning-preserve` or a
   kwarg turns it off, as in llama.cpp. Templates read it as
   `preserve_thinking`, `clear_thinking`, `truncate_history_thinking` or

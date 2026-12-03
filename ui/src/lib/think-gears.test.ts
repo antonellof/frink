@@ -134,3 +134,25 @@ test("picking the default forgets the choice; another gear is kept per model", (
   assert.deepEqual(saved, { other: "high" });
   assert.deepEqual(rememberGear({}, "qwen", "bogus", gears), {});
 });
+
+/** gpt-oss at the llama.cpp pin lists `none` first (#715). */
+const GPT_OSS = {
+  id: "gpt-oss",
+  supported_reasoning_efforts: ["none", "low", "medium", "high"],
+  default_reasoning_effort: "medium",
+  reasoning_effort_kwargs: {
+    none: { enable_thinking: false, reasoning_effort: "none" },
+    low: { reasoning_effort: "low" },
+    medium: { reasoning_effort: "medium" },
+    high: { reasoning_effort: "high" },
+  },
+};
+
+test("a none gear is a gear like any other, sent as its kwargs", () => {
+  const gears = parseThinkGears(GPT_OSS)!;
+  assert.deepEqual(gears.supported, ["none", "low", "medium", "high"]);
+  assert.equal(effectiveGear(gears, "none"), "none");
+  assert.deepEqual(thinkToWire(gears, "none"), {
+    chat_template_kwargs: { enable_thinking: false, reasoning_effort: "none" },
+  });
+});

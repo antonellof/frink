@@ -387,11 +387,11 @@ fn the_advertised_gears_are_what_the_template_renders() {
         ("muse-spark", &["minimal", "low", "medium", "high"], None),
         ("upstage-Solar-Open-100B", &["low"], None),
         ("tencent-Hy3", &["low", "high"], None),
-        ("Cohere2MoE", &[], None),
+        ("Cohere2MoE", &["none"], None),
         ("MiniMax-M3", &["off", "adaptive", "on"], Some("adaptive")),
         (
             "openai-gpt-oss-120b",
-            &["minimal", "low", "medium", "high", "xhigh", "max"],
+            &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
             Some("medium"),
         ),
     ];
