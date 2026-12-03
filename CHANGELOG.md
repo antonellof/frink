@@ -15,6 +15,24 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **The Vulkan stack runs gated delta-net layers** (#720). A dense
+  Qwen3.5 layer's projections, gates, causal conv, delta rule
+  (with the l2 norms of q and k), gated norm and `ssm_out` are
+  dispatches of the run's one submission, on four new shaders
+  (`gdn_conv`, `gdn_gates`, `gdn_delta`, `q_gate`) held to scalar
+  twins and to `frink_core::gdn` on lavapipe. The recurrent state goes
+  back to the host cache after each run, as the K and V rows do. The
+  attention layers between them take Qwen3.5's output gate in `wq`,
+  and the stack now serves a model whose layers differ in shape when
+  every layer attends at the model's head counts or is a gated delta
+  net. A Qwen3.5 Q8_0 fixture decodes a token in one submission where
+  it took about 18, within 1.0e-4 of the CPU; the kernel registry
+  records `ssm_conv`, `gated_delta_net` and `attn_q_gate` as Vulkan
+  hits. Qwen3.5 MoE and Qwen3-Next stay on the host body, as every
+  layer with routed experts does.
+
 ## [0.71.0] - 2026-12-03
 
 ### Added

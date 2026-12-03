@@ -10,7 +10,7 @@
 //! they need no `FRINK_VULKAN`; with no device they skip through
 //! `frink_vulkan::skipped`, which `FRINK_REQUIRE_VULKAN=1` turns red.
 
-use frink_vulkan::runtime::ops::{AttnShape, Batch, DeviceBuf};
+use frink_vulkan::runtime::ops::{AttnShape, Batch, DeltaShape, DeviceBuf};
 use frink_vulkan::runtime::Runtime;
 use half::f16;
 
@@ -194,4 +194,120 @@ fn the_vulkan_attention_over_its_f16_cache_is_the_cpu_attention() {
         &want,
         1e-4,
     );
+}
+
+/// The gated delta net's three device ops chained in one submission
+/// (gates, conv, delta rule) over three positions, against the CPU
+/// functions `frink_models::gdn` runs a decode token with: `softplus`,
+/// `conv_step` and SiLU, `l2_normalize`, `delta_step`, a position at a
+/// time. Both head maps; the outputs and the two states left behind.
+#[test]
+fn the_vulkan_gated_delta_net_is_the_cpu_one() {
+    use crate::gdn::{delta_step, l2_normalize, DeltaDims, HeadMap};
+    use crate::mamba2::{conv_step, softplus};
+    let Some(mut rt) = runtime() else { return };
+    let (n_k, n_v, s, d_conv, positions, eps) = (2usize, 4usize, 128usize, 4usize, 3usize, 1e-6);
+    let silu = |x: f32| x / (1.0 + (-x).exp());
+    for map in [HeadMap::Tiled, HeadMap::Grouped] {
+        let shape = DeltaShape {
+            n_k,
+            n_v,
+            head_dim: s,
+            grouped: map == HeadMap::Grouped,
+        };
+        let dims = DeltaDims {
+            n_k_heads: n_k,
+            n_v_heads: n_v,
+            head_dim: s,
+            map,
+        };
+        let (conv_dim, key_dim, value_dim) = (shape.conv_dim(), n_k * s, n_v * s);
+        let qkv = data(11, positions * conv_dim);
+        let taps: Vec<f32> = data(12, conv_dim * d_conv)
+            .iter()
+            .map(|v| v * 0.5)
+            .collect();
+        let beta = data(13, positions * n_v);
+        let alpha = data(14, positions * n_v);
+        let dt = data(15, n_v);
+        let a: Vec<f32> = data(16, n_v).iter().map(|v| -0.5 - v.abs()).collect();
+        let mut conv_state = data(17, (d_conv - 1) * conv_dim);
+        let mut ssm: Vec<f32> = data(18, dims.state_len())
+            .iter()
+            .map(|v| v * 0.05)
+            .collect();
+
+        let nv = positions * n_v;
+        let alpha_off = rt.align_f32(nv);
+        let logits = rt.alloc_f32(alpha_off + nv).unwrap();
+        rt.write_f32(logits, 0, &beta).unwrap();
+        rt.write_f32(logits, alpha_off, &alpha).unwrap();
+        let conv_off = rt.align_f32(conv_state.len());
+        let conv = rt.alloc_f32(conv_off + positions * conv_dim).unwrap();
+        rt.write_f32(conv, 0, &conv_state).unwrap();
+        let o_off = rt.align_f32(ssm.len());
+        let st = rt.alloc_f32(o_off + positions * value_dim).unwrap();
+        rt.write_f32(st, 0, &ssm).unwrap();
+        let (tb, xb, db, ab) = (
+            upload(&mut rt, &taps),
+            upload(&mut rt, &qkv),
+            upload(&mut rt, &dt),
+            upload(&mut rt, &a),
+        );
+        let mut b = Batch::for_positions(positions);
+        b.gdn_gates(db, ab, logits, n_v, alpha_off);
+        b.gdn_conv(tb, xb, conv, conv_off, conv_dim, d_conv);
+        b.gdn_delta(logits, alpha_off, (conv, conv_off), st, o_off, shape, eps);
+        rt.submit_batch(&b).unwrap();
+
+        let mut want = Vec::new();
+        let mut x = vec![0.0f32; conv_dim];
+        let mut o = vec![0.0f32; value_dim];
+        for p in 0..positions {
+            let row = p * n_v..(p + 1) * n_v;
+            let bg: Vec<f32> = beta[row.clone()]
+                .iter()
+                .map(|v| 1.0 / (1.0 + (-v).exp()))
+                .collect();
+            let g: Vec<f32> = alpha[row]
+                .iter()
+                .enumerate()
+                .map(|(h, v)| softplus(v + dt[h]) * a[h])
+                .collect();
+            conv_step(
+                &mut conv_state,
+                &taps,
+                d_conv,
+                &qkv[p * conv_dim..(p + 1) * conv_dim],
+                &mut x,
+            );
+            x.iter_mut().for_each(|v| *v = silu(*v));
+            let (q, rest) = x.split_at_mut(key_dim);
+            let (k, v) = rest.split_at_mut(key_dim);
+            for h in 0..n_k {
+                l2_normalize(&mut q[h * s..(h + 1) * s], eps);
+                l2_normalize(&mut k[h * s..(h + 1) * s], eps);
+            }
+            delta_step(dims, &mut ssm, q, k, v, &g, &bg, &mut o);
+            want.extend_from_slice(&o);
+        }
+        let what = format!("{map:?}");
+        close(
+            &format!("{what}: delta-rule output"),
+            &rt.read_f32(st, o_off, positions * value_dim).unwrap(),
+            &want,
+            1e-4,
+        );
+        close(
+            &format!("{what}: delta state"),
+            &rt.read_f32(st, 0, ssm.len()).unwrap(),
+            &ssm,
+            1e-4,
+        );
+        assert_eq!(
+            rt.read_f32(conv, 0, conv_state.len()).unwrap(),
+            conv_state,
+            "{what}: the conv window is the inputs themselves"
+        );
+    }
 }
