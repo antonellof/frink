@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-03
+
 ### Added
 
 - **`frink quantize --type q4_0`, and shared-KV checkpoints quantize
