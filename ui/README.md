@@ -94,11 +94,13 @@ cannot show you:
   the model THOUGHT is the gap between the first reasoning delta and
   the first content delta, which `usage` does not measure and only the
   stream's consumer can;
-- the code runner in `lib/run-code.ts` and `lib/sandbox-runtime.ts`:
-  which fences get a Run button, the output cap, that a malformed
-  message from the sandbox is dropped rather than rendered, and the
-  JavaScript worker itself, evaluated in a `node:vm` context from the
-  same source text the sandbox receives (below).
+- the code runner in `lib/run-code.ts`, `lib/sandbox-runtime.ts` and
+  `lib/frame-runtime.ts`: which fences get a Run or Preview button,
+  which code runs in a frame, the output cap and the figure limit,
+  that a malformed message from the sandbox is dropped rather than
+  rendered, and the JavaScript worker and the frame's script
+  themselves, each evaluated in a `node:vm` context from the same
+  source text the sandbox receives (below).
 
 CI runs `npm run licenses`, `npm run typecheck`, `npm run lint` and
 `npm run build`. It does not run `npm test`, so run `npm run check`
@@ -155,10 +157,11 @@ src/
   lib/format.ts         "unknown" is an em dash, never a zero
   lib/run-code.ts       runnable fences, output cap, sandbox protocol
   lib/sandbox-runtime   what runs inside the code sandbox, as source text
+  lib/frame-runtime     what runs inside a visible code frame, likewise
   components/           app shell, server status, shadcn-style primitives
   screens/chat/         assistant-ui runtime, markdown, math, thread, the
                         Run button (run-code-block) and the sandbox
-                        iframe (code-sandbox, loaded on first Run)
+                        iframes (code-sandbox, loaded on first Run)
   screens/{models,activity,connect}.tsx
 ```
 
@@ -328,16 +331,54 @@ Known edge: prose that escapes square brackets, `\[1\]`, renders the
 ## Running code from an answer
 
 A fenced block tagged `js`, `javascript` or `mjs`, or `py`, `python` or
-`python3`, has a **Run** button. Nothing runs until it is pressed, and
-it runs in this browser, never on the server. The output appears under
-the block: stdout, stderr in red, the value of the last expression
-after `⇒` (a JavaScript completion value, or a Python `repr`), and the
-error if there was one, as a traceback trimmed to the cell's own
-frames. **Stop** ends a run, **Run again** starts a fresh one, and the
-cross clears the panel.
+`python3`, has a **Run** button, and one tagged `html` or `htm` a
+**Preview** button. Nothing runs until it is pressed, and it runs in
+this browser, never on the server. The output appears under the block:
+the page the code drew, if any, then stdout, stderr in red, figures,
+the value of the last expression after `⇒` (a JavaScript completion
+value, or a Python `repr`), and the error if there was one, as a
+traceback trimmed to the cell's own frames. **Stop** ends a run,
+**Run again** starts a fresh one, and the cross clears the panel.
+
+Code runs in one of two places, and `runTarget` (`lib/run-code.ts`)
+picks which:
+
+- **A worker** for Python, and for JavaScript that never names the
+  page. A worker has no DOM, so this is pure computation, and Stop or
+  the timeout terminates it whatever it is doing.
+- **A visible frame** for HTML, and for JavaScript whose text names a
+  page-only global (`document`, `window`, `requestAnimationFrame`,
+  `customElements`, `getComputedStyle`, `HTML...Element`,
+  `SVG...Element`, `Image` or `Audio`). The code runs on the frame's
+  own main thread, so `document.createElement("canvas")` works and the
+  canvas is the output. The frame is a white page under the block,
+  sized to its document and at most 480 px tall (`FRAME_MAX_HEIGHT`),
+  scrolling past that. An HTML block is the frame's document; a
+  JavaScript block runs once the frame's empty body exists. The run is
+  done when the JavaScript returned (and its promise settled) or the
+  HTML page fired `load`; the frame stays live after that, so an
+  animation keeps running and a timer or a click can still print.
+  Stop, the timeout, the cross and Run again remove the frame, which is
+  the only way to stop code on its thread.
+
+The rule is textual and errs toward the frame: a frame runs pure code
+just as well, and a word like `window` in a comment only means the code
+runs there.
+
+**Python figures.** Pyodide's own matplotlib backend draws into the
+page's DOM, which a worker does not have, so `plt.show()` used to fail
+with `window is not defined`. The Python worker sets `MPLBACKEND` to a
+backend of its own (`PY_PRELUDE` in `lib/sandbox-runtime.ts`): Agg's
+canvas, and a `show` that renders every open figure to PNG and shows it
+in the output, in order with the text. Figures still open when a cell
+ends are shown too, as a notebook does. `savefig` is plain Agg, so
+saving to a `BytesIO` works. A run shows at most 16 figures
+(`MAX_IMAGES`), each at most 3 MiB, and the page accepts an image only
+as base64 that starts with the PNG signature (`isPngBase64`).
 
 A run is limited to **10 seconds** once the code starts
-(`RUN_TIMEOUT_MS`) and **64 K characters** of output across all
+(`RUN_TIMEOUT_MS`; for a frame, from when the frame is created, because
+code stuck on the frame's thread cannot say it started) and **64 K characters** of output across all
 streams (`OUTPUT_CAP_CHARS`), both in `lib/run-code.ts`. Loading has
 its own, longer limit, two minutes, because the first Python run
 downloads the interpreter. The cap is enforced twice, by the worker
@@ -348,25 +389,38 @@ before it posts and by the page on what it receives, with one function
 
 Model output is untrusted, so the code runs behind three walls:
 
-1. **An opaque origin.** One hidden `<iframe sandbox="allow-scripts">`,
-   created on the first Run and shared by every block after it. Without
-   `allow-same-origin` its origin is `null`, so it cannot read this
+1. **An opaque origin.** Every iframe code runs in is
+   `<iframe sandbox="allow-scripts">`: the hidden one that starts
+   workers, created on the first worker run and shared by every block
+   after it, and each visible frame. Without `allow-same-origin` the
+   origin is `null`, so code cannot read this
    app's DOM, `localStorage` (the API key, the conversations), cookies
    or IndexedDB, cannot navigate the app, and cannot open popups or
    submit forms. It talks to the page only by `postMessage`, and the
-   page accepts a message only from that iframe's window, only with
-   origin `null`, and only after `parseSandboxEvent` has checked its
-   shape: nothing it says becomes markup.
+   page accepts a message only from the window of an iframe it created
+   and still holds, only with origin `null`, and only after
+   `parseSandboxEvent` has checked its shape: nothing it says becomes
+   markup. A frame's reported height is clamped, and a figure is shown
+   only from a checked `data:image/png` URL in an `<img>`.
 2. **A Content-Security-Policy** in the iframe's document, inherited by
    its `blob:` workers: `default-src 'none'`, and `connect-src` limited
    to Pyodide's pinned directory. Code cannot call the frink API (which
    would carry no key anyway, being cross-origin from `null`), cannot
    post what it computed anywhere else, cannot open a WebSocket, and
-   cannot `import()` or `importScripts` a URL from anywhere else.
-3. **A Web Worker per run.** The iframe's own script only starts
-   workers and relays their messages; model code never runs on a thread
-   that renders anything, so an infinite loop freezes nothing, and Stop
-   or the timeout is `worker.terminate()`. JavaScript gets a new worker
+   cannot `import()` or `importScripts` a URL from anywhere else. A
+   visible frame's policy (`frameCsp` in `lib/frame-runtime.ts`) has no
+   `connect-src` at all: no fetch, no socket, and images, media and
+   fonts only from `data:` or `blob:`, so an HTML page that loads a
+   library from a CDN gets an error rather than the library. If a frame
+   navigates (a link, `location = ...`), the page it would show no
+   longer carries that policy, so a second `load` event removes it.
+3. **A Web Worker per run, or a frame of its own.** The hidden
+   iframe's own script only starts workers and relays their messages,
+   so Stop or the timeout is `worker.terminate()`. A visible frame runs
+   the code on its own thread, and Stop or the timeout removes the
+   frame. Chrome puts a sandboxed frame in a process of its own, so a
+   `while (true) {}` there leaves the app responsive and the timeout
+   removes the frame on time (checked in Chrome). JavaScript gets a new worker
    each run. Python gets a new interpreter each run too: the next one is
    loaded in the background as a spare, never used before, so one run
    cannot leave state, or a patched `print`, for the next.
@@ -376,7 +430,16 @@ What it does **not** protect against:
 - **Wasting your machine.** Ten seconds of a busy CPU core, a few
   hundred MB of memory before the browser kills the worker, and a flood
   of messages until the cap is reached are all possible. The timeout
-  and Stop end them.
+  and Stop end them. A frame whose code has finished keeps running
+  what it scheduled (an animation, an interval) until the cross or Run
+  again removes it.
+- **A frame in a browser that shares its process.** A browser that
+  runs a sandboxed frame on the app's own thread lets a busy loop in a
+  frame freeze the app until the browser offers to stop the script;
+  the app's own timeout cannot fire meanwhile. Only Chrome was tested.
+- **A frame's request before it is removed.** A frame that navigates
+  is removed at the new page's `load`, after the request was made. It
+  has nothing of this app's to put in one.
 - **Misleading output.** The code decides what it prints. A block can
   print "all tests passed" without testing anything.
 - **Its own text.** The sandbox protects this app from the code, not
@@ -493,9 +556,10 @@ selected until the user picks one, and until then nothing is sent.
   estimator reports `null` until it is confident, and that null renders
   as words rather than a number.
 - **The code sandbox keeps its opaque origin.** `allow-same-origin` on
-  its iframe, a `connect-src` wider than Pyodide's directory, or model
-  code run on the page's own thread would each hand an answer's code
-  this app's key and conversations. `SANDBOX_FLAGS` and the policy are
-  asserted by `lib/sandbox-runtime.test.ts`. The "Finished in" under a
+  any iframe code runs in, a `connect-src` wider than Pyodide's
+  directory (none at all in a visible frame), or model code run on the
+  page's own thread would each hand an answer's code this app's key
+  and conversations. `SANDBOX_FLAGS` and the policies are asserted by
+  `lib/sandbox-runtime.test.ts` and `lib/frame-runtime.test.ts`. The "Finished in" under a
   run is the one other client-side clock: it times the code, never the
   model.

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SyntaxHighlighterProps } from "@assistant-ui/react-markdown";
-import { Play, Square, X } from "lucide-react";
+import { Eye, Play, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { fmtMs } from "@/lib/format";
@@ -10,15 +10,18 @@ import {
   OUTPUT_CAP_CHARS,
   reduceRun,
   RUN_TIMEOUT_MS,
+  runTarget,
   type RunAction,
   type RunLanguage,
   type RunState,
 } from "@/lib/run-code";
 import type { RunHandle } from "./code-sandbox";
 
-// A fenced JavaScript or Python block with a Run button and, once run,
-// its output underneath. Nothing runs until the button is pressed, and
-// the code runs in the browser's sandbox, never on the server: see
+// A fenced JavaScript or Python block with a Run button, or an HTML
+// block with a Preview button, and, once run, its output underneath:
+// text, figures, and for HTML or JavaScript that uses the page, the
+// sandboxed frame it drew in. Nothing runs until the button is pressed,
+// and the code runs in the browser's sandbox, never on the server: see
 // `lib/run-code.ts`.
 //
 // It renders the whole block (header, code, output) because the header
@@ -26,6 +29,24 @@ import type { RunHandle } from "./code-sandbox";
 // renders a header and a highlighter as siblings with no parent of ours
 // between them. `markdown.tsx` hands runnable fences here and suppresses
 // their ordinary header.
+
+/** Where a frame run's iframe goes: attached once, never moved. */
+function FrameSlot({ frame }: { frame: HTMLIFrameElement }) {
+  const host = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // Appending a node that is already in place still moves it, and a
+    // moved iframe reloads (ending its run), so only ever once.
+    const el = host.current;
+    if (el && frame.parentNode !== el) el.appendChild(frame);
+  }, [frame]);
+  return <div ref={host} />;
+}
+
+const VERB: Record<RunLanguage, string> = {
+  javascript: "Run",
+  python: "Run",
+  html: "Preview",
+};
 
 function statusLine(s: RunState, language: RunLanguage): string {
   const took =
@@ -38,7 +59,7 @@ function statusLine(s: RunState, language: RunLanguage): string {
     case "running":
       return "Running";
     case "done":
-      return `Finished${took}`;
+      return language === "html" ? `Loaded${took}` : `Finished${took}`;
     case "failed":
       return took ? `Failed${took}` : "Failed";
     case "stopped":
@@ -57,6 +78,7 @@ export function RunCodeBlock({
   run,
 }: SyntaxHighlighterProps & { run: RunLanguage }) {
   const [state, setState] = useState<RunState | null>(null);
+  const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const handle = useRef<RunHandle | null>(null);
   // Which run the state belongs to. A callback from an earlier run, or
   // from a run whose block unmounted, is dropped rather than applied.
@@ -74,7 +96,8 @@ export function RunCodeBlock({
     handle.current?.stop();
     const token = {};
     current.current = token;
-    setState(initialRun());
+    setFrame(null);
+    setState(initialRun(runTarget(run, code) === "frame"));
     const apply = (a: RunAction) => {
       if (current.current !== token) return;
       setState((s) => (s ? reduceRun(s, a, performance.now()) : s));
@@ -83,6 +106,7 @@ export function RunCodeBlock({
       const { startRun } = await import("./code-sandbox");
       if (current.current !== token) return;
       handle.current = startRun(run, code, apply);
+      setFrame(handle.current.frame ?? null);
     } catch (e) {
       apply({ kind: "fail", error: `could not start the sandbox: ${String(e)}` });
     }
@@ -93,6 +117,7 @@ export function RunCodeBlock({
     handle.current?.stop();
     current.current = null;
     setState(null);
+    setFrame(null);
   }, []);
 
   const active = state !== null && isActive(state.phase);
@@ -118,12 +143,12 @@ export function RunCodeBlock({
             variant="ghost"
             size="sm"
             onClick={onRun}
-            title={`Run in a sandbox in this browser (${
-              run === "python" ? "Python via Pyodide" : "JavaScript"
+            title={`${VERB[run]} in a sandbox in this browser (${
+              run === "python" ? "Python via Pyodide" : run === "html" ? "no network" : "JavaScript"
             }), never on the server`}
           >
-            <Play />
-            <span>{state ? "Run again" : "Run"}</span>
+            {run === "html" ? <Eye /> : <Play />}
+            <span>{state ? `${VERB[run]} again` : VERB[run]}</span>
           </Button>
         )}
         <CopyButton getText={() => code} label="Copy code" />
@@ -154,13 +179,27 @@ export function RunCodeBlock({
               </Button>
             ) : null}
           </div>
+          {frame ? <FrameSlot frame={frame} /> : null}
           {hasOutput ? (
-            <div className="max-h-80 overflow-auto px-3 py-2 font-mono text-code break-words whitespace-pre-wrap">
-              {state.chunks.map((c, i) => (
-                <span key={i} className={c.stream === "stderr" ? "text-err" : undefined}>
-                  {c.text}
-                </span>
-              ))}
+            <div
+              className={`${
+                state.images > 0 ? "max-h-[36rem]" : "max-h-80"
+              } overflow-auto px-3 py-2 font-mono text-code break-words whitespace-pre-wrap`}
+            >
+              {state.chunks.map((c, i) =>
+                c.stream === "image" ? (
+                  <img
+                    key={i}
+                    className="my-1 block h-auto max-w-full bg-white"
+                    src={`data:image/png;base64,${c.data}`}
+                    alt="Figure"
+                  />
+                ) : (
+                  <span key={i} className={c.stream === "stderr" ? "text-err" : undefined}>
+                    {c.text}
+                  </span>
+                ),
+              )}
               {state.result !== undefined ? (
                 <div className="text-muted">
                   <span className="text-faint select-none">{"⇒ "}</span>

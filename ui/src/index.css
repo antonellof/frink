@@ -304,6 +304,11 @@
   .aui-md .aui-code-output {
     @apply mt-0 rounded-b-lg border border-t-0 border-line bg-raised;
   }
+  /* A frame run's page: a white sheet, as a browser shows a page,
+   * sized by code-sandbox.ts from what the frame reports. */
+  .aui-md .aui-code-frame {
+    @apply block w-full border-0 bg-white;
+  }
 
   /* A code block is the one place a long line may push a horizontal
    * scrollbar; the page body never scrolls sideways. */
