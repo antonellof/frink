@@ -39,6 +39,8 @@ pub mod granite_swa;
 pub mod grok;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
+pub mod inkling2;
+pub mod inkling2_loop;
 pub mod jais;
 pub mod jais2;
 pub mod kolibri1;

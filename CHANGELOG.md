@@ -27,13 +27,27 @@ are the ones worth reading twice.
   libllama does (0 differences over the split census's 3074 texts).
   It was refused by name since the pin move.
 
+- **Inkling 2 on the CPU** (`inkling2`, `inkling2_loop`; #693 step 3),
+  on its own engine (`frink_models::models::inkling2`, one file per
+  upstream graph): relative attention with no RoPE (a clipped relative
+  query against a learned bias table, sinks folded into the bias, a log
+  position scale on full layers), short convolutions with dynamic taps,
+  attention over depth for the residual, `situ` experts with sigmoid
+  routing, a final softcap over a padded vocabulary, and the looped core
+  with its controllers. `frink run`, `frink -hf` and `frink parity`
+  load it; `-ngl` other than 0 and the server refuse it by name for
+  now. Three synthetic fixtures match libllama at `ee467158` on the
+  first token and a 32-step decode; Inkling-2-Mini Q8_0 matches on the
+  first token. `frink_core::attention::causal_gqa_attention_biased` is
+  the attention kernel with a per-head, per-key bias table.
+
 ### Changed
 
 - **The llama.cpp reference moved to `ee467158` (2026-12-02)**, 985
   commits past `604cc430` (#693 step 1). Every census was re-run
   (`docs/plans/parity-audit-2026-12-02.md`). The 20 new architecture
-  names each refuse or defer by name, Inkling 2 (`inkling2`,
-  `inkling2_loop`) included until its own graphs land. `domyn-edge`
+  names each refuse or defer by name, except Inkling 2 (`inkling2`,
+  `inkling2_loop`), which runs (above). `domyn-edge`
   joins the QWEN2 pre-tokenizer arm; `raon`, `tekken-num3` and
   `zonos3` are refused by name (`inkling2` is served, above). The chat template filter
   `tojson(sort_keys=true)` now sorts keys as llama.cpp does, so the
@@ -1674,11 +1688,6 @@ are the ones worth reading twice.
   "unknown architecture". The published manifest is compared to the
   generator row by row, which found two wrong rows (`llama-embed`
   listed as not served, `minimax-01` listed as plain GQA).
-
-- **The `inkling2` pre-tokenizer** (#693 step 2): llama.cpp's GPT4O
-  regex with `ignore_merges`, so an Inkling 2 vocabulary tokenizes as
-  libllama does (0 differences over the split census's 3074 texts).
-  It was refused by name since the pin move.
 
 ### Changed
 

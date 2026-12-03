@@ -37,6 +37,7 @@ can do is [`FEATURES.md`](FEATURES.md).
 | BLOOM (`bloom`), MPT (`mpt`), Refact (`refact`), Jais (`jais`) | ALiBi in place of RoPE |
 | BitNet (`bitnet`), Apertus (`apertus`), Mellum (`mellum`), Nanbeige (`nanbeige`), Talkie (`talkie`), Arcee (`arcee`), Deci (`deci`), OpenELM (`openelm`), Maincoder (`maincoder`) | An Apertus file without `output.weight`, `attn_q_norm.weight` or `attn_k_norm.weight` is refused by name, as llama.cpp refuses it |
 | Spark-2.5 (`spark2_5`), Maple-20B (`maple`), `muse-glimmer`, DFM Mimir (`hrm_text`) | |
+| Inkling 2, Inkling-2-Mini (`inkling2`, `inkling2_loop`) | Dedicated engine, CPU only: relative attention with no RoPE, a short convolution on K, V and both sublayer outputs, attention over depth for the residual, `situ` experts, and for the loop a core run `loop.count` times under low-rank controllers. Three fixtures match libllama on the first token and a 32-step decode (bit for bit with F32 K/V, Q8_0 matmuls included). Inkling-2-Mini Q8_0 matches on the first token (KL 4.1e-4; two libllama builds differ by 1.1e-3 on it); its f16-cache decode is within the two builds' spread but not yet MATCH, see [#693](https://github.com/antonellof/frink/issues/693). `-ngl` other than 0 is refused, and the server does not load it yet |
 | LFM3 (`lfm3`), Kolibri-1 (`kolibri1`) | Kolibri-1's router ranks `logits + exp_probs_b` before the sigmoid (`kolibri1.cpp:138`); under Metal its biased routing runs on the host |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
 | BERT (`bert`), nomic-bert (`nomic-bert`), jina-bert-v2 (`jina-bert-v2`), jina-bert-v3 (`jina-bert-v3`), NeoBERT (`neo-bert`), EuroBERT (`eurobert`) | Encoders, for `/v1/embeddings`. A cross-encoder with a rank head answers `/v1/rerank`; `/v1/score` takes either |
@@ -46,7 +47,7 @@ shared decoder, each backed by a benchmark row, a pinned logit
 comparison against real `libllama`, or a fixture. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4,
-the MLA rows and the encoders run on engines of their own and are
+Inkling 2, the MLA rows and the encoders run on engines of their own and are
 counted separately. `frink archs` is the authoritative list.
 
 ## What does not run
@@ -58,7 +59,6 @@ counted separately. `frink archs` is the authoritative list.
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
 | `flint`, `beam`, `maion-coder`, `k2-horizon`, `muse-spark`, `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
-| Inkling 2 (`inkling2`, `inkling2_loop`) | Relative attention, a short convolution, a depth-attention residual and (for the loop) a repeated core; refused by name until its own graph lands ([#693](https://github.com/antonellof/frink/issues/693)) |
 | `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
 | `kokoro`, `tiny-voca`, `zonos3`, `moshi` | Speech models; deferred with the audio scope |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
@@ -238,8 +238,8 @@ row for row, and fails on a catalog name without a row.
 | `wavtokenizer-dec` | REQUIRED | `wavtokenizer-dec.cpp:110`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `ergo` | REQUIRED | `ergo.cpp:36`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `hy_v4_flash` | REQUIRED | `hy-v4-flash.cpp:221`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `inkling2` | REQUIRED | `inkling2.cpp:99`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `inkling2_loop` | REQUIRED | `inkling2.cpp:99`, flag `0` (through `inkling2`'s loader, `inkling2-loop.cpp:44`) | refused for another reason; the row is stated for the day it runs |
+| `inkling2` | REQUIRED | `inkling2.cpp:99`, flag `0` | the Inkling 2 engine refuses a file without it, by name |
+| `inkling2_loop` | REQUIRED | `inkling2.cpp:99`, flag `0` (through `inkling2`'s loader, `inkling2-loop.cpp:44`) | the Inkling 2 engine refuses a file without it, by name |
 | `kimi-k31` | REQUIRED | `kimi-k31.cpp:75`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `mistral-large4` | REQUIRED | `mistral-large4.cpp:80`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `moshi` | REQUIRED | `moshi.cpp:33`, flag `0` | refused for another reason; the row is stated for the day it runs |
