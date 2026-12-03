@@ -450,9 +450,10 @@ selects each gear. A model with none of those fields gets no control.
 `lib/think-gears.ts` reads them, and the CLI's `/think` reads the same.
 
 The request carries the picked gear's advertised object, verbatim, as
-`chat_template_kwargs`. That is the server's client contract, and a
-thinking key inside `chat_template_kwargs` wins over the top-level
-`reasoning_effort`, which could not say "off" to a Qwen3 anyway. The
+`chat_template_kwargs`, and no top-level `reasoning_effort`. That is the
+server's client contract. A top-level `reasoning_effort` would win over
+an effort in `chat_template_kwargs`, as in llama.cpp, so the app never
+sends one beside the gear's object. The
 default gear sends **nothing**: a user who never touches the control
 sends the request this app sent before it had one, and the server's own
 default, which an operator can move with `-rea` or

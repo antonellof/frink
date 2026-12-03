@@ -8,16 +8,14 @@
 //!   ([`crate::attn_gate::LAGUNA`]) and **per-layer head counts**
 //!   (`:86-88,176-177`).
 //! - **Routing read from the file**, SIGMOID when the gating key is
-//!   absent (`:55-56`); YaRN's beta keys read (`:10`).
+//!   absent (`:55-56`).
 //!
 //! - **`leading_dense_block_count` REQUIRED** (`:14`): a file without
 //!   it is refused by name (#620), not given zero dense layers.
 //!
 //! Evidence: `tests/gated_attention_graphs.rs`, against libllama.
 
-use super::facts::{
-    ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
-};
+use super::facts::{ArchFacts, HparamRules, MoeFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::capability::SwaPattern;
 use crate::swa_layers::PatternKeyRead;
@@ -38,10 +36,6 @@ pub const FACTS: ArchFacts = ArchFacts {
         rope_base_follows_model: true,
         pattern_key_read: PatternKeyRead::ArrayThenScalar,
         ..ArchFacts::DEFAULT.swa
-    },
-    scaling: ScalingFacts {
-        reads_yarn_beta: true,
-        ..ArchFacts::DEFAULT.scaling
     },
     topology: TopologyFacts {
         per_layer_shapes: Some(crate::layer_shapes::LAGUNA_SHAPES),
