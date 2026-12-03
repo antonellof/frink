@@ -15,6 +15,22 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Changed
+
+- **With preemption on, a batched row's KV grows as it decodes**
+  (#690). `FRINK_CB_PREEMPT_AFTER_TICKS` used to evict only for a job
+  that had waited, because every row reserved `prompt + max_tokens` up
+  front and never asked for another block. Now a row reserves what its
+  prompt fills, on the block budget and in its paged lease, and takes a
+  block as each decode step needs one; a step that cannot get one
+  preempts the most recently admitted decoding rows, itself included.
+  So the server runs as many rows as their KV so far fits rather than
+  as many worst cases, and a fresh request on a paged store needs
+  pages for its prompt, not its whole answer, before it is admitted.
+  Speculative blocks take room only when it is free. A row preempted 4
+  times, or on a sliding-window lease, still reserves its whole answer,
+  which is what bounds the evictions. Unset, nothing changes.
+
 ### Fixed
 
 - **Metal answered from another request's keys when two sequences had

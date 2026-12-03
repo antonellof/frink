@@ -69,7 +69,7 @@ impl RowDrafter {
         }
     }
 
-    fn max_len(&self) -> usize {
+    pub(super) fn max_len(&self) -> usize {
         match self {
             RowDrafter::Lookup(_) => DEFAULT_DRAFT_MAX,
             RowDrafter::Model(_, max) => *max,
@@ -134,8 +134,10 @@ impl RowDrafter {
 /// are committed now, and the draw after them commits one more, so a
 /// block may run to `max_tokens - generated - 1`. And no longer than
 /// the row's KV can roll back: a windowed layer keeps only so many rows
-/// of headroom, and a paged lease under a sliding window none.
-pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder) -> Vec<usize> {
+/// of headroom, and a paged lease under a sliding window none. And no
+/// longer than the row holds KV for: `capacity` positions, of which
+/// the newest token takes one (`super::growth`).
+pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder, capacity: usize) -> Vec<usize> {
     let Some(drafter) = slot.drafter.as_mut() else {
         return Vec::new();
     };
@@ -151,7 +153,8 @@ pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder) -> Vec<usize> {
         RowKv::Paged(lease) if lease.can_roll_back(decoder) => usize::MAX,
         RowKv::Paged(_) => 0,
     };
-    let max = drafter.max_len().min(room).min(undoable);
+    let held = capacity.saturating_sub(slot.pos + 1);
+    let max = drafter.max_len().min(room).min(undoable).min(held);
     if max == 0 {
         return Vec::new();
     }

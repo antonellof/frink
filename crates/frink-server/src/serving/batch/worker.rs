@@ -18,6 +18,7 @@ use super::block_budget::BlockBudget;
 use super::cache_aware;
 use super::config::{decode_log_interval_from_env, send_finished, BatcherConfig, DecodeFn};
 use super::counters::Counters;
+use super::growth::{self, Reservation};
 use super::preempt;
 use super::prefill::{Prefill, PrefillState};
 use super::queue::{AbortId, AbortInbox, QueueGate};
@@ -43,8 +44,10 @@ pub(super) fn drain_channel(rx: &Receiver<Job>, waiting: &mut VecDeque<Job>) {
 /// however many prompts happen to be in flight.
 ///
 /// The block cap is the real memory statement:
-/// `blocks_needed <= blocks_free`, reserved here for the request's
-/// whole lifetime and released in `Rows::flush_finished`.
+/// `blocks_needed <= blocks_free`, reserved here and released in
+/// `Rows::flush_finished`. `blocks_needed` is the request's whole
+/// answer, or with preemption on what its prefill writes, the rest
+/// taken as it decodes ([`super::growth`]).
 ///
 /// A head job that does not fit stops the line rather than being
 /// skipped over: the capacity rule stays strict FIFO, because skipping
@@ -83,6 +86,7 @@ pub(super) fn admit(
     // is done, so none of them can be re-admitted into the room it was
     // evicted to make.
     let mut evicted: Vec<Job> = Vec::new();
+    let slides = growth::leases_slide(decoder, paged);
     loop {
         if waiting.is_empty() {
             break;
@@ -95,7 +99,10 @@ pub(super) fn admit(
         // from the queue itself, so they cannot be a different length
         // from it.
         let pick = cache_aware_pick(waiting, paged);
-        let blocks = waiting[pick].blocks;
+        // What this job takes now: its whole answer, or what its
+        // prefill writes when it grows as it decodes (`super::growth`).
+        let reservation = Reservation::for_job(&waiting[pick], budget, config, slides);
+        let blocks = reservation.blocks;
         // The capacity rule is still strict FIFO with respect to the
         // job it chose: if that one does not fit, the line stops.
         // Trying the next one instead is the skip-on-size policy the
@@ -104,7 +111,8 @@ pub(super) fn admit(
         // by preempting decoding rows (`super::preempt`), and only for
         // a job that has waited past the configured bound.
         if !(seated && budget.try_reserve(blocks)) {
-            let made = preempt::make_room(rows, prefills.len(), &waiting[pick], budget, config);
+            let made =
+                preempt::make_room(rows, prefills.len(), &waiting[pick], blocks, budget, config);
             if made.is_empty() {
                 break;
             }
@@ -126,7 +134,7 @@ pub(super) fn admit(
         // Admitted: the job has stopped waiting, so its queue slot goes
         // back now rather than when it was pulled off the channel.
         queue.release();
-        match accept(decoder, job, config.prefill_chunk, paged) {
+        match accept(decoder, job, config.prefill_chunk, paged, reservation) {
             Accepted::Prefill(prefill) => {
                 snapshot.new_seqs += 1;
                 snapshot.new_tokens += prefill.answer.prompt_tokens;
@@ -466,6 +474,22 @@ pub(super) fn worker_loop(
             }
         }
 
+        // Every row that steps takes the KV the step writes first; one
+        // that cannot get it evicts rows to make it (`super::growth`).
+        // A no-op for rows that reserved their whole answer.
+        let evicted = growth::reserve_step(&mut rows, &budget);
+        if !evicted.is_empty() {
+            counters
+                .preempted
+                .fetch_add(evicted.len() as u64, Ordering::Relaxed);
+            // Newest first, so the oldest lands at the head: the order
+            // they were admitted in, as `admit` requeues its own.
+            for job in evicted {
+                queue.requeue();
+                waiting.push_front(job);
+            }
+        }
+
         if rows.is_empty() {
             continue;
         }
@@ -507,10 +531,9 @@ pub(super) fn worker_loop(
             let drafts: Vec<Vec<usize>> = active
                 .iter()
                 .map(|&uid| {
-                    super::speculate::draft_block(
-                        rows.get_mut(uid).expect("active row exists"),
-                        &decoder,
-                    )
+                    let slot = rows.get_mut(uid).expect("active row exists");
+                    let capacity = slot.capacity(&budget);
+                    super::speculate::draft_block(slot, &decoder, capacity)
                 })
                 .collect();
             // A DFlash row reads the target's layer inputs at every
@@ -811,6 +834,7 @@ pub(super) fn accept(
     job: Job,
     chunk_size: usize,
     paged: Option<&PagedKvConfig>,
+    reservation: Reservation,
 ) -> Accepted {
     let vocab_size = decoder.config.vocab_size;
     if let Some(&bad) = job.prompt_tokens.iter().find(|&&t| t >= vocab_size) {
@@ -862,8 +886,11 @@ pub(super) fn accept(
         Some(config) => {
             // Worst case for this row: its prompt plus everything it
             // may generate. The REPORTED prompt length, so a resumed
-            // row asks for exactly what it was first admitted with.
-            let max_seq_len = reported_prompt + params.max_tokens;
+            // row asks for exactly what it was first admitted with. A
+            // row that grows asks for what its prefill writes, and its
+            // lease takes the rest as it decodes (`super::growth`).
+            let max_seq_len =
+                reservation.lease_positions(run.len(), reported_prompt + params.max_tokens);
             // A resumed row asks the store without waiting: if it cannot
             // be seated now it goes back to the queue (below), and a
             // retry that blocked the worker for `queue_wait` every tick
@@ -930,7 +957,8 @@ pub(super) fn accept(
         stop_tokens,
         reply,
         abort,
-        blocks,
+        blocks: reservation.blocks,
+        lifetime_blocks: blocks,
         answer,
         drafter: None,
     }))

@@ -21,7 +21,7 @@ request that arrives mid-generation is admitted on the next tick and
 joins the same decode step as the rows already running; it does not
 wait for them to finish.
 
-- Admission: `worker.rs:63` (`admit`), capped by both a sequence count
+- Admission: `worker.rs:66` (`admit`), capped by both a sequence count
   and a block budget (`block_budget.rs`). A head job that does not fit
   stops the line rather than being skipped, because skipping on SIZE
   is a starvation bug.
@@ -53,30 +53,39 @@ back to the ledger, and when it is re-admitted it prefills its prompt
 followed by every token it had generated, then carries on.
 `serving/batch/preempt.rs` holds the policy and states it in full.
 
-- **Trigger: a wait bound, not a block fault.** The usual trigger is a
-  running row asking for a KV block when none is free. That cannot
-  happen here, because admission reserves `prompt + max_tokens` for a
-  request's whole life before it runs. What can happen is a job
-  waiting behind rows that hold large reservations, so the trigger is
-  the job admission would take next having waited that many admission
-  passes. `make_room` (`preempt.rs:113`) then evicts the most recently
-  admitted decoding rows, as few as make that job fit under BOTH caps,
-  or none if every eligible row together would not.
+- **Two triggers.** A wait bound: the job admission would take next
+  having waited that many admission passes behind rows that hold
+  large reservations. `make_room` (`preempt.rs:131`) then evicts the most
+  recently admitted decoding rows, as few as make that job fit under
+  BOTH caps, or none if every eligible row together would not. And a
+  block fault: with preemption on, rows grow lazily (#690,
+  `serving/batch/growth.rs`). A request reserves what its prefill
+  writes, on the block budget and in its paged lease, and before each
+  decode step takes the block the step writes, plus room for a
+  speculative block when that is free (a draft never evicts; a row
+  short of room drafts a shorter block). A step that cannot get its
+  block evicts in the same order as `make_room`, newest first, which
+  can be the row itself. A paged lease short of pages first takes
+  back pages only the radix tree holds, as admission does. Without
+  preemption a request still reserves `prompt + max_tokens` up front,
+  because nothing could relieve a fault.
 - **What survives is one type.** Everything a row has produced that a
   recompute cannot reproduce lives in `answer.rs` (`Answer`): the
   sampler's RNG position, the grammar parse, the reasoning budget, the
   stop matcher's withheld tail, the UTF-8 tail, the text already
   streamed, and the clock. The row is split by `Slot::into_parts`
-  (`row.rs:300`), whose destructure has no `..`, so a field added to
+  (`row.rs:306`), whose destructure has no `..`, so a field added to
   `Slot` does not compile until it is classified as carried or
   recomputed. New and resumed jobs go through the same `admit` and
   `accept`; a resumed one differs only in what its prefill runs.
 - **Where it goes.** The front of the queue, behind the job it made
   room for. Placed in front of it, it would be re-admitted into the
   blocks it just gave up.
-- **It terminates.** `MAX_PREEMPTIONS = 4` (`preempt.rs:55`) per
-  request. Past that a row runs to completion, and the queue is the
-  strict FIFO that already cannot starve.
+- **It terminates.** `MAX_PREEMPTIONS = 4` (`preempt.rs:56`) per
+  request. Past that a row is admitted with its whole answer, so it
+  runs to completion without faulting, and the queue is the strict
+  FIFO that already cannot starve. A row that grows can always evict
+  itself, so a fault never waits on a row that cannot be evicted.
 - **Refused for sliding-window paged rows.** Their KV depends on when
   each slide ran and on anchor state held by the lease, and a
   recompute from tokens reproduces neither. They are not evicted; the
@@ -101,6 +110,11 @@ deltas concatenate to the unpreempted text while a stop string is
 withholding; two rows that cannot both fit both finish, under either
 cap, with at most `MAX_PREEMPTIONS` evictions each; and the paged path
 with a prefix tree gives the reference tokens.
+`serving/batch/tests/growth.rs` holds lazy growth to the same: two
+requests on a budget or a paged store that holds both prompts and not
+both answers, with the wait bound out of reach so every eviction is a
+block fault, run together, give the reference tokens and streamed
+text, and give every block and page back.
 
 Those tests prefill one token per chunk, so a recompute there runs the
 same per-token path the evicted row's KV was written by. A server
@@ -119,7 +133,7 @@ prefix as long as the previous prompt attended over that prompt's keys.
 The arena now records which cache it mirrors (`KvCache::identity`).
 
 **Not measured.** No serving figure above was taken with preemption
-on, and none is quoted for it. Each eviction costs a re-prefill, so
+on (and so with lazy growth), and none is quoted for it. Each eviction costs a re-prefill, so
 whether it should be on by default is a measurement question this
 audit does not answer. `frink_scheduler_preempted_total` on `/metrics`
 counts evictions.
@@ -146,7 +160,7 @@ step, spent by prompt tokens and generated tokens alike, with no phase
 distinction. `serving/batch/step_budget.rs` is that at this worker's
 shape: the decode width is known before the prefill chunk runs, so the
 chunk takes what is left of `max_batch_tokens`
-(`step_budget.rs:57`, `FRINK_CB_MAX_BATCH_TOKENS`) rather than a fixed
+(`step_budget.rs:58`, `FRINK_CB_MAX_BATCH_TOKENS`) rather than a fixed
 number.
 
 Two properties, both tested rather than argued:
@@ -157,7 +171,7 @@ Two properties, both tested rather than argued:
 - **It cannot deadlock.** A budget alone does: once enough rows are
   decoding the remainder is zero, no prompt advances, and the rows that
   would free the budget wait on a prompt that never runs.
-  `MIN_PREFILL_CHUNK` (`step_budget.rs:65`) is the floor, driven to
+  `MIN_PREFILL_CHUNK` (`step_budget.rs:66`) is the floor, driven to
   completion by `a_saturated_batch_still_advances_its_prompts` rather
   than read off the constant.
 
@@ -188,7 +202,7 @@ are returned when it ends.
   sliding-window model (`ForkRefused::SlidingWindow`), because two
   sequences recycling out of one page set is a use-after-free that
   reads as another position's tokens.
-- Chunked prefill: `serving/batch/prefill.rs:178`, with a test pinning
+- Chunked prefill: `serving/batch/prefill.rs:181`, with a test pinning
   that chunking does not change the logits.
 - Quantized KV wires: `f16`, `q8_0`, `fp8`, `q4`, the last with a
   Hadamard rotation on K.
@@ -208,10 +222,12 @@ matched unlocked leaf and cascading into a newly childless parent.
 - Namespaces: `salted.rs` is one tree per caller salt over one page
   pool, with round-robin eviction across namespaces. Two callers with
   byte-identical prompts share nothing.
-- Reclamation is wired on both decode paths: `generate.rs:887` calls
-  `evict` from `acquire_paged_caches`, which the private loop and the
-  batched worker both go through, and the caller retries immediately
-  rather than charging reclamation against its deadline.
+- Reclamation is wired on both decode paths: `generate.rs:984`
+  (`reclaim_from_tree`) calls `evict` for `acquire_paged_caches`,
+  which the private loop and the batched worker both go through, and
+  for a lease growing mid-answer (`PagedLease::grow_to`, #690); the
+  caller retries immediately rather than charging reclamation against
+  its deadline.
 
 **Measured**, same conditions: a 757-token shared system prompt is
 reused 736 of 757 tokens deep (97.2%), 938 ms cold against 410 ms

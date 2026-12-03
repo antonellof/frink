@@ -253,8 +253,14 @@ pub(super) struct Slot {
     /// removal path is exactly how to get wrong.
     pub(super) error: Option<DecodeError>,
     pub(super) abort: AbortId,
-    /// KV blocks this row reserved at admission, returned when it ends.
+    /// KV blocks this row holds now, returned when it ends: its whole
+    /// answer from admission, or, for a row that grows (#690), what its
+    /// KV has needed so far (`super::growth`).
     pub(super) blocks: usize,
+    /// KV blocks this request's whole answer needs ([`Job::blocks`]),
+    /// carried so a preempted row goes back to the queue priced as it
+    /// was submitted.
+    pub(super) lifetime_blocks: usize,
     /// What drafts this row's speculative blocks; `None` when it does
     /// not draft (`super::speculate::RowDrafter::for_row`).
     pub(super) drafter: Option<super::speculate::RowDrafter>,
@@ -315,7 +321,10 @@ impl Slot {
             finish,
             error,
             abort,
-            blocks,
+            // What the row holds: given back by whoever ends or evicts
+            // it, before the split, so it is not carried.
+            blocks: _,
+            lifetime_blocks,
             // Rebuilt at re-admission: a draft model's KV belongs to the
             // KV this split throws away.
             drafter: _,
@@ -330,7 +339,7 @@ impl Slot {
                 stop_tokens,
                 reply,
                 abort,
-                blocks,
+                blocks: lifetime_blocks,
                 skips: 0,
                 waited: 0,
                 answer: Some(Box::new(answer)),

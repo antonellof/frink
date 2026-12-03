@@ -62,7 +62,9 @@
 //! `blocks_needed <= blocks_free`, where a block is a fixed run of
 //! `FRINK_CB_KV_BLOCK_SIZE` token positions and a request needs
 //! `ceil((prompt + max_tokens) / block_size)` of them, reserved for its
-//! whole lifetime at admission and released when it finishes.
+//! whole lifetime at admission and released when it finishes. With
+//! preemption on, a request reserves what its prefill writes instead
+//! and takes the rest as it decodes ([`growth`]).
 //!
 //! Integer blocks rather than a byte watermark, and this is the one
 //! place the source study is deliberately *not* copied: oMLX charges
@@ -102,11 +104,13 @@
 //!
 //! **Preemption** (opt-in, `FRINK_CB_PREEMPT_AFTER_TICKS`). A job that
 //! has waited that many admission passes may evict the most recently
-//! admitted decoding rows to make room for itself. An evicted row keeps
-//! everything it produced ([`answer`]), goes back to the front of the
-//! queue, and is prefilled again from its prompt plus its generated
-//! tokens when it is re-admitted. See [`preempt`] for why the trigger
-//! is a wait bound rather than a block fault, and why it terminates.
+//! admitted decoding rows to make room for itself, and a row that
+//! cannot get the KV block its next token needs evicts them to get it
+//! ([`growth`]). An evicted row keeps everything it produced
+//! ([`answer`]), goes back to the front of the queue, and is prefilled
+//! again from its prompt plus its generated tokens when it is
+//! re-admitted. See [`preempt`] for the two triggers and why it
+//! terminates.
 //!
 //! `FRINK_CB_KV_BLOCKS` unset means no block budget at all, which is
 //! today's behaviour: `max_seqs` alone. The two caps compose -- a job
@@ -157,6 +161,7 @@ pub(super) mod cache_aware;
 mod clock;
 mod config;
 mod counters;
+mod growth;
 mod preempt;
 mod prefill;
 mod queue;
