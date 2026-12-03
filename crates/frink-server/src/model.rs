@@ -207,6 +207,23 @@ impl ServerTokenizer {
         }
     }
 
+    /// The text `ids` spell with every special token written out, as
+    /// llama.cpp's `common_detokenize(ctx, tokens, true)` gives it: what
+    /// llama-server echoes as `/completion`'s `prompt`. Unlike
+    /// [`Self::decode`] it follows upstream's leading-space and
+    /// `clean_spaces` rules (`frink_models::tokenizer`'s `detokenize`).
+    pub fn render(&self, ids: &[usize]) -> String {
+        let ids32: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
+        match self {
+            ServerTokenizer::Bpe(t) => t.render(&ids32),
+            ServerTokenizer::Spm(t) => t.render(&ids32),
+            ServerTokenizer::Unigram(t) => t.render(&ids32),
+            ServerTokenizer::Plamo2(t) => t.render(&ids32),
+            // No llama.cpp counterpart, and no special entries.
+            ServerTokenizer::Byte => ByteTokenizer::decode(&ids32),
+        }
+    }
+
     /// The raw bytes, before any UTF-8 decision is made about them.
     /// See `crate::utf8_stream` for why a per-token caller needs them.
     pub fn decode_bytes(&self, ids: &[usize]) -> Vec<u8> {

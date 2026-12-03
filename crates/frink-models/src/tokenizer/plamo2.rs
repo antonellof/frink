@@ -56,6 +56,9 @@ pub struct GgufPlamo2Tokenizer {
     /// `[piece_length, token_id (or -1), score, piece_id]` rows.
     table: Vec<[i32; 4]>,
     special_tokens: SpecialTokenTable,
+    /// What [`Self::render`] does beyond the pieces: see
+    /// [`super::detokenize`].
+    rendering: super::detokenize::Rendering,
 }
 
 impl GgufPlamo2Tokenizer {
@@ -192,6 +195,10 @@ impl GgufPlamo2Tokenizer {
             to_suffix_id,
             table,
             special_tokens,
+            // PLaMo sets neither flag in the loader's chain, and
+            // `remove_first_space` is for BPE and SPM only; the keys
+            // still apply (`llama-vocab.cpp:2811-2813`).
+            rendering: super::detokenize::Rendering::from_gguf(file, false, false, false),
         })
     }
 
@@ -297,6 +304,15 @@ impl GgufPlamo2Tokenizer {
             out.extend_from_slice(text.as_bytes());
         }
         out
+    }
+
+    /// llama.cpp's `llama_detokenize(remove_special = false,
+    /// unparse_special = true)`; see
+    /// [`super::GgufBpeTokenizer::render`]. PLaMo's piece for a special
+    /// is its text already (`llama-vocab.cpp:4185-4202`).
+    pub fn render(&self, ids: &[u32]) -> String {
+        self.rendering
+            .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
     }
 }
 
