@@ -529,6 +529,65 @@ fn model_layer_count(path: &str) -> Option<usize> {
         .map(|n| n as usize)
 }
 
+/// What `-ngl` and `-dev` asked for, as given on the command line.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OffloadAsk {
+    pub(crate) layers: Option<GpuLayers>,
+    pub(crate) device: Option<OffloadDevice>,
+}
+
+/// Set once by [`record_offload_ask`], from `run_server` alone: unset
+/// (nothing asked) in a process that never parsed a command line, so a
+/// test that applies `-ngl 99` cannot change what another test loads.
+static OFFLOAD_ASK: std::sync::OnceLock<OffloadAsk> = std::sync::OnceLock::new();
+
+/// Keeps what `-ngl` and `-dev` asked for, for the model loader, which
+/// refuses an engine with no device path when a device was asked for:
+/// at startup and on every `/admin/models/load` swap.
+pub(crate) fn record_offload_ask(args: &ServerArgs) {
+    let _ = OFFLOAD_ASK.set(OffloadAsk {
+        layers: args.n_gpu_layers,
+        device: args.device,
+    });
+}
+
+/// The offload this process was started with, for the model loader.
+pub(crate) fn offload_ask() -> OffloadAsk {
+    OFFLOAD_ASK.get().copied().unwrap_or_default()
+}
+
+/// Refuses `-ngl`/`-dev` asking for a device when `arch` runs on an
+/// engine with no device path, as `frink run` does: the Inkling 2
+/// engine is CPU only for now (#693), and serving every layer on the
+/// host after the operator asked for a GPU would be a flag accepted
+/// and not honoured (ADR 0005). Without an explicit ask (no `-ngl`, or
+/// `-ngl 0`) the engine runs on the host and nothing is refused.
+pub(crate) fn refuse_offload_on_a_host_engine(arch: &str, ask: OffloadAsk) -> anyhow::Result<()> {
+    if !frink_models::INKLING2_ARCHES.contains(&arch) {
+        return Ok(());
+    }
+    let OffloadAsk { layers, device } = ask;
+    let explicit_layers = matches!(layers, Some(GpuLayers::All))
+        || matches!(layers, Some(GpuLayers::Count(n)) if n > 0);
+    let gpu_device = matches!(
+        device,
+        Some(
+            OffloadDevice::Metal
+                | OffloadDevice::Cuda
+                | OffloadDevice::Rocm
+                | OffloadDevice::Vulkan
+        )
+    ) && layers.is_none_or(GpuLayers::offload_enabled);
+    if explicit_layers || gpu_device {
+        anyhow::bail!(
+            "--n-gpu-layers / --device: the {arch} engine runs on the CPU only for now (no \
+             Metal, CUDA or Vulkan path yet, #693); refusing rather than serving every layer \
+             on the host. Pass -ngl 0"
+        );
+    }
+    Ok(())
+}
+
 fn cli_bind_addr(args: &ServerArgs, env_addr: Option<&str>) -> Option<String> {
     if args.host.is_none() && args.port.is_none() {
         return None;

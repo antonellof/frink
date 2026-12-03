@@ -15,7 +15,32 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`frink serve` loads Inkling 2** (`inkling2`, `inkling2_loop`, #693).
+  The server used to refuse the GGUF ("cannot use the generic Decoder");
+  it now runs it on the Inkling 2 engine, on the CPU, through
+  `/v1/models`, `/v1/completions` and `/v1/chat/completions`, streamed
+  and whole, with thinking split into `reasoning_content` and the
+  `reasoning_effort` gears the template defines. `-ngl` other than 0,
+  `-dev` naming a GPU and `FRINK_GPU_VRAM_BUDGET_BYTES` are refused on it
+  by name, as `frink run` refuses them. The four dedicated GGUF engines
+  now share one server-side struct and one loader body.
+
+### Changed
+
+- **`FRINK_KV_POOL_BLOCKS` and `FRINK_PREFIX_CACHE_ENTRIES` on a
+  dedicated engine are refused at startup.** Kimi, MLA and GLM-5.2 used
+  to log a warning and serve without them, and Gemma-4 said nothing;
+  none of those engines consults either (ADR 0005).
+
 ### Fixed
+
+- **Inkling replies no longer end after the thinking block.** The
+  end-of-turn probe took `<|end_message|>`, which closes every Inkling
+  block, as the turn's stop string, so a chat reply stopped before its
+  answer was generated. llama.cpp adds no stop string for the family;
+  neither does frink now.
 
 - **Apertus 1.5's chat template renders as llama.cpp's handler does**
   (#698). llama.cpp `ee467158` gives the template a dedicated handler

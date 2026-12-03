@@ -483,3 +483,38 @@ fn the_slots_switch_and_spm_infill_parse_like_llama_server() {
     assert!(server_args(&["--spm-infill"]).spm_infill);
     assert!(!server_args(&[]).spm_infill);
 }
+
+/// The Inkling 2 engine has no device path (#693): an explicit offload
+/// is refused, as `frink run` refuses it, and no ask or `-ngl 0` runs it
+/// on the host. Every other architecture is untouched by this check.
+///
+/// Sabotage: make `refuse_offload_on_a_host_engine` return `Ok(())`
+/// first, and the `-ngl 99` case goes red.
+#[test]
+fn an_offload_is_refused_on_the_host_only_inkling_engine() {
+    let ask = |layers, device| OffloadAsk { layers, device };
+    for arch in ["inkling2", "inkling2_loop"] {
+        for refused in [
+            ask(Some(GpuLayers::Count(99)), None),
+            ask(Some(GpuLayers::All), None),
+            ask(None, Some(OffloadDevice::Metal)),
+            ask(Some(GpuLayers::Auto), Some(OffloadDevice::Cuda)),
+        ] {
+            let err = refuse_offload_on_a_host_engine(arch, refused)
+                .expect_err(&format!("{arch} {refused:?} must be refused"));
+            assert!(err.to_string().contains("-ngl 0"), "{err}");
+        }
+        for served in [
+            ask(None, None),
+            ask(Some(GpuLayers::Count(0)), None),
+            ask(Some(GpuLayers::Auto), None),
+            ask(Some(GpuLayers::Count(0)), Some(OffloadDevice::Metal)),
+            ask(None, Some(OffloadDevice::Cpu)),
+        ] {
+            refuse_offload_on_a_host_engine(arch, served)
+                .unwrap_or_else(|e| panic!("{arch} {served:?} runs on the host: {e}"));
+        }
+    }
+    refuse_offload_on_a_host_engine("llama", ask(Some(GpuLayers::Count(99)), None))
+        .expect("other architectures are not this check's business");
+}

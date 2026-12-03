@@ -52,6 +52,8 @@ mod conversations;
 mod decode_task;
 mod draft_tally;
 mod embeddings;
+#[cfg(test)]
+mod engine_serve_tests;
 mod generate;
 mod grammar_request;
 mod health;
@@ -130,7 +132,7 @@ use frink_core::cache::KvBlockPool;
 use frink_models::kimi_tokenizer::KimiTokenizer;
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::{SpecialTokens, StopTokens};
-use frink_models::{Decoder, Gemma4Engine, KimiEngine, MlaEngine, PrefixCache};
+use frink_models::{Decoder, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, PrefixCache};
 #[cfg(test)]
 use generate::FinishReason;
 use generate::GenerationParams;
@@ -152,9 +154,10 @@ use sampling_knobs::SamplingKnobs;
 pub(crate) enum Model {
     Gguf(GgufModel),
     Kimi(KimiModel),
-    Mla(MlaModel),
-    Gemma4(Gemma4Model),
-    Glm52(Glm52Model),
+    Mla(EngineModel<MlaEngine>),
+    Gemma4(EngineModel<Gemma4Engine>),
+    Glm52(EngineModel<frink_models::Glm52Engine>),
+    Inkling2(EngineModel<Inkling2Engine>),
 }
 
 pub(crate) struct GgufModel {
@@ -177,62 +180,80 @@ pub(crate) struct KimiModel {
     chat_template: chat_template::PromptTemplate,
 }
 
-pub(crate) struct MlaModel {
-    engine: MlaEngine,
-    tokenizer: ServerTokenizer,
-    stop_tokens: StopTokens,
+/// A GGUF on one of the dedicated engines (MLA, Gemma-4, GLM-5.2,
+/// Inkling 2). The loaded shape is served as it is: one struct for every
+/// such engine, so what a route reads from one cannot differ from what
+/// it reads from another.
+pub(crate) type EngineModel<E> = model::EngineLoaded<E>;
+
+/// Everything a route reads from a dedicated engine's model except the
+/// engine itself, borrowed. [`Model::view`] produces it, so each
+/// accessor below has three arms whatever the number of engines, and a
+/// new engine is one arm in `view` and one in `run_generation_emit`.
+pub(crate) struct EngineView<'a> {
+    tokenizer: &'a ServerTokenizer,
     bos_id: Option<usize>,
-    name: String,
-    chat_template: chat_template::PromptTemplate,
+    name: &'a str,
+    chat_template: &'a chat_template::PromptTemplate,
+    vocab_size: usize,
 }
 
-pub(crate) struct Gemma4Model {
-    engine: Gemma4Engine,
-    tokenizer: ServerTokenizer,
-    stop_tokens: StopTokens,
-    bos_id: Option<usize>,
-    name: String,
-    chat_template: chat_template::PromptTemplate,
+impl<E: frink_models::Engine> model::EngineLoaded<E> {
+    fn view(&self) -> EngineView<'_> {
+        EngineView {
+            tokenizer: &self.tokenizer,
+            bos_id: self.bos_id,
+            name: self.name.as_str(),
+            chat_template: &self.chat_template,
+            vocab_size: frink_models::Engine::vocab_size(&self.engine),
+        }
+    }
 }
 
-pub(crate) struct Glm52Model {
-    engine: frink_models::Glm52Engine,
-    tokenizer: ServerTokenizer,
-    stop_tokens: StopTokens,
-    bos_id: Option<usize>,
-    name: String,
-    chat_template: chat_template::PromptTemplate,
+/// [`Model`] by what its routes read: the generic decoder, Kimi (its
+/// own tokenizer and a checkpoint directory), or a dedicated GGUF engine.
+enum ModelView<'a> {
+    Gguf(&'a GgufModel),
+    Kimi(&'a KimiModel),
+    Engine(EngineView<'a>),
 }
 
 impl Model {
-    pub(crate) fn chat_template(&self) -> chat_template::PromptTemplate {
+    fn view(&self) -> ModelView<'_> {
         match self {
-            Model::Gguf(m) => m.chat_template.clone(),
-            Model::Kimi(m) => m.chat_template.clone(),
-            Model::Mla(m) => m.chat_template.clone(),
-            Model::Gemma4(m) => m.chat_template.clone(),
-            Model::Glm52(m) => m.chat_template.clone(),
+            Model::Gguf(m) => ModelView::Gguf(m),
+            Model::Kimi(m) => ModelView::Kimi(m),
+            Model::Mla(m) => ModelView::Engine(m.view()),
+            Model::Gemma4(m) => ModelView::Engine(m.view()),
+            Model::Glm52(m) => ModelView::Engine(m.view()),
+            Model::Inkling2(m) => ModelView::Engine(m.view()),
         }
     }
 
-    /// Kimi K3 / MLA / GLM-5.2 have no synthetic-weight demo path through this
-    /// server (unlike GGUF, which falls back to one when
-    /// `FRINK_MODEL_PATH` is unset) -- a loaded `Model::Kimi` /
-    /// `Model::Mla` / `Model::Glm52` is always a real checkpoint.
+    pub(crate) fn chat_template(&self) -> chat_template::PromptTemplate {
+        match self.view() {
+            ModelView::Gguf(m) => m.chat_template.clone(),
+            ModelView::Kimi(m) => m.chat_template.clone(),
+            ModelView::Engine(m) => m.chat_template.clone(),
+        }
+    }
+
+    /// Kimi K3 and the dedicated GGUF engines have no synthetic-weight
+    /// demo path through this server (unlike GGUF, which falls back to
+    /// one when `FRINK_MODEL_PATH` is unset) -- a loaded one is always a
+    /// real checkpoint.
     fn is_synthetic(&self) -> bool {
-        match self {
-            Model::Gguf(m) => m.is_synthetic,
-            Model::Kimi(_) | Model::Mla(_) | Model::Gemma4(_) | Model::Glm52(_) => false,
+        match self.view() {
+            ModelView::Gguf(m) => m.is_synthetic,
+            ModelView::Kimi(_) | ModelView::Engine(_) => false,
         }
     }
 
     fn tokenizer_kind(&self) -> &'static str {
-        match self {
-            Model::Gguf(m) => m.tokenizer.kind(),
-            Model::Kimi(_) => "kimi-tiktoken-bpe",
-            Model::Mla(m) => m.tokenizer.kind(),
-            Model::Gemma4(m) => m.tokenizer.kind(),
-            Model::Glm52(m) => m.tokenizer.kind(),
+        match self.view() {
+            ModelView::Gguf(m) => m.tokenizer.kind(),
+            ModelView::Kimi(_) => "kimi-tiktoken-bpe",
+            ModelView::Engine(m) => m.tokenizer.kind(),
         }
     }
 
@@ -240,20 +261,18 @@ impl Model {
     /// streams routed experts (`FRINK_EXPERT_CACHE_BYTES`); `None`
     /// for fully resident models.
     fn expert_store_stats(&self) -> Option<frink_core::expert_store::ExpertStoreStats> {
-        match self {
-            Model::Gguf(m) => m.decoder.expert_store_stats(),
-            Model::Kimi(m) => m.engine.weights.expert_store_stats(),
-            Model::Mla(_) | Model::Gemma4(_) | Model::Glm52(_) => None,
+        match self.view() {
+            ModelView::Gguf(m) => m.decoder.expert_store_stats(),
+            ModelView::Kimi(m) => m.engine.weights.expert_store_stats(),
+            ModelView::Engine(_) => None,
         }
     }
 
     pub(crate) fn name(&self) -> &str {
-        match self {
-            Model::Gguf(m) => m.decoder.config.name,
-            Model::Kimi(_) => "kimi-k3",
-            Model::Mla(m) => m.name.as_str(),
-            Model::Gemma4(m) => m.name.as_str(),
-            Model::Glm52(m) => m.name.as_str(),
+        match self.view() {
+            ModelView::Gguf(m) => m.decoder.config.name,
+            ModelView::Kimi(_) => "kimi-k3",
+            ModelView::Engine(m) => m.name,
         }
     }
 
@@ -284,17 +303,15 @@ impl Model {
     /// * a tool-call opener that anchors the paged KV window: `Parse`,
     ///   because the opener is a special token where the family has one.
     pub(crate) fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<usize> {
-        match self {
-            Model::Gguf(m) => m.tokenizer.encode(text, specials),
-            Model::Kimi(m) => m
+        match self.view() {
+            ModelView::Gguf(m) => m.tokenizer.encode(text, specials),
+            ModelView::Kimi(m) => m
                 .tokenizer
                 .encode(text, specials)
                 .into_iter()
                 .map(|id| id as usize)
                 .collect(),
-            Model::Mla(m) => m.tokenizer.encode(text, specials),
-            Model::Gemma4(m) => m.tokenizer.encode(text, specials),
-            Model::Glm52(m) => m.tokenizer.encode(text, specials),
+            ModelView::Engine(m) => m.tokenizer.encode(text, specials),
         }
     }
 
@@ -307,37 +324,33 @@ impl Model {
     /// server -- `run_generation` passes `None` for it -- and this
     /// agrees with that rather than inventing one.
     pub(crate) fn bos_id(&self) -> Option<usize> {
-        match self {
-            Model::Gguf(m) => m.bos_id,
-            Model::Kimi(_) => None,
-            Model::Mla(m) => m.bos_id,
-            Model::Gemma4(m) => m.bos_id,
-            Model::Glm52(m) => m.bos_id,
+        match self.view() {
+            ModelView::Gguf(m) => m.bos_id,
+            ModelView::Kimi(_) => None,
+            ModelView::Engine(m) => m.bos_id,
         }
     }
 
     pub(crate) fn decode(&self, ids: &[usize]) -> String {
-        match self {
-            Model::Gguf(m) => m.tokenizer.decode(ids),
-            Model::Kimi(m) => {
+        match self.view() {
+            ModelView::Gguf(m) => m.tokenizer.decode(ids),
+            ModelView::Kimi(m) => {
                 let ids32: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
                 m.tokenizer.decode(&ids32)
             }
-            Model::Mla(m) => m.tokenizer.decode(ids),
-            Model::Gemma4(m) => m.tokenizer.decode(ids),
-            Model::Glm52(m) => m.tokenizer.decode(ids),
+            ModelView::Engine(m) => m.tokenizer.decode(ids),
         }
     }
 
     /// Final-normed last-layer hidden states for GGUF Decoder only.
     /// Returns `None` for engines without a hidden-state hook (e.g. Kimi/MLA/GLM).
     pub(crate) fn embed_tokens(&self, tokens: &[usize]) -> Option<Vec<Vec<f32>>> {
-        match self {
-            Model::Gguf(m) => {
+        match self.view() {
+            ModelView::Gguf(m) => {
                 let mut caches: Vec<_> = m.decoder.config.new_kv_caches();
                 Some(m.decoder.forward_hidden_batch(tokens, 0, &mut caches))
             }
-            Model::Kimi(_) | Model::Mla(_) | Model::Gemma4(_) | Model::Glm52(_) => None,
+            ModelView::Kimi(_) | ModelView::Engine(_) => None,
         }
     }
 
@@ -345,31 +358,29 @@ impl Model {
     /// ([`model::GgufFacts`]): its FIM tokens and file type. `None` for
     /// the dedicated engines, whose loaders do not read them.
     pub(crate) fn gguf_facts(&self) -> Option<&model::GgufFacts> {
-        match self {
-            Model::Gguf(m) => Some(&m.facts),
-            Model::Kimi(_) | Model::Mla(_) | Model::Gemma4(_) | Model::Glm52(_) => None,
+        match self.view() {
+            ModelView::Gguf(m) => Some(&m.facts),
+            ModelView::Kimi(_) | ModelView::Engine(_) => None,
         }
     }
 
     /// The generic GGUF decoder, when that is what is loaded.
     ///
-    /// `None` for the dedicated engines (Kimi, MLA, Gemma-4, GLM-5.2):
-    /// they hold their own KV in their own shape, and
+    /// `None` for the dedicated engines (Kimi, MLA, Gemma-4, GLM-5.2,
+    /// Inkling 2): they hold their own KV in their own shape, and
     /// [`crate::slots`]'s file format describes the generic one.
     pub(crate) fn gguf_decoder(&self) -> Option<&Arc<Decoder>> {
-        match self {
-            Model::Gguf(m) => Some(&m.decoder),
-            Model::Kimi(_) | Model::Mla(_) | Model::Gemma4(_) | Model::Glm52(_) => None,
+        match self.view() {
+            ModelView::Gguf(m) => Some(&m.decoder),
+            ModelView::Kimi(_) | ModelView::Engine(_) => None,
         }
     }
 
     pub(crate) fn vocab_size(&self) -> Option<usize> {
-        match self {
-            Model::Gguf(m) => Some(m.decoder.config.vocab_size),
-            Model::Kimi(m) => Some(m.tokenizer.vocab_size()),
-            Model::Mla(m) => Some(frink_models::Engine::vocab_size(&m.engine)),
-            Model::Gemma4(m) => Some(frink_models::Engine::vocab_size(&m.engine)),
-            Model::Glm52(m) => Some(frink_models::Engine::vocab_size(&m.engine)),
+        match self.view() {
+            ModelView::Gguf(m) => Some(m.decoder.config.vocab_size),
+            ModelView::Kimi(m) => Some(m.tokenizer.vocab_size()),
+            ModelView::Engine(m) => Some(m.vocab_size),
         }
     }
 
@@ -380,12 +391,10 @@ impl Model {
     /// only mean something against a real tokenizer; see
     /// [`frink_models::dry::DryVocabMissing`].
     fn has_real_vocabulary(&self) -> bool {
-        match self {
-            Model::Gguf(m) => !matches!(*m.tokenizer, model::ServerTokenizer::Byte),
-            Model::Kimi(_) => true,
-            Model::Mla(m) => !matches!(m.tokenizer, model::ServerTokenizer::Byte),
-            Model::Gemma4(m) => !matches!(m.tokenizer, model::ServerTokenizer::Byte),
-            Model::Glm52(m) => !matches!(m.tokenizer, model::ServerTokenizer::Byte),
+        match self.view() {
+            ModelView::Gguf(m) => !matches!(*m.tokenizer, model::ServerTokenizer::Byte),
+            ModelView::Kimi(_) => true,
+            ModelView::Engine(m) => !matches!(m.tokenizer, model::ServerTokenizer::Byte),
         }
     }
 }
@@ -2416,6 +2425,27 @@ fn run_generation_emit(
     let used_batcher = matches!((model, continuous_batcher), (Model::Gguf(_), Some(_)));
     let _metal_private_guard =
         acquire_metal_private_decode_gate(metal_private_decode_gate, used_batcher);
+    // Every engine that is not the generic decoder decodes through
+    // `generate_engine`, one choice streamed as it comes; one body for
+    // all of them, so an engine cannot be wired to stream differently.
+    macro_rules! on_engine {
+        ($m:expr, $bos:expr) => {
+            generate::generate_engine(
+                &$m.engine,
+                &$m.tokenizer,
+                &$m.stop_tokens,
+                $bos,
+                prompt,
+                params,
+                |chunk| {
+                    chunks[0].push(chunk.to_string());
+                    if !synthetic {
+                        emit(0, chunk);
+                    }
+                },
+            )?
+        };
+    }
     let (finishes, prompt_rows, prompt_ids, truncated_prompt, usage) = match model {
         Model::Gguf(m) => {
             if let Some(batcher) = continuous_batcher {
@@ -2492,62 +2522,11 @@ fn run_generation_emit(
                 )?
             }
         }
-        Model::Kimi(m) => generate::generate_engine(
-            &m.engine,
-            &m.tokenizer,
-            &m.stop_tokens,
-            None,
-            prompt,
-            params,
-            |chunk| {
-                chunks[0].push(chunk.to_string());
-                if !synthetic {
-                    emit(0, chunk);
-                }
-            },
-        )?,
-        Model::Mla(m) => generate::generate_engine(
-            &m.engine,
-            &m.tokenizer,
-            &m.stop_tokens,
-            m.bos_id,
-            prompt,
-            params,
-            |chunk| {
-                chunks[0].push(chunk.to_string());
-                if !synthetic {
-                    emit(0, chunk);
-                }
-            },
-        )?,
-        Model::Gemma4(m) => generate::generate_engine(
-            &m.engine,
-            &m.tokenizer,
-            &m.stop_tokens,
-            m.bos_id,
-            prompt,
-            params,
-            |chunk| {
-                chunks[0].push(chunk.to_string());
-                if !synthetic {
-                    emit(0, chunk);
-                }
-            },
-        )?,
-        Model::Glm52(m) => generate::generate_engine(
-            &m.engine,
-            &m.tokenizer,
-            &m.stop_tokens,
-            m.bos_id,
-            prompt,
-            params,
-            |chunk| {
-                chunks[0].push(chunk.to_string());
-                if !synthetic {
-                    emit(0, chunk);
-                }
-            },
-        )?,
+        Model::Kimi(m) => on_engine!(m, None),
+        Model::Mla(m) => on_engine!(m, m.bos_id),
+        Model::Gemma4(m) => on_engine!(m, m.bos_id),
+        Model::Glm52(m) => on_engine!(m, m.bos_id),
+        Model::Inkling2(m) => on_engine!(m, m.bos_id),
     };
 
     let mut full = chunks[0].concat();
@@ -3942,42 +3921,17 @@ pub(crate) fn activate_loaded_model(
             None,
             None,
         ),
-        model::LoadedModel::Mla(m) => (
-            Loaded::Generative(Arc::new(Model::Mla(MlaModel {
-                engine: m.engine,
-                tokenizer: m.tokenizer,
-                stop_tokens: m.stop_tokens,
-                bos_id: m.bos_id,
-                name: m.name,
-                chat_template: m.chat_template,
-            }))),
-            None,
-            None,
-        ),
-        model::LoadedModel::Gemma4(m) => (
-            Loaded::Generative(Arc::new(Model::Gemma4(Gemma4Model {
-                engine: m.engine,
-                tokenizer: m.tokenizer,
-                stop_tokens: m.stop_tokens,
-                bos_id: m.bos_id,
-                name: m.name,
-                chat_template: m.chat_template,
-            }))),
-            None,
-            None,
-        ),
-        model::LoadedModel::Glm52(g) => (
-            Loaded::Generative(Arc::new(Model::Glm52(Glm52Model {
-                engine: g.engine,
-                tokenizer: g.tokenizer,
-                stop_tokens: g.stop_tokens,
-                bos_id: g.bos_id,
-                name: g.name,
-                chat_template: g.chat_template,
-            }))),
-            None,
-            None,
-        ),
+        // The dedicated engines serve one request at a time, each from a
+        // fresh state: no batcher to share decode steps with, and no
+        // ceiling, because their KV is not the `Decoder`'s shape.
+        model::LoadedModel::Mla(m) => (Loaded::Generative(Arc::new(Model::Mla(m))), None, None),
+        model::LoadedModel::Gemma4(m) => {
+            (Loaded::Generative(Arc::new(Model::Gemma4(m))), None, None)
+        }
+        model::LoadedModel::Glm52(m) => (Loaded::Generative(Arc::new(Model::Glm52(m))), None, None),
+        model::LoadedModel::Inkling2(m) => {
+            (Loaded::Generative(Arc::new(Model::Inkling2(m))), None, None)
+        }
         // No batcher and no ceiling, and neither is an omission: an
         // encoder has no decode step to share between requests and no
         // KV cache to price a context against. Handing it either would
@@ -4039,6 +3993,43 @@ fn continuous_batching_compatible(
 /// or `FRINK_CONTINUOUS_BATCHING=1`), cannot serve this configuration.
 /// `None` when it was not asked for or can serve it; the same rule as
 /// [`continuous_batching_compatible`], stated as the refusal text.
+/// The dedicated engine a loaded model runs on, by name, or `None` for
+/// the generic decoder and an encoder.
+fn dedicated_engine_name(loaded: &model::LoadedModel) -> Option<&'static str> {
+    match loaded {
+        model::LoadedModel::Gguf(_) | model::LoadedModel::Encoder(_) => None,
+        model::LoadedModel::Kimi(_) => Some("Kimi K3"),
+        model::LoadedModel::Mla(_) => Some("MLA"),
+        model::LoadedModel::Gemma4(_) => Some("Gemma-4"),
+        model::LoadedModel::Glm52(_) => Some("GLM-5.2"),
+        model::LoadedModel::Inkling2(_) => Some("Inkling 2"),
+    }
+}
+
+/// `FRINK_KV_POOL_BLOCKS` and `FRINK_PREFIX_CACHE_ENTRIES` on a model a
+/// dedicated engine serves: refused, because neither is consulted there
+/// (each request builds the engine's own state from nothing, in a shape
+/// that is not the `Decoder`'s KV). ADR 0005: a setting accepted but not
+/// honoured is an error.
+fn dedicated_engine_kv_refusal(
+    loaded: &model::LoadedModel,
+    kv_pool: bool,
+    prefix_cache: bool,
+) -> Option<String> {
+    let engine = dedicated_engine_name(loaded)?;
+    let setting = match (kv_pool, prefix_cache) {
+        (false, false) => return None,
+        (true, false) => "FRINK_KV_POOL_BLOCKS",
+        (false, true) => "FRINK_PREFIX_CACHE_ENTRIES",
+        (true, true) => "FRINK_KV_POOL_BLOCKS and FRINK_PREFIX_CACHE_ENTRIES",
+    };
+    Some(format!(
+        "{setting}: these shape the generic decoder's KV cache, and the loaded model runs \
+         on the {engine} engine, which builds its own state for every request and consults \
+         neither. Unset {setting}."
+    ))
+}
+
 fn continuous_batching_refusal(
     asked: bool,
     gguf_decoder: bool,
@@ -4053,7 +4044,7 @@ fn continuous_batching_refusal(
         return Some(
             "continuous batching (--cont-batching / --parallel / FRINK_CONTINUOUS_BATCHING) \
              serves the generic GGUF decoder only; the loaded model runs on a dedicated \
-             engine (Kimi, MLA or GLM-5.2). Drop the flag."
+             engine (Kimi, MLA, Gemma-4, GLM-5.2 or Inkling 2). Drop the flag."
                 .to_string(),
         );
     }
@@ -4355,6 +4346,7 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     apply_cli_overrides(&args)?;
+    cli::record_offload_ask(&args);
 
     // Before the model is loaded and before the port is bound: refuse
     // to be the second process holding weights on this host. Held for
@@ -4483,6 +4475,11 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
             g.name,
             g.tokenizer.kind()
         ),
+        model::LoadedModel::Inkling2(m) => tracing::info!(
+            "loaded Inkling 2 GGUF '{}' on the CPU (tokenizer={})",
+            m.name,
+            m.tokenizer.kind()
+        ),
         // `model::load_encoder_checkpoint` has already logged the
         // dimensions, the pooling rule and which endpoint serves it.
         model::LoadedModel::Encoder(_) => {}
@@ -4541,6 +4538,14 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
                      GPU expert placement not wired yet; ignoring"
                 );
             }
+            // Refused, not warned: the Inkling 2 engine has no device
+            // path at all (#693), so the budget names placement that
+            // cannot happen.
+            model::LoadedModel::Inkling2(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the Inkling 2 \
+                 engine, which is CPU only (#693): there is no device to place experts on. \
+                 Unset it."
+            ),
             model::LoadedModel::Encoder(_) => {
                 tracing::warn!(
                     "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model is an encoder -- \
@@ -4660,6 +4665,7 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
                 | model::LoadedModel::Mla(_)
                 | model::LoadedModel::Gemma4(_)
                 | model::LoadedModel::Glm52(_)
+                | model::LoadedModel::Inkling2(_)
                 | model::LoadedModel::Encoder(_) => {
                     panic!(
                         "FRINK_KV_BYTE_BUDGET requires a GGUF decoder model \
@@ -4870,16 +4876,10 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
         );
         Arc::new(Mutex::new(PrefixCache::new(max_entries)))
     });
-    if matches!(
-        loaded,
-        model::LoadedModel::Kimi(_) | model::LoadedModel::Mla(_) | model::LoadedModel::Glm52(_)
-    ) && (kv_pool.is_some() || prefix_cache.is_some())
+    if let Some(reason) =
+        dedicated_engine_kv_refusal(&loaded, kv_pool.is_some(), prefix_cache.is_some())
     {
-        tracing::warn!(
-            "KV pool / prefix cache are configured but the loaded model is Kimi, MLA, or GLM-5.2 -- \
-             neither is consulted for those engines (state shapes differ from Decoder KV); see \
-             frink_models::engine's module docs"
-        );
+        anyhow::bail!(reason);
     }
     // Asked for and not servable is a refusal, never a warning
     // (ADR 0005: a flag accepted but not honoured is an error).

@@ -287,8 +287,14 @@ impl PromptTemplate {
                 // set: decoding already stops on that token, and
                 // repeating it as a string only makes the withhold
                 // buffer hold text it never has to.
+                //
+                // Inkling has none: `<|end_message|>` closes every block
+                // of a turn (thinking, text, call), so stopping on it
+                // ends the reply after its first block. Upstream's
+                // `common_chat_params_init_inkling` adds no stop string;
+                // the turn ends on the vocabulary's EOG.
                 end_of_turn: probe_end_of_turn(turn_render(&template, bos, eos), bos)
-                    .filter(|marker| Some(marker.as_str()) != eos),
+                    .filter(|marker| !inkling && Some(marker.as_str()) != eos),
                 template,
                 bos_token,
                 eos_token,
@@ -1091,6 +1097,32 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec!["none", "minimal", "low", "medium", "high", "max"]
             );
+        }
+    }
+
+    /// An Inkling turn is a list of blocks, every one closed by
+    /// `<|end_message|>`, and the turn ends on the vocabulary's EOG
+    /// (`<|content_model_end_sampling|>`). llama.cpp's
+    /// `common_chat_params_init_inkling` adds no stop string, so neither
+    /// does this server: a probed end-of-turn ended every reply at the
+    /// close of its thinking block, with the answer never generated.
+    ///
+    /// Sabotage: drop the `!inkling` filter on `end_of_turn`, and the
+    /// assert goes red.
+    #[test]
+    fn an_inkling_turn_has_no_stop_string_of_its_own() {
+        for (src, eos) in [
+            (
+                include_str!("../tests/llama_renders/thinkingmachines-Inkling-2-Small.jinja"),
+                "<|content_model_end_sampling|>",
+            ),
+            (
+                include_str!("../tests/llama_renders/thinkingmachines-Inkling.jinja"),
+                "<|content_model_end_sampling|>",
+            ),
+        ] {
+            let tmpl = PromptTemplate::as_served(src, "", eos, Map::new());
+            assert_eq!(tmpl.end_of_turn(), None);
         }
     }
 
