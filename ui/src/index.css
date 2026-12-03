@@ -297,17 +297,48 @@
   .aui-md .aui-code-header + pre {
     @apply mt-0 rounded-t-none border-t-0;
   }
-  /* A run's output joins the same card from below. */
-  .aui-md pre:has(+ .aui-code-output) {
-    @apply rounded-b-none;
+  /* A runnable block is one wrapper (run-code-block.tsx), so the card
+   * is drawn on it and the parts inside draw only their dividers:
+   * header, code, the run bar, then the output. */
+  .aui-md .aui-code-run {
+    @apply mt-3 overflow-hidden rounded-lg border border-line bg-sunken;
+  }
+  .aui-md .aui-code-run > .aui-code-header {
+    @apply mt-0 rounded-none border-0 border-b border-line;
+  }
+  .aui-md .aui-code-run pre {
+    @apply m-0 rounded-none border-0;
+  }
+  /* Folded code fades into a Show code button. */
+  .aui-md .aui-code-fade {
+    @apply bg-linear-to-t from-sunken from-40% to-transparent;
+  }
+  .aui-md .aui-code-bar {
+    @apply border-t border-line bg-raised;
   }
   .aui-md .aui-code-output {
-    @apply mt-0 rounded-b-lg border border-t-0 border-line bg-raised;
+    @apply border-t border-line bg-raised;
   }
   /* A frame run's page: a white sheet, as a browser shows a page,
    * sized by code-sandbox.ts from what the frame reports. */
   .aui-md .aui-code-frame {
     @apply block w-full border-0 bg-white;
+  }
+  /* Expanded: the same panel, lifted into the top layer (or, without
+   * the Popover API, fixed over the page) and stretched over the
+   * window. The frame fills it, overriding the height its document
+   * reported; nothing is moved, so the frame does not reload. */
+  .aui-md .aui-code-output[data-expanded] {
+    @apply fixed inset-4 z-50 m-0 flex h-auto max-h-none w-auto max-w-none flex-col overflow-hidden rounded-xl border border-line-strong bg-raised p-0 text-fg shadow-2xl sm:inset-8;
+  }
+  .aui-md .aui-code-output[data-expanded]::backdrop {
+    background: rgb(0 0 0 / 0.55);
+  }
+  .aui-md .aui-code-output[data-expanded] .aui-code-frame-host {
+    @apply min-h-0 flex-1;
+  }
+  .aui-md .aui-code-output[data-expanded] .aui-code-frame {
+    height: 100% !important;
   }
 
   /* A code block is the one place a long line may push a horizontal

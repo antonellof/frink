@@ -34,6 +34,17 @@ are the ones worth reading twice.
 - **Preview for `html` blocks** in Studio's chat: the block renders in
   the same sandboxed frame, at most 480 px tall, with its console
   output and errors under it.
+- **Studio's runnable code blocks are one card with the run bar under
+  the code.** Run, Preview, Stop and Run again moved from the header to
+  a bar right above the output, with a status line: a spinner while
+  running, "Finished in N ms", and failures and the time limit in red.
+  A block whose output is a page (HTML, or JavaScript that uses the
+  DOM) gets Code / Preview tabs once it has run and switches to
+  Preview. Long code folds behind Show code when the run drew a figure.
+  An Expand button lifts the output (frame or figures) over the window
+  without reloading the frame, so it keeps its sandbox and its state;
+  Esc or Close puts it back, and Run again redraws a canvas at the new
+  size. HTML has no "open in a new tab": that cannot keep the sandbox.
 
 ## [0.71.0] - 2026-12-03
 

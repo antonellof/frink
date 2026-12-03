@@ -35,8 +35,8 @@ import { RunCodeBlock } from "./run-code-block";
 // is belt-and-braces on top of that.
 //
 // A JavaScript, Python or HTML fence is rendered whole by `RunCodeBlock`,
-// header included, so it can put a Run button above the code and the
-// output below it. Running is an explicit click, in a browser sandbox;
+// header included, so it can put a run bar right under the code and
+// the output right under the bar. Running is an explicit click, in a browser sandbox;
 // see `lib/run-code.ts`.
 
 function CodeHeader({ language, code }: CodeHeaderProps) {
