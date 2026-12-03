@@ -17,6 +17,8 @@ apertus_noqnorm_tiny                     both-fail                    make_apert
 apertus_qknorm_bias_tiny                 match                        make_apertus_fixture.py OUT --qk-norm-bias
 apertus_scalar_tiny                      match                        make_apertus_fixture.py OUT --scalar
 apertus_tiny                             match                        make_apertus_fixture.py OUT
+apertus_vocab_out_tiny                   match                        make_apertus_fixture.py OUT --vocab-out
+apertus_vocab_out_wide_tiny              both-fail                    make_apertus_fixture.py OUT --vocab-out-wide  # refusal evidence: apertus.cpp:23-25 throws on a vocab_size_out wider than the vocabulary (#701)
 arcee_gated_tiny                         both-fail                    make_arcee_fixture.py OUT --gated  # refusal evidence: ReluSqr is ungated, llama.cpp rejects the extra tensor too
 arcee_tiny                               match                        make_arcee_fixture.py OUT
 arctic_tiny                              match                        make_arctic_fixture.py OUT
@@ -116,6 +118,7 @@ glm_dsa_hf_names_tiny                    both-fail                    make_glm_d
 glm_dsa_softmax_tiny                     match                        make_glm_dsa_fixture.py OUT --softmax
 glm_dsa_tiny                             match                        make_glm_dsa_fixture.py OUT
 glm_dsa_topk_tiny                        match                        make_glm_dsa_fixture.py OUT --top-k 4
+gpt2_outbias_tiny                        match                        make_gpt2_fixture.py OUT --output-bias
 gpt2_split_tiny                          both-fail                    make_gpt2_fixture.py OUT --split  # refusal evidence: gpt2.cpp:37-38 creates only the fused attn_qkv (#461)
 gpt2_tiny                                match                        make_gpt2_fixture.py OUT
 gptneox_sequential_tiny                  match                        make_gptneox_fixture.py OUT --sequential

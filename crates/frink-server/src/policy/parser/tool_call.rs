@@ -18,6 +18,7 @@
 //! | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>` |
 //! | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>` |
 //! | muse-glimmer | `<\|start\|>assistant to=tool<\|message\|><atem:function_calls>…<\|eot\|>` |
+//! | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>` |
 //!
 //! Two of these are *not* variations on the others, and both were
 //! mis-parsed by being treated as one:
@@ -68,6 +69,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
+use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::reasoning::{
     atem_boundary, atem_hold_len, atem_marker_inside, atem_recipient, AtemBoundary,
     ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
@@ -158,12 +160,16 @@ pub enum ToolCallFormat {
     /// muse-glimmer's ATEM channel grammar around an
     /// `<atem:invoke>`/`<atem:parameter>` block.
     MuseGlimmer,
+    /// Inkling's call block, read by [`super::inkling`]. The reasoning
+    /// stage ([`super::ReasoningFormat::Inkling`]) decides which blocks
+    /// are calls and forwards each whole; this reads them back.
+    Inkling,
 }
 
 /// Every marker that means "a tool call may be starting", across all
 /// families. Used to decide, cheaply, whether a response is worth
 /// parsing at all.
-pub const TOOL_MARKERS: [&str; 12] = [
+pub const TOOL_MARKERS: [&str; 13] = [
     "<tool_call>",
     "<function=",
     "<|python_tag|>",
@@ -176,6 +182,7 @@ pub const TOOL_MARKERS: [&str; 12] = [
     "<|tool_call>",
     "to=functions.",
     "<atem:function_calls>",
+    inkling::TOOL_JSON,
 ];
 
 /// gpt-oss's harmony framing, which is not a marker pair and so has no
@@ -270,6 +277,7 @@ impl ToolCallFormat {
             ToolCallFormat::GptOss => "gpt_oss",
             ToolCallFormat::Gemma4 => "gemma4",
             ToolCallFormat::MuseGlimmer => "muse_glimmer",
+            ToolCallFormat::Inkling => "inkling",
         }
     }
 
@@ -286,6 +294,7 @@ impl ToolCallFormat {
             "gpt_oss" | "gpt-oss" => Some(ToolCallFormat::GptOss),
             "gemma4" => Some(ToolCallFormat::Gemma4),
             "muse_glimmer" => Some(ToolCallFormat::MuseGlimmer),
+            "inkling" => Some(ToolCallFormat::Inkling),
             _ => None,
         }
     }
@@ -356,6 +365,9 @@ impl ToolCallFormat {
             // text in an answer is prose. A checkpoint anchor set on it
             // would fire on the model quoting its own instructions.
             ToolCallFormat::MuseGlimmer => None,
+            // `<|message_model|>` opens every block, and the marker
+            // that makes one a call comes after a name.
+            ToolCallFormat::Inkling => None,
         }
     }
 
@@ -426,6 +438,9 @@ impl ToolCallFormat {
                 // `parse_loose` there.
                 undeclared: Undeclared::Loose,
             },
+            // The call's JSON sits between these two; the header and
+            // the name before the first are `super::inkling`'s.
+            ToolCallFormat::Inkling => Markers::block(inkling::TOOL_JSON, inkling::END),
             ToolCallFormat::MuseGlimmer => Markers {
                 open: "<atem:function_calls>",
                 close: "</atem:function_calls>",
@@ -651,6 +666,8 @@ pub struct ToolCallParser {
     /// Llama 3 only: the head was held as a possible bare-JSON call, so
     /// if it parses to no call it is released as the text it was.
     held_bare: bool,
+    /// Inkling only: the call-block reader.
+    inkling: Calls,
 }
 
 #[derive(Debug)]
@@ -707,6 +724,7 @@ impl ToolCallParser {
             truncated_channel: false,
             bare_head: format == ToolCallFormat::Llama3,
             held_bare: false,
+            inkling: Calls::default(),
         }
     }
 
@@ -748,7 +766,10 @@ impl ToolCallParser {
         // classifies text as well as calls, and a `to=self` body with
         // no ATEM block in it would otherwise be handed to the client
         // as the answer.
-        if self.format == ToolCallFormat::MuseGlimmer {
+        if matches!(
+            self.format,
+            ToolCallFormat::MuseGlimmer | ToolCallFormat::Inkling
+        ) {
             return self.replay_streaming(text);
         }
         if !self.has_tool_call(text) {
@@ -756,7 +777,9 @@ impl ToolCallParser {
         }
         match self.format {
             ToolCallFormat::MiniMaxM3 => self.parse_m3(text),
-            ToolCallFormat::MuseGlimmer => unreachable!("handled above"),
+            ToolCallFormat::MuseGlimmer | ToolCallFormat::Inkling => {
+                unreachable!("handled above")
+            }
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
             ToolCallFormat::Llama3 => self.parse_bare_json(text, "<|python_tag|>"),
             ToolCallFormat::Mistral => self.parse_mistral(text),
@@ -786,6 +809,11 @@ impl ToolCallParser {
             // drive their own scan.
             ToolCallFormat::MiniMaxM3 => self.drain_m3(&mut events),
             ToolCallFormat::MuseGlimmer => self.drain_muse(&mut events),
+            ToolCallFormat::Inkling => {
+                let chunk = std::mem::take(&mut self.buffer);
+                let found = self.inkling.push(&chunk);
+                self.emit_inkling(found, &mut events);
+            }
             _ => loop {
                 let progressed = if self.open.is_some() {
                     self.step_open_call(&mut events)
@@ -810,6 +838,11 @@ impl ToolCallParser {
         let mut events = Vec::new();
         if self.format == ToolCallFormat::MuseGlimmer {
             self.finish_muse(&mut events);
+            return events;
+        }
+        if self.format == ToolCallFormat::Inkling {
+            let found = self.inkling.finish();
+            self.emit_inkling(found, &mut events);
             return events;
         }
         if let Some(open) = self.open.take() {
@@ -1431,7 +1464,11 @@ impl ToolCallParser {
                 ToolCallEvent::CallArguments { .. } => {}
                 ToolCallEvent::CallEnd { index, arguments } => {
                     if let Some(name) = names.remove(&index) {
-                        if self.known(&name) {
+                        // Upstream's Inkling parser returns a call to a
+                        // tool the request did not offer
+                        // (`tests/test-chat.cpp`, "A tool that is not in
+                        // the list"), and so does the stream.
+                        if self.format == ToolCallFormat::Inkling || self.known(&name) {
                             calls.push(ToolCall {
                                 index: calls.len(),
                                 name,
@@ -1443,6 +1480,31 @@ impl ToolCallParser {
             }
         }
         (normal, calls)
+    }
+
+    /// Inkling's calls go out whole, as every JSON-payload family's do.
+    fn emit_inkling(&mut self, found: Vec<CallEvent>, events: &mut Vec<ToolCallEvent>) {
+        for event in found {
+            match event {
+                CallEvent::Text(text) => events.push(ToolCallEvent::Text(text)),
+                CallEvent::Call(call) => {
+                    let index = self.emitted;
+                    self.emitted += 1;
+                    events.push(ToolCallEvent::CallStart {
+                        index,
+                        name: call.name,
+                    });
+                    events.push(ToolCallEvent::CallArguments {
+                        index,
+                        fragment: call.arguments.clone(),
+                    });
+                    events.push(ToolCallEvent::CallEnd {
+                        index,
+                        arguments: call.arguments,
+                    });
+                }
+            }
+        }
     }
 
     fn call_from_json(&self, text: &str, index: usize) -> Option<ToolCall> {

@@ -254,7 +254,7 @@ pub(crate) fn prompt_continuing_final_message(
             None => {
                 return Err(unsupported_feature(&format!(
                     "continue_final_message is not implemented for the {} reasoning format: \
-                     its chain of thought is a channel grammar, not a marker pair a replayed \
+                     its chain of thought is a channel or block grammar, not a marker pair a replayed \
                      thought can be written between",
                     format.as_str()
                 )))

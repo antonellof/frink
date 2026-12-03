@@ -141,6 +141,7 @@ parallel_residual_graphs.rs:GPTNEOX_SEQUENTIAL_GOLDEN logits $F/gptneox_sequenti
 parallel_residual_graphs.rs:PLAMO_GOLDEN logits $F/plamo_tiny.gguf @GRAPH
 per_layer_activation_graphs.rs:APERTUS_GOLDEN logits $F/apertus_tiny.gguf @GRAPH
 per_layer_activation_graphs.rs:APERTUS_SCALAR_GOLDEN logits $F/apertus_scalar_tiny.gguf @GRAPH
+per_layer_activation_graphs.rs:APERTUS_VOCAB_OUT_GOLDEN logits $F/apertus_vocab_out_tiny.gguf @GRAPH
 per_layer_shape_graphs.rs:DECI_GOLDEN logits $F/deci_tiny.gguf @GRAPH
 per_layer_shape_graphs.rs:DECI_KV_ONLY_GOLDEN logits $F/deci_kv_only_tiny.gguf @GRAPH
 per_layer_shape_graphs.rs:OPENELM_GOLDEN logits $F/openelm_tiny.gguf @GRAPH
@@ -151,6 +152,7 @@ plamo2_graphs.rs:P2_GOLDEN logits $F/plamo2_scalar_heads_tiny.gguf @GRAPH
 plm_graphs.rs:PLM_GOLDEN logits $F/plm_tiny.gguf @GRAPH
 position_embd_graphs.rs:GPT2_GOLDEN logits $F/gpt2_tiny.gguf @GRAPH
 position_embd_graphs.rs:STARCODER_GOLDEN logits $F/starcoder_tiny.gguf @GRAPH
+position_embd_graphs.rs:GPT2_OUTBIAS_GOLDEN logits $F/gpt2_outbias_tiny.gguf @GRAPH
 post_norm_only_graphs.rs:OLMO2_GOLDEN logits $F/olmo2_tiny.gguf @GRAPH
 post_norm_only_graphs.rs:EXAONE4_GOLDEN logits $F/exaone4_tiny.gguf @GRAPH
 proj_bias_graphs.rs:STARCODER2_GOLDEN logits $F/starcoder2_tiny.gguf @GRAPH

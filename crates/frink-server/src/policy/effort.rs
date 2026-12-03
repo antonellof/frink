@@ -17,6 +17,15 @@
 //! and one that validates its vocabulary need no separate rule: both
 //! answer the same question.
 //!
+//! `none` is a candidate too, as at the `ee467158` pin
+//! (`common/jinja/caps.cpp:596`). It is the one level that is also a
+//! switch: llama-server answers `reasoning_effort: "none"` by turning
+//! thinking off, and passes `"none"` on to the template only when the
+//! template lists it (`server-common.cpp:1657-1664`). Upstream keeps it
+//! out of `reasoning_effort_rejected` for the same reason
+//! (`caps.cpp:634-637`); frink has no rejected list, so that exception
+//! has nothing to apply to here.
+//!
 //! The thinking toggle (`off` / `on` / `adaptive`) is probed the same
 //! way, by rendering the broadcast kwargs and comparing. That half, and
 //! the gear list built from both, is ported from FreeToken's
@@ -30,6 +39,8 @@ use serde_json::{json, Map, Value};
 /// One effort level a template may render distinctly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Effort {
+    /// Thinking off, as a level the template may also render.
+    None,
     Minimal,
     Low,
     Medium,
@@ -39,7 +50,8 @@ pub enum Effort {
 }
 
 /// The levels llama.cpp tries, lowest first (`common/jinja/caps.cpp`).
-pub const EFFORT_CANDIDATES: [Effort; 6] = [
+pub const EFFORT_CANDIDATES: [Effort; 7] = [
+    Effort::None,
     Effort::Minimal,
     Effort::Low,
     Effort::Medium,
@@ -56,6 +68,7 @@ impl Effort {
     /// The spelling a client sends and a template reads.
     pub fn as_str(self) -> &'static str {
         match self {
+            Effort::None => "none",
             Effort::Minimal => "minimal",
             Effort::Low => "low",
             Effort::Medium => "medium",
@@ -80,6 +93,11 @@ pub struct EffortProfile {
 }
 
 impl EffortProfile {
+    /// Whether the template renders `level` distinctly.
+    pub fn lists(&self, level: Effort) -> bool {
+        self.levels.contains(&level)
+    }
+
     /// A template that renders no level distinctly.
     #[cfg(test)]
     pub fn inert() -> Self {
@@ -156,6 +174,23 @@ pub fn thinking_off_kwargs() -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("enable_thinking".into(), json!(false));
     m.insert("thinking_mode".into(), json!("disabled"));
+    m
+}
+
+/// What llama-server makes of `reasoning_effort: "none"`
+/// (`server-common.cpp:1657-1664`): `enable_thinking` false, the one
+/// switch it sets, and the effort itself only where the template lists
+/// `none` as a level (`listed`). Not [`thinking_off_kwargs`]: upstream
+/// sets no `thinking_mode`, so MiniMax-M3 stays in its own default.
+///
+/// The ONE place this is spelled: a request's top-level `none` resolves
+/// to it and the `none` gear advertises it.
+pub fn none_kwargs(listed: bool) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("enable_thinking".into(), json!(false));
+    if listed {
+        m.insert("reasoning_effort".into(), json!(Effort::None.as_str()));
+    }
     m
 }
 
@@ -327,13 +362,22 @@ pub fn derive_think_gears(profile: &ThinkingProfile, parser_configured: bool) ->
         // The toggle and the level are separate knobs: a template
         // that can be turned off needs to be told it is ON as well
         // as how hard, or selecting a level on a defaults-off
-        // checkpoint renders with no reasoning block at all.
-        let mut k = if profile.toggleable {
-            thinking_on_kwargs()
+        // checkpoint renders with no reasoning block at all. `none`
+        // is the exception: llama-server turns thinking OFF for it
+        // whether or not the template toggles, and these are the
+        // kwargs a request sending `reasoning_effort: "none"` resolves
+        // to (`ChatCompletionRequest::resolve_template_kwargs`).
+        let k = if effort == Effort::None {
+            none_kwargs(true)
         } else {
-            Map::new()
+            let mut k = if profile.toggleable {
+                thinking_on_kwargs()
+            } else {
+                Map::new()
+            };
+            k.insert("reasoning_effort".into(), json!(effort.as_str()));
+            k
         };
-        k.insert("reasoning_effort".into(), json!(effort.as_str()));
         offered.push((effort.as_str(), k));
     }
     if offered.is_empty() && parser_configured {
@@ -651,6 +695,33 @@ mod tests {
         let low = gears.kwargs_for("low").unwrap();
         assert_eq!(low.len(), 1);
         assert_eq!(low["reasoning_effort"], json!("low"));
+    }
+
+    /// #715: `none` is probed first, as at the pin, and its gear sets
+    /// `enable_thinking` false on any template, toggle or not, since
+    /// llama-server does for `reasoning_effort: "none"` whatever the
+    /// template reads.
+    #[test]
+    fn a_none_level_is_probed_and_its_gear_turns_thinking_off() {
+        assert_eq!(EFFORT_CANDIDATES[0], Effort::None);
+        let p = probe_effort_profile(table(&[
+            (Some("REASONING_EFFORT_UNKNOWN"), "fallback"),
+            (Some("none"), "none"),
+            (Some("low"), "low"),
+        ]));
+        assert_eq!(p.levels, [Effort::None, Effort::Low]);
+        for toggleable in [false, true] {
+            let gears = derive_think_gears(
+                &thinking_profile(toggleable, false, ThinkingState::On, p.clone()),
+                false,
+            );
+            let none = gears.kwargs_for("none").expect("a none gear");
+            // llama-server's two: no `thinking_mode`, which it never sets.
+            assert_eq!(none, &none_kwargs(true), "toggleable {toggleable}");
+            assert_eq!(none.len(), 2);
+            assert_eq!(none["reasoning_effort"], json!("none"));
+            assert_eq!(none["enable_thinking"], json!(false));
+        }
     }
 
     /// The case the template cannot speak for. An always-thinking
