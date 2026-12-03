@@ -239,6 +239,19 @@
       }
     },
     {
+      "name": "reasoning_effort_none",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          }
+        ],
+        "reasoning_effort": "none"
+      }
+    },
+    {
       "name": "reasoning_effort_minimal",
       "flags": [],
       "body": {
