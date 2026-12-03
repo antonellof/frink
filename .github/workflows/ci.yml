@@ -48,6 +48,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p frink-models --test decode_step_graphs -- --nocapture
 
+  # #733: x86_64 without AVX2 (pre-Haswell, Rosetta). The kernels pick
+  # their arm at run time with `is_x86_feature_detected!`, so building
+  # with `-Ctarget-cpu=x86-64` alone still runs AVX2 on this runner. The
+  # test binaries run under qemu-user as a Nehalem (SSE4.2, no AVX),
+  # whose CPUID is what the detection reads, so every dispatch takes the
+  # path such a host takes. The kernel crates only; the rest is slow
+  # under emulation and dispatches through them.
+  test-x86-64-no-avx2:
+    name: kernel tests on x86_64 without AVX2 (qemu Nehalem)
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: -Ctarget-cpu=x86-64
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu Nehalem
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - run: cargo test -p frink-quant -p frink-core --lib
+
   cuda-scaffolding:
     name: build --features cuda (compile only, no GPU on CI)
     runs-on: ubuntu-latest

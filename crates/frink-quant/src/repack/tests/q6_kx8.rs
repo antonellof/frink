@@ -153,8 +153,81 @@ fn q6_kx8_pack_and_gemv_matches_scalar_row_dots() {
     }
 }
 
+/// `Σ |d·da·sc·q·q8|` over a canonical Q6_K row against a Q8_K
+/// activation, in `f64`: the sum of the magnitudes of every product the
+/// row's dot adds up, whatever order a kernel adds them in. A float
+/// summation's rounding error is bounded by a multiple of this, not of
+/// the result, which can be far smaller after cancellation.
+///
+/// Decoded straight from the canonical layout (ggml's
+/// `dequantize_row_q6_K`), not through any kernel under test.
+fn q6_k_abs_terms(row: &[u8], act: &Q8KActivations) -> f64 {
+    let mut total = 0f64;
+    for (b, block) in row.as_chunks::<Q6_K_BLOCK_BYTES>().0.iter().enumerate() {
+        let (ql, qh, sc) = (&block[0..128], &block[128..192], &block[192..208]);
+        let d = f16::from_le_bytes([block[208], block[209]]).to_f32() as f64;
+        let q8 = &act.q[b * Q6_K_BLOCK_ELEMS..][..Q6_K_BLOCK_ELEMS];
+        let mut sum = 0i64;
+        for (i, &a) in q8.iter().enumerate() {
+            // Element `i` sits in half `i / 128`, quarter `(i % 128) / 32`
+            // of it, position `l = i % 32`: low nibble of `ql[l]` or
+            // `ql[l + 32]` for quarters 0 and 1, high nibble for 2 and 3,
+            // and two bits of `qh[l]` at shift `2 · quarter`.
+            let (half, quarter, l) = (i / 128, (i % 128) / 32, i % 32);
+            let lo = ql[half * 64 + l + 32 * (quarter & 1)];
+            let lo = if quarter < 2 { lo & 0x0F } else { lo >> 4 };
+            let hi = (qh[half * 32 + l] >> (2 * quarter)) & 3;
+            let q = ((hi << 4) | lo) as i64 - 32;
+            let scale = sc[half * 8 + quarter * 2 + l / 16] as i8 as i64;
+            sum += (scale * q * a as i64).abs();
+        }
+        total += d.abs() * (act.d[b] as f64).abs() * sum as f64;
+    }
+    total
+}
+
+/// The Kx8 GEMM is ggml's generic `ggml_gemm_q6_K_NxM_q8_K_generic_impl`,
+/// and the two invariants it has are the ones asserted, for both packed
+/// layouts on every host.
+///
+/// **Bit-equal to the generic GEMV run once per activation.** ggml's
+/// generic GEMM and GEMV add the same `f32` terms
+/// `(sumi_l·scale_l + sumi_h·scale_h)·d·da` into the same accumulator in
+/// the same `(block, k)` order; only the activation loop differs. Eight
+/// activations is more than the i8mm entry takes, so this GEMM runs that
+/// path on every CPU, and so does `gemv_q6_kx8_q8_k_scalar`.
+///
+/// **Within a derived bound of the per-block integer dot.**
+/// `dot_q6_k_q8_scalar` sums each block in `i32` and adds one term per
+/// block, so it rounds in different places, and the bound has to come
+/// from where. With `u = 2^-24`, `γ(n) = n·u / (1 - n·u)` and `S` the
+/// magnitude sum of [`q6_k_abs_terms`]:
+///
+/// - the GEMM's terms are exact integers below `2^24` (`|sumi| ≤ 8·32·127`,
+///   `|scale| ≤ 128`, two of them) times `d` times `da`, two roundings
+///   each, summed by `N = nb·256 / (2·blocklen)` additions: at most
+///   `γ(N + 2)·S` from the exact sum;
+/// - the dot converts each block's `i32` (one rounding: it can pass
+///   `2^24`), multiplies by `d·da` (two more) and sums `nb` of them: at
+///   most `γ(nb + 3)·S`.
+///
+/// So `|gemm - dot| ≤ (γ(N + 2) + γ(nb + 3))·S`, about `4.2e-6·S` at
+/// interleave 4. The bound is relative to `S`, not to the result, and that
+/// is what the old check got wrong (#733): it allowed `1e-4` of the result
+/// and only ran the host's interleave. Without AVX2 or NEON that is 4, and
+/// one output there cancels to `-12.76` from terms whose magnitudes sum to
+/// `S = 2.2e5`; its error, `2.4e-3`, failed `1e-4` of `12.76` while using
+/// 0.26% of what `f32` allows. The worst output over both layouts uses
+/// 0.6%. An indexing or layout error moves a result by a visible fraction
+/// of `S`, hundreds of times this bound.
 #[test]
 fn q6_kx8_gemm_matches_the_gemv_run_once_per_activation() {
+    const {
+        assert!(
+            Q6_KX8_GEMM_NC > Q8K_ACTS_X4_NC,
+            "a full GEMM chunk must miss the i8mm entry so it runs the generic path"
+        )
+    };
     let n_blocks = 2;
     let cols = n_blocks * Q6_K_BLOCK_ELEMS;
     let rows = 2 * Q6_KX8_NROWS;
@@ -162,8 +235,6 @@ fn q6_kx8_gemm_matches_the_gemv_run_once_per_activation() {
     for r in 0..rows {
         matrix.extend_from_slice(&synth_q6_k_row(n_blocks, (r * 3 + 2) as u8));
     }
-    let interleave = q6_kx8_interleave();
-    let packed = pack_q6_k_matrix_x8(&matrix, rows, cols, interleave);
     let acts: Vec<_> = (0..Q6_KX8_GEMM_NC)
         .map(|j| {
             let x: Vec<f32> = (0..cols)
@@ -173,30 +244,40 @@ fn q6_kx8_gemm_matches_the_gemv_run_once_per_activation() {
         })
         .collect();
     let row_bytes = n_blocks * Q6_K_BLOCK_BYTES;
-    for group in 0..rows / Q6_KX8_NROWS {
-        for chunk in acts.chunks(Q6_KX8_GEMM_NC) {
-            let mut gemm_out = vec![0f32; Q6_KX8_NROWS * chunk.len()];
-            gemm_q6_kx8_group(&packed, group, chunk, cols, interleave, &mut gemm_out);
-            for (j, act) in chunk.iter().enumerate() {
+    let gamma = |n: usize| {
+        let nu = n as f64 * f64::from(f32::EPSILON) / 2.0;
+        nu / (1.0 - nu)
+    };
+    for interleave in [4usize, 8] {
+        let packed = pack_q6_k_matrix_x8(&matrix, rows, cols, interleave);
+        let n_terms = n_blocks * Q6_K_BLOCK_ELEMS / (2 * interleave);
+        let rel = gamma(n_terms + 2) + gamma(n_blocks + 3);
+        for group in 0..rows / Q6_KX8_NROWS {
+            let mut gemm_out = vec![0f32; Q6_KX8_NROWS * acts.len()];
+            gemm_q6_kx8_group(&packed, group, &acts, cols, interleave, &mut gemm_out);
+            let nb_bytes = n_blocks * Q6_KX8_BLOCK_BYTES;
+            let slice = &packed[group * nb_bytes..][..nb_bytes];
+            for (j, act) in acts.iter().enumerate() {
                 let mut gemv_out = [0f32; Q6_KX8_NROWS];
-                gemv_q6_kx8_group(&packed, group, act, cols, interleave, &mut gemv_out);
+                gemv_q6_kx8_q8_k_scalar(slice, act, cols, 1, interleave, &mut gemv_out);
                 for r in 0..Q6_KX8_NROWS {
-                    let got = gemm_out[r * chunk.len() + j];
-                    let want = gemv_out[r];
-                    let err = (got - want).abs();
-                    let scale = want.abs().max(1.0);
-                    assert!(
-                        err / scale < 1e-4 || err < 1e-3,
-                        "group {group} row {r} act {j}: gemm {got} vs gemv {want}"
+                    let got = gemm_out[r * acts.len() + j];
+                    assert_eq!(
+                        got.to_bits(),
+                        gemv_out[r].to_bits(),
+                        "interleave {interleave} group {group} row {r} act {j}: \
+                         gemm {got} vs generic gemv {}",
+                        gemv_out[r]
                     );
                     let row_idx = group * Q6_KX8_NROWS + r;
                     let row = &matrix[row_idx * row_bytes..(row_idx + 1) * row_bytes];
                     let dot = dot_q6_k_q8_scalar(row, act);
-                    let err2 = (got - dot).abs();
-                    let scale2 = dot.abs().max(1.0);
+                    let bound = rel * q6_k_abs_terms(row, act);
+                    let err = (got as f64 - dot as f64).abs();
                     assert!(
-                        err2 / scale2 < 1e-4 || err2 < 1e-3,
-                        "group {group} row {r} act {j}: gemm {got} vs dot {dot}"
+                        err <= bound,
+                        "interleave {interleave} group {group} row {r} act {j}: \
+                         gemm {got} vs dot {dot}, error {err:e} over the bound {bound:e}"
                     );
                 }
             }
