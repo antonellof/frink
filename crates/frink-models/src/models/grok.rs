@@ -5,8 +5,9 @@
 //!   then `:14-27` read the keys optionally over them: `logit_scale`,
 //!   `embedding_scale`, `attention.output_scale` (applied inside the
 //!   tanh softcap, `llama-graph.cpp:2572-2582`), the attention and final
-//!   softcaps (`:214-218`), and YaRN's `beta_fast` / `beta_slow` (dead
-//!   metadata on every graph that does not read them).
+//!   softcaps (`:214-218`), and YaRN's `beta_fast` over its own seed of 8
+//!   (the generic loader reads both betas for every architecture since
+//!   `ee467158`, `crate::loader::rope_scaling`).
 //!   [`MultiplierSupport::GROK`]. `router_logit_softcapping` (`:20`) is
 //!   read and never applied upstream.
 //! - **GeGLU**: `LLM_FFN_GELU` gated, where the family rule would give
@@ -36,7 +37,6 @@ pub const FACTS: ArchFacts = ArchFacts {
     scaling: ScalingFacts {
         multipliers: MultiplierSupport::GROK,
         logit_softcap: true,
-        reads_yarn_beta: true,
         ..ArchFacts::DEFAULT.scaling
     },
     tensors: TensorFacts {

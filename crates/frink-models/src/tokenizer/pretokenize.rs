@@ -93,6 +93,12 @@ const ARMS: &[Arm] = &[
     arm(&["gpt-4o", "llama4", "kanana2", "talkie", "minimax-m2"], GPT4O, false),
     // `GRANITE_EMB_MULTI` is GPT4O's string with `ignore_merges`.
     arm(&["granite-embed-multi-97m"], GPT4O, true),
+    // `inkling2` is GPT4O with `ignore_merges` and `special_bos_id =
+    // LLAMA_TOKEN_NULL` (llama-vocab.cpp:2679-2684). The null BOS is
+    // only a default: `tokenizer.ggml.bos_token_id` overrides it
+    // (`:2956`), and `add_bos` stays false for this `pre`, as
+    // `should_add_bos_token` already answers.
+    arm(&["inkling2"], GPT4O, true),
     arm(&["tiny_aya", "cohere2moe"], TINY_AYA, false),
     arm(&["kimi-k2"], KIMI_K2, false),
     arm(&["superbpe"], SUPERBPE, false),
@@ -192,13 +198,8 @@ pub(super) const UNSERVED_PRE: &[(&str, &str)] = &[
          BPE over raw UTF-8 with `escape_whitespaces`, not the GPT-2 byte map",
     ),
     // New at the `ee467158` pin (docs/plans/parity-audit-2026-12-02.md
-    // section 2.3). `domyn-edge` joined the QWEN2 arm and is served.
-    (
-        "inkling2",
-        "`LLAMA_VOCAB_PRE_TYPE_GPT4O` with `special_bos_id = LLAMA_TOKEN_NULL` and \
-         `ignore_merges` (llama-vocab.cpp:2679-2684 at `ee467158`): the gpt-4o regex, but no \
-         BOS and whole-word lookups first; its arm lands with the Inkling 2 graphs (#693)",
-    ),
+    // section 2.3). `domyn-edge` joined the QWEN2 arm and `inkling2`
+    // the GPT4O one; both are served.
     (
         "raon",
         "`LLAMA_VOCAB_PRE_TYPE_RAON` (llama-vocab.cpp:404-409,2578-2580 at `ee467158`): run by \
@@ -511,7 +512,7 @@ mod tests {
         const SET: &[&str] = &[
             "minicpm5", "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0",
             "jina-v5-nano", "lfm2", "youtu", "glm4", "glm5", "tekken", "pixtral",
-            "granite-embed-multi-97m",
+            "granite-embed-multi-97m", "inkling2",
         ];
         for pre in UPSTREAM_PRES {
             if let Ok(arm) = pre_split(pre) {
@@ -615,6 +616,7 @@ mod tests {
                     "talkie",
                     "minimax-m2",
                     "granite-embed-multi-97m",
+                    "inkling2",
                 ][..],
             ),
             ("", &["default"][..]),

@@ -45,10 +45,24 @@ Variants:
                      `[k_group][beta * ratio, alpha * ratio]`
                      (`:422-436`), and RoPE is plain NEOX with no sections
                      (`:282-291`; `llama-model.cpp:2678`)
+  * `--fused`        the default `qwen35` layout as the converter at
+                     llama.cpp `ee467158` writes it (`conversion/qwen.py`,
+                     `_SHARED_INPUT_MERGES`): each delta-net layer's
+                     `attn_qkv` and `attn_gate` as ONE `attn_qkv_gate`
+                     (`[qkv | gate]` by row) and `ssm_beta` / `ssm_alpha`
+                     as ONE `ssm_beta_alpha` (`[beta | alpha]`), which
+                     `qwen35.cpp:85-97` reads in place of the pairs. The
+                     values are the default fixture's, byte for byte, so
+                     the logits are its logits
+  * `--q8`           every layer matmul weight whose rows are whole Q8_0
+                     blocks (32 wide) stored Q8_0, so the fused tensors are
+                     cut by byte range (and run on the quantized Metal
+                     path) rather than copied as f32. Combines with
+                     `--fused`
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next]
+        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next | --fused] [--q8]
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 The golden logits that go with them are produced by llama.cpp itself
@@ -95,7 +109,7 @@ N_FF_EXP = 16
 N_FF_SHEXP = 12
 
 
-def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: bool) -> None:
+def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: bool, fused: bool, q8: bool) -> None:
     rng = np.random.default_rng(0x9335)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -135,7 +149,15 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
         w.add_array(f"{arch}.attention.recurrent_layers", RECURRENT)
     else:
         w.add_full_attention_interval(4)
-    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+
+    def put(name: str, data: np.ndarray) -> None:
+        # `--q8`: a layer's matmul weights whose rows are whole blocks.
+        if q8 and data.ndim == 2 and data.shape[1] % 32 == 0 and "norm" not in name:
+            q = gguf.GGMLQuantizationType.Q8_0
+            w.add_tensor(name, gguf.quants.quantize(data, q), raw_dtype=q)
+        else:
+            w.add_tensor(name, data)
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
     w.add_tokenizer_model("llama")
@@ -153,47 +175,59 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
 
     for il in range(N_LAYER):
         p = f"blk.{il}."
-        w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
-        w.add_tensor(p + "post_attention_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+        put(p + "attn_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+        put(p + "post_attention_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
         if RECURRENT[il]:
             # qwen35.cpp:66-74.
-            w.add_tensor(p + "attn_qkv.weight", rnd(CONV_DIM, N_EMBD) * 2.0)
-            w.add_tensor(p + "attn_gate.weight", rnd(VALUE_DIM, N_EMBD) * 2.0)
-            w.add_tensor(p + "ssm_conv1d.weight", rnd(CONV_DIM, D_CONV) * 2.0)
-            w.add_tensor(p + "ssm_dt.bias", rnd(N_V_HEADS) * 2.0)
-            w.add_tensor(p + "ssm_a", (-(0.5 + 2.0 * rng.random(N_V_HEADS))).astype(np.float32))
+            qkv = rnd(CONV_DIM, N_EMBD) * 2.0
+            gate = rnd(VALUE_DIM, N_EMBD) * 2.0
+            if fused:
+                # qwen35.cpp:85: `[attn_qkv | attn_gate]`, qkv rows first.
+                put(p + "attn_qkv_gate.weight", np.concatenate([qkv, gate], axis=0))
+            else:
+                put(p + "attn_qkv.weight", qkv)
+                put(p + "attn_gate.weight", gate)
+            put(p + "ssm_conv1d.weight", rnd(CONV_DIM, D_CONV) * 2.0)
+            put(p + "ssm_dt.bias", rnd(N_V_HEADS) * 2.0)
+            put(p + "ssm_a", (-(0.5 + 2.0 * rng.random(N_V_HEADS))).astype(np.float32))
             if nxt:
                 # qwen3next.cpp:96,422-436: one projection, per K group
                 # `ratio` betas then `ratio` alphas.
-                w.add_tensor(p + "ssm_ba.weight", rnd(2 * N_V_HEADS, N_EMBD) * 2.0)
+                put(p + "ssm_ba.weight", rnd(2 * N_V_HEADS, N_EMBD) * 2.0)
             else:
-                w.add_tensor(p + "ssm_beta.weight", rnd(N_V_HEADS, N_EMBD) * 2.0)
-                w.add_tensor(p + "ssm_alpha.weight", rnd(N_V_HEADS, N_EMBD) * 2.0)
-            w.add_tensor(p + "ssm_norm.weight", (1.0 + rnd(HEAD_KV)).astype(np.float32))
-            w.add_tensor(p + "ssm_out.weight", rnd(N_EMBD, VALUE_DIM))
+                beta = rnd(N_V_HEADS, N_EMBD) * 2.0
+                alpha = rnd(N_V_HEADS, N_EMBD) * 2.0
+                if fused:
+                    # qwen35.cpp:93: `[ssm_beta | ssm_alpha]` by row.
+                    put(p + "ssm_beta_alpha.weight", np.concatenate([beta, alpha], axis=0))
+                else:
+                    put(p + "ssm_beta.weight", beta)
+                    put(p + "ssm_alpha.weight", alpha)
+            put(p + "ssm_norm.weight", (1.0 + rnd(HEAD_KV)).astype(np.float32))
+            put(p + "ssm_out.weight", rnd(N_EMBD, VALUE_DIM))
         else:
             # qwen35.cpp:59-64: q and its gate interleaved per head.
-            w.add_tensor(p + "attn_q.weight", rnd(2 * N_HEAD * HEAD_DIM, N_EMBD) * 3.0)
-            w.add_tensor(p + "attn_k.weight", rnd(N_KV * HEAD_DIM, N_EMBD) * 3.0)
-            w.add_tensor(p + "attn_v.weight", rnd(N_KV * HEAD_DIM, N_EMBD))
-            w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * HEAD_DIM))
-            w.add_tensor(p + "attn_q_norm.weight", (1.0 + rnd(HEAD_DIM)).astype(np.float32))
-            w.add_tensor(p + "attn_k_norm.weight", (1.0 + rnd(HEAD_DIM)).astype(np.float32))
+            put(p + "attn_q.weight", rnd(2 * N_HEAD * HEAD_DIM, N_EMBD) * 3.0)
+            put(p + "attn_k.weight", rnd(N_KV * HEAD_DIM, N_EMBD) * 3.0)
+            put(p + "attn_v.weight", rnd(N_KV * HEAD_DIM, N_EMBD))
+            put(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * HEAD_DIM))
+            put(p + "attn_q_norm.weight", (1.0 + rnd(HEAD_DIM)).astype(np.float32))
+            put(p + "attn_k_norm.weight", (1.0 + rnd(HEAD_DIM)).astype(np.float32))
         if moe:
             # qwen35moe.cpp:98-107: the router, the experts, the shared
             # expert with its own one-logit gate.
-            w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, N_EMBD) * 4.0)
-            w.add_tensor(p + "ffn_gate_exps.weight", rnd(N_EXPERT, N_FF_EXP, N_EMBD))
-            w.add_tensor(p + "ffn_up_exps.weight", rnd(N_EXPERT, N_FF_EXP, N_EMBD))
-            w.add_tensor(p + "ffn_down_exps.weight", rnd(N_EXPERT, N_EMBD, N_FF_EXP))
-            w.add_tensor(p + "ffn_gate_inp_shexp.weight", rnd(N_EMBD) * 2.0)
-            w.add_tensor(p + "ffn_gate_shexp.weight", rnd(N_FF_SHEXP, N_EMBD))
-            w.add_tensor(p + "ffn_up_shexp.weight", rnd(N_FF_SHEXP, N_EMBD))
-            w.add_tensor(p + "ffn_down_shexp.weight", rnd(N_EMBD, N_FF_SHEXP))
+            put(p + "ffn_gate_inp.weight", rnd(N_EXPERT, N_EMBD) * 4.0)
+            put(p + "ffn_gate_exps.weight", rnd(N_EXPERT, N_FF_EXP, N_EMBD))
+            put(p + "ffn_up_exps.weight", rnd(N_EXPERT, N_FF_EXP, N_EMBD))
+            put(p + "ffn_down_exps.weight", rnd(N_EXPERT, N_EMBD, N_FF_EXP))
+            put(p + "ffn_gate_inp_shexp.weight", rnd(N_EMBD) * 2.0)
+            put(p + "ffn_gate_shexp.weight", rnd(N_FF_SHEXP, N_EMBD))
+            put(p + "ffn_up_shexp.weight", rnd(N_FF_SHEXP, N_EMBD))
+            put(p + "ffn_down_shexp.weight", rnd(N_EMBD, N_FF_SHEXP))
         else:
-            w.add_tensor(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
-            w.add_tensor(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
-            w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
+            put(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
+            put(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
+            put(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
 
     w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
     if separate_output:
@@ -203,7 +237,7 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
     w.close()
-    print(f"wrote {out_path} ({arch}, array={as_array}, output={separate_output})")
+    print(f"wrote {out_path} ({arch}, array={as_array}, output={separate_output}, fused={fused}, q8={q8})")
 
 
 if __name__ == "__main__":
@@ -214,4 +248,6 @@ if __name__ == "__main__":
         "--output" in sys.argv[1:],
         "--moe" in sys.argv[1:],
         "--next" in sys.argv[1:],
+        "--fused" in sys.argv[1:],
+        "--q8" in sys.argv[1:],
     )

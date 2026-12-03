@@ -136,39 +136,143 @@ fn yarn_without_an_original_context_length_is_not_guessed_at() {
     assert!(cfg.rope_freqs.is_none());
 }
 
-/// `rope.scaling.yarn_beta_fast` / `_slow` move the correction ramp
-/// only on the graphs that read them (`YARN_BETA_READERS`, measured
-/// at `604cc430`); on every other architecture llama.cpp keeps its
-/// seeded 32 / 1 whatever the file says, and so must frink.
+/// `rope.scaling.yarn_beta_fast` / `_slow` move the correction ramp on
+/// EVERY architecture (`llama-model.cpp:1739-1740` at `ee467158`,
+/// #699), under that spelling only: the unprefixed `beta_fast` /
+/// `beta_slow` are not llama.cpp keys and are ignored. Grok keeps its
+/// own seed of 8 for an undeclared `beta_fast` (`grok.cpp:5`).
 ///
-/// Sabotage to confirm: drop the `reads_beta` early return and the
-/// `llama` arm reads 8.0 / 2.0.
+/// Sabotage to confirm: make the `beta` closure return its default
+/// unconditionally and every declared arm reads 32 / 1; read the
+/// unprefixed spelling too and the `unprefixed` arm reads 4 / 0.5.
 #[test]
-fn yarn_betas_are_read_only_where_the_graph_reads_them() {
+fn yarn_betas_are_read_for_every_architecture_under_the_yarn_spelling() {
     use frink_gguf::GgufValue as V;
-    let file = |arch: &str| {
+    let base = |arch: &str| {
         crate::test_source::StubSource::with_tensors(&[])
             .with_key(
                 &format!("{arch}.rope.scaling.type"),
                 V::String("yarn".into()),
             )
             .with_key(&format!("{arch}.rope.scaling.factor"), V::F32(4.0))
+    };
+    let declared = |arch: &str| {
+        base(arch)
             .with_key(&format!("{arch}.rope.scaling.yarn_beta_fast"), V::F32(8.0))
             .with_key(&format!("{arch}.rope.scaling.yarn_beta_slow"), V::F32(2.0))
     };
-    for (arch, fast, slow) in [
-        ("llama", 32.0, 1.0),
-        ("qwen3", 32.0, 1.0),
-        ("laguna", 8.0, 2.0),
-        ("mistral3", 8.0, 2.0),
-        // `grok.cpp:26-27` read both over its own `beta_fast = 8` seed,
-        // so the declared `beta_slow` is what tells the reader apart.
-        ("grok", 8.0, 2.0),
+    for arch in [
+        "llama", "qwen3", "gpt-oss", "olmo2", "laguna", "mistral3", "grok",
     ] {
-        let y = yarn_scaling_from_gguf(&file(arch), arch, Some(4096))
+        let y = yarn_scaling_from_gguf(&declared(arch), arch, Some(4096))
+            .expect("finite betas load")
             .unwrap_or_else(|| panic!("{arch}: yarn declared"));
-        assert_eq!((y.beta_fast, y.beta_slow), (fast, slow), "{arch}");
+        assert_eq!((y.beta_fast, y.beta_slow), (8.0, 2.0), "{arch}");
+        assert_eq!(y.ext_factor, 1.0, "{arch}: YaRN's default ext_factor");
     }
+    let unprefixed = base("qwen3")
+        .with_key("qwen3.rope.scaling.beta_fast", V::F32(4.0))
+        .with_key("qwen3.rope.scaling.beta_slow", V::F32(0.5));
+    let y = yarn_scaling_from_gguf(&unprefixed, "qwen3", Some(4096))
+        .unwrap()
+        .unwrap();
+    assert_eq!((y.beta_fast, y.beta_slow), (32.0, 1.0), "unprefixed");
+    let y = yarn_scaling_from_gguf(&base("grok"), "grok", Some(4096))
+        .unwrap()
+        .unwrap();
+    assert_eq!((y.beta_fast, y.beta_slow), (8.0, 1.0), "grok's seed");
+    let bad = base("qwen3").with_key("qwen3.rope.scaling.yarn_beta_slow", V::F32(0.0));
+    let err = yarn_scaling_from_gguf(&bad, "qwen3", Some(4096)).unwrap_err();
+    assert!(err.contains("qwen3.rope.scaling.yarn_beta_slow"), "{err}");
+}
+
+/// A declared `yarn_ext_factor` of 0 under YaRN interpolates every band
+/// by the whole factor (ggml `rope_yarn` skips the ramp), and the
+/// magnitude is then the `yarn_attn_factor` key times
+/// `rope.scaling.attn_factor`, with no YaRN term
+/// (`llama-model.cpp:2973-2975`, `llama-context.cpp:271-278`).
+///
+/// Sabotage to confirm: ignore the declared ext factor in
+/// `yarn_ext_factor` (always the type's default) and both assertions
+/// fail.
+#[test]
+fn a_declared_ext_factor_of_zero_is_linear_with_the_yarn_attn_factor_key() {
+    let cfg = llama_config_with(
+        "yarn_ext0",
+        &[
+            ("llama.rope.scaling.type", Kv::Str("yarn")),
+            ("llama.rope.scaling.factor", Kv::F32(8.0)),
+            (
+                "llama.rope.scaling.original_context_length",
+                Kv::U32(131_072),
+            ),
+            ("llama.rope.scaling.yarn_ext_factor", Kv::F32(0.0)),
+            ("llama.rope.scaling.yarn_attn_factor", Kv::F32(0.7)),
+            ("llama.rope.scaling.attn_factor", Kv::F32(2.0)),
+        ],
+    );
+    let factors = cfg.rope_freqs.expect("YaRN declared").full;
+    for (band, d) in factors.iter().enumerate() {
+        assert!((d - 8.0).abs() < 1e-5, "band {band}: {d}");
+    }
+    assert!(
+        (cfg.rope_attn_factor - 1.4).abs() < 1e-6,
+        "{}",
+        cfg.rope_attn_factor
+    );
+}
+
+/// At the default ext factor the `yarn_attn_factor` key is dead: the
+/// magnitude is the YaRN term (`get_yarn_attn_factor` recomputes it).
+///
+/// Sabotage to confirm: multiply the key in on every branch of
+/// `rope_magnitude`.
+#[test]
+fn the_yarn_attn_factor_key_is_dead_under_plain_yarn() {
+    let cfg = llama_config_with(
+        "yarn_attnkey",
+        &[
+            ("llama.rope.scaling.type", Kv::Str("yarn")),
+            ("llama.rope.scaling.factor", Kv::F32(8.0)),
+            (
+                "llama.rope.scaling.original_context_length",
+                Kv::U32(131_072),
+            ),
+            ("llama.rope.scaling.yarn_attn_factor", Kv::F32(0.7)),
+        ],
+    );
+    let want = 1.0 + 0.1 * 8f32.ln();
+    assert!(
+        (cfg.rope_attn_factor - want).abs() < 1e-6,
+        "{} vs {want}",
+        cfg.rope_attn_factor
+    );
+}
+
+/// A non-zero `yarn_ext_factor` on a `linear` file makes ggml ramp
+/// between the linear and the unscaled angle, which frink does not
+/// build: refused by name.
+///
+/// Sabotage to confirm: drop the refusal and the file loads as plain
+/// linear scaling.
+#[test]
+fn a_yarn_ext_factor_on_a_linear_file_is_refused_by_name() {
+    let kvs: Vec<(&str, Kv)> = vec![
+        ("general.architecture", Kv::Str("llama")),
+        ("llama.block_count", Kv::U32(1)),
+        ("llama.embedding_length", Kv::U32(64)),
+        ("llama.attention.head_count", Kv::U32(1)),
+        ("llama.attention.head_count_kv", Kv::U32(1)),
+        ("llama.attention.key_length", Kv::U32(64)),
+        ("llama.rope.freq_base", Kv::F32(10_000.0)),
+        ("llama.rope.scaling.type", Kv::Str("linear")),
+        ("llama.rope.scaling.factor", Kv::F32(4.0)),
+        ("llama.rope.scaling.yarn_ext_factor", Kv::F32(1.0)),
+    ];
+    let err = ModelConfig::from_gguf(&open_metadata_gguf("linear_ext", &kvs))
+        .expect_err("refused")
+        .to_string();
+    assert!(err.contains("yarn_ext_factor"), "{err}");
 }
 
 /// The `LLAMA_ROPE_TYPE_NONE` group used to be refused by name here;

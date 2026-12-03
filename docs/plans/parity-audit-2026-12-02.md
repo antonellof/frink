@@ -88,10 +88,11 @@ $ diff <(grep -oE 'tokenizer_pre == "[^"]+"' old/src/llama-vocab.cpp | sort -u) 
 
 `domyn-edge` joined the QWEN2 arm (`llama-vocab.cpp:2571-2577`) and is
 served on frink's QWEN2 arm. `inkling2` is the GPT4O regex with no BOS
-and `ignore_merges` (`:2679-2684`); it lands with #693 step 2. `raon`
+and `ignore_merges` (`:2679-2684`); it is served on frink's GPT4O arm
+since #693 step 2, 0 differences in the split census. `raon`
 needs a hand-written splitter (`unicode.cpp:1206-1300`), `tekken-num3`
 a new digit-grouping list (`:443-449`), `zonos3` a SuperBPE-style list
-for a deferred speech model (`:597-602`). The four are in
+for a deferred speech model (`:597-602`). Those three are in
 `pretokenize::UNSERVED_PRE`. No `tokenizer.ggml.model` was added.
 
 ## 2. Served architectures whose upstream behaviour changed
@@ -125,11 +126,11 @@ scales by name except `talkie`'s (`crate::weight_scales`).
 
 | builder change | reaches | frink |
 |---|---|---|
-| the four YaRN keys read for every architecture (`llama-model.cpp:1737-1740`), the per-graph reads gone | every YaRN file | **#699**: `loader::YARN_BETA_READERS` is the old census, marked stale in its doc |
-| `get_yarn_attn_factor` is a virtual (`llama-model.cpp:2968`); `olmo2.cpp:3-17` overrides it for legacy OLMo 3 files | `olmo2` | **#700** |
+| the four YaRN keys read for every architecture (`llama-model.cpp:1737-1740`), the per-graph reads gone | every YaRN file | fixed (#699): `loader::rope_scaling` reads the four keys for every architecture; `YARN_BETA_READERS` is gone |
+| `get_yarn_attn_factor` is a virtual (`llama-model.cpp:2968`); `olmo2.cpp:3-17` overrides it for legacy OLMo 3 files | `olmo2` | fixed (#700): `yarn_magnitude::LEGACY_FINAL_MAGNITUDE` |
 | new generic key `{arch}.vocab_size_out` (`llama-model.cpp:1609`) | `apertus` (`apertus.cpp:22-31,168-173`) | **#701** |
 | optional `output.bias` on `gpt2` (`gpt2.cpp:25,144-145`) | `gpt2` | **#702** (an over-refusal) |
-| optional fused `attn_qkv_gate` / `ssm_beta_alpha`, written by default by `conversion/qwen.py:761-764` | `qwen35`, `qwen35moe` | **#705** (new exports are refused, never misread) |
+| optional fused `attn_qkv_gate` / `ssm_beta_alpha`, written by default by `conversion/qwen.py:761-764` | `qwen35` (`qwen35moe.cpp` creates only the pairs) | **Fixed (#705)**: `gdn_fused` cuts them by row into the pairs at load; a fused `qwen35moe` is refused by name, as libllama refuses it |
 | weight scales generic (`llama-model.cpp:2521-2563`), applied before the bias in `build_ffn` | any file carrying scales | none: refused by name |
 | non-flash attention `kq` and three `ffn_down` accumulators moved to a BF16 precision policy | precision only | none; the five encoder goldens moved by 1.0e-3 to 1.5e-3 (section 4), inside their 5e-3 line |
 | `build_moe_ffn`: an `expert_weights_norm_eps` branch and `ergo`'s per-expert norm | new graphs only | none |
@@ -189,18 +190,19 @@ gone.
 
 | divergence | served? | action |
 |---|---|---|
-| YaRN keys for every architecture | yes | #699 |
-| `olmo2` legacy YaRN magnitude | yes | #700 |
+| YaRN keys for every architecture | yes | fixed (#699) |
+| `olmo2` legacy YaRN magnitude | yes | fixed (#700) |
 | `apertus` `vocab_size_out` | yes | #701 |
 | `gpt2` `output.bias` | yes (over-refusal) | #702 |
 | letter classes in the regex split | `cohere2moe` | fixed (#703) |
 | metaspace prepend scheme | SPM `llama` files carrying `first` | fixed (#704); BPE `always` refused by name |
-| `qwen35` fused tensors | yes (over-refusal) | #705 |
+| `qwen35` fused tensors | yes (over-refusal) | fixed (#705) |
 | Apertus 1.5 thinking default and kept reasoning | prompt bytes | #698 |
 | `none` is a probed effort level (`common/jinja/caps.cpp:596,634-637`) | `/v1/models` effort gears | #715 |
 | `tojson(sort_keys=true)` | Inkling templates | fixed |
 | `domyn-edge` pre-tokenizer | new | served on QWEN2's arm |
-| `inkling2`, `raon`, `tekken-num3`, `zonos3` pre-tokenizers | new | refused by name |
+| `inkling2` pre-tokenizer | new | served on GPT4O's arm (#693 step 2) |
+| `raon`, `tekken-num3`, `zonos3` pre-tokenizers | new | refused by name |
 | twenty new architecture names | new | catalog rows (section 1.2) |
 
 ## 3. Every census, re-run
@@ -219,7 +221,7 @@ gone.
 | `rope_layers::ROPE_PATTERN_READERS` | `LLM_KV_ATTENTION_ROPE_PATTERN` | 2 -> 6 | gained: `dflash` (enum-only) |
 | `rope_layers` gate | `if (is_swa(il))\|use_rope\|has_rope(il)\|rope_pattern` | 14 -> 27 | `baichuan`, `cohere2`, `cohere2moe`, `exaone-moe`, `kolibri1`, `maple`: the same rule, respelled (2.1) |
 | `swa_layers` | `LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN` | 15 -> 19 | none |
-| `YARN_BETA_READERS` | `YARN_BETA_FAST` per graph | 4 -> 1 | lost: `laguna`, `mistral3`, `k2-horizon`: read generically now (#699) |
+| `YARN_BETA_READERS` (removed, #699) | `YARN_BETA_FAST` per graph | 4 -> 1 | lost: `laguna`, `mistral3`, `k2-horizon`: read generically now, and frink reads them generically too |
 | `yarn_magnitude` | `rope_yarn_log_mul\|YARN_LOG_MUL` | 4 -> 7 | none |
 | `attn_temperature` | `attn_temp\|temperature_scale\|build_inp_attn_scale` | 5 -> 6 | none |
 | `attn_gate` | `LLM_TENSOR_ATTN_GATE` | 19 -> 28 | none |
@@ -284,13 +286,12 @@ portable at `ee467158`:
 
 ## 5. Ranked, against the north star
 
-1. **Inkling 2** (#693 steps 2 to 4): the `inkling2` pre-tokenizer arm,
-   then the two graphs, one file each. The server's output parser for
-   the Inkling chat format is in (`policy::parser::inkling`).
-2. **#699** (YaRN keys): the one divergence that reaches common served
-   files without a refusal in front of it.
-3. **#705** (Qwen3.5 fused tensors): new Qwen3.5 exports are refused
-   until it lands.
-4. **#700, #701** (one architecture each),
+1. **Inkling 2** (#693 steps 2 to 4): the `inkling2` pre-tokenizer arm
+   is in, and so is the server's output parser for the Inkling chat
+   format (`policy::parser::inkling`); then the two graphs, one file
+   each.
+2. ~~**#699** (YaRN keys)~~: fixed.
+3. ~~**#705** (Qwen3.5 fused tensors)~~: fixed.
+4. ~~**#700**~~ (fixed), **#701** (one architecture),
    **#698** (one template), **#702** (an over-refusal).
 5. **`minicpm5_moe`**, the one ONE MATCH ARM row.
