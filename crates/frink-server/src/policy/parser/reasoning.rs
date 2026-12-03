@@ -588,12 +588,30 @@ impl ReasoningDelta {
     }
 }
 
+/// Where a parser stands in its output grammar after the bytes pushed
+/// so far, as [`ReasoningParser::block_state`] reports it: what
+/// `crate::reasoning_tokens` charges each generated token to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum BlockState {
+    /// No block is open and none has been ruled out: the output start,
+    /// a header still arriving, or the gap after a block closed. What
+    /// is read here belongs to whichever block opens next.
+    #[default]
+    Between,
+    /// Inside a reasoning block.
+    Reasoning,
+    /// Inside the answer, or a tool call.
+    Answer,
+}
+
 /// The gpt-oss channel format's incremental state.
 #[derive(Debug, Default)]
 struct HarmonyState {
     buffer: String,
     emitted_reasoning: usize,
     emitted_content: usize,
+    /// Where the last scan left the stream.
+    state: BlockState,
     /// Whether the last scan ran in passthrough mode -- output with no
     /// channel markers in it at all. The emitted counters index into
     /// the scan's own output, so they are meaningless across a mode
@@ -769,6 +787,39 @@ impl ReasoningParser {
         self.format
     }
 
+    /// Where the output read so far stands: inside a reasoning block,
+    /// inside the answer, or between the two. Decided by the same scan
+    /// that splits the text, so it moves exactly where the split does:
+    /// on the piece that completes an opener or a closer.
+    ///
+    /// A marker family holding a run from its tool marker on inside the
+    /// block reports `Between`: whether that run is a tool call or the
+    /// reasoning quoting the marker is decided only by what follows.
+    pub(crate) fn block_state(&self) -> BlockState {
+        match self.format {
+            ReasoningFormat::Inkling => self.inkling.block_state(),
+            ReasoningFormat::GptOss => self.harmony.state,
+            ReasoningFormat::MuseGlimmer => match self.atem.mode {
+                AtemMode::Seek => BlockState::Between,
+                AtemMode::Body if self.atem.recipient == "self" => BlockState::Reasoning,
+                AtemMode::Body => BlockState::Answer,
+            },
+            _ => match self.phase {
+                Phase::Head => BlockState::Between,
+                Phase::Reasoning { .. }
+                    if self
+                        .markers
+                        .tool_start
+                        .is_some_and(|tool| self.buffer.contains(tool)) =>
+                {
+                    BlockState::Between
+                }
+                Phase::Reasoning { .. } => BlockState::Reasoning,
+                Phase::Content { .. } => BlockState::Answer,
+            },
+        }
+    }
+
     /// Split a complete response.
     ///
     /// Runs the streaming machinery on a fresh parser rather than
@@ -821,7 +872,7 @@ impl ReasoningParser {
             return self.inkling.flush();
         }
         if self.format == ReasoningFormat::GptOss {
-            let (reasoning, content) = self.harmony_scan(false);
+            let (reasoning, content, _) = self.harmony_scan(false);
             let delta = self.harmony_delta(reasoning, content);
             self.harmony = HarmonyState::default();
             return delta;
@@ -1215,7 +1266,8 @@ impl ReasoningParser {
 
     fn push_harmony(&mut self, chunk: &str) -> ReasoningDelta {
         self.harmony.buffer.push_str(chunk);
-        let (reasoning, content) = self.harmony_scan(true);
+        let (reasoning, content, state) = self.harmony_scan(true);
+        self.harmony.state = state;
         self.harmony_delta(reasoning, content)
     }
 
@@ -1251,11 +1303,19 @@ impl ReasoningParser {
     /// header that arrives in pieces work: a `<|channel|>` with no
     /// `<|message|>` yet is simply not a message this time round, and
     /// becomes one when the rest lands.
-    fn harmony_scan(&self, hold_partial: bool) -> (String, String) {
+    ///
+    /// The third value is where the stream stands: inside the last
+    /// message when it has not ended (`analysis` is reasoning, any other
+    /// channel the answer), [`BlockState::Between`] otherwise. Output
+    /// with no channel at all is `Between` too, which keeps every change
+    /// of state on a piece that completes a marker (they all end in
+    /// `>`); `reasoning_tokens::count` relies on that.
+    fn harmony_scan(&self, hold_partial: bool) -> (String, String, BlockState) {
         let text = &self.harmony.buffer;
         let mut reasoning = String::new();
         let mut content = String::new();
         let mut cursor = 0usize;
+        let mut state = BlockState::Between;
 
         if !text.contains(HARMONY_CHANNEL) {
             // Not harmony output at all -- a model that answered
@@ -1269,7 +1329,7 @@ impl ReasoningParser {
                 body = &body
                     [..crate::policy::detokenize::floor_char_boundary(body, body.len() - hold)];
             }
-            return (String::new(), body.to_string());
+            return (String::new(), body.to_string(), BlockState::Between);
         }
 
         while let Some(channel) = text[cursor..].find(HARMONY_CHANNEL).map(|i| i + cursor) {
@@ -1279,6 +1339,7 @@ impl ReasoningParser {
                 .map(|i| i + header_start)
             else {
                 // The header is still streaming.
+                state = BlockState::Between;
                 break;
             };
             let header = &text[header_start..message];
@@ -1312,11 +1373,17 @@ impl ReasoningParser {
                 }
             }
             if matched.is_none() {
+                state = if channel_name == "analysis" && !is_tool {
+                    BlockState::Reasoning
+                } else {
+                    BlockState::Answer
+                };
                 break;
             }
+            state = BlockState::Between;
             cursor = end;
         }
-        (reasoning, content)
+        (reasoning, content, state)
     }
 }
 

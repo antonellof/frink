@@ -25,6 +25,23 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`reasoning_tokens` no longer charges an Inkling answer to thinking**
+  (#753). Serving Inkling-2-Mini, `completion_tokens_details.reasoning_tokens`
+  equalled `completion_tokens` (42 of 42) although `content` held a
+  separate answer. The count located the answer by length, assuming
+  the parsed content was a suffix of the raw output. Inkling's text
+  block sits between markers and ends with `<|end_message|>`, so the
+  suffix started inside the answer's closing marker. The count now
+  replays the ids through the reasoning parser one piece at a time and
+  charges each token by the parser's own state: inside a reasoning
+  block (its header and closer included) or not. That works for every
+  format, counts every block of a turn that thinks more than once, and
+  covers the private loop, continuous batching and the dedicated
+  engines through the one `reasoning_tokens::count`. llama-server
+  reports no such field at the pin, so the rule is frink's own and
+  `docs/API.md` states it. New fixture `inkling2_chat_tiny` (`inkling2`
+  with the block markers in its vocabulary, parity MATCH against
+  libllama) holds the count through `/v1/chat/completions`.
 - **A CPU prefill could panic in the chunked quantized GEMM** (#714).
   When the per-thread chunk grid did not divide the activation tiles
   (9 tiles on 6 threads gives chunks of 2, the last one starting at 10),

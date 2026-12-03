@@ -44,12 +44,18 @@ run 3 times, with controllers whose weights are large enough that the
 gates bind (tanh well away from 0), so a loop that ran once, skipped
 the controllers, or reused pass 0's cache slots each moves the logits.
 
+`--chat` writes `inkling2_chat`: the same weights, with the first
+entries after `</s>` spelling Inkling's block markers
+(`<|message_model|>`, `<|content_thinking|>`, `<|content_text|>`,
+`<|end_message|>`) as CONTROL tokens, as the real vocabulary carries
+them, so a served reply can be made of blocks (#753).
+
 Weights are pseudo-random from a fixed seed so the files are
 byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16]
+        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16] [--chat]
 """
 
 import sys
@@ -93,7 +99,16 @@ Q8_SUFFIXES = (
 )
 
 
-def main(out_path: str, looped: bool, q8: bool, bf16: bool = False) -> None:
+# Inkling's block markers, in the order `--chat` places them after `</s>`.
+CHAT_MARKERS = [
+    "<|message_model|>",
+    "<|content_thinking|>",
+    "<|content_text|>",
+    "<|end_message|>",
+]
+
+
+def main(out_path: str, looped: bool, q8: bool, bf16: bool = False, chat: bool = False) -> None:
     arch = "inkling2_loop" if looped else "inkling2"
     n_layer = len(N_HEAD)
     rng = np.random.default_rng(0x1B2 + (1 if looped else 0))
@@ -174,10 +189,17 @@ def main(out_path: str, looped: bool, q8: bool, bf16: bool = False) -> None:
     )
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
+    n_control = 3
+    if chat:
+        tokens[3:3 + len(CHAT_MARKERS)] = CHAT_MARKERS
+        n_control += len(CHAT_MARKERS)
     w.add_tokenizer_model("llama")
     w.add_token_list(tokens)
     w.add_token_scores([0.0] * N_VOCAB)
-    types = [gguf.TokenType.CONTROL if i < 3 else gguf.TokenType.NORMAL for i in range(N_VOCAB)]
+    types = [
+        gguf.TokenType.CONTROL if i < n_control else gguf.TokenType.NORMAL
+        for i in range(N_VOCAB)
+    ]
     w.add_token_types([int(t) for t in types])
     w.add_bos_token_id(1)
     w.add_eos_token_id(2)
@@ -252,7 +274,8 @@ if __name__ == "__main__":
     looped = "--loop" in args
     q8 = "--q8" in args
     bf16 = "--bf16" in args
+    chat = "--chat" in args
     paths = [a for a in args if not a.startswith("--")]
     if len(paths) != 1 or (q8 and bf16):
         sys.exit(__doc__)
-    main(paths[0], looped, q8, bf16)
+    main(paths[0], looped, q8, bf16, chat)
