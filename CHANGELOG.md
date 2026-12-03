@@ -17,6 +17,26 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **GeGLU and SwiGLU on x86_64 without AVX2** (#733). A CPU without AVX2
+  and FMA (pre-Haswell, or Rosetta on Apple silicon) fell back to the libm
+  forms, so its GeGLU was the tanh GELU that loses every significant bit
+  for large negative gates: 5047 of 240001 samples off by more than 0.1%,
+  which the vector arms exist to prevent. Such a host now runs an SSE2 arm,
+  ggml's `ggml_v_expf(__m128)` with separate multiply and add, whose scalar
+  tail rounds the same way, and it measures the same worst-case error as
+  the NEON and AVX2 arms. The gated-activation kernels moved to
+  `frink_core::matmul::gated`.
+- **The Q6_Kx8 GEMM test held the generic kernel to the wrong bound**
+  (#733). It allowed `1e-4` of the result against the per-block integer
+  dot, which cancellation defeats: at interleave 4, the layout a host
+  without AVX2 or NEON packs, one output is `-12.76` out of terms summing
+  to `2.2e5` in magnitude. It now checks both layouts on every host: the
+  GEMM bit for bit against ggml's generic GEMV, and against the dot within
+  the `f32` summation bound derived from that magnitude sum. The kernel was
+  already ggml's generic one.
+- CI runs the `frink-quant` and `frink-core` unit tests on an x86_64
+  without AVX2, under `qemu-x86_64 -cpu Nehalem`, since the kernels pick
+  their arm at run time and `-Ctarget-cpu=x86-64` alone does not reach it.
 - **CPU matmuls over BF16 weights round the activations to bf16, as
   ggml does** (#726). At the pin the BF16 type's `vec_dot_type` is
   BF16, so llama.cpp's CPU rounds a BF16 matmul's f32 activations to
