@@ -430,9 +430,14 @@ fn paged_decode_matches_contiguous() {
             .forward_token_paged(tok, pos, &mut paged, &store)
             .expect("8 blocks of 4 hold 6 positions");
     }
-    assert_eq!(got, want);
-    assert!(worst_vs(&got, &Q35_GOLDEN) < GRAPH_TOL);
-    assert_eq!(paged[0].recurrent, contiguous[0].recurrent);
+    common::assert_paged_matches_contiguous(&got, &want, "qwen35 logits");
+    common::assert_close(&got, &Q35_GOLDEN, GRAPH_TOL, "qwen35 paged decode");
+    let (p, c) = (
+        paged[0].recurrent.as_ref().unwrap(),
+        contiguous[0].recurrent.as_ref().unwrap(),
+    );
+    common::assert_paged_matches_contiguous(&p.conv, &c.conv, "qwen35 conv state");
+    common::assert_paged_matches_contiguous(&p.ssm, &c.ssm, "qwen35 delta state");
     assert_eq!(
         contiguous[3].rows(),
         GRAPH_PROMPT.len(),

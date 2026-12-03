@@ -192,14 +192,23 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
         .context("frink prefill")?,
     };
 
-    // The reference is pinned to llama.cpp's CPU path (n_gpu_layers = 0),
-    // because frink's CPU path is the one cross-validated against NumPy.
-    // Say which side frink ran on rather than leaving it to the
-    // environment: a Metal-vs-llama-CPU verdict has two possible causes
-    // and must not be read as one.
+    // The reference runs llama.cpp's CPU path (n_gpu_layers = 0) unless
+    // LLAMA_LOGITS_NGL offloads it, because frink's CPU path is the one
+    // cross-validated against NumPy. Say which side each ran on rather
+    // than leaving it to the environment: a Metal-vs-llama-CPU verdict
+    // has two possible causes and must not be read as one.
     println!("{}", int_dot_line());
     let backend = frink_core::weight_matrix::active_backend();
-    if backend != frink_core::kernel_registry::Backend::Cpu {
+    let ref_ngl = reference_ngl(std::env::var("LLAMA_LOGITS_NGL").ok().as_deref());
+    let ref_side = ref_ngl.map_or_else(|| "cpu".to_string(), |n| format!("ngl {n}"));
+    if let Some(n) = ref_ngl {
+        eprintln!(
+            "parity: frink ran on {}; LLAMA_LOGITS_NGL={n} offloads each reference whose \
+             libllama has a GPU backend and leaves the others on its CPU, so with a Metal \
+             and a CPU dumper the WRONG line is the two backends' own distance (#714).",
+            backend.as_str()
+        );
+    } else if backend != frink_core::kernel_registry::Backend::Cpu {
         eprintln!(
             "parity: frink ran on {}, the reference on llama.cpp CPU — a non-MATCH verdict \
              here could be either engine or the backend difference. Run with FRINK_METAL=0 \
@@ -235,6 +244,7 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
             n_tokens: tokens.len(),
             top_k: args.top_k,
             backend: backend.as_str(),
+            reference: &ref_side,
         },
         &quant,
         &references,
@@ -467,6 +477,8 @@ struct Run<'a> {
     n_tokens: usize,
     top_k: usize,
     backend: &'a str,
+    /// Where the references ran: `cpu`, or `ngl N` under LLAMA_LOGITS_NGL.
+    reference: &'a str,
 }
 
 fn print_report(
@@ -481,6 +493,7 @@ fn print_report(
         n_tokens,
         top_k: k,
         backend,
+        reference: ref_side,
     } = *run;
     let name = Path::new(model)
         .file_stem()
@@ -494,7 +507,7 @@ fn print_report(
     };
     println!(
         "parity {name}: {verdict} ({n_tokens}-token prompt, first-token distribution, \
-         frink {backend} vs llama.cpp cpu)"
+         frink {backend} vs llama.cpp {ref_side})"
     );
     // Named on every row, not only when it surprises. Two libllama
     // builds gave the same checkpoint DRIFT and WRONG (#102), and the
@@ -640,6 +653,15 @@ fn int_dot_line() -> String {
     )
 }
 
+/// The layers `LLAMA_LOGITS_NGL` asks the dumpers to offload, as
+/// `tools/llama_logits.c` reads it (a positive count offloads; zero, or
+/// text that does not start with digits, is its CPU default): `None`
+/// when the references run on llama.cpp's CPU.
+fn reference_ngl(raw: Option<&str>) -> Option<u32> {
+    raw.and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0)
+}
+
 fn dumper_paths(explicit: &[String]) -> anyhow::Result<Vec<PathBuf>> {
     if !explicit.is_empty() {
         return explicit
@@ -764,6 +786,16 @@ fn parse_libllama(stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The report names where the references ran: unset, zero and junk
+    /// are the dumper's CPU default, a positive count is an offload.
+    #[test]
+    fn the_reference_side_follows_llama_logits_ngl() {
+        assert_eq!(reference_ngl(None), None);
+        assert_eq!(reference_ngl(Some("0")), None);
+        assert_eq!(reference_ngl(Some("metal")), None);
+        assert_eq!(reference_ngl(Some("99")), Some(99));
+    }
 
     /// A band from ONE reference, which is what every pre-existing
     /// verdict test is about: the KL to that reference IS the nearest,

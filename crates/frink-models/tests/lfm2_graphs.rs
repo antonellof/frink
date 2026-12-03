@@ -374,8 +374,8 @@ fn paged_decode_matches_contiguous_across_a_block_boundary() {
             .forward_token_paged(tok, pos, &mut paged, &store)
             .expect("8 blocks of 4 hold 6 positions");
     }
-    assert_eq!(got, want, "paged and contiguous conv histories");
-    assert!(worst_vs(&got, &LFM2_GOLDEN) < GRAPH_TOL);
+    common::assert_paged_matches_contiguous(&got, &want, "paged and contiguous conv histories");
+    common::assert_close(&got, &LFM2_GOLDEN, GRAPH_TOL, "lfm2 paged decode");
     // The conv layer's store holds one n_embd row per position.
     assert_eq!(store.read(0).k_width(), d.config.hidden_dim);
     assert_eq!(paged[0].seq_len(), GRAPH_PROMPT.len());
