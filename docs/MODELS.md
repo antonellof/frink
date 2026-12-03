@@ -156,9 +156,14 @@ refuses the file. One both-fail fixture per branch:
 `phimoe_rope_freqs_tiny`. `lfm3` creates `rope_freqs` REQUIRED on its
 first full-attention layer (`lfm3.cpp:43,79-82`), so a file with such a
 layer and no `rope_freqs.weight` is refused by name, as libllama refuses
-it (`lfm3_norope_freqs_tiny`, #712). A file with no full-attention layer
-creates none; no such checkpoint exists, and Frink would apply the
-factors on none of its layers.
+it (`lfm3_norope_freqs_tiny`, #712). The Gemma-4 engine holds the same
+rule through the same check (`required_tensors::missing_first_full_rope_freqs`):
+`gemma4.cpp:73,101-104` and `gemma4-assistant.cpp:45,67-69` create
+`rope_freqs` REQUIRED on the first full-attention layer, so a `gemma4`
+or `gemma4-assistant` file with such a layer and no `rope_freqs.weight`
+is refused by name (`gemma4_norope_freqs_tiny`, #729). A file with no
+full-attention layer creates none; no such checkpoint exists, and Frink
+would apply the factors on none of its layers.
 
 Which LongRoPE set a run rotates by is llama.cpp's
 `get_rope_factors` (#712): the long set when the run's context, padded
