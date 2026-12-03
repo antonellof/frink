@@ -11,9 +11,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 
-import { SANDBOX_SOURCE } from "./run-code.ts";
+import { MAX_IMAGES, SANDBOX_SOURCE } from "./run-code.ts";
 import {
   jsWorkerSource,
+  PY_PRELUDE,
   PYODIDE_CDN_URL,
   PYODIDE_INTEGRITY,
   PYODIDE_VERSION,
@@ -156,4 +157,15 @@ test("every core Pyodide file is pinned by hash", () => {
     assert.match(PYODIDE_INTEGRITY[file] ?? "", /^sha384-[A-Za-z0-9+/]{64}$/, file);
     assert.ok(py.includes(PYODIDE_INTEGRITY[file]), file);
   }
+});
+
+test("Python draws matplotlib headless and sends figures as PNG", () => {
+  const py = pyWorkerSource(PYODIDE_CDN_URL);
+  // The backend is set before any cell can import matplotlib, and it is
+  // the one written here, not Pyodide's DOM backend ("window is not
+  // defined" in a worker).
+  assert.ok(PY_PRELUDE.includes("environ['MPLBACKEND'] = 'module://_frink_mpl'"));
+  assert.ok(PY_PRELUDE.includes("savefig(buf, format='png')"));
+  assert.ok(py.includes(JSON.stringify(PY_PRELUDE)));
+  assert.ok(py.includes(`"maxImages":${MAX_IMAGES}`));
 });
