@@ -405,9 +405,14 @@ fn paged_decode_matches_contiguous() {
             .forward_token_paged(tok, pos, &mut paged, &store)
             .expect("8 blocks of 4 hold 6 positions");
     }
-    assert_eq!(got, want);
-    assert!(worst_vs(&got, &FH1_GOLDEN) < GRAPH_TOL);
-    assert_eq!(paged[0].recurrent, contiguous[0].recurrent);
+    common::assert_paged_matches_contiguous(&got, &want, "falcon_h1 logits");
+    common::assert_close(&got, &FH1_GOLDEN, GRAPH_TOL, "falcon_h1 paged decode");
+    let (p, c) = (
+        paged[0].recurrent.as_ref().unwrap(),
+        contiguous[0].recurrent.as_ref().unwrap(),
+    );
+    common::assert_paged_matches_contiguous(&p.conv, &c.conv, "falcon_h1 conv state");
+    common::assert_paged_matches_contiguous(&p.ssm, &c.ssm, "falcon_h1 ssm state");
 }
 
 /// Both branches are visible: zeroing `ssm_out` or `wo` each moves the

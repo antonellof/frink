@@ -447,8 +447,8 @@ fn paged_decode_matches_contiguous() {
                 .forward_token_paged(tok, pos, &mut paged, &store)
                 .expect("8 blocks of 4 hold 6 positions");
         }
-        assert_eq!(got, want, "{name}");
-        assert!(worst_vs(&got, golden) < MAMBA1_TOL, "{name}");
+        common::assert_paged_matches_contiguous(&got, &want, name);
+        common::assert_close(&got, golden, MAMBA1_TOL, name);
     }
 }
 
