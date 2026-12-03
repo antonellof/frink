@@ -15,7 +15,28 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-03
+
+### Added
+
+- **`frink parity` against a Metal libllama** (#714). The reference
+  dumper takes `LLAMA_LOGITS_NGL`, and the report names where the
+  references ran. With a CPU and a Metal dumper the WRONG line becomes
+  the two llama.cpp backends' own distance, so a Metal run is judged
+  against what ggml-metal computes. `docs/CLI.md` has the commands.
+
 ### Changed
+
+- **`/v1/models` says whether thinking can be turned off** (#745). A new
+  `thinking_off_switch` is `false` when the template has no switch whose
+  off renders differently (Inkling 2), where `none` is only the lowest
+  effort and the model may still think. A gear's
+  `reasoning_effort_kwargs` no longer lists an `enable_thinking` the
+  template does not read: Inkling's `none` is `reasoning_effort: "none"`
+  alone, MiniMax-M3's `off` is `thinking_mode: "disabled"` alone. The
+  prompts are unchanged; they already matched libllama's at the pin for
+  every effort, and Frink Studio now labels such a `none` as the lowest
+  effort.
 
 - **With preemption on, a batched row's KV grows as it decodes**
   (#690). `FRINK_CB_PREEMPT_AFTER_TICKS` used to evict only for a job
@@ -30,59 +51,6 @@ are the ones worth reading twice.
   Speculative blocks take room only when it is free. A row preempted 4
   times, or on a sliding-window lease, still reserves its whole answer,
   which is what bounds the evictions. Unset, nothing changes.
-
-### Fixed
-
-- **Unigram (T5-family) tokenization matches libllama** (#748). This was a
-  silent wrong answer for every `tokenizer.ggml.model = "t5"` file: frink
-  always put a `▁` in front of the input, always merged whitespace runs,
-  ignored `tokenizer.ggml.precompiled_charsmap`, and matched CONTROL,
-  UNKNOWN, UNDEFINED and BYTE entries. The tokenizer now follows
-  `llm_tokenizer_ugm` at the pin. `add_space_prefix` and
-  `remove_extra_whitespaces` come from the file (both default to off for
-  UGM), each raw-text fragment is normalized on its own, and the charsmap
-  is walked as upstream walks it, including the user-defined pass-through.
-  Only NORMAL, USER_DEFINED and UNUSED entries are matched, by the file's
-  own types. The unknown-token penalty folds NORMAL scores only, the
-  unknown token is a candidate only where no entry covers the code point,
-  and a run of unknown ids folds into one. The default unknown id is 2.
-  A file with `tokenizer.ggml.normalizer.nfc = true`, one with no
-  unknown token, or one whose charsmap indexes out of bounds is refused
-  at load. Tokenization ids are now checked against libllama on
-  `unigram-test-vocab`, `unigram-unused-test-vocab` and two new
-  vocab-only fixtures, `unigram-prefix-test-vocab` and
-  `unigram-flags-test-vocab` (flags, a charsmap and every entry type).
-  The old expectations came from the `sentencepiece` library on the
-  model the fixture was cut from, not from libllama on the fixture.
-- **Metal answered from another request's keys when two sequences had
-  the same length** (#691). The decoder's Metal KV arena is one set of
-  device buffers for every sequence a model serves, and a forward
-  trusted it for the caches in hand when its row count matched theirs.
-  Under continuous batching equal lengths are routine: two prompts
-  longer than one prefill chunk interleave their chunks round-robin,
-  and the second chunk of one attended over the other's prompt; a paged
-  prefix as long as the last prompt did the same. Every `KvCache` now
-  has an identity, the arena records whose rows it holds, and a forward
-  re-uploads it for any other sequence. `Decoder::forget_device_kv`,
-  the prefix cache's workaround for the same mistake, is gone with it.
-  `metal_arena_sequences` holds a prefill chunk and a decode step to
-  the logits they give alone, on a GPU.
-- **A preempted row recomputed by one batched prefill is checked
-  against an unpreempted run on the CPU and on Metal** (#691). The
-  existing preemption tests prefilled one token per chunk, so a
-  recompute ran the per-token path the row's KV was written by;
-  `serving/batch/tests/recompute.rs` runs each recompute as one chunk,
-  on contiguous, paged and prefix-shared KV, and the Metal half is
-  bit-identical with the fused attention on.
-### Added
-
-- **`frink parity` against a Metal libllama** (#714). The reference
-  dumper takes `LLAMA_LOGITS_NGL`, and the report names where the
-  references ran. With a CPU and a Metal dumper the WRONG line becomes
-  the two llama.cpp backends' own distance, so a Metal run is judged
-  against what ggml-metal computes. `docs/CLI.md` has the commands.
-
-### Changed
 
 - **Inkling 2 on Metal runs a request whole on the device** (#746).
   `-ngl all` used to keep only the quantized projections and the
@@ -112,6 +80,64 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **UNUSED and UNDEFINED tokens spell nothing** (#743). llama.cpp's
+  `token_to_piece` copies text only for NORMAL, BYTE and special
+  entries, so an entry typed UNUSED (or UNDEFINED, or any type its
+  loader does not know) renders as empty text, with `special` on or
+  off. Frink wrote the entry's text in the `/completion` and `/infill`
+  prompt echo, in `/detokenize` and in generated text. The SPM, BPE,
+  Unigram and WordPiece decoders now skip such ids in one place, the
+  special-token table that already reads the types; an UNUSED entry
+  that upstream makes special (an end-of-generation text, or Gemma-4's
+  `</s>` reset to NORMAL) keeps its text. PLaMo-2 is unchanged, because
+  its upstream piece ignores the type. New vocab-only fixtures
+  `spm-unused-test-vocab`, `bpe-unused-test-vocab` and
+  `unigram-unused-test-vocab`, with libllama goldens.
+
+- **Unigram (T5-family) tokenization matches libllama** (#748). This was a
+  silent wrong answer for every `tokenizer.ggml.model = "t5"` file: frink
+  always put a `▁` in front of the input, always merged whitespace runs,
+  ignored `tokenizer.ggml.precompiled_charsmap`, and matched CONTROL,
+  UNKNOWN, UNDEFINED and BYTE entries. The tokenizer now follows
+  `llm_tokenizer_ugm` at the pin. `add_space_prefix` and
+  `remove_extra_whitespaces` come from the file (both default to off for
+  UGM), each raw-text fragment is normalized on its own, and the charsmap
+  is walked as upstream walks it, including the user-defined pass-through.
+  Only NORMAL, USER_DEFINED and UNUSED entries are matched, by the file's
+  own types. The unknown-token penalty folds NORMAL scores only, the
+  unknown token is a candidate only where no entry covers the code point,
+  and a run of unknown ids folds into one. The default unknown id is 2.
+  A file with `tokenizer.ggml.normalizer.nfc = true`, one with no
+  unknown token, or one whose charsmap indexes out of bounds is refused
+  at load. Tokenization ids are now checked against libllama on
+  `unigram-test-vocab`, `unigram-unused-test-vocab` and two new
+  vocab-only fixtures, `unigram-prefix-test-vocab` and
+  `unigram-flags-test-vocab` (flags, a charsmap and every entry type).
+  The old expectations came from the `sentencepiece` library on the
+  model the fixture was cut from, not from libllama on the fixture.
+
+- **Metal answered from another request's keys when two sequences had
+  the same length** (#691). The decoder's Metal KV arena is one set of
+  device buffers for every sequence a model serves, and a forward
+  trusted it for the caches in hand when its row count matched theirs.
+  Under continuous batching equal lengths are routine: two prompts
+  longer than one prefill chunk interleave their chunks round-robin,
+  and the second chunk of one attended over the other's prompt; a paged
+  prefix as long as the last prompt did the same. Every `KvCache` now
+  has an identity, the arena records whose rows it holds, and a forward
+  re-uploads it for any other sequence. `Decoder::forget_device_kv`,
+  the prefix cache's workaround for the same mistake, is gone with it.
+  `metal_arena_sequences` holds a prefill chunk and a decode step to
+  the logits they give alone, on a GPU.
+
+- **A preempted row recomputed by one batched prefill is checked
+  against an unpreempted run on the CPU and on Metal** (#691). The
+  existing preemption tests prefilled one token per chunk, so a
+  recompute ran the per-token path the row's KV was written by;
+  `serving/batch/tests/recompute.rs` runs each recompute as one chunk,
+  on contiguous, paged and prefix-shared KV, and the Metal half is
+  bit-identical with the fused attention on.
+
 - **`reasoning_tokens` no longer charges an Inkling answer to thinking**
   (#753). Serving Inkling-2-Mini, `completion_tokens_details.reasoning_tokens`
   equalled `completion_tokens` (42 of 42) although `content` held a
@@ -129,12 +155,14 @@ are the ones worth reading twice.
   `docs/API.md` states it. New fixture `inkling2_chat_tiny` (`inkling2`
   with the block markers in its vocabulary, parity MATCH against
   libllama) holds the count through `/v1/chat/completions`.
+
 - **A CPU prefill could panic in the chunked quantized GEMM** (#714).
   When the per-thread chunk grid did not divide the activation tiles
   (9 tiles on 6 threads gives chunks of 2, the last one starting at 10),
   the kernel sliced `tiles[10..9]`. It showed up as a 35-token Q8_0
   prefill on `qwen35_q8_tiny` on an 18-thread host. Out-of-range chunks
   are now skipped, as ggml's `mul_mat` chunk loop skips them.
+
 - **`frink quantize` picks the pin's type for `attn_qkv`, the fused
   `attn_qkv_gate` and `attn_kv_b`** (#714). At `ee467158`, llama.cpp
   files all three under the `attn_v` arm and its counter. frink still
@@ -143,12 +171,14 @@ are the ones worth reading twice.
   7 tensors (split) or 3 (fused) typed differently from `llama-quantize`.
   A golden read from the pin's `llama-quantize` on a synthetic Qwen3.5,
   both layouts, now pins every tensor's type.
+
 - **The paged-decode tests under `FRINK_GOLDEN_BACKEND=metal`** (#714).
   Six suites asserted the CPU's bit identity between paged and
   contiguous decode on every backend. On Metal the contiguous decode
   takes the device stack and the paged one the host, so all six failed
   in that mode. The comparison is now bit for bit on the CPU and at the
   backend's tolerance on a device (measured 9.5e-7 to 5.8e-3).
+
 - **The Metal Q8_0 `qwen35` drift is ggml's own** (#714), so no kernel
   changed. llama.cpp's Metal build is as far from its CPU build on
   `qwen35_q8_tiny` (KL 7.2e-2) as frink's Metal path is, and frink's
@@ -159,19 +189,6 @@ are the ones worth reading twice.
 
 ### Fixed
 
-- **UNUSED and UNDEFINED tokens spell nothing** (#743). llama.cpp's
-  `token_to_piece` copies text only for NORMAL, BYTE and special
-  entries, so an entry typed UNUSED (or UNDEFINED, or any type its
-  loader does not know) renders as empty text, with `special` on or
-  off. Frink wrote the entry's text in the `/completion` and `/infill`
-  prompt echo, in `/detokenize` and in generated text. The SPM, BPE,
-  Unigram and WordPiece decoders now skip such ids in one place, the
-  special-token table that already reads the types; an UNUSED entry
-  that upstream makes special (an end-of-generation text, or Gemma-4's
-  `</s>` reset to NORMAL) keeps its text. PLaMo-2 is unchanged, because
-  its upstream piece ignores the type. New vocab-only fixtures
-  `spm-unused-test-vocab`, `bpe-unused-test-vocab` and
-  `unigram-unused-test-vocab`, with libllama goldens.
 - **GeGLU and SwiGLU on x86_64 without AVX2** (#733). A CPU without AVX2
   and FMA (pre-Haswell, or Rosetta on Apple silicon) fell back to the libm
   forms, so its GeGLU was the tanh GELU that loses every significant bit
@@ -224,19 +241,6 @@ are the ones worth reading twice.
   a layer and no `rope_freqs.weight`. Frink loaded it and rotated the full
   layers by no factors; it now refuses it by name, through the same check
   lfm3 uses (#712). Fixture `gemma4_norope_freqs_tiny`, both-fail.
-
-### Changed
-
-- **`/v1/models` says whether thinking can be turned off** (#745). A new
-  `thinking_off_switch` is `false` when the template has no switch whose
-  off renders differently (Inkling 2), where `none` is only the lowest
-  effort and the model may still think. A gear's
-  `reasoning_effort_kwargs` no longer lists an `enable_thinking` the
-  template does not read: Inkling's `none` is `reasoning_effort: "none"`
-  alone, MiniMax-M3's `off` is `thinking_mode: "disabled"` alone. The
-  prompts are unchanged; they already matched libllama's at the pin for
-  every effort, and Frink Studio now labels such a `none` as the lowest
-  effort.
 
 ## [0.69.0] - 2026-12-03
 
