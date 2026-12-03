@@ -570,6 +570,7 @@ impl Decoder {
                 self.output_head.rows(),
                 self.config.final_logit_softcap,
                 self.config.logit_multiplier,
+                self.output_pad,
             )),
             None => HybridOut::Hidden {
                 hidden: out,

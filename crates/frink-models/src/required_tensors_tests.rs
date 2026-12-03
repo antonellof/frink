@@ -237,3 +237,37 @@ fn the_models_md_audit_table_is_the_facts() {
         }
     }
 }
+
+/// `vocab_pad` as `apertus.cpp:22-31` reads the key: absent or zero is
+/// the vocabulary, narrower pads, equal does not, wider is refused, and
+/// a head whose rows are not `n_vocab_out` is refused for its shape. On
+/// a graph that does not read the key (`llama`), it is dead.
+#[test]
+fn vocab_size_out_is_read_only_where_the_graph_reads_it() {
+    use frink_gguf::GgufValue;
+    let line = ArchFacts::of("apertus").tensors.vocab_size_out;
+    assert!(line.is_some());
+    assert_eq!(ArchFacts::of("llama").tensors.vocab_size_out, None);
+    let file = |v: Option<u32>| {
+        let f = StubSource::with_tensors(&["output.weight"]);
+        match v {
+            Some(v) => f.with_key("apertus.vocab_size_out", GgufValue::U32(v)),
+            None => f,
+        }
+    };
+    let pad = |v, rows| vocab_pad(&file(v), "apertus", line, 48, rows);
+    assert_eq!(pad(None, 48).ok(), Some(None));
+    assert_eq!(pad(Some(0), 48).ok(), Some(None));
+    assert_eq!(pad(Some(48), 48).ok(), Some(None));
+    let narrow = VocabPad {
+        head_rows: 40,
+        n_vocab: 48,
+    };
+    assert_eq!(pad(Some(40), 40).ok(), Some(Some(narrow)));
+    let why = |r: Result<Option<VocabPad>, LoadError>| r.unwrap_err().to_string();
+    assert!(why(pad(Some(56), 56)).contains("exceeds the tokenizer's 48 tokens"));
+    assert!(why(pad(Some(40), 48)).contains("output.weight has 48 rows"));
+    assert!(why(pad(None, 40)).contains("output.weight has 40 rows"));
+    let dead = file(Some(40));
+    assert_eq!(vocab_pad(&dead, "apertus", None, 48, 48).ok(), Some(None));
+}

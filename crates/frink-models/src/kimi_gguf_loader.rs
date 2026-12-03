@@ -34,6 +34,15 @@
 //! fields (each paired with a constant-`1.0` "proj" vector), so
 //! `norm_weight * proj_weight` reproduces the real fused score exactly
 //! without changing `kimi_decoder`'s existing math or struct shape.
+//!
+//! **No `rope.scaling.*` key is read, and none needs refusing (#712).**
+//! The Kimi graphs at the pin rotate nothing: `kimi-k3.cpp:244,465` and
+//! `kimi-k31.cpp:271,539` ("nope-only", "no RoPE: mla_use_nope is
+//! asserted at conversion time"), and `kimi-linear.cpp` builds no RoPE
+//! op at all. The common loader still reads the keys, but no graph
+//! hands them to `ggml_rope_ext`, so they are dead metadata there as
+//! here. Gemma-4, which does rotate, refuses them instead
+//! (`loader::rope_scaling::unscaled_engine_refusal`).
 
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgmlType, TensorSource};

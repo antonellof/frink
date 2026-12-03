@@ -6,6 +6,8 @@
 //! - **A LayerNorm with weight and bias** at every site, the ungated
 //!   GELU FFN, and REQUIRED biases on the fused `attn_qkv` (`:37-38`),
 //!   `attn_output` and the dense FFN's up and down.
+//! - **An optional `output.bias`** (`:25`, `TENSOR_NOT_REQUIRED`), added
+//!   to the logits right after the head when present (`:144-145`).
 //!
 //! Evidence: `tests/position_embd_graphs.rs`, against libllama.
 
@@ -28,6 +30,7 @@ pub const FACTS: ArchFacts = ArchFacts {
         },
         attn_out_bias: Some(Presence::Required),
         ffn_bias: Some((Presence::Required, false)),
+        output_bias: Some(Presence::Optional),
         qkv_tensors: QkvTensors::Fused(Some(Presence::Required)),
         position_embd: Some((Presence::Required, "src/models/gpt2.cpp:19,74-77")),
         ..ArchFacts::DEFAULT.tensors
@@ -43,5 +46,8 @@ pub const DEF: ModelDef = ModelDef {
     names: &["gpt2"],
     source: "src/models/gpt2.cpp",
     facts: FACTS,
-    evidence: Some("tests/position_embd_graphs.rs: a fixture against libllama's logits"),
+    evidence: Some(
+        "tests/position_embd_graphs.rs: fixtures with and without output.bias against \
+         libllama's logits",
+    ),
 };

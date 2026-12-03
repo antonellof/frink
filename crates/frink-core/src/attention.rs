@@ -1051,6 +1051,7 @@ pub fn causal_gqa_attention_row<'a>(
         sinks,
         alibi,
         q_pos,
+        bias: None,
     };
     let group_size = group_size.max(1);
     let per_task = heads_per_task(group_size, n_kv_heads, crate::par::num_threads());
@@ -1060,6 +1061,81 @@ pub fn causal_gqa_attention_row<'a>(
         &mut out,
         group_size,
         v_head_dim,
+        start..seq_len,
+        per_task,
+        Spread::Workers,
+    );
+    out
+}
+
+/// [`causal_gqa_attention_row`] with an additive bias per query head and
+/// key: llama.cpp's indexed attention bias (`build_attn` with `bias` and
+/// `bias_idxs`, `llama-graph.cpp:3259,3288-3299`), already gathered into
+/// a dense `[n_heads, seq_len]` table by the caller.
+///
+/// ggml adds the bias to the mask cell and the cell to the scaled score
+/// (`s*scale + mv` in the one-chunk flash kernel, `soft_max_ext` off
+/// it), so the bias is NOT multiplied by the score scale. A key outside
+/// `window` is skipped whatever its bias says. Inkling 2's relative
+/// attention is the caller (`frink_models::models::inkling2`).
+#[allow(clippy::too_many_arguments)]
+pub fn causal_gqa_attention_biased<'a>(
+    q: &[f32],
+    k_cache: impl Into<KvRows<'a>>,
+    v_cache: impl Into<KvRows<'a>>,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    seq_len: usize,
+    window: Option<usize>,
+    bias: &[f32],
+    sinks: Option<&[f32]>,
+) -> Vec<f32> {
+    let (k_cache, v_cache) = (k_cache.into(), v_cache.into());
+    assert_eq!(q.len(), n_heads * head_dim);
+    assert_eq!(k_cache.len(), seq_len * n_kv_heads * head_dim);
+    assert_eq!(v_cache.len(), seq_len * n_kv_heads * head_dim);
+    assert_eq!(
+        bias.len(),
+        n_heads * seq_len,
+        "the bias is [n_heads, seq_len]"
+    );
+    if let Some(sinks) = sinks {
+        assert_eq!(sinks.len(), n_heads, "attention sinks are per query head");
+    }
+    let start = match window {
+        Some(w) => {
+            assert!(w > 0, "window must be positive");
+            seq_len.saturating_sub(w)
+        }
+        None => 0,
+    };
+    let group_size = (n_heads / n_kv_heads.max(1)).max(1);
+    let mut out = vec![0f32; n_heads * head_dim];
+    let rows = ContiguousRows {
+        k: k_cache,
+        v: v_cache,
+        n_kv_heads,
+        head_dim,
+        v_head_dim: head_dim,
+    };
+    let head = HeadTerms {
+        q,
+        head_dim,
+        scale: 1.0 / (head_dim as f32).sqrt(),
+        attn_softcap: None,
+        sinks,
+        alibi: None,
+        q_pos: seq_len as f32 - 1.0,
+        bias: Some((bias, seq_len)),
+    };
+    let per_task = heads_per_task(group_size, n_kv_heads, crate::par::num_threads());
+    attend_in_head_runs(
+        &rows,
+        &head,
+        &mut out,
+        group_size,
+        head_dim,
         start..seq_len,
         per_task,
         Spread::Workers,
@@ -2447,6 +2523,7 @@ fn paged_sinks_in_runs(
         sinks,
         alibi,
         q_pos: seq_len as f32 - 1.0,
+        bias: None,
     };
     attend_in_head_runs(
         &rows,
@@ -2594,6 +2671,21 @@ struct HeadTerms<'a> {
     alibi: Option<&'a [f32]>,
     /// The query's position, for ALiBi's distance.
     q_pos: f32,
+    /// An additive term per query head and key, `[n_heads, n_keys]`
+    /// indexed by the key's position in the cache: ggml's indexed
+    /// attention bias (`ggml_flash_attn_ext_set_bias`), added to the
+    /// mask cell before the score (`ggml-cpu/ops.cpp`, `mv +=
+    /// bias_row[bins[ic]]`). [`causal_gqa_attention_biased`] is its one
+    /// caller.
+    bias: Option<(&'a [f32], usize)>,
+}
+
+impl HeadTerms<'_> {
+    /// The table bias of head `h` on key `t`, or zero.
+    #[inline]
+    fn bias(&self, h: usize, t: usize) -> f32 {
+        self.bias.map_or(0.0, |(b, n_keys)| b[h * n_keys + t])
+    }
 }
 
 /// Attends every query head over `keys`, writing `out`
@@ -2661,7 +2753,7 @@ fn attend_in_head_runs(
                     out_h,
                     k_t,
                     v_t,
-                    slope * (t as f32 - head.q_pos),
+                    slope * (t as f32 - head.q_pos) + head.bias(h, t),
                 );
             }
         }
@@ -2721,7 +2813,8 @@ fn attend_in_head_runs_f16(
                 let h = h0 + j;
                 let mask = head
                     .alibi
-                    .map_or(0.0, |s| alibi_mask(s[h], t as f32 - head.q_pos));
+                    .map_or(0.0, |s| alibi_mask(s[h], t as f32 - head.q_pos))
+                    + head.bias(h, t);
                 state.visit(
                     ops,
                     &q16[h * hd..(h + 1) * hd],
@@ -3099,6 +3192,62 @@ pub fn causal_mla_attention_sparse(
 
 #[cfg(test)]
 mod tests {
+
+    /// The table bias of [`super::causal_gqa_attention_biased`] joins the
+    /// score UNSCALED (`s*scale + bias`, as ggml adds the mask cell after
+    /// the scale), per head and key, on the f32 and the f16 store alike,
+    /// and a key outside the window is skipped whatever its bias.
+    #[test]
+    fn the_table_bias_is_added_after_the_scale_and_the_window_still_binds() {
+        use crate::kv_store::KvRows;
+        let (hd, n) = (4, 2);
+        // Zero keys: every score is 0, so the weights are the bias's.
+        let k = vec![0f32; n * hd];
+        let v: Vec<f32> = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let q = vec![1f32; hd];
+        // ln 3 on key 0: weights 3/4 and 1/4. Scaled by 1/sqrt(4) it
+        // would be sqrt(3)/(1 + sqrt(3)).
+        let bias = vec![3f32.ln(), 0.0];
+        let k16: Vec<half::f16> = k.iter().map(|&x| half::f16::from_f32(x)).collect();
+        let v16: Vec<half::f16> = v.iter().map(|&x| half::f16::from_f32(x)).collect();
+        for (kr, vr) in [
+            (KvRows::F32(&k), KvRows::F32(&v)),
+            (KvRows::F16(&k16), KvRows::F16(&v16)),
+        ] {
+            let out = super::causal_gqa_attention_biased(
+                q.as_slice(),
+                kr,
+                vr,
+                1,
+                1,
+                hd,
+                n,
+                None,
+                &bias,
+                None,
+            );
+            assert!(
+                (out[0] - 0.75).abs() < 1e-3 && (out[1] - 0.25).abs() < 1e-3,
+                "{out:?}"
+            );
+            let out = super::causal_gqa_attention_biased(
+                q.as_slice(),
+                kr,
+                vr,
+                1,
+                1,
+                hd,
+                n,
+                Some(1),
+                &bias,
+                None,
+            );
+            assert!(
+                (out[1] - 1.0).abs() < 1e-3 && out[0].abs() < 1e-6,
+                "{out:?}"
+            );
+        }
+    }
 
     /// Deterministic pseudo-random data for the split-width tests.
     fn lcg_vec(seed: u64, n: usize) -> Vec<f32> {
@@ -4721,6 +4870,7 @@ mod tests {
                                 sinks,
                                 alibi,
                                 q_pos: seq_len as f32 - 1.0,
+                                bias: None,
                             };
                             let start = window.map_or(0, |w| seq_len.saturating_sub(w));
                             for per_task in [1, 2, 4] {

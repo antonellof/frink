@@ -60,7 +60,7 @@ Rust.
   implement is refused by name. A GBNF grammar, JSON schema or forced
   `tool_choice` masks every token that would break it.
 - **Built for agents.** Reasoning streams into `reasoning_content`, and
-  tool calls parse in the eleven formats real checkpoints emit.
+  tool calls parse in the twelve formats real checkpoints emit.
 - **Lossless speculative decoding** with a draft model (`-md`), a
   DFlash block draft, or prompt lookup in the server.
 - **Mixture of experts** with GPU routing, indexed expert GEMMs, and

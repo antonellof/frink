@@ -33,10 +33,11 @@ can do is [`FEATURES.md`](FEATURES.md).
 | PLaMo (`plamo`), PLaMo-3 (`plamo3`) | |
 | LFM2 (`lfm2`), LFM2-MoE (`lfm2moe`) | A file declaring `attention.sliding_window` is refused by name, and so is an LFM2-d1 decision head (`decision.block_count`) |
 | gpt-oss (`gpt-oss`) | Runs in CUDA's resident stack and in Metal's MoE decode stack and prefill stack, with its sinks, biases, sliding window and clamped SwiGLU on the device (#627) |
-| GPT-2 (`gpt2`), GPT-NeoX / Pythia (`gptneox`), StarCoder (`starcoder`), StarCoder2 (`starcoder2`), CodeShell (`codeshell`), Jais-2 (`jais2`), Falcon (`falcon`), StableLM (`stablelm`) | StableLM-2-12B is refused: it needs a per-head QK LayerNorm. A CodeShell file without `output.weight` is refused by name; one without `token_embd.weight` embeds through `output.weight`, as llama.cpp does |
+| GPT-2 (`gpt2`), GPT-NeoX / Pythia (`gptneox`), StarCoder (`starcoder`), StarCoder2 (`starcoder2`), CodeShell (`codeshell`), Jais-2 (`jais2`), Falcon (`falcon`), StableLM (`stablelm`) | StableLM-2-12B is refused: it needs a per-head QK LayerNorm. A CodeShell file without `output.weight` is refused by name; one without `token_embd.weight` embeds through `output.weight`, as llama.cpp does. A GPT-2 `output.bias` is optional and added to the logits when present, as llama.cpp adds it |
 | BLOOM (`bloom`), MPT (`mpt`), Refact (`refact`), Jais (`jais`) | ALiBi in place of RoPE |
-| BitNet (`bitnet`), Apertus (`apertus`), Mellum (`mellum`), Nanbeige (`nanbeige`), Talkie (`talkie`), Arcee (`arcee`), Deci (`deci`), OpenELM (`openelm`), Maincoder (`maincoder`) | An Apertus file without `output.weight`, `attn_q_norm.weight` or `attn_k_norm.weight` is refused by name, as llama.cpp refuses it |
+| BitNet (`bitnet`), Apertus (`apertus`), Mellum (`mellum`), Nanbeige (`nanbeige`), Talkie (`talkie`), Arcee (`arcee`), Deci (`deci`), OpenELM (`openelm`), Maincoder (`maincoder`) | An Apertus file without `output.weight`, `attn_q_norm.weight` or `attn_k_norm.weight` is refused by name, as llama.cpp refuses it. An Apertus `apertus.vocab_size_out` narrower than the vocabulary sizes `output.weight` and pads the logits back to the vocabulary with `-FLT_MAX`, as llama.cpp does; a wider one, or a head of any other row count, is refused by name |
 | Spark-2.5 (`spark2_5`), Maple-20B (`maple`), `muse-glimmer`, DFM Mimir (`hrm_text`) | |
+| Inkling 2, Inkling-2-Mini (`inkling2`, `inkling2_loop`) | Dedicated engine, CPU only: relative attention with no RoPE, a short convolution on K, V and both sublayer outputs, attention over depth for the residual, `situ` experts, and for the loop a core run `loop.count` times under low-rank controllers. Three fixtures match libllama on the first token and a 32-step decode (bit for bit with F32 K/V, Q8_0 matmuls included). Inkling-2-Mini Q8_0 matches on the first token (KL 4.1e-4; two libllama builds differ by 1.1e-3 on it); its f16-cache decode is within the two builds' spread but not yet MATCH, see [#693](https://github.com/antonellof/frink/issues/693). `-ngl` other than 0 is refused, and the server does not load it yet |
 | LFM3 (`lfm3`), Kolibri-1 (`kolibri1`) | Kolibri-1's router ranks `logits + exp_probs_b` before the sigmoid (`kolibri1.cpp:138`); under Metal its biased routing runs on the host |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
 | BERT (`bert`), nomic-bert (`nomic-bert`), jina-bert-v2 (`jina-bert-v2`), jina-bert-v3 (`jina-bert-v3`), NeoBERT (`neo-bert`), EuroBERT (`eurobert`) | Encoders, for `/v1/embeddings`. A cross-encoder with a rank head answers `/v1/rerank`; `/v1/score` takes either |
@@ -46,7 +47,7 @@ shared decoder, each backed by a benchmark row, a pinned logit
 comparison against real `libllama`, or a fixture. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4,
-the MLA rows and the encoders run on engines of their own and are
+Inkling 2, the MLA rows and the encoders run on engines of their own and are
 counted separately. `frink archs` is the authoritative list.
 
 ## What does not run
@@ -58,7 +59,6 @@ counted separately. `frink archs` is the authoritative list.
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
 | `flint`, `beam`, `maion-coder`, `k2-horizon`, `muse-spark`, `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
-| Inkling 2 (`inkling2`, `inkling2_loop`) | Relative attention, a short convolution, a depth-attention residual and (for the loop) a repeated core; refused by name until its own graph lands ([#693](https://github.com/antonellof/frink/issues/693)) |
 | `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
 | `kokoro`, `tiny-voca`, `zonos3`, `moshi` | Speech models; deferred with the audio scope |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
@@ -153,10 +153,22 @@ Frink read whichever the file carried, `rope_freqs` first, so a
 refuses the file. One both-fail fixture per branch:
 `mistral3_longrope_pair_tiny` (pair, no key), `mistral3_longrope_freqs_tiny`
 (`rope_freqs` under `longrope`), `exaone_longrope_pair_tiny` and
-`phimoe_rope_freqs_tiny`. Not modelled: `lfm3` creates `rope_freqs` on
-full-attention layers only, so a file with no full-attention layer
+`phimoe_rope_freqs_tiny`. `lfm3` creates `rope_freqs` REQUIRED on its
+first full-attention layer (`lfm3.cpp:43,79-82`), so a file with such a
+layer and no `rope_freqs.weight` is refused by name, as libllama refuses
+it (`lfm3_norope_freqs_tiny`, #712). A file with no full-attention layer
 creates none; no such checkpoint exists, and Frink would apply the
 factors on none of its layers.
+
+Which LongRoPE set a run rotates by is llama.cpp's
+`get_rope_factors` (#712): the long set when the run's context, padded
+to a multiple of 256 as libllama pads it, exceeds the original context,
+else the short set, and no factors at all when the chosen set is not in
+the file. The original context is `rope.scaling.original_context_length`,
+or `context_length` when the file does not declare it. Frink used to
+read the key alone (a file without it rotated by no factors) and to fall
+back from a missing set to the other one. The `llama_longrope_*`
+fixtures hold all four cases to libllama (`tests/rope_scaling_graphs.rs`).
 
 ## YaRN keys
 
@@ -177,6 +189,24 @@ MLA engine refuses a `yarn_ext_factor` of 0 under YaRN and a
 `rope.scaling.attn_factor` other than 1 is the whole magnitude, with no
 YaRN term on top. The `qwen3_yarn_*` and `olmo2_yarn_*` fixtures hold
 each case to libllama (`tests/yarn_keys_graphs.rs`).
+
+The YaRN ramp is measured against `rope.scaling.original_context_length`,
+or `context_length` when the file does not declare it or declares 0, as
+llama.cpp does (#712); Frink used to run such a file unscaled
+(`qwen3_yarn_noorig_tiny`, `tests/rope_scaling_graphs.rs`). A YaRN file
+with neither key is refused by name; libllama requires `context_length`.
+An absent `rope.scaling.type` is `linear`, and the legacy
+`rope.scale_linear` key is the factor when `rope.scaling.factor` is
+absent. A linear factor below 1 (a compression) or a non-finite one is
+refused by name.
+
+The Gemma-4 engine applies no RoPE scaling, so a `gemma4` file whose
+`rope.scaling.*` keys would move llama.cpp's rotation (a factor other
+than 1 under any type but `none`, or a magnitude other than 1 from
+`rope.scaling.attn_factor` or `yarn_attn_factor`) is refused by name
+(#712). The Kimi engines read none of the keys and need not refuse
+them: llama.cpp's Kimi graphs build no RoPE at all (`kimi-k3.cpp:465`,
+`kimi-k31.cpp:539`, `kimi-linear.cpp`), so the keys are dead there too.
 
 ## How each graph creates its LM head
 
@@ -258,8 +288,8 @@ row for row, and fails on a catalog name without a row.
 | `wavtokenizer-dec` | REQUIRED | `wavtokenizer-dec.cpp:110`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `ergo` | REQUIRED | `ergo.cpp:36`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `hy_v4_flash` | REQUIRED | `hy-v4-flash.cpp:221`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `inkling2` | REQUIRED | `inkling2.cpp:99`, flag `0` | refused for another reason; the row is stated for the day it runs |
-| `inkling2_loop` | REQUIRED | `inkling2.cpp:99`, flag `0` (through `inkling2`'s loader, `inkling2-loop.cpp:44`) | refused for another reason; the row is stated for the day it runs |
+| `inkling2` | REQUIRED | `inkling2.cpp:99`, flag `0` | the Inkling 2 engine refuses a file without it, by name |
+| `inkling2_loop` | REQUIRED | `inkling2.cpp:99`, flag `0` (through `inkling2`'s loader, `inkling2-loop.cpp:44`) | the Inkling 2 engine refuses a file without it, by name |
 | `kimi-k31` | REQUIRED | `kimi-k31.cpp:75`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `mistral-large4` | REQUIRED | `mistral-large4.cpp:80`, flag `0` | refused for another reason; the row is stated for the day it runs |
 | `moshi` | REQUIRED | `moshi.cpp:33`, flag `0` | refused for another reason; the row is stated for the day it runs |

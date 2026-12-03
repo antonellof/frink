@@ -142,7 +142,7 @@ frink's own:
 | `--ctk fp8` | The Q8_0 wire under another name |
 | `--mtp` | Errors: MTP draft heads (`num_nextn_predict_layers`) are not loaded from GGUF yet |
 
-The dedicated engines (MLA, Gemma-4, GLM-5.2) refuse `--lora` and
+The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2) refuse `--lora` and
 `--model-draft` by name.
 
 Generated text goes to stdout; load and throughput timings go to stderr

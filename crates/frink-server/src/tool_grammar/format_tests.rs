@@ -1,4 +1,4 @@
-//! One table, walked by every test here: for each of the eleven wire
+//! One table, walked by every test here: for each of the twelve wire
 //! formats this server parses, either a forced call it can WRITE and
 //! read back, or the refusal that names the format.
 //!
@@ -14,7 +14,7 @@ use frink_models::grammar::Grammar;
 use super::{build, Forced, ToolSpec};
 use crate::output::{parse_output, OutputPosture};
 use crate::policy::parser::tool_call::{ToolCallParser, ToolSchema};
-use crate::policy::parser::ToolCallFormat;
+use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
 use crate::{ToolDef, ToolFunctionDef};
 
 /// Drive `text` through the grammar the way a decode loop would, one
@@ -50,6 +50,8 @@ const EXPECTED_ARGUMENTS: &str = r#"{"city":"Rome","days":3}"#;
 struct Sample {
     /// A served-model name that [`ToolCallFormat::infer`] resolves to
     /// this format, so the test walks the same path a request does.
+    /// Inkling's is named by its template alone, and its name here is
+    /// only a label.
     model: &'static str,
     /// What a real turn of this family writes before the call.
     ///
@@ -69,9 +71,9 @@ struct Sample {
     near_miss: &'static str,
 }
 
-/// The eleven formats, and what a forced call in each looks like.
+/// The twelve formats, and what a forced call in each looks like.
 ///
-/// Exhaustive with no `_` arm: a twelfth wire format has to be given a
+/// Exhaustive with no `_` arm: a thirteenth wire format has to be given a
 /// sample here, or declared unforceable, before this compiles.
 fn sample(format: ToolCallFormat) -> Option<Sample> {
     match format {
@@ -185,6 +187,21 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
             near_miss: "<|tool_call>call:get_weather{days:",
         }),
 
+        // Inkling, as `common/parsers/inkling.cpp` reads a call: each
+        // block behind its own header, the name before the marker left
+        // out as the research model leaves it (upstream's test "does
+        // not write the name before the tool token"). Sabotage: close
+        // the forced call with `<|end|>` in `wire::inkling`; red.
+        ToolCallFormat::Inkling => Some(Sample {
+            model: "Inkling-2-Small",
+            prose: "<|message_model|><|content_text|>Let me look that up. <|end_message|>",
+            call: "<|message_model|><|content_invoke_tool_json|>\
+                   {\"name\":\"get_weather\",\"args\":{\"city\":\"Rome\",\"days\":3}}\
+                   <|end_message|>",
+            near_miss: "<|message_model|><|content_invoke_tool_json|>\
+                        {\"name\":\"get_weather\",\"args\":{\"days\"",
+        }),
+
         // The one that refuses. See `wire::shape` for the reason.
         ToolCallFormat::MuseGlimmer => None,
     }
@@ -193,7 +210,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 11] = [
+const EVERY_FORMAT: [ToolCallFormat; 12] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -205,6 +222,7 @@ const EVERY_FORMAT: [ToolCallFormat; 11] = [
     ToolCallFormat::GptOss,
     ToolCallFormat::Gemma4,
     ToolCallFormat::MuseGlimmer,
+    ToolCallFormat::Inkling,
 ];
 
 fn tool_defs() -> Vec<ToolDef> {
@@ -258,13 +276,18 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
             continue;
         };
 
-        // The served model name is what picks the format, exactly as
-        // `generation_params_for_template` picks it.
-        assert_eq!(
-            ToolCallFormat::infer(sample.model),
-            format,
-            "the sample's model name must resolve to its own format"
-        );
+        // The served model name is what picks the format when the
+        // template names none; Inkling's template always does.
+        let posture = if format == ToolCallFormat::Inkling {
+            OutputPosture::resolve_full(Some(ReasoningFormat::Inkling), format, "")
+        } else {
+            assert_eq!(
+                ToolCallFormat::infer(sample.model),
+                format,
+                "the sample's model name must resolve to its own format"
+            );
+            OutputPosture::for_model(sample.model)
+        };
 
         let grammar = build(Forced::Any, &offered, format)
             .unwrap_or_else(|e| panic!("{format:?} should build a grammar: {e:?}"));
@@ -290,11 +313,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
 
         // And so does the whole response path, from the served model's
         // name onward.
-        let parsed = parse_output(
-            &format!("{}{}", sample.prose, sample.call),
-            &defs,
-            OutputPosture::for_model(sample.model),
-        );
+        let parsed = parse_output(&format!("{}{}", sample.prose, sample.call), &defs, posture);
         assert_eq!(parsed.calls.len(), 1, "{format:?} through parse_output");
         assert_eq!(parsed.calls[0].name, "get_weather", "{format:?}");
         assert_eq!(parsed.calls[0].arguments, EXPECTED_ARGUMENTS, "{format:?}");

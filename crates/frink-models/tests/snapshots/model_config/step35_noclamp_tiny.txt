@@ -37,7 +37,9 @@ config: ModelConfig {
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,
-    rope_orig_ctx: None,
+    rope_orig_ctx: Some(
+        64,
+    ),
     rope_dim: Some(
         4,
     ),

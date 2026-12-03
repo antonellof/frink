@@ -90,6 +90,7 @@ impl Decoder {
             self.output_bias.as_deref(),
             self.config.final_logit_softcap,
             self.config.logit_multiplier,
+            self.output_pad,
         )
         .into_vec()
     }
@@ -102,12 +103,15 @@ impl Decoder {
         flat: Vec<f32>,
         batch_size: usize,
     ) -> Vec<Vec<f32>> {
-        let vocab_size = self.output_head.rows();
+        let vocab_size = self
+            .output_pad
+            .map_or(self.output_head.rows(), |p| p.n_vocab);
         let logits_batch = Logits::from_output_head(
             self.output_head.apply_batch(&flat, batch_size),
             self.output_bias.as_deref(),
             self.config.final_logit_softcap,
             self.config.logit_multiplier,
+            self.output_pad,
         );
         logits_batch
             .as_slice()

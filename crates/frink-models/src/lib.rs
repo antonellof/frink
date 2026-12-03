@@ -171,8 +171,8 @@ pub use engine::{
 };
 pub use engine_factory::{
     ensure_generic_decoder, load_gemma4_engine_from_path, load_glm52_engine_from_path,
-    load_mla_engine_from_path, select_engine_kind, EngineSelectError, SelectedEngineKind,
-    ServedEngine,
+    load_inkling2_engine_from_path, load_mla_engine_from_path, select_engine_kind,
+    EngineSelectError, SelectedEngineKind, ServedEngine,
 };
 pub use execution_plan::{ExecutionPlan, FusedOpCaps, MemoryPlan, PlanGeometry};
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
@@ -181,6 +181,7 @@ pub use kv_budget::{
     KvBudgetError, KvElem, KvLayout, KvResidency, KvShape, CTX_AUTO_GRANULARITY,
 };
 pub use loader::LoadError;
+pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
 pub use norm::NormOp;
 pub use output_projection::grouped_output_projection;
 pub use penalty_window::PenaltyWindow;
