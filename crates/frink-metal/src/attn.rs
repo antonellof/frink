@@ -1578,6 +1578,24 @@ pub(crate) fn upload_f32(
 }
 
 /// Upload host f32 as packed f16 (Metal KV / host-probe GQA).
+/// An f16 slice as a shared buffer, bits as they are.
+pub(crate) fn upload_f16(
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    data: &[half::f16],
+) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
+    // SAFETY: `newBufferWithBytes` copies `data.len() * 2` bytes out of
+    // the live slice before returning; an empty slice is never passed
+    // (the attention caller holds at least one key).
+    unsafe {
+        device.newBufferWithBytes_length_options(
+            NonNull::new(data.as_ptr() as *mut _).unwrap(),
+            data.len() * 2,
+            MTLResourceOptions::StorageModeShared,
+        )
+    }
+    .ok_or(MetalError::BufferAllocFailed)
+}
+
 pub(crate) fn upload_f16_from_f32(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     data: &[f32],
@@ -2602,7 +2620,7 @@ fn encode_gqa(
     if metal_fa_vec_enabled() && gqa_fa_vec_supported(head_dim) {
         return encode_gqa_fa_vec(
             encoder, device, q, k, v, out, n_heads, n_kv_heads, head_dim, seq_len, kv_start,
-            softcap, sinks,
+            softcap, sinks, None,
         );
     }
     if head_dim > 256 {
@@ -5585,6 +5603,80 @@ pub fn launch_gqa_decode_host_sinks(
     })
 }
 
+/// One decode query against an f16 K/V store with an additive bias per
+/// head and key (`[n_heads, seq_len]`, added to the scaled score before
+/// the softmax, as ggml's indexed flash-attention bias) and per-head
+/// sinks: Inkling 2's relative attention. Keys before `kv_start` are
+/// outside the window. Only the wide FA-vec kernel reads a bias, so a
+/// head width other than 128, 256 or 512 is refused.
+#[allow(clippy::too_many_arguments)]
+pub fn launch_gqa_decode_host_biased(
+    q: &[f32],
+    k_cache: &[half::f16],
+    v_cache: &[half::f16],
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    seq_len: usize,
+    kv_start: usize,
+    bias: &[f32],
+    sinks: Option<&[f32]>,
+) -> Result<Vec<f32>, MetalError> {
+    assert_eq!(q.len(), n_heads * head_dim);
+    assert_eq!(k_cache.len(), seq_len * n_kv_heads * head_dim);
+    assert_eq!(v_cache.len(), seq_len * n_kv_heads * head_dim);
+    assert_eq!(bias.len(), n_heads * seq_len);
+    assert!(kv_start <= seq_len);
+    if !matches!(head_dim, 128 | 256 | 512) {
+        return Err(MetalError::CommandFailed);
+    }
+    let shared = shared_metal()?;
+    let device = &shared.device;
+    let q_buf = upload_f32(device, q)?;
+    let k_buf = upload_f16(device, k_cache)?;
+    let v_buf = upload_f16(device, v_cache)?;
+    let bias_buf = upload_f32(device, bias)?;
+    let out_buf = alloc_f32_buffer(device, n_heads * head_dim)?;
+    let sinks_buf = sinks
+        .map(|s| {
+            assert_eq!(s.len(), n_heads);
+            upload_f32(device, s)
+        })
+        .transpose()?;
+    let cmd_buf = shared
+        .queue
+        .commandBuffer()
+        .ok_or(MetalError::CommandFailed)?;
+    let encoder = cmd_buf
+        .computeCommandEncoder()
+        .ok_or(MetalError::CommandFailed)?;
+    encode_gqa_fa_vec(
+        &encoder,
+        device,
+        &q_buf,
+        &k_buf,
+        &v_buf,
+        &out_buf,
+        n_heads as u32,
+        n_kv_heads as u32,
+        head_dim as u32,
+        seq_len as u32,
+        kv_start as u32,
+        0.0,
+        sinks_buf.as_deref(),
+        Some(&bias_buf),
+    )?;
+    encoder.endEncoding();
+    cmd_buf.commit();
+    cmd_buf.waitUntilCompleted();
+    let ptr = out_buf.contents();
+    // SAFETY: `out_buf` holds `n_heads * head_dim` f32s, written by the
+    // kernel above, whose command buffer has completed.
+    Ok(unsafe {
+        std::slice::from_raw_parts(ptr.as_ptr() as *const f32, n_heads * head_dim).to_vec()
+    })
+}
+
 /// Multi-token RoPE → batch KV append → causal GQA prefill.
 ///
 /// `q`/`k`/`v` are **pre-RoPE**, packed `[n_q, n_heads|n_kv_heads, head_dim]`.
@@ -6180,6 +6272,78 @@ mod tests {
                     (a - b).abs() <= tol,
                     "hd={head_dim} seq={seq_len} ks={kv_start} sc={softcap:?} elem {i}: cpu={a} gpu={b}"
                 );
+            }
+        }
+    }
+
+    /// The biased decode (Inkling 2's relative attention) against a
+    /// scalar softmax over `q·k * scale + bias[h][t]`, the window and the
+    /// sinks applied as ggml applies them: the bias is NOT scaled, a key
+    /// before `kv_start` is skipped whatever its bias, a sink is one more
+    /// logit with no value.
+    #[test]
+    #[ignore = "needs a real Metal GPU"]
+    fn gqa_fa_vec_bias_matches_cpu() {
+        let cases = [
+            // (n_heads, n_kv, head_dim, seq, kv_start, sinks)
+            (24, 8, 128, 40, 0, true),
+            (24, 8, 128, 70, 30, true),
+            (4, 2, 256, 33, 5, false),
+            (8, 1, 512, 20, 0, true),
+        ];
+        std::env::set_var("FRINK_METAL_FA_VEC", "1");
+        for (n_heads, n_kv, hd, seq, kv_start, with_sinks) in cases {
+            let q: Vec<f32> = (0..n_heads * hd).map(|i| (i as f32 * 0.07).sin()).collect();
+            let k: Vec<f32> = (0..seq * n_kv * hd)
+                .map(|i| (i as f32 * 0.03).cos())
+                .collect();
+            let v: Vec<f32> = (0..seq * n_kv * hd)
+                .map(|i| (i as f32 * 0.05).sin())
+                .collect();
+            let bias: Vec<f32> = (0..n_heads * seq)
+                .map(|i| (i as f32 * 0.31).sin() * 3.0)
+                .collect();
+            let sinks: Vec<f32> = (0..n_heads).map(|h| h as f32 * 0.1 - 1.0).collect();
+            let k16: Vec<half::f16> = k.iter().map(|&x| half::f16::from_f32(x)).collect();
+            let v16: Vec<half::f16> = v.iter().map(|&x| half::f16::from_f32(x)).collect();
+            let sinks_opt = with_sinks.then_some(&sinks[..]);
+            let gpu = launch_gqa_decode_host_biased(
+                &q, &k16, &v16, n_heads, n_kv, hd, seq, kv_start, &bias, sinks_opt,
+            )
+            .expect("metal biased fa-vec");
+            let scale = 1.0 / (hd as f32).sqrt();
+            let group = n_heads / n_kv;
+            for h in 0..n_heads {
+                let kv_h = h / group;
+                let qh = &q[h * hd..(h + 1) * hd];
+                let scores: Vec<f32> = (kv_start..seq)
+                    .map(|t| {
+                        let kt = &k16[(t * n_kv + kv_h) * hd..(t * n_kv + kv_h + 1) * hd];
+                        let dot: f32 = qh.iter().zip(kt).map(|(a, b)| a * b.to_f32()).sum();
+                        dot * scale + bias[h * seq + t]
+                    })
+                    .collect();
+                let mut m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                if with_sinks {
+                    m = m.max(sinks[h]);
+                }
+                let w: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
+                let mut denom: f32 = w.iter().sum();
+                if with_sinks {
+                    denom += (sinks[h] - m).exp();
+                }
+                for d in 0..hd {
+                    let num: f32 = (kv_start..seq)
+                        .zip(&w)
+                        .map(|(t, wt)| wt * v16[(t * n_kv + kv_h) * hd + d].to_f32())
+                        .sum();
+                    let want = num / denom;
+                    let got = gpu[h * hd + d];
+                    assert!(
+                        (want - got).abs() <= 3e-3 * want.abs().max(1.0),
+                        "hd={hd} seq={seq} ks={kv_start} h={h} d={d}: cpu {want} gpu {got}"
+                    );
+                }
             }
         }
     }

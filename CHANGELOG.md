@@ -15,6 +15,18 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **Inkling 2 on Metal** (#693 step 4). `-ngl all` runs Inkling-2-Mini's
+  quantized projections on the GPU and its relative attention through the
+  FA-vec decode kernel, which now takes an additive bias per head and key
+  (`frink_metal::attn::launch_gqa_decode_host_biased`, head widths 128,
+  256 and 512). The short convolutions, the depth mix, the routing and the
+  small F32 products stay on the host by design and are recorded so in the
+  kernel registry. `frink verify --backend metal -n 64` gives the same 64
+  tokens as the CPU on Inkling-2-Mini Q8_0, with a 5-token prompt and with
+  `--prompt-tokens 40`. `frink verify` now drives the Inkling engine.
+
 ### Fixed
 
 - **Apertus 1.5's chat template renders as llama.cpp's handler does**

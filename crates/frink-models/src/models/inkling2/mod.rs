@@ -33,6 +33,7 @@
 //! Evidence: `tests/inkling2_graphs.rs` (libllama goldens at the pin)
 //! and the oracle's `frink parity` rows for the `inkling2*` fixtures.
 
+mod attend;
 pub(crate) mod graph;
 mod load;
 

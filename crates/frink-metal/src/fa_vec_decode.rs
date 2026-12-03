@@ -381,6 +381,8 @@ kernel void gqa_decode_fa_vec_wide(
     constant float& softcap [[buffer(9)]],
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
+    device const float* bias [[buffer(12)]],
+    constant uint& has_bias [[buffer(13)]],
     uint h [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
@@ -454,6 +456,12 @@ kernel void gqa_decode_fa_vec_wide(
         // the same value, so the same result.
         if (softcap > 0.0f && s_lane != -INFINITY) {
             s_lane = softcap * tanh(s_lane / softcap);
+        }
+        // An additive bias per head and key after the scale, as ggml's
+        // indexed flash-attention bias (Inkling 2's relative attention):
+        // lane `tiisg` holds key `ic + tiisg`.
+        if (has_bias != 0u && s_lane != -INFINITY) {
+            s_lane += bias[h * seq_len + ic + tiisg];
         }
 
         // Online softmax over this tile (one score per lane).
@@ -575,7 +583,12 @@ pub(crate) fn encode_gqa_fa_vec(
     kv_start: u32,
     softcap: f32,
     sinks: Option<&ProtocolObject<dyn MTLBuffer>>,
+    bias: Option<&ProtocolObject<dyn MTLBuffer>>,
 ) -> Result<(), MetalError> {
+    // Only the wide kernel (head widths 128, 256, 512) reads a bias.
+    if bias.is_some() && !matches!(head_dim, 128 | 256 | 512) {
+        return Err(MetalError::CommandFailed);
+    }
     let pipe = match head_dim {
         512 => ensure_pipeline(
             device,
@@ -631,6 +644,7 @@ pub(crate) fn encode_gqa_fa_vec(
         let mut sc = softcap;
         encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
         crate::attn::bind_sinks(encoder, sinks, q, 10, 11);
+        crate::attn::bind_sinks(encoder, bias, q, 12, 13);
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
     dispatch_counted(

@@ -344,12 +344,18 @@ pub fn load_inkling2_engine(file: &ShardedGguf) -> Result<Inkling2Engine, LoadEr
         None
     };
     crate::loader::assert_every_tensor_consumed(file)?;
-    Ok(Inkling2Engine {
+    let engine = Inkling2Engine {
         hp,
         weights,
         core,
         kv_dtype: KvDtype::F16,
-    })
+    };
+    // Same contract as the generic loader: resolve every kernel now,
+    // then seal (`FRINK_STRICT_KERNELS=1` refuses a slow path).
+    engine.probe_kernels();
+    frink_core::kernel_registry::seal_or_error()
+        .map_err(|e| LoadError::StrictKernels(e.to_string()))?;
+    Ok(engine)
 }
 
 #[cfg(test)]
