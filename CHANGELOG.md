@@ -27,6 +27,12 @@ are the ones worth reading twice.
   echoes as `<|begin_of_text|>Hello, world`). `/infill`'s echo goes
   through the same rendering, so a special written with `▁` or
   non-Latin-1 characters is no longer mangled there.
+- **Gemma-4 requires `rope_freqs.weight`** (#729). llama.cpp creates it
+  with flag `0` on the first full-attention layer (`gemma4.cpp:73,101-104`,
+  `gemma4-assistant.cpp:45,67-69`), so libllama refuses a file with such
+  a layer and no `rope_freqs.weight`. Frink loaded it and rotated the full
+  layers by no factors; it now refuses it by name, through the same check
+  lfm3 uses (#712). Fixture `gemma4_norope_freqs_tiny`, both-fail.
 
 ## [0.69.0] - 2026-12-03
 

@@ -53,11 +53,17 @@ sliding ones 4 of 8, so a body that rotates whole heads, defaults the
 sliding width to its head, or reads the wrong `rope_freqs` bands (ggml
 reads the first N/2) moves the logits.
 
+`--no-rope-freqs` leaves `rope_freqs.weight` out. `:73,101-104` create
+it with flag `0` on the first full-attention layer (layer 2 here), so
+libllama refuses the file (`check_tensor_dims`); frink loaded it and
+rotated the full layers by no factors before #729.
+
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_gemma4_fixture.py OUT.gguf [--no-full-attn-v] [--rope-dim N]
+        python3 scripts/make_gemma4_fixture.py OUT.gguf [--no-full-attn-v] [--rope-dim N] \\
+        [--no-rope-freqs]
 """
 
 import sys
@@ -88,7 +94,12 @@ IS_SWA = [True, True, False, True, True, False]
 SHARED_KV_LAYERS = 3
 
 
-def main(out_path: str, no_full_attn_v: bool = False, rope_dim: int | None = None) -> None:
+def main(
+    out_path: str,
+    no_full_attn_v: bool = False,
+    rope_dim: int | None = None,
+    rope_freqs: bool = True,
+) -> None:
     n_layer = len(IS_SWA)
     n_kv_from_start = n_layer - SHARED_KV_LAYERS
     rng = np.random.default_rng(0x6E4A4)
@@ -146,10 +157,13 @@ def main(out_path: str, no_full_attn_v: bool = False, rope_dim: int | None = Non
     # Half the bands rotate at their own rate and half three times
     # slower: a body that drops the factors, or hands them to a sliding
     # layer, rotates differently.
-    w.add_tensor(
-        "rope_freqs.weight",
-        np.array([1.0 if i % 2 == 0 else 3.0 for i in range(HEAD_DIM_FULL // 2)], dtype=np.float32),
-    )
+    if rope_freqs:
+        w.add_tensor(
+            "rope_freqs.weight",
+            np.array(
+                [1.0 if i % 2 == 0 else 3.0 for i in range(HEAD_DIM_FULL // 2)], dtype=np.float32
+            ),
+        )
 
     for il in range(n_layer):
         p = f"blk.{il}."
@@ -187,9 +201,10 @@ def main(out_path: str, no_full_attn_v: bool = False, rope_dim: int | None = Non
     print(f"wrote {out_path}")
 
 
-def parse(argv: list[str]) -> tuple[bool, int | None]:
+def parse(argv: list[str]) -> tuple[bool, int | None, bool]:
     no_full_attn_v = False
     rope_dim = None
+    rope_freqs = True
     i = 0
     while i < len(argv):
         if argv[i] == "--no-full-attn-v":
@@ -198,9 +213,12 @@ def parse(argv: list[str]) -> tuple[bool, int | None]:
         elif argv[i] == "--rope-dim" and i + 1 < len(argv):
             rope_dim = int(argv[i + 1])
             i += 2
+        elif argv[i] == "--no-rope-freqs":
+            rope_freqs = False
+            i += 1
         else:
             raise ValueError(argv[i])
-    return no_full_attn_v, rope_dim
+    return no_full_attn_v, rope_dim, rope_freqs
 
 
 if __name__ == "__main__":

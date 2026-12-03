@@ -349,6 +349,29 @@ pub fn missing_required(
     None
 }
 
+/// The model-level RoPE factor tensor.
+pub const ROPE_FREQS: &str = "rope_freqs.weight";
+
+/// `rope_freqs.weight` created with a flag that starts at `0` and turns
+/// `TENSOR_DUPLICATED` once the first full-attention layer has made it
+/// (`lines`): REQUIRED whenever the file has such a layer (`first_full`),
+/// so libllama's `create_tensor` refuses a file without it. Shared by
+/// `lfm3` (#712) and the Gemma-4 engine (#729). `None` loads.
+pub fn missing_first_full_rope_freqs(
+    file: &dyn TensorSource,
+    first_full: Option<usize>,
+    lines: &str,
+) -> Option<String> {
+    let full = first_full?;
+    file.find_tensor(ROPE_FREQS).is_none().then(|| {
+        format!(
+            "{ROPE_FREQS} is absent; {lines} create it REQUIRED on the first full-attention \
+             layer (layer {full} here), so libllama refuses the file rather than rotate that \
+             layer without it"
+        )
+    })
+}
+
 #[cfg(test)]
 #[path = "required_tensors_tests.rs"]
 mod tests;
