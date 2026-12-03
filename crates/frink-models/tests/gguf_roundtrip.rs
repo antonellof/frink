@@ -16,6 +16,21 @@ mod common;
 use frink_core::cache::KvCache;
 use frink_models::{config::test_dense_fixture, Decoder, ModelConfig};
 
+/// Every decoder here, on the backend this process is pinned to
+/// (`common::backend`, the CPU unless `FRINK_GOLDEN_BACKEND` says
+/// otherwise). The goldens are an f32 NumPy reference and the split and
+/// merge checks are bit identity, both host properties. Unpinned, a
+/// `--features metal` build sent whichever decoder was built before some
+/// other test pinned the process to the GPU: logit 0 read 0.84348 for
+/// 0.84377, and a split set parted from its single file (#762).
+fn load(
+    path: impl AsRef<std::path::Path>,
+    config: ModelConfig,
+) -> Result<Decoder, frink_models::LoadError> {
+    common::backend();
+    Decoder::from_gguf(path, config)
+}
+
 const GOLDEN_LOGITS: [f32; 32] = [
     0.843769, -0.557965, -0.344701, 0.639505, 0.682568, -0.790475, 0.019445, -0.732593, 0.279821,
     0.159313, -0.273534, 0.342074, 0.221641, -0.076465, 0.167651, 0.216972, -0.244357, -0.994642,
@@ -30,7 +45,7 @@ fn real_gguf_forward_pass_matches_independent_python_reference() {
         "/tests/fixtures/frink_real_test.gguf"
     );
     let cfg = test_dense_fixture();
-    let decoder = Decoder::from_gguf(fixture_path, cfg).expect("real GGUF file must load cleanly");
+    let decoder = load(fixture_path, cfg).expect("real GGUF file must load cleanly");
 
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
 
@@ -39,7 +54,7 @@ fn real_gguf_forward_pass_matches_independent_python_reference() {
     assert_eq!(logits.len(), GOLDEN_LOGITS.len());
     for (i, (got, expected)) in logits.iter().zip(GOLDEN_LOGITS.iter()).enumerate() {
         assert!(
-            (got - expected).abs() < 1e-4,
+            (got - expected).abs() <= common::tolerance(1e-4),
             "logit[{i}]: got {got}, expected {expected} (independent Python reference)"
         );
     }
@@ -52,7 +67,7 @@ fn real_gguf_loader_uses_zero_copy_mmap_for_quantized_weights() {
         "/tests/fixtures/frink_real_test.gguf"
     );
     let cfg = test_dense_fixture();
-    let decoder = Decoder::from_gguf(fixture_path, cfg).expect("real GGUF file must load cleanly");
+    let decoder = load(fixture_path, cfg).expect("real GGUF file must load cleanly");
 
     match &decoder.layers[0].attn.q_proj {
         frink_core::weight_matrix::WeightMatrix::Quantized { data, .. } => {
@@ -103,8 +118,8 @@ fn real_multi_expert_moe_gguf_forward_pass_matches_independent_python_reference(
         "/tests/fixtures/frink_real_moe_test.gguf"
     );
     let cfg = frink_models::config::test_moe_fixture();
-    let decoder = Decoder::from_gguf(fixture_path, cfg)
-        .expect("real multi-expert MoE GGUF file must load cleanly");
+    let decoder =
+        load(fixture_path, cfg).expect("real multi-expert MoE GGUF file must load cleanly");
 
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
 
@@ -113,7 +128,7 @@ fn real_multi_expert_moe_gguf_forward_pass_matches_independent_python_reference(
     assert_eq!(logits.len(), GOLDEN_MOE_LOGITS.len());
     for (i, (got, expected)) in logits.iter().zip(GOLDEN_MOE_LOGITS.iter()).enumerate() {
         assert!(
-            (got - expected).abs() < 1e-4,
+            (got - expected).abs() <= common::tolerance(1e-4),
             "logit[{i}]: got {got}, expected {expected} (independent Python MoE reference)"
         );
     }
@@ -172,8 +187,8 @@ fn real_mixed_dense_and_moe_gguf_matches_independent_python_reference() {
         "/tests/fixtures/frink_real_mixed_test.gguf"
     );
     let cfg = frink_models::config::test_mixed_fixture();
-    let decoder = Decoder::from_gguf(fixture_path, cfg)
-        .expect("real mixed dense/MoE GGUF file must load cleanly");
+    let decoder =
+        load(fixture_path, cfg).expect("real mixed dense/MoE GGUF file must load cleanly");
 
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
 
@@ -182,7 +197,7 @@ fn real_mixed_dense_and_moe_gguf_matches_independent_python_reference() {
     assert_eq!(logits.len(), GOLDEN_MIXED_LOGITS.len());
     for (i, (got, expected)) in logits.iter().zip(GOLDEN_MIXED_LOGITS.iter()).enumerate() {
         assert!(
-            (got - expected).abs() < 1e-4,
+            (got - expected).abs() <= common::tolerance(1e-4),
             "logit[{i}]: got {got}, expected {expected} (independent Python mixed-topology reference)"
         );
     }
@@ -209,8 +224,8 @@ fn real_mixed_gguf_first_layer_is_dense_and_later_layers_are_moe() {
     assert_eq!(gate_exps.shape, vec![32, 32, 3]);
     assert!(file.find_tensor("blk.1.ffn_gate.weight").is_none());
 
-    let decoder = Decoder::from_gguf(fixture_path, frink_models::config::test_mixed_fixture())
-        .expect("must load cleanly");
+    let decoder =
+        load(fixture_path, frink_models::config::test_mixed_fixture()).expect("must load cleanly");
     assert_eq!(
         decoder.layers[0].moe.n_experts(),
         1,
@@ -266,13 +281,12 @@ fn model_config_from_gguf_matches_hand_written_dense_fixture_and_produces_identi
         hand_written.n_dense_leading_layers
     );
 
-    let decoder =
-        Decoder::from_gguf(fixture_path, derived).expect("derived config must load cleanly");
+    let decoder = load(fixture_path, derived).expect("derived config must load cleanly");
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
     let logits = decoder.forward_token(3, 0, &mut caches);
     for (i, (got, expected)) in logits.iter().zip(GOLDEN_LOGITS.iter()).enumerate() {
         assert!(
-            (got - expected).abs() < 1e-4,
+            (got - expected).abs() <= common::tolerance(1e-4),
             "logit[{i}] from a from_gguf-derived config: got {got}, expected {expected}"
         );
     }
@@ -300,13 +314,12 @@ fn model_config_from_gguf_matches_hand_written_moe_fixture_and_produces_identica
     );
     assert_eq!(derived.moe.expert_ffn_dim, hand_written.moe.expert_ffn_dim);
 
-    let decoder =
-        Decoder::from_gguf(fixture_path, derived).expect("derived config must load cleanly");
+    let decoder = load(fixture_path, derived).expect("derived config must load cleanly");
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
     let logits = decoder.forward_token(3, 0, &mut caches);
     for (i, (got, expected)) in logits.iter().zip(GOLDEN_MOE_LOGITS.iter()).enumerate() {
         assert!(
-            (got - expected).abs() < 1e-4,
+            (got - expected).abs() <= common::tolerance(1e-4),
             "MoE logit[{i}] from a from_gguf-derived config: got {got}, expected {expected}"
         );
     }
@@ -329,13 +342,12 @@ fn model_config_from_gguf_matches_hand_written_mixed_fixture_and_produces_identi
     );
     assert_eq!(derived.moe.n_experts, hand_written.moe.n_experts);
 
-    let decoder =
-        Decoder::from_gguf(fixture_path, derived).expect("derived config must load cleanly");
+    let decoder = load(fixture_path, derived).expect("derived config must load cleanly");
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
     let logits = decoder.forward_token(3, 0, &mut caches);
     for (i, (got, expected)) in logits.iter().zip(GOLDEN_MIXED_LOGITS.iter()).enumerate() {
         assert!(
-            (got - expected).abs() < 1e-4,
+            (got - expected).abs() <= common::tolerance(1e-4),
             "mixed-topology logit[{i}] from a from_gguf-derived config: got {got}, expected {expected}"
         );
     }
@@ -359,9 +371,8 @@ fn split_gguf_fixture_loads_and_matches_single_file_logits_exactly() {
         "/tests/fixtures/frink_real_test_split-00001-of-00003.gguf"
     );
 
-    let single = Decoder::from_gguf(single_path, test_dense_fixture())
-        .expect("single-file fixture must load");
-    let split = Decoder::from_gguf(split_path, test_dense_fixture())
+    let single = load(single_path, test_dense_fixture()).expect("single-file fixture must load");
+    let split = load(split_path, test_dense_fixture())
         .expect("split fixture must load via shard discovery from shard 1");
 
     let mut caches_a: Vec<KvCache> = single.config.new_kv_caches();
@@ -540,8 +551,8 @@ fn tool_split_shards_and_their_merge_load_and_decode_identically_to_the_source()
     write_merge(&merge, &merged_path).expect("the merge must write");
 
     let logits = |path: &str| {
-        let decoder = Decoder::from_gguf(path, test_dense_fixture())
-            .unwrap_or_else(|e| panic!("{path} must load: {e}"));
+        let decoder =
+            load(path, test_dense_fixture()).unwrap_or_else(|e| panic!("{path} must load: {e}"));
         let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
         [3usize, 7, 11]
             .iter()
