@@ -288,7 +288,7 @@ mod tests {
         }
         // The two halves must disagree somewhere, or this pins nothing.
         let differs = (1..64u32).any(|s| {
-            let (x, y) = rows(4, s);
+            let (x, y) = rows(LOOP_VF, s);
             let fused = x.iter().zip(&y).fold(0f32, |a, (p, q)| p.mul_add(*q, a));
             fused.to_bits() != scalar_loop_dot(&x, &y).to_bits()
         });
