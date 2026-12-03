@@ -154,7 +154,7 @@ one of those four keeps its own value.
 `enable_thinking` is `true` when the template supports thinking and the
 server was not started with `-rea off`, as in llama-server, so a
 thinking checkpoint (DeepSeek V3.1 to V4, QwQ, R1-Distill, Gemma 4,
-Laguna, MiniCPM5) thinks by default. A request's `enable_thinking`,
+Laguna, MiniCPM5, Apertus 1.5) thinks by default. A request's `enable_thinking`,
 `reasoning_effort: "none"` or `thinking: {"type": "disabled"}` turns it
 off. `date_string` and `datetime` carry today's date in server local
 time.

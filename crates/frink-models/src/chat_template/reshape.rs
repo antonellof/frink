@@ -13,7 +13,7 @@
 //!    (`workaround::func_args_not_string`). Every other template gets the
 //!    string: Functionary v3.2 concatenates it.
 //! 3. The handler `common_chat_template_detect_params_init` picks from
-//!    the template's source rewrites the messages for its family. Four
+//!    the template's source rewrites the messages for its family. Five
 //!    of them do: [`Family`].
 
 use serde_json::{json, Map, Value};
@@ -25,6 +25,11 @@ use super::{ChatTemplate, RenderOptions};
 /// detects it, from markers in the template source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
+    /// Apertus 1.5 (`common/parsers/apertus.cpp`): an assistant turn's
+    /// reasoning, text and calls become typed content blocks, and the
+    /// template is thinking-capable whatever its switch renders
+    /// (`supports_thinking = true`, `apertus.cpp:73`).
+    Apertus15,
     /// Ministral 3, Magistral and Devstral (`common/parsers/ministral3.cpp`):
     /// a system or assistant turn's reasoning and text become typed
     /// content blocks.
@@ -49,7 +54,13 @@ impl Family {
     /// bundles, which the render census holds.
     pub fn detect(source: &str) -> Option<Self> {
         let has = |marker: &str| source.contains(marker);
-        if has("[SYSTEM_PROMPT]") && has("[TOOL_CALLS]") && has("[ARGS]") && !has("[CALL_ID]") {
+        if has("You are Apertus 1.5 Omni") && has("<|inner_prefix|>") && has("<|tools_prefix|>") {
+            Some(Self::Apertus15)
+        } else if has("[SYSTEM_PROMPT]")
+            && has("[TOOL_CALLS]")
+            && has("[ARGS]")
+            && !has("[CALL_ID]")
+        {
             Some(Self::Ministral3)
         } else if has("<|ifm|im_start|>") && has("<ifm|tool_calls>") {
             Some(Self::K2Horizon)
@@ -101,6 +112,7 @@ impl Reshape {
             parse_arguments(messages)?;
         }
         match self.family {
+            Some(Family::Apertus15) => apertus_1_5(messages),
             Some(Family::Ministral3) => ministral3(messages),
             Some(Family::K2Horizon) => k2_horizon(messages),
             Some(Family::Gemma4Legacy) => *messages = gemma4_tool_responses(messages),
@@ -263,6 +275,45 @@ fn ministral3(messages: &mut [Value]) {
     }
 }
 
+/// `apertus_1_5_adjust_messages` (`common/parsers/apertus.cpp:4-53`):
+/// every assistant turn's content becomes `{"blocks": [...]}`, a
+/// `thoughts` block for non-empty reasoning, a `response` block for
+/// non-empty string text, a `tool_calls` block for a non-empty call
+/// list, in that order; the template refuses a history that mixes
+/// strings and blocks.
+fn apertus_1_5(messages: &mut [Value]) {
+    for message in messages {
+        if role(message) != "assistant" {
+            continue;
+        }
+        let Some(obj) = message.as_object_mut() else {
+            continue;
+        };
+        let mut blocks = Vec::new();
+        if let Some(Value::String(reasoning)) = obj.get("reasoning_content") {
+            if !reasoning.is_empty() {
+                blocks.push(json!({"type": "thoughts", "text": reasoning}));
+            }
+        }
+        if let Some(Value::String(text)) = obj.get("content") {
+            if !text.is_empty() {
+                blocks.push(json!({"type": "response", "text": text}));
+            }
+        }
+        if let Some(Value::Array(calls)) = obj.get("tool_calls") {
+            if !calls.is_empty() {
+                blocks.push(json!({"type": "tool_calls", "calls": calls}));
+            }
+        }
+        obj.insert("content".into(), json!({"blocks": blocks}));
+        // Upstream erases the reasoning and the calls it moved; frink's
+        // two other spellings of the reasoning go with them.
+        for key in ["reasoning_content", "reasoning", "thinking", "tool_calls"] {
+            obj.shift_remove(key);
+        }
+    }
+}
+
 /// `common_chat_params_init_k2_horizon`.
 fn k2_horizon(messages: &mut [Value]) {
     for message in messages {
@@ -414,6 +465,18 @@ mod tests {
     /// renders `role: tool` itself.
     #[test]
     fn a_family_is_detected_from_its_markers() {
+        let apertus = "You are Apertus 1.5 Omni<|inner_prefix|><|tools_prefix|>";
+        assert_eq!(Family::detect(apertus), Some(Family::Apertus15));
+        assert_eq!(
+            Family::detect("You are Apertus 1.5 Omni<|inner_prefix|>"),
+            None,
+            "all three markers"
+        );
+        // First match wins, as upstream: Apertus is tested first.
+        assert_eq!(
+            Family::detect(&format!("{apertus}[SYSTEM_PROMPT][TOOL_CALLS][ARGS]")),
+            Some(Family::Apertus15)
+        );
         let ministral = "[SYSTEM_PROMPT][TOOL_CALLS][ARGS]";
         assert_eq!(Family::detect(ministral), Some(Family::Ministral3));
         assert_eq!(Family::detect(&format!("{ministral}[CALL_ID]")), None);
@@ -454,6 +517,45 @@ mod tests {
         assert_eq!(alone, json!([]));
         let kept = json!([{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]);
         assert_eq!(reshaped(None, false, kept.clone(), json!({})), kept);
+    }
+
+    /// `apertus.cpp:4-53`: thoughts, response, calls, each only when
+    /// non-empty, the moved keys erased, other turns untouched.
+    #[test]
+    fn apertus_turns_an_assistant_turn_into_blocks() {
+        let call = json!({"id": "c1", "type": "function",
+                          "function": {"name": "f", "arguments": "{}"}});
+        let out = reshaped(
+            Some(Family::Apertus15),
+            false,
+            json!([
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": "4.", "reasoning_content": "why",
+                 "reasoning": "why", "thinking": "why"},
+                {"role": "assistant", "content": "", "reasoning_content": "",
+                 "tool_calls": [call.clone()]},
+                {"role": "tool", "content": "r", "tool_call_id": "c1"},
+                {"role": "assistant", "content": ""},
+            ]),
+            json!({}),
+        );
+        assert_eq!(
+            out,
+            json!([
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": {"blocks": [
+                    {"type": "thoughts", "text": "why"},
+                    {"type": "response", "text": "4."},
+                ]}},
+                {"role": "assistant", "content": {"blocks": [
+                    {"type": "tool_calls", "calls": [call]},
+                ]}},
+                {"role": "tool", "content": "r", "tool_call_id": "c1"},
+                {"role": "assistant", "content": {"blocks": []}},
+            ])
+        );
     }
 
     #[test]

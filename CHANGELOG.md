@@ -17,6 +17,16 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Apertus 1.5's chat template renders as llama.cpp's handler does**
+  (#698). llama.cpp `ee467158` gives the template a dedicated handler
+  (`common/parsers/apertus.cpp`): it is thinking-capable, so
+  `enable_thinking` defaults on and the system block says
+  `Deliberation: enabled`, and each assistant turn's reasoning, text and
+  calls become `thoughts` / `response` / `tool_calls` blocks, so kept
+  reasoning reaches the prompt as `<|inner_prefix|>...<|inner_suffix|>`.
+  frink called the template non-thinking and dropped the reasoning; every
+  census request now renders byte for byte as libllama's.
+
 - **CPU attention over the f16 KV cache follows ggml at the pin**
   (#722). At `ee467158` ggml's one-chunk flash attention keeps Q in f32
   (the F16 type's `vec_dot_type` is now F32, so the K·Q dot is

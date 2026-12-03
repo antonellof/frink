@@ -129,7 +129,17 @@ impl ChatTemplate {
     /// ignores. It is a simpler rule than upstream's, and on every template
     /// llama.cpp bundles it gives the prompt llama.cpp does, which
     /// frink-server's render census checks.
+    ///
+    /// A family whose dedicated handler says so outright is thinking-
+    /// capable whatever its switch renders: Apertus 1.5
+    /// (`common/parsers/apertus.cpp:73`), whose switch rewrites only the
+    /// system block.
     pub fn supports_thinking(&self, bos_token: Option<&str>, eos_token: Option<&str>) -> bool {
+        if self.source().and_then(super::reshape::Family::detect)
+            == Some(super::reshape::Family::Apertus15)
+        {
+            return true;
+        }
         let render = |on: bool| {
             let mut extra = Map::new();
             extra.insert("enable_thinking".to_string(), Value::Bool(on));
@@ -252,6 +262,11 @@ mod tests {
         assert!(template(gemma4).supports_thinking(None, None));
         assert!(!template(plain).supports_thinking(None, None));
         assert!(!template("{{ raise_exception('no') }}").supports_thinking(None, None));
+        // Apertus 1.5's handler says so outright (`apertus.cpp:73`), with
+        // the same system-block-only switch.
+        let apertus_1_5 =
+            format!("{{# You are Apertus 1.5 Omni <|inner_prefix|> <|tools_prefix|> #}}{apertus}");
+        assert!(template(&apertus_1_5).supports_thinking(None, None));
     }
 
     /// The offset is `localtime_r`'s, and the pure-Rust calendar printing

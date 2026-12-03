@@ -28,16 +28,3 @@ fireworks-ai-llama-3-firefunction-v2/reasoning_request_no_preserve deviation:str
 fireworks-ai-llama-3-firefunction-v2/tool_round_trip deviation:string-plus-undefined
 llama-cpp-rwkv-world/tool_round_trip deviation:tool-preamble
 microsoft-Phi-3.5-mini-instruct/tool_round_trip deviation:tool-preamble
-swiss-ai-Apertus-v1.5/plain #698
-swiss-ai-Apertus-v1.5/reasoning #698
-swiss-ai-Apertus-v1.5/reasoning_effort_flag_max #698
-swiss-ai-Apertus-v1.5/reasoning_effort_kwarg_none #698
-swiss-ai-Apertus-v1.5/reasoning_effort_max #698
-swiss-ai-Apertus-v1.5/reasoning_effort_medium #698
-swiss-ai-Apertus-v1.5/reasoning_effort_minimal #698
-swiss-ai-Apertus-v1.5/reasoning_flag_no_preserve #698
-swiss-ai-Apertus-v1.5/reasoning_off #698
-swiss-ai-Apertus-v1.5/reasoning_on #698
-swiss-ai-Apertus-v1.5/reasoning_request_no_preserve #698
-swiss-ai-Apertus-v1.5/supports_thinking #698
-swiss-ai-Apertus-v1.5/tool_round_trip #698
