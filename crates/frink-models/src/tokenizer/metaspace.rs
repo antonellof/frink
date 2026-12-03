@@ -22,7 +22,14 @@
 //!   pre-tokenized words (`:710-729`), which frink does not port, so the
 //!   file is refused by name;
 //! * the unigram, WordPiece and PLaMo-2 tokenizers read the key and
-//!   ignore it (`:3957`, "TODO: honor metaspace_prepend_scheme").
+//!   ignore it (`:3957`, "TODO: honor metaspace_prepend_scheme");
+//! * `llama_detokenize` with `first` strips the leading space of the
+//!   first rendered SPM or BPE piece (`:4244-4252`), but the text the
+//!   server and CLI emit goes through `llama_token_to_piece` with
+//!   `lstrip = 0`, which strips nothing under any scheme. frink's
+//!   `decode` is that piece path; the test
+//!   `spm_decode_is_libllamas_unstripped_pieces_for_every_scheme` says
+//!   why no caller needs the stripping one.
 
 use super::TokenizerLoadError;
 
@@ -286,6 +293,54 @@ mod tests {
                 want,
                 "{scheme:?} on {text:?}"
             );
+        }
+    }
+
+    /// The other direction, ids to text, from libllama at `ee467158` on
+    /// the same fixture with the key appended (or absent): the pieces
+    /// `llama_token_to_piece(.., lstrip = 0, special = true)` writes,
+    /// concatenated. That is the call every text llama-server and
+    /// llama-completion emit goes through (`common_token_to_piece`):
+    /// each streamed delta, the final `content`, `/detokenize`
+    /// (`tokens_to_str`). None of them strips a space, under any scheme.
+    ///
+    /// `llama_detokenize` does strip one (`llama-vocab.cpp:4228-4252`):
+    /// the first piece's with `add_space_prefix`, and with `first` the
+    /// first RENDERED piece's even past a skipped BOS. Measured on the
+    /// same file, it gives `Hello world` for `[15043, 3186]` under
+    /// every scheme, and `Hello world` for `[1, 15043, 3186]` and
+    /// `Hello` for `[2, 15043]` under `first` only (unparse_special
+    /// off). Its only callers in the server are `server_tokens::
+    /// detokenize`, for the native response's `prompt` and the infill
+    /// echo, both with unparse_special ON, where the BOS or FIM token
+    /// that opens the prompt renders and spends the strip first. So
+    /// `decode` is the piece path and has no stripping twin to keep.
+    ///
+    /// 15043 `▁Hello`, 3186 `▁world`, 10994 `Hello`, 11526 `world`,
+    /// 29871 a lone `▁`, 1 `<s>`, 2 `</s>`.
+    #[rustfmt::skip]
+    const SPM_PIECES_GOLDEN: &[(&[u32], &str)] = &[
+        (&[15043, 3186],         " Hello world"),
+        (&[1, 15043, 3186],      "<s> Hello world"),
+        (&[2, 15043],            "</s> Hello"),
+        (&[29871, 15043, 3186],  "  Hello world"),
+        (&[1, 10994, 2, 11526],  "<s>Hello</s>world"),
+        (&[10994, 3186],         "Hello world"),
+    ];
+
+    /// #709: the same pieces under `first`, `never` and no key.
+    #[test]
+    fn spm_decode_is_libllamas_unstripped_pieces_for_every_scheme() {
+        for scheme in [None, Some("never"), Some("first")] {
+            let file = fixture("llama-spm-vocab.gguf", scheme);
+            let tok = GgufSpmTokenizer::from_gguf(&file).expect("loads");
+            for &(ids, want) in SPM_PIECES_GOLDEN {
+                assert_eq!(tok.decode(ids), want, "{scheme:?} on {ids:?}");
+                // The streaming path decodes one id at a time; its first
+                // delta keeps the space as upstream's `text_to_send` does.
+                let streamed: String = ids.iter().map(|&id| tok.decode(&[id])).collect();
+                assert_eq!(streamed, want, "{scheme:?} streamed {ids:?}");
+            }
         }
     }
 
