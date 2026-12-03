@@ -526,7 +526,7 @@ mod tests {
                     .expect("this block is servable");
                     enc.endEncoding();
                     cmd.commit();
-                    cmd.waitUntilCompleted();
+                    crate::dispatch::wait_counted(&cmd);
                     // SAFETY: shared storage of `rows * width` floats
                     // the waited-for kernel wrote.
                     unsafe {
@@ -587,7 +587,7 @@ mod tests {
                 .expect("a 6144-wide permuted row is servable");
             enc.endEncoding();
             cmd.commit();
-            cmd.waitUntilCompleted();
+            crate::dispatch::wait_counted(&cmd);
             // SAFETY: shared storage of `rows * width` floats the
             // waited-for kernel wrote.
             let got = unsafe {

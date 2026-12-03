@@ -26,8 +26,7 @@
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
 
-use super::inkling2::graph::{layer, mix, Step};
-use super::inkling2::{Inkling2Engine, Inkling2Hparams, SlotState};
+use super::inkling2::Inkling2Hparams;
 use crate::loader::LoadError;
 
 /// The controller slots (`LOOP_CTRL_*`, `models.h`): the Q, K and V
@@ -70,56 +69,6 @@ impl LoopCore {
     /// The cache slots past the physical layers (`:24`).
     pub fn extra_slots(&self) -> usize {
         (self.passes - 1) * self.len()
-    }
-
-    /// The layer walk of `:76-123`. `slots` are every cache slot, the
-    /// physical layers first.
-    pub(crate) fn walk(
-        &self,
-        engine: &Inkling2Engine,
-        slots: &mut [SlotState],
-        cur: Vec<f32>,
-        blocks: &mut Vec<Vec<f32>>,
-        step: Step,
-    ) -> Vec<f32> {
-        let n_phys = engine.hp.n_layer;
-        let mut cur = cur;
-        for (il, slot) in slots.iter_mut().enumerate().take(self.start) {
-            cur = layer(engine, slot, il, cur, blocks, step, None);
-        }
-        let prelude = cur.clone();
-        let prelude_blocks = blocks.clone();
-        for pass in 0..self.passes {
-            // The previous pass's bank: its blocks after the first core
-            // block, and its output; the pass itself restarts from the
-            // prelude.
-            let (bank, bank_out) = if pass > 0 {
-                let prev = std::mem::replace(blocks, prelude_blocks.clone());
-                let out = std::mem::replace(&mut cur, prelude.clone());
-                (prev[prelude_blocks.len() + 1..].to_vec(), out)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            for ip in self.start..self.end {
-                let il = if pass == 0 {
-                    ip
-                } else {
-                    n_phys + (pass - 1) * self.len() + (ip - self.start)
-                };
-                let slot = &mut slots[il];
-                if pass == 0 {
-                    cur = layer(engine, slot, ip, cur, blocks, step, None);
-                    continue;
-                }
-                let lp = &self.layers[ip - self.start];
-                let messages = mix(&bank, &bank_out, &lp.msg_query, engine.hp.n_embd);
-                cur = layer(engine, slot, ip, cur, blocks, step, Some((&messages, lp)));
-            }
-        }
-        for (il, slot) in slots.iter_mut().enumerate().take(n_phys).skip(self.end) {
-            cur = layer(engine, slot, il, cur, blocks, step, None);
-        }
-        cur
     }
 }
 

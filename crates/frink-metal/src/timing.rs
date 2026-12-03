@@ -304,7 +304,7 @@ pub(crate) fn note_wait(
     clock: SubmitClock,
 ) -> Duration {
     let committed = Instant::now();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(cmd_buf);
     let waited = committed.elapsed();
     if !gpu_timing_enabled() || count == 0 {
         return waited;
@@ -396,7 +396,7 @@ pub(crate) fn commit_wait_note(
 ) -> Duration {
     let committed = Instant::now();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(cmd_buf);
     let waited = committed.elapsed();
     if !gpu_timing_enabled() {
         return waited;

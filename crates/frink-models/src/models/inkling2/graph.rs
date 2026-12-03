@@ -470,24 +470,23 @@ pub(crate) fn forward_token(
         engine.hp.n_vocab
     );
     debug_assert_eq!(pos, state.n_past, "positions are the cache's own order");
-    let step = Step {
-        tau: log_scale(pos, engine.hp.log_scale_floor, engine.hp.log_scale_alpha),
-        batch,
+    let tau = log_scale(pos, engine.hp.log_scale_floor, engine.hp.log_scale_alpha);
+    // The device run, when this request's state lives on the device
+    // (#746); the batch decides only the host's F32 kernels.
+    #[cfg(feature = "metal")]
+    if let Some(logits) = super::metal::forward(engine, state, token_id, tau) {
+        state.n_past += 1;
+        return logits;
+    }
+    let exec = super::walk::HostExec {
+        engine,
+        slots: &mut state.slots,
+        step: Step { tau, batch },
+        msgs: Vec::new(),
     };
-    let cur = embed(engine, token_id);
-    let mut blocks = Vec::new();
-    let cur = match &engine.core {
-        None => {
-            let mut cur = cur;
-            for (il, slot) in state.slots.iter_mut().enumerate() {
-                cur = layer(engine, slot, il, cur, &mut blocks, step, None);
-            }
-            cur
-        }
-        Some(core) => core.walk(engine, &mut state.slots, cur, &mut blocks, step),
-    };
+    let logits = super::walk::run_token(engine, exec, token_id);
     state.n_past += 1;
-    output(engine, &cur, &blocks)
+    logits
 }
 
 #[cfg(test)]

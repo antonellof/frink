@@ -1680,7 +1680,7 @@ pub fn launch_q4_0_mul_mm(
     )?;
     enc.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     let out_ptr = out_buf.contents();
     let out_slice =
@@ -4878,7 +4878,7 @@ pub fn launch_dense_ffn_swiglu_batch(
     enc.endEncoding();
     let t_gpu = std::time::Instant::now();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
     let gpu_us = t_gpu.elapsed().as_micros();
 
     let t_read = std::time::Instant::now();
@@ -5123,7 +5123,7 @@ pub fn launch_q4_k_mul_mm(
     );
     enc.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     let out_ptr = out_buf.contents();
     let out_slice =
@@ -6357,19 +6357,19 @@ fn moe_down_id_dispatch(kind: &str) -> Option<MoeMatvecIdDispatch> {
     }
 }
 
-fn moe_row_blocks(row_bytes: usize, kind: &str) -> Result<u32, MetalError> {
+pub(crate) fn moe_row_blocks(row_bytes: usize, kind: &str) -> Result<u32, MetalError> {
     let (_, _, block_bytes, _, _) = matvec_launch_meta(kind).ok_or(MetalError::CommandFailed)?;
     Ok((row_bytes / block_bytes) as u32)
 }
 
-fn moe_x_stride(row_bytes: usize, kind: &str) -> Result<u32, MetalError> {
+pub(crate) fn moe_x_stride(row_bytes: usize, kind: &str) -> Result<u32, MetalError> {
     let (_, _, block_bytes, block_elems, _) =
         matvec_launch_meta(kind).ok_or(MetalError::CommandFailed)?;
     Ok(((row_bytes / block_bytes) * block_elems) as u32)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_moe_matvec_id(
+pub(crate) fn encode_moe_matvec_id(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     kind: &str,
@@ -6445,7 +6445,7 @@ fn encode_moe_matvec_id(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_moe_down_id(
+pub(crate) fn encode_moe_down_id(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     kind: &str,
@@ -7355,7 +7355,7 @@ pub fn launch_moe_prefill_q4_0(
             encoder.endEncoding();
             enc_result?;
             cmd_buf.commit();
-            cmd_buf.waitUntilCompleted();
+            crate::dispatch::wait_counted(&cmd_buf);
         } else {
             let mut encoder = cmd_buf
                 .computeCommandEncoder()
@@ -7383,7 +7383,7 @@ pub fn launch_moe_prefill_q4_0(
             encoder.endEncoding();
             enc_result?;
             cmd_buf.commit();
-            cmd_buf.waitUntilCompleted();
+            crate::dispatch::wait_counted(&cmd_buf);
         }
 
         let ptr = out_buf.contents();
@@ -7634,7 +7634,7 @@ fn launch_q4_0_moe_topk_batched(
     )?;
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     let out_ptr = out_buf.contents();
     Ok(unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, hidden).to_vec() })
@@ -7795,7 +7795,7 @@ pub fn launch_moe_topk_swiglu(
     }
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     let out_ptr = out_buf.contents();
     Ok(unsafe { std::slice::from_raw_parts(out_ptr.as_ptr() as *const f32, hidden).to_vec() })
@@ -8097,7 +8097,7 @@ pub fn launch_matvec_batch(
     }
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     let out_ptr = out_buf.contents();
     let out_slice =
@@ -8985,7 +8985,7 @@ mod tests {
         .expect("map0");
         encoder.endEncoding();
         cmd_buf.commit();
-        cmd_buf.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd_buf);
 
         let mut counts = vec![0u32; n_experts];
         let mut slices = vec![Vec::new(); n_experts];
@@ -9060,7 +9060,7 @@ mod tests {
                 .expect("router");
                 encoder.endEncoding();
                 cmd_buf.commit();
-                cmd_buf.waitUntilCompleted();
+                crate::dispatch::wait_counted(&cmd_buf);
                 unsafe {
                     std::slice::from_raw_parts(
                         out.contents().as_ptr() as *const f32,
@@ -9262,7 +9262,7 @@ mod tests {
         .expect("moe prefill ffn");
         encoder.endEncoding();
         cmd_buf.commit();
-        cmd_buf.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd_buf);
 
         let got = unsafe {
             std::slice::from_raw_parts(out_buf.contents().as_ptr() as *const f32, n_tokens * hidden)

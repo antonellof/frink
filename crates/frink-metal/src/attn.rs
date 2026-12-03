@@ -1579,6 +1579,7 @@ pub(crate) fn upload_f32(
 
 /// Upload host f32 as packed f16 (Metal KV / host-probe GQA).
 /// An f16 slice as a shared buffer, bits as they are.
+#[cfg(test)]
 pub(crate) fn upload_f16(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     data: &[half::f16],
@@ -3160,7 +3161,7 @@ pub fn launch_decode_attn_block(
 
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     kv.seq_len += 1;
 
@@ -3533,7 +3534,7 @@ pub fn launch_moe_decode_pre(
 
         encoder.endEncoding();
         cmd_buf.commit();
-        cmd_buf.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd_buf);
         kv.seq_len += 1;
 
         let ptr = scratch.router.contents();
@@ -3606,7 +3607,7 @@ pub fn launch_moe_decode_experts(experts: &[MoeExpertLaunch<'_>]) -> Result<(), 
             )?;
             encoder.endEncoding();
             cmd_buf.commit();
-            cmd_buf.waitUntilCompleted();
+            crate::dispatch::wait_counted(&cmd_buf);
             return Ok(());
         }
 
@@ -3628,7 +3629,7 @@ pub fn launch_moe_decode_experts(experts: &[MoeExpertLaunch<'_>]) -> Result<(), 
             encode_vec_add(&encoder, device, &scratch.h, &moe_buf, hidden as u32)?;
             encoder.endEncoding();
             cmd_buf.commit();
-            cmd_buf.waitUntilCompleted();
+            crate::dispatch::wait_counted(&cmd_buf);
             Ok(())
         })
     })
@@ -4598,7 +4599,7 @@ pub fn launch_decode_dense_layer(
 
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     kv.seq_len += 1;
 
@@ -5595,7 +5596,7 @@ pub fn launch_gqa_decode_host_sinks(
     )?;
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     let ptr = out_buf.contents();
     Ok(unsafe {
@@ -5604,13 +5605,19 @@ pub fn launch_gqa_decode_host_sinks(
 }
 
 /// One decode query against an f16 K/V store with an additive bias per
-/// head and key (`[n_heads, seq_len]`, added to the scaled score before
-/// the softmax, as ggml's indexed flash-attention bias) and per-head
-/// sinks: Inkling 2's relative attention. Keys before `kv_start` are
-/// outside the window. Only the wide FA-vec kernel reads a bias, so a
-/// head width other than 128, 256 or 512 is refused.
+/// head and key, read from the relative table `[n_heads, extent + 1]`
+/// (row `min(distance, extent)`, added to the scaled score before the
+/// softmax, as ggml's indexed flash-attention bias) and per-head sinks.
+/// Keys before `kv_start` are outside the window. Only the wide FA-vec
+/// kernel reads a bias, so a head width other than 128, 256 or 512 is
+/// refused.
+///
+/// The bias kernel's test harness. Inkling 2 attends inside its device
+/// run over the resident store (`crate::inkling`, #746); nothing uploads
+/// a K/V store per call any more.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn launch_gqa_decode_host_biased(
+pub(crate) fn launch_gqa_decode_host_biased(
     q: &[f32],
     k_cache: &[half::f16],
     v_cache: &[half::f16],
@@ -5619,13 +5626,14 @@ pub fn launch_gqa_decode_host_biased(
     head_dim: usize,
     seq_len: usize,
     kv_start: usize,
-    bias: &[f32],
+    table: &[f32],
+    extent: usize,
     sinks: Option<&[f32]>,
 ) -> Result<Vec<f32>, MetalError> {
     assert_eq!(q.len(), n_heads * head_dim);
     assert_eq!(k_cache.len(), seq_len * n_kv_heads * head_dim);
     assert_eq!(v_cache.len(), seq_len * n_kv_heads * head_dim);
-    assert_eq!(bias.len(), n_heads * seq_len);
+    assert_eq!(table.len(), n_heads * (extent + 1));
     assert!(kv_start <= seq_len);
     if !matches!(head_dim, 128 | 256 | 512) {
         return Err(MetalError::CommandFailed);
@@ -5635,7 +5643,7 @@ pub fn launch_gqa_decode_host_biased(
     let q_buf = upload_f32(device, q)?;
     let k_buf = upload_f16(device, k_cache)?;
     let v_buf = upload_f16(device, v_cache)?;
-    let bias_buf = upload_f32(device, bias)?;
+    let bias_buf = upload_f32(device, table)?;
     let out_buf = alloc_f32_buffer(device, n_heads * head_dim)?;
     let sinks_buf = sinks
         .map(|s| {
@@ -5664,11 +5672,14 @@ pub fn launch_gqa_decode_host_biased(
         kv_start as u32,
         0.0,
         sinks_buf.as_deref(),
-        Some(&bias_buf),
+        Some(crate::fa_vec_decode::FaRelBias {
+            table: &bias_buf,
+            extent: extent as u32,
+        }),
     )?;
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
     let ptr = out_buf.contents();
     // SAFETY: `out_buf` holds `n_heads * head_dim` f32s, written by the
     // kernel above, whose command buffer has completed.
@@ -5796,7 +5807,7 @@ pub fn launch_prefill_attn_block(
     encoder.endEncoding();
     prefill_result?;
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     kv.seq_len += n_q;
 
@@ -5984,7 +5995,7 @@ pub fn launch_gqa_prefill_host_masked(
     encoder.endEncoding();
     enc_result?;
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
 
     let ptr = out_buf.contents();
     Ok(unsafe {
@@ -6285,14 +6296,16 @@ mod tests {
     #[ignore = "needs a real Metal GPU"]
     fn gqa_fa_vec_bias_matches_cpu() {
         let cases = [
-            // (n_heads, n_kv, head_dim, seq, kv_start, sinks)
-            (24, 8, 128, 40, 0, true),
-            (24, 8, 128, 70, 30, true),
-            (4, 2, 256, 33, 5, false),
-            (8, 1, 512, 20, 0, true),
+            // (n_heads, n_kv, head_dim, seq, kv_start, sinks, extent):
+            // extents under the sequence, so keys past them read the
+            // last row, and one over it.
+            (24, 8, 128, 40, 0, true, 16),
+            (24, 8, 128, 70, 30, true, 9),
+            (4, 2, 256, 33, 5, false, 40),
+            (8, 1, 512, 20, 0, true, 3),
         ];
         std::env::set_var("FRINK_METAL_FA_VEC", "1");
-        for (n_heads, n_kv, hd, seq, kv_start, with_sinks) in cases {
+        for (n_heads, n_kv, hd, seq, kv_start, with_sinks, extent) in cases {
             let q: Vec<f32> = (0..n_heads * hd).map(|i| (i as f32 * 0.07).sin()).collect();
             let k: Vec<f32> = (0..seq * n_kv * hd)
                 .map(|i| (i as f32 * 0.03).cos())
@@ -6300,15 +6313,17 @@ mod tests {
             let v: Vec<f32> = (0..seq * n_kv * hd)
                 .map(|i| (i as f32 * 0.05).sin())
                 .collect();
-            let bias: Vec<f32> = (0..n_heads * seq)
+            let table: Vec<f32> = (0..n_heads * (extent + 1))
                 .map(|i| (i as f32 * 0.31).sin() * 3.0)
                 .collect();
+            // The bias of key `t` for head `h`: its distance's row.
+            let bias = |h: usize, t: usize| table[h * (extent + 1) + (seq - 1 - t).min(extent)];
             let sinks: Vec<f32> = (0..n_heads).map(|h| h as f32 * 0.1 - 1.0).collect();
             let k16: Vec<half::f16> = k.iter().map(|&x| half::f16::from_f32(x)).collect();
             let v16: Vec<half::f16> = v.iter().map(|&x| half::f16::from_f32(x)).collect();
             let sinks_opt = with_sinks.then_some(&sinks[..]);
             let gpu = launch_gqa_decode_host_biased(
-                &q, &k16, &v16, n_heads, n_kv, hd, seq, kv_start, &bias, sinks_opt,
+                &q, &k16, &v16, n_heads, n_kv, hd, seq, kv_start, &table, extent, sinks_opt,
             )
             .expect("metal biased fa-vec");
             let scale = 1.0 / (hd as f32).sqrt();
@@ -6320,7 +6335,7 @@ mod tests {
                     .map(|t| {
                         let kt = &k16[(t * n_kv + kv_h) * hd..(t * n_kv + kv_h + 1) * hd];
                         let dot: f32 = qh.iter().zip(kt).map(|(a, b)| a * b.to_f32()).sum();
-                        dot * scale + bias[h * seq + t]
+                        dot * scale + bias(h, t)
                     })
                     .collect();
                 let mut m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);

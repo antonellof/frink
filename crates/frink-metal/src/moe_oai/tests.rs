@@ -96,7 +96,7 @@ fn swiglu_oai_and_add_id_match_ggml() {
     .unwrap();
     enc.endEncoding();
     cmd.commit();
-    cmd.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd);
 
     let act = read_f32(&act_buf, n_slots * ffn);
     // SAFETY: the f16 output is `n_slots * ffn` halves the GPU finished.
@@ -174,7 +174,7 @@ fn run(f: impl FnOnce(&ProtocolObject<dyn MTLComputeCommandEncoder>)) {
     f(&enc);
     enc.endEncoding();
     cmd.commit();
-    cmd.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd);
 }
 
 fn bits(v: &[f32]) -> Vec<u32> {

@@ -383,6 +383,7 @@ kernel void gqa_decode_fa_vec_wide(
     constant uint& has_sinks [[buffer(11)]],
     device const float* bias [[buffer(12)]],
     constant uint& has_bias [[buffer(13)]],
+    constant uint& bias_extent [[buffer(14)]],
     uint h [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
@@ -459,9 +460,13 @@ kernel void gqa_decode_fa_vec_wide(
         }
         // An additive bias per head and key after the scale, as ggml's
         // indexed flash-attention bias (Inkling 2's relative attention):
-        // lane `tiisg` holds key `ic + tiisg`.
+        // lane `tiisg` holds key `ic + tiisg`. The bias is the relative
+        // table `[n_heads, extent + 1]`: the key's row is its distance
+        // from the query, the last row past the extent
+        // (`llama_kv_cache::set_input_relative_pos`).
         if (has_bias != 0u && s_lane != -INFINITY) {
-            s_lane += bias[h * seq_len + ic + tiisg];
+            const uint key = ic + tiisg;
+            s_lane += bias[h * (bias_extent + 1u) + min(seq_len - 1u - key, bias_extent)];
         }
 
         // Online softmax over this tile (one score per lane).
@@ -568,6 +573,17 @@ pub(crate) fn gqa_fa_vec_supported(head_dim: u32) -> bool {
     matches!(head_dim, 64 | 96 | 128 | 256 | 512)
 }
 
+/// The additive score bias the wide FA-vec kernel takes, per head and
+/// key, after the scale: a relative table `[n_heads, extent + 1]`, the
+/// key `d` positions back reading row `min(d, extent)`, as ggml's
+/// indexed bias reads the table through the relative-position buckets
+/// (Inkling 2). The table, not `n_heads * seq_len` values a token.
+#[derive(Clone, Copy)]
+pub(crate) struct FaRelBias<'a> {
+    pub(crate) table: &'a ProtocolObject<dyn MTLBuffer>,
+    pub(crate) extent: u32,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_gqa_fa_vec(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
@@ -583,12 +599,16 @@ pub(crate) fn encode_gqa_fa_vec(
     kv_start: u32,
     softcap: f32,
     sinks: Option<&ProtocolObject<dyn MTLBuffer>>,
-    bias: Option<&ProtocolObject<dyn MTLBuffer>>,
+    bias: Option<FaRelBias<'_>>,
 ) -> Result<(), MetalError> {
     // Only the wide kernel (head widths 128, 256, 512) reads a bias.
     if bias.is_some() && !matches!(head_dim, 128 | 256 | 512) {
         return Err(MetalError::CommandFailed);
     }
+    let (bias_buf, bias_extent) = match bias {
+        None => (None, 0u32),
+        Some(FaRelBias { table, extent }) => (Some(table), extent),
+    };
     let pipe = match head_dim {
         512 => ensure_pipeline(
             device,
@@ -644,7 +664,13 @@ pub(crate) fn encode_gqa_fa_vec(
         let mut sc = softcap;
         encoder.setBytes_length_atIndex(NonNull::new(&mut sc as *mut f32 as *mut _).unwrap(), 4, 9);
         crate::attn::bind_sinks(encoder, sinks, q, 10, 11);
-        crate::attn::bind_sinks(encoder, bias, q, 12, 13);
+        crate::attn::bind_sinks(encoder, bias_buf, q, 12, 13);
+        let mut be = bias_extent;
+        encoder.setBytes_length_atIndex(
+            NonNull::new(&mut be as *mut u32 as *mut _).unwrap(),
+            4,
+            14,
+        );
         encoder.setThreadgroupMemoryLength_atIndex(tg_mem, 0);
     }
     dispatch_counted(

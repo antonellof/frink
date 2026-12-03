@@ -673,7 +673,7 @@ mod tests {
         enc.endEncoding();
         res.expect("tensor prefill");
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         // SAFETY: `ob` holds `n_out` f32 and the GPU finished writing it.
         unsafe { std::slice::from_raw_parts(ob.contents().as_ptr() as *const f32, n_out) }.to_vec()
     }

@@ -481,7 +481,7 @@ pub fn launch_rope_heads_host(
     )?;
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
     let ptr = buf.contents();
     let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, vecs.len()) };
     vecs.copy_from_slice(out);
@@ -533,7 +533,7 @@ pub fn launch_rope_heads_batch_host(
     )?;
     encoder.endEncoding();
     cmd_buf.commit();
-    cmd_buf.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd_buf);
     let ptr = buf.contents();
     let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, vecs.len()) };
     vecs.copy_from_slice(out);
