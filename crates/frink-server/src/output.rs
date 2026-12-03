@@ -96,6 +96,14 @@ pub(crate) struct OutputPosture {
     /// `content`, after this prefix ([`crate::reasoning_format`]).
     /// `None` splits it out, the default.
     verbatim: Option<String>,
+    /// Inkling's `reasoning_format: "none"`: its block reader still
+    /// runs, and keeps the thinking block in `content` with its markers
+    /// (`crate::policy::parser::inkling`).
+    keep_thinking: bool,
+    /// Whether the request offers tools that `tool_choice` has not
+    /// turned off. Only Inkling's reader asks: without them its grammar
+    /// has no call rule ([`Self::calls`]).
+    calls: bool,
     tools: ToolCallFormat,
     /// The request's `parallel_tool_calls: false`: at most one call
     /// comes back ([`Self::one_call`]).
@@ -148,9 +156,20 @@ impl OutputPosture {
                 .map(|f| f.prompt_block(generation_prompt))
                 .unwrap_or(PromptBlock::Absent),
             verbatim: None,
+            keep_thinking: false,
+            calls: true,
             tools,
             one_call: false,
         }
+    }
+
+    /// Whether this request's tools are live (`tools` non-empty and
+    /// `tool_choice` not `none`). Inkling's grammar reads a call block
+    /// only then, and ends the reply at one otherwise
+    /// (`common/parsers/inkling.cpp`, `use_tools`).
+    pub(crate) fn calls(mut self, active: bool) -> Self {
+        self.calls = active;
+        self
     }
 
     /// `reasoning_format: "none"` for the request whose template
@@ -159,7 +178,11 @@ impl OutputPosture {
     /// ([`crate::reasoning_format::verbatim_prefix`]). A model with no
     /// reasoning format has nothing to leave in place.
     pub(crate) fn verbatim_reasoning(mut self, generation_prompt: &str) -> Self {
-        if self.reasoning.is_some() {
+        if self.reasoning == Some(ReasoningFormat::Inkling) {
+            // Its blocks still have to be read: upstream keeps the
+            // thinking block in `content` and drops every header.
+            self.keep_thinking = true;
+        } else if self.reasoning.is_some() {
             self.verbatim = Some(crate::reasoning_format::verbatim_prefix(
                 self.reasoning,
                 generation_prompt,
@@ -195,7 +218,10 @@ impl OutputPosture {
             return Some(ReasoningReader::Verbatim(prefix.clone()));
         }
         self.reasoning.map(|format| {
-            ReasoningReader::Split(ReasoningParser::with_block(format, self.block, true))
+            ReasoningReader::Split(
+                ReasoningParser::with_block(format, self.block, true)
+                    .with_inkling_request(self.keep_thinking, self.calls),
+            )
         })
     }
 
@@ -301,15 +327,23 @@ fn extract_tool_calls(
     }
     let schemas = tool_schemas(tools);
     let mut formats = vec![native];
-    if native != ToolCallFormat::Qwen25 {
+    // Inkling's template reads the tools itself, so no preamble asked
+    // for the Hermes marker, and upstream's grammar has no such rule.
+    if !matches!(native, ToolCallFormat::Qwen25 | ToolCallFormat::Inkling) {
         formats.push(ToolCallFormat::Qwen25);
     }
     for format in formats {
         let parser = ToolCallParser::new(format, schemas.clone());
         let (content, calls) = parser.parse_complete(text);
         if !calls.is_empty() {
+            // Upstream keeps an Inkling text block as written.
+            let content = if native == ToolCallFormat::Inkling {
+                content
+            } else {
+                content.trim().to_string()
+            };
             return (
-                content.trim().to_string(),
+                content,
                 calls
                     .into_iter()
                     .map(|call| ParsedToolCall {
@@ -340,6 +374,57 @@ mod tests {
                 })),
             },
         }]
+    }
+
+    fn inkling(generation_prompt: &str) -> OutputPosture {
+        OutputPosture::resolve_full(
+            Some(ReasoningFormat::Inkling),
+            ToolCallFormat::Inkling,
+            generation_prompt,
+        )
+    }
+
+    /// Inkling through the whole response path: thinking, text and a
+    /// call, Inkling 1's header written by the prompt, `reasoning_format:
+    /// "none"`, and a request whose tools are off.
+    ///
+    /// Sabotage: pass `.with_inkling_request(false, true)` in
+    /// `reasoning_parser`, ignoring the request; red.
+    #[test]
+    fn inkling_output_reads_as_llama_cpp_reads_it() {
+        let turn = "<|message_model|><|content_thinking|>need weather<|end_message|>\
+                    <|message_model|><|content_text|>On it.<|end_message|>\
+                    <|message_model|>get_weather<|content_invoke_tool_json|>\
+                    {\"name\":\"get_weather\",\"args\":{\"city\": \"Rome\"}}<|end_message|>";
+        let parsed = parse_output(turn, &tools(), inkling(""));
+        assert_eq!(parsed.reasoning.as_deref(), Some("need weather"));
+        assert_eq!(parsed.content, "On it.");
+        assert_eq!(parsed.calls.len(), 1);
+        assert_eq!(parsed.calls[0].name, "get_weather");
+        assert_eq!(parsed.calls[0].arguments, r#"{"city": "Rome"}"#);
+
+        // Inkling 1: the generation prompt wrote the first header.
+        let parsed = parse_output(
+            &turn["<|message_model|>".len()..],
+            &tools(),
+            inkling("<|message_user|><|content_text|>Hi<|end_message|><|message_model|>"),
+        );
+        assert_eq!(parsed.reasoning.as_deref(), Some("need weather"));
+        assert_eq!(parsed.calls.len(), 1);
+
+        // `reasoning_format: "none"` keeps the block, not the headers.
+        let parsed = parse_output(turn, &tools(), inkling("").verbatim_reasoning(""));
+        assert_eq!(parsed.reasoning, None);
+        assert_eq!(
+            parsed.content,
+            "<|content_thinking|>need weather<|end_message|>On it."
+        );
+        assert_eq!(parsed.calls.len(), 1);
+
+        // Tools off: the call block ends the reply.
+        let parsed = parse_output(turn, &[], inkling("").calls(false));
+        assert_eq!(parsed.content, "On it.");
+        assert!(parsed.calls.is_empty());
     }
 
     /// The format the preamble asks for, from a model that has no

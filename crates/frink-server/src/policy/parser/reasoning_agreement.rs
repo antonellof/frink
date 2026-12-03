@@ -105,6 +105,19 @@ fn agreement_fixtures() -> Vec<(ReasoningFormat, PromptBlock, String)> {
             " to=self<|message|>step one\nstep two<|eom|>\
              <|start|>assistant to=user<|message|>Done: 42.<|eot|>",
         ),
+        (
+            F::Inkling,
+            Absent,
+            "<|message_model|><|content_thinking|>weigh <|content_text|> it<|end_message|>\
+             <|message_model|><|content_text|>done<|end_mes",
+        ),
+        (
+            F::Inkling,
+            Open,
+            "<|content_text|>hi<|end_message|><|message_model|>f\
+             <|content_invoke_tool_json|>{\"name\":\"f\",\"args\":{\"a\":[1,2]}}<|end_message|>",
+        ),
+        (F::Inkling, Absent, "no header, dropped"),
     ]
     .into_iter()
     .map(|(f, b, t)| (f, b, t.to_string()))

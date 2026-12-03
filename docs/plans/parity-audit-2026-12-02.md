@@ -166,7 +166,9 @@ gone.
 - **Inkling** templates serialise tools with `tojson(sort_keys=true)`,
   which llama.cpp implements now (`common/jinja/value.cpp:1853-1856`)
   and frink refused. **Fixed** (`chat_template::py_compat::tojson`); both
-  Inkling templates render byte for byte as libllama's.
+  Inkling templates render byte for byte as libllama's, and are in the
+  checked-in render set (`crates/frink-server/tests/llama_renders`)
+  beside the `#715` effort row they share with six others.
 - **Apertus 1.5** has a dedicated upstream handler
   (`common/chat.cpp:1380-1384`, `common/parsers/apertus.cpp`) that
   turns thinking on by default and writes back kept reasoning. **#698**;
@@ -285,7 +287,9 @@ portable at `ee467158`:
 ## 5. Ranked, against the north star
 
 1. **Inkling 2** (#693 steps 2 to 4): the `inkling2` pre-tokenizer arm
-   and output parser, then the two graphs, one file each.
+   is in, and so is the server's output parser for the Inkling chat
+   format (`policy::parser::inkling`); then the two graphs, one file
+   each.
 2. ~~**#699** (YaRN keys)~~: fixed.
 3. ~~**#705** (Qwen3.5 fused tensors)~~: fixed.
 4. ~~**#700**~~ (fixed), **#701** (one architecture),
