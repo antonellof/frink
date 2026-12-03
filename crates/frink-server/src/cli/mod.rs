@@ -556,33 +556,46 @@ pub(crate) fn offload_ask() -> OffloadAsk {
     OFFLOAD_ASK.get().copied().unwrap_or_default()
 }
 
-/// Refuses `-ngl`/`-dev` asking for a device when `arch` runs on an
-/// engine with no device path, as `frink run` does: the Inkling 2
-/// engine is CPU only for now (#693), and serving every layer on the
-/// host after the operator asked for a GPU would be a flag accepted
+/// Refuses `-ngl`/`-dev` asking for a device `arch`'s engine has no
+/// path on, as `frink run` does. The Inkling 2 engine's device path is
+/// Metal's (#693): with `metal_build`, `-ngl all` (or `-dev metal`) runs
+/// it there; without, an explicit offload is refused, and `-dev` naming
+/// CUDA, ROCm or Vulkan is refused on every build. Serving every layer on
+/// the host after the operator asked for a GPU would be a flag accepted
 /// and not honoured (ADR 0005). Without an explicit ask (no `-ngl`, or
-/// `-ngl 0`) the engine runs on the host and nothing is refused.
-pub(crate) fn refuse_offload_on_a_host_engine(arch: &str, ask: OffloadAsk) -> anyhow::Result<()> {
+/// `-ngl 0`) nothing is refused.
+pub(crate) fn refuse_offload_the_engine_cannot_do(
+    arch: &str,
+    ask: OffloadAsk,
+    metal_build: bool,
+) -> anyhow::Result<()> {
     if !frink_models::INKLING2_ARCHES.contains(&arch) {
         return Ok(());
     }
     let OffloadAsk { layers, device } = ask;
+    let offload = layers.is_none_or(GpuLayers::offload_enabled);
+    if offload
+        && matches!(
+            device,
+            Some(OffloadDevice::Cuda | OffloadDevice::Rocm | OffloadDevice::Vulkan)
+        )
+    {
+        anyhow::bail!(
+            "--device {}: the {arch} engine's device path is Metal only (no CUDA, ROCm or \
+             Vulkan path yet, #693); refusing rather than serving every layer on the host. \
+             Pass -ngl 0{}",
+            device.map(OffloadDevice::as_str).unwrap_or_default(),
+            if metal_build { " or -dev metal" } else { "" }
+        );
+    }
     let explicit_layers = matches!(layers, Some(GpuLayers::All))
         || matches!(layers, Some(GpuLayers::Count(n)) if n > 0);
-    let gpu_device = matches!(
-        device,
-        Some(
-            OffloadDevice::Metal
-                | OffloadDevice::Cuda
-                | OffloadDevice::Rocm
-                | OffloadDevice::Vulkan
-        )
-    ) && layers.is_none_or(GpuLayers::offload_enabled);
-    if explicit_layers || gpu_device {
+    let explicit_metal = offload && device == Some(OffloadDevice::Metal);
+    if !metal_build && (explicit_layers || explicit_metal) {
         anyhow::bail!(
-            "--n-gpu-layers / --device: the {arch} engine runs on the CPU only for now (no \
-             Metal, CUDA or Vulkan path yet, #693); refusing rather than serving every layer \
-             on the host. Pass -ngl 0"
+            "--n-gpu-layers / --device: the {arch} engine's device path is Metal only (no \
+             CUDA or Vulkan path yet, #693), and this build has no Metal; refusing rather than \
+             serving every layer on the host. Pass -ngl 0, or build with --features metal"
         );
     }
     Ok(())

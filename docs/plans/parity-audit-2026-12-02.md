@@ -292,8 +292,8 @@ portable at `ee467158`:
 1. **Inkling 2** (#693 steps 2 to 4): the `inkling2` pre-tokenizer arm
    is in, and so is the server's output parser for the Inkling chat
    format (`policy::parser::inkling`), the two graphs (bit for bit on
-   the CPU), and `frink serve` loading the engine on the CPU. A device
-   path is what remains.
+   the CPU), the Metal path (#736), and `frink serve` loading the
+   engine on either. CUDA and Vulkan paths are what remains.
 2. ~~**#699** (YaRN keys)~~: fixed.
 3. ~~**#705** (Qwen3.5 fused tensors)~~: fixed.
 4. ~~**#700**~~ (fixed), ~~**#701**~~ (fixed),

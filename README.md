@@ -134,15 +134,16 @@ memory. On a smaller machine start with Qwen3-1.7B
 either file. Both are thinking models: the reasoning is split out of the
 answer, and `-rea off` turns it off.
 
-Inkling-2-Mini (128 experts, 8 active) runs on the CPU for now and
-matches llama.cpp bit for bit there:
+Inkling-2-Mini (128 experts, 8 active) matches llama.cpp bit for bit
+on the CPU (`-ngl 0`) and runs on Metal on Apple silicon:
 
 ```bash
-frink -hf ggml-org/Inkling-2-Mini-GGUF:Q8_0 -ngl 0 \
+frink -hf ggml-org/Inkling-2-Mini-GGUF:Q8_0 \
   -p "Explain quantization in two sentences" -n 256
 ```
 
-It is a 27.8 GB file. `frink serve` loads it the same way, on the CPU:
+It is a 27.8 GB file. `frink serve` loads it the same way (`-ngl 0`
+for the CPU, `-ngl all` for Metal on a Metal build):
 
 ```bash
 frink serve -hf ggml-org/Inkling-2-Mini-GGUF:Q8_0 -ngl 0

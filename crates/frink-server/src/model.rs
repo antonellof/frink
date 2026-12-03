@@ -5,7 +5,7 @@
 //! [`frink_models::load_mla_engine_from_path`] for MLA architectures
 //! (deepseek2 / mistral4 dense-lead), [`frink_models::load_gemma4_engine_from_path`]
 //! for Gemma-4, [`frink_models::load_inkling2_engine_from_path`] for Inkling 2
-//! (`inkling2`, `inkling2_loop`, on the CPU), or
+//! (`inkling2`, `inkling2_loop`, on the CPU or Metal), or
 //! [`frink_models::load_glm52_engine_from_path`]
 //! for GLM-5.2 GGUFs (`glm-dsa`) when
 //! the file itself names via `tokenizer.ggml.model`
@@ -466,7 +466,11 @@ fn load_gguf_file(path: &str) -> anyhow::Result<LoadedModel> {
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Inkling2)) {
             crate::lora::refuse_env_for_engine("Inkling 2")?;
-            crate::cli::refuse_offload_on_a_host_engine(arch, crate::cli::offload_ask())?;
+            crate::cli::refuse_offload_the_engine_cannot_do(
+                arch,
+                crate::cli::offload_ask(),
+                cfg!(feature = "metal"),
+            )?;
             return load_inkling2_checkpoint(path, &file).map(LoadedModel::Inkling2);
         }
     }
@@ -566,15 +570,15 @@ fn load_gemma4_checkpoint(
     Ok(loaded)
 }
 
-/// Inkling 2, on the host. Its K/V width is the one its loader sets:
-/// `--ctk` (`FRINK_CTK`, f16 when unset) on the CPU backend, as
-/// `frink run` uses, because this engine has no device store for a
-/// device width to describe.
+/// Inkling 2, on the host or, on a Metal build with offload on, on
+/// Metal (the engine decides per operation, as under `frink run`). Its
+/// K/V store is on the host either way, so its width is `--ctk` on this
+/// build's backend, as for Gemma-4 and as `frink run` sets it.
 fn load_inkling2_checkpoint(
     path: &str,
     file: &ShardedGguf,
 ) -> anyhow::Result<EngineLoaded<Inkling2Engine>> {
-    load_engine_checkpoint(
+    let mut loaded = load_engine_checkpoint(
         path,
         file,
         "Inkling2",
@@ -583,7 +587,9 @@ fn load_inkling2_checkpoint(
             ServedEngine::Inkling2(e) => Some(*e),
             _ => None,
         },
-    )
+    )?;
+    loaded.engine.kv_dtype = crate::budget::server_host_kv_dtype();
+    Ok(loaded)
 }
 
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {

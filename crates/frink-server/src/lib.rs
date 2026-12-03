@@ -4476,7 +4476,7 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
             g.tokenizer.kind()
         ),
         model::LoadedModel::Inkling2(m) => tracing::info!(
-            "loaded Inkling 2 GGUF '{}' on the CPU (tokenizer={})",
+            "loaded Inkling 2 GGUF '{}' (tokenizer={})",
             m.name,
             m.tokenizer.kind()
         ),
@@ -4538,13 +4538,13 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
                      GPU expert placement not wired yet; ignoring"
                 );
             }
-            // Refused, not warned: the Inkling 2 engine has no device
-            // path at all (#693), so the budget names placement that
-            // cannot happen.
+            // Refused, not warned: the Inkling 2 engine places its own
+            // matvecs (on Metal with `-ngl all`, #693) and never reads a
+            // budget, so the setting names placement that cannot happen.
             model::LoadedModel::Inkling2(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the Inkling 2 \
-                 engine, which is CPU only (#693): there is no device to place experts on. \
-                 Unset it."
+                 engine, which does not place experts by budget (-ngl all puts its projections \
+                 on Metal, -ngl 0 keeps everything on the CPU). Unset it."
             ),
             model::LoadedModel::Encoder(_) => {
                 tracing::warn!(

@@ -1058,7 +1058,7 @@ does not.
 No stop string is added for the family: `<|end_message|>` closes every
 block, so the turn ends on the vocabulary's end-of-generation token
 (`<|content_model_end_sampling|>`), as llama.cpp ends it. An Inkling 2
-GGUF is served on its own engine, on the CPU (see
+GGUF is served on its own engine, on the CPU or Metal (see
 [`MODELS.md`](MODELS.md)); `n` > 1 is refused there by name, as on every
 dedicated engine.
 

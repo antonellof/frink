@@ -17,14 +17,26 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Inkling 2 on Metal** (#693 step 4). `-ngl all` runs Inkling-2-Mini's
+  quantized projections on the GPU and its relative attention through the
+  FA-vec decode kernel, which now takes an additive bias per head and key
+  (`frink_metal::attn::launch_gqa_decode_host_biased`, head widths 128,
+  256 and 512). The short convolutions, the depth mix, the routing and the
+  small F32 products stay on the host by design and are recorded so in the
+  kernel registry. `frink verify --backend metal -n 64` gives the same 64
+  tokens as the CPU on Inkling-2-Mini Q8_0, with a 5-token prompt and with
+  `--prompt-tokens 40`. `frink verify` now drives the Inkling engine.
+
 - **`frink serve` loads Inkling 2** (`inkling2`, `inkling2_loop`, #693).
   The server used to refuse the GGUF ("cannot use the generic Decoder");
-  it now runs it on the Inkling 2 engine, on the CPU, through
+  it now runs it on the Inkling 2 engine, on the CPU or (`-ngl all` on a
+  Metal build) on Metal, through
   `/v1/models`, `/v1/completions` and `/v1/chat/completions`, streamed
   and whole, with thinking split into `reasoning_content` and the
-  `reasoning_effort` gears the template defines. `-ngl` other than 0,
-  `-dev` naming a GPU and `FRINK_GPU_VRAM_BUDGET_BYTES` are refused on it
-  by name, as `frink run` refuses them. The four dedicated GGUF engines
+  `reasoning_effort` gears the template defines. `-ngl` other than 0
+  on a build without Metal, `-dev` naming CUDA, ROCm or Vulkan, and
+  `FRINK_GPU_VRAM_BUDGET_BYTES` are refused on it by name, as `frink run`
+  refuses them. The four dedicated GGUF engines
   now share one server-side struct and one loader body.
 
 ### Changed
