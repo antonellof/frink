@@ -2704,8 +2704,8 @@ impl HeadTerms<'_> {
 /// is bit-identical whatever `per_task` is (tests pin 1, 2 and 4).
 ///
 /// An f16 store goes to [`attend_in_head_runs_f16`] instead, ggml's
-/// one-chunk flash attention, which reads the rows as f16 and widens
-/// nothing.
+/// one-chunk flash attention, which reads the rows as the store holds
+/// them and widens each inside ggml's dot and multiply-add.
 #[allow(clippy::too_many_arguments)]
 fn attend_in_head_runs(
     rows: &impl KvRowSource,
@@ -2779,9 +2779,9 @@ fn attend_in_head_runs(
 /// attention ([`ggml_fa`]), the arithmetic llama.cpp's CPU runs for a
 /// decode step and for any batch of fewer than
 /// [`ggml_fa::GGML_FA_TILE_Q`] query rows. Same runs, same tasks, same
-/// keys in the same order; only the per-key arithmetic is ggml's: Q
-/// rounded to f16 once, the K·Q dot and the V accumulator in the host
-/// ggml's f16 form.
+/// keys in the same order; only the per-key arithmetic is ggml's: the
+/// K·Q dot in the host ggml's `ggml_vec_dot_f16_f32` form and the f32
+/// V accumulator.
 #[allow(clippy::too_many_arguments)]
 fn attend_in_head_runs_f16(
     rows: &impl KvRowSource,
@@ -2796,8 +2796,6 @@ fn attend_in_head_runs_f16(
     use ggml_fa::{alibi_mask, kq_scale, F16Head, F16Ops};
     let hd = head.head_dim;
     let ops = F16Ops::host();
-    // `q_to_vec_dot`: the F16 type's `from_float`, round to nearest even.
-    let q16: Vec<half::f16> = head.q.iter().map(|&x| half::f16::from_f32(x)).collect();
     let (scale, softcap) = kq_scale(head.scale, head.attn_softcap);
     let attend_run = |task: usize, out_run: &mut [f32]| {
         let h0 = task * per_task;
@@ -2817,7 +2815,7 @@ fn attend_in_head_runs_f16(
                     + head.bias(h, t);
                 state.visit(
                     ops,
-                    &q16[h * hd..(h + 1) * hd],
+                    &head.q[h * hd..(h + 1) * hd],
                     scale,
                     softcap,
                     k_t,
@@ -4768,17 +4766,13 @@ mod tests {
             let (kscale, cap) = kq_scale(scale, softcap);
             for (h, out_h) in out.chunks_mut(head_dim).enumerate() {
                 let kv_h = h / group_size;
-                let q16: Vec<half::f16> = q[h * head_dim..(h + 1) * head_dim]
-                    .iter()
-                    .map(|&x| half::f16::from_f32(x))
-                    .collect();
                 let mut head = F16Head::new(head_dim);
                 for t in start..seq_len {
                     let r = (t * n_kv_heads + kv_h) * head_dim;
                     let mask = alibi.map_or(0.0, |s| alibi_mask(s[h], t as f32 - q_pos));
                     head.visit(
                         ops,
-                        &q16,
+                        &q[h * head_dim..(h + 1) * head_dim],
                         kscale,
                         cap,
                         &k[r..r + head_dim],

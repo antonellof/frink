@@ -27,6 +27,14 @@ are the ones worth reading twice.
   frink called the template non-thinking and dropped the reasoning; every
   census request now renders byte for byte as libllama's.
 
+- **CPU attention over the f16 KV cache follows ggml at the pin**
+  (#722). At `ee467158` ggml's one-chunk flash attention keeps Q in f32
+  (the F16 type's `vec_dot_type` is now F32, so the K·Q dot is
+  `ggml_vec_dot_f16_f32`) and accumulates V in f32 (`VKQ32`); frink
+  still rounded Q to f16 and kept an f16 accumulator. Every f16-cache
+  decode was off by 1e-8 to 1e-7 KL on the tiny fixtures and
+  Qwen3-1.7B Q8_0 read WRONG over a 32-step decode (KL 6.8e-3); it now
+  matches libllama at KL 0, with `kqv_out-0` bit for bit.
 - **Apertus: `apertus.vocab_size_out` narrows the LM head** (#701).
   llama.cpp `ee467158` creates `output.weight` with that many rows and
   pads the logits back to the vocabulary with `-FLT_MAX`

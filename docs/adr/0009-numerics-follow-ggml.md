@@ -37,8 +37,9 @@ frink uses.
   chain runs in llama.cpp's order with its semantics.
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
-  one-chunk kernel, Q rounded to f16 and the K·Q dot and V accumulator
-  in the host ggml's f16 form (`frink_core::attention::ggml_fa`); from
+  one-chunk kernel, the K·Q dot in the host ggml's
+  `ggml_vec_dot_f16_f32` form and the V accumulator in f32
+  (`frink_core::attention::ggml_fa`); from
   64 rows the tiled f32 kernel (`ggml_fa::tiled`). RoPE's angles are
   `ggml_rope_cache_init`'s, rotated with clang's fused multiply-adds.
 - Tokenisation follows `llama-vocab.cpp` at the pin, including its
@@ -75,11 +76,20 @@ KL of 1.8e-2. With attention matched, RoPE's angles (2-5e-7) and the
 Q2_K dot's f32 close (8e-8 at `Qcur-0`) were each still enough to keep
 the file over the WRONG line, so all three follow ggml now.
 
+The `ee467158` pin moved the one-chunk kernel itself: the F16 type's
+`vec_dot_type` became F32 (Q is no longer rounded to f16, and the K·Q
+dot is `ggml_vec_dot_f16_f32`, which on NEON sums 64-element f32
+chunks in f64) and the V accumulator became f32 (`VKQ32`,
+`ggml_vec_mad_f16_f32`). The old f16 form left first-token KL at 3e-8
+on `qwen3moe_tiny` and a WRONG 32-step decode (KL 6.8e-3) on
+Qwen3-1.7B Q8_0; following the pin brings both to `kqv_out-0` bit for
+bit and the Qwen3-1.7B decode to KL 0 over 32 steps (#722).
+
 | Where | llama.cpp | frink | Measured |
 |---|---|---|---|
-| CPU decode over 512 or more cells | split-KV flash attention: one chunk per thread, each with its own f16 accumulator, merged in f32 | the one-chunk kernel over the whole range | not measured; the chunk boundaries follow llama.cpp's thread count, which frink cannot know |
+| CPU decode over 512 or more cells | split-KV flash attention: one chunk per thread, each with its own f32 accumulator, merged in f32 | the one-chunk kernel over the whole range | not measured; the chunk boundaries follow llama.cpp's thread count, which frink cannot know |
 | CPU attention with sinks, or a chunked window, from 64 query rows | the tiled f32 kernel | the per-query f32 online kernel | not measured |
-| CPU attention on x86 | the tiled softmax through AVX2 `ggml_v_expf`, summed eight lanes at a time; on AVX-512, the one-chunk f16 dot in 16-lane registers | the tiled softmax in its NEON form; the one-chunk dot in AVX's 8-lane form | not measured: the oracle runs on arm64 |
+| CPU attention on x86 | the tiled softmax through AVX2 `ggml_v_expf`, summed eight lanes at a time; on AVX-512, the one-chunk `ggml_vec_dot_f16_f32` in 16-lane registers | the tiled softmax in its NEON form; the one-chunk dot in AVX's 8-lane form | not measured: the oracle runs on arm64 |
 | CPU decode matvecs on x86_64 (#721) | quantizes the activation to Q8 (`ggml_vec_dot_q8_0_q8_0` and kin) for every quantized matvec | f32 activations against the dequantized rows: the x86 matvec half of the integer tier is off by speed measurement (`int_dot_tier_here`); prefill batches take the Q8 GEMM | `qwen35_q8_tiny`, a delta net that amplifies activation rounding, reads `prefill=MATCH,decode=WRONG` on the x86 oracle; on an M5 Max with the tier off, its decode worst KL goes from 3.7e-6 to 6.0e-1 |
 | CPU attention over an f32 cache (`--ctk f32`) | casts K and V to f16 before flash attention | keeps them f32, with the f32 online kernel | not measured |
 | RoPE with YaRN or an attention factor | `rope_yarn` mixes interpolated and extrapolated angles and scales cos and sin by `mscale` | per-band divisors (`yarn_freq_factors`) and a separate scale of Q and K | meant to be the same values in exact arithmetic; the roundings are not measured |
