@@ -61,6 +61,24 @@
 //! file llama.cpp would have written" and "a file that decodes to
 //! similar numbers".
 //!
+//! # Which build that is
+//!
+//! "The compiler contracts it" is a property of a BUILD, not of the
+//! source: `-ffp-contract=on` makes `a*b + c` an OPTIONAL fused
+//! multiply-add, and whether LLVM fuses it depends on how the loop was
+//! vectorized. Measured at the pin (`ee467158`, #750), whose fitting
+//! functions are textually b7650's: Homebrew's `ggml` 0.29.0 bottle
+//! vectorizes `quantize_row_q4_K_ref`'s `sum_x2 += x*x` and rounds the
+//! products (hence the plain `v * v` in [`qk_sub_block_weights`]); the
+//! pin built locally with Apple clang 21 fuses that loop, and with
+//! `-DNDEBUG` (the release flags, which remove `nearest_int`'s assert)
+//! also inlines and SLP-vectorizes `make_qx_quants`, rounding its
+//! products too. On a synthetic Qwen3.5 frink matches the Homebrew bottle
+//! in every block (20576 per format) and differs from the local release
+//! build in 184 Q4_K, 32 Q5_K and 81 Q6_K blocks, each a near tie
+//! (docs/CLI.md, Quantize; ADR 0009's table). frink keeps one rule, the
+//! bottle's, rather than chase each build's vectorizer.
+//!
 //! Nine of the thirteen sites have a real-weight super-block in
 //! `testdata::REAL_WEIGHT_BLOCKS` that turns a golden red when that one
 //! `mul_add` is removed; the fixture doc names the four that do not and

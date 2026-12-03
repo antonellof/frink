@@ -137,8 +137,9 @@ enum Commands {
 
     /// Download a GGUF from Hugging Face, same syntax as `hf download`.
     Download(download::DownloadArgs),
-    /// Write a quantized copy of a GGUF, byte-identical to
-    /// `llama-quantize`'s.
+    /// Write a quantized copy of a GGUF the way `llama-quantize` does:
+    /// the same type per tensor, the same bytes up to the build
+    /// dependence of ggml's K-quant fits (docs/CLI.md).
     ///
     /// frink READS every quant kind it runs and WRITES `Q8_0`, `Q4_K_S`,
     /// `Q4_K_M`, `Q5_K_S`, `Q5_K_M` and `Q6_K` -- the full llama.cpp

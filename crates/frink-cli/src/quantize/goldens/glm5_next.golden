@@ -1,0 +1,125 @@
+# arch glm5-next
+# glm5-next.attention.head_count 4
+# glm5-next.attention.head_count_kv 2
+# glm5-next.attention.indexer.head_count 1
+# glm5-next.attention.indexer.key_length 1
+# glm5-next.attention.indexer.kpool 2
+# glm5-next.attention.indexer.top_k 2
+# glm5-next.attention.key_length_mla 1
+# glm5-next.attention.kv_lora_rank 1
+# glm5-next.attention.q_lora_rank 1
+# glm5-next.attention.value_length_mla 1
+# glm5-next.block_count 4
+# glm5-next.context_length 4096
+# glm5-next.embedding_length 256
+# glm5-next.expert_feed_forward_length 1
+# glm5-next.expert_shared_count 1
+# glm5-next.feed_forward_length 512
+# glm5-next.hyper_connection.count 4
+# glm5-next.hyper_connection.sinkhorn_iterations 1
+# glm5-next.kda.head_dim 1
+# glm5-next.rope.dimension_count 0
+# glm5-next.ssm.conv_kernel 1
+output.weight                        256x64   Q6K  Q6K  Q6K  Q6K  Q6K  Q8_0
+output_norm.weight                   256      -    -    -    -    -    -
+token_embd.weight                    256x64   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.attn_k.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.attn_k_b.weight                256x32   -    -    -    -    -    -
+blk.0.attn_kv_a_mqa.weight           256x32   -    -    -    -    -    -
+blk.0.attn_norm.weight               256      -    -    -    -    -    -
+blk.0.attn_output.weight             256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.attn_q.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.attn_q_a.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.0.attn_q_b.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.0.attn_v.weight                  256x32   Q5K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.attn_v_b.weight                256x32   -    -    -    -    -    -
+blk.0.ffn_down.weight                512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.ffn_gate.weight                256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.ffn_up.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.0.hc_attn_fn.weight              256x32   -    -    -    -    -    -
+blk.0.indexer.attn_k.weight          256x32   -    -    -    -    -    -
+blk.0.indexer.attn_q_b.weight        256x32   -    -    -    -    -    -
+blk.0.indexer.proj.weight            256x32   -    -    -    -    -    -
+blk.0.indexer_compressor_ape.weight  256x32   -    -    -    -    -    -
+blk.0.indexer_compressor_gate.weight 256x32   -    -    -    -    -    -
+blk.0.nextn.eh_proj.weight           256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.0.ssm_beta.weight                256x32   -    -    -    -    -    -
+blk.0.ssm_f_a.weight                 256x32   -    -    -    -    -    -
+blk.0.ssm_f_b.weight                 256x32   -    -    -    -    -    -
+blk.0.ssm_g_a.weight                 256x32   -    -    -    -    -    -
+blk.0.ssm_g_b.weight                 256x32   -    -    -    -    -    -
+blk.1.attn_k.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.1.attn_k_b.weight                256x32   -    -    -    -    -    -
+blk.1.attn_kv_a_mqa.weight           256x32   -    -    -    -    -    -
+blk.1.attn_norm.weight               256      -    -    -    -    -    -
+blk.1.attn_output.weight             256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.1.attn_q.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.1.attn_q_a.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.1.attn_q_b.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.1.attn_v.weight                  256x32   Q5K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.1.attn_v_b.weight                256x32   -    -    -    -    -    -
+blk.1.ffn_down.weight                512x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.1.ffn_gate.weight                256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.1.ffn_up.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.1.hc_attn_fn.weight              256x32   -    -    -    -    -    -
+blk.1.indexer.attn_k.weight          256x32   -    -    -    -    -    -
+blk.1.indexer.attn_q_b.weight        256x32   -    -    -    -    -    -
+blk.1.indexer.proj.weight            256x32   -    -    -    -    -    -
+blk.1.indexer_compressor_ape.weight  256x32   -    -    -    -    -    -
+blk.1.indexer_compressor_gate.weight 256x32   -    -    -    -    -    -
+blk.1.nextn.eh_proj.weight           256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.1.ssm_beta.weight                256x32   -    -    -    -    -    -
+blk.1.ssm_f_a.weight                 256x32   -    -    -    -    -    -
+blk.1.ssm_f_b.weight                 256x32   -    -    -    -    -    -
+blk.1.ssm_g_a.weight                 256x32   -    -    -    -    -    -
+blk.1.ssm_g_b.weight                 256x32   -    -    -    -    -    -
+blk.2.attn_k.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.2.attn_k_b.weight                256x32   -    -    -    -    -    -
+blk.2.attn_kv_a_mqa.weight           256x32   -    -    -    -    -    -
+blk.2.attn_norm.weight               256      -    -    -    -    -    -
+blk.2.attn_output.weight             256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.2.attn_q.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.2.attn_q_a.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.2.attn_q_b.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.2.attn_v.weight                  256x32   Q5K  Q6K  Q5K  Q6K  Q6K  Q8_0
+blk.2.attn_v_b.weight                256x32   -    -    -    -    -    -
+blk.2.ffn_down.weight                512x32   Q4K  Q6K  Q5K  Q6K  Q6K  Q8_0
+blk.2.ffn_gate.weight                256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.2.ffn_up.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.2.hc_attn_fn.weight              256x32   -    -    -    -    -    -
+blk.2.indexer.attn_k.weight          256x32   -    -    -    -    -    -
+blk.2.indexer.attn_q_b.weight        256x32   -    -    -    -    -    -
+blk.2.indexer.proj.weight            256x32   -    -    -    -    -    -
+blk.2.indexer_compressor_ape.weight  256x32   -    -    -    -    -    -
+blk.2.indexer_compressor_gate.weight 256x32   -    -    -    -    -    -
+blk.2.nextn.eh_proj.weight           256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.2.ssm_beta.weight                256x32   -    -    -    -    -    -
+blk.2.ssm_f_a.weight                 256x32   -    -    -    -    -    -
+blk.2.ssm_f_b.weight                 256x32   -    -    -    -    -    -
+blk.2.ssm_g_a.weight                 256x32   -    -    -    -    -    -
+blk.2.ssm_g_b.weight                 256x32   -    -    -    -    -    -
+blk.3.attn_k.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.3.attn_k_b.weight                256x32   -    -    -    -    -    -
+blk.3.attn_kv_a_mqa.weight           256x32   -    -    -    -    -    -
+blk.3.attn_norm.weight               256      -    -    -    -    -    -
+blk.3.attn_output.weight             256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.3.attn_q.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.3.attn_q_a.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.3.attn_q_b.weight                256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.3.attn_v.weight                  256x32   Q5K  Q6K  Q5K  Q6K  Q6K  Q8_0
+blk.3.attn_v_b.weight                256x32   -    -    -    -    -    -
+blk.3.ffn_down.weight                512x32   Q4K  Q6K  Q5K  Q6K  Q6K  Q8_0
+blk.3.ffn_gate.weight                256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.3.ffn_up.weight                  256x32   Q4K  Q4K  Q5K  Q5K  Q6K  Q8_0
+blk.3.hc_attn_fn.weight              256x32   -    -    -    -    -    -
+blk.3.indexer.attn_k.weight          256x32   -    -    -    -    -    -
+blk.3.indexer.attn_q_b.weight        256x32   -    -    -    -    -    -
+blk.3.indexer.proj.weight            256x32   -    -    -    -    -    -
+blk.3.indexer_compressor_ape.weight  256x32   -    -    -    -    -    -
+blk.3.indexer_compressor_gate.weight 256x32   -    -    -    -    -    -
+blk.3.nextn.eh_proj.weight           256x32   Q8_0 Q8_0 Q8_0 Q8_0 Q8_0 Q8_0
+blk.3.ssm_beta.weight                256x32   -    -    -    -    -    -
+blk.3.ssm_f_a.weight                 256x32   -    -    -    -    -    -
+blk.3.ssm_f_b.weight                 256x32   -    -    -    -    -    -
+blk.3.ssm_g_a.weight                 256x32   -    -    -    -    -    -
+blk.3.ssm_g_b.weight                 256x32   -    -    -    -    -    -

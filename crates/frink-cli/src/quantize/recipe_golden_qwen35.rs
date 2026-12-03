@@ -30,8 +30,9 @@
 
 use frink_gguf::GgmlType;
 
+use super::arch::QuantArch;
+use super::model_shape::ModelShape;
 use super::policy::Target;
-use super::recipe::ModelShape;
 use super::recipe_golden::{assert_frink_chooses_what_llama_quantize_chose, rows};
 
 /// Columns: `Q4_K_M`, `Q5_K_M`, `Q4_K_S`.
@@ -39,9 +40,9 @@ const MIXES: [Target; 3] = [Target::Q4_K_M, Target::Q5_K_M, Target::Q4_K_S];
 
 /// `qwen35.block_count` 8, no experts.
 const WIDE_QWEN35: ModelShape = ModelShape {
+    arch: QuantArch::Other,
     n_layer: 8,
     n_expert: 0,
-    is_falcon: false,
     is_70b: false,
 };
 
@@ -265,11 +266,21 @@ mod tests {
     #[test]
     fn frink_chooses_llama_quantizes_types_for_both_qwen35_layouts() {
         assert_eq!(
-            assert_frink_chooses_what_llama_quantize_chose(FUSED, MIXES, WIDE_QWEN35),
+            assert_frink_chooses_what_llama_quantize_chose(
+                FUSED,
+                MIXES,
+                WIDE_QWEN35,
+                GgmlType::F32
+            ),
             51
         );
         assert_eq!(
-            assert_frink_chooses_what_llama_quantize_chose(SPLIT, MIXES, WIDE_QWEN35),
+            assert_frink_chooses_what_llama_quantize_chose(
+                SPLIT,
+                MIXES,
+                WIDE_QWEN35,
+                GgmlType::F32
+            ),
             63
         );
     }
@@ -280,7 +291,7 @@ mod tests {
     #[test]
     fn the_qkv_tensors_follow_the_attn_v_arm_in_both_layouts() {
         let qkv = |table: &'static str, suffix: &str| -> Vec<[GgmlType; 3]> {
-            rows(table)
+            rows::<3>(table)
                 .into_iter()
                 .filter(|r| r.name.ends_with(suffix))
                 .map(|r| r.chosen.expect("quantized"))

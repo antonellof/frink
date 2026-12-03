@@ -38,15 +38,16 @@
 //!
 //! One architecture, dense, not Falcon, not 70B, not 8-expert, no fused
 //! QKV. The fused QKV arm is the pin's binary's answer in
-//! [`super::recipe_golden_qwen35`]; the rest are covered by the
-//! synthetic tests in [`super::recipe`] against a reading of the C,
-//! which is weaker evidence, and the module says so where it matters.
+//! [`super::recipe_golden_qwen35`]; Falcon, 70B, 8 experts and the
+//! architecture-specific rules are the pin's binary's answers in
+//! [`super::recipe_golden_arch`].
 
 use frink_gguf::GgmlType;
 
-use super::policy::allows_quantization;
-use super::policy::Target;
-use super::recipe::{ModelShape, Recipe};
+use super::arch::QuantArch;
+use super::model_shape::ModelShape;
+use super::policy::{allows_quantization, Target};
+use super::recipe::Recipe;
 
 /// `llama-quantize` b7650's own answer for every tensor of an F16
 /// Llama-3.2-1B.
@@ -221,24 +222,41 @@ blk.15.ffn_up.weight      2048x8192    Q4K Q5K Q6K";
 /// Llama-3.2-1B's header, as `ModelShape::from_header` would read it.
 /// Spelled out because the test does not open the 2.3 GB F16 file.
 const LLAMA_3_2_1B: ModelShape = ModelShape {
+    arch: QuantArch::Other,
     n_layer: 16,
     n_expert: 0,
-    is_falcon: false,
     // 16 layers, not 80.
     is_70b: false,
 };
 
-pub(super) struct Row {
+pub(super) struct Row<const N: usize> {
     pub(super) name: &'static str,
     pub(super) shape: Vec<u64>,
     /// `None` where llama.cpp kept the tensor at source precision.
-    pub(super) chosen: Option<[GgmlType; 3]>,
+    pub(super) chosen: Option<[GgmlType; N]>,
 }
 
-/// One golden table's rows: name, shape, then three type columns.
-pub(super) fn rows(table: &'static str) -> Vec<Row> {
+/// A golden's type spelling: frink's `GgmlType` names, `F32` for a
+/// tensor the mix leaves at (F32) source precision.
+fn golden_type(name: &str, t: &str) -> GgmlType {
+    match t {
+        "Q4K" => GgmlType::Q4K,
+        "Q5K" => GgmlType::Q5K,
+        "Q6K" => GgmlType::Q6K,
+        "Q8_0" => GgmlType::Q8_0,
+        "Q4_0" => GgmlType::Q4_0,
+        "F16" => GgmlType::F16,
+        "F32" => GgmlType::F32,
+        other => panic!("{name}: unknown type {other} in the golden"),
+    }
+}
+
+/// One golden table's rows: name, shape, then `N` type columns. Lines
+/// starting with `#` are the header and are skipped here.
+pub(super) fn rows<const N: usize>(table: &'static str) -> Vec<Row<N>> {
     table
         .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|line| {
             let mut f = line.split_whitespace();
             let name = f.next().expect("name");
@@ -249,18 +267,12 @@ pub(super) fn rows(table: &'static str) -> Vec<Row> {
                 .map(|d| d.parse().expect("shape dimension"))
                 .collect();
             let tys: Vec<&str> = f.collect();
-            assert_eq!(tys.len(), 3, "{name}: expected three type columns");
+            assert_eq!(tys.len(), N, "{name}: expected {N} type columns");
             let chosen = if tys[0] == "-" {
                 assert!(tys.iter().all(|t| *t == "-"), "{name}: mixed - and types");
                 None
             } else {
-                Some(std::array::from_fn(|i| match tys[i] {
-                    "Q4K" => GgmlType::Q4K,
-                    "Q5K" => GgmlType::Q5K,
-                    "Q6K" => GgmlType::Q6K,
-                    "Q8_0" => GgmlType::Q8_0,
-                    other => panic!("{name}: unknown type {other} in the golden"),
-                }))
+                Some(std::array::from_fn(|i| golden_type(name, tys[i])))
             };
             Row {
                 name,
@@ -277,36 +289,44 @@ const MIXES: [Target; 3] = [Target::Q4_K_M, Target::Q5_K_M, Target::Q6_K];
 /// Every tensor of `table` gets, under each of `mixes`, the type
 /// `llama-quantize` chose, and the keep-list agrees on the rest. The
 /// rows are handed over reversed, so `resolve_all` must sort them back
-/// into llama.cpp's order itself. Returns how many tensors each mix
-/// quantized.
-pub(super) fn assert_frink_chooses_what_llama_quantize_chose(
+/// into llama.cpp's order itself. `source` is the tensors' type in the
+/// file `llama-quantize` read. A row whose type is a shared-KV layer's
+/// Q4_0 is the planner's override, not the mix's, so it is counted and
+/// left to the caller. Returns how many tensors each mix quantized.
+pub(super) fn assert_frink_chooses_what_llama_quantize_chose<const N: usize>(
     table: &'static str,
-    mixes: [Target; 3],
+    mixes: [Target; N],
     shape: ModelShape,
+    source: GgmlType,
 ) -> usize {
-    let rows = rows(table);
-    let scrambled: Vec<(String, Vec<u64>)> = rows
+    let rows = rows::<N>(table);
+    let arch = shape.arch;
+    let scrambled: Vec<(String, Vec<u64>, GgmlType)> = rows
         .iter()
         .rev()
-        .map(|r| (r.name.to_string(), r.shape.clone()))
+        .map(|r| (r.name.to_string(), r.shape.clone(), source))
         .collect();
     let mut per_mix = None;
     for (col, mix) in mixes.iter().enumerate() {
         let got = Recipe::resolve_all(*mix, shape, &scrambled, |name, shape| {
-            allows_quantization(name, shape).is_none()
-        });
+            allows_quantization(arch, name, shape).is_none()
+        })
+        .expect("llama-quantize quantized this file");
         let mut quantized = 0;
         for r in &rows {
-            let allowed = allows_quantization(r.name, &r.shape);
+            let allowed = allows_quantization(arch, r.name, &r.shape);
             match (&r.chosen, allowed) {
                 (Some(want), None) => {
+                    quantized += 1;
+                    if want[col] == GgmlType::Q4_0 {
+                        continue;
+                    }
                     let have = got[r.name];
                     assert_eq!(
                         have, want[col],
                         "{:?}: {} -> frink {:?}, llama-quantize {:?}",
                         mix, r.name, have, want[col]
                     );
-                    quantized += 1;
                 }
                 (None, Some(_)) => assert!(!got.contains_key(r.name), "{}", r.name),
                 (Some(_), Some(reason)) => panic!(
@@ -347,7 +367,7 @@ mod tests {
     #[test]
     fn frink_chooses_the_same_type_llama_quantize_chose_for_every_tensor() {
         assert_eq!(
-            rows(LLAMA_QUANTIZE_CHOSE).len(),
+            rows::<3>(LLAMA_QUANTIZE_CHOSE).len(),
             147,
             "the golden lost rows"
         );
@@ -357,6 +377,7 @@ mod tests {
             LLAMA_QUANTIZE_CHOSE,
             MIXES,
             LLAMA_3_2_1B,
+            GgmlType::F16,
         );
         assert_eq!(quantized, 113, "wrong number of quantized tensors");
     }
@@ -365,7 +386,7 @@ mod tests {
     /// test above would pass for a recipe that ignored the mix.
     #[test]
     fn the_three_mixes_actually_disagree_in_the_golden() {
-        let rows = rows(LLAMA_QUANTIZE_CHOSE);
+        let rows = rows::<3>(LLAMA_QUANTIZE_CHOSE);
         let differing = rows
             .iter()
             .filter_map(|r| r.chosen.as_ref())

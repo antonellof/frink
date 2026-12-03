@@ -34,6 +34,45 @@ are the ones worth reading twice.
   layer with routed experts does.
 ### Fixed
 
+- **`frink quantize` chooses the pin's type for every tensor, with
+  the architecture rules `llama-quant.cpp` gained since b7650** (#750).
+  The keep-list now has the pin's per-architecture blocks (`glm5-next`,
+  `raon1`, `limite`, `inkling2`, `inkling2_loop`, `zaya1`,
+  `hy_v4_flash`, `metis16`, `kimi-k31`, `xing4_0`, `vllm-decision2`)
+  and its new entries (the Engram gate, depthwise and audio encoder
+  convs), and the BERT position and token-type tables are exact names
+  as upstream, not substrings. The mix gained GLM5-Next's Q8_0 floor,
+  RAON1-mini's floors and source-precision MLA latents, Muse-Spark's
+  Q8_0 bump, the `ffn_latent` and `attn_gate` categories, `dec.blk.N`
+  layers, and `n_layer_all` as the FFN denominator (widened by
+  `graniteswitch`, `nanbeige` and `inkling2_loop`). `LLM_TYPE_70B` now
+  covers `apertus` (80 layers) and `jais2` (68), counts layers without
+  the MTP ones, and no longer fires on an 8-expert llama. Before, each
+  of these wrote a file under the mix's name with some tensors in a
+  different type from `llama-quantize`'s. Evidence: the pin's
+  `llama-quantize --dry-run` on 23 synthetic checkpoints, every tensor
+  under all six targets (`quantize/goldens/`,
+  `scripts/quant_recipe_goldens.py`).
+- **Refusals where `llama-quantize` writes what frink cannot, or stops**
+  (#750). A checkpoint with `attention.shared_kv_layers` (Gemma 3n,
+  Gemma 4) stops by name: llama.cpp writes the unused `attn_k` /
+  `attn_v` as Q4_0 under every target, `--pure` included, and frink has
+  no Q4_0 encoder. A mixture-of-experts FFN tensor whose layer is past
+  the block count or cannot be read from its name stops as it does
+  upstream, where frink used to fall back to a counter.
+
+### Changed
+
+- **The K-quant byte claim names its build** (#750). Q4_K, Q5_K and
+  Q6_K blocks are byte-identical to Homebrew's `llama-quantize` 0.9.0
+  (`ggml` 0.29.0) on a synthetic Qwen3.5. Against the pin built with
+  Apple clang 21 they differ in 184, 32 and 81 of 20576 super-blocks,
+  and builds of the pin differ from each other by as much: ggml's fits
+  fuse `a*b + c` or not as the vectorizer decides, so the bytes are a
+  property of the build. Every differing block is a near tie, within
+  0.26% of the block's RMS in reconstruction error. Recorded in ADR
+  0009's table and `docs/CLI.md`; `tools/oracle/kquant_block_diff.py`
+  counts the blocks.
 - **Studio's code runner draws.** JavaScript that used the DOM failed
   with `document is not defined`, because every run was in a Web
   Worker. JavaScript that names a page global (`document`, `window`,
