@@ -1,0 +1,139 @@
+//! The device run against the host body on `inkling2_loop_metal_tiny`
+//! (`scripts/make_inkling2_fixture.py --metal`: Q8_0, 128-wide heads, a
+//! looped core, both layer kinds). Hardware tests: `cargo test -p
+//! frink-models --features metal -- --ignored inkling2::metal`.
+
+use super::super::{Inkling2Engine, Inkling2State, KvRowsVec};
+use super::to_host;
+use crate::engine::Engine;
+use crate::engine_factory::{load_inkling2_engine_from_path, ServedEngine};
+
+fn load() -> Inkling2Engine {
+    let path = format!(
+        "{}/tests/fixtures/inkling2_loop_metal_tiny.gguf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let Ok(ServedEngine::Inkling2(engine)) =
+        load_inkling2_engine_from_path(std::path::Path::new(&path))
+    else {
+        panic!("the Metal Inkling fixture loads");
+    };
+    *engine
+}
+
+const PROMPT: [usize; 6] = [1, 5, 9, 13, 17, 21];
+// Past the store's first 256 rows, so the growth is covered.
+const STEPS: usize = 256;
+
+fn argmax(v: &[f32]) -> usize {
+    v.iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| i)
+        .unwrap()
+}
+
+/// The worst absolute logit difference, against the logits' scale (the
+/// softcap bounds them by 5). The device's Q8_0 matvecs take f32
+/// activations where the host quantizes them to Q8_0 as ggml's CPU
+/// does, so the two differ by that rounding, not by a form.
+fn assert_close(dev: &[f32], host: &[f32], what: &str) {
+    assert_eq!(dev.len(), host.len(), "{what}: vocabulary");
+    let worst = dev
+        .iter()
+        .zip(host)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        worst < TOL,
+        "{what}: device and host logits differ by {worst}"
+    );
+    // The greedy token agrees unless the host's top two are within the
+    // tolerance of each other (a near tie either side may take).
+    let (best, d) = (argmax(host), argmax(dev));
+    let margin = host[best] - host[d];
+    assert!(
+        d == best || margin < 2.0 * TOL,
+        "{what}: greedy token {d} on the device, {best} on the host, {margin} apart"
+    );
+}
+
+/// The logit tolerance. Measured: the worst difference over the 262
+/// positions below is 0.026; a wrong form (a dropped tap, a wrong block)
+/// moves logits by far more.
+const TOL: f32 = 0.05;
+
+fn host_kv_rows(state: &Inkling2State) -> usize {
+    state
+        .slots
+        .iter()
+        .map(|s| match &s.k {
+            KvRowsVec::F16(v) => v.len(),
+            KvRowsVec::F32(v) => v.len(),
+        })
+        .sum()
+}
+
+/// Every token of the request is one command buffer and one wait, its
+/// K/V never on the host, and its logits the host body's.
+#[test]
+#[ignore = "needs Metal"]
+fn the_device_run_is_the_host_body_with_one_wait_a_token() {
+    let engine = load();
+    assert_eq!(
+        engine.device_refusal(),
+        None,
+        "the fixture is the device run's shape"
+    );
+    let mut dev = engine.new_state();
+    assert!(
+        dev.on_device(),
+        "Metal is selected and the run serves the file"
+    );
+    let mut host = engine.host_state();
+
+    let mut tok = 0;
+    for pos in 0..PROMPT.len() + STEPS {
+        let t = PROMPT.get(pos).copied().unwrap_or(tok);
+        let waits = frink_metal::metal_waits_on_this_thread();
+        let d = engine.forward_token_on_worker(t, pos, &mut dev);
+        assert_eq!(
+            frink_metal::metal_waits_on_this_thread() - waits,
+            1,
+            "position {pos}: one wait a token"
+        );
+        let h = engine.forward_token_on_worker(t, pos, &mut host);
+        assert_close(&d, &h, &format!("position {pos}"));
+        tok = argmax(&h);
+    }
+    let n = PROMPT.len() + STEPS;
+    assert!(dev.on_device(), "no token fell back to the host");
+    assert_eq!(dev.device.as_ref().unwrap().seq_len(), n);
+    assert_eq!(host_kv_rows(&dev), 0, "no K/V row on the host");
+    assert_eq!(dev.n_past, n);
+}
+
+/// A request handed back to the host mid-sequence continues from the
+/// device's cache and conv state: the same logits as a request that was
+/// on the host all along.
+#[test]
+#[ignore = "needs Metal"]
+fn a_request_handed_to_the_host_continues_from_the_device_state() {
+    let engine = load();
+    let mut moved = engine.new_state();
+    assert!(moved.on_device());
+    let mut host = engine.host_state();
+    let mut tok = 0;
+    for pos in 0..16 {
+        let t = PROMPT.get(pos).copied().unwrap_or(tok);
+        if pos == 10 {
+            to_host(&mut moved);
+            assert!(!moved.on_device());
+        }
+        let m = engine.forward_token_on_worker(t, pos, &mut moved);
+        let h = engine.forward_token_on_worker(t, pos, &mut host);
+        assert_close(&m, &h, &format!("position {pos}"));
+        tok = argmax(&h);
+    }
+    assert_eq!(host_kv_rows(&moved), host_kv_rows(&host));
+}

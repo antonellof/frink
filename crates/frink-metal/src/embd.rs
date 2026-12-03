@@ -176,7 +176,7 @@ pub fn launch_get_rows(
     )?;
     enc.endEncoding();
     cmd.commit();
-    cmd.waitUntilCompleted();
+    crate::dispatch::wait_counted(&cmd);
     let ptr = out.contents();
     // SAFETY: `out` is a shared-storage buffer of `n_cols` f32s and the
     // command buffer that wrote it has completed.

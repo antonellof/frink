@@ -44,6 +44,14 @@ run 3 times, with controllers whose weights are large enough that the
 gates bind (tanh well away from 0), so a loop that ran once, skipped
 the controllers, or reused pass 0's cache slots each moves the logits.
 
+`--metal` writes `inkling2_loop` in Q8_0 with heads 128 wide and an
+expert width of 32 (whole Q8_0 blocks for `ffn_down_exps`), the shapes
+the Metal device run takes (#746); `models/inkling2/metal/tests.rs`
+holds the device run to the host body on it. Against libllama it is KL
+0 with the default f16 cache on Apple silicon, but decodes WRONG in the
+oracle's configuration (f32 cache, flash attention off) on x86, a known
+divergence its oracle row names (#759).
+
 `--chat` writes `inkling2_chat`: the same weights, with the first
 entries after `</s>` spelling Inkling's block markers
 (`<|message_model|>`, `<|content_thinking|>`, `<|content_text|>`,
@@ -55,7 +63,7 @@ byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16] [--chat]
+        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16 | --metal] [--chat]
 """
 
 import sys
@@ -274,6 +282,10 @@ if __name__ == "__main__":
     looped = "--loop" in args
     q8 = "--q8" in args
     bf16 = "--bf16" in args
+    if "--metal" in args:
+        HEAD_DIM = 128
+        N_FF_EXP = 32
+        looped = q8 = True
     chat = "--chat" in args
     paths = [a for a in args if not a.startswith("--")]
     if len(paths) != 1 or (q8 and bf16):

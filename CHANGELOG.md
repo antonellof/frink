@@ -66,6 +66,34 @@ are the ones worth reading twice.
   the two llama.cpp backends' own distance, so a Metal run is judged
   against what ggml-metal computes. `docs/CLI.md` has the commands.
 
+### Changed
+
+- **Inkling 2 on Metal runs a request whole on the device** (#746).
+  `-ngl all` used to keep only the quantized projections and the
+  attention on the GPU: each matvec was its own command buffer and wait,
+  each layer's attention uploaded the slot's whole f16 K/V, and the short
+  convolutions, depth mix, routing, experts' dispatch and loop
+  controllers ran on the host between them. An Inkling-2-Mini decode
+  token waited 1169 times and uploaded `196 KiB x seq_len` of K/V. Now
+  the request's state lives on the device (`frink_metal::inkling`): every
+  cache slot's K/V is an f16 mirror appended in place, its four conv
+  histories are device buffers, and a token, prompt tokens included, is
+  one command buffer with one wait and no K/V upload. New kernels for the
+  ops only this graph has (depth mix, short convolution with dynamic
+  taps, clip, relative-bias table, sigmoid top-k with `exp_probs_b`,
+  `situ`, controller combine); the experts run `mul_mv_id` on the merged
+  gate/up plane as ggml does; the FA-vec decode kernel reads the bias as
+  the relative table `[n_heads, extent + 1]` by key distance instead of
+  a dense `[n_heads, seq_len]` row. The layer walk (slots, residual
+  blocks, the loop's passes and banks) is one body for the host and the
+  device. A token the device cannot encode hands the request's state
+  back to the host body, which continues from the same cache.
+  `frink verify --backend metal -n 64` matches the CPU on Inkling-2-Mini
+  Q8_0 with a 5- and a 40-token prompt. Tokens per second are the
+  owner's to measure (ADR 0006).
+- `frink_metal::metal_waits` counts every host wait on a command buffer;
+  a source scan fails on a wait that bypasses it, as for dispatches.
+
 ### Fixed
 
 - **`reasoning_tokens` no longer charges an Inkling answer to thinking**

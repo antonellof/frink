@@ -28,7 +28,6 @@ mod expert_source;
 mod expert_store_build;
 mod layer_parts;
 mod model_config;
-#[cfg(feature = "metal")]
 mod moe_planes;
 pub(crate) mod rope_scaling;
 mod sampling_metadata;
@@ -36,6 +35,8 @@ mod tensor_audit;
 mod tensors;
 
 pub use expert_source::{GgufExpertSource, StoredExpertLayout, StoredMatrixSpec};
+#[cfg_attr(not(feature = "metal"), allow(unused_imports))]
+pub(crate) use moe_planes::{contiguous_plane, ExpertPlane};
 pub(crate) use rope_scaling::yarn_scaling_from_gguf;
 pub use tensor_audit::assert_every_tensor_consumed;
 pub(crate) use tensors::{

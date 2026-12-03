@@ -794,7 +794,7 @@ pub(crate) mod tests {
         encode_rms_norm(&enc, device, &x_buf, &w_buf, &out_buf, n as u32, eps).unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         let gpu_rms = read_f32(&out_buf, n);
         for (i, (a, b)) in cpu_rms.iter().zip(gpu_rms.iter()).enumerate() {
             let tol = 1e-4 * a.abs().max(1.0);
@@ -816,7 +816,7 @@ pub(crate) mod tests {
         encode_silu_mul(&enc, device, &g_buf, &u_buf, &s_buf, n as u32).unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         let gpu_silu = read_f32(&s_buf, n);
         for (i, (a, b)) in cpu_silu.iter().zip(gpu_silu.iter()).enumerate() {
             let tol = 1e-4 * a.abs().max(1.0);
@@ -835,7 +835,7 @@ pub(crate) mod tests {
         encode_vec_add(&enc, device, &a_buf, &b_buf, n as u32).unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         let gpu_add = read_f32(&a_buf, n);
         for (i, (aa, bb)) in a.iter().zip(gpu_add.iter()).enumerate() {
             let tol = 1e-4 * aa.abs().max(1.0);
@@ -867,7 +867,7 @@ pub(crate) mod tests {
         .unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         let gpu_h = read_f32(&h_buf, n);
         let gpu_fused = read_f32(&fused_out, n);
         for (i, (a, b)) in h_cpu.iter().zip(gpu_h.iter()).enumerate() {
@@ -900,7 +900,7 @@ pub(crate) mod tests {
             encode_softcap(&enc, device, &buf, n as u32, cap).unwrap();
             enc.endEncoding();
             cmd.commit();
-            cmd.waitUntilCompleted();
+            crate::dispatch::wait_counted(&cmd);
             let got = read_f32(&buf, n);
             for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
                 assert!(
@@ -916,7 +916,7 @@ pub(crate) mod tests {
         encode_softcap(&enc, device, &buf, n as u32, 0.0).unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         assert_eq!(read_f32(&buf, n), x, "a cap of 0 applies nothing");
     }
 
@@ -943,7 +943,7 @@ pub(crate) mod tests {
         encode_argmax(&enc, device, &x_buf, &idx_buf, x.len() as u32).unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         let ptr = idx_buf.contents();
         let gpu = unsafe { *(ptr.as_ptr() as *const u32) as usize };
         assert_eq!(gpu, host);
@@ -972,7 +972,7 @@ pub(crate) mod tests {
         encode_argmax(&enc, device, &x_buf, &idx_buf, x.len() as u32).unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         let ptr = idx_buf.contents();
         let gpu = unsafe { *(ptr.as_ptr() as *const u32) as usize };
         assert_eq!(

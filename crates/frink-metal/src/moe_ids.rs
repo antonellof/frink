@@ -319,7 +319,7 @@ mod tests {
         }
         encoder.endEncoding();
         cmd_buf.commit();
-        cmd_buf.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd_buf);
 
         let got = log.harvest(n_layers, top_k);
         assert_eq!(got.len(), n_layers);

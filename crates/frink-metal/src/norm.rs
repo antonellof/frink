@@ -568,7 +568,7 @@ mod tests {
                         encode_norm_rows(&enc, device, r).unwrap();
                         enc.endEncoding();
                         cmd.commit();
-                        cmd.waitUntilCompleted();
+                        crate::dispatch::wait_counted(&cmd);
                         let got = if half_out {
                             read_f16_as_f32(&out, n * rows)
                         } else {
@@ -663,7 +663,7 @@ mod tests {
         .unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         let gpu = read_f32(&x_buf, x.len());
         for (i, (a, b)) in cpu.iter().zip(gpu.iter()).enumerate() {
             let tol = 1e-4 * a.abs().max(1.0);

@@ -72,7 +72,7 @@ fn serialized_us_once(
         encode(&encoder)?;
         encoder.endEncoding();
         cmd_buf.commit();
-        cmd_buf.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd_buf);
     }
     let clock = SubmitClock::start();
     let cmd_buf = shared

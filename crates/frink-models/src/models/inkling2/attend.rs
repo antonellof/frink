@@ -1,30 +1,27 @@
-//! Where Inkling 2's relative attention runs, and what the kernel
+//! Inkling 2's relative attention on the host, and what the kernel
 //! registry is told about every op of the engine.
 //!
-//! On Metal (`-ngl all`) a layer's attention is the FA-vec decode kernel
-//! with the per-head, per-key bias table
-//! (`frink_metal::attn::launch_gqa_decode_host_biased`), its quantized
-//! matvecs `WeightMatrix::apply`'s Metal kernels. The rest stays on the
-//! host by design and is recorded so (see [`probe_kernels`]): the
-//! short convolutions, the depth mix, the small F32 products ggml
-//! rounds its own way (`frink_core::ggml_f32`), the MoE routing and the
-//! loop controllers. A head width the bias kernel has no
-//! specialisation for (anything but 128, 256 and 512), an f32 cache, or
-//! a failed launch takes the host kernel, which is the one the parity
-//! evidence is for.
+//! On Metal (`-ngl all`) a request runs whole on the device
+//! (`super::metal`, `frink_metal::inkling`, #746): the attention is the
+//! FA-vec decode kernel over the slot's resident f16 K/V with the
+//! relative-bias table, and the convolutions, depth mix, F32 products,
+//! routing, experts and loop controllers are device kernels too, one
+//! command buffer a token. [`attend`] here is the host body's kernel,
+//! the one the CPU parity evidence is for; a request takes it whole when
+//! the device run cannot serve the file (see [`probe_kernels`]).
 
 use frink_core::attention::causal_gqa_attention_biased;
 use frink_core::kernel_registry as reg;
 
 use super::{AttnInputs, Inkling2Engine, KvRowsVec};
 
-/// The registry op of the biased attention.
-const OP_ATTN_BIASED: &str = "attention.relative_bias";
-
-/// The ops that stay on the host whatever the backend, by design: each
-/// is small next to the matvecs around it, and each is rounded as
-/// ggml's CPU rounds it, which is what the CPU parity evidence pins.
-const HOST_BY_DESIGN: &[(&str, &str)] = &[
+/// The ops of a layer beyond its quantized matrices, each with the host
+/// body that computes it when the device run does not.
+const OPS: &[(&str, &str)] = &[
+    (
+        "attention.relative_bias",
+        "host causal_gqa_attention_biased",
+    ),
     (
         "inkling2.short_conv",
         "host ggml_ssm_conv (K, V and both sublayer outputs)",
@@ -38,16 +35,14 @@ const HOST_BY_DESIGN: &[(&str, &str)] = &[
         "host ggml_f32 (router, relative bias table, F32 weights)",
     ),
     ("inkling2.moe_routing", "host sigmoid top-k and weight norm"),
+    (
+        "inkling2.moe_experts",
+        "host expert matvecs, one per expert",
+    ),
     ("inkling2.loop_control", "host low-rank loop controllers"),
 ];
 
-/// Whether the bias kernel covers a head of `head_dim`.
-fn metal_covers(head_dim: usize) -> bool {
-    matches!(head_dim, 128 | 256 | 512)
-}
-
-/// One query's attention over the slot's cache: on Metal when it is
-/// selected and covers the shape, else the host kernel.
+/// One query's attention over the slot's cache (the host body).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn attend(
     k_rows: &KvRowsVec,
@@ -61,31 +56,6 @@ pub(crate) fn attend(
     bias: &[f32],
     sinks: &[f32],
 ) -> Vec<f32> {
-    #[cfg(feature = "metal")]
-    if frink_core::weight_matrix::metal_dense_enabled() && metal_covers(hd) {
-        if let (KvRowsVec::F16(k), KvRowsVec::F16(v)) = (k_rows, v_rows) {
-            let kv_start = window.map_or(0, |w| seq_len.saturating_sub(w));
-            match frink_metal::attn::launch_gqa_decode_host_biased(
-                q,
-                k,
-                v,
-                n_head,
-                n_head_kv,
-                hd,
-                seq_len,
-                kv_start,
-                bias,
-                Some(sinks),
-            ) {
-                Ok(out) => return out,
-                Err(_) => reg::miss(
-                    reg::Lookup::new(reg::Backend::Metal, OP_ATTN_BIASED, None)
-                        .with_role("inkling2_attention"),
-                    "host causal_gqa_attention_biased (Metal launch failed)",
-                ),
-            }
-        }
-    }
     causal_gqa_attention_biased(
         q,
         k_rows.rows(),
@@ -101,10 +71,19 @@ pub(crate) fn attend(
 }
 
 impl Inkling2Engine {
+    /// Why the device run cannot take this engine on this build, or
+    /// `None` when it can.
+    fn device_refusal_here(&self) -> Option<&'static str> {
+        #[cfg(feature = "metal")]
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        Some("built without Metal")
+    }
+
     /// Records every kernel this engine will take on the selected
     /// backend, before the registry is sealed: the quantized matrices
-    /// through their own probes, the biased attention as a hit where the
-    /// Metal kernel covers the head width, and the host ops by design.
+    /// through their own probes, and the layer's other ops as hits where
+    /// the device run serves the file, else as slow paths naming why.
     pub fn probe_kernels(&self) {
         if !reg::enabled() {
             return;
@@ -138,30 +117,30 @@ impl Inkling2Engine {
             }
         }
         let backend = frink_core::weight_matrix::active_backend();
-        let widths: Vec<usize> = (0..self.hp.n_layer)
-            .map(|il| self.hp.head_dim(il))
-            .collect();
-        let outcome = match backend {
-            reg::Backend::Cpu => reg::Outcome::Hit,
-            reg::Backend::Metal if widths.iter().all(|&d| metal_covers(d)) => reg::Outcome::Hit,
-            reg::Backend::Metal => reg::Outcome::slow_path(
-                "host causal_gqa_attention_biased (head width not 128/256/512)",
-            ),
-            _ => reg::Outcome::slow_path(
-                "host causal_gqa_attention_biased (no kernel on this backend)",
-            ),
+        let refusal = match backend {
+            reg::Backend::Cpu => None,
+            reg::Backend::Metal => self.device_refusal_here(),
+            _ => Some("no Inkling 2 device run on this backend"),
         };
-        reg::record_build(
-            reg::Lookup::new(backend, OP_ATTN_BIASED, None).with_role("inkling2_attention"),
-            outcome,
-        );
-        if backend.is_accelerator() {
-            for &(op, fallback) in HOST_BY_DESIGN {
-                reg::record_build(
-                    reg::Lookup::new(backend, op, None).with_role("inkling2"),
-                    reg::Outcome::by_design(fallback),
-                );
-            }
+        // On the CPU every op is the host body, the kernel the parity
+        // evidence is for; the attention is the one the registry lists.
+        let ops = if backend.is_accelerator() {
+            OPS
+        } else {
+            &OPS[..1]
+        };
+        for &(op, host) in ops {
+            let outcome = match refusal {
+                None => reg::Outcome::Hit,
+                Some(_) => reg::Outcome::slow_path(host),
+            };
+            reg::record_build(
+                reg::Lookup::new(backend, op, None).with_role("inkling2"),
+                outcome,
+            );
+        }
+        if let Some(why) = refusal {
+            eprintln!("frink: Inkling 2 runs on the host body on {backend:?}: {why}");
         }
     }
 }

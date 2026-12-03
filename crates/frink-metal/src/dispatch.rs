@@ -25,12 +25,13 @@
 //! per token beside the GPU-versus-wall time.
 
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLComputeCommandEncoder, MTLSize};
+use objc2_metal::{MTLCommandBuffer, MTLComputeCommandEncoder, MTLSize};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 static BARRIER_COUNT: AtomicU64 = AtomicU64::new(0);
 static BEGIN_OP_COUNT: AtomicU64 = AtomicU64::new(0);
+static WAIT_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// What one encode pass cost the host, in the two units that matter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,6 +59,37 @@ pub fn metal_encode_stats_reset() {
     DISPATCH_COUNT.store(0, Ordering::Relaxed);
     BARRIER_COUNT.store(0, Ordering::Relaxed);
     BEGIN_OP_COUNT.store(0, Ordering::Relaxed);
+}
+
+/// How many times the host has blocked on a command buffer
+/// (`waitUntilCompleted`) since the process started.
+///
+/// A wait is a host<->GPU synchronisation: the GPU drains, the thread
+/// sleeps and wakes. "One wait per decode token" is the structural claim
+/// a device-resident decode makes (#746), and this is the count a test
+/// asserts it with, as a difference of two reads. Every wait in the
+/// crate goes through [`wait_counted`];
+/// `no_encode_site_bypasses_the_counter` fails on a raw one.
+pub fn metal_waits() -> u64 {
+    WAIT_COUNT.load(Ordering::Relaxed)
+}
+
+thread_local! {
+    static THREAD_WAITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// [`metal_waits`] on the calling thread only: what a test asserts with
+/// while other tests encode Metal work on theirs.
+pub fn metal_waits_on_this_thread() -> u64 {
+    THREAD_WAITS.with(std::cell::Cell::get)
+}
+
+/// Block until `cmd` has completed, counting the wait.
+#[inline]
+pub(crate) fn wait_counted(cmd: &ProtocolObject<dyn MTLCommandBuffer>) {
+    WAIT_COUNT.fetch_add(1, Ordering::Relaxed);
+    THREAD_WAITS.with(|c| c.set(c.get() + 1));
+    cmd.waitUntilCompleted();
 }
 
 /// Encode one compute dispatch, counting it.
@@ -150,6 +182,22 @@ mod tests {
             raw.is_empty(),
             "these dispatches bypass dispatch_counted, so the per-token \
              dispatch count under-reports what the host actually encodes: {raw:#?}"
+        );
+
+        // And the same for waits: `metal_waits` is the count a test
+        // asserts "one wait per token" with (#746).
+        let mut raw_waits = Vec::new();
+        for (name, src) in subjects() {
+            for (i, line) in src.lines().enumerate() {
+                if line.contains(".waitUntilCompleted()") {
+                    raw_waits.push(format!("{name}:{}: {}", i + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            raw_waits.is_empty(),
+            "these waits bypass wait_counted, so metal_waits under-reports \
+             the host<->GPU synchronisations: {raw_waits:#?}"
         );
 
         // And the same for barriers. `memory_barrier_buffers` /

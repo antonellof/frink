@@ -201,8 +201,16 @@ mod moe_ids;
 #[cfg(feature = "metal")]
 pub mod moe_oai;
 
+/// Inkling 2's decode step whole on the device: its K/V and conv state
+/// resident, one command buffer and one wait a token (#746).
 #[cfg(feature = "metal")]
-pub use dispatch::{metal_encode_stats, metal_encode_stats_reset, EncodeStats};
+pub mod inkling;
+
+#[cfg(feature = "metal")]
+pub use dispatch::{
+    metal_encode_stats, metal_encode_stats_reset, metal_waits, metal_waits_on_this_thread,
+    EncodeStats,
+};
 
 #[cfg(feature = "metal")]
 pub mod elem;

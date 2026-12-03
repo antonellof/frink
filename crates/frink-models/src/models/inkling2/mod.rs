@@ -36,6 +36,9 @@
 mod attend;
 pub(crate) mod graph;
 mod load;
+#[cfg(feature = "metal")]
+mod metal;
+mod walk;
 
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::WeightMatrix;
@@ -171,6 +174,10 @@ pub struct Inkling2Engine {
     pub core: Option<LoopCore>,
     /// The K/V element width (`--ctk`, f16 by default as upstream).
     pub kv_dtype: KvDtype,
+    /// The experts as contiguous planes, or why the device run cannot
+    /// take this file; built on first use (`metal::DevicePlan`).
+    #[cfg(feature = "metal")]
+    pub(crate) device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
 }
 
 /// One cache slot's K or V rows, in the store's width.
@@ -216,8 +223,25 @@ pub struct SlotState {
 /// Per-request state: one [`SlotState`] per cache slot (a physical layer,
 /// or a looped layer's later pass).
 pub struct Inkling2State {
+    /// The host's slots. Empty of K/V rows while [`Self::on_device`]:
+    /// the device holds the request then, and these take it back only
+    /// if a token cannot be encoded there.
     pub slots: Vec<SlotState>,
     pub n_past: usize,
+    /// The request on the device (#746): every slot's K/V and conv
+    /// state, the token run in one command buffer.
+    #[cfg(feature = "metal")]
+    pub(crate) device: Option<frink_metal::inkling::InklingDevice>,
+}
+
+impl Inkling2State {
+    /// Whether this request's tokens run on the device.
+    pub fn on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.device.is_some();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
 }
 
 impl Inkling2Engine {
@@ -239,25 +263,16 @@ impl Inkling2Engine {
 impl Engine for Inkling2Engine {
     type State = Inkling2State;
 
+    /// The device state when the device run serves this engine, else
+    /// the host's.
     fn new_state(&self) -> Inkling2State {
-        let slots = (0..self.n_slots())
-            .map(|il| {
-                let p = self.layer_phys(il);
-                let kv = self.hp.n_head_kv[p] * self.hp.head_dim(p);
-                let hist = self.hp.n_conv - 1;
-                SlotState {
-                    k: KvRowsVec::new(self.kv_dtype),
-                    v: KvRowsVec::new(self.kv_dtype),
-                    conv: [
-                        vec![0.0; hist * kv],
-                        vec![0.0; hist * kv],
-                        vec![0.0; hist * self.hp.n_embd],
-                        vec![0.0; hist * self.hp.n_embd],
-                    ],
-                }
-            })
-            .collect();
-        Inkling2State { slots, n_past: 0 }
+        #[allow(unused_mut)]
+        let mut state = self.host_state();
+        #[cfg(feature = "metal")]
+        {
+            state.device = metal::new_device(self);
+        }
+        state
     }
 
     fn vocab_size(&self) -> usize {
@@ -289,5 +304,34 @@ impl Engine for Inkling2Engine {
             }
         }
         last
+    }
+}
+
+impl Inkling2Engine {
+    /// A request on the host body, whatever the backend.
+    pub fn host_state(&self) -> Inkling2State {
+        let slots = (0..self.n_slots())
+            .map(|il| {
+                let p = self.layer_phys(il);
+                let kv = self.hp.n_head_kv[p] * self.hp.head_dim(p);
+                let hist = self.hp.n_conv - 1;
+                SlotState {
+                    k: KvRowsVec::new(self.kv_dtype),
+                    v: KvRowsVec::new(self.kv_dtype),
+                    conv: [
+                        vec![0.0; hist * kv],
+                        vec![0.0; hist * kv],
+                        vec![0.0; hist * self.hp.n_embd],
+                        vec![0.0; hist * self.hp.n_embd],
+                    ],
+                }
+            })
+            .collect();
+        Inkling2State {
+            slots,
+            n_past: 0,
+            #[cfg(feature = "metal")]
+            device: None,
+        }
     }
 }

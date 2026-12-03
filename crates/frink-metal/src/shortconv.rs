@@ -341,7 +341,7 @@ mod tests {
         encode_shortconv_step(&enc, device, &windows, 1, &taps_b, &bcx_b, &y_b).expect("encode");
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         // SAFETY: shared storage of `n` floats written by the waited
         // command buffer.
         let got = unsafe { std::slice::from_raw_parts(y_b.contents().as_ptr() as *const f32, n) };

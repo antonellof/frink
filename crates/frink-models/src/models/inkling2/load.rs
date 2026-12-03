@@ -349,6 +349,8 @@ pub fn load_inkling2_engine(file: &ShardedGguf) -> Result<Inkling2Engine, LoadEr
         weights,
         core,
         kv_dtype: KvDtype::F16,
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
     };
     // Same contract as the generic loader: resolve every kernel now,
     // then seal (`FRINK_STRICT_KERNELS=1` refuses a slow path).
