@@ -124,6 +124,15 @@ struct PooledState {
     blocks_held: usize,
 }
 
+/// The next [`KvCache::identity`]. Process-wide and never reused, so two
+/// caches alive at once, or one dropped and another built at the same
+/// address, never share one.
+static NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_identity() -> u64 {
+    NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct KvCache {
     pub n_kv_heads: usize,
     /// The K head width. Also the Q head width and the width RoPE
@@ -236,6 +245,9 @@ pub struct KvCache {
     /// ([`Self::can_truncate_to`]). Public because the block that owns
     /// the geometry lives in another crate.
     pub recurrent: Option<crate::recurrent_state::RecurrentState>,
+    /// Which sequence this is, for a device mirror held OUTSIDE the
+    /// cache to tell whose rows it holds: [`Self::identity`].
+    identity: u64,
 }
 
 /// Cloning a pool-backed cache detaches the clone from pool accounting
@@ -272,6 +284,9 @@ impl Clone for KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: self.recurrent.clone(),
+            // A clone is a new holder: what it is pushed from here on
+            // is not what the original is pushed.
+            identity: next_identity(),
         }
     }
 }
@@ -324,6 +339,21 @@ impl KvCache {
     #[cfg(test)]
     pub(crate) fn force_positions_for_test(&mut self, positions: usize) {
         self.positions = positions;
+    }
+
+    /// Which sequence this cache is: unique to every cache constructed
+    /// or cloned in this process, and kept through a push, a truncate
+    /// or a restore, which change its rows and not whose they are.
+    ///
+    /// For a device mirror held OUTSIDE the cache (the Metal arena on
+    /// `frink_models::Decoder`). A row count cannot say whose rows a
+    /// mirror holds: two sequences with the same number of rows pass a
+    /// length check for each other, and the model attends over the
+    /// other's keys. Under continuous batching that is two prompts
+    /// whose chunked prefills interleave at the same length, or a
+    /// paged prefix of the same length as the last prompt's.
+    pub fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// Rows of K/V actually resident: what attention iterates over and
@@ -389,6 +419,7 @@ impl KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: None,
+            identity: next_identity(),
         }
     }
 
@@ -424,6 +455,7 @@ impl KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: None,
+            identity: next_identity(),
         }
     }
 
@@ -495,6 +527,7 @@ impl KvCache {
             #[cfg(feature = "vulkan")]
             vulkan_attn: None,
             recurrent: None,
+            identity: next_identity(),
         })
     }
 

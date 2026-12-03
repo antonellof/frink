@@ -15,6 +15,28 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Metal answered from another request's keys when two sequences had
+  the same length** (#691). The decoder's Metal KV arena is one set of
+  device buffers for every sequence a model serves, and a forward
+  trusted it for the caches in hand when its row count matched theirs.
+  Under continuous batching equal lengths are routine: two prompts
+  longer than one prefill chunk interleave their chunks round-robin,
+  and the second chunk of one attended over the other's prompt; a paged
+  prefix as long as the last prompt did the same. Every `KvCache` now
+  has an identity, the arena records whose rows it holds, and a forward
+  re-uploads it for any other sequence. `Decoder::forget_device_kv`,
+  the prefix cache's workaround for the same mistake, is gone with it.
+  `metal_arena_sequences` holds a prefill chunk and a decode step to
+  the logits they give alone, on a GPU.
+- **A preempted row recomputed by one batched prefill is checked
+  against an unpreempted run on the CPU and on Metal** (#691). The
+  existing preemption tests prefilled one token per chunk, so a
+  recompute ran the per-token path the row's KV was written by;
+  `serving/batch/tests/recompute.rs` runs each recompute as one chunk,
+  on contiguous, paged and prefix-shared KV, and the Metal half is
+  bit-identical with the fused attention on.
 ### Added
 
 - **`frink parity` against a Metal libllama** (#714). The reference

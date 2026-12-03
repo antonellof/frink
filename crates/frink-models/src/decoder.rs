@@ -202,7 +202,10 @@ pub struct Decoder {
     /// authoritative for the next decode step; host [`KvCache`] may lag
     /// until [`Self::sync_metal_attn_kv_to_host`] or a CPU fallback.
     /// Prefill / prefix restore still upload host → Metal when lengths
-    /// diverge for other reasons.
+    /// diverge for other reasons, and whenever it holds another
+    /// sequence's rows: ONE arena serves every sequence, so each entry
+    /// matches it to the caches in hand by identity as well as length
+    /// (`decoder::metal_kv`, `Decoder::arena_mirrors`).
     #[cfg(feature = "metal")]
     pub(crate) metal_attn_kv: std::sync::Mutex<Option<Vec<frink_metal::attn::MetalKvBuffers>>>,
     /// The device half of a short-convolution hybrid's decode
