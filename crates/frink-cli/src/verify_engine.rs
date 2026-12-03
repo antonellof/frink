@@ -189,6 +189,16 @@ fn forced_logits(
         engine.kv_dtype = frink_models::host_kv_dtype_from_env(frink_models::BudgetBackend::Cpu);
         return Ok(engine_rows(&engine, prompt, forced));
     }
+    // Inkling 2 on its own engine, token by token, on the host store the
+    // dumper keeps (like for like, as for Gemma-4 above).
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Inkling2)) {
+        let served = frink_models::load_inkling2_engine_from_path(path)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Inkling2(engine) = served else {
+            anyhow::bail!("expected Inkling2Engine for an inkling2 checkpoint");
+        };
+        return Ok(engine_rows(engine.as_ref(), prompt, forced));
+    }
     // The MLA engine (`deepseek2` / `mistral4` / `plm`) has one body,
     // token by token, so its prefill is a decode loop; the distribution
     // at the last prompt position is the same question. This is what

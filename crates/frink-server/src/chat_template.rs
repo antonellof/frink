@@ -1057,7 +1057,8 @@ mod tests {
     /// whatever `--alias` called the checkpoint -- even a name that
     /// names another family. Its effort levels are the template's own
     /// map (`xhigh` and `max` both render 0.99, so one gear stands for
-    /// both, as `common/jinja/caps.cpp` reports); `none` is #715.
+    /// both, as `common/jinja/caps.cpp` reports), `none` included since
+    /// #715 probes it.
     ///
     /// Sabotage: return `infer(served_model).or(implied)` for Inkling
     /// too; the "qwen3-alias" assert goes red.
@@ -1088,7 +1089,7 @@ mod tests {
                     .iter()
                     .map(|e| e.as_str())
                     .collect::<Vec<_>>(),
-                vec!["minimal", "low", "medium", "high", "max"]
+                vec!["none", "minimal", "low", "medium", "high", "max"]
             );
         }
     }

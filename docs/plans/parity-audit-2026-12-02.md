@@ -52,8 +52,8 @@ draft carries (`dflash.cpp:39-53`).
 
 | arch | catalog answer | what decides it |
 |---|---|---|
-| `inkling2` | dedicated (#693) | relative attention with no RoPE (`inkling2.cpp:11-15,357-386`), a short convolution on K, V and both sublayer outputs (`:210-260`), attention over depth for the residual (`:176-206,398-403`), per-layer head counts, `situ` experts |
-| `inkling2_loop` | dedicated (#693) | `inkling2` with layers `loop.start..loop.end` repeated `loop.count` times over shared weights under a low-rank controller (`inkling2-loop.cpp:10-40,76-123`) |
+| `inkling2` | dedicated engine, served (#693) | relative attention with no RoPE (`inkling2.cpp:11-15,357-386`), a short convolution on K, V and both sublayer outputs (`:210-260`), attention over depth for the residual (`:176-206,398-403`), per-layer head counts, `situ` experts |
+| `inkling2_loop` | dedicated engine, served (#693) | `inkling2` with layers `loop.start..loop.end` repeated `loop.count` times over shared weights under a low-rank controller (`inkling2-loop.cpp:10-40,76-123`) |
 | `minicpm5_moe` | ONE MATCH ARM | a per-element attention output gate from its own `attn_gate` tensor (`minicpm5-moe.cpp:50,119,133-140`), sigmoid routing with a REQUIRED `exp_probs_b` (`:58`); the rest is served table rows |
 | `ergo` | NEW CODE | per-channel residual scales (`ergo.cpp:133,180`), ungated ReLU-squared experts, a per-expert post norm into `build_moe_ffn` (`:68,161`) |
 | `limite` | NEW CODE | MUDD cross-layer connections (`limite.cpp:18-29,117-154`), a gated value embedding, exclusive self-attention (`:190-204`), a sigmoid logit cap (`:255-261`) |
