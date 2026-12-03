@@ -51,7 +51,14 @@ const MIN_SERVED: usize = 36;
 /// Fixtures whose Vulkan decode is not within rounding of the CPU's,
 /// each with what was measured. The gate fails if this set and the
 /// measured one differ in either direction.
-pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[];
+///
+/// - `qwen35_q8`, `qwen35_fused_q8` (#720): within rounding (worst
+///   |vulkan - cpu| 1.823e-4 on lavapipe, bound 1.1e-3), but the stack
+///   does not take a gated delta-net layer, so those layers run on the
+///   host with their matvecs offloaded one submission at a time: 585
+///   submissions over the 32 passes, where the stack's rule allows one
+///   per run.
+pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &["qwen35_fused_q8", "qwen35_q8"];
 
 /// Layers one submission holds: `vulkan_stack`'s `MAX_DISPATCHES /
 /// OPS_PER_LAYER`.

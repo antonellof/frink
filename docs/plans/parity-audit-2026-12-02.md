@@ -129,7 +129,7 @@ scales by name except `talkie`'s (`crate::weight_scales`).
 | `get_yarn_attn_factor` is a virtual (`llama-model.cpp:2968`); `olmo2.cpp:3-17` overrides it for legacy OLMo 3 files | `olmo2` | fixed (#700): `yarn_magnitude::LEGACY_FINAL_MAGNITUDE` |
 | new generic key `{arch}.vocab_size_out` (`llama-model.cpp:1609`) | `apertus` (`apertus.cpp:22-31,168-173`) | **#701** |
 | optional `output.bias` on `gpt2` (`gpt2.cpp:25,144-145`) | `gpt2` | **#702** (an over-refusal) |
-| optional fused `attn_qkv_gate` / `ssm_beta_alpha`, written by default by `conversion/qwen.py:761-764` | `qwen35`, `qwen35moe` | **#705** (new exports are refused, never misread) |
+| optional fused `attn_qkv_gate` / `ssm_beta_alpha`, written by default by `conversion/qwen.py:761-764` | `qwen35` (`qwen35moe.cpp` creates only the pairs) | **Fixed (#705)**: `gdn_fused` cuts them by row into the pairs at load; a fused `qwen35moe` is refused by name, as libllama refuses it |
 | weight scales generic (`llama-model.cpp:2521-2563`), applied before the bias in `build_ffn` | any file carrying scales | none: refused by name |
 | non-flash attention `kq` and three `ffn_down` accumulators moved to a BF16 precision policy | precision only | none; the five encoder goldens moved by 1.0e-3 to 1.5e-3 (section 4), inside their 5e-3 line |
 | `build_moe_ffn`: an `expert_weights_norm_eps` branch and `ergo`'s per-expert norm | new graphs only | none |
@@ -195,7 +195,7 @@ gone.
 | `gpt2` `output.bias` | yes (over-refusal) | #702 |
 | letter classes in the regex split | `cohere2moe` | fixed (#703) |
 | metaspace prepend scheme | SPM `llama` files carrying `first` | fixed (#704); BPE `always` refused by name |
-| `qwen35` fused tensors | yes (over-refusal) | #705 |
+| `qwen35` fused tensors | yes (over-refusal) | fixed (#705) |
 | Apertus 1.5 thinking default and kept reasoning | prompt bytes | fixed (#698) |
 | `none` is a probed effort level (`common/jinja/caps.cpp:596,634-637`) | `/v1/models` effort gears | #715 |
 | `tojson(sort_keys=true)` | Inkling templates | fixed |
@@ -288,8 +288,7 @@ portable at `ee467158`:
 1. **Inkling 2** (#693 steps 2 to 4): the `inkling2` pre-tokenizer arm
    and output parser, then the two graphs, one file each.
 2. ~~**#699** (YaRN keys)~~: fixed.
-3. **#705** (Qwen3.5 fused tensors): new Qwen3.5 exports are refused
-   until it lands.
+3. ~~**#705** (Qwen3.5 fused tensors)~~: fixed.
 4. ~~**#700**~~ (fixed), **#701** (one architecture),
    ~~**#698**~~ (fixed), **#702** (an over-refusal).
 5. **`minicpm5_moe`**, the one ONE MATCH ARM row.
