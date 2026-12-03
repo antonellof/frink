@@ -439,10 +439,15 @@ fn the_loader_resolves_the_temperature_and_its_floor_the_way_llama_cpp_does() {
         Some(want),
         "floor from context_length when the key is absent (llama-model.cpp:1164)"
     );
-    assert_eq!(
-        temp_ctx.config.rope_orig_ctx, None,
+    let file = frink_gguf::GgufFile::open(common::graph_fixture_path(TEMP_CTX)).unwrap();
+    assert!(
+        frink_gguf::TensorSource::metadata(&file, "mistral3.rope.scaling.original_context_length")
+            .is_none(),
         "the premise: this file really has no original-context key"
     );
+    // ...so `n_ctx_orig_yarn` is its context length (#712).
+    let ctx = frink_gguf::TensorSource::metadata_u64(&file, "mistral3.context_length");
+    assert_eq!(temp_ctx.config.rope_orig_ctx, ctx.map(|v| v as usize));
 
     // The YaRN files: floor 4096, never reached in six tokens.
     let yarn = load_graph_fixture(YARN);

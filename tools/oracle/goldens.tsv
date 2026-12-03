@@ -163,6 +163,11 @@ qwen35_graphs.rs:Q35_OUTPUT_GOLDEN logits $F/qwen35_output_tiny.gguf @GRAPH
 qwen35_graphs.rs:Q35MOE_GOLDEN logits $F/qwen35moe_tiny.gguf @GRAPH
 qwen35_graphs.rs:Q3NEXT_GOLDEN logits $F/qwen3next_tiny.gguf @GRAPH
 qwen3moe_graph.rs:GOLDEN_LOGITS logits $F/qwen3moe_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:QWEN3_YARN_NOORIG_GOLDEN logits $F/qwen3_yarn_noorig_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_ORIG_LONG_GOLDEN logits $F/llama_longrope_orig_long_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_NO_ORIG_GOLDEN logits $F/llama_longrope_no_orig_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_LONG_MISSING_GOLDEN logits $F/llama_longrope_long_missing_tiny.gguf @GRAPH
+rope_scaling_graphs.rs:LONGROPE_SHORT_MISSING_GOLDEN logits $F/llama_longrope_short_missing_tiny.gguf @GRAPH
 router_input_graphs.rs:SMALLTHINKER_GOLDEN logits $F/smallthinker_tiny.gguf @GRAPH
 router_input_graphs.rs:SMALLTHINKER_NOWINDOW_GOLDEN logits $F/smallthinker_nowindow_tiny.gguf @GRAPH
 router_input_graphs.rs:SMALLTHINKER_SWA2_GOLDEN logits $F/smallthinker_swa2_tiny.gguf @GRAPH
