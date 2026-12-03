@@ -2124,6 +2124,10 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Json<serde_json::Val
             // What to SEND for each gear, so a client selects one without
             // knowing that "off" is two booleans and "high" is a string.
             model_entry["reasoning_effort_kwargs"] = serde_json::json!(gears.kwargs);
+            // Whether any gear really turns thinking off. Without a
+            // switch, `none` is the template's lowest effort and the
+            // model may still think at it (Inkling, #745).
+            model_entry["thinking_off_switch"] = serde_json::json!(gears.off_switch);
         }
     }
     if let Some(mcp) = &state.mcp {

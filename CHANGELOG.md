@@ -70,6 +70,19 @@ are the ones worth reading twice.
   layers by no factors; it now refuses it by name, through the same check
   lfm3 uses (#712). Fixture `gemma4_norope_freqs_tiny`, both-fail.
 
+### Changed
+
+- **`/v1/models` says whether thinking can be turned off** (#745). A new
+  `thinking_off_switch` is `false` when the template has no switch whose
+  off renders differently (Inkling 2), where `none` is only the lowest
+  effort and the model may still think. A gear's
+  `reasoning_effort_kwargs` no longer lists an `enable_thinking` the
+  template does not read: Inkling's `none` is `reasoning_effort: "none"`
+  alone, MiniMax-M3's `off` is `thinking_mode: "disabled"` alone. The
+  prompts are unchanged; they already matched libllama's at the pin for
+  every effort, and Frink Studio now labels such a `none` as the lowest
+  effort.
+
 ## [0.69.0] - 2026-12-03
 
 ### Added

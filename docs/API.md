@@ -208,7 +208,11 @@ which tries `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and
 `max`, keeps a level only when its prompt differs from an unknown
 level's, and of levels that render alike the highest. A `none` gear's
 kwargs are `enable_thinking: false` and `reasoning_effort: "none"`,
-what a request sending that effort resolves to. DeepSeek-V4,
+what a request sending that effort resolves to. No gear lists an
+`enable_thinking` the template does not read (setting it false and
+true renders the same prompt), so Inkling's `none` gear is
+`reasoning_effort: "none"` alone, and MiniMax-M3's `off` is
+`thinking_mode: "disabled"` alone. DeepSeek-V4,
 which moves only on `max`, lists `off`, `on`, `max`; Solar-Open lists
 `low`. `reasoning_effort_kwargs` maps each gear to the exact
 `chat_template_kwargs` object that selects it. To pick a gear, a client
@@ -218,9 +222,12 @@ sends that object as the request's `chat_template_kwargs`; that is what
 renders in, with the server's `-rea`, `--reasoning-effort` and
 `--chat-template-kwargs` applied: under `-rea off` it is `off`. It is
 absent when that render is none of the gears (Hy3 defaults to
-`no_think`, Solar-Open to a `high` it renders like an unknown value). A
-checkpoint that says nothing about thinking carries none of these
-fields.
+`no_think`, Solar-Open to a `high` it renders like an unknown value).
+`thinking_off_switch` says whether the template has a switch
+(`enable_thinking` or `thinking_mode`) whose off renders differently
+from its on. When it is `false`, a `none` gear is only the template's
+lowest effort level, and the model may still think at it. A checkpoint
+that says nothing about thinking carries none of these fields.
 
 Offering tools leaves thinking where it was, as in llama-server. Whether
 tools are described by the template or by a text preamble is decided at
@@ -1049,6 +1056,18 @@ them:
 - With `reasoning_format: "none"` a thinking block stays in `content`
   with its `<|content_thinking|>` and `<|end_message|>`; headers and
   text markers do not.
+
+Inkling's template has no thinking switch. It reads
+`reasoning_effort` and writes it as a system line, `Thinking effort
+level: N` (`none` 0, `minimal` 0.1, `low` 0.2, `medium` 0.7, `high` and
+the default 0.9, `xhigh` and `max` 0.99), and never reads
+`enable_thinking`. So, as llama.cpp renders it at the pin,
+`reasoning_effort: "high"`, no effort and
+`chat_template_kwargs: {"enable_thinking": false}` all render the same
+prompt, and `none` renders effort 0, at which the model may still write
+a thinking block (usually a shorter one). The request is accepted and
+rendered byte for byte as libllama renders it; `/v1/models` says so
+with `thinking_off_switch: false`.
 
 `response_format`, `reasoning_budget_tokens` and
 `continue_final_message` are 501 on Inkling, by name: llama.cpp writes
