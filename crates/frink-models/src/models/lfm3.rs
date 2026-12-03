@@ -50,14 +50,8 @@ fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<S
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         attends && !slides
-    })?;
-    file.find_tensor("rope_freqs.weight").is_none().then(|| {
-        format!(
-            "rope_freqs.weight is absent; lfm3.cpp:43,79-82 create it REQUIRED on the first \
-             full-attention layer (layer {full} here), so libllama refuses the file rather \
-             than rotate that layer without it"
-        )
-    })
+    });
+    crate::required_tensors::missing_first_full_rope_freqs(file, full, "lfm3.cpp:43,79-82")
 }
 
 pub const FACTS: ArchFacts = ArchFacts {
