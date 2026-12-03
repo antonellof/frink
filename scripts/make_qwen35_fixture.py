@@ -54,6 +54,13 @@ Variants:
                      `qwen35.cpp:85-97` reads in place of the pairs. The
                      values are the default fixture's, byte for byte, so
                      the logits are its logits
+  * `--wide`         the same layout eight layers deep with every matmul
+                     input a multiple of 256 (`n_embd`, `ssm.inner_size`,
+                     `n_head * head_dim` 256, `n_ff` 512), so `llama-quantize`
+                     takes each K-quant mix without a fallback. Not a test
+                     fixture: the source `frink quantize`'s recipe golden
+                     was read from (#714, `quantize/recipe_golden.rs`).
+                     Combines with `--fused`
   * `--q8`           every layer matmul weight whose rows are whole Q8_0
                      blocks (32 wide) stored Q8_0, so the fused tensors are
                      cut by byte range (and run on the quantized Metal
@@ -62,7 +69,7 @@ Variants:
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next | --fused] [--q8]
+        python3 scripts/make_qwen35_fixture.py OUT.gguf [--array] [--output] [--moe | --next | --fused] [--q8] [--wide]
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 The golden logits that go with them are produced by llama.cpp itself
@@ -139,7 +146,7 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
     if not nxt:
         # conversion/qwen.py: the four M-RoPE sections, summing to
         # rope_dim / 2 (text, height, width, time). Qwen3-Next has none.
-        w.add_rope_dimension_sections([1, 1, 0, 0])
+        w.add_rope_dimension_sections([ROPE_DIM // 4, ROPE_DIM // 4, 0, 0])
     w.add_ssm_conv_kernel(D_CONV)
     w.add_ssm_state_size(HEAD_KV)
     w.add_ssm_group_count(N_K_HEADS)
@@ -240,8 +247,25 @@ def main(out_path: str, as_array: bool, separate_output: bool, moe: bool, nxt: b
     print(f"wrote {out_path} ({arch}, array={as_array}, output={separate_output}, fused={fused}, q8={q8})")
 
 
+def widen() -> None:
+    """`--wide`: every matmul input a multiple of 256, eight layers."""
+    global N_EMBD, HEAD_DIM, ROPE_DIM, N_FF, HEAD_KV, KEY_DIM, VALUE_DIM, CONV_DIM, N_LAYER, RECURRENT
+    N_EMBD = 256
+    HEAD_DIM = 64  # n_head * head_dim = 256, wo's input
+    ROPE_DIM = 32
+    N_FF = 512
+    HEAD_KV = 64  # n_v_heads * head_v_dim = 256, ssm_out's input
+    KEY_DIM = HEAD_KV * N_K_HEADS
+    VALUE_DIM = HEAD_KV * N_V_HEADS
+    CONV_DIM = 2 * KEY_DIM + VALUE_DIM
+    N_LAYER = 8
+    RECURRENT = [True, True, True, False] * 2
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if "--wide" in sys.argv[1:]:
+        widen()
     main(
         args[0] if args else "qwen35-fixture.gguf",
         "--array" in sys.argv[1:],

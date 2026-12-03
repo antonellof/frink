@@ -542,10 +542,7 @@ fn the_paged_store_is_sized_per_layer_and_paged_decode_matches_contiguous() {
             .forward_token_paged(tok, pos, &mut paged, &store)
             .expect("8 blocks of 4 hold 6 positions");
     }
-    assert_eq!(
-        got, want,
-        "paged and contiguous decode must be bit-identical"
-    );
+    common::assert_paged_matches_contiguous(&got, &want, "paged decode");
     common::assert_close(
         &got,
         &DECI_KV_ONLY_GOLDEN,

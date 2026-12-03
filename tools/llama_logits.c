@@ -99,11 +99,17 @@
 //           reference the oracle had was the one setting on which the
 //           two agreed.
 //
-// CPU only (n_gpu_layers = 0) in the logits mode: the frink side of the
-// comparison is its CPU path, which is the one cross-validated against
-// NumPy. Comparing a GPU reference against a CPU candidate would
-// confound two differences. The tokenize mode loads vocab_only, so it
-// touches no backend at all.
+// CPU only (n_gpu_layers = 0) in the logits mode by default: the frink
+// side of the comparison is its CPU path, which is the one
+// cross-validated against NumPy. Comparing a GPU reference against a CPU
+// candidate would confound two differences. LLAMA_LOGITS_NGL=<n> offloads
+// n layers, for the other pairing: frink on Metal against a libllama
+// built with Metal (a libllama without a GPU backend ignores it and
+// stays on the CPU, so one variable serves a CPU and a Metal dumper in
+// the same `frink parity` run). It exists because ggml-cpu quantizes
+// a Q8_0 matmul's activations to Q8_0 and ggml-metal does not, and a
+// recurrent fixture amplifies that past the WRONG line (#714). The
+// tokenize mode loads vocab_only, so it touches no backend at all.
 
 // dladdr is a GNU extension on glibc; harmless elsewhere.
 #define _GNU_SOURCE
@@ -209,7 +215,8 @@ static unsigned char * read_all(const char * path, size_t * out_len) {
 
 static struct llama_model * load_model(const char * path, bool vocab_only) {
     struct llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0;
+    const char * ngl = getenv("LLAMA_LOGITS_NGL");
+    mparams.n_gpu_layers = (ngl && !vocab_only) ? atoi(ngl) : 0;
     mparams.vocab_only   = vocab_only;
 
     struct llama_model * model = llama_model_load_from_file(path, mparams);

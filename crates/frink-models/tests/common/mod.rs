@@ -58,6 +58,51 @@ pub fn assert_close(got: &[f32], want: &[f32], tol: f32, what: &str) {
     );
 }
 
+/// Paged decode against contiguous decode of the same decoder (#714).
+///
+/// On the CPU both are the host body over two KV backings, and
+/// `forward_token_paged` promises the same bits, so that is what is
+/// asserted. Pinned to a device they are two engines: the contiguous
+/// decode takes the device stack (f16 device KV, the device matvecs),
+/// while the paged one attends on the host, which is where continuous
+/// batching decodes on every backend. There the comparison is the
+/// backend's, at [`tolerance`] of the CPU line: measured on an M5 Max
+/// (2026-12-03), the logits of the six suites that call this sit
+/// 9.5e-7 (`laguna_swa`) to 5.8e-3 (`falcon_h1`) apart under
+/// `FRINK_GOLDEN_BACKEND=metal`, the recurrent states at most 1.1e-5,
+/// against a line of [`METAL_GOLDEN_TOL`]. Before this, each suite
+/// asserted the CPU's bit identity on every backend and all six failed
+/// in that mode.
+pub fn assert_paged_matches_contiguous(paged: &[f32], contiguous: &[f32], what: &str) {
+    match backend() {
+        Backend::Cpu => assert_eq!(
+            paged, contiguous,
+            "{what}: paged and contiguous decode must be bit-identical on the CPU"
+        ),
+        on @ (Backend::Metal | Backend::Vulkan) => {
+            assert_eq!(paged.len(), contiguous.len(), "{what}: length");
+            // NaN-propagating, unlike `worst_vs`: a NaN must fail here.
+            let worst = paged
+                .iter()
+                .zip(contiguous)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, |m, d| {
+                    if m.is_nan() || d.is_nan() {
+                        f32::NAN
+                    } else {
+                        m.max(d)
+                    }
+                });
+            let tol = tolerance(GRAPH_TOL);
+            eprintln!("paged-vs-contiguous {worst:.3e} {what}");
+            assert!(
+                worst <= tol,
+                "{what} on {on:?}: max |paged - contiguous| = {worst} > {tol}"
+            );
+        }
+    }
+}
+
 /// Every `.gguf` under `dir`, recursively.
 ///
 /// A missing or unreadable directory yields nothing rather than
