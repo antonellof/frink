@@ -35,6 +35,7 @@ bailingmoe_tiny                          match                        make_baili
 bitnet_scales_tiny                       refused                      make_bitnet_fixture.py OUT --with-scales
 bitnet_tiny                              match                        make_bitnet_fixture.py OUT
 bloom_tiny                               match                        make_alibi_fixture.py OUT --arch bloom
+bpe-unused-test-vocab                    both-fail                    -  # a vocab-only tokenizer fixture with UNUSED- and UNDEFINED-typed entries, held by the detokenize unit tests (#743)
 chatglm_tiny                             match                        make_chatglm_fixture.py OUT
 codeshell_nooutput_tiny                  both-fail                    make_proj_bias_fixture.py codeshell OUT --no-output  # refusal evidence: codeshell.cpp:25 creates output.weight REQUIRED; frink tied the head to the embedding (#667)
 codeshell_notokenembd_tiny               match                        make_proj_bias_fixture.py codeshell OUT --no-token-embd
@@ -293,6 +294,7 @@ spark25_model_rope_tiny                  match                        make_spark
 spark25_nowindow_tiny                    both-fail                    make_spark25_fixture.py OUT --no-window  # refusal evidence: spark2-5.cpp:5 reads the window REQUIRED (#470)
 spark25_tiny                             match                        make_spark25_fixture.py OUT
 spm-special-tokens-test-vocab            both-fail                    -  # a vocab-only tokenizer fixture, held by the tokenizer unit tests
+spm-unused-test-vocab                    both-fail                    -  # a vocab-only tokenizer fixture with UNUSED- and UNDEFINED-typed entries, held by the detokenize unit tests (#743)
 stablelm_parallel_tiny                   match                        make_stablelm_fixture.py OUT --parallel
 stablelm_parkey_tiny                     match                        make_stablelm_fixture.py OUT --par-key
 stablelm_qknorm_tiny                     refused                      make_stablelm_fixture.py OUT --qk-norm
@@ -305,4 +307,5 @@ step35_tiny                              match                        make_step3
 talkie_nogains_tiny                      match                        make_talkie_fixture.py OUT --no-gains
 talkie_tiny                              match                        make_talkie_fixture.py OUT
 unigram-test-vocab                       both-fail                    -  # a vocab-only tokenizer fixture, held by the tokenizer unit tests
+unigram-unused-test-vocab                both-fail                    -  # a vocab-only tokenizer fixture with UNUSED- and UNDEFINED-typed entries, held by the detokenize unit tests (#743)
 xverse_tiny                              match                        make_xverse_fixture.py OUT

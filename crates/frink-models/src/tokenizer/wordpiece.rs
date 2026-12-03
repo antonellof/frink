@@ -254,7 +254,7 @@ impl GgufWordPieceTokenizer {
     /// that matter compare ids against llama.cpp instead.
     pub fn decode(&self, ids: &[u32]) -> String {
         let mut out = String::new();
-        for &id in ids {
+        for id in self.special_tokens.rendered_ids(ids) {
             if let Some(token) = self.id_to_token.get(id as usize) {
                 out.push_str(&token.replace(PHANTOM_SPACE, " "));
             }
@@ -370,6 +370,7 @@ fn preprocess(text: &str, opts: NormalizerOptions) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::tokenizer::SpecialKind;
+    use frink_gguf::GgufValue;
 
     const BOTH: NormalizerOptions = NormalizerOptions {
         lowercase: true,
@@ -624,6 +625,30 @@ mod tests {
         assert_eq!(t.decode(&[4, 8, 9]), " unaffable");
         assert_eq!(t.decode(&[5, 7]), " hello world");
         assert_eq!(t.decode(&[2]), "[CLS]");
+    }
+
+    /// WPM shares SPM's arm of `token_to_piece` (`llama-vocab.cpp:4117-4134`):
+    /// an UNUSED (5) or UNDEFINED (0) entry spells nothing (#743).
+    #[test]
+    fn unused_and_undefined_entries_decode_to_nothing() {
+        let tokens = ["[UNK]", "▁hello", "▁gone", "▁void", "▁world"];
+        let types = [2, 1, 5, 0, 1];
+        let file = crate::test_source::StubSource::with_tensors(&[])
+            .with_key(
+                "tokenizer.ggml.tokens",
+                GgufValue::Array(
+                    tokens
+                        .iter()
+                        .map(|t| GgufValue::String(t.to_string()))
+                        .collect(),
+                ),
+            )
+            .with_key(
+                "tokenizer.ggml.token_type",
+                GgufValue::Array(types.iter().map(|&t| GgufValue::I32(t)).collect()),
+            );
+        let t = GgufWordPieceTokenizer::from_gguf(&file).unwrap();
+        assert_eq!(t.decode(&[1, 2, 3, 4]), " hello world");
     }
 
     /// `max_token_len` caps the probe length, so a vocabulary whose
