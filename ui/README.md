@@ -100,7 +100,9 @@ cannot show you:
   that a malformed message from the sandbox is dropped rather than
   rendered, and the JavaScript worker and the frame's script
   themselves, each evaluated in a `node:vm` context from the same
-  source text the sandbox receives (below).
+  source text the sandbox receives (below); and `lib/run-view.ts`:
+  which blocks get Code / Preview tabs, when code folds behind Show
+  code, and what the status line says and how it looks.
 
 CI runs `npm run licenses`, `npm run typecheck`, `npm run lint` and
 `npm run build`. It does not run `npm test`, so run `npm run check`
@@ -156,6 +158,7 @@ src/
   lib/use-tab-activity  the heartbeat that measures "away"
   lib/format.ts         "unknown" is an em dash, never a zero
   lib/run-code.ts       runnable fences, output cap, sandbox protocol
+  lib/run-view.ts       a runnable block's layout: tabs, folding, status
   lib/sandbox-runtime   what runs inside the code sandbox, as source text
   lib/frame-runtime     what runs inside a visible code frame, likewise
   components/           app shell, server status, shadcn-style primitives
@@ -339,6 +342,41 @@ the value of the last expression after `⇒` (a JavaScript completion
 value, or a Python `repr`), and the error if there was one, as a
 traceback trimmed to the cell's own frames. **Stop** ends a run,
 **Run again** starts a fresh one, and the cross clears the panel.
+
+The block is one card (`screens/chat/run-code-block.tsx`, with the
+layout rules in `lib/run-view.ts`): the header holds the language and
+Copy; the **run bar** sits right under the code, so the button and the
+output it produces are in one place. The bar holds Run (or Preview,
+Stop, Run again), a status line (a spinner while loading or running,
+"Finished in N ms", or the failure or time limit in red), Expand and
+the cross.
+
+- **Code / Preview tabs.** A block whose run is a frame (HTML, or
+  JavaScript that names the page) gets two tabs in its header once it
+  has run, and the run switches to Preview. Arrow keys, Home and End
+  move between them. Switching only hides one panel, so the frame keeps
+  running behind the Code tab.
+- **Folded code.** When a run drew a figure and the code is longer than
+  12 lines (`COLLAPSE_LINES`), the code folds to its first lines behind
+  **Show code**, and the bar offers **Hide code** after. A reader's
+  choice holds until the panel is cleared.
+- **Expand.** A run with a frame or a figure has an Expand button. The
+  output panel is lifted into the browser's top layer (the Popover
+  API; without it, the same panel is fixed over the page) and fills the
+  window; Esc or Close puts it back, and focus returns to Expand. The
+  panel is never moved in the document, because a moved iframe reloads
+  and its run would end: the frame keeps its sandbox, state and
+  animation, and only its viewport grows. A canvas the code sized once
+  at start keeps that size, so the enlarged panel has its own Run again
+  to redraw at the new size. Esc pressed while focus is inside the
+  frame stays in the frame (it is another document), so Close is
+  always shown. Figures scale up to the panel.
+- **No "open in a new tab".** A new tab would need a URL for the page:
+  a `blob:` URL has this app's origin, so the code would reach the API
+  key and conversations, and a top-level `data:` URL is blocked by
+  browsers. A CSP `sandbox` directive cannot be set from a `<meta>`
+  tag either, so there is no way to open the page outside its frame
+  without weakening it. Expand is the large view instead.
 
 Code runs in one of two places, and `runTarget` (`lib/run-code.ts`)
 picks which:
