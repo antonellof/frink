@@ -271,11 +271,19 @@ fn weight_matrix_over_a_lease_computes_identically_and_extends_the_pin() {
         kind: QuantKind::Q8_0,
     };
     let x: Vec<f32> = (0..cols).map(|i| ((i as f32) * 0.07).cos()).collect();
-    assert_eq!(
-        matrix.apply(&x),
-        owned.apply(&x),
-        "lease-backed == owned, bit for bit"
-    );
+    // Each `apply` reads the process-global int-dot switch, so the guard
+    // holds it across both: unguarded, a concurrent `ForceIntDot` holder
+    // could turn it on for one call and not the other, and the two sides
+    // then differ by the activation quantization, not by their bytes
+    // (#716). Run under both settings.
+    for int_dot in [false, true] {
+        let _g = crate::weight_matrix::tests::ForceIntDot::new(int_dot);
+        assert_eq!(
+            matrix.apply(&x),
+            owned.apply(&x),
+            "lease-backed == owned, bit for bit (int-dot {int_dot})"
+        );
+    }
 
     // Entry is still resident (pinned by the matrix): re-acquire is
     // a hit even though the budget is exactly one expert.
