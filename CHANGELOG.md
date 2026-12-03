@@ -1675,11 +1675,6 @@ are the ones worth reading twice.
   generator row by row, which found two wrong rows (`llama-embed`
   listed as not served, `minimax-01` listed as plain GQA).
 
-- **The `inkling2` pre-tokenizer** (#693 step 2): llama.cpp's GPT4O
-  regex with `ignore_merges`, so an Inkling 2 vocabulary tokenizes as
-  libllama does (0 differences over the split census's 3074 texts).
-  It was refused by name since the pin move.
-
 ### Changed
 
 - **The llama.cpp reference moved to `604cc430` (2026-10-28)**, 913
