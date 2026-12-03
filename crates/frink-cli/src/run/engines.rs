@@ -522,15 +522,18 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
              speculates); refusing rather than decoding without the draft"
         );
     }
-    // The Inkling 2 engine has no device path yet (#693 step 4): an
-    // explicit offload is refused rather than run on the host.
+    // The Inkling 2 engine's device path is Metal's (#693 step 4): its
+    // matvecs and its biased attention. A build without Metal has none,
+    // so an explicit offload there is refused rather than run on the
+    // host; with Metal, all layers or none, as for every dedicated engine.
     let explicit_offload = matches!(n_gpu_layers, GpuLayers::All)
         || matches!(n_gpu_layers, GpuLayers::Count(n) if *n > 0);
-    if frink_models::INKLING2_ARCHES.contains(&arch) && explicit_offload {
+    if frink_models::INKLING2_ARCHES.contains(&arch) && explicit_offload && !cfg!(feature = "metal")
+    {
         anyhow::bail!(
-            "--n-gpu-layers: the {arch} engine runs on the CPU only for now (no Metal, CUDA \
-             or Vulkan path yet, #693); refusing rather than running every layer on the host. \
-             Pass -ngl 0"
+            "--n-gpu-layers: the {arch} engine's device path is Metal only (no CUDA or Vulkan \
+             path yet, #693); refusing rather than running every layer on the host. Pass -ngl 0, \
+             or build with --features metal"
         );
     }
     if let GpuLayers::Count(n) = n_gpu_layers {

@@ -83,6 +83,25 @@ pub fn greedy_token_ids(
     n: usize,
     prompt_tokens: Option<usize>,
 ) -> anyhow::Result<(Vec<Top2>, usize)> {
+    // Inkling 2 runs on its own engine: the prompt through its prefill,
+    // then greedy steps, on whichever backend this child selected.
+    {
+        let (file, tokens, eos, _) = tokenize_checkpoint(path, prompt, specials, prompt_tokens)?;
+        let arch = file
+            .metadata_str("general.architecture")
+            .unwrap_or_default();
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Inkling2)) {
+            let served = frink_models::load_inkling2_engine_from_path(path)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let ServedEngine::Inkling2(engine) = served else {
+                anyhow::bail!("expected Inkling2Engine for an inkling2 checkpoint");
+            };
+            return Ok((
+                greedy_engine(engine.as_ref(), &tokens, eos, n),
+                tokens.len(),
+            ));
+        }
+    }
     let (decoder, tokens, eos) = load_and_tokenize(path, prompt, specials, prompt_tokens)?;
 
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
@@ -100,6 +119,29 @@ pub fn greedy_token_ids(
         logits = decoder.forward_token(next, pos, &mut caches);
     }
     Ok((out, prompt_len))
+}
+
+/// [`greedy_token_ids`]'s loop over an [`Engine`]: the prompt through
+/// `prefill`, then up to `n` greedy steps, stopping at `eos`.
+fn greedy_engine<E: Engine + ?Sized>(
+    engine: &E,
+    tokens: &[usize],
+    eos: Option<usize>,
+    n: usize,
+) -> Vec<Top2> {
+    let mut state = engine.new_state();
+    let mut logits = engine.prefill(tokens, 0, &mut state);
+    let mut out = Vec::with_capacity(n);
+    for pos in (tokens.len()..).take(n) {
+        let step = top2(&logits);
+        let next = step.first.0 as usize;
+        out.push(step);
+        if Some(next) == eos {
+            break;
+        }
+        logits = engine.forward_token(next, pos, &mut state);
+    }
+    out
 }
 
 /// The two highest logits. The first index wins a tie, as a greedy

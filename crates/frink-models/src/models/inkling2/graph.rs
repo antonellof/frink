@@ -5,7 +5,6 @@
 //! of operations decides the bits (a scale applied as a multiply by the
 //! reciprocal, a sum carried in double), the arithmetic is ggml's.
 
-use frink_core::attention::causal_gqa_attention_biased;
 use frink_core::ggml_f32;
 use frink_core::matmul::{rms_norm, rms_scale, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
@@ -374,17 +373,17 @@ pub(crate) fn layer(
     }
     let window = is_swa.then_some(hp.n_swa);
     let zero_sinks = vec![0f32; n_head];
-    let mut attn = causal_gqa_attention_biased(
+    let mut attn = super::attend::attend(
+        &slot.k,
+        &slot.v,
         &q,
-        slot.k.rows(),
-        slot.v.rows(),
         n_head,
         n_head_kv,
         hd,
         seq_len,
         window,
         &bias,
-        Some(&zero_sinks),
+        &zero_sinks,
     );
     let gate = f32_mul_mat(&layer.w_gate, &q_in, step.batch);
     for (a, g) in attn.iter_mut().zip(&gate) {
