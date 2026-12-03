@@ -34,6 +34,16 @@
 //! LLAMA_LOGITS_DECODE_STEPS=32 target/oracle/<pin>/llama_logits \
 //!     crates/frink-models/tests/fixtures/<fixture>.gguf out.bin 3 7 11 19 23 5
 //! ```
+//!
+//! The goldens are the HOST's arithmetic, so the process is pinned to
+//! the CPU before anything loads (`common::pin_backend`). On a
+//! `--features metal` build an unpinned process probed the GPU: the
+//! device run refuses these fixtures, but the host body's Q8_0
+//! projections still took Metal's matvec, which reduces in its own
+//! order, and the first logit was off by 0.24 (#762). The pin also
+//! fails the test if any Metal work is encoded after it.
+
+mod common;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
@@ -55,6 +65,7 @@ fn assert_bit_for_bit(fixture: &str, golden: &str) {
     // Edition 2021: safe. Nothing in this process has read the switch:
     // every test here sets it before it loads anything.
     std::env::set_var("FRINK_CPU_INT_DOT", "1");
+    common::pin_backend(common::Backend::Cpu);
     let dir = env!("CARGO_MANIFEST_DIR");
     let text = std::fs::read_to_string(format!("{dir}/tests/fixtures/apple_silicon/{golden}"))
         .expect("golden");
