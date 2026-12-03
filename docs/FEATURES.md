@@ -88,12 +88,20 @@ in CI. Weights stay resident.
 The stack runs a run of layers per submission (one per 26 layers on a
 deeper model), for decode or prefill: pre-norm (RMS, LayerNorm,
 weightless or biased), QKV bias, QK norm, RoPE, an f16 KV mirror,
-attention with or without a sliding window, `wo`, post-norm, SwiGLU or
-GeGLU, and residuals. K and V rows go back to the host cache, which
-stays the authority. A layer it does not serve (attention sinks, a `wo`
-bias, a chunked window, an attention softcap, RoPE `mscale`, routed
-experts, a gated delta-net layer (#720), or anything under `--ctk f32`)
-runs on the host with its matvecs offloaded.
+attention with or without a sliding window, Qwen3.5's output gate in
+`wq`, `wo`, post-norm, SwiGLU or GeGLU, and residuals. A gated
+delta-net layer with a dense FFN (Qwen3.5) runs in the same submission
+(#720): its four projections, the gates, the causal conv, the delta
+rule with the l2 norms of q and k, the gated norm and `ssm_out`, a
+prefill batch stepping the recurrence one token at a time as
+ggml-vulkan does. K and V rows and the recurrent state go back to the
+host cache, which stays the authority. A layer it does not serve
+(attention sinks, a `wo` bias, a chunked window, an attention softcap,
+RoPE `mscale`, routed experts, a conv wider than 8 taps or a delta-net
+head wider than 256, or an attention layer under `--ctk f32`) runs on
+the host with its matvecs offloaded, and so does every layer of a model
+with any other recurrent block (a short convolution, Mamba) or with
+attention at other head counts.
 
 It is held to the CPU and llama.cpp's decode goldens on lavapipe
 (`decode_step_graphs::vulkan_decode_matches_cpu_and_llama_cpp`), and
@@ -188,7 +196,7 @@ below is detailed in [`CLI.md`](CLI.md).
 | LoRA | `--lora` / `--lora-scaled` load a `convert_lora_to_gguf.py` adapter on the CLI and server, applied as llama.cpp's `build_lora_mm` (KL under 5e-13 on the fixture, 5.2e-4 on Llama-3.2-1B Q8_0 rank 8). The server rescales through `GET`/`POST /lora-adapters` and the `lora` field. Routed-expert adapters, activated LoRAs and the dedicated engines refuse; on Metal an adapted model takes the per-matrix path. See [`CLI.md`](CLI.md#lora-adapters), [`API.md`](API.md#lora-adapters) |
 | Speculative decoding | `-md` takes an autoregressive draft of the same family or a DFlash / DFlash2 block draft (`--spec-type draft-dflash`, picked from the file), which reads the target's residual stream and proposes a block per pass. DFlash drafts and lattice scores match libllama on the fixtures (`tests/dflash_graphs.rs`), and greedy output is unchanged by it on CPU and Metal. The server takes `--model-draft` |
 | `frink perplexity` | llama.cpp's method; within a fifth of one standard error of `llama-perplexity` on five checkpoints, with remaining gaps in the sign the `vec_dot_type` difference predicts |
-| `frink quantize` | `Q8_0`, `Q4_K_S`, `Q4_K_M`, `Q5_K_S`, `Q5_K_M`, `Q6_K` as `llama_model_quantize()` writes them, with or without `--imatrix`: 311 of 311 tensors byte-identical to b7650's on a BF16 Qwen3-0.6B for all five targets tried, and every tensor of a synthetic Qwen3.5 (split and fused `attn_qkv_gate`) the type the pin's `llama-quantize` picks (#714), its K-quant blocks within the spread of two builds of that `llama-quantize` (see [CLI.md](CLI.md#quantize-frink-quantize)); other targets refuse |
+| `frink quantize` | `Q8_0`, `Q4_K_S`, `Q4_K_M`, `Q5_K_S`, `Q5_K_M`, `Q6_K` as `llama_model_quantize()` writes them, with or without `--imatrix`: 311 of 311 tensors byte-identical to b7650's on a BF16 Qwen3-0.6B for all five targets tried, every tensor the type the pin's `llama-quantize` picks on a synthetic Qwen3.5 (split and fused `attn_qkv_gate`, #714) and on one synthetic checkpoint per architecture-specific rule (#750), and K-quant blocks byte-identical to Homebrew's `llama-quantize` 0.9.0, which other builds of the same source differ from (see [CLI.md](CLI.md#quantize-frink-quantize)); a shared-KV checkpoint (whose unused `attn_k` / `attn_v` llama.cpp writes as Q4_0) and other targets refuse |
 | `frink imatrix` | `llama-imatrix`'s file format both ways, so either matrix feeds either quantizer |
 | `frink bench` | llama-bench's `pp512` / `tg128`, mean and sample stddev; `--compare` runs `llama-bench` beside it; `--suite` runs [`suite.json`](../benchmarks/suite.json) and regenerates [`RESULTS.md`](../benchmarks/RESULTS.md). See [`benchmarks/README.md`](../benchmarks/README.md) |
 

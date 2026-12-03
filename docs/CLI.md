@@ -671,27 +671,67 @@ frink quantize model-f16.gguf model-q4_k.gguf   --type q4_k_m --pure   # no per-
 An existing output file is not overwritten without `--force`.
 
 Which tensors are quantized follows llama.cpp's
-`tensor_allows_quantization`: everything 2-D ending in `weight`, except
-norms, router gates, position and token-type embeddings, SSM and
-shortconv kernels, RWKV time-mix, T5 position bias, multimodal patch
-tables and audio codebooks. The per-tensor mix is llama.cpp's too (a
-`Q4_K_M` file has a Q6_K output head and Q6_K `ffn_down` on a quarter
-of its layers); `--pure` is `llama-quantize --pure`, which skips the mix
-and not the keep-list.
+`tensor_allows_quantization` at the pin (`ee467158`): everything 2-D
+ending in `weight`, except norms, router gates, position and
+token-type embeddings, SSM, shortconv and depthwise conv kernels, the
+Engram gate, RWKV time-mix, T5 position bias, multimodal patch tables,
+audio encoder convs and codebooks, and the per-architecture lists of
+`glm5-next`, `raon1`, `limite`, `inkling2`, `inkling2_loop`, `zaya1`,
+`hy_v4_flash`, `metis16`, `kimi-k31`, `xing4_0` and `vllm-decision2`.
+The per-tensor mix is llama.cpp's too (a `Q4_K_M` file has a Q6_K
+output head and Q6_K `ffn_down` on a quarter of its layers), with its
+architecture rules: `glm5-next`'s q latents and MTP projection at Q8_0,
+`raon1`'s floors (and its MLA latents left at source precision under
+`Q6_K` and `Q8_0`), `muse-spark`'s `ffn_latent` and `attn_gate` at
+Q8_0, Falcon's arms, and the layer count the FFN fractions divide by
+(`graniteswitch`, `nanbeige` and `inkling2_loop` widen it).
+`--pure` is `llama-quantize --pure`, which skips the mix and not the
+keep-list.
+
+Two inputs stop the run where `llama-quantize` would write something
+frink cannot. A checkpoint with `attention.shared_kv_layers` (Gemma 3n,
+Gemma 4): llama-quantize writes the unused `attn_k` / `attn_v` of the
+sharing layers as Q4_0 under every target, `--pure` included, and frink
+has no Q4_0 encoder. And, as in `llama-quantize`, a mixture-of-experts
+FFN tensor whose layer cannot be read from its name or is past the
+block count.
 
 Every tensor of every target matched `llama-quantize` b7650 byte for
 byte on a BF16 Qwen3-0.6B, with and without an imatrix; only the header
 key order differs (frink writes it sorted). The tensor categories are
-the pin's (`ee467158`): `attn_qkv`, Qwen3.5's fused `attn_qkv_gate` and
-`attn_kv_b` take the `attn_v` arm, so under `Q4_K_M` they are Q6_K on
-the `use_more_bits` layers and Q4_K elsewhere where b7650 gave
-`attn_qkv` a flat Q5_K (#714). On a synthetic Qwen3.5 (split and
-fused, `quantize/recipe_golden_qwen35.rs`) every tensor gets the pin's
-type under all six targets and every Q8_0 tensor its bytes; a K-quant
-fit there lands on a different neighbouring code in under 1% of
-blocks (165 of 20576 under `Q4_K_M`), the size of the gap between two
-builds of the pin's own `llama-quantize` on that file (198 blocks with
-and without `-ffp-contract=off`).
+the pin's: `attn_qkv`, Qwen3.5's fused `attn_qkv_gate` and `attn_kv_b`
+take the `attn_v` arm, so under `Q4_K_M` they are Q6_K on the
+`use_more_bits` layers and Q4_K elsewhere where b7650 gave `attn_qkv` a
+flat Q5_K (#714). The type of every tensor is checked against the pin's
+`llama-quantize --dry-run` under all six targets on a synthetic Qwen3.5
+(split and fused, `quantize/recipe_golden_qwen35.rs`) and on one
+synthetic checkpoint per architecture rule above
+(`quantize/goldens/`, written by `scripts/quant_recipe_goldens.py`,
+#750).
+
+Q8_0 bytes are the same as every `llama-quantize` build's. K-quant bytes
+depend on the build of ggml, not only its source: the fits in
+`ggml-quants.c` have `a*b + c` expressions that clang may or may not
+fuse into one multiply-add, and the vectorizer decides per loop. frink
+follows the contraction of Homebrew's `ggml` 0.29.0 bottle, which
+`llama-quantize` 0.9.0 from Homebrew links. On the synthetic Qwen3.5,
+over 20576 super-blocks per format:
+
+| `llama-quantize` build | Q4_K | Q5_K | Q6_K blocks that differ from frink |
+|---|---|---|---|
+| Homebrew 0.9.0 (`ggml` 0.29.0) | 0 | 0 | 0 |
+| the pin, Apple clang 21, `-O3 -DNDEBUG` (release) | 184 | 32 | 81 |
+| the pin, the same without `-DNDEBUG` | 42 | 11 | 0 |
+| the pin, `-ffp-contract=off` | 205 | 33 | 353 |
+
+The pin's release and `-ffp-contract=off` builds differ from each other
+in 309 Q6_K blocks. Every differing block is a near tie between two
+neighbouring codes: its reconstruction error is within 0.26% of the
+block's RMS of the other build's, and neither side is consistently
+better (frink's error is the lower one in 75 of 165 `Q4_K_M` blocks, 11
+of 32 `Q5_K_S` and 43 of 81 `Q6_K` against the pin's release build).
+The fitting functions are textually the same at b7650 and at the pin.
+`tools/oracle/kquant_block_diff.py` counts the blocks.
 
 ### `--imatrix`
 

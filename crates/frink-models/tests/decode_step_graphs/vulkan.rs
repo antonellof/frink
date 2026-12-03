@@ -43,22 +43,41 @@ const SENSITIVITY_FACTOR: f32 = 2.0;
 /// `mistral3`, the one served fixture with a decode golden.
 const VULKAN_GOLDEN_TOL: f32 = 0.2;
 
-/// Fixtures the stack served, and agreed, at the measurement above. The
-/// gate fails below it: fewer means a refusal moved and a fixture now
-/// runs on the host, which this gate would otherwise pass in silence.
-const MIN_SERVED: usize = 36;
+/// Fixtures the stack served, and agreed. The gate fails below it:
+/// fewer means a refusal moved and a fixture now runs on the host,
+/// which this gate would otherwise pass in silence.
+///
+/// 36 at the measurement above, 43 on lavapipe before #720, and 49 on
+/// lavapipe (2026-12-03) once the stack took the gated delta net and
+/// Qwen3.5's output gate (#720): the six Qwen3.5 fixtures, the two Q8_0
+/// ones at worst 1.0e-4 and the four F32 ones at worst 5.2e-5, each one
+/// submission per pass.
+const MIN_SERVED: usize = 49;
 
 /// Fixtures whose Vulkan decode is not within rounding of the CPU's,
 /// each with what was measured. The gate fails if this set and the
 /// measured one differ in either direction.
-///
-/// - `qwen35_q8`, `qwen35_fused_q8` (#720): within rounding (worst
-///   |vulkan - cpu| 1.823e-4 on lavapipe, bound 1.1e-3), but the stack
-///   does not take a gated delta-net layer, so those layers run on the
-///   host with their matvecs offloaded one submission at a time: 585
-///   submissions over the 32 passes, where the stack's rule allows one
-///   per run.
-pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &["qwen35_fused_q8", "qwen35_q8"];
+pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[];
+
+/// The fixture whose gated delta-net layers and gated attention layer
+/// the stack must serve, and the kernel registry must record as Vulkan
+/// hits (#720).
+const GDN_FIXTURE: &str = "qwen35_q8";
+
+/// The ops a served [`GDN_FIXTURE`] records as hits.
+const GDN_OPS: &[&str] = &[
+    frink_core::kernel_registry::op::SSM_CONV,
+    frink_core::kernel_registry::op::GATED_DELTA_NET,
+    frink_core::kernel_registry::op::ATTN_Q_GATE,
+];
+
+/// Whether the registry holds a Vulkan hit for `op`.
+fn vulkan_hit(op: &str) -> bool {
+    use frink_core::kernel_registry as reg;
+    reg::global().entries().iter().any(|e| {
+        e.key.backend == reg::Backend::Vulkan && e.key.op == op && e.outcome == reg::Outcome::Hit
+    })
+}
 
 /// Layers one submission holds: `vulkan_stack`'s `MAX_DISPATCHES /
 /// OPS_PER_LAYER`.
@@ -298,6 +317,15 @@ pub fn run() {
     assert!(
         checked_f32_kv,
         "{F32_KV_FIXTURE} was not served, so the f32 KV refusal went unchecked"
+    );
+    assert!(
+        within.iter().any(|(_, n)| *n == GDN_FIXTURE),
+        "{GDN_FIXTURE} was not served and within rounding"
+    );
+    let missing: Vec<_> = GDN_OPS.iter().filter(|op| !vulkan_hit(op)).collect();
+    assert!(
+        missing.is_empty(),
+        "the kernel registry holds no Vulkan hit for {missing:?} after {GDN_FIXTURE} ran"
     );
     let q = |p: f64| within[((within.len() - 1) as f64 * p).round() as usize].0;
     eprintln!(

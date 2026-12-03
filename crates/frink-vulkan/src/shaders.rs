@@ -282,7 +282,19 @@ elementwise! {
     KV_STORE => "kv_store",
     ATTN_SCORES => "attn_scores",
     ATTN_VALUES => "attn_values",
+    Q_GATE => "q_gate",
+    GDN_CONV => "gdn_conv",
+    GDN_GATES => "gdn_gates",
+    GDN_DELTA => "gdn_delta",
 }
+
+/// The widest conv `gdn_conv.comp` holds in registers: `d_conv` taps
+/// (`GDN_MAX_TAPS` there). Qwen3.5 and Qwen3-Next use 4.
+pub const GDN_MAX_TAPS: usize = 8;
+
+/// The widest head `gdn_delta.comp` keeps its normed q and k for in
+/// shared memory (`GDN_MAX_HEAD_DIM` there). Qwen3.5 uses 128.
+pub const GDN_MAX_HEAD_DIM: usize = 256;
 
 /// Every committed module: its file name under `shaders/spv/` and its
 /// bytes. The one list the module tests walk, so a shader cannot be
@@ -426,6 +438,32 @@ mod tests {
         assert_eq!(w[iq_offsets::IQ3XXS + 255], t::IQ3XXS_GRID[255]);
         assert_eq!(w[iq_offsets::IQ3S + 511], t::IQ3S_GRID[511]);
         assert_eq!(wide(iq_offsets::IQ1S, 2047), t::IQ1S_GRID[2047]);
+    }
+
+    /// The gated delta net's limits are spelled as `#define`s in the
+    /// GLSL and as constants here, which the stack's admission reads;
+    /// the two are one number.
+    #[test]
+    fn the_glsl_gdn_limits_are_the_rust_ones() {
+        let define = |src: &str, name: &str| -> usize {
+            src.lines()
+                .find_map(|l| l.strip_prefix(&format!("#define {name} ")))
+                .unwrap_or_else(|| panic!("no #define {name}"))
+                .trim_end_matches('u')
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(
+            define(include_str!("../shaders/gdn_conv.comp"), "GDN_MAX_TAPS"),
+            GDN_MAX_TAPS
+        );
+        assert_eq!(
+            define(
+                include_str!("../shaders/gdn_delta.comp"),
+                "GDN_MAX_HEAD_DIM"
+            ),
+            GDN_MAX_HEAD_DIM
+        );
     }
 
     #[test]

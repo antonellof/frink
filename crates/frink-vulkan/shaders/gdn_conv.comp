@@ -1,0 +1,40 @@
+#version 450
+// The gated delta net's causal conv, then SiLU (qwen35.cpp:266-273,
+// ggml's SSM_CONV and the SiLU after it; frink_core::mamba2::conv_step,
+// then silu), over `positions` tokens of one sequence, in order. One
+// invocation per channel walks every position with its window in
+// registers, so each output is the CPU's sum in the CPU's order: the
+// window oldest first, the newest input last. The conv has no bias.
+//
+// Bindings: 0 the taps, [width][d_conv] (as uint words); 1 the inputs,
+// [positions][width]; 2 the state, [d_conv - 1][width] oldest row
+// first, read and shifted in place, and the outputs from word
+// `out_off`, [positions][width]. Push: width, d_conv, positions,
+// out_off. d_conv is at most GDN_MAX_TAPS (frink_vulkan's
+// `GDN_MAX_TAPS`).
+#define GDN_MAX_TAPS 8u
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer T { uint taps[]; };
+layout(std430, binding = 1) readonly buffer X { float x[]; };
+layout(std430, binding = 2) buffer S { float s[]; };
+layout(push_constant) uniform Push { uint width; uint d_conv; uint positions; uint out_off; } p;
+
+void main() {
+    uint c = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u + gl_GlobalInvocationID.x;
+    if (c >= p.width) return;
+    uint hist = p.d_conv - 1u;
+    float win[GDN_MAX_TAPS];
+    for (uint i = 0u; i < hist; i++) win[i] = s[i * p.width + c];
+    for (uint b = 0u; b < p.positions; b++) {
+        float xv = x[b * p.width + c];
+        float acc = 0.0;
+        for (uint i = 0u; i < hist; i++) {
+            acc += win[i] * uintBitsToFloat(taps[c * p.d_conv + i]);
+        }
+        acc += xv * uintBitsToFloat(taps[c * p.d_conv + hist]);
+        s[p.out_off + b * p.width + c] = acc / (1.0 + exp(-acc));
+        for (uint i = 0u; i + 1u < hist; i++) win[i] = win[i + 1u];
+        win[hist - 1u] = xv;
+    }
+    for (uint i = 0u; i < hist; i++) s[i * p.width + c] = win[i];
+}
