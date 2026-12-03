@@ -16,12 +16,25 @@
 //! prefill, which runs on the host, and every host fallback see a
 //! complete cache.
 //!
-//! Which layers it may take is `fused_view`'s decision, shared with the
-//! Metal and CUDA stacks. The stack declines what its ops do not
-//! compute, so a layer it cannot serve runs on the host body unchanged:
-//! sinks, `wo` bias, a chunked sliding window,
-//! an attention softcap, RoPE `mscale`, routed experts, a gated
-//! delta-net layer (#720), and a host cache that is not f16 (`--ctk f32`).
+//! A gated delta-net layer (`crate::gdn`) with a dense FFN, as Qwen3.5's
+//! are, runs in the same submission (#720): its four projections, the gates, the
+//! conv, the delta rule with its l2 norms, the gated norm and `ssm_out`
+//! (`vulkan_stack/gdn.rs`). Its recurrent state is the host's as the KV
+//! is: written to the device before the run and read back after it into
+//! the layer cache's `recurrent` slot, so the host body and every
+//! checkpoint see the state the device left. A hybrid's attention
+//! layers take Qwen3.5's output gate in `wq` too, so a Qwen3.5 token is
+//! one submission.
+//!
+//! Which attention layers it may take is `fused_view`'s decision, shared
+//! with the Metal and CUDA stacks. The stack declines what its ops do
+//! not compute, so a layer it cannot serve runs on the host body
+//! unchanged: sinks, `wo` bias, a chunked sliding window, an attention
+//! softcap, RoPE `mscale`, routed experts, and an attention layer whose
+//! host cache is not f16 (`--ctk f32`). A model with a layer that is
+//! neither attention at the model's head counts nor a gated delta net
+//! (a short convolution, Mamba, deci's attention-free layers) runs on
+//! the host bodies whole (`Decoder::vulkan_stack_takes_every_mixer`).
 //!
 //! One submission holds 26 plain layers (`MAX_DISPATCHES`, at 19
 //! dispatches each, a few fewer with a bias or a QK-norm), so a deeper
@@ -34,6 +47,8 @@
 //! score scratch would pass [`MAX_SCORE_BYTES`] is the host's.
 
 use frink_core::cache::KvCache;
+use frink_core::kernel_registry as reg;
+use frink_core::recurrent_state::RecurrentState;
 use frink_core::vulkan_kv::VulkanKvMirror;
 use frink_core::WeightMatrix;
 use frink_vulkan::runtime::ops::{AttnShape, Batch, DeviceBuf, NormKind};
@@ -41,20 +56,34 @@ use frink_vulkan::runtime::{MatvecJob, Runtime, MAX_DISPATCHES};
 
 use super::fused_view::{FusedAttnCaps, FusedAttnExtras};
 use super::{Decoder, ExpertBacking, LayerWeights};
+use crate::layer_shapes::AttnShape as Mixing;
+
+mod gdn;
+use gdn::{GdnBound, GdnMixer};
 
 /// Dispatches a plain layer records in `run_vulkan_stack`: norm, Q, K,
 /// V, two RoPEs, two KV appends, attention (two), `wo`, add, norm, gate,
 /// up, SwiGLU, down, add. A QKV bias, a QK-norm or a post-norm is one
-/// more each, and a layer with no pre-norm one fewer
-/// ([`StackLayer::ops`]).
+/// more each, the output gate in `wq` two, and a layer with no pre-norm
+/// one fewer ([`StackLayer::ops`]).
 const OPS_PER_LAYER: usize = 19;
+
+/// The FFN's dispatches after its pre-norm: gate, up, the combine, down,
+/// the residual add.
+const FFN_OPS: usize = 5;
+
+/// An attention mixer's dispatches after its pre-norm, its residual add
+/// included: what [`OPS_PER_LAYER`] leaves after the two pre-norms and
+/// the FFN.
+const ATTN_OPS: usize = OPS_PER_LAYER - 2 - FFN_OPS;
 
 /// The most score scratch one prefill batch may ask for: `batch *
 /// n_heads * (start_pos + batch)` f32. Above it the host body runs the
 /// batch, which is a refusal by size and not a different answer.
 const MAX_SCORE_BYTES: usize = 256 << 20;
 
-/// One layer as the stack runs it: borrowed weights and its RoPE.
+/// One layer as the stack runs it: its token mixer, its norms and its
+/// FFN, borrowed.
 struct StackLayer<'a> {
     /// The pre-norms; `None` for a layer with no norm before the block
     /// (the post-norm architectures).
@@ -64,13 +93,27 @@ struct StackLayer<'a> {
     /// add, at `post_norm_eps`.
     post_attn_norm: Option<&'a [f32]>,
     post_ffn_norm: Option<&'a [f32]>,
+    gate: MatvecJob<'a>,
+    up: MatvecJob<'a>,
+    down: MatvecJob<'a>,
+    /// The FFN's gate activation: GELU (a GeGLU FFN) or SiLU.
+    gelu: bool,
+    mixer: Mixer<'a>,
+}
+
+/// What stands where attention stands.
+enum Mixer<'a> {
+    Attn(AttnMixer<'a>),
+    /// The gated delta net (`vulkan_stack/gdn.rs`).
+    Gdn(GdnMixer<'a>),
+}
+
+/// An attention block: borrowed weights and its RoPE.
+struct AttnMixer<'a> {
     q: MatvecJob<'a>,
     k: MatvecJob<'a>,
     v: MatvecJob<'a>,
     o: MatvecJob<'a>,
-    gate: MatvecJob<'a>,
-    up: MatvecJob<'a>,
-    down: MatvecJob<'a>,
     /// `(cos, sin)` pairs for each position of the batch, one table
     /// after another, and the rotated width; `None` for a layer
     /// llama.cpp does not rotate.
@@ -84,14 +127,70 @@ struct StackLayer<'a> {
     /// projection (`layer_supports_fused_attn` admits only those two).
     q_norm: Option<&'a [f32]>,
     k_norm: Option<&'a [f32]>,
-    /// The FFN's gate activation: GELU (a GeGLU FFN) or SiLU.
-    gelu: bool,
     /// The layer's sliding window, each query's own position included.
     window: Option<usize>,
+    /// `wq` is double width with each head's output gate after its
+    /// query (`AttnWeights::q_gate_interleaved`, Qwen3.5): split after
+    /// the projection, applied as a sigmoid before `wo`.
+    q_gate: bool,
+}
+
+impl AttnMixer<'_> {
+    /// The dispatches it records after its pre-norm.
+    fn ops(&self) -> usize {
+        ATTN_OPS
+            + 2 * self.q_gate as usize
+            + [
+                self.q_bias,
+                self.k_bias,
+                self.v_bias,
+                self.q_norm,
+                self.k_norm,
+            ]
+            .iter()
+            .flatten()
+            .count()
+    }
 }
 
 /// A pre-norm's kind, weight and bias once on the device.
 type BoundNorm = (NormKind, Option<DeviceBuf>, Option<DeviceBuf>);
+
+/// The activations every attention layer of a run shares.
+struct AttnBufs {
+    q: DeviceBuf,
+    qr: DeviceBuf,
+    attn: DeviceBuf,
+    scores: DeviceBuf,
+    /// `wq`'s double-width output, the gate split from it, and the
+    /// gated attention, when a layer of the run carries the gate.
+    q_gate: Option<[DeviceBuf; 3]>,
+}
+
+/// One attention layer's buffers on the device.
+struct AttnBound {
+    tab: Option<(DeviceBuf, usize)>,
+    /// K and V each move between two buffers, an op at a time.
+    k: [DeviceBuf; 2],
+    v: [DeviceBuf; 2],
+    /// The QKV biases and QK-norm weights on the device.
+    bias: [Option<DeviceBuf>; 3],
+    qk_norm: [Option<DeviceBuf>; 2],
+    cache: DeviceBuf,
+    cache_words: usize,
+    k_word: usize,
+    v_word: usize,
+    v_off: usize,
+    /// Where the recording left K and V as attention read them, which
+    /// the host cache takes back after the run.
+    finals: std::cell::Cell<Option<(DeviceBuf, DeviceBuf)>>,
+}
+
+/// A layer's mixer on the device.
+enum BoundMixer {
+    Attn(AttnBound),
+    Gdn(GdnBound),
+}
 
 /// A pre-norm as the device runs it: the norm op, times a weight when
 /// there is one, then a bias when there is one (`NormOp::apply`'s order).
@@ -130,25 +229,21 @@ impl<'a> PreNorm<'a> {
 impl StackLayer<'_> {
     /// The dispatches this layer records.
     fn ops(&self) -> usize {
-        // The 19 count both pre-norms as one dispatch each.
-        OPS_PER_LAYER - 2
+        let mixer = match &self.mixer {
+            Mixer::Attn(a) => a.ops(),
+            Mixer::Gdn(_) => gdn::GDN_OPS,
+        };
+        FFN_OPS
+            + mixer
             + [self.attn_norm, self.ffn_norm]
                 .iter()
                 .flatten()
                 .map(|n| n.ops())
                 .sum::<usize>()
-            + [
-                self.post_attn_norm,
-                self.post_ffn_norm,
-                self.q_bias,
-                self.k_bias,
-                self.v_bias,
-                self.q_norm,
-                self.k_norm,
-            ]
-            .iter()
-            .flatten()
-            .count()
+            + [self.post_attn_norm, self.post_ffn_norm]
+                .iter()
+                .flatten()
+                .count()
     }
 }
 
@@ -163,9 +258,16 @@ pub(crate) enum StackInput<'a> {
     Token(usize),
 }
 
-/// The run's new hidden rows, and each layer's rotated K rows and V
-/// rows (a row per position) for the host cache.
-type StackOut = (Vec<f32>, Vec<(Vec<f32>, Vec<f32>)>);
+/// What one layer of a run hands back to its host cache.
+enum LayerOut {
+    /// The rotated K rows and the V rows, a row per position.
+    Kv(Vec<f32>, Vec<f32>),
+    /// A recurrent layer's state after the batch.
+    State(RecurrentState),
+}
+
+/// The run's new hidden rows, and each layer's [`LayerOut`].
+type StackOut = (Vec<f32>, Vec<LayerOut>);
 
 fn job(m: &WeightMatrix) -> Option<MatvecJob<'_>> {
     m.vulkan_stack_job()
@@ -192,6 +294,31 @@ impl Decoder {
         job(&self.embedding)
     }
 
+    /// Whether every layer's token mixer is one the stack has ops for:
+    /// attention at the model's head counts, or the gated delta net. A
+    /// model with any other block (LFM2's short convolution, Mamba,
+    /// deci's attention-free layers) stays on the host bodies whole, as
+    /// it did before the stack took per-layer shapes: serving the layers
+    /// around such a block would cut every token into a submission per
+    /// run between them. Which layers are then served is still
+    /// [`Self::vulkan_stack_layer`]'s question.
+    fn vulkan_stack_takes_every_mixer(&self) -> bool {
+        let c = &self.config;
+        match &c.layer_shapes {
+            crate::layer_shapes::LayerShapes::Uniform => true,
+            crate::layer_shapes::LayerShapes::PerLayer(v) => {
+                v.iter().all(|shape| match shape.attention {
+                    Mixing::Gqa {
+                        n_heads,
+                        n_kv_heads,
+                    } => n_heads == c.n_heads && n_kv_heads == c.n_kv_heads,
+                    Mixing::Gdn => true,
+                    _ => false,
+                })
+            }
+        }
+    }
+
     /// Layer `li` as the stack takes it for `batch` positions from
     /// `pos`, or `None` for a layer or a cache state it does not serve.
     fn vulkan_stack_layer<'a>(
@@ -203,9 +330,65 @@ impl Decoder {
         batch: usize,
     ) -> Option<StackLayer<'a>> {
         let c = &self.config;
-        if !Self::fused_prefill_dense_layer_eligible(layer, c, self.lora_attached())
-            || !self.layer_supports_fused_attn(layer, FusedAttnCaps::VULKAN)
+        let shape = c.layer_shape(li);
+        // The model-wide fence without its clause that every layer has
+        // the same shape: each mixer below is sized from its own layer,
+        // and an attention layer is taken only at the model's head
+        // counts, which the run's buffers and the KV mirrors are sized
+        // for. An FFN-free layer keeps or drops its branch by
+        // architecture, which no op here decides.
+        if !Self::dense_ffn_layer_ok(layer)
+            || !Self::metal_can_serve_layers(c, self.lora_attached())
+            || self.hrm_z_l_init.is_some()
+            || shape.ffn_dim == 0
         {
+            return None;
+        }
+        let mixer = match shape.attention {
+            Mixing::Gqa {
+                n_heads,
+                n_kv_heads,
+            } if n_heads == c.n_heads && n_kv_heads == c.n_kv_heads => {
+                Mixer::Attn(self.vulkan_attn_mixer(li, layer, cache, pos, batch)?)
+            }
+            Mixing::Gdn => Mixer::Gdn(GdnMixer::of(layer, cache, pos)?),
+            // Every other block, and attention at other head counts, is
+            // the host's.
+            _ => return None,
+        };
+        // The gated activations the combine has: SwiGLU, and GeGLU
+        // (`Some(true)`, Gemma). Every other one is the host's.
+        let gelu = c
+            .model_ffn_act()
+            .and_then(frink_moe::GluAct::fused_kernel_gelu_flag)?;
+        let ExpertBacking::Resident(experts) = &layer.moe.experts else {
+            return None;
+        };
+        let ex = experts.first()?;
+        Some(StackLayer {
+            attn_norm: PreNorm::of(&layer.attn.norm_weight),
+            ffn_norm: PreNorm::of(&layer.moe.norm_weight),
+            post_attn_norm: layer.attn.post_attn_norm.as_deref(),
+            post_ffn_norm: layer.attn.post_ffn_norm.as_deref(),
+            gate: job(&ex.gate)?,
+            up: job(&ex.up)?,
+            down: job(&ex.down)?,
+            gelu,
+            mixer,
+        })
+    }
+
+    /// Layer `li`'s attention as the stack runs it, or `None`.
+    fn vulkan_attn_mixer<'a>(
+        &'a self,
+        li: usize,
+        layer: &'a LayerWeights,
+        cache: &KvCache,
+        pos: usize,
+        batch: usize,
+    ) -> Option<AttnMixer<'a>> {
+        let c = &self.config;
+        if !self.fused_attn_layer_ok(layer, FusedAttnCaps::VULKAN) {
             return None;
         }
         // Sinks and a bias on `wo` are arithmetic the stack's ops do
@@ -222,13 +405,6 @@ impl Decoder {
         if sinks.is_some() || o_bias.is_some() {
             return None;
         }
-        let attn_norm = PreNorm::of(&layer.attn.norm_weight);
-        let ffn_norm = PreNorm::of(&layer.moe.norm_weight);
-        // The gated activations the combine has: SwiGLU, and GeGLU
-        // (`Some(true)`, Gemma). Every other one is the host's.
-        let gelu = c
-            .model_ffn_act()
-            .and_then(frink_moe::GluAct::fused_kernel_gelu_flag)?;
         // A sliding window is the attention op's; a chunked one
         // (`crate::chunked_swa`) gives each query its own width, which
         // the op does not do.
@@ -238,7 +414,6 @@ impl Decoder {
         }
         if c.attn_logit_softcap.is_some()
             || c.rope_attn_factor != 1.0
-            || self.hrm_z_l_init.is_some()
             || !c.head_dim.is_multiple_of(2)
         {
             return None;
@@ -263,10 +438,6 @@ impl Decoder {
         {
             return None;
         }
-        let ExpertBacking::Resident(experts) = &layer.moe.experts else {
-            return None;
-        };
-        let ex = experts.first()?;
         let rope = c.layer_rope(li).map(|r| {
             let rot = r.rot_dim.unwrap_or(c.head_dim);
             let tables = (pos..pos + batch)
@@ -281,26 +452,19 @@ impl Decoder {
                 .collect();
             (tables, rot)
         });
-        Some(StackLayer {
-            attn_norm,
-            ffn_norm,
-            post_attn_norm: layer.attn.post_attn_norm.as_deref(),
-            post_ffn_norm: layer.attn.post_ffn_norm.as_deref(),
+        Some(AttnMixer {
             q: job(&layer.attn.q_proj)?,
             k: job(&layer.attn.k_proj)?,
             v: job(&layer.attn.v_proj)?,
             o: job(&layer.attn.o_proj)?,
-            gate: job(&ex.gate)?,
-            up: job(&ex.up)?,
-            down: job(&ex.down)?,
             rope,
             q_bias: q_bias.map(|v| &**v),
             k_bias: k_bias.map(|v| &**v),
             v_bias: v_bias.map(|v| &**v),
             q_norm: q_norm.map(|v| &**v),
             k_norm: k_norm.map(|v| &**v),
-            gelu,
             window,
+            q_gate: layer.attn.q_gate_interleaved,
         })
     }
 
@@ -336,6 +500,7 @@ impl Decoder {
             // `frink parity --dump-tensors` reads the host body's
             // intermediates.
             || crate::tensor_dump::active().is_some()
+            || !self.vulkan_stack_takes_every_mixer()
         {
             return None;
         }
@@ -374,20 +539,39 @@ impl Decoder {
             }
         };
         drop(rt);
-        let (new_hidden, rows) = out;
+        let (new_hidden, outs) = out;
         let kv_dim = self.config.n_kv_heads * self.config.head_dim;
-        for (i, (k_rows, v_rows)) in rows.iter().enumerate() {
+        for (i, out) in outs.into_iter().enumerate() {
             let li = l + i;
             let cache = &mut kv_caches[li];
-            for (k_row, v_row) in k_rows.chunks_exact(kv_dim).zip(v_rows.chunks_exact(kv_dim)) {
-                // The residency counts the host FFN records for a dense
-                // layer, a position at a time.
-                self.layer_for(li).moe.record_activations(&[0]);
-                cache
-                    .push(k_row, v_row)
-                    .expect("unbounded/planned KvCache growth is infallible");
-                if let Some(m) = cache.vulkan_attn.as_mut() {
-                    m.record_push(k_row);
+            // The residency counts the host FFN records for a dense
+            // layer, a position at a time.
+            let moe = &self.layer_for(li).moe;
+            match out {
+                LayerOut::Kv(k_rows, v_rows) => {
+                    for (k_row, v_row) in
+                        k_rows.chunks_exact(kv_dim).zip(v_rows.chunks_exact(kv_dim))
+                    {
+                        moe.record_activations(&[0]);
+                        cache
+                            .push(k_row, v_row)
+                            .expect("unbounded/planned KvCache growth is infallible");
+                        if let Some(m) = cache.vulkan_attn.as_mut() {
+                            m.record_push(k_row);
+                        }
+                    }
+                }
+                // What the host body leaves (`recurrent_block`'s
+                // `ssm_block`): the state, and the positions it consumed
+                // as empty rows.
+                LayerOut::State(state) => {
+                    cache.recurrent = Some(state);
+                    cache
+                        .advance_len(batch)
+                        .expect("unbounded/planned KvCache growth is infallible");
+                    for _ in 0..batch {
+                        moe.record_activations(&[0]);
+                    }
                 }
             }
             // After the pushes, as the host bodies do: a prefill batch
@@ -412,7 +596,8 @@ impl Decoder {
         let c = &self.config;
         let (n_heads, n_kv, hd) = (c.n_heads, c.n_kv_heads, c.head_dim);
         let (dim, q_dim, kv_dim) = (c.hidden_dim, n_heads * hd, n_kv * hd);
-        let ffn_dim = layers[0].gate.rows;
+        // Each layer's own FFN width: a hybrid's may differ by layer.
+        let ffn_dim = layers.iter().map(|s| s.gate.rows).max().unwrap_or(0);
         // What the batch's first position attends over, and the rows the
         // mirror must hold once the batch is stored.
         let seq = pos + 1;
@@ -424,39 +609,45 @@ impl Decoder {
         let h_mid = rt.scratch("h_mid", 0, batch * dim)?;
         let normed = rt.scratch("normed", 0, batch * dim)?;
         let normed_biased = rt.scratch("normed_biased", 0, batch * dim)?;
-        let q = rt.scratch("q", 0, batch * q_dim)?;
-        let qr = rt.scratch("qr", 0, batch * q_dim)?;
-        let attn = rt.scratch("attn", 0, batch * q_dim)?;
         let proj = rt.scratch("proj", 0, batch * dim)?;
         let post = rt.scratch("post", 0, batch * dim)?;
         let gate = rt.scratch("gate", 0, batch * ffn_dim)?;
         let up = rt.scratch("up", 0, batch * ffn_dim)?;
         let act = rt.scratch("act", 0, batch * ffn_dim)?;
-        let scores = rt.scratch("scores", 0, batch * n_heads * (seq + batch - 1))?;
+        let attends = layers.iter().any(|s| matches!(s.mixer, Mixer::Attn(_)));
+        let gated = layers
+            .iter()
+            .any(|s| matches!(&s.mixer, Mixer::Attn(a) if a.q_gate));
+        let attn_bufs = if attends {
+            Some(AttnBufs {
+                q: rt.scratch("q", 0, batch * q_dim)?,
+                qr: rt.scratch("qr", 0, batch * q_dim)?,
+                attn: rt.scratch("attn", 0, batch * q_dim)?,
+                scores: rt.scratch("scores", 0, batch * n_heads * (seq + batch - 1))?,
+                q_gate: if gated {
+                    Some([
+                        rt.scratch("q_fused", 0, batch * 2 * q_dim)?,
+                        rt.scratch("q_gate", 0, batch * q_dim)?,
+                        rt.scratch("attn_gated", 0, batch * q_dim)?,
+                    ])
+                } else {
+                    None
+                },
+            })
+        } else {
+            None
+        };
         if let StackInput::Hidden(rows) = input {
             rt.write_f32(h, 0, rows)?;
         }
 
-        // Per layer: the norms' weights, its RoPE table, its K before
-        // and after rotation and its V (read back for the host cache),
-        // and its mirror.
+        // Per layer: the norms' weights, and its mixer's buffers.
         struct Bound {
             /// The pre-attention and pre-FFN norms: kind, weight, bias.
             pre: [Option<BoundNorm>; 2],
             /// The post-attention and post-FFN norm weights.
             post: [Option<DeviceBuf>; 2],
-            tab: Option<(DeviceBuf, usize)>,
-            /// K and V each move between two buffers, an op at a time.
-            k: [DeviceBuf; 2],
-            v: [DeviceBuf; 2],
-            /// The QKV biases and QK-norm weights on the device.
-            bias: [Option<DeviceBuf>; 3],
-            qk_norm: [Option<DeviceBuf>; 2],
-            cache: DeviceBuf,
-            cache_words: usize,
-            k_word: usize,
-            v_word: usize,
-            v_off: usize,
+            mixer: BoundMixer,
         }
         let mut bound = Vec::with_capacity(layers.len());
         for (i, s) in layers.iter().enumerate() {
@@ -474,52 +665,21 @@ impl Decoder {
             };
             let pre = [pre_of(s.attn_norm)?, pre_of(s.ffn_norm)?];
             let post = [norm(s.post_attn_norm)?, norm(s.post_ffn_norm)?];
-            let tab = match &s.rope {
-                Some((t, rot)) => {
-                    let b = rt.scratch("rope", i, t.len())?;
-                    rt.write_f32(b, 0, t)?;
-                    Some((b, *rot))
+            let mixer = match &s.mixer {
+                Mixer::Attn(a) => BoundMixer::Attn(self.bind_attn(
+                    rt,
+                    a,
+                    i,
+                    &mut kv_caches[li],
+                    pos,
+                    batch,
+                    need,
+                )?),
+                Mixer::Gdn(g) => {
+                    BoundMixer::Gdn(g.bind(rt, i, batch, kv_caches[li].recurrent.as_ref())?)
                 }
-                None => None,
             };
-            let k = [
-                rt.scratch("k", i, batch * kv_dim)?,
-                rt.scratch("kr", i, batch * kv_dim)?,
-            ];
-            let v = [
-                rt.scratch("v", i, batch * kv_dim)?,
-                rt.scratch("v2", i, batch * kv_dim)?,
-            ];
-            let mut constant = |w: Option<&[f32]>| w.map(|w| rt.constant_f32(w)).transpose();
-            let bias = [
-                constant(s.q_bias)?,
-                constant(s.k_bias)?,
-                constant(s.v_bias)?,
-            ];
-            let qk_norm = [constant(s.q_norm)?, constant(s.k_norm)?];
-            let cache = &mut kv_caches[li];
-            let rows = cache.rows();
-            let KvCache {
-                k: hk,
-                v: hv,
-                vulkan_attn,
-                ..
-            } = cache;
-            let m = VulkanKvMirror::sync(vulkan_attn, rt, hk, hv, rows, pos, kv_dim, need)?;
-            bound.push(Bound {
-                pre,
-                post,
-                tab,
-                k,
-                v,
-                bias,
-                qk_norm,
-                cache: m.buf(),
-                cache_words: m.words(),
-                k_word: m.k_word(pos),
-                v_word: m.v_word(pos),
-                v_off: m.v_off(),
-            });
+            bound.push(Bound { pre, post, mixer });
         }
 
         let (eps, post_eps) = (c.rms_norm_eps, c.post_norm_eps());
@@ -530,9 +690,8 @@ impl Decoder {
                 .expect("checked at admission");
             ops.gather(table, t, h);
         }
-        let mut finals = Vec::with_capacity(layers.len());
         for (s, b) in layers.iter().zip(&bound) {
-            // --- attention ---
+            // --- the token mixer ---
             let ([pre_attn, pre_ffn], [post_attn, post_ffn]) = (b.pre, b.post);
             // The block's input: normed (and biased), or the residual
             // stream itself.
@@ -550,67 +709,22 @@ impl Decoder {
                 None => src,
             };
             let x_attn = pre_norm(&mut ops, pre_attn, h);
-            // Q, K and V each start in the first buffer of a pair, and
-            // every op that follows writes the other one.
-            let (mut qs, mut ks, mut vs) = ([q, qr], b.k, b.v);
-            ops.matvec(s.q, (x_attn, 0), (qs[0], 0));
-            ops.matvec(s.k, (x_attn, 0), (ks[0], 0));
-            ops.matvec(s.v, (x_attn, 0), (vs[0], 0));
-            for (pair, bias, width) in [
-                (&mut qs, b.bias[0], q_dim),
-                (&mut ks, b.bias[1], kv_dim),
-                (&mut vs, b.bias[2], kv_dim),
-            ] {
-                if let Some(bias) = bias {
-                    ops.add_bias(pair[0], bias, pair[1], width);
-                    pair.swap(0, 1);
-                }
+            // Each mixer leaves its branch in `proj`.
+            match (&s.mixer, &b.mixer) {
+                (Mixer::Attn(a), BoundMixer::Attn(ab)) => self.record_attn(
+                    &mut ops,
+                    a,
+                    ab,
+                    attn_bufs
+                        .as_ref()
+                        .expect("allocated for an attention layer"),
+                    x_attn,
+                    proj,
+                    seq,
+                ),
+                (Mixer::Gdn(g), BoundMixer::Gdn(gb)) => g.record(&mut ops, gb, x_attn, proj, eps),
+                _ => unreachable!("a layer bound as another mixer"),
             }
-            for (pair, w, heads, norm) in [
-                (&mut qs, b.qk_norm[0], n_heads, s.q_norm),
-                (&mut ks, b.qk_norm[1], n_kv, s.k_norm),
-            ] {
-                if let (Some(w), Some(norm)) = (w, norm) {
-                    // One `head_dim` weight per head, or one weight over
-                    // the whole projection.
-                    let (n, rows) = if norm.len() == hd {
-                        (hd, heads)
-                    } else {
-                        (heads * hd, 1)
-                    };
-                    ops.rms_norm(w, pair[0], pair[1], n, rows, eps);
-                    pair.swap(0, 1);
-                }
-            }
-            if let Some((tab, rot)) = b.tab {
-                ops.rope(tab, qs[0], qs[1], n_heads, hd, rot, self.rope_is_neox());
-                ops.rope(tab, ks[0], ks[1], n_kv, hd, rot, self.rope_is_neox());
-                qs.swap(0, 1);
-                ks.swap(0, 1);
-            }
-            // What the host cache takes back: K as attention reads it.
-            let (q_in, k_in, v_in) = (qs[0], ks[0], vs[0]);
-            finals.push((k_in, v_in));
-            ops.kv_store(k_in, b.cache, kv_dim, b.k_word, b.cache_words);
-            ops.kv_store(v_in, b.cache, kv_dim, b.v_word, b.cache_words);
-            ops.attention(
-                b.cache,
-                b.cache_words,
-                q_in,
-                scores,
-                attn,
-                AttnShape {
-                    n_heads,
-                    n_kv_heads: n_kv,
-                    head_dim: hd,
-                    seq_len: seq,
-                    k_off: 0,
-                    v_off: b.v_off,
-                    scale: 1.0 / (hd as f32).sqrt(),
-                    window: s.window,
-                },
-            );
-            ops.matvec(s.o, (attn, 0), (proj, 0));
             // A post-norm is on the block's output, before the add.
             let attn_out = match post_attn {
                 Some(w) => {
@@ -621,6 +735,7 @@ impl Decoder {
             };
             ops.add(h, attn_out, h_mid, dim);
             // --- FFN ---
+            let ffn_dim = s.gate.rows;
             let x_ffn = pre_norm(&mut ops, pre_ffn, h_mid);
             ops.matvec(s.gate, (x_ffn, 0), (gate, 0));
             ops.matvec(s.up, (x_ffn, 0), (up, 0));
@@ -639,14 +754,185 @@ impl Decoder {
         rt.submit_batch(&ops)?;
 
         let new_hidden = rt.read_f32(h, 0, batch * dim)?;
-        let mut rows = Vec::with_capacity(layers.len());
-        for (k, v) in finals {
-            rows.push((
-                rt.read_f32(k, 0, batch * kv_dim)?,
-                rt.read_f32(v, 0, batch * kv_dim)?,
-            ));
+        let mut outs = Vec::with_capacity(layers.len());
+        for b in &bound {
+            outs.push(match &b.mixer {
+                BoundMixer::Attn(ab) => {
+                    let (k, v) = ab.finals.get().expect("recorded");
+                    LayerOut::Kv(
+                        rt.read_f32(k, 0, batch * kv_dim)?,
+                        rt.read_f32(v, 0, batch * kv_dim)?,
+                    )
+                }
+                BoundMixer::Gdn(gb) => LayerOut::State(gb.read_state(rt)?),
+            });
         }
-        Ok((new_hidden, rows))
+        Ok((new_hidden, outs))
+    }
+
+    /// An attention layer's buffers for the run: its RoPE table, its K
+    /// and V pairs, its biases and QK-norm weights, and its KV mirror,
+    /// synced to the host cache.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_attn(
+        &self,
+        rt: &mut Runtime,
+        a: &AttnMixer<'_>,
+        i: usize,
+        cache: &mut KvCache,
+        pos: usize,
+        batch: usize,
+        need: usize,
+    ) -> Result<AttnBound, frink_vulkan::device::VulkanError> {
+        let kv_dim = self.config.n_kv_heads * self.config.head_dim;
+        let tab = match &a.rope {
+            Some((t, rot)) => {
+                let b = rt.scratch("rope", i, t.len())?;
+                rt.write_f32(b, 0, t)?;
+                Some((b, *rot))
+            }
+            None => None,
+        };
+        let k = [
+            rt.scratch("k", i, batch * kv_dim)?,
+            rt.scratch("kr", i, batch * kv_dim)?,
+        ];
+        let v = [
+            rt.scratch("v", i, batch * kv_dim)?,
+            rt.scratch("v2", i, batch * kv_dim)?,
+        ];
+        let mut constant = |w: Option<&[f32]>| w.map(|w| rt.constant_f32(w)).transpose();
+        let bias = [
+            constant(a.q_bias)?,
+            constant(a.k_bias)?,
+            constant(a.v_bias)?,
+        ];
+        let qk_norm = [constant(a.q_norm)?, constant(a.k_norm)?];
+        let rows = cache.rows();
+        let KvCache {
+            k: hk,
+            v: hv,
+            vulkan_attn,
+            ..
+        } = cache;
+        let m = VulkanKvMirror::sync(vulkan_attn, rt, hk, hv, rows, pos, kv_dim, need)?;
+        Ok(AttnBound {
+            tab,
+            k,
+            v,
+            bias,
+            qk_norm,
+            cache: m.buf(),
+            cache_words: m.words(),
+            k_word: m.k_word(pos),
+            v_word: m.v_word(pos),
+            v_off: m.v_off(),
+            finals: std::cell::Cell::new(None),
+        })
+    }
+
+    /// An attention layer's ops from its normed input `x` to its branch
+    /// in `out`, before any post-norm: Q/K/V, the output gate's split,
+    /// the biases and QK-norms, RoPE, the KV append, attention, the
+    /// gate, `wo`.
+    #[allow(clippy::too_many_arguments)]
+    fn record_attn<'w>(
+        &self,
+        ops: &mut Batch<'w>,
+        a: &AttnMixer<'w>,
+        b: &AttnBound,
+        bufs: &AttnBufs,
+        x: DeviceBuf,
+        out: DeviceBuf,
+        seq: usize,
+    ) {
+        let c = &self.config;
+        let (n_heads, n_kv, hd) = (c.n_heads, c.n_kv_heads, c.head_dim);
+        let (q_dim, kv_dim) = (n_heads * hd, n_kv * hd);
+        // Q, K and V each start in the first buffer of a pair, and
+        // every op that follows writes the other one.
+        let (mut qs, mut ks, mut vs) = ([bufs.q, bufs.qr], b.k, b.v);
+        // qwen35.cpp:191-199: the gate rides in `wq`; split it off
+        // before anything reads a Q width.
+        let q_gate = if a.q_gate {
+            let [fused, gate, _] = bufs.q_gate.expect("allocated for a gated layer");
+            ops.matvec(a.q, (x, 0), (fused, 0));
+            ops.q_gate_split(fused, qs[0], gate, n_heads, hd);
+            reg::hit(
+                reg::Lookup::new(reg::Backend::Vulkan, reg::op::ATTN_Q_GATE, None)
+                    .with_role("vulkan_stack"),
+            );
+            Some(gate)
+        } else {
+            ops.matvec(a.q, (x, 0), (qs[0], 0));
+            None
+        };
+        ops.matvec(a.k, (x, 0), (ks[0], 0));
+        ops.matvec(a.v, (x, 0), (vs[0], 0));
+        for (pair, bias, width) in [
+            (&mut qs, b.bias[0], q_dim),
+            (&mut ks, b.bias[1], kv_dim),
+            (&mut vs, b.bias[2], kv_dim),
+        ] {
+            if let Some(bias) = bias {
+                ops.add_bias(pair[0], bias, pair[1], width);
+                pair.swap(0, 1);
+            }
+        }
+        for (pair, w, heads, norm) in [
+            (&mut qs, b.qk_norm[0], n_heads, a.q_norm),
+            (&mut ks, b.qk_norm[1], n_kv, a.k_norm),
+        ] {
+            if let (Some(w), Some(norm)) = (w, norm) {
+                // One `head_dim` weight per head, or one weight over
+                // the whole projection.
+                let (n, rows) = if norm.len() == hd {
+                    (hd, heads)
+                } else {
+                    (heads * hd, 1)
+                };
+                ops.rms_norm(w, pair[0], pair[1], n, rows, c.rms_norm_eps);
+                pair.swap(0, 1);
+            }
+        }
+        if let Some((tab, rot)) = b.tab {
+            ops.rope(tab, qs[0], qs[1], n_heads, hd, rot, self.rope_is_neox());
+            ops.rope(tab, ks[0], ks[1], n_kv, hd, rot, self.rope_is_neox());
+            qs.swap(0, 1);
+            ks.swap(0, 1);
+        }
+        // What the host cache takes back: K as attention reads it.
+        let (q_in, k_in, v_in) = (qs[0], ks[0], vs[0]);
+        b.finals.set(Some((k_in, v_in)));
+        ops.kv_store(k_in, b.cache, kv_dim, b.k_word, b.cache_words);
+        ops.kv_store(v_in, b.cache, kv_dim, b.v_word, b.cache_words);
+        ops.attention(
+            b.cache,
+            b.cache_words,
+            q_in,
+            bufs.scores,
+            bufs.attn,
+            AttnShape {
+                n_heads,
+                n_kv_heads: n_kv,
+                head_dim: hd,
+                seq_len: seq,
+                k_off: 0,
+                v_off: b.v_off,
+                scale: 1.0 / (hd as f32).sqrt(),
+                window: a.window,
+            },
+        );
+        // qwen35.cpp:229-230: `attn * sigmoid(gate)` before `wo`.
+        let attn = match q_gate {
+            Some(gate) => {
+                let [_, _, gated] = bufs.q_gate.expect("allocated for a gated layer");
+                ops.q_gate_apply(gate, bufs.attn, gated, q_dim);
+                gated
+            }
+            None => bufs.attn,
+        };
+        ops.matvec(a.o, (attn, 0), (out, 0));
     }
 
     fn rope_is_neox(&self) -> bool {

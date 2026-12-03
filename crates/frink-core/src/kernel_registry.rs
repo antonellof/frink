@@ -144,6 +144,13 @@ pub mod op {
     /// An engine-level capability rather than a per-tensor kernel: does
     /// this engine have a batched prefill path at all?
     pub const ENGINE_PREFILL_BATCH: &str = "engine.prefill_batch";
+    /// A gated delta net's causal conv and SiLU (ggml's `SSM_CONV`).
+    pub const SSM_CONV: &str = "ssm_conv";
+    /// The gated delta rule with its gates and l2 norms (ggml's
+    /// `GATED_DELTA_NET`).
+    pub const GATED_DELTA_NET: &str = "gated_delta_net";
+    /// Qwen3.5's attention output gate carried in a double-width `wq`.
+    pub const ATTN_Q_GATE: &str = "attn_q_gate";
 }
 
 /// The names of the host paths an accelerator miss lands on. A

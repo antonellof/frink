@@ -12,7 +12,8 @@
 //! A decode token or a prefill batch of a plain llama-family model runs
 //! 26 layers per submission (`frink_models::decoder::vulkan_stack`,
 //! over [`runtime::ops`]): norms, RoPE, an f16 KV and attention
-//! included. What it is not, yet, is a backend in the sense Metal and
+//! included, and a dense gated delta-net hybrid's (Qwen3.5) recurrent
+//! layers with them. What it is not, yet, is a backend in the sense Metal and
 //! CUDA are: a layer the stack declines runs on the host with its
 //! matvecs and batched matmuls offloaded, each submission (Q/K/V
 //! together, the output projection, a dense SwiGLU FFN as one,
@@ -39,7 +40,9 @@
 //! - [`runtime`] -- the matvec state kept across calls: pipelines,
 //!   resident weights, one command buffer; the fused FFN in
 //!   `runtime/ffn.rs`; the layer ops a device-resident decode chains
-//!   (RMSNorm, add, RoPE, f16 KV append, attention) in [`runtime::ops`].
+//!   (RMSNorm, add, RoPE, f16 KV append, attention, the gated delta
+//!   net's conv, gates and delta rule, the output gate in `wq`) in
+//!   [`runtime::ops`].
 //! - [`dispatch`] -- one typed entry point per kind, each held against
 //!   its `frink_quant` scalar twin on a real device.
 

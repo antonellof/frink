@@ -13,7 +13,6 @@
 //! then it is named for both backends at once.
 
 use super::{AttnWeights, Decoder, LayerWeights};
-use crate::config::ModelConfig;
 
 /// The optional per-layer attention ops every fused launch applies
 /// between the QKV projections and RoPE, backend-neutral. Metal wraps
@@ -106,12 +105,13 @@ impl FusedAttnCaps {
         attention_scale: true,
         ..Self::METAL_STACK
     };
-    /// The Vulkan decode stack applies neither (`vulkan_stack`).
+    /// The Vulkan decode stack (`vulkan_stack`): the interleaved Q gate
+    /// (#720), and neither the sinks nor `wo`'s bias.
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     pub(crate) const VULKAN: Self = Self {
         sinks: false,
         o_bias: false,
-        q_gate: false,
+        q_gate: true,
         attention_scale: false,
     };
 }
@@ -213,7 +213,9 @@ impl Decoder {
     /// `AttnWeights` fields, the RoPE layout and width, the QK-norm
     /// shape and order, `attention_scale`, the head width. Each backend
     /// adds the one question only it can answer -- whether its GEMM
-    /// serves every projection -- on top of this.
+    /// serves every projection -- on top of this. The Vulkan stack asks
+    /// [`Self::fused_attn_layer_ok`] under its own fence.
+    #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub(crate) fn layer_supports_fused_attn(
         &self,
         layer: &LayerWeights,
@@ -336,15 +338,23 @@ impl Decoder {
     /// one expert and no shared experts, nothing scaled after `down`
     /// (`crate::weight_scales`) or added at any FFN site
     /// (`crate::proj_bias`), on a model the fence admits.
+    #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub(crate) fn fused_prefill_dense_layer_eligible(
         layer: &LayerWeights,
-        config: &ModelConfig,
+        config: &crate::config::ModelConfig,
         lora_attached: bool,
     ) -> bool {
+        Self::dense_ffn_layer_ok(layer) && Self::metal_can_serve_model(config, lora_attached)
+    }
+
+    /// The layer's half of [`Self::fused_prefill_dense_layer_eligible`],
+    /// for a stack that fences the model itself (the Vulkan stack, which
+    /// serves per-layer shapes): one expert and no shared experts,
+    /// nothing scaled after `down` or added at any FFN site.
+    pub(crate) fn dense_ffn_layer_ok(layer: &LayerWeights) -> bool {
         Self::is_dense_layer(layer)
             && layer.moe.down_scale.is_none()
             && layer.moe.dense_bias.is_none()
-            && Self::metal_can_serve_model(config, lora_attached)
     }
 }
 

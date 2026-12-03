@@ -1,0 +1,106 @@
+#version 450
+// The gated delta rule (delta-net-base.cpp:289-365; ggml-vulkan's
+// gated_delta_net.comp; frink_core::gdn::delta_step) over `positions`
+// tokens of one sequence, in order, with the l2 norms of q and k
+// (qwen35.cpp:296-297, ggml_l2_norm: x / max(||x||, eps)) folded in.
+//
+// One workgroup per V head h, reading K head kh (Tiled: h % n_k,
+// Grouped: h / (n_v / n_k)). Per token:
+//   q, k  = l2(q_kh), l2(k_kh)                    (shared memory)
+//   S     = S * exp(g_h)
+//   d[j]  = (v[j] - S[j] . k) * beta_h
+//   S[j] += k * d[j]
+//   o[j]  = (S[j] . q) / sqrt(head_dim)
+// with S as [n_v][head_dim][head_dim], S[j][i] at j * head_dim + i (the
+// key index innermost), as ggml stores it. Each invocation owns whole
+// rows j of its head's state, so no two write one word. The sums of
+// squares are a shared-memory tree in f32, where ggml's CPU sums in
+// f64 (a GPU deviation, as ggml-vulkan's l2_norm is).
+//
+// Bindings: 0 the gates, beta from word 0 and g from word `g_off`, each
+// [positions][n_v] (gdn_gates.comp's output); 1 the conv outputs,
+// [positions][2 n_k head_dim + n_v head_dim] as q | k | v; 2 the state
+// from word 0, read and written in place, and the outputs from word
+// `o_off`, [positions][n_v head_dim]. Push: n_k, n_v, head_dim,
+// positions, g_off, o_off, grouped (0 or 1), eps (f32 bits). head_dim
+// is at most GDN_MAX_HEAD_DIM (frink_vulkan's `GDN_MAX_HEAD_DIM`).
+#define GDN_MAX_HEAD_DIM 256u
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer G { float gates[]; };
+layout(std430, binding = 1) readonly buffer X { float x[]; };
+layout(std430, binding = 2) buffer S { float st[]; };
+layout(push_constant) uniform Push {
+    uint n_k; uint n_v; uint hd; uint positions; uint g_off; uint o_off; uint grouped; uint eps_bits;
+} p;
+shared float qs[GDN_MAX_HEAD_DIM];
+shared float ks[GDN_MAX_HEAD_DIM];
+shared float partial[64];
+
+// Sum this invocation's `acc` over the workgroup; every invocation
+// gets the total.
+float reduce(float acc) {
+    uint tid = gl_LocalInvocationID.x;
+    partial[tid] = acc;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (tid < s) partial[tid] += partial[tid + s];
+        barrier();
+    }
+    float total = partial[0];
+    barrier();
+    return total;
+}
+
+void main() {
+    uint h = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    // Uniform over the workgroup, so no invocation of a live one skips
+    // a barrier.
+    if (h >= p.n_v) return;
+    uint tid = gl_LocalInvocationID.x;
+    uint n = p.hd;
+    uint kh = p.grouped != 0u ? h / (p.n_v / p.n_k) : h % p.n_k;
+    uint key_dim = p.n_k * n;
+    uint row_len = 2u * key_dim + p.n_v * n;
+    float eps = uintBitsToFloat(p.eps_bits);
+    float scale = 1.0 / sqrt(float(n));
+    uint state = h * n * n;
+    for (uint b = 0u; b < p.positions; b++) {
+        uint qb = b * row_len + kh * n;
+        uint kb = qb + key_dim;
+        float sq = 0.0, sk = 0.0;
+        for (uint i = tid; i < n; i += 64u) {
+            float qv = x[qb + i], kv = x[kb + i];
+            sq += qv * qv;
+            sk += kv * kv;
+        }
+        float q_scale = 1.0 / max(sqrt(reduce(sq)), eps);
+        float k_scale = 1.0 / max(sqrt(reduce(sk)), eps);
+        for (uint i = tid; i < n; i += 64u) {
+            qs[i] = x[qb + i] * q_scale;
+            ks[i] = x[kb + i] * k_scale;
+        }
+        barrier();
+        float beta = gates[b * p.n_v + h];
+        float decay = exp(gates[p.g_off + b * p.n_v + h]);
+        uint vb = b * row_len + 2u * key_dim + h * n;
+        for (uint j = tid; j < n; j += 64u) {
+            uint r = state + j * n;
+            float pred = 0.0;
+            for (uint i = 0u; i < n; i++) {
+                float v = st[r + i] * decay;
+                st[r + i] = v;
+                pred += v * ks[i];
+            }
+            float d = (x[vb + j] - pred) * beta;
+            float o = 0.0;
+            for (uint i = 0u; i < n; i++) {
+                float v = st[r + i] + ks[i] * d;
+                st[r + i] = v;
+                o += v * qs[i];
+            }
+            st[p.o_off + b * p.n_v * n + h * n + j] = o * scale;
+        }
+        // The next token overwrites qs and ks.
+        barrier();
+    }
+}

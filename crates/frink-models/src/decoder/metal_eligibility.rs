@@ -89,12 +89,10 @@ impl Decoder {
     /// Named for the backend that had fused stacks first. The CUDA
     /// resident prefill layer (`decoder/cuda_prefill.rs`, #259) asks the
     /// same question through `fused_view`, because the facts are
-    /// properties of the model and not of the kernel language.
-    #[cfg(any(
-        feature = "metal",
-        any(feature = "cuda", feature = "rocm"),
-        feature = "vulkan"
-    ))]
+    /// properties of the model and not of the kernel language. The
+    /// Vulkan stack asks [`Self::metal_can_serve_layers`] and sizes each
+    /// layer from its own shape (`vulkan_stack`).
+    #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub(super) fn metal_can_serve_model(config: &ModelConfig, lora_attached: bool) -> bool {
         Self::metal_can_serve_layers(config, lora_attached) && config.layer_shapes.is_uniform()
     }

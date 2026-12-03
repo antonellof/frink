@@ -1,5 +1,6 @@
 //! The device ops a decode layer chains between its matvecs: RMSNorm,
-//! the residual add, RoPE, the f16 KV append and attention. Each records
+//! the residual add, RoPE, the f16 KV append and attention, and a gated
+//! delta-net layer's conv, gates and delta rule (`ops/gdn.rs`). Each records
 //! into a [`Batch`] that [`Runtime::submit_batch`] runs as ONE
 //! submission, so a layer can stay on the device from its input norm to
 //! its residual (#409, step 5).
@@ -215,13 +216,47 @@ impl<'w> Batch<'w> {
         rows: usize,
         eps: f32,
     ) {
+        self.norm_at(kind, w, (x, 0), out, n, rows, eps);
+    }
+
+    /// [`Self::rms_norm`] reading `x` from a word offset, a storage
+    /// offset ([`Runtime::align_f32`]): rows that share a buffer with
+    /// something else.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rms_norm_at(
+        &mut self,
+        w: DeviceBuf,
+        x: (DeviceBuf, usize),
+        out: DeviceBuf,
+        n: usize,
+        rows: usize,
+        eps: f32,
+    ) {
+        self.norm_at(NormKind::Rms, Some(w), x, out, n, rows, eps);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn norm_at(
+        &mut self,
+        kind: NormKind,
+        w: Option<DeviceBuf>,
+        (x, x_off): (DeviceBuf, usize),
+        out: DeviceBuf,
+        n: usize,
+        rows: usize,
+        eps: f32,
+    ) {
         let rows = rows * self.positions;
         let mode = (kind == NormKind::Layer) as u32 | (w.is_none() as u32) << 1;
         // Binding 0 is not read without a weight; it must still be a
         // buffer, and `x` holds at least `n` values.
         self.ops.push(Op::Shader {
             shader: RMS_NORM,
-            views: [(w.unwrap_or(x), 0, n), (x, 0, n * rows), (out, 0, n * rows)],
+            views: [
+                (w.unwrap_or(x), 0, n),
+                (x, x_off, n * rows),
+                (out, 0, n * rows),
+            ],
             push: words(&[n as u32, rows as u32, eps.to_bits(), mode]),
             grid: grid(rows),
             depth: 1,
@@ -409,6 +444,12 @@ impl Runtime {
     /// This runtime's id, the owner [`free_later`] takes.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// `n` rounded up to the device's storage offset alignment, in f32
+    /// values: where a second view into one buffer may start.
+    pub fn align_f32(&self, n: usize) -> usize {
+        n.next_multiple_of((self.min_offset_align / 4) as usize)
     }
 
     /// The f32 capacity of `b`.
@@ -647,6 +688,9 @@ impl Runtime {
         Ok((buf.buffer, at as u64 * 4, n as u64 * 4))
     }
 }
+
+mod gdn;
+pub use gdn::DeltaShape;
 
 #[cfg(test)]
 mod tests;
