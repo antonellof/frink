@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-03
+
 ### Fixed
 
 - **GeGLU and SwiGLU on x86_64 without AVX2** (#733). A CPU without AVX2
