@@ -1076,6 +1076,36 @@ impl ModelConfig {
         // vector. See `config::RopeFreqs`.
         let rope_freqs_unscaled = rope_freqs.clone();
 
+        // The two YaRN keys besides the betas, read for every
+        // architecture (`llama-model.cpp:1737-1738` at `ee467158`, #699).
+        let yarn_ext_factor = super::rope_scaling::yarn_ext_factor(file, &arch)
+            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
+        let yarn_attn_key = super::rope_scaling::yarn_attn_factor_key(file, &arch)
+            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
+        // A non-zero `yarn_ext_factor` under a scaling type that is not
+        // YaRN but does scale (`linear`, `longrope` with a factor) makes
+        // ggml's `rope_yarn` ramp between the interpolated and
+        // extrapolated angle of THAT scaling (`ggml-cpu/ops.cpp:6324-
+        // 6330`): a combination no converter writes and frink does not
+        // build.
+        if yarn_ext_factor != 0.0 {
+            let kind = file
+                .metadata_str(&key("rope.scaling.type"))
+                .unwrap_or("linear");
+            let scales = metadata_f32_any(file, &[key("rope.scaling.factor")])
+                .is_some_and(|f| f.is_finite() && f > 1.0);
+            if scales && !kind.eq_ignore_ascii_case("yarn") && !kind.eq_ignore_ascii_case("none") {
+                return Err(LoadError::UnsupportedFeature(
+                    arch.clone(),
+                    format!(
+                        "`{arch}.rope.scaling.yarn_ext_factor` = {yarn_ext_factor} with \
+                         rope.scaling.type = \"{kind}\": llama.cpp mixes YaRN's ramp into a \
+                         {kind} scaling (ggml rope_yarn), which frink does not implement"
+                    ),
+                ));
+            }
+        }
+
         let rope_freqs = match linear_scaling_from_gguf(file, &arch) {
             None => rope_freqs,
             Some(factor) => {
@@ -1107,27 +1137,31 @@ impl ModelConfig {
                 }
             }
         };
-        let rope_freqs = match yarn_scaling_from_gguf(file, &arch, rope_orig_ctx) {
+        let yarn = yarn_scaling_from_gguf(file, &arch, rope_orig_ctx)
+            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
+        // YaRN's MAGNITUDE half (`crate::yarn_magnitude`): llama.cpp
+        // multiplies the rotated channels of q and k by a YaRN term on
+        // top of `rope.scaling.attn_factor`, or by the
+        // `yarn_attn_factor` key where `ext_factor` is 0, or (olmo2's
+        // legacy rule) by the attn_factor key alone. Folded into the
+        // same field so it reaches the CPU helper and the Metal `mscale`
+        // uniform through one value. The YaRN term is gated on the same
+        // `Some(scaling)` as the frequency half, so a file frink does
+        // not rewrite (no `original_context_length`) takes neither half.
+        rope_attn_factor = crate::yarn_magnitude::rope_magnitude(
+            &arch,
+            yarn_ext_factor,
+            yarn.map(|y| y.factor),
+            yarn_attn_key,
+            crate::yarn_magnitude::yarn_log_mul_for(
+                &arch,
+                metadata_f32_any(file, &[key("rope.scaling.yarn_log_multiplier")]),
+            ),
+            rope_attn_factor,
+        );
+        let rope_freqs = match yarn {
             None => rope_freqs,
             Some(scaling) => {
-                // YaRN's MAGNITUDE half (`crate::yarn_magnitude`):
-                // llama.cpp multiplies the rotated channels of q and k
-                // by `get_mscale(factor, 1) / get_mscale(factor,
-                // log_mul)` on top of `rope.scaling.attn_factor`
-                // (`llama-context.cpp:196-231` with ggml's `rope_yarn`
-                // term cancelled), and frink applied only the key.
-                // Folded into the same field so it reaches the CPU
-                // helper and the Metal `mscale` uniform through one
-                // value. Gated on the same `Some(scaling)` as the
-                // frequency half, so a file frink does not rewrite
-                // (no `original_context_length`) takes neither half.
-                rope_attn_factor *= crate::yarn_magnitude::yarn_attn_magnitude(
-                    scaling.factor,
-                    crate::yarn_magnitude::yarn_log_mul_for(
-                        &arch,
-                        metadata_f32_any(file, &[key("rope.scaling.yarn_log_multiplier")]),
-                    ),
-                );
                 let rotary_dim = rope_dim.unwrap_or(head_dim);
                 if rotary_dim == 0 || !rotary_dim.is_multiple_of(2) {
                     best_effort_fields.push(

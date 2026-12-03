@@ -36,6 +36,7 @@ pub mod engine_factory;
 pub mod execution_plan;
 pub mod expert_counts;
 pub mod gdn;
+pub mod gdn_fused;
 /// A gated delta-net layer as the Metal prefill run takes it.
 #[cfg(feature = "metal")]
 mod gdn_prefill;

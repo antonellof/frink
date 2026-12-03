@@ -129,6 +129,7 @@ impl ChatCompletionRequest {
             // at `run_generation_emit`, beside `stop_token_ids`.
             reasoning_budget: reasoning_budget::ReasoningBudget::from_tokens(
                 reasoning_budget::BudgetTokens::effective(self.reasoning_budget_tokens),
+                self.reasoning_budget_message.as_deref(),
             ),
             // Resolved by the handler against the loaded adapters
             // (`crate::lora::resolve_request`), which the request body
@@ -166,6 +167,13 @@ impl ChatCompletionRequest {
         if params.reasoning_budget.needs_vocab_logits() {
             if let Some(why) = reasoning_budget::ReasoningBudget::unsupported_for(params.reasoning)
             {
+                return Err(unsupported_feature(&why));
+            }
+        }
+        // `reasoning_format: "none"` on a channel grammar: refused by
+        // name before rendering, as the budget is above.
+        if self.reasoning_format == Some(crate::reasoning_format::RequestReasoningFormat::None) {
+            if let Some(why) = crate::reasoning_format::unsupported_none_for(params.reasoning) {
                 return Err(unsupported_feature(&why));
             }
         }
@@ -462,6 +470,34 @@ mod tests {
             .contains("--no-prefill-assistant"));
     }
 
+    /// `reasoning_budget_message` rides with the number to the seam
+    /// that tokenizes it (`server-common.cpp:1529`).
+    #[test]
+    fn a_reasoning_budget_message_reaches_the_generation() {
+        use crate::reasoning_budget::ReasoningBudget;
+        let req = chat_request(serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_budget_tokens": 8,
+            "reasoning_budget_message": "time is up",
+        }));
+        let params = req
+            .generation_params_for_template(
+                &chat_template::PromptTemplate::plain(),
+                "DeepSeek-R1-Distill-Qwen-1.5B",
+                crate::sampling_knobs::SamplerModel::absent(),
+            )
+            .expect("params");
+        assert!(
+            matches!(
+                &params.reasoning_budget,
+                ReasoningBudget::Requested(8, Some(m)) if &**m == "time is up"
+            ),
+            "{:?}",
+            params.reasoning_budget
+        );
+    }
+
     /// llama.cpp's budget field, under both of its spellings, reaches
     /// the generation as a `Requested` number: the tokenizer seam turns
     /// it into a plan, and the sampler refuses to run without one.
@@ -488,7 +524,10 @@ mod tests {
                 )
                 .expect("params");
             assert!(
-                matches!(params.reasoning_budget, ReasoningBudget::Requested(2000)),
+                matches!(
+                    params.reasoning_budget,
+                    ReasoningBudget::Requested(2000, None)
+                ),
                 "{key}: {:?}",
                 params.reasoning_budget
             );

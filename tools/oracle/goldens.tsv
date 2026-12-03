@@ -185,6 +185,7 @@ fixtures/decode_steps/glm4.txt decode REF_DECODE_STEPS=32 $F/glm4_tiny.gguf @GRA
 fixtures/decode_steps/granitehybrid.txt decode REF_DECODE_STEPS=32 $F/granitehybrid_tiny.gguf @GRAPH
 fixtures/decode_steps/mistral3.txt decode REF_DECODE_STEPS=32 $F/mistral3_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen35.txt decode REF_DECODE_STEPS=32 $F/qwen35_tiny.gguf @GRAPH
+fixtures/decode_steps/qwen35_fused.txt decode REF_DECODE_STEPS=32 $F/qwen35_fused_tiny.gguf @GRAPH
 fixtures/decode_steps/smallthinker_swa2.txt decode REF_DECODE_STEPS=32 $F/smallthinker_swa2_tiny.gguf @GRAPH
 lfm3_graphs.rs:LFM3_GOLDEN logits $F/lfm3_tiny.gguf @GRAPH
 lfm3_graphs.rs:LFM3_NO_POST_NORM_GOLDEN logits $F/lfm3_no_post_norm_tiny.gguf @GRAPH
@@ -197,3 +198,9 @@ fixtures/decode_steps/inkling2_loop.txt decode REF_DECODE_STEPS=32 $F/inkling2_l
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_swa_draft_tiny.gguf 4 4 @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_GOLDEN logits $F/qwen3_yarn_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_BETAS_GOLDEN logits $F/qwen3_yarn_betas_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_EXT_GOLDEN logits $F/qwen3_yarn_ext_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_EXT0_GOLDEN logits $F/qwen3_yarn_ext0_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:OLMO2_YARN_GOLDEN logits $F/olmo2_yarn_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:OLMO2_YARN_LEGACY_GOLDEN logits $F/olmo2_yarn_legacy_tiny.gguf @GRAPH

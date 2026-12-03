@@ -192,13 +192,13 @@ pub(crate) fn sample_next(
     if state.budget.is_none() {
         match &params.reasoning_budget {
             crate::reasoning_budget::ReasoningBudget::Unrestricted => {}
-            crate::reasoning_budget::ReasoningBudget::Armed(plan) => {
+            crate::reasoning_budget::ReasoningBudget::Armed(plan, _) => {
                 state.budget = Some(ReasoningBudget::new(plan));
             }
             // A number nobody tokenized. The seam that turns it into a
             // plan (`run_generation_emit`) was skipped, and running on
             // would serve an unbounded thought as a bounded one.
-            crate::reasoning_budget::ReasoningBudget::Requested(n) => {
+            crate::reasoning_budget::ReasoningBudget::Requested(n, _) => {
                 return Err(DecodeError::ReasoningBudget {
                     detail: format!(
                         "a budget of {n} tokens reached the sampler unresolved; the decode \

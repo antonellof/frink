@@ -46,7 +46,11 @@
 //! (`:96,422-436`), which the loader splits into the two
 //! [`BetaAlpha`] matrices by row. Its legacy fused `ssm_in`
 //! (q/k/v/z in one, `:88-90,336-360`) is refused by name: every
-//! current export splits it (`conversion/qwen.py:389-416`).
+//! current export splits it (`conversion/qwen.py:389-416`). `qwen35`
+//! alone may store `[attn_qkv | attn_gate]` and `[ssm_beta |
+//! ssm_alpha]` as one tensor each (`qwen35.cpp:85-97`), as its converter
+//! does by default from llama.cpp `ee467158` on; [`crate::gdn_fused`]
+//! cuts them by row into the same matrices.
 
 use frink_core::gdn::{delta_step, l2_normalize, DeltaDims, HeadMap};
 use frink_core::mamba2::{conv_step, softplus};
@@ -220,7 +224,9 @@ fn take_rows(m: &WeightMatrix, rows: &[usize]) -> Option<WeightMatrix> {
     }
 }
 
-/// One GDN layer's weights (`qwen35.cpp:66-74`).
+/// One GDN layer's weights (`qwen35.cpp:66-74`). `qkv` and `z_proj`,
+/// and the [`BetaAlpha`] pair, may come cut from one fused tensor
+/// each ([`crate::gdn_fused`]).
 pub struct Gdn {
     pub h: GdnHparams,
     /// `blk.N.attn_qkv.weight`, `[conv_dim, n_embd]`.
@@ -275,9 +281,13 @@ impl Gdn {
             }
             Ok(v)
         };
+        // `qwen35.cpp:85-97`: each pair may come fused instead
+        // (`crate::gdn_fused`), the halves cut by row at load.
+        let fused = crate::gdn_fused::FusedProjections::load(file, arch, layer, h, hidden_dim)?;
         // `:66` creates `attn_qkv` TENSOR_NOT_REQUIRED because qwen3next
-        // may store it fused as `ssm_in`; qwen35 has no other spelling.
-        if file.find_tensor(&name("attn_qkv.weight")).is_none() {
+        // may store it fused as `ssm_in`; qwen35 spells it only as
+        // itself or inside `attn_qkv_gate`.
+        if fused.qkv_z.is_none() && file.find_tensor(&name("attn_qkv.weight")).is_none() {
             return Err(LoadError::UnsupportedFeature(
                 name("attn_qkv.weight"),
                 "absent: the gated delta net's fused q/k/v projection (qwen35.cpp:66); the \
@@ -285,7 +295,9 @@ impl Gdn {
                     .to_string(),
             ));
         }
-        let beta_alpha = if file.find_tensor(&name("ssm_ba.weight")).is_some() {
+        let beta_alpha = if let Some(ba) = fused.beta_alpha {
+            ba
+        } else if file.find_tensor(&name("ssm_ba.weight")).is_some() {
             let ba = matrix("ssm_ba.weight", 2 * h.n_v_heads, hidden_dim)?;
             let (beta_rows, alpha_rows) = split_ba_rows(h.n_k_heads, h.n_v_heads);
             let refuse = || {
@@ -304,10 +316,17 @@ impl Gdn {
                 alpha: matrix("ssm_alpha.weight", h.n_v_heads, hidden_dim)?,
             }
         };
+        let (qkv, z_proj) = match fused.qkv_z {
+            Some(pair) => pair,
+            None => (
+                matrix("attn_qkv.weight", h.conv_dim(), hidden_dim)?,
+                matrix("attn_gate.weight", h.value_dim(), hidden_dim)?,
+            ),
+        };
         Ok(Self {
             h,
-            qkv: matrix("attn_qkv.weight", h.conv_dim(), hidden_dim)?,
-            z_proj: matrix("attn_gate.weight", h.value_dim(), hidden_dim)?,
+            qkv,
+            z_proj,
             conv1d: vector("ssm_conv1d.weight", h.d_conv * h.conv_dim())?.into(),
             dt_bias: vector("ssm_dt.bias", h.n_v_heads)?.into(),
             a: vector("ssm_a", h.n_v_heads)?.into(),
@@ -378,22 +397,17 @@ impl Gdn {
         let mut o = vec![0.0f32; value_dim];
         let mut g = vec![0.0f32; n_v];
         let mut beta = vec![0.0f32; n_v];
-        // A PREFILL batch takes the CHUNKED delta rule
-        // (`frink_core::gdn_chunk`): the same recurrence with the
-        // state read once per chunk of rows instead of once per row.
-        // The sequential step is bandwidth-bound (36 GB/s of state,
-        // measured) and a 128-token Bonsai prefill moves 38 GB through
-        // it, so trading 1.5x the multiply-adds for a 32nd of the
-        // traffic is 2.1x on the step. A decode token still steps one
-        // row at a time, where there is no traffic to amortise, and
-        // running the row step on the GPU is a loss three ways
+        // A PREFILL batch goes through `delta_chunk_rows`, the one
+        // place the choice is made: the CHUNKED delta rule
+        // (`frink_core::gdn_chunk`) on the device, the state read once
+        // per chunk of rows instead of once per row, which is what
+        // makes the GPU worth it (the step is compute-dense once the
+        // traffic is amortised, the thing the three earlier attempts
+        // never had). On the host it steps once per row, as ggml's CPU
+        // kernel does, so a host prefill is the host decode bit for
+        // bit in the recurrence (#674). Running the row step on the
+        // GPU is a loss three ways
         // (`1ebda4fc:docs/plans/gdn-resident-state.md`).
-        //
-        // Chunking is also what finally makes the GPU worth it, and
-        // for the same reason it made the host faster: with the
-        // traffic amortised the step is compute-dense, which is the
-        // thing the three earlier attempts never had.
-        // `delta_chunk_rows` is the one place that choice is made.
         // A DECODE token takes the whole branch on the device when
         // the shapes allow, which is what removes the host step INSIDE
         // a recurrent layer -- the thing that, priced in
@@ -1443,17 +1457,17 @@ mod tests {
         for (a, b) in batched.iter().zip(&seq) {
             assert!((a - b).abs() < 1e-6, "{a} vs {b}");
         }
-        // Close, not identical: a batch takes the CHUNKED delta rule
-        // (`frink_core::gdn_chunk`), which is the same recurrence
-        // with the rank-one updates unrolled across the chunk, so the
-        // float association differs from stepping row by row. The
-        // chunked module pins the two against each other directly; what
-        // this test is for is that the batched path has not lost a
-        // FEATURE, which a tolerance still catches.
+        // Identical, not close: a host batch steps the delta rule once
+        // per row, as ggml's CPU kernel does and as a decode token does
+        // (`frink_core::gdn_chunk::delta_chunk_rows`, #674). The chunked
+        // rule here left the state off in the last bit, and a prefill parted
+        // from its own decode by 3.3e-5 on the `qwen3next` fixture.
         assert_eq!(s_batch.conv, s_seq.conv, "the conv window is exact");
-        for (a, b) in s_batch.ssm.iter().zip(s_seq.ssm.iter()) {
-            assert!((a - b).abs() < 1e-6, "state: {a} vs {b}");
-        }
+        assert_eq!(
+            s_batch.ssm[..],
+            s_seq.ssm[..],
+            "the delta state is the row-by-row one, bit for bit"
+        );
         let again = m.forward_rows(&flat, 4, &mut s_batch, 1e-5);
         assert!(again
             .iter()

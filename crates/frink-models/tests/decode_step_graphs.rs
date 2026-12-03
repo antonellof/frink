@@ -38,20 +38,22 @@
 //! Generated against `libllama.0.4.1` built from `.scratch/llama.cpp` at
 //! `5b59b83`, except `lfm3` and `kolibri1`, whose graphs landed after
 //! that pin and were generated against a `libllama` built at `604cc430`
-//! (and are CI's answer since, `tools/oracle/goldens.tsv`); for every fixture
+//! (and are CI's answer since, `tools/oracle/goldens.tsv`), and
+//! `qwen35_fused`, whose fused tensors only `ee467158` reads; for every fixture
 //! below the non-decode output is byte-identical to the last-position
 //! golden already committed for it.
 //!
 //! # What is covered
 //!
-//! Eight fixtures, chosen for where decode can part from prefill: two
+//! Nine fixtures, chosen for where decode can part from prefill: two
 //! plain dense GQA graphs (`mistral3`, `glm4`), three sliding windows of 3
 //! (`cohere2` dense, `smallthinker_swa2` and `kolibri1` MoE) so 32 steps cross the
 //! window ten times over, two hybrids whose recurrent state is a
 //! reduction over the whole prefix (`qwen35`'s gated delta net,
 //! `granitehybrid`'s Mamba-2), and one whose state is a window of its
 //! inputs beside a window of 3 on its sliding layers (`lfm3`'s short
-//! convolution). Four decode bodies: prefill then the CPU
+//! convolution), and `qwen35` again over the fused projections a newer
+//! converter writes (`qwen35_fused`, #705). Four decode bodies: prefill then the CPU
 //! row body (`forward_token`), the row body from position 0, the paged
 //! body (`forward_token_paged`), and continuous batching
 //! (`forward_multi_seq`) with two sequences at DIFFERENT positions in
@@ -81,7 +83,8 @@ use frink_models::Decoder;
 const STEPS: usize = 32;
 
 /// The two hybrids' line. Measured worst over 32 steps and four bodies:
-/// 8.0e-5 (`qwen35`), 8.6e-5 (`granitehybrid`), against ~2e-6 at the
+/// 8.0e-5 (`qwen35`; 7.2e-5 since its host prefill steps the delta rule
+/// per row, #674), 8.6e-5 (`granitehybrid`), against ~2e-6 at the
 /// first step. It is NOT a trend: the per-step worst is spiky and
 /// non-monotone (`qwen35` 5.6e-5 at step 12, back to 5.0e-6 at 13), as
 /// float32 reduction order amplified through a state that is a
@@ -89,6 +92,10 @@ const STEPS: usize = 32;
 /// noise in itself -- libllama's own PREFILL of the 37-token sequence
 /// differs from its own decode by 1.3e-5 (`qwen35`) and 7.2e-6
 /// (`granitehybrid`), measured, where `mistral3`'s differs by 1.5e-7.
+/// (That is the `5b59b83` build these goldens come from. At `604cc430`
+/// libllama's CPU prefill runs the fused per-token delta rule, so
+/// `qwen35`'s differs by 0, and `granitehybrid`'s by 3.3e-5; frink's
+/// `qwen35` decode is within 6.9e-5 of that build's, every step.)
 /// frink's decode and prefill agree to `GRAPH_TOL` on both
 /// (`decode_equals_prefill_over_the_generated_sequence`). 2e-4 is 2.5x
 /// the measured worst and three orders under the decode sabotages.
@@ -114,6 +121,11 @@ const GOLDENS: &[(&str, f32)] = &[
     // the router that ranks `logits + exp_probs_b` before the sigmoid
     // (`kolibri1.cpp:138`), so every step routes on the rule.
     ("kolibri1", GRAPH_TOL),
+    // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
+    // `ssm_beta_alpha` the converter writes from that pin on. libllama
+    // answers it with `qwen35`'s bytes; this row holds frink's decode
+    // over the fused spelling to that answer.
+    ("qwen35_fused", RECURRENT_DECODE_TOL),
 ];
 
 /// Paged block size. Does not divide the six-token prompt, so the
@@ -314,6 +326,22 @@ fn first_divergence(
     None
 }
 
+/// The step with the largest delta, and that delta. A NaN is the worst
+/// there is, so it wins.
+fn worst_step(per_step: &[f32]) -> (usize, f32) {
+    per_step
+        .iter()
+        .copied()
+        .enumerate()
+        .fold((0, 0f32), |(bi, bw), (i, w)| {
+            if w.is_nan() || (!bw.is_nan() && w > bw) {
+                (i, w)
+            } else {
+                (bi, bw)
+            }
+        })
+}
+
 fn worst_over_steps(got: &[Vec<f32>], golden: &DecodeGolden) -> f32 {
     got.iter()
         .zip(&golden.logits)
@@ -414,6 +442,13 @@ const CONSISTENCY_EXTRA: &[&str] = &[
 /// agree with ONE batched prefill over the prompt plus everything it
 /// generated, at every generated position. A KV-cache or state defect
 /// on any fixture shows here whether or not it has a decode golden.
+///
+/// Every fixture's per-step worst is printed (`--nocapture`), so a run
+/// on a new host is the measurement. The two gated delta-net fixtures
+/// sit at or under 7.2e-7 on macOS and AArch64 Linux since a host prefill
+/// steps the delta rule per row, as ggml's CPU kernel does; when it ran
+/// the chunked rule they sat at 1.6e-5 and 2.1e-5 (macOS) and
+/// `qwen3next` missed this line at 3.3e-5 on AArch64 Linux (#674).
 #[test]
 fn decode_equals_prefill_over_the_generated_sequence() {
     let goldens = GOLDENS.iter().map(|&(name, _)| name);
@@ -434,8 +469,28 @@ fn decode_equals_prefill_over_the_generated_sequence() {
         // Row `i` of the decode is the distribution at position
         // `prompt.len() - 1 + i`.
         let want = &prefilled[prompt.len() - 1..];
+        // Every step's max |decode - prefill|, printed whether or not it
+        // fails, so a run with `--nocapture` on a new host is the
+        // measurement (#674).
+        let per_step: Vec<f32> = decoded
+            .iter()
+            .zip(want)
+            .map(|(a, b)| common::worst_vs(a, b))
+            .collect();
+        let (at, worst) = worst_step(&per_step);
+        eprintln!(
+            "{name:>18}: worst |decode - prefill| {worst:.3e} at step {at} (position {})",
+            prompt.len() + at
+        );
         if let Some(why) = first_divergence(&decoded, want, None, GRAPH_TOL) {
-            failures.push(format!("{name}: {why}"));
+            failures.push(format!(
+                "{name}: {why}; per step [{}]",
+                per_step
+                    .iter()
+                    .map(|d| format!("{d:.2e}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
         }
     }
     assert!(

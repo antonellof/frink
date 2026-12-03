@@ -12,9 +12,9 @@
 //
 // The wire form is the advertised kwargs object, sent verbatim as
 // `chat_template_kwargs`. That is the server's client contract: it is
-// what the `/v1/models` entry hands out, and a thinking key inside
-// `chat_template_kwargs` wins wholesale over the top-level knobs
-// (`reasoning_effort`, `thinking`). The top-level `reasoning_effort`
+// what the `/v1/models` entry hands out, and no top-level knob is sent
+// beside it (a top-level `reasoning_effort` would win over an effort in
+// `chat_template_kwargs`, as in llama.cpp). The top-level `reasoning_effort`
 // would not do: "off" is two template booleans on Qwen3, and "on" is not
 // an effort at all.
 

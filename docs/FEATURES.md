@@ -92,8 +92,8 @@ attention with or without a sliding window, `wo`, post-norm, SwiGLU or
 GeGLU, and residuals. K and V rows go back to the host cache, which
 stays the authority. A layer it does not serve (attention sinks, a `wo`
 bias, a chunked window, an attention softcap, RoPE `mscale`, routed
-experts, or anything under `--ctk f32`) runs on the host with its
-matvecs offloaded.
+experts, a gated delta-net layer (#720), or anything under `--ctk f32`)
+runs on the host with its matvecs offloaded.
 
 It is held to the CPU and llama.cpp's decode goldens on lavapipe
 (`decode_step_graphs::vulkan_decode_matches_cpu_and_llama_cpp`), and
@@ -246,7 +246,7 @@ has the isolation model and its limits.
 | `skip_special_tokens: false` | Keeps the end-of-generation token in text and `usage`; a `stop_token_ids` entry is excluded as a stop string is |
 | `echo`, `truncate_prompt_tokens`, `cache_salt` | `echo` returns prompt plus completion with logprobs over both. Truncation keeps the last `k` tokens before prefill. `cache_salt` namespaces the contiguous cache, the response cache and the radix tree |
 | Grammar | llama.cpp's `grammar`, OpenAI's `response_format: json_schema`, the bare `json_schema` on `/completion`, a forced `tool_choice` and `response_format: json_object` (the schema `{"type": "object"}`, as llama.cpp does) all compile to one GBNF stack machine, on chat and completions and all three decode paths. Two constraints in one request are refused |
-| Reasoning | `reasoning_content` streams separately. `reasoning_budget_tokens` / `thinking_budget_tokens` (`thinking.budget_tokens`, `--reasoning-budget N`) force the closing tag after N tokens; matches llama.cpp token for token on DeepSeek-R1-Distill at temperature 0 |
+| Reasoning | `reasoning_content` streams separately. `reasoning_budget_tokens` / `thinking_budget_tokens` (`thinking.budget_tokens`, `--reasoning-budget N`) force the closing tag after N tokens (after `reasoning_budget_message` when one is sent); matches llama.cpp token for token on DeepSeek-R1-Distill at temperature 0. `reasoning_format: "none"` keeps the thought in `content` |
 | `continue_final_message` | A trailing assistant message is continued, its thought re-opened. On by default as in llama.cpp; `false` or `--no-prefill-assistant` turns it off |
 | Tool calls | Eleven wire formats: the family's own, then the prompt-engineered one, every call in a response. Five stream arguments as deltas |
 | Chat templates | The checkpoint's `tokenizer.chat_template` is evaluated, with `chat_template_kwargs` and `reasoning_effort` (passed to the template as sent, as llama-server) |

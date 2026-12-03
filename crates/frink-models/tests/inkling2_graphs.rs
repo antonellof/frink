@@ -30,7 +30,8 @@
 //! here: its Q8_0 matmuls match libllama on the int-dot path `frink`
 //! ships (bit for bit, `frink parity` with F32 K/V), which this binary,
 //! on the library's f32 dequant-dot default, does not take. The oracle's
-//! `frink parity` row holds it.
+//! `frink parity` row holds it: MATCH on arm64, and WRONG on CI's x86
+//! runner until #721 (the x86 matvec runs Q8_0 rows on f32 activations).
 
 mod common;
 use common::{argmax, graph_fixture_path, worst_vs, GRAPH_PROMPT};
@@ -40,17 +41,19 @@ use frink_models::{load_inkling2_engine_from_path, Engine, Inkling2Engine, Serve
 /// Steps per golden.
 const STEPS: usize = 32;
 
-/// The plain fixture's tolerance: f32 accumulation order only (measured
-/// worst 2.1e-5 over the 32 steps).
-const TOL: f32 = 5e-5;
+/// The plain fixture's tolerance: f32 accumulation order only. The
+/// goldens are CI's x86 answer; Apple silicon measures 3.4e-5 against
+/// them, and its own libllama differs from them by 5.3e-5.
+const TOL: f32 = 1e-4;
 
 /// The looped fixture's. Its core runs three times under controllers
 /// whose gates bind, which amplifies f32 accumulation noise until the
-/// reference disagrees with itself: two libllama builds at the pin (the
-/// oracle's portable one and a native Apple-silicon one) differ on this
-/// decode by up to 3.2e-4 per logit. Measured: frink's worst over the
-/// 32 steps is 5.6e-4. A wrong form (one pass, no controllers, shared
-/// cache slots) moves a logit by more than 0.1.
+/// reference disagrees with itself: two libllama builds on one Mac (the
+/// oracle's portable one and a native one) differ on this decode by up
+/// to 3.2e-4 per logit, and CI's x86 build and the Mac's by 6.7e-4.
+/// Measured: frink on Apple silicon is 4.1e-4 from CI's goldens. A
+/// wrong form (one pass, no controllers, shared cache slots) moves a
+/// logit by more than 0.1.
 const TOL_LOOP: f32 = 2e-3;
 
 struct Golden {
