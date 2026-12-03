@@ -39,7 +39,7 @@
 //! whole, like every JSON-payload family.
 
 use crate::policy::detokenize::floor_char_boundary;
-use crate::policy::parser::reasoning::ReasoningDelta;
+use crate::policy::parser::reasoning::{BlockState, ReasoningDelta};
 
 /// Opens every block the model writes.
 pub(crate) const HEADER: &str = "<|message_model|>";
@@ -124,6 +124,19 @@ impl Blocks {
     /// The same prompt position, read for one request.
     pub(crate) fn for_request(&self, keep_thinking: bool, calls: bool) -> Self {
         Blocks::new(self.seed, keep_thinking, calls)
+    }
+
+    /// Where the blocks read so far stand: a header, or the gap before
+    /// one, is [`BlockState::Between`] until its kind is read, because
+    /// the header of a thinking block is that block's.
+    pub(crate) fn block_state(&self) -> BlockState {
+        match self.mode {
+            Mode::Header { calls: false } | Mode::Kind => BlockState::Between,
+            Mode::Thinking => BlockState::Reasoning,
+            Mode::Header { calls: true } | Mode::Text | Mode::Call | Mode::Done => {
+                BlockState::Answer
+            }
+        }
     }
 
     pub(crate) fn push(&mut self, chunk: &str) -> ReasoningDelta {

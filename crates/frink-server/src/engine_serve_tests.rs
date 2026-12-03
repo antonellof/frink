@@ -255,3 +255,75 @@ async fn a_dedicated_engine_decodes_the_prompt_the_request_effort_renders() {
         );
     }
 }
+
+/// #753: `reasoning_tokens` counts the thinking block and not the
+/// answer. `inkling2_chat` is `inkling2` with Inkling's block markers in
+/// its vocabulary; a grammar of token ids makes the random weights write
+/// a thinking block and then a text block, served with Inkling 2's own
+/// template so the Inkling parser splits the reply. The thinking block
+/// is five tokens (header, kind, `tok10`, `tok11`, `<|end_message|>`),
+/// the text block four, and only the first five are reasoning. Before
+/// the fix the answer was located by length, which Inkling's trailing
+/// `<|end_message|>` throws off, and every token but the last was
+/// charged to reasoning.
+///
+/// Sabotage: restore the length rule in `reasoning_tokens::count` and
+/// the route reports 9 of 9, as Inkling-2-Mini did.
+#[tokio::test]
+async fn inkling_reasoning_tokens_count_the_thinking_block_only() {
+    let mut loaded = load_inkling("inkling2_chat");
+    loaded.chat_template = crate::chat_template::PromptTemplate::from_source(
+        Some(include_str!(
+            "../tests/llama_renders/thinkingmachines-Inkling-2-Small.jinja"
+        )),
+        None,
+        None,
+    );
+    let id = |marker: &str| {
+        let ids = loaded.tokenizer.encode(marker, SpecialTokens::Parse);
+        assert_eq!(
+            ids.len(),
+            1,
+            "{marker} is one token of the fixture: {ids:?}"
+        );
+        ids[0]
+    };
+    let (header, think, text, end) = (
+        id("<|message_model|>"),
+        id("<|content_thinking|>"),
+        id("<|content_text|>"),
+        id("<|end_message|>"),
+    );
+    let grammar = format!(
+        "root ::= <[{header}]> <[{think}]> \"tok10tok11\" <[{end}]> \
+         <[{header}]> <[{text}]> \"tok12\" <[{end}]>"
+    );
+    let model_name = loaded.name.clone();
+    let state = Arc::new(test_state(
+        Model::Inkling2(loaded),
+        ResponseCache::new(4, Duration::from_secs(60)),
+    ));
+    let app = test_app_with_state(state);
+
+    let (status, body) = post_json_uri(
+        &app,
+        "/v1/chat/completions",
+        serde_json::json!({
+            "model": model_name,
+            "messages": [{"role": "user", "content": "What is 2+2?"}],
+            "grammar": grammar,
+            "max_tokens": 32,
+            "temperature": 0.0,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let message = &body["choices"][0]["message"];
+    assert_eq!(message["reasoning_content"], "tok10tok11", "{body}");
+    assert_eq!(message["content"], "tok12", "{body}");
+    assert_eq!(body["usage"]["completion_tokens"], 9, "{body}");
+    assert_eq!(
+        body["usage"]["completion_tokens_details"]["reasoning_tokens"], 5,
+        "{body}"
+    );
+}
