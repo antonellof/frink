@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-03
+
 ### Added
 
 - **The Vulkan stack runs gated delta-net layers** (#720). A dense
@@ -32,6 +34,49 @@ are the ones worth reading twice.
   records `ssm_conv`, `gated_delta_net` and `attn_q_gate` as Vulkan
   hits. Qwen3.5 MoE and Qwen3-Next stay on the host body, as every
   layer with routed experts does.
+
+- **Preview for `html` blocks** in Studio's chat: the block renders in
+  the same sandboxed frame, at most 480 px tall, with its console
+  output and errors under it.
+
+- **Studio's runnable code blocks are one card with the run bar under
+  the code.** Run, Preview, Stop and Run again moved from the header to
+  a bar right above the output, with a status line: a spinner while
+  running, "Finished in N ms", and failures and the time limit in red.
+  A block whose output is a page (HTML, or JavaScript that uses the
+  DOM) gets Code / Preview tabs once it has run and switches to
+  Preview. Long code folds behind Show code when the run drew a figure.
+  An Expand button lifts the output (frame or figures) over the window
+  without reloading the frame, so it keeps its sandbox and its state;
+  Esc or Close puts it back, and Run again redraws a canvas at the new
+  size. HTML has no "open in a new tab": that cannot keep the sandbox.
+
+### Changed
+
+- **The K-quant byte claim names its build** (#750). Q4_K, Q5_K and
+  Q6_K blocks are byte-identical to Homebrew's `llama-quantize` 0.9.0
+  (`ggml` 0.29.0) on a synthetic Qwen3.5. Against the pin built with
+  Apple clang 21 they differ in 184, 32 and 81 of 20576 super-blocks,
+  and builds of the pin differ from each other by as much: ggml's fits
+  fuse `a*b + c` or not as the vectorizer decides, so the bytes are a
+  property of the build. Every differing block is a near tie, within
+  0.26% of the block's RMS in reconstruction error. Recorded in ADR
+  0009's table and `docs/CLI.md`; `tools/oracle/kquant_block_diff.py`
+  counts the blocks.
+
+- **Studio's code runner draws.** JavaScript that used the DOM failed
+  with `document is not defined`, because every run was in a Web
+  Worker. JavaScript that names a page global (`document`, `window`,
+  ...) now runs in a visible `sandbox="allow-scripts"` frame of its
+  own under the block, with no network, and the frame is the output;
+  Stop and the timeout remove it. Other JavaScript stays in the worker.
+
+- **`plt.show()` works in Python.** Pyodide's matplotlib backend needs a
+  DOM and failed with `window is not defined` in the worker. The worker
+  now uses an Agg backend whose `show` sends each figure to the page as
+  a PNG, shown in the output; figures left open at the end of a cell
+  are shown too, and `savefig` to a buffer works.
+
 ### Fixed
 
 - **Inkling 2 over an f32 cache follows ggml's non-flash attention**
@@ -48,6 +93,7 @@ are the ones worth reading twice.
   `match` again. `ggml_f32::soft_max` takes groups of eight on x86
   (AVX2), as ggml does, and `v_expf` its scaled path past the normal
   range.
+
 - **x86 Q8_0 dots and F32 leftovers follow CI's libllama** (#759). A
   Q8_0 row against Q8_0 activations on AVX2 is now
   `ggml_vec_dot_q8_0_q8_0`'s eight fused lanes closed by
@@ -57,6 +103,7 @@ are the ones worth reading twice.
   as GCC builds them on the x86 oracle (groups of four unfused, the
   last `n % 4` fused), not at clang's x86 width of eight. Every oracle
   fixture is as `tools/oracle/fixtures.tsv` expects on x86 (AVX2).
+
 - **`frink quantize` chooses the pin's type for every tensor, with
   the architecture rules `llama-quant.cpp` gained since b7650** (#750).
   The keep-list now has the pin's per-architecture blocks (`glm5-next`,
@@ -76,6 +123,7 @@ are the ones worth reading twice.
   `llama-quantize --dry-run` on 23 synthetic checkpoints, every tensor
   under all six targets (`quantize/goldens/`,
   `scripts/quant_recipe_goldens.py`).
+
 - **Refusals where `llama-quantize` writes what frink cannot, or stops**
   (#750). A checkpoint with `attention.shared_kv_layers` (Gemma 3n,
   Gemma 4) stops by name: llama.cpp writes the unused `attn_k` /
@@ -83,47 +131,6 @@ are the ones worth reading twice.
   no Q4_0 encoder. A mixture-of-experts FFN tensor whose layer is past
   the block count or cannot be read from its name stops as it does
   upstream, where frink used to fall back to a counter.
-
-### Changed
-
-- **The K-quant byte claim names its build** (#750). Q4_K, Q5_K and
-  Q6_K blocks are byte-identical to Homebrew's `llama-quantize` 0.9.0
-  (`ggml` 0.29.0) on a synthetic Qwen3.5. Against the pin built with
-  Apple clang 21 they differ in 184, 32 and 81 of 20576 super-blocks,
-  and builds of the pin differ from each other by as much: ggml's fits
-  fuse `a*b + c` or not as the vectorizer decides, so the bytes are a
-  property of the build. Every differing block is a near tie, within
-  0.26% of the block's RMS in reconstruction error. Recorded in ADR
-  0009's table and `docs/CLI.md`; `tools/oracle/kquant_block_diff.py`
-  counts the blocks.
-- **Studio's code runner draws.** JavaScript that used the DOM failed
-  with `document is not defined`, because every run was in a Web
-  Worker. JavaScript that names a page global (`document`, `window`,
-  ...) now runs in a visible `sandbox="allow-scripts"` frame of its
-  own under the block, with no network, and the frame is the output;
-  Stop and the timeout remove it. Other JavaScript stays in the worker.
-- **`plt.show()` works in Python.** Pyodide's matplotlib backend needs a
-  DOM and failed with `window is not defined` in the worker. The worker
-  now uses an Agg backend whose `show` sends each figure to the page as
-  a PNG, shown in the output; figures left open at the end of a cell
-  are shown too, and `savefig` to a buffer works.
-
-### Added
-
-- **Preview for `html` blocks** in Studio's chat: the block renders in
-  the same sandboxed frame, at most 480 px tall, with its console
-  output and errors under it.
-- **Studio's runnable code blocks are one card with the run bar under
-  the code.** Run, Preview, Stop and Run again moved from the header to
-  a bar right above the output, with a status line: a spinner while
-  running, "Finished in N ms", and failures and the time limit in red.
-  A block whose output is a page (HTML, or JavaScript that uses the
-  DOM) gets Code / Preview tabs once it has run and switches to
-  Preview. Long code folds behind Show code when the run drew a figure.
-  An Expand button lifts the output (frame or figures) over the window
-  without reloading the frame, so it keeps its sandbox and its state;
-  Esc or Close puts it back, and Run again redraws a canvas at the new
-  size. HTML has no "open in a new tab": that cannot keep the sandbox.
 
 ## [0.71.0] - 2026-12-03
 
