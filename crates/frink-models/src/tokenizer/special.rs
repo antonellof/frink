@@ -37,6 +37,13 @@
 //! wants, and the callers are matched to llama.cpp's one by one -- the
 //! table is in the PR that introduced this module.
 //!
+//! **Which entries spell nothing?** The same type read answers it:
+//! `token_to_piece` copies text only for NORMAL, BYTE and the three
+//! special attributes, so an UNUSED or UNDEFINED entry that is not
+//! special renders as empty text (`llama-vocab.cpp:4116-4159`). The
+//! table keeps those ids, and every decoder but PLaMo-2's skips them
+//! through [`SpecialTokenTable::rendered_ids`] (#743).
+//!
 //! Not ported: the `LSTRIP`/`RSTRIP` attributes llama.cpp sets by model
 //! name for jina-v2, phi-3 and modern-bert (`:3020-3047`), which strip
 //! whitespace next to a special. No local checkpoint carries them, so
@@ -92,9 +99,11 @@ impl SpecialKind {
 /// enum on disk (`1=NORMAL, 2=UNKNOWN, 3=CONTROL, 4=USER_DEFINED,
 /// 5=UNUSED, 6=BYTE`), which is a different and simpler representation
 /// than llama.cpp's internal bit-flag `llama_token_attr`.
+const GGML_TOKEN_TYPE_NORMAL: i64 = 1;
 const GGML_TOKEN_TYPE_UNKNOWN: i64 = 2;
 const GGML_TOKEN_TYPE_CONTROL: i64 = 3;
 const GGML_TOKEN_TYPE_USER_DEFINED: i64 = 4;
+const GGML_TOKEN_TYPE_BYTE: i64 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SpecialToken {
@@ -117,6 +126,8 @@ pub(crate) struct SpecialTokenTable {
     /// Longest text first (`llama-vocab.cpp:2954-2958`); ties keep id
     /// order, which llama.cpp's unstable sort leaves unspecified.
     entries: Vec<SpecialToken>,
+    /// Ids whose piece is empty, sorted: see [`Self::renders_nothing`].
+    silent: Vec<u32>,
 }
 
 impl SpecialTokenTable {
@@ -124,16 +135,28 @@ impl SpecialTokenTable {
     /// adjustments. `id_to_token` is the vocabulary in id order.
     pub fn from_gguf(file: &impl frink_gguf::TensorSource, id_to_token: &[String]) -> Self {
         let mut kinds: Vec<Option<SpecialKind>> = vec![None; id_to_token.len()];
+        // The type is neither NORMAL, BYTE nor one of the three special
+        // ones: UNUSED (5), UNDEFINED (0) or any value the loader's
+        // switch sends to UNDEFINED (`llama-vocab.cpp:2888-2897`).
+        let mut silent = vec![false; id_to_token.len()];
 
         if let Some(frink_gguf::GgufValue::Array(items)) =
             file.metadata("tokenizer.ggml.token_type")
         {
-            for (kind, v) in kinds.iter_mut().zip(items) {
+            for ((kind, silent), v) in kinds.iter_mut().zip(silent.iter_mut()).zip(items) {
                 let ty = match v {
                     frink_gguf::GgufValue::I32(t) => *t as i64,
                     frink_gguf::GgufValue::U32(t) => *t as i64,
                     _ => continue,
                 };
+                *silent = !matches!(
+                    ty,
+                    GGML_TOKEN_TYPE_NORMAL
+                        | GGML_TOKEN_TYPE_UNKNOWN
+                        | GGML_TOKEN_TYPE_CONTROL
+                        | GGML_TOKEN_TYPE_USER_DEFINED
+                        | GGML_TOKEN_TYPE_BYTE
+                );
                 *kind = match ty {
                     GGML_TOKEN_TYPE_CONTROL => Some(SpecialKind::Control),
                     GGML_TOKEN_TYPE_USER_DEFINED => Some(SpecialKind::UserDefined),
@@ -168,20 +191,31 @@ impl SpecialTokenTable {
         }
         // `llama-vocab.cpp:2914-2937`: gemma-4 / paddleocr carry `</s>`
         // as an ordinary word once `<|tool_response>` is present.
+        // Upstream sets the attribute to NORMAL outright, so an UNUSED
+        // type in the file no longer silences it.
         if has("<|tool_response>") && has("</s>") {
             for (id, text) in id_to_token.iter().enumerate() {
                 if text == "</s>" {
                     kinds[id] = None;
+                    silent[id] = false;
                 }
             }
         }
 
-        Self::from_entries(
+        let mut table = Self::from_entries(
             kinds
-                .into_iter()
+                .iter()
                 .enumerate()
-                .filter_map(|(id, kind)| Some((id_to_token[id].as_str(), id as u32, kind?))),
-        )
+                .filter_map(|(id, kind)| Some((id_to_token[id].as_str(), id as u32, (*kind)?))),
+        );
+        // A special keeps its text whatever else its type said: upstream
+        // ORs CONTROL into an UNUSED end-of-generation entry, and
+        // `token_to_piece` tests the special bits first.
+        table.silent = (0..id_to_token.len())
+            .filter(|&id| silent[id] && kinds[id].is_none())
+            .map(|id| id as u32)
+            .collect();
+        table
     }
 
     /// A table from `(text, id, kind)` triples: for a vocabulary that
@@ -203,7 +237,28 @@ impl SpecialTokenTable {
             .collect();
         // Stable, so equal lengths keep id order.
         entries.sort_by_key(|e| std::cmp::Reverse(e.text.len()));
-        SpecialTokenTable { entries }
+        SpecialTokenTable {
+            entries,
+            silent: Vec::new(),
+        }
+    }
+
+    /// Whether `id`'s piece is empty: its type is UNUSED or UNDEFINED
+    /// and it is not special. `token_to_piece` copies text only for the
+    /// NORMAL, BYTE and special attributes and returns 0 for anything
+    /// else, with `special` true or false (`llama-vocab.cpp:4116-4159`,
+    /// SPM, UGM, WPM and BPE alike), so such an id spells nothing in a
+    /// generated stream, in `/detokenize` and in the prompt echo.
+    /// PLaMo-2 copies every text whatever its type (`:4177-4197`) and
+    /// does not ask.
+    pub fn renders_nothing(&self, id: u32) -> bool {
+        self.silent.binary_search(&id).is_ok()
+    }
+
+    /// `ids` without the ones that render nothing: what a decoder
+    /// iterates so that every vocabulary type drops them in one place.
+    pub fn rendered_ids<'a>(&'a self, ids: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+        ids.iter().copied().filter(|&id| !self.renders_nothing(id))
     }
 
     /// The text of special entry `id`, or `None` when `id` is not one.
@@ -454,6 +509,41 @@ mod tests {
         assert_eq!(end.kind, SpecialKind::UserDefined);
         let segs = t.split("x<|end|>y", SpecialTokens::AsText);
         assert!(matches!(segs[1], TextOrSpecial::Special(0)));
+    }
+
+    /// `token_to_piece` returns 0 for UNUSED, UNDEFINED (0) and any
+    /// type the loader maps to UNDEFINED (7 here); a special keeps its
+    /// text even when the file typed it UNUSED, and so does the `</s>`
+    /// upstream resets to NORMAL beside `<|tool_response>`.
+    #[test]
+    fn unused_and_undefined_types_render_nothing_unless_special() {
+        let (file, ids) = vocab(&[
+            ("word", 1),
+            ("<unused0>", 5),
+            ("<undef>", 0),
+            ("<bad>", 7),
+            ("<0x00>", 6),
+            ("<|im_end|>", 5),
+            ("<usr>", 4),
+        ]);
+        let t = SpecialTokenTable::from_gguf(&file, &ids);
+        let silent: Vec<u32> = (0..ids.len() as u32)
+            .filter(|&id| t.renders_nothing(id))
+            .collect();
+        assert_eq!(silent, vec![1, 2, 3]);
+        assert_eq!(
+            t.rendered_ids(&[0, 1, 5, 3, 4]).collect::<Vec<_>>(),
+            vec![0, 5, 4]
+        );
+
+        let (file, ids) = vocab(&[("</s>", 5), ("<|tool_response>", 3)]);
+        let t = SpecialTokenTable::from_gguf(&file, &ids);
+        assert!(!t.renders_nothing(0));
+        assert_eq!(t.special_text(0), None);
+
+        let file = MetaOnly(std::collections::HashMap::new());
+        let ids = vec!["a".to_string()];
+        assert!(!SpecialTokenTable::from_gguf(&file, &ids).renders_nothing(0));
     }
 
     #[test]
