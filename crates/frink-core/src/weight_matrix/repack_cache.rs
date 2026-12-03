@@ -716,20 +716,11 @@ mod tests {
     /// Sabotage: make `get_or_repack_q8x4` pass `None` instead of
     /// `data.map_id()` and this goes red.
     ///
-    /// Two preconditions, both of which have to hold before there is
-    /// anything to assert. The budget must be non-zero, or nothing is
-    /// retained by design. And `apply_cpu_q8` is a MATVEC, so it only
-    /// exists on a host that takes the matvec half of the int-dot tier
-    /// (#152 turned that half off on x86, where it measured 4x to 8.8x
-    /// slower than the AVX2 f32 dot). Where it does not, the guard skips
-    /// rather than asserting a `None` is a `Some`.
+    /// The budget must be non-zero, or nothing is retained by design.
     #[test]
     fn apply_cpu_q8_caches_the_packing_of_a_mapped_matrix() {
         let _force = ForceIntDot::new(true);
         let _budget = ForceBudget::generous();
-        if !super::super::cpu_int_dot_for(super::super::IntDotShape::Matvec) {
-            return;
-        }
         let (rows, cols) = (8usize, 64usize);
         let bytes = q8_0_matrix_bytes(rows, cols, 23);
         let (_mmap, view) = mapped("apply_q8", &bytes);
@@ -843,12 +834,12 @@ mod tests {
     /// The batched GEMM path answers the same with the cache holding its
     /// packing and with the cache disabled.
     ///
-    /// This is where #152 and #158 have to compose. #152 turns the
-    /// batch half of the int-dot tier ON for x86, so a prefill there now
-    /// repacks matrices that nothing repacked before; #158 bounds what
-    /// those packings may retain. They meet at `get_or_repack_*`, which
-    /// is the ONE budgeted lookup either half reaches -- the batch path
-    /// opens no cache of its own, so there is one pool, not two.
+    /// This is where #152 and #158 have to compose. #152 put x86
+    /// prefill on the repacked GEMMs, so it repacks matrices that
+    /// nothing repacked before; #158 bounds what those packings may
+    /// retain. They meet at `get_or_repack_*`, which is the ONE budgeted
+    /// lookup the matvec and the batch both reach -- the batch path opens
+    /// no cache of its own, so there is one pool, not two.
     ///
     /// What must hold across that meeting is that the budget decides
     /// only where the interleaved bytes LIVE, never what they are. A
@@ -872,9 +863,6 @@ mod tests {
         let _force = ForceIntDot::new(true);
         // A device build would take the GEMM off the host, past the cache.
         let _host = super::super::host_pin::ForceHost::new();
-        if !super::super::cpu_int_dot_for(super::super::IntDotShape::BatchGemm) {
-            return;
-        }
         // Two row-groups plus a tail, and a batch that straddles the
         // 4-wide activation quad, so the GEMM takes both its full-tile
         // and partial-tile paths under each budget.

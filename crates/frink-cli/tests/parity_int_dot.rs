@@ -56,18 +56,17 @@ fn parity_output(int_dot: Option<&str>) -> Option<String> {
     ))
 }
 
-/// On aarch64 `frink run` takes the int-dot matvec (decode) on every
-/// host, so parity must too. x86 keeps the matvec off in `frink run`
-/// (measured to lose there), so the assertion is aarch64's.
-#[cfg(target_arch = "aarch64")]
+/// `frink run` quantizes prefill and decode activations on every host,
+/// so parity must too. x86 used to leave decode on f32 activations
+/// (#721), which is why this is asserted on every architecture.
 #[test]
 fn parity_takes_the_int_dot_tier_frink_run_takes() {
     let Some(out) = parity_output(None) else {
         return;
     };
     assert!(
-        out.contains("frink activations prefill") && out.contains("decode int8"),
-        "parity's frink side must quantize decode activations as `frink run` does:\n{out}"
+        out.contains("frink activations prefill int8, decode int8"),
+        "parity's frink side must quantize activations as `frink run` does:\n{out}"
     );
 }
 

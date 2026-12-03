@@ -478,9 +478,9 @@ fn each_seam_is_visible_in_the_logits() {
 /// decode in `decode_step_graphs`; the Q8_0 pair, whose halves are cut
 /// by byte range out of the mapping, to the split file bit for bit
 /// (against libllama it is the oracle's `frink parity` row, MATCH
-/// with Q8 activations on arm64: the library's tests run the f32
-/// dequant dot, which this recurrent toy amplifies past `GRAPH_TOL`
-/// from libllama's Q8 activations, as the x86 decode does, #721).
+/// with Q8 activations on every host since #721: the library's tests
+/// run the f32 dequant dot, which this recurrent toy amplifies past
+/// `GRAPH_TOL` from libllama's Q8 activations).
 #[test]
 fn the_fused_projections_are_the_split_model() {
     assert_all_three_paths_match(Q35_FUSED, &Q35_GOLDEN);

@@ -1153,9 +1153,7 @@ pub(crate) fn gate_up_projections(hidden: &[f32], expert: &ExpertWeights) -> (Ve
     }
     // Share one Q8 activation quant across gate+up when INT_DOT is on
     // (OLMoE: avoids 2× quantize_activations_q8 per expert).
-    if frink_core::weight_matrix::cpu_int_dot_for(frink_core::weight_matrix::IntDotShape::Matvec)
-        && hidden.len().is_multiple_of(32)
-    {
+    if frink_core::weight_matrix::cpu_int_dot_enabled() && hidden.len().is_multiple_of(32) {
         let act_q8 = frink_quant::quantize_activations_q8(hidden);
         // gate and up are independent over the same activation, so their
         // parallel regions can overlap instead of running back to back.

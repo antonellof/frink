@@ -28,7 +28,7 @@
 
 mod common;
 
-use frink_core::weight_matrix::{cpu_int_dot_enabled, cpu_int_dot_for, IntDotShape};
+use frink_core::weight_matrix::cpu_int_dot_enabled;
 
 #[test]
 fn streamed_experts_match_resident_with_int_dot_on() {
@@ -41,13 +41,6 @@ fn streamed_experts_match_resident_with_int_dot_on() {
          on the library default and checks nothing the gguf_roundtrip arm \
          does not"
     );
-    if !cpu_int_dot_for(IntDotShape::Matvec) && !cpu_int_dot_for(IntDotShape::BatchGemm) {
-        // No repacked kernel exists on this host for either workload,
-        // so there is no repack path to compare: say so rather than
-        // pass as though one had been checked.
-        eprintln!("no int-dot tier on this host; nothing repacks, skipping");
-        return;
-    }
     common::assert_store_backed_matches_resident(
         concat!(
             env!("CARGO_MANIFEST_DIR"),

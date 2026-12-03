@@ -99,52 +99,37 @@ impl AccelX4 {
 ///
 /// The interleave-8 `×4` GEMMs -- the ones reading a pre-interleaved
 /// activation quad -- exist only for that layout, on either
-/// architecture, which is why the width is part of the question. This
-/// is NOT the same question as "does a SIMD batch GEMM exist at all";
-/// see [`batch_gemm_is_accelerated`].
+/// architecture, which is why the width is part of the question. It is
+/// not the same question as "does a SIMD batch GEMM exist at all": four
+/// of the five kinds also have a width-4 `dotprod` GEMM in
+/// `gemm_*_group` (`gemm_*_neon_sdot`) on every aarch64 host with
+/// `dotprod` and no `i8mm`.
 #[inline]
 pub fn interleaved_gemm_is_accelerated(interleave: usize) -> bool {
     interleave == 8 && AccelX4::detect().is_simd()
 }
 
-/// Whether a SIMD batch GEMM -- of ANY layout -- runs on this host for
-/// `interleave`-packed weights.
+/// Whether a one-activation matvec over `interleave`-packed rows runs the
+/// `×4` GEMM at width one (a [`Q8ActsX4`] / [`Q8KActsX4`] of one
+/// activation) instead of the `gemv_*` kernel.
 ///
-/// [`interleaved_gemm_is_accelerated`] answers a narrower question: it
-/// is about the interleave-8 quad kernels specifically, which is what
-/// the five `q*_gemm_uses_acts_x4` entry points need, because that quad
-/// is the thing they decide whether to prepare.
+/// True on x86 AVX2, for two reasons that agree. ggml's x86 repacked
+/// GEMV and GEMM close every block with the same multiply-add
+/// (`acc = fma(isum, d_w * d_a, acc)`, `arch/x86/repack.cpp`), and a kind
+/// it does not repack runs one `vec_dot` for a batch of one and of many,
+/// so in ggml a decode token's projection has the bits of its row in a
+/// prefill batch (#721). The `×4` AVX2 GEMMs here close blocks that way
+/// too, and four of the five kinds have no AVX2 GEMV at all, so the GEMV
+/// is the scalar loop that measured 4x to 8.8x slower than the f32 dot.
 ///
-/// It is not the right question for "is the batch tier worth taking on
-/// this host", and reading it as though it were is a real drift. Four
-/// of the five kinds -- Q4_K, Q5_K, Q8_0, Q4_0 -- also have a width-4
-/// `dotprod` GEMM in `gemm_*_group` (`gemm_*_neon_sdot`), which runs on
-/// every aarch64 host with `dotprod` and no `i8mm`: every Apple M1, every
-/// A14-and-earlier iPhone, and the Cortex-A55-class cores that are still
-/// most of the Android fleet. On those hosts the interleave-8 predicate
-/// says "no SIMD GEMM" while a SIMD GEMM is what actually runs.
-///
-/// Q6_K is the exception and deliberately so: it has no width-4 GEMM
-/// because the scalar Kx8 GEMM measured SLOWER than the per-row NEON dot
-/// on ARM (see [`q6_kx8_gemm_uses_acts_x4`]). It falls to the per-row
-/// path there, which is the intended behaviour and not a missing kernel.
-/// So this predicate answers "does the tier buy anything here", and the
-/// per-kind entry points still decide what each kind does with it.
+/// False on aarch64: ggml's ARM GEMV closes each Q4_K and Q5_K sub-block
+/// with an f32 multiply-add while its GEMM sums the block in i32 first,
+/// so decode and prefill differ there in ggml as well, and the NEON GEMVs
+/// here follow ggml's GEMV. False on a host with no SIMD `×4` GEMM, whose
+/// portable batch GEMM already runs the GEMV once per activation.
 #[inline]
-pub fn batch_gemm_is_accelerated(interleave: usize) -> bool {
-    if interleaved_gemm_is_accelerated(interleave) {
-        return true;
-    }
-    // The `gemm_*_neon_sdot` arm in `gemm_*_group`, for the four kinds
-    // that have one.
-    #[cfg(target_arch = "aarch64")]
-    let width_4_simd = interleave == 4 && std::arch::is_aarch64_feature_detected!("dotprod");
-    #[cfg(not(target_arch = "aarch64"))]
-    let width_4_simd = {
-        let _ = interleave;
-        false
-    };
-    width_4_simd
+pub fn x4_gemm_serves_matvec(interleave: usize) -> bool {
+    interleave == 8 && AccelX4::detect() == AccelX4::Avx2
 }
 
 /// The qs interleave width a matrix should be packed with on this host:

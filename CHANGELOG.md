@@ -105,6 +105,18 @@ are the ones worth reading twice.
   and Metal body already runs, so the logits are the split file's, bit
   for bit. `qwen35moe` and `qwen3next` create only the pairs upstream,
   and a file of either with the fused tensors is still refused, by name.
+- **x86_64 CPU decode quantizes its activations as ggml does** (#721).
+  The integer tier used to be split by workload on x86: prefill batches
+  quantized activations to each kind's `vec_dot_type` while a decode
+  token multiplied the quantized rows by f32 activations, because the
+  integer GEMV measured slower there. A silent-wrong-answer class: a
+  Q8_0 gated delta net (`qwen35_q8_tiny`, `qwen35_fused_q8_tiny`)
+  read `prefill=MATCH,decode=WRONG` on the x86 oracle and is `match`
+  again. Now `FRINK_CPU_INT_DOT` covers decode and prefill on every
+  host, both binaries turn it on everywhere, and on AVX2 a Q8_0, Q4_0,
+  Q4_K, Q5_K or Q6_K decode matvec runs the prefill GEMM's AVX2 kernel
+  on one activation, so a token's projection has the same bits in
+  decode as in prefill. x86 CPU decode speed has not been re-measured.
 
 ## [0.68.0] - 2026-12-03
 
