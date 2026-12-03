@@ -134,6 +134,16 @@ memory. On a smaller machine start with Qwen3-1.7B
 either file. Both are thinking models: the reasoning is split out of the
 answer, and `-rea off` turns it off.
 
+Inkling-2-Mini (128 experts, 8 active) runs on the CPU for now and
+matches llama.cpp bit for bit there:
+
+```bash
+frink -hf ggml-org/Inkling-2-Mini-GGUF:Q8_0 -ngl 0 \
+  -p "Explain quantization in two sentences" -n 256
+```
+
+It is a 27.8 GB file. The server does not load it yet.
+
 Serve it on `127.0.0.1:8383` and point any OpenAI client at `/v1`.
 Most llama-server flags work as spelled (`-c`, `--api-key`, `--alias`,
 `--jinja`); `frink-server` is the same server as its own binary.

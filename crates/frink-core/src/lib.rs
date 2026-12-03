@@ -45,6 +45,7 @@ pub mod expert_slab;
 pub mod expert_slots;
 pub mod expert_store;
 pub mod gdn;
+pub mod ggml_f32;
 pub mod lightning;
 
 /// The delta rule over a chunk of tokens: one state pass per chunk.

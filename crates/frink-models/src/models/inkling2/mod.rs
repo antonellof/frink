@@ -131,9 +131,8 @@ pub struct Inkling2Layer {
     pub q_clip: Vec<f32>,
     pub sink_proj: WeightMatrix,
     pub rel: WeightMatrix,
-    /// `attn_rel_bias` as a `[extent, n_rel]` matrix, so one apply gives
-    /// every bucket's bias for one head.
-    pub rel_bias: WeightMatrix,
+    /// `attn_rel_bias`, `[extent, n_rel]` row-major: bucket `b`'s row.
+    pub rel_bias_rows: Vec<f32>,
     /// `[n_head, n_rel]`.
     pub rel_clip: Vec<f32>,
     /// Each `[channels, n_conv]`, tap `n_conv - 1` on the newest input.
@@ -270,6 +269,24 @@ impl Engine for Inkling2Engine {
         pos: usize,
         state: &mut Inkling2State,
     ) -> Vec<f32> {
-        graph::forward_token(self, token_id, pos, state)
+        graph::forward_token(self, token_id, pos, 1, state)
+    }
+
+    /// The prompt token by token, each computed as a member of its
+    /// ubatch (`graph::N_UBATCH` tokens, as llama.cpp splits a prompt),
+    /// which is what a batched prompt changes in ggml's arithmetic here:
+    /// the kernel its small F32 products take. Everything else in a
+    /// token's computation is the same in a batch as alone.
+    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Inkling2State) -> Vec<f32> {
+        let mut last = Vec::new();
+        for (c, chunk) in tokens.chunks(graph::N_UBATCH).enumerate() {
+            for (i, &tok) in chunk.iter().enumerate() {
+                let pos = start_pos + c * graph::N_UBATCH + i;
+                last = frink_core::par::decode_step(self.widest_layer_macs(), || {
+                    graph::forward_token(self, tok, pos, chunk.len(), state)
+                });
+            }
+        }
+        last
     }
 }

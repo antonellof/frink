@@ -35,6 +35,20 @@ are the ones worth reading twice.
   decode was off by 1e-8 to 1e-7 KL on the tiny fixtures and
   Qwen3-1.7B Q8_0 read WRONG over a 32-step decode (KL 6.8e-3); it now
   matches libllama at KL 0, with `kqv_out-0` bit for bit.
+- **Inkling 2 is bit for bit against libllama on the CPU** (#693).
+  Inkling-2-Mini Q8_0 read MATCH on the first token but WRONG over a
+  16-step decode (KL 1.1e-2) with an f16 cache. Tensor dumps of
+  libllama at the failing step found four rounding orders frink did not
+  follow, now in `frink_core::ggml_f32`: which kernel a small F32
+  `ggml_mul_mat` takes for its shape (`tinyBLAS` or
+  `ggml_vec_dot_f32`, so the router's differs between a prompt ubatch
+  and a decode token), `ggml_soft_max` through `ggml_v_expf`,
+  `ggml_sum_rows` through `vDSP_sve` on macOS, and clang's compile of
+  ggml's plain C loops: whole groups of four products rounded and added
+  in order, the last `n % 4` fused. That rule also corrects the
+  one-chunk flash attention's dot for heads whose width is not a
+  multiple of 16 (#727 had fused every leftover). Inkling-2-Mini Q8_0
+  now reads KL 0 on the first token and every step of a 16-step decode.
 - **Apertus: `apertus.vocab_size_out` narrows the LM head** (#701).
   llama.cpp `ee467158` creates `output.weight` with that many rows and
   pads the logits back to the vocabulary with `-FLT_MAX`
