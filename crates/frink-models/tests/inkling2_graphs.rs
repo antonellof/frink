@@ -37,7 +37,7 @@
 //! on Apple silicon, and the oracle's `frink parity` row on every host.
 
 mod common;
-use common::{argmax, graph_fixture_path, worst_vs, GRAPH_PROMPT};
+use common::{argmax, graph_fixture_path, tolerance, worst_vs, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_models::{load_inkling2_engine_from_path, Engine, Inkling2Engine, ServedEngine};
 
@@ -87,7 +87,14 @@ fn read_golden(name: &str) -> Golden {
     Golden { tokens, logits }
 }
 
+/// Every engine is built on this process's pinned backend
+/// (`common::backend`, the CPU unless `FRINK_GOLDEN_BACKEND` says
+/// otherwise). The goldens are libllama's CPU answer at 1e-4. Unpinned,
+/// a `--features metal` build probed the GPU, so its decodes could take
+/// a device matvec and the comparison would not see a host-arithmetic
+/// regression (#770).
 fn load(name: &str) -> Inkling2Engine {
+    common::backend();
     let path = graph_fixture_path(name);
     let ServedEngine::Inkling2(engine) =
         load_inkling2_engine_from_path(std::path::Path::new(&path)).expect("fixture loads")
@@ -121,6 +128,8 @@ fn assert_matches_llama(name: &str, tol: f32) {
     let golden = read_golden(name);
     let engine = load(name);
     let rows = greedy(&engine);
+    // After the decode, so the pin's zero-dispatch check covers it.
+    let tol = tolerance(tol);
     let measured = rows
         .iter()
         .zip(&golden.logits)
