@@ -53,11 +53,24 @@ roped at the wrong magnitude on half its layers. Writing the window into
 this fixture would put that refusal in front of the fixture and test
 nothing.
 
+**YaRN variants (#700).** At `ee467158` `src/models/olmo2.cpp:3-17`
+overrides `get_yarn_attn_factor` (llama.cpp issue 33191): with YaRN
+declared and `rope.scaling.attn_factor != 1`, old OLMo 3 converters
+stored the FINAL YaRN magnitude in that key, so the YaRN term is skipped
+and the key alone scales the rotated channels. Both files declare YaRN
+factor 4 over an original context of 16 (the served context is 64) and
+no window:
+
+  --yarn          no `attn_factor` key: the standard magnitude
+                  `1 + 0.1 ln 4`, as on every other architecture.
+  --yarn-legacy   `rope.scaling.attn_factor = 0.8`: the magnitude is 0.8
+                  alone, where the generic rule gives 0.8 (1 + 0.1 ln 4).
+
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_olmo2_fixture.py OUT.gguf
+        python3 scripts/make_olmo2_fixture.py OUT.gguf [--yarn|--yarn-legacy]
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -87,7 +100,9 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
 
 
-def main(out_path: str) -> None:
+def main(out_path: str, variant: str | None = None) -> None:
+    if variant not in (None, "--yarn", "--yarn-legacy"):
+        raise SystemExit(f"unknown variant {variant!r}")
     rng = np.random.default_rng(0x0102A2)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -110,6 +125,12 @@ def main(out_path: str) -> None:
     w.add_rope_freq_base(ROPE_BASE)
     w.add_rope_dimension_count(HEAD_DIM)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    if variant is not None:
+        w.add_rope_scaling_type(gguf.RopeScalingType.YARN)
+        w.add_rope_scaling_factor(4.0)
+        w.add_rope_scaling_orig_ctx_len(16)
+    if variant == "--yarn-legacy":
+        w.add_rope_scaling_attn_factors(0.8)
 
     # Minimal SPM-flavoured vocab: llama.cpp needs tokens/scores/types to
     # build a vocab at all, but the fixture is always driven by explicit
@@ -177,4 +198,7 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "olmo2-fixture.gguf")
+    main(
+        sys.argv[1] if len(sys.argv) > 1 else "olmo2-fixture.gguf",
+        sys.argv[2] if len(sys.argv) > 2 else None,
+    )

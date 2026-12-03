@@ -88,33 +88,43 @@ impl<'de> Deserialize<'de> for BudgetTokens {
     }
 }
 
+/// llama.cpp's `reasoning_budget_message`: text forced before the
+/// closer when the budget runs out (`server-schema.cpp:386-398`). `None`
+/// and the empty string both force the closer alone, as there.
+pub(crate) type BudgetMessage = Option<Arc<str>>;
+
 /// The budget as it rides on a generation, in the three states the
-/// module doc describes.
+/// module doc describes. The message rides with it in both live states,
+/// so the cache key reads one value whichever state it meets.
 #[derive(Debug, Clone)]
 pub enum ReasoningBudget {
     Unrestricted,
-    /// The caller's `N`, not yet tokenized against a checkpoint.
-    Requested(u32),
-    /// Resolved: the machine is built from this on the first draw.
-    Armed(Arc<ReasoningBudgetPlan>),
+    /// The caller's `N` and message, not yet tokenized against a
+    /// checkpoint.
+    Requested(u32, BudgetMessage),
+    /// Resolved: the machine is built from this on the first draw. The
+    /// message is in the plan's `forced`; it is kept here for the key.
+    Armed(Arc<ReasoningBudgetPlan>, BudgetMessage),
 }
 
 impl ReasoningBudget {
-    pub(crate) fn from_tokens(tokens: BudgetTokens) -> Self {
+    pub(crate) fn from_tokens(tokens: BudgetTokens, message: Option<&str>) -> Self {
         match tokens {
             BudgetTokens::Unrestricted => ReasoningBudget::Unrestricted,
-            BudgetTokens::Tokens(n) => ReasoningBudget::Requested(n),
+            BudgetTokens::Tokens(n) => {
+                ReasoningBudget::Requested(n, message.filter(|m| !m.is_empty()).map(Arc::from))
+            }
         }
     }
 
-    /// The number the caller asked for, for the response cache key:
-    /// the plan is derived from it and the (already keyed) model and
-    /// prompt, so this is the whole of what can differ.
-    pub(crate) fn key(&self) -> Option<u32> {
+    /// The number and message the caller asked for, for the response
+    /// cache key: the plan is derived from them and the (already keyed)
+    /// model and prompt, so this is the whole of what can differ.
+    pub(crate) fn key(&self) -> Option<(u32, BudgetMessage)> {
         match self {
             ReasoningBudget::Unrestricted => None,
-            ReasoningBudget::Requested(n) => Some(*n),
-            ReasoningBudget::Armed(plan) => Some(plan.budget),
+            ReasoningBudget::Requested(n, message) => Some((*n, message.clone())),
+            ReasoningBudget::Armed(plan, message) => Some((plan.budget, message.clone())),
         }
     }
 
@@ -174,18 +184,18 @@ impl ReasoningBudget {
         encode: impl Fn(&str) -> Vec<usize>,
         gates_constraint: bool,
     ) -> Result<Self, String> {
-        let budget = match self {
-            ReasoningBudget::Requested(budget) => {
+        let (budget, message) = match self {
+            ReasoningBudget::Requested(budget, message) => {
                 if let Some(why) = Self::unsupported_for(format) {
                     return Err(why);
                 }
-                *budget
+                (*budget, message.clone())
             }
             ReasoningBudget::Unrestricted
                 if gates_constraint
                     && format.is_some_and(|f| f.continuation_markers().is_some()) =>
             {
-                UNRESTRICTED_TRACKER
+                (UNRESTRICTED_TRACKER, None)
             }
             _ => return Ok(self.clone()),
         };
@@ -201,18 +211,25 @@ impl ReasoningBudget {
         };
         let closer = encode(end);
         let mut end_seqs = vec![closer.clone()];
+        // The message goes in front of the closer, tokenized the same
+        // way (`server-schema.cpp:392-396`).
+        let mut forced = message.as_deref().map(&encode).unwrap_or_default();
+        forced.extend_from_slice(&closer);
         if let Some(tool) = format.tool_marker() {
             // A tool call can open before the block closes
             // (`common/chat.cpp:1135,2142`): it ends the thought too.
             end_seqs.push(encode(tool));
         }
-        Ok(ReasoningBudget::Armed(Arc::new(ReasoningBudgetPlan {
-            start_seqs: vec![encode(start)],
-            end_seqs,
-            forced: closer,
-            budget,
-            prefill: prompt_prefill(format, generation_prompt, start, &encode),
-        })))
+        Ok(ReasoningBudget::Armed(
+            Arc::new(ReasoningBudgetPlan {
+                start_seqs: vec![encode(start)],
+                end_seqs,
+                forced,
+                budget,
+                prefill: prompt_prefill(format, generation_prompt, start, &encode),
+            }),
+            message,
+        ))
     }
 }
 
@@ -320,7 +337,7 @@ mod tests {
     /// tail as prefill.
     #[test]
     fn a_marker_family_resolves_to_its_tokenized_opener_and_closer() {
-        let budget = ReasoningBudget::Requested(40);
+        let budget = ReasoningBudget::Requested(40, None);
         let armed = budget
             .armed(
                 Some(ReasoningFormat::Think),
@@ -329,7 +346,7 @@ mod tests {
                 false,
             )
             .expect("resolves");
-        let ReasoningBudget::Armed(plan) = armed else {
+        let ReasoningBudget::Armed(plan, _) = armed else {
             panic!("expected a plan");
         };
         assert_eq!(plan.start_seqs, vec![vec![1000]]);
@@ -338,13 +355,45 @@ mod tests {
         assert_eq!(plan.budget, 40);
         assert_eq!(plan.prefill, vec![1000, b'\n' as usize], "opener + newline");
 
-        let closed = ReasoningBudget::Requested(40)
+        let closed = ReasoningBudget::Requested(40, None)
             .armed(Some(ReasoningFormat::Think), "<|Assistant|>", encode, false)
             .expect("resolves");
-        let ReasoningBudget::Armed(plan) = closed else {
+        let ReasoningBudget::Armed(plan, _) = closed else {
             panic!("expected a plan");
         };
         assert!(plan.prefill.is_empty(), "the prompt did not open the block");
+    }
+
+    /// `reasoning_budget_message` is tokenized and forced in front of
+    /// the closer (`server-schema.cpp:392-396`), and is part of the
+    /// key; an empty one forces the closer alone, as there.
+    #[test]
+    fn a_budget_message_is_forced_before_the_closer() {
+        let budget = ReasoningBudget::from_tokens(BudgetTokens::Tokens(4), Some("ok"));
+        assert_eq!(budget.key(), Some((4, Some(Arc::from("ok")))));
+        let armed = budget
+            .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
+            .expect("resolves");
+        assert_eq!(armed.key(), Some((4, Some(Arc::from("ok")))));
+        let ReasoningBudget::Armed(plan, _) = armed else {
+            panic!("expected a plan");
+        };
+        assert_eq!(plan.forced, vec![b'o' as usize, b'k' as usize, 1001]);
+        assert_eq!(plan.end_seqs, vec![vec![1001]], "the message ends nothing");
+
+        let empty = ReasoningBudget::from_tokens(BudgetTokens::Tokens(4), Some(""));
+        assert_eq!(empty.key(), Some((4, None)));
+        let ReasoningBudget::Armed(plan, _) = empty
+            .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
+            .expect("resolves")
+        else {
+            panic!("expected a plan");
+        };
+        assert_eq!(plan.forced, vec![1001]);
+        assert!(matches!(
+            ReasoningBudget::from_tokens(BudgetTokens::Unrestricted, Some("ok")),
+            ReasoningBudget::Unrestricted
+        ));
     }
 
     /// #679, reproduced live on Qwen3-1.7B: a user asking about the
@@ -384,10 +433,10 @@ mod tests {
             .expect("renders");
         assert!(rendered.text().contains("<think>"));
         let seam = crate::prompt_input::Prompt::from(&rendered).generation_prompt();
-        let armed = ReasoningBudget::Requested(10)
+        let armed = ReasoningBudget::Requested(10, None)
             .armed(Some(ReasoningFormat::Think), seam, encode, false)
             .expect("resolves");
-        let ReasoningBudget::Armed(plan) = armed else {
+        let ReasoningBudget::Armed(plan, _) = armed else {
             panic!("expected a plan");
         };
         assert!(plan.prefill.is_empty(), "{:?}", plan.prefill);
@@ -397,10 +446,10 @@ mod tests {
     /// it as a second end sequence (`common/chat.cpp:2142`).
     #[test]
     fn a_tool_marker_is_a_second_end_sequence() {
-        let armed = ReasoningBudget::Requested(5)
+        let armed = ReasoningBudget::Requested(5, None)
             .armed(Some(ReasoningFormat::DeepSeekV32), "<think>", encode, false)
             .expect("resolves");
-        let ReasoningBudget::Armed(plan) = armed else {
+        let ReasoningBudget::Armed(plan, _) = armed else {
             panic!("expected a plan");
         };
         assert_eq!(plan.end_seqs, vec![vec![1001], vec![1002]]);
@@ -413,7 +462,7 @@ mod tests {
     /// the route asks.
     #[test]
     fn no_format_is_vacuous_and_a_channel_grammar_is_refused() {
-        let plain = ReasoningBudget::Requested(5)
+        let plain = ReasoningBudget::Requested(5, None)
             .armed(None, "hello", encode, false)
             .expect("vacuous");
         assert!(matches!(plain, ReasoningBudget::Unrestricted));
@@ -422,7 +471,7 @@ mod tests {
         for channel in [ReasoningFormat::GptOss, ReasoningFormat::MuseGlimmer] {
             let why = ReasoningBudget::unsupported_for(Some(channel)).expect("refused");
             assert!(why.contains(channel.as_str()), "{why}");
-            let err = ReasoningBudget::Requested(5)
+            let err = ReasoningBudget::Requested(5, None)
                 .armed(Some(channel), "x", encode, false)
                 .expect_err("the seam refuses what the route refuses");
             assert_eq!(err, why);
@@ -441,13 +490,13 @@ mod tests {
             .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .unwrap();
         assert!(matches!(none, ReasoningBudget::Unrestricted));
-        let once = ReasoningBudget::Requested(3)
+        let once = ReasoningBudget::Requested(3, None)
             .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .unwrap();
         let twice = once
             .armed(Some(ReasoningFormat::Think), "different", encode, false)
             .unwrap();
-        let (ReasoningBudget::Armed(a), ReasoningBudget::Armed(b)) = (&once, &twice) else {
+        let (ReasoningBudget::Armed(a, _), ReasoningBudget::Armed(b, _)) = (&once, &twice) else {
             panic!("both armed");
         };
         assert_eq!(a, b);
@@ -468,7 +517,7 @@ mod tests {
             .armed(Some(format), prompt, encode, true)
             .expect("resolves")
         {
-            ReasoningBudget::Armed(plan) => plan,
+            ReasoningBudget::Armed(plan, _) => plan,
             other => panic!("expected a tracker, got {other:?}"),
         };
         let open = plan("<|im_start|>assistant\n<think>\n", ReasoningFormat::Think);
@@ -513,13 +562,13 @@ mod tests {
     #[test]
     fn the_key_is_the_requested_number() {
         assert_eq!(ReasoningBudget::Unrestricted.key(), None);
-        assert_eq!(ReasoningBudget::Requested(7).key(), Some(7));
-        let armed = ReasoningBudget::Requested(7)
+        assert_eq!(ReasoningBudget::Requested(7, None).key(), Some((7, None)));
+        let armed = ReasoningBudget::Requested(7, None)
             .armed(Some(ReasoningFormat::Think), "<think>", encode, false)
             .unwrap();
-        assert_eq!(armed.key(), Some(7));
+        assert_eq!(armed.key(), Some((7, None)));
         assert!(!ReasoningBudget::Unrestricted.needs_vocab_logits());
         assert!(armed.needs_vocab_logits());
-        assert!(ReasoningBudget::Requested(0).needs_vocab_logits());
+        assert!(ReasoningBudget::Requested(0, None).needs_vocab_logits());
     }
 }

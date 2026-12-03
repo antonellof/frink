@@ -125,10 +125,10 @@ scales by name except `talkie`'s (`crate::weight_scales`).
 
 | builder change | reaches | frink |
 |---|---|---|
-| the four YaRN keys read for every architecture (`llama-model.cpp:1737-1740`), the per-graph reads gone | every YaRN file | **#699**: `loader::YARN_BETA_READERS` is the old census, marked stale in its doc |
-| `get_yarn_attn_factor` is a virtual (`llama-model.cpp:2968`); `olmo2.cpp:3-17` overrides it for legacy OLMo 3 files | `olmo2` | **#700** |
-| new generic key `{arch}.vocab_size_out` (`llama-model.cpp:1609`) | `apertus` (`apertus.cpp:22-31,168-173`) | **Fixed (#701)**: `required_tensors::vocab_pad` reads it for `apertus` alone and `decoder::lm_head::Logits` pads with `-FLT_MAX`; wider than the vocabulary is refused by name (`apertus_vocab_out_tiny`, `apertus_vocab_out_wide_tiny`) |
-| optional `output.bias` on `gpt2` (`gpt2.cpp:25,144-145`) | `gpt2` | **Fixed (#702)**: `models/gpt2.rs` declares it optional (`gpt2_outbias_tiny`) |
+| the four YaRN keys read for every architecture (`llama-model.cpp:1737-1740`), the per-graph reads gone | every YaRN file | fixed (#699): `loader::rope_scaling` reads the four keys for every architecture; `YARN_BETA_READERS` is gone |
+| `get_yarn_attn_factor` is a virtual (`llama-model.cpp:2968`); `olmo2.cpp:3-17` overrides it for legacy OLMo 3 files | `olmo2` | fixed (#700): `yarn_magnitude::LEGACY_FINAL_MAGNITUDE` |
+| new generic key `{arch}.vocab_size_out` (`llama-model.cpp:1609`) | `apertus` (`apertus.cpp:22-31,168-173`) | fixed (#701): `required_tensors::vocab_pad` reads it for `apertus` alone and `decoder::lm_head::Logits` pads with `-FLT_MAX`; wider than the vocabulary is refused by name (`apertus_vocab_out_tiny`, `apertus_vocab_out_wide_tiny`) |
+| optional `output.bias` on `gpt2` (`gpt2.cpp:25,144-145`) | `gpt2` | fixed (#702): `models/gpt2.rs` declares it optional (`gpt2_outbias_tiny`) |
 | optional fused `attn_qkv_gate` / `ssm_beta_alpha`, written by default by `conversion/qwen.py:761-764` | `qwen35`, `qwen35moe` | **#705** (new exports are refused, never misread) |
 | weight scales generic (`llama-model.cpp:2521-2563`), applied before the bias in `build_ffn` | any file carrying scales | none: refused by name |
 | non-flash attention `kq` and three `ffn_down` accumulators moved to a BF16 precision policy | precision only | none; the five encoder goldens moved by 1.0e-3 to 1.5e-3 (section 4), inside their 5e-3 line |
@@ -187,8 +187,8 @@ gone.
 
 | divergence | served? | action |
 |---|---|---|
-| YaRN keys for every architecture | yes | #699 |
-| `olmo2` legacy YaRN magnitude | yes | #700 |
+| YaRN keys for every architecture | yes | fixed (#699) |
+| `olmo2` legacy YaRN magnitude | yes | fixed (#700) |
 | `apertus` `vocab_size_out` | yes | fixed (#701) |
 | `gpt2` `output.bias` | yes (over-refusal) | fixed (#702) |
 | letter classes in the regex split | `cohere2moe` | fixed (#703) |
@@ -217,7 +217,7 @@ gone.
 | `rope_layers::ROPE_PATTERN_READERS` | `LLM_KV_ATTENTION_ROPE_PATTERN` | 2 -> 6 | gained: `dflash` (enum-only) |
 | `rope_layers` gate | `if (is_swa(il))\|use_rope\|has_rope(il)\|rope_pattern` | 14 -> 27 | `baichuan`, `cohere2`, `cohere2moe`, `exaone-moe`, `kolibri1`, `maple`: the same rule, respelled (2.1) |
 | `swa_layers` | `LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN` | 15 -> 19 | none |
-| `YARN_BETA_READERS` | `YARN_BETA_FAST` per graph | 4 -> 1 | lost: `laguna`, `mistral3`, `k2-horizon`: read generically now (#699) |
+| `YARN_BETA_READERS` (removed, #699) | `YARN_BETA_FAST` per graph | 4 -> 1 | lost: `laguna`, `mistral3`, `k2-horizon`: read generically now, and frink reads them generically too |
 | `yarn_magnitude` | `rope_yarn_log_mul\|YARN_LOG_MUL` | 4 -> 7 | none |
 | `attn_temperature` | `attn_temp\|temperature_scale\|build_inp_attn_scale` | 5 -> 6 | none |
 | `attn_gate` | `LLM_TENSOR_ATTN_GATE` | 19 -> 28 | none |
@@ -284,10 +284,9 @@ portable at `ee467158`:
 
 1. **Inkling 2** (#693 steps 2 to 4): the `inkling2` pre-tokenizer arm
    and output parser, then the two graphs, one file each.
-2. **#699** (YaRN keys): the one divergence that reaches common served
-   files without a refusal in front of it.
+2. ~~**#699** (YaRN keys)~~: fixed.
 3. **#705** (Qwen3.5 fused tensors): new Qwen3.5 exports are refused
    until it lands.
-4. **#700** (one architecture), **#698** (one template). #701 and
-   #702 are fixed.
+4. ~~**#700**~~ (fixed), ~~**#701**~~ (fixed),
+   **#698** (one template), ~~**#702**~~ (fixed).
 5. **`minicpm5_moe`**, the one ONE MATCH ARM row.

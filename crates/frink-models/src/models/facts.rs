@@ -169,9 +169,6 @@ pub struct ScalingFacts {
     /// `clamp_kqv`: `None` where the graph reads no clamp, else whether
     /// the key is REQUIRED.
     pub clamp_kqv: Option<bool>,
-    /// `rope_scaling::YARN_BETA_READERS`: the YaRN `beta_fast` /
-    /// `beta_slow` keys are read (dead metadata everywhere else).
-    pub reads_yarn_beta: bool,
     /// `attn_temperature`: a LITERAL attention temperature, read from no
     /// key (`llama4`).
     pub attn_temperature_literal: Option<crate::attn_temperature::AttnTemperature>,
@@ -429,7 +426,6 @@ impl ArchFacts {
             logit_softcap: false,
             embeddings_scaled_by_sqrt_n_embd: false,
             clamp_kqv: None,
-            reads_yarn_beta: false,
             attn_temperature_literal: None,
             reads_attn_value_scale: false,
             rope_ntk_alpha: false,
@@ -563,7 +559,6 @@ impl ArchFacts {
                     crate::capability::embeddings_scaled_by_sqrt_n_embd(arch, p.family)
                 }),
                 clamp_kqv: crate::clamp_kqv::clamp_row_from_table(arch),
-                reads_yarn_beta: crate::loader::rope_scaling::YARN_BETA_READERS.contains(&arch),
                 // No table: `llama4` was the only row.
                 attn_temperature_literal: None,
                 // No table: `mimo2` was the only row.

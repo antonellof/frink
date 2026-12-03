@@ -197,3 +197,9 @@ fixtures/decode_steps/kolibri1.txt decode REF_DECODE_STEPS=32 $F/kolibri1_tiny.g
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_swa_draft_tiny.gguf 4 4 @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_GOLDEN logits $F/qwen3_yarn_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_BETAS_GOLDEN logits $F/qwen3_yarn_betas_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_EXT_GOLDEN logits $F/qwen3_yarn_ext_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:QWEN3_YARN_EXT0_GOLDEN logits $F/qwen3_yarn_ext0_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:OLMO2_YARN_GOLDEN logits $F/olmo2_yarn_tiny.gguf @GRAPH
+yarn_keys_graphs.rs:OLMO2_YARN_LEGACY_GOLDEN logits $F/olmo2_yarn_legacy_tiny.gguf @GRAPH
