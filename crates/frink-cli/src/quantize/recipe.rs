@@ -176,7 +176,7 @@ impl Role {
 
 /// The layer condition a promotion is gated on.
 ///
-/// These four are every condition the five mixes frink can write
+/// These four are every condition the targets frink can write
 /// actually use. A fifth would be a new variant and a new match arm,
 /// which is the point: a condition spelled inline in one row's closure
 /// would be a condition nothing else could see.
@@ -232,7 +232,7 @@ struct Promotion {
     to: GgmlType,
 }
 
-/// `llama_tensor_get_type`'s else-if chain for the five mixes frink
+/// `llama_tensor_get_type`'s else-if chain for the targets frink
 /// can write, in upstream's order. First matching row wins.
 ///
 /// A row per arm, and the row's `to` is the type that arm assigns. An
@@ -274,6 +274,13 @@ const PROMOTIONS: &[Promotion] = &[
     Promotion {
         role: Role::Output,
         ftype: Target::Q5_K_M,
+        not_falcon: true,
+        when: When::Always,
+        to: GgmlType::Q6K,
+    },
+    Promotion {
+        role: Role::Output,
+        ftype: Target::Q4_0,
         not_falcon: true,
         when: When::Always,
         to: GgmlType::Q6K,
@@ -333,12 +340,19 @@ const PROMOTIONS: &[Promotion] = &[
     // `attn_qkv`'s own arm (`ee467158:src/llama-quant.cpp:734`, a flat
     // Q5_K / Q6_K) has no rows: at the pin `category_is_attn_v` sends
     // every qkv tensor down the `attn_v` arm above first, so that arm
-    // is unreachable for the five mixes (#714).
+    // is unreachable for these targets (#714).
 ];
 
 /// The Falcon-only `ffn_down` arm for Q4_K_M, which needs `i < n/16`
 /// and is the only place that fraction appears.
 const FALCON_Q4KM_FFN_DOWN_SIXTEENTH: GgmlType = GgmlType::Q6K;
+
+/// The last `ffn_down` arm (`ee467158:src/llama-quant.cpp:710`): Q4_0
+/// WITH an importance matrix sends the first eighth of the layers to
+/// Q4_1. Code rather than a row, because it is the one arm that reads
+/// `has_imatrix`. frink has no Q4_1 encoder, so the planner refuses a
+/// file where it fires.
+pub(crate) const Q4_0_IMATRIX_FFN_DOWN_FIRST_EIGHTH: GgmlType = GgmlType::Q4_1;
 
 /// A checkpoint's mix, walked once in tensor order.
 ///
@@ -353,6 +367,8 @@ pub struct Recipe {
     /// chosen (`llama-quant.cpp:709`).
     n_attention_wv: usize,
     has_output: bool,
+    /// `qs.has_imatrix`: whether `--imatrix` was given.
+    has_imatrix: bool,
     i_attention_wv: usize,
     i_ffn_down: usize,
     i_ffn_gate: usize,
@@ -376,11 +392,19 @@ impl Recipe {
             shape,
             n_attention_wv,
             has_output,
+            has_imatrix: false,
             i_attention_wv: 0,
             i_ffn_down: 0,
             i_ffn_gate: 0,
             i_ffn_up: 0,
         }
+    }
+
+    /// The same mix with `qs.has_imatrix` set, as `--imatrix` sets it.
+    /// Only one arm frink's targets reach reads it (Q4_0's `ffn_down`).
+    pub fn with_imatrix(mut self, has_imatrix: bool) -> Recipe {
+        self.has_imatrix = has_imatrix;
+        self
     }
 
     /// The type llama.cpp would give this tensor, and the counter
@@ -461,6 +485,11 @@ impl Recipe {
                     } else {
                         default
                     }
+                } else if self.target == Target::Q4_0
+                    && self.has_imatrix
+                    && When::FirstEighth.holds(i, n)
+                {
+                    Q4_0_IMATRIX_FFN_DOWN_FIRST_EIGHTH
                 } else {
                     self.chain(role, i, n, default)
                 };
@@ -557,10 +586,12 @@ impl Recipe {
     /// `eligible` decides which tensors llama.cpp would call
     /// `llama_tensor_get_type` for; it is `policy::allows_quantization`
     /// in production and is passed in so this module does not have to
-    /// depend on the keep-list to be tested.
+    /// depend on the keep-list to be tested. `has_imatrix` is
+    /// `qs.has_imatrix`, whether `--imatrix` was given.
     pub fn resolve_all<F>(
         target: Target,
         shape: ModelShape,
+        has_imatrix: bool,
         tensors: &[(String, Vec<u64>, GgmlType)],
         eligible: F,
     ) -> Result<BTreeMap<String, GgmlType>>
@@ -568,7 +599,7 @@ impl Recipe {
         F: Fn(&str, &[u64]) -> bool,
     {
         let names: Vec<String> = tensors.iter().map(|(n, _, _)| n.clone()).collect();
-        let mut recipe = Recipe::new(target, shape, &names);
+        let mut recipe = Recipe::new(target, shape, &names).with_imatrix(has_imatrix);
 
         let mut order: Vec<usize> = (0..tensors.len()).collect();
         order.sort_by(|&a, &b| llama_cpp_weight_order(&tensors[a].0, &tensors[b].0));

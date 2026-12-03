@@ -291,8 +291,9 @@ const MIXES: [Target; 3] = [Target::Q4_K_M, Target::Q5_K_M, Target::Q6_K];
 /// rows are handed over reversed, so `resolve_all` must sort them back
 /// into llama.cpp's order itself. `source` is the tensors' type in the
 /// file `llama-quantize` read. A row whose type is a shared-KV layer's
-/// Q4_0 is the planner's override, not the mix's, so it is counted and
-/// left to the caller. Returns how many tensors each mix quantized.
+/// Q4_0 under another target is the planner's override, not the mix's,
+/// so it is counted and left to `recipe_golden_arch`'s plan test.
+/// Returns how many tensors each mix quantized.
 pub(super) fn assert_frink_chooses_what_llama_quantize_chose<const N: usize>(
     table: &'static str,
     mixes: [Target; N],
@@ -308,7 +309,7 @@ pub(super) fn assert_frink_chooses_what_llama_quantize_chose<const N: usize>(
         .collect();
     let mut per_mix = None;
     for (col, mix) in mixes.iter().enumerate() {
-        let got = Recipe::resolve_all(*mix, shape, &scrambled, |name, shape| {
+        let got = Recipe::resolve_all(*mix, shape, false, &scrambled, |name, shape| {
             allows_quantization(arch, name, shape).is_none()
         })
         .expect("llama-quantize quantized this file");
@@ -318,7 +319,7 @@ pub(super) fn assert_frink_chooses_what_llama_quantize_chose<const N: usize>(
             match (&r.chosen, allowed) {
                 (Some(want), None) => {
                     quantized += 1;
-                    if want[col] == GgmlType::Q4_0 {
+                    if want[col] == GgmlType::Q4_0 && *mix != Target::Q4_0 {
                         continue;
                     }
                     let have = got[r.name];

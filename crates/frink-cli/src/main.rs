@@ -141,14 +141,16 @@ enum Commands {
     /// the same type per tensor, the same bytes up to the build
     /// dependence of ggml's K-quant fits (docs/CLI.md).
     ///
-    /// frink READS every quant kind it runs and WRITES `Q8_0`, `Q4_K_S`,
-    /// `Q4_K_M`, `Q5_K_S`, `Q5_K_M` and `Q6_K` -- the full llama.cpp
-    /// mix for each, or `--pure` for the target's block format
-    /// everywhere -- with or without `--imatrix`. Every other target
-    /// (Q2_K/Q3_K, the IQ tiers, MXFP4, the legacy Q4_0 family) is
-    /// refused BY NAME: each needs its own transcription of an
-    /// iterative fit, and an approximation of one produces a file that
-    /// loads and generates measurably worse text. Use `llama-quantize`
+    /// frink READS every quant kind it runs and WRITES `Q8_0`, `Q4_0`,
+    /// `Q4_K_S`, `Q4_K_M`, `Q5_K_S`, `Q5_K_M` and `Q6_K` -- the full
+    /// llama.cpp mix for each, or `--pure` for the target's block format
+    /// everywhere -- with or without `--imatrix`. A shared-KV layer's
+    /// unused `attn_k` / `attn_v` (Gemma 3n, Gemma 4) are Q4_0 under
+    /// every target, as `llama-quantize` writes them. Every other target
+    /// (Q2_K/Q3_K, the IQ tiers, MXFP4, Q4_1/Q5_0/Q5_1) is refused BY
+    /// NAME: each needs its own transcription of ggml's encoder, checked
+    /// byte for byte, and an approximation of one produces a file that
+    /// loads and is not the file its name promises. Use `llama-quantize`
     /// for those; frink reads what it writes.
     Quantize(quantize::QuantizeArgs),
     /// Compute an importance matrix from a calibration text:

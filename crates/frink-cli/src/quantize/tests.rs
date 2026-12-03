@@ -487,13 +487,10 @@ fn the_default_output_name_carries_the_target_and_sits_beside_the_input() {
     );
 }
 
-/// A two-layer llama whose second layer shares the first's KV cache.
-fn shared_kv_file(shared: u32) -> GgufFile {
-    let dir = std::env::temp_dir().join(format!(
-        "frink-quantize-shared-kv-{}-{shared}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+/// A two-layer llama whose second layer shares the first's KV cache,
+/// with an F32 `attn_k` of `n_cols` columns in each layer of `names`.
+fn shared_kv_file(tag: &str, shared: u32, n_cols: usize, names: &[&str]) -> (PathBuf, Vec<f32>) {
+    let dir = tmp_dir(&format!("shared-kv-{tag}-{shared}-{n_cols}"));
     let path = dir.join("src.gguf");
     let mut metadata = BTreeMap::new();
     metadata.insert(
@@ -505,14 +502,16 @@ fn shared_kv_file(shared: u32) -> GgufFile {
         "llama.attention.shared_kv_layers".to_string(),
         GgufValue::U32(shared),
     );
-    let bytes = vec![0u8; 256 * 2 * 2];
-    let names = ["blk.0.attn_k.weight", "blk.1.attn_k.weight"];
+    let values: Vec<f32> = (0..n_cols * 2)
+        .map(|i| ((i as f32) * 0.071).cos() * 0.3)
+        .collect();
+    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
     let plan_entries = names
         .iter()
         .map(|n| TensorPlan {
             name: (*n).into(),
-            shape: vec![256, 2],
-            dtype: GgmlType::F16,
+            shape: vec![n_cols as u64, 2],
+            dtype: GgmlType::F32,
             byte_len: bytes.len(),
         })
         .collect();
@@ -522,28 +521,155 @@ fn shared_kv_file(shared: u32) -> GgufFile {
         wr.write_tensor(n, &bytes).unwrap();
     }
     wr.finish().unwrap().into_inner().unwrap();
-    GgufFile::open(&path).unwrap()
+    (path, values)
 }
 
+const BOTH_LAYERS: [&str; 2] = ["blk.0.attn_k.weight", "blk.1.attn_k.weight"];
+
 /// llama-quantize writes an unused `attn_k` / `attn_v` as Q4_0 under
-/// every mix and under `--pure` (`goldens/shared_kv.golden`); frink has
-/// no Q4_0 encoder, so it refuses by name before writing anything. The
-/// layer that keeps its own KV cache is planned as usual.
+/// every target and under `--pure` (`goldens/shared_kv.golden`), and so
+/// does frink now (#768). The layer that keeps its own KV cache gets
+/// the target's type as usual.
 #[test]
-fn an_unused_kv_tensor_of_a_shared_kv_layer_is_refused_by_name() {
-    let file = shared_kv_file(1);
+fn an_unused_kv_tensor_of_a_shared_kv_layer_is_planned_as_q4_0_under_every_target() {
+    let (path, _) = shared_kv_file("plan", 1, 256, &BOTH_LAYERS);
+    let file = GgufFile::open(&path).unwrap();
+    let ty = |planned: &[Planned], name: &str| {
+        planned.iter().find(|p| p.name == name).unwrap().out_dtype
+    };
     for pure in [false, true] {
-        for target in [Target::Q4_K_M, Target::Q8_0] {
-            let err = match plan(&file, target, pure) {
-                Ok(_) => panic!("{target:?} pure={pure}: planned a shared-KV layer"),
-                Err(e) => e.to_string(),
-            };
-            assert!(err.contains("blk.1.attn_k.weight"), "{err}");
-            assert!(err.contains("Q4_0"), "{err}");
-            assert!(err.contains("shared_kv_layers"), "{err}");
+        for target in Target::ALL {
+            let planned = plan(&file, *target, pure, false).unwrap();
+            let unused = planned
+                .iter()
+                .find(|p| p.name == "blk.1.attn_k.weight")
+                .unwrap();
+            assert_eq!(unused.out_dtype, GgmlType::Q4_0, "{target:?} pure={pure}");
+            assert_eq!(unused.out_bytes, 2 * 256 / 32 * 18, "{target:?}");
+            assert_eq!(unused.copy_reason, None, "{target:?}");
+            // The layer with its own KV cache takes the target's type
+            // (no arm of these two-layer mixes promotes an `attn_k`).
+            assert_eq!(
+                ty(&planned, "blk.0.attn_k.weight"),
+                target.ggml_type(),
+                "{target:?} pure={pure}: the layer with its own KV cache"
+            );
         }
     }
-    // Without the key, the same file plans.
-    let plain = shared_kv_file(0);
-    assert!(plan(&plain, Target::Q8_0, false).is_ok());
+    // Without the key, nothing is Q4_0 under a K-quant target.
+    let (plain, _) = shared_kv_file("plan", 0, 256, &BOTH_LAYERS);
+    let planned = plan(
+        &GgufFile::open(&plain).unwrap(),
+        Target::Q4_K_M,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(ty(&planned, "blk.1.attn_k.weight"), GgmlType::Q4K);
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    std::fs::remove_dir_all(plain.parent().unwrap()).ok();
+}
+
+/// Through `run`: the unused tensor's bytes are the Q4_0 encoder's for
+/// the rows the source stored, next to a Q4_K tensor in the same file.
+#[test]
+fn a_shared_kv_checkpoint_quantizes_and_its_unused_kv_bytes_are_q4_0s() {
+    let (src, values) = shared_kv_file("run", 1, 256, &BOTH_LAYERS);
+    let dst = src.with_file_name("dst.gguf");
+    run(args(&src, &dst, "q4_k_m")).unwrap();
+    let out = GgufFile::open(&dst).unwrap();
+    let dtype = |n: &str| out.tensors.iter().find(|t| t.name == n).unwrap().dtype;
+    assert_eq!(dtype("blk.1.attn_k.weight"), GgmlType::Q4_0);
+    assert_eq!(dtype("blk.0.attn_k.weight"), GgmlType::Q4K);
+    let mut want = Vec::new();
+    for row in values.chunks(256) {
+        frink_quant::encode_row_q4_0(row, None, &mut want).unwrap();
+    }
+    assert_eq!(out.tensor_bytes("blk.1.attn_k.weight").unwrap(), &want[..]);
+    std::fs::remove_dir_all(src.parent().unwrap()).ok();
+}
+
+/// A row that is not a multiple of 32 is F16 upstream (Q4_0 has
+/// nothing smaller to fall back to). frink has no F16 encoder and
+/// says so, naming the reason the tensor is not the target's type.
+#[test]
+fn an_unused_kv_tensor_llama_quantize_writes_as_f16_is_refused_by_name() {
+    // Only the shared layer: the other one's 48 columns would be
+    // refused first, as a row no Q8_0 block tiles.
+    let (path, _) = shared_kv_file("f16", 1, 48, &["blk.1.attn_k.weight"]);
+    let Err(err) = plan(&GgufFile::open(&path).unwrap(), Target::Q8_0, true, false) else {
+        panic!("planned an F16 tensor frink cannot write");
+    };
+    let err = err.to_string();
+    assert!(err.contains("blk.1.attn_k.weight"), "{err}");
+    assert!(err.contains("F16"), "{err}");
+    assert!(err.contains("shared_kv_layers"), "{err}");
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+}
+
+/// `--type q4_0` writes Q4_0 blocks and the mix's Q6_K output head, and
+/// with `--imatrix` the Q4_0 tensors take the weighted fit.
+#[test]
+fn the_q4_0_target_writes_q4_0_blocks_and_a_q6_k_output_head() {
+    let dir = tmp_dir("q4_0");
+    let src = dir.join("src.gguf");
+    let dst = dir.join("dst.gguf");
+    let values = write_f16_source(&src, 256);
+    run(args(&src, &dst, "q4_0")).unwrap();
+    let out = GgufFile::open(&dst).unwrap();
+    let dtype = |n: &str| out.tensors.iter().find(|t| t.name == n).unwrap().dtype;
+    assert_eq!(dtype("blk.0.attn_q.weight"), GgmlType::Q4_0);
+    assert_eq!(dtype("output.weight"), GgmlType::Q6K);
+    assert_eq!(out.metadata_u64("general.file_type"), Some(2));
+    let mut want = Vec::new();
+    for row in values.chunks(256) {
+        let f16_row: Vec<f32> = row
+            .iter()
+            .map(|v| half::f16::from_f32(*v).to_f32())
+            .collect();
+        frink_quant::encode_row_q4_0(&f16_row, None, &mut want).unwrap();
+    }
+    assert_eq!(out.tensor_bytes("blk.0.attn_q.weight").unwrap(), &want[..]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `ee467158:src/llama-quant.cpp:710`: Q4_0 with an imatrix sends the
+/// first eighth of the `ffn_down` layers to Q4_1. frink cannot write
+/// Q4_1, so the plan is refused by name; without an imatrix the same
+/// file plans as Q4_0.
+#[test]
+fn q4_0_with_an_imatrix_refuses_the_q4_1_ffn_down_by_name() {
+    let dir = tmp_dir("q4_1");
+    let path = dir.join("src.gguf");
+    let mut metadata = BTreeMap::new();
+    metadata.insert(
+        "general.architecture".to_string(),
+        GgufValue::String("llama".into()),
+    );
+    metadata.insert("llama.block_count".to_string(), GgufValue::U32(8));
+    let bytes = vec![0u8; 256 * 2 * 2];
+    let plan_entries = vec![TensorPlan {
+        name: "blk.0.ffn_down.weight".into(),
+        shape: vec![256, 2],
+        dtype: GgmlType::F16,
+        byte_len: bytes.len(),
+    }];
+    let f = std::fs::File::create(&path).unwrap();
+    let mut wr = GgufWriter::create(BufWriter::new(f), &metadata, plan_entries).unwrap();
+    wr.write_tensor("blk.0.ffn_down.weight", &bytes).unwrap();
+    wr.finish().unwrap().into_inner().unwrap();
+    let file = GgufFile::open(&path).unwrap();
+
+    let Err(err) = plan(&file, Target::Q4_0, false, true) else {
+        panic!("planned a Q4_1 tensor frink cannot write");
+    };
+    let err = err.to_string();
+    assert!(err.contains("blk.0.ffn_down.weight"), "{err}");
+    assert!(err.contains("Q4_1"), "{err}");
+    let planned = plan(&file, Target::Q4_0, false, false).unwrap();
+    assert_eq!(planned[0].out_dtype, GgmlType::Q4_0);
+    // `--pure` skips the mix, imatrix or not.
+    let planned = plan(&file, Target::Q4_0, true, true).unwrap();
+    assert_eq!(planned[0].out_dtype, GgmlType::Q4_0);
+    std::fs::remove_dir_all(&dir).ok();
 }

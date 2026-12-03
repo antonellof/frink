@@ -15,6 +15,22 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`frink quantize --type q4_0`, and shared-KV checkpoints quantize
+  again** (#768). A Q4_0 encoder byte for byte with ggml's
+  `quantize_row_q4_0_ref` (and `quantize_row_q4_0_impl` with
+  `--imatrix`), and the Q4_0 mix: a Q6_K output head, Q4_0 elsewhere.
+  Gemma 3n and Gemma 4 files, which 0.72.0 refused, are written as
+  `llama-quantize` writes them, the unused `attn_k` / `attn_v` of the
+  sharing layers in Q4_0 under every target, `--pure` included.
+  Evidence: on synthetic shared-KV llama, Gemma 3n and Gemma 4
+  checkpoints, every tensor's type under all seven targets matches the
+  pin's `llama-quantize --dry-run` (`quantize/goldens/`), and every
+  Q4_0 block matches the pin's `llama-quantize` output. `--type q4_0`
+  with an imatrix on 8 or more layers refuses by name: llama.cpp writes
+  the first eighth of `ffn_down` as Q4_1.
+
 ## [0.72.0] - 2026-12-03
 
 ### Added

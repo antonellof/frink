@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Counts the K-quant and Q8_0 blocks that differ between two GGUFs of the
-same source, per type, and reports any tensor whose TYPE differs.
+"""Counts the K-quant, Q8_0 and Q4_0 blocks that differ between two GGUFs of
+the same source, per type, and reports any tensor whose TYPE differs.
 
     PYTHONPATH=$LLAMA/gguf-py python3 tools/oracle/kquant_block_diff.py a.gguf b.gguf
 
@@ -24,7 +24,7 @@ def main():
             print(f"type {t.name}: {t.tensor_type.name} vs {u.tensor_type.name}")
             continue
         kind = t.tensor_type.name
-        if kind not in ("Q4_K", "Q5_K", "Q6_K", "Q8_0"):
+        if kind not in ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q8_0"):
             continue
         size = GGML_QUANT_SIZES[t.tensor_type][1]
         x, y = bytes(t.data.tobytes()), bytes(u.data.tobytes())
