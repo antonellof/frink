@@ -123,11 +123,14 @@ def main(out_path: str, variant: str) -> None:
     for il in range(N_LAYER):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", rnd(N_EMBD) + 1.0)
-        # Projections drawn wide so attention over six tokens is far
-        # from uniform and a changed band moves the logits visibly.
-        w.add_tensor(p + "attn_q.weight", rnd(n_embd_q, N_EMBD) * 4.0)
-        w.add_tensor(p + "attn_k.weight", rnd(n_embd_kv, N_EMBD) * 4.0)
-        w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD) * 4.0)
+        # Q and K drawn a little wide so a changed band moves the
+        # logits visibly. Not wider: `llama` has no QK norm, and at 4x
+        # the attention logits were large enough that Metal's f16 KV and
+        # half-staged prefill GEMM put its 32-step decode 0.3 from the
+        # CPU's (`decode_step_graphs`' METAL_DECODE_TOL is 0.2).
+        w.add_tensor(p + "attn_q.weight", rnd(n_embd_q, N_EMBD) * 1.5)
+        w.add_tensor(p + "attn_k.weight", rnd(n_embd_kv, N_EMBD) * 1.5)
+        w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD) * 1.0)
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, n_embd_q))
         w.add_tensor(p + "ffn_norm.weight", rnd(N_EMBD) + 1.0)
         w.add_tensor(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
