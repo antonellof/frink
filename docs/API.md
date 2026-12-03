@@ -1201,6 +1201,18 @@ grammar and stop machinery as `/v1/completions`.
 - `json_schema` is compiled like `response_format: json_schema`. A
   `grammar` and a `json_schema` together are a 400 (upstream drops the
   schema).
+- The response's `prompt` is what the model saw, not the request's
+  text: the prompt's ids, BOS included, detokenized with every special
+  token written out, as llama-server returns it
+  (`server_tokens::detokenize(ctx, true)`). The vocabulary's own rules
+  apply: an SPM vocabulary drops the space its prefix rule added when no
+  BOS is in front, and a BPE vocabulary whose `tokenizer.ggml.pre` arm
+  keeps `clean_spaces` (llama3, gpt-2 and others) closes ` ,`, ` .`,
+  ` 's` and the like, so `"Hello , world"` comes back as
+  `"<|begin_of_text|>Hello, world"`. One difference remains: a prompt
+  whose text already opens with the BOS is prefilled with one BOS where
+  llama.cpp pushes a second, so its echo has one `<s>` where upstream's
+  has two.
 
 ### What it refuses, by name
 
@@ -1266,7 +1278,8 @@ vocabulary adds one, `[FIM_PRE]` prefix and prompt, `[FIM_SUF]` suffix,
 last `3 * (n_batch / 4)` tokens, the suffix its first
 `n_batch / 4 - (2 + prompt)`, where `n_batch` is `-b` (default 2048),
 and the extra context its last `n_ctx - n_batch + 2`. The response's
-`prompt` is the detokenized assembly.
+`prompt` is the detokenized assembly, rendered as `/completion`'s
+is.
 
 FIM tokens come from `tokenizer.ggml.fim_*_token_id` (and the deprecated
 `prefix_token_id`, `suffix_token_id`, `middle_token_id`), then by text

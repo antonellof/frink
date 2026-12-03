@@ -15,6 +15,19 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/completion` echoes the prompt llama-server echoes** (#731). The
+  response's `prompt` was the request's text verbatim; upstream returns
+  the prompt's ids detokenized with the specials written out. Now
+  frink does too: the route tokenizes once, prefills those ids, and
+  renders them through a port of `llama_detokenize(remove_special =
+  false, unparse_special = true)` with the vocabulary's leading-space
+  and `clean_spaces` rules (`Hello , world` on a Llama 3 vocabulary
+  echoes as `<|begin_of_text|>Hello, world`). `/infill`'s echo goes
+  through the same rendering, so a special written with `▁` or
+  non-Latin-1 characters is no longer mangled there.
+
 ## [0.69.0] - 2026-12-03
 
 ### Added

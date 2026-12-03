@@ -22,33 +22,43 @@ use crate::decode_task::{self, DecodeHandles};
 use crate::generate::GenerationParams;
 use crate::prompt_input::Prompt;
 use crate::{sse, stats, unsupported_feature, ActiveModel, ApiError, AppState};
-use frink_models::tokenizer::SpecialTokens;
 
 /// What the decode prefills, and what the response echoes as `prompt`.
-pub(crate) enum CompletionPrompt {
-    /// `/completion`'s text, tokenized by the decode.
-    Text(String),
-    /// `/infill`'s assembled ids, and the text they detokenize to,
-    /// which is what upstream echoes for a token prompt
-    /// (`server_slot::to_json`, `tokens.detokenize(ctx, true)`).
-    Ids { ids: Vec<usize>, echo: String },
+///
+/// Ids on both routes, so the echo is a statement about exactly what
+/// was prefilled. Upstream's `prompt` is never the request's text: it
+/// is `slot.task->tokens.detokenize(ctx_tgt, true)`
+/// (`server-context.cpp:2425`), the prompt's ids rendered back with the
+/// BOS and every special written out and the vocabulary's own spacing
+/// rules applied ([`crate::Model::render`]). The two differ whenever
+/// tokenization is not a round trip (#731).
+pub(crate) struct CompletionPrompt {
+    ids: Vec<usize>,
+    echo: String,
 }
 
 impl CompletionPrompt {
+    /// `/completion`'s text, tokenized as the decode would tokenize it
+    /// (`tokenize_input_prompts(..., add_special = true, parse_special
+    /// = true)` upstream, [`Prompt::Text`] here).
+    pub(crate) fn text(model: &crate::Model, text: &str) -> Self {
+        Self::ids(model, Prompt::Text(text).tokens(model, model.bos_id()))
+    }
+
+    /// Ids a route already assembled (`/infill`), prefilled as given.
+    pub(crate) fn ids(model: &crate::Model, ids: Vec<usize>) -> Self {
+        let echo = model.render(&ids);
+        CompletionPrompt { ids, echo }
+    }
+
     fn echo(&self) -> &str {
-        match self {
-            CompletionPrompt::Text(text) => text,
-            CompletionPrompt::Ids { echo, .. } => echo,
-        }
+        &self.echo
     }
 }
 
 impl<'a> From<&'a CompletionPrompt> for Prompt<'a> {
     fn from(prompt: &'a CompletionPrompt) -> Self {
-        match prompt {
-            CompletionPrompt::Text(text) => Prompt::Text(text),
-            CompletionPrompt::Ids { ids, .. } => Prompt::Ids(ids),
-        }
+        Prompt::Ids(&prompt.ids)
     }
 }
 
@@ -162,13 +172,7 @@ pub(crate) async fn serve(
                          server does not quietly substitute a smaller one",
                     )
                 })?;
-            let prompt_tokens = match &prompt {
-                CompletionPrompt::Text(text) => {
-                    handles.model().encode(text, SpecialTokens::Parse).len()
-                }
-                CompletionPrompt::Ids { ids, .. } => ids.len(),
-            };
-            limit.saturating_sub(prompt_tokens)
+            limit.saturating_sub(prompt.ids.len())
         }
     };
 
@@ -323,4 +327,106 @@ async fn stream(
         Sse::new(stream),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    use crate::model::ServerTokenizer;
+    use crate::response_cache::ResponseCache;
+    use crate::tests::{
+        post_json_uri, post_sse_raw_uri, test_app_with_state, test_model_with_vocab, test_state,
+    };
+
+    fn fixture(name: &str) -> frink_gguf::GgufFile {
+        let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        frink_gguf::GgufFile::open(path).expect("vocab fixture must open")
+    }
+
+    fn spm() -> crate::Model {
+        let t =
+            frink_models::GgufSpmTokenizer::from_gguf(&fixture("llama-spm-vocab.gguf")).unwrap();
+        test_model_with_vocab(ServerTokenizer::Spm(t), Some(1), 32000)
+    }
+
+    fn bpe() -> crate::Model {
+        let t =
+            frink_models::GgufBpeTokenizer::from_gguf(&fixture("llama-bpe-vocab.gguf")).unwrap();
+        test_model_with_vocab(ServerTokenizer::Bpe(Box::new(t)), Some(128000), 128256)
+    }
+
+    /// `prompt` and `tokens_evaluated` of `/completion` on `model`,
+    /// buffered and from the last frame of a stream.
+    async fn echo(model: crate::Model, prompt: &str) -> [(String, u64); 2] {
+        let state = Arc::new(test_state(
+            model,
+            ResponseCache::new(1000, Duration::from_secs(3600)),
+        ));
+        let app = test_app_with_state(state);
+        let body = json!({"prompt": prompt, "n_predict": 1});
+        let (status, buffered) =
+            post_json_uri(&app, frink_api::routes::COMPLETION, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{buffered}");
+        let mut streamed_body = body;
+        streamed_body["stream"] = json!(true);
+        let raw = post_sse_raw_uri(&app, frink_api::routes::COMPLETION, streamed_body).await;
+        let last: serde_json::Value = raw
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("data: "))
+            .map(|json| serde_json::from_str(json).unwrap())
+            .expect("a final frame");
+        assert_eq!(last["stop"], true, "{raw}");
+        [buffered, last].map(|b| {
+            (
+                b["prompt"].as_str().unwrap().to_string(),
+                b["tokens_evaluated"].as_u64().unwrap(),
+            )
+        })
+    }
+
+    /// `/completion` echoes the prompt's ids detokenized with the
+    /// specials written out, as llama-server at the pin does
+    /// (`server-context.cpp:2425`), not the request's text (#731). The
+    /// expected strings are libllama's (`llama_tokenize(add_special,
+    /// parse_special)` then `llama_detokenize(false, true)`), and the
+    /// buffered answer and the stream's last frame agree. The two rows
+    /// whose text opens with the BOS are one BOS short of libllama's
+    /// (`<s><s> Hi`): `frink_models::tokenizer::prepend_bos` declines to
+    /// double it, so the echo says what frink prefilled.
+    ///
+    /// Sabotage: echo the request text in `CompletionPrompt::text`
+    /// (`echo: text.to_string()`); every row goes red.
+    #[tokio::test]
+    async fn the_prompt_echo_is_libllamas_detokenized_prompt() {
+        for (model, text, want, n) in [
+            // SPM: the BOS, and the space the prefix rule put in front.
+            (spm(), "Hello world", "<s> Hello world", 3),
+            // A special in the text is parsed and written back.
+            (spm(), "<s>Hi</s> there", "<s> Hi</s>  there", 5),
+            // BPE (llama3): the BOS's text and `clean_spaces`.
+            (
+                bpe(),
+                "Hello , world . isn ' t it 's",
+                "<|begin_of_text|>Hello, world. isn't it's",
+                11,
+            ),
+            (
+                bpe(),
+                "<|begin_of_text|>Hi<|eot_id|>",
+                "<|begin_of_text|>Hi<|eot_id|>",
+                3,
+            ),
+        ] {
+            for (got, evaluated) in echo(model, text).await {
+                assert_eq!(got, want, "{text:?}");
+                assert_eq!(evaluated, n, "{text:?}");
+            }
+        }
+    }
 }

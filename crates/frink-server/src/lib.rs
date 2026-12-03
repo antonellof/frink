@@ -331,6 +331,20 @@ impl Model {
         }
     }
 
+    /// The prompt as llama-server echoes it: `ids` detokenized with
+    /// the specials written out (`server_tokens::detokenize(ctx, true)`).
+    /// See [`model::ServerTokenizer::render`].
+    pub(crate) fn render(&self, ids: &[usize]) -> String {
+        match self.view() {
+            ModelView::Gguf(m) => m.tokenizer.render(ids),
+            ModelView::Kimi(m) => {
+                let ids32: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
+                m.tokenizer.render(&ids32)
+            }
+            ModelView::Engine(m) => m.tokenizer.render(ids),
+        }
+    }
+
     pub(crate) fn decode(&self, ids: &[usize]) -> String {
         match self.view() {
             ModelView::Gguf(m) => m.tokenizer.decode(ids),
@@ -404,6 +418,18 @@ impl Model {
 /// One trait, two implementations (`frink_cli`'s `CliTokenizer` has the
 /// other), so `--dry-sequence-breaker` and the `dry_sequence_breakers`
 /// request field cannot come to mean different things.
+/// So a route can tokenize a prompt through [`prompt_input::Prompt`]
+/// exactly as the decode will, rather than restating its BOS rule.
+impl frink_models::TextTokenizer for Model {
+    fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<usize> {
+        Model::encode(self, text, specials)
+    }
+
+    fn decode(&self, ids: &[usize]) -> String {
+        Model::decode(self, ids)
+    }
+}
+
 impl frink_models::dry::DryVocab for Model {
     fn n_tokens(&self) -> usize {
         self.vocab_size().unwrap_or(0)
@@ -5270,6 +5296,26 @@ pub(crate) mod tests {
         model
     }
 
+    /// The synthetic fixture with a real vocabulary in place of the
+    /// byte one, for the tests that read what a real tokenizer does to
+    /// a prompt (`/completion`'s echo, #731). The decoder is sized to
+    /// `vocab_size` so every id the tokenizer emits is in range.
+    pub(crate) fn test_model_with_vocab(
+        tokenizer: ServerTokenizer,
+        bos_id: Option<usize>,
+        vocab_size: usize,
+    ) -> Model {
+        let mut cfg = test_dense_fixture();
+        cfg.vocab_size = vocab_size;
+        let mut model = test_byte_model(None, true);
+        if let Model::Gguf(m) = &mut model {
+            m.decoder = Arc::new(Decoder::new_random_small(cfg, 2, vocab_size));
+            m.tokenizer = Arc::new(tokenizer);
+            m.bos_id = bos_id;
+        }
+        model
+    }
+
     /// One `AppState` for the HTTP-level tests, so a new field on the
     /// struct is added in one place rather than in every test that
     /// builds one.
@@ -7545,7 +7591,11 @@ pub(crate) mod tests {
     /// The same, on any route: `/completion` streams a different
     /// protocol over the same transport, and a second copy of this
     /// helper would be a second thing to keep in step.
-    async fn post_sse_raw_uri(app: &Router, uri: &str, body: serde_json::Value) -> String {
+    pub(crate) async fn post_sse_raw_uri(
+        app: &Router,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> String {
         use http_body_util::BodyExt;
         use tower::ServiceExt;
 

@@ -543,7 +543,7 @@ pub(crate) async fn completion(
     let handles = DecodeHandles::take(&state, &active)?;
     req.validate(handles.has_prefix_cache())?;
 
-    let prompt = CompletionPrompt::Text(req.prompt_text()?.to_string());
+    let prompt = CompletionPrompt::text(handles.model(), req.prompt_text()?);
     serve(state, active, handles, req, prompt, arrival).await
 }
 
