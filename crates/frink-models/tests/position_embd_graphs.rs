@@ -18,6 +18,7 @@
 //! |---|---|
 //! | `gpt2` | multi-head, no `head_count_kv` key, the table at `context_length` rows |
 //! | `starcoder` | multi-query (`head_count_kv 1`), the same graph |
+//! | `gpt2_outbias` | `gpt2` plus the optional `output.bias` (`gpt2.cpp:25,144-145`, #702) |
 //!
 //! # Where the numbers come from
 //!
@@ -36,6 +37,8 @@
 //!     crates/frink-models/tests/fixtures/gpt2_tiny.gguf
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_gpt2_fixture.py \
 //!     crates/frink-models/tests/fixtures/starcoder_tiny.gguf --starcoder
+//! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_gpt2_fixture.py \
+//!     crates/frink-models/tests/fixtures/gpt2_outbias_tiny.gguf --output-bias
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/<name>_tiny.gguf 3 7 11 19 23 5
 //! ```
 
@@ -53,6 +56,8 @@ use frink_models::{Decoder, FfnActivation};
 
 const GPT2: &str = "gpt2";
 const STARCODER: &str = "starcoder";
+/// `gpt2_tiny`'s weights plus `output.bias`.
+const GPT2_OUTBIAS: &str = "gpt2_outbias";
 
 /// The f16 GELU-table line, as in `tests/proj_bias_graphs.rs`; the
 /// sabotages below move the logits by more than 1.
@@ -159,6 +164,60 @@ const STARCODER_GOLDEN: [f32; 48] = [
     -0.2832946,
     -1.1003811,
 ];
+/// llama.cpp's logits for `gpt2_outbias_tiny.gguf` over [`GRAPH_PROMPT`],
+/// from libllama at `ee467158`: the first pin whose `gpt2.cpp` creates
+/// `output.bias` (`:25`); the one before refused the file for it.
+const GPT2_OUTBIAS_GOLDEN: [f32; 48] = [
+    0.2578982,
+    3.6039865,
+    3.6504254,
+    -1.5929735,
+    0.60593104,
+    -1.0445694,
+    -3.1290534,
+    2.8253038,
+    -2.8172333,
+    -0.1266973,
+    1.5851221,
+    0.18873715,
+    0.6551144,
+    -4.7737327,
+    0.622777,
+    -2.607808,
+    0.46541816,
+    2.6688728,
+    -2.8866417,
+    2.391064,
+    -1.8899173,
+    0.513337,
+    2.4195778,
+    -3.7830503,
+    1.3323687,
+    4.1489286,
+    -0.00017097592,
+    -3.4033375,
+    -3.2347188,
+    -1.3692214,
+    -0.31479558,
+    1.7991453,
+    -2.5309966,
+    -1.320293,
+    -1.3207818,
+    -1.8085034,
+    -0.20925438,
+    -1.4509006,
+    -0.6585263,
+    3.7184246,
+    -5.8005266,
+    3.6604939,
+    -4.0173607,
+    0.83964485,
+    4.1157217,
+    -1.4988441,
+    -6.3739376,
+    -3.88878,
+];
+
 fn decode(decoder: &Decoder) -> Vec<f32> {
     let mut kv = graph_caches(decoder);
     let mut out = Vec::new();
@@ -180,7 +239,11 @@ fn starcoder_matches_llama_cpp_on_all_three_paths() {
 
 #[test]
 fn report_kl_against_llama_cpp() {
-    for (name, golden) in [(GPT2, &GPT2_GOLDEN), (STARCODER, &STARCODER_GOLDEN)] {
+    for (name, golden) in [
+        (GPT2, &GPT2_GOLDEN),
+        (STARCODER, &STARCODER_GOLDEN),
+        (GPT2_OUTBIAS, &GPT2_OUTBIAS_GOLDEN),
+    ] {
         let out = decode(&load_graph_fixture(name));
         println!(
             "{name}: KL(llama.cpp || frink) = {:.3e}, max |delta| = {:.3e}",
@@ -261,4 +324,40 @@ fn the_position_table_and_the_absence_of_rotation_are_visible_in_the_logits() {
     d.config.rope_layers = RopeLayers::Never;
 
     assert_decoder_matches_on_all_three_paths(&d, &GPT2_GOLDEN, GELU_TABLE_TOL_BIASED, "restored");
+}
+
+/// `gpt2.cpp:25` creates `output.bias` `TENSOR_NOT_REQUIRED` and
+/// `:144-145` adds it to the logits when present (#702): frink refused
+/// the file for an unread tensor. The two fixtures differ only in the
+/// bias, so the file with it matches its own golden, and the same
+/// decoder with the bias taken away matches the file without it.
+#[test]
+fn an_optional_output_bias_is_added_to_the_logits_as_llama_cpp_adds_it() {
+    assert_eq!(
+        frink_models::models::ArchFacts::of(GPT2)
+            .tensors
+            .output_bias,
+        Some(Presence::Optional)
+    );
+    assert!(load_graph_fixture(GPT2).output_bias.is_none());
+
+    let mut d = load_graph_fixture(GPT2_OUTBIAS);
+    assert_eq!(d.output_bias.as_ref().map(Vec::len), Some(48));
+    assert_decoder_matches_on_all_three_paths(
+        &d,
+        &GPT2_OUTBIAS_GOLDEN,
+        GELU_TABLE_TOL_BIASED,
+        GPT2_OUTBIAS,
+    );
+    assert!(
+        worst_vs(&GPT2_OUTBIAS_GOLDEN, &GPT2_GOLDEN) > 1.0,
+        "the bias must move libllama's logits, or this test cannot see it"
+    );
+    d.output_bias = None;
+    assert_decoder_matches_on_all_three_paths(
+        &d,
+        &GPT2_GOLDEN,
+        GELU_TABLE_TOL_BIASED,
+        "gpt2_outbias without its bias",
+    );
 }

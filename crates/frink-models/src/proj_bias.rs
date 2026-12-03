@@ -109,11 +109,12 @@ pub const FFN_BIAS_CREATORS: &[(&str, Presence, bool)] = &[
 /// `{n_vocab}`, added right after `build_lora_mm(output, cur)`.
 /// Measured: `grep -l 'LLM_TENSOR_OUTPUT, *"bias"'` over all 155 graphs
 /// is `phi2.cpp:22` (REQUIRED, `:136`), `phimoe.cpp:23` (REQUIRED),
-/// `qwen2.cpp:27` (optional, `:147-148`), and `qwen2vl` / `dream` /
+/// `qwen2.cpp:27` (optional, `:147-148`), `gpt2.cpp:25` (optional,
+/// `:144-145`, since `ee467158`), and `qwen2vl` / `dream` /
 /// `wavtokenizer-dec` on no engine here.
 pub const OUTPUT_BIAS_CREATORS: &[(&str, Presence)] = &[
-    // `qwen2`, `phimoe` and `phi2` state their rows in `crate::models`
-    // (#403 steps 4, 6 and 7a).
+    // `qwen2`, `phimoe`, `phi2` and `gpt2` state their rows in
+    // `crate::models` (#403 steps 4, 6 and 7a; #702).
 ];
 
 /// Whether `arch`'s graph creates `output.bias`, through the registry.

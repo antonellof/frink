@@ -36,7 +36,8 @@
 //!     crates/frink-models/tests/fixtures/apertus_qknorm_bias_tiny.gguf --qk-norm-bias
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_apertus_fixture.py \
 //!     crates/frink-models/tests/fixtures/apertus_nooutput_tiny.gguf --no-output
-//!     (and `apertus_noqnorm_tiny` --no-q-norm, `apertus_noknorm_tiny` --no-k-norm)
+//!     (and `apertus_noqnorm_tiny` --no-q-norm, `apertus_noknorm_tiny` --no-k-norm,
+//!     `apertus_vocab_out_tiny` --vocab-out, `apertus_vocab_out_wide_tiny` --vocab-out-wide)
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/apertus_tiny.gguf 3 7 11 19 23 5
 //! ```
 
@@ -54,6 +55,63 @@ const APERTUS: &str = "apertus";
 const APERTUS_SCALAR: &str = "apertus_scalar";
 /// The same weights, plus `attn_q_norm.bias` / `attn_k_norm.bias`.
 const APERTUS_QKNORM_BIAS: &str = "apertus_qknorm_bias";
+/// The same weights, `apertus.vocab_size_out = 40` and the head's first
+/// 40 rows (#701).
+const APERTUS_VOCAB_OUT: &str = "apertus_vocab_out";
+
+/// llama.cpp's logits for `apertus_vocab_out_tiny.gguf`, from libllama
+/// at `ee467158`, the first pin that reads `{arch}.vocab_size_out`: the
+/// narrow head's 40 logits, then 8 of `-FLT_MAX` (`apertus.cpp:168-173`).
+const APERTUS_VOCAB_OUT_GOLDEN: [f32; 48] = [
+    0.5754078,
+    2.1983585,
+    -2.2023358,
+    -0.6537909,
+    -1.1609755,
+    -0.38580889,
+    -0.8722728,
+    0.88823813,
+    -0.6675783,
+    -2.3784192,
+    -0.88163614,
+    -1.8968034,
+    0.92595196,
+    -2.067619,
+    2.0615187,
+    -1.5849018,
+    -2.8056633,
+    0.44233537,
+    -1.160153,
+    2.4873514,
+    0.32917243,
+    -0.414469,
+    -0.53852516,
+    0.88616586,
+    -0.3567031,
+    -0.7226597,
+    -0.10094479,
+    -3.355138,
+    2.3091333,
+    3.2172081,
+    -0.49770015,
+    0.93256426,
+    -2.2671034,
+    -2.2003722,
+    -2.254445,
+    -0.6045703,
+    2.3115149,
+    0.70151776,
+    -0.48302862,
+    -0.4772721,
+    -3.4028235e38,
+    -3.4028235e38,
+    -3.4028235e38,
+    -3.4028235e38,
+    -3.4028235e38,
+    -3.4028235e38,
+    -3.4028235e38,
+    -3.4028235e38,
+];
 
 /// llama.cpp's logits for `apertus_tiny.gguf` over [`GRAPH_PROMPT`].
 const APERTUS_GOLDEN: [f32; 48] = [
@@ -570,5 +628,44 @@ fn a_file_without_attn_k_norm_is_refused() {
         "apertus_noknorm",
         "blk.0.attn_k_norm.weight",
         "apertus.cpp:51",
+    );
+}
+
+/// `{arch}.vocab_size_out` (`llama-model.cpp:1609`) narrows the head:
+/// `apertus.cpp:22-31` creates `output.weight` with 40 rows under a
+/// 48-token vocabulary and `:168-173` pads the logits back to 48 with
+/// `-FLT_MAX` (#701). frink never read the key.
+#[test]
+fn a_narrower_head_is_padded_to_the_vocabulary_with_minus_flt_max() {
+    assert_all_three_paths_match(APERTUS_VOCAB_OUT, &APERTUS_VOCAB_OUT_GOLDEN);
+    let d = load_graph_fixture(APERTUS_VOCAB_OUT);
+    assert_eq!((d.output_head.rows(), d.config.vocab_size), (40, 48));
+    assert_eq!(
+        d.output_pad,
+        Some(frink_models::required_tensors::VocabPad {
+            head_rows: 40,
+            n_vocab: 48,
+        })
+    );
+    // The same weights as `apertus_tiny`, whose head is these 40 rows
+    // and 8 more: libllama's first 40 logits are that file's.
+    assert!(worst_vs(&APERTUS_VOCAB_OUT_GOLDEN[..40], &APERTUS_GOLDEN[..40]) < 1e-4);
+    assert!(APERTUS_VOCAB_OUT_GOLDEN[40..]
+        .iter()
+        .all(|&v| v == -f32::MAX));
+    assert_eq!(load_graph_fixture(APERTUS).output_pad, None);
+}
+
+/// `apertus.cpp:23-25` throws on a `vocab_size_out` wider than the
+/// vocabulary (measured: libllama fails `apertus_vocab_out_wide_tiny`
+/// with "output vocabulary size exceeds tokenizer vocabulary size").
+#[test]
+fn a_vocab_size_out_wider_than_the_vocabulary_is_refused() {
+    let err = common::try_load_graph_fixture("apertus_vocab_out_wide")
+        .err()
+        .expect("a head wider than the vocabulary must not load");
+    assert!(
+        err.contains("apertus.vocab_size_out = 56 exceeds the tokenizer's 48 tokens"),
+        "{err}"
     );
 }

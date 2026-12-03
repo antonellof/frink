@@ -73,11 +73,21 @@ tensor `apertus.cpp` creates REQUIRED (flag 0): `output.weight` (`:24`),
 evidence (#667): libllama fails on the missing tensor, and frink used
 to tie the lm head to the embedding and skip the norm.
 
+`--vocab-out` writes `apertus.vocab_size_out = 40` under the 48-token
+vocabulary and an `output.weight` of 40 rows, the first 40 of the base
+file's head (#701). llama.cpp `ee467158` reads the key generically
+(`llama-model.cpp:1609`), `apertus.cpp:22-31` creates the head with that
+many rows and `:168-173` pads the logits back to 48 with `-FLT_MAX`.
+`--vocab-out-wide` declares 56, wider than the vocabulary: refusal
+evidence, `apertus.cpp:23-25` throws. The key is written with
+`add_uint32` rather than `add_vocab_size_out`, so the script runs on a
+gguf-py that predates the helper.
+
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_apertus_fixture.py OUT.gguf [--scalar | --qk-norm-bias | --no-output | --no-q-norm | --no-k-norm]
+        python3 scripts/make_apertus_fixture.py OUT.gguf [--scalar | --qk-norm-bias | --no-output | --no-q-norm | --no-k-norm | --vocab-out | --vocab-out-wide]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -98,6 +108,8 @@ N_HEAD_KV = 2
 HEAD_DIM = N_EMBD // N_HEAD  # 6; apertus.cpp:64 asserts n_embd_head == n_rot
 N_FF = 40
 N_VOCAB = 48
+N_VOCAB_OUT = 40  # --vocab-out
+N_VOCAB_OUT_WIDE = 56  # --vocab-out-wide
 CTX = 64
 ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
@@ -136,6 +148,10 @@ def main(out_path: str, variant: str) -> None:
     w.add_rope_freq_base(ROPE_BASE)
     w.add_rope_dimension_count(HEAD_DIM)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    if variant == "--vocab-out":
+        w.add_uint32(f"{ARCH}.vocab_size_out", N_VOCAB_OUT)
+    elif variant == "--vocab-out-wide":
+        w.add_uint32(f"{ARCH}.vocab_size_out", N_VOCAB_OUT_WIDE)
 
     alpha_n = [p[0] for p in XIELU]
     alpha_p = [p[1] for p in XIELU]
@@ -197,7 +213,9 @@ def main(out_path: str, variant: str) -> None:
 
     w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
     head = rnd(N_VOCAB, N_EMBD)
-    if variant != "--no-output":
+    if variant == "--vocab-out":
+        w.add_tensor("output.weight", np.ascontiguousarray(head[:N_VOCAB_OUT]))
+    elif variant != "--no-output":
         w.add_tensor("output.weight", head)
 
     w.write_header_to_file()

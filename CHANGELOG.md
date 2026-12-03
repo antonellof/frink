@@ -17,6 +17,15 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Apertus: `apertus.vocab_size_out` narrows the LM head** (#701).
+  llama.cpp `ee467158` creates `output.weight` with that many rows and
+  pads the logits back to the vocabulary with `-FLT_MAX`
+  (`apertus.cpp:22-31,168-173`); frink never read the key, so such a
+  file failed or read the wrong rows. It now pads the same way, on
+  every head path, and refuses a value wider than the vocabulary by
+  name, as libllama does.
+- **GPT-2: an optional `output.bias` is added to the logits** (#702),
+  as `gpt2.cpp:25,144-145` adds it. frink refused such a file.
 - **Qwen3.5 exports from the current converter load** (#705). The
   converter at llama.cpp `ee467158` writes each delta-net layer's
   `attn_qkv` and `attn_gate` as one `attn_qkv_gate`, and `ssm_beta`

@@ -54,6 +54,7 @@ pub const FACTS: ArchFacts = ArchFacts {
         attn_out_bias: Some(Presence::Optional),
         unread_layer_tensors: &["attn_q_norm.bias", "attn_k_norm.bias"],
         output_head: OutputHead::Required("apertus.cpp:24"),
+        vocab_size_out: Some("apertus.cpp:22-31,168-173"),
         ..ArchFacts::DEFAULT.tensors
     },
     rules: HparamRules {

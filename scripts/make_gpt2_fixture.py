@@ -22,9 +22,16 @@ table's row count), `embedding_length`, `feed_forward_length = 4 *
 n_embd`, `head_count`, `attention.layer_norm_epsilon`; `head_count_kv
 1` for starcoder and NO `head_count_kv` for gpt2.
 
+`--output-bias` adds `output.bias` `{n_vocab}`: `gpt2.cpp:25` creates it
+`TENSOR_NOT_REQUIRED` and `:144-145` adds it to the logits right after
+the head (#702; since llama.cpp `ee467158`, before which libllama
+refused the file for it). Drawn from a SEPARATE stream, so every other
+tensor is byte-identical to `gpt2_tiny` and the bias is the only
+difference between the two files.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_gpt2_fixture.py OUT.gguf [--starcoder]
+        python3 scripts/make_gpt2_fixture.py OUT.gguf [--starcoder | --split | --output-bias]
 
 The golden values that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -46,7 +53,7 @@ CTX = 64
 LN_EPS = 1e-5
 
 
-def main(out_path: str, starcoder: bool, split: bool = False) -> None:
+def main(out_path: str, starcoder: bool, split: bool = False, output_bias: bool = False) -> None:
     # `split` (`--split`) stores Q/K/V as `attn_{q,k,v}.weight` / `.bias`:
     # refusal evidence for #461. `gpt2.cpp:37-38` creates ONLY the fused
     # tensors, so libllama fails on the file (`wrong number of
@@ -125,6 +132,10 @@ def main(out_path: str, starcoder: bool, split: bool = False) -> None:
     w.add_tensor("output_norm.weight", norm_w(N_EMBD))
     w.add_tensor("output_norm.bias", norm_b(N_EMBD))
     w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+    if output_bias:
+        # Unit scale, so the bias moves the logits as much as the head.
+        bias_rng = np.random.default_rng(0x0B1A5)
+        w.add_tensor("output.bias", bias_rng.standard_normal(N_VOCAB).astype(np.float32))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -138,5 +149,6 @@ if __name__ == "__main__":
     ap.add_argument("out", nargs="?", default="gpt2-fixture.gguf")
     ap.add_argument("--starcoder", action="store_true")
     ap.add_argument("--split", action="store_true")
+    ap.add_argument("--output-bias", action="store_true")
     args = ap.parse_args()
-    main(args.out, args.starcoder, args.split)
+    main(args.out, args.starcoder, args.split, args.output_bias)
