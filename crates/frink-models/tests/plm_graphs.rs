@@ -102,6 +102,10 @@ const PLM_GOLDEN: [f32; 48] = [
 ];
 
 fn load(name: &str) -> Result<MlaEngine, LoadError> {
+    // On the pinned backend, before anything loads: the goldens are
+    // host arithmetic, and `assert_close` pinning after the decode was
+    // too late to keep a `--features metal` build off the GPU (#762).
+    common::backend();
     match load_mla_engine_from_path(std::path::Path::new(&graph_fixture_path(name)))? {
         ServedEngine::Mla(m) => Ok(m),
         _ => panic!("`{name}` is served by the MLA engine"),
