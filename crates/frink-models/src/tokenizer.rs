@@ -40,9 +40,11 @@ mod pretokenize;
 mod regex_split;
 mod scored_vocab;
 mod special;
+mod ugm_charsmap;
 mod unicode;
 mod unicode_case_data;
 mod unicode_data;
+mod unigram;
 mod wordpiece;
 
 pub use fim::FimTokens;
@@ -50,6 +52,7 @@ pub use plamo2::GgufPlamo2Tokenizer;
 use scored_vocab::ScoredVocab;
 pub use special::SpecialTokens;
 pub(crate) use special::{SpecialKind, SpecialTokenTable, TextOrSpecial};
+pub use unigram::GgufUnigramTokenizer;
 pub use wordpiece::{GgufWordPieceTokenizer, NormalizerOptions};
 
 /// The `tokenizer.ggml.pre` values whose llama.cpp arm sets
@@ -449,6 +452,20 @@ pub enum TokenizerLoadError {
         scheme: &'static str,
         reason: &'static str,
     },
+    #[error(
+        "tokenizer.ggml.normalizer.nfc is true on a Unigram vocabulary: llama.cpp composes the \
+         input to NFC before normalizing it (llama-vocab.cpp:1086-1097), and frink has no NFC \
+         tables"
+    )]
+    UnigramNfcNormalizer,
+    #[error(
+        "Unigram vocabulary of {vocab} entries has no unknown token: \
+         tokenizer.ggml.unknown_token_id is absent or out of range and the default id 2 is \
+         past the vocabulary, so a character no entry covers would have no id"
+    )]
+    UnigramNoUnknownToken { vocab: usize },
+    #[error("tokenizer.ggml.precompiled_charsmap is malformed: {reason}")]
+    BadPrecompiledCharsmap { reason: String },
 }
 
 impl GgufBpeTokenizer {
@@ -1126,272 +1143,6 @@ impl GgufSpmTokenizer {
     }
 }
 
-/// A real SentencePiece Unigram (ULM) tokenizer, built from a GGUF
-/// file's `tokenizer.ggml.tokens` + `tokenizer.ggml.scores` metadata
-/// (`tokenizer.ggml.model == "t5"` in GGUF's convention -- confirmed
-/// directly against llama.cpp's real vocab-type-loading source
-/// (`src/llama-vocab.cpp`'s `tokenizer_model == "t5"` case), not
-/// guessed; T5-family models are the real-world users of this tag).
-///
-/// # How this differs from `GgufSpmTokenizer`
-///
-/// Both are "SentencePiece" vocabularies, but with entirely different
-/// encoding algorithms: `GgufSpmTokenizer` implements SentencePiece's
-/// *BPE* model type (a merge-rank table, greedy pairwise merging).
-/// Unigram has no merge table at all -- every vocabulary entry carries
-/// a real log-probability score, and the *optimal* (highest total
-/// log-probability) segmentation of the whole input is found by a
-/// forward Viterbi dynamic-programming pass: `best[j]` is the highest-
-/// scoring way to reach position `j`, computed as
-/// `max over every vocabulary piece P that ends at j` of
-/// `best[j - len(P)] + score(P)`. This is reimplemented independently
-/// against real llama.cpp source read for this purpose
-/// (`src/llama-vocab.cpp`'s `llm_tokenizer_ugm_session` class) -- not
-/// copied, but the algorithm (including its unknown-token fallback
-/// score and tie-breaking) is transcribed deliberately rather than
-/// guessed, since a plausible-looking-but-wrong Viterbi variant would
-/// silently produce different segmentations than the model was
-/// actually trained to expect.
-///
-/// Preprocessing matches `GgufSpmTokenizer`'s exactly (`' '` -> `▁`
-/// U+2581, plus a leading `▁`) -- both are real SentencePiece
-/// conventions, this being the default `add_dummy_prefix=true` /
-/// `treat_whitespace_as_suffix=false` behavior. Real SentencePiece
-/// models can optionally ship a `precompiled_charsmap` (an auxiliary
-/// normalization table, e.g. NFKC folding) via GGUF's
-/// `tokenizer.ggml.precompiled_charsmap` key; this implementation does
-/// not read or apply it (a real, disclosed scope decision, not an
-/// oversight -- llama.cpp's own loader treats this key as optional
-/// too, falling back to plain UTF-8 handling when absent).
-///
-/// Unlike `GgufSpmTokenizer`, Unigram has no byte-fallback token
-/// convention in the real reference implementation: a character with
-/// no matching vocabulary entry is scored via a fixed unknown-token
-/// penalty (`min_score - 10.0`, matching the real
-/// `unknown_token_score_penalty` constant) and mapped to the
-/// vocabulary's real unknown-token id
-/// (`tokenizer.ggml.unknown_token_id`, defaulting to `0` if absent)
-/// rather than expanded into raw bytes.
-///
-/// Real user-defined/control tokens (GGUF's `tokenizer.ggml.token_type`
-/// metadata) are not yet given longest-match priority over the
-/// Viterbi pass the way the real reference implementation does --
-/// deferred alongside `GgufSpmTokenizer`'s equivalent gap
-/// (chat-template special-token handling), rather
-/// than solved once per tokenizer independently.
-///
-/// # Verification
-///
-/// Cross-validated against a real Unigram model trained with the real
-/// `sentencepiece` Python library (not a hand-built fixture) --
-/// exact-match token-id-sequence comparison across ASCII text,
-/// mixed-case, punctuation, digit runs, repeated whitespace, and
-/// non-ASCII (accented Latin) text, plus text containing no matching
-/// vocabulary substrings at all (exercising the unknown-token
-/// fallback repeatedly).
-pub struct GgufUnigramTokenizer {
-    /// The vocabulary and its per-token scores, checked against each
-    /// other at load -- see [`scored_vocab`]. This used to be three
-    /// fields spelled out again here, with the Viterbi pass below
-    /// indexing `scores[id]` raw while the SPM twin guarded the same
-    /// lookup: a short `tokenizer.ggml.scores` array loaded and then
-    /// panicked once per request (issue #34).
-    vocab: ScoredVocab,
-    unk_id: u32,
-    /// Longest vocabulary piece, in characters -- bounds the Viterbi
-    /// pass's inner loop so it only ever tries substrings that could
-    /// possibly be a real vocabulary entry, rather than every possible
-    /// substring length.
-    max_piece_chars: usize,
-    /// `min_score - 10.0`, the real fixed penalty score assigned to the
-    /// single-character "unknown token" fallback transition, matching
-    /// the real `unknown_token_score_penalty` constant.
-    unknown_token_score: f64,
-    /// The vocabulary's special entries, carved out of the input before
-    /// Viterbi runs on what is left -- see [`special::SpecialTokenTable`].
-    special_tokens: SpecialTokenTable,
-    /// What [`Self::render`] does beyond the pieces: see [`detokenize`].
-    rendering: detokenize::Rendering,
-}
-
-impl GgufUnigramTokenizer {
-    pub fn from_gguf(file: &impl frink_gguf::TensorSource) -> Result<Self, TokenizerLoadError> {
-        let vocab = ScoredVocab::from_gguf(file)?;
-        // Read and ignored, as upstream does for this vocabulary type;
-        // a value upstream does not know is still refused.
-        metaspace::PrependScheme::from_gguf(file)?;
-
-        let unk_id = file
-            .metadata("tokenizer.ggml.unknown_token_id")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32)
-            .unwrap_or(0);
-
-        let max_piece_chars = vocab
-            .tokens()
-            .iter()
-            .map(|t| t.chars().count())
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        // A real score, not `+INFINITY`: `ScoredVocab` refuses an empty
-        // vocabulary, so this fold always sees at least one entry.
-        let unknown_token_score = vocab.min_score() as f64 - 10.0;
-        let special_tokens = SpecialTokenTable::from_gguf(file, vocab.tokens());
-
-        Ok(GgufUnigramTokenizer {
-            vocab,
-            unk_id,
-            max_piece_chars,
-            unknown_token_score,
-            special_tokens,
-            // UGM sets neither flag in the loader's chain; the keys
-            // still apply (`llama-vocab.cpp:2811-2813`).
-            rendering: detokenize::Rendering::from_gguf(file, false, false, false),
-        })
-    }
-
-    pub fn vocab_size(&self) -> usize {
-        self.vocab.len()
-    }
-
-    /// Encodes `text` via the real forward-Viterbi Unigram algorithm
-    /// described in this struct's doc comment. Score accumulation uses
-    /// `f64` (matching the real reference's `double score_sum`), since
-    /// summing many `f32` log-probabilities over a long input can
-    /// accumulate enough rounding error to flip which of two
-    /// near-tied segmentations looks best.
-    ///
-    /// Special entries that `specials` lets through (chat-template
-    /// markers) are first carved out as atomic substrings; each
-    /// remaining raw-text run is Viterbi-segmented independently.
-    pub fn encode(&self, text: &str, specials: SpecialTokens) -> Vec<u32> {
-        self.special_tokens
-            .split(text, specials)
-            .into_iter()
-            .flat_map(|seg| match seg {
-                TextOrSpecial::Special(id) => vec![id],
-                TextOrSpecial::Text(t) => self.encode_normal_run(t),
-            })
-            .collect()
-    }
-
-    fn encode_normal_run(&self, text: &str) -> Vec<u32> {
-        // Real SentencePiece's default normalization rule ("nmt_nfkc",
-        // used by the overwhelming majority of trained Unigram models
-        // unless a model deliberately opts into the plain "identity"
-        // rule) collapses any run of whitespace to a single space and
-        // trims leading/trailing whitespace, before the dummy-prefix +
-        // space->▁ substitution below -- confirmed empirically against
-        // a real trained model, not assumed (a naive per-character
-        // space->▁ substitution, `GgufSpmTokenizer`'s approach, gives
-        // a different, wrong segmentation here: one `▁` per space
-        // instead of one per whitespace *run*). A GGUF file does not
-        // carry its normalization rule name as its own metadata key,
-        // so this implements the common default rather than something
-        // read from the file's own specific config.
-        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let replaced: String = collapsed
-            .chars()
-            .map(|c| if c == ' ' { '\u{2581}' } else { c })
-            .collect();
-        let normalized = format!("\u{2581}{replaced}");
-        let chars: Vec<char> = normalized.chars().collect();
-        let n = chars.len();
-        if n == 0 {
-            return Vec::new();
-        }
-
-        struct Best {
-            token_id: u32,
-            from: usize,
-            score: f64,
-        }
-        let mut dp: Vec<Best> = (0..=n)
-            .map(|_| Best {
-                token_id: 0,
-                from: 0,
-                score: f64::NEG_INFINITY,
-            })
-            .collect();
-        dp[0].score = 0.0;
-
-        for i in 0..n {
-            if dp[i].score == f64::NEG_INFINITY {
-                continue; // unreachable position; never happens since the
-                          // unknown-token fallback below always advances by 1
-            }
-            let base = dp[i].score;
-            let max_len = self.max_piece_chars.min(n - i);
-            for len in 1..=max_len {
-                let piece: String = chars[i..i + len].iter().collect();
-                // One lookup for id and score together: this line used
-                // to index `self.scores[id]` on its own, which is the
-                // out-of-bounds panic of issue #34.
-                if let Some((id, score)) = self.vocab.lookup(&piece) {
-                    let candidate = base + score as f64;
-                    let j = i + len;
-                    if candidate > dp[j].score {
-                        dp[j] = Best {
-                            token_id: id,
-                            from: i,
-                            score: candidate,
-                        };
-                    }
-                }
-            }
-            let j = i + 1;
-            let candidate = base + self.unknown_token_score;
-            if candidate > dp[j].score {
-                dp[j] = Best {
-                    token_id: self.unk_id,
-                    from: i,
-                    score: candidate,
-                };
-            }
-        }
-
-        let mut result = Vec::new();
-        let mut pos = n;
-        while pos > 0 {
-            result.push(dp[pos].token_id);
-            pos = dp[pos].from;
-        }
-        result.reverse();
-        result
-    }
-
-    /// Reverses `encode`'s `' '` <-> `▁` convention. Unigram has no
-    /// byte-fallback token convention (see this struct's doc comment),
-    /// so every token here is decoded as plain text, except an UNUSED
-    /// or UNDEFINED one, which spells nothing
-    /// (`SpecialTokenTable::renders_nothing`).
-    pub fn decode(&self, ids: &[u32]) -> String {
-        let mut out = String::new();
-        for id in self.special_tokens.rendered_ids(ids) {
-            if let Some(token) = self.vocab.token(id) {
-                out.push_str(&token.replace('\u{2581}', " "));
-            }
-        }
-        out
-    }
-
-    /// The raw bytes. Unigram has no byte-fallback convention, so every
-    /// token is already whole text and this can never split a
-    /// character -- it exists so a per-token caller can treat every
-    /// tokenizer the same way.
-    pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
-        self.decode(ids).into_bytes()
-    }
-
-    /// llama.cpp's `llama_detokenize(remove_special = false,
-    /// unparse_special = true)`; see [`GgufBpeTokenizer::render`].
-    pub fn render(&self, ids: &[u32]) -> String {
-        self.rendering
-            .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
-    }
-}
-
 #[cfg(test)]
 mod gguf_vocab_tests {
     use super::*;
@@ -1845,163 +1596,6 @@ mod gguf_spm_tests {
         let emoji = "🦀";
         let ids = tok.encode(emoji, SpecialTokens::AsText);
         assert_eq!(tok.decode(&ids), format!(" {emoji}"));
-    }
-}
-
-#[cfg(test)]
-mod gguf_unigram_tests {
-    use super::*;
-
-    /// Real trained SentencePiece Unigram model (100 pieces, trained
-    /// with the real `sentencepiece` Python library on a small text
-    /// corpus through a fixture generator), not a
-    /// hand-guessed vocabulary.
-    fn load_real_fixture() -> GgufUnigramTokenizer {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/unigram-test-vocab.gguf"
-        );
-        let file = frink_gguf::GgufFile::open(path).expect("real Unigram vocab fixture must open");
-        GgufUnigramTokenizer::from_gguf(&file)
-            .expect("real Unigram vocab fixture must parse as a tokenizer")
-    }
-
-    #[test]
-    fn loads_real_trained_unigram_vocab() {
-        let tok = load_real_fixture();
-        assert_eq!(tok.vocab_size(), 100);
-    }
-
-    /// Cross-validated against the exact same trained model's own
-    /// `sentencepiece.SentencePieceProcessor.Encode` output -- not a
-    /// hand-computed expectation. Covers ASCII, mixed case, digit runs,
-    /// repeated whitespace, punctuation, and non-ASCII (accented Latin)
-    /// text, plus a string with no real vocabulary substrings at all
-    /// (exercising the unknown-token fallback repeatedly, including
-    /// consecutive unknown tokens).
-    #[test]
-    fn matches_real_sentencepiece_reference_encodings() {
-        let tok = load_real_fixture();
-        let cases: &[(&str, &[u32])] = &[
-            ("hello world", &[3, 63, 4, 95, 8, 3, 36, 14, 11]),
-            (
-                "The quick brown fox",
-                &[34, 3, 89, 10, 65, 70, 57, 49, 73, 12, 54, 8, 30],
-            ),
-            (
-                "Testing unicode: café",
-                &[74, 44, 20, 35, 47, 4, 83, 3, 62, 13, 25, 18],
-            ),
-            (
-                "Numbers 12345",
-                &[3, 86, 50, 15, 53, 5, 3, 75, 76, 77, 81, 82],
-            ),
-            ("a", &[58]),
-            (
-                "   multiple   spaces   ",
-                &[55, 10, 14, 64, 16, 99, 22, 3, 5, 99, 13, 27, 5],
-            ),
-            (
-                "Zurich naive resume",
-                &[3, 88, 10, 7, 16, 51, 38, 16, 33, 60, 4, 5, 50, 4],
-            ),
-            (
-                "punctuation! test? yes.",
-                &[24, 10, 72, 43, 29, 80, 3, 64, 44, 84, 3, 28, 4, 5, 6],
-            ),
-            (
-                "unknown_gibberish_xyz_qqq_zzz",
-                &[
-                    3, 10, 12, 70, 12, 8, 73, 12, 0, 17, 16, 15, 15, 53, 56, 63, 0, 30, 28, 90, 0,
-                    89, 89, 89, 0, 90, 90, 90,
-                ],
-            ),
-        ];
-        for (text, expected) in cases {
-            let got = tok.encode(text, SpecialTokens::AsText);
-            assert_eq!(&got, expected, "text={text:?}");
-        }
-    }
-
-    #[test]
-    fn decode_reverses_encode_for_ascii_text() {
-        let tok = load_real_fixture();
-        let ids = tok.encode("hello world", SpecialTokens::AsText);
-        // encode's leading dummy `▁` decodes back to a leading space,
-        // same SentencePiece convention as GgufSpmTokenizer.
-        assert_eq!(tok.decode(&ids), " hello world");
-    }
-
-    /// A hundred tokens and three scores.
-    fn short_scores_gguf() -> scored_vocab::MetadataOnlyGguf {
-        let tokens: Vec<String> = (0..100).map(|i| format!("\u{2581}piece{i}")).collect();
-        let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
-        scored_vocab::MetadataOnlyGguf::new()
-            .with_tokens(&refs)
-            .with_scores(&[-1.0, -2.0, -3.0])
-    }
-
-    /// Issue #34, and the reason the two tokenizers now share one
-    /// vocabulary type. This file used to LOAD CLEANLY -- accepted by
-    /// `/admin/models/load`, listed as the loaded model -- and then
-    /// panic with an index-out-of-bounds inside the generation task on
-    /// the first prompt whose Viterbi pass matched a piece with id >=
-    /// 3, once per request, forever. The SPM twin survived the same
-    /// file only because its copy of the lookup happened to be the
-    /// guarded spelling.
-    ///
-    /// Both must now refuse it at load, and refuse it the same way:
-    /// one lookup, one check, no room for the two to disagree again.
-    #[test]
-    fn a_scores_array_too_short_for_the_vocabulary_is_refused_at_load_by_both_tokenizers() {
-        let file = short_scores_gguf();
-        let unigram = GgufUnigramTokenizer::from_gguf(&file)
-            .err()
-            .expect("unigram must refuse a vocabulary its scores do not cover");
-        assert!(
-            matches!(
-                unigram,
-                TokenizerLoadError::ScoresVocabLengthMismatch {
-                    tokens: 100,
-                    scores: 3
-                }
-            ),
-            "unigram={unigram:?}"
-        );
-        let spm = GgufSpmTokenizer::from_gguf(&file)
-            .err()
-            .expect("spm must refuse the same file the same way");
-        assert!(
-            matches!(
-                spm,
-                TokenizerLoadError::ScoresVocabLengthMismatch {
-                    tokens: 100,
-                    scores: 3
-                }
-            ),
-            "spm={spm:?}"
-        );
-    }
-
-    /// The refusal above must be about the DISAGREEMENT, not about
-    /// synthetic vocabularies in general: the same 100 pieces with 100
-    /// scores load and encode, reaching ids far past the three the
-    /// broken file carried.
-    #[test]
-    fn the_same_vocabulary_with_one_score_per_token_loads_and_encodes() {
-        let tokens: Vec<String> = (0..100).map(|i| format!("\u{2581}piece{i}")).collect();
-        let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
-        let scores: Vec<f32> = (0..100).map(|i| -(i as f32)).collect();
-        let file = scored_vocab::MetadataOnlyGguf::new()
-            .with_tokens(&refs)
-            .with_scores(&scores);
-        let tok = GgufUnigramTokenizer::from_gguf(&file).expect("lengths agree");
-        assert_eq!(tok.vocab_size(), 100);
-        let ids = tok.encode("piece97", SpecialTokens::AsText);
-        assert!(
-            ids.contains(&97),
-            "the piece with the highest id must be reachable: ids={ids:?}"
-        );
     }
 }
 

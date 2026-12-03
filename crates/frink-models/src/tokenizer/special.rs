@@ -99,11 +99,36 @@ impl SpecialKind {
 /// enum on disk (`1=NORMAL, 2=UNKNOWN, 3=CONTROL, 4=USER_DEFINED,
 /// 5=UNUSED, 6=BYTE`), which is a different and simpler representation
 /// than llama.cpp's internal bit-flag `llama_token_attr`.
-const GGML_TOKEN_TYPE_NORMAL: i64 = 1;
-const GGML_TOKEN_TYPE_UNKNOWN: i64 = 2;
-const GGML_TOKEN_TYPE_CONTROL: i64 = 3;
-const GGML_TOKEN_TYPE_USER_DEFINED: i64 = 4;
-const GGML_TOKEN_TYPE_BYTE: i64 = 6;
+pub(crate) const GGML_TOKEN_TYPE_NORMAL: i64 = 1;
+pub(crate) const GGML_TOKEN_TYPE_UNKNOWN: i64 = 2;
+pub(crate) const GGML_TOKEN_TYPE_CONTROL: i64 = 3;
+pub(crate) const GGML_TOKEN_TYPE_USER_DEFINED: i64 = 4;
+pub(crate) const GGML_TOKEN_TYPE_UNUSED: i64 = 5;
+pub(crate) const GGML_TOKEN_TYPE_BYTE: i64 = 6;
+
+/// Each entry's `tokenizer.ggml.token_type` as the file states it,
+/// before any of the loader's by-name adjustments: NORMAL for an entry
+/// the array does not cover or does not hold as an integer, which is
+/// also what the loader assumes without the key
+/// (`llama-vocab.cpp:2885`).
+///
+/// [`SpecialTokenTable::from_gguf`] adjusts these; the Unigram matcher
+/// reads them as they are, because upstream builds that tokenizer
+/// (`init_tokenizer`, `llama-vocab.cpp:2925`) before any adjustment
+/// runs.
+pub(crate) fn file_token_types(file: &impl frink_gguf::TensorSource, n: usize) -> Vec<i64> {
+    let mut types = vec![GGML_TOKEN_TYPE_NORMAL; n];
+    if let Some(frink_gguf::GgufValue::Array(items)) = file.metadata("tokenizer.ggml.token_type") {
+        for (ty, v) in types.iter_mut().zip(items) {
+            match v {
+                frink_gguf::GgufValue::I32(t) => *ty = *t as i64,
+                frink_gguf::GgufValue::U32(t) => *ty = *t as i64,
+                _ => {}
+            }
+        }
+    }
+    types
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SpecialToken {
@@ -134,37 +159,32 @@ impl SpecialTokenTable {
     /// Reads `tokenizer.ggml.token_type` and applies llama.cpp's by-name
     /// adjustments. `id_to_token` is the vocabulary in id order.
     pub fn from_gguf(file: &impl frink_gguf::TensorSource, id_to_token: &[String]) -> Self {
-        let mut kinds: Vec<Option<SpecialKind>> = vec![None; id_to_token.len()];
+        let types = file_token_types(file, id_to_token.len());
+        let mut kinds: Vec<Option<SpecialKind>> = types
+            .iter()
+            .map(|&ty| match ty {
+                GGML_TOKEN_TYPE_CONTROL => Some(SpecialKind::Control),
+                GGML_TOKEN_TYPE_USER_DEFINED => Some(SpecialKind::UserDefined),
+                GGML_TOKEN_TYPE_UNKNOWN => Some(SpecialKind::Unknown),
+                _ => None,
+            })
+            .collect();
         // The type is neither NORMAL, BYTE nor one of the three special
         // ones: UNUSED (5), UNDEFINED (0) or any value the loader's
         // switch sends to UNDEFINED (`llama-vocab.cpp:2888-2897`).
-        let mut silent = vec![false; id_to_token.len()];
-
-        if let Some(frink_gguf::GgufValue::Array(items)) =
-            file.metadata("tokenizer.ggml.token_type")
-        {
-            for ((kind, silent), v) in kinds.iter_mut().zip(silent.iter_mut()).zip(items) {
-                let ty = match v {
-                    frink_gguf::GgufValue::I32(t) => *t as i64,
-                    frink_gguf::GgufValue::U32(t) => *t as i64,
-                    _ => continue,
-                };
-                *silent = !matches!(
+        let mut silent: Vec<bool> = types
+            .iter()
+            .map(|&ty| {
+                !matches!(
                     ty,
                     GGML_TOKEN_TYPE_NORMAL
                         | GGML_TOKEN_TYPE_UNKNOWN
                         | GGML_TOKEN_TYPE_CONTROL
                         | GGML_TOKEN_TYPE_USER_DEFINED
                         | GGML_TOKEN_TYPE_BYTE
-                );
-                *kind = match ty {
-                    GGML_TOKEN_TYPE_CONTROL => Some(SpecialKind::Control),
-                    GGML_TOKEN_TYPE_USER_DEFINED => Some(SpecialKind::UserDefined),
-                    GGML_TOKEN_TYPE_UNKNOWN => Some(SpecialKind::Unknown),
-                    _ => None,
-                };
-            }
-        }
+                )
+            })
+            .collect();
 
         // `llama-vocab.cpp:2800-2832`: every end-of-generation text is
         // CONTROL whatever the file said. Yi-1.5-6B-Chat ships
@@ -270,6 +290,16 @@ impl SpecialTokenTable {
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.text.as_str())
+    }
+
+    /// The ids whose final attribute is `USER_DEFINED`, after the
+    /// loader's adjustments: what `llama_vocab::is_user_defined` answers
+    /// at tokenize time.
+    pub fn user_defined_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.entries
+            .iter()
+            .filter(|e| e.kind == SpecialKind::UserDefined)
+            .map(|e| e.id)
     }
 
     /// Splits `text` around every literal occurrence of every special

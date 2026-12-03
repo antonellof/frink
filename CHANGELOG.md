@@ -15,6 +15,30 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Unigram (T5-family) tokenization matches libllama** (#748). This was a
+  silent wrong answer for every `tokenizer.ggml.model = "t5"` file: frink
+  always put a `▁` in front of the input, always merged whitespace runs,
+  ignored `tokenizer.ggml.precompiled_charsmap`, and matched CONTROL,
+  UNKNOWN, UNDEFINED and BYTE entries. The tokenizer now follows
+  `llm_tokenizer_ugm` at the pin. `add_space_prefix` and
+  `remove_extra_whitespaces` come from the file (both default to off for
+  UGM), each raw-text fragment is normalized on its own, and the charsmap
+  is walked as upstream walks it, including the user-defined pass-through.
+  Only NORMAL, USER_DEFINED and UNUSED entries are matched, by the file's
+  own types. The unknown-token penalty folds NORMAL scores only, the
+  unknown token is a candidate only where no entry covers the code point,
+  and a run of unknown ids folds into one. The default unknown id is 2.
+  A file with `tokenizer.ggml.normalizer.nfc = true`, one with no
+  unknown token, or one whose charsmap indexes out of bounds is refused
+  at load. Tokenization ids are now checked against libllama on
+  `unigram-test-vocab`, `unigram-unused-test-vocab` and two new
+  vocab-only fixtures, `unigram-prefix-test-vocab` and
+  `unigram-flags-test-vocab` (flags, a charsmap and every entry type).
+  The old expectations came from the `sentencepiece` library on the
+  model the fixture was cut from, not from libllama on the fixture.
+
 ## [0.70.0] - 2026-12-03
 
 ### Fixed
