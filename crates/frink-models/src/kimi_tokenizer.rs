@@ -255,6 +255,24 @@ impl KimiTokenizer {
         }
         String::from_utf8_lossy(&bytes).into_owned()
     }
+
+    /// llama.cpp's `llama_detokenize(remove_special = false,
+    /// unparse_special = true)`: [`Self::decode`] with the specials
+    /// written out, which `decode` drops. The `kimi-k2` arm of the
+    /// loader sets `clean_spaces = false` and a BPE vocabulary has no
+    /// `add_space_prefix`, so neither rule of
+    /// `crate::tokenizer::GgufBpeTokenizer::render` applies.
+    pub fn render(&self, ids: &[u32]) -> String {
+        let mut bytes = Vec::new();
+        for &id in ids {
+            if let Some(text) = self.special_table.special_text(id) {
+                bytes.extend_from_slice(text.as_bytes());
+            } else if let Some(b) = self.decoder.get(&id) {
+                bytes.extend_from_slice(b);
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 #[cfg(test)]

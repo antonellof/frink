@@ -30,6 +30,7 @@
 //! segmenter. Still missing: `rwkv`, which needs a trie tokenizer, and
 //! `none`.
 
+mod detokenize;
 mod fim;
 mod kimi_k2_split;
 mod metaspace;
@@ -406,6 +407,8 @@ pub struct GgufBpeTokenizer {
     /// (`llama-vocab.cpp:3904-3908`). `always` is refused at load.
     prepend_first: bool,
     style: BpeEncodingStyle,
+    /// What [`Self::render`] does beyond the pieces: see [`detokenize`].
+    rendering: detokenize::Rendering,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -482,9 +485,12 @@ impl GgufBpeTokenizer {
         // ignores the key for `tokenizer.ggml.model = gemma4` and forces
         // `gemma4` (`llama-vocab.cpp:2446`), so it is read only for GPT-2
         // style; a missing key is upstream's `DEFAULT` list.
-        let (pretokenize_pattern, ignore_merges) = match style {
-            BpeEncodingStyle::Gpt2 => {
-                let pre = file.metadata_str("tokenizer.ggml.pre").unwrap_or("");
+        let pre = match style {
+            BpeEncodingStyle::Gpt2 => Some(file.metadata_str("tokenizer.ggml.pre").unwrap_or("")),
+            BpeEncodingStyle::SpmWhitespace => None,
+        };
+        let (pretokenize_pattern, ignore_merges) = match (style, pre) {
+            (BpeEncodingStyle::Gpt2, Some(pre)) => {
                 let arm = pretokenize::pre_split(pre).map_err(|reason| {
                     TokenizerLoadError::UnservedPreTokenizer {
                         pre: pre.to_string(),
@@ -493,7 +499,7 @@ impl GgufBpeTokenizer {
                 })?;
                 (arm.pretokenizer, arm.ignore_merges)
             }
-            BpeEncodingStyle::SpmWhitespace => (pretokenize::newline_regex(), false),
+            _ => (pretokenize::newline_regex(), false),
         };
 
         let prepend_first =
@@ -512,6 +518,13 @@ impl GgufBpeTokenizer {
 
         let (byte_to_unicode, unicode_to_byte) = gpt2_byte_to_unicode();
         let special_tokens = SpecialTokenTable::from_gguf(file, &id_to_token);
+        // BPE starts with `add_space_prefix = false` (`llama-vocab.cpp:2454`).
+        let rendering = detokenize::Rendering::from_gguf(
+            file,
+            false,
+            detokenize::bpe_clean_spaces_default(pre),
+            prepend_first,
+        );
 
         Ok(GgufBpeTokenizer {
             token_to_id,
@@ -524,6 +537,7 @@ impl GgufBpeTokenizer {
             ignore_merges,
             prepend_first,
             style,
+            rendering,
         })
     }
 
@@ -719,6 +733,17 @@ impl GgufBpeTokenizer {
     }
 }
 
+impl GgufBpeTokenizer {
+    /// llama.cpp's `llama_detokenize(remove_special = false,
+    /// unparse_special = true)`: specials as their own text, then the
+    /// vocabulary's leading-space and `clean_spaces` rules
+    /// ([`detokenize`]). What llama-server echoes as a prompt.
+    pub fn render(&self, ids: &[u32]) -> String {
+        self.rendering
+            .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
+    }
+}
+
 /// Split a GGUF merge line `"left right"` into pair. Gemma-4 / llama.cpp
 /// use `find(' ', 1)` on the raw byte string so a leading ASCII space in
 /// `left` is not the separator; search from byte 1 (not char 1) to match.
@@ -818,6 +843,8 @@ pub struct GgufSpmTokenizer {
     /// `add_space_prefix` which runs get the `▁` (see
     /// [`metaspace::SpmPrefix`]).
     prepend_scheme: metaspace::PrependScheme,
+    /// What [`Self::render`] does beyond the pieces: see [`detokenize`].
+    rendering: detokenize::Rendering,
 }
 
 /// A merge candidate in the priority queue: pairs of currently-adjacent
@@ -880,12 +907,21 @@ impl GgufSpmTokenizer {
         };
 
         let prepend_scheme = metaspace::PrependScheme::from_gguf(file)?;
+        // SPM: `clean_spaces = false` (`llama-vocab.cpp:2785`), and
+        // `remove_first_space` under `prepend_scheme = first`.
+        let rendering = detokenize::Rendering::from_gguf(
+            file,
+            add_space_prefix,
+            false,
+            prepend_scheme == metaspace::PrependScheme::First,
+        );
 
         Ok(GgufSpmTokenizer {
             vocab,
             special_tokens,
             add_space_prefix,
             prepend_scheme,
+            rendering,
         })
     }
 
@@ -1080,6 +1116,13 @@ impl GgufSpmTokenizer {
         }
         bytes
     }
+
+    /// llama.cpp's `llama_detokenize(remove_special = false,
+    /// unparse_special = true)`; see [`GgufBpeTokenizer::render`].
+    pub fn render(&self, ids: &[u32]) -> String {
+        self.rendering
+            .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
+    }
 }
 
 /// A real SentencePiece Unigram (ULM) tokenizer, built from a GGUF
@@ -1166,6 +1209,8 @@ pub struct GgufUnigramTokenizer {
     /// The vocabulary's special entries, carved out of the input before
     /// Viterbi runs on what is left -- see [`special::SpecialTokenTable`].
     special_tokens: SpecialTokenTable,
+    /// What [`Self::render`] does beyond the pieces: see [`detokenize`].
+    rendering: detokenize::Rendering,
 }
 
 impl GgufUnigramTokenizer {
@@ -1199,6 +1244,9 @@ impl GgufUnigramTokenizer {
             max_piece_chars,
             unknown_token_score,
             special_tokens,
+            // UGM sets neither flag in the loader's chain; the keys
+            // still apply (`llama-vocab.cpp:2811-2813`).
+            rendering: detokenize::Rendering::from_gguf(file, false, false, false),
         })
     }
 
@@ -1331,6 +1379,13 @@ impl GgufUnigramTokenizer {
     /// tokenizer the same way.
     pub fn decode_bytes(&self, ids: &[u32]) -> Vec<u8> {
         self.decode(ids).into_bytes()
+    }
+
+    /// llama.cpp's `llama_detokenize(remove_special = false,
+    /// unparse_special = true)`; see [`GgufBpeTokenizer::render`].
+    pub fn render(&self, ids: &[u32]) -> String {
+        self.rendering
+            .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
     }
 }
 
