@@ -386,6 +386,7 @@ pub(crate) fn layer(
         window,
         &bias,
         &zero_sinks,
+        step.batch,
     );
     let gate = f32_mul_mat(&layer.w_gate, &q_in, step.batch);
     for (a, g) in attn.iter_mut().zip(&gate) {

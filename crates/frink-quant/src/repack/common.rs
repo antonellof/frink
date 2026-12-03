@@ -119,7 +119,9 @@ pub fn interleaved_gemm_is_accelerated(interleave: usize) -> bool {
 /// it does not repack runs one `vec_dot` for a batch of one and of many,
 /// so in ggml a decode token's projection has the bits of its row in a
 /// prefill batch (#721). The `×4` AVX2 GEMMs here close blocks that way
-/// too, and four of the five kinds have no AVX2 GEMV at all, so the GEMV
+/// too; Q8_0, which the pin does not repack on x86, closes each cell as
+/// `ggml_vec_dot_q8_0_q8_0` does (eight fused lanes, #759,
+/// `crate::ggml_x86_q8_0`). Four of the five kinds have no AVX2 GEMV at all, so the GEMV
 /// is the scalar loop that measured 4x to 8.8x slower than the f32 dot.
 ///
 /// False on aarch64: ggml's ARM GEMV closes each Q4_K and Q5_K sub-block

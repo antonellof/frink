@@ -55,6 +55,7 @@ pub(crate) fn attend(
     window: Option<usize>,
     bias: &[f32],
     sinks: &[f32],
+    n_tokens: usize,
 ) -> Vec<f32> {
     causal_gqa_attention_biased(
         q,
@@ -67,6 +68,7 @@ pub(crate) fn attend(
         window,
         bias,
         Some(sinks),
+        n_tokens,
     )
 }
 

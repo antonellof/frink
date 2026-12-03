@@ -34,6 +34,29 @@ are the ones worth reading twice.
   layer with routed experts does.
 ### Fixed
 
+- **Inkling 2 over an f32 cache follows ggml's non-flash attention**
+  (#759). With `--ctk f32` the host body took frink's f32 online
+  kernel, which is not what llama.cpp computes with flash attention
+  off: `inkling2_loop_metal_tiny` (128-wide heads, looped) decoded
+  WRONG against libllama on x86 and at KL 1.6e-5 on Apple silicon.
+  The attention is now `frink_core::attention::ggml_kq`:
+  `ggml_vec_dot_f32` over the cache's `n_kv` cells (padded to 256, as
+  `get_n_kv` pads them, which moves where the fused body ends),
+  `soft_max_ext` with the bias as the mask and the sink in its max,
+  then the V product by the kernel the ubatch selects. The fixture is
+  KL 0 on the first token and 32 decode steps, and its oracle row is
+  `match` again. `ggml_f32::soft_max` takes groups of eight on x86
+  (AVX2), as ggml does, and `v_expf` its scaled path past the normal
+  range.
+- **x86 Q8_0 dots and F32 leftovers follow CI's libllama** (#759). A
+  Q8_0 row against Q8_0 activations on AVX2 is now
+  `ggml_vec_dot_q8_0_q8_0`'s eight fused lanes closed by
+  `hsum_float_8` (`frink_quant::ggml_x86_q8_0`), in the decode dot and
+  the x4 GEMM alike; it used to sum each block to one integer first.
+  `ggml_vec_dot_f32`'s leftovers and ggml's other scalar loops round
+  as GCC builds them on the x86 oracle (groups of four unfused, the
+  last `n % 4` fused), not at clang's x86 width of eight. Every oracle
+  fixture is as `tools/oracle/fixtures.tsv` expects on x86 (AVX2).
 - **`frink quantize` chooses the pin's type for every tensor, with
   the architecture rules `llama-quant.cpp` gained since b7650** (#750).
   The keep-list now has the pin's per-architecture blocks (`glm5-next`,

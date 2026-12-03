@@ -55,15 +55,39 @@ frink uses.
   two F32 tensors takes the kernel ggml picks for its shape (`tinyBLAS`
   when `llamafile_sgemm` accepts it, else `ggml_vec_dot_f32`), so a
   router's kernel differs between a prompt ubatch and a decode token;
-  `ggml_soft_max` runs whole groups of four through `ggml_v_expf`;
+  `ggml_soft_max` runs whole groups of four (eight on x86 AVX2) through
+  `ggml_v_expf`, its scaled path included, so a masked cell's `-inf`
+  weighs exactly 0;
   `ggml_sum_rows` is `vDSP_sve` on macOS (lane `i % 4`, then
   `vaddvq_f32`) and an f64 loop on Linux, per `target_os`. Plain C
   loops in ggml's CPU code (`ggml_vec_dot_f32`'s leftovers, the
-  `ggml_ssm_conv` window) are rounded as clang compiles them: whole
-  groups of four (eight on x86) vectorized with the products rounded
-  and added in order, the last `n % 4` fused. Measured against libllama
+  `ggml_ssm_conv` window) are rounded as the reference's compiler
+  builds them: whole groups of four vectorized with the products
+  rounded and added in order, the last `n % 4` fused. That is Apple
+  clang on arm64 and GCC on CI's x86 oracle (eight lanes, then one
+  epilogue of four, then scalar); clang's x86 width of eight is not
+  what the oracle runs (#759). Measured against libllama
   at the pin on Apple silicon: Inkling-2-Mini Q8_0 is bit for bit on the
   first token and a 16-step decode (#693).
+- Inkling 2's attention over an f32 cache is ggml's non-flash graph,
+  what llama.cpp runs with flash attention off
+  (`frink_core::attention::ggml_kq`): `ggml_vec_dot_f32` over every
+  cell of the cache's `n_kv`, which `get_n_kv` pads to a multiple of
+  256 (the empty cells zero and masked), `soft_max_ext` with the bias
+  as the mask and the zero sink in its max, then `v^T` times the
+  weights by the kernel the ubatch selects. The padding is part of the
+  answer: it moves where `ggml_vec_dot_f32`'s fused body ends. Before
+  #759 frink took its f32 online kernel there, which left the
+  `inkling2_loop_metal_tiny` fixture (128-wide heads) at decode KL
+  1.6e-5 on Apple silicon and WRONG on x86; it is KL 0 on both now.
+- A Q8_0 row against Q8_0 activations on x86 AVX2 is
+  `ggml_vec_dot_q8_0_q8_0`'s sum (`frink_quant::ggml_x86_q8_0`): eight
+  `i32` lanes of four products a block, fused as f32 into eight lanes
+  with `d_w * d_a`, closed by `hsum_float_8`. The pin repacks no Q8_0
+  weight on x86, and `tinyBLAS_Q0_AVX` closes a batch's cell the same
+  way, so a decode row and its prompt twin agree. Before #759 frink
+  summed each block to one integer and fused it with the scale, which
+  left first-token logits 2.4e-7 off libllama on x86.
 - A CPU matmul over a BF16 weight rounds its activations to bf16 first
   (`GGML_FP32_TO_BF16`, round to nearest even), because the BF16 type's
   `vec_dot_type` is BF16 at the pin, and dots them as
@@ -131,7 +155,7 @@ bit and the Qwen3-1.7B decode to KL 0 over 32 steps (#722).
 | CPU GeGLU | `GGML_GELU_FP16`: the gate rounded to f16 and looked up in a tanh-GELU table, `0` at or below -10 and the identity at or above 10, on every ISA | `x / (1 + exp(-2u))` through the `ggml_v_expf` polynomial on NEON, AVX2 and SSE2 (the last on x86_64 without AVX2, #733), the libm tanh form elsewhere | not measured; the rewrite is held to the f64 reference in `geglu_and_swiglu_are_no_less_accurate_than_the_libm_forms_they_replace` |
 | CPU SwiGLU | `ggml_v_silu` lanes (AVX-512, AVX2, SSE2 or NEON, per build) with `ggml_v_expf`'s overflow branch, and libm `expf` for the last `n mod lanes` elements | the same polynomial on NEON, AVX2 and SSE2, a two-sided clamp with a select in place of the overflow branch, and the tail computed as one lane of the body | not measured |
 | CPU BF16 matmuls on AVX-512 | `ggml_vec_dot_bf16` and the BF16 `tinyBLAS` in 16-lane registers, or `_mm512_dpbf16_ps` with AVX512-BF16 | the AVX2 forms (`frink_core::ggml_bf16`) that CI's oracle build runs | not measured |
-| CPU attention over an f32 cache (`--ctk f32`) | casts K and V to f16 before flash attention | keeps them f32, with the f32 online kernel | not measured |
+| CPU attention over an f32 cache (`--ctk f32`) | casts K and V to f16 before flash attention; with `-fa off`, the non-flash graph over f32 | keeps them f32: Inkling 2 with the non-flash graph (`ggml_kq`, bit for bit against libllama with `-fa off`, the oracle's configuration), every other architecture with the f32 online kernel | not measured against the flash-attention default |
 | RoPE with YaRN or an attention factor | `rope_yarn` mixes interpolated and extrapolated angles and scales cos and sin by `mscale` | per-band divisors (`yarn_freq_factors`) and a separate scale of Q and K | meant to be the same values in exact arithmetic; the roundings are not measured |
 | K-quant and MXFP4 GEMMs | the build's repack kernel (`q4_K_8x4` portable, `8x8` with i8mm) | its own reduction order | from bit-identical inputs, Q4_K rows 1.1e-7 relative (median), what the two llama.cpp builds measure against each other; Q6_K rows 6e-8, where the two builds agree bit for bit. Q8_0 rows are bit-identical, and so are Q2_K and Q3_K on ARM, whose blocks close in the NEON body's order (`q2_k_block_close`, `q3_k_block_close`); their AVX2 arms keep their own lane order. Pure Q4_K, Q5_K, Q6_K and Q4_1 Llama-3.2-1B read DRIFT at 6 prompt tokens (decode KL 2.6e-3 to 6.3e-3) |
 | `frink quantize`'s Q4_K, Q5_K and Q6_K encoders | `ggml-quants.c`'s fits, whose `a*b + c` clang may fuse (`-ffp-contract=on` emits an optional fused multiply-add); whether it does is the vectorizer's choice per loop, so two builds of the same source write different blocks | the contraction of Homebrew's `ggml` 0.29.0 bottle, site by site (`frink-quant`'s `encode/fit.rs`) | on a synthetic Qwen3.5 (20576 super-blocks per format), 0 blocks differ from that bottle in Q4_K, Q5_K and Q6_K; against the pin built with Apple clang 21 (`-O3 -DNDEBUG`, the release flags) 184, 32 and 81 differ, the same flags without `-DNDEBUG` 42, 11 and 0, and with `-ffp-contract=off` 205, 33 and 353. Those builds differ from each other by as much (release against `-ffp-contract=off`: 309 Q6_K blocks). A differing block is a near tie: its reconstruction error is within 0.26% of the block's RMS of the other build's. The fitting functions are textually unchanged from b7650 to the pin (#750) |

@@ -358,6 +358,45 @@ pub(crate) fn gemm_q8_0x4_acts_x4_scalar_8(
     }
 }
 
+/// The x4 GEMM in ggml's x86 order ([`crate::ggml_x86_q8_0`]): each
+/// output is `ggml_vec_dot_q8_0_q8_0`'s AVX2 sum of its row against its
+/// activation, which is also what `tinyBLAS_Q0_AVX` gives the cell. The
+/// scalar twin of the AVX2 kernel (`avx2::gemm_q8_0x4_q8_0_avx2`).
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) fn gemm_q8_0x4_acts_x4_avx2_order(
+    packed: &[u8],
+    tile: &Q8ActsX4,
+    n_cols: usize,
+    out: &mut [f32],
+) {
+    use crate::ggml_x86_q8_0::{block_lanes, fuse_block, hsum8};
+    let nb = n_cols / Q8_0_BLOCK_ELEMS;
+    let na = tile.na;
+    let mut acc = [[[0f32; 8]; Q8_0X4_NROWS]; Q8K_ACTS_X4_NC];
+    for l in 0..nb {
+        let blk = &packed[l * Q8_0X4_BLOCK_BYTES..][..Q8_0X4_BLOCK_BYTES];
+        let qs = &blk[8..];
+        let q8 = &tile.qs[l * Q8_0_BLOCK_ELEMS * 4..][..Q8_0_BLOCK_ELEMS * 4];
+        for (a, acc_a) in acc.iter_mut().enumerate().take(na) {
+            let da = tile.d[l * 4 + a];
+            for (j, acc_aj) in acc_a.iter_mut().enumerate() {
+                // Row `j`'s element `e` lives at run `e/8`, row `j`, lane
+                // `e%8` of the interleaved block; activation `a`'s alike.
+                let w: Vec<i8> = (0..Q8_0_BLOCK_ELEMS)
+                    .map(|e| qs[(e / 8) * 32 + j * 8 + e % 8] as i8)
+                    .collect();
+                let lanes = block_lanes(&w, |e| q8[(e / 8) * 32 + a * 8 + e % 8]);
+                fuse_block(acc_aj, f16_from_bytes(&blk[j * 2..]) * da, lanes);
+            }
+        }
+    }
+    for (a, acc_a) in acc.iter().enumerate().take(na) {
+        for (j, acc_aj) in acc_a.iter().enumerate() {
+            out[j * na + a] = hsum8(*acc_aj);
+        }
+    }
+}
+
 /// One row-group (4 outputs) starting at `group` within a packed Q8_0x4 matrix.
 #[inline]
 pub fn gemv_q8_0x4_group(

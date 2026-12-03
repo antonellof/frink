@@ -48,9 +48,8 @@ the controllers, or reused pass 0's cache slots each moves the logits.
 expert width of 32 (whole Q8_0 blocks for `ffn_down_exps`), the shapes
 the Metal device run takes (#746); `models/inkling2/metal/tests.rs`
 holds the device run to the host body on it. Against libllama it is KL
-0 with the default f16 cache on Apple silicon, but decodes WRONG in the
-oracle's configuration (f32 cache, flash attention off) on x86, a known
-divergence its oracle row names (#759).
+0 with the default f16 cache and in the oracle's configuration (f32
+cache, flash attention off), on Apple silicon and x86 (#759).
 
 `--chat` writes `inkling2_chat`: the same weights, with the first
 entries after `</s>` spelling Inkling's block markers

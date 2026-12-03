@@ -283,3 +283,47 @@ avx2_kernel_tests!(
     block_elems = Q5_K_BLOCK_ELEMS,
     gemm_nc = Q5_KX8_GEMM_NC,
 );
+
+/// The Q8_0 kernels are ggml's x86 order, so they are held to their
+/// twins BIT FOR BIT, not to a tolerance: the x4 GEMM to
+/// `gemm_q8_0x4_acts_x4_avx2_order`, and the row dot (a decode row past
+/// the last group) to `dot_q8_0_q8_avx2_order` (#759).
+#[test]
+fn q8_0_avx2_kernels_are_bit_for_bit_ggml_x86_order() {
+    if !avx2_here() {
+        return;
+    }
+    let n_blocks = 5;
+    let cols = n_blocks * Q8_0_BLOCK_ELEMS;
+    for seed in [3u8, 91, 200] {
+        let rows: Vec<Vec<u8>> = (0..Q8_0X4_NROWS)
+            .map(|r| synth_q8_0_row(n_blocks, seed.wrapping_add((r * 7) as u8)))
+            .collect();
+        let packed = pack_q8_0_matrix_x4(&rows.concat(), Q8_0X4_NROWS, cols, 8);
+        for na in 1..=Q8K_ACTS_X4_NC {
+            let acts = synth_q8_0_acts(na, cols);
+            let tile = prepare_q8_acts_x4(&acts, cols);
+            let mut got = vec![0f32; Q8_0X4_NROWS * na];
+            let mut want = vec![0f32; Q8_0X4_NROWS * na];
+            gemm_q8_0x4_group_x4_on(&packed, 0, &tile, cols, 8, AccelX4::Avx2, &mut got);
+            gemm_q8_0x4_acts_x4_avx2_order(&packed, &tile, cols, &mut want);
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(g.to_bits(), w.to_bits(), "seed {seed} na {na} slot {i}");
+            }
+            for (a, act) in acts.iter().enumerate() {
+                for (r, row) in rows.iter().enumerate() {
+                    let dot = crate::dot_q8_0_q8(row, act);
+                    assert_eq!(
+                        dot.to_bits(),
+                        crate::dot_q8_0_q8_avx2_order(row, act).to_bits()
+                    );
+                    assert_eq!(
+                        dot.to_bits(),
+                        got[r * na + a].to_bits(),
+                        "decode == prefill"
+                    );
+                }
+            }
+        }
+    }
+}
