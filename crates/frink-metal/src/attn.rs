@@ -1192,6 +1192,17 @@ pub struct MetalKvBuffers {
     /// construction, set by [`Self::upload_from_host`], and advanced by
     /// whoever downloads rows to the host.
     pub host_rows_real: usize,
+    /// Which host cache this buffer mirrors (`frink_core`'s
+    /// `KvCache::identity`), or `None` before anybody said.
+    ///
+    /// Host bookkeeping that no kernel reads, like `host_rows_real`. A
+    /// buffer shared by every sequence a model serves (the decoder's
+    /// arena) is matched to the cache in hand by this AND its length:
+    /// the length alone passes a different sequence that has as many
+    /// rows. Set by the caller that uploads, since this crate does not
+    /// know what a host cache is; [`Self::with_capacity`] leaves it
+    /// `None`, which matches no cache.
+    pub host_owner: Option<u64>,
     pub(crate) capacity: usize,
 }
 
@@ -1268,6 +1279,7 @@ impl MetalKvBuffers {
             head_dim,
             seq_len: 0,
             host_rows_real: 0,
+            host_owner: None,
             capacity,
         })
     }

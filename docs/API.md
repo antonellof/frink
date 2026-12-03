@@ -280,7 +280,7 @@ and decode reported separately.
 | Field | Meaning |
 |---|---|
 | `prompt_tokens`, `completion_tokens`, `total_tokens` | OpenAI convention |
-| `completion_tokens_details.reasoning_tokens` | completion tokens inside a reasoning block; present only when the reasoning split ran, on every decode path (the private loop, continuous batching and the dedicated engines) |
+| `completion_tokens_details.reasoning_tokens` | completion tokens inside a reasoning block, its opening and closing markers included, summed over every block (an Inkling turn can think more than once); the answer and its markers are not counted. llama-server reports no such field, so this is frink's own count. Present only when the reasoning split ran, on every decode path (the private loop, continuous batching and the dedicated engines) |
 | `prompt_eval_duration_ms` | wall time on the prompt |
 | `generation_duration_ms` | wall time in the decode loop |
 | `time_to_first_token_ms` | prefill start to first token |

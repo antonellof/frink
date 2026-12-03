@@ -52,12 +52,18 @@ holds the device run to the host body on it. Against libllama it is KL
 oracle's configuration (f32 cache, flash attention off) on x86, a known
 divergence its oracle row names (#759).
 
+`--chat` writes `inkling2_chat`: the same weights, with the first
+entries after `</s>` spelling Inkling's block markers
+(`<|message_model|>`, `<|content_thinking|>`, `<|content_text|>`,
+`<|end_message|>`) as CONTROL tokens, as the real vocabulary carries
+them, so a served reply can be made of blocks (#753).
+
 Weights are pseudo-random from a fixed seed so the files are
 byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16 | --metal]
+        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16 | --metal] [--chat]
 """
 
 import sys
@@ -101,7 +107,16 @@ Q8_SUFFIXES = (
 )
 
 
-def main(out_path: str, looped: bool, q8: bool, bf16: bool = False) -> None:
+# Inkling's block markers, in the order `--chat` places them after `</s>`.
+CHAT_MARKERS = [
+    "<|message_model|>",
+    "<|content_thinking|>",
+    "<|content_text|>",
+    "<|end_message|>",
+]
+
+
+def main(out_path: str, looped: bool, q8: bool, bf16: bool = False, chat: bool = False) -> None:
     arch = "inkling2_loop" if looped else "inkling2"
     n_layer = len(N_HEAD)
     rng = np.random.default_rng(0x1B2 + (1 if looped else 0))
@@ -182,10 +197,17 @@ def main(out_path: str, looped: bool, q8: bool, bf16: bool = False) -> None:
     )
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
+    n_control = 3
+    if chat:
+        tokens[3:3 + len(CHAT_MARKERS)] = CHAT_MARKERS
+        n_control += len(CHAT_MARKERS)
     w.add_tokenizer_model("llama")
     w.add_token_list(tokens)
     w.add_token_scores([0.0] * N_VOCAB)
-    types = [gguf.TokenType.CONTROL if i < 3 else gguf.TokenType.NORMAL for i in range(N_VOCAB)]
+    types = [
+        gguf.TokenType.CONTROL if i < n_control else gguf.TokenType.NORMAL
+        for i in range(N_VOCAB)
+    ]
     w.add_token_types([int(t) for t in types])
     w.add_bos_token_id(1)
     w.add_eos_token_id(2)
@@ -264,7 +286,8 @@ if __name__ == "__main__":
         HEAD_DIM = 128
         N_FF_EXP = 32
         looped = q8 = True
+    chat = "--chat" in args
     paths = [a for a in args if not a.startswith("--")]
     if len(paths) != 1 or (q8 and bf16):
         sys.exit(__doc__)
-    main(paths[0], looped, q8, bf16)
+    main(paths[0], looped, q8, bf16, chat)

@@ -18,7 +18,7 @@
 //! through the same parser the response body is split with, and the
 //! tokens are counted.
 //!
-//! # Why an offset, and not "which push emitted content"
+//! # Why the parser's state, and not "which push emitted content"
 //!
 //! [`ReasoningParser`] buffers: a token may emit nothing while the
 //! parser holds text back against a partial marker, and a later token
@@ -27,23 +27,36 @@
 //! by however much was held. Counting that way was tried and is off by
 //! exactly the length of every buffered run.
 //!
-//! What buffering cannot move is where the answer begins in the raw
-//! output. In every format this server supports the chain of thought is
-//! a **prefix**: `<think>` blocks, DeepSeek's DSML variant, Gemma's
-//! channels, MiniMax-M3's namespaced pair and the gpt-oss harmony
-//! `analysis` channel all put reasoning first and never return to it.
-//! So the content the parser produces is a SUFFIX of the raw text, its
-//! start offset is `raw.len() - content.len()`, and the count is the
-//! number of tokens needed to reach that offset.
+//! Locating the answer by length does not work either. That was the
+//! previous rule: the content is a suffix of the raw text, so it starts
+//! at `raw.len() - content.len()`. It holds for the `<think>` families
+//! and fails wherever the parser drops markers around or after the
+//! answer. Inkling closes its text block with `<|end_message|>` after
+//! the answer and opens it with two markers, so the "suffix" started
+//! inside the answer's last marker and every token but the last few
+//! was charged to reasoning (42 of 42 on Inkling-2-Mini, #753).
 //!
-//! A token that straddles the boundary (its piece closes the marker and
-//! opens the answer) counts as reasoning: the thinking ended inside it,
-//! and the alternative is to charge the answer for a token it did not
-//! begin.
+//! What buffering cannot move is the parser's own state: it enters a
+//! reasoning block on the piece that completes the opener and leaves it
+//! on the piece that completes the closer, whatever it holds back
+//! (`ReasoningParser::block_state`). So the ids are replayed one piece
+//! at a time and each token is charged by the state around it:
+//!
+//! - a token read inside a reasoning block is reasoning, the one that
+//!   closes the block included;
+//! - a token read between blocks (a block header, a split opener, the
+//!   whitespace before it) belongs to the block it leads into:
+//!   reasoning if that is a reasoning block, nothing otherwise;
+//! - everything else is the answer.
+//!
+//! Every block counts, so an Inkling turn that thinks, answers and
+//! thinks again is charged for both thoughts. A generation still
+//! thinking when it stops is all reasoning; a run still between blocks
+//! when it stops is not.
 
 use frink_api::usage::Usage;
 
-use crate::policy::parser::reasoning::{PromptBlock, ReasoningFormat, ReasoningParser};
+use crate::policy::parser::reasoning::{BlockState, PromptBlock, ReasoningFormat, ReasoningParser};
 
 /// `usage` with `completion_tokens_details.reasoning_tokens` filled in.
 ///
@@ -89,34 +102,44 @@ pub(crate) fn count(
     mut decode: impl FnMut(&[usize]) -> String,
 ) -> Option<usize> {
     let format = format?;
-    let pieces: Vec<String> = ids
-        .iter()
-        .map(|id| decode(std::slice::from_ref(id)))
-        .collect();
-    let raw: String = pieces.concat();
-
-    // The content is a suffix of the raw text: the parser drops only
-    // the whitespace right after a closer (the closer's own), never the
-    // answer's tail, so its length locates the boundary.
     let mut parser = ReasoningParser::with_block(format, block, true);
-    let head = parser.push(&raw);
-    let tail = parser.flush();
-    let content_len = head.content.len() + tail.content.len();
-
-    // Where the answer starts. Saturating because a format that
-    // rewrites rather than merely strips (harmony channels) can emit
-    // more content than the raw text held, and a wrapped subtraction
-    // here would charge the whole generation to reasoning.
-    let boundary = raw.len().saturating_sub(content_len);
-
-    let mut consumed = 0usize;
-    for (index, piece) in pieces.iter().enumerate() {
-        if consumed >= boundary {
-            return Some(index);
+    // gpt-oss rescans its whole buffer on every push, which would make
+    // a piece-by-piece replay quadratic in a long analysis. Its state
+    // changes only on a piece that completes a marker, and every
+    // harmony marker ends in `>`, so the other pieces ride along with
+    // the next one that does; their state is the one before it.
+    let batch = format == ReasoningFormat::GptOss;
+    let mut held = String::new();
+    let mut state = parser.block_state();
+    let mut reasoning = 0usize;
+    // Tokens read between blocks, charged to the next block.
+    let mut between = 0usize;
+    for id in ids {
+        let piece = decode(std::slice::from_ref(id));
+        let after = if batch && !piece.contains('>') {
+            held.push_str(&piece);
+            state
+        } else {
+            held.push_str(&piece);
+            parser.push(&std::mem::take(&mut held));
+            parser.block_state()
+        };
+        // A token read inside a block is that block's, the one that
+        // closes it included; one read between blocks waits for the
+        // block it leads into.
+        match (state, after) {
+            (BlockState::Reasoning, _) => reasoning += 1,
+            (BlockState::Answer, _) => {}
+            (BlockState::Between, BlockState::Reasoning) => {
+                reasoning += between + 1;
+                between = 0;
+            }
+            (BlockState::Between, BlockState::Between) => between += 1,
+            (BlockState::Between, BlockState::Answer) => between = 0,
         }
-        consumed += piece.len();
+        state = after;
     }
-    Some(pieces.len())
+    Some(reasoning)
 }
 
 #[cfg(test)]
@@ -130,14 +153,17 @@ mod tests {
         move |ids: &[usize]| ids.iter().map(|i| pieces[*i]).collect()
     }
 
-    fn count_pieces(pieces: &'static [&'static str]) -> Option<usize> {
+    fn count_in(
+        format: ReasoningFormat,
+        block: PromptBlock,
+        pieces: &'static [&'static str],
+    ) -> Option<usize> {
         let ids: Vec<usize> = (0..pieces.len()).collect();
-        count(
-            Some(ReasoningFormat::Think),
-            PromptBlock::Absent,
-            &ids,
-            decoder(pieces),
-        )
+        count(Some(format), block, &ids, decoder(pieces))
+    }
+
+    fn count_pieces(pieces: &'static [&'static str]) -> Option<usize> {
+        count_in(ReasoningFormat::Think, PromptBlock::Absent, pieces)
     }
 
     #[test]
@@ -156,6 +182,118 @@ mod tests {
     fn a_buffered_run_is_still_reasoning() {
         let n = count_pieces(&["<think>", "a", "<", "/th", "ink>", "answer"]);
         assert_eq!(n, Some(5), "the split marker's tokens are reasoning");
+    }
+
+    /// An opener cut across two pieces: the first is read between
+    /// blocks and belongs to the block it opens.
+    #[test]
+    fn a_split_opener_is_reasoning() {
+        let n = count_pieces(&["<", "think>", "a", "</think>", "answer"]);
+        assert_eq!(n, Some(4));
+    }
+
+    /// A template that opened the block: the first token is already
+    /// reasoning.
+    #[test]
+    fn a_block_the_prompt_opened_is_reasoning_from_the_first_token() {
+        let n = count_in(
+            ReasoningFormat::Think,
+            PromptBlock::Open,
+            &["a", "b", "</think>", "answer", "."],
+        );
+        assert_eq!(n, Some(3));
+    }
+
+    /// #753: Inkling's answer sits between markers, so it is not a
+    /// suffix of the raw text and the old length rule charged it to
+    /// reasoning. The thinking block is its header, its kind, its body
+    /// and its `<|end_message|>`; the text block is none of it.
+    #[test]
+    fn inkling_charges_the_thinking_block_and_not_the_answer() {
+        let n = count_in(
+            ReasoningFormat::Inkling,
+            PromptBlock::Absent,
+            &[
+                "<|message_model|>",
+                "<|content_thinking|>",
+                "two",
+                " and two",
+                "<|end_message|>",
+                "<|message_model|>",
+                "<|content_text|>",
+                "four",
+                "<|end_message|>",
+            ],
+        );
+        assert_eq!(n, Some(5));
+    }
+
+    /// Two thinking blocks around a text block are both reasoning.
+    #[test]
+    fn inkling_charges_every_thinking_block() {
+        let n = count_in(
+            ReasoningFormat::Inkling,
+            PromptBlock::Absent,
+            &[
+                "<|message_model|>",
+                "<|content_thinking|>",
+                "a",
+                "<|end_message|>",
+                "<|message_model|>",
+                "<|content_text|>",
+                "b",
+                "<|end_message|>",
+                "<|message_model|>",
+                "<|content_thinking|>",
+                "c",
+                "<|end_message|>",
+            ],
+        );
+        assert_eq!(n, Some(8));
+    }
+
+    /// An Inkling reply that only answers spends nothing on thinking.
+    #[test]
+    fn an_inkling_answer_alone_is_not_reasoning() {
+        let n = count_in(
+            ReasoningFormat::Inkling,
+            PromptBlock::Absent,
+            &[
+                "<|message_model|>",
+                "<|content_text|>",
+                "four",
+                "<|end_message|>",
+            ],
+        );
+        assert_eq!(n, Some(0));
+    }
+
+    /// gpt-oss: the `analysis` message, header to `<|end|>`, is
+    /// reasoning; the `final` one, and the `<|start|>` between them,
+    /// are not. Markers cut across pieces move the state on the piece
+    /// that completes them, and pieces with no `>` are batched.
+    #[test]
+    fn harmony_charges_the_analysis_channel_and_not_the_final_one() {
+        let n = count_in(
+            ReasoningFormat::GptOss,
+            PromptBlock::Absent,
+            &[
+                "<|channel|>",
+                "analysis",
+                "<|message|>",
+                "two and",
+                " two",
+                "<|end|>",
+                "<|start|>",
+                "assistant",
+                "<|channel|>",
+                "final",
+                "<|mess",
+                "age|>",
+                "four",
+            ],
+        );
+        assert_eq!(n, Some(6));
     }
 
     #[test]

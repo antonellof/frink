@@ -16,13 +16,13 @@ use super::super::preempt::MAX_PREEMPTIONS;
 use super::*;
 
 /// One finished request as its client saw it.
-struct Seen {
-    finish: FinishReason,
-    ids: Vec<usize>,
-    text: String,
+pub(super) struct Seen {
+    pub(super) finish: FinishReason,
+    pub(super) ids: Vec<usize>,
+    pub(super) text: String,
     /// Every streamed delta, in order.
-    deltas: Vec<String>,
-    cached_tokens: Option<usize>,
+    pub(super) deltas: Vec<String>,
+    pub(super) cached_tokens: Option<usize>,
 }
 
 /// Long enough that a deadlock is not mistaken for a slow debug build,
@@ -39,7 +39,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// streamed delta could arrive after it finished, so nothing was
 /// preempted.
 #[derive(Clone, Default)]
-struct Gate(Arc<(std::sync::Mutex<GateState>, std::sync::Condvar)>);
+pub(super) struct Gate(Arc<(std::sync::Mutex<GateState>, std::sync::Condvar)>);
 
 #[derive(Default)]
 struct GateState {
@@ -49,7 +49,7 @@ struct GateState {
 
 impl Gate {
     /// `identity_decode`, except that its first call waits for [`Gate::open`].
-    fn decode(&self) -> DecodeFn {
+    pub(super) fn decode(&self) -> DecodeFn {
         let gate = self.clone();
         let inner = identity_decode();
         Arc::new(move |ids: &[usize]| {
@@ -91,7 +91,7 @@ impl Gate {
 /// Fails the test, rather than hanging it, if either does not finish
 /// within [`DEADLINE`]: a preemption policy that livelocks or leaks a
 /// reservation shows up here as a timeout.
-fn run_overlapping(
+pub(super) fn run_overlapping(
     batcher: &ContinuousBatcher,
     gate: &Gate,
     first: (Vec<usize>, GenerationParams),
@@ -165,7 +165,7 @@ fn one_at_a_time(preempt_after_ticks: Option<u32>) -> BatcherConfig {
     }
 }
 
-fn assert_preempted(stats: &BatcherStats) {
+pub(super) fn assert_preempted(stats: &BatcherStats) {
     assert!(
         stats.preempted > 0,
         "no row was preempted, so this run proves nothing about preemption"

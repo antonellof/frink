@@ -39,6 +39,7 @@ mod cancel;
 mod preempt;
 mod queue;
 mod radix;
+mod recompute;
 mod rows;
 mod speculate;
 mod status;

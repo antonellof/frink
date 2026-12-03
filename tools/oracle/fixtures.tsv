@@ -155,6 +155,7 @@ hunyuan_dense_tiny                       match                        make_hunyu
 hunyuan_moe_tiny                         match                        make_hunyuan_moe_fixture.py OUT
 inkling2_bf16_tiny                       match                        make_inkling2_fixture.py OUT --bf16
 inkling2_loop_metal_tiny                 prefill=MATCH,decode=WRONG   make_inkling2_fixture.py OUT --metal  # known divergence (#759): f32 cache, flash attention off, x86; MATCH at KL 1.6e-5 on Apple silicon, KL 0 with the default f16 cache
+inkling2_chat_tiny                       match                        make_inkling2_fixture.py OUT --chat  # inkling2 with the block markers in its vocabulary, for the served reasoning count (#753)
 inkling2_loop_tiny                       match                        make_inkling2_fixture.py OUT --loop
 inkling2_q8_tiny                         match                        make_inkling2_fixture.py OUT --q8
 inkling2_tiny                            match                        make_inkling2_fixture.py OUT
@@ -307,6 +308,8 @@ step35_noclamp_tiny                      match                        make_step3
 step35_tiny                              match                        make_step35_fixture.py OUT
 talkie_nogains_tiny                      match                        make_talkie_fixture.py OUT --no-gains
 talkie_tiny                              match                        make_talkie_fixture.py OUT
+unigram-flags-test-vocab                 both-fail                    -  # a vocab-only tokenizer fixture with add_space_prefix, remove_extra_whitespaces, a precompiled charsmap and every entry type, held by the Unigram tokenizer unit tests (#748)
+unigram-prefix-test-vocab                both-fail                    -  # a vocab-only tokenizer fixture with add_space_prefix, held by the Unigram tokenizer unit tests (#748)
 unigram-test-vocab                       both-fail                    -  # a vocab-only tokenizer fixture, held by the tokenizer unit tests
 unigram-unused-test-vocab                both-fail                    -  # a vocab-only tokenizer fixture with UNUSED- and UNDEFINED-typed entries, held by the detokenize unit tests (#743)
 xverse_tiny                              match                        make_xverse_fixture.py OUT

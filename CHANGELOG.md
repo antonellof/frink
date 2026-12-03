@@ -15,6 +15,49 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Unigram (T5-family) tokenization matches libllama** (#748). This was a
+  silent wrong answer for every `tokenizer.ggml.model = "t5"` file: frink
+  always put a `▁` in front of the input, always merged whitespace runs,
+  ignored `tokenizer.ggml.precompiled_charsmap`, and matched CONTROL,
+  UNKNOWN, UNDEFINED and BYTE entries. The tokenizer now follows
+  `llm_tokenizer_ugm` at the pin. `add_space_prefix` and
+  `remove_extra_whitespaces` come from the file (both default to off for
+  UGM), each raw-text fragment is normalized on its own, and the charsmap
+  is walked as upstream walks it, including the user-defined pass-through.
+  Only NORMAL, USER_DEFINED and UNUSED entries are matched, by the file's
+  own types. The unknown-token penalty folds NORMAL scores only, the
+  unknown token is a candidate only where no entry covers the code point,
+  and a run of unknown ids folds into one. The default unknown id is 2.
+  A file with `tokenizer.ggml.normalizer.nfc = true`, one with no
+  unknown token, or one whose charsmap indexes out of bounds is refused
+  at load. Tokenization ids are now checked against libllama on
+  `unigram-test-vocab`, `unigram-unused-test-vocab` and two new
+  vocab-only fixtures, `unigram-prefix-test-vocab` and
+  `unigram-flags-test-vocab` (flags, a charsmap and every entry type).
+  The old expectations came from the `sentencepiece` library on the
+  model the fixture was cut from, not from libllama on the fixture.
+- **Metal answered from another request's keys when two sequences had
+  the same length** (#691). The decoder's Metal KV arena is one set of
+  device buffers for every sequence a model serves, and a forward
+  trusted it for the caches in hand when its row count matched theirs.
+  Under continuous batching equal lengths are routine: two prompts
+  longer than one prefill chunk interleave their chunks round-robin,
+  and the second chunk of one attended over the other's prompt; a paged
+  prefix as long as the last prompt did the same. Every `KvCache` now
+  has an identity, the arena records whose rows it holds, and a forward
+  re-uploads it for any other sequence. `Decoder::forget_device_kv`,
+  the prefix cache's workaround for the same mistake, is gone with it.
+  `metal_arena_sequences` holds a prefill chunk and a decode step to
+  the logits they give alone, on a GPU.
+- **A preempted row recomputed by one batched prefill is checked
+  against an unpreempted run on the CPU and on Metal** (#691). The
+  existing preemption tests prefilled one token per chunk, so a
+  recompute ran the per-token path the row's KV was written by;
+  `serving/batch/tests/recompute.rs` runs each recompute as one chunk,
+  on contiguous, paged and prefix-shared KV, and the Metal half is
+  bit-identical with the fused attention on.
 ### Added
 
 - **`frink parity` against a Metal libllama** (#714). The reference
@@ -53,6 +96,23 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`reasoning_tokens` no longer charges an Inkling answer to thinking**
+  (#753). Serving Inkling-2-Mini, `completion_tokens_details.reasoning_tokens`
+  equalled `completion_tokens` (42 of 42) although `content` held a
+  separate answer. The count located the answer by length, assuming
+  the parsed content was a suffix of the raw output. Inkling's text
+  block sits between markers and ends with `<|end_message|>`, so the
+  suffix started inside the answer's closing marker. The count now
+  replays the ids through the reasoning parser one piece at a time and
+  charges each token by the parser's own state: inside a reasoning
+  block (its header and closer included) or not. That works for every
+  format, counts every block of a turn that thinks more than once, and
+  covers the private loop, continuous batching and the dedicated
+  engines through the one `reasoning_tokens::count`. llama-server
+  reports no such field at the pin, so the rule is frink's own and
+  `docs/API.md` states it. New fixture `inkling2_chat_tiny` (`inkling2`
+  with the block markers in its vocabulary, parity MATCH against
+  libllama) holds the count through `/v1/chat/completions`.
 - **A CPU prefill could panic in the chunked quantized GEMM** (#714).
   When the per-thread chunk grid did not divide the activation tiles
   (9 tiles on 6 threads gives chunks of 2, the last one starting at 10),
