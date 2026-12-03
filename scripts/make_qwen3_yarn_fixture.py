@@ -30,6 +30,11 @@ show inside a six-token prompt:
   --yarn-ext0   `yarn_ext_factor = 0` and `yarn_attn_factor = 0.7`: plain
                 interpolation of every band by the factor, with the key
                 as the whole magnitude (`:2973-2975`).
+  --yarn-noorig no `rope.scaling.original_context_length` and a
+                `context_length` of 4096: llama.cpp measures the ramp
+                against `context_length` (`llama-model.cpp:1707-1708`),
+                which moves the band range to [2, 6]; frink ran this
+                file unscaled before #712.
 
 `qwen3` graph (`src/models/qwen3.cpp`): RMS attn_norm, per-head
 `attn_q_norm` / `attn_k_norm` before NEOX RoPE, SwiGLU, untied output.
@@ -66,7 +71,8 @@ YARN_FACTOR = 4.0
 ROPE_BASE = 10000.0
 RMS_EPS = 1e-6
 
-VARIANTS = ("--yarn", "--yarn-betas", "--yarn-ext", "--yarn-ext0")
+VARIANTS = ("--yarn", "--yarn-betas", "--yarn-ext", "--yarn-ext0", "--yarn-noorig")
+NOORIG_CTX = 4096
 
 
 def main(out_path: str, variant: str) -> None:
@@ -80,7 +86,7 @@ def main(out_path: str, variant: str) -> None:
     w = gguf.GGUFWriter(out_path, ARCH)
     w.add_name("frink-qwen3-yarn-fixture")
     w.add_block_count(N_LAYER)
-    w.add_context_length(CTX)
+    w.add_context_length(NOORIG_CTX if variant == "--yarn-noorig" else CTX)
     w.add_embedding_length(N_EMBD)
     w.add_feed_forward_length(N_FF)
     w.add_head_count(N_HEAD)
@@ -94,7 +100,8 @@ def main(out_path: str, variant: str) -> None:
 
     w.add_rope_scaling_type(gguf.RopeScalingType.YARN)
     w.add_rope_scaling_factor(YARN_FACTOR)
-    w.add_rope_scaling_orig_ctx_len(ORIG_CTX)
+    if variant != "--yarn-noorig":
+        w.add_rope_scaling_orig_ctx_len(ORIG_CTX)
     if variant == "--yarn-betas":
         w.add_rope_scaling_yarn_beta_fast(2.0)
         w.add_rope_scaling_yarn_beta_slow(0.25)

@@ -153,10 +153,22 @@ Frink read whichever the file carried, `rope_freqs` first, so a
 refuses the file. One both-fail fixture per branch:
 `mistral3_longrope_pair_tiny` (pair, no key), `mistral3_longrope_freqs_tiny`
 (`rope_freqs` under `longrope`), `exaone_longrope_pair_tiny` and
-`phimoe_rope_freqs_tiny`. Not modelled: `lfm3` creates `rope_freqs` on
-full-attention layers only, so a file with no full-attention layer
+`phimoe_rope_freqs_tiny`. `lfm3` creates `rope_freqs` REQUIRED on its
+first full-attention layer (`lfm3.cpp:43,79-82`), so a file with such a
+layer and no `rope_freqs.weight` is refused by name, as libllama refuses
+it (`lfm3_norope_freqs_tiny`, #712). A file with no full-attention layer
 creates none; no such checkpoint exists, and Frink would apply the
 factors on none of its layers.
+
+Which LongRoPE set a run rotates by is llama.cpp's
+`get_rope_factors` (#712): the long set when the run's context, padded
+to a multiple of 256 as libllama pads it, exceeds the original context,
+else the short set, and no factors at all when the chosen set is not in
+the file. The original context is `rope.scaling.original_context_length`,
+or `context_length` when the file does not declare it. Frink used to
+read the key alone (a file without it rotated by no factors) and to fall
+back from a missing set to the other one. The `llama_longrope_*`
+fixtures hold all four cases to libllama (`tests/rope_scaling_graphs.rs`).
 
 ## YaRN keys
 
@@ -177,6 +189,24 @@ MLA engine refuses a `yarn_ext_factor` of 0 under YaRN and a
 `rope.scaling.attn_factor` other than 1 is the whole magnitude, with no
 YaRN term on top. The `qwen3_yarn_*` and `olmo2_yarn_*` fixtures hold
 each case to libllama (`tests/yarn_keys_graphs.rs`).
+
+The YaRN ramp is measured against `rope.scaling.original_context_length`,
+or `context_length` when the file does not declare it or declares 0, as
+llama.cpp does (#712); Frink used to run such a file unscaled
+(`qwen3_yarn_noorig_tiny`, `tests/rope_scaling_graphs.rs`). A YaRN file
+with neither key is refused by name; libllama requires `context_length`.
+An absent `rope.scaling.type` is `linear`, and the legacy
+`rope.scale_linear` key is the factor when `rope.scaling.factor` is
+absent. A linear factor below 1 (a compression) or a non-finite one is
+refused by name.
+
+The Gemma-4 engine applies no RoPE scaling, so a `gemma4` file whose
+`rope.scaling.*` keys would move llama.cpp's rotation (a factor other
+than 1 under any type but `none`, or a magnitude other than 1 from
+`rope.scaling.attn_factor` or `yarn_attn_factor`) is refused by name
+(#712). The Kimi engines read none of the keys and need not refuse
+them: llama.cpp's Kimi graphs build no RoPE at all (`kimi-k3.cpp:465`,
+`kimi-k31.cpp:539`, `kimi-linear.cpp`), so the keys are dead there too.
 
 ## How each graph creates its LM head
 

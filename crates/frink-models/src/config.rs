@@ -288,8 +288,10 @@ pub struct ModelConfig {
     /// runs at 4096 is a different model.
     pub rope_freqs_long: Option<Vec<f32>>,
     pub rope_freqs_short: Option<Vec<f32>>,
-    /// `<arch>.rope.scaling.original_context_length` — the threshold the
-    /// choice above is made against.
+    /// llama.cpp's `hparams.n_ctx_orig_yarn`: the threshold the choice
+    /// above is made against. `<arch>.rope.scaling.original_context_length`,
+    /// or `<arch>.context_length` when the file does not declare it
+    /// (`loader::rope_scaling::n_ctx_orig_yarn`, #712).
     pub rope_orig_ctx: Option<usize>,
     /// Rotary width when it is narrower than `head_dim`
     /// (`<arch>.rope.dimension_count`, llama.cpp `hparams.n_rot`).
@@ -729,11 +731,11 @@ impl ModelConfig {
     }
 
     /// Re-picks the LongRoPE factor set now that the run's context size
-    /// is known, matching llama.cpp `llama_model::get_rope_factors`:
-    /// `rope_freqs.weight` (Llama 3) always wins; otherwise the long set
-    /// applies only when the context exceeds
-    /// `rope.scaling.original_context_length`, and the short set
-    /// otherwise.
+    /// is known, matching llama.cpp `llama_model::get_rope_factors`
+    /// ([`longrope_factors`]): `rope_freqs.weight` (Llama 3) always
+    /// wins; otherwise the long set when the context exceeds
+    /// [`Self::rope_orig_ctx`], else the short set, and NO factors when
+    /// the chosen set is absent from the file.
     ///
     /// A no-op for every checkpoint that ships neither set, which is all
     /// of them except the Phi-3/Phi-4 family today.
@@ -753,20 +755,16 @@ impl ModelConfig {
         ) else {
             return;
         };
-        let picked = if ctx > orig {
-            self.rope_freqs_long.as_ref()
-        } else {
-            self.rope_freqs_short.as_ref()
-        };
-        if let Some(f) = picked
-            .or(self.rope_freqs_long.as_ref())
-            .or(self.rope_freqs_short.as_ref())
-        {
-            self.rope_freqs = Some(RopeFreqs {
-                full: f.clone().into(),
-                swa: None,
-            });
-        }
+        self.rope_freqs = longrope_factors(
+            ctx,
+            orig,
+            self.rope_freqs_long.as_ref(),
+            self.rope_freqs_short.as_ref(),
+        )
+        .map(|f| RopeFreqs {
+            full: f.clone().into(),
+            swa: None,
+        });
     }
 
     /// True if layer `layer_idx` (0-indexed) should be built as an
@@ -1862,6 +1860,31 @@ mod tests {
     }
 }
 
+/// llama.cpp's `llama_model::get_rope_factors` (`llama-model.cpp:
+/// 3006-3019` at `ee467158`) for a file with no `rope_freqs.weight`:
+/// the LONG set when the run's `n_ctx_seq` exceeds `orig`
+/// (`hparams.n_ctx_orig_yarn`, `loader::rope_scaling::n_ctx_orig_yarn`),
+/// else the SHORT set. Each is the layer's tensor or `nullptr`, so a
+/// file that ships only one set rotates by NO factors on the other side
+/// of the threshold. Before #712 frink fell back to whichever set the
+/// file had, a correction llama.cpp never applies there.
+///
+/// `n_ctx` is the requested context; `n_ctx_seq` is that padded to a
+/// multiple of 256 (`llama-context.cpp:395-398`, one sequence), so a
+/// request a little under `orig` can already be past it.
+pub fn longrope_factors<'a>(
+    n_ctx: usize,
+    orig: usize,
+    long: Option<&'a Vec<f32>>,
+    short: Option<&'a Vec<f32>>,
+) -> Option<&'a Vec<f32>> {
+    if n_ctx.next_multiple_of(256) > orig {
+        long
+    } else {
+        short
+    }
+}
+
 #[cfg(test)]
 mod longrope_tests {
     use super::*;
@@ -1904,6 +1927,36 @@ mod longrope_tests {
             1.0,
             "below it, short"
         );
+    }
+
+    /// `get_rope_factors` returns the chosen layer tensor or `nullptr`:
+    /// a file with only one set rotates by NOTHING on the other side of
+    /// the threshold (#712). frink used to fall back to the set it had.
+    ///
+    /// Sabotage to confirm: chain `.or(short)` onto the long arm of
+    /// `longrope_factors` and the first assertion fails.
+    #[test]
+    fn a_missing_set_means_no_factors_not_the_other_set() {
+        let mut c = cfg_with_factors();
+        c.rope_freqs_long = None;
+        c.apply_runtime_context(8192);
+        assert!(c.rope_freqs.is_none(), "past orig without rope_long");
+
+        let mut c = cfg_with_factors();
+        c.rope_freqs_short = None;
+        c.apply_runtime_context(1024);
+        assert!(c.rope_freqs.is_none(), "below orig without rope_short");
+    }
+
+    /// The threshold is compared against `n_ctx_seq`, the request padded
+    /// to 256 (`llama-context.cpp:395-398`): 4000 is 4096 there, which
+    /// is past an original context of 4050.
+    #[test]
+    fn the_request_is_padded_like_libllama_before_the_comparison() {
+        let mut c = cfg_with_factors();
+        c.rope_orig_ctx = Some(4050);
+        c.apply_runtime_context(4000);
+        assert_eq!(c.rope_freqs.as_ref().unwrap().full[1], 2.0);
     }
 
     /// `rope_freqs.weight` (Llama 3) is not a LongRoPE set and outranks

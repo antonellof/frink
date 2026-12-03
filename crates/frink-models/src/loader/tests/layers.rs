@@ -364,6 +364,8 @@ fn olmo2_is_refused_only_when_it_has_a_window_and_a_rope_scaling_together() {
     let mut scaling_only = base();
     scaling_only.push(("olmo2.rope.scaling.type", Kv::Str("yarn")));
     scaling_only.push(("olmo2.rope.scaling.factor", Kv::F32(4.0)));
+    // The trained context the ramp is measured against (#712).
+    scaling_only.push(("olmo2.context_length", Kv::U32(4096)));
     let file = open_metadata_gguf_with_head("olmo2_yarn_only", &scaling_only);
     let config = ModelConfig::from_gguf(&file).expect("scaling with no window must load");
     assert_eq!(config.sliding_window, None);

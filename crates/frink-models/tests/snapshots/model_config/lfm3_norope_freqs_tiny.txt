@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/lfm3_norope_freqs_tiny.gguf
+config: REFUSED: architecture 'lfm3' requires unimplemented feature: rope_freqs.weight is absent; lfm3.cpp:43,79-82 create it REQUIRED on the first full-attention layer (layer 2 here), so libllama refuses the file rather than rotate that layer without it
