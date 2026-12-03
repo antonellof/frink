@@ -230,9 +230,10 @@ fields are in [`API.md`](API.md), switches in [`CONFIG.md`](CONFIG.md).
 
 Frink Studio ([`ui/`](../ui)) is a separate app over HTTP;
 `frink-server` does not serve it, and `GET /` is a 404. Its chat can run
-a JavaScript or Python code block from an answer on an explicit click,
-in a sandbox in the browser (Python through Pyodide), never on the
-server; [`ui/README.md`](../ui/README.md#running-code-from-an-answer)
+a JavaScript or Python code block, or preview an HTML block, from an
+answer on an explicit click, in a sandbox in the browser (Python
+through Pyodide, with matplotlib figures shown; DOM code and HTML in a
+sandboxed frame that is the output), never on the server; [`ui/README.md`](../ui/README.md#running-code-from-an-answer)
 has the isolation model and its limits.
 
 ### Sampling and output control

@@ -64,8 +64,9 @@ pub(super) fn run(
     let llama_dir = root.join("llama");
     std::fs::create_dir_all(&llama_dir)
         .with_context(|| format!("creating {}", llama_dir.display()))?;
-    let dumped = super::reference_logits(dumper, model, tokens, usize::MAX, Some(&llama_dir))
-        .context("running the reference dumper with LLAMA_LOGITS_DUMP_TENSORS")?;
+    let dumped =
+        super::reference::reference_logits(dumper, model, tokens, usize::MAX, Some(&llama_dir))
+            .context("running the reference dumper with LLAMA_LOGITS_DUMP_TENSORS")?;
     if !llama_dir.join("manifest.tsv").exists() {
         anyhow::bail!(
             "{} wrote no tensor dump: a dumper built before LLAMA_LOGITS_DUMP_TENSORS ignores \

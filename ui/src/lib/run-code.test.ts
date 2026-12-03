@@ -12,24 +12,33 @@ import { test } from "node:test";
 
 import {
   describeValue,
+  FRAME_MAX_HEIGHT,
+  frameHeight,
+  IMAGE_MAX_CHARS,
   initialRun,
+  isPngBase64,
+  MAX_IMAGES,
   normalizeIndexUrl,
   parseSandboxEvent,
   reduceRun,
   runnableLanguage,
+  runTarget,
   SANDBOX_SOURCE,
   takeWithin,
   type RunState,
 } from "./run-code.ts";
 
-test("only JavaScript and Python fences are runnable", () => {
+test("only JavaScript, Python and HTML fences are runnable", () => {
   for (const js of ["js", "javascript", "mjs", "JS", " JavaScript "]) {
     assert.equal(runnableLanguage(js), "javascript", js);
   }
   for (const py of ["py", "python", "python3", "Python"]) {
     assert.equal(runnableLanguage(py), "python", py);
   }
-  for (const no of ["", "ts", "typescript", "jsx", "sh", "bash", "pycon", "text"]) {
+  for (const html of ["html", "HTML", "htm"]) {
+    assert.equal(runnableLanguage(html), "html", html);
+  }
+  for (const no of ["", "ts", "typescript", "jsx", "sh", "bash", "pycon", "text", "xml", "svg"]) {
     assert.equal(runnableLanguage(no), null, no);
   }
   // Object.prototype keys are text, not a crash or a runtime.
@@ -38,6 +47,51 @@ test("only JavaScript and Python fences are runnable", () => {
   }
   assert.equal(runnableLanguage(undefined), null);
   assert.equal(runnableLanguage(null), null);
+});
+
+test("code that names the page runs in a frame, other code in a worker", () => {
+  assert.equal(runTarget("html", "<p>hi</p>"), "frame");
+  for (const dom of [
+    'const c = document.createElement("canvas");',
+    "window.innerWidth",
+    "requestAnimationFrame(draw)",
+    "el instanceof HTMLCanvasElement",
+    "const img = new Image();",
+  ]) {
+    assert.equal(runTarget("javascript", dom), "frame", dom);
+  }
+  for (const pure of [
+    "console.log([1, 2, 3].map((x) => x * 2))",
+    "const documents = 3; documents + 1",
+    "const windowSize = 4;",
+    "fetch('/v1/models')",
+  ]) {
+    assert.equal(runTarget("javascript", pure), "worker", pure);
+  }
+  // Python always runs in its worker, whatever it names.
+  assert.equal(runTarget("python", "from js import document"), "worker");
+});
+
+test("a frame's reported height is bounded", () => {
+  assert.equal(frameHeight(120.2), 121);
+  assert.equal(frameHeight(0), 0);
+  assert.equal(frameHeight(-5), 0);
+  assert.equal(frameHeight(Number.NaN), 0);
+  assert.equal(frameHeight(Number.POSITIVE_INFINITY), 0);
+  assert.equal(frameHeight(1e9), FRAME_MAX_HEIGHT);
+});
+
+/** A real 1x1 PNG, base64. */
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+test("only base64 PNG within the size limit is an image", () => {
+  assert.ok(isPngBase64(PNG));
+  // Not PNG, not base64, or too big: dropped.
+  assert.equal(isPngBase64("PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+"), false); // "<svg onload=alert(1)>"
+  assert.equal(isPngBase64(`${PNG}"><script>`), false);
+  assert.equal(isPngBase64("iVBORw0KGgo"), false);
+  assert.equal(isPngBase64("iVBORw0KGgo" + "A".repeat(IMAGE_MAX_CHARS)), false);
 });
 
 test("the cap keeps a prefix and never splits a surrogate pair", () => {
@@ -145,6 +199,23 @@ test("sandbox messages are validated, not trusted", () => {
   assert.equal(ev({ kind: "output", id: "r1", stream: "stdout", text: { toString: 1 } }), null);
   assert.equal(ev({ kind: "status", id: "r1", phase: "finished" }), null);
   assert.equal(ev({ kind: "eval", id: "r1" }), null);
+
+  // A frame's size and a figure are checked as strictly.
+  assert.deepEqual(ev({ kind: "size", id: "r1", height: 80 }), {
+    kind: "size",
+    id: "r1",
+    height: 80,
+  });
+  assert.equal(ev({ kind: "size", id: "r1", height: "80" }), null);
+  assert.equal(ev({ kind: "size", id: "r1", height: Number.NaN }), null);
+  assert.deepEqual(ev({ kind: "image", id: "r1", mime: "image/png", data: PNG }), {
+    kind: "image",
+    id: "r1",
+    mime: "image/png",
+    data: PNG,
+  });
+  assert.equal(ev({ kind: "image", id: "r1", mime: "image/svg+xml", data: PNG }), null);
+  assert.equal(ev({ kind: "image", id: "r1", mime: "image/png", data: "<svg/>" }), null);
 });
 
 const step = (s: RunState, ...actions: Parameters<typeof reduceRun>[1][]) =>
@@ -187,6 +258,46 @@ test("the result shares the cap; the error is always shown", () => {
   assert.equal(ok.result, "42");
   assert.equal(ok.error, undefined);
   assert.equal(ok.endedAt, 100);
+});
+
+test("figures keep their place among the text, up to the limit", () => {
+  let s = step(
+    initialRun(),
+    { kind: "status", phase: "running" },
+    { kind: "output", stream: "stdout", text: "a" },
+    { kind: "image", mime: "image/png", data: PNG },
+    { kind: "output", stream: "stdout", text: "b" },
+  );
+  assert.deepEqual(s.chunks, [
+    { stream: "stdout", text: "a" },
+    { stream: "image", data: PNG },
+    { stream: "stdout", text: "b" },
+  ]);
+  assert.equal(s.images, 1);
+  for (let i = 0; i < MAX_IMAGES + 3; i++) {
+    s = step(s, { kind: "image", mime: "image/png", data: PNG });
+  }
+  assert.equal(s.images, MAX_IMAGES);
+  assert.equal(s.chunks.filter((c) => c.stream === "image").length, MAX_IMAGES);
+  assert.equal(s.truncated, true);
+});
+
+test("a finished frame still prints, within the cap; nothing else moves it", () => {
+  const done = step(initialRun(true), { kind: "status", phase: "running" }, { kind: "done" });
+  const later = step(
+    done,
+    { kind: "output", stream: "stdout", text: "click\n" },
+    { kind: "output", stream: "stdout", text: "0123456789" },
+    { kind: "done", result: "late" },
+    { kind: "image", mime: "image/png", data: PNG },
+  );
+  assert.equal(later.phase, "done");
+  assert.deepEqual(later.chunks, [{ stream: "stdout", text: "click\n0123" }]);
+  assert.equal(later.truncated, true);
+  assert.equal(later.result, undefined);
+  // A frame that was stopped is gone: nothing it sent late is shown.
+  const stopped = step(initialRun(true), { kind: "stop" });
+  assert.equal(step(stopped, { kind: "output", stream: "stdout", text: "x" }), stopped);
 });
 
 test("once running, a status from the code cannot restart the clock", () => {
