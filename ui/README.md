@@ -448,6 +448,9 @@ distinctly), `default_reasoning_effort`, and
 `reasoning_effort_kwargs`, the exact `chat_template_kwargs` object that
 selects each gear. A model with none of those fields gets no control.
 `lib/think-gears.ts` reads them, and the CLI's `/think` reads the same.
+When `thinking_off_switch` is `false` the template has no switch that
+turns thinking off, and the `none` segment's tooltip says it is the
+lowest effort and the model may still think at it (Inkling 2).
 
 The request carries the picked gear's advertised object, verbatim, as
 `chat_template_kwargs`, and no top-level `reasoning_effort`. That is the

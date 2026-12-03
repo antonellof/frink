@@ -150,10 +150,14 @@ pub fn probe_effort_profile<E>(
 /// `has_adaptive`: `thinking_mode: "adaptive"` is a third distinct
 /// state. `default_state`: which state the bare render matches (`On`
 /// when not toggleable, or when the bare render matches neither).
+/// `reads_enable_thinking`: `enable_thinking` false and true render
+/// differently, so the variable is a switch this template has. Inkling's
+/// template never reads it: its only lever is the effort level (#745).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThinkingProfile {
     pub efforts: EffortProfile,
     pub toggleable: bool,
+    pub reads_enable_thinking: bool,
     pub has_adaptive: bool,
     pub default_state: ThinkingState,
 }
@@ -184,7 +188,8 @@ pub fn thinking_off_kwargs() -> Map<String, Value> {
 /// sets no `thinking_mode`, so MiniMax-M3 stays in its own default.
 ///
 /// The ONE place this is spelled: a request's top-level `none` resolves
-/// to it and the `none` gear advertises it.
+/// to it and the `none` gear advertises it, less an `enable_thinking`
+/// the template does not read ([`derive_think_gears`]).
 pub fn none_kwargs(listed: bool) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("enable_thinking".into(), json!(false));
@@ -237,6 +242,7 @@ pub fn probe_thinking_profile<E>(
     let inert = |efforts: EffortProfile| ThinkingProfile {
         efforts,
         toggleable: false,
+        reads_enable_thinking: false,
         has_adaptive: false,
         default_state: ThinkingState::On,
     };
@@ -250,6 +256,18 @@ pub fn probe_thinking_profile<E>(
         _ => return inert(efforts),
     };
     let toggleable = off != on;
+    // The broadcasts set two variables; this asks about one, so a
+    // template that reads only `thinking_mode` (MiniMax-M3) is
+    // toggleable without reading `enable_thinking`.
+    let switch = |value: bool| {
+        let mut kwargs = Map::new();
+        kwargs.insert("enable_thinking".into(), json!(value));
+        kwargs
+    };
+    let reads_enable_thinking = match (render(&switch(false), None), render(&switch(true), None)) {
+        (Ok(off), Ok(on)) => off != on,
+        _ => false,
+    };
     let mut has_adaptive = false;
     let mut adaptive: Option<String> = None;
     if toggleable {
@@ -273,6 +291,7 @@ pub fn probe_thinking_profile<E>(
     ThinkingProfile {
         efforts,
         toggleable,
+        reads_enable_thinking,
         has_adaptive,
         default_state,
     }
@@ -301,6 +320,12 @@ pub struct ThinkGears {
     /// Per gear, the `chat_template_kwargs` that select it. Keyed by the
     /// same strings as `supported`.
     pub kwargs: BTreeMap<String, Map<String, Value>>,
+    /// Whether the template has a switch that renders thinking off
+    /// (`enable_thinking` or `thinking_mode`, [`ThinkingProfile::toggleable`]).
+    /// Without one, a `none` gear is only the template's lowest effort
+    /// level, and the model may still think at it: Inkling renders
+    /// `none` as `Thinking effort level: 0`, as llama.cpp does (#745).
+    pub off_switch: bool,
 }
 
 impl ThinkGears {
@@ -366,7 +391,8 @@ pub fn derive_think_gears(profile: &ThinkingProfile, parser_configured: bool) ->
         // is the exception: llama-server turns thinking OFF for it
         // whether or not the template toggles, and these are the
         // kwargs a request sending `reasoning_effort: "none"` resolves
-        // to (`ChatCompletionRequest::resolve_template_kwargs`).
+        // to (`ChatCompletionRequest::resolve_template_kwargs`), less an
+        // `enable_thinking` the template does not read (below).
         let k = if effort == Effort::None {
             none_kwargs(true)
         } else {
@@ -382,6 +408,17 @@ pub fn derive_think_gears(profile: &ThinkingProfile, parser_configured: bool) ->
     }
     if offered.is_empty() && parser_configured {
         offered.push(("on", Map::new()));
+    }
+    // A gear advertises only what moves the template. An
+    // `enable_thinking` it never reads renders nothing, and listing it
+    // under `none` told a client that gear turns thinking off on a
+    // template (Inkling) where it is only the lowest effort (#745). A
+    // request that sends it anyway is served as llama-server serves it:
+    // accepted, and the same bytes rendered.
+    if !profile.reads_enable_thinking {
+        for (_, k) in &mut offered {
+            k.remove("enable_thinking");
+        }
     }
     let supported: Vec<String> = offered.iter().map(|(g, _)| g.to_string()).collect();
     let kwargs: BTreeMap<String, Map<String, Value>> = offered
@@ -403,6 +440,7 @@ pub fn derive_think_gears(profile: &ThinkingProfile, parser_configured: bool) ->
         supported,
         default,
         kwargs,
+        off_switch: profile.toggleable,
     }
 }
 
@@ -522,6 +560,7 @@ mod tests {
             EffortProfile::inert(),
         );
         assert!(p.toggleable);
+        assert!(p.reads_enable_thinking);
         assert!(p.has_adaptive);
         assert_eq!(p.default_state, ThinkingState::Off);
     }
@@ -542,9 +581,12 @@ mod tests {
         default_state: ThinkingState,
         efforts: EffortProfile,
     ) -> ThinkingProfile {
+        // Every fixture below that toggles does it through
+        // `enable_thinking`, as Qwen3 does.
         ThinkingProfile {
             efforts,
             toggleable,
+            reads_enable_thinking: toggleable,
             has_adaptive,
             default_state,
         }
@@ -698,9 +740,9 @@ mod tests {
     }
 
     /// #715: `none` is probed first, as at the pin, and its gear sets
-    /// `enable_thinking` false on any template, toggle or not, since
-    /// llama-server does for `reasoning_effort: "none"` whatever the
-    /// template reads.
+    /// `enable_thinking` false on any template that reads the variable,
+    /// toggle or not, since llama-server does for
+    /// `reasoning_effort: "none"` whatever else the template reads.
     #[test]
     fn a_none_level_is_probed_and_its_gear_turns_thinking_off() {
         assert_eq!(EFFORT_CANDIDATES[0], Effort::None);
@@ -711,17 +753,80 @@ mod tests {
         ]));
         assert_eq!(p.levels, [Effort::None, Effort::Low]);
         for toggleable in [false, true] {
-            let gears = derive_think_gears(
-                &thinking_profile(toggleable, false, ThinkingState::On, p.clone()),
-                false,
-            );
+            let mut profile = thinking_profile(toggleable, false, ThinkingState::On, p.clone());
+            profile.reads_enable_thinking = true;
+            let gears = derive_think_gears(&profile, false);
             let none = gears.kwargs_for("none").expect("a none gear");
             // llama-server's two: no `thinking_mode`, which it never sets.
             assert_eq!(none, &none_kwargs(true), "toggleable {toggleable}");
             assert_eq!(none.len(), 2);
             assert_eq!(none["reasoning_effort"], json!("none"));
             assert_eq!(none["enable_thinking"], json!(false));
+            assert_eq!(gears.off_switch, toggleable);
         }
+    }
+
+    /// #745: Inkling's template reads `reasoning_effort` and never
+    /// `enable_thinking`, so `none` is its lowest effort, not a switch.
+    /// Its gear advertises the effort alone, and the gears say the
+    /// template has no off switch, so a client can label `none` as what
+    /// it is. The probe learns both from the renders: an
+    /// `enable_thinking` that moves nothing is not read.
+    ///
+    /// Sabotage: drop the `enable_thinking` removal in
+    /// `derive_think_gears` and the `none` gear has two keys again.
+    #[test]
+    fn a_none_gear_drops_an_enable_thinking_the_template_does_not_read() {
+        let inkling = |kwargs: &Map<String, Value>, _tools: Option<&[Value]>| {
+            let level = match kwargs.get("reasoning_effort").and_then(Value::as_str) {
+                Some("none") => "0",
+                Some("low") => "0.2",
+                _ => "0.9",
+            };
+            Ok::<_, ()>(format!("Thinking effort level: {level}"))
+        };
+        let efforts = probe_effort_profile(|effort| {
+            let mut kwargs = Map::new();
+            if let Some(effort) = effort {
+                kwargs.insert("reasoning_effort".into(), json!(effort));
+            }
+            inkling(&kwargs, None)
+        });
+        assert_eq!(efforts.levels, [Effort::None, Effort::Low]);
+        let profile = probe_thinking_profile(inkling, efforts);
+        assert!(!profile.toggleable);
+        assert!(!profile.reads_enable_thinking);
+        let gears = derive_think_gears(&profile, true);
+        assert_eq!(gears.supported, ["none", "low"]);
+        let none = gears.kwargs_for("none").expect("a none gear");
+        assert_eq!(none.len(), 1, "{none:?}");
+        assert_eq!(none["reasoning_effort"], json!("none"));
+        assert!(!gears.off_switch);
+    }
+
+    /// A template that reads only `thinking_mode` (MiniMax-M3) is
+    /// toggleable, and its gears carry no `enable_thinking` either.
+    #[test]
+    fn a_toggle_read_through_thinking_mode_alone_advertises_only_that() {
+        let profile = probe_thinking_profile(
+            |kwargs, _tools| {
+                Ok::<_, ()>(
+                    kwargs
+                        .get("thinking_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("enabled")
+                        .to_string(),
+                )
+            },
+            EffortProfile::inert(),
+        );
+        assert!(profile.toggleable);
+        assert!(!profile.reads_enable_thinking);
+        let gears = derive_think_gears(&profile, false);
+        assert!(gears.off_switch);
+        let off = gears.kwargs_for("off").expect("an off gear");
+        assert_eq!(off.len(), 1, "{off:?}");
+        assert_eq!(off["thinking_mode"], json!("disabled"));
     }
 
     /// The case the template cannot speak for. An always-thinking
