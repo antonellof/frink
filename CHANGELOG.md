@@ -54,6 +54,11 @@ are the ones worth reading twice.
   child, and `--compare` shows llama-bench's verbose diagnostics while
   still reading its JSON output.
 
+- **The `inkling2` pre-tokenizer** (#693 step 2): llama.cpp's GPT4O
+  regex with `ignore_merges`, so an Inkling 2 vocabulary tokenizes as
+  libllama does (0 differences over the split census's 3074 texts).
+  It was refused by name since the pin move.
+
 ### Changed
 
 - **The llama.cpp reference moved to `ee467158` (2026-12-02)**, 985
@@ -61,8 +66,8 @@ are the ones worth reading twice.
   (`docs/plans/parity-audit-2026-12-02.md`). The 20 new architecture
   names each refuse or defer by name, Inkling 2 (`inkling2`,
   `inkling2_loop`) included until its own graphs land. `domyn-edge`
-  joins the QWEN2 pre-tokenizer arm; `inkling2`, `raon`, `tekken-num3`
-  and `zonos3` are refused by name. The chat template filter
+  joins the QWEN2 pre-tokenizer arm; `raon`, `tekken-num3` and
+  `zonos3` are refused by name (`inkling2` is served, above). The chat template filter
   `tojson(sort_keys=true)` now sorts keys as llama.cpp does, so the
   Inkling templates render tools. Of the divergences the move found in
   served paths, #703 and #704 are fixed below; #698 to #702, #705 and
