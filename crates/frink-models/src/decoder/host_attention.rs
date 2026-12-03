@@ -116,7 +116,7 @@ impl Decoder {
     }
 
     /// Whether a host prefill batch of `batch_size` queries over a store
-    /// of `dtype` takes ggml's one-chunk f16 flash attention, read
+    /// of `dtype` takes ggml's one-chunk flash attention, read
     /// straight from the f16 rows, rather than the blocked f32 kernel.
     /// That is what llama.cpp's CPU runs under 64 query rows (#584,
     /// [`frink_core::attention::ggml_fa`]). A batch the Metal kernel
