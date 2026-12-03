@@ -10,6 +10,7 @@ import { test } from "node:test";
 
 import {
   effectiveGear,
+  gearTitle,
   parseThinkGears,
   rememberGear,
   thinkToWire,
@@ -47,6 +48,40 @@ test("the gears are read in the server's order with its default", () => {
     enable_thinking: true,
     reasoning_effort: "high",
   });
+});
+
+/** The entry the server sends for Inkling 2 (#745): no off switch. */
+const INKLING = {
+  id: "Inkling-2-Mini",
+  supported_reasoning_efforts: ["none", "minimal", "low", "medium", "high", "max"],
+  default_reasoning_effort: "high",
+  reasoning_effort_kwargs: {
+    none: { reasoning_effort: "none" },
+    minimal: { reasoning_effort: "minimal" },
+    low: { reasoning_effort: "low" },
+    medium: { reasoning_effort: "medium" },
+    high: { reasoning_effort: "high" },
+    max: { reasoning_effort: "max" },
+  },
+  thinking_off_switch: false,
+};
+
+test("a none gear without an off switch is labelled as the lowest effort", () => {
+  const inkling = parseThinkGears(INKLING);
+  assert.equal(inkling?.offSwitch, false);
+  assert.equal(
+    inkling && gearTitle(inkling, "none"),
+    "none: lowest effort (model may still think)",
+  );
+  assert.equal(inkling && gearTitle(inkling, "high"), "high (server default)");
+  // A template with a real switch keeps the plain name, and so does
+  // an older server that does not say.
+  const switched = parseThinkGears({ ...INKLING, thinking_off_switch: true });
+  assert.equal(switched && gearTitle(switched, "none"), "none");
+  const { thinking_off_switch: _, ...older } = INKLING;
+  const unsaid = parseThinkGears(older);
+  assert.equal(unsaid?.offSwitch, null);
+  assert.equal(unsaid && gearTitle(unsaid, "none"), "none");
 });
 
 test("a model with no thinking fields has no gears", () => {

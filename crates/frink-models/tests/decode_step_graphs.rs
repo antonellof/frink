@@ -639,6 +639,17 @@ mod metal {
     /// by step 4, and parts at step 8 (measured 2026-11-13, M5 Max).
     /// The half-staged prefill GEMM is the same size of perturbation.
     ///
+    /// `qwen35_q8` and `qwen35_fused_q8` are not rows: 1.5e-2 from the
+    /// CPU child here (measured 2026-12-03, M5 Max), which runs the f32
+    /// dequant dot as ggml-metal does. Against llama.cpp's CPU they read
+    /// WRONG in `frink parity` (KL 7.2e-2 on the oracle's prompt), and
+    /// so does llama.cpp's own Metal build, by the same 7.2e-2: ggml-cpu
+    /// quantizes a Q8_0 matmul's activations, ggml-metal does not, and
+    /// the delta-net recurrence amplifies the difference. frink's Metal
+    /// path is KL 1.8e-6 from llama.cpp's Metal one (#714; the command
+    /// is in `docs/CLI.md`, "A Metal run is judged against a Metal
+    /// reference").
+    ///
     /// The 22 rows #630 found had three causes, fixed there: a Metal
     /// prefill left placeholder rows in the host KV that a host decode
     /// layer then read, or that a device-KV rebuild uploaded (`olmo*`,

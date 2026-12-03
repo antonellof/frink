@@ -137,15 +137,6 @@ impl Decoder {
         }
     }
 
-    /// Drops the device half, for caches from another sequence
-    /// (`forget_device_kv`).
-    pub(super) fn forget_metal_hybrid(&self) {
-        *self
-            .metal_hybrid
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-    }
-
     /// The layer's FFN as the stack takes it: `Some(None)` for a layer
     /// with none, `None` when it has one the stack cannot run.
     fn hybrid_ffn<'a>(
@@ -380,9 +371,8 @@ impl Decoder {
             }
             if let Some(s) = kind.slot() {
                 let m = &mut state.kvs[s];
-                if m.seq_len != cache.rows() {
-                    m.upload_from_host(&cache.k.to_f32_vec(), &cache.v.to_f32_vec(), cache.rows())
-                        .ok()?;
+                if !Self::arena_mirrors(m, cache) || m.seq_len != cache.rows() {
+                    Self::upload_arena_layer(m, cache).ok()?;
                 }
             }
             if let LayerKind::Conv(i) = *kind {

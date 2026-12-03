@@ -718,10 +718,7 @@ fn paged_decode_matches_contiguous_on_a_gated_model() {
             .forward_token_paged(tok, pos, &mut paged, &store)
             .expect("8 blocks of 4 hold 6 positions");
     }
-    assert_eq!(
-        got, want,
-        "paged and contiguous decode must be bit-identical"
-    );
+    common::assert_paged_matches_contiguous(&got, &want, "paged decode");
     common::assert_close(&got, &LAGUNA_SWA_GOLDEN, common::GRAPH_TOL, "paged decode");
 }
 

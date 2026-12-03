@@ -37,9 +37,10 @@
 //! # What it does NOT cover
 //!
 //! One architecture, dense, not Falcon, not 70B, not 8-expert, no fused
-//! QKV. Those arms are covered by the synthetic tests in
-//! [`super::recipe`] against a reading of the C, which is weaker
-//! evidence, and the module says so where it matters.
+//! QKV. The fused QKV arm is the pin's binary's answer in
+//! [`super::recipe_golden_qwen35`]; the rest are covered by the
+//! synthetic tests in [`super::recipe`] against a reading of the C,
+//! which is weaker evidence, and the module says so where it matters.
 
 use frink_gguf::GgmlType;
 
@@ -227,15 +228,16 @@ const LLAMA_3_2_1B: ModelShape = ModelShape {
     is_70b: false,
 };
 
-struct Row {
-    name: &'static str,
-    shape: Vec<u64>,
+pub(super) struct Row {
+    pub(super) name: &'static str,
+    pub(super) shape: Vec<u64>,
     /// `None` where llama.cpp kept the tensor at source precision.
-    chosen: Option<[GgmlType; 3]>,
+    pub(super) chosen: Option<[GgmlType; 3]>,
 }
 
-fn rows() -> Vec<Row> {
-    LLAMA_QUANTIZE_CHOSE
+/// One golden table's rows: name, shape, then three type columns.
+pub(super) fn rows(table: &'static str) -> Vec<Row> {
+    table
         .lines()
         .map(|line| {
             let mut f = line.split_whitespace();
@@ -272,6 +274,66 @@ fn rows() -> Vec<Row> {
 /// The mixes, in the order their columns appear in the golden.
 const MIXES: [Target; 3] = [Target::Q4_K_M, Target::Q5_K_M, Target::Q6_K];
 
+/// Every tensor of `table` gets, under each of `mixes`, the type
+/// `llama-quantize` chose, and the keep-list agrees on the rest. The
+/// rows are handed over reversed, so `resolve_all` must sort them back
+/// into llama.cpp's order itself. Returns how many tensors each mix
+/// quantized.
+pub(super) fn assert_frink_chooses_what_llama_quantize_chose(
+    table: &'static str,
+    mixes: [Target; 3],
+    shape: ModelShape,
+) -> usize {
+    let rows = rows(table);
+    let scrambled: Vec<(String, Vec<u64>)> = rows
+        .iter()
+        .rev()
+        .map(|r| (r.name.to_string(), r.shape.clone()))
+        .collect();
+    let mut per_mix = None;
+    for (col, mix) in mixes.iter().enumerate() {
+        let got = Recipe::resolve_all(*mix, shape, &scrambled, |name, shape| {
+            allows_quantization(name, shape).is_none()
+        });
+        let mut quantized = 0;
+        for r in &rows {
+            let allowed = allows_quantization(r.name, &r.shape);
+            match (&r.chosen, allowed) {
+                (Some(want), None) => {
+                    let have = got[r.name];
+                    assert_eq!(
+                        have, want[col],
+                        "{:?}: {} -> frink {:?}, llama-quantize {:?}",
+                        mix, r.name, have, want[col]
+                    );
+                    quantized += 1;
+                }
+                (None, Some(_)) => assert!(!got.contains_key(r.name), "{}", r.name),
+                (Some(_), Some(reason)) => panic!(
+                    "{}: llama-quantize quantized it, frink keeps it at source precision \
+                     ({reason})",
+                    r.name
+                ),
+                (None, None) => panic!(
+                    "{}: llama-quantize kept it at source precision, frink would quantize it",
+                    r.name
+                ),
+            }
+        }
+        assert_eq!(
+            got.len(),
+            quantized,
+            "{mix:?}: resolve_all returned extra tensors"
+        );
+        assert_eq!(
+            *per_mix.get_or_insert(quantized),
+            quantized,
+            "{mix:?}: a different tensor count from the first mix"
+        );
+    }
+    per_mix.unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,61 +346,26 @@ mod tests {
     /// `general.file_type`, and not be the file its name promises.
     #[test]
     fn frink_chooses_the_same_type_llama_quantize_chose_for_every_tensor() {
-        let rows = rows();
-        assert_eq!(rows.len(), 147, "the golden lost rows");
-
-        // Reversed, so the rows do NOT arrive in llama.cpp's order.
-        // `resolve_all` has to sort them back; before it did, twelve of
-        // these tensors came out wrong.
-        let scrambled: Vec<(String, Vec<u64>)> = rows
-            .iter()
-            .rev()
-            .map(|r| (r.name.to_string(), r.shape.clone()))
-            .collect();
-
-        for (col, mix) in MIXES.iter().enumerate() {
-            let got = Recipe::resolve_all(*mix, LLAMA_3_2_1B, &scrambled, |name, shape| {
-                allows_quantization(name, shape).is_none()
-            });
-            let mut quantized = 0;
-            for r in &rows {
-                let allowed = allows_quantization(r.name, &r.shape);
-                match (&r.chosen, allowed) {
-                    (Some(want), None) => {
-                        let have = got[r.name];
-                        assert_eq!(
-                            have, want[col],
-                            "{:?}: {} -> frink {:?}, llama-quantize {:?}",
-                            mix, r.name, have, want[col]
-                        );
-                        quantized += 1;
-                    }
-                    (None, Some(_)) => assert!(!got.contains_key(r.name), "{}", r.name),
-                    (Some(_), Some(reason)) => panic!(
-                        "{}: llama-quantize quantized it, frink keeps it at source precision \
-                         ({reason})",
-                        r.name
-                    ),
-                    (None, None) => panic!(
-                        "{}: llama-quantize kept it at source precision, frink would quantize it",
-                        r.name
-                    ),
-                }
-            }
-            assert_eq!(quantized, 113, "{mix:?}: wrong number of quantized tensors");
-            assert_eq!(
-                got.len(),
-                113,
-                "{mix:?}: resolve_all returned extra tensors"
-            );
-        }
+        assert_eq!(
+            rows(LLAMA_QUANTIZE_CHOSE).len(),
+            147,
+            "the golden lost rows"
+        );
+        // Reversed inside: before `resolve_all` sorted, twelve of these
+        // tensors came out wrong.
+        let quantized = assert_frink_chooses_what_llama_quantize_chose(
+            LLAMA_QUANTIZE_CHOSE,
+            MIXES,
+            LLAMA_3_2_1B,
+        );
+        assert_eq!(quantized, 113, "wrong number of quantized tensors");
     }
 
     /// The golden is not three copies of one column. If it were, the
     /// test above would pass for a recipe that ignored the mix.
     #[test]
     fn the_three_mixes_actually_disagree_in_the_golden() {
-        let rows = rows();
+        let rows = rows(LLAMA_QUANTIZE_CHOSE);
         let differing = rows
             .iter()
             .filter_map(|r| r.chosen.as_ref())

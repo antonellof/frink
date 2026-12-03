@@ -165,7 +165,10 @@ impl Decoder {
                         // Growing / reshaping: preserve Metal-ahead tokens on host first.
                         if v.len() == need {
                             for (m, c) in v.iter_mut().zip(kv_caches.iter_mut()) {
-                                Self::catch_up_host_kv_from_metal(m, c);
+                                // Only into the sequence they belong to.
+                                if Self::arena_mirrors(m, c) {
+                                    Self::catch_up_host_kv_from_metal(m, c);
+                                }
                             }
                         }
                         true
@@ -197,18 +200,10 @@ impl Decoder {
                 }
                 if bufs.len() == need {
                     // Sync from host after CPU prefill / prefix restore / capacity grow.
-                    let mut ok = true;
-                    for (m, c) in bufs.iter_mut().zip(kv_caches.iter()) {
-                        // ROWS: this uploads `c.k` / `c.v` themselves, so the
-                        // count must describe those buffers.
-                        if c.rows() > 0
-                            && m.upload_from_host(&c.k.to_f32_vec(), &c.v.to_f32_vec(), c.rows())
-                                .is_err()
-                        {
-                            ok = false;
-                            break;
-                        }
-                    }
+                    let ok = bufs
+                        .iter_mut()
+                        .zip(kv_caches.iter())
+                        .all(|(m, c)| Self::upload_arena_layer(m, c).is_ok());
                     if ok {
                         **guard = Some(bufs);
                     } else {

@@ -1,5 +1,9 @@
 //! llama.cpp's per-tensor MIX, transcribed from `llama_tensor_get_type`
-//! in b7650's `src/llama-quant.cpp:178`.
+//! in b7650's `src/llama-quant.cpp:178`, with the tensor categories of
+//! the pin (`ee467158`, `tensor_get_category` at `:127` and
+//! `category_is_attn_v` at `:153`): `attn_qkv`, the fused
+//! `attn_qkv_gate` and `attn_kv_b` take the `attn_v` arm there, counter
+//! and all (#714). Line numbers below without a version are b7650's.
 //!
 //! `--type Q4_K_M` does not mean "every tensor Q4_K". It means a
 //! specific set of promotions: `output.weight` to Q6_K, `attn_v` on
@@ -79,10 +83,24 @@ pub enum Role {
     AttnQ,
     FfnDown,
     AttnOutput,
+    /// `attn_qkv` or the fused `[attn_qkv | attn_gate]` (`attn_qkv_gate`,
+    /// Qwen3.5 at the pin), whose qkv rows decide its type.
     AttnQkv,
+    /// MLA's `attn_kv_b`.
+    AttnKvB,
     FfnGate,
     FfnUp,
     Other,
+}
+
+impl Role {
+    /// `category_is_attn_v` (`ee467158:src/llama-quant.cpp:153`): the
+    /// roles that take the `attn_v` arm and advance its counter. The one
+    /// definition both [`Recipe::new`]'s count and
+    /// [`Recipe::tensor_type`]'s arm read, so they cannot disagree.
+    pub fn is_attn_v_like(self) -> bool {
+        matches!(self, Role::AttnV | Role::AttnQkv | Role::AttnKvB)
+    }
 }
 
 impl Role {
@@ -108,23 +126,25 @@ impl Role {
                 Role::Output
             };
         }
-        // From here the chain is substring matches, and the ORDER is
-        // upstream's. `attn_v` before `attn_k` before `attn_q` before
-        // `ffn_down` before `attn_output` before `attn_qkv` before
-        // `ffn_gate` before `ffn_up`. Reordering `ffn_gate` above
-        // `ffn_down` would be invisible (no name contains both) and
-        // reordering `attn_qkv` above `attn_output` would not, which is
-        // why this is one ordered list rather than a match on a parsed
-        // suffix.
+        // From here the categories are substring matches in the pin's
+        // order (`ee467158:src/llama-quant.cpp:131-141`): the qkv pair,
+        // `attn_kv_b`, `attn_v`, `attn_k`, `attn_q`, `attn_output`,
+        // `ffn_up`, `ffn_gate`, then `ffn_down`. `ffn_latent` and
+        // `attn_gate.weight` sit between the last two there and only
+        // two architectures frink does not quantize for read them, so
+        // they stay `Other`. One ordered list rather than a match on a
+        // parsed suffix, because the first needle a name contains wins.
         for (needle, role) in [
+            ("attn_qkv.weight", Role::AttnQkv),
+            ("attn_qkv_gate.weight", Role::AttnQkv),
+            ("attn_kv_b.weight", Role::AttnKvB),
             ("attn_v.weight", Role::AttnV),
             ("attn_k.weight", Role::AttnK),
             ("attn_q.weight", Role::AttnQ),
-            ("ffn_down", Role::FfnDown),
             ("attn_output.weight", Role::AttnOutput),
-            ("attn_qkv.weight", Role::AttnQkv),
-            ("ffn_gate", Role::FfnGate),
             ("ffn_up", Role::FfnUp),
+            ("ffn_gate", Role::FfnGate),
+            ("ffn_down", Role::FfnDown),
         ] {
             if name.contains(needle) {
                 return role;
@@ -292,21 +312,10 @@ const PROMOTIONS: &[Promotion] = &[
         when: When::FirstEighth,
         to: GgmlType::Q5K,
     },
-    // --- attn_qkv (`llama-quant.cpp:407`) ----------------------------
-    Promotion {
-        role: Role::AttnQkv,
-        ftype: Target::Q4_K_M,
-        not_falcon: false,
-        when: When::Always,
-        to: GgmlType::Q5K,
-    },
-    Promotion {
-        role: Role::AttnQkv,
-        ftype: Target::Q5_K_M,
-        not_falcon: false,
-        when: When::Always,
-        to: GgmlType::Q6K,
-    },
+    // `attn_qkv`'s own arm (`ee467158:src/llama-quant.cpp:734`, a flat
+    // Q5_K / Q6_K) has no rows: at the pin `category_is_attn_v` sends
+    // every qkv tensor down the `attn_v` arm above first, so that arm
+    // is unreachable for the five mixes (#714).
 ];
 
 /// The Falcon-only `ffn_down` arm for Q4_K_M, which needs `i < n/16`
@@ -389,26 +398,20 @@ pub struct Recipe {
 impl Recipe {
     /// `tensor_names` must be every tensor in the file, in file order.
     pub fn new(target: Target, shape: ModelShape, tensor_names: &[String]) -> Recipe {
-        // `llama-quant.cpp:705`: n_attention_wv counts attn_v, attn_qkv
-        // AND attn_kv_b, while the chain arm that consumes the counter
-        // only fires on attn_v. So on a checkpoint with fused QKV the
-        // denominator is larger than the number of tensors that ever
-        // increment `i_attention_wv`, and `use_more_bits` sees a
-        // stretched range. That is upstream's behaviour and it is
-        // reproduced, not corrected.
+        // `init_quantize_state_counters` (`ee467158:src/llama-quant.cpp
+        // :3202`): n_attention_wv counts every tensor whose category is
+        // attn_v-like, over the whole file, and the same tensors advance
+        // `i_attention_wv` in the arm.
+        let has_output = tensor_names.iter().any(|n| n == "output.weight");
         let n_attention_wv = tensor_names
             .iter()
-            .filter(|n| {
-                n.contains("attn_v.weight")
-                    || n.contains("attn_qkv.weight")
-                    || n.contains("attn_kv_b.weight")
-            })
+            .filter(|n| Role::of(n, has_output).is_attn_v_like())
             .count();
         Recipe {
             target,
             shape,
             n_attention_wv,
-            has_output: tensor_names.iter().any(|n| n == "output.weight"),
+            has_output,
             i_attention_wv: 0,
             i_ffn_down: 0,
             i_ffn_gate: 0,
@@ -428,8 +431,15 @@ impl Recipe {
 
         let ty = match role {
             Role::Output => self.output_head_type(shape, default),
-            Role::AttnV => {
-                let t = self.chain(role, self.i_attention_wv, self.n_attention_wv, default);
+            Role::AttnV | Role::AttnQkv | Role::AttnKvB => {
+                // One arm for the three (`category_is_attn_v`): the rows
+                // are keyed on `AttnV`.
+                let t = self.chain(
+                    Role::AttnV,
+                    self.i_attention_wv,
+                    self.n_attention_wv,
+                    default,
+                );
                 // `llama-quant.cpp:305`, AFTER the chain: the 70B bump.
                 let t = if self.shape.is_70b && matches!(t, GgmlType::Q3K | GgmlType::Q4K) {
                     GgmlType::Q5K
@@ -498,9 +508,7 @@ impl Recipe {
                 self.i_ffn_up += 1;
                 t
             }
-            Role::AttnQkv | Role::AttnQ | Role::TokenEmbd | Role::Other => {
-                self.chain(role, 0, 0, default)
-            }
+            Role::AttnQ | Role::TokenEmbd | Role::Other => self.chain(role, 0, 0, default),
         };
 
         // `llama-quant.cpp:436`: the chosen type is then checked
@@ -789,30 +797,36 @@ mod tests {
         assert!(d[2..].iter().all(|t| *t == GgmlType::Q4K));
     }
 
-    /// A fused-QKV checkpoint takes the `attn_qkv` arm, which is a flat
-    /// promotion with no layer condition -- and, separately, its
-    /// `attn_qkv` tensors are what `n_attention_wv` counted. Both
-    /// halves are upstream's and they are not consistent with each
-    /// other; reproducing that is the job.
+    /// A fused-QKV checkpoint's `attn_qkv` takes the `attn_v` arm at the
+    /// pin (`category_is_attn_v`, #714): promoted on the `use_more_bits`
+    /// layers under Q4_K_M and Q5_K_M and on the first four under
+    /// Q4_K_S, with `n_attention_wv` counting them and `i_attention_wv`
+    /// advancing on them. b7650 gave every one a flat Q5_K / Q6_K.
     #[test]
-    fn a_fused_qkv_checkpoint_promotes_every_layer_and_still_counts_them() {
-        let n = 8;
+    fn a_fused_qkv_checkpoint_takes_the_attn_v_arm() {
+        let n = 16;
         let ns = names(n, true);
-        let got = walk(Target::Q4_K_M, shape(n), &ns);
-        let q: Vec<GgmlType> = got
-            .iter()
-            .filter(|(name, _)| name.contains("attn_qkv"))
-            .map(|(_, t)| *t)
-            .collect();
-        assert_eq!(q, vec![GgmlType::Q5K; n]);
-        // Q5_K_M sends the same tensors to Q6_K.
-        let got5 = walk(Target::Q5_K_M, shape(n), &ns);
-        assert!(got5
-            .iter()
-            .filter(|(name, _)| name.contains("attn_qkv"))
-            .all(|(_, t)| *t == GgmlType::Q6K));
-        // And the counter saw them: `n_attention_wv` is 8, even though
-        // no tensor ever increments `i_attention_wv` on this file.
+        let qkv = |target: Target| -> Vec<GgmlType> {
+            walk(target, shape(n), &ns)
+                .into_iter()
+                .filter(|(name, _)| name.contains("attn_qkv"))
+                .map(|(_, t)| t)
+                .collect()
+        };
+        let pattern: Vec<bool> = (0..n).map(|i| When::UseMoreBits.holds(i, n)).collect();
+        for (target, promoted, plain) in [
+            (Target::Q4_K_M, GgmlType::Q6K, GgmlType::Q4K),
+            (Target::Q5_K_M, GgmlType::Q6K, GgmlType::Q5K),
+        ] {
+            let want: Vec<GgmlType> = pattern
+                .iter()
+                .map(|&p| if p { promoted } else { plain })
+                .collect();
+            assert_eq!(qkv(target), want, "{target:?}");
+        }
+        let s = qkv(Target::Q4_K_S);
+        assert_eq!(&s[..4], &[GgmlType::Q5K; 4]);
+        assert!(s[4..].iter().all(|t| *t == GgmlType::Q4K));
         let r = Recipe::new(Target::Q4_K_M, shape(n), &ns);
         assert_eq!(r.n_attention_wv, n);
     }
@@ -943,11 +957,10 @@ mod tests {
         assert_eq!(no_rows, vec!["Q8_0", "Q6_K"]);
     }
 
-    /// `Role::of` preserves upstream's chain order. `attn_qkv.weight`
-    /// contains neither `attn_v.weight` nor `attn_q.weight` as a
-    /// substring, but `blk.0.ffn_gate_shexp.weight` DOES contain
-    /// `ffn_gate`, and a role table sorted differently would put
-    /// `ffn_down_shexp` in the wrong arm.
+    /// `Role::of` keeps the pin's category order. `attn_qkv_gate.weight`
+    /// does not contain `attn_qkv.weight`, so it needs its own needle;
+    /// `ffn_gate_up_exps` contains `ffn_gate` and not `ffn_up`; and
+    /// `attn_gate.weight` is no projection arm frink quantizes for.
     #[test]
     fn tensor_names_land_in_llama_cpps_arms() {
         let cases: &[(&str, Role)] = &[
@@ -957,6 +970,10 @@ mod tests {
             ("blk.0.attn_k.weight", Role::AttnK),
             ("blk.0.attn_q.weight", Role::AttnQ),
             ("blk.0.attn_qkv.weight", Role::AttnQkv),
+            ("blk.0.attn_qkv_gate.weight", Role::AttnQkv),
+            ("blk.0.attn_kv_b.weight", Role::AttnKvB),
+            ("blk.0.attn_gate.weight", Role::Other),
+            ("blk.0.ffn_gate_up_exps.weight", Role::FfnGate),
             ("blk.0.attn_output.weight", Role::AttnOutput),
             ("blk.0.ffn_down.weight", Role::FfnDown),
             ("blk.0.ffn_down_exps.weight", Role::FfnDown),

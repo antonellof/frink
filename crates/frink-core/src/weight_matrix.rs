@@ -1054,6 +1054,15 @@ impl WeightMatrix {
             let g1 = (g0 + dg).min(n_groups);
             let t0 = (chunk / nchunk_g) * dt;
             let t1 = (t0 + dt).min(n_tiles);
+            // A per-thread grid can hold chunks past the end: 9 tiles on
+            // 6 threads is 6 chunks of 2, the last starting at 10. ggml
+            // skips them (`ggml_compute_forward_mul_mat_one_chunk`:
+            // `ir0_start >= ir0_end || ir1_start >= ir1_end`); a body
+            // slicing `tiles[t0..t1]` would panic (#714, a 35-token
+            // Q8_0 prefill).
+            if g0 >= g1 || t0 >= t1 {
+                return;
+            }
             for g in g0..g1 {
                 body(g, t0, t1);
             }
@@ -3933,6 +3942,39 @@ impl WeightMatrix {
 }
 #[cfg(test)]
 pub(crate) mod tests {
+
+    /// `par_chunked_groups` hands every (row group, tile) cell to the
+    /// body exactly once and never a range past the end. Its per-thread
+    /// grid holds chunks that start beyond the last tile when the tile
+    /// count does not divide (9 tiles on 6 threads: chunks of 2, the
+    /// sixth starting at 10), and the body got `t0 > n_tiles`, which
+    /// panicked a 35-token Q8_0 prefill on `qwen35_q8_tiny` (#714).
+    /// Every tile count up to 4x the pool plus a few is walked, so some
+    /// count overruns on any pool of more than three threads.
+    #[test]
+    fn the_chunk_grid_covers_each_cell_once_and_stays_in_range() {
+        let nth = crate::par::num_threads();
+        for n_groups in [1usize, 2, 3, 7, 50] {
+            for n_tiles in 1..=4 * nth + 5 {
+                let seen = std::sync::Mutex::new(vec![0u8; n_groups * n_tiles]);
+                WeightMatrix::par_chunked_groups(n_groups, 4, n_tiles, 4, |g, t0, t1| {
+                    assert!(
+                        g < n_groups && t0 < t1 && t1 <= n_tiles,
+                        "{n_groups}x{n_tiles} on {nth} threads: g {g}, tiles {t0}..{t1}"
+                    );
+                    let mut s = seen.lock().unwrap();
+                    for t in t0..t1 {
+                        s[g * n_tiles + t] += 1;
+                    }
+                });
+                let s = seen.into_inner().unwrap();
+                assert!(
+                    s.iter().all(|&c| c == 1),
+                    "{n_groups}x{n_tiles} on {nth} threads: coverage {s:?}"
+                );
+            }
+        }
+    }
 
     /// The task floor is **work-aware**, which is the whole reason
     /// [`crate::par::with_op_work`] exists: a row count alone cannot

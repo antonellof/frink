@@ -33,6 +33,8 @@ pub mod policy;
 pub mod recipe;
 #[cfg(test)]
 mod recipe_golden;
+#[cfg(test)]
+mod recipe_golden_qwen35;
 
 use std::collections::BTreeMap;
 use std::io::BufWriter;

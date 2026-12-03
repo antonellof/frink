@@ -117,6 +117,10 @@ impl Decoder {
     /// both entry points did, threw the device layers' real rows away
     /// for the host's placeholders (#630: SmolLM3 and EXAONE-4, whose
     /// unrotated layers take the host body in prefill).
+    ///
+    /// A layer that mirrors another sequence is stale whatever `stale`
+    /// says ([`Self::arena_mirrors`]): every caller's own check is a
+    /// length, and a length passes any sequence that has as many rows.
     #[cfg(feature = "metal")]
     pub(super) fn resync_stale_metal_layers(
         metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
@@ -124,12 +128,41 @@ impl Decoder {
         stale: impl Fn(&frink_metal::attn::MetalKvBuffers, &KvCache) -> bool,
     ) -> Result<(), frink_metal::gpu::MetalError> {
         for (m, c) in metal_kvs.iter_mut().zip(kv_caches) {
-            if stale(m, c) {
-                // ROWS: this uploads `c.k` / `c.v` themselves, so the
-                // count must describe those buffers.
-                m.upload_from_host(&c.k.to_f32_vec(), &c.v.to_f32_vec(), c.rows())?;
+            if !Self::arena_mirrors(m, c) || stale(m, c) {
+                Self::upload_arena_layer(m, c)?;
             }
         }
+        Ok(())
+    }
+
+    /// Whether the arena layer `mkv` holds rows of `cache`'s sequence.
+    ///
+    /// The arena (`Decoder::metal_attn_kv`) is ONE set of buffers for
+    /// every sequence the model serves, so before a forward trusts it
+    /// for the caches in hand it has to be theirs. Every sync check
+    /// used to compare only a length, and under continuous batching two
+    /// prompts whose chunked prefills interleave reach the same length:
+    /// the second chunk of one attended over the other's keys and
+    /// answered fluently from a prompt it was never given (#691's test
+    /// found it through a paged prefix of the last prompt's length).
+    /// Whether it holds ALL of them is each caller's length check.
+    #[cfg(feature = "metal")]
+    pub(super) fn arena_mirrors(mkv: &frink_metal::attn::MetalKvBuffers, cache: &KvCache) -> bool {
+        mkv.host_owner == Some(cache.identity())
+    }
+
+    /// Fill the arena layer `mkv` from `cache`, the authority for it,
+    /// and record whose rows it now holds. The one way rows enter the
+    /// arena from the host, so no upload can leave the owner behind.
+    #[cfg(feature = "metal")]
+    pub(super) fn upload_arena_layer(
+        mkv: &mut frink_metal::attn::MetalKvBuffers,
+        cache: &KvCache,
+    ) -> Result<(), frink_metal::gpu::MetalError> {
+        // ROWS: this uploads `cache.k` / `cache.v` themselves, so the
+        // count must describe those buffers.
+        mkv.upload_from_host(&cache.k.to_f32_vec(), &cache.v.to_f32_vec(), cache.rows())?;
+        mkv.host_owner = Some(cache.identity());
         Ok(())
     }
 
@@ -170,7 +203,10 @@ impl Decoder {
             return;
         }
         for (mkv, cache) in metal_kvs.iter_mut().zip(kv_caches.iter_mut()) {
-            Self::catch_up_host_kv_from_metal(mkv, cache);
+            // Another sequence's rows are not this cache's to receive.
+            if Self::arena_mirrors(mkv, cache) {
+                Self::catch_up_host_kv_from_metal(mkv, cache);
+            }
         }
     }
 }

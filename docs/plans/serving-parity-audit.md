@@ -102,6 +102,22 @@ withholding; two rows that cannot both fit both finish, under either
 cap, with at most `MAX_PREEMPTIONS` evictions each; and the paged path
 with a prefix tree gives the reference tokens.
 
+Those tests prefill one token per chunk, so a recompute there runs the
+same per-token path the evicted row's KV was written by. A server
+prefills `prompt ++ generated` in one chunk, which on a GPU is the
+batched prefill kernels rewriting positions the decode step wrote.
+`serving/batch/tests/recompute.rs` (#691) runs every prompt and every
+recompute as one chunk, contiguous, paged, and paged with a prefix
+tree, and holds the preempted run to the same requests with preemption
+off, token for token, on the CPU and (ignored, any Apple Silicon Mac)
+on Metal with the fused attention on:
+`cargo test -p frink-server --features metal -- --ignored recompute`.
+The Metal run is bit-identical. It first failed on the paged path with
+a prefix tree, and not for numerics: the decoder's Metal KV arena was
+matched to a sequence by its row count, so a recompute adopting a
+prefix as long as the previous prompt attended over that prompt's keys.
+The arena now records which cache it mirrors (`KvCache::identity`).
+
 **Not measured.** No serving figure above was taken with preemption
 on, and none is quoted for it. Each eviction costs a re-prefill, so
 whether it should be on by default is a measurement question this

@@ -499,6 +499,35 @@ was right; `attention_scale = 1` amplifies each engine's flips.
 path. `FRINK_CTK=f32` runs an f32 K/V cache on BOTH sides; the dumper
 reads the same variable.
 
+A Metal run is judged against a Metal reference. ggml-metal multiplies
+a quantized weight by f32 activations where ggml-cpu first quantizes
+them to the kind's `vec_dot_type`, so frink's Metal path (which does
+what ggml-metal does) is a different computation from llama.cpp's CPU,
+and a recurrent model can amplify that past the WRONG line. Build a
+second dumper against a libllama with Metal and set
+`LLAMA_LOGITS_NGL=99`: each dumper offloads that many layers where its
+libllama has a GPU backend and stays on the CPU where it has none, so
+the two references measure the backends' own distance and the verdict
+says which one frink sits at.
+
+```bash
+cmake -B /tmp/llama-metal -DGGML_METAL=ON -DLLAMA_CURL=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF $LLAMA
+cmake --build /tmp/llama-metal --target llama -j8
+LLAMA_CPP_PREFIX=/tmp/llama-metal LLAMA_CPP_SOURCE=$LLAMA \
+  LLAMA_LOGITS_OUT=target/llama_logits_metal bash tools/build_llama_logits.sh
+LLAMA_LOGITS_NGL=99 FRINK_METAL=1 ./target/release/frink parity -m model.gguf \
+  --dumper target/llama_logits_metal --dumper target/llama_logits
+```
+
+On `qwen35_q8_tiny` (#714) the two llama.cpp backends are KL 7.2e-2
+apart on the oracle's 6-token prompt, and frink's Metal path is
+KL 1.8e-6 from llama.cpp's Metal one (32 greedy steps, worst 1.9e-5),
+where against the CPU reference it reads WRONG. The `qwen35_tiny` F32
+twin is MATCH against the CPU reference from Metal too: the gap is the
+activation precision of the quantized matmuls, nothing in the delta
+net.
+
 `parity` takes the integer-dot tier as `frink run` and the server do,
 so frink quantizes prefill and decode activations to each kind's
 `vec_dot_type` (`Q8_0` / `Q8_K`) the way llama.cpp's CPU backend does,
@@ -629,7 +658,7 @@ unevidenced.
 ## Quantize (`frink quantize`)
 
 Writes a `Q8_0`, `Q4_K_S`, `Q4_K_M`, `Q5_K_S`, `Q5_K_M` or `Q6_K` GGUF
-from an F32/F16/BF16 one, byte-identical to `llama-quantize`'s, and
+from an F32/F16/BF16 one as `llama-quantize` writes it (below), and
 refuses every other target by name (Q2_K/Q3_K, the IQ tiers, MXFP4 and
 the legacy Q4_0 family need their own iterative fits).
 
@@ -650,9 +679,19 @@ tables and audio codebooks. The per-tensor mix is llama.cpp's too (a
 of its layers); `--pure` is `llama-quantize --pure`, which skips the mix
 and not the keep-list.
 
-Every tensor of every target matches `llama-quantize` b7650 byte for
-byte, with and without an imatrix; only the header key order differs
-(frink writes it sorted).
+Every tensor of every target matched `llama-quantize` b7650 byte for
+byte on a BF16 Qwen3-0.6B, with and without an imatrix; only the header
+key order differs (frink writes it sorted). The tensor categories are
+the pin's (`ee467158`): `attn_qkv`, Qwen3.5's fused `attn_qkv_gate` and
+`attn_kv_b` take the `attn_v` arm, so under `Q4_K_M` they are Q6_K on
+the `use_more_bits` layers and Q4_K elsewhere where b7650 gave
+`attn_qkv` a flat Q5_K (#714). On a synthetic Qwen3.5 (split and
+fused, `quantize/recipe_golden_qwen35.rs`) every tensor gets the pin's
+type under all six targets and every Q8_0 tensor its bytes; a K-quant
+fit there lands on a different neighbouring code in under 1% of
+blocks (165 of 20576 under `Q4_K_M`), the size of the gap between two
+builds of the pin's own `llama-quantize` on that file (198 blocks with
+and without `-ffp-contract=off`).
 
 ### `--imatrix`
 

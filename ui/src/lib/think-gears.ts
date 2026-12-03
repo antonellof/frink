@@ -29,6 +29,13 @@ export type ThinkGears = {
   defaultGear: string | null;
   /** Per gear, the `chat_template_kwargs` object that selects it. */
   kwargs: Record<string, Record<string, unknown>>;
+  /**
+   * `thinking_off_switch`: whether the template has a switch that
+   * renders thinking off. `false` means a `none` gear is only the
+   * lowest effort level (Inkling), and the model may still think at it.
+   * `null` when the server does not say.
+   */
+  offSwitch: boolean | null;
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -62,7 +69,22 @@ export function parseThinkGears(entry: unknown): ThinkGears | null {
   if (!supported.length) return null;
   const d = entry.default_reasoning_effort;
   const defaultGear = typeof d === "string" && supported.includes(d) ? d : null;
-  return { supported, defaultGear, kwargs };
+  const s = entry.thinking_off_switch;
+  const offSwitch = typeof s === "boolean" ? s : null;
+  return { supported, defaultGear, kwargs, offSwitch };
+}
+
+/**
+ * The tooltip for one gear. A `none` on a template with no off switch
+ * says what it is, the lowest effort, so it is not read as "thinking
+ * off" when the model still thinks at it.
+ */
+export function gearTitle(gears: ThinkGears, gear: string): string {
+  const name =
+    gear === "none" && gears.offSwitch === false
+      ? "none: lowest effort (model may still think)"
+      : gear;
+  return gear === gears.defaultGear ? `${name} (server default)` : name;
 }
 
 /**

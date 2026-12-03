@@ -2385,9 +2385,10 @@ pub fn generate<'p>(
         let caches = &mut *kv
             .contiguous_mut()
             .expect("a restored prefix is contiguous by construction");
-        // The arena still holds the previous request, which need not
-        // be the one these caches came from.
-        decoder.forget_device_kv();
+        // The device arena may still hold the previous request at this
+        // very length. A restored prefix is a clone, a sequence of its
+        // own (`KvCache::identity`), so the next forward re-uploads it
+        // rather than trusting that arena.
         let suffix = &tokens[m.matched_len..];
         if suffix.is_empty() {
             if let Some(pl) = m.pending_logits {

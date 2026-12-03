@@ -166,3 +166,92 @@ fn kv_pool_and_prefix_cache_are_refused_on_a_dedicated_engine() {
     assert!(reason.contains("FRINK_PREFIX_CACHE_ENTRIES"), "{reason}");
     assert!(crate::dedicated_engine_kv_refusal(&loaded, false, false).is_none());
 }
+
+/// #745: a request's thinking fields reach the prompt a dedicated engine
+/// decodes. Served with Inkling 2's own template (the checked-in oracle
+/// copy), each `reasoning_effort` is answered from exactly the prompt
+/// libllama renders for it at the pin (`tests/llama_renders`): the
+/// prompt the engine prefilled is that render's length in this
+/// vocabulary. (The fixture's random weights write no Inkling block, so
+/// the parser leaves no text to compare.) `none` is the
+/// template's lowest effort (`Thinking effort level: 0`), not a switch,
+/// which `/v1/models` says with `thinking_off_switch: false` and a
+/// `none` gear that carries no `enable_thinking`.
+///
+/// Sabotage: drop the top-level `reasoning_effort` handling from
+/// `resolve_template_kwargs` and `none`'s prompt is the default
+/// effort's, a different length.
+#[tokio::test]
+async fn a_dedicated_engine_decodes_the_prompt_the_request_effort_renders() {
+    const N: usize = 3;
+    let renders = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/llama_renders/thinkingmachines-Inkling-2-Small"
+    );
+    let mut loaded = load_inkling("inkling2");
+    loaded.chat_template = crate::chat_template::PromptTemplate::from_source(
+        Some(include_str!(
+            "../tests/llama_renders/thinkingmachines-Inkling-2-Small.jinja"
+        )),
+        None,
+        None,
+    );
+    let efforts = ["none", "minimal", "medium", "max"];
+    // Per effort, libllama's prompt length in this vocabulary.
+    let want: Vec<usize> = efforts
+        .iter()
+        .map(|effort| {
+            let path = format!("{renders}/reasoning_effort_{effort}.prompt");
+            let oracle = std::fs::read_to_string(&path).expect("a checked-in oracle render");
+            let mut tokens = loaded.tokenizer.encode(&oracle, SpecialTokens::Parse);
+            frink_models::tokenizer::prepend_bos(&mut tokens, loaded.bos_id);
+            tokens.len()
+        })
+        .collect();
+    assert_ne!(
+        want[0], want[3],
+        "the fixture must tell `none` from `max` by prompt length"
+    );
+    let model_name = loaded.name.clone();
+    let state = Arc::new(test_state(
+        Model::Inkling2(loaded),
+        ResponseCache::new(4, Duration::from_secs(60)),
+    ));
+    let app = test_app_with_state(state);
+
+    let (status, models) = get_json_uri(&app, "/v1/models").await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    let entry = &models["data"][0];
+    assert_eq!(
+        entry["thinking_off_switch"],
+        serde_json::json!(false),
+        "{entry}"
+    );
+    assert_eq!(
+        entry["reasoning_effort_kwargs"]["none"],
+        serde_json::json!({"reasoning_effort": "none"}),
+        "{entry}"
+    );
+
+    for (effort, prompt_tokens) in efforts.iter().zip(&want) {
+        let (status, body) = post_json_uri(
+            &app,
+            "/v1/chat/completions",
+            serde_json::json!({
+                "model": model_name,
+                "messages": [{"role": "user", "content": "What is 2+2?"}],
+                "reasoning_effort": effort,
+                "reasoning_format": "none",
+                "max_tokens": N,
+                "temperature": 0.0,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{effort}: {body}");
+        assert_eq!(
+            body["usage"]["prompt_tokens"],
+            serde_json::json!(prompt_tokens),
+            "{effort}: the engine must decode libllama's render for this effort: {body}"
+        );
+    }
+}
