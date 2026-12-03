@@ -20,8 +20,8 @@
 //! Metal and CUDA stacks. The stack declines what its ops do not
 //! compute, so a layer it cannot serve runs on the host body unchanged:
 //! sinks, `wo` bias, a chunked sliding window,
-//! an attention softcap, RoPE `mscale`, routed experts, and
-//! a host cache that is not f16 (`--ctk f32`).
+//! an attention softcap, RoPE `mscale`, routed experts, a gated
+//! delta-net layer (#720), and a host cache that is not f16 (`--ctk f32`).
 //!
 //! One submission holds 26 plain layers (`MAX_DISPATCHES`, at 19
 //! dispatches each, a few fewer with a bias or a QK-norm), so a deeper

@@ -257,8 +257,12 @@ plamo_tiny                               match                        make_plamo
 plm_decoy_output_tiny                    both-fail                    make_plm_fixture.py OUT --decoy-output  # refusal evidence
 plm_tiny                                 match                        make_plm_fixture.py OUT
 qwen35_array_tiny                        match                        make_qwen35_fixture.py OUT --array
+qwen35_fused_q8_tiny                     prefill=MATCH,decode=WRONG   make_qwen35_fixture.py OUT --fused --q8  # the x86 oracle's decode runs Q8_0 rows on f32 activations, not ggml's Q8 ones; MATCH on arm64 (#721)
+qwen35_fused_tiny                        match                        make_qwen35_fixture.py OUT --fused
 qwen35_output_tiny                       match                        make_qwen35_fixture.py OUT --output
+qwen35_q8_tiny                           prefill=MATCH,decode=WRONG   make_qwen35_fixture.py OUT --q8  # the x86 oracle's decode runs Q8_0 rows on f32 activations, not ggml's Q8 ones; MATCH on arm64 (#721)
 qwen35_tiny                              match                        make_qwen35_fixture.py OUT
+qwen35moe_fused_tiny                     both-fail                    make_qwen35_fixture.py OUT --moe --fused  # refusal evidence: qwen35moe.cpp:83-89 creates only the separate projections; the fused ones are qwen35.cpp:85,93's (#705)
 qwen35moe_tiny                           match                        make_qwen35_fixture.py OUT --moe
 qwen3_yarn_betas_tiny                    match                        make_qwen3_yarn_fixture.py OUT --yarn-betas
 qwen3_yarn_ext0_tiny                     match                        make_qwen3_yarn_fixture.py OUT --yarn-ext0

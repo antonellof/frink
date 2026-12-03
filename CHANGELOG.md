@@ -26,6 +26,16 @@ are the ones worth reading twice.
   name, as libllama does.
 - **GPT-2: an optional `output.bias` is added to the logits** (#702),
   as `gpt2.cpp:25,144-145` adds it. frink refused such a file.
+- **Qwen3.5 exports from the current converter load** (#705). The
+  converter at llama.cpp `ee467158` writes each delta-net layer's
+  `attn_qkv` and `attn_gate` as one `attn_qkv_gate`, and `ssm_beta`
+  and `ssm_alpha` as one `ssm_beta_alpha`, by default; `qwen35.cpp`
+  reads either spelling. frink read only the pairs, so a new `qwen35`
+  export was refused. The fused weights are now cut by row at load
+  (zero-copy for a quantized, mapped weight) into the pairs every CPU
+  and Metal body already runs, so the logits are the split file's, bit
+  for bit. `qwen35moe` and `qwen3next` create only the pairs upstream,
+  and a file of either with the fused tensors is still refused, by name.
 
 ## [0.68.0] - 2026-12-03
 
