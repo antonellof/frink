@@ -118,22 +118,74 @@ fn a_gguf_without_yarn_scaling_keeps_its_rope_frequencies_untouched() {
     .is_none());
 }
 
-/// The correction range is measured against the context the
-/// checkpoint was *trained* at, so a file that declares YaRN without
-/// `rope.scaling.original_context_length` leaves the rotation alone
-/// rather than inventing a trained length (`context_length` on such
-/// a file is the *extended* one, which would put the ramp in the
-/// wrong place at every band).
+/// A YaRN file without `rope.scaling.original_context_length` measures
+/// the ramp against `context_length`, as llama.cpp's
+/// `hparams.n_ctx_orig_yarn` seeds it (`llama-model.cpp:1707-1708`,
+/// #712): the same divisors as a file declaring that length. frink used
+/// to rotate such a file unscaled. With neither key (libllama requires
+/// `context_length`) it is refused by name.
+///
+/// A declared `original_context_length` of 0 takes the same fallback for
+/// the ramp (`llama-context.cpp:228-230`).
+///
+/// Sabotage to confirm: drop the `.or_else(|| context_length(..))` in
+/// `yarn_scaling_from_gguf` and the zero-key file is refused. (The one
+/// in `n_ctx_orig_yarn` is the LongRoPE threshold's, held by
+/// `tests/rope_scaling_graphs.rs`.)
 #[test]
-fn yarn_without_an_original_context_length_is_not_guessed_at() {
-    let cfg = llama_config_with(
-        "yarn_noctx",
+fn yarn_without_an_original_context_length_falls_back_to_context_length() {
+    let zero = llama_config_with(
+        "yarn_orig_zero",
         &[
+            ("llama.rope.scaling.type", Kv::Str("yarn")),
+            ("llama.rope.scaling.factor", Kv::F32(8.0)),
+            ("llama.rope.scaling.original_context_length", Kv::U32(0)),
+            ("llama.context_length", Kv::U32(4096)),
+        ],
+    );
+    let fallback = llama_config_with(
+        "yarn_ctx_only",
+        &[
+            ("llama.rope.scaling.type", Kv::Str("yarn")),
+            ("llama.rope.scaling.factor", Kv::F32(8.0)),
+            ("llama.context_length", Kv::U32(4096)),
+        ],
+    );
+    let declared = llama_config_with(
+        "yarn_orig_4096",
+        &[
+            ("llama.rope.scaling.type", Kv::Str("yarn")),
+            ("llama.rope.scaling.factor", Kv::F32(8.0)),
+            ("llama.rope.scaling.original_context_length", Kv::U32(4096)),
+        ],
+    );
+    let fallback = fallback.rope_freqs.expect("scaled").full;
+    let declared = declared.rope_freqs.expect("scaled").full;
+    assert_eq!(fallback, declared);
+    assert_eq!(zero.rope_freqs.expect("scaled").full, declared);
+    assert!(fallback.iter().any(|f| *f > 1.5), "{fallback:?}");
+
+    let gguf = open_metadata_gguf(
+        "yarn_neither",
+        &[
+            ("general.architecture", Kv::Str("llama")),
+            ("llama.block_count", Kv::U32(1)),
+            ("llama.embedding_length", Kv::U32(64)),
+            ("llama.attention.head_count", Kv::U32(1)),
+            ("llama.attention.head_count_kv", Kv::U32(1)),
+            ("llama.attention.key_length", Kv::U32(64)),
             ("llama.rope.scaling.type", Kv::Str("yarn")),
             ("llama.rope.scaling.factor", Kv::F32(8.0)),
         ],
     );
-    assert!(cfg.rope_freqs.is_none());
+    let why = ModelConfig::from_gguf(&gguf)
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        why.contains("llama.rope.scaling.original_context_length")
+            && why.contains("llama.context_length"),
+        "{why}"
+    );
 }
 
 /// `rope.scaling.yarn_beta_fast` / `_slow` move the correction ramp on

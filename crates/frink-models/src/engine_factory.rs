@@ -13,6 +13,7 @@ use crate::gemma4_gguf_loader;
 use crate::glm52_gguf_loader;
 use crate::loader::LoadError;
 use crate::mla_gguf_loader;
+use crate::models::inkling2::Inkling2Engine;
 use thiserror::Error;
 
 /// Why a GGUF cannot be served by the currently compiled engine set.
@@ -41,6 +42,9 @@ pub enum SelectedEngineKind {
     RecurrentHybrid,
     /// T5 encoder-decoder — fail-closed until wired.
     EncoderDecoder,
+    /// Inkling 2 (`inkling2`, `inkling2_loop`): relative attention, short
+    /// convolutions, attention over depth, and a looped core.
+    Inkling2,
 }
 
 /// Resolve which engine kind a GGUF `general.architecture` should use.
@@ -53,6 +57,9 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
         }
         ArchPath::Deferred { reason } => {
             Err(EngineSelectError::OutOfScope(arch.to_string(), reason))
+        }
+        ArchPath::DedicatedOnly { .. } if is_inkling2_arch(arch) => {
+            Ok(SelectedEngineKind::Inkling2)
         }
         ArchPath::DedicatedOnly { reason } => match profile.family {
             DecoderFamily::Dedicated => Ok(SelectedEngineKind::DedicatedStack),
@@ -91,6 +98,10 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
             arch.to_string(),
             "use load_gemma4_engine_from_path / ServedEngine::Gemma4 — not generic Decoder",
         )),
+        SelectedEngineKind::Inkling2 => Err(EngineSelectError::DedicatedUnavailable(
+            arch.to_string(),
+            "use load_inkling2_engine_from_path / ServedEngine::Inkling2 — not generic Decoder",
+        )),
         SelectedEngineKind::RecurrentHybrid => {
             let _ = crate::recurrent_engine::RecurrentEngine::reject(arch);
             let _ = crate::hybrid_engine::HybridEngine::reject(arch);
@@ -119,6 +130,7 @@ pub enum ServedEngine {
     // Boxed: the Gemma-4 engine is ~200 bytes larger than any other
     // variant, so inlining it would pad every `ServedEngine` to its size.
     Gemma4(Box<Gemma4Engine>),
+    Inkling2(Box<Inkling2Engine>),
 }
 
 impl ServedEngine {
@@ -129,6 +141,7 @@ impl ServedEngine {
             Self::Glm52(g) => Engine::vocab_size(g),
             Self::Mla(m) => Engine::vocab_size(m),
             Self::Gemma4(g) => Engine::vocab_size(g.as_ref()),
+            Self::Inkling2(e) => Engine::vocab_size(e.as_ref()),
         }
     }
 }
@@ -150,6 +163,7 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                     SelectedEngineKind::RecurrentHybrid => "hybrid/recurrent, not MLA",
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not MLA",
                     SelectedEngineKind::Gemma4 => "gemma4 dedicated, not MLA",
+                    SelectedEngineKind::Inkling2 => "inkling2 dedicated, not MLA",
                     SelectedEngineKind::Mla => unreachable!(),
                 },
             ));
@@ -173,6 +187,10 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
 /// sent to this loader for MLA keys their graphs never read.
 fn is_glm52_arch(arch: &str) -> bool {
     arch == "glm-dsa"
+}
+
+fn is_inkling2_arch(arch: &str) -> bool {
+    crate::models::inkling2::INKLING2_ARCHES.contains(&arch)
 }
 
 fn is_gemma4_arch(arch: &str) -> bool {
@@ -202,6 +220,7 @@ pub fn load_glm52_engine_from_path(path: &std::path::Path) -> Result<ServedEngin
                     SelectedEngineKind::RecurrentHybrid => "hybrid/recurrent, not GLM DSA",
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not GLM DSA",
                     SelectedEngineKind::Gemma4 => "gemma4 dedicated, not GLM DSA",
+                    SelectedEngineKind::Inkling2 => "inkling2 dedicated, not GLM DSA",
                     SelectedEngineKind::DedicatedStack => unreachable!(),
                 },
             ));
@@ -244,6 +263,7 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
                     SelectedEngineKind::DedicatedStack => "dedicated non-Gemma4 stack",
                     SelectedEngineKind::RecurrentHybrid => "hybrid/recurrent, not Gemma4",
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not Gemma4",
+                    SelectedEngineKind::Inkling2 => "inkling2 dedicated, not Gemma4",
                     SelectedEngineKind::Gemma4 => unreachable!(),
                 },
             ));
@@ -261,6 +281,34 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
     Ok(ServedEngine::Gemma4(Box::new(
         gemma4_gguf_loader::load_gemma4_engine(&file)?,
     )))
+}
+
+/// Open an `inkling2` / `inkling2_loop` GGUF and build
+/// [`ServedEngine::Inkling2`].
+pub fn load_inkling2_engine_from_path(path: &std::path::Path) -> Result<ServedEngine, LoadError> {
+    let file = frink_gguf::ShardedGguf::open(path)?;
+    let arch = file
+        .metadata_str("general.architecture")
+        .unwrap_or("unknown");
+    match select_engine_kind(arch) {
+        Ok(SelectedEngineKind::Inkling2) => {}
+        Ok(_) => {
+            return Err(LoadError::DedicatedArchitectureRequired(
+                arch.to_string(),
+                "not an inkling2 / inkling2_loop architecture",
+            ));
+        }
+        Err(EngineSelectError::Unknown(a)) => return Err(LoadError::UnsupportedArchitecture(a)),
+        Err(EngineSelectError::OutOfScope(a, r)) => {
+            return Err(LoadError::UnsupportedFeature(a, r.to_string()));
+        }
+        Err(EngineSelectError::DedicatedUnavailable(a, r)) => {
+            return Err(LoadError::DedicatedArchitectureRequired(a, r));
+        }
+    }
+    let mut engine = crate::models::inkling2::load_inkling2_engine(&file)?;
+    engine.kv_dtype = crate::host_kv_dtype_from_env(crate::BudgetBackend::Cpu);
+    Ok(ServedEngine::Inkling2(Box::new(engine)))
 }
 
 #[cfg(test)]

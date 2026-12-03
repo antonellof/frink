@@ -1,4 +1,4 @@
-//! `frink run` for the dedicated engines (MLA, Gemma-4, GLM-5.2), which
+//! `frink run` for the dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2), which
 //! do not go through `Decoder`. Moved out of `run.rs` verbatim.
 
 use super::*;
@@ -8,6 +8,45 @@ pub(super) fn run_mla_infer(
     args: InferArgs,
     path: &Path,
     file: &ShardedGguf,
+) -> anyhow::Result<()> {
+    run_token_engine(args, path, file, "MLA", |path, _args| {
+        let served = load_mla_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Mla(engine) = served else {
+            anyhow::bail!("expected ServedEngine::Mla");
+        };
+        Ok(engine)
+    })
+}
+
+/// Inkling 2 (`inkling2`, `inkling2_loop`) via
+/// [`frink_models::Inkling2Engine`], on the host store the banner
+/// announced.
+pub(super) fn run_inkling2_infer(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+) -> anyhow::Result<()> {
+    run_token_engine(args, path, file, "Inkling2", |path, args| {
+        let served = frink_models::load_inkling2_engine_from_path(path)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Inkling2(engine) = served else {
+            anyhow::bail!("expected ServedEngine::Inkling2");
+        };
+        let mut engine = *engine;
+        engine.kv_dtype = super::host_kv_dtype_for(args);
+        Ok(engine)
+    })
+}
+
+/// The run loop of an engine that takes its prompt through
+/// [`Engine::prefill`] and decodes token by token: one body for every
+/// such engine, `load` being the only part that differs.
+fn run_token_engine<E: Engine>(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+    label: &str,
+    load: impl FnOnce(&Path, &InferArgs) -> anyhow::Result<E>,
 ) -> anyhow::Result<()> {
     let tokenizer = cli_tokenizer_from_gguf(file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
@@ -28,15 +67,12 @@ pub(super) fn run_mla_infer(
     let prompt = final_prompt(&args, file)?;
 
     eprintln!(
-        "frink: loading {} as MLA engine (tokenizer={}, ctx={ctx_size})",
+        "frink: loading {} as {label} engine (tokenizer={}, ctx={ctx_size})",
         args.model.as_deref().unwrap_or("?"),
         tokenizer.kind()
     );
     let load_t = Instant::now();
-    let served = load_mla_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let ServedEngine::Mla(engine) = served else {
-        anyhow::bail!("expected ServedEngine::Mla");
-    };
+    let engine = load(path, &args)?;
     eprintln!("frink: loaded in {:.2}s", load_t.elapsed().as_secs_f64());
 
     let mut tokens = tokenizer.encode(&prompt, SpecialTokens::Parse);
@@ -128,7 +164,9 @@ pub(super) fn run_mla_infer(
     Ok(())
 }
 
-/// GLM-5.2 / GLM4-family path via [`Glm52Engine`]./// Gemma-4 dedicated path via [`frink_models::Gemma4Engine`].
+/// GLM-5.2 / GLM4-family path via [`Glm52Engine`].
+///
+/// Gemma-4 dedicated path via [`frink_models::Gemma4Engine`].
 pub(super) fn run_gemma4_infer(
     args: InferArgs,
     path: &Path,
@@ -383,7 +421,7 @@ pub(super) fn run_glm52_infer(
     Ok(())
 }
 
-/// Refuses every flag the dedicated engines (MLA, Gemma-4, GLM-5.2)
+/// Refuses every flag the dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2)
 /// would accept and not honour. They do not go through `Decoder`, so
 /// adapters, a draft model and a partial offload never reach them.
 ///
@@ -482,6 +520,17 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         anyhow::bail!(
             "--model-draft is not implemented for the {arch} engine (only the generic decoder \
              speculates); refusing rather than decoding without the draft"
+        );
+    }
+    // The Inkling 2 engine has no device path yet (#693 step 4): an
+    // explicit offload is refused rather than run on the host.
+    let explicit_offload = matches!(n_gpu_layers, GpuLayers::All)
+        || matches!(n_gpu_layers, GpuLayers::Count(n) if *n > 0);
+    if frink_models::INKLING2_ARCHES.contains(&arch) && explicit_offload {
+        anyhow::bail!(
+            "--n-gpu-layers: the {arch} engine runs on the CPU only for now (no Metal, CUDA \
+             or Vulkan path yet, #693); refusing rather than running every layer on the host. \
+             Pass -ngl 0"
         );
     }
     if let GpuLayers::Count(n) = n_gpu_layers {

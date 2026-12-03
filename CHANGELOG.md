@@ -17,6 +17,15 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Apertus: `apertus.vocab_size_out` narrows the LM head** (#701).
+  llama.cpp `ee467158` creates `output.weight` with that many rows and
+  pads the logits back to the vocabulary with `-FLT_MAX`
+  (`apertus.cpp:22-31,168-173`); frink never read the key, so such a
+  file failed or read the wrong rows. It now pads the same way, on
+  every head path, and refuses a value wider than the vocabulary by
+  name, as libllama does.
+- **GPT-2: an optional `output.bias` is added to the logits** (#702),
+  as `gpt2.cpp:25,144-145` adds it. frink refused such a file.
 - **Qwen3.5 exports from the current converter load** (#705). The
   converter at llama.cpp `ee467158` writes each delta-net layer's
   `attn_qkv` and `attn_gate` as one `attn_qkv_gate`, and `ssm_beta`
@@ -66,15 +75,50 @@ are the ones worth reading twice.
   child, and `--compare` shows llama-bench's verbose diagnostics while
   still reading its JSON output.
 
+- **The `inkling2` pre-tokenizer** (#693 step 2): llama.cpp's GPT4O
+  regex with `ignore_merges`, so an Inkling 2 vocabulary tokenizes as
+  libllama does (0 differences over the split census's 3074 texts).
+  It was refused by name since the pin move.
+
+- **The Inkling chat output format** (#693 step 2, server half).
+  frink-server reads Inkling 1 and 2's blocks as llama.cpp's
+  `common/parsers/inkling.cpp` does, chosen by the chat template's text
+  whatever the served name: thinking blocks to `reasoning_content`, text
+  blocks to `content`, call blocks to `tool_calls` (name from the JSON,
+  `args` as written), streamed and whole alike, and output past the
+  grammar dropped as upstream drops it. `reasoning_format: "none"`
+  keeps the thinking block in `content`. A forced `tool_choice` writes
+  the call block; `response_format`, a reasoning budget and
+  `continue_final_message` are 501 by name. Both Inkling templates
+  joined the checked-in render set.
+
+- **Inkling 2 on the CPU** (`inkling2`, `inkling2_loop`; #693 step 3),
+  on its own engine (`frink_models::models::inkling2`, one file per
+  upstream graph): relative attention with no RoPE (a clipped relative
+  query against a learned bias table, sinks folded into the bias, a log
+  position scale on full layers), short convolutions with dynamic taps,
+  attention over depth for the residual, `situ` experts with sigmoid
+  routing, a final softcap over a padded vocabulary, and the looped core
+  with its controllers. `frink run`, `frink -hf` and `frink parity`
+  load it; `-ngl` other than 0 and the server refuse it by name for
+  now. Three synthetic fixtures match libllama at `ee467158` on the
+  first token and a 32-step decode; Inkling-2-Mini Q8_0 matches on the
+  first token. `frink_core::attention::causal_gqa_attention_biased` is
+  the attention kernel with a per-head, per-key bias table.
+
 ### Changed
 
+- **A forced `tool_choice` is written in the format the reply is read
+  in**, the template's when it names one, rather than the served
+  name's. Under `--alias` the two could differ, and the grammar then
+  forced a call the parser read back as text.
 - **The llama.cpp reference moved to `ee467158` (2026-12-02)**, 985
   commits past `604cc430` (#693 step 1). Every census was re-run
   (`docs/plans/parity-audit-2026-12-02.md`). The 20 new architecture
-  names each refuse or defer by name, Inkling 2 (`inkling2`,
-  `inkling2_loop`) included until its own graphs land. `domyn-edge`
-  joins the QWEN2 pre-tokenizer arm; `inkling2`, `raon`, `tekken-num3`
-  and `zonos3` are refused by name. The chat template filter
+  names each refuse or defer by name, except Inkling 2 (`inkling2`,
+  `inkling2_loop`), which runs (above). `domyn-edge`
+  joins the QWEN2 pre-tokenizer arm; `raon`, `tekken-num3` and
+  `zonos3` are refused by name (`inkling2` is served, above). The chat template filter
   `tojson(sort_keys=true)` now sorts keys as llama.cpp does, so the
   Inkling templates render tools. Of the divergences the move found in
   served paths, #703 and #704 are fixed below; #698 to #702, #705 and

@@ -63,7 +63,7 @@ use std::sync::Arc;
 use crate::policy::effort::EffortProfile;
 use crate::policy::effort::{
     derive_think_gears, probe_effort_profile, probe_thinking_profile, thinking_state_kwargs,
-    ThinkGears,
+    Effort, ThinkGears,
 };
 use crate::policy::turn::probe_end_of_turn;
 use frink_models::chat_template::reshape::Reshape;
@@ -263,9 +263,23 @@ impl PromptTemplate {
             probe_effort_profile(effort_render(&template)),
         );
         let handles_tools = probe_tools_consumed(&template, bos, eos);
-        let implied_reasoning =
-            probe_implied_reasoning(probe_render(&template, bos, eos, supports_thinking));
-        let implied_tools = probe_implied_tool_format(&template, bos, eos);
+        // Inkling is chosen by the template's TEXT, as llama.cpp chooses
+        // it (`common/chat.cpp`, `is_inkling_template`), before any
+        // render probe: both of its parsers are its own.
+        let inkling = template
+            .source()
+            .is_some_and(crate::policy::parser::inkling::is_inkling_template);
+        let (implied_reasoning, implied_tools) = if inkling {
+            (
+                Some(crate::policy::parser::ReasoningFormat::Inkling),
+                Some(crate::policy::parser::ToolCallFormat::Inkling),
+            )
+        } else {
+            (
+                probe_implied_reasoning(probe_render(&template, bos, eos, supports_thinking)),
+                probe_implied_tool_format(&template, bos, eos),
+            )
+        };
         let reshape = Reshape::for_template(&template, bos, eos);
         Self {
             inner: Arc::new(Inner {
@@ -302,11 +316,19 @@ impl PromptTemplate {
     /// token count, the budget and the continuation writer all have to
     /// agree about which family this is, and each used to ask the name
     /// on its own.
+    ///
+    /// Inkling is the exception to name-first: its template selects it
+    /// in llama.cpp whatever the checkpoint is called, and no name-based
+    /// family reads its blocks.
     pub(crate) fn reasoning_format(
         &self,
         served_model: &str,
     ) -> Option<crate::policy::parser::ReasoningFormat> {
-        crate::policy::parser::ReasoningFormat::infer(served_model).or(self.inner.implied_reasoning)
+        use crate::policy::parser::ReasoningFormat;
+        match self.inner.implied_reasoning {
+            Some(ReasoningFormat::Inkling) => Some(ReasoningFormat::Inkling),
+            implied => ReasoningFormat::infer(served_model).or(implied),
+        }
     }
 
     /// The tool-call grammar for a checkpoint served under
@@ -357,6 +379,12 @@ impl PromptTemplate {
     /// the caller owes the model a text preamble describing them.
     pub(crate) fn handles_tools(&self) -> bool {
         self.inner.handles_tools
+    }
+
+    /// Whether this checkpoint's template renders `level` distinctly,
+    /// as probed at load.
+    pub(crate) fn lists_effort(&self, level: Effort) -> bool {
+        self.inner.thinking.efforts.lists(level)
     }
 
     /// The effort levels this checkpoint's template renders distinctly,
@@ -1023,6 +1051,47 @@ mod tests {
         );
         assert_eq!(plain.reasoning_format("Hf"), None);
         assert_eq!(plain.reasoning_format("llama-3.1-8b"), None);
+    }
+
+    /// Inkling is chosen by its template text, as llama.cpp chooses it,
+    /// whatever `--alias` called the checkpoint -- even a name that
+    /// names another family. Its effort levels are the template's own
+    /// map (`xhigh` and `max` both render 0.99, so one gear stands for
+    /// both, as `common/jinja/caps.cpp` reports), `none` included since
+    /// #715 probes it.
+    ///
+    /// Sabotage: return `infer(served_model).or(implied)` for Inkling
+    /// too; the "qwen3-alias" assert goes red.
+    #[test]
+    fn the_inkling_template_selects_its_parsers_whatever_the_name() {
+        use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
+        for src in [
+            include_str!("../tests/llama_renders/thinkingmachines-Inkling-2-Small.jinja"),
+            include_str!("../tests/llama_renders/thinkingmachines-Inkling.jinja"),
+        ] {
+            let tmpl = PromptTemplate::as_served(src, "", "", Map::new());
+            for name in ["oracle", "qwen3-alias", "gpt-oss-20b"] {
+                assert_eq!(
+                    tmpl.reasoning_format(name),
+                    Some(ReasoningFormat::Inkling),
+                    "{name}"
+                );
+                assert_eq!(
+                    tmpl.tool_call_format(name),
+                    ToolCallFormat::Inkling,
+                    "{name}"
+                );
+            }
+            assert!(tmpl.handles_tools());
+            assert_eq!(
+                tmpl.efforts()
+                    .levels
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["none", "minimal", "low", "medium", "high", "max"]
+            );
+        }
     }
 
     #[test]

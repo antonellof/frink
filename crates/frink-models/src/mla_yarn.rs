@@ -49,8 +49,10 @@
 //! `rope.scaling.original_context_length` -- llama.cpp would floor its
 //! ramp on `context_length` (the EXTENDED length, `llama-model.cpp:
 //! 1164-1165`), which every converter avoids by writing the key
-//! (`conversion/base.py:1235`), and the generic path declines to guess
-//! at too.
+//! (`conversion/base.py:1235`). The generic path follows llama.cpp
+//! there (`loader::rope_scaling::n_ctx_orig_yarn`, #712, evidenced by
+//! `qwen3_yarn_noorig_tiny`); this engine still refuses the file, which
+//! no MLA converter writes, until a golden evidences that arm here.
 
 use frink_core::attention::yarn_freq_factors;
 use frink_gguf::TensorSource;

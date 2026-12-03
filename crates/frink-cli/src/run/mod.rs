@@ -21,7 +21,8 @@ mod prompt;
 mod tokenizer;
 pub use args::*;
 use engines::{
-    refuse_what_dedicated_engines_ignore, run_gemma4_infer, run_glm52_infer, run_mla_infer,
+    refuse_what_dedicated_engines_ignore, run_gemma4_infer, run_glm52_infer, run_inkling2_infer,
+    run_mla_infer,
 };
 use prompt::*;
 use tokenizer::*;
@@ -525,10 +526,16 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if matches!(
         select_engine_kind(&arch_early),
-        Ok(SelectedEngineKind::Mla | SelectedEngineKind::Gemma4)
+        Ok(SelectedEngineKind::Mla | SelectedEngineKind::Gemma4 | SelectedEngineKind::Inkling2)
     ) || arch_early == "glm-dsa"
     {
         refuse_what_dedicated_engines_ignore(&args, &arch_early, &file)?;
+    }
+    if matches!(
+        select_engine_kind(&arch_early),
+        Ok(SelectedEngineKind::Inkling2)
+    ) {
+        return run_inkling2_infer(args, path, &file);
     }
     if matches!(select_engine_kind(&arch_early), Ok(SelectedEngineKind::Mla)) {
         return run_mla_infer(args, path, &file);

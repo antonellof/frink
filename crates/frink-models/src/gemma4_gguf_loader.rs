@@ -121,6 +121,14 @@ pub fn read_gemma4_hparams(file: &impl TensorSource) -> Result<Gemma4Hparams, Lo
     let rms_norm_eps = meta_f32(file, &p("attention.layer_norm_rms_epsilon"), 1e-6);
     let (rot_dim_full, rot_dim_swa) =
         read_rot_dims(file, &arch, &is_swa, head_dim_full, head_dim_swa)?;
+    // `gemma4.cpp:306,339` rotate through `build_rope`, which applies
+    // every `rope.scaling.*` key the common loader reads; this engine
+    // applies none of them (#712).
+    if let Some(why) =
+        crate::loader::rope_scaling::unscaled_engine_refusal(file, &arch, "the Gemma-4 engine")
+    {
+        return Err(LoadError::UnsupportedFeature(arch, why));
+    }
     let rope_theta = meta_f32(file, &p("rope.freq_base"), 1_000_000.0);
     let rope_theta_swa = meta_f32(file, &p("rope.freq_base_swa"), 10_000.0);
     Ok(Gemma4Hparams {

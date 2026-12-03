@@ -153,7 +153,7 @@ impl ReasoningBudget {
         }
         Some(format!(
             "`reasoning_budget_tokens` is not implemented for the {} reasoning format: its \
-             chain of thought is a channel grammar, not a marker pair whose closer the \
+             chain of thought is a channel or block grammar, not a marker pair whose closer the \
              sampler can force. Bound the whole completion with `max_tokens`, or send -1.",
             format.as_str()
         ))
