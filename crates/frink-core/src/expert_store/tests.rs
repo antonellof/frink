@@ -221,6 +221,13 @@ fn concurrent_acquires_under_eviction_pressure_never_yield_wrong_bytes() {
 fn weight_matrix_over_a_lease_computes_identically_and_extends_the_pin() {
     use crate::weight_matrix::{QuantKind, WeightBytes, WeightMatrix};
 
+    // The two `apply` calls below must take one arithmetic. The int-dot
+    // switch is process-global and other tests force it, so an
+    // unpinned pair can straddle a flip and differ by the activation
+    // quantization; on x86 that became possible once the matvec obeys
+    // the switch there too (#721).
+    let _int_dot = crate::weight_matrix::tests::ForceIntDot::new(true);
+
     // A source whose "expert" payload is real Q8_0 rows.
     struct QuantSource {
         rows: Vec<u8>,

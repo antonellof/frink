@@ -624,22 +624,19 @@ fn print_wrong_line(quant: &DominantQuant, references: &[Reference], band: &Band
 
 /// Resolves every `--dumper`, or falls back to the single one the
 /// environment and the tree offer.
-/// Which activations frink's CPU matmuls took on this run, per workload
-/// shape: int8 (`Q8_0` / `Q8_K`, as llama.cpp's CPU backend) or f32. A
+/// Which activations frink's CPU matmuls took on this run: int8 (each
+/// kind's ggml `vec_dot_type`, as llama.cpp's CPU backend) or f32. A
 /// verdict means something different under each, so the report says.
+/// Prefill and decode are named apart because a host once quantized one
+/// and not the other (#721); they now share the one switch.
 fn int_dot_line() -> String {
-    use frink_core::weight_matrix::{cpu_int_dot_for, IntDotShape};
-    let side = |shape| {
-        if cpu_int_dot_for(shape) {
-            "int8"
-        } else {
-            "f32"
-        }
+    let side = if frink_core::weight_matrix::cpu_int_dot_enabled() {
+        "int8"
+    } else {
+        "f32"
     };
     format!(
-        "frink activations prefill {}, decode {} (FRINK_CPU_INT_DOT, as `frink run` sets it)",
-        side(IntDotShape::BatchGemm),
-        side(IntDotShape::Matvec)
+        "frink activations prefill {side}, decode {side} (FRINK_CPU_INT_DOT, as `frink run` sets it)"
     )
 }
 

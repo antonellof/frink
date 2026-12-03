@@ -229,9 +229,9 @@ impl KernelMatrix {
 
         s.push_str("## Reading the CPU column\n\n");
         s.push_str(
-            "The CPU column reads the kind table, not one host's tier. Which half\n\
-             of the integer tier a host takes is decided at run time\n\
-             (`FRINK_CPU_INT_DOT`, and the x86 matvec half is off by measurement), so\n\
+            "The CPU column reads the kind table, not one host's kernels. The integer\n\
+             tier covers decode and prefill alike on every host (`FRINK_CPU_INT_DOT`,\n\
+             on in both binaries); which SIMD body runs is decided at run time, so\n\
              a `kernel` cell is the best path the build has for that kind.\n\n",
         );
         s.push_str("## Reading the get_rows column\n\n");

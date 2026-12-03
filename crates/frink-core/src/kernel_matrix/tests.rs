@@ -1,6 +1,5 @@
 use super::*;
 use crate::weight_matrix::gpu_backend::{with_gpu_backend_caps, BackendCaps};
-use crate::weight_matrix::{cpu_int_dot_for, IntDotShape};
 
 /// Host-fallback cells per (backend, op), and the CPU's `f32` cells.
 ///
@@ -207,9 +206,8 @@ fn differs(a: &[f32], b: &[f32]) -> bool {
 /// predicate did not list it.
 ///
 /// The tier is forced on, as every shipped binary has it
-/// (`default_cpu_int_dot_on`). Each half then runs only where this
-/// host's kernels take it (`cpu_int_dot_for`): on x86 the matvec half
-/// is off by measurement and only the batch half is checked.
+/// (`default_cpu_int_dot_on`), and covers decode and prefill on every
+/// host (#721), so both entry points are checked everywhere.
 #[test]
 fn the_cpu_int_dot_table_is_the_dispatch() {
     if crate::weight_matrix::active_backend() != Backend::Cpu {
@@ -217,7 +215,6 @@ fn the_cpu_int_dot_table_is_the_dispatch() {
     }
     let _int_dot = crate::weight_matrix::tests::ForceIntDot::new(true);
     let (rows, cols, batch) = (8usize, PROBE_COLS, 3usize);
-    let mut checked = 0;
     for &kind in QuantKind::ALL {
         let w = filled(kind, rows, cols);
         let row_bytes = w.block_bytes_per_row(kind, cols);
@@ -227,44 +224,124 @@ fn the_cpu_int_dot_table_is_the_dispatch() {
         let row = |r: usize| &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
         let claimed = cpu_int_dot_kind_supported(kind, cols);
 
-        if cpu_int_dot_for(IntDotShape::Matvec) {
-            let x = lossy_acts(cols, 7);
-            let f32_path: Vec<f32> = (0..rows)
-                .map(|r| WeightMatrix::dot(kind, row(r), &x))
-                .collect();
-            let took_int = differs(&w.apply_cpu(&x), &f32_path);
-            assert_eq!(
-                took_int,
-                claimed,
-                "{kind:?} matvec: cpu_int_dot_kind_supported says {claimed}, apply_cpu \
-                 took the {} path",
-                if took_int { "integer" } else { "f32" }
-            );
-            checked += 1;
-        }
-        if cpu_int_dot_for(IntDotShape::BatchGemm) {
-            let xb = lossy_acts(batch * cols, 11);
-            let mut f32_path = vec![0f32; batch * rows];
-            for b in 0..batch {
-                for r in 0..rows {
-                    f32_path[b * rows + r] =
-                        WeightMatrix::dot(kind, row(r), &xb[b * cols..(b + 1) * cols]);
-                }
+        let x = lossy_acts(cols, 7);
+        let f32_path: Vec<f32> = (0..rows)
+            .map(|r| WeightMatrix::dot(kind, row(r), &x))
+            .collect();
+        let took_int = differs(&w.apply_cpu(&x), &f32_path);
+        assert_eq!(
+            took_int,
+            claimed,
+            "{kind:?} matvec: cpu_int_dot_kind_supported says {claimed}, apply_cpu \
+             took the {} path",
+            if took_int { "integer" } else { "f32" }
+        );
+        let xb = lossy_acts(batch * cols, 11);
+        let mut f32_path = vec![0f32; batch * rows];
+        for b in 0..batch {
+            for r in 0..rows {
+                f32_path[b * rows + r] =
+                    WeightMatrix::dot(kind, row(r), &xb[b * cols..(b + 1) * cols]);
             }
-            let took_int = differs(&w.apply_batch(&xb, batch), &f32_path);
-            assert_eq!(
-                took_int,
-                claimed,
-                "{kind:?} batch: cpu_int_dot_kind_supported says {claimed}, apply_batch \
-                 took the {} path",
-                if took_int { "integer" } else { "f32" }
-            );
-            checked += 1;
         }
+        let took_int = differs(&w.apply_batch(&xb, batch), &f32_path);
+        assert_eq!(
+            took_int,
+            claimed,
+            "{kind:?} batch: cpu_int_dot_kind_supported says {claimed}, apply_batch \
+             took the {} path",
+            if took_int { "integer" } else { "f32" }
+        );
     }
-    if checked == 0 {
-        eprintln!("the_cpu_int_dot_table_is_the_dispatch: no integer tier on this host");
+}
+
+/// Weight bytes that vary block to block, so a kernel that sums blocks
+/// in another order or rounding gives other bits. Every byte has bit 6
+/// clear, so no f16 scale reads as an infinity or a NaN and no E8M0
+/// scale overflows the dot.
+fn varied(kind: QuantKind, rows: usize, cols: usize) -> WeightMatrix {
+    let row_bytes = filled(kind, 1, cols).block_bytes_per_row(kind, cols);
+    let mut s = 0x9e37_79b9u32;
+    WeightMatrix::Quantized {
+        data: WeightBytes::Owned(
+            (0..rows * row_bytes)
+                .map(|_| {
+                    s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((s >> 24) as u8) & 0xBF
+                })
+                .collect(),
+        ),
+        rows,
+        cols,
+        kind,
     }
+}
+
+/// A decode step and a prefill batch must give one token's projection
+/// the same bits, for every kind with an integer dot (#721).
+///
+/// ggml quantizes a matmul's activations to the weight's `vec_dot_type`
+/// whether the batch holds one token or many, and runs one per-block
+/// arithmetic for both: the same `vec_dot` for a kind it does not
+/// repack, and repacked GEMV and GEMM kernels that close each block with
+/// the same multiply-add where it does. x86_64 used to take only the
+/// batch half of frink's integer tier, so a decode token met Q8_0 rows
+/// as f32 while its prefill twin met them as Q8_0, and a gated delta net
+/// read `prefill=MATCH,decode=WRONG` on the x86 oracle. Even with both
+/// halves on, a matvec and a GEMM that close a block in different
+/// orders would disagree in the last bit, which a recurrent state
+/// amplifies the same way.
+///
+/// 19 rows leave a tail past the interleaved row groups, 512 columns
+/// give every kind at least two blocks to accumulate, and a batch of 5
+/// fills one activation quad and starts a second.
+#[test]
+fn a_decode_matvec_equals_its_prefill_gemm_row_bit_for_bit() {
+    if crate::weight_matrix::active_backend() != Backend::Cpu {
+        return; // a GPU build compares two backends, not one arithmetic
+    }
+    let _int_dot = crate::weight_matrix::tests::ForceIntDot::new(true);
+    let (rows, cols, batch) = (19usize, 512usize, 5usize);
+    let mut checked = Vec::new();
+    for &kind in QuantKind::ALL {
+        if !cpu_int_dot_kind_supported(kind, cols) {
+            continue;
+        }
+        // ggml's ARM GEMV and GEMM close Q4_K and Q5_K blocks in
+        // different orders, so decode and prefill differ in libllama
+        // too there, and the NEON GEMVs here follow its GEMV
+        // (`frink_quant::x4_gemm_serves_matvec`). Their row groups are
+        // exempt on aarch64; the rows past the last group are not.
+        let first_checked =
+            if cfg!(target_arch = "aarch64") && matches!(kind, QuantKind::Q4K | QuantKind::Q5K) {
+                rows - rows % 8
+            } else {
+                0
+            };
+        let w = varied(kind, rows, cols);
+        let xb = lossy_acts(batch * cols, 23);
+        let batched = w.apply_batch(&xb, batch);
+        for b in 0..batch {
+            let decoded = w.apply(&xb[b * cols..(b + 1) * cols]);
+            for r in first_checked..rows {
+                let (d, p) = (decoded[r], batched[b * rows + r]);
+                assert!(
+                    d.is_finite(),
+                    "{kind:?}: the fixture must stay finite, row {r} is {d}"
+                );
+                assert_eq!(
+                    d.to_bits(),
+                    p.to_bits(),
+                    "{kind:?} token {b} row {r}: decode {d:e} against prefill {p:e}"
+                );
+            }
+        }
+        checked.push(kind);
+    }
+    assert!(
+        checked.len() >= 20,
+        "every integer-dot kind is checked, got {checked:?}"
+    );
 }
 
 /// The Metal and CUDA gather columns are their decode paths' tables,

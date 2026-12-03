@@ -91,9 +91,9 @@ use super::Backend;
 /// forking below the crossover leaves a measured x86 win unclaimed.
 /// That is deliberate: an architecture-conditional default is what
 /// `FRINK_CPU_INT_DOT` was, and it cost x86 between 4x and 8.8x of
-/// decode before anyone noticed
-/// (`weight_matrix::int_dot_is_a_win_here`). Claiming the x86 small-
-/// model win needs the sweep, not a second `cfg!`.
+/// decode before anyone noticed, then left x86 decode off ggml's
+/// numerics until #721. Claiming the x86 small-model win needs the
+/// sweep, not a second `cfg!`.
 ///
 /// `FRINK_CPU_POOL` stays as the A/B override precisely because of
 /// all that: `rayon` restores the pre-rule behaviour exactly and `spin`

@@ -140,7 +140,7 @@ fn build_single_q5_k_tensor_gguf() -> Vec<u8> {
 /// so four sigma keeps better than 2x headroom while still failing
 /// that 5% injection.
 fn fused_dot_tolerance(weights: &[f32], x: &[f32], exact_bound: f32) -> f32 {
-    if !frink_core::weight_matrix::cpu_int_dot_for(frink_core::weight_matrix::IntDotShape::Matvec) {
+    if !frink_core::weight_matrix::cpu_int_dot_enabled() {
         return exact_bound;
     }
     let amax = x.iter().fold(0.0f32, |a, v| a.max(v.abs()));

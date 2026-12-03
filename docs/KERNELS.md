@@ -116,9 +116,9 @@ Kinds out of 23 whose op leaves the backend for the host (`f32` on CPU).
 
 ## Reading the CPU column
 
-The CPU column reads the kind table, not one host's tier. Which half
-of the integer tier a host takes is decided at run time
-(`FRINK_CPU_INT_DOT`, and the x86 matvec half is off by measurement), so
+The CPU column reads the kind table, not one host's kernels. The integer
+tier covers decode and prefill alike on every host (`FRINK_CPU_INT_DOT`,
+on in both binaries); which SIMD body runs is decided at run time, so
 a `kernel` cell is the best path the build has for that kind.
 
 ## Reading the get_rows column

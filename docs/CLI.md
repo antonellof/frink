@@ -495,12 +495,12 @@ was right; `attention_scale = 1` amplifies each engine's flips.
 path. `FRINK_CTK=f32` runs an f32 K/V cache on BOTH sides; the dumper
 reads the same variable.
 
-`parity` takes the integer-dot tier wherever `frink run` and the server
-do, so frink quantizes activations to `Q8_0` / `Q8_K` the way
-llama.cpp's CPU backend does, and prints which activations prefill and
-decode used (`frink activations prefill int8, decode int8`).
-`FRINK_CPU_INT_DOT=0` compares the f32 path instead. On x86 the decode
-half stays f32, as in `frink run`.
+`parity` takes the integer-dot tier as `frink run` and the server do,
+so frink quantizes prefill and decode activations to each kind's
+`vec_dot_type` (`Q8_0` / `Q8_K`) the way llama.cpp's CPU backend does,
+on every host, and prints which activations they used (`frink
+activations prefill int8, decode int8`). `FRINK_CPU_INT_DOT=0` compares
+frink's f32 path instead, which is not llama.cpp's arithmetic.
 
 ### Per layer (`--dump-tensors`)
 

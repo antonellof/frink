@@ -30,6 +30,14 @@ frink uses.
 - Quant block layouts, dequantisation and the activation quantisation
   used by integer dots match ggml bit for bit, per ISA where ggml's is
   (`quantize_row_q8_0` has a NEON, an AVX and a scalar body).
+- Those activations are quantized for a batch of one exactly as for a
+  batch of many, on every host. A kernel's speed picks which kernel
+  runs, never whether the activations are quantized: x86_64 decode ran
+  f32 activations against quantized rows until #721 because its integer
+  GEMV measured slower. Where ggml's GEMV and GEMM share one per-block
+  arithmetic (every kind on x86 with AVX2, and every kind but Q4_K
+  and Q5_K on ARM), a decode token's projection has the bits of its row in a
+  prefill batch.
 - The RMS norm, the input of every layer's first quantizer, follows
   `ggml_compute_forward_rms_norm_f32`'s arithmetic: squares summed in
   order in f64.

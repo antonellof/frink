@@ -501,28 +501,34 @@ pub fn vulkan_dense_enabled() -> bool {
     gpu_backend::Vulkan::dense_enabled()
 }
 
-/// Whether CPU Q8_0 / Q4_0 / Q4_K / Q5_K / Q6_K matvec should quantize the
-/// activation to int8 and use the integer `vec_dot` path. Q4_K
-/// additionally lazy-repacks into interleaved `block_q4_Kx8` for 8-wide
-/// GEMV; Q8_0 into `block_q8_0x4` and Q4_0 into `block_q4_0x4` for
-/// 4-wide GEMV.
+/// Whether CPU matmuls quantize their activations to the weight kind's
+/// ggml `vec_dot_type` (Q8_0 for Q8_0, Q4_0, Q5_0, IQ4_NL and MXFP4;
+/// Q8_1-style for Q4_1 and Q5_1; Q8_K for the K-quants, the IQ grids and
+/// TQ1_0) and run the integer `vec_dot`, as ggml's CPU backend always
+/// does. Q8_0, Q4_0 and the K-quants also lazy-repack into their
+/// interleaved `×4` / `×8` layouts for the GEMV and GEMM kernels.
 ///
-/// Off by default *as a library*, and turned on by both binaries (see
-/// `frink_core::threads`'s siblings in `frink-cli`/`frink-server`,
-/// which set `FRINK_CPU_INT_DOT=1` unless the caller already chose).
-/// The split is deliberate: this is what llama.cpp's CPU backend does
-/// unconditionally -- quantize the activation to Q8, run integer
-/// `vec_dot` -- and it is worth 28% of CPU decode on Host B
-/// (Qwen2.5-0.5B Q8_0, `-ngl 0 -t 6`: 58.0 -> 80.5 tok/s). But it also
-/// perturbs results below the f32 reference's precision, and this
-/// crate's golden cross-validation against the independent NumPy
-/// reference asserts exact agreement. So the *inference product*
-/// defaults to fast and the *library default* stays reference-exact.
+/// **This is the numerics switch, and it covers decode and prefill
+/// alike, on every host** (ADR 0009). ggml quantizes the activations of
+/// a batch of one exactly as it does a batch of many, so a host that
+/// took the integer path in one and not the other computes a decode
+/// token differently from the same token inside a prefill. x86_64 did
+/// that until #721: the matvec half was off because its integer GEMV
+/// measured slower than the f32 dot, and a gated delta net, which
+/// amplifies activation rounding through its recurrent state, read
+/// `prefill=MATCH,decode=WRONG` on the x86 oracle. Which kernel runs is
+/// a speed question each dispatch arm answers by asking the kernels
+/// (`frink_quant::x4_gemm_serves_matvec` and the `*_uses_acts_x4`
+/// family); whether the activations are quantized is not.
 ///
-/// **This is the master switch, not the dispatch rule.** It says whether
-/// the tier is on at all; whether a given piece of work should take it
-/// is [`cpu_int_dot_for`], which also asks whether this host has the
-/// kernel for that workload's shape. Production dispatch calls that one.
+/// Off by default *as a library*, and turned on by every binary (see
+/// [`default_cpu_int_dot_on`], which `frink` and `frink-server` call
+/// unless the caller already chose). The library default stays f32
+/// because this crate's golden cross-validation against the independent
+/// NumPy reference asserts exact agreement with f32 activations.
+/// `FRINK_CPU_INT_DOT=0` selects that f32 path in a binary too: a
+/// reference to compare against, not ggml's arithmetic, so a `frink
+/// parity` verdict under it is about frink's f32 path.
 pub fn cpu_int_dot_enabled() -> bool {
     #[cfg(test)]
     {
@@ -560,184 +566,47 @@ static INT_DOT_TEST_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::A
 /// exist. See [`cpu_int_dot_enabled`] for why the default lives here
 /// rather than in the getter.
 ///
+/// Unconditional on the host since #721. It used to ask whether the
+/// integer tier was a speed win here, and on x86 the answer turned the
+/// decode half off: a numerics choice made by a benchmark.
+///
 /// # Safety
 /// Must be called while the process is still single-threaded, since it
 /// mutates the process environment.
 pub unsafe fn default_cpu_int_dot_on() {
-    if std::env::var_os("FRINK_CPU_INT_DOT").is_none() && int_dot_is_a_win_here() {
+    if std::env::var_os("FRINK_CPU_INT_DOT").is_none() {
         unsafe { std::env::set_var("FRINK_CPU_INT_DOT", "1") };
     }
 }
 
-/// Whether the int-dot path is faster than the f32 one on THIS
-/// architecture.
-///
-/// It is not universally faster, and the default said it was. The
-/// interleaved int8 kernels this path selects were written for
-/// aarch64: `i8mm` SMMLA tiers, interleave-8 NEON GEMV, the Q8_K repack.
-/// x86_64 has none of that, so on x86 the switch selects a scalar
-/// integer loop AND bypasses the AVX2 f32 dot that does exist
-/// (`dot_q4_k_f32` and friends are gated on `avx2` + `fma`).
-///
-/// Measured 2026-09-04 on an idle 32-core Ryzen 9 7945HX (Zen 4, with
-/// `avx512_vnni` that nothing here uses), `tg64`, int-dot on against
-/// off:
-///
-/// | model | on (was the default) | off |
-/// |---|---|---|
-/// | Llama-3.2-1B Q4_K_M | 10.08 | **48.94** |
-/// | Llama-3.2-1B Q6_K | 4.11 | **36.23** |
-/// | Llama-3.2-3B Q4_K_M | 4.73 | **19.30** |
-///
-/// So the default cost x86 between 4x and 8.8x of decode, and it is
-/// most of why `benchmarks/RESULTS.md` had no x86 row worth showing
-/// (#127). Prefill is unaffected (95.3 against 89.4 on the 1B), which
-/// is consistent: prefill goes through the batched GEMM rather than
-/// this dot.
-///
-/// **That measurement is per WORKLOAD, and the flag was per process.**
-/// It says the matvec half of the tier loses on x86 and says nothing
-/// against the batch half; the batch half simply had no x86 kernel to
-/// try, which is #152. Now that it does, the rule is
-/// [`int_dot_tier_here`] and this function is only its "is any half
-/// worth turning on by default" summary.
-///
-/// This is a DEFAULT, not a gate: `FRINK_CPU_INT_DOT=1` still turns it
-/// on anywhere.
-fn int_dot_is_a_win_here() -> bool {
-    let tier = int_dot_tier_here();
-    tier.matvec || tier.batch_gemm
-}
-
-/// Which shape of work a call site is asking the repacked integer tier
-/// for. Not a hint: the two are different kernels and, on x86, different
-/// answers.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum IntDotShape {
-    /// One activation against the whole matrix — `apply`, `apply_cpu_q8`,
-    /// the MoE per-expert dots. Decode, and the `nrc == 1` GEMV kernels.
-    Matvec,
-    /// A batch of activations at once, through the interleaved `×4`
-    /// GEMMs. Prefill.
-    BatchGemm,
-}
-
-/// **The** predicate for "does this work take the repacked integer
-/// tier". Every call site asks this and none restates it.
-///
-/// Two things have to be true: `FRINK_CPU_INT_DOT` is on (the master
-/// switch, [`cpu_int_dot_enabled`]), and this host has kernels worth
-/// taking for `shape` ([`int_dot_tier_here`]).
-///
-/// Splitting by shape is the whole point. The tier used to be one
-/// process-wide flag over two unrelated kernel families, so x86 had to
-/// choose between a batched GEMM it wanted and a matvec that cost it 4x
-/// to 8.8x of decode — and chose neither.
-pub fn cpu_int_dot_for(shape: IntDotShape) -> bool {
-    cpu_int_dot_enabled() && int_dot_tier_here().covers(shape)
-}
-
-/// Which halves of the repacked integer tier are worth taking on this
-/// host.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct IntDotTier {
-    matvec: bool,
-    batch_gemm: bool,
-}
-
-impl IntDotTier {
-    /// Exhaustive on purpose, with no `_` arm: a third workload shape
-    /// must state its own answer rather than inherit one.
-    fn covers(self, shape: IntDotShape) -> bool {
-        match shape {
-            IntDotShape::Matvec => self.matvec,
-            IntDotShape::BatchGemm => self.batch_gemm,
-        }
-    }
-}
-
-/// The per-host, per-workload rule, in one place.
-///
-/// - **aarch64**: the matvec half always — the interleave-8 NEON GEMV
-///   and the i8mm SMMLA GEMMs are the kernels this tier was written for,
-///   worth ~28% of decode and 15x of prefill (`FRINK_CPU_INT_DOT=0`
-///   takes Llama-3.2-1B Q4_K_M pp512 from 420.34 to 27.81 tok/s, #152).
-///   The batch half asks the kernels, which on a host with `i8mm` is the
-///   quad GEMM and on one with only `dotprod` is the width-4 `sdot` GEMM.
-/// - **x86_64**: the batch half only, and only when the AVX2 `×4` GEMMs
-///   are actually present. The matvec half stays off because it was
-///   MEASURED to lose — see the table above — and nothing in this change
-///   touches the kernel it loses to.
-/// - anywhere else: neither, because neither has a kernel.
-///
-/// `batch_gemm` is not a written-down claim about any architecture; it
-/// asks `frink_quant` whether a SIMD batch GEMM exists at the width
-/// this host packs with. A host cannot be told the tier is a win while
-/// its kernel is missing, and an x86 host without AVX2 gets the same
-/// answer a RISC-V one does.
-///
-/// It asks [`frink_quant::batch_gemm_is_accelerated`] and NOT
-/// `interleaved_gemm_is_accelerated`: the latter is about the
-/// interleave-8 quad kernels, which is the right question for whether to
-/// PREPARE a quad and the wrong one for whether the tier buys anything.
-/// A pre-i8mm aarch64 host — every M1 Mac, every A14-and-earlier iPhone,
-/// and the Cortex-A55-class cores that are still most of the Android
-/// fleet — runs a width-4 `dotprod` GEMM for Q4_K, Q5_K, Q8_0 and Q4_0,
-/// so the narrower predicate reports "no SIMD GEMM" on a host that is
-/// running one. Q6_K has no width-4 GEMM on purpose (its scalar Kx8 GEMM
-/// measured slower than the per-row NEON dot), and the per-kind
-/// `q*_gemm_uses_acts_x4` entry points are what keep that distinction.
-///
-/// # On the `cfg!` in here
-///
-/// `par::policy` warns against exactly this shape — "an
-/// architecture-conditional default is what `FRINK_CPU_INT_DOT` was" —
-/// and it is right that an *unmeasured* one is how this went wrong.
-/// This one is the measurement: the x86 matvec row above is a real
-/// before/after on a quiet host, and the x86 batch row is gated on a
-/// runtime probe rather than a guess. The two predicates also answer
-/// different questions and must not be merged: `policy::backend` picks
-/// the SCHEDULER by work size; this picks the KERNEL by workload shape.
 /// Whether the Q5_K batched matmul takes the Kx8 path: every aarch64
 /// host (the i8mm quad GEMM, the width-4 `sdot` GEMM, or the scalar Kx8
 /// body, as the Q4_K arm takes it unconditionally), and any other host
 /// whose `x4` GEMM has a SIMD kernel at this width (AVX2 since #159).
+/// The matvec asks the same question, so a decode token runs the
+/// kernel family its prefill twin runs (#721).
 ///
-/// Asked of the kernels rather than written beside them, the shape
-/// `int_dot_tier_here` has: this read `cfg!(target_arch = "aarch64")`
-/// alone until 2026-09-15, which sent every x86 Q5_K prefill through
-/// the per-row GEMM -- 44.2 against llama.cpp's 378.7 tok/s on
-/// Llama-3.2-1B Q5_K_M (8.56x) on a Ryzen 5950X, beside Q4_K and Q6_K
-/// at 1.19x on the same host, because those two arms asked the kernels
-/// and this one asked the architecture. With the predicate: 417.1
-/// tok/s, 0.91x. Phi-4-mini's `attn_qkv` is Q5_K too.
+/// Asked of the kernels rather than the architecture alone: this read
+/// `cfg!(target_arch = "aarch64")` alone until 2026-09-15, which sent
+/// every x86 Q5_K prefill through the per-row GEMM -- 44.2 against
+/// llama.cpp's 378.7 tok/s on Llama-3.2-1B Q5_K_M (8.56x) on a Ryzen
+/// 5950X, beside Q4_K and Q6_K at 1.19x on the same host, because those
+/// two arms asked the kernels and this one asked the architecture. With
+/// the predicate: 417.1 tok/s, 0.91x. Phi-4-mini's `attn_qkv` is Q5_K
+/// too.
 #[inline]
 fn q5k_batch_takes_kx8(interleave: usize) -> bool {
     cfg!(target_arch = "aarch64") || frink_quant::q5_kx8_gemm_uses_acts_x4(interleave)
 }
 
-fn int_dot_tier_here() -> IntDotTier {
-    #[cfg(target_arch = "aarch64")]
-    {
-        IntDotTier {
-            matvec: true,
-            batch_gemm: frink_quant::batch_gemm_is_accelerated(frink_quant::preferred_interleave()),
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        IntDotTier {
-            matvec: false,
-            batch_gemm: frink_quant::batch_gemm_is_accelerated(frink_quant::preferred_interleave()),
-        }
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    {
-        IntDotTier {
-            matvec: false,
-            batch_gemm: false,
-        }
-    }
+/// Whether the Q6_K batched matmul takes the Kx8 path: only where the
+/// `×4` GEMM has a SIMD kernel, because the scalar Kx8 GEMM measured
+/// slower than the per-row NEON dot on Phi `ffn_down`. The matvec asks
+/// the same question, so a decode token runs the kernel family its
+/// prefill twin runs (#721).
+#[inline]
+fn q6k_batch_takes_kx8(interleave: usize) -> bool {
+    frink_quant::q6_kx8_gemm_uses_acts_x4(interleave)
 }
 
 /// A batch of activations quantized once for reuse across several
@@ -1725,6 +1594,114 @@ impl WeightMatrix {
         out
     }
 
+    /// The Q4_K, Q5_K and Q6_K matvec over one Q8_K activation, through
+    /// the kernel family [`Self::apply_batch_with_acts`] takes for the
+    /// same matrix, so a decode token's projection has the bits of its
+    /// row in a prefill batch (#721):
+    ///
+    /// - where the batch repacks into `×8` row groups, the groups run
+    ///   the `×4` GEMM at width one if it also serves the matvec
+    ///   ([`frink_quant::x4_gemm_serves_matvec`], x86 AVX2) and the GEMV
+    ///   otherwise, and the rows past the last group run the `vec_dot`
+    ///   the batch's tail runs;
+    /// - where it does not (a Q5_K or Q6_K matrix on a host without the
+    ///   SIMD Kx8 GEMM, or fewer than eight rows), every row runs the
+    ///   batch's per-row kernel on a batch of one.
+    fn kquant_matvec(
+        out: &mut [f32],
+        kind: QuantKind,
+        data: &WeightBytes,
+        cols: usize,
+        row_bytes: usize,
+        act: &frink_quant::Q8KActivations,
+    ) {
+        let rows = out.len();
+        let (interleave, nrows, kx8, row_dot): (_, _, _, Q8KRowDot) = match kind {
+            QuantKind::Q4K => (
+                frink_quant::q4_kx8_interleave(),
+                frink_quant::Q4_KX8_NROWS,
+                true,
+                frink_quant::dot_q4_k_q8,
+            ),
+            QuantKind::Q5K => {
+                let interleave = frink_quant::q5_kx8_interleave();
+                (
+                    interleave,
+                    frink_quant::Q5_KX8_NROWS,
+                    q5k_batch_takes_kx8(interleave),
+                    frink_quant::dot_q5_k_q8,
+                )
+            }
+            QuantKind::Q6K => {
+                let interleave = frink_quant::q6_kx8_interleave();
+                (
+                    interleave,
+                    frink_quant::Q6_KX8_NROWS,
+                    q6k_batch_takes_kx8(interleave),
+                    frink_quant::dot_q6_k_q8,
+                )
+            }
+            _ => unreachable!("kquant_matvec is the Q4_K, Q5_K and Q6_K arm"),
+        };
+        let bytes = data.as_slice();
+        let row = |r: usize| &bytes[r * row_bytes..(r + 1) * row_bytes];
+        let n_groups = if kx8 { rows / nrows } else { 0 };
+        if n_groups == 0 {
+            // The batch's per-row kernel for this kind: Q4_K's `vec_dot`
+            // below eight rows, the row GEMMs for Q5_K and Q6_K.
+            let acts = std::slice::from_ref(act);
+            crate::par::items_mut(out, Self::min_rows_per_task(rows), |r, o| {
+                let mut one = [0f32];
+                match kind {
+                    QuantKind::Q5K => frink_quant::gemm_q5_k_q8_row(row(r), acts, &mut one),
+                    QuantKind::Q6K => frink_quant::gemm_q6_k_q8_row(row(r), acts, &mut one),
+                    _ => one[0] = row_dot(row(r), act),
+                }
+                *o = one[0];
+            });
+            return;
+        }
+        let packed = match kind {
+            QuantKind::Q4K => get_or_repack_q4k(data, rows, cols),
+            QuantKind::Q5K => get_or_repack_q5k(data, rows, cols),
+            _ => get_or_repack_q6k(data, rows, cols),
+        };
+        // One activation as a quad of one, prepared once per matvec.
+        let tile = frink_quant::x4_gemm_serves_matvec(interleave)
+            .then(|| frink_quant::prepare_q8_k_acts_x4(std::slice::from_ref(act), cols));
+        let accel = frink_quant::AccelX4::detect();
+        let (grouped, tail) = out.split_at_mut(n_groups * nrows);
+        crate::par::chunks_mut(
+            grouped,
+            nrows,
+            Self::min_rows_per_task(n_groups).max(1),
+            |g, chunk| match (kind, &tile) {
+                (QuantKind::Q4K, Some(t)) => frink_quant::gemm_q4_kx8_group_x4_on(
+                    &packed, g, t, cols, interleave, accel, chunk,
+                ),
+                (QuantKind::Q5K, Some(t)) => frink_quant::gemm_q5_kx8_group_x4_on(
+                    &packed, g, t, cols, interleave, accel, chunk,
+                ),
+                (_, Some(t)) => frink_quant::gemm_q6_kx8_group_x4_on(
+                    &packed, g, t, cols, interleave, accel, chunk,
+                ),
+                (QuantKind::Q4K, None) => {
+                    frink_quant::gemv_q4_kx8_group(&packed, g, act, cols, interleave, chunk)
+                }
+                (QuantKind::Q5K, None) => {
+                    frink_quant::gemv_q5_kx8_group(&packed, g, act, cols, interleave, chunk)
+                }
+                (_, None) => {
+                    frink_quant::gemv_q6_kx8_group(&packed, g, act, cols, interleave, chunk)
+                }
+            },
+        );
+        let first_tail = n_groups * nrows;
+        crate::par::items_mut(tail, Self::min_rows_per_task(tail.len()), |i, o| {
+            *o = row_dot(row(first_tail + i), act);
+        });
+    }
+
     pub fn apply_cpu(&self, x: &[f32]) -> Vec<f32> {
         assert_eq!(
             x.len(),
@@ -1752,239 +1729,28 @@ impl WeightMatrix {
             } => {
                 let row_bytes = self.block_bytes_per_row(*kind, *cols);
                 let mut out = vec![0f32; *rows];
-                // FRINK_CPU_INT_DOT=1: quantize the shared activation once,
-                // then every row dot is int8×int8 → i32 (llama.cpp CPU matmul).
-                // Q8_0/Q4_0 use 32-elem Q8_0 acts; Q4_K/Q5_K/Q6_K use Q8_K.
-                if cpu_int_dot_for(IntDotShape::Matvec) {
+                // The integer tier: quantize the activation once to the
+                // kind's ggml `vec_dot_type` (Q8_0-style or Q8_K), then
+                // every row dot is int8 x int8 -> i32, as ggml's CPU
+                // matmul does for a batch of any size.
+                if cpu_int_dot_enabled() {
                     match *kind {
-                        QuantKind::Q8_0 if x.len().is_multiple_of(32) => {
+                        // Q8_0 and Q4_0 run [`Self::apply_cpu_q8`]'s body,
+                        // which the dense FFN's gate and up call with one
+                        // shared activation. It used to be written out a
+                        // second time here; one body cannot drift from
+                        // itself.
+                        QuantKind::Q8_0 | QuantKind::Q4_0 if x.len().is_multiple_of(32) => {
                             let act = frink_quant::quantize_activations_q8(x);
-                            let n_groups = *rows / frink_quant::Q8_0X4_NROWS;
-                            let serial = Self::prefer_serial_matvec(*rows, *cols);
-                            // Probed once per matvec, not once per row-group:
-                            // `q*_interleave` reads a CPU feature bit, and LLVM
-                            // cannot hoist that relaxed atomic load out of the
-                            // caller's loop. `is_aarch64_feature_detected!` ran
-                            // 131k times in one Mistral-7B projection before the
-                            // last one of these was hoisted.
-                            let interleave = frink_quant::q8_0x4_interleave();
-                            if n_groups > 0 {
-                                let packed = get_or_repack_q8x4(data, *rows, *cols);
-                                if serial {
-                                    for (g, chunk) in out[..n_groups * frink_quant::Q8_0X4_NROWS]
-                                        .chunks_mut(frink_quant::Q8_0X4_NROWS)
-                                        .enumerate()
-                                    {
-                                        frink_quant::gemv_q8_0x4_group(
-                                            &packed, g, &act, *cols, interleave, chunk,
-                                        );
-                                    }
-                                } else {
-                                    crate::par::chunks_mut(
-                                        &mut out[..n_groups * frink_quant::Q8_0X4_NROWS],
-                                        frink_quant::Q8_0X4_NROWS,
-                                        Self::min_rows_per_task(n_groups).max(1),
-                                        |g, chunk| {
-                                            frink_quant::gemv_q8_0x4_group(
-                                                &packed, g, &act, *cols, interleave, chunk,
-                                            );
-                                        },
-                                    );
-                                }
-                                let data_slice = data.as_slice();
-                                let tail_len = *rows - n_groups * frink_quant::Q8_0X4_NROWS;
-                                if tail_len > 0 {
-                                    let tail = &mut out[n_groups * frink_quant::Q8_0X4_NROWS..];
-                                    if serial || Self::prefer_serial_matvec(tail_len, *cols) {
-                                        for (i, o) in tail.iter_mut().enumerate() {
-                                            let r = n_groups * frink_quant::Q8_0X4_NROWS + i;
-                                            let row =
-                                                &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                            *o = frink_quant::dot_q8_0_q8(row, &act);
-                                        }
-                                    } else {
-                                        let min_len = Self::min_rows_per_task(tail_len);
-                                        crate::par::items_mut(tail, min_len, |i, o| {
-                                            let r = n_groups * frink_quant::Q8_0X4_NROWS + i;
-                                            let row =
-                                                &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                            *o = frink_quant::dot_q8_0_q8(row, &act);
-                                        });
-                                    }
-                                }
+                            if let Some(out) = self.apply_cpu_q8_inner(&act) {
                                 return out;
                             }
-                            if serial {
-                                for (r, o) in out.iter_mut().enumerate() {
-                                    let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                    *o = frink_quant::dot_q8_0_q8(row, &act);
-                                }
-                            } else {
-                                crate::par::items_mut(
-                                    &mut out,
-                                    Self::min_rows_per_task(*rows),
-                                    |r, o| {
-                                        let row =
-                                            &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                        *o = frink_quant::dot_q8_0_q8(row, &act);
-                                    },
-                                );
-                            }
-                            return out;
                         }
-                        QuantKind::Q4_0 if x.len().is_multiple_of(32) => {
-                            let act = frink_quant::quantize_activations_q8(x);
-                            let n_groups = *rows / frink_quant::Q4_0X4_NROWS;
-                            let serial = Self::prefer_serial_matvec(*rows, *cols);
-                            // Probed once per matvec, not once per row-group:
-                            // `q*_interleave` reads a CPU feature bit, and LLVM
-                            // cannot hoist that relaxed atomic load out of the
-                            // caller's loop. `is_aarch64_feature_detected!` ran
-                            // 131k times in one Mistral-7B projection before the
-                            // last one of these was hoisted.
-                            let interleave = frink_quant::q4_0x4_interleave();
-                            if n_groups > 0 {
-                                let packed = get_or_repack_q4_0x4(data, *rows, *cols);
-                                if serial {
-                                    for (g, chunk) in out[..n_groups * frink_quant::Q4_0X4_NROWS]
-                                        .chunks_mut(frink_quant::Q4_0X4_NROWS)
-                                        .enumerate()
-                                    {
-                                        frink_quant::gemv_q4_0x4_group(
-                                            &packed, g, &act, *cols, interleave, chunk,
-                                        );
-                                    }
-                                } else {
-                                    crate::par::chunks_mut(
-                                        &mut out[..n_groups * frink_quant::Q4_0X4_NROWS],
-                                        frink_quant::Q4_0X4_NROWS,
-                                        Self::min_rows_per_task(n_groups).max(1),
-                                        |g, chunk| {
-                                            frink_quant::gemv_q4_0x4_group(
-                                                &packed, g, &act, *cols, interleave, chunk,
-                                            );
-                                        },
-                                    );
-                                }
-                                let data_slice = data.as_slice();
-                                let tail_len = *rows - n_groups * frink_quant::Q4_0X4_NROWS;
-                                if tail_len > 0 {
-                                    let tail = &mut out[n_groups * frink_quant::Q4_0X4_NROWS..];
-                                    if serial || Self::prefer_serial_matvec(tail_len, *cols) {
-                                        for (i, o) in tail.iter_mut().enumerate() {
-                                            let r = n_groups * frink_quant::Q4_0X4_NROWS + i;
-                                            let row =
-                                                &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                            *o = frink_quant::dot_q4_0_q8(row, &act);
-                                        }
-                                    } else {
-                                        let min_len = Self::min_rows_per_task(tail_len);
-                                        crate::par::items_mut(tail, min_len, |i, o| {
-                                            let r = n_groups * frink_quant::Q4_0X4_NROWS + i;
-                                            let row =
-                                                &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                            *o = frink_quant::dot_q4_0_q8(row, &act);
-                                        });
-                                    }
-                                }
-                                return out;
-                            }
-                            if serial {
-                                for (r, o) in out.iter_mut().enumerate() {
-                                    let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                    *o = frink_quant::dot_q4_0_q8(row, &act);
-                                }
-                            } else {
-                                crate::par::items_mut(
-                                    &mut out,
-                                    Self::min_rows_per_task(*rows),
-                                    |r, o| {
-                                        let row =
-                                            &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                        *o = frink_quant::dot_q4_0_q8(row, &act);
-                                    },
-                                );
-                            }
-                            return out;
-                        }
-                        QuantKind::Q4K if x.len().is_multiple_of(256) => {
+                        QuantKind::Q4K | QuantKind::Q5K | QuantKind::Q6K
+                            if x.len().is_multiple_of(256) =>
+                        {
                             let act = frink_quant::quantize_activations_q8_k(x);
-                            let n_groups = *rows / frink_quant::Q4_KX8_NROWS;
-                            if n_groups > 0 {
-                                let interleave = frink_quant::q4_kx8_interleave();
-                                let packed = get_or_repack_q4k(data, *rows, *cols);
-                                crate::par::chunks_mut(
-                                    &mut out[..n_groups * frink_quant::Q4_KX8_NROWS],
-                                    frink_quant::Q4_KX8_NROWS,
-                                    Self::min_rows_per_task(n_groups).max(1),
-                                    |g, chunk| {
-                                        frink_quant::gemv_q4_kx8_group(
-                                            &packed, g, &act, *cols, interleave, chunk,
-                                        );
-                                    },
-                                );
-                                let data_slice = data.as_slice();
-                                crate::par::items_mut(
-                                    &mut out[n_groups * frink_quant::Q4_KX8_NROWS..],
-                                    Self::min_rows_per_task(
-                                        *rows - n_groups * frink_quant::Q4_KX8_NROWS,
-                                    ),
-                                    |i, o| {
-                                        let r = n_groups * frink_quant::Q4_KX8_NROWS + i;
-                                        let row = &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                        *o = frink_quant::dot_q4_k_q8(row, &act);
-                                    },
-                                );
-                                return out;
-                            }
-                            crate::par::items_mut(
-                                &mut out,
-                                Self::min_rows_per_task(*rows),
-                                |r, o| {
-                                    let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                    *o = frink_quant::dot_q4_k_q8(row, &act);
-                                },
-                            );
-                            return out;
-                        }
-                        QuantKind::Q5K if x.len().is_multiple_of(256) => {
-                            let act = frink_quant::quantize_activations_q8_k(x);
-                            let n_groups = *rows / frink_quant::Q5_KX8_NROWS;
-                            if n_groups > 0 {
-                                let interleave = frink_quant::q5_kx8_interleave();
-                                let packed = get_or_repack_q5k(data, *rows, *cols);
-                                crate::par::chunks_mut(
-                                    &mut out[..n_groups * frink_quant::Q5_KX8_NROWS],
-                                    frink_quant::Q5_KX8_NROWS,
-                                    Self::min_rows_per_task(n_groups).max(1),
-                                    |g, chunk| {
-                                        frink_quant::gemv_q5_kx8_group(
-                                            &packed, g, &act, *cols, interleave, chunk,
-                                        );
-                                    },
-                                );
-                                let data_slice = data.as_slice();
-                                crate::par::items_mut(
-                                    &mut out[n_groups * frink_quant::Q5_KX8_NROWS..],
-                                    Self::min_rows_per_task(
-                                        *rows - n_groups * frink_quant::Q5_KX8_NROWS,
-                                    ),
-                                    |i, o| {
-                                        let r = n_groups * frink_quant::Q5_KX8_NROWS + i;
-                                        let row = &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                        *o = frink_quant::dot_q5_k_q8(row, &act);
-                                    },
-                                );
-                                return out;
-                            }
-                            crate::par::items_mut(
-                                &mut out,
-                                Self::min_rows_per_task(*rows),
-                                |r, o| {
-                                    let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                    *o = frink_quant::dot_q5_k_q8(row, &act);
-                                },
-                            );
+                            Self::kquant_matvec(&mut out, *kind, data, *cols, row_bytes, &act);
                             return out;
                         }
                         // IQ4_XS, Q2_K and Q3_K over Q8_K activations,
@@ -2008,46 +1774,6 @@ impl WeightMatrix {
                             };
                             let act = frink_quant::quantize_activations_q8(x);
                             Self::row_dots(&mut out, data.as_slice(), row_bytes, &act, dot);
-                            return out;
-                        }
-                        QuantKind::Q6K if x.len().is_multiple_of(256) => {
-                            let act = frink_quant::quantize_activations_q8_k(x);
-                            let n_groups = *rows / frink_quant::Q6_KX8_NROWS;
-                            if n_groups > 0 {
-                                let interleave = frink_quant::q6_kx8_interleave();
-                                let packed = get_or_repack_q6k(data, *rows, *cols);
-                                crate::par::chunks_mut(
-                                    &mut out[..n_groups * frink_quant::Q6_KX8_NROWS],
-                                    frink_quant::Q6_KX8_NROWS,
-                                    Self::min_rows_per_task(n_groups).max(1),
-                                    |g, out8| {
-                                        frink_quant::gemv_q6_kx8_group(
-                                            &packed, g, &act, *cols, interleave, out8,
-                                        );
-                                    },
-                                );
-                                crate::par::items_mut(
-                                    &mut out[n_groups * frink_quant::Q6_KX8_NROWS..],
-                                    Self::min_rows_per_task(
-                                        *rows - n_groups * frink_quant::Q6_KX8_NROWS,
-                                    ),
-                                    |i, o| {
-                                        let r = n_groups * frink_quant::Q6_KX8_NROWS + i;
-                                        let row =
-                                            &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                        *o = frink_quant::dot_q6_k_q8(row, &act);
-                                    },
-                                );
-                                return out;
-                            }
-                            crate::par::items_mut(
-                                &mut out,
-                                Self::min_rows_per_task(*rows),
-                                |r, o| {
-                                    let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
-                                    *o = frink_quant::dot_q6_k_q8(row, &act);
-                                },
-                            );
                             return out;
                         }
                         _ => {}
@@ -2096,6 +1822,13 @@ impl WeightMatrix {
 
     /// [`Self::apply_cpu_q8`] with the operation's shape already
     /// published. Split only so the publish wraps every return path.
+    ///
+    /// The Q8_0 and Q4_0 matvec for [`Self::apply_cpu`] too, so both run
+    /// the kernel family the batch takes for the same matrix (#721): the
+    /// `×4` row groups through the GEMM at width one where it also
+    /// serves the matvec ([`frink_quant::x4_gemm_serves_matvec`], x86
+    /// AVX2) and the GEMV otherwise, and the rows past the last group
+    /// through the `vec_dot` the batch's tail runs.
     fn apply_cpu_q8_inner(&self, act: &frink_quant::Q8Activations) -> Option<Vec<f32>> {
         let WeightMatrix::Quantized {
             data,
@@ -2106,149 +1839,87 @@ impl WeightMatrix {
         else {
             return None;
         };
-        if !matches!(*kind, QuantKind::Q8_0 | QuantKind::Q4_0)
-            || !cpu_int_dot_for(IntDotShape::Matvec)
-        {
+        let (rows, cols, kind) = (*rows, *cols, *kind);
+        if !matches!(kind, QuantKind::Q8_0 | QuantKind::Q4_0) || !cpu_int_dot_enabled() {
             return None;
         }
-        if act.q.len() != *cols || !cols.is_multiple_of(32) {
+        if act.q.len() != cols || !cols.is_multiple_of(32) {
             return None;
         }
-        let row_bytes = self.block_bytes_per_row(*kind, *cols);
-        let mut out = vec![0f32; *rows];
-        let kind = *kind;
+        let row_bytes = self.block_bytes_per_row(kind, cols);
+        let mut out = vec![0f32; rows];
         let bytes = data.as_slice();
-        // Q8_0×4 / Q4_0×4 interleaved GEMV — same paths as `apply_cpu` so
-        // dense FFN gate+up hit the fast kernels, not per-row int dots.
-        if matches!(kind, QuantKind::Q8_0) {
-            let n_groups = *rows / frink_quant::Q8_0X4_NROWS;
-            if n_groups > 0 {
-                let packed = get_or_repack_q8x4(data, *rows, *cols);
-                let serial = Self::prefer_serial_matvec(*rows, *cols);
-                // Probed once per matvec, not once per row-group:
-                // `q*_interleave` reads a CPU feature bit, and LLVM
-                // cannot hoist that relaxed atomic load out of the
-                // caller's loop. `is_aarch64_feature_detected!` ran
-                // 131k times in one Mistral-7B projection before the
-                // last one of these was hoisted.
-                let interleave = frink_quant::q8_0x4_interleave();
-                let body = |g: usize, chunk: &mut [f32]| {
-                    frink_quant::gemv_q8_0x4_group(&packed, g, act, *cols, interleave, chunk);
-                };
-                if serial {
-                    for (g, chunk) in out[..n_groups * frink_quant::Q8_0X4_NROWS]
-                        .chunks_mut(frink_quant::Q8_0X4_NROWS)
-                        .enumerate()
-                    {
-                        body(g, chunk);
-                    }
-                } else {
-                    crate::par::chunks_mut(
-                        &mut out[..n_groups * frink_quant::Q8_0X4_NROWS],
-                        frink_quant::Q8_0X4_NROWS,
-                        Self::min_rows_per_task(n_groups).max(1),
-                        |g, chunk| body(g, chunk),
-                    );
-                }
-                let tail_len = *rows - n_groups * frink_quant::Q8_0X4_NROWS;
-                if tail_len > 0 {
-                    let tail = &mut out[n_groups * frink_quant::Q8_0X4_NROWS..];
-                    if serial || Self::prefer_serial_matvec(tail_len, *cols) {
-                        for (i, o) in tail.iter_mut().enumerate() {
-                            let r = n_groups * frink_quant::Q8_0X4_NROWS + i;
-                            *o = frink_quant::dot_q8_0_q8(
-                                &bytes[r * row_bytes..(r + 1) * row_bytes],
-                                act,
-                            );
-                        }
-                    } else {
-                        let min_len = Self::min_rows_per_task(tail_len);
-                        crate::par::items_mut(tail, min_len, |i, o| {
-                            let r = n_groups * frink_quant::Q8_0X4_NROWS + i;
-                            *o = frink_quant::dot_q8_0_q8(
-                                &bytes[r * row_bytes..(r + 1) * row_bytes],
-                                act,
-                            );
-                        });
-                    }
-                }
-                return Some(out);
-            }
-        }
-        if matches!(kind, QuantKind::Q4_0) {
-            let n_groups = *rows / frink_quant::Q4_0X4_NROWS;
-            if n_groups > 0 {
-                let packed = get_or_repack_q4_0x4(data, *rows, *cols);
-                let serial = Self::prefer_serial_matvec(*rows, *cols);
-                // Probed once per matvec, not once per row-group:
-                // `q*_interleave` reads a CPU feature bit, and LLVM
-                // cannot hoist that relaxed atomic load out of the
-                // caller's loop. `is_aarch64_feature_detected!` ran
-                // 131k times in one Mistral-7B projection before the
-                // last one of these was hoisted.
-                let interleave = frink_quant::q4_0x4_interleave();
-                let body = |g: usize, chunk: &mut [f32]| {
-                    frink_quant::gemv_q4_0x4_group(&packed, g, act, *cols, interleave, chunk);
-                };
-                if serial {
-                    for (g, chunk) in out[..n_groups * frink_quant::Q4_0X4_NROWS]
-                        .chunks_mut(frink_quant::Q4_0X4_NROWS)
-                        .enumerate()
-                    {
-                        body(g, chunk);
-                    }
-                } else {
-                    crate::par::chunks_mut(
-                        &mut out[..n_groups * frink_quant::Q4_0X4_NROWS],
-                        frink_quant::Q4_0X4_NROWS,
-                        Self::min_rows_per_task(n_groups).max(1),
-                        |g, chunk| body(g, chunk),
-                    );
-                }
-                let tail_len = *rows - n_groups * frink_quant::Q4_0X4_NROWS;
-                if tail_len > 0 {
-                    let tail = &mut out[n_groups * frink_quant::Q4_0X4_NROWS..];
-                    if serial || Self::prefer_serial_matvec(tail_len, *cols) {
-                        for (i, o) in tail.iter_mut().enumerate() {
-                            let r = n_groups * frink_quant::Q4_0X4_NROWS + i;
-                            *o = frink_quant::dot_q4_0_q8(
-                                &bytes[r * row_bytes..(r + 1) * row_bytes],
-                                act,
-                            );
-                        }
-                    } else {
-                        let min_len = Self::min_rows_per_task(tail_len);
-                        crate::par::items_mut(tail, min_len, |i, o| {
-                            let r = n_groups * frink_quant::Q4_0X4_NROWS + i;
-                            *o = frink_quant::dot_q4_0_q8(
-                                &bytes[r * row_bytes..(r + 1) * row_bytes],
-                                act,
-                            );
-                        });
-                    }
-                }
-                return Some(out);
-            }
-        }
-        if Self::prefer_serial_matvec(*rows, *cols) {
-            for (r, o) in out.iter_mut().enumerate() {
-                let row = &bytes[r * row_bytes..(r + 1) * row_bytes];
-                *o = match kind {
-                    QuantKind::Q8_0 => frink_quant::dot_q8_0_q8(row, act),
-                    QuantKind::Q4_0 => frink_quant::dot_q4_0_q8(row, act),
-                    _ => unreachable!(),
-                };
-            }
-            return Some(out);
-        }
-        crate::par::items_mut(&mut out, Self::min_rows_per_task(*rows), |r, o| {
-            let row = &bytes[r * row_bytes..(r + 1) * row_bytes];
-            *o = match kind {
-                QuantKind::Q8_0 => frink_quant::dot_q8_0_q8(row, act),
-                QuantKind::Q4_0 => frink_quant::dot_q4_0_q8(row, act),
-                _ => unreachable!(),
+        let row_dot: Q8RowDot = match kind {
+            QuantKind::Q8_0 => frink_quant::dot_q8_0_q8,
+            _ => frink_quant::dot_q4_0_q8,
+        };
+        let row = |r: usize| &bytes[r * row_bytes..(r + 1) * row_bytes];
+        // Both kinds group four rows.
+        const NROWS: usize = frink_quant::Q8_0X4_NROWS;
+        const _: () = assert!(frink_quant::Q4_0X4_NROWS == NROWS);
+        let serial = Self::prefer_serial_matvec(rows, cols);
+        let n_groups = rows / NROWS;
+        if n_groups > 0 {
+            // Probed once per matvec, not once per row-group:
+            // `q*_interleave` reads a CPU feature bit, and LLVM cannot
+            // hoist that relaxed atomic load out of the caller's loop.
+            // `is_aarch64_feature_detected!` ran 131k times in one
+            // Mistral-7B projection before the last one of these was
+            // hoisted.
+            let (interleave, packed) = match kind {
+                QuantKind::Q8_0 => (
+                    frink_quant::q8_0x4_interleave(),
+                    get_or_repack_q8x4(data, rows, cols),
+                ),
+                _ => (
+                    frink_quant::q4_0x4_interleave(),
+                    get_or_repack_q4_0x4(data, rows, cols),
+                ),
             };
-        });
+            // One activation as a quad of one, prepared once per matvec.
+            let tile = frink_quant::x4_gemm_serves_matvec(interleave)
+                .then(|| frink_quant::prepare_q8_acts_x4(std::slice::from_ref(act), cols));
+            let accel = frink_quant::AccelX4::detect();
+            let body = |g: usize, chunk: &mut [f32]| match (kind, &tile) {
+                (QuantKind::Q8_0, Some(t)) => frink_quant::gemm_q8_0x4_group_x4_on(
+                    &packed, g, t, cols, interleave, accel, chunk,
+                ),
+                (_, Some(t)) => frink_quant::gemm_q4_0x4_group_x4_on(
+                    &packed, g, t, cols, interleave, accel, chunk,
+                ),
+                (QuantKind::Q8_0, None) => {
+                    frink_quant::gemv_q8_0x4_group(&packed, g, act, cols, interleave, chunk)
+                }
+                (_, None) => {
+                    frink_quant::gemv_q4_0x4_group(&packed, g, act, cols, interleave, chunk)
+                }
+            };
+            let grouped = &mut out[..n_groups * NROWS];
+            if serial {
+                for (g, chunk) in grouped.chunks_mut(NROWS).enumerate() {
+                    body(g, chunk);
+                }
+            } else {
+                crate::par::chunks_mut(
+                    grouped,
+                    NROWS,
+                    Self::min_rows_per_task(n_groups).max(1),
+                    body,
+                );
+            }
+        }
+        let first_tail = n_groups * NROWS;
+        let tail = &mut out[first_tail..];
+        if serial || Self::prefer_serial_matvec(tail.len(), cols) {
+            for (i, o) in tail.iter_mut().enumerate() {
+                *o = row_dot(row(first_tail + i), act);
+            }
+        } else {
+            let min_len = Self::min_rows_per_task(tail.len());
+            crate::par::items_mut(tail, min_len, |i, o| {
+                *o = row_dot(row(first_tail + i), act);
+            });
+        }
         Some(out)
     }
 
@@ -2268,9 +1939,7 @@ impl WeightMatrix {
         else {
             return None;
         };
-        if !matches!(*kind, QuantKind::Q8_0 | QuantKind::Q4_0)
-            || !cpu_int_dot_for(IntDotShape::Matvec)
-        {
+        if !matches!(*kind, QuantKind::Q8_0 | QuantKind::Q4_0) || !cpu_int_dot_enabled() {
             return None;
         }
         if act.q.len() != *cols || !cols.is_multiple_of(32) || row + 1 >= *rows {
@@ -2304,7 +1973,7 @@ impl WeightMatrix {
         };
         if row >= *rows
             || !matches!(*kind, QuantKind::Q8_0 | QuantKind::Q4_0)
-            || !cpu_int_dot_for(IntDotShape::Matvec)
+            || !cpu_int_dot_enabled()
             || act.q.len() != *cols
             || !cols.is_multiple_of(32)
         {
@@ -2389,7 +2058,7 @@ impl WeightMatrix {
         let WeightMatrix::Quantized { cols, kind, .. } = self else {
             return None;
         };
-        if !cpu_int_dot_for(IntDotShape::BatchGemm) || x_batch.len() != batch_size * cols {
+        if !cpu_int_dot_enabled() || x_batch.len() != batch_size * cols {
             return None;
         }
         let cols = *cols;
@@ -2708,7 +2377,7 @@ impl WeightMatrix {
 
                 // Prefill INT_DOT: quantize each activation once, then
                 // reuse Q8 packs across all weight rows (llama CPU path).
-                if cpu_int_dot_for(IntDotShape::BatchGemm) {
+                if cpu_int_dot_enabled() {
                     match *kind {
                         QuantKind::Q8_0 if cols.is_multiple_of(32) => {
                             let mut acts_owned = Vec::new();
@@ -3197,7 +2866,7 @@ impl WeightMatrix {
                             // than the per-row NEON dot on Phi ffn_down,
                             // so everything else keeps the row path).
                             let interleave = frink_quant::q6_kx8_interleave();
-                            let use_kx8 = frink_quant::q6_kx8_gemm_uses_acts_x4(interleave);
+                            let use_kx8 = q6k_batch_takes_kx8(interleave);
                             let n_groups = if use_kx8 {
                                 *rows / frink_quant::Q6_KX8_NROWS
                             } else {
@@ -4111,8 +3780,8 @@ impl WeightMatrix {
         // record its tier too: integer vec_dot, or the much slower f32
         // dequant-dot.
         if !matvec || !gemm {
-            let int_dot = cpu_int_dot_for(IntDotShape::Matvec)
-                && kind.is_some_and(|k| cpu_int_dot_kind_supported(k, cols));
+            let int_dot =
+                cpu_int_dot_enabled() && kind.is_some_and(|k| cpu_int_dot_kind_supported(k, cols));
             reg.record_build_at(
                 loc,
                 Lookup {
@@ -4550,7 +4219,7 @@ pub(crate) mod tests {
         // each element moves by at most `d/2`, and the dot's error is
         // bounded by that times the row's L1 norm.
         let bound = |row: &[f32]| {
-            if !cpu_int_dot_for(IntDotShape::Matvec) {
+            if !cpu_int_dot_enabled() {
                 return 1e-4;
             }
             let amax = x.iter().fold(0f32, |m, v| m.max(v.abs()));
@@ -4773,10 +4442,9 @@ pub(crate) mod tests {
 
     #[test]
     fn apply_batch_with_batch_size_one_matches_apply() {
-        // Pinned, not inherited. This asserts `apply` and `apply_batch`
-        // are BIT-identical, which is only true while both take the same
-        // kernel -- and since #152 they do not on x86, where the batch
-        // half of the int-dot tier is taken and the matvec half is not.
+        // Pinned, not inherited: this is the f32 path's version of the
+        // property (the integer tier's is
+        // `kernel_matrix::tests::a_decode_matvec_equals_its_prefill_gemm_row_bit_for_bit`).
         // The override is process-global, so without the guard a
         // concurrent test holding it on decides this one's result.
         let _int_dot = ForceIntDot::new(false);
@@ -4900,31 +4568,17 @@ pub(crate) mod tests {
             .fold(0.0f32, |a, v| a.max(v.abs()))
             .max(1.0);
         // A GPU build compares Metal against the CPU; a CPU build
-        // compares the CPU against itself -- UNLESS this host takes only
-        // one half of the int-dot tier, in which case `apply` and
-        // `apply_batch` are not the same arithmetic at all.
-        //
-        // That is x86 since #152: the batch half runs the AVX2
-        // interleaved GEMM over an int8-quantized activation while the
-        // matvec half stays on the f32 AVX2 dot, because the int8 matvec
-        // measured 4x to 8.8x slower there. The gap between the two
-        // sides is then the ACTIVATION quantization floor -- each element
-        // of `x` moves by up to `d/2` at `d = amax/127` -- not float
-        // summation order, and a 1e-4 bar describes the wrong thing.
-        //
-        // Measured across every shape in these tests on a linux/amd64
-        // container with real AVX2 (2026-09-09): worst 7.9e-3 of the row
-        // scale. 6e-2 keeps a 7.6x margin, the same discipline as
-        // `int_dot_batch_matches_dequant_dot_reference`, and is still far
-        // inside a mis-pack, which decorrelates the two outputs entirely.
-        let mixed = cpu_int_dot_for(IntDotShape::Matvec) != cpu_int_dot_for(IntDotShape::BatchGemm);
+        // compares the CPU against itself. x86 used to take only the
+        // batch half of the int-dot tier, which put the activation
+        // quantization floor (7.9e-3 of the row scale) between the two
+        // sides; since #721 both sides quantize alike on every host, and
+        // `kernel_matrix::tests::a_decode_matvec_equals_its_prefill_gemm_row_bit_for_bit`
+        // holds them to the bit where ggml's own two paths agree.
         let bound = if cfg!(any(
             feature = "metal",
             any(feature = "cuda", feature = "rocm")
         )) {
             5e-3
-        } else if mixed {
-            6e-2
         } else {
             1e-4
         };
@@ -5003,7 +4657,7 @@ pub(crate) mod tests {
         assert_eq!(batched.len(), batch_size * rows);
         let ctx = format!(
             "rows {rows} cols {cols} batch_size {batch_size} int_dot {}",
-            cpu_int_dot_for(IntDotShape::BatchGemm)
+            cpu_int_dot_enabled()
         );
         for b in 0..batch_size {
             let x = &x_batch[b * cols..(b + 1) * cols];
@@ -5110,14 +4764,6 @@ pub(crate) mod tests {
     #[test]
     fn int_dot_batch_matches_dequant_dot_reference() {
         let _g = ForceIntDot::new(true);
-        // The batch half needs a SIMD `x4` GEMM, so a host without
-        // one (an x86 box with no AVX2, Rosetta included) has no
-        // packed path to test. Skipping is honest; asserting would
-        // make the suite red for a host that is behaving correctly.
-        assert!(cpu_int_dot_enabled(), "forcing on must enable int dot");
-        if !cpu_int_dot_for(IntDotShape::BatchGemm) {
-            return;
-        }
         for kind in BATCH_SHAPE_KINDS {
             // Rows straddle both tile widths: below the tile, one short
             // of it, exactly it, one past it, and multi-group with a
@@ -5347,9 +4993,6 @@ pub(crate) mod tests {
         // kinds to the GPU, and `quantize_batch_acts` would refuse.
         let _int_dot = ForceIntDot::new(true);
         let _host = host_pin::ForceHost::new();
-        if !cpu_int_dot_for(IntDotShape::BatchGemm) {
-            return;
-        }
         let rows = 24;
         let cols = 512;
         let batch_size = 7;
@@ -5701,52 +5344,6 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod int_dot_default_tests {
-    use super::{IntDotShape, IntDotTier};
-
-    /// The int-dot rule follows the kernels that exist, per workload,
-    /// not the wish that every architecture had every kernel.
-    ///
-    /// Taking the MATVEC half where the interleaved kernels do not exist
-    /// selects a scalar integer loop and skips the AVX2 f32 dot that
-    /// does, which measured 4x to 8.8x of x86 decode (#127). Adding AVX2
-    /// GEMMs (#152) does not change that: they are batch kernels, and
-    /// the matvec half of x86 is still the f32 dot's.
-    #[test]
-    fn the_matvec_half_is_taken_only_where_its_kernels_are() {
-        assert_eq!(
-            super::int_dot_tier_here().matvec,
-            cfg!(target_arch = "aarch64"),
-            "the matvec half is aarch64's (i8mm, interleave-8 NEON) and nowhere else; \
-             x86 measured 4x to 8.8x slower with it on"
-        );
-    }
-
-    /// The BATCH half is not a `cfg!` claim: it asks the kernels.
-    ///
-    /// A host may only be told the batch tier is a win if `frink_quant`
-    /// reports a SIMD batch GEMM at the width this host packs with. That
-    /// is what stops the two structures — the list of architectures
-    /// believed to have kernels, and the kernels — from drifting apart,
-    /// which is how the 4x-to-8.8x regression happened in the first
-    /// place.
-    ///
-    /// The probe is [`frink_quant::batch_gemm_is_accelerated`] and not
-    /// `interleaved_gemm_is_accelerated`, because those are different
-    /// questions and this one asked the narrower of the two. The
-    /// interleave-8 predicate is about the quad kernels; a pre-i8mm
-    /// aarch64 host runs a width-4 `dotprod` GEMM for four of the five
-    /// kinds, so it has a SIMD batch GEMM while the interleave-8
-    /// predicate says it does not.
-    #[test]
-    fn the_batch_half_is_taken_only_where_a_simd_gemm_answers_for_it() {
-        assert_eq!(
-            super::int_dot_tier_here().batch_gemm,
-            frink_quant::batch_gemm_is_accelerated(frink_quant::preferred_interleave())
-                && cfg!(any(target_arch = "aarch64", target_arch = "x86_64")),
-            "the batch half must agree with the kernel probe, not with a written-down list"
-        );
-    }
-
     /// The Q5_K batch gate asks the kernels: wherever the Q5_K `x4`
     /// GEMM has a SIMD kernel the Kx8 path is taken, whatever the
     /// architecture. A `cfg!` alone here is the defect this test exists
@@ -5762,66 +5359,27 @@ mod int_dot_default_tests {
         assert!(super::q5k_batch_takes_kx8(interleave) || !cfg!(target_arch = "aarch64"));
     }
 
-    /// The two probes are not interchangeable, and this pins the
-    /// difference so neither can quietly be swapped for the other.
-    ///
-    /// On a host with a width-4 SIMD batch GEMM and no interleave-8 one
-    /// — every pre-i8mm aarch64 host, which is every M1 Mac, every
-    /// A14-and-earlier iPhone, and the Cortex-A55-class cores that are
-    /// still most of the Android fleet — the wider predicate says yes
-    /// and the narrower says no. Reading the narrower as "is the batch
-    /// tier a win" is what made this test fail on an M1 while the code
-    /// was running a SIMD GEMM the whole time.
+    /// A matvec that runs the `×4` GEMM at width one is only the prefill
+    /// row's arithmetic if the batch runs that same GEMM, for every one
+    /// of the five interleaved kinds. The matvec's predicate and the five
+    /// batch predicates are separate functions, so this pins that they
+    /// agree: a kind whose batch fell back to a per-row path while its
+    /// matvec took the GEMM would split decode from prefill again (#721).
     #[test]
-    fn the_batch_probe_is_wider_than_the_interleave_8_one() {
-        for width in [4usize, 8] {
+    fn a_matvec_takes_the_x4_gemm_only_where_every_batch_arm_does() {
+        for interleave in [4usize, 8] {
+            if !frink_quant::x4_gemm_serves_matvec(interleave) {
+                continue;
+            }
+            assert!(frink_quant::q8_0x4_gemm_uses_acts_x4(interleave), "Q8_0");
+            assert!(frink_quant::q4_0x4_gemm_uses_acts_x4(interleave), "Q4_0");
+            assert!(frink_quant::q4_kx8_gemm_uses_acts_x4(interleave), "Q4_K");
             assert!(
-                frink_quant::batch_gemm_is_accelerated(width)
-                    || !frink_quant::interleaved_gemm_is_accelerated(width),
-                "the batch probe must answer yes wherever the interleave-8 one does"
+                super::q5k_batch_takes_kx8(interleave)
+                    && frink_quant::q5_kx8_gemm_uses_acts_x4(interleave),
+                "Q5_K"
             );
+            assert!(super::q6k_batch_takes_kx8(interleave), "Q6_K");
         }
-        #[cfg(target_arch = "aarch64")]
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            assert!(
-                frink_quant::batch_gemm_is_accelerated(4),
-                "a dotprod host runs the width-4 sdot GEMM for Q4_K/Q5_K/Q8_0/Q4_0"
-            );
-            assert!(
-                !frink_quant::interleaved_gemm_is_accelerated(4),
-                "the interleave-8 predicate is about the quad kernels only"
-            );
-        }
-    }
-
-    /// `int_dot_is_a_win_here` — the thing `default_cpu_int_dot_on`
-    /// consults — is the OR of the two halves, so a host with only the
-    /// batch half still gets the env default it needs to reach it.
-    #[test]
-    fn the_default_is_on_when_either_half_is_a_win() {
-        let tier = super::int_dot_tier_here();
-        assert_eq!(
-            super::int_dot_is_a_win_here(),
-            tier.matvec || tier.batch_gemm
-        );
-    }
-
-    /// `covers` must actually separate the two shapes, in both
-    /// directions — otherwise every call site below asks a question with
-    /// one answer and the split is decoration.
-    #[test]
-    fn covers_answers_per_shape_rather_than_per_host() {
-        let matvec_only = IntDotTier {
-            matvec: true,
-            batch_gemm: false,
-        };
-        let batch_only = IntDotTier {
-            matvec: false,
-            batch_gemm: true,
-        };
-        assert!(matvec_only.covers(IntDotShape::Matvec));
-        assert!(!matvec_only.covers(IntDotShape::BatchGemm));
-        assert!(!batch_only.covers(IntDotShape::Matvec));
-        assert!(batch_only.covers(IntDotShape::BatchGemm));
     }
 }
