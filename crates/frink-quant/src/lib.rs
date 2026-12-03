@@ -34,6 +34,8 @@ pub use iq_q8k::{
     dot_iq2_xxs_q8_k_scalar, dot_iq3_s_q8_k, dot_iq3_s_q8_k_scalar, dot_iq3_xxs_q8_k,
     dot_iq3_xxs_q8_k_scalar, dot_tq1_0_q8_k, dot_tq1_0_q8_k_scalar,
 };
+pub mod ggml_x86_q8_0;
+pub use ggml_x86_q8_0::dot_q8_0_q8_avx2_order;
 pub mod legacy_q8;
 pub use legacy_q8::{
     dot_iq4_nl_q8, dot_iq4_nl_q8_scalar, dot_mxfp4_q8, dot_mxfp4_q8_scalar, dot_q4_1_q8,
@@ -688,11 +690,14 @@ pub fn dot_q8_0_f32_scalar(row_bytes: &[u8], x: &[f32]) -> f32 {
 /// Integer `vec_dot` of a Q8_0 weight row against pre-quantized Q8
 /// activations: `Σ_blocks d_w * d_a * Σ_i (q_w · q_a)`. Dispatches to a
 /// NEON `dotprod` / AVX2 kernel when available, else the scalar loop.
-/// Numerically ≈ [`dot_q8_0_f32`] up to activation-quant error.
+/// Numerically ≈ [`dot_q8_0_f32`] up to activation-quant error. On
+/// x86 AVX2 + FMA the sum is ggml's `ggml_vec_dot_q8_0_q8_0`, eight
+/// fused lanes ([`ggml_x86_q8_0`], #759).
 pub fn dot_q8_0_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features the kernel enables were just detected.
             return unsafe { simd_x86::dot_q8_0_q8_avx2(row_bytes, act) };
         }
     }
@@ -1163,16 +1168,25 @@ mod simd_x86 {
         acc
     }
 
-    /// AVX2 integer Q8_0 × Q8 dot: sign-extend both operands' int8 halves
-    /// to i16, `_mm256_madd_epi16` into i32 pairs (no AVX-512 VNNI needed),
-    /// horizontally sum, and scale by `d_w * d_a` per block. Matches
-    /// [`super::dot_q8_0_q8_scalar`] exactly (pure integer products).
-    /// Safety: caller checked `is_x86_feature_detected!("avx2")`.
-    #[target_feature(enable = "avx2")]
+    /// AVX2 integer Q8_0 × Q8 dot, `ggml_vec_dot_q8_0_q8_0`'s AVX2 body:
+    /// per block, `_mm256_madd_epi16(maddubs(|w|, sign(a, w)), 1)` leaves
+    /// eight `i32` lanes of four products each, fused as f32 into an
+    /// eight-lane accumulator with `d_w * d_a`, closed by `hsum_float_8`.
+    /// Bit for bit [`crate::dot_q8_0_q8_avx2_order`], its scalar twin.
+    ///
+    /// The sign trick needs no activation of `-128`, which
+    /// `quantize_activations_q8` never makes (it clamps to `±127`).
+    ///
+    /// # Safety
+    /// The caller checked `is_x86_feature_detected!("avx2")` and
+    /// `"fma"`; `row_bytes` holds `act.n_blocks()` whole Q8_0 blocks.
+    #[target_feature(enable = "avx2,fma")]
     pub unsafe fn dot_q8_0_q8_avx2(row_bytes: &[u8], act: &Q8Activations) -> f32 {
-        debug_assert_eq!(row_bytes.len() % Q8_0_BLOCK_BYTES, 0);
-        debug_assert_eq!(row_bytes.len() / Q8_0_BLOCK_BYTES, act.n_blocks());
-        let mut acc = 0f32;
+        assert_eq!(row_bytes.len() % Q8_0_BLOCK_BYTES, 0);
+        assert_eq!(row_bytes.len() / Q8_0_BLOCK_BYTES, act.n_blocks());
+        assert!(act.q.len() >= act.n_blocks() * Q8_0_BLOCK_ELEMS);
+        let ones = _mm256_set1_epi16(1);
+        let mut acc = _mm256_setzero_ps();
         for (b, block) in row_bytes
             .as_chunks::<Q8_0_BLOCK_BYTES>()
             .0
@@ -1181,24 +1195,18 @@ mod simd_x86 {
         {
             let dw = f16::from_le_bytes([block[0], block[1]]).to_f32();
             let base = b * Q8_0_BLOCK_ELEMS;
+            // SAFETY: the block holds 32 quants after its 2-byte scale,
+            // and `act.q` 32 per block (asserted above).
             let w = _mm256_loadu_si256(block.as_ptr().add(2) as *const __m256i);
             let a = _mm256_loadu_si256(act.q.as_ptr().add(base) as *const __m256i);
-            let w_lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(w));
-            let w_hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(w, 1));
-            let a_lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(a));
-            let a_hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(a, 1));
-            let prod =
-                _mm256_add_epi32(_mm256_madd_epi16(w_lo, a_lo), _mm256_madd_epi16(w_hi, a_hi));
-            // horizontal sum of 8 i32 lanes
-            let hi128 = _mm256_extracti128_si256(prod, 1);
-            let lo128 = _mm256_castsi256_si128(prod);
-            let mut sum128 = _mm_add_epi32(lo128, hi128);
-            sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b01_00_11_10));
-            sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b00_00_00_01));
-            let isum = _mm_cvtsi128_si32(sum128);
-            acc += dw * act.d[b] * isum as f32;
+            let ax = _mm256_sign_epi8(w, w);
+            let sy = _mm256_sign_epi8(a, w);
+            let q = _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(ax, sy), ones));
+            acc = _mm256_fmadd_ps(_mm256_set1_ps(dw * act.d[b]), q, acc);
         }
-        acc
+        let mut lanes = [0f32; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), acc);
+        crate::ggml_x86_q8_0::hsum8(lanes)
     }
 
     /// AVX2 Q4_0 × Q8 int-dot. Nibble unpack + signed bias, then
@@ -5790,6 +5798,14 @@ mod tests {
 
         let act = quantize_activations_q8(&x);
         let dispatched = dot_q8_0_q8(&weights, &act);
+        // On x86 AVX2 + FMA the dot is ggml's eight-lane order (#759).
+        #[cfg(target_arch = "x86_64")]
+        let scalar = if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            dot_q8_0_q8_avx2_order(&weights, &act)
+        } else {
+            dot_q8_0_q8_scalar(&weights, &act)
+        };
+        #[cfg(not(target_arch = "x86_64"))]
         let scalar = dot_q8_0_q8_scalar(&weights, &act);
         assert_eq!(
             dispatched.to_bits(),

@@ -3,21 +3,21 @@ use crate::repack::q8_0x4::*;
 use crate::Q8_0_BLOCK_ELEMS;
 use std::arch::x86_64::*;
 
-use super::{bcast8, load_f16x4, rows4_from_pairs};
+use super::{bcast8, f16x_to_f32};
 
 /// AVX2 GEMM: one `block_q8_0x4` row-group (4 rows) against a quad of up
-/// to four Q8_0 activations. The x86 twin of
-/// [`crate::repack::neon::gemm_q8_0x4_q8_0_neon_i8mm`], held against the
-/// scalar twin [`crate::repack::q8_0x4::gemm_q8_0x4_acts_x4_scalar_8`].
+/// to four Q8_0 activations, each output in ggml's x86 order
+/// ([`crate::ggml_x86_q8_0`]). Bit for bit its scalar twin
+/// [`crate::repack::q8_0x4::gemm_q8_0x4_acts_x4_avx2_order`].
 ///
 /// # Lane mapping
 ///
-/// llama.cpp has **no** x86 `q8_0_4x8` kernel — `arch/x86/repack.cpp`
-/// repacks Q8_0 nowhere and only implements the `8x8` shapes for Q4_0,
-/// Q4_K, Q2_K, IQ4_NL and MXFP4 — so this is not a transcription. What it
-/// does mirror is llama.cpp's signed-8-bit dot idiom for AVX2 without
-/// VNNI, `mul_sum_i8_pairs_acc_int32x8` at
-/// `ggml/src/ggml-cpu/arch/x86/repack.cpp:165`:
+/// llama.cpp has **no** x86 Q8_0 repack (`arch/x86/repack.cpp` repacks
+/// Q8_0 nowhere), so the cell to reproduce is `ggml_vec_dot_q8_0_q8_0`'s
+/// AVX2 body, which `tinyBLAS_Q0_AVX` matches for a batch: per block,
+/// eight `i32` lanes of four consecutive products each, fused as f32
+/// into an eight-lane accumulator with `d_w * d_a`, closed by `hsum`.
+/// The signed dot is ggml's idiom for AVX2 without VNNI:
 ///
 /// ```text
 /// ax = _mm256_sign_epi8(x, x);   // |weight|, an unsigned operand
@@ -26,9 +26,11 @@ use super::{bcast8, load_f16x4, rows4_from_pairs};
 /// ```
 ///
 /// The interleaved layout puts one row's 8-byte run per 8 bytes, so one
-/// 32-byte load covers all four rows and [`bcast8`] puts one
-/// activation's run opposite them; `maddubs` then leaves lanes `4t..4t+3`
-/// holding row `t`, and `madd` against ones folds those to `2t`, `2t+1`.
+/// 32-byte load of run `k` covers all four rows and [`bcast8`] puts one
+/// activation's run opposite them; `madd` then leaves `i32` lanes `2t`,
+/// `2t+1` holding row `t`'s products `8k..8k+3` and `8k+4..8k+7`, which
+/// are ggml's lanes `2k` and `2k+1` of that row. A 4x4 transpose of the
+/// four runs' 64-bit pairs gives each row its eight lanes in order.
 ///
 /// # Why `-128` cannot reach the sign trick
 ///
@@ -39,6 +41,10 @@ use super::{bcast8, load_f16x4, rows4_from_pairs};
 /// over holds no `-128`, so the negated operand is always in range. The
 /// magnitude operand may be `-128` and is fine: `|-128|` reads back as
 /// unsigned `128`, and `128 * 127 * 2 = 32512` still fits `i16`.
+///
+/// # Safety
+/// The caller checked `avx2` and `fma`; `packed` holds `n_cols / 32`
+/// interleaved blocks and `tile` the same number per activation.
 #[target_feature(enable = "avx2,fma")]
 pub unsafe fn gemm_q8_0x4_q8_0_avx2(
     packed: &[u8],
@@ -48,43 +54,58 @@ pub unsafe fn gemm_q8_0x4_q8_0_avx2(
 ) {
     let nb = n_cols / Q8_0_BLOCK_ELEMS;
     let na = tile.na;
+    assert!(packed.len() >= nb * Q8_0X4_BLOCK_BYTES);
+    assert!(tile.qs.len() >= nb * Q8_0_BLOCK_ELEMS * 4 && tile.d.len() >= nb * 4);
+    assert!(na <= Q8K_ACTS_X4_NC && out.len() >= Q8_0X4_NROWS * na);
     let ones = _mm256_set1_epi16(1);
-    let mut acc = [_mm_setzero_ps(); Q8K_ACTS_X4_NC];
+    let mut acc = [[_mm256_setzero_ps(); Q8_0X4_NROWS]; Q8K_ACTS_X4_NC];
 
     for l in 0..nb {
+        // SAFETY: block `l` and its activations are in range (asserted).
         let blk = packed.as_ptr().add(l * Q8_0X4_BLOCK_BYTES);
-        let d4 = load_f16x4(blk);
+        let dw = f16x_to_f32(blk, Q8_0X4_NROWS);
         let qs = blk.add(8);
         let acts = tile.qs.as_ptr().add(l * Q8_0_BLOCK_ELEMS * 4);
 
         for a in 0..na {
-            let mut i32acc = _mm256_setzero_si256();
-            for k in 0..(Q8_0_BLOCK_ELEMS / 8) {
+            let mut r = [_mm256_setzero_si256(); Q8_0_BLOCK_ELEMS / 8];
+            for (k, rk) in r.iter_mut().enumerate() {
                 let w = _mm256_loadu_si256(qs.add(k * 32) as *const __m256i);
                 // Canonical element `e = k * 8 + i` lives at run `k`,
                 // quad row `a`, lane `i`.
                 let av = bcast8(acts.add(k * 32 + a * 8));
                 let ax = _mm256_sign_epi8(w, w);
                 let sy = _mm256_sign_epi8(av, w);
-                i32acc = _mm256_add_epi32(
-                    i32acc,
-                    _mm256_madd_epi16(_mm256_maddubs_epi16(ax, sy), ones),
+                *rk = _mm256_madd_epi16(_mm256_maddubs_epi16(ax, sy), ones);
+            }
+            // `r[k]` as four 64-bit pairs, one per row; row `t` wants
+            // `[r0.t, r1.t, r2.t, r3.t]`.
+            let t0 = _mm256_unpacklo_epi64(r[0], r[1]);
+            let t1 = _mm256_unpackhi_epi64(r[0], r[1]);
+            let t2 = _mm256_unpacklo_epi64(r[2], r[3]);
+            let t3 = _mm256_unpackhi_epi64(r[2], r[3]);
+            let rows = [
+                _mm256_permute2x128_si256(t0, t2, 0x20),
+                _mm256_permute2x128_si256(t1, t3, 0x20),
+                _mm256_permute2x128_si256(t0, t2, 0x31),
+                _mm256_permute2x128_si256(t1, t3, 0x31),
+            ];
+            let da = tile.d[l * 4 + a];
+            for (j, row) in rows.into_iter().enumerate() {
+                acc[a][j] = _mm256_fmadd_ps(
+                    _mm256_set1_ps(dw[j] * da),
+                    _mm256_cvtepi32_ps(row),
+                    acc[a][j],
                 );
             }
-            let da = _mm_set1_ps(tile.d[l * 4 + a]);
-            acc[a] = _mm_fmadd_ps(
-                _mm_cvtepi32_ps(rows4_from_pairs(i32acc)),
-                _mm_mul_ps(d4, da),
-                acc[a],
-            );
         }
     }
 
     for a in 0..na {
-        let mut v = [0f32; 4];
-        _mm_storeu_ps(v.as_mut_ptr(), acc[a]);
-        for (j, got) in v.iter().enumerate() {
-            out[j * na + a] = *got;
+        for j in 0..Q8_0X4_NROWS {
+            let mut lanes = [0f32; 8];
+            _mm256_storeu_ps(lanes.as_mut_ptr(), acc[a][j]);
+            out[j * na + a] = crate::ggml_x86_q8_0::hsum8(lanes);
         }
     }
 }

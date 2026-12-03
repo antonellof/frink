@@ -13,6 +13,7 @@ use crate::cache::PagedKvStore;
 use crate::kv_store::KvRows;
 
 pub mod ggml_fa;
+pub mod ggml_kq;
 
 /// RoPE's `(cos, sin)` for each of the `dim / 2` bands at `pos`, the way
 /// `ggml_rope_cache_init` builds them (`ggml-cpu/ops.cpp`) with
@@ -1078,6 +1079,13 @@ pub fn causal_gqa_attention_row<'a>(
 /// it), so the bias is NOT multiplied by the score scale. A key outside
 /// `window` is skipped whatever its bias says. Inkling 2's relative
 /// attention is the caller (`frink_models::models::inkling2`).
+///
+/// The store's element type picks the arithmetic, as `cparams.flash_attn`
+/// does upstream: an f16 store is ggml's one-chunk flash attention
+/// ([`ggml_fa`]), an f32 one ggml's non-flash graph ([`ggml_kq`],
+/// `soft_max_ext` over `mul_mat(k, q)`, then `mul_mat(v, kq)`), whose
+/// kernel for the V product depends on `n_tokens`, the width of the
+/// ubatch the query is part of (1 for a decode step).
 #[allow(clippy::too_many_arguments)]
 pub fn causal_gqa_attention_biased<'a>(
     q: &[f32],
@@ -1090,6 +1098,7 @@ pub fn causal_gqa_attention_biased<'a>(
     window: Option<usize>,
     bias: &[f32],
     sinks: Option<&[f32]>,
+    n_tokens: usize,
 ) -> Vec<f32> {
     let (k_cache, v_cache) = (k_cache.into(), v_cache.into());
     assert_eq!(q.len(), n_heads * head_dim);
@@ -1110,6 +1119,23 @@ pub fn causal_gqa_attention_biased<'a>(
         }
         None => 0,
     };
+    let scale = 1.0 / (head_dim as f32).sqrt();
+    if let (KvRows::F32(k), KvRows::F32(v)) = (k_cache, v_cache) {
+        return ggml_kq::attend(
+            q,
+            k,
+            v,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            seq_len,
+            start..seq_len,
+            bias,
+            scale,
+            sinks,
+            n_tokens,
+        );
+    }
     let group_size = (n_heads / n_kv_heads.max(1)).max(1);
     let mut out = vec![0f32; n_heads * head_dim];
     let rows = ContiguousRows {
@@ -1122,7 +1148,7 @@ pub fn causal_gqa_attention_biased<'a>(
     let head = HeadTerms {
         q,
         head_dim,
-        scale: 1.0 / (head_dim as f32).sqrt(),
+        scale,
         attn_softcap: None,
         sinks,
         alibi: None,
@@ -3223,6 +3249,7 @@ mod tests {
                 None,
                 &bias,
                 None,
+                1,
             );
             assert!(
                 (out[0] - 0.75).abs() < 1e-3 && (out[1] - 0.25).abs() < 1e-3,
@@ -3239,6 +3266,7 @@ mod tests {
                 Some(1),
                 &bias,
                 None,
+                1,
             );
             assert!(
                 (out[1] - 1.0).abs() < 1e-3 && out[0].abs() < 1e-6,
