@@ -26,10 +26,13 @@
 //! | `qwen35_output` | (a separate `output.weight`) | |
 //! | `qwen35moe` | (`qwen35moe`: `qwen2moe`'s FFN, softmax, a sigmoid-gated shared expert) | |
 //! | `qwen3next` | (`qwen3next`: grouped V heads, fused `ssm_ba`, plain NEOX RoPE) | |
+//! | `qwen35_fused` | (`attn_qkv_gate` / `ssm_beta_alpha`, #705; libllama at `ee467158` byte-identical to `qwen35`) | |
+//! | `qwen35_q8` | (`qwen35` with its layer matmuls Q8_0) | |
+//! | `qwen35_fused_q8` | (both; libllama at `ee467158` byte-identical to `qwen35_q8`) | |
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_qwen35_fixture.py \
-//!     crates/frink-models/tests/fixtures/qwen35_tiny.gguf [--array | --output]
+//!     crates/frink-models/tests/fixtures/qwen35_tiny.gguf [--array | --output | --fused] [--q8]
 //! /tmp/ref_logits crates/frink-models/tests/fixtures/qwen35_tiny.gguf 3 7 11 19 23 5
 //! ```
 
@@ -39,6 +42,7 @@ use common::{
     assert_decoder_matches_on_all_three_paths, graph_caches, kl_vs_golden, load_graph_fixture,
     worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
+use frink_core::weight_matrix::WeightMatrix;
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::RopeLayout;
 use frink_models::layer_shapes::AttnShape;
@@ -50,6 +54,10 @@ const Q35_ARRAY: &str = "qwen35_array";
 const Q35_OUTPUT: &str = "qwen35_output";
 const Q35MOE: &str = "qwen35moe";
 const Q3NEXT: &str = "qwen3next";
+const Q35_FUSED: &str = "qwen35_fused";
+const Q35_Q8: &str = "qwen35_q8";
+const Q35_FUSED_Q8: &str = "qwen35_fused_q8";
+const Q35MOE_FUSED: &str = "qwen35moe_fused";
 
 /// The MoE row sits at 2e-5 max delta against libllama (KL 2.9e-11),
 /// with the differences of either sign: the four routed SwiGLU experts
@@ -457,4 +465,77 @@ fn each_seam_is_visible_in_the_logits() {
     assert!(worst > 1e-2, "the delta state not seen: {worst}");
     d.layers[0].attn.ssm.as_mut().unwrap().gdn_mut().unwrap().a = saved;
     assert_decoder_matches_on_all_three_paths(&d, &Q35_GOLDEN, GRAPH_TOL, "restored");
+}
+
+/// #705: the converter at llama.cpp `ee467158` writes each delta-net
+/// layer's `attn_qkv` + `attn_gate` as one `attn_qkv_gate` and
+/// `ssm_beta` + `ssm_alpha` as one `ssm_beta_alpha`
+/// (`conversion/qwen.py`, `_SHARED_INPUT_MERGES`), and `qwen35.cpp:85-97`
+/// reads either spelling. The fused fixtures hold the split ones'
+/// values, and libllama at `ee467158` answers each pair with the same
+/// bytes, prompt and 32-step greedy decode alike; so must frink. The
+/// f32 pair is held to libllama's golden on every path here, and its
+/// decode in `decode_step_graphs`; the Q8_0 pair, whose halves are cut
+/// by byte range out of the mapping, to the split file bit for bit
+/// (against libllama it is the oracle's `frink parity` row, MATCH
+/// with Q8 activations on arm64: the library's tests run the f32
+/// dequant dot, which this recurrent toy amplifies past `GRAPH_TOL`
+/// from libllama's Q8 activations, as the x86 decode does, #721).
+#[test]
+fn the_fused_projections_are_the_split_model() {
+    assert_all_three_paths_match(Q35_FUSED, &Q35_GOLDEN);
+    for (fused, split) in [(Q35_FUSED, Q35), (Q35_FUSED_Q8, Q35_Q8)] {
+        let (f, s) = (load_graph_fixture(fused), load_graph_fixture(split));
+        assert_eq!(decode(&f), decode(&s), "{fused}: the split file's logits");
+        let mut kv = (graph_caches(&f), graph_caches(&s));
+        assert_eq!(
+            f.forward_batch_last(&GRAPH_PROMPT, 0, &mut kv.0),
+            s.forward_batch_last(&GRAPH_PROMPT, 0, &mut kv.1),
+            "{fused}: the split file's prefill"
+        );
+        for il in 0..3 {
+            let (gf, gs) = (gdn_of(&f, il), gdn_of(&s, il));
+            for (what, a, b) in [
+                ("attn_qkv", &gf.qkv, &gs.qkv),
+                ("attn_gate", &gf.z_proj, &gs.z_proj),
+                ("ssm_beta", &gf.beta_alpha.beta, &gs.beta_alpha.beta),
+                ("ssm_alpha", &gf.beta_alpha.alpha, &gs.beta_alpha.alpha),
+            ] {
+                assert!(
+                    same_weights(a, b),
+                    "{fused} blk.{il}: {what} cut from the fused tensor"
+                );
+                if let WeightMatrix::Quantized { data, .. } = a {
+                    assert!(
+                        data.is_mapped(),
+                        "{fused} blk.{il}: {what} cut without a copy"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The same rows of the same storage: f32 values, or quantized bytes.
+fn same_weights(a: &WeightMatrix, b: &WeightMatrix) -> bool {
+    match (a, b) {
+        (WeightMatrix::F32(x), WeightMatrix::F32(y)) => x.shape == y.shape && x.data == y.data,
+        _ => a.bytes_eq(b),
+    }
+}
+
+fn gdn_of(d: &Decoder, il: usize) -> &frink_models::gdn::Gdn {
+    d.layers[il].attn.ssm.as_ref().unwrap().gdn().unwrap()
+}
+
+/// `qwen35moe.cpp:83-89` creates only the pairs, so a `qwen35moe` file
+/// with the fused tensors does not load upstream (`check_tensor_dims:
+/// tensor 'blk.0.ssm_beta.weight' not found` at `ee467158`); it is
+/// refused here by name, not run without its projections.
+#[test]
+fn a_fused_qwen35moe_is_refused_by_name() {
+    let err = common::try_load_graph_fixture(Q35MOE_FUSED)
+        .err()
+        .expect("refused");
+    assert!(err.contains("attn_qkv_gate"), "{err}");
 }

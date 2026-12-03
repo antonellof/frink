@@ -92,8 +92,8 @@ attention with or without a sliding window, `wo`, post-norm, SwiGLU or
 GeGLU, and residuals. K and V rows go back to the host cache, which
 stays the authority. A layer it does not serve (attention sinks, a `wo`
 bias, a chunked window, an attention softcap, RoPE `mscale`, routed
-experts, or anything under `--ctk f32`) runs on the host with its
-matvecs offloaded.
+experts, a gated delta-net layer (#720), or anything under `--ctk f32`)
+runs on the host with its matvecs offloaded.
 
 It is held to the CPU and llama.cpp's decode goldens on lavapipe
 (`decode_step_graphs::vulkan_decode_matches_cpu_and_llama_cpp`), and
