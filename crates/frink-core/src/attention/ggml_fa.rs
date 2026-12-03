@@ -192,12 +192,6 @@ fn probe_host() -> F16Ops {
     }
 }
 
-/// `vaddvq_f32` (`GGML_F32x4_REDUCE_ONE`).
-#[inline]
-fn hsum4(x: &[f32; 4]) -> f32 {
-    (x[0] + x[1]) + (x[2] + x[3])
-}
-
 /// The dot's scalar tail: `sumf` is a `ggml_float` (f64) seeded with the
 /// vector reduction, then each leftover f32 product is added in f64.
 #[inline]
@@ -209,41 +203,12 @@ fn tail_dot(reduced: f32, k: &[f16], q: &[f32], from: usize) -> f32 {
     sumf as f32
 }
 
-/// `ggml_vec_dot_f32` on NEON (`GGML_F32_EPR` 4, `GGML_F32_ARR` 4):
-/// four registers of fused lanes over 16-element steps, closed by
-/// `GGML_F32x4_REDUCE` (register 2 into 0 and 3 into 1, then 1 into 0,
-/// then `vaddvq_f32`), and the leftovers fused into the f32 sum one at
-/// a time (`sumf += x[i]*y[i]`, contracted by clang).
-fn vec_dot_f32_neon(x: &[f32], y: &[f32]) -> f32 {
-    const EPR: usize = 4;
-    const STEP: usize = ARR * EPR;
-    let np = x.len() - x.len() % STEP;
-    let mut sum = [[0f32; EPR]; ARR];
-    for i in (0..np).step_by(STEP) {
-        for (j, reg) in sum.iter_mut().enumerate() {
-            for (l, lane) in reg.iter_mut().enumerate() {
-                let e = i + j * EPR + l;
-                *lane = x[e].mul_add(y[e], *lane);
-            }
-        }
-    }
-    for l in 0..EPR {
-        sum[0][l] += sum[2][l];
-        sum[1][l] += sum[3][l];
-    }
-    for l in 0..EPR {
-        sum[0][l] += sum[1][l];
-    }
-    let mut sumf = hsum4(&sum[0]);
-    for (a, b) in x[np..].iter().zip(&y[np..]) {
-        sumf = a.mul_add(*b, sumf);
-    }
-    sumf
-}
-
 /// `ggml_vec_dot_f16_f32`'s `GGML_SIMD` branch: K widened to f32 64
 /// elements at a time, each chunk (and the short last one) through
-/// `ggml_vec_dot_f32`, the chunk results summed in `ggml_float` (f64).
+/// `ggml_vec_dot_f32` ([`crate::ggml_f32::vec_dot_neon`], whose leftover
+/// loop is unfused by groups of four and fused after, as clang compiles
+/// it: a head of 8 has an all-unfused tail), the chunk results summed in
+/// `ggml_float` (f64).
 fn dot_chunked4(k: &[f16], q: &[f32]) -> f32 {
     let mut sumf = 0f64;
     let mut tx = [0f32; CHUNK];
@@ -251,7 +216,7 @@ fn dot_chunked4(k: &[f16], q: &[f32]) -> f32 {
         for (t, h) in tx.iter_mut().zip(kc) {
             *t = h.to_f32();
         }
-        sumf += vec_dot_f32_neon(&tx[..kc.len()], qc) as f64;
+        sumf += crate::ggml_f32::vec_dot_neon(&tx[..kc.len()], qc) as f64;
     }
     sumf as f32
 }

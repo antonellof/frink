@@ -3,7 +3,6 @@
 
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::WeightMatrix;
-use frink_core::Tensor;
 use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 
 use super::{
@@ -229,19 +228,6 @@ fn check_shape(file: &impl TensorSource, name: &str, want: &[usize]) -> Result<(
     Ok(())
 }
 
-/// An F32 `[cols, rows]` tensor as a row-major matrix, for the small
-/// tables this graph multiplies by.
-fn f32_matrix(
-    file: &impl TensorSource,
-    name: &str,
-    cols: usize,
-    rows: usize,
-) -> Result<WeightMatrix, LoadError> {
-    check_shape(file, name, &[cols, rows])?;
-    let data = load_f32_vec(file, name)?;
-    Ok(WeightMatrix::F32(Tensor::new(data, vec![rows, cols])))
-}
-
 /// `load_arch_tensors` (`:84-158`) for physical layer `i`.
 fn load_layer(
     file: &impl TensorSource,
@@ -299,7 +285,7 @@ fn load_layer(
         q_clip: vec("attn_q_clip", &[hd, nh])?,
         sink_proj: mat("attn_sink_proj", &[n_embd, nh])?,
         rel: mat("attn_rel", &[n_embd, n_rel * nh])?,
-        rel_bias: f32_matrix(file, &t("attn_rel_bias"), n_rel, hp.extent(i))?,
+        rel_bias_rows: vec("attn_rel_bias", &[n_rel, hp.extent(i)])?,
         rel_clip: vec("attn_rel_clip", &[n_rel, nh])?,
         k_conv: vec("attn_k_conv", &[n_conv, hd * nkv])?,
         v_conv: vec("attn_v_conv", &[n_conv, hd * nkv])?,

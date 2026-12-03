@@ -6,7 +6,9 @@
 //! reciprocal, a sum carried in double), the arithmetic is ggml's.
 
 use frink_core::attention::causal_gqa_attention_biased;
+use frink_core::ggml_f32;
 use frink_core::matmul::{rms_norm, rms_scale, softcap_inplace};
+use frink_core::weight_matrix::WeightMatrix;
 
 use super::{AttnInputs, Inkling2Engine, Inkling2Layer, Inkling2State, SlotState};
 use crate::models::inkling2_loop::{LoopLayer, CTRL_FFN, CTRL_Q};
@@ -21,59 +23,55 @@ pub(crate) fn rms_normalize(x: &[f32], eps: f32) -> Vec<f32> {
     x.iter().map(|v| v * s).collect()
 }
 
-/// `ggml_vec_dot_f32` over a short row: f32 products summed in double
-/// (its scalar tail, which is all of a row shorter than one SIMD step).
-fn dot_f64(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| f64::from(x * y)).sum::<f64>() as f32
-}
-
-/// `ggml_soft_max_ext(x, NULL, scale, 0)` over one row
-/// (`ggml-cpu/ops.cpp`): the max of the scaled row, `exp` summed in
-/// double, each term scaled by the reciprocal of the sum.
-fn soft_max_scaled(x: &mut [f32], scale: f32) {
-    let mut max = f32::NEG_INFINITY;
-    for v in x.iter_mut() {
-        *v *= scale;
-        max = max.max(*v);
-    }
-    let mut sum = 0f64;
-    for v in x.iter_mut() {
-        *v = (*v - max).exp();
-        sum += f64::from(*v);
-    }
-    let inv = (1.0 / sum) as f32;
-    for v in x.iter_mut() {
-        *v *= inv;
-    }
-}
-
 /// Attention over depth (`mix`, `:174-206`): the weightless-normed
 /// states `[b_{n-1}, ..., b_0, cur]`, scored against each of the
 /// `queries` rows (`[n_queries, n_embd]`), softmaxed with scale
 /// `1/sqrt(n_embd)`, and summed. Returns `[n_queries, n_embd]`.
+///
+/// Both products are F32 `ggml_mul_mat`s, rounded as the kernel ggml
+/// picks for their shape ([`ggml_f32::mul_mat_col`]): the scores are
+/// `mul_mat(states, queries)`, `[S, n_q]`, and the mix is
+/// `mul_mat(scores, transpose(states))`, `[n_q, n_embd]`.
 pub(crate) fn mix(blocks: &[Vec<f32>], cur: &[f32], queries: &[f32], n_embd: usize) -> Vec<f32> {
-    let mut states: Vec<Vec<f32>> = blocks
-        .iter()
-        .rev()
-        .map(|b| rms_normalize(b, MIX_EPS))
-        .collect();
-    states.push(rms_normalize(cur, MIX_EPS));
+    let mut states: Vec<f32> = Vec::with_capacity((blocks.len() + 1) * n_embd);
+    for b in blocks.iter().rev() {
+        states.extend(rms_normalize(b, MIX_EPS));
+    }
+    states.extend(rms_normalize(cur, MIX_EPS));
+    let n_s = states.len() / n_embd;
+    let n_q = queries.len() / n_embd;
     let scale = 1.0 / (n_embd as f32).sqrt();
-    let mut out = Vec::with_capacity(queries.len());
+    // Row q of the softmaxed scores, `[n_q, S]`.
+    let mut scores: Vec<f32> = Vec::with_capacity(n_q * n_s);
     for query in queries.chunks_exact(n_embd) {
-        let mut p: Vec<f32> = states.iter().map(|s| dot_f64(s, query)).collect();
-        soft_max_scaled(&mut p, scale);
-        // `mul_mat(scores, transpose(states))`: one dot over the states
-        // per output channel.
-        out.extend((0..n_embd).map(|e| {
-            states
-                .iter()
-                .zip(&p)
-                .map(|(s, &w)| f64::from(w * s[e]))
-                .sum::<f64>() as f32
-        }));
+        let mut p = ggml_f32::mul_mat_col(&states, n_embd, query, n_q);
+        ggml_f32::soft_max(&mut p, scale);
+        scores.extend(p);
+    }
+    // `transpose(states)` made contiguous: column e is channel e of
+    // every state.
+    let mut out = vec![0f32; n_q * n_embd];
+    let mut col = vec![0f32; n_s];
+    for e in 0..n_embd {
+        for (s, c) in col.iter_mut().enumerate() {
+            *c = states[s * n_embd + e];
+        }
+        let cell = ggml_f32::mul_mat_col(&scores, n_s, &col, n_embd);
+        for (q, v) in cell.into_iter().enumerate() {
+            out[q * n_embd + e] = v;
+        }
     }
     out
+}
+
+/// `ggml_mul_mat(w, x)` for one token of a `batch`-token ubatch: an F32
+/// weight through the kernel ggml picks for that shape
+/// ([`ggml_f32::mul_mat_col`]); any other through its own kernel.
+pub(crate) fn f32_mul_mat(w: &WeightMatrix, x: &[f32], batch: usize) -> Vec<f32> {
+    match w {
+        WeightMatrix::F32(t) => ggml_f32::mul_mat_col(&t.data, t.cols(), x, batch),
+        _ => w.apply(x),
+    }
 }
 
 /// `clip` (`:164-172`): each `width`-wide row times its optional
@@ -116,11 +114,8 @@ pub(crate) fn convolve(
     let mut out: Vec<f32> = (0..c_len)
         .map(|c| {
             let w = &weight[c * n_conv..(c + 1) * n_conv];
-            let mut acc = 0f32;
-            for (i, &tap) in w.iter().enumerate() {
-                acc += x(i, c) * tap;
-            }
-            acc
+            let window: Vec<f32> = (0..n_conv).map(|i| x(i, c)).collect();
+            ggml_f32::scalar_loop_dot(&window, w)
         })
         .collect();
     if let Some(dynamic) = dynamic {
@@ -153,12 +148,13 @@ pub(crate) fn control(
     message: &[f32],
     loop_layer: &LoopLayer,
     ctrl: usize,
+    batch: usize,
 ) -> Vec<f32> {
     let mut gate = rms_normalize(cur, MIX_EPS);
     gate.extend(rms_normalize(message, MIX_EPS));
-    let gate = loop_layer.down[ctrl].apply(&gate);
-    let gain = loop_layer.gain[ctrl].apply(&gate);
-    let forget = loop_layer.forget[ctrl].apply(&gate);
+    let gate = f32_mul_mat(&loop_layer.down[ctrl], &gate, batch);
+    let gain = f32_mul_mat(&loop_layer.gain[ctrl], &gate, batch);
+    let forget = f32_mul_mat(&loop_layer.forget[ctrl], &gate, batch);
     cur.iter()
         .zip(message)
         .zip(gain.iter().zip(&forget))
@@ -198,14 +194,16 @@ pub(crate) fn situ(gate: &[f32], up: &[f32], beta: f32, lb: f32) -> Vec<f32> {
 /// The routed experts (`:415-428`, `build_moe_ffn`): sigmoid gating,
 /// top-k on the gate plus `exp_probs_b`, weights normalised with an eps
 /// of `1e-20` (`:57`) and scaled, experts summed in selection order.
-fn moe(engine: &Inkling2Engine, layer: &Inkling2Layer, il: usize, x: &[f32]) -> Vec<f32> {
+fn moe(
+    engine: &Inkling2Engine,
+    layer: &Inkling2Layer,
+    il: usize,
+    x: &[f32],
+    batch: usize,
+) -> Vec<f32> {
     let hp = &engine.hp;
-    let probs: Vec<f32> = layer
-        .gate_inp
-        .apply(x)
-        .iter()
-        .map(|&v| sigmoid(v))
-        .collect();
+    let logits = f32_mul_mat(&layer.gate_inp, x, batch);
+    let probs: Vec<f32> = logits.iter().map(|&v| sigmoid(v)).collect();
     let selection: Vec<f32> = match &layer.exp_probs_b {
         Some(b) => probs.iter().zip(b).map(|(p, b)| p + b).collect(),
         None => probs.clone(),
@@ -214,7 +212,7 @@ fn moe(engine: &Inkling2Engine, layer: &Inkling2Layer, il: usize, x: &[f32]) -> 
     order.sort_by(|&a, &b| selection[b].total_cmp(&selection[a]));
     order.truncate(hp.n_expert_used[il]);
     let mut weights: Vec<f32> = order.iter().map(|&e| probs[e]).collect();
-    let sum = weights.iter().map(|&w| f64::from(w)).sum::<f64>() as f32 + 1e-20;
+    let sum = ggml_f32::vec_sum(&weights) + 1e-20;
     for w in weights.iter_mut() {
         *w /= sum;
     }
@@ -227,9 +225,10 @@ fn moe(engine: &Inkling2Engine, layer: &Inkling2Layer, il: usize, x: &[f32]) -> 
     let n_ff = hp.n_ff_exp[il];
     let mut out: Option<Vec<f32>> = None;
     for (&e, &w) in order.iter().zip(&weights) {
-        let gu = layer.gate_up[e].apply(x);
+        let gu = f32_mul_mat(&layer.gate_up[e], x, 1);
         let act = situ(&gu[..n_ff], &gu[n_ff..], hp.situ_beta, hp.situ_linear_beta);
-        let y: Vec<f32> = layer.down[e].apply(&act).iter().map(|v| v * w).collect();
+        let dn = f32_mul_mat(&layer.down[e], &act, 1);
+        let y: Vec<f32> = dn.iter().map(|v| v * w).collect();
         match out.as_mut() {
             None => out = Some(y),
             Some(acc) => acc.iter_mut().zip(&y).for_each(|(a, b)| *a += b),
@@ -247,7 +246,7 @@ pub(crate) fn layer(
     ip: usize,
     cur: Vec<f32>,
     blocks: &mut Vec<Vec<f32>>,
-    tau: f32,
+    step: Step,
     looped: Option<(&[f32], &LoopLayer)>,
 ) -> Vec<f32> {
     let hp = &engine.hp;
@@ -275,7 +274,7 @@ pub(crate) fn layer(
     };
     if let Some((_, lp)) = looped {
         for (j, input) in inputs.iter_mut().enumerate() {
-            *input = control(input, message(CTRL_Q + j), lp, CTRL_Q + j);
+            *input = control(input, message(CTRL_Q + j), lp, CTRL_Q + j, step.batch);
         }
     }
     let (q_in, k_in, v_in) = match &layer.inputs {
@@ -305,29 +304,29 @@ pub(crate) fn layer(
             v_conv_proj,
             ..
         } => (
-            Some(k_conv_proj.apply(&k_in)),
-            Some(v_conv_proj.apply(&v_in)),
+            Some(f32_mul_mat(k_conv_proj, &k_in, step.batch)),
+            Some(f32_mul_mat(v_conv_proj, &v_in, step.batch)),
         ),
         AttnInputs::Sliding { .. } => (None, None),
     };
     let [k_hist, v_hist, attn_hist, ffn_hist] = &mut slot.conv;
 
-    let mut q = layer.wq.apply(&q_in);
+    let mut q = f32_mul_mat(&layer.wq, &q_in, step.batch);
     let mut k = convolve(
-        &layer.wk.apply(&k_in),
+        &f32_mul_mat(&layer.wk, &k_in, step.batch),
         &layer.k_conv,
         k_dyn.as_deref(),
         k_hist,
         hp.n_conv,
     );
     let mut v = convolve(
-        &layer.wv.apply(&v_in),
+        &f32_mul_mat(&layer.wv, &v_in, step.batch),
         &layer.v_conv,
         v_dyn.as_deref(),
         v_hist,
         hp.n_conv,
     );
-    let mut r = layer.rel.apply(&q_in);
+    let mut r = f32_mul_mat(&layer.rel, &q_in, step.batch);
     clip(&mut q, Some(&layer.q_clip), hd, hp.qk_clip);
     clip(&mut k, None, hd, hp.qk_clip);
     for row in v.chunks_exact_mut(hd) {
@@ -336,10 +335,10 @@ pub(crate) fn layer(
     }
     clip(&mut r, Some(&layer.rel_clip), hp.n_rel, hp.rel_clip);
     if !is_swa {
-        q.iter_mut().for_each(|x| *x *= tau);
-        r.iter_mut().for_each(|x| *x *= tau);
+        q.iter_mut().for_each(|x| *x *= step.tau);
+        r.iter_mut().for_each(|x| *x *= step.tau);
     }
-    let sinks = layer.sink_proj.apply(&q_in);
+    let sinks = f32_mul_mat(&layer.sink_proj, &q_in, step.batch);
 
     slot.k.push(&k);
     slot.v.push(&v);
@@ -353,7 +352,21 @@ pub(crate) fn layer(
     let extent = hp.extent(ip);
     let mut bias = vec![0f32; n_head * seq_len];
     for h in 0..n_head {
-        let table = layer.rel_bias.apply(&r[h * hp.n_rel..(h + 1) * hp.n_rel]);
+        let rh = &r[h * hp.n_rel..(h + 1) * hp.n_rel];
+        // `mul_mat(pad(attn_rel_bias), Rcur)` (`:376`): the padded table
+        // has `extent + 1` rows, and the heads are its columns.
+        let sgemm = ggml_f32::takes_sgemm(extent + 1, n_head, hp.n_rel);
+        let table: Vec<f32> = layer
+            .rel_bias_rows
+            .chunks_exact(hp.n_rel)
+            .map(|row| {
+                if sgemm {
+                    ggml_f32::sgemm_dot(row, rh)
+                } else {
+                    ggml_f32::vec_dot(row, rh)
+                }
+            })
+            .collect();
         for (t, b) in bias[h * seq_len..(h + 1) * seq_len].iter_mut().enumerate() {
             let dist = seq_len - 1 - t;
             *b = if dist < extent { table[dist] } else { 0.0 } - sinks[h];
@@ -373,12 +386,12 @@ pub(crate) fn layer(
         &bias,
         Some(&zero_sinks),
     );
-    let gate = layer.w_gate.apply(&q_in);
+    let gate = f32_mul_mat(&layer.w_gate, &q_in, step.batch);
     for (a, g) in attn.iter_mut().zip(&gate) {
         *a *= sigmoid(*g);
     }
     let attn_out = convolve(
-        &layer.wo.apply(&attn),
+        &f32_mul_mat(&layer.wo, &attn, step.batch),
         &layer.attn_post_conv,
         None,
         attn_hist,
@@ -396,17 +409,13 @@ pub(crate) fn layer(
 
     let mut x = mix(blocks, &ffn_inp, &layer.ffn_res_query, n_embd);
     if let Some((_, lp)) = looped {
-        x = control(&x, message(CTRL_FFN), lp, CTRL_FFN);
+        x = control(&x, message(CTRL_FFN), lp, CTRL_FFN, step.batch);
     }
     let x = rms_norm(&x, &layer.ffn_norm, hp.rms_eps);
-    let ffn = convolve(
-        &moe(engine, layer, ip, &x),
-        &layer.ffn_post_conv,
-        None,
-        ffn_hist,
-        hp.n_conv,
-    );
-    ffn_inp.iter().zip(&ffn).map(|(a, b)| a + b).collect()
+    let moe_out = moe(engine, layer, ip, &x, step.batch);
+    let ffn = convolve(&moe_out, &layer.ffn_post_conv, None, ffn_hist, hp.n_conv);
+    let l_out: Vec<f32> = ffn_inp.iter().zip(&ffn).map(|(a, b)| a + b).collect();
+    l_out
 }
 
 /// The token embedding through `token_embd_norm` (`:282-287`).
@@ -421,7 +430,7 @@ pub(crate) fn output(engine: &Inkling2Engine, cur: &[f32], blocks: &[Vec<f32>]) 
     let w = &engine.weights;
     let x = mix(blocks, cur, &w.output_res_query, engine.hp.n_embd);
     let x = rms_norm(&x, &w.output_norm, engine.hp.rms_eps);
-    let mut logits = w.output.apply(&x);
+    let mut logits = f32_mul_mat(&w.output, &x, 1);
     if engine.hp.final_softcap != 0.0 {
         softcap_inplace(&mut logits, engine.hp.final_softcap);
     }
@@ -429,12 +438,29 @@ pub(crate) fn output(engine: &Inkling2Engine, cur: &[f32], blocks: &[Vec<f32>]) 
     logits
 }
 
-/// One decode step: `inkling2`'s layer walk (`:470-481`), or the loop's
-/// (`inkling2-loop.cpp:76-123`) when the engine has a core.
+/// What one layer visit needs to know about the token besides its
+/// activations: its log position scale, and how many tokens its ubatch
+/// holds, which decides the kernel ggml multiplies a small F32 weight
+/// with ([`f32_mul_mat`]: a prompt goes in as one ubatch, a decode
+/// token alone).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Step {
+    pub(crate) tau: f32,
+    pub(crate) batch: usize,
+}
+
+/// llama.cpp's default `n_ubatch`: a longer prompt goes in as ubatches
+/// of this many tokens, the last one shorter.
+pub(crate) const N_UBATCH: usize = 512;
+
+/// One token of a `batch`-token ubatch: `inkling2`'s layer walk
+/// (`:470-481`), or the loop's (`inkling2-loop.cpp:76-123`) when the
+/// engine has a core. A decode step is a ubatch of one.
 pub(crate) fn forward_token(
     engine: &Inkling2Engine,
     token_id: usize,
     pos: usize,
+    batch: usize,
     state: &mut Inkling2State,
 ) -> Vec<f32> {
     assert!(
@@ -443,18 +469,21 @@ pub(crate) fn forward_token(
         engine.hp.n_vocab
     );
     debug_assert_eq!(pos, state.n_past, "positions are the cache's own order");
-    let tau = log_scale(pos, engine.hp.log_scale_floor, engine.hp.log_scale_alpha);
+    let step = Step {
+        tau: log_scale(pos, engine.hp.log_scale_floor, engine.hp.log_scale_alpha),
+        batch,
+    };
     let cur = embed(engine, token_id);
     let mut blocks = Vec::new();
     let cur = match &engine.core {
         None => {
             let mut cur = cur;
             for (il, slot) in state.slots.iter_mut().enumerate() {
-                cur = layer(engine, slot, il, cur, &mut blocks, tau, None);
+                cur = layer(engine, slot, il, cur, &mut blocks, step, None);
             }
             cur
         }
-        Some(core) => core.walk(engine, &mut state.slots, cur, &mut blocks, tau),
+        Some(core) => core.walk(engine, &mut state.slots, cur, &mut blocks, step),
     };
     state.n_past += 1;
     output(engine, &cur, &blocks)

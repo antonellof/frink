@@ -42,6 +42,20 @@ frink uses.
   (`frink_core::attention::ggml_fa`); from
   64 rows the tiled f32 kernel (`ggml_fa::tiled`). RoPE's angles are
   `ggml_rope_cache_init`'s, rotated with clang's fused multiply-adds.
+- Small F32 products, softmaxes and sums a graph computes outside the
+  matmul kernels follow `frink_core::ggml_f32`: each `ggml_mul_mat` of
+  two F32 tensors takes the kernel ggml picks for its shape (`tinyBLAS`
+  when `llamafile_sgemm` accepts it, else `ggml_vec_dot_f32`), so a
+  router's kernel differs between a prompt ubatch and a decode token;
+  `ggml_soft_max` runs whole groups of four through `ggml_v_expf`;
+  `ggml_sum_rows` is `vDSP_sve` on macOS (lane `i % 4`, then
+  `vaddvq_f32`) and an f64 loop on Linux, per `target_os`. Plain C
+  loops in ggml's CPU code (`ggml_vec_dot_f32`'s leftovers, the
+  `ggml_ssm_conv` window) are rounded as clang compiles them: whole
+  groups of four (eight on x86) vectorized with the products rounded
+  and added in order, the last `n % 4` fused. Measured against libllama
+  at the pin on Apple silicon: Inkling-2-Mini Q8_0 is bit for bit on the
+  first token and a 16-step decode (#693).
 - Tokenisation follows `llama-vocab.cpp` at the pin, including its
   pre-tokenizer regexes.
 - Accumulation order and fused kernels may differ when the result stays

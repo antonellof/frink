@@ -26,7 +26,7 @@
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
 
-use super::inkling2::graph::{layer, mix};
+use super::inkling2::graph::{layer, mix, Step};
 use super::inkling2::{Inkling2Engine, Inkling2Hparams, SlotState};
 use crate::loader::LoadError;
 
@@ -80,12 +80,12 @@ impl LoopCore {
         slots: &mut [SlotState],
         cur: Vec<f32>,
         blocks: &mut Vec<Vec<f32>>,
-        tau: f32,
+        step: Step,
     ) -> Vec<f32> {
         let n_phys = engine.hp.n_layer;
         let mut cur = cur;
         for (il, slot) in slots.iter_mut().enumerate().take(self.start) {
-            cur = layer(engine, slot, il, cur, blocks, tau, None);
+            cur = layer(engine, slot, il, cur, blocks, step, None);
         }
         let prelude = cur.clone();
         let prelude_blocks = blocks.clone();
@@ -108,16 +108,16 @@ impl LoopCore {
                 };
                 let slot = &mut slots[il];
                 if pass == 0 {
-                    cur = layer(engine, slot, ip, cur, blocks, tau, None);
+                    cur = layer(engine, slot, ip, cur, blocks, step, None);
                     continue;
                 }
                 let lp = &self.layers[ip - self.start];
                 let messages = mix(&bank, &bank_out, &lp.msg_query, engine.hp.n_embd);
-                cur = layer(engine, slot, ip, cur, blocks, tau, Some((&messages, lp)));
+                cur = layer(engine, slot, ip, cur, blocks, step, Some((&messages, lp)));
             }
         }
         for (il, slot) in slots.iter_mut().enumerate().take(n_phys).skip(self.end) {
-            cur = layer(engine, slot, il, cur, blocks, tau, None);
+            cur = layer(engine, slot, il, cur, blocks, step, None);
         }
         cur
     }
