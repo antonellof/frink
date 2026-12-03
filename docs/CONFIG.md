@@ -91,7 +91,7 @@ default.
 
 | Variable | Purpose |
 |---|---|
-| `FRINK_CONTINUOUS_BATCHING` | `1` turns on the batched decode worker, `0` keeps the private decode loop; unset is off. `-cb` / `--cont-batching` and `--parallel N` set `1`, `--no-cont-batching` `0`. Beside a KV pool or `FRINK_PREFIX_CACHE_ENTRIES` (without paged KV), or on a dedicated engine (Kimi, MLA, GLM-5.2), the server refuses to start, naming the conflict; paged KV composes with it |
+| `FRINK_CONTINUOUS_BATCHING` | `1` turns on the batched decode worker, `0` keeps the private decode loop; unset is off. `-cb` / `--cont-batching` and `--parallel N` set `1`, `--no-cont-batching` `0`. Beside a KV pool or `FRINK_PREFIX_CACHE_ENTRIES` (without paged KV), or on a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, Inkling 2), the server refuses to start, naming the conflict; paged KV composes with it |
 | `FRINK_CB_MAX_SEQS` | Cap on in-flight sequences (`-np N` / `--parallel N`). Default unlimited. Reported as `frink_scheduler_max_seqs` on `/metrics` |
 | `FRINK_CB_PREFILL_CHUNK`, `FRINK_CHUNKED_PREFILL` | Prompt tokens per forward pass, on the batch scheduler and the private loop respectively. On the scheduler it is the granularity at which a long prompt yields to decodes. `-b` / `-ub` set both (the smaller of the two). Defaults: 128 on the scheduler, unchunked on the private loop |
 | `FRINK_CB_MAX_QUEUE` | Requests allowed to wait for admission (default `512`); past it, `503` + `Retry-After` |
@@ -116,11 +116,11 @@ default.
 | `FRINK_PAGED_KV_BLOCKS` | Blocks per layer of paged KV: shared pages read through a block table. `frink-server` only. Exclusive with `FRINK_KV_POOL_BLOCKS`/`FRINK_KV_BYTE_BUDGET` and `FRINK_PREFIX_CACHE_ENTRIES` (the server stops naming both). Turns on [prefix sharing](#sharing-pages-between-prompts) |
 | `FRINK_PAGED_KV_BLOCK_SIZE` | Positions per paged-KV block. Required with `FRINK_PAGED_KV_BLOCKS` |
 | `FRINK_PAGED_KV_SLIDE_INTERVAL` | Decode steps between window slides on a paged store (default 128). Applies only when *every* layer slides by the same window |
-| `FRINK_PREFIX_CACHE_ENTRIES` | Prefix-cache capacity for the private decode loop: whole KV snapshots in an LRU, reported under `GET /cache/stats`. Each entry is a full copy (Qwen3-8B: about 1 GiB per 7k tokens), so a single agent client wants 1 or 2. A follow-up turn reuses the last one, greedy Metal requests included. Keeps the private loop and is refused beside paged KV |
+| `FRINK_PREFIX_CACHE_ENTRIES` | Prefix-cache capacity for the private decode loop: whole KV snapshots in an LRU, reported under `GET /cache/stats`. Each entry is a full copy (Qwen3-8B: about 1 GiB per 7k tokens), so a single agent client wants 1 or 2. A follow-up turn reuses the last one, greedy Metal requests included. Keeps the private loop and is refused beside paged KV. On a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, Inkling 2), which builds its own state per request, it and `FRINK_KV_POOL_BLOCKS` are refused at startup |
 | `FRINK_EXPERT_CACHE_BYTES` | MoE expert-streaming cache budget; see [Expert streaming](#expert-streaming) |
 | `FRINK_SSD_STREAMING` | `1`, stream MoE experts from disk; `0`, never. Unset decides at load; see [Expert streaming](#expert-streaming) |
 | `FRINK_REPACK_CACHE_BYTES` | Bytes the interleaved-weight (`repack`) cache may retain, evicting least-recently-used. `0` disables it (every CPU matvec repacks per call). Unset: a quarter of available memory less the fit headroom and `FRINK_EXPERT_CACHE_BYTES` |
-| `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal) |
+| `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal). Refused at startup on Inkling 2, which places its own matvecs (`-ngl all` on Metal) and reads no budget |
 | `FRINK_DEVICE_BUDGET_BYTES` | Override the probed memory budget the pre-load KV check plans against (Metal `recommendedMaxWorkingSetSize` / free VRAM / host RAM minus a reserve). For container limits and shared GPUs |
 | `FRINK_PIN_BUDGET_GB` | Override the page-locking budget for expert-bank placement. Unset: no cap on plain Linux; 40% of physical RAM on WSL |
 | `FRINK_BENCHBW_PATH` | Path to this host's bandwidth profile (`frink bench-bw`). Otherwise one file per GPU uuid under `$XDG_CACHE_HOME/frink/benchbw/`, then the legacy `benchbw.json`. A file that does not parse yields no profile |

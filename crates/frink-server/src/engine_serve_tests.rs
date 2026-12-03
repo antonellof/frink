@@ -1,0 +1,168 @@
+//! The dedicated engines served end to end: a real GGUF through
+//! `model::load_from_path`, the same activation `main` runs, and the
+//! routes a client calls. Inkling 2 (#693) is the engine these were
+//! written for; its two tiny fixtures (`inkling2`, `inkling2_loop`) are
+//! golden-tested against libllama in `frink-models/tests/inkling2_graphs.rs`,
+//! so what is pinned here is that the server serves the engine's own
+//! tokens, not that the tokens are right.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use frink_models::tokenizer::SpecialTokens;
+use frink_models::Engine;
+
+use crate::response_cache::ResponseCache;
+use crate::tests::{get_json_uri, post_json_uri, test_app_with_state, test_state};
+use crate::{model, Model};
+
+fn fixture(name: &str) -> String {
+    format!(
+        "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+fn load_inkling(name: &str) -> model::EngineLoaded<frink_models::Inkling2Engine> {
+    match model::load_from_path(&fixture(name)).expect("the fixture loads for serving") {
+        model::LoadedModel::Inkling2(m) => m,
+        _ => panic!("{name} must be served by the Inkling 2 engine"),
+    }
+}
+
+/// The engine's own greedy continuation of `prompt`, `n` tokens, the
+/// way `generate_engine` feeds it: the prompt through `prefill`, then one
+/// token at a time.
+fn engine_greedy(
+    m: &model::EngineLoaded<frink_models::Inkling2Engine>,
+    prompt: &str,
+    n: usize,
+) -> Vec<usize> {
+    let mut tokens = m.tokenizer.encode(prompt, SpecialTokens::Parse);
+    frink_models::tokenizer::prepend_bos(&mut tokens, m.bos_id);
+    let mut state = m.engine.new_state();
+    let mut logits = m.engine.prefill(&tokens, 0, &mut state);
+    let mut out = Vec::with_capacity(n);
+    for pos in tokens.len().. {
+        let next = logits
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+            .expect("non-empty logits");
+        out.push(next);
+        if out.len() == n || m.stop_tokens.contains(next) {
+            break;
+        }
+        logits = m.engine.forward_token(next, pos, &mut state);
+    }
+    out
+}
+
+/// An `inkling2` and an `inkling2_loop` GGUF reach the Inkling 2 engine
+/// (they used to be refused as "cannot use the generic Decoder"), and a
+/// greedy `/v1/completions` answers with the engine's own tokens.
+///
+/// Sabotage: drop the `SelectedEngineKind::Inkling2` branch in
+/// `model::load_gguf_file`, and the load is refused by the generic path.
+#[tokio::test]
+async fn an_inkling_gguf_is_served_with_the_engines_own_tokens() {
+    const N: usize = 6;
+    for name in ["inkling2", "inkling2_loop"] {
+        let loaded = load_inkling(name);
+        let want = engine_greedy(&loaded, "hi", N);
+        let want_text = loaded.tokenizer.decode(
+            &want
+                .iter()
+                .copied()
+                .filter(|&t| !loaded.stop_tokens.contains(t))
+                .collect::<Vec<_>>(),
+        );
+        let model_name = loaded.name.clone();
+
+        let state = Arc::new(test_state(
+            Model::Inkling2(loaded),
+            ResponseCache::new(4, Duration::from_secs(60)),
+        ));
+        let app = test_app_with_state(state);
+
+        let (status, models) = get_json_uri(&app, "/v1/models").await;
+        assert_eq!(status, StatusCode::OK, "{name}: {models}");
+        assert_eq!(models["data"][0]["id"], model_name, "{name}: {models}");
+
+        let (status, body) = post_json_uri(
+            &app,
+            "/v1/completions",
+            serde_json::json!({
+                "model": model_name,
+                "prompt": "hi",
+                "max_tokens": N,
+                "temperature": 0.0,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert_eq!(
+            body["usage"]["completion_tokens"],
+            serde_json::json!(want.len()),
+            "{name}: {body}"
+        );
+        assert_eq!(
+            body["choices"][0]["text"].as_str(),
+            Some(want_text.as_str()),
+            "{name}: the server must answer with the engine's greedy tokens: {body}"
+        );
+    }
+}
+
+/// `n` > 1 on Inkling is refused by name: its state is not forkable
+/// into a second choice, as for every dedicated engine.
+#[tokio::test]
+async fn inkling_refuses_more_than_one_choice() {
+    let loaded = load_inkling("inkling2");
+    let model_name = loaded.name.clone();
+    let state = Arc::new(test_state(
+        Model::Inkling2(loaded),
+        ResponseCache::new(4, Duration::from_secs(60)),
+    ));
+    let app = test_app_with_state(state);
+    let (status, body) = post_json_uri(
+        &app,
+        "/v1/completions",
+        serde_json::json!({
+            "model": model_name,
+            "prompt": "hi",
+            "max_tokens": 2,
+            "n": 2,
+        }),
+    )
+    .await;
+    assert!(
+        status.is_client_error() || status.is_server_error(),
+        "{body}"
+    );
+    assert!(
+        body.to_string().contains("`n` > 1"),
+        "the refusal must say what is not supported: {body}"
+    );
+}
+
+/// The KV pool and the prefix cache shape the generic decoder's KV, and
+/// a dedicated engine consults neither: asking for one on Inkling is a
+/// refusal naming the setting and the engine, not a warning.
+///
+/// Sabotage: return `None` from `dedicated_engine_kv_refusal` and the
+/// first assert goes red.
+#[test]
+fn kv_pool_and_prefix_cache_are_refused_on_a_dedicated_engine() {
+    let loaded = model::LoadedModel::Inkling2(load_inkling("inkling2"));
+    let reason = crate::dedicated_engine_kv_refusal(&loaded, true, false)
+        .expect("a KV pool on Inkling is refused");
+    assert!(reason.contains("FRINK_KV_POOL_BLOCKS"), "{reason}");
+    assert!(reason.contains("Inkling 2"), "{reason}");
+    let reason = crate::dedicated_engine_kv_refusal(&loaded, false, true)
+        .expect("a prefix cache on Inkling is refused");
+    assert!(reason.contains("FRINK_PREFIX_CACHE_ENTRIES"), "{reason}");
+    assert!(crate::dedicated_engine_kv_refusal(&loaded, false, false).is_none());
+}

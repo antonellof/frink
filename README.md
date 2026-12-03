@@ -142,7 +142,12 @@ frink -hf ggml-org/Inkling-2-Mini-GGUF:Q8_0 \
   -p "Explain quantization in two sentences" -n 256
 ```
 
-It is a 27.8 GB file. The server does not load it yet.
+It is a 27.8 GB file. `frink serve` loads it the same way (`-ngl 0`
+for the CPU, `-ngl all` for Metal on a Metal build):
+
+```bash
+frink serve -hf ggml-org/Inkling-2-Mini-GGUF:Q8_0 -ngl 0
+```
 
 Serve it on `127.0.0.1:8383` and point any OpenAI client at `/v1`.
 Most llama-server flags work as spelled (`-c`, `--api-key`, `--alias`,

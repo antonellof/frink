@@ -483,3 +483,54 @@ fn the_slots_switch_and_spm_infill_parse_like_llama_server() {
     assert!(server_args(&["--spm-infill"]).spm_infill);
     assert!(!server_args(&[]).spm_infill);
 }
+
+/// The Inkling 2 engine's device path is Metal's (#693). On a Metal
+/// build `-ngl all` and `-dev metal` are served; without Metal an explicit
+/// offload is refused, as `frink run` refuses it; `-dev` naming CUDA,
+/// ROCm or Vulkan is refused on every build; no ask or `-ngl 0` runs on
+/// the host. Every other architecture is untouched by this check.
+///
+/// Sabotage: make `refuse_offload_the_engine_cannot_do` return `Ok(())`
+/// first, and the refused cases go red.
+#[test]
+fn an_offload_the_inkling_engine_cannot_do_is_refused() {
+    let ask = |layers, device| OffloadAsk { layers, device };
+    for arch in ["inkling2", "inkling2_loop"] {
+        for metal_build in [false, true] {
+            let mut refused = vec![
+                ask(None, Some(OffloadDevice::Cuda)),
+                ask(Some(GpuLayers::Auto), Some(OffloadDevice::Vulkan)),
+                ask(Some(GpuLayers::All), Some(OffloadDevice::Rocm)),
+            ];
+            let mut served = vec![
+                ask(None, None),
+                ask(Some(GpuLayers::Count(0)), None),
+                ask(Some(GpuLayers::Auto), None),
+                ask(Some(GpuLayers::Count(0)), Some(OffloadDevice::Metal)),
+                ask(Some(GpuLayers::Count(0)), Some(OffloadDevice::Cuda)),
+                ask(None, Some(OffloadDevice::Cpu)),
+            ];
+            let metal_asks = [
+                ask(Some(GpuLayers::Count(99)), None),
+                ask(Some(GpuLayers::All), None),
+                ask(None, Some(OffloadDevice::Metal)),
+            ];
+            if metal_build {
+                served.extend(metal_asks);
+            } else {
+                refused.extend(metal_asks);
+            }
+            for a in refused {
+                let err = refuse_offload_the_engine_cannot_do(arch, a, metal_build)
+                    .expect_err(&format!("{arch} {a:?} metal={metal_build} must be refused"));
+                assert!(err.to_string().contains("-ngl 0"), "{err}");
+            }
+            for a in served {
+                refuse_offload_the_engine_cannot_do(arch, a, metal_build)
+                    .unwrap_or_else(|e| panic!("{arch} {a:?} metal={metal_build} is served: {e}"));
+            }
+        }
+    }
+    refuse_offload_the_engine_cannot_do("llama", ask(None, Some(OffloadDevice::Cuda)), false)
+        .expect("other architectures are not this check's business");
+}

@@ -3,7 +3,10 @@
 //! If `FRINK_MODEL_PATH` is set, this loads a real checkpoint: a
 //! `.gguf` **file** through either the generic `Decoder` path or
 //! [`frink_models::load_mla_engine_from_path`] for MLA architectures
-//! (deepseek2 / mistral4 dense-lead), or [`frink_models::load_glm52_engine_from_path`]
+//! (deepseek2 / mistral4 dense-lead), [`frink_models::load_gemma4_engine_from_path`]
+//! for Gemma-4, [`frink_models::load_inkling2_engine_from_path`] for Inkling 2
+//! (`inkling2`, `inkling2_loop`, on the CPU or Metal), or
+//! [`frink_models::load_glm52_engine_from_path`]
 //! for GLM-5.2 GGUFs (`glm-dsa`) when
 //! the file itself names via `tokenizer.ggml.model`
 //! (`gpt2` -> `GgufBpeTokenizer`, `llama` -> `GgufSpmTokenizer`, `t5` ->
@@ -32,9 +35,10 @@ use frink_gguf::ShardedGguf;
 use frink_models::tokenizer::{SpecialTokens, StopTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_gemma4_engine_from_path, load_glm52_engine_from_path,
-    load_mla_engine_from_path, select_engine_kind, ByteTokenizer, Decoder, Gemma4Engine,
-    GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer, Glm52Engine,
-    KimiEngine, MlaEngine, ModelConfig, SelectedEngineKind, ServedEngine, TextTokenizer,
+    load_inkling2_engine_from_path, load_mla_engine_from_path, select_engine_kind, ByteTokenizer,
+    Decoder, Gemma4Engine, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer,
+    GgufUnigramTokenizer, Glm52Engine, Inkling2Engine, KimiEngine, MlaEngine, ModelConfig,
+    SelectedEngineKind, ServedEngine, TextTokenizer,
 };
 
 /// Default expert-cache budget when `FRINK_SSD_STREAMING` is set without
@@ -336,26 +340,12 @@ pub struct KimiLoaded {
     pub chat_template: crate::chat_template::PromptTemplate,
 }
 
-pub struct MlaLoaded {
-    pub engine: MlaEngine,
-    pub tokenizer: ServerTokenizer,
-    pub stop_tokens: StopTokens,
-    pub bos_id: Option<usize>,
-    pub name: String,
-    pub chat_template: crate::chat_template::PromptTemplate,
-}
-
-pub struct Gemma4Loaded {
-    pub engine: Gemma4Engine,
-    pub tokenizer: ServerTokenizer,
-    pub stop_tokens: StopTokens,
-    pub bos_id: Option<usize>,
-    pub name: String,
-    pub chat_template: crate::chat_template::PromptTemplate,
-}
-
-pub struct Glm52Loaded {
-    pub engine: Glm52Engine,
+/// A GGUF served by one of the dedicated engines (MLA, Gemma-4,
+/// GLM-5.2, Inkling 2): the engine plus what every one of them needs
+/// from the file around it. One struct for all of them, so the fields a
+/// route reads cannot come to differ between engines (ADR 0004).
+pub struct EngineLoaded<E> {
+    pub engine: E,
     pub tokenizer: ServerTokenizer,
     pub stop_tokens: StopTokens,
     pub bos_id: Option<usize>,
@@ -369,9 +359,11 @@ pub struct Glm52Loaded {
 pub enum LoadedModel {
     Gguf(GgufLoaded),
     Kimi(KimiLoaded),
-    Mla(MlaLoaded),
-    Gemma4(Gemma4Loaded),
-    Glm52(Glm52Loaded),
+    Mla(EngineLoaded<MlaEngine>),
+    Gemma4(EngineLoaded<Gemma4Engine>),
+    Glm52(EngineLoaded<Glm52Engine>),
+    /// Inkling 2 (`inkling2`, `inkling2_loop`), on the host.
+    Inkling2(EngineLoaded<Inkling2Engine>),
     /// An encoder-only embedding checkpoint (`bert`/BGE). It has no
     /// output head, so it never reaches any of the decoder loaders --
     /// see `crate::loaded::Loaded` for why it is not a `Model`.
@@ -472,25 +464,42 @@ fn load_gguf_file(path: &str) -> anyhow::Result<LoadedModel> {
             crate::lora::refuse_env_for_engine("Gemma-4")?;
             return load_gemma4_checkpoint(path, &file).map(LoadedModel::Gemma4);
         }
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Inkling2)) {
+            crate::lora::refuse_env_for_engine("Inkling 2")?;
+            crate::cli::refuse_offload_the_engine_cannot_do(
+                arch,
+                crate::cli::offload_ask(),
+                cfg!(feature = "metal"),
+            )?;
+            return load_inkling2_checkpoint(path, &file).map(LoadedModel::Inkling2);
+        }
     }
     load_real_gguf_checkpoint(path, &file).map(LoadedModel::Gguf)
 }
 
-fn load_glm52_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<Glm52Loaded> {
+/// Opens a GGUF on one of the dedicated engines. `load` builds the
+/// engine and `unwrap` takes it out of [`ServedEngine`]; everything
+/// around it (tokenizer, stop set, BOS, name, chat template) is read
+/// here, once for every engine.
+fn load_engine_checkpoint<E>(
+    path: &str,
+    file: &ShardedGguf,
+    label: &str,
+    load: impl FnOnce(&Path) -> Result<ServedEngine, frink_models::LoadError>,
+    unwrap: impl FnOnce(ServedEngine) -> Option<E>,
+) -> anyhow::Result<EngineLoaded<E>> {
     let arch = file
         .metadata_str("general.architecture")
-        .unwrap_or("glm-dsa")
+        .unwrap_or("unknown")
         .to_string();
     let name = file
         .metadata_str("general.name")
         .unwrap_or(arch.as_str())
         .to_string();
-    tracing::info!("loading GGUF as GLM-5.2 engine (arch={arch}, name={name})");
-    let served =
-        load_glm52_engine_from_path(Path::new(path)).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let ServedEngine::Glm52(engine) = served else {
-        anyhow::bail!("expected ServedEngine::Glm52 for architecture {arch}");
-    };
+    tracing::info!("loading GGUF as {label} engine (arch={arch}, name={name})");
+    let served = load(Path::new(path)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let engine = unwrap(served)
+        .ok_or_else(|| anyhow::anyhow!("expected the {label} engine for architecture {arch}"))?;
 
     let tokenizer = tokenizer_from_gguf(file)?;
     // The whole EOG set, not `eos_token_id` alone: see
@@ -510,7 +519,7 @@ fn load_glm52_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<Glm52
         crate::chat_template::PromptTemplate::for_gguf(file, Some(arch.as_str()), byte_tokenizer)?;
     tracing::info!("chat template: {}", chat_template.describe());
 
-    Ok(Glm52Loaded {
+    Ok(EngineLoaded {
         engine,
         tokenizer,
         stop_tokens,
@@ -520,92 +529,67 @@ fn load_glm52_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<Glm52
     })
 }
 
-fn load_mla_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<MlaLoaded> {
-    let arch = file
-        .metadata_str("general.architecture")
-        .unwrap_or("mla")
-        .to_string();
-    let name = file
-        .metadata_str("general.name")
-        .unwrap_or(arch.as_str())
-        .to_string();
-    tracing::info!("loading GGUF as MLA engine (arch={arch}, name={name})");
-    let served = load_mla_engine_from_path(Path::new(path)).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let ServedEngine::Mla(engine) = served else {
-        anyhow::bail!("expected ServedEngine::Mla for architecture {arch}");
-    };
+fn load_glm52_checkpoint(
+    path: &str,
+    file: &ShardedGguf,
+) -> anyhow::Result<EngineLoaded<Glm52Engine>> {
+    load_engine_checkpoint(
+        path,
+        file,
+        "GLM-5.2",
+        load_glm52_engine_from_path,
+        |s| match s {
+            ServedEngine::Glm52(e) => Some(e),
+            _ => None,
+        },
+    )
+}
 
-    let tokenizer = tokenizer_from_gguf(file)?;
-    // The whole EOG set, not `eos_token_id` alone: see
-    // `frink_models::tokenizer::StopTokens`.
-    let stop_tokens = StopTokens::from_gguf(file);
-    // Only surface BOS when llama.cpp would add it (see
-    // `frink_models::tokenizer::should_add_bos_token`). Qwen2/BPE leave
-    // add_bos=false; prepending `<|endoftext|>` poisons decode.
-    let bos_id = if frink_models::tokenizer::should_add_bos_token(file) {
-        file.metadata_u64("tokenizer.ggml.bos_token_id")
-            .map(|v| v as usize)
-    } else {
-        None
-    };
-    let byte_tokenizer = matches!(tokenizer, ServerTokenizer::Byte);
-    let chat_template =
-        crate::chat_template::PromptTemplate::for_gguf(file, Some(arch.as_str()), byte_tokenizer)?;
-    tracing::info!("chat template: {}", chat_template.describe());
-
-    Ok(MlaLoaded {
-        engine,
-        tokenizer,
-        stop_tokens,
-        bos_id,
-        name,
-        chat_template,
+fn load_mla_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<EngineLoaded<MlaEngine>> {
+    load_engine_checkpoint(path, file, "MLA", load_mla_engine_from_path, |s| match s {
+        ServedEngine::Mla(e) => Some(e),
+        _ => None,
     })
 }
-fn load_gemma4_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<Gemma4Loaded> {
-    let arch = file
-        .metadata_str("general.architecture")
-        .unwrap_or("gemma4")
-        .to_string();
-    let name = file
-        .metadata_str("general.name")
-        .unwrap_or(arch.as_str())
-        .to_string();
-    tracing::info!("loading GGUF as Gemma4 engine (arch={arch}, name={name})");
-    let served =
-        load_gemma4_engine_from_path(Path::new(path)).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let ServedEngine::Gemma4(engine) = served else {
-        anyhow::bail!("expected ServedEngine::Gemma4 for architecture {arch}");
-    };
-    let mut engine = *engine;
-    engine.kv_dtype = crate::budget::server_host_kv_dtype();
 
-    let tokenizer = tokenizer_from_gguf(file)?;
-    // The whole EOG set, not `eos_token_id` alone: see
-    // `frink_models::tokenizer::StopTokens`.
-    let stop_tokens = StopTokens::from_gguf(file);
-    // Only surface BOS when llama.cpp would add it (see
-    // `frink_models::tokenizer::should_add_bos_token`). Qwen2/BPE leave
-    // add_bos=false; prepending `<|endoftext|>` poisons decode.
-    let bos_id = if frink_models::tokenizer::should_add_bos_token(file) {
-        file.metadata_u64("tokenizer.ggml.bos_token_id")
-            .map(|v| v as usize)
-    } else {
-        None
-    };
-    let byte_tokenizer = matches!(tokenizer, ServerTokenizer::Byte);
-    let chat_template =
-        crate::chat_template::PromptTemplate::for_gguf(file, Some(arch.as_str()), byte_tokenizer)?;
-    tracing::info!("chat template: {}", chat_template.describe());
+fn load_gemma4_checkpoint(
+    path: &str,
+    file: &ShardedGguf,
+) -> anyhow::Result<EngineLoaded<Gemma4Engine>> {
+    let mut loaded = load_engine_checkpoint(
+        path,
+        file,
+        "Gemma4",
+        load_gemma4_engine_from_path,
+        |s| match s {
+            ServedEngine::Gemma4(e) => Some(*e),
+            _ => None,
+        },
+    )?;
+    loaded.engine.kv_dtype = crate::budget::server_host_kv_dtype();
+    Ok(loaded)
+}
 
-    Ok(Gemma4Loaded {
-        engine,
-        tokenizer,
-        stop_tokens,
-        bos_id,
-        name,
-        chat_template,
-    })
+/// Inkling 2, on the host or, on a Metal build with offload on, on
+/// Metal (the engine decides per operation, as under `frink run`). Its
+/// K/V store is on the host either way, so its width is `--ctk` on this
+/// build's backend, as for Gemma-4 and as `frink run` sets it.
+fn load_inkling2_checkpoint(
+    path: &str,
+    file: &ShardedGguf,
+) -> anyhow::Result<EngineLoaded<Inkling2Engine>> {
+    let mut loaded = load_engine_checkpoint(
+        path,
+        file,
+        "Inkling2",
+        load_inkling2_engine_from_path,
+        |s| match s {
+            ServedEngine::Inkling2(e) => Some(*e),
+            _ => None,
+        },
+    )?;
+    loaded.engine.kv_dtype = crate::budget::server_host_kv_dtype();
+    Ok(loaded)
 }
 
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {
