@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-03
+
 ### Added
 
 - **Inkling 2 on Metal** (#693 step 4). `-ngl all` runs Inkling-2-Mini's
@@ -47,6 +49,31 @@ are the ones worth reading twice.
   none of those engines consults either (ADR 0005).
 
 ### Fixed
+
+- **YaRN keys are read for every architecture, as llama.cpp's loader
+  does** (#699, #700). The two betas, `yarn_ext_factor` and
+  `yarn_attn_factor` were read only where the previous pin's census
+  found them, so a YaRN file that declared betas (any `qwen3`, `llama`,
+  `gpt-oss`, ...) rotated differently from libllama with no refusal.
+  The ramp now mixes `ext_factor` and divides by `max(0.001, high -
+  low)` as ggml's `rope_yarn` does, `yarn_attn_factor` is the magnitude
+  at ext factor 0, and `olmo2` under YaRN takes a non-unit
+  `rope.scaling.attn_factor` alone. The unprefixed
+  `rope.scaling.beta_fast` spelling, never named upstream, is no longer
+  read. Combinations ggml would compute differently (a non-zero ext
+  factor on `linear` or `longrope`, ext factor 0 or a reachable
+  `yarn_attn_factor` on the MLA engine) are refused by name.
+- **RoPE scaling resolves as llama.cpp does** (#712). A missing
+  `original_context_length` falls back to `context_length` for both the
+  YaRN ramp and the LongRoPE threshold; before, such a YaRN file ran
+  unscaled and such a LongRoPE file applied no factors. The LongRoPE
+  set is chosen by `get_rope_factors`' rule (the run's context padded
+  to 256 against the threshold), and a missing chosen set means no
+  factors instead of the other set. An absent `rope.scaling.type` is
+  `linear` and the legacy `rope.scale_linear` key is read, so a file
+  declaring a factor with no type is no longer run unscaled. lfm3's
+  `rope_freqs.weight` is required, and Gemma-4 refuses scaling keys
+  that would move llama.cpp's rotation.
 
 - **Inkling replies no longer end after the thinking block.** The
   end-of-turn probe took `<|end_message|>`, which closes every Inkling
