@@ -356,16 +356,8 @@ pub(crate) async fn infill(
              be priced at load (see the startup log). Set -c / FRINK_CB_MAX_CONTEXT",
         )
     })?;
-    let echo = model.decode(&ids);
-    serve(
-        state,
-        active,
-        handles,
-        req,
-        CompletionPrompt::Ids { ids, echo },
-        arrival,
-    )
-    .await
+    let prompt = CompletionPrompt::ids(model, ids);
+    serve(state, active, handles, req, prompt, arrival).await
 }
 
 #[cfg(test)]

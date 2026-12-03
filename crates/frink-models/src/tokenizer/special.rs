@@ -206,6 +206,17 @@ impl SpecialTokenTable {
         SpecialTokenTable { entries }
     }
 
+    /// The text of special entry `id`, or `None` when `id` is not one.
+    /// A special renders as its own text under `unparse_special`
+    /// (`token_to_piece`, `llama-vocab.cpp:4116-4120` and `:4139-4141`),
+    /// where a normal entry goes through the vocabulary's unescaping.
+    pub fn special_text(&self, id: u32) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.text.as_str())
+    }
+
     /// Splits `text` around every literal occurrence of every special
     /// entry `mode` lets through, leaving the text runs between them
     /// for the caller's normal tokenization pass.
