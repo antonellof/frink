@@ -105,8 +105,7 @@ impl ScoredVocab {
 
     /// The token texts in id order, for the callers that walk the
     /// vocabulary itself (`SpecialTokenTable::from_gguf` zips it against
-    /// `tokenizer.ggml.token_type`; Unigram measures its longest
-    /// piece).
+    /// `tokenizer.ggml.token_type`).
     pub(crate) fn tokens(&self) -> &[String] {
         &self.id_to_token
     }
@@ -140,12 +139,17 @@ impl ScoredVocab {
         Some((id, self.scores[id as usize]))
     }
 
-    /// The lowest score in the vocabulary. Unigram derives its
-    /// unknown-token penalty from this, so it matters that the fold is
-    /// over a non-empty set: `from_gguf` refuses an empty vocabulary,
-    /// which is the case that used to make this `+INFINITY`.
-    pub(crate) fn min_score(&self) -> f32 {
-        self.scores.iter().copied().fold(f32::INFINITY, f32::min)
+    /// Every entry as `(id, text, score)`, in id order: for the
+    /// callers that build their own index over the vocabulary (Unigram's
+    /// type-filtered matcher and its unknown-token penalty, which folds
+    /// the scores of NORMAL entries only). Each score is handed back
+    /// with the id it belongs to, for the same reason as [`Self::lookup`].
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (u32, &str, f32)> + '_ {
+        self.id_to_token
+            .iter()
+            .zip(&self.scores)
+            .enumerate()
+            .map(|(id, (text, &score))| (id as u32, text.as_str(), score))
     }
 }
 
@@ -276,15 +280,13 @@ mod tests {
         let vocab = ScoredVocab::from_gguf(&file).expect("a scoreless vocabulary is legal");
         assert_eq!(vocab.len(), 3);
         assert_eq!(vocab.lookup("c"), Some((2, 0.0)));
-        assert_eq!(vocab.min_score(), 0.0);
+        assert!(vocab.entries().all(|(_, _, score)| score == 0.0));
     }
 
-    /// The degenerate half of the same missing check: with an empty
-    /// vocabulary the scores fold has nothing to fold, `min_score` is
-    /// `+INFINITY`, and Unigram's `min_score - 10.0` unknown-token
-    /// penalty beats every real transition it is compared against.
+    /// The degenerate half of the same missing check: a vocabulary with
+    /// no entries cannot tokenize anything.
     #[test]
-    fn an_empty_vocabulary_is_refused_so_min_score_is_always_a_real_score() {
+    fn an_empty_vocabulary_is_refused() {
         let file = MetadataOnlyGguf::new().with_tokens(&[]).with_scores(&[]);
         assert!(matches!(
             ScoredVocab::from_gguf(&file),
@@ -302,7 +304,8 @@ mod tests {
         assert_eq!(vocab.lookup("bb"), Some((1, -2.5)));
         assert_eq!(vocab.lookup("ccc"), Some((2, -3.5)));
         assert_eq!(vocab.lookup("dddd"), None);
-        assert_eq!(vocab.min_score(), -3.5);
+        let entries: Vec<_> = vocab.entries().collect();
+        assert_eq!(entries, [(0, "a", -1.5), (1, "bb", -2.5), (2, "ccc", -3.5)]);
         assert_eq!(vocab.token(2), Some("ccc"));
         assert_eq!(vocab.token(3), None);
         assert_eq!(vocab.id_of("bb"), Some(1));
