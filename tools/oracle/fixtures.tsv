@@ -151,6 +151,7 @@ hrm_text_deep_tiny                       match                        make_hrm_t
 hrm_text_tiny                            match                        make_hrm_text_fixture.py OUT
 hunyuan_dense_tiny                       match                        make_hunyuan_dense_fixture.py OUT
 hunyuan_moe_tiny                         match                        make_hunyuan_moe_fixture.py OUT
+inkling2_bf16_tiny                       match                        make_inkling2_fixture.py OUT --bf16
 inkling2_loop_tiny                       match                        make_inkling2_fixture.py OUT --loop
 inkling2_q8_tiny                         match                        make_inkling2_fixture.py OUT --q8
 inkling2_tiny                            match                        make_inkling2_fixture.py OUT

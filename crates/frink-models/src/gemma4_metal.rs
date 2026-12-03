@@ -83,7 +83,7 @@ struct DeviceKv {
 /// host).
 fn prefill_mat(m: &WeightMatrix) -> Option<PrefillMatMetal<'_>> {
     match m {
-        WeightMatrix::F32(t) => {
+        WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => {
             let (rows, cols) = (t.shape[0], t.shape[1]);
             frink_metal::gpu::f32_mul_mm_sg_launch(&t.data, rows, cols)?;
             Some(PrefillMatMetal::F32 {

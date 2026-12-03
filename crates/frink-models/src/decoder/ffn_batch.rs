@@ -406,12 +406,10 @@ impl Decoder {
             }
             let down = layer.moe.with_expert(eid, |ex| {
                 let ffn_acts = ex.gate.quantize_batch_acts(&gathered, n);
-                let gate = ex
-                    .gate
-                    .apply_batch_with_acts(&gathered, n, ffn_acts.as_ref());
-                let up = ex.up.apply_batch_with_acts(&gathered, n, ffn_acts.as_ref());
+                let gate = ex.gate.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
+                let up = ex.up.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
                 let activated = act.apply(&gate, &up);
-                ex.down.apply_batch(&activated, n)
+                ex.down.apply_batch_routed(&activated, n, None)
             });
             for (i, (&(tok, _), &w)) in toks.iter().zip(out_weights.iter()).enumerate() {
                 let out = &down[i * hidden_dim..(i + 1) * hidden_dim];

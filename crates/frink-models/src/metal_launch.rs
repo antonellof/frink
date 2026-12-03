@@ -14,7 +14,7 @@ use frink_core::WeightMatrix;
 
 pub(crate) fn matvec<'a>(m: &'a WeightMatrix) -> Option<frink_metal::gpu::MatvecLaunch<'a>> {
     match m {
-        WeightMatrix::F32(t) => {
+        WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => {
             let rows = t.shape[0];
             let cols = t.shape[1];
             let (src, fn_name, block_bytes, block_elems, rows_per_tg) =

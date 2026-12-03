@@ -967,13 +967,14 @@ impl crate::weight_matrix::WeightMatrix {
         })
     }
 
-    /// [`Self::vulkan_matvec_job`], and an F32 matrix too: the decode
+    /// [`Self::vulkan_matvec_job`], and an F32 (or widened BF16) matrix
+    /// too: the decode
     /// stack's operands. F32 is served there and nowhere else. The
     /// matvec offload (`apply`, `apply_three`, the fused FFN) keeps to
     /// the quantized kinds the kernel matrix lists, so turning Vulkan on
     /// does not move an F32 projection that ran on the host before.
     pub fn vulkan_stack_job(&self) -> Option<frink_vulkan::runtime::MatvecJob<'_>> {
-        if let crate::weight_matrix::WeightMatrix::F32(t) = self {
+        if let Some(t) = self.f32_rows() {
             // SAFETY: an f32 slice is 4 initialised bytes per value,
             // borrowed for as long as `self` is.
             let bytes = unsafe {

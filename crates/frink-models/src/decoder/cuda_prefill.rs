@@ -402,13 +402,13 @@ impl Decoder {
             return None;
         }
         let router = match &moe.router {
-            frink_core::WeightMatrix::F32(t) if t.cols() == self.config.hidden_dim => {
-                RouterCuda::F32 {
+            m => match m.f32_rows() {
+                Some(t) if t.cols() == self.config.hidden_dim => RouterCuda::F32 {
                     data: &t.data,
                     rows: t.rows(),
-                }
-            }
-            m => RouterCuda::Quant(proj_view(m, 1)?),
+                },
+                _ => RouterCuda::Quant(proj_view(m, 1)?),
+            },
         };
         Some((router, glu))
     }

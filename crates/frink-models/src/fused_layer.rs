@@ -358,7 +358,7 @@ impl<'a> LayerFfnParts<'a> {
                     packed.up_kind,
                     packed.down_kind,
                 )
-                || !matches!(layer.moe.router, WeightMatrix::F32(_))
+                || layer.moe.router.f32_rows().is_none()
             {
                 return None;
             }
@@ -471,9 +471,7 @@ impl<'a> LayerFfnParts<'a> {
         let routed = match &self.routed {
             None => None,
             Some(r) => {
-                let WeightMatrix::F32(router) = r.router else {
-                    return None;
-                };
+                let router = r.router.f32_rows()?;
                 let moe = frink_metal::gpu::PrefillMoeMetal {
                     router_w: &router.data,
                     top_k: r.routing.top_k,
