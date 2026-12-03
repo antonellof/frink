@@ -42,6 +42,7 @@ import { conversationLabel } from "@/lib/conversations";
 import { parseReasoningBudget } from "@/lib/sampling-wire";
 import {
   effectiveGear,
+  gearTitle,
   parseThinkGears,
   rememberGear,
   thinkToWire,
@@ -430,7 +431,7 @@ function ThinkControl({
             role="radio"
             aria-checked={active}
             onClick={() => onChange(gear)}
-            title={gear === gears.defaultGear ? `${gear} (server default)` : gear}
+            title={gearTitle(gears, gear)}
             className={cn(
               "h-full rounded px-2 text-2xs font-medium transition-colors",
               active
