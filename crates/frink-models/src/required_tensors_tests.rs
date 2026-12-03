@@ -271,3 +271,24 @@ fn vocab_size_out_is_read_only_where_the_graph_reads_it() {
     let dead = file(Some(40));
     assert_eq!(vocab_pad(&dead, "apertus", None, 48, 48).ok(), Some(None));
 }
+
+/// #729, shared with lfm3 (#712): `rope_freqs.weight` is REQUIRED only
+/// when the file has a full-attention layer, and the refusal names the
+/// tensor, the lines and that layer.
+#[test]
+fn rope_freqs_is_required_only_with_a_full_attention_layer() {
+    let without = StubSource::with_tensors(&["token_embd.weight"]);
+    let with = StubSource::with_tensors(&["token_embd.weight", ROPE_FREQS]);
+    assert_eq!(
+        missing_first_full_rope_freqs(&without, None, "x.cpp:1"),
+        None
+    );
+    assert_eq!(
+        missing_first_full_rope_freqs(&with, Some(3), "x.cpp:1"),
+        None
+    );
+    let msg = missing_first_full_rope_freqs(&without, Some(3), "x.cpp:1").expect("refused");
+    assert!(msg.starts_with("rope_freqs.weight is absent"), "{msg}");
+    assert!(msg.contains("x.cpp:1"), "{msg}");
+    assert!(msg.contains("layer 3"), "{msg}");
+}
