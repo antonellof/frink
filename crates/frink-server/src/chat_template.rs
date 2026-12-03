@@ -63,7 +63,7 @@ use std::sync::Arc;
 use crate::policy::effort::EffortProfile;
 use crate::policy::effort::{
     derive_think_gears, probe_effort_profile, probe_thinking_profile, thinking_state_kwargs,
-    ThinkGears,
+    Effort, ThinkGears,
 };
 use crate::policy::turn::probe_end_of_turn;
 use frink_models::chat_template::reshape::Reshape;
@@ -357,6 +357,12 @@ impl PromptTemplate {
     /// the caller owes the model a text preamble describing them.
     pub(crate) fn handles_tools(&self) -> bool {
         self.inner.handles_tools
+    }
+
+    /// Whether this checkpoint's template renders `level` distinctly,
+    /// as probed at load.
+    pub(crate) fn lists_effort(&self, level: Effort) -> bool {
+        self.inner.thinking.efforts.lists(level)
     }
 
     /// The effort levels this checkpoint's template renders distinctly,

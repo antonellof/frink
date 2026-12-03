@@ -749,6 +749,26 @@ mod tests {
         assert_eq!(gears.selected_kwargs(), Some(json!({})));
     }
 
+    /// gpt-oss at the llama.cpp pin lists `none` as a level (#715):
+    /// `/think none` selects it and sends the kwargs the server
+    /// advertises for it, thinking off and the effort itself.
+    #[test]
+    fn a_none_gear_is_selected_and_sent_like_any_other() {
+        let mut gears = ThinkGears::from_models(&json!({"data": [{
+            "supported_reasoning_efforts": ["none", "low", "medium"],
+            "reasoning_effort_kwargs": {
+                "none": {"enable_thinking": false, "reasoning_effort": "none"},
+                "low": {"reasoning_effort": "low"},
+                "medium": {"reasoning_effort": "medium"},
+            },
+        }]}));
+        assert_eq!(gears.select("").unwrap(), "none");
+        assert_eq!(
+            gears.selected_kwargs(),
+            Some(json!({"enable_thinking": false, "reasoning_effort": "none"}))
+        );
+    }
+
     /// A server too old to advertise gears simply has no `/think`,
     /// rather than the client inventing some.
     #[test]

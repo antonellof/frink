@@ -910,7 +910,8 @@ frink's own behaviour:
   `--reasoning-preserve` set `FRINK_CHAT_TEMPLATE_KWARGS`. A request's
   `chat_template_kwargs` and its top-level `reasoning_effort` or
   `thinking` win over them; `reasoning_effort: "none"` clears a default
-  effort.
+  effort, or replaces it with `none` where the template lists that
+  level.
 - `preserve_reasoning` is on unless `--no-reasoning-preserve` or a
   kwarg turns it off, as in llama.cpp. Templates read it as
   `preserve_thinking`, `clear_thinking`, `truncate_history_thinking` or
