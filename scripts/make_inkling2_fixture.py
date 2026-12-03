@@ -34,6 +34,11 @@ wrong form moves the logits:
 where a row is whole blocks, as a Q8_0 export does, so the quantized
 matmuls (Q8_0 activations included) are held to libllama too.
 
+`--bf16` writes the same tensors as BF16 (every row, BF16 has no
+blocks), as a BF16 export does: ggml's CPU rounds the activations of a
+BF16 matmul to bf16 (`vec_dot_type`), so that rounding is held to
+libllama too (#726).
+
 `--loop` writes `inkling2_loop`: layers 2..4 (one sliding, one full)
 run 3 times, with controllers whose weights are large enough that the
 gates bind (tanh well away from 0), so a loop that ran once, skipped
@@ -44,7 +49,7 @@ byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8]
+        python3 scripts/make_inkling2_fixture.py OUT.gguf [--loop] [--q8 | --bf16]
 """
 
 import sys
@@ -88,7 +93,7 @@ Q8_SUFFIXES = (
 )
 
 
-def main(out_path: str, looped: bool, q8: bool) -> None:
+def main(out_path: str, looped: bool, q8: bool, bf16: bool = False) -> None:
     arch = "inkling2_loop" if looped else "inkling2"
     n_layer = len(N_HEAD)
     rng = np.random.default_rng(0x1B2 + (1 if looped else 0))
@@ -113,6 +118,17 @@ def main(out_path: str, looped: bool, q8: bool) -> None:
                 add_f32(name, arr, **kw)
 
         w.add_tensor = add_q8
+    elif bf16:
+        add_f32 = w.add_tensor
+
+        def add_bf16(name, arr, **kw):
+            if name.endswith(Q8_SUFFIXES):
+                qt = gguf.GGMLQuantizationType.BF16
+                add_f32(name, gguf.quants.quantize(arr, qt), raw_dtype=qt)
+            else:
+                add_f32(name, arr, **kw)
+
+        w.add_tensor = add_bf16
     k = lambda s: f"{arch}.{s}"  # noqa: E731
     w.add_name(f"frink-{arch}-fixture")
     w.add_block_count(n_layer)
@@ -151,7 +167,11 @@ def main(out_path: str, looped: bool, q8: bool) -> None:
         w.add_uint32(k("loop.count"), count)
         w.add_uint32(k("loop.gate_rank"), rank)
         w.add_bool(k("loop.varying"), False)
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+    w.add_file_type(
+        gguf.LlamaFileType.MOSTLY_Q8_0 if q8
+        else gguf.LlamaFileType.MOSTLY_BF16 if bf16
+        else gguf.LlamaFileType.ALL_F32
+    )
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
     w.add_tokenizer_model("llama")
@@ -231,7 +251,8 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     looped = "--loop" in args
     q8 = "--q8" in args
+    bf16 = "--bf16" in args
     paths = [a for a in args if not a.startswith("--")]
-    if len(paths) != 1:
+    if len(paths) != 1 or (q8 and bf16):
         sys.exit(__doc__)
-    main(paths[0], looped, q8)
+    main(paths[0], looped, q8, bf16)

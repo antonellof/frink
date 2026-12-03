@@ -18,6 +18,8 @@ use crate::tensor::Tensor;
 pub mod gpu_backend;
 mod host_pin;
 pub use host_pin::{host_backend_pinned, pin_host_backend};
+#[cfg(test)]
+mod bf16_tests;
 pub mod hadamard;
 pub mod lora;
 mod repack_cache;
@@ -652,6 +654,14 @@ const _: () = {
 
 pub enum WeightMatrix {
     F32(Tensor),
+    /// A GGUF `BF16` weight, widened to f32 at load (exactly: a bf16 is
+    /// an f32's top sixteen bits). Held apart from [`Self::F32`] because
+    /// ggml's CPU matmul treats it apart: its `vec_dot_type` is BF16, so
+    /// the activations are rounded to bf16 before the dot
+    /// ([`crate::ggml_bf16`]), where an F32 weight's are not (#726).
+    /// A GPU launch reads the f32 rows it holds, as it did before the
+    /// split ([`Self::f32_rows`]).
+    Bf16(Tensor),
     Quantized {
         data: WeightBytes,
         rows: usize,
@@ -819,7 +829,7 @@ impl WeightMatrix {
 
     pub fn rows(&self) -> usize {
         match self {
-            WeightMatrix::F32(t) => t.rows(),
+            WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t.rows(),
             WeightMatrix::Quantized { rows, .. } => *rows,
             WeightMatrix::Mxfp4 { rows, .. } => *rows,
             WeightMatrix::Adapted { base, .. } | WeightMatrix::Folded { base, .. } => base.rows(),
@@ -832,16 +842,37 @@ impl WeightMatrix {
     pub fn quant_kind(&self) -> Option<QuantKind> {
         match self {
             WeightMatrix::Quantized { kind, .. } => Some(*kind),
-            WeightMatrix::F32(_) | WeightMatrix::Mxfp4 { .. } => None,
+            WeightMatrix::F32(_) | WeightMatrix::Bf16(_) | WeightMatrix::Mxfp4 { .. } => None,
             WeightMatrix::Adapted { base, .. } | WeightMatrix::Folded { base, .. } => {
                 base.quant_kind()
             }
         }
     }
 
+    /// The f32 rows of a plain-float matrix (`F32`, or `Bf16` widened),
+    /// for a GPU launch or a host path that reads them as they are.
+    /// `None` for every other storage. The CPU product does not go
+    /// through here: it rounds a `Bf16` matrix's activations as ggml does.
+    pub fn f32_rows(&self) -> Option<&Tensor> {
+        match self {
+            WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// `t`, rows cut from or widened out of this matrix, as a plain-float
+    /// matrix that multiplies as this one does: `Bf16` when this one's
+    /// weights are `Bf16`, `F32` for every other storage.
+    pub fn plain_float_like(&self, t: Tensor) -> WeightMatrix {
+        match self.base() {
+            WeightMatrix::Bf16(_) => WeightMatrix::Bf16(t),
+            _ => WeightMatrix::F32(t),
+        }
+    }
+
     pub fn cols(&self) -> usize {
         match self {
-            WeightMatrix::F32(t) => t.cols(),
+            WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t.cols(),
             WeightMatrix::Quantized { cols, .. } => *cols,
             WeightMatrix::Mxfp4 { cols, .. } => *cols,
             WeightMatrix::Adapted { base, .. } | WeightMatrix::Folded { base, .. } => base.cols(),
@@ -1181,7 +1212,7 @@ impl WeightMatrix {
     pub fn dequant_row(&self, r: usize) -> Vec<f32> {
         assert!(r < self.rows(), "row {r} out of range ({})", self.rows());
         match self {
-            WeightMatrix::F32(t) => t.row(r).to_vec(),
+            WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t.row(r).to_vec(),
             WeightMatrix::Quantized {
                 data, cols, kind, ..
             } => {
@@ -1702,6 +1733,57 @@ impl WeightMatrix {
         });
     }
 
+    /// `ggml_mul_mat` (or `_id`) of a BF16 weight on the CPU: the
+    /// `[batch, cols]` activations rounded to bf16, then every cell
+    /// through `tinyBLAS` when `sgemm`, else `ggml_vec_dot_bf16`
+    /// ([`crate::ggml_bf16`]). Returns `[batch, rows]`.
+    fn bf16_product(t: &Tensor, x_batch: &[f32], batch_size: usize, sgemm: bool) -> Vec<f32> {
+        let (rows, cols) = (t.rows(), t.cols());
+        let xr = crate::ggml_bf16::round_all(x_batch);
+        // `[rows, batch]`, so a task owns whole rows of the weight; the
+        // transpose below is the `[batch, rows]` the callers read.
+        let mut by_row = vec![0f32; rows * batch_size];
+        crate::par::with_op_work(rows, cols * batch_size, || {
+            let min_len = Self::min_rows_per_task(rows) * batch_size;
+            crate::par::items_mut(&mut by_row, min_len, |i, o| {
+                let (r, b) = (i / batch_size, i % batch_size);
+                *o = crate::ggml_bf16::cell(t.row(r), &xr[b * cols..(b + 1) * cols], sgemm);
+            });
+        });
+        if batch_size == 1 {
+            return by_row;
+        }
+        let mut out = vec![0f32; batch_size * rows];
+        for (r, cells) in by_row.chunks_exact(batch_size).enumerate() {
+            for (b, &v) in cells.iter().enumerate() {
+                out[b * rows + r] = v;
+            }
+        }
+        out
+    }
+
+    /// [`Self::apply_batch_with_acts`] for a routed expert's tokens:
+    /// `ggml_mul_mat_id`, which never calls llamafile, so a `Bf16`
+    /// expert takes `ggml_vec_dot_bf16` for every cell whatever the
+    /// batch. Every other storage is [`Self::apply_batch_with_acts`].
+    pub fn apply_batch_routed(
+        &self,
+        x_batch: &[f32],
+        batch_size: usize,
+        shared: Option<&BatchActs>,
+    ) -> Vec<f32> {
+        if let WeightMatrix::Bf16(t) = self {
+            assert_eq!(
+                x_batch.len(),
+                batch_size * t.cols(),
+                "x_batch length must be batch_size * cols"
+            );
+            crate::activation_tap::observe(self, x_batch, batch_size);
+            return Self::bf16_product(t, x_batch, batch_size, false);
+        }
+        self.apply_batch_with_acts(x_batch, batch_size, shared)
+    }
+
     pub fn apply_cpu(&self, x: &[f32]) -> Vec<f32> {
         assert_eq!(
             x.len(),
@@ -1721,6 +1803,7 @@ impl WeightMatrix {
                 let xt = Tensor::new(x.to_vec(), vec![1, x.len()]);
                 crate::matmul::matmul_f32(&xt, t).data
             }
+            WeightMatrix::Bf16(t) => Self::bf16_product(t, x, 1, false),
             WeightMatrix::Quantized {
                 data,
                 rows,
@@ -2360,6 +2443,10 @@ impl WeightMatrix {
             WeightMatrix::F32(t) => {
                 let xt = Tensor::new(x_batch.to_vec(), vec![batch_size, cols]);
                 crate::matmul::matmul_f32(&xt, t).data
+            }
+            WeightMatrix::Bf16(t) => {
+                let sgemm = crate::ggml_bf16::takes_sgemm(t.rows(), batch_size);
+                Self::bf16_product(t, x_batch, batch_size, sgemm)
             }
             WeightMatrix::Quantized {
                 data,
@@ -3050,7 +3137,7 @@ impl WeightMatrix {
     /// all," as opposed to the always-4x-larger f32-expanded size.
     pub fn resident_bytes(&self) -> usize {
         match self {
-            WeightMatrix::F32(t) => t.len() * 4,
+            WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t.len() * 4,
             WeightMatrix::Quantized { data, .. } => data.len(),
             WeightMatrix::Mxfp4 { packed, scale, .. } => packed.len() + scale.len(),
             WeightMatrix::Adapted { base, lora } => base.resident_bytes() + lora.resident_bytes(),

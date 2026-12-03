@@ -115,6 +115,17 @@ pub(crate) fn widen_plain_float(
     }
 }
 
+/// The [`WeightMatrix`] a widened plain-float tensor of on-disk type
+/// `dtype` becomes: `Bf16` for BF16, whose ggml CPU product rounds the
+/// activations to bf16 (`vec_dot_type` BF16), `F32` for F32 and F16,
+/// whose `vec_dot_type` is F32.
+pub(crate) fn plain_float_matrix(dtype: GgmlType, t: Tensor) -> WeightMatrix {
+    match dtype {
+        GgmlType::BF16 => WeightMatrix::Bf16(t),
+        _ => WeightMatrix::F32(t),
+    }
+}
+
 pub(crate) fn load_f32_vec(file: &impl TensorSource, name: &str) -> Result<Vec<f32>, LoadError> {
     let info = find_info(file, name)?;
     let raw = file.tensor_bytes(name)?;
@@ -248,14 +259,13 @@ pub(super) fn load_weight_matrix_unfolded(
     let shape = vec![rows, cols];
 
     match info.dtype {
-        // BF16 has no block/scale structure to keep quantized-in-place
-        // the way Q4_0/Q8_0/K-quants do -- there's no fused dot kernel
-        // that would make sense for a plain narrowed float, so it's
-        // eagerly widened to an owned f32 Tensor exactly like F32
-        // tensors already are.
+        // The plain floats are widened to an owned f32 Tensor. BF16
+        // keeps its own variant: ggml's CPU product rounds the
+        // activations of a BF16 weight to bf16 and not those of an F32
+        // or F16 one (`vec_dot_type`, #726).
         GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 => {
             let data = load_f32_vec(file, name)?;
-            Ok(WeightMatrix::F32(Tensor::new(data, shape)))
+            Ok(plain_float_matrix(info.dtype, Tensor::new(data, shape)))
         }
         other => match quant_kind_for(other) {
             Some(kind) => {
@@ -310,10 +320,13 @@ pub(crate) fn split_expert_tensor(
             let per_expert = out_dim * in_dim;
             Ok((0..n_experts)
                 .map(|e| {
-                    WeightMatrix::F32(Tensor::new(
-                        all[e * per_expert..(e + 1) * per_expert].to_vec(),
-                        vec![out_dim, in_dim],
-                    ))
+                    plain_float_matrix(
+                        info.dtype,
+                        Tensor::new(
+                            all[e * per_expert..(e + 1) * per_expert].to_vec(),
+                            vec![out_dim, in_dim],
+                        ),
+                    )
                 })
                 .collect())
         }

@@ -103,10 +103,10 @@ fn load_wk_b_transposed(
                     transposed[col * kv_lora_rank + row] = head_raw[row * qk_nope_head_dim + col];
                 }
             }
-            WeightMatrix::F32(Tensor::new(
-                transposed,
-                vec![qk_nope_head_dim, kv_lora_rank],
-            ))
+            crate::loader::plain_float_matrix(
+                info.dtype,
+                Tensor::new(transposed, vec![qk_nope_head_dim, kv_lora_rank]),
+            )
         })
         .collect())
 }
@@ -142,10 +142,13 @@ fn load_wv_b(
             let per_head = kv_lora_rank * v_head_dim;
             Ok((0..n_head)
                 .map(|h| {
-                    WeightMatrix::F32(Tensor::new(
-                        all[h * per_head..(h + 1) * per_head].to_vec(),
-                        vec![v_head_dim, kv_lora_rank],
-                    ))
+                    crate::loader::plain_float_matrix(
+                        info.dtype,
+                        Tensor::new(
+                            all[h * per_head..(h + 1) * per_head].to_vec(),
+                            vec![v_head_dim, kv_lora_rank],
+                        ),
+                    )
                 })
                 .collect())
         }

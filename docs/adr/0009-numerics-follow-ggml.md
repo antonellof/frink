@@ -64,6 +64,22 @@ frink uses.
   and added in order, the last `n % 4` fused. Measured against libllama
   at the pin on Apple silicon: Inkling-2-Mini Q8_0 is bit for bit on the
   first token and a 16-step decode (#693).
+- A CPU matmul over a BF16 weight rounds its activations to bf16 first
+  (`GGML_FP32_TO_BF16`, round to nearest even), because the BF16 type's
+  `vec_dot_type` is BF16 at the pin, and dots them as
+  `ggml_vec_dot_bf16`: every product into an f64 sum in order on NEON,
+  which has no BF16 branch in it; four 8-lane registers closed by
+  `hsum` with f64 leftovers on x86 AVX2, or the BF16 `tinyBLAS` cell for
+  a prompt batch that `llamafile_sgemm` accepts. A routed expert
+  (`ggml_mul_mat_id`) never takes `tinyBLAS`
+  (`frink_core::ggml_bf16`, `WeightMatrix::Bf16`). An F16 weight's
+  activations stay f32: its `vec_dot_type` is F32. Until #726 frink
+  widened a BF16 weight to an F32 one and kept the activations f32.
+  Measured against libllama at the pin on Apple silicon:
+  `inkling2_bf16_tiny` is bit for bit on the first token and a 32-step
+  decode with an f16 cache, and KL 0 with an f32 one; with the rounding
+  taken out it is WRONG (first-token KL 5.5e-2, top-1 moved on 5 of
+  32 decode steps). GPU launches read the widened rows as before.
 - Tokenisation follows `llama-vocab.cpp` at the pin, including its
   pre-tokenizer regexes.
 - Accumulation order and fused kernels may differ when the result stays
@@ -114,6 +130,7 @@ bit and the Qwen3-1.7B decode to KL 0 over 32 steps (#722).
 | CPU attention on x86 | the tiled softmax through AVX2 `ggml_v_expf`, summed eight lanes at a time; on AVX-512, the one-chunk `ggml_vec_dot_f16_f32` in 16-lane registers | the tiled softmax in its NEON form; the one-chunk dot in AVX's 8-lane form | not measured: the oracle runs on arm64 |
 | CPU GeGLU | `GGML_GELU_FP16`: the gate rounded to f16 and looked up in a tanh-GELU table, `0` at or below -10 and the identity at or above 10, on every ISA | `x / (1 + exp(-2u))` through the `ggml_v_expf` polynomial on NEON, AVX2 and SSE2 (the last on x86_64 without AVX2, #733), the libm tanh form elsewhere | not measured; the rewrite is held to the f64 reference in `geglu_and_swiglu_are_no_less_accurate_than_the_libm_forms_they_replace` |
 | CPU SwiGLU | `ggml_v_silu` lanes (AVX-512, AVX2, SSE2 or NEON, per build) with `ggml_v_expf`'s overflow branch, and libm `expf` for the last `n mod lanes` elements | the same polynomial on NEON, AVX2 and SSE2, a two-sided clamp with a select in place of the overflow branch, and the tail computed as one lane of the body | not measured |
+| CPU BF16 matmuls on AVX-512 | `ggml_vec_dot_bf16` and the BF16 `tinyBLAS` in 16-lane registers, or `_mm512_dpbf16_ps` with AVX512-BF16 | the AVX2 forms (`frink_core::ggml_bf16`) that CI's oracle build runs | not measured |
 | CPU attention over an f32 cache (`--ctk f32`) | casts K and V to f16 before flash attention | keeps them f32, with the f32 online kernel | not measured |
 | RoPE with YaRN or an attention factor | `rope_yarn` mixes interpolated and extrapolated angles and scales cos and sin by `mscale` | per-band divisors (`yarn_freq_factors`) and a separate scale of Q and K | meant to be the same values in exact arithmetic; the roundings are not measured |
 | K-quant and MXFP4 GEMMs | the build's repack kernel (`q4_K_8x4` portable, `8x8` with i8mm) | its own reduction order | from bit-identical inputs, Q4_K rows 1.1e-7 relative (median), what the two llama.cpp builds measure against each other; Q6_K rows 6e-8, where the two builds agree bit for bit. Q8_0 rows are bit-identical, and so are Q2_K and Q3_K on ARM, whose blocks close in the NEON body's order (`q2_k_block_close`, `q3_k_block_close`); their AVX2 arms keep their own lane order. Pure Q4_K, Q5_K, Q6_K and Q4_1 Llama-3.2-1B read DRIFT at 6 prompt tokens (decode KL 2.6e-3 to 6.3e-3) |

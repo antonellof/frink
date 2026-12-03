@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/inkling2_bf16_tiny.gguf
+config: REFUSED: architecture 'inkling2' cannot use the generic Decoder: use load_inkling2_engine_from_path / ServedEngine::Inkling2

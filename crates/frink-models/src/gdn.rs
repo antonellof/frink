@@ -186,20 +186,17 @@ pub fn split_ba_rows(n_k: usize, n_v: usize) -> (Vec<usize>, Vec<usize>) {
 }
 
 /// `m`'s rows `rows`, in that order, as a matrix of their own: the
-/// bytes copied, the storage kind kept. A loaded matrix is f32 or
-/// quantized; anything else is refused rather than re-encoded.
+/// bytes copied, the storage kind kept. A loaded matrix is f32, bf16
+/// or quantized; anything else is refused rather than re-encoded.
 fn take_rows(m: &WeightMatrix, rows: &[usize]) -> Option<WeightMatrix> {
     match m {
-        WeightMatrix::F32(t) => {
+        WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => {
             let cols = t.shape[1];
             let data = rows
                 .iter()
                 .flat_map(|&r| t.data[r * cols..(r + 1) * cols].iter().copied())
                 .collect();
-            Some(WeightMatrix::F32(frink_core::Tensor::new(
-                data,
-                vec![rows.len(), cols],
-            )))
+            Some(m.plain_float_like(frink_core::Tensor::new(data, vec![rows.len(), cols])))
         }
         WeightMatrix::Quantized {
             data,

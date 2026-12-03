@@ -138,6 +138,7 @@ fn opt_vec<T: std::ops::Deref<Target = [f32]>>(v: &Option<T>) -> String {
 fn wm(m: &WeightMatrix) -> String {
     let storage = match m {
         WeightMatrix::F32(_) => "F32",
+        WeightMatrix::Bf16(_) => "Bf16",
         WeightMatrix::Quantized { .. } => "Quantized",
         WeightMatrix::Mxfp4 { .. } => "Mxfp4",
         WeightMatrix::Adapted { .. } => "Adapted",

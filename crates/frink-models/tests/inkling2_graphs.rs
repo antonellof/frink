@@ -32,6 +32,9 @@
 //! on the library's f32 dequant-dot default, does not take. The oracle's
 //! `frink parity` row holds it: MATCH on arm64, and WRONG on CI's x86
 //! runner until #721 (the x86 matvec runs Q8_0 rows on f32 activations).
+//! `inkling2_bf16_tiny` (written `--bf16`) has no golden here either:
+//! `tests/inkling2_f16_exact.rs` holds it bit for bit against libllama
+//! on Apple silicon, and the oracle's `frink parity` row on every host.
 
 mod common;
 use common::{argmax, graph_fixture_path, worst_vs, GRAPH_PROMPT};

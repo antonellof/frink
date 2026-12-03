@@ -26,10 +26,7 @@ impl Gdn {
         ffn: &LayerFfnParts<'a>,
     ) -> Option<frink_metal::gdn_prefill::PrefillGdnLayer<'a>> {
         let BetaAlpha { beta, alpha } = &self.beta_alpha;
-        let f32_rows = |m: &'a WeightMatrix| match m {
-            WeightMatrix::F32(t) => Some(t.data.as_slice()),
-            _ => None,
-        };
+        let f32_rows = |m: &'a WeightMatrix| m.f32_rows().map(|t| t.data.as_slice());
         // Unfolded, or no launch: the gates read `attn_norm(x)` in the
         // primal basis, before the run rotates it for `qkv` and `z`.
         if beta.launch_parts().1.is_some() || alpha.launch_parts().1.is_some() {
