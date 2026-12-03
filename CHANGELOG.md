@@ -32,6 +32,25 @@ are the ones worth reading twice.
   records `ssm_conv`, `gated_delta_net` and `attn_q_gate` as Vulkan
   hits. Qwen3.5 MoE and Qwen3-Next stay on the host body, as every
   layer with routed experts does.
+### Fixed
+
+- **Studio's code runner draws.** JavaScript that used the DOM failed
+  with `document is not defined`, because every run was in a Web
+  Worker. JavaScript that names a page global (`document`, `window`,
+  ...) now runs in a visible `sandbox="allow-scripts"` frame of its
+  own under the block, with no network, and the frame is the output;
+  Stop and the timeout remove it. Other JavaScript stays in the worker.
+- **`plt.show()` works in Python.** Pyodide's matplotlib backend needs a
+  DOM and failed with `window is not defined` in the worker. The worker
+  now uses an Agg backend whose `show` sends each figure to the page as
+  a PNG, shown in the output; figures left open at the end of a cell
+  are shown too, and `savefig` to a buffer works.
+
+### Added
+
+- **Preview for `html` blocks** in Studio's chat: the block renders in
+  the same sandboxed frame, at most 480 px tall, with its console
+  output and errors under it.
 
 ## [0.71.0] - 2026-12-03
 

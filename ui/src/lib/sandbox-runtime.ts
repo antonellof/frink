@@ -15,7 +15,13 @@
 // JavaScript worker from that text in a `node:vm` context, which is
 // what proves the text alone is enough.
 
-import { describeValue, SANDBOX_SOURCE, takeWithin } from "./run-code.ts";
+import {
+  describeValue,
+  IMAGE_MAX_CHARS,
+  MAX_IMAGES,
+  SANDBOX_SOURCE,
+  takeWithin,
+} from "./run-code.ts";
 
 /** Pyodide release the Python runner loads, pinned exactly. */
 export const PYODIDE_VERSION = "314.0.8";
@@ -126,6 +132,9 @@ export function hostMain(cfg: HostConfig): void {
         if (text) {
           send({ kind: "output", id, stream: m.stream === "stderr" ? "stderr" : "stdout", text });
         }
+      } else if (m.kind === "image") {
+        const data = str(m.data);
+        if (data) send({ kind: "image", id, mime: "image/png", data });
       } else if (m.kind === "status") {
         send({
           kind: "status",
@@ -297,6 +306,9 @@ export function jsWorkerMain(
 interface PyConfig {
   indexUrl: string;
   integrity: Record<string, string>;
+  /** Figures per run, and the largest one in base64 characters. */
+  maxImages: number;
+  imageMaxChars: number;
 }
 
 interface Pyodide {
@@ -309,7 +321,67 @@ interface Pyodide {
     o: { messageCallback: (m: string) => void; errorCallback: (m: string) => void },
   ): Promise<unknown>;
   globals: { get(name: string): ((src: string) => Promise<unknown>) & { destroy(): void } };
+  registerJsModule(name: string, module: object): void;
 }
+
+/**
+ * Python run once per interpreter, before any cell: the cell runner, and
+ * matplotlib made headless. Pyodide's own matplotlib backend draws into
+ * the page's DOM, which a worker does not have (`plt.show()` failed with
+ * "window is not defined"). `MPLBACKEND` points matplotlib, whenever the
+ * cell imports it, at a backend written here: Agg's canvas, and a `show`
+ * that renders every open figure to PNG and sends it to the page. A cell
+ * that leaves figures open without calling `show` gets them shown at its
+ * end, as a notebook does. `savefig` is plain Agg and works as usual.
+ */
+export const PY_PRELUDE = [
+  "import os as _frink_os, sys as _frink_sys",
+  "import traceback as _frink_tb, warnings as _frink_warnings",
+  // Pyodide's matplotlib build warns on every savefig; it is not the cell's doing.
+  "_frink_warnings.filterwarnings('ignore', message='The [xy] parameter as float was deprecated')",
+  "from pyodide.code import eval_code_async as _frink_eval",
+  "_frink_os.makedirs('/tmp/_frink', exist_ok=True)",
+  "with open('/tmp/_frink/_frink_mpl.py', 'w') as _f:",
+  "    _f.write('''",
+  "from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas",
+  "from matplotlib.backend_bases import FigureManagerBase as FigureManager",
+  "",
+  "def show(*args, **kwargs):",
+  "    import base64, io",
+  "    from matplotlib import pyplot",
+  "    from _frink import image",
+  "    for num in pyplot.get_fignums():",
+  "        buf = io.BytesIO()",
+  "        pyplot.figure(num).savefig(buf, format='png')",
+  "        image(base64.b64encode(buf.getvalue()).decode('ascii'))",
+  "    pyplot.close('all')",
+  "''')",
+  "_frink_sys.path.append('/tmp/_frink')",
+  "_frink_os.environ['MPLBACKEND'] = 'module://_frink_mpl'",
+  "def _frink_flush():",
+  "    plt = _frink_sys.modules.get('matplotlib.pyplot')",
+  "    if plt is None or not plt.get_fignums():",
+  "        return",
+  "    try:",
+  "        import _frink_mpl",
+  "        _frink_mpl.show()",
+  "    except Exception as e:",
+  "        print(f'could not show the figures: {e}', file=_frink_sys.stderr)",
+  // One cell in a fresh namespace. The answer is "R" + the repr of the
+  // last expression, "E" + a traceback trimmed to the cell's own frames
+  // (Pyodide's runner frames above them are noise), or None.
+  "async def _frink_run(src):",
+  "    try:",
+  "        value = await _frink_eval(src, {'__name__': '__main__'}, filename='<cell>')",
+  "    except BaseException as e:",
+  "        tb = e.__traceback__",
+  "        while tb is not None and tb.tb_frame.f_code.co_filename != '<cell>':",
+  "            tb = tb.tb_next",
+  "        _frink_flush()",
+  "        return 'E' + ''.join(_frink_tb.format_exception(type(e), e, tb))",
+  "    _frink_flush()",
+  "    return None if value is None else 'R' + repr(value)",
+].join("\n");
 
 /**
  * Loads Pyodide as soon as the worker starts (so a spare is warm), then
@@ -317,7 +389,11 @@ interface Pyodide {
  * streamed, and the repr of the last expression returned, as a notebook
  * would show it.
  */
-export function pyWorkerMain(cfg: PyConfig, take: typeof takeWithin): void {
+export function pyWorkerMain(
+  cfg: PyConfig,
+  prelude: string,
+  take: typeof takeWithin,
+): void {
   const g = globalThis as unknown as Record<string, unknown> & {
     postMessage: (m: Msg) => void;
   };
@@ -409,24 +485,17 @@ export function pyWorkerMain(cfg: PyConfig, take: typeof takeWithin): void {
     py.setStderr(writer("stderr"));
     // `input()` raises OSError rather than blocking a worker forever.
     py.setStdin({ error: true });
-    // One cell in a fresh namespace. The answer is "R" + the repr of the
-    // last expression, "E" + a traceback trimmed to the cell's own frames
-    // (Pyodide's runner frames above them are noise), or None.
-    py.runPython(
-      [
-        "import traceback as _frink_tb",
-        "from pyodide.code import eval_code_async as _frink_eval",
-        "async def _frink_run(src):",
-        "    try:",
-        "        value = await _frink_eval(src, {'__name__': '__main__'}, filename='<cell>')",
-        "    except BaseException as e:",
-        "        tb = e.__traceback__",
-        "        while tb is not None and tb.tb_frame.f_code.co_filename != '<cell>':",
-        "            tb = tb.tb_next",
-        "        return 'E' + ''.join(_frink_tb.format_exception(type(e), e, tb))",
-        "    return None if value is None else 'R' + repr(value)",
-      ].join("\n"),
-    );
+    // `plt.show()` hands each figure here as base64 PNG (PY_PRELUDE).
+    let images = 0;
+    py.registerJsModule("_frink", {
+      image: (data: unknown) => {
+        if (typeof data !== "string" || data.length > cfg.imageMaxChars) return;
+        if (images >= cfg.maxImages) return;
+        images += 1;
+        post({ kind: "image", data });
+      },
+    });
+    py.runPython(prelude);
     loaded = true;
     return py;
   })();
@@ -464,15 +533,20 @@ export function pyWorkerMain(cfg: PyConfig, take: typeof takeWithin): void {
 // ---------------------------------------------------------------------------
 // Assembly.
 
-/** Source of the JavaScript worker. */
+/** Source of the JavaScript worker, for code that never names the page. */
 export function jsWorkerSource(): string {
   return `(${jsWorkerMain.toString()})((${takeWithin.toString()}),(${describeValue.toString()}));`;
 }
 
 /** Source of the Python worker. */
 export function pyWorkerSource(indexUrl: string): string {
-  const cfg: PyConfig = { indexUrl, integrity: { ...PYODIDE_INTEGRITY } };
-  return `(${pyWorkerMain.toString()})(${JSON.stringify(cfg)},(${takeWithin.toString()}));`;
+  const cfg: PyConfig = {
+    indexUrl,
+    integrity: { ...PYODIDE_INTEGRITY },
+    maxImages: MAX_IMAGES,
+    imageMaxChars: IMAGE_MAX_CHARS,
+  };
+  return `(${pyWorkerMain.toString()})(${JSON.stringify(cfg)},${JSON.stringify(PY_PRELUDE)},(${takeWithin.toString()}));`;
 }
 
 /** A value as a JS literal that is safe inside an HTML `<script>`. */

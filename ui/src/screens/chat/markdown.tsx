@@ -34,7 +34,7 @@ import { RunCodeBlock } from "./run-code-block";
 // `javascript:` href in a model's answer renders inert. The `rel` below
 // is belt-and-braces on top of that.
 //
-// A JavaScript or Python fence is rendered whole by `RunCodeBlock`,
+// A JavaScript, Python or HTML fence is rendered whole by `RunCodeBlock`,
 // header included, so it can put a Run button above the code and the
 // output below it. Running is an explicit click, in a browser sandbox;
 // see `lib/run-code.ts`.
