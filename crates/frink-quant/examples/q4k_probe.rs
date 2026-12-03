@@ -2,9 +2,9 @@
 //! against llama.cpp's `make_qkx2_quants` on the same 32 floats.
 //!
 //! Reads 32 lines of 8 hex digits (f32 bit patterns) from the path in
-//! `argv[1]`, or `/tmp/blk.in`. See `1ebda4fc:docs/plans/llama-cpp-gap-inventory.md`
-//! on why frink's Q4_K matches a reference built with
-//! `-ffp-contract=off` exactly and an optimised one only approximately.
+//! `argv[1]`, or `/tmp/blk.in`. Which ggml build frink's Q4_K matches,
+//! and why builds of the same source differ, is in `encode/fit.rs` and
+//! docs/CLI.md (Quantize).
 fn main() {
     let path = std::env::args()
         .nth(1)

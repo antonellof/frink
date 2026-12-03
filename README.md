@@ -40,7 +40,8 @@ Rust.
   matmul. K-quants, the IQ tiers, MXFP4, F16 and BF16 all load.
 - **A drop-in for llama.cpp.** Same flags, sampler order and tools.
   `quantize` writes Q8_0 and the K-quants as `llama-quantize` does,
-  the same type per tensor and the same bytes on a real checkpoint. `frink parity` checks tokens, logits and a greedy
+  the same type per tensor, and the K-quant bytes of Homebrew's build
+  (they differ between `llama-quantize` builds). `frink parity` checks tokens, logits and a greedy
   decode against libllama, and CI runs it on every fixture. 101
   architectures run with a logit comparison behind them; any other
   stops with an error naming what is missing.
