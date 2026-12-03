@@ -51,6 +51,10 @@ are the ones worth reading twice.
   Metal path is KL 1.8e-6 from llama.cpp's Metal build: ggml-cpu
   quantizes a Q8_0 matmul's activations and ggml-metal does not.
 
+## [0.70.0] - 2026-12-03
+
+### Fixed
+
 - **GeGLU and SwiGLU on x86_64 without AVX2** (#733). A CPU without AVX2
   and FMA (pre-Haswell, or Rosetta on Apple silicon) fell back to the libm
   forms, so its GeGLU was the tanh GELU that loses every significant bit
