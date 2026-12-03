@@ -45,6 +45,7 @@ pub mod expert_slab;
 pub mod expert_slots;
 pub mod expert_store;
 pub mod gdn;
+pub mod ggml_bf16;
 pub mod ggml_f32;
 pub mod lightning;
 

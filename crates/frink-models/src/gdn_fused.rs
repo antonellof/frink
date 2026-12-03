@@ -120,15 +120,10 @@ fn split_rows(m: &WeightMatrix, start: usize, n: usize) -> Option<WeightMatrix> 
     if let Some(part) = slice_quantized_rows(m, start, n) {
         return Some(part);
     }
-    let WeightMatrix::F32(t) = m else {
-        return None;
-    };
+    let t = m.f32_rows()?;
     let cols = t.shape[1];
     let data = t.data.get(start * cols..(start + n) * cols)?.to_vec();
-    Some(WeightMatrix::F32(frink_core::Tensor::new(
-        data,
-        vec![n, cols],
-    )))
+    Some(m.plain_float_like(frink_core::Tensor::new(data, vec![n, cols])))
 }
 
 #[cfg(test)]

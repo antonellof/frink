@@ -75,6 +75,15 @@ fn vec_dot_lanes<const EPR: usize>(
     close: fn(&[f32]) -> f32,
     vf: usize,
 ) -> f32 {
+    let (reg, np) = lanes::<EPR>(x, y);
+    tail(close(&reg), &x[np..], &y[np..], vf)
+}
+
+/// Four registers of `EPR` fused lanes over every whole `4 * EPR`-element
+/// step, folded to one as `x[0] += x[2]; x[1] += x[3]; x[0] += x[1]`;
+/// with the count of elements they cover. The body both
+/// `ggml_vec_dot_f32` and `ggml_vec_dot_bf16` (`ggml_bf16`) run on AVX2.
+pub(crate) fn lanes<const EPR: usize>(x: &[f32], y: &[f32]) -> ([f32; EPR], usize) {
     const ARR: usize = 4;
     let step = ARR * EPR;
     let np = x.len() - x.len() % step;
@@ -94,7 +103,7 @@ fn vec_dot_lanes<const EPR: usize>(
     for l in 0..EPR {
         sum[0][l] += sum[1][l];
     }
-    tail(close(&sum[0]), &x[np..], &y[np..], vf)
+    (sum[0], np)
 }
 
 /// `ggml_vec_sum_f32` (`ggml_sum_rows`): `vDSP_sve` where ggml is built
@@ -165,11 +174,16 @@ pub fn sgemm_dot(x: &[f32], y: &[f32]) -> f32 {
                 c[l] = a.mul_add(*b, c[l]);
             }
         }
-        // `hsum(__m256)`: high half plus low half, then `movehl` and
-        // `movehdup` (`sgemm.cpp`).
-        let t = [c[4] + c[0], c[5] + c[1], c[6] + c[2], c[7] + c[3]];
-        (t[0] + t[2]) + (t[1] + t[3])
+        hsum8(c)
     }
+}
+
+/// `hsum(__m256)` (`sgemm.cpp`), and `ggml_vec_dot_bf16`'s AVX2 close
+/// (`vec.cpp`), which spells the same steps out: high half plus low
+/// half, then `movehl` and `movehdup`.
+pub(crate) fn hsum8(c: [f32; 8]) -> f32 {
+    let t = [c[4] + c[0], c[5] + c[1], c[6] + c[2], c[7] + c[3]];
+    (t[0] + t[2]) + (t[1] + t[3])
 }
 
 /// Whether `ggml_mul_mat` of an `[k, m]` F32 tensor by a contiguous

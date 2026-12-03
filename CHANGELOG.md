@@ -17,6 +17,22 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **CPU matmuls over BF16 weights round the activations to bf16, as
+  ggml does** (#726). At the pin the BF16 type's `vec_dot_type` is
+  BF16, so llama.cpp's CPU rounds a BF16 matmul's f32 activations to
+  bf16 (round to nearest even) and dots them with `ggml_vec_dot_bf16`.
+  Frink widened a BF16 weight to an F32 one at load and multiplied it
+  against the unrounded activations, in decode and prefill, on every
+  host: an unlisted numerics deviation, WRONG on a BF16 fixture
+  (first-token KL 5.5e-2). A BF16 weight now loads as
+  `WeightMatrix::Bf16`, whose CPU product rounds the activations and
+  reduces in the host ggml's order (`frink_core::ggml_bf16`: an
+  in-order f64 sum on NEON, the AVX2 body or the `tinyBLAS` cell on
+  x86, never `tinyBLAS` for a routed expert). New fixture
+  `inkling2_bf16_tiny`: KL 0 in `frink parity`, and bit for bit against
+  libllama on Apple silicon over a 32-step decode
+  (`tests/inkling2_f16_exact.rs`). F16 weights are unchanged (their
+  `vec_dot_type` is F32), and so are the GPU paths.
 - **`/completion` echoes the prompt llama-server echoes** (#731). The
   response's `prompt` was the request's text verbatim; upstream returns
   the prompt's ids detokenized with the specials written out. Now

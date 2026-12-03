@@ -5,9 +5,9 @@
 //! of operations decides the bits (a scale applied as a multiply by the
 //! reciprocal, a sum carried in double), the arithmetic is ggml's.
 
-use frink_core::ggml_f32;
 use frink_core::matmul::{rms_norm, rms_scale, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
+use frink_core::{ggml_bf16, ggml_f32};
 
 use super::{AttnInputs, Inkling2Engine, Inkling2Layer, Inkling2State, SlotState};
 use crate::models::inkling2_loop::{LoopLayer, CTRL_FFN, CTRL_Q};
@@ -64,11 +64,13 @@ pub(crate) fn mix(blocks: &[Vec<f32>], cur: &[f32], queries: &[f32], n_embd: usi
 }
 
 /// `ggml_mul_mat(w, x)` for one token of a `batch`-token ubatch: an F32
-/// weight through the kernel ggml picks for that shape
-/// ([`ggml_f32::mul_mat_col`]); any other through its own kernel.
+/// or BF16 weight through the kernel ggml picks for that shape
+/// ([`ggml_f32::mul_mat_col`], [`ggml_bf16::mul_mat_col`]); any other
+/// through its own kernel.
 pub(crate) fn f32_mul_mat(w: &WeightMatrix, x: &[f32], batch: usize) -> Vec<f32> {
     match w {
         WeightMatrix::F32(t) => ggml_f32::mul_mat_col(&t.data, t.cols(), x, batch),
+        WeightMatrix::Bf16(t) => ggml_bf16::mul_mat_col(&t.data, t.cols(), x, batch),
         _ => w.apply(x),
     }
 }

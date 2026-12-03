@@ -326,7 +326,7 @@ pub(crate) fn split_fused_weight(
         full.extend_from_slice(&fused.dequant_row(r));
     }
     let take = |span: (usize, usize)| {
-        WeightMatrix::F32(frink_core::Tensor::new(
+        fused.plain_float_like(frink_core::Tensor::new(
             full[span.0 * cols..(span.0 + span.1) * cols].to_vec(),
             vec![span.1, cols],
         ))

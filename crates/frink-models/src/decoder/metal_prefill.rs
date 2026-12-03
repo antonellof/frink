@@ -65,9 +65,7 @@ impl Decoder {
         {
             return None;
         }
-        let frink_core::weight_matrix::WeightMatrix::F32(router) = &layer.moe.router else {
-            return None;
-        };
+        let router = layer.moe.router.f32_rows()?;
         let packed = Self::moe_packed_q4(&layer.moe)?;
         // gpt-oss's router bias, expert biases and clamped SwiGLU, or no
         // stack for a gpt-oss layer that has no side-table row.

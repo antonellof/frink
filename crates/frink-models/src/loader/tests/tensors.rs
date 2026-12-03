@@ -319,10 +319,12 @@ fn load_weight_matrix_handles_a_real_on_disk_bf16_tensor_end_to_end() {
     assert_eq!(matrix.rows(), 2);
     assert_eq!(matrix.cols(), 3);
     match &matrix {
-        WeightMatrix::F32(tensor) => {
+        WeightMatrix::Bf16(tensor) => {
             assert_eq!(tensor.data, values, "BF16 must widen to f32 exactly");
         }
-        _ => panic!("expected an F32 matrix for a BF16 tensor (no fused dot kernel for it)"),
+        // Not `F32`: ggml rounds a BF16 weight's activations to bf16 and
+        // an F32 weight's not, so the two multiply apart (#726).
+        _ => panic!("expected a Bf16 matrix for a BF16 tensor"),
     }
 }
 

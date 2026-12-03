@@ -478,10 +478,10 @@ pub fn load_kimi_gguf_checkpoint(
 ) -> Result<KimiDecoderWeights, LoadError> {
     let embedding_matrix = load_weight_matrix(file, "token_embd.weight")?;
     let embedding = match embedding_matrix {
-        WeightMatrix::F32(t) => t,
+        WeightMatrix::F32(t) | WeightMatrix::Bf16(t) => t,
         _ => {
             // Kimi K3's real embedding stays BF16 (never routed-expert
-            // MXFP4), which `load_weight_matrix` already widens to F32
+            // MXFP4), which `load_weight_matrix` already widens to f32
             // above -- a quantized embedding here would mean this
             // checkpoint's conversion diverged from what's been
             // confirmed, so fail loudly rather than silently drop
