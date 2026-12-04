@@ -194,7 +194,7 @@ impl Decoder {
     /// store, continuous-batch / CPU readers). Safe no-op without Metal KV.
     #[cfg(feature = "metal")]
     pub fn sync_metal_attn_kv_to_host(&self, kv_caches: &mut [KvCache]) {
-        assert_eq!(kv_caches.len(), self.config.n_layers);
+        assert_eq!(kv_caches.len(), self.config.kv_layer_count());
         let mut guard = Self::lock_metal_attn_kv(&self.metal_attn_kv);
         let Some(metal_kvs) = guard.as_mut() else {
             return;

@@ -273,6 +273,13 @@ pub struct ModelConfig {
     /// else. No fused launch routes V, so a model with a bank stays on
     /// the host bodies (`Decoder::metal_can_serve_scaled_layers`).
     pub value_experts: Option<crate::value_experts::ValueExpertCounts>,
+    /// `{arch}.adapters.*` where the graph selects a LoRA adapter per
+    /// token through a router attention layer (`crate::adapter_switch`,
+    /// `TopologyFacts::adapter_switch`): `graniteswitch`. `None`
+    /// everywhere else. Its router layer is one more KV cache past the
+    /// last block ([`Self::kv_layer_count`]); no fused launch serves it
+    /// (`Decoder::metal_can_serve_scaled_layers`).
+    pub adapter_switch: Option<std::sync::Arc<crate::adapter_switch::AdapterSwitch>>,
     /// Llama 3/3.1/3.2's real per-band RoPE frequency correction (the
     /// `rope_freqs.weight` GGUF tensor, `head_dim/2` elements,
     /// `TENSOR_NOT_REQUIRED` so most architectures leave this `None`).
@@ -1078,6 +1085,7 @@ pub fn glm_5_2() -> ModelConfig {
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1188,6 +1196,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1290,6 +1299,7 @@ pub fn kimi_k3() -> ModelConfig {
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         // Kimi K3's real, published attention topology (verified
         // against huggingface.co/moonshotai/Kimi-K3/config.json's
@@ -1416,6 +1426,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1499,6 +1510,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1584,6 +1596,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,

@@ -940,7 +940,8 @@ no leading dot), so a name cannot leave `--slot-save-path`.
 
 Slots work on the generic GGUF decoder. Dedicated engines and a server
 without a checkpoint on disk refuse by name. A model whose layers cache
-different KV widths, or whose K and V heads differ in width, is a 501.
+different KV widths, whose K and V heads differ in width, or that caches
+an adapter router layer past its last block (`graniteswitch`), is a 501.
 
 ### The live listing, `GET /slots`
 

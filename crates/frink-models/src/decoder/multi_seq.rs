@@ -143,8 +143,16 @@ impl Decoder {
             last[lane] = Some(pos);
         }
         for seq in 0..kv.len() {
-            assert_eq!(kv.layers_per_seq(seq), self.config.n_layers);
+            assert_eq!(kv.layers_per_seq(seq), self.config.kv_layer_count());
         }
+        // Every row's adapter slot, on its own sequence's router cache
+        // (`crate::adapter_switch`), rows of one sequence in order.
+        let slots: Option<Vec<usize>> = self.config.adapter_switch.as_ref().map(|switch| {
+            (0..batch_size)
+                .map(|b| self.route_row(switch, tokens[b], kv.step(lanes[b], self.config.n_layers)))
+                .collect()
+        });
+        let slots = slots.as_deref();
 
         let hidden_dim = self.config.hidden_dim;
         let head_dim = self.config.head_dim;
@@ -277,6 +285,17 @@ impl Decoder {
                     qkv_acts.as_ref(),
                 );
                 drop(qkv_acts);
+                // `granite-switch.cpp:355-357` (`crate::adapter_switch`).
+                debug_assert!(q_gate.is_none() || layer.switch.is_none());
+                Self::add_switched_qkv(
+                    layer,
+                    &normed_batch,
+                    slots,
+                    batch_size,
+                    &mut q_batch,
+                    &mut k_batch,
+                    &mut v_batch,
+                );
 
                 let q_width = n_heads * head_dim;
                 let kv_width = n_kv_heads * head_dim;
@@ -352,6 +371,7 @@ impl Decoder {
                     &mut attn_out_batch,
                     batch_size,
                     q_gate.as_deref(),
+                    slots,
                 );
                 Self::add_parallel_ssm(&mut projected_batch, parallel_ssm);
                 residual_add(
@@ -377,6 +397,7 @@ impl Decoder {
                 ffn_block::BatchedFfnKernels::PerRow,
                 skip_rows.as_deref().map(|rows| SkipStream { rows }),
                 None,
+                slots,
             );
             self.hrm_store(hrm.as_mut(), l, &hidden_batch);
         }

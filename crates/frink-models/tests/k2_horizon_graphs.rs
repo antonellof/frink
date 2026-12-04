@@ -362,7 +362,7 @@ fn each_seam_is_visible_in_the_logits() {
     let mut d = load_graph_fixture(K2);
     for layer in d.layers.iter_mut() {
         if let Some(bank) = layer.attn.value_experts.as_mut() {
-            bank.experts.reverse();
+            bank.experts.slices.reverse();
         }
     }
     diverges(&d, "the value experts reordered");

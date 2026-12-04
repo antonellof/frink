@@ -268,6 +268,11 @@ pub struct TopologyFacts {
     /// `residual_form`: how each branch rejoins the stream (`beam.cpp:109-113`
     /// scales the stream too).
     pub residual_form: crate::residual_form::ResidualForm,
+    /// `adapter_switch`: the lines where the graph reads `adapters.*`,
+    /// substitutes activation tokens, runs a router attention layer past
+    /// the last block and adds each token's adapter slot's LoRA delta to
+    /// every projection (`graniteswitch`). `None`: the keys are dead.
+    pub adapter_switch: Option<&'static str>,
 }
 
 /// Decoder tensor-table rows (`Decoder::from_gguf`, canonical name).
@@ -576,6 +581,7 @@ impl ArchFacts {
             split_kv_head_dims: false,
             shortconv: false,
             residual_form: crate::residual_form::ResidualForm::Sum,
+            adapter_switch: None,
         },
         tensors: TensorFacts {
             gpt_oss_layers: false,
@@ -741,6 +747,8 @@ impl ArchFacts {
                 shortconv: false,
                 // No table: `beam` is in `crate::models`.
                 residual_form: crate::residual_form::ResidualForm::Sum,
+                // No table: `graniteswitch` is in `crate::models`.
+                adapter_switch: None,
             },
             tensors: TensorFacts {
                 // No table: `gpt-oss` states it in `crate::models::gpt_oss`.

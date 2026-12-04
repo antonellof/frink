@@ -124,7 +124,7 @@ pub enum RopeLayers {
     /// key that is present.
     ///
     /// `graniteswitch` fills the SAME array from a scalar
-    /// (`rope.scaling.finetuned`, `granite-switch.cpp:9-12`), which is
+    /// (`rope.scaling.finetuned`, `granite-switch.cpp:12-15`), which is
     /// `crate::rope_finetuned`'s all-or-nothing answer and not this.
     FileMask(std::sync::Arc<[bool]>),
     /// One layer in every `step` does not rotate,

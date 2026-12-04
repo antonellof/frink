@@ -49,6 +49,7 @@ config: ModelConfig {
             used: 2,
         },
     ),
+    adapter_switch: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,

@@ -363,6 +363,15 @@ impl ModelConfig {
             .filter(|_| is_moe),
             None => None,
         };
+        // The per-token adapter switch (`crate::adapter_switch`), read and
+        // checked where the row says the graph reads it.
+        let adapter_switch = match facts.topology.adapter_switch {
+            Some(_) => Some(std::sync::Arc::new(
+                crate::adapter_switch::AdapterSwitch::from_file(file, &arch, vocab_size, n_layers)
+                    .map_err(|reason| LoadError::UnsupportedFeature(arch.clone(), reason))?,
+            )),
+            None => None,
+        };
         let first_moe_layer = (n_dense_leading_layers..n_layers)
             .find(|&il| !moe_interleave_step.is_some_and(|step| !(il + 1).is_multiple_of(step)))
             .unwrap_or(n_layers.saturating_sub(1));
@@ -1451,6 +1460,7 @@ impl ModelConfig {
             moe_latent,
             block_norms: facts.norm.block_norms,
             value_experts,
+            adapter_switch,
             norm_function,
             rope_freqs,
             rope_layout,

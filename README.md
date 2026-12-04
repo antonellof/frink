@@ -42,7 +42,7 @@ Rust.
   `quantize` writes Q8_0, Q4_0 and the K-quants as `llama-quantize` does,
   the same type per tensor, and the K-quant bytes of Homebrew's build
   (they differ between `llama-quantize` builds). `frink parity` checks tokens, logits and a greedy
-  decode against libllama, and CI runs it on every fixture. 106
+  decode against libllama, and CI runs it on every fixture. 107
   architectures run with a logit comparison behind them; any other
   stops with an error naming what is missing.
 - **llama-server's chat prompts.** The GGUF's Jinja template renders
@@ -97,7 +97,7 @@ curl -fsSL https://raw.githubusercontent.com/antonellof/frink/main/scripts/insta
 
 Installs `frink` (built with `serve`) and `frink-server` into
 `~/.local/bin` (override with `FRINK_INSTALL_DIR`, pin with
-`FRINK_VERSION=v0.75.0`). Prebuilts are macOS arm64 with Metal and
+`FRINK_VERSION=v0.76.0`). Prebuilts are macOS arm64 with Metal and
 Linux x86_64 with CPU.
 
 From crates.io or source:
@@ -195,7 +195,7 @@ unrelated). Features, none on by default: `metal`, `cuda`, `api`.
 
 ```toml
 [dependencies]
-frink-inference = "0.75"
+frink-inference = "0.76"
 ```
 
 ```rust

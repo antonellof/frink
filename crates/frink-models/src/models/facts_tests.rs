@@ -316,6 +316,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 residual_form: def.map_or(crate::residual_form::ResidualForm::Sum, |f| {
                     f.topology.residual_form
                 }),
+                // No legacy table: only a definition states it.
+                adapter_switch: def.and_then(|f| f.topology.adapter_switch),
             },
             tensors: TensorFacts {
                 gpt_oss_layers: name == "gpt-oss",

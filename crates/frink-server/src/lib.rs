@@ -11057,6 +11057,7 @@ pub(crate) mod tests {
             moe_latent: None,
             block_norms: frink_models::post_norm::BlockNorms::SANDWICH,
             value_experts: None,
+            adapter_switch: None,
             norm_function: frink_models::norm::NormFunction::Rms,
             attention: AttentionKind::KimiHybrid(KimiHybridAttention {
                 kda_layers: vec![1],

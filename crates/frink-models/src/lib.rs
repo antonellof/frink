@@ -9,6 +9,7 @@
 //! `kimi_*` modules.
 
 pub mod act_layers;
+pub mod adapter_switch;
 pub mod alibi;
 pub mod amd_npu;
 pub mod arch;
@@ -138,6 +139,7 @@ pub mod sampling;
 pub mod scalar_multipliers;
 pub mod shortconv;
 pub mod skip_stream;
+pub mod slot_bank;
 pub mod speculative;
 pub mod ssm_block;
 pub mod sub_norms;
