@@ -40,7 +40,7 @@ are the ones worth reading twice.
   fall outside the vocabulary, whose counts exceed llama.cpp's bounds,
   whose head, value and rotary widths differ, or without one of its
   LoRA tensors, is refused by name. Evidence against libllama at
-  `ee467158`: first-token KL 1.6e-15 and 3.1e-13 (a router at the
+  `ee467158`: first-token KL 1.3e-12 and 6.0e-13 (a router at the
   default gain that routes the prompt to slots 0, 1 and 2, and a soft
   router at gain 0.5), `frink parity` MATCH with a 32-step decode on
   both, and the decode within 1.2e-5 of libllama on every body.
