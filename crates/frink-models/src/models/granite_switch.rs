@@ -37,11 +37,13 @@
 //!
 //! tests/granite_switch_graphs.rs: a fixture whose prompt activates two
 //! adapters, so the router answers slot 0, then 1, then 2 (the rounded
-//! mean of slots 1 and 3) across its six tokens, every slot's LoRA pair
-//! drawn nonzero; a soft-router fixture (`router_gain` 0.5) whose slots
-//! come from the softmax's weights rather than one dominant token; two
+//! mean of slots 1 and 3) across its six tokens, every adapter's LoRA
+//! pairs drawn nonzero and slot 0 the zero adapter the converter writes;
+//! a soft-router fixture (`router_gain` 0.5, RoPE off) whose slots come
+//! from the softmax's weights rather than one dominant token; two
 //! refusal fixtures (adapter arrays shorter than the count, a missing
-//! `ffn_down.lora_b`); and a 32-step decode.
+//! `ffn_down.lora_b`); and a 32-step decode that generates activation
+//! tokens, on every host body.
 
 use frink_gguf::TensorSource;
 

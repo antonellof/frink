@@ -608,7 +608,9 @@ mod tests {
                 v.iter().map(|&x| GgufValue::I32(x)).collect(),
             ))
         };
-        let cases: Vec<(Vec<(&str, Option<GgufValue>)>, usize, usize, &str)> = vec![
+        // Keys to set, the vocabulary, the block count, what the refusal names.
+        type Case<'a> = (Vec<(&'a str, Option<GgufValue>)>, usize, usize, &'a str);
+        let cases: Vec<Case> = vec![
             (vec![("count", None)], 48, 2, "granite-switch.cpp:25-26"),
             (vec![("lora_rank", None)], 48, 2, "granite-switch.cpp:25-26"),
             (
