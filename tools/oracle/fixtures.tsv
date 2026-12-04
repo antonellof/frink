@@ -140,6 +140,10 @@ granite_nologit_tiny                     both-fail                    make_grani
 granite_norope_tiny                      match                        make_granite_fixture.py OUT --no-rope
 granite_swa_nowindow_tiny                both-fail                    make_granite_swa_fixture.py OUT --no-window  # refusal evidence: granite-swa.cpp:18 reads the window REQUIRED (#470)
 granite_swa_tiny                         match                        make_granite_swa_fixture.py OUT
+granite_switch_nodownb_tiny              both-fail                    make_granite_switch_fixture.py OUT --no-down-b  # refusal evidence: granite-switch.cpp:130 creates ffn_down.lora_b with flag 0
+granite_switch_shortids_tiny             both-fail                    make_granite_switch_fixture.py OUT --short-ids  # refusal evidence: granite-switch.cpp:42-46 throws when the token id arrays miss an adapter
+granite_switch_soft_tiny                 match                        make_granite_switch_fixture.py OUT --soft
+granite_switch_tiny                      match                        make_granite_switch_fixture.py OUT
 granite_tiny                             match                        make_granite_fixture.py OUT
 granitehybrid_moe_tiny                   match                        make_granite_hybrid_fixture.py OUT --moe
 granitehybrid_rope_tiny                  match                        make_granite_hybrid_fixture.py OUT --rope

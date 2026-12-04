@@ -121,11 +121,22 @@ impl Decoder {
         // Reborrowed by the Metal prefill run below, read after the loop.
         #[cfg(feature = "metal")]
         let mut last_logits = last_logits;
-        assert_eq!(kv_caches.len(), self.config.n_layers);
+        assert_eq!(kv_caches.len(), self.config.kv_layer_count());
         let batch_size = tokens.len();
         if batch_size == 0 {
             return Vec::new();
         }
+        // The layers' caches, and the adapter switch's router cache past
+        // them: every row's slot, routed in order so each sees the rows
+        // before it (`crate::adapter_switch`).
+        let (kv_caches, router_kv) = kv_caches.split_at_mut(self.config.n_layers);
+        let slots: Option<Vec<usize>> = self.config.adapter_switch.as_ref().map(|switch| {
+            tokens
+                .iter()
+                .map(|&t| self.route_row(switch, t, KvStep::Batched(&mut router_kv[0])))
+                .collect()
+        });
+        let slots = slots.as_deref();
 
         let hidden_dim = self.config.hidden_dim;
         let head_dim = self.config.head_dim;
@@ -528,6 +539,18 @@ impl Decoder {
                     qkv_acts.as_ref(),
                 );
                 drop(qkv_acts);
+                // `granite-switch.cpp:355-357`: each row's slot's deltas on
+                // the projections, before anything else touches them.
+                debug_assert!(q_gate.is_none() || layer.switch.is_none());
+                Self::add_switched_qkv(
+                    layer,
+                    &normed_batch,
+                    slots,
+                    batch_size,
+                    &mut q_batch,
+                    &mut k_batch,
+                    &mut v_batch,
+                );
                 if let Some(d) = dump {
                     d.write("Qcur", Some(l), 1, q_width, &q_batch);
                     d.write("Kcur", Some(l), 1, kv_width, &k_batch);
@@ -675,6 +698,7 @@ impl Decoder {
                             skip_rows.as_deref().map(|rows| SkipStream { rows }),
                             // The attention half above never reached a hook.
                             None,
+                            slots,
                         );
                         l += 1;
                         continue 'layers;
@@ -908,7 +932,7 @@ impl Decoder {
                         continue 'layers;
                     }
                 }
-                let mut projected_batch = self.project_attn_rows(layer, &branch, batch_size);
+                let mut projected_batch = self.project_attn_rows(layer, &branch, batch_size, slots);
                 Self::add_parallel_ssm(&mut projected_batch, parallel_ssm);
                 if let Some(d) = dump {
                     d.write("attn_out", Some(l), 1, hidden_dim, &projected_batch);
@@ -938,6 +962,7 @@ impl Decoder {
                 ffn_block::BatchedFfnKernels::Prefill,
                 skip_rows.as_deref().map(|rows| SkipStream { rows }),
                 dump,
+                slots,
             );
             if let Some(d) = dump {
                 d.write("l_out", Some(l), 1, hidden_dim, &hidden_batch);

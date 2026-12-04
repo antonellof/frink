@@ -214,6 +214,7 @@ impl Decoder {
                 moe,
                 out_scale: None,
                 residual_gates: None,
+                switch: None,
             });
         }
 

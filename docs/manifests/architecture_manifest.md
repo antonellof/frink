@@ -25,6 +25,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `granite` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `granitemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `granite-moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `graniteswitch` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `granitehybrid` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `granite-hybrid` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `nemotron_h` | TextGeneration | Hybrid | Hybrid | generic-gqa |
@@ -56,7 +57,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `bloom` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `mpt` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `jais` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
-| `graniteswitch` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `ergo` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `limite` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `olmoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |

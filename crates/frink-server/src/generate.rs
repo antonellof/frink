@@ -1000,13 +1000,14 @@ fn seed_caches(
     cached_len: usize,
     block_size: usize,
 ) -> Vec<PagedKvCache> {
-    // A group holds one block per layer, so layer `l`'s table is the
-    // `l`th block of each group, in order.
+    // A group holds one block per layer cache (the adapter switch's
+    // router layer included, `ModelConfig::kv_layer_count`), so cache
+    // `l`'s table is the `l`th block of each group, in order.
     let per_group: Vec<Vec<usize>> = groups
         .iter()
         .map(|&g| config.store.group_blocks(g))
         .collect();
-    (0..decoder.layers.len())
+    (0..decoder.config.kv_layer_count())
         .map(|layer| {
             let table: Vec<usize> = per_group.iter().map(|blocks| blocks[layer]).collect();
             let mut cache = PagedKvCache::new();
@@ -1460,11 +1461,15 @@ fn pool_immovable_refusal(
         let pool = config.pool.lock().unwrap_or_else(|p| p.into_inner());
         (pool.block_size(), pool.total_blocks())
     };
-    if block_size == 0 || decoder.layers.is_empty() {
+    // One cache per LAYER CACHE, the adapter switch's router layer
+    // included (`ModelConfig::kv_layer_count`): what
+    // `new_kv_caches_with_pool` leases.
+    let n_caches = decoder.config.kv_layer_count();
+    if block_size == 0 || n_caches == 0 {
         return None;
     }
     let blocks_per_layer = max_seq_len.div_ceil(block_size).max(1);
-    let needed = blocks_per_layer.saturating_mul(decoder.layers.len());
+    let needed = blocks_per_layer.saturating_mul(n_caches);
     if needed <= total_blocks {
         return None;
     }
@@ -1472,7 +1477,7 @@ fn pool_immovable_refusal(
     // therefore the longest sequence it can ever hold. Floors to zero
     // for a pool too small for even one block per layer, which is an
     // honest answer: such a pool serves nothing.
-    let blocks_per_layer_limit = total_blocks / decoder.layers.len();
+    let blocks_per_layer_limit = total_blocks / n_caches;
     let positions_limit = blocks_per_layer_limit * block_size;
     let shape = KvShape::host(&decoder.config);
     Some(DecodeError::KvBudgetExceeded {
@@ -1485,7 +1490,7 @@ fn pool_immovable_refusal(
             "request needs {needed} KV pool blocks ({max_seq_len} token positions at \
              {block_size} per block, across {} layers) but the whole pool is {total_blocks} \
              blocks; an idle server would refuse it identically",
-            decoder.layers.len()
+            n_caches
         ),
     })
 }

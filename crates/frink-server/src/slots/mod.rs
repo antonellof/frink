@@ -228,6 +228,19 @@ fn serving_identity(active: &ActiveModel) -> Result<(SlotIdentity, Arc<Decoder>)
             "unsupported_feature",
         ));
     }
+    // An adapter switch's router layer is one more cache, one head wide
+    // (`frink_models::adapter_switch`): the header's one geometry and
+    // its layer count describe neither it nor the layers beside it.
+    if decoder.config.adapter_switch.is_some() {
+        return Err(error(
+            StatusCode::NOT_IMPLEMENTED,
+            "slots are implemented for models whose layers all cache the same KV width; this \
+             model's adapter router layer caches one head past its last block, and the slot \
+             file header holds one geometry"
+                .to_string(),
+            "unsupported_feature",
+        ));
+    }
     // The same header holds ONE `head_dim` for K and V; a model whose V
     // head width differs (MiMo-V2, `frink_models::kv_head_dims`) has no
     // faithful encoding either.

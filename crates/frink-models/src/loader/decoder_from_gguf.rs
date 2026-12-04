@@ -799,12 +799,22 @@ impl Decoder {
                 l,
                 config.hidden_dim,
             )?;
-            layers.push(LayerWeights {
+            let mut layer = LayerWeights {
                 attn,
                 moe,
                 out_scale,
                 residual_gates,
-            });
+                switch: None,
+            };
+            // The per-token LoRA banks (`crate::adapter_switch`), every
+            // one REQUIRED on such a model (`granite-switch.cpp:113-130`)
+            // and at the width of the projection it decorates.
+            if let Some(switch) = config.adapter_switch.as_ref() {
+                layer.switch = Some(crate::adapter_switch::SwitchedLora::load(
+                    &file, l, switch, &layer,
+                )?);
+            }
+            layers.push(layer);
         }
 
         // `olmo.cpp:15-36` creates no `output_norm` at all and

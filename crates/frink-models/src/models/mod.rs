@@ -47,6 +47,7 @@ pub mod granite;
 pub mod granite_hybrid;
 pub mod granite_moe;
 pub mod granite_swa;
+pub mod granite_switch;
 pub mod grok;
 pub mod hrm_text;
 pub mod hunyuan_dense;
@@ -160,6 +161,7 @@ pub const REGISTRY: &[ModelDef] = &[
     maion_coder::DEF,
     muse_spark::DEF,
     k2_horizon::DEF,
+    granite_switch::DEF,
     olmoe::DEF,
     dots1::DEF,
     phimoe::DEF,

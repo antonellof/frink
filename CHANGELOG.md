@@ -40,6 +40,33 @@ are the ones worth reading twice.
   lacks) refuses the checkpoint at load by name; `--mirostat 0`, now
   kept in the defaults, masks the file's Mirostat. The unused
   `RecommendedSampling` is gone.
+- **`graniteswitch` runs** (#538). `src/models/granite-switch.cpp` is
+  Granite's dense body (the four scalar multipliers,
+  `rope.scaling.finetuned` as the RoPE switch, a fused `attn_qkv`, the
+  tied head) with a per-token LoRA adapter selection
+  (`crate::adapter_switch`). An adapter activation token is embedded as
+  its substitute. A router attention layer past the last block, one head
+  over its own KV cache with `K = +-gain` and `V = slot` in lane 0, picks
+  each token's adapter slot, and all seven projections add that slot's
+  `B[slot] (A[slot] x)`. The router's cache is one more per-layer cache:
+  `ModelConfig::kv_layer_count` is what every cache constructor, the
+  paged stores, the KV budget and the server's pool sizing count, and
+  every host body (the row body, the batched prefill, the paged bodies
+  and the multi-sequence body) routes each row through it before its
+  layer loop. The stacked LoRA tensors and `k2-horizon`'s value experts
+  are one type, `crate::slot_bank::SlotBank`. `ModelConfig::adapter_switch`
+  and `TopologyFacts::adapter_switch` are new. No fused kernel routes a
+  token, so the Metal, CUDA and Vulkan stacks and the device embedding
+  gathers refuse the model and `-ngl` keeps it on the host bodies; slot
+  save and restore refuse it too, as the slot file holds one geometry.
+  A file whose adapter token arrays miss an adapter, whose substitutes
+  fall outside the vocabulary, whose counts exceed llama.cpp's bounds,
+  whose head, value and rotary widths differ, or without one of its
+  LoRA tensors, is refused by name. Evidence against libllama at
+  `ee467158`: first-token KL 1.3e-12 and 6.0e-13 (a router at the
+  default gain that routes the prompt to slots 0, 1 and 2, and a soft
+  router at gain 0.5), `frink parity` MATCH with a 32-step decode on
+  both, and the decode within 1.2e-5 of libllama on every body.
 
 ### Changed
 
@@ -58,8 +85,7 @@ are the ones worth reading twice.
   `temperature` sampled under a default temperature was cached as if it
   were greedy.
 - `frink run -l`'s parser moved to `frink_models::sampling::logit_bias_arg`,
-  shared with the server, beside C's `strtol` / `strtof` readers
-  (`frink_models::c_number`).
+  shared with the server, beside C's `strtol` / `strtof` readers.
 
 ## [0.76.0] - 2026-12-04
 

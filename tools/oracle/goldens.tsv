@@ -215,6 +215,9 @@ fixtures/decode_steps/muse_spark.txt decode REF_DECODE_STEPS=32 $F/muse_spark_ti
 k2_horizon_graphs.rs:K2_GOLDEN logits $F/k2_horizon_tiny.gguf @GRAPH
 k2_horizon_graphs.rs:K2_SOFTMAX_GOLDEN logits $F/k2_horizon_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/k2_horizon.txt decode REF_DECODE_STEPS=32 $F/k2_horizon_tiny.gguf @GRAPH
+granite_switch_graphs.rs:SWITCH_GOLDEN logits $F/granite_switch_tiny.gguf @GRAPH
+granite_switch_graphs.rs:SOFT_GOLDEN logits $F/granite_switch_soft_tiny.gguf @GRAPH
+fixtures/decode_steps/granite_switch.txt decode REF_DECODE_STEPS=32 $F/granite_switch_tiny.gguf @GRAPH
 fixtures/decode_steps/inkling2.txt decode REF_DECODE_STEPS=32 $F/inkling2_tiny.gguf @GRAPH
 fixtures/decode_steps/inkling2_loop.txt decode REF_DECODE_STEPS=32 $F/inkling2_loop_tiny.gguf @GRAPH
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH
