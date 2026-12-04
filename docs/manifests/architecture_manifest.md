@@ -57,7 +57,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `mpt` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `jais` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `graniteswitch` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
-| `muse-spark` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `ergo` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `limite` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `olmoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
@@ -90,7 +89,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `talkie` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `glm4moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `minimax-01` | TextGeneration | Hybrid | Hybrid | generic-gqa |
-| `k2-horizon` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `qwen4exp` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `minicpm5_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
@@ -99,11 +97,13 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `clover_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `hrm_text` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `muse-glimmer` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
+| `muse-spark` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `granite_swa` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `maple` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `kolibri1` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `beam` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `maion-coder` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
+| `k2-horizon` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `flint` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `qwen3` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
 | `qwen3moe` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |

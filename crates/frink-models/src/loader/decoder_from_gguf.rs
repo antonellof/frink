@@ -17,7 +17,9 @@ use crate::decoder::{AttnWeights, Decoder, ExpertBacking, LayerWeights, MoeWeigh
 use crate::norm::NormOp;
 
 use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLayout};
-use super::layer_parts::{load_attn_sinks, load_dense_expert, load_gpt_oss_layer};
+use super::layer_parts::{
+    check_distinct_k_norm, load_attn_sinks, load_dense_expert, load_gpt_oss_layer,
+};
 use super::model_config::metadata_u64_any;
 #[cfg(feature = "metal")]
 use super::moe_planes::try_build_moe_packed_q4_planes;
@@ -84,8 +86,8 @@ impl Decoder {
         )
         .to_string();
         // The tensor-table rows, from the CANONICAL name above
-        // (`crate::models::facts`); `family` / `memory` below still come
-        // from the raw one.
+        // (`crate::models::facts`); the RoPE-factor rows below still
+        // come from the raw one.
         let facts = crate::models::ArchFacts::of(&arch);
         let is_gpt_oss = facts.tensors.gpt_oss_layers;
         // A `--ctk` whose store cannot hold this model's heads, refused
@@ -179,6 +181,10 @@ impl Decoder {
                 config.hidden_dim,
                 shape.ffn_dim,
             )?;
+            // The value experts (`crate::value_experts`): a routed layer
+            // of a model that declares a bank projects V through them and
+            // carries no `attn_v` (`k2-horizon.cpp:66,76-81`).
+            let value_bank = config.value_experts.filter(|_| !config.layer_is_dense(l));
             let attn = match shape.attention {
                 crate::layer_shapes::AttnShape::Gqa { n_heads, .. } => {
                     // Q/K/V and their biases come out of ONE decision about
@@ -197,6 +203,7 @@ impl Decoder {
                         l,
                         &config,
                         facts.tensors.qkv_tensors,
+                        value_bank.is_some(),
                     )?;
                     let q_norm =
                         load_f32_vec_optional(&file, &format!("blk.{l}.attn_q_norm.weight"))?;
@@ -268,6 +275,15 @@ impl Decoder {
                                 ),
                             ));
                         }
+                    }
+                    if facts.tensors.per_head_distinct_qk_norm && k_norm.is_some() {
+                        check_distinct_k_norm(
+                            &config,
+                            l,
+                            k_norm.as_deref(),
+                            shape.attention.n_kv_heads(),
+                        )?;
+                        refined_qk_norm = crate::capability::QkNormStyle::PerHeadDistinct;
                     }
                     let attn = AttnWeights {
                         q_proj,
@@ -341,6 +357,13 @@ impl Decoder {
                             None
                         },
                         q_gate_interleaved: facts.tensors.q_gate_interleaved,
+                        value_experts: crate::value_experts::ValueExperts::load_for(
+                            &file,
+                            l,
+                            value_bank,
+                            config.hidden_dim,
+                            shape.attention.n_kv_heads() * config.v_head_dim(),
+                        )?,
                     };
                     crate::layer_shapes::check_gqa_projection_widths(
                         l,
@@ -592,6 +615,15 @@ impl Decoder {
                     l,
                     config.hidden_dim,
                     width,
+                    // The norms on either side of the experts, where the
+                    // row states them (`MoeFacts::latent_norms`).
+                    facts
+                        .moe
+                        .latent_norms
+                        .map(|_| crate::moe_latent::LatentNormEps {
+                            operand: config.rms_norm_eps,
+                            expert_out: config.post_norm_eps(),
+                        }),
                 )?),
                 _ => None,
             };
@@ -758,10 +790,20 @@ impl Decoder {
             // REQUIRED there, untouched everywhere else.
             let out_scale =
                 crate::skip_stream::load_out_scale(&file, &arch, config.skip_stream, l)?;
+            // The per-channel residual's four vectors (`crate::residual_form`),
+            // REQUIRED on such a model and read nowhere else.
+            let residual_gates = crate::residual_form::ResidualGates::load(
+                config.residual_form,
+                &file,
+                &arch,
+                l,
+                config.hidden_dim,
+            )?;
             layers.push(LayerWeights {
                 attn,
                 moe,
                 out_scale,
+                residual_gates,
             });
         }
 
@@ -868,19 +910,6 @@ impl Decoder {
         let raw_facts = crate::models::ArchFacts::of(
             file.metadata_str("general.architecture").unwrap_or("llama"),
         );
-        let family = raw_facts
-            .family()
-            .unwrap_or(crate::capability::DecoderFamily::StandardGqa);
-        let memory_kind = raw_facts
-            .profile
-            .map(|p| p.memory)
-            .unwrap_or(crate::capability::MemoryKind::KvGqa);
-        let execution_plan = crate::execution_plan::ExecutionPlan::from_config(
-            &config,
-            family,
-            memory_kind,
-            crate::execution_plan::ExecutionPlan::probe_metal_caps(),
-        );
 
         let alibi_slopes = crate::decoder::config_alibi_slopes(&config);
         let decoder = Decoder {
@@ -911,9 +940,7 @@ impl Decoder {
             metal_attn_kv: std::sync::Mutex::new(None),
             #[cfg(feature = "metal")]
             metal_hybrid: std::sync::Mutex::new(None),
-            execution_plan,
             kv_window: crate::decoder::KvWindowPolicy::from_env(),
-            plan_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             lora_adapters: Vec::new(),
         };
         // Resolve every kernel the model will need while we still have a

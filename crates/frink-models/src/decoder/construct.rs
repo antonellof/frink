@@ -151,6 +151,7 @@ impl Decoder {
                 shortconv: None,
                 ssm: None,
                 q_gate_interleaved: false,
+                value_experts: None,
             };
 
             // Leading dense layers (see ModelConfig::layer_is_dense's
@@ -212,17 +213,12 @@ impl Decoder {
                 attn,
                 moe,
                 out_scale: None,
+                residual_gates: None,
             });
         }
 
         let final_norm = NormOp::Rms(vec![1.0; hidden].into());
         let output_head = wm(rng.vec(vocab_size * hidden), vec![vocab_size, hidden]);
-        let execution_plan = crate::execution_plan::ExecutionPlan::from_config(
-            &config,
-            crate::capability::DecoderFamily::StandardGqa,
-            crate::capability::MemoryKind::KvGqa,
-            crate::execution_plan::ExecutionPlan::probe_metal_caps(),
-        );
 
         let alibi_slopes = config_alibi_slopes(&config);
         Decoder {
@@ -247,9 +243,7 @@ impl Decoder {
             metal_attn_kv: std::sync::Mutex::new(None),
             #[cfg(feature = "metal")]
             metal_hybrid: std::sync::Mutex::new(None),
-            execution_plan,
             kv_window: KvWindowPolicy::from_env(),
-            plan_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             lora_adapters: Vec::new(),
         }
     }

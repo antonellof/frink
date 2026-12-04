@@ -154,14 +154,6 @@ pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
          of an expert, an indexing dimension frink's MoE does not have",
     ),
     (
-        "muse-spark",
-        TriageClass::NewCode,
-        "a NORM-PRESERVING residual (`src/models/muse-spark.cpp:53-59`, per-channel \
-         `attn_resid_alpha` / `_beta` at every residual add) and a latent MoE with a \
-         post-expert norm (`:66-74`, `llama-graph.cpp:2556-2560`), neither of which any \
-         decoder body here has",
-    ),
-    (
         "ergo",
         TriageClass::NewCode,
         "a SCALED residual (`src/models/ergo.cpp:133,180`, learned per-channel \
@@ -223,13 +215,6 @@ pub(super) const NO_UPSTREAM_ARCH: &str =
 /// Triaged rows of the generic **NEOX**-RoPE group. Same rules as
 /// [`NORM_ROPE_TRIAGED`].
 pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
-    (
-        "k2-horizon",
-        TriageClass::NewCode,
-        "a GROUPED RMS norm (`src/models/k2-horizon.cpp:7-10,241`), a base-2 softplus \
-         attention gate (`:283-291`) and value experts that route each token's V \
-         projection (`:26-34,137-190`), none of which the decoder has",
-    ),
     (
         "qwen4exp",
         TriageClass::NewCode,

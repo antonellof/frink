@@ -410,7 +410,7 @@ impl Decoder {
                     )?),
                     rope: self.metal_layer_rope(l),
                     q_scale: self.metal_q_scale(),
-                    window: self.config.layer_sliding_window(l),
+                    window: self.config.layer_spec(l).sliding_window,
                 })
             };
             let mixer = match *kind {

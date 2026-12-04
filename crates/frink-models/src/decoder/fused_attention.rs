@@ -80,6 +80,9 @@ impl Decoder {
             || layer.attn.o_bias.is_some()
             || self.config.attn_value_scale.is_some()
             || layer.attn.post_attn_norm.is_some()
+            // A post-norm with no weight, or a head norm before `wo`
+            // (`crate::post_norm`), is a host-tail op too.
+            || self.config.block_norms.device_refusal().is_some()
             || (layer.attn.ssm.is_some() && !prefill_run)
         {
             return None;

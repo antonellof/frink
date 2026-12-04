@@ -181,7 +181,11 @@ impl Decoder {
                         residual_add(
                             &mut hidden_batch,
                             &projected,
-                            self.config.residual_add(l, Sublayer::Attention),
+                            self.config.residual_add(
+                                l,
+                                Sublayer::Attention,
+                                layer.residual_gates.as_ref(),
+                            ),
                         );
                         break 'attention;
                     }
@@ -208,7 +212,11 @@ impl Decoder {
                         residual_add(
                             &mut hidden_batch,
                             &out,
-                            self.config.residual_add(l, Sublayer::Attention),
+                            self.config.residual_add(
+                                l,
+                                Sublayer::Attention,
+                                layer.residual_gates.as_ref(),
+                            ),
                         );
                         break 'attention;
                     }
@@ -261,7 +269,9 @@ impl Decoder {
                     batch_size,
                     qkv_acts.as_ref(),
                 );
-                let mut v_batch = layer.attn.v_proj.apply_batch_with_acts(
+                let mut v_batch = crate::value_experts::project_v_rows(
+                    &layer.attn,
+                    &self.config.moe,
                     &normed_batch,
                     batch_size,
                     qkv_acts.as_ref(),
@@ -347,7 +357,8 @@ impl Decoder {
                 residual_add(
                     &mut hidden_batch,
                     &projected_batch,
-                    self.config.residual_add(l, Sublayer::Attention),
+                    self.config
+                        .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
                 );
             } // 'attention
 

@@ -38,6 +38,12 @@ config: ModelConfig {
     n_dense_leading_layers: 0,
     moe_interleave_step: None,
     moe_latent: None,
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
+    value_experts: None,
     rope_freqs: Some(
         RopeFreqs {
             full: [
@@ -185,7 +191,6 @@ dec.embedding: 48x24 F32 None
 dec.final_norm: Rms(len=24 sum=22.43640673160553 fnv=6b367c1c9af10816)
 dec.output_head: 48x24 F32 None
 dec.lora_adapters: 0
-dec.execution_plan: ExecutionPlan { family: Hybrid, rope: Neox, qk_norm: PerHead, ffn_activation: Swiglu, memory: MemoryPlan { kind: Hybrid, swa_layers: PerLayer([false, true, false, false, true]), sliding_window: Some(3) }, fused: FusedOpCaps { metal_flash_attn: false, metal_swiglu: false, metal_matvec: false, cuda_gqa: false }, embedding_scale: None, attention_scale: None, rope_theta_swa: Some(500.0), attn_logit_softcap: None, final_logit_softcap: None }
 dec.layers: 5
 dec.layer[0].attn.q_proj: 0x24 F32 None
 dec.layer[0].attn.k_proj: 0x24 F32 None

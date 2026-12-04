@@ -34,7 +34,6 @@ pub mod embedding_model;
 pub mod encoder;
 pub mod engine;
 pub mod engine_factory;
-pub mod execution_plan;
 pub mod expert_counts;
 pub mod gdn;
 pub mod gdn_fused;
@@ -115,6 +114,7 @@ pub mod penalty_window;
 pub mod plamo2_ssm;
 pub mod pooling;
 pub mod position_embd;
+pub mod post_norm;
 pub mod prefix_cache;
 pub mod proj_bias;
 pub mod qk_layer_norm;
@@ -151,6 +151,7 @@ pub mod tensor_role;
 pub(crate) mod test_source;
 pub mod tokenizer;
 pub mod unread_tensors;
+pub mod value_experts;
 pub mod vision;
 pub mod vl_engine;
 pub mod weight_scales;
@@ -178,7 +179,6 @@ pub use engine_factory::{
     load_inkling2_engine_from_path, load_mla_engine_from_path, select_engine_kind,
     EngineSelectError, SelectedEngineKind, ServedEngine,
 };
-pub use execution_plan::{ExecutionPlan, FusedOpCaps, MemoryPlan, PlanGeometry};
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use kv_budget::{
     engine_kv_dtype, host_kv_dtype, host_kv_types, host_kv_types_from_env, kv_types_from_env,

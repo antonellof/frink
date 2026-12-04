@@ -240,3 +240,27 @@ pub(super) fn load_dense_expert(
         down: load_weight_matrix(file, &down_name)?,
     })
 }
+
+/// `k2-horizon.cpp:74`: K's distinct per-head norm rows at `{head_dim,
+/// n_head_kv}`, checked as the loader checks Q's, since the row body
+/// splits the weight per KV head (`QkNormStyle::PerHeadDistinct`).
+pub(super) fn check_distinct_k_norm(
+    config: &ModelConfig,
+    l: usize,
+    k_norm: Option<&[f32]>,
+    n_kv_heads: usize,
+) -> Result<(), LoadError> {
+    match k_norm {
+        Some(w) if w.len() != n_kv_heads * config.head_dim => Err(LoadError::UnsupportedFeature(
+            config.name.to_string(),
+            format!(
+                "blk.{l}.attn_k_norm.weight length {} is not one row per KV head \
+                     (n_kv_heads={n_kv_heads} x head_dim={}; the graph creates it {{head_dim, \
+                     n_head_kv}})",
+                w.len(),
+                config.head_dim
+            ),
+        )),
+        _ => Ok(()),
+    }
+}

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/k2_horizon_groups3_tiny.gguf
+config: REFUSED: architecture 'k2-horizon' requires unimplemented feature: attention.group_norm_groups 3 does not divide n_embd 32; k2-horizon.cpp:5-8,121-134 asserts it does

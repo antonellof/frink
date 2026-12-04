@@ -36,6 +36,12 @@ config: ModelConfig {
     n_dense_leading_layers: 0,
     moe_interleave_step: None,
     moe_latent: None,
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
+    value_experts: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,
@@ -98,7 +104,6 @@ dec.embedding: 64x128 Quantized Some(Q8_0)
 dec.final_norm: Rms(len=128 sum=130.59074693918228 fnv=bfdbffc45dcce71e)
 dec.output_head: 64x128 Quantized Some(Q8_0)
 dec.lora_adapters: 0
-dec.execution_plan: ExecutionPlan { family: Qwen3Family, rope: Neox, qk_norm: PerHead, ffn_activation: Swiglu, memory: MemoryPlan { kind: KvGqa, swa_layers: All, sliding_window: None }, fused: FusedOpCaps { metal_flash_attn: false, metal_swiglu: false, metal_matvec: false, cuda_gqa: false }, embedding_scale: None, attention_scale: None, rope_theta_swa: None, attn_logit_softcap: None, final_logit_softcap: None }
 dec.layers: 2
 dec.layer[0].attn.q_proj: 512x128 Quantized Some(Q8_0)
 dec.layer[0].attn.k_proj: 256x128 Quantized Some(Q8_0)

@@ -59,6 +59,23 @@ pub(super) fn no_rope_and_neox(v: &mut Vec<ArchProfile>) {
         },
         PerHead,
     ));
+    // `muse-spark` was NEW CODE in `NORM_ROPE_TRIAGED` on a per-channel
+    // residual and a latent MoE normed on both sides, and is audited now
+    // (`crate::models::muse_spark`). NORM RoPE: `llama_model_rope_type`
+    // puts LLM_ARCH_MUSE_SPARK in the NORM group, which
+    // `tests/rope_layout.rs` pins. Per-head QK norm at `{head_dim}`
+    // (`muse-spark.cpp:47-48,113-114`), `iswa` KV (`:91`).
+    v.push(prof(
+        "muse-spark",
+        TextGeneration,
+        StandardGqa,
+        KvIswa,
+        RopeLayout::Norm,
+        ArchPath::GenericGqa {
+            rope: RopeLayout::Norm,
+        },
+        PerHead,
+    ));
     // `granite_swa` was NEW CODE in `NORM_ROPE_TRIAGED` for one PR
     // on its two per-layer tables and is audited now
     // (`tests/granite_swa_graphs.rs`). NORM RoPE:
@@ -131,6 +148,20 @@ pub(super) fn no_rope_and_neox(v: &mut Vec<ArchProfile>) {
         Neox,
         ArchPath::GenericGqa { rope: Neox },
         PerHead,
+    ));
+    // `k2-horizon` was NEW CODE in `NEOX_ROPE_TRIAGED` on a grouped
+    // RMS norm, a base-2 softplus gate and value experts, and is audited
+    // now (`crate::models::k2_horizon`). Distinct per-head QK norms at
+    // `{head_dim, n_head}` (`k2-horizon.cpp:73-74,255-260`), plain KV,
+    // NEOX (`llama-model.cpp`'s K2_HORIZON row).
+    v.push(prof(
+        "k2-horizon",
+        TextGeneration,
+        StandardGqa,
+        KvGqa,
+        Neox,
+        ArchPath::GenericGqa { rope: Neox },
+        PerHeadDistinct,
     ));
     // `flint` was NEW CODE in `NEOX_ROPE_TRIAGED` on five rows and is
     // audited now (`crate::models::flint`). Per-head QK norm at

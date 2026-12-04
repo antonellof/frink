@@ -151,11 +151,18 @@ pub(crate) struct QkvProjections {
 ///
 /// Mirrors llama.cpp's `create_tensor_qkv`, including the part that was
 /// missing: the bias comes from the same spelling as the weight.
+///
+/// `v_routed`: this layer's V comes from its value experts
+/// (`crate::value_experts`, `k2-horizon.cpp:76-81`), which create no
+/// `attn_v` for it; `v` is then an empty `{0, n_embd}` matrix that no
+/// host body reads, and a fused spelling (which would carry a V) is
+/// refused.
 pub(crate) fn load_fused_or_split_qkv(
     file: &impl TensorSource,
     layer: usize,
     config: &ModelConfig,
     rule: QkvTensors,
+    v_routed: bool,
 ) -> Result<QkvProjections, LoadError> {
     let split_biases = || -> Result<[Option<Vec<f32>>; 3], LoadError> {
         if rule != QkvTensors::Helper {
@@ -212,10 +219,18 @@ pub(crate) fn load_fused_or_split_qkv(
         // (`TENSOR_NOT_REQUIRED`, llama-model.cpp:3925-3927), and unread
         // where the graph creates none ([`QkvTensors`]).
         let [q_bias, k_bias, v_bias] = split_biases()?;
+        let v = if v_routed {
+            WeightMatrix::F32(frink_core::tensor::Tensor::new(
+                Vec::new(),
+                vec![0, config.hidden_dim],
+            ))
+        } else {
+            load_weight_matrix(file, &v_name)?
+        };
         return Ok(QkvProjections {
             q: load_weight_matrix(file, &q_name)?,
             k: load_weight_matrix(file, &k_name)?,
-            v: load_weight_matrix(file, &v_name)?,
+            v,
             q_bias,
             k_bias,
             v_bias,
@@ -223,6 +238,12 @@ pub(crate) fn load_fused_or_split_qkv(
     }
     if !has_fused {
         return Err(LoadError::Gguf(GgufError::TensorNotFound(fused_name)));
+    }
+    if v_routed {
+        return Err(refuse_layout(
+            "a fused attn_qkv.weight",
+            "attn_{q,k}.weight beside its value experts",
+        ));
     }
 
     let rows = FusedQkvRows::of(config, layer);
@@ -482,7 +503,7 @@ mod tests {
         // The WEIGHT is the right shape, so the refusal below can only
         // come from the bias.
         let file = fused_qkv_gguf(rows.total(), 8, Some(rows.total() - 1));
-        let Err(err) = load_fused_or_split_qkv(&file, 0, &cfg, QkvTensors::Helper) else {
+        let Err(err) = load_fused_or_split_qkv(&file, 0, &cfg, QkvTensors::Helper, false) else {
             panic!("a fused bias one element short must refuse");
         };
         let msg = err.to_string();
@@ -501,7 +522,7 @@ mod tests {
         let cfg = config_4x2_head8();
         let rows = FusedQkvRows::of(&cfg, 0);
         let file = fused_qkv_gguf(rows.total(), 8, Some(rows.total()));
-        let Ok(p) = load_fused_or_split_qkv(&file, 0, &cfg, QkvTensors::Helper) else {
+        let Ok(p) = load_fused_or_split_qkv(&file, 0, &cfg, QkvTensors::Helper, false) else {
             panic!("a fused bias of the declared length must load");
         };
         assert_eq!(p.q_bias.expect("q").len(), 32);
@@ -521,7 +542,7 @@ mod tests {
         let rows = FusedQkvRows::of(&cfg, 0);
         let file = fused_qkv_gguf(rows.total(), 8, None);
         assert!(file.find_tensor("blk.0.attn_qkv.bias").is_none());
-        let Ok(p) = load_fused_or_split_qkv(&file, 0, &cfg, QkvTensors::Helper) else {
+        let Ok(p) = load_fused_or_split_qkv(&file, 0, &cfg, QkvTensors::Helper, false) else {
             panic!("a fused weight with no bias must still load");
         };
         assert!(p.q_bias.is_none());

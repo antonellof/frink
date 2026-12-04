@@ -38,6 +38,12 @@ config: ModelConfig {
     n_dense_leading_layers: 1,
     moe_interleave_step: None,
     moe_latent: None,
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
+    value_experts: None,
     rope_freqs: Some(
         RopeFreqs {
             full: [

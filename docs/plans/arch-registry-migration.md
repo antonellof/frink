@@ -29,8 +29,12 @@ tensors, refusals, engine choice). A few decisions are code, not rows
   reusing today's row types; `ArchFacts::DEFAULT` means "absent from
   every table"; `HparamRules` holds function pointers for the
   code-shaped decisions.
-- `ModelPlan { config: ModelConfig, layers, decoder: DecoderFacts }`.
-  `ModelConfig` is unchanged. `DecoderFacts` absorbs `ExecutionPlan`.
+- `ModelPlan { config: ModelConfig, layers, decoder: DecoderFacts }`,
+  with `DecoderFacts` absorbing `ExecutionPlan`. Not built: step 15
+  found `ExecutionPlan` had no reader and every field it held already on
+  `ModelConfig` or the catalog's `ArchProfile`, so it was deleted rather
+  than folded into a type nothing would read. `ModelConfig` is unchanged
+  and the per-layer half is `LayerSpec` (step 13).
 - `LayerPlan` is a pure function, `ModelConfig::layer_plan(l)`, built
   from today's per-layer accessors. Not a cache: 86 tests mutate
   `d.config.*` after load. Landed in step 13 as `crate::layer_spec::
@@ -65,7 +69,7 @@ eligibility test so a new field forces a Metal decision.
 | 12 | Triage prose shrinks to one line per row; arguments move into `tests/unaudited_triage.rs`, evidence prose into each `models/<arch>.rs` header | `unaudited_triage.rs` |
 | 13 | `layer_plan` on the host paths | decoder tests |
 | 14 | Metal eligibility derived from the plan | ignored Metal tests on hardware |
-| 15 | Fold `ExecutionPlan` into `ModelPlan` | `documented_capabilities.rs:160` |
+| 15 | Delete `ExecutionPlan` (no reader; its fields are on `ModelConfig` / `ArchProfile`) | `documented_capabilities.rs` (`the_execution_plan_stays_deleted`), the `model_config` snapshots |
 
 ## Progress
 
@@ -97,16 +101,16 @@ eligibility test so a new field forces a Metal decision.
 | 11 | #797 | `crate::arch`: the catalog, `ArchProfile` and its types, the resolvers and the triage, split across `arch.rs`, `arch/catalog.rs`, `arch/catalog_neox.rs`, `arch/catalog_dedicated.rs`, `arch/triage.rs` and `arch/tests.rs`; `capability` re-exports them |
 | 12 | #798 | the evidence notes into each `models/<arch>.rs` header; each standing triage verdict one line naming what is missing and where, its full argument and the closed verdicts' history in `tests/unaudited_triage/arguments.rs` |
 | 13 | #800 | `crate::layer_spec`: `LayerSpec` (dense FFN, window, chunked, RoPE) from `ModelConfig::layer_spec(l)`; the host bodies (`decoder::{rope, qk_norm, attn_block, batch, construct}`) read it, and `layer_window_for_query` / `batch_window` answer through it |
+| 14 | #803 | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
+| 15 | #806 | `ExecutionPlan`, `FusedOpCaps`, `MemoryPlan`, `PlanGeometry`, `Decoder::execution_plan` / `plan_cache` and `probe_metal_caps` deleted: built at every load and read by nothing, every field already on `ModelConfig` or `ArchProfile`; the 209 `model_config` snapshots lose their `dec.execution_plan` line |
+| CUDA, Vulkan | #807 | the Vulkan stack (`vulkan_stack_layer`: window, chunked, RoPE) and the CUDA prefill stack (its RoPE and window) read `LayerSpec`; the scan in `layer_spec.rs` covers `vulkan_stack.rs`, `cuda_prefill.rs` and `fused_view.rs` and matches the accessors on any receiver. No second field guard: their model-wide fence is Metal's, which `every_config_field_has_a_metal_decision` already pins |
 
-**Next: step 14**, Metal eligibility derived from the plan (the Metal
-stacks still read the per-layer accessors), then step 15. Step 14 runs on the development M5 Max (`cargo test -p frink-metal
---features metal -- --ignored`, correctness only) and on CI's real-GPU
-Metal job. The evidence notes the hand-written
-`AUDITED_GENERIC_GQA` carried are a comment block beside the derived
-const in `capability.rs` until step 12 moves each into its
-`models/<arch>.rs` header. `gemma3n`, `gemma-embedding` and `dflash`
-stay in the legacy tables until audited (risk 3). Each step's divergences from
-the pin were filed and fixed (#439, #470, #620, #650).
+**Done: steps 0 to 15, and the CUDA and Vulkan stacks onto
+`LayerSpec`.** What is left of #403 is outside the numbered steps:
+`ModelDef.profile` needs the catalog to become `const`. `gemma3n`,
+`gemma-embedding` and `dflash` stay in the legacy tables until audited
+(risk 3). Each step's divergences from the pin were filed and fixed
+(#439, #470, #620, #650).
 
 What the landed steps taught, and every later step follows:
 
@@ -144,7 +148,14 @@ What the landed steps taught, and every later step follows:
 2. Named refusals must still precede the unaudited refusal.
 3. Refused rows with table entries written ahead stay in the legacy
    tables until audited.
-4. Metal eligibility parity tests need hardware (step 14).
+4. Metal eligibility parity tests need hardware (step 14): run on the
+   development M5 Max (`cargo test -p frink-metal --features metal --
+   --ignored`, `cargo test -p frink-models --features metal`) and on
+   CI's real-GPU Metal job. The CUDA side of the `LayerSpec` move is
+   compile-checked by CI (`--features cuda`, the ROCm census) and still
+   needs a GPU run (`cargo test -p frink-cuda --features cuda --
+   --ignored` and the CUDA model tests); the Vulkan side runs in CI's
+   lavapipe job.
 5. The SWA window is shared with KV eviction (#61): steps 13 and 14 must
    not change which positions a windowed layer keeps.
 6. The audited count is pinned in several docs; step 10 must keep it.

@@ -21,22 +21,6 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
          `rope_finetuned::unrotated` plus the per-layer array `granite_swa` needs",
     ),
     (
-        "muse-spark",
-        "a NORM-PRESERVING residual and a latent MoE. `src/models/muse-spark.cpp:53-59` \
-         create per-channel `attn_resid_alpha` / `attn_resid_beta` (and the FFN pair) \
-         that scale the stream and the branch separately at every residual add, which \
-         no decoder body here has; `:66-74` run the routed experts in a \
-         `moe_latent_size` width between `ffn_latent_down` / `ffn_latent_up` \
-         (`crate::moe_latent` serves that much for `maion-coder`), with a weighted RMS \
-         norm on the latent input (`ffn_pre_exp_norm`) and the NEW `post_exp_norm` \
-         argument of `build_moe_ffn` (`llama-graph.cpp:2556-2560`, one caller of 169) \
-         on each expert's output before its router weight. The rest is served: a \
-         weightless embedding RMS (`:87`), the per-element sigmoid attention gate, RoPE \
-         on the sliding layers only, `logit_scale` with a final softcap, and the \
-         post-norm epsilon, which is now a KEY (`post_norm_epsilon`, `:5`) rather than \
-         `muse-glimmer`'s literal",
-    ),
-    (
         "ergo",
         "a SCALED residual, ungated ReLU-squared experts and a per-expert post norm. \
          `src/models/ergo.cpp:133,180` multiply the residual by learned per-channel \
@@ -58,16 +42,6 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
          self-attention); `:255-261` cap the logits as `scale * sigmoid((x + shift) / \
          temp)`. Every norm is weightless RMS (`:108,159,174-175,229,248`) and the \
          residual carries scalar learned scales (`:62-63,224,240`)",
-    ),
-    (
-        "k2-horizon",
-        "a GROUPED RMS norm on every layer and value experts (K2 Horizon dense and \
-         MoVA). `src/models/k2-horizon.cpp:7-10,241` norm the layer input in \
-         `attention.layernorm_groups` groups, which `crate::norm` has no variant for; \
-         `:283-291` gate the attention output by a BASE-2 softplus (`softplus(x ln 2) / \
-         ln 2`), a third `GateAct`; and `:26-34,137-190` route each token's V \
-         projection to `value_expert_used_count` of `value_expert_count` experts \
-         (MoVA), an attention block frink does not have.",
     ),
     (
         "qwen4exp",
@@ -345,6 +319,17 @@ fn each_short_verdict_cites_the_source_its_argument_reads() {
 // `maion-coder` was NEW CODE here on a latent MoE and closed on
 // 2026-12-04 (`crate::models::maion_coder`, `crate::moe_latent`,
 // tests/maion_coder_graphs.rs).
+//
+// `muse-spark` (NORM group, read on 2026-10-28) was NEW CODE on a
+// per-channel residual and a latent MoE normed on both sides, and
+// closed on 2026-12-04 (`crate::models::muse_spark`,
+// `crate::residual_form`, `crate::post_norm`, `crate::moe_latent`,
+// tests/muse_spark_graphs.rs).
+//
+// `k2-horizon` was NEW CODE here on a grouped RMS norm, a base-2
+// softplus attention gate and value experts (MoVA), and closed on
+// 2026-12-04 (`crate::models::k2_horizon`, `crate::norm`,
+// `crate::attn_gate`, `crate::value_experts`, tests/k2_horizon_graphs.rs).
 // --- Landed upstream AFTER the 2026-08-04 pin (see the NORM group).
 // `maple` was HERE for one PR, ONE MATCH ARM on the per-layer RoPE
 // gate, and is audited now: `src/models/maple.cpp:88` rotates only

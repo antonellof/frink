@@ -12,6 +12,7 @@
 //! | `laguna` | `attn_norm(x)` | **softplus** | per head OR per element, by tensor shape | required | `laguna.cpp:110-124,211,246-257` |
 //! | `step35` | `attn_norm(x)` | sigmoid | per head (`n_head`) | **optional** | `step35.cpp:96,268-284` |
 //! | `beam` | `attn_norm(x)` | sigmoid | per element, plus a REQUIRED per-head bias on the logits ([`GateBias`]) | required | `beam.cpp:82-83,174-182` |
+//! | `k2-horizon` | `attn_norm(x)` | **base-2 softplus** (`log2(1 + 2^x)`) | per element | **optional** | `k2-horizon.cpp:85,244,270-290` |
 //!
 //! What is IDENTICAL: the gate is projected from the same normed input
 //! the Q/K/V projections read (`attn_inp` at `afmoe.cpp:148`,
@@ -64,9 +65,8 @@ use frink_gguf::TensorSource;
 
 use crate::loader::{load_weight_matrix, LoadError};
 
-/// The non-linearity the gate logits go through. Two, because the
-/// three graphs use two; a third architecture adds a variant here and
-/// its `crate::models` row ([`AttnGateSpec`]), nowhere else.
+/// The non-linearity the gate logits go through. A new one is a variant
+/// here and its `crate::models` row ([`AttnGateSpec`]), nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateAct {
     /// `1 / (1 + exp(-x))`, ggml `op_sigmoid` (`unary-ops.cpp:31-33`).
@@ -74,6 +74,11 @@ pub enum GateAct {
     /// `x > 20 ? x : ln(1 + exp(x))`, ggml `op_softplus`
     /// (`unary-ops.cpp:80-82`), including the branch at 20.
     Softplus,
+    /// Softplus with `beta = ln 2`, `log2(1 + 2^x)`: `k2-horizon`
+    /// (`k2-horizon.cpp:276-281`) scales the logits by `ln 2`, takes
+    /// `op_softplus`, and scales back by `1 / ln 2`. Not [`Self::Softplus`]
+    /// on the same logits: at zero it is 1 where softplus is `ln 2`.
+    Softplus2,
 }
 
 impl GateAct {
@@ -88,9 +93,24 @@ impl GateAct {
                     (1.0 + x.exp()).ln()
                 }
             }
+            GateAct::Softplus2 => {
+                // Three ggml ops, each rounded to f32 as ggml rounds it:
+                // `ggml_scale` by the f32 `ln2`, `op_softplus` (its
+                // `log1pf` and the branch at 20), `ggml_scale` by the
+                // f32 `1 / ln(2)`.
+                let y = x * LN_2;
+                let s = if y > 20.0 { y } else { y.exp().ln_1p() };
+                s * INV_LN_2
+            }
         }
     }
 }
+
+/// `k2-horizon.cpp:277`'s `ln2`, an f32 literal: the f32 nearest `ln 2`.
+const LN_2: f32 = std::f32::consts::LN_2;
+/// `k2-horizon.cpp:281`'s `1 / ln(2)`, an f32 literal: the f32 nearest
+/// `log2 e`.
+const INV_LN_2: f32 = std::f32::consts::LOG2_E;
 
 /// How many gate values one token gets, and therefore how they
 /// broadcast over the attention output.
@@ -176,6 +196,18 @@ pub const MUSE_GLIMMER: AttnGateSpec = AttnGateSpec {
     lines: "src/models/muse-glimmer.cpp:46,100-135",
 };
 
+/// `muse-spark`'s gate, stated by its `crate::models` file: `muse-glimmer`'s
+/// row, created at `:51` and projected from the attention input at
+/// `:109`, its sigmoid multiplied in at `:135-138`. The weightless head
+/// norm `:129-132` puts before it is `crate::post_norm`'s.
+pub const MUSE_SPARK: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Sigmoid,
+    widths: &[GateWidth::PerElement],
+    presence: GatePresence::Required,
+    bias: GateBias::Absent,
+    lines: "src/models/muse-spark.cpp:51,109,135-138",
+};
+
 /// `step35`'s gate, stated by its `crate::models` file (#403 step 9c).
 pub const STEP35: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
@@ -183,6 +215,19 @@ pub const STEP35: AttnGateSpec = AttnGateSpec {
     presence: GatePresence::Optional,
     bias: GateBias::Absent,
     lines: "src/models/step35.cpp:96,268-284",
+};
+
+/// `k2-horizon`'s gate, stated by `crate::models::k2_horizon`: created
+/// `TENSOR_NOT_REQUIRED` at `{n_embd, n_embd_head_v * n_head}` (`:85`),
+/// projected from the attention input (`:244,278`), and when present
+/// multiplied into the attention output through a base-2 softplus
+/// before `wo` (`:270-290`). Absent, `wo` runs inside `build_attn`.
+pub const K2_HORIZON: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Softplus2,
+    widths: &[GateWidth::PerElement],
+    presence: GatePresence::Optional,
+    bias: GateBias::Absent,
+    lines: "src/models/k2-horizon.cpp:85,270-290",
 };
 
 /// `lfm3`'s gate, stated by its `crate::models` file (#403 step 9c).
@@ -488,6 +533,14 @@ mod tests {
         assert!((GateAct::Softplus.apply(-30.0)).abs() < 1e-7);
         assert_eq!(GateAct::Softplus.apply(25.0), 25.0);
         assert_eq!(GateAct::Softplus.apply(100.0), 100.0);
+        // `log2(1 + 2^x)`: 1 at zero, `x` far out, and the branch at
+        // 20 taken on the SCALED logit (`x ln 2 > 20`, `x > 28.85`).
+        assert!((GateAct::Softplus2.apply(0.0) - 1.0).abs() < 1e-6);
+        assert!((GateAct::Softplus2.apply(1.0) - 3f32.log2()).abs() < 1e-6);
+        assert!((GateAct::Softplus2.apply(-3.0) - (1.125f32).log2()).abs() < 1e-6);
+        assert!((GateAct::Softplus2.apply(-40.0)).abs() < 1e-9);
+        assert_eq!(GateAct::Softplus2.apply(40.0), 40.0 * LN_2 * INV_LN_2);
+        assert!((GateAct::Softplus2.apply(2.0) - GateAct::Softplus.apply(2.0)).abs() > 0.1);
     }
 
     /// A per-head gate scales every channel of a head by the same
@@ -591,9 +644,11 @@ mod tests {
                 "afmoe",
                 "beam",
                 "hrm_text",
+                "k2-horizon",
                 "laguna",
                 "lfm3",
                 "muse-glimmer",
+                "muse-spark",
                 "spark2_5",
                 "step35"
             ]
@@ -608,6 +663,10 @@ mod tests {
         }
         assert!(attn_gate_spec("llama").is_none());
         assert_eq!(attn_gate_spec("laguna").unwrap().act, GateAct::Softplus);
+        assert_eq!(
+            attn_gate_spec("k2-horizon").unwrap().act,
+            GateAct::Softplus2
+        );
         assert_eq!(
             attn_gate_spec("step35").unwrap().presence,
             GatePresence::Optional

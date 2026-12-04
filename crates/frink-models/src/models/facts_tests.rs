@@ -190,6 +190,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 .is_some(),
                 // No legacy table: only a definition states it.
                 latent: def.and_then(|f| f.moe.latent),
+                latent_norms: def.and_then(|f| f.moe.latent_norms),
+                value_experts: def.and_then(|f| f.moe.value_experts),
                 // No legacy table: only a definition states it.
                 reads_expert_weights_norm: def.is_some_and(|f| f.moe.reads_expert_weights_norm),
                 reads_expert_weights_scale: def.is_some_and(|f| f.moe.reads_expert_weights_scale),
@@ -245,6 +247,12 @@ fn the_facts_agree_with_every_public_lookup() {
                 // epsilon that is ignored.
                 post_norm_eps_literal: (crate::norm::post_norm_eps(name, 0.5) != 0.5)
                     .then(|| crate::norm::post_norm_eps(name, 0.5)),
+                // No legacy table: only a definition states them.
+                post_norm_eps_key: def.and_then(|f| f.norm.post_norm_eps_key),
+                block_norms: def.map_or(crate::post_norm::BlockNorms::SANDWICH, |f| {
+                    f.norm.block_norms
+                }),
+                rms_groups_key: def.and_then(|f| f.norm.rms_groups_key),
             },
             scaling: ScalingFacts {
                 multipliers: crate::scalar_multipliers::multiplier_support(name),

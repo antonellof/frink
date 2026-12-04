@@ -123,6 +123,14 @@ pub struct AttnWeights {
     /// projection stays one matrix; the three host bodies split its
     /// output. The fused Metal launches refuse the layer.
     pub q_gate_interleaved: bool,
+    /// The value experts that project this layer's V in place of
+    /// `v_proj` (`crate::value_experts`, `k2-horizon.cpp:76-81,248`):
+    /// `Some` on a routed layer of a model whose
+    /// `ModelConfig::value_experts` says so, whose `v_proj` is then an
+    /// empty `{0, n_embd}` matrix. Every host body takes V through
+    /// `crate::value_experts::project_v_rows`; the fused views refuse
+    /// the layer.
+    pub value_experts: Option<crate::value_experts::ValueExperts>,
 }
 
 /// How a layer's routed experts are held. `Resident` is the original
@@ -487,6 +495,12 @@ pub struct LayerWeights {
     /// layer's output (`talkie.cpp:123-126`, `crate::skip_stream`).
     /// `Some` only on a `ModelConfig::skip_stream` model.
     pub out_scale: Option<f32>,
+    /// The per-channel vectors of the two residual adds
+    /// (`crate::residual_form::ResidualForm::PerChannel`,
+    /// `muse-spark.cpp:54-60`). `Some` exactly on a model of that form,
+    /// and handed to every residual add through
+    /// `ModelConfig::residual_add`.
+    pub residual_gates: Option<crate::residual_form::ResidualGates>,
 }
 
 /// The per-layer weights the gpt-oss graph carries and the generic GQA

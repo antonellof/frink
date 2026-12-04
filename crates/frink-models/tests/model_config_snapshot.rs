@@ -163,6 +163,9 @@ fn norm(n: &NormOp) -> String {
             vec_digest(weight),
             vec_digest(bias)
         ),
+        NormOp::RmsGrouped { weight, groups } => {
+            format!("RmsGrouped(weight {}, groups {groups})", vec_digest(weight))
+        }
         NormOp::None => "None".into(),
     }
 }
@@ -216,6 +219,7 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         shortconv,
         ssm,
         q_gate_interleaved,
+        value_experts,
     } = a;
     let _ = writeln!(out, "{p}.q_proj: {}", wm(q_proj));
     let _ = writeln!(out, "{p}.k_proj: {}", wm(k_proj));
@@ -255,6 +259,17 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
     };
     let _ = writeln!(out, "{p}.ssm: {ssm}");
     let _ = writeln!(out, "{p}.q_gate_interleaved: {q_gate_interleaved:?}");
+    let ve = match value_experts {
+        Some(v) => format!(
+            "Some(used={} router {} bias {} experts [{}])",
+            v.used,
+            wm(&v.router),
+            opt_vec(&v.router_bias),
+            v.experts.iter().map(wm).collect::<Vec<_>>().join(", ")
+        ),
+        None => "None".into(),
+    };
+    let _ = writeln!(out, "{p}.value_experts: {ve}");
 }
 
 fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
@@ -322,7 +337,20 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
     let _ = writeln!(out, "{p}.dense_bias: {db}");
     let _ = writeln!(out, "{p}.exps_norm: {}", opt_vec(exps_norm));
     let latent = match latent {
-        Some(l) => format!("Some(down {} up {})", wm(&l.down), wm(&l.up)),
+        // The expert norms only where a layer has them, so the other
+        // snapshots keep their lines.
+        Some(l) => match &l.norms {
+            None => format!("Some(down {} up {})", wm(&l.down), wm(&l.up)),
+            Some(n) => format!(
+                "Some(down {} up {} pre_exp_norm {} @{} post_exp_norm {} @{})",
+                wm(&l.down),
+                wm(&l.up),
+                vec_digest(&n.operand),
+                n.operand_eps,
+                vec_digest(&n.expert_out),
+                n.expert_out_eps
+            ),
+        },
         None => "None".into(),
     };
     let _ = writeln!(out, "{p}.latent: {latent}");
@@ -363,11 +391,6 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
     );
     let _ = writeln!(out, "dec.qk_norm_after_rope: {:?}", d.qk_norm_after_rope);
     let _ = writeln!(out, "dec.lora_adapters: {}", d.lora_adapters.len());
-    // The fused-op caps are a probe of the backend this build has, not
-    // a fact of the file: masked so a `metal` build digests the same.
-    let mut plan = d.execution_plan.clone();
-    plan.fused = Default::default();
-    let _ = writeln!(out, "dec.execution_plan: {plan:?}");
     match &d.gpt_oss {
         Some(g) => {
             for (l, layer) in g.layers.iter().enumerate() {
@@ -396,10 +419,23 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
             attn,
             moe,
             out_scale,
+            residual_gates,
         } = layer;
         attn_digest(&format!("dec.layer[{l}].attn"), attn, out);
         moe_digest(&format!("dec.layer[{l}].moe"), moe, out);
         let _ = writeln!(out, "dec.layer[{l}].out_scale: {out_scale:?}");
+        // Printed only where a model has them, so the other snapshots
+        // keep their lines.
+        if let Some(g) = residual_gates {
+            let _ = writeln!(
+                out,
+                "dec.layer[{l}].residual_gates: attn {} {} ffn {} {}",
+                vec_digest(&g.attn_alpha),
+                vec_digest(&g.attn_beta),
+                vec_digest(&g.ffn_alpha),
+                vec_digest(&g.ffn_beta)
+            );
+        }
     }
 }
 

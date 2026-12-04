@@ -117,7 +117,22 @@ impl Decoder {
     /// its end for the attention layer that follows
     /// (`GdnRun::attn_head`), and then this is not called at all --
     /// but when it is, it must be the same arithmetic.
-    fn project_qkv(layer: &LayerWeights, normed: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    ///
+    /// A layer whose V comes from its value experts projects Q and K
+    /// here and V through `crate::value_experts::project_v_rows`, the
+    /// one place every host body takes V from.
+    fn project_qkv(
+        layer: &LayerWeights,
+        moe: &frink_moe::MoeLayerConfig,
+        normed: &[f32],
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        if layer.attn.value_experts.is_some() {
+            return (
+                layer.attn.q_proj.apply(normed),
+                layer.attn.k_proj.apply(normed),
+                crate::value_experts::project_v_rows(&layer.attn, moe, normed, 1, None),
+            );
+        }
         #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
         {
             if let Some(mut outs) = frink_core::WeightMatrix::apply_gpu_multi(
@@ -225,7 +240,7 @@ impl Decoder {
             // wrote the residual this layer norms
             // (`GdnRun::attn_head`): one wait covered both.
             Some(qkv) => qkv,
-            None => Self::project_qkv(layer, normed),
+            None => Self::project_qkv(layer, &self.config.moe, normed),
         };
         // qwen35.cpp:191-199: the gate rides in `wq`; split it off
         // before anything reads a Q width.
@@ -346,6 +361,16 @@ impl Decoder {
         rows: usize,
         q_gate: Option<&[f32]>,
     ) -> Vec<f32> {
+        // muse-spark.cpp:129-133: each head normed, no weight, BEFORE
+        // the gate (`crate::post_norm`). No graph has it beside the
+        // interleaved Q gate.
+        if self.config.block_norms.attn_out_heads {
+            crate::post_norm::norm_heads(
+                attn_out,
+                self.config.v_head_dim(),
+                self.config.rms_norm_eps,
+            );
+        }
         if let Some(gate) = q_gate {
             crate::attn_gate::apply_interleaved_gate(attn_out, gate);
         }
@@ -406,14 +431,13 @@ impl Decoder {
                 *x *= scale;
             }
         }
-        if let Some(post) = &layer.attn.post_attn_norm {
-            let hidden = post.len();
-            projected = projected
-                .chunks(hidden)
-                .flat_map(|row| rms_norm(row, post, self.config.post_norm_eps()))
-                .collect();
-        }
-        projected
+        // The post-attention norm in the row's form (`crate::post_norm`).
+        self.config.block_norms.post_attn.apply(
+            layer.attn.post_attn_norm.as_deref(),
+            projected,
+            self.config.hidden_dim,
+            self.config.post_norm_eps(),
+        )
     }
 
     /// Appends one row's K/V to whichever backing `kv` names, then

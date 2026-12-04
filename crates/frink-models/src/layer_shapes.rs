@@ -900,6 +900,7 @@ pub(crate) fn load_non_gqa_attention(
         shortconv,
         ssm,
         q_gate_interleaved: false,
+        value_experts: None,
     })
 }
 
@@ -950,7 +951,16 @@ pub(crate) fn check_gqa_projection_widths(
         // V and the output projection at the V width: `mimo2.cpp:52`
         // creates `wo` as `{n_embd_head_v * n_head, n_embd}`
         // (`crate::kv_head_dims`); one width everywhere else.
-        ("attn_v", attn.v_proj.rows(), n_kv_heads * v_head_dim),
+        // A layer whose V comes from its value experts has an empty
+        // `v_proj`; the experts were checked at the V width as they loaded
+        // (`crate::value_experts`).
+        (
+            "attn_v",
+            attn.value_experts
+                .as_ref()
+                .map_or(attn.v_proj.rows(), |bank| bank.width()),
+            n_kv_heads * v_head_dim,
+        ),
         ("attn_output (rows)", attn.o_proj.rows(), hidden_dim),
         (
             "attn_output (cols)",
@@ -1402,6 +1412,7 @@ mod tests {
             shortconv: None,
             ssm: None,
             q_gate_interleaved: false,
+            value_experts: None,
         };
         assert!(
             check_gqa_projection_widths(0, shape, head_dim, head_dim, hidden, &build(24, 12))

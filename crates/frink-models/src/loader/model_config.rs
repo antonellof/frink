@@ -277,6 +277,18 @@ impl ModelConfig {
             facts.tensors.norm_sites.function,
             declared_rms_eps,
         );
+        // `k2-horizon.cpp:5-8,121-134`: every site normed in
+        // `attention.group_norm_groups` slices, where the row reads it.
+        let norm_function = match facts.norm.rms_groups_key {
+            Some(line) => crate::norm::grouped_rms_function(
+                norm_function,
+                metadata_u64_any(file, &[key("attention.group_norm_groups")]),
+                hidden_dim,
+                line,
+            )
+            .map_err(|reason| LoadError::UnsupportedFeature(arch.clone(), reason))?,
+            None => norm_function,
+        };
         let rms_norm_eps = declared_rms_eps
             .or_else(|| metadata_f32_any(file, &[key("attention.layer_norm_epsilon")]))
             .unwrap_or_else(|| {
@@ -338,6 +350,19 @@ impl ModelConfig {
             .latent
             .and_then(|_| metadata_u64_any(file, &[key("moe_latent_size")]))
             .map(|v| v as usize);
+        // The value experts (`crate::value_experts`), read and asserted
+        // where the row says the graph reads them, and kept only on a
+        // model with routed layers: `k2-horizon.cpp:66` builds a bank on
+        // those alone.
+        let value_experts = match facts.moe.value_experts {
+            Some(_) => crate::value_experts::ValueExpertCounts::from_keys(
+                metadata_u64_any(file, &[key("attention.value_expert_count")]),
+                metadata_u64_any(file, &[key("attention.value_expert_used_count")]),
+            )
+            .map_err(|reason| LoadError::UnsupportedFeature(arch.clone(), reason))?
+            .filter(|_| is_moe),
+            None => None,
+        };
         let first_moe_layer = (n_dense_leading_layers..n_layers)
             .find(|&il| !moe_interleave_step.is_some_and(|step| !(il + 1).is_multiple_of(step)))
             .unwrap_or(n_layers.saturating_sub(1));
@@ -1352,11 +1377,17 @@ impl ModelConfig {
             rope_theta,
             rms_norm_eps,
             // `NormFacts::post_norm_eps_literal`: the architecture's, which
-            // is the model's for all but one graph of 155.
-            post_norm_eps: crate::norm::post_norm_eps_for(
-                facts.norm.post_norm_eps_literal,
-                rms_norm_eps,
-            ),
+            // is the model's for all but two graphs; `muse-spark` reads
+            // its own key (`NormFacts::post_norm_eps_key`), REQUIRED, so
+            // `HparamRules::refusal` has already refused a file without it.
+            post_norm_eps: match facts.norm.post_norm_eps_key {
+                Some(_) => {
+                    metadata_f32_any(file, &[key("post_norm_epsilon")]).unwrap_or(rms_norm_eps)
+                }
+                None => {
+                    crate::norm::post_norm_eps_for(facts.norm.post_norm_eps_literal, rms_norm_eps)
+                }
+            },
             // No GGUF file encodes a hybrid KDA/Gated-MLA attention
             // topology today; every real checkpoint loaded this way
             // runs the standard Gqa path.
@@ -1418,6 +1449,8 @@ impl ModelConfig {
             n_dense_leading_layers,
             moe_interleave_step,
             moe_latent,
+            block_norms: facts.norm.block_norms,
+            value_experts,
             norm_function,
             rope_freqs,
             rope_layout,

@@ -109,6 +109,16 @@ pub struct MoeFacts {
     /// experts in `moe_latent_size` between `ffn_latent_down` and
     /// `ffn_latent_up` (`maion-coder`). `None` refuses the key by name.
     pub latent: Option<&'static str>,
+    /// `moe_latent`: the lines where a latent layer norms the experts'
+    /// operand (`ffn_pre_exp_norm`) and each expert's output before its
+    /// router weight (`ffn_post_exp_norm`), both REQUIRED (`muse-spark`).
+    /// `None`: a latent layer has neither.
+    pub latent_norms: Option<&'static str>,
+    /// `value_experts`: the lines where the graph reads
+    /// `attention.value_expert_count` / `value_expert_used_count` and
+    /// routes each routed layer's V through that bank (`k2-horizon`).
+    /// `None`: the keys are dead, as upstream.
+    pub value_experts: Option<&'static str>,
 }
 
 /// Sliding-window rows (`capability`, `swa_geometry`).
@@ -177,6 +187,17 @@ pub struct NormFacts {
     /// `norm::post_norm_eps`: a LITERAL epsilon at the post-norm sites
     /// (`muse-glimmer.cpp:63`), else the model's.
     pub post_norm_eps_literal: Option<f32>,
+    /// The line where the graph reads the post-norm epsilon from
+    /// `{arch}.post_norm_epsilon`, REQUIRED (`muse-spark.cpp:5`). Never
+    /// beside [`Self::post_norm_eps_literal`].
+    pub post_norm_eps_key: Option<&'static str>,
+    /// `post_norm`: the form of the two post-norm sites and the norm over
+    /// the attention heads before `wo`.
+    pub block_norms: crate::post_norm::BlockNorms,
+    /// The line where the graph reads `{arch}.attention.group_norm_groups`
+    /// and norms every site in that many slices
+    /// (`crate::norm::NormFunction::RmsGrouped`, `k2-horizon.cpp:5`).
+    pub rms_groups_key: Option<&'static str>,
 }
 
 /// Metadata-multiplier rows (`scalar_multipliers`, `capability`).
@@ -381,6 +402,37 @@ pub fn zero_expert_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> O
     })
 }
 
+/// The two softcap files a graph that reads only the FINAL softcap
+/// answers differently from the generic loader, for
+/// [`HparamRules::load_checks`]: an attention softcap, which the loader
+/// would apply (`ScalingFacts::logit_softcap`) and `graph` never reads,
+/// and a negative final cap, which `final_lines` apply (`!= 0.0f`) and
+/// the loader drops (it keeps a positive one only). `beam`, `muse-spark`.
+pub fn softcap_refusal(
+    file: &dyn TensorSource,
+    arch: &str,
+    graph: &str,
+    final_lines: &str,
+) -> Option<String> {
+    let key = |s: &str| format!("{arch}.{s}");
+    for k in ["attention.logit_softcapping", "attn_logit_softcapping"] {
+        if file.metadata(&key(k)).is_some() {
+            return Some(format!(
+                "`{arch}.{k}` is declared; {graph} never reads an attention softcap and frink \
+                 would apply it"
+            ));
+        }
+    }
+    file.metadata_f32(&key("final_logit_softcapping"))
+        .filter(|&c| c < 0.0)
+        .map(|cap| {
+            format!(
+                "final_logit_softcapping is {cap}; {final_lines} applies a negative cap and \
+                 frink applies only a positive one"
+            )
+        })
+}
+
 /// The graph's `GGML_ASSERT(n_embd_head == n_embd_head_v())` and
 /// `GGML_ASSERT(n_embd_head == n_rot)` (`line`: `flint.cpp:91-92`,
 /// `maion-coder.cpp:74-75`), all three at layer 0
@@ -466,6 +518,8 @@ impl ArchFacts {
             interleave_step_honoured: None,
             interleave_step_required: false,
             latent: None,
+            latent_norms: None,
+            value_experts: None,
         },
         swa: SwaFacts {
             default_layout: None,
@@ -494,6 +548,9 @@ impl ArchFacts {
             norm_by_rms_eps_key: false,
             block_sub_norms: false,
             post_norm_eps_literal: None,
+            post_norm_eps_key: None,
+            block_norms: crate::post_norm::BlockNorms::SANDWICH,
+            rms_groups_key: None,
         },
         scaling: ScalingFacts {
             multipliers: MultiplierSupport::NONE,
@@ -585,6 +642,10 @@ impl ArchFacts {
                 interleave_step_required: false,
                 // No table: `maion-coder` is in `crate::models`.
                 latent: None,
+                // No table: `muse-spark` is in `crate::models`.
+                latent_norms: None,
+                // No table: `k2-horizon` is in `crate::models`.
+                value_experts: None,
             },
             swa: SwaFacts {
                 default_layout: crate::capability::default_swa_layout_from_table(arch),
@@ -630,6 +691,11 @@ impl ArchFacts {
                 block_sub_norms: false,
                 // No table: `muse-glimmer` was the only row.
                 post_norm_eps_literal: None,
+                // No table: `muse-spark` is in `crate::models`.
+                post_norm_eps_key: None,
+                block_norms: crate::post_norm::BlockNorms::SANDWICH,
+                // No table: `k2-horizon` is in `crate::models`.
+                rms_groups_key: None,
             },
             scaling: ScalingFacts {
                 // No table: `minimax-01` was the last row.

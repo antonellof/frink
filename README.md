@@ -42,7 +42,7 @@ Rust.
   `quantize` writes Q8_0, Q4_0 and the K-quants as `llama-quantize` does,
   the same type per tensor, and the K-quant bytes of Homebrew's build
   (they differ between `llama-quantize` builds). `frink parity` checks tokens, logits and a greedy
-  decode against libllama, and CI runs it on every fixture. 104
+  decode against libllama, and CI runs it on every fixture. 106
   architectures run with a logit comparison behind them; any other
   stops with an error naming what is missing.
 - **llama-server's chat prompts.** The GGUF's Jinja template renders

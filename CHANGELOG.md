@@ -15,6 +15,76 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`k2-horizon` runs** (#538). `src/models/k2-horizon.cpp` is GQA with
+  distinct per-head QK norms over a plain KV cache, leading dense layers
+  and routed ones after them, and three pieces no graph here had, each a
+  parameter of a shared seam. Every norm, the final one too, divides the
+  row into `attention.group_norm_groups` slices, each normed by its own
+  RMS before one full-width weight (`NormFunction::RmsGrouped`,
+  `crate::norm`); one group is the plain RMSNorm, and a count that does
+  not divide `n_embd` is refused. The optional attention gate is a
+  base-2 softplus, `log2(1 + 2^x)` (`GateAct::Softplus2`,
+  `crate::attn_gate`). On the routed layers of a file that declares
+  `attention.value_expert_count`, V is a routed sum of value experts,
+  `silu(attn_v_exps[e] · x)`, weighted by `attn_v_gate` with the FFN
+  experts' gating, renormalisation and scale (`crate::value_experts`);
+  every host body (the row body, the batched prefill and the
+  multi-sequence body) takes V through one function, and such a layer
+  carries no `attn_v`. `ModelConfig::value_experts` is new. No fused
+  kernel has any of the three, so the Metal, CUDA and Vulkan stacks
+  refuse a layer that routes V or groups its norms and `-ngl` keeps it
+  on the host bodies; a LoRA adapter naming `attn_v` on such a layer is
+  refused, as llama.cpp finds no base tensor for it. The rest is rows:
+  sigmoid gating from an absent or NONE `expert_gating_func`,
+  `expert_weights_norm` (default false) and `expert_weights_scale` read,
+  `exp_probs_b` and the gate optional. A file whose value expert counts
+  fail llama.cpp's asserts, without a routed layer's value experts or
+  expert width, with gating other than softmax or sigmoid, with a
+  per-layer expert width that differs between routed layers, or with
+  key and value widths that differ, is refused by name. Evidence: two
+  fixtures against libllama at the pin (first-token KL 1.8e-13 and
+  4.3e-12, max abs 1.2e-6 and 5.7e-6) and a 32-step greedy decode
+  (worst 4.5e-6 on every body); `frink parity` MATCH on both, decode
+  32/32; decode equals prefill within 2.9e-6. Each of 15 seams dropped
+  moves the logits by 0.71 to 3.5, and two refusal fixtures fail in
+  both engines.
+- **`muse-spark` runs** (#538). `src/models/muse-spark.cpp` is
+  `muse-glimmer`'s attention over an iSWA cache with every layer routed
+  through a latent MoE, and three pieces no graph here had, each a
+  parameter of a shared seam. The residual is a per-channel mix,
+  `x * alpha + branch * beta`, with four learned vectors per layer
+  (`ResidualForm::PerChannel`, `crate::residual_form`), taken by every
+  host body's residual add. The norms around a branch come in two new
+  orders and one new place (`crate::post_norm`): each attention head is
+  normed with no weight before the sigmoid gate, the attention branch
+  is normed with no weight after `wo`, and `post_ffw_norm` multiplies
+  the FFN branch BEFORE its RMS; every host post-norm site now applies
+  the architecture's form through one function, which is
+  `build_norm`'s order everywhere else. The latent experts gain a norm
+  on either side (`crate::moe_latent`): `ffn_pre_exp_norm` on their
+  operand and `build_moe_ffn`'s `post_exp_norm` (the weight, then RMS)
+  on each expert's output before its router weight, in the row and the
+  batched prefill bodies alike. `post_norm_epsilon` is read, REQUIRED,
+  and runs those three sites. No fused kernel has any of this, so every
+  Metal, CUDA and Vulkan stack refuses the model and `-ngl` keeps it on
+  the host bodies. The rest is rows: the window array with RoPE on the
+  sliding layers only at a REQUIRED `rope.freq_base_swa`, unscaled;
+  `expert_gating_func`, `expert_weights_norm` and `expert_weights_scale`
+  read and REQUIRED, `exp_probs_b` REQUIRED; `logit_scale` and the final
+  softcap REQUIRED. A file without one of the keys the graph reads with
+  `get_key`, the QK norms, the gate, `post_ffw_norm`, `exp_probs_b`, the
+  residual vectors or an expert norm, with a `post_attention_norm`
+  tensor, with gating other than softmax or sigmoid, or with an
+  attention softcap or a negative final one, is refused by name; the
+  last two checks are one function with `beam` now. Evidence: two
+  fixtures against libllama at the pin (first-token KL 2.1e-14 and
+  2.1e-14, max abs 1.3e-6) and a 32-step greedy decode; `frink parity`
+  MATCH on both, decode worst KL 6.5e-11; each of 23 seams dropped moves
+  the logits by 0.13 to 4.5. The output head row now cites
+  `muse-spark.cpp:34`, the line that creates it.
+
 ### Fixed
 
 - **`ggml_vec_dot_f32` on x86 without AVX** (#801). ggml built with
@@ -109,6 +179,28 @@ are the ones worth reading twice.
   malformed pair) are a 400.
 
 ### Changed
+
+- **The Vulkan stack and the CUDA prefill stack read `LayerSpec`**
+  (#403, #807): the window, whether it is chunked and the RoPE each
+  layer hands its launch. The test that keeps the host bodies and the
+  Metal launches off the per-layer accessors now scans these files too.
+  No tokens change.
+
+- **`ExecutionPlan` is gone** (#403 step 15, #806). It, `FusedOpCaps`,
+  `MemoryPlan`, `PlanGeometry`, the `Decoder::execution_plan` and
+  `plan_cache` fields and `ExecutionPlan::probe_metal_caps` were built at
+  every load and read by nothing, and every field the plan held is
+  already on `ModelConfig` or the catalog's `ArchProfile`. Code that
+  named them reads those instead. No tokens change; the
+  `model_config` snapshots lose their `dec.execution_plan` line.
+
+- **The Metal eligibility and the fused Metal launches read
+  `LayerSpec` too** (#403 step 14, #803): the per-layer stack
+  decision, the RoPE handed to each launch, the device attention gate
+  and the decode, prefill and hybrid windows. A new test destructures
+  `ModelConfig` with no `..`, so a field added later does not compile
+  until somebody decides what the fused Metal launches do with it. No
+  tokens change.
 
 - **The host decode paths read one per-layer value**
   (`frink_models::layer_spec::LayerSpec`, #403 step 13, #800): the

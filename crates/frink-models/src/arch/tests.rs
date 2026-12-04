@@ -156,7 +156,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
         }
     }
     assert!(
-        seen == 12,
+        seen == 10,
         "every unaudited generic architecture is triaged; found {seen}. \
          It was 47 until the triage found `minicpm3` was an MLA model on the \
          generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -320,7 +320,11 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          tests/flint_graphs.rs). And 13 the same day, when `beam` closed on its depth-scaled \
          residual, power-form temperature and biased gate (`crate::models::beam`, \
          tests/beam_graphs.rs), and 12 when `maion-coder` closed on its latent MoE \
-         (`crate::models::maion_coder`, tests/maion_coder_graphs.rs)"
+         (`crate::models::maion_coder`, tests/maion_coder_graphs.rs), and 11 when `muse-spark` \
+         closed on its per-channel residual and the norms around its latent experts \
+         (`crate::models::muse_spark`, tests/muse_spark_graphs.rs), and 10 when `k2-horizon` \
+         closed on its grouped RMS norm, base-2 softplus gate and value experts \
+         (`crate::models::k2_horizon`, tests/k2_horizon_graphs.rs)"
     );
 }
 
