@@ -233,7 +233,19 @@ fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
     );
 }
 
-/// The harness's last draws: `ggml_vec_dot_f32` (the F32 type's
+/// The seven attention cases' `(D, H, HKV, NKV, NQ)`, in the harness's
+/// order; each draws Q, then K, then V.
+const FA_SHAPES: [(usize, usize, usize, usize, usize); 7] = [
+    (128, 4, 2, 5, 1),
+    (96, 2, 1, 7, 2),
+    (64, 2, 2, 3, 1),
+    (128, 4, 2, 5, 1),
+    (96, 2, 1, 7, 2),
+    (64, 2, 2, 3, 1),
+    (64, 4, 2, 4, 1),
+];
+
+/// The harness's `ggml_vec_dot_f32` (the F32 type's
 /// `vec_dot`) at widths on both sides of every body's step, against
 /// [`crate::ggml_f32::vec_dot`]: NEON, AVX2, and on x86 without AVX the
 /// SSE3 body (the qemu Nehalem job, #801).
@@ -241,23 +253,46 @@ fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
 fn f32_dot_is_ggmls_bit_for_bit() {
     let Some(v) = host_vectors() else { return };
     let mut d = Draws::at_attention();
-    // Past the seven attention cases' `(D, H, HKV, NKV, NQ)`, in the
-    // harness's order: Q, then K, then V.
-    for &(dim, h, hkv, nkv, nq) in &[
-        (128, 4, 2, 5, 1),
-        (96, 2, 1, 7, 2),
-        (64, 2, 2, 3, 1),
-        (128, 4, 2, 5, 1),
-        (96, 2, 1, 7, 2),
-        (64, 2, 2, 3, 1),
-        (64, 4, 2, 4, 1),
-    ] {
+    for &(dim, h, hkv, nkv, nq) in &FA_SHAPES {
         d.take(dim * nq * h + 2 * hkv * nkv * dim);
     }
     for &(n, want) in &v.vdots {
         let (a, b) = (d.take(n), d.take(n));
         let got = crate::ggml_f32::vec_dot(&a, &b);
         assert_eq!(got.to_bits(), want, "n = {n}: frink {got}");
+    }
+}
+
+/// The harness's last draws: `ggml_ssm_conv` (8 channels, 2 tokens) at
+/// every tap count from 1 to 9, and 12 and 13, against
+/// [`crate::ggml_f32::scalar_loop_dot`] over each channel's window: the
+/// remainder past the last group of four fused where the build has FMA,
+/// unfused where it has not (the qemu Nehalem job, #811).
+#[test]
+fn ssm_conv_is_ggmls_bit_for_bit() {
+    let Some(v) = host_vectors() else { return };
+    let mut d = Draws::at_attention();
+    for &(dim, h, hkv, nkv, nq) in &FA_SHAPES {
+        d.take(dim * nq * h + 2 * hkv * nkv * dim);
+    }
+    for &(n, _) in &v.vdots {
+        d.take(2 * n);
+    }
+    let (d_inner, n_t) = (8, 2);
+    for (nc, want) in &v.ssm_conv {
+        let nc = *nc;
+        let ncs = nc - 1 + n_t;
+        let sx = d.take(ncs * d_inner);
+        let c = d.take(nc * d_inner);
+        let mut got = vec![0u32; d_inner * n_t];
+        for t in 0..n_t {
+            for ch in 0..d_inner {
+                let window = &sx[ch * ncs + t..][..nc];
+                let w = &c[ch * nc..][..nc];
+                got[t * d_inner + ch] = crate::ggml_f32::scalar_loop_dot(window, w).to_bits();
+            }
+        }
+        assert_eq!(&got, want, "nc = {nc}");
     }
 }
 

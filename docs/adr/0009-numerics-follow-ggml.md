@@ -155,6 +155,9 @@ frink took the f64 scalar sum there until #786, whose libggml vectors
 from an SSE4.2-only build, run as a Nehalem, caught it on an f16 K.
 `frink_core::ggml_f32::vec_dot`, the plain F32 dot, takes the same
 SSE3 body on such a host since #801, held to the same libggml.
+A scalar float loop (`ggml_ssm_conv`'s window, `ggml_vec_dot_f32`'s
+leftovers) contracts its remainder into an FMA only where the build
+targets FMA; a host without it adds every product unfused (#811).
 
 | Where | llama.cpp | frink | Measured |
 |---|---|---|---|

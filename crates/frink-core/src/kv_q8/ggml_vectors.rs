@@ -6,7 +6,7 @@
 //! `ggml_flash_attn_ext` over `q8_0` K and V (no mask) on one thread,
 //! then over K and V of different types (`-ctk` and `-ctv` apart, #788),
 //! an f32 half cast to f16 first as llama.cpp's graph casts it, and
-//! last `ggml_vec_dot_f32` itself (#801).
+//! `ggml_vec_dot_f32` itself (#801), and last `ggml_ssm_conv` (#811).
 //!
 //! The files under `ggml_vectors/` are its stdout, one per ISA the
 //! oracle builds libggml for (`tools/oracle/kv_q8_vectors.sh`, run by
@@ -88,6 +88,9 @@ pub(crate) struct Vectors {
     pub(crate) tanhf: Vec<(u32, u32)>,
     /// `vdot n=...`: `ggml_vec_dot_f32`, `(n, bits)` (#801).
     pub(crate) vdots: Vec<(usize, u32)>,
+    /// `ssmconv nc=.. d_inner=.. n_t=..`: `ggml_ssm_conv`'s output
+    /// `[d_inner, n_t]` per tap count `nc` (#811).
+    pub(crate) ssm_conv: Vec<(usize, Vec<u32>)>,
 }
 
 impl Vectors {
@@ -158,6 +161,15 @@ impl Vectors {
         assert_eq!(fa.len(), 7, "{name}: attention cases");
         assert!(!tanhf.is_empty(), "{name}: no softcapped scores");
         assert!(!vdots.is_empty(), "{name}: no f32 dots");
+        let ssm_conv: Vec<(usize, Vec<u32>)> = sections
+            .iter()
+            .filter_map(|(h, v)| {
+                let rest = h.strip_prefix("ssmconv nc=")?;
+                let nc = rest.split(' ').next()?.parse().ok()?;
+                Some((nc, v.clone()))
+            })
+            .collect();
+        assert!(!ssm_conv.is_empty(), "{name}: no ssm_conv cases");
         Vectors {
             fwht_64: take("fwht n=64 rows=2"),
             fwht_128: take("fwht n=128 rows=1"),
@@ -165,6 +177,7 @@ impl Vectors {
             fa,
             tanhf,
             vdots,
+            ssm_conv,
         }
     }
 }

@@ -14,7 +14,8 @@
 // over K and V of different types (q8_0/f16, f16/q8_0, f32/f16,
 // f16/f32: -ctk and -ctv apart, #788), an f32 half cast to f16 before
 // the flash op as llama.cpp's graph casts it, then seventeen
-// ggml_vec_dot_f32 calls (#801). The answers are those of
+// ggml_vec_dot_f32 calls (#801), then eleven ggml_ssm_conv calls (#811).
+// The answers are those of
 // the ISA libggml was built for, and under a softcap of its C library's
 // tanhf, which each capped case also prints per score.
 
@@ -143,6 +144,29 @@ static void vdot_case(int n) {
     printf("vdot n=%d 0x%08x\n", n, *(uint32_t*)&s);
 }
 
+// ggml_ssm_conv (#811): per channel and token a float accumulator over
+// the d_conv taps in order, `sumf += s*c`, which the compiler vectorizes
+// and, where the build has FMA, contracts in the scalar remainder.
+static void ssm_conv_case(int nc, int d_inner, int n_t) {
+    struct ggml_init_params ip = { 16*1024*1024, NULL, false };
+    struct ggml_context * ctx = ggml_init(ip);
+    struct ggml_tensor * sx = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, nc - 1 + n_t, d_inner, 1);
+    struct ggml_tensor * c = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nc, d_inner);
+    float * sd = sx->data;
+    for (int i = 0; i < (nc - 1 + n_t)*d_inner; i++) sd[i] = rnd();
+    float * cd = c->data;
+    for (int i = 0; i < nc*d_inner; i++) cd[i] = rnd();
+    struct ggml_tensor * out = ggml_ssm_conv(ctx, sx, c);
+    struct ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, out);
+    ggml_graph_compute_with_ctx(ctx, gf, 1);
+    printf("ssmconv nc=%d d_inner=%d n_t=%d\n", nc, d_inner, n_t);
+    float * od = out->data;
+    for (int i = 0; i < d_inner*n_t; i++) printf("0x%08x,%c", *(uint32_t*)&od[i], (i % 8 == 7) ? '\n' : ' ');
+    printf("\n");
+    ggml_free(ctx);
+}
+
 int main(void) {
     ggml_cpu_init();
     fwht_case(64, 2);
@@ -159,5 +183,8 @@ int main(void) {
     // f32 dots at widths around every body's step and leftover split.
     static const int vdot_widths[] = {1, 3, 4, 5, 8, 15, 16, 17, 31, 32, 33, 47, 64, 65, 100, 128, 131};
     for (unsigned i = 0; i < sizeof vdot_widths / sizeof vdot_widths[0]; i++) vdot_case(vdot_widths[i]);
+    // ggml_ssm_conv at every tap count from 1 to 9, and 12, 13.
+    static const int conv_taps[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13};
+    for (unsigned i = 0; i < sizeof conv_taps / sizeof conv_taps[0]; i++) ssm_conv_case(conv_taps[i], 8, 2);
     return 0;
 }

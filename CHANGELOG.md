@@ -126,6 +126,17 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`ggml_ssm_conv`'s window dot on x86 without FMA** (#811).
+  `frink_core::ggml_f32::scalar_loop_dot` fused the products past the
+  last group of four on every host, as clang on arm64 and GCC with
+  `-mfma` contract `sumf += s*c`; a build without FMA contracts
+  nothing, so on such a host (a Nehalem) Inkling 2's short convolution
+  could differ from libggml in the last bits. The tail fuses only where
+  the host has FMA, and the same rule now holds for `ggml_vec_dot_f32`'s
+  leftovers. The kv_q8 harness also prints `ggml_ssm_conv` at eleven
+  tap counts, so the conv is held to libggml on every ISA set, the
+  SSE4.2-only one on CI's qemu Nehalem job included.
+
 - **`ggml_vec_dot_f32` on x86 without AVX** (#801). ggml built with
   SSE3 and no AVX runs its SSE3 body (eight registers of four unfused
   lanes over 32-element steps, folded at offsets 4, 2 and 1, two
