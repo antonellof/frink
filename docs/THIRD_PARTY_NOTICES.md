@@ -28,10 +28,19 @@ the GGUF llama.cpp's `convert_hf_to_gguf.py` and `gguf-py` write from
 it: which `config.json` keys become which metadata, how tensor names
 map, which tensors are widened to F32, how Llama's Q/K rows are
 permuted and its llama3 `rope_freqs` computed, and how `tokenizer.json`
-becomes the `tokenizer.*` keys. Those rules were read from that converter at
-the llama.cpp pin and reimplemented in Rust; no Python source is
-copied. The result is checked byte for byte against the converter's
+or `tokenizer.model` becomes the `tokenizer.*` keys. Those rules were
+read from that converter at the llama.cpp pin and reimplemented in Rust;
+no Python source is copied. The result is checked byte for byte against the converter's
 own output. llama.cpp is MIT licensed (notice above).
+
+Reading `tokenizer.model` follows the SentencePiece model schema
+(`sentencepiece_model.proto`: the field numbers of `ModelProto`,
+`SentencePiece` and `TrainerSpec.byte_fallback`) and repeats the
+checks the SentencePiece library makes when it loads a model
+(`ModelInterface::InitializePieces`), from
+https://github.com/google/sentencepiece (Apache License 2.0, Copyright
+2016 Google Inc.). Only the field numbers and the behaviour are used;
+no source is copied.
 
 ## safetensors file format
 

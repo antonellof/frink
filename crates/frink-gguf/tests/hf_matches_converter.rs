@@ -79,8 +79,9 @@ fn a_directory_reads_as_the_gguf_the_pinned_converter_wrote() {
             "tensor '{n}' bytes differ"
         );
     }
+    let tokenizer_keys = tk.iter().filter(|k| k.starts_with("tokenizer.")).count();
     eprintln!(
-        "{} metadata keys and {} tensors identical",
+        "{} metadata keys ({tokenizer_keys} tokenizer.*) and {} tensors identical",
         tk.len(),
         names.len()
     );

@@ -138,7 +138,7 @@ fn llama_tokenizer_config() -> Value {
 
 /// A complete synthetic Llama checkpoint; `edit` adjusts config,
 /// tokenizer, tokenizer config and tensors before writing.
-fn checkpoint(
+pub(super) fn checkpoint(
     tag: &str,
     edit: impl FnOnce(&mut Value, &mut Value, &mut Value, &mut Vec<T>),
 ) -> Dir {
@@ -159,14 +159,14 @@ fn checkpoint(
     d
 }
 
-fn u32_of(f: &ShardedGguf, k: &str) -> u32 {
+pub(super) fn u32_of(f: &ShardedGguf, k: &str) -> u32 {
     match f.metadata(k) {
         Some(GgufValue::U32(v)) => *v,
         other => panic!("{k}: {other:?}"),
     }
 }
 
-fn bool_of(f: &ShardedGguf, k: &str) -> Option<bool> {
+pub(super) fn bool_of(f: &ShardedGguf, k: &str) -> Option<bool> {
     f.metadata(k).and_then(|v| v.as_bool())
 }
 
@@ -532,17 +532,6 @@ fn every_llama_refusal_names_what_it_stopped_at() {
             assert!(e.contains(n), "{tag}: '{e}' does not name '{n}'");
         }
     }
-}
-
-#[test]
-fn a_sentencepiece_llama_is_refused_by_name() {
-    let d = checkpoint("llama_spm", |_, _, _, _| {});
-    d.write("tokenizer.model", b"x");
-    let e = refusal(&d);
-    assert!(
-        e.contains("tokenizer.model") && e.contains("SentencePiece"),
-        "{e}"
-    );
 }
 
 /// `MistralForCausalLM` is registered to the same converter class and

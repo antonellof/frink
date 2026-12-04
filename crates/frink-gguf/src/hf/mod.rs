@@ -2,9 +2,11 @@
 //!
 //! `frink -m <dir>` where `<dir>` holds `config.json`, safetensors
 //! weights (`model.safetensors`, or shards behind
-//! `model.safetensors.index.json`) and `tokenizer.json`. The directory
-//! is read as the GGUF the pinned `convert_hf_to_gguf.py` writes from
-//! it with its defaults (`--outtype auto`): the same metadata keys with
+//! `model.safetensors.index.json`) and `tokenizer.json` or a
+//! SentencePiece `tokenizer.model` (which the converter prefers when
+//! both are there). The directory is read as the GGUF the pinned
+//! `convert_hf_to_gguf.py` writes from it with its defaults
+//! (`--outtype auto`): the same metadata keys with
 //! the same values, the same tensor names, shapes and dtypes, the same
 //! bytes. Nothing downstream knows the difference, which is the point:
 //! every loader, tokenizer and engine already audited against
@@ -33,12 +35,16 @@
 mod arch;
 mod config;
 mod rope;
+mod sentencepiece;
 mod special;
 mod tensors;
 mod vocab;
+mod vocab_spm;
 
 #[cfg(test)]
 mod llama_tests;
+#[cfg(test)]
+mod spm_tests;
 #[cfg(test)]
 mod tests;
 

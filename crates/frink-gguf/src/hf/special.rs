@@ -16,7 +16,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use super::config::Config;
-use super::vocab::{added_tokens, invalid, TOKENIZER};
+use super::vocab::{added_tokens, invalid, Added, TOKENIZER};
 use super::HfError;
 use crate::GgufValue;
 
@@ -51,7 +51,7 @@ fn add_key(typ: &str) -> Option<&'static str> {
 }
 
 /// Python truthiness of a JSON value (`None` is an absent key).
-fn truthy(v: Option<&Value>) -> bool {
+pub(super) fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) | Some(Value::Bool(false)) => false,
         Some(Value::String(s)) => !s.is_empty(),
@@ -106,13 +106,20 @@ impl State {
     }
 }
 
+/// `SpecialVocab(dir, n_vocab=n_vocab)`'s keys into `meta`. `tok` is
+/// `tokenizer.json`, `None` when there is none (only the SentencePiece
+/// path reads a directory without one). With `n_vocab`, an id at or past
+/// it is skipped, as there.
 pub(crate) fn write(
     dir: &Path,
-    tok: &Map<String, Value>,
+    tok: Option<&Map<String, Value>>,
     tc: Option<Map<String, Value>>,
     config: &Config,
+    n_vocab: Option<u64>,
     meta: &mut HashMap<String, GgufValue>,
 ) -> Result<(), HfError> {
+    // `if tokenizer:`: an empty `tokenizer.json` is no tokenizer.
+    let tok = tok.filter(|t| !t.is_empty());
     let tc = tc.filter(|m| !m.is_empty());
     let get = |k: &str| {
         tc.as_ref()
@@ -130,20 +137,23 @@ pub(crate) fn write(
         add: AddFlags::default(),
     };
 
-    // `normalizer`: only NFC reaches here (see `vocab::name_pre_tokenizer`).
-    if tok
-        .get("normalizer")
-        .and_then(|n| n.get("type"))
-        .and_then(Value::as_str)
-        == Some("NFC")
-    {
-        meta.insert(
-            "tokenizer.ggml.normalizer.nfc".into(),
-            GgufValue::Bool(true),
-        );
+    let mut flags = Flags::default();
+    if let Some(tok) = tok {
+        if let Some(n) = tok.get("normalizer").filter(|v| truthy(Some(v))) {
+            flags.normalizer(n)?;
+        }
+        if let Some(p) = tok.get("pre_tokenizer").filter(|v| truthy(Some(v))) {
+            flags.pre_tokenizer(p)?;
+        }
     }
-
-    let added = added_tokens(tok)?;
+    let added = match tok {
+        Some(tok) => added_tokens(tok)?,
+        None => Vec::new(),
+    };
+    // `if tokenizer:` again: no post-processor and no fallbacks without one.
+    let Some(tok) = tok else {
+        return finish(dir, s, &added, config, n_vocab, flags, meta);
+    };
     // A missing BOS falls back to CLS and a missing EOS to SEP.
     if !truthy(Some(&s.bos)) && truthy(Some(&s.cls)) && s.tc.is_some() {
         s.bos = s.cls.clone();
@@ -183,7 +193,20 @@ pub(crate) fn write(
             }
         }
     }
+    finish(dir, s, &added, config, n_vocab, flags, meta)
+}
 
+/// The rest of `_try_load_from_tokenizer_json` (from the chat template
+/// on), `_try_load_from_config_json` and `add_to_gguf`.
+fn finish(
+    dir: &Path,
+    mut s: State,
+    added: &[Added<'_>],
+    config: &Config,
+    n_vocab: Option<u64>,
+    flags: Flags,
+    meta: &mut HashMap<String, GgufValue>,
+) -> Result<(), HfError> {
     let mut ids: Vec<(&'static str, u64)> = Vec::new();
     if let Some(tc) = &s.tc {
         if let Some(t) = chat_template(dir, tc)? {
@@ -206,7 +229,7 @@ pub(crate) fn write(
                     .iter()
                     .find(|a| a.content == content)
                     .map(|a| Value::from(a.id));
-                set_id(&mut ids, typ, id.as_ref())?;
+                set_id(&mut ids, typ, id.as_ref(), n_vocab)?;
             }
         }
     }
@@ -219,7 +242,7 @@ pub(crate) fn write(
                 .and_then(|t| t.get(&key))
                 .filter(|v| !v.is_null())
         });
-        set_id(&mut ids, typ, v)?;
+        set_id(&mut ids, typ, v, n_vocab)?;
     }
 
     for (typ, id) in ids {
@@ -240,7 +263,126 @@ pub(crate) fn write(
             meta.insert(key.into(), GgufValue::Bool(b));
         }
     }
+    for (key, v) in [
+        ("tokenizer.ggml.normalizer.nfc", flags.nfc),
+        ("tokenizer.ggml.normalizer.lowercase", flags.lowercase),
+        (
+            "tokenizer.ggml.normalizer.strip_accents",
+            flags.strip_accents,
+        ),
+    ] {
+        if let Some(b) = v {
+            meta.insert(key.into(), GgufValue::Bool(b));
+        }
+    }
+    if let Some(p) = flags.prepend_scheme {
+        meta.insert(
+            "tokenizer.ggml.metaspace.prepend_scheme".into(),
+            GgufValue::String(p),
+        );
+    }
     Ok(())
+}
+
+/// The normalizer and pre-tokenizer flags `SpecialVocab` lifts out of
+/// `tokenizer.json` (`_parse_normalizer`, `_parse_pre_tokenizer`). An
+/// explicit `null` unsets a flag set earlier, as assigning `None` does.
+#[derive(Default)]
+struct Flags {
+    nfc: Option<bool>,
+    lowercase: Option<bool>,
+    strip_accents: Option<bool>,
+    prepend_scheme: Option<String>,
+}
+
+/// A `BertNormalizer` flag that is present: a bool, or `null` for
+/// unset. Anything else would be written as whatever Python makes of
+/// it, and is refused.
+fn opt_bool(v: &Value, key: &str) -> Result<Option<bool>, HfError> {
+    match v {
+        Value::Bool(b) => Ok(Some(*b)),
+        Value::Null => Ok(None),
+        other => Err(invalid(
+            TOKENIZER,
+            &format!("normalizer.{key}"),
+            &other.to_string(),
+            "the converter writes it as a bool",
+        )),
+    }
+}
+
+fn not_an_object(what: &str, v: &Value) -> HfError {
+    invalid(TOKENIZER, what, &v.to_string(), "expected a JSON object")
+}
+
+impl Flags {
+    fn normalizer(&mut self, n: &Value) -> Result<(), HfError> {
+        let o = n
+            .as_object()
+            .ok_or_else(|| not_an_object("normalizer", n))?;
+        match o.get("type").and_then(Value::as_str) {
+            Some("Lowercase") => self.lowercase = Some(true),
+            Some("NFC") => self.nfc = Some(true),
+            Some("StripAccents") => self.strip_accents = Some(true),
+            Some("BertNormalizer") => {
+                if let Some(v) = o.get("lowercase") {
+                    self.lowercase = opt_bool(v, "lowercase")?;
+                }
+                if let Some(v) = o.get("strip_accents") {
+                    self.strip_accents = opt_bool(v, "strip_accents")?;
+                }
+            }
+            Some("Sequence") => {
+                for m in seq(o, "normalizers")? {
+                    self.normalizer(m)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn pre_tokenizer(&mut self, p: &Value) -> Result<(), HfError> {
+        let o = p
+            .as_object()
+            .ok_or_else(|| not_an_object("pre_tokenizer", p))?;
+        match o.get("type").and_then(Value::as_str) {
+            Some("Metaspace") => match o.get("prepend_scheme") {
+                None => {}
+                Some(Value::Null) => self.prepend_scheme = None,
+                Some(Value::String(s)) => self.prepend_scheme = Some(s.clone()),
+                Some(other) => {
+                    return Err(invalid(
+                        TOKENIZER,
+                        "pre_tokenizer.prepend_scheme",
+                        &other.to_string(),
+                        "the converter writes it as a string",
+                    ))
+                }
+            },
+            Some("Sequence") => {
+                for q in seq(o, "pretokenizers")? {
+                    self.pre_tokenizer(q)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// `o.get(key, [])` as a list.
+fn seq<'a>(o: &'a Map<String, Value>, key: &str) -> Result<&'a [Value], HfError> {
+    match o.get(key) {
+        None => Ok(&[]),
+        Some(Value::Array(a)) => Ok(a),
+        Some(other) => Err(invalid(
+            TOKENIZER,
+            key,
+            &other.to_string(),
+            "expected a list",
+        )),
+    }
 }
 
 /// A template item's `SpecialToken` id, or `None` when it has none
@@ -387,6 +529,7 @@ fn set_id(
     ids: &mut Vec<(&'static str, u64)>,
     typ: &'static str,
     v: Option<&Value>,
+    n_vocab: Option<u64>,
 ) -> Result<(), HfError> {
     let Some(v) = v.filter(|v| v.is_i64() || v.is_u64()) else {
         return Ok(());
@@ -399,6 +542,11 @@ fn set_id(
             "a token id cannot be negative",
         )
     })?;
+    // Past the vocabulary: skipped with a warning, so a later source
+    // may still set this type.
+    if n_vocab.is_some_and(|n| id >= n) {
+        return Ok(());
+    }
     if !ids.iter().any(|(t, _)| *t == typ) {
         ids.push((typ, id));
     }

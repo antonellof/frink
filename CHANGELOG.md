@@ -15,6 +15,26 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`-m <dir>` reads SentencePiece tokenizers** (#539). A
+  `tokenizer.model` becomes the converter's `_set_vocab_sentencepiece`
+  vocabulary on Qwen2, Qwen3 and Llama rows: `tokenizer.ggml.model`
+  `llama`, pre-tokenizer `default`, each id's piece, score and type from
+  the model, `added_tokens.json` and `added_tokens_decoder` on top, and
+  gguf-py's `SpecialVocab` with ids past the vocabulary skipped. The
+  protobuf is read for those fields only, every length bounded by the
+  bytes left, and a model the `sentencepiece` library would not load is
+  refused. gguf-py's normalizer and Metaspace flags are now read from
+  `tokenizer.json` on every path. On TinyLlama-1.1B-Chat-v1.0 (BF16)
+  every metadata key and tensor is identical to the pin converter's
+  output (29 keys, 201 tensors), and `frink parity` on it is MATCH at
+  KL 0 against libllama (tokenizer, first token, 16-step decode). Still
+  refused by name: a Llama byte-fallback `tokenizer.json` with no
+  `tokenizer.model` (the converter asks `transformers` for that
+  vocabulary, and the pin does not fix its answers) and a Tekken-only
+  Mistral tokenizer.
+
 ## [0.77.0] - 2026-12-04
 
 ### Added

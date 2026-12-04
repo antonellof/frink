@@ -109,12 +109,13 @@ const QWEN3_TENSORS: &[&str] = &[
     "ffn_up",
 ];
 
-/// Every row's tokenizer is the converter's `_set_vocab_gpt2`
-/// (byte-level BPE from `tokenizer.json`, see `super::vocab`), which
-/// both `Qwen2Model.set_vocab` and `LlamaModel.set_vocab` fall back to
-/// when there is no `tokenizer.model` (and, for Llama, when
-/// `tokenizer.json` is not a byte-fallback SentencePiece-style BPE). A
-/// row with another tokenizer needs that path first.
+/// Both classes' `set_vocab` read a `tokenizer.model` as a SentencePiece
+/// vocabulary (`_set_vocab_sentencepiece`, see `super::vocab_spm`) and
+/// otherwise fall back to `_set_vocab_gpt2` (byte-level BPE from
+/// `tokenizer.json`, see `super::vocab`); a Llama byte-fallback BPE
+/// `tokenizer.json` with no `tokenizer.model` is refused. A row whose
+/// converter class reads a tokenizer some other way needs that path
+/// first.
 pub(crate) const ARCHS: &[HfArch] = &[
     // conversion/qwen.py `Qwen2Model`, registered for
     // `Qwen2ForCausalLM` (and others this reader does not take).
