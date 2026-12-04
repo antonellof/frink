@@ -2,10 +2,23 @@
 //! ([`ggml_vectors`], drawn by `tools/ggml_kv_q8_vectors.c`).
 
 use super::*;
-use crate::attention::causal_gqa_attention_row;
-use crate::kv_store::{KvBuf, KvDtype, KvRows};
+use crate::kv_store::{KvBuf, KvDtype};
 
+// The transforms are every ISA's (`fwht_rows`). The dots and the
+// attention cases are libggml's answers on Apple silicon, where both
+// engines take the NEON forms: ties to even in `quantize_row_q8_0`, the
+// two fused float4 accumulators of `ggml_vec_dot_q8_0_q8_0`, a fused
+// `ggml_vec_mad_f32`. An x86 host takes other forms on both sides (the
+// AVX2 bodies, or without AVX ggml's generic C: `roundf` and unfused
+// sums, which frink's `Q8_0Form::Scalar` and scalar dot mirror), whose
+// bits these vectors do not hold, so the tests run on Apple silicon
+// only. Pinning the x86 forms needs `tools/ggml_kv_q8_vectors.c` run
+// against an x86 libggml (#535 lists it).
 #[path = "ggml_vectors.rs"]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
 mod ggml_vectors;
 use ggml_vectors::*;
 
@@ -25,6 +38,7 @@ impl Draws {
         (0..n).map(|_| self.0.next()).collect()
     }
     /// Past the transforms and the dots, to the first attention case.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn at_attention() -> Self {
         let mut d = Self::new();
         d.take(64 * 2 + 128);
@@ -48,6 +62,7 @@ fn fwht_is_ggmls_bit_for_bit() {
 
 /// `quantize_row_q8_0` then `ggml_vec_dot_q8_0_q8_0` at every block
 /// count from 1 to 8: the odd counts end in ggml's scalar tail block.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn q8_0_dot_is_ggmls_bit_for_bit() {
     let mut d = Draws::new();
@@ -55,7 +70,7 @@ fn q8_0_dot_is_ggmls_bit_for_bit() {
     for &(n, want) in &DOTS {
         let (a, b) = (d.take(n), d.take(n));
         let row = KvBuf::from_f32(KvDtype::Q8_0, &a);
-        let KvRows::Q8_0(row) = row.view() else {
+        let crate::kv_store::KvRows::Q8_0(row) = row.view() else {
             unreachable!()
         };
         let act = frink_quant::quantize_activations_q8(&b);
@@ -64,6 +79,7 @@ fn q8_0_dot_is_ggmls_bit_for_bit() {
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 /// One `ggml_flash_attn_ext` case of the harness through frink's
 /// contiguous kernel: K and V quantized from the same draws (so the
 /// store's encoder is checked too), no rotation (the flash op has none;
@@ -97,7 +113,7 @@ fn fa_case(
         let qi: Vec<f32> = (0..h)
             .flat_map(|hh| q[(hh * nq + iq) * dim..][..dim].to_vec())
             .collect();
-        let o = causal_gqa_attention_row(
+        let o = crate::attention::causal_gqa_attention_row(
             &qi,
             k.view(),
             v.view(),
@@ -116,6 +132,7 @@ fn fa_case(
     out
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn flash_attention_over_a_q8_0_store_is_ggmls_bit_for_bit() {
     let mut d = Draws::at_attention();

@@ -12,12 +12,14 @@ through a 128-point Walsh-Hadamard transform, V and the attention
 output through two 64-point ones. A store that skipped the rotation, or
 used one width for both, would quantize different values.
 
-Every 2-D matrix whose rows are whole Q8_0 blocks is stored Q8_0, so
-with `FRINK_CPU_INT_DOT` both engines run the same integer dots and the
-decode can be held bit for bit: what is left to differ is the cache.
+Every 2-D matrix whose rows are whole Q8_0 blocks is stored Q8_0 (the
+head is the tied embedding), so with `FRINK_CPU_INT_DOT` both engines
+run the same integer dots and the decode can be held bit for bit: what
+is left to differ is the cache.
 
 `qwen3` graph (`src/models/qwen3.cpp`): RMS attn_norm, per-head
-`attn_q_norm` / `attn_k_norm` before NEOX RoPE, SwiGLU, untied output.
+`attn_q_norm` / `attn_k_norm` before NEOX RoPE, SwiGLU, the output
+tied to the embedding.
 The projections are drawn wide so attention over a six-token prompt is
 far from uniform.
 
@@ -111,7 +113,12 @@ def main(out_path: str) -> None:
         add(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
 
     add("output_norm.weight", rnd(N_EMBD) + 1.0)
-    add("output.weight", rnd(N_VOCAB, N_EMBD))
+    # No `output.weight`: the head is the tied Q8_0 `token_embd`
+    # (`qwen3.cpp` falls back to it). A separate Q8_0 head is a Vulkan
+    # matvec of its own outside the layer stack, which the Vulkan decode
+    # gate counts as a second submission per pass
+    # (`tests/decode_step_graphs/vulkan.rs`); an F32 one is not the same
+    # bits as libllama's.
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
