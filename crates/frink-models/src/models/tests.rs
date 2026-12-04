@@ -21,17 +21,39 @@ fn every_registry_name_resolves_exactly_once() {
     }
 }
 
-/// `AUDITED_GENERIC_GQA` still owns the audited flag (step 10 derives
-/// it from here); until then the two must say the same thing.
+/// `AUDITED_GENERIC_GQA` is derived from the registry (step 10): every
+/// name of every definition with evidence, in registry order, once, and
+/// nothing else. A catalog name with no definition is never audited, so
+/// the only way to audit an architecture is to state it in
+/// `crate::models` with its evidence.
 #[test]
-fn a_registry_name_is_audited_if_and_only_if_it_has_evidence() {
+fn the_audited_list_is_the_registry_with_evidence() {
+    let want: Vec<&str> = REGISTRY
+        .iter()
+        .filter(|d| d.evidence.is_some())
+        .flat_map(|d| d.names.iter().copied())
+        .collect();
+    assert_eq!(crate::capability::AUDITED_GENERIC_GQA, want.as_slice());
+    let mut unique = want.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), want.len(), "a name audited twice");
     for def in REGISTRY {
         for name in def.names {
             assert_eq!(
+                ArchFacts::of(name).audited,
                 def.evidence.is_some(),
-                crate::capability::is_audited_generic(name),
-                "`{name}`: evidence {:?} against AUDITED_GENERIC_GQA",
+                "`{name}`: evidence {:?}",
                 def.evidence
+            );
+        }
+    }
+    for p in crate::capability::architecture_catalog() {
+        if super::find(p.gguf_name).is_none() {
+            assert!(
+                !crate::capability::is_audited_generic(p.gguf_name),
+                "`{}` is audited with no registry definition",
+                p.gguf_name
             );
         }
     }

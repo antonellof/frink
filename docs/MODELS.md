@@ -46,7 +46,8 @@ can do is [`FEATURES.md`](FEATURES.md).
 
 Every architecture in `capability::AUDITED_GENERIC_GQA` runs on the
 shared decoder, each backed by a benchmark row, a pinned logit
-comparison against real `libllama`, or a fixture. The GGUF architecture
+comparison against real `libllama`, or a fixture. The list is derived
+from the `crate::models` definitions that state that evidence. The GGUF architecture
 string of each is in brackets above, and every one of them appears
 there. Gemma-4,
 Inkling 2, the MLA rows and the encoders run on engines of their own and are

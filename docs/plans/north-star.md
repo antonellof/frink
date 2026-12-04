@@ -105,8 +105,8 @@ without a rental.
 
 8. **One file per architecture** (#403,
    [`arch-registry-migration.md`](arch-registry-migration.md)): step
-   10 (`AUDITED_GENERIC_GQA` derived from the registry), then the
-   catalog and the layer plan derived from the registry.
+   11 (the catalog moves to `arch.rs`), then the triage prose, the layer
+   plan and the Metal eligibility derived from the registry.
 9. **The architectures that refuse as unaudited** (#538), each as one
     file with a libllama golden and a greedy decode, or a refusal with
     its reason in [`MODELS.md`](../MODELS.md).
