@@ -26,6 +26,7 @@
 use super::facts::{ArchFacts, HparamRules, TopologyFacts};
 use super::ModelDef;
 use crate::alibi::MaxAlibiBias;
+use crate::arch::ArchProfile;
 use crate::rope_layers::RopeLayers;
 
 const ALIBI: MaxAlibiBias = MaxAlibiBias::LiteralAtLayers(40);
@@ -55,6 +56,9 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["baichuan"],
     source: "src/models/baichuan.cpp",
+    // Was FIXTURE-AWAY in `NORM_ROPE_TRIAGED` and now has the fixture:
+    // `tests/fixture_away_graphs.rs`, same evidence standard.
+    profile: ArchProfile::gqa_norm("baichuan"),
     facts: FACTS,
     evidence: Some("tests/alibi_graphs.rs: the 13B shape against libllama's logits"),
 };

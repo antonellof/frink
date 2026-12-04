@@ -26,6 +26,7 @@
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, TopologyFacts};
 use super::ModelDef;
 use crate::alibi::MaxAlibiBias;
+use crate::arch::ArchProfile;
 use crate::rope_layers::RopeLayers;
 
 const ALIBI: MaxAlibiBias = MaxAlibiBias::Literal;
@@ -57,6 +58,21 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["refact"],
     source: "src/models/refact.cpp",
+    // The ALiBi rows (`crate::alibi`; tests/alibi_graphs.rs): no
+    // rotation, the bias added to every score. The layout is a
+    // filler nothing reads. `refact` (Refact-1.6B): RMSNorm, split
+    // Q/K/V, SwiGLU, multi-query, the literal 8. `bloom` (BLOOM):
+    // the biased LayerNorm on the embeddings too
+    // (`norm_sites::EMBEDDING_NORM_ARCHITECTURES`), fused `attn_qkv`
+    // with bias, the required projection biases, the ungated GELU,
+    // the literal 8. `mpt` (MPT-7B / 30B): the weighted LayerNorm
+    // (its biases are all optional and MPT has none), fused
+    // `attn_qkv`, optional projection biases, the ungated GELU,
+    // `attention.max_alibi_bias` from the key with `clamp_kqv` and
+    // an optional `position_embd`. `jais` (Jais-13B / 30B): the
+    // biased LayerNorm, fused `attn_qkv` with bias, the required
+    // projection biases INCLUDING `ffn_gate.bias`, SwiGLU, the key.
+    profile: ArchProfile::gqa_norm("refact"),
     facts: FACTS,
     evidence: Some("tests/alibi_graphs.rs: a fixture against libllama's logits"),
 };

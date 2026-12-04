@@ -41,6 +41,7 @@ use frink_gguf::{GgufValue, TensorSource};
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind, QkNormStyle};
 use crate::swa_layers::PatternKeyRead;
 
 /// Entry `il` of a per-layer key llama.cpp reads with `get_key_or_arr`
@@ -109,6 +110,20 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["lfm3"],
     source: "src/models/lfm3.cpp",
+    // `lfm2` left the hybrid group on 2026-09-14: its recurrent
+    // block is a short convolution at the attention site
+    // (`crate::shortconv`), served on the generic path with a
+    // per-head QK norm (`lfm2.cpp:74-75`) and NEOX RoPE
+    // (llama-model.cpp:2666). `lfm2moe` shares its graph
+    // (`models.h:1899`) and followed on the same seam.
+    // `lfm3` (2026-10-28) is the same layer stack (`llm_build_lfm_
+    // base`) with a per-head QK RMS norm (`lfm3.cpp:70-71`) and NEOX
+    // RoPE (`llama_model_rope_type` puts LLM_ARCH_LFM3 in the NEOX
+    // group, `tests/rope_layout.rs`).
+    profile: ArchProfile::gqa_neox("lfm3")
+        .with_family(DecoderFamily::Hybrid)
+        .with_memory(MemoryKind::Hybrid)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some("tests/lfm3_graphs.rs: two fixtures against libllama's logits"),
 };

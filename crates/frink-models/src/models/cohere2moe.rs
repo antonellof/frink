@@ -50,6 +50,7 @@ use super::facts::{
     ArchFacts, HparamRules, MoeFacts, NormFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
 };
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
@@ -141,6 +142,18 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["cohere2moe"],
     source: "src/models/cohere2moe.cpp",
+    // The parallel residual `x + attn(norm(x)) + ffn(norm(x))` is
+    // SERVED (`crate::parallel_residual`), and every row that was
+    // refused for it is audited now: `gptneox`, `plamo`
+    // (tests/parallel_residual_graphs.rs), `command-r`
+    // (tests/command_r_graphs.rs), `falcon` (tests/falcon_graphs.rs),
+    // `phi2` (tests/phi2_graphs.rs), `cohere2`
+    // (tests/cohere2_graphs.rs), and `cohere2moe`
+    // (tests/cohere2moe_graphs.rs, 2026-09-14): the `cohere2` graph
+    // with routed experts, on `rope_layers::RopeLayers::
+    // SlidingOrLeadingDense`, `parallel_dense_ffn::
+    // SHARED_EXPERT_SUM_SCALE`, `norm::NORM_BY_RMS_EPS_KEY`.
+    profile: ArchProfile::gqa_norm("cohere2moe"),
     facts: FACTS,
     evidence: Some("tests/cohere2moe_graphs.rs: fixtures against libllama's logits"),
 };

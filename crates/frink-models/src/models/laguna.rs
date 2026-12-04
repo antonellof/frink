@@ -37,6 +37,7 @@
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::swa_layers::PatternKeyRead;
 
@@ -75,6 +76,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["laguna"],
     source: "src/models/laguna.cpp",
+    profile: ArchProfile::gqa_neox("laguna"),
     facts: FACTS,
     evidence: Some("tests/gated_attention_graphs.rs: a fixture against libllama's logits"),
 };

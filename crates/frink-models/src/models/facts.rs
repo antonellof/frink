@@ -805,9 +805,9 @@ impl ArchFacts {
     /// The facts every loader reads: the `crate::models` registry
     /// entry naming `arch`, else the legacy tables.
     ///
-    /// The catalog row still comes from `capability.rs` for a registry
-    /// name (step 11 moves it); the audited flag is the definition's
-    /// evidence.
+    /// The catalog row is `arch`'s own (the definition's
+    /// [`super::ModelDef::profile`] under that spelling, which the catalog
+    /// is built from); the audited flag is the definition's evidence.
     pub fn of(arch: &str) -> Self {
         match super::find(arch) {
             Some(def) => Self {

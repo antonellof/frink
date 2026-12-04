@@ -29,6 +29,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind};
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -53,6 +54,16 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["falcon-h1"],
     source: "src/models/falcon-h1.cpp",
+    // Falcon-H1 (`falcon-h1`: 0.5B / 1.5B / 3B / 7B / 34B): attention
+    // AND the Mamba-2 block on EVERY layer, in parallel on the same
+    // `attn_norm` output, summed before the residual
+    // (`falcon-h1.cpp:137-161`; `crate::mamba2::
+    // parallel_with_attention`, `ModelConfig::parallel_ssm`). NEOX
+    // RoPE (llama-model.cpp:2615). Audited on
+    // tests/falcon_h1_graphs.rs.
+    profile: ArchProfile::gqa_neox("falcon-h1")
+        .with_family(DecoderFamily::Hybrid)
+        .with_memory(MemoryKind::Hybrid),
     facts: FACTS,
     evidence: Some("tests/falcon_h1_graphs.rs: three fixtures against libllama's logits"),
 };

@@ -34,10 +34,16 @@
 
 use super::facts::ArchFacts;
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const DEF: ModelDef = ModelDef {
     names: &["chatglm"],
     source: "src/models/chatglm.cpp",
+    // `chatglm` was the last ONE MATCH ARM row in the catalog. Its arm --
+    // the fused `attn_qkv.bias` -- landed in `crate::qkv_fused` and has a
+    // libllama-golden fixture (`tests/one_match_arm_graphs.rs`), so the
+    // class is empty now.
+    profile: ArchProfile::gqa_norm("chatglm"),
     facts: ArchFacts::DEFAULT,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: fused-QKV-bias fixture against libllama's logits",

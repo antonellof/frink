@@ -31,6 +31,7 @@
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
@@ -84,6 +85,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["cohere2"],
     source: "src/models/cohere2.cpp",
+    // `cohere2` (Command-R7B, Command-A): `command-r`'s graph with a
+    // REQUIRED window whose sliding layers alone are rotated
+    // (`crate::rope_layers::RopeLayers::SlidingOnly`), the
+    // `logit_scale` REQUIRED (tests/cohere2_graphs.rs). NORM RoPE:
+    // llama-model.cpp:2583.
+    profile: ArchProfile::gqa_norm("cohere2"),
     facts: FACTS,
     evidence: Some("tests/cohere2_graphs.rs: a fixture against libllama's logits"),
 };

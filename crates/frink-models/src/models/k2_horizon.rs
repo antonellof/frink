@@ -59,6 +59,7 @@ use frink_gguf::{GgufValue, TensorSource};
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, NormFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, QkNormStyle};
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -95,6 +96,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["k2-horizon"],
     source: "src/models/k2-horizon.cpp",
+    // `k2-horizon` was NEW CODE in `NEOX_ROPE_TRIAGED` on a grouped
+    // RMS norm, a base-2 softplus gate and value experts, and is audited
+    // now (`crate::models::k2_horizon`). Distinct per-head QK norms at
+    // `{head_dim, n_head}` (`k2-horizon.cpp:73-74,255-260`), plain KV,
+    // NEOX (`llama-model.cpp`'s K2_HORIZON row).
+    profile: ArchProfile::gqa_neox("k2-horizon").with_qk_norm(QkNormStyle::PerHeadDistinct),
     facts: FACTS,
     evidence: Some(
         "tests/k2_horizon_graphs.rs: fixtures with a leading dense layer then routed layers \

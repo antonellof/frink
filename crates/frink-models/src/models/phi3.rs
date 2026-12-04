@@ -23,6 +23,7 @@
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily};
 use crate::capability::SwaWindowOverride;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
@@ -46,6 +47,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["phi3"],
     source: "src/models/phi3.cpp",
+    profile: ArchProfile::gqa_neox("phi3").with_family(DecoderFamily::PhiFamily),
     facts: FACTS,
     evidence: Some("benchmarks/suite.json: Phi-4-mini against llama.cpp"),
 };

@@ -41,6 +41,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 use crate::scalar_multipliers::MultiplierSupport;
@@ -65,6 +66,25 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["minicpm"],
     source: "src/models/minicpm.cpp",
+    // MiniCPM was the case `unsupported_scaling_keys` cannot catch:
+    // `src/models/minicpm.cpp:5-7` *hardcodes* an embedding multiplier of
+    // 12.0, a residual multiplier of `1.4/sqrt(n_layer)` and a logit
+    // multiplier of `256/n_embd`, and only then (`:12-14`) lets the GGUF
+    // override them. An older MiniCPM export carrying none of the three
+    // keys is still scaled by all three, so a key-presence gate sees
+    // nothing.
+    //
+    // It is generic now, on the same evidence every audited row has:
+    // `scalar_multipliers::MultiplierDefaults` applies the three, and
+    // `tests/minicpm_graphs.rs` drives a fixture that declares NONE of
+    // them against llama.cpp's own logits. Its RoPE is NORM
+    // (`llama_model_rope_type`, llama-model.cpp:2580, the
+    // consecutive-pairs group), and it is deliberately NOT in
+    // `TopologyFacts::rope_gated_on_finetuned`: it runs Granite's graph,
+    // whose RoPE is gated on `hparams.rope_finetuned`, but
+    // `minicpm.cpp:17` pins that true with no key read at all, so the
+    // switch Granite exposes is unreachable here.
+    profile: ArchProfile::gqa_norm("minicpm"),
     facts: FACTS,
     evidence: Some(
         "tests/minicpm_graphs.rs: default and declared multiplier fixtures against libllama's \

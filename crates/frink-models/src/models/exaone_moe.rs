@@ -35,6 +35,7 @@
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::rope_layers::RopeLayers;
 use crate::swa_layers::PatternKeyRead;
@@ -90,6 +91,24 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["exaone-moe"],
     source: "src/models/exaone-moe.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on ONE blocker: its
+    // GLOBAL layers get no RoPE (`exaone-moe.cpp:136,155-161`).
+    // That is the SAME RULE as `exaone4`'s -- :4 pins
+    // `swa_type` to STANDARD, which makes `exaone4.cpp:116`'s
+    // second disjunct false and the two predicates identical --
+    // so both rows take one implementation,
+    // `crate::rope_layers`, with a libllama-golden fixture each
+    // in `tests/no_rope_layer_graphs.rs`. Everything else it
+    // needed (leading dense, `exp_probs_b`, shared expert,
+    // sigmoid gating from metadata, a per-head QK-norm) frink
+    // already had, and its fixture carries all of it rather
+    // than asserting so. The two things a REAL export carries
+    // on top -- K-EXAONE's one NextN block inside `block_count`
+    // (`exaone.py:132,146`) and the window pattern as a bool
+    // ARRAY (`:84`) that `exaone-moe.cpp:7` never reads -- are
+    // `crate::mtp_blocks` and `crate::swa_layers`, with a
+    // fixture carrying both (`tests/window_array_graphs.rs`).
+    profile: ArchProfile::gqa_neox("exaone-moe"),
     facts: FACTS,
     evidence: Some("tests/no_rope_layer_graphs.rs: a fixture against libllama's logits"),
 };

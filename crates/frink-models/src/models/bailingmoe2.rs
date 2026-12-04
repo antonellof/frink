@@ -38,6 +38,7 @@ use super::facts::{
     zero_expert_refusal, ArchFacts, HparamRules, MoeFacts, TensorFacts, TopologyFacts,
 };
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::qkv_fused::QkvTensors;
 
 /// `:32-33`, before the layer loop: unconditional.
@@ -75,6 +76,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["bailingmoe2"],
     source: "src/models/bailingmoe2.cpp",
+    profile: ArchProfile::gqa_neox("bailingmoe2"),
     facts: FACTS,
     evidence: Some(
         "tests/fixture_away_graphs.rs: fused QKV, sigmoid gating, leading dense and QK norm \

@@ -19,6 +19,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -43,6 +44,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["jais2"],
     source: "src/models/jais2.cpp",
+    profile: ArchProfile::gqa_neox("jais2"),
     facts: FACTS,
     evidence: Some(
         "tests/proj_bias_graphs.rs: biased LayerNorm, ungated ReLU^2 and required projection bias \

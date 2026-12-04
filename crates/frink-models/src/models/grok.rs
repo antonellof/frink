@@ -53,6 +53,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm_sites::{NormSites, StoredNorm};
 use crate::scalar_multipliers::MultiplierSupport;
 
@@ -84,6 +85,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["grok"],
     source: "src/models/grok.cpp",
+    profile: ArchProfile::gqa_neox("grok"),
     facts: FACTS,
     evidence: Some(
         "tests/grok_graphs.rs and tests/parallel_dense_ffn_graphs.rs: fixtures against \

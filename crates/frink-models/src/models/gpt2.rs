@@ -27,6 +27,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -59,6 +60,25 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["gpt2"],
     source: "src/models/gpt2.cpp",
+    // `llama_model_rope_type` opens with a `LLAMA_ROPE_TYPE_NONE` group,
+    // and five of its rows sat on frink's NEOX list once: each loaded, ran
+    // at full speed, and answered fluently from positions the checkpoint
+    // never encodes that way. They were refused by name in the catalog
+    // until the position they DO encode was served: `gpt2`'s learned table
+    // (`crate::position_embd`) and the ALiBi bias of `mpt`, `refact`,
+    // `bloom` and `jais` (`crate::alibi`, whose table also carries
+    // Baichuan-13B), with `rope_layers::RopeLayers::Never` as the other
+    // half of each. `tests/rope_layout.rs`'s `LLAMA_NO_ROPE` pins that a
+    // row of that group reaches the generic path ONLY under `Never`.
+    //
+    // `gpt2` and `starcoder` (GPT-2, StarCoder / SantaCoder): one graph,
+    // the `gptneox` sequential layer with a learned position table added
+    // to the embeddings and NO rotation (`crate::position_embd`,
+    // `rope_layers::RopeLayers::Never`; tests/position_embd_graphs.rs).
+    // The layout in the profile is a filler nothing reads:
+    // `llama_model_rope_type` answers NONE for `gpt2` and NORM for
+    // `starcoder`, and neither graph calls `ggml_rope`.
+    profile: ArchProfile::gqa_norm("gpt2"),
     facts: FACTS,
     evidence: Some(
         "tests/position_embd_graphs.rs: fixtures with and without output.bias against \

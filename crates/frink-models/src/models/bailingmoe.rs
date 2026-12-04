@@ -29,6 +29,7 @@ use frink_gguf::TensorSource;
 
 use super::facts::{zero_expert_refusal, ArchFacts, HparamRules, MoeFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 /// `:41-46`, inside the loop over every layer: there is no dense branch,
 /// so any file with a layer throws on a zero count.
@@ -59,6 +60,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["bailingmoe"],
     source: "src/models/bailingmoe.cpp",
+    profile: ArchProfile::gqa_norm("bailingmoe"),
     facts: FACTS,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: leading_dense_block_count ignored, a fixture against \

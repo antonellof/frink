@@ -20,10 +20,14 @@
 
 use super::facts::ArchFacts;
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, QkNormStyle};
 
 pub const DEF: ModelDef = ModelDef {
     names: &["qwen3moe"],
     source: "src/models/qwen3moe.cpp",
+    profile: ArchProfile::gqa_neox("qwen3moe")
+        .with_family(DecoderFamily::Qwen3Family)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: ArchFacts::DEFAULT,
     evidence: Some("tests/qwen3moe_graph.rs: a fixture against libllama's logits"),
 };

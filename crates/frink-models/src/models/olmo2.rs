@@ -44,6 +44,7 @@
 
 use super::facts::{ArchFacts, SwaFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::norm_sites::NormSites;
 
@@ -70,6 +71,16 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["olmo2"],
     source: "src/models/olmo2.cpp",
+    // Were NEW CODE in `NEOX_ROPE_TRIAGED` and are audited now.
+    // One residual topology, `crate::norm`, shared by both:
+    // no pre-attention norm and no pre-FFN norm, each branch's
+    // OUTPUT normed before its residual add. The evidence is
+    // `tests/post_norm_only_graphs.rs`, one libllama-golden
+    // fixture each. `olmo2` with a sliding window AND a RoPE
+    // scaling (Olmo-3) and `exaone4` with 64 layers (the 32B)
+    // are refused by name in `loader.rs` and are NOT covered by
+    // these two rows.
+    profile: ArchProfile::gqa_neox("olmo2"),
     facts: FACTS,
     evidence: Some("tests/post_norm_only_graphs.rs: a fixture against libllama's logits"),
 };

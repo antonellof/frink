@@ -26,6 +26,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::required_tensors::OutputHead;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -39,6 +40,21 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["minimax-m2"],
     source: "src/models/minimax-m2.cpp",
+    // MiniMax M2 and M3 are two DIFFERENT architectures and were wrong to
+    // share one reason. Both used to refuse with "256-expert sigmoid MoE +
+    // MTP"; neither clause is true. MTP: `minimax-m2.cpp` creates no
+    // `nextn.*` tensor at all, and `gguf-py/gguf/constants.py`'s
+    // `MODEL_ARCH.MINIMAXM2` tensor list contains no `NEXTN_*` entry, so
+    // no converter can even emit MTP weights for these files. Sigmoid MoE:
+    // frink HAS it (`{arch}.expert_gating_func`, `exp_probs_b`,
+    // `expert_weights_scale` / `expert_weights_norm`).
+    //
+    // `minimax-m2` was in the catalog as "UNAUDITED, not unimplemented" --
+    // plain GQA, whole-vector QK-norm, partial NEOX RoPE, a sigmoid MoE
+    // with `exp_probs_b` -- and it is audited now on the fixture that had
+    // evidenced the claim (tests/minimax_m2_graphs.rs). NEOX RoPE:
+    // llama-model.cpp:2672.
+    profile: ArchProfile::gqa_neox("minimax-m2"),
     facts: FACTS,
     evidence: Some("tests/minimax_m2_graphs.rs: fixture against libllama's logits"),
 };
