@@ -16,7 +16,10 @@
 #    regenerates the checked-in renders under
 #    crates/frink-server/tests/llama_renders, and runs the census over
 #    all of them;
-# 6. fails if 2, 3 or 5 changed a tracked file or 4 or 5 found an
+# 6. regenerates libggml's q8_0 KV vectors for this host's ISAs
+#    (tools/oracle/kv_q8_vectors.sh: on x86 the AVX2 build and an
+#    SSE4.2-only one) under crates/frink-core/src/kv_q8/ggml_vectors;
+# 7. fails if 2, 3, 5 or 6 changed a tracked file or 4 or 5 found an
 #    unexpected outcome. A golden is a cache of the oracle's answer: when this
 #    fails on a diff, the diff IS the new answer, and committing it is
 #    the fix only after reading why it moved.
@@ -91,15 +94,19 @@ python3 tools/oracle/chat_renders.py "$WORK/chat_render" "$WORK/src/models/templ
   "$WORK/chat_renders" --all || status=1
 FRINK_LLAMA_RENDERS="$WORK/chat_renders" \
   cargo test --release -p frink-server --lib llama_renders::census -- --ignored --nocapture || status=1
+bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 
-changed="$(git status --porcelain -- crates/frink-models/tests crates/frink-server/tests/llama_renders | awk '{print $2}')"
+GOLDEN_DIRS=(crates/frink-models/tests crates/frink-server/tests/llama_renders
+  crates/frink-core/src/kv_q8/ggml_vectors)
+
+changed="$(git status --porcelain -- "${GOLDEN_DIRS[@]}" | awk '{print $2}')"
 if [[ -n "$changed" ]]; then
   status=1
   note "### Tracked files the oracle rewrote"
   note ""
   while read -r f; do note "- \`$f\`"; done <<< "$changed"
   note ""
-  git --no-pager diff --stat -- crates/frink-models/tests crates/frink-server/tests/llama_renders
+  git --no-pager diff --stat -- "${GOLDEN_DIRS[@]}"
 fi
 
 if [[ "$REPORT_ONLY" == 1 && -n "$changed" ]]; then

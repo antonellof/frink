@@ -1,16 +1,17 @@
-// The libggml answers frink_core::kv_q8's tests pin (#535):
-// crates/frink-core/src/kv_q8/ggml_vectors.rs is this program's output at the pin.
-//
-// Build against the oracle's CPU libggml (tools/oracle/llama_build.sh):
+// The libggml answers frink_core::kv_q8's tests pin (#535, #786): each file
+// under crates/frink-core/src/kv_q8/ggml_vectors/ is this program's stdout
+// at the pin, against one ISA's libggml. tools/oracle/kv_q8_vectors.sh
+// builds and runs it from scripts/oracle.sh (Apple silicon: aarch64.txt;
+// CI's x86 oracle job: x86_avx2.txt and x86_generic.txt). By hand:
 //   O=target/oracle/$(cat tools/llama_cpp_pin)
 //   cc -O2 -std=c11 tools/ggml_kv_q8_vectors.c -I$O/src/ggml/include \
-//      -L$O/build/bin -lggml -lggml-base -lggml-cpu -Wl,-rpath,$O/build/bin -o /tmp/kvq8
+//      -L$O/build/bin -lggml -lggml-base -lggml-cpu -lm -Wl,-rpath,$O/build/bin -o /tmp/kvq8
 //
 // It draws its inputs from one LCG, in order: two Walsh-Hadamard transforms
 // (ggml_mul_mat with GGML_HINT_SRC0_IS_HADAMARD, the CPU's FWHT), eight
 // q8_0 dots (the CPU type traits' from_float and vec_dot), and three
 // ggml_flash_attn_ext calls over q8_0 K and V on one thread. The answers
-// are the host ISA's; the checked-in ones are Apple silicon's.
+// are the ISA's libggml was built for.
 
 #include <stdio.h>
 #include <stdint.h>

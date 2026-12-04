@@ -83,6 +83,17 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **The host `q8_0` KV dot and flash-attention tests run on x86**
+  (#786). They held frink to libggml vectors captured on Apple silicon
+  and ran there only. The oracle now writes the vectors itself, one
+  set per ISA under `crates/frink-core/src/kv_q8/ggml_vectors/`
+  (`tools/oracle/kv_q8_vectors.sh`, run by `scripts/oracle.sh`): CI's
+  x86 oracle job from its AVX2 libggml and from a second libggml built
+  at SSE4.2 only and run under qemu as a Nehalem, Apple silicon from
+  its own build. Each host checks the set whose libggml takes its
+  forms: `build + test` the AVX2 one, `test-x86-64-no-avx2` the
+  generic one. An x86 host with AVX but not AVX2, FMA and F16C has no
+  oracle build and checks the transforms only.
 - **`bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`,
   `mistral3`, `nanbeige` and `phi3` each state their architecture in
   one file** (`crate::models`), the last audited dense graphs outside
