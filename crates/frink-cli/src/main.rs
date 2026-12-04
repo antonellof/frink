@@ -717,7 +717,14 @@ fn main() -> anyhow::Result<()> {
         Commands::SplicePooler(args) => splice_pooler::run(args)?,
         Commands::Inspect { path } => {
             let file = ShardedGguf::open(&path)?;
-            if file.shard_count() > 1 {
+            if std::path::Path::new(&path).is_dir() {
+                // The first "shard" is the metadata and widened
+                // tensors; the rest are the safetensors files.
+                println!(
+                    "Hugging Face directory, read as the converter's GGUF: {} safetensors file(s)",
+                    file.shard_count() - 1
+                );
+            } else if file.shard_count() > 1 {
                 println!("Split GGUF: {} shards", file.shard_count());
                 for p in file.shard_paths() {
                     println!("  {}", p.display());
