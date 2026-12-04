@@ -82,8 +82,16 @@ fn every_run_flag_is_documented() {
 
 #[test]
 fn every_server_flag_is_documented() {
-    let flags = long_flags(&read("crates/frink-server/src/cli/mod.rs"));
-    assert!(flags.len() > 20, "only {} flags parsed", flags.len());
+    // Every file of the server's argument module, so a flag group
+    // split into its own file (`cli/sampling.rs`) is still held here.
+    let flags = long_flags(
+        &walk(&repo_root().join("crates/frink-server/src/cli"))
+            .iter()
+            .map(|p| std::fs::read_to_string(p).expect("readable"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    assert!(flags.len() > 40, "only {} flags parsed", flags.len());
     // The server's surface is split across the CLI, API and config
     // pages; which page is a judgement call, being written down at all
     // is not.
@@ -121,6 +129,10 @@ const NAMED_AS_ABSENT: &[&str] = &[
     "release",
     // Written as `--split-` in prose about the `gguf-split` family.
     "split-",
+    // llama.cpp's adaptive-p sampler, which no frink sampler chain has;
+    // the server section lists the flags as not accepted.
+    "adaptive-target",
+    "adaptive-decay",
 ];
 
 /// **Every flag `docs/CLI.md` spells has to be one the CLI accepts.**

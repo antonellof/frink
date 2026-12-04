@@ -172,6 +172,7 @@ impl ActiveModel {
                 .as_ref()
                 .and_then(|c| c.limit())
                 .unwrap_or(usize::MAX),
+            defaults: crate::sampling_defaults::server_defaults(),
         }
     }
 

@@ -37,6 +37,7 @@ async fn props_answers_in_upstreams_shape() {
     for float in [
         "temperature",
         "dynatemp_range",
+        "dynatemp_exponent",
         "top_p",
         "min_p",
         "top_n_sigma",
@@ -131,7 +132,6 @@ async fn a_field_frink_cannot_state_is_left_out() {
     assert!(settings.get("n_ctx").is_none(), "no ceiling: {settings}");
     for omitted in [
         "seed",
-        "dynatemp_exponent",
         "mirostat_tau",
         "mirostat_eta",
         "adaptive_target",

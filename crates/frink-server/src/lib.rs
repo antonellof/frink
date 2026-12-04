@@ -87,6 +87,7 @@ pub(crate) mod responses;
 mod resume;
 mod round_robin;
 mod sample_step;
+mod sampling_defaults;
 mod sampling_knobs;
 mod sampling_loop;
 mod score;
@@ -296,6 +297,9 @@ impl Model {
     ///   `true` (`json_value(body, "parse_special", true)`).
     /// * DRY sequence breakers: `AsText`
     ///   (`llama-sampler.cpp`: `vocab.tokenize(str, false, false)`).
+    /// * a text `logit_bias` key: `AsText` (`server-schema.cpp`:
+    ///   `common_tokenize(ctx.vocab, key, false)`, `parse_special`
+    ///   defaulting to false).
     /// * a stop string that is one token: `Parse`. This is frink's own
     ///   mechanism (llama.cpp matches stop strings on decoded text and
     ///   tokenizes them only to trim `n_probs`), and a caller who names
@@ -1309,9 +1313,9 @@ impl ChatCompletionRequest {
         &self,
         model: crate::sampling_knobs::SamplerModel<'_>,
     ) -> Result<SamplingParams, ApiError> {
-        self.sampling_knobs()?.resolve(model).map_err(|e| {
-            unsupported_feature(&format!("`dry_multiplier` on /v1/chat/completions: {e}"))
-        })
+        self.sampling_knobs()?
+            .resolve(model)
+            .map_err(|e| e.refusal("/v1/chat/completions"))
     }
 
     fn stop_sequences(&self) -> Vec<String> {
@@ -2427,6 +2431,12 @@ fn run_generation_emit(
         resolved
             .token_mask
             .resolve(|text| model.encode(text, SpecialTokens::Parse));
+        // A text `logit_bias` key, at the same seam. llama.cpp
+        // tokenizes it with `common_tokenize(vocab, text, false)`: no
+        // BOS and special tokens read as text, which is `AsText`.
+        resolved
+            .logit_bias
+            .resolve(|text| model.encode(text, SpecialTokens::AsText));
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
         // and whether the template opened the block is a fact about its
@@ -4377,6 +4387,8 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     apply_cli_overrides(&args)?;
+    // After the flags lowered to it, before any request resolves.
+    sampling_defaults::init_from_env()?;
     cli::record_offload_ask(&args);
 
     // Before the model is loaded and before the port is bound: refuse
@@ -5892,7 +5904,7 @@ pub(crate) mod tests {
     /// decode loop actually emits chunks: `run_generation_emit`
     /// suppresses `emit` for a synthetic model, and a streaming test
     /// against one would see only the terminal frame.
-    fn streaming_test_app() -> Router {
+    pub(crate) fn streaming_test_app() -> Router {
         let mut cfg = test_dense_fixture();
         cfg.vocab_size = 256;
         let model = Model::Gguf(GgufModel {

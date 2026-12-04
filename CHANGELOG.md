@@ -40,6 +40,36 @@ are the ones worth reading twice.
   abs 4.1e-6) and a 32-step greedy decode; `frink parity` MATCH on both;
   each of the eleven seams moves the logits by more than 0.06 when
   dropped.
+- **frink-server takes llama-server's sampling flags as server-wide
+  defaults** (#404): `--temp`, `--top-k`, `--top-p`, `--min-p`,
+  `--top-nsigma`, `--xtc-probability`, `--xtc-threshold`, `--typical`,
+  `--repeat-last-n`, `--repeat-penalty`, `--presence-penalty`,
+  `--frequency-penalty`, the five `--dry-*` flags, `--dynatemp-range`,
+  `--dynatemp-exp`, `--samplers`, `--sampler-seq`, `--mirostat` (only
+  `0`) with `--mirostat-lr` and `--mirostat-ent`, and the seven
+  `LLAMA_ARG_*` variables llama.cpp declares on them. Each sets what a
+  request that leaves the field out is served with, on every generation
+  route, as upstream's `params_base.sampling` does; the request's own
+  field wins. They lower to the new `FRINK_SAMPLING_DEFAULTS`, and
+  `/props` reports them. What llama.cpp's flags throw on is refused at
+  startup, and so are `--dry-base` below 1 (ignored upstream) and a
+  positive `--dynatemp-range` without a positive `--temp`. llama-server
+  flags frink does not accept: 221 to 197; unread `LLAMA_ARG_*`
+  variables: 120 to 113.
+- **`dynatemp_range` and `dynatemp_exponent` are served on all three
+  generation routes** (#404), through the `temp_ext` step `frink run`
+  already runs, and echoed in `/completion`'s `generation_settings` and
+  `/props`. They were a 501 on `/completion` and, on the two OpenAI
+  routes, dropped without a word. A positive range over a temperature
+  of 0 or below is a 501 naming the field: llama.cpp samples there and
+  frink decodes greedily.
+- **`logit_bias` takes llama.cpp's forms** (#404): an array of
+  `[token, bias]` pairs, text keys tokenized without BOS or special
+  tokens (in the object and in a pair), and `false` to ban a token.
+  Entries apply in request order, one addition each, so a token named
+  twice gets both shifts as upstream; before, a repeated id kept only
+  its first bias. Entries upstream skips silently (a `true` bias, a
+  malformed pair) are a 400.
 
 ### Changed
 

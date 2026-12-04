@@ -41,9 +41,9 @@
 //! other it is a 501 naming the field and what frink is missing.
 //!
 //! Options that only *parameterise* a switched-off sampler
-//! (`mirostat_tau`, `dry_base`, `xtc_threshold`, `dynatemp_exponent`,
-//! …) are deliberately absent from that table: they do nothing while
-//! their switch is off, and their switch is in it.
+//! (`mirostat_tau`, `mirostat_eta`, …) are deliberately absent from that
+//! table: they do nothing while their switch is off, and their switch
+//! is in it.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -158,12 +158,6 @@ const fn off_when_empty(field: &'static str, missing: &'static str) -> Unsupport
 /// llama.cpp does not define either, and is ignored exactly as upstream
 /// ignores it.
 const UNSUPPORTED: &[Unsupported] = &[
-    off_at(
-        "dynatemp_range",
-        0.0,
-        "dynamic temperature is not wired into the server's request path yet (the sampler \
-         has it: `frink run --dynatemp-range`)",
-    ),
     off_at("mirostat", 0.0, "mirostat sampling is not implemented"),
     off_at(
         "n_probs",
@@ -773,7 +767,6 @@ mod tests {
     #[test]
     fn every_unsupported_option_is_refused_by_its_own_name() {
         let asking: &[(&str, Value)] = &[
-            ("dynatemp_range", json!(0.5)),
             ("mirostat", json!(2)),
             ("n_probs", json!(5)),
             ("post_sampling_probs", json!(true)),

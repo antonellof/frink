@@ -88,6 +88,8 @@ pub(super) fn generation_settings(params: &GenerationParams, model: &str) -> Val
         "n_predict": params.max_tokens,
         "seed": params.seed,
         "temperature": s.temperature,
+        "dynatemp_range": s.dynatemp_range,
+        "dynatemp_exponent": s.dynatemp_exponent,
         "top_p": s.top_p,
         "min_p": s.min_p,
         "top_k": s.top_k,
