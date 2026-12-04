@@ -93,8 +93,26 @@ fn fa_case(
     nq: usize,
     cap: f32,
 ) -> Vec<u32> {
+    fa_case_kv(d, dim, h, hkv, nkv, nq, cap, KvDtype::Q8_0, KvDtype::Q8_0)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+/// [`fa_case`] with K stored at `tk` and V at `tv`, as the harness's
+/// `fa_case_kv` draws them.
+#[allow(clippy::too_many_arguments)]
+fn fa_case_kv(
+    d: &mut Draws,
+    dim: usize,
+    h: usize,
+    hkv: usize,
+    nkv: usize,
+    nq: usize,
+    cap: f32,
+    tk: KvDtype,
+    tv: KvDtype,
+) -> Vec<u32> {
     let q = d.take(dim * nq * h);
-    let draw_rows = |d: &mut Draws| {
+    let draw_rows = |d: &mut Draws, dtype: KvDtype| {
         // Drawn `[hkv][nkv][dim]`; the cache is `[nkv][hkv][dim]`.
         let drawn = d.take(hkv * nkv * dim);
         let mut rows = vec![0f32; drawn.len()];
@@ -104,9 +122,10 @@ fn fa_case(
                 rows[(t * hkv + kh) * dim..][..dim].copy_from_slice(src);
             }
         }
-        KvBuf::from_f32(KvDtype::Q8_0, &rows)
+        KvBuf::from_f32(dtype, &rows)
     };
-    let (k, v) = (draw_rows(d), draw_rows(d));
+    let k = draw_rows(d, tk);
+    let v = draw_rows(d, tv);
     let mut out = vec![0u32; dim * h * nq];
     for iq in 0..nq {
         // `q` is `[h][nq][dim]` in the harness.
@@ -150,6 +169,40 @@ fn flash_attention_over_a_q8_0_store_is_ggmls_bit_for_bit() {
         fa_case(&mut d, 64, 2, 2, 3, 1, 30.0),
         FA_D64.to_vec(),
         "D=64, softcap"
+    );
+}
+
+/// K and V of different types (`-ctk` and `-ctv` apart, #788): ggml's
+/// one-chunk kernel takes `kq_vec_dot` from the K type and `v_to_float`
+/// from the V type, and so does frink's, bit for bit with libggml.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
+    use KvDtype::{F16, F32, Q8_0};
+    let mut d = Draws::at_attention();
+    // Past the three q8_0 cases, in the harness's order.
+    fa_case(&mut d, 128, 4, 2, 5, 1, 0.0);
+    fa_case(&mut d, 96, 2, 1, 7, 2, 0.0);
+    fa_case(&mut d, 64, 2, 2, 3, 1, 30.0);
+    assert_eq!(
+        fa_case_kv(&mut d, 128, 4, 2, 5, 1, 0.0, Q8_0, F16),
+        FA_MIXED_Q8_F16.to_vec(),
+        "K q8_0, V f16"
+    );
+    assert_eq!(
+        fa_case_kv(&mut d, 96, 2, 1, 7, 2, 0.0, F16, Q8_0),
+        FA_MIXED_F16_Q8.to_vec(),
+        "K f16, V q8_0"
+    );
+    assert_eq!(
+        fa_case_kv(&mut d, 64, 2, 2, 3, 1, 30.0, F32, F16),
+        FA_MIXED_F32_F16.to_vec(),
+        "K f32, V f16, softcap"
+    );
+    assert_eq!(
+        fa_case_kv(&mut d, 64, 4, 2, 4, 1, 0.0, F16, F32),
+        FA_MIXED_F16_F32.to_vec(),
+        "K f16, V f32"
     );
 }
 

@@ -58,8 +58,11 @@
 //       is the distribution whose argmax (first maximum) is fed at step
 //       i+1. `frink parity --decode-steps` reads it: prefill parity
 //       alone cannot see a defect that only shows once decode starts.
-//       FRINK_CTK=f32 runs an f32 K/V cache, as frink then does too;
-//       FRINK_CTK=q8_0 a q8_0 one (K and V), as frink's CPU store.
+//       FRINK_CTK sets the K cache type and FRINK_CTV the V cache type,
+//       each f16, f32 or q8_0 and f16 when unset, as frink's -ctk and
+//       -ctv do (llama.cpp's own -ctk and -ctv): FRINK_CTK=f32
+//       FRINK_CTV=f32 runs an f32 K/V cache, FRINK_CTK=q8_0
+//       FRINK_CTV=q8_0 a q8_0 one, and a pair may differ.
 //
 //       With LLAMA_LOGITS_DUMP_TENSORS=<dir> it also writes the prompt's
 //       per-layer intermediates into <dir> (see "tensor dump" below),
@@ -526,29 +529,36 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
         cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     }
 
-    // FRINK_CTK is read by BOTH engines, so one variable decides the K/V
-    // element type on each side of the comparison and the two cannot
-    // disagree about it. Unset is f16, llama.cpp's default and frink's.
-    // f32 is what `tools/oracle` runs: on the synthetic fixtures an f16
-    // cache alone moves llama.cpp's own decode by KL 2.9e-2 (measured,
-    // `phimoe_tiny` step 3, against itself with an f32 cache).
+    // FRINK_CTK (K) and FRINK_CTV (V) are read by BOTH engines, so the
+    // same two variables decide the K and V element types on each side of
+    // the comparison and the two cannot disagree about them. Each is
+    // llama.cpp's -ctk / -ctv: one half only, f16 when unset (llama.cpp's
+    // default and frink's). f32/f32 is what `tools/oracle` runs: on the
+    // synthetic fixtures an f16 cache alone moves llama.cpp's own decode
+    // by KL 2.9e-2 (measured, `phimoe_tiny` step 3, against itself with an
+    // f32 cache).
     //
-    // q8_0 is frink's CPU q8_0 store (#535): K and V both q8_0, as
-    // frink's one `--ctk` sets both. llama.cpp then turns flash attention
-    // on (a quantized V requires it) and its attention rotation, unless
+    // q8_0 is frink's CPU q8_0 store (#535). With a q8_0 V llama.cpp turns
+    // flash attention on (a quantized V requires it), and with either
+    // half q8_0 its attention rotation for that half, unless
     // LLAMA_ATTN_ROT_DISABLE is set, which frink reads too.
-    const char * ctk = getenv("FRINK_CTK");
-    if (ctk && strcmp(ctk, "f32") == 0) {
-        cparams.type_k = GGML_TYPE_F32;
-        cparams.type_v = GGML_TYPE_F32;
-    } else if (ctk && strcmp(ctk, "q8_0") == 0) {
-        cparams.type_k = GGML_TYPE_Q8_0;
-        cparams.type_v = GGML_TYPE_Q8_0;
-    } else if (ctk && strcmp(ctk, "f16") != 0) {
-        fprintf(stderr, "FRINK_CTK=%s: the reference dumper takes f16, f32 or q8_0\n", ctk);
-        llama_model_free(model);
-        free(tokens);
-        return 1;
+    const char * kv_vars[2] = { "FRINK_CTK", "FRINK_CTV" };
+    enum ggml_type * kv_types[2] = { &cparams.type_k, &cparams.type_v };
+    for (int half = 0; half < 2; half++) {
+        const char * ty = getenv(kv_vars[half]);
+        if (!ty || strcmp(ty, "f16") == 0) {
+            *kv_types[half] = GGML_TYPE_F16;
+        } else if (strcmp(ty, "f32") == 0) {
+            *kv_types[half] = GGML_TYPE_F32;
+        } else if (strcmp(ty, "q8_0") == 0) {
+            *kv_types[half] = GGML_TYPE_Q8_0;
+        } else {
+            fprintf(stderr, "%s=%s: the reference dumper takes f16, f32 or q8_0\n",
+                    kv_vars[half], ty);
+            llama_model_free(model);
+            free(tokens);
+            return 1;
+        }
     }
 
     // Static, not stack (the seen-name table is ~0.3 MB) and not heap:

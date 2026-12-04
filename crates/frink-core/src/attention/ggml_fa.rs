@@ -323,7 +323,10 @@ impl F16Head {
     /// Folds one key into the head. `q` is the query in f32 (the F32
     /// type's `from_float` is a copy); `scale` and `softcap` are
     /// [`kq_scale`]'s; `mask` is the f32 value of ggml's f16 mask cell
-    /// times the ALiBi slope (0 for a plain causal key).
+    /// times the ALiBi slope (0 for a plain causal key). An f16 K and V
+    /// row; the kernel itself calls [`Self::fold`] with each half's own
+    /// arithmetic, and the tests hold it to this.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // the per-key step, unbundled
     #[inline]
     pub(crate) fn visit(

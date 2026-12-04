@@ -39,6 +39,7 @@ pub const LLAMA_ENV_FLAGS: &[(&str, &str)] = &[
     ("LLAMA_ARG_REASONING_EFFORT", "reasoning-effort"),
     ("LLAMA_ARG_REASONING_PRESERVE", "reasoning-preserve"),
     ("LLAMA_ARG_CACHE_TYPE_K", "ctk"),
+    ("LLAMA_ARG_CACHE_TYPE_V", "ctv"),
     ("LLAMA_ARG_JINJA", "jinja"),
     ("LLAMA_ARG_FLASH_ATTN", "flash-attn"),
     ("LLAMA_ARG_HOST", "host"),

@@ -1,4 +1,4 @@
-# llama.cpp greedy decode, q8_0 K/V (FRINK_CTK=q8_0: type_k = type_v = GGML_TYPE_Q8_0), flash attention AUTO, attention rotation on
+# llama.cpp greedy decode, q8_0 K/V (FRINK_CTK=q8_0 FRINK_CTV=q8_0: type_k = type_v = GGML_TYPE_Q8_0), flash attention AUTO, attention rotation on
 # tools/llama_logits.c with LLAMA_LOGITS_DECODE_STEPS=32, libllama ee467158 portable (tools/oracle/llama_build.sh), Apple silicon
 prompt 3 7 11 19 23 5
 tokens 19 35 35 35 35 35 35 35 62 6 45 61 6 36 61 6 36 6 36 23 38 17 38 35 37 1 45 53 45 17 23 34

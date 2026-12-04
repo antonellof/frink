@@ -1326,7 +1326,7 @@ impl ModelConfig {
         }
 
         Ok(ModelConfig {
-            kv_dtype: frink_core::kv_store::KvDtype::F32,
+            kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             name,
             n_layers,
             n_mtp_blocks: trunk.n_mtp_blocks,

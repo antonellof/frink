@@ -557,7 +557,7 @@ fn cpu_child() -> bool {
     };
     // The Vulkan gate compares f16 KV with f16 KV (`device_gate`).
     if std::env::var("FRINK_DECODE_STEP_KV").as_deref() == Ok("f16") {
-        d.config.kv_dtype = frink_core::kv_store::KvDtype::F16;
+        d.config.kv_types = frink_core::kv_store::KvDtype::F16.into();
     }
     let rows = prefill_then_row(&d, &common::GRAPH_PROMPT);
     for row in rows {
