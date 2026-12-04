@@ -74,7 +74,7 @@ are the ones worth reading twice.
 ### Changed
 
 - **The architecture catalog moved to `crate::arch`** (#403 step 11,
-  #PRNUM): `ArchProfile`, `ArchPath`, `ArchScope`, `DecoderFamily`,
+  #797): `ArchProfile`, `ArchPath`, `ArchScope`, `DecoderFamily`,
   `MemoryKind`, `QkNormStyle`, `architecture_catalog`, `resolve_profile`,
   `resolve_architecture`, `canonical_architecture` and the triage
   (`TriageClass`, `UnauditedTriage`, `TRIAGE_PENDING`,

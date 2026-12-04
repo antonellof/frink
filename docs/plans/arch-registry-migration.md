@@ -91,7 +91,7 @@ eligibility test so a new field forces a Metal decision.
 | 9i | #787 | `mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid`, `granite-hybrid` |
 | 9j | #792 | `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe`, `qwen3next` |
 | 10 | #794 | `AUDITED_GENERIC_GQA` is `crate::models::AUDITED`, derived at compile time from the definitions with evidence; `NO_TOPK_RENORMALIZE_ARCHITECTURES` and `OUTPUT_BIAS_CREATORS` deleted |
-| 11 | #PRNUM | `crate::arch`: the catalog, `ArchProfile` and its types, the resolvers and the triage, split across `arch.rs`, `arch/catalog.rs`, `arch/catalog_neox.rs`, `arch/catalog_dedicated.rs`, `arch/triage.rs` and `arch/tests.rs`; `capability` re-exports them |
+| 11 | #797 | `crate::arch`: the catalog, `ArchProfile` and its types, the resolvers and the triage, split across `arch.rs`, `arch/catalog.rs`, `arch/catalog_neox.rs`, `arch/catalog_dedicated.rs`, `arch/triage.rs` and `arch/tests.rs`; `capability` re-exports them |
 
 **Next: step 12**, the triage prose shrinking to one line per row and
 the evidence notes moving into each `models/<arch>.rs` header, then
