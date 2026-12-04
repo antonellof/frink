@@ -285,6 +285,7 @@ qwen35_q8_tiny                           match                        make_qwen3
 qwen35_tiny                              match                        make_qwen35_fixture.py OUT
 qwen35moe_fused_tiny                     both-fail                    make_qwen35_fixture.py OUT --moe --fused  # refusal evidence: qwen35moe.cpp:83-89 creates only the separate projections; the fused ones are qwen35.cpp:85,93's (#705)
 qwen35moe_tiny                           match                        make_qwen35_fixture.py OUT --moe
+qwen3_kv_q8_tiny                         skip                         make_kv_q8_fixture.py OUT  # a q8_0-cache fixture (#535): this sweep runs an f32 cache, where llama.cpp casts K and V to f16 for flash attention and frink keeps f32 (ADR 0009), which its 128-wide heads show as DRIFT; held at q8_0 bit for bit by tests/q8_0_host_kv_exact.rs
 qwen3_yarn_betas_tiny                    match                        make_qwen3_yarn_fixture.py OUT --yarn-betas
 qwen3_yarn_ext0_tiny                     match                        make_qwen3_yarn_fixture.py OUT --yarn-ext0
 qwen3_yarn_ext_tiny                      match                        make_qwen3_yarn_fixture.py OUT --yarn-ext

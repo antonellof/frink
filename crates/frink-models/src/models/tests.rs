@@ -172,9 +172,10 @@ fn only_hunyuan_dense_rescales_the_rope_base_in_the_registry() {
 }
 
 /// `talkie` is the one graph with the embedding skip stream, the
-/// per-head scalar Q gain and the weightless RMSNorm at every site
-/// (`talkie.cpp:26,50-52,68,90,110,123-126,137`) among the registry
-/// rows, and its REQUIRED `logit_scale` is multiplied onto the logits
+/// per-head scalar Q gain among the registry rows, one of the two with
+/// the weightless RMSNorm at every site
+/// (`talkie.cpp:26,50-52,68,90,110,123-126,137`; `hrm_text` is the
+/// other), and its REQUIRED `logit_scale` is multiplied onto the logits
 /// (`:5,141`).
 #[test]
 fn the_talkie_rows_are_pinned() {
@@ -185,9 +186,10 @@ fn the_talkie_rows_are_pinned() {
         let is_talkie = name == "talkie";
         assert_eq!(facts.topology.skip_stream, is_talkie, "{name}");
         assert_eq!(facts.tensors.per_head_scalar_qk_gain, is_talkie, "{name}");
+        // `hrm_text` shares the weightless norms (#403 step 9h).
         assert_eq!(
             facts.tensors.norm_sites.function == NormFunction::RmsNoParams,
-            is_talkie,
+            is_talkie || name == "hrm_text",
             "{name}"
         );
     }
@@ -471,7 +473,8 @@ fn the_registry_step_9f_tables_are_pinned() {
         "starcoder",
         "starcoder2",
     ];
-    let relu_sqr = ["arcee", "jais2", "nemotron"];
+    // `nemotron_h` and `nemotron_h_moe` joined in step 9j.
+    let relu_sqr = ["arcee", "jais2", "nemotron", "nemotron_h", "nemotron_h_moe"];
 
     for name in registry_names() {
         let facts = ArchFacts::of(name);
@@ -577,4 +580,324 @@ fn the_step_9f_bias_and_unread_rows_are_pinned() {
             "{arch}"
         );
     }
+}
+
+/// The rows moved in #403 step 9g (`xverse`, `exaone`, `chatglm`,
+/// `openelm`, `deci`, `minicpm`, `smollm3`). `xverse` has no fixture in
+/// `tests/snapshots/model_config/`, and `smollm3`'s rule is code, so
+/// both are pinned against the lines their files cite.
+#[test]
+fn the_step_9g_rows_are_pinned() {
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+    use crate::required_tensors::OutputHead;
+    use crate::rope_factors::{FactorTensors, RopeFactors};
+    use crate::scalar_multipliers::MultiplierSupport;
+
+    // xverse.cpp:20, flag `0`.
+    assert_eq!(
+        ArchFacts::of("xverse").tensors.output_head,
+        OutputHead::Required("xverse.cpp:20")
+    );
+    assert_eq!(
+        ArchFacts::of("exaone").scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::Freqs, "exaone.cpp:35,75,81,84")
+    );
+
+    // Every chatglm fact is the generic path's.
+    let chatglm = ArchFacts::of("chatglm");
+    let mut want = ArchFacts::DEFAULT;
+    want.profile = chatglm.profile;
+    want.audited = chatglm.audited;
+    super::facts::tests::assert_same("chatglm", chatglm, want);
+
+    let openelm = ArchFacts::of("openelm");
+    assert_eq!(openelm.tensors.qkv_tensors, QkvTensors::Fused(None));
+    assert_eq!(
+        openelm.tensors.output_head,
+        OutputHead::TiedOnly("openelm.cpp:23")
+    );
+    assert_eq!(
+        openelm.topology.per_layer_shapes,
+        Some(crate::layer_shapes::OPENELM_SHAPES)
+    );
+
+    for arch in ["deci", "minicpm"] {
+        let f = ArchFacts::of(arch);
+        assert_eq!(f.tensors.attn_out_bias, Some(Presence::Optional), "{arch}");
+        assert_eq!(
+            f.tensors.ffn_bias,
+            Some((Presence::Optional, true)),
+            "{arch}"
+        );
+        assert!(
+            matches!(
+                f.scaling.rope_factors,
+                RopeFactors::Applied(FactorTensors::ByScalingType, _)
+            ),
+            "{arch}"
+        );
+    }
+    assert_eq!(
+        ArchFacts::of("deci").topology.per_layer_shapes,
+        Some(crate::layer_shapes::DECI_SHAPES)
+    );
+    assert_eq!(
+        ArchFacts::of("minicpm").scaling.multipliers,
+        MultiplierSupport::MINICPM
+    );
+
+    // smollm3.cpp:5-7: `(il + 1) % 4 != 0` at any depth, window or not.
+    for n_layers in [1, 4, 36] {
+        for window in [false, true] {
+            let rope = crate::rope_layers::rope_layers("smollm3", n_layers, window, 0);
+            for il in 0..n_layers {
+                assert_eq!(
+                    rope.rotates(il, false),
+                    (il + 1) % 4 != 0,
+                    "smollm3: layer {il} of {n_layers}"
+                );
+            }
+        }
+    }
+}
+
+/// The rows moved in #403 step 9h (`bitnet`, `gemma`, `glm4`,
+/// `glm4moe`, `hrm_text`, `internlm2`, `mistral3`, `nanbeige`, `phi3`),
+/// and the tables that emptied with them (`SUB_NORM_ARCHS`,
+/// `NO_OUTPUT_NORM`, `NON_PARAMETRIC_RMS_NORM`, `ATTN_GATE_ARCHS` and
+/// `phi3`'s arm of `swa_window_override_from_table`). `phi3` has no
+/// snapshot fixture, so its two rows are pinned here.
+#[test]
+fn the_step_9h_rows_are_pinned() {
+    use crate::capability::SwaWindowOverride;
+    use crate::norm::NormFunction;
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+    use crate::required_tensors::OutputHead;
+    use crate::rope_factors::{FactorTensors, RopeFactors};
+    use crate::scalar_multipliers::MultiplierSupport;
+
+    let bitnet = ArchFacts::of("bitnet");
+    assert!(bitnet.norm.block_sub_norms);
+    assert_eq!(bitnet.tensors.qkv_tensors, QkvTensors::SplitUnbiased);
+    assert_eq!(
+        bitnet.tensors.output_head,
+        OutputHead::TiedOnly("bitnet.cpp:15,164")
+    );
+
+    let gemma = ArchFacts::of("gemma");
+    assert!(gemma.scaling.embeddings_scaled_by_sqrt_n_embd);
+    assert_eq!(
+        gemma.tensors.output_head,
+        OutputHead::TiedOnly("gemma.cpp:20")
+    );
+    assert_eq!(
+        ArchFacts::of("internlm2").tensors.output_head,
+        OutputHead::Required("internlm2.cpp:20")
+    );
+
+    assert!(ArchFacts::of("glm4").topology.reads_nextn);
+    let glm4moe = ArchFacts::of("glm4moe");
+    assert!(glm4moe.topology.reads_nextn);
+    assert!(glm4moe.moe.sigmoid_by_default);
+    assert!(glm4moe.moe.reads_expert_weights_norm);
+    assert!(glm4moe.moe.reads_expert_weights_scale);
+    assert_eq!(
+        glm4moe.tensors.norm_sites.ffn,
+        Some(crate::norm_sites::StoredNorm::required(&[
+            "post_attention_norm"
+        ]))
+    );
+    assert_eq!(glm4moe.tensors.norm_sites.post_attn, None);
+
+    let hrm = ArchFacts::of("hrm_text");
+    assert_eq!(hrm.tensors.norm_sites.function, NormFunction::RmsNoParams);
+    assert_eq!(hrm.tensors.norm_sites.output, None);
+    assert_eq!(hrm.tensors.attn_gate, Some(crate::attn_gate::HRM_TEXT));
+    assert_eq!(hrm.scaling.multipliers, MultiplierSupport::EMBEDDING_ONLY);
+
+    let mistral3 = ArchFacts::of("mistral3");
+    assert_eq!(mistral3.tensors.attn_out_bias, Some(Presence::Optional));
+    assert_eq!(mistral3.tensors.ffn_bias, Some((Presence::Optional, true)));
+    assert!(matches!(
+        mistral3.scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::ByScalingType, _)
+    ));
+
+    let nanbeige = ArchFacts::of("nanbeige");
+    assert_eq!(
+        nanbeige.topology.per_layer_shapes,
+        Some(crate::layer_shapes::NANBEIGE_SHAPES)
+    );
+    assert!(matches!(
+        nanbeige.scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::Freqs, _)
+    ));
+
+    // phi3.cpp:13-23 drops a declared window at every depth; `phi4`, the
+    // frink-only alias with its own unaudited row, honours it as before.
+    for n_layers in [1, 32, 40, 64] {
+        assert_eq!(
+            crate::capability::swa_window_override("phi3", n_layers),
+            SwaWindowOverride::Drop
+        );
+        assert_eq!(
+            crate::capability::swa_window_override("phi4", n_layers),
+            SwaWindowOverride::Honour
+        );
+    }
+    assert!(matches!(
+        ArchFacts::of("phi3").scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::LongRopePair, _)
+    ));
+}
+
+/// The rows moved in #403 step 9i (`mamba`, `mamba2`, `jamba`,
+/// `falcon-h1`, `granitehybrid`, `granite-hybrid`), and the tables that
+/// emptied with them (`PURE_RECURRENT`, `PARALLEL_WITH_ATTENTION`,
+/// `UNREAD_LAYER_TENSORS`, `ROPE_GATED_ON_FINETUNED`, and the rows of
+/// `NO_TOPK_RENORMALIZE_ARCHITECTURES`). Each is the one row of its kind
+/// in the registry, so membership is pinned across every registry name.
+#[test]
+fn the_step_9i_rows_are_pinned() {
+    use crate::layer_shapes::ZeroKvLayer;
+    use crate::rope_layers::RopeLayers;
+
+    for name in registry_names() {
+        let facts = ArchFacts::of(name);
+        let want = match name {
+            "mamba" => Some(ZeroKvLayer::Mamba1),
+            "mamba2" => Some(ZeroKvLayer::Mamba2),
+            _ => None,
+        };
+        assert_eq!(facts.topology.pure_recurrent_block, want, "{name}");
+        assert_eq!(facts.topology.parallel_ssm, name == "falcon-h1", "{name}");
+        assert_eq!(
+            facts.topology.rope_gated_on_finetuned,
+            ["granite", "granitehybrid", "granite-hybrid"].contains(&name),
+            "{name}"
+        );
+    }
+    // jamba.cpp:170 passes `norm_w = false`.
+    assert!(ArchFacts::of("jamba").moe.no_topk_renormalize);
+    assert_eq!(
+        ArchFacts::of("falcon-h1").tensors.unread_layer_tensors,
+        &["attn_output.bias"]
+    );
+    // No attention to rotate on `mamba` / `mamba2`, and `jamba.cpp`
+    // builds no RoPE on its attention layers, at any depth.
+    for arch in ["jamba", "mamba", "mamba2"] {
+        for n_layers in [1, 4, 32] {
+            assert_eq!(
+                crate::rope_layers::rope_layers(arch, n_layers, false, 0),
+                RopeLayers::Never,
+                "{arch}"
+            );
+        }
+    }
+    // The alias differs from `granitehybrid` in its reach note alone.
+    let mut alias = ArchFacts::of("granite-hybrid");
+    let base = ArchFacts::of("granitehybrid");
+    assert_eq!(
+        alias.topology.per_layer_shapes,
+        Some(crate::layer_shapes::GRANITE_HYBRID_ALIAS_SHAPES)
+    );
+    alias.topology.per_layer_shapes = base.topology.per_layer_shapes;
+    alias.profile = base.profile;
+    super::facts::tests::assert_same("granite-hybrid", alias, base);
+}
+
+/// The rows moved in #403 step 9j (`lfm2`, `lfm2moe`, `minimax-01`,
+/// `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`,
+/// `qwen35moe`, `qwen3next`) emptied eleven tables; each table's
+/// membership is pinned here across every registry name, so a
+/// definition that drops its row, or one that gains it by accident,
+/// turns this red.
+#[test]
+fn the_step_9j_rows_are_pinned() {
+    use crate::norm_sites::StoredNorm;
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+    use crate::rope_layers::RopeLayers;
+    use crate::scalar_multipliers::MultiplierSupport;
+    use frink_moe::GatingFunction;
+
+    let qwen35 = ["qwen35", "qwen35moe", "qwen3next"];
+    let lfm = ["lfm2", "lfm2moe", "lfm3"];
+    let nemotron_h = ["nemotron_h", "nemotron_h_moe"];
+    for name in registry_names() {
+        let f = ArchFacts::of(name);
+        assert_eq!(
+            f.topology.shortconv,
+            lfm.contains(&name),
+            "{name}: shortconv"
+        );
+        assert_eq!(
+            f.tensors.q_gate_interleaved,
+            qwen35.contains(&name),
+            "{name}: q_gate_interleaved"
+        );
+        assert_eq!(
+            f.tensors.per_head_distinct_qk_norm,
+            name == "plamo2",
+            "{name}: per_head_distinct_qk_norm"
+        );
+        let sites = f.tensors.norm_sites;
+        assert_eq!(
+            sites.output == Some(StoredNorm::required(&["token_embd_norm"])),
+            ["lfm2", "lfm2moe"].contains(&name),
+            "{name}: output norm under the embedding name"
+        );
+        assert_eq!(
+            sites.ffn == Some(StoredNorm::required(&["attn_norm"])),
+            nemotron_h.contains(&name),
+            "{name}: one norm per layer"
+        );
+        let gated = matches!(f.moe.gating_literal, Some(GatingFunction::Sigmoid));
+        assert_eq!(
+            gated,
+            ["llama4", "mimo2", "nemotron_h_moe"].contains(&name),
+            "{name}: SIGMOID gating literal"
+        );
+    }
+    for arch in qwen35 {
+        let f = ArchFacts::of(arch);
+        assert!(f.topology.reads_nextn, "{arch}");
+        assert_eq!(
+            f.tensors.norm_sites.ffn,
+            Some(StoredNorm::required(&["post_attention_norm"])),
+            "{arch}"
+        );
+        assert_eq!(f.tensors.norm_sites.post_attn, None, "{arch}");
+    }
+    for arch in nemotron_h {
+        let f = ArchFacts::of(arch);
+        assert!(f.ffn.relu_sqr, "{arch}");
+        assert_eq!(f.tensors.attn_out_bias, Some(Presence::Optional), "{arch}");
+        for n_layers in [1, 4, 52] {
+            assert_eq!(
+                crate::rope_layers::rope_layers(arch, n_layers, false, 0),
+                RopeLayers::Never,
+                "{arch}"
+            );
+        }
+    }
+    let nemotron_h = ArchFacts::of("nemotron_h");
+    let moe = ArchFacts::of("nemotron_h_moe");
+    assert_eq!(
+        nemotron_h.tensors.ffn_bias,
+        Some((Presence::Optional, false))
+    );
+    assert_eq!(moe.tensors.ffn_bias, None);
+    assert!(moe.moe.reads_expert_weights_norm && moe.moe.reads_expert_weights_scale);
+    assert!(moe.topology.reads_nextn && !nemotron_h.topology.reads_nextn);
+    assert_eq!(
+        ArchFacts::of("minimax-01").scaling.multipliers,
+        MultiplierSupport::MINIMAX_01
+    );
+    assert_eq!(
+        ArchFacts::of("plamo2").tensors.qkv_tensors,
+        QkvTensors::Fused(None)
+    );
 }

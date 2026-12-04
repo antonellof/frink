@@ -38,6 +38,13 @@
 //! then the sink, and `VKQ32 / S`. The dot follows ggml per ISA
 //! ([`F16Form`]).
 //!
+//! A q8_0 cache (#535, `crate::kv_q8`) runs the same body with the K
+//! type's own `kq_vec_dot` and `v_to_float`: Q rounded once per head by
+//! `quantize_row_q8_0` ([`q8_query`]), the dot `ggml_vec_dot_q8_0_q8_0`
+//! ([`dot_q8`]), and the V row dequantized and accumulated with
+//! `ggml_vec_mad_f32` ([`VRow::F32`]). ggml takes neither the tiled nor
+//! the split-KV path for a quantized K, so that is every query row.
+//!
 //! # What it does not follow
 //!
 //! A decode over 512 or more cells takes ggml's split-KV path
@@ -167,6 +174,21 @@ impl F16Ops {
             };
         }
     }
+
+    /// `ggml_vec_mad_f32(n, y, x, v)`: `y += x * v`, elementwise, fused
+    /// where the host's ggml fuses (`GGML_F32_VEC_FMA`, and the
+    /// contracted scalar leftover).
+    pub(crate) fn mad_f32(self, y: &mut [f32], x: &[f32], v: f32) {
+        assert_eq!(
+            y.len(),
+            x.len(),
+            "mad_f32: accumulator and V row differ in width"
+        );
+        let fused = self.fused();
+        for (y, &x) in y.iter_mut().zip(x) {
+            *y = if fused { x.mul_add(v, *y) } else { *y + x * v };
+        }
+    }
 }
 
 fn probe_host() -> F16Ops {
@@ -263,6 +285,15 @@ fn hsum8_avx(x: &[f32; 8]) -> f32 {
     (r[0] + r[2]) + (r[1] + r[3])
 }
 
+/// A V row as the one-chunk kernel accumulates it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum VRow<'a> {
+    /// An f16 cache row, widened inside `ggml_vec_mad_f16_f32`.
+    F16(&'a [f16]),
+    /// A row already in f32: `v_to_float`'s output for a quantized V.
+    F32(&'a [f32]),
+}
+
 /// One query head of the one-chunk kernel: ggml's `M`, `S` and `VKQ32`.
 pub(crate) struct F16Head {
     m: f32,
@@ -292,7 +323,10 @@ impl F16Head {
     /// Folds one key into the head. `q` is the query in f32 (the F32
     /// type's `from_float` is a copy); `scale` and `softcap` are
     /// [`kq_scale`]'s; `mask` is the f32 value of ggml's f16 mask cell
-    /// times the ALiBi slope (0 for a plain causal key).
+    /// times the ALiBi slope (0 for a plain causal key). An f16 K and V
+    /// row; the kernel itself calls [`Self::fold`] with each half's own
+    /// arithmetic, and the tests hold it to this.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // the per-key step, unbundled
     #[inline]
     pub(crate) fn visit(
@@ -305,7 +339,25 @@ impl F16Head {
         v_t: &[f16],
         mask: f32,
     ) {
-        let mut s = ops.dot(k_t, q) * scale;
+        self.fold(ops, ops.dot(k_t, q), scale, softcap, VRow::F16(v_t), mask);
+    }
+
+    /// The body of [`Self::visit`] from the raw K·Q dot on: what every
+    /// K type shares once `kq_vec_dot` has answered. `v_t` is the V row
+    /// as the kernel accumulates it: f16 through `ggml_vec_mad_f16_f32`,
+    /// or already widened (`v_to_float`, a q8_0 row's
+    /// `dequantize_row_q8_0`) through `ggml_vec_mad_f32`.
+    #[inline]
+    pub(crate) fn fold(
+        &mut self,
+        ops: F16Ops,
+        dot: f32,
+        scale: f32,
+        softcap: Option<f32>,
+        v_t: VRow<'_>,
+        mask: f32,
+    ) {
+        let mut s = dot * scale;
         if let Some(c) = softcap {
             s = c * s.tanh();
         }
@@ -321,7 +373,10 @@ impl F16Head {
         } else {
             (1.0, (s - self.m).exp())
         };
-        ops.mad(&mut self.acc, v_t, vs);
+        match v_t {
+            VRow::F16(v) => ops.mad(&mut self.acc, v, vs),
+            VRow::F32(v) => ops.mad_f32(&mut self.acc, v, vs),
+        }
         // One expression in ggml, so contracted: rounding it twice put
         // the denominator one ulp off on 2 of 192 heads of `kqv_out-0`.
         self.s = ops.sum_step(self.s, ms, vs);
@@ -349,6 +404,26 @@ impl F16Head {
             *o *= inv;
         }
     }
+}
+
+/// One query head as the one-chunk kernel reads it against a q8_0 K
+/// store: rotated by the store's `n_rot_k` (llama.cpp's graph rotates Q
+/// by the matrix it rotates K by, `crate::kv_q8`), then `q_to_vec_dot`,
+/// which for `q8_0` K is `quantize_row_q8_0` in the host's form.
+pub(crate) fn q8_query(q: &[f32], k_rot: usize) -> frink_quant::Q8Activations {
+    if k_rot == 0 {
+        return frink_quant::quantize_activations_q8(q);
+    }
+    let mut x = q.to_vec();
+    crate::kv_q8::fwht_rows(&mut x, k_rot);
+    frink_quant::quantize_activations_q8(&x)
+}
+
+/// `kq_vec_dot` for a q8_0 K row: `ggml_vec_dot_q8_0_q8_0`, in the host
+/// ggml's accumulation order ([`frink_quant::dot_q8_0_q8`]).
+#[inline]
+pub(crate) fn dot_q8(k_t: crate::kv_q8::Q8Rows<'_>, q: &frink_quant::Q8Activations) -> f32 {
+    frink_quant::dot_q8_0_q8(k_t.bytes(), q)
 }
 
 /// The ALiBi mask term ggml adds: the slope times the f16 mask cell,

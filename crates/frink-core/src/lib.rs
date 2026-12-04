@@ -55,6 +55,7 @@ pub mod host_memory;
 pub mod instance;
 pub mod kernel_matrix;
 pub mod kernel_registry;
+pub mod kv_q8;
 pub mod kv_store;
 pub mod kv_swa;
 pub mod mamba2;

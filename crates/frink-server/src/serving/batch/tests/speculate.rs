@@ -173,7 +173,7 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
     let path = fixture("dflash_target");
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
     let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
-    cfg.kv_dtype = frink_core::kv_store::KvDtype::F32;
+    cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
     let decoder = Arc::new(Decoder::from_gguf(&path, cfg).expect("fixture loads"));
     let draft = crate::server_draft::configure(
         Some(fixture("dflash2_draft")),

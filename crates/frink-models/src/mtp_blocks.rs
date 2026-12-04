@@ -76,8 +76,9 @@ use crate::loader::LoadError;
 
 /// Every graph whose tensor loader creates the blocks past `n_layer()`,
 /// with the loop. Measured over all `src/models/*.cpp` at `604cc430`
-/// (module doc); `exaone4`, `step35`, `mimo2` and `bailingmoe2` are in
-/// `crate::models`.
+/// (module doc); `exaone4`, `step35`, `mimo2`, `bailingmoe2`, `glm4`,
+/// `glm4moe`, `nemotron_h_moe`, `qwen35`, `qwen35moe` and `qwen3next` are
+/// in `crate::models`.
 pub const NEXTN_READERS: &[(&str, &str)] = &[
     ("bailingmoe3", "src/models/bailingmoe3.cpp:122"),
     ("clef", "src/models/clef.cpp:27 (qwen35.cpp:125)"),
@@ -87,18 +88,9 @@ pub const NEXTN_READERS: &[(&str, &str)] = &[
     ("dots3note", "src/models/dots3note.cpp:70"),
     ("gemma4-assistant", "src/models/gemma4-assistant.cpp:47"),
     ("glm-dsa", "src/models/glm-dsa.cpp:109"),
-    ("glm4moe", "src/models/glm4-moe.cpp:49"),
-    ("glm4", "src/models/glm4.cpp:28"),
     ("glm5-next", "src/models/glm5-next.cpp:76"),
     ("hy-v3", "src/models/hy-v3.cpp:74"),
     ("mistral4", "src/models/models.h:1624 (deepseek2.cpp:88)"),
-    (
-        "nemotron_h_moe",
-        "src/models/models.h:1770 (nemotron-h.cpp:149)",
-    ),
-    ("qwen35", "src/models/qwen35.cpp:125"),
-    ("qwen35moe", "src/models/qwen35moe.cpp:144"),
-    ("qwen3next", "src/models/qwen3next.cpp:126"),
     ("qwen4exp", "src/models/qwen4exp.cpp:310"),
 ];
 

@@ -348,7 +348,7 @@ mod tests {
         let path = fixture(name);
         let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
         let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
-        cfg.kv_dtype = frink_core::kv_store::KvDtype::F32;
+        cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
         Decoder::from_gguf(&path, cfg).expect("fixture loads")
     }
 

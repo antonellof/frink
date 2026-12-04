@@ -38,6 +38,27 @@ are the ones worth reading twice.
   than 0.09 when dropped. The depth-scaled stream is the plain sum
   times `1 / sqrt(n)`, and only RMS norms read it, so the form shows
   only through the norm epsilon (the fixture runs at 0.25).
+- **`-ctk q8_0 -ctv q8_0` on the CPU** (#535). The host K/V store
+  keeps K and V as ggml's `q8_0` blocks, as llama.cpp's does,
+  where it used to fall back to f16 with a note: rows rotated by
+  llama.cpp's Walsh-Hadamard attention rotation (`n_rot_k` the largest
+  power of two from 64 dividing the head, `n_rot_v` 64,
+  `LLAMA_ATTN_ROT_DISABLE` honoured) and quantized by the host's
+  `quantize_row_q8_0`; the query rotated and rounded to `q8_0`, each
+  K·Q dot `ggml_vec_dot_q8_0_q8_0`, V dequantized into
+  `ggml_vec_mad_f32`, the output rotated back, at every batch width as
+  ggml's one-chunk flash kernel runs it. Evidence: Qwen3-1.7B Q8_0 with
+  `FRINK_METAL=0 FRINK_CTK=q8_0 FRINK_CTV=q8_0` is KL 0 against
+  libllama at the pin
+  (first token and a 16-step decode on a 5-token prompt, first token
+  and an 8-step decode on a 300-token one);
+  a new 128-wide-head fixture matches libllama's q8_0-cache decode bit
+  for bit over 32 steps, and the kernel matches `ggml_flash_attn_ext`
+  over `q8_0` K and V. The reference dumper takes `q8_0` in
+  `FRINK_CTK` and `FRINK_CTV`. A
+  head that is not whole 32-element blocks is refused at load in
+  llama.cpp's words; Gemma-4, Inkling 2 and slot files refuse a `q8_0`
+  cache by name. CUDA's store and a host `q4_0` remain.
 - **`flint` runs** (#538). `src/models/flint.cpp` is five rows on
   seams frink already served, wired in `crate::models::flint`: per-head
   QK RMS and attention sinks over an iSWA cache, the file's per-layer
@@ -51,6 +72,24 @@ are the ones worth reading twice.
   3.6e-13 and 3.5e-13, max abs 2.0e-6) and a 32-step greedy decode;
   `frink parity` MATCH on both; each of the nine seams moves the
   logits by more than 0.14 when dropped.
+- **`-m` takes a Hugging Face checkpoint directory** (#539, step 1 of
+  the generic safetensors loader). `config.json`, safetensors weights
+  (single file or sharded behind an index) and `tokenizer.json` are
+  read as the GGUF the pin's `convert_hf_to_gguf.py` writes from them
+  with its defaults: the same metadata, tensor names, dtypes and bytes,
+  matrices served straight from the safetensors mmap. Every loader and
+  engine runs unchanged, on the CLI and the server (`FRINK_MODEL_PATH`;
+  a directory of any other architecture still goes to the Kimi K3
+  engine there). Rows: `Qwen2ForCausalLM` and `Qwen3ForCausalLM`, BF16
+  or F16. On Qwen2.5-0.5B-Instruct and Qwen3-0.6B every metadata key
+  and every tensor is identical to the converter's output
+  (`crates/frink-gguf/tests/hf_matches_converter.rs`), and `frink
+  parity` on that output is KL 0 against libllama, first token and a
+  16-step decode. Anything else (other architectures, quantized
+  checkpoints, F32 or mixed matrices, RoPE scaling, SentencePiece or
+  unrecognised tokenizers, rerankers, embedding models) is refused by
+  name. A hostile `vocab_size` is bounded by the embedding's rows,
+  which the safetensors header bounds by the file's bytes.
 - **`frink run` takes llama.cpp's `--dynatemp-range`, `--dynatemp-exp`,
   `-l` / `--logit-bias`, `--mirostat`, `--mirostat-lr` and
   `--mirostat-ent`** (#404). Dynamic temperature is llama.cpp's
@@ -67,10 +106,115 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **`-ctk` sets the K cache type only, and `-ctv` / `--cache-type-v`
+  the V cache type** (#788), each `f16` by default, as llama.cpp's
+  `-ctk` and `-ctv` do (`common/arg.cpp`), on `frink run`,
+  `frink-server` and `frink bench`. `-ctk` used to set both, so
+  `-ctk q8_0` alone, which llama.cpp runs as q8_0 K over f16 V, ran a
+  q8_0 V too; it now runs llama.cpp's pair, and `-ctk q8_0 -ctv q8_0`
+  is the old behaviour. `FRINK_CTK` likewise means K only, and the new
+  `FRINK_CTV` is `-ctv`'s variable; `frink-server` also reads
+  `LLAMA_ARG_CACHE_TYPE_V`. The CPU store keeps any pair of `f32`,
+  `f16` and `q8_0`: each half its own buffer, rotated only when it is
+  `q8_0` (`n_rot_k`, `n_rot_v` on their own, as upstream), read by
+  ggml's one-chunk flash attention at its own type (`kq_vec_dot` from
+  K, `v_to_float` from V) at every batch width, and an `f32` half
+  beside another type read as the `f16` llama.cpp casts it to before
+  flash attention. A `q8_0` half whose heads are not whole blocks is
+  refused naming that half's flag. Refused by name: a pair that
+  differs on Metal (its device store keeps one type for K and V), on
+  the Gemma-4 and Inkling 2 engines, on the MLA engine (in llama.cpp's
+  words), and in slot files. The banner names both halves, and
+  `--ctx-size auto` prices a mixed pair at its wider half. The
+  reference dumper reads `FRINK_CTV`, and `tools/oracle` sets
+  `FRINK_CTV=f32` beside `FRINK_CTK=f32`. Evidence: `frink parity` on
+  Qwen3-1.7B Q8_0 (`FRINK_METAL=0`) is KL 0 against libllama at the
+  pin for q8_0/f16 and f16/q8_0 (first token and a 16-step decode on a
+  5-token prompt, first token and an 8-step decode on a 300-token
+  one), and so are f32/q8_0 and q8_0/f32; f32/f16 and f16/f32 are KL 0
+  at the first token and decode exactly as uniform f16 does (4.6e-7 at
+  worst, uniform f16's own figure, on the 300-token prompt); the `qwen3_kv_q8_tiny` fixture matches libllama's
+  32-step decode bit for bit with q8_0 K over f16 V and f16 K over
+  q8_0 V; the kernel matches `ggml_flash_attn_ext` on four mixed pairs
+  bit for bit. llama-cli flags frink does not accept: 138 to 137;
+  llama-server's 222 to 221, and its variables 121 to 120.
+
+- **`lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`,
+  `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe` and `qwen3next` each
+  state their architecture in one file** (`crate::models`), the last
+  audited names outside the registry (#403 step 9j, #792). No tokens
+  change: every libllama golden for the ten passes unchanged, and each
+  architecture's `ArchFacts`, rules included, is the one the legacy
+  tables answered. Eleven tables emptied and are gone from
+  `frink-models`: `shortconv::SHORTCONV_ARCHITECTURES`,
+  `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`,
+  `norm_sites::OUTPUT_NORM_UNDER_EMBEDDING_NAME`,
+  `norm_sites::ONE_NORM_PER_LAYER` (with `NormSites::with_function`),
+  `qkv_fused::QKV_TENSOR_CREATORS`, `attn_gate::Q_INTERLEAVED_GATE_ARCHS`,
+  `proj_bias::ATTN_OUT_BIAS_CREATORS`, `proj_bias::FFN_BIAS_CREATORS`,
+  `capability::PER_HEAD_DISTINCT_QK_NORM` and the crate-private gating
+  literal, `expert_weights_*` reader and multiplier tables; ask
+  `ArchFacts::of(arch)` or the lookup function each fed
+  (`shortconv::is_shortconv_architecture`, `NormSites::for_arch`,
+  `qkv_fused::qkv_tensors`, `attn_gate::q_gate_interleaved`,
+  `proj_bias::attn_out_presence`, `proj_bias::ffn_presence`,
+  `capability::uses_per_head_distinct_qk_norm`).
+
+- **`mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid` and
+  `granite-hybrid` each state their architecture in one file**
+  (`crate::models`), the first half of the hybrid and recurrent graphs
+  (#403 step 9i, #787). `granite-hybrid` is `granitehybrid`'s
+  definition with its own reach note (`granite_hybrid::ALIAS_DEF`). No
+  tokens change: every libllama golden for the six passes unchanged,
+  and each architecture's `ArchFacts`, rules included, is the one the
+  legacy tables answered. Four public tables emptied and are gone from
+  `frink-models`: `layer_shapes::PURE_RECURRENT`,
+  `mamba2::PARALLEL_WITH_ATTENTION`, `unread_tensors::UNREAD_LAYER_TENSORS`
+  and `rope_finetuned::ROPE_GATED_ON_FINETUNED`; ask
+  `layer_shapes::pure_recurrent_block`, `mamba2::parallel_with_attention`,
+  `unread_tensors::unread_layer_tensors`, `rope_finetuned::unrotated` or
+  `ArchFacts::of(arch)`.
+
+- **`bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`,
+  `mistral3`, `nanbeige` and `phi3` each state their architecture in
+  one file** (`crate::models`), the last audited dense graphs outside
+  the registry (#403 step 9h, #783). `phi3`'s dropped window is its
+  own `HparamRules::swa_window_override`, `hrm_text`'s gate is
+  `attn_gate::HRM_TEXT`, and `nanbeige`'s reach note is
+  `layer_shapes::NANBEIGE_SHAPES`. No tokens change: every libllama
+  golden for the nine passes unchanged, and each architecture's
+  `ArchFacts`, rules included, is the one the legacy tables answered.
+  Four public tables emptied and are gone from `frink-models`:
+  `sub_norms::SUB_NORM_ARCHS`, `norm_sites::NO_OUTPUT_NORM`,
+  `capability::NON_PARAMETRIC_RMS_NORM` and `attn_gate::ATTN_GATE_ARCHS`;
+  ask `ArchFacts::of(arch)`, `sub_norms::block_sub_norms`,
+  `capability::uses_non_parametric_rms_norm` or
+  `attn_gate::attn_gate_spec`.
+
+- **`xverse`, `exaone`, `chatglm`, `openelm`, `deci`, `minicpm` and
+  `smollm3` each state their architecture in one file**
+  (`crates/frink-models/src/models/`), the fixture-away,
+  per-layer-shape, MiniCPM and no-RoPE-layer dense graphs (#403 step
+  9g, #780). `smollm3`'s every-fourth-layer RoPE gate is now its own
+  `HparamRules::rope_layers`, and the `deci` and `openelm` reach notes
+  are `layer_shapes::DECI_SHAPES` and `layer_shapes::OPENELM_SHAPES`.
+  No tokens change: every libllama golden for the seven passes
+  unchanged, and each architecture's `ArchFacts` is the one the legacy
+  tables answered. Their rows are gone from `OUTPUT_HEADS`,
+  `ROPE_FACTOR_GRAPHS`, `ATTN_OUT_BIAS_CREATORS`, `FFN_BIAS_CREATORS`,
+  `QKV_TENSOR_CREATORS`, `PER_LAYER_SHAPE_ARCHS` and the private
+  `MULTIPLIER_ARCHITECTURES`; ask
+  `ArchFacts::of(arch)` or the lookup function for each.
+
 - Continuous-batch preemption (`FRINK_CB_PREEMPT_AFTER_TICKS`) stays opt-in after a measurement on an Apple M5 Max: it gave no throughput gain, thrashed at the per-row cap and stalled ticks on re-prefill. The figures are in `docs/plans/serving-parity-audit.md` (#761).
 
 ### Fixed
 
+- **The NEON `Q8_0` x `Q8` dot accumulated unfused.** ggml's
+  `ggml_vec_dot_q8_0_q8_0` scale-accumulates with `vmlaq_n_f32`, which
+  clang and gcc contract to a fused `fmla`; frink's NEON body rounded
+  the product first, an ulp off libggml's on four blocks and more. It
+  is fused now (#535).
 - **`attention.rope_pattern` is read as llama.cpp's `get_arr` reads
   it** (#538). Frink read it as a scalar-or-array of `block_count`
   integers: a bool array (what `add_rope_pattern` writes) was refused,
@@ -82,6 +226,31 @@ are the ones worth reading twice.
 - **llama.cpp's negative values parse on `frink run`.** `--seed -1`,
   `--top-nsigma -1` and `--dry-penalty-last-n -1`, upstream's own
   documented values, were refused as an unknown flag `-1`.
+- **`frink parity --decode-steps` judges each step the way it judges
+  the first token** (#776). The decode half compared against the first
+  `--dumper` alone, with the absolute 1e-2 KL line that the first-token
+  half refuses to use for a K-quant checkpoint with one reference
+  (#111). It reported Qwen3.8-27B-UD-Q4_K_M (`qwen35`) as WRONG after
+  prompts of 64 tokens and more, on CPU and Metal. That was the
+  instrument, not the engine. On the 5-token loop `--prompt-tokens`
+  stretches, the steps that predict the loop's fourth token amplify any
+  change in arithmetic. Two builds of the pinned llama.cpp (`GGML_NATIVE`
+  off and on, otherwise the same) are KL 1.2e-2 apart there at a
+  64-token prompt, 1.2e-1 at 128, and 6.9 at 512, where they disagree
+  on the top-1. frink is 6.3e-3 from the native build at that 512 step,
+  and moves by 2.0e-1 at the 64-token step between its own int8 and f32
+  activations. Every step now goes through the first-token half's band
+  and verdict, with every dumper that still shares frink's context. A
+  further dumper runs its own greedy decode and stops counting after
+  its first argmax that differs from the first dumper's. F32 and Q8_0
+  checkpoints keep the 1e-2 line, so the oracle's fixture runs read as
+  before. `docs/CLI.md` and `tools/build_llama_logits.sh` say how to
+  build a second reference at the pin (`GGML_NATIVE=ON`). With both
+  builds as references, one CPU step at a 64-token prompt still reads
+  WRONG (KL 4.4e-2 against a measured 2.2e-2). Per-layer dumps of that
+  row put frink closer to the oracle than the other build is through
+  layer 24, and its top-1/top-2 logit gap between the two builds' gaps.
+  `docs/CLI.md` records it.
 
 ## [0.73.0] - 2026-12-03
 

@@ -121,7 +121,7 @@ impl DraftWeights {
 /// and `frink-server -md` both load through here.
 pub fn load(path: &str, target: &ModelConfig) -> anyhow::Result<DraftWeights> {
     let mut config = ModelConfig::from_gguf(&frink_gguf::ShardedGguf::open(path)?)?;
-    config.kv_dtype = target.kv_dtype;
+    config.kv_types = target.kv_types;
     if config.has_recurrent_layers() {
         anyhow::bail!(
             "--model-draft cannot be a model with recurrent (Mamba) layers: the draft cache is \

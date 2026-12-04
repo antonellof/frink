@@ -1,0 +1,270 @@
+//! The q8_0 store and its kernel against libggml's own answers
+//! ([`ggml_vectors`], drawn by `tools/ggml_kv_q8_vectors.c`).
+
+use super::*;
+use crate::kv_store::{KvBuf, KvDtype};
+
+// The transforms are every ISA's (`fwht_rows`). The dots and the
+// attention cases are libggml's answers on Apple silicon, where both
+// engines take the NEON forms: ties to even in `quantize_row_q8_0`, the
+// two fused float4 accumulators of `ggml_vec_dot_q8_0_q8_0`, a fused
+// `ggml_vec_mad_f32`. An x86 host takes other forms on both sides (the
+// AVX2 bodies, or without AVX ggml's generic C: `roundf` and unfused
+// sums, which frink's `Q8_0Form::Scalar` and scalar dot mirror), whose
+// bits these vectors do not hold, so the tests run on Apple silicon
+// only. Pinning the x86 forms needs `tools/ggml_kv_q8_vectors.c` run
+// against an x86 libggml (#786).
+#[path = "ggml_vectors.rs"]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
+mod ggml_vectors;
+use ggml_vectors::*;
+
+fn bits(x: &[f32]) -> Vec<u32> {
+    x.iter().map(|v| v.to_bits()).collect()
+}
+
+/// The harness's draws, in its order: the transforms, then the dots,
+/// then the three attention cases.
+struct Draws(Lcg);
+
+impl Draws {
+    fn new() -> Self {
+        Draws(Lcg(SEED))
+    }
+    fn take(&mut self, n: usize) -> Vec<f32> {
+        (0..n).map(|_| self.0.next()).collect()
+    }
+    /// Past the transforms and the dots, to the first attention case.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn at_attention() -> Self {
+        let mut d = Self::new();
+        d.take(64 * 2 + 128);
+        for &(n, _) in &DOTS {
+            d.take(2 * n);
+        }
+        d
+    }
+}
+
+#[test]
+fn fwht_is_ggmls_bit_for_bit() {
+    let mut d = Draws::new();
+    let mut x = d.take(64 * 2);
+    fwht_rows(&mut x, 64);
+    assert_eq!(bits(&x), FWHT_64.to_vec(), "n = 64");
+    let mut x = d.take(128);
+    fwht_rows(&mut x, 128);
+    assert_eq!(bits(&x), FWHT_128.to_vec(), "n = 128");
+}
+
+/// `quantize_row_q8_0` then `ggml_vec_dot_q8_0_q8_0` at every block
+/// count from 1 to 8: the odd counts end in ggml's scalar tail block.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn q8_0_dot_is_ggmls_bit_for_bit() {
+    let mut d = Draws::new();
+    d.take(64 * 2 + 128);
+    for &(n, want) in &DOTS {
+        let (a, b) = (d.take(n), d.take(n));
+        let row = KvBuf::from_f32(KvDtype::Q8_0, &a);
+        let crate::kv_store::KvRows::Q8_0(row) = row.view() else {
+            unreachable!()
+        };
+        let act = frink_quant::quantize_activations_q8(&b);
+        let got = crate::attention::ggml_fa::dot_q8(row, &act);
+        assert_eq!(got.to_bits(), want, "n = {n}: frink {got}");
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+/// One `ggml_flash_attn_ext` case of the harness through frink's
+/// contiguous kernel: K and V quantized from the same draws (so the
+/// store's encoder is checked too), no rotation (the flash op has none;
+/// llama.cpp's graph rotates around it), every key visible.
+fn fa_case(
+    d: &mut Draws,
+    dim: usize,
+    h: usize,
+    hkv: usize,
+    nkv: usize,
+    nq: usize,
+    cap: f32,
+) -> Vec<u32> {
+    fa_case_kv(d, dim, h, hkv, nkv, nq, cap, KvDtype::Q8_0, KvDtype::Q8_0)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+/// [`fa_case`] with K stored at `tk` and V at `tv`, as the harness's
+/// `fa_case_kv` draws them.
+#[allow(clippy::too_many_arguments)]
+fn fa_case_kv(
+    d: &mut Draws,
+    dim: usize,
+    h: usize,
+    hkv: usize,
+    nkv: usize,
+    nq: usize,
+    cap: f32,
+    tk: KvDtype,
+    tv: KvDtype,
+) -> Vec<u32> {
+    let q = d.take(dim * nq * h);
+    let draw_rows = |d: &mut Draws, dtype: KvDtype| {
+        // Drawn `[hkv][nkv][dim]`; the cache is `[nkv][hkv][dim]`.
+        let drawn = d.take(hkv * nkv * dim);
+        let mut rows = vec![0f32; drawn.len()];
+        for kh in 0..hkv {
+            for t in 0..nkv {
+                let src = &drawn[(kh * nkv + t) * dim..][..dim];
+                rows[(t * hkv + kh) * dim..][..dim].copy_from_slice(src);
+            }
+        }
+        KvBuf::from_f32(dtype, &rows)
+    };
+    let k = draw_rows(d, tk);
+    let v = draw_rows(d, tv);
+    let mut out = vec![0u32; dim * h * nq];
+    for iq in 0..nq {
+        // `q` is `[h][nq][dim]` in the harness.
+        let qi: Vec<f32> = (0..h)
+            .flat_map(|hh| q[(hh * nq + iq) * dim..][..dim].to_vec())
+            .collect();
+        let o = crate::attention::causal_gqa_attention_row(
+            &qi,
+            k.view(),
+            v.view(),
+            h,
+            hkv,
+            dim,
+            dim,
+            nkv,
+            None,
+            None,
+            (cap > 0.0).then_some(cap),
+            None,
+        );
+        out[iq * h * dim..][..h * dim].copy_from_slice(&bits(&o));
+    }
+    out
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn flash_attention_over_a_q8_0_store_is_ggmls_bit_for_bit() {
+    let mut d = Draws::at_attention();
+    assert_eq!(
+        fa_case(&mut d, 128, 4, 2, 5, 1, 0.0),
+        FA_D128.to_vec(),
+        "D=128"
+    );
+    assert_eq!(
+        fa_case(&mut d, 96, 2, 1, 7, 2, 0.0),
+        FA_D96.to_vec(),
+        "D=96"
+    );
+    assert_eq!(
+        fa_case(&mut d, 64, 2, 2, 3, 1, 30.0),
+        FA_D64.to_vec(),
+        "D=64, softcap"
+    );
+}
+
+/// K and V of different types (`-ctk` and `-ctv` apart, #788): ggml's
+/// one-chunk kernel takes `kq_vec_dot` from the K type and `v_to_float`
+/// from the V type, and so does frink's, bit for bit with libggml.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
+    use KvDtype::{F16, F32, Q8_0};
+    let mut d = Draws::at_attention();
+    // Past the three q8_0 cases, in the harness's order.
+    fa_case(&mut d, 128, 4, 2, 5, 1, 0.0);
+    fa_case(&mut d, 96, 2, 1, 7, 2, 0.0);
+    fa_case(&mut d, 64, 2, 2, 3, 1, 30.0);
+    assert_eq!(
+        fa_case_kv(&mut d, 128, 4, 2, 5, 1, 0.0, Q8_0, F16),
+        FA_MIXED_Q8_F16.to_vec(),
+        "K q8_0, V f16"
+    );
+    assert_eq!(
+        fa_case_kv(&mut d, 96, 2, 1, 7, 2, 0.0, F16, Q8_0),
+        FA_MIXED_F16_Q8.to_vec(),
+        "K f16, V q8_0"
+    );
+    assert_eq!(
+        fa_case_kv(&mut d, 64, 2, 2, 3, 1, 30.0, F32, F16),
+        FA_MIXED_F32_F16.to_vec(),
+        "K f32, V f16, softcap"
+    );
+    assert_eq!(
+        fa_case_kv(&mut d, 64, 4, 2, 4, 1, 0.0, F16, F32),
+        FA_MIXED_F16_F32.to_vec(),
+        "K f16, V f32"
+    );
+}
+
+/// llama.cpp's widths: `n_rot_k` the largest power of two from 64 that
+/// divides the head, `n_rot_v` 64, and nothing below a multiple of 64.
+#[test]
+fn rotation_widths_are_llama_cpps() {
+    assert_eq!(attn_rotations(128, 128), (128, 64));
+    assert_eq!(attn_rotations(256, 256), (256, 64));
+    assert_eq!(attn_rotations(192, 128), (64, 64));
+    assert_eq!(attn_rotations(64, 64), (64, 64));
+    assert_eq!(attn_rotations(96, 96), (0, 0));
+    assert_eq!(attn_rotations(32, 32), (0, 0));
+}
+
+/// The store keeps the rotated blocks and a cold reader gets the values
+/// back: rotation changes the bytes, not what they stand for.
+#[test]
+fn a_rotated_row_reads_back_as_itself() {
+    let mut d = Draws::new();
+    let row = d.take(256);
+    let plain = KvBuf::from_f32(KvDtype::Q8_0, &row);
+    let rotated = KvBuf::with_capacity(KvDtype::Q8_0, 0).with_rotation(128);
+    let mut rotated = rotated;
+    rotated.extend_from_f32(&row);
+    assert_ne!(
+        plain.view(),
+        rotated.view(),
+        "the rotation must reach the blocks"
+    );
+    for buf in [&plain, &rotated] {
+        let back = buf.to_f32_vec();
+        let worst = back
+            .iter()
+            .zip(&row)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        // A step of a block whose absmax is under 2 is 2/127; the
+        // rotation mixes 128 half-step errors into each element and
+        // keeps their norm, so allow two steps.
+        assert!(worst < 4.0 / 127.0, "rot {}: {worst}", buf.rotation());
+    }
+    assert_eq!(plain.allocated_bytes(), plain.capacity() / 32 * 34);
+}
+
+#[test]
+fn edits_keep_whole_blocks() {
+    let mut d = Draws::new();
+    let a = d.take(128);
+    let mut buf = KvBuf::from_f32(KvDtype::Q8_0, &a);
+    let first = buf.view().slice(0..32).to_f32_vec();
+    buf.drain_front(32);
+    buf.extend_from_f32(&a[..32]);
+    assert_eq!(buf.len(), 128);
+    assert_eq!(buf.view().slice(96..128).to_f32_vec(), first);
+    buf.truncate(64);
+    assert_eq!(buf.len(), 64);
+}
+
+#[test]
+#[should_panic(expected = "32-element blocks")]
+fn a_range_off_the_blocks_is_refused() {
+    let buf = KvBuf::from_f32(KvDtype::Q8_0, &[0.5; 64]);
+    let _ = buf.view().slice(0..40);
+}

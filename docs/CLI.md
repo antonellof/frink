@@ -38,12 +38,14 @@ flag of its tool.
 
 | Tool | Flag | frink | Why |
 |---|---|---|---|
+| cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
 | cli, server | `-dev` | One of `auto`, `none`, `cpu`, `metal`, `cuda`, `rocm`, `vulkan`; llama.cpp takes a device list (`CUDA0,ROCm0,Vulkan1`) | frink places a model on one backend. `rocm` runs on `ROCm0`, the first device `HIP_VISIBLE_DEVICES` leaves visible, as llama.cpp's HIP build does; an RDNA2-4 or CDNA2-4 device is served and any other `gfx` is refused by name. `vulkan` runs on `Vulkan0`; pick another with `GGML_VK_VISIBLE_DEVICES`, read as llama.cpp reads it (unset is every discrete and integrated GPU, so a CPU driver such as lavapipe must be named). Unlike llama.cpp, a token that is not an index is an error, a device without 16-bit storage buffers is not dropped, and one GPU exposed by two drivers (RADV and AMDVLK) is not merged |
 | cli, server | `-ngl` | `0`, `auto`, `all`, or a count at or above the layer count. A PARTIAL count is refused | frink has no partial layer placement. Use `-ngl 0` for CPU or `-ngl all` for the whole model |
 | bench | `-ngl` | A count: `0` (the default) is CPU, the layer count or more offloads every layer, a partial count is refused | Same |
-| cli, server | `-ctk` | llama.cpp's types are accepted; `f16`, `q8_0`, `q4_0` and frink's `fp8` are served, the rest fall back and the banner says so. See [`--ctk` on each backend](#completion-flags) | Only Metal's device store takes a quantized type |
+| cli, server | `-ctk` | Sets K only, as llama.cpp's. llama.cpp's types are accepted; `f16`, `q8_0`, `q4_0` and frink's `fp8` are served, the rest fall back and the banner says so. See [`--ctk` and `--ctv` on each backend](#completion-flags) | `q8_0` has a CPU store; `q4_0` only Metal's device store; CUDA's store is f32 |
+| cli, server | `-ctv` | Sets V only, under `-ctk`'s rules. The CPU store keeps any pair; Metal's device store keeps one type for K and V, so a `-ctv` that differs from `-ctk` is refused there | One device wire holds K and V |
 | server | `-c` | `0` is refused. Unset derives the ceiling from the device budget, capped at the trained context | llama.cpp's `-c 0` means the trained context, which may not fit; omit the flag instead |
 | server | `-np` | The cap on concurrent sequences under continuous batching; implies `-cb`. `-1` (auto) is refused, omit it | frink has no fixed slots |
 | server | `-b` | `-b` and `-ub` resolve to ONE prefill chunk (the smaller named). `/infill` sizes its prefix and suffix by `-b` alone, as llama.cpp does | No logical/physical batch split |
@@ -63,8 +65,8 @@ flag of its tool.
 | bench | `-pg` | One pair per run; refused on the Gemma-4 engine, which has no combined row yet | Same |
 | bench | `-m` | One model per run | `frink bench --suite` runs several, each in its own process |
 | bench | `-fa` | One value per run: `on` / `auto` accepted, `off` and comma-separated sweeps refused | One run measures one configuration |
-| bench | `-ctk` | `f16` (the default) or `f32` on CPU and Metal; a type the KV store would fall back from (`q8_0`, `q4_0`, ...) is refused, as is a sweep | A row labelled with a type it did not measure is not a measurement |
-| bench | `-ctv` | Must equal `-ctk` | The KV store holds K and V in one type |
+| bench | `-ctk` | `f16` (the default) or `f32` on CPU and Metal, and `q8_0` on the CPU; a type the KV store would fall back from (`q4_0`, `q8_0` on Metal, ...) is refused, as is a sweep | A row labelled with a type it did not measure is not a measurement |
+| bench | `-ctv` | As `-ctk`, for V. A pair that differs runs on the CPU and is refused on Metal | Metal's device store holds K and V in one type |
 | bench | `-o` | `csv`, `json`, `jsonl` and `sql` carry llama-bench's field names and statistics (`avg_ts` the mean, `stddev_ts` the sample stddev), but llama.cpp-only fields (`cpu_mask`, `poll`, `split_mode`, `tensor_split`, `n_batch`, `n_ubatch`, `build_number`, ...) are absent rather than defaulted. `md` is frink's own table | A defaulted field would read as a measurement |
 | cli | `-co` | Colours the prompt echo and the timing lines on stderr; stdout is never coloured. A bare `-co` means `on` | stdout stays plain so it pipes; `NO_COLOR` still wins under `auto` |
 | server | `--metrics` | Accepted and changes nothing: `/metrics` is always served | No switch to turn the endpoint off |
@@ -89,6 +91,9 @@ flag of its tool.
   -n 256 --temp 0.8 --top-k 40 --top-p 0.95 --repeat-penalty 1.1 -s 42
 ./target/release/frink -m model.gguf -p "Hi" -n 64 -t 8 -c 4096
 ./target/release/frink -m model.gguf -p "Hi" -n 64 -c auto   # largest context that fits
+
+# A Hugging Face checkpoint directory, no conversion step (see MODELS.md)
+./target/release/frink -m /path/to/Qwen3-0.6B -p "Hi" -n 32 --temp 0
 
 # List devices, then select Metal (requires a --features metal build)
 ./target/release/frink --list-devices
@@ -117,7 +122,8 @@ These have llama.cpp's meaning (differences above): `-m` / `--model`,
 `--sampler-seq` / `--sampling-seq`, `-s` / `--seed`, `--grammar`,
 `--grammar-file`, `-j` / `--json-schema`, `-dev` / `--device`,
 `--list-devices`, `-ngl` / `--gpu-layers` / `--n-gpu-layers`, `-ctk` /
-`--ctk` / `--cache-type-k`, `-md` / `-d` / `--model-draft` /
+`--ctk` / `--cache-type-k` (K only, `FRINK_CTK`), `-ctv` / `--ctv` /
+`--cache-type-v` (V only, `FRINK_CTV`), `-md` / `-d` / `--model-draft` /
 `--spec-draft-model`, `--spec-draft-n-max` (old spellings `--draft-max` /
 `--draft` / `--draft-n` kept), `--spec-draft-n-min`, `--spec-type`,
 `--spec-draft-p-min` / `--draft-p-min`, `--lora`, `--lora-scaled`,
@@ -141,7 +147,7 @@ frink's own:
 | `-c auto` | The largest context that fits the device memory budget, decided before the weights load; the arithmetic is printed to stderr |
 | `--strict-budget` | Stop with an error when the pre-load budget says the context will not fit (default: warn and continue, since mmapped weights can page) |
 | `--no-cnv` | Raw prompt, no chat template (llama-completion's spelling). Refused together with `--system`, which only the template can place |
-| `--ctk fp8` | The Q8_0 wire under another name |
+| `--ctk fp8`, `--ctv fp8` | The Q8_0 wire under another name |
 | `--mtp` | Errors: MTP draft heads (`num_nextn_predict_layers`) are not loaded from GGUF yet |
 
 The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2) refuse `--lora` and
@@ -158,13 +164,38 @@ valid string; a schema is compiled to GBNF first. There is no retry or
 repair pass. The same machine serves `response_format` and
 `tool_choice` on the HTTP API ([docs/API.md](API.md)).
 
-**`--ctk` on each backend.** The host KV cache (CPU, and the host side
-of Metal) keeps `f16` by default and `f32` under `--ctk f32`, as
-llama.cpp does. The block-quantized wires (`q8_0`, `fp8`, `q4_0`) exist
-only in the Metal device store; on the host they fall back to `f16` and
-the startup banner says so. CUDA keeps an `f32` host store, and the
-banner says that too. `--ctx-size auto` prices the store the run really
-builds.
+**`--ctk` and `--ctv` on each backend.** `--ctk` sets the K cache type
+and `--ctv` the V cache type, each `f16` by default, as llama.cpp's
+`-ctk` and `-ctv` do; `FRINK_CTK` and `FRINK_CTV` stand in for them
+when the flag is absent. The host KV cache (CPU, and the host side of
+Metal) keeps a half at `f16` by default and `f32` when its flag says
+`f32`, as llama.cpp does. On the CPU `q8_0` (and `fp8`, its other name)
+keeps that half as ggml's `q8_0` blocks: each row rotated by llama.cpp's
+Walsh-Hadamard attention rotation and quantized as it is written (K by
+`n_rot_k`, V by `n_rot_v`, each only when that half is `q8_0`, as
+upstream), Q rotated and rounded to `q8_0` to meet a `q8_0` K, the
+output rotated back after a `q8_0` V, and ggml's flash attention over
+the blocks at every batch width (`frink_core::kv_q8`).
+`LLAMA_ATTN_ROT_DISABLE=1` turns the rotation off on both engines.
+
+The CPU store keeps any pair of `f32`, `f16` and `q8_0`, each half a
+buffer of its own: `-ctk q8_0` alone is `q8_0` K over `f16` V, as in
+llama.cpp, and a pair that differs runs ggml's one-chunk flash
+attention with each half read at its own type, at every batch width, as
+llama.cpp's CPU does (its tiled and split-KV paths take only K and V of
+one type). A `q8_0` half whose heads are not a whole number of
+32-element blocks is refused at load, in llama.cpp's words and naming
+the flag; the dedicated engines (Gemma-4, Inkling 2) refuse `q8_0` and
+a pair that differs by name, the MLA engine refuses a pair that differs
+as llama.cpp does, and slot files refuse a `q8_0` cache and a pair that
+differs. `q4_0` exists only in the Metal device store; on the CPU it
+falls back to `f16` and the startup banner says so. On Metal the
+block-quantized types name the device store and the host side keeps
+`f16`; the device store keeps one type for K and V, so a pair that
+differs there is refused at startup. CUDA keeps an `f32` host store for
+both halves, and the banner says that too. The banner names both
+halves (`ctk=q8_0 ctv=f16`). `--ctx-size auto` prices the store the run
+really builds, a pair that differs at its wider half.
 
 **Sampler order.** llama.cpp's chain in llama.cpp's order: penalties,
 DRY, top-n-sigma, top-k, typical-p, top-p, min-p, XTC, temperature
@@ -528,8 +559,19 @@ own quantization loss there is 3.7e-2 and frink's 2.8e-2. The graph
 was right; `attention_scale = 1` amplifies each engine's flips.
 
 `LLAMA_LOGITS_FLASH_ATTN=0` keeps the reference off its flash-attention
-path. `FRINK_CTK=f32` runs an f32 K/V cache on BOTH sides; the dumper
-reads the same variable.
+path. `FRINK_CTK` sets the K cache type and `FRINK_CTV` the V cache
+type on BOTH sides, each `f16` when unset: `FRINK_CTK=f32 FRINK_CTV=f32`
+runs an f32 K/V cache, `FRINK_CTK=q8_0 FRINK_CTV=q8_0` a q8_0 one, and
+the pair may differ; the dumper reads the same two variables.
+Qwen3-1.7B Q8_0 with `FRINK_METAL=0 FRINK_CTK=q8_0 FRINK_CTV=q8_0` is
+KL 0 against libllama at the pin: first token and a 16-step decode on a
+5-token prompt, first token and an 8-step decode on a 300-token one
+(#535). The pairs that differ are the same (#788): `q8_0`/`f16`,
+`f16`/`q8_0`, `f32`/`q8_0` and `q8_0`/`f32` are KL 0 on both prompts,
+first token and decode; `f32`/`f16` and `f16`/`f32` are KL 0 at the
+first token and match uniform `f16` to the bit on the decode steps,
+where uniform `f16` is itself 4.6e-7 at worst on the 300-token prompt,
+since llama.cpp casts the `f32` half to `f16` before flash attention.
 
 A Metal run is judged against a Metal reference. ggml-metal multiplies
 a quantized weight by f32 activations where ggml-cpu first quantizes
@@ -589,6 +631,54 @@ to see the spread between two llama.cpp builds.
 `--decode-steps N` adds a greedy decode of N steps: llama.cpp feeds back
 its own argmax and frink is fed the same tokens, so every step compares
 two distributions over one context. The worst step is the verdict.
+
+Each step is judged by the logit half's rule, with every `--dumper`:
+the WRONG line is the spread the references measure between themselves
+at that step, never under 1e-2. With one reference, a K-quant checkpoint
+has no KL line, and only a top-1 flip that is not a tie is `WRONG`.
+frink follows the first dumper's tokens. Each further dumper runs its
+own greedy decode, so it counts at a step only while its argmax at
+every earlier step was the first dumper's. Each non-MATCH step line
+prints its WRONG line and how many references it rests on.
+
+The second reference matters most here. A greedy decode can reach a
+step where any change in arithmetic moves the distribution a lot. On
+Qwen3.8-27B-UD-Q4_K_M with `--prompt-tokens 512` (#776), two builds of
+the same pinned llama.cpp, `GGML_NATIVE` off and on, are KL 6.9 apart
+at decode step 5 and disagree on its top-1. frink is 6.3e-3 from the
+native build there. One such step at a 64-token prompt moves frink by
+KL 2.0e-1 between its int8 and f32 activations, and llama.cpp by
+6.4e-3 with flash attention on or off. A second build of the same
+commit is enough:
+
+```bash
+cmake -B /tmp/llama-native -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+  -DGGML_METAL=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF \
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
+  target/oracle/$(cat tools/llama_cpp_pin)/src
+cmake --build /tmp/llama-native --target llama -j8
+LLAMA_CPP_PREFIX=/tmp/llama-native \
+  LLAMA_CPP_SOURCE=target/oracle/$(cat tools/llama_cpp_pin)/src \
+  LLAMA_LOGITS_OUT=target/llama_logits_native bash tools/build_llama_logits.sh
+./target/release/frink parity -m model.gguf --decode-steps 8 \
+  --dumper target/oracle/$(cat tools/llama_cpp_pin)/llama_logits \
+  --dumper target/llama_logits_native
+```
+
+Two builds still do not bound every step. Like the logit half, their
+spread misses what a flipped activation-quant step does (see above).
+On that file with a 64-token prompt, decode step 4 reads `WRONG` against
+both builds: KL 4.4e-2, line 2.2e-2. The same context prefilled as 68
+tokens shows why. At the output row frink is closer to the oracle build
+than the other build is up to layer 24 (relative L2 at `l_out-0`:
+5.7e-6 against 7.4e-4; at `l_out-24`: 2.2e-2 against 4.1e-2). From
+there the row amplifies every difference. At `result_norm` the two
+builds are 48% apart and frink is 68% from the oracle. Metal frink,
+with f32 activations, reads DRIFT there at KL 1.1e-2. On the decisive
+top-1/top-2 pair, frink's
+logit gap of 4.53 sits between the builds' 5.19 and 3.79. The
+dequantized file is the arbiter there, and at 27B it does not fit this
+host.
 
 `--tokens 3,7,11` compares on those ids and skips the tokenizer half,
 for synthetic fixtures whose vocabularies libllama cannot load.
@@ -992,10 +1082,12 @@ same tokens as CPU. CUDA and CPU serve the adapter on every path.
 
 `llama-server` command lines run unchanged where the flag is accepted
 (differences in the table at the top). Accepted with llama.cpp's
-meaning: `-m` / `--model` (a GGUF or a Kimi directory), `-hf` / `-hfr`
+meaning: `-m` / `--model` (a GGUF, a Hugging Face directory of a
+converted architecture, or a Kimi directory), `-hf` / `-hfr`
 / `--hf-repo`, `-hff` / `--hf-file`, `-c` / `--ctx-size` (sets
 `FRINK_CB_MAX_CONTEXT`), `--api-key`, `--api-key-file`, `-a` /
-`--alias`, `-ctk` / `--ctk` / `--cache-type-k`, `--host`, `--port`,
+`--alias`, `-ctk` / `--ctk` / `--cache-type-k`, `-ctv` / `--ctv` /
+`--cache-type-v`, `--host`, `--port`,
 `-t` / `--threads`, `-dev` / `--device`, `--list-devices`, `-ngl` /
 `--n-gpu-layers`, `-cb` / `--cont-batching`, `-nocb` /
 `--no-cont-batching`, `-np` / `--parallel`, `-b` / `--batch-size`,
@@ -1170,7 +1262,7 @@ the median and population stddev; each keeps its raw `frink_samples`.)
 | `-v/--verbose` | Print GGUF load diagnostics to stderr. Forwarded by `--suite` and passed to the reference under `--compare` |
 | `-hf/--hf-repo`, `-hff/--hf-file`, `-hft/--hf-token` | Benchmark a Hugging Face repo (`user/repo[:QUANT]`), fetched into the frink cache first |
 | `--offline` | Resolve `-hf` from the frink cache alone, no network |
-| `-ctk`, `-ctv` | KV cache type; only types the active backend's store holds, and `-ctv` equal to `-ctk` |
+| `-ctk`, `-ctv` | K and V cache types, each on its own; only types the active backend's store holds, and on Metal one type for both |
 | `-o/--output` | `md` (the default), `csv`, `json`, `jsonl` or `sql` on stdout, in llama-bench's field names. Under anything but `md`, every other line goes to stderr |
 | `-oe/--output-err` | The same formats (or `none`, the default) on stderr |
 | `--compare` | Also run `llama-bench -o json` on the same GGUF, print the gap, and record the llama.cpp build it reports |

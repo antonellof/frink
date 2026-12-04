@@ -4,7 +4,7 @@
 
 use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::kv_store::{KvBuf, KvDtype, KvRows};
+use crate::kv_store::{KvBuf, KvDtype, KvRows, KvTypes};
 
 use super::KvCache;
 
@@ -132,25 +132,43 @@ impl PagedKvStore {
 
     /// The same store at `dtype`. Only before any sequence has written
     /// a row, for the reason [`KvCache::with_dtype`] gives.
-    pub fn with_dtype(mut self, dtype: KvDtype) -> Self {
+    pub fn with_dtype(self, dtype: KvDtype) -> Self {
+        self.with_types(KvTypes::same(dtype))
+    }
+
+    /// The same store keeping K at `types.k` and V at `types.v`, under
+    /// [`Self::with_dtype`]'s conditions.
+    pub fn with_types(mut self, types: KvTypes) -> Self {
         // A zero-width store (a recurrent layer's: no rows at all) has
         // nothing to convert and no block count to recover from its
         // buffer length.
         assert!(
             self.k_elems_per_block() == 0
                 || self.free_block_ids.len() == self.k.len() / self.k_elems_per_block(),
-            "with_dtype on a paged store with blocks in use"
+            "with_types on a paged store with blocks in use"
         );
-        if self.k.dtype() != dtype {
-            self.k = KvBuf::zeroed(dtype, self.k.len());
-            self.v = KvBuf::zeroed(dtype, self.v.len());
+        let (k_rot, v_rot) = crate::kv_q8::attn_rotations(self.head_dim, self.v_head_dim);
+        if self.k.dtype() != types.k {
+            self.k = KvBuf::zeroed(types.k, self.k.len()).with_rotation(k_rot);
+        }
+        if self.v.dtype() != types.v {
+            self.v = KvBuf::zeroed(types.v, self.v.len()).with_rotation(v_rot);
         }
         self
     }
 
-    /// What this store's rows are stored as.
-    pub fn dtype(&self) -> KvDtype {
-        self.k.dtype()
+    /// What this store's K and V rows are stored as.
+    pub fn types(&self) -> KvTypes {
+        KvTypes {
+            k: self.k.dtype(),
+            v: self.v.dtype(),
+        }
+    }
+
+    /// `(n_rot_k, n_rot_v)`: the rotation each half is stored under, 0
+    /// for a half that is not q8_0.
+    pub fn rotations(&self) -> (usize, usize) {
+        (self.k.rotation(), self.v.rotation())
     }
 
     /// Copies every position of block `src` over block `dst`.
@@ -480,7 +498,7 @@ impl PagedKvCache {
             store.v_head_dim,
             self.seq_len,
         )
-        .with_dtype(store.dtype());
+        .with_types(store.types());
         cache.k.reserve_exact(self.seq_len * store.k_width());
         cache.v.reserve_exact(self.seq_len * store.v_width());
         for pos in 0..self.seq_len {

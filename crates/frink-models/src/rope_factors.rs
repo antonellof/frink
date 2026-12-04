@@ -186,51 +186,10 @@ pub const ROPE_FACTOR_TENSORS: &[&str] = crate::config::MODEL_LEVEL_TENSORS_READ
 /// The legacy rows: every architecture not yet in `crate::models` whose
 /// graph creates the tensors (module doc's table). Registry
 /// architectures state theirs in their own file (`apertus`, `arcee` and
-/// `pangu-embedded` moved in #403 step 9f).
-pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
-    (
-        "deci",
-        RopeFactors::Applied(FactorTensors::ByScalingType, "deci.cpp:55-61,122,128,131"),
-    ),
-    (
-        "exaone",
-        RopeFactors::Applied(FactorTensors::Freqs, "exaone.cpp:35,75,81,84"),
-    ),
-    (
-        "granitehybrid",
-        RopeFactors::Applied(FactorTensors::Freqs, "granite-hybrid.cpp:106,120,211-215"),
-    ),
-    (
-        "granite-hybrid",
-        RopeFactors::Applied(FactorTensors::Freqs, "granite-hybrid.cpp:106,120,211-215"),
-    ),
-    (
-        "minicpm",
-        RopeFactors::Applied(
-            FactorTensors::ByScalingType,
-            "minicpm.cpp:53-59; granite.cpp:217-225",
-        ),
-    ),
-    (
-        "mistral3",
-        RopeFactors::Applied(FactorTensors::ByScalingType, "mistral3.cpp:65-71,179-192"),
-    ),
-    (
-        "nanbeige",
-        RopeFactors::Applied(FactorTensors::Freqs, "nanbeige.cpp:57,113-124"),
-    ),
-    (
-        "phi3",
-        RopeFactors::Applied(FactorTensors::LongRopePair, "phi3.cpp:54-55,97-114"),
-    ),
-    (
-        "falcon-h1",
-        RopeFactors::Unread(
-            FactorTensors::Freqs,
-            "falcon-h1.cpp:97 creates, :142-145 pass nullptr",
-        ),
-    ),
-];
+/// `pangu-embedded` moved in #403 step 9f; `deci`, `exaone` and `minicpm`
+/// in step 9g; `mistral3`, `nanbeige` and `phi3` in step 9h;
+/// `granitehybrid`, `granite-hybrid` and `falcon-h1` in step 9i).
+pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[];
 
 /// The legacy table's answer for `arch` (`ArchFacts::from_tables`).
 pub fn rope_factors_from_table(arch: &str) -> RopeFactors {

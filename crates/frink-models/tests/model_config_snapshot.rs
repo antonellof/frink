@@ -14,7 +14,7 @@
 //! - every per-layer accessor the decoder bodies read
 //!   (`layer_sliding_window`, `layer_rope`, `layer_rotates`,
 //!   `layer_rope_theta`, `layer_attention_kind`, `layer_is_dense`,
-//!   `layer_shape`, `layer_ffn_acts`, `layer_kv_dtype`,
+//!   `layer_shape`, `layer_ffn_acts`, `layer_kv_types`,
 //!   `layer_cache_geometry`);
 //! - after `Decoder::from_gguf`, or its refusal text, which optional
 //!   weights each layer holds and how each norm site resolved. Weight
@@ -189,7 +189,7 @@ fn config_layers(c: &ModelConfig, out: &mut String) {
         let _ = writeln!(out, "{p}.is_dense: {:?}", c.layer_is_dense(l));
         let _ = writeln!(out, "{p}.shape: {:?}", c.layer_shape(l));
         let _ = writeln!(out, "{p}.ffn_acts: {:?}", c.layer_ffn_acts(l));
-        let _ = writeln!(out, "{p}.kv_dtype: {:?}", c.layer_kv_dtype(l));
+        let _ = writeln!(out, "{p}.kv_types: {:?}", c.layer_kv_types(l));
         let _ = writeln!(out, "{p}.cache_geometry: {:?}", c.layer_cache_geometry(l));
     }
 }

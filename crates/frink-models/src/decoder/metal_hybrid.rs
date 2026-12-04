@@ -63,7 +63,7 @@ enum LayerKind {
     /// A Mamba-2 block where attention would be.
     Mamba2,
     /// GQA with this KV slot AND a Mamba-2 block beside it
-    /// (`crate::mamba2::PARALLEL_WITH_ATTENTION`).
+    /// (`crate::mamba2::parallel_with_attention`).
     Parallel(usize),
 }
 

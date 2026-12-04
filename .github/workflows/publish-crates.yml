@@ -97,7 +97,10 @@ jobs:
           # before everything it depends on is already there and
           # indexed. Derived by hand from the workspace graph:
           #
-          #   api, gguf, quant, safetensors   (no internal deps)
+          #   api, quant, safetensors         (no internal deps)
+          #   gguf                            <- safetensors (its `hf`
+          #                                      module reads Hugging
+          #                                      Face directories)
           #   edge                            (no internal deps, but
           #                                      cuda/models/server/cli/
           #                                      inference all need it, so
@@ -116,9 +119,9 @@ jobs:
           #   inference                       <- the whole stack
           CRATES=(
             frink-api
-            frink-gguf
             frink-quant
             frink-safetensors
+            frink-gguf
             frink-cuda
             frink-metal
             frink-vulkan

@@ -429,7 +429,7 @@ impl Decoder {
         // The device KV is f16, as llama.cpp's default is. A run that
         // asked for `--ctk f32` keeps f32 rows on the host, and attending
         // over their f16 rounding would not be what it asked for.
-        if cache.dtype() != frink_core::kv_store::KvDtype::F16
+        if cache.types() != frink_core::kv_store::KvDtype::F16.into()
             || cache.positions() != pos
             || !held
             || cache.n_kv_heads != c.n_kv_heads

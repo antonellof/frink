@@ -58,12 +58,21 @@ pub struct ArchFacts {
 pub struct MoeFacts {
     /// `SIGMOID_GATING_ARCHITECTURES`: sigmoid when the file has no key.
     pub sigmoid_by_default: bool,
-    /// `GATING_LITERAL_ARCHITECTURES`: the graph's literal, which wins
-    /// over the file's key.
+    /// The gating LITERAL the graph passes into `build_moe_ffn`, which
+    /// wins over the file's `expert_gating_func`. Measured over every
+    /// `build_moe_ffn(` call site: four SIGMOID literals at `604cc430`,
+    /// three of them on this loader (`mimo2`, `llama4`, `nemotron_h_moe`);
+    /// the SOFTMAX literals are not stated, because every converter for
+    /// them writes no key or SOFTMAX, so key and literal agree.
     pub gating_literal: Option<GatingFunction>,
-    /// `EXPERT_WEIGHTS_NORM_READERS`.
+    /// `load_arch_hparams` reads `{arch}.expert_weights_norm`
+    /// (`LLM_KV_EXPERT_WEIGHTS_NORM`); elsewhere `norm_w` is the graph's
+    /// literal ([`Self::no_topk_renormalize`]) whatever the file says.
     pub reads_expert_weights_norm: bool,
-    /// `EXPERT_WEIGHTS_SCALE_READERS`.
+    /// `load_arch_hparams` reads `{arch}.expert_weights_scale`
+    /// (`LLM_KV_EXPERT_WEIGHTS_SCALE`); elsewhere the key is dead upstream,
+    /// the field stays 0 and the multiply is skipped. Found by `mimo2`'s
+    /// fixture: `mimo2.cpp` reads the key nowhere.
     pub reads_expert_weights_scale: bool,
     /// `NO_TOPK_RENORMALIZE_ARCHITECTURES`.
     pub no_topk_renormalize: bool,
@@ -208,7 +217,7 @@ pub struct TopologyFacts {
     /// `layer_shapes::PER_LAYER_SHAPE_ARCHS`: llama.cpp reads the head and
     /// FFN counts per layer; the note says where.
     pub per_layer_shapes: Option<&'static str>,
-    /// `rope_finetuned::ROPE_GATED_ON_FINETUNED`: a file declaring
+    /// `rope_finetuned::unrotated`: a file declaring
     /// `rope.scaling.finetuned = false` rotates nothing.
     pub rope_gated_on_finetuned: bool,
     /// `mtp_blocks::NEXTN_READERS`: `nextn_predict_layers` blocks are
@@ -253,9 +262,9 @@ pub struct TensorFacts {
     /// The per-head Q/K norm runs AFTER RoPE (`maincoder.cpp:78-95`,
     /// `hunyuan-moe.cpp:93-118`). No GGUF key states the order.
     pub qk_norm_after_rope: bool,
-    /// `proj_bias::ATTN_OUT_BIAS_CREATORS`: `blk.N.attn_output.bias`.
+    /// `proj_bias::attn_out_presence`: `blk.N.attn_output.bias`.
     pub attn_out_bias: Option<Presence>,
-    /// `proj_bias::FFN_BIAS_CREATORS`: the dense FFN biases, and
+    /// `proj_bias::ffn_presence`: the dense FFN biases, and
     /// whether `ffn_gate.bias` is among them.
     pub ffn_bias: Option<(Presence, bool)>,
     /// `proj_bias::OUTPUT_BIAS_CREATORS`: `output.bias` on the LM head.
@@ -263,9 +272,9 @@ pub struct TensorFacts {
     /// `position_embd`: a learned position table added to the
     /// embeddings, whether it is REQUIRED, and the llama.cpp lines.
     pub position_embd: Option<(Presence, &'static str)>,
-    /// `attn_gate::ATTN_GATE_ARCHS`: the gate on the attention output.
+    /// `attn_gate::attn_gate_spec`: the gate on the attention output.
     pub attn_gate: Option<crate::attn_gate::AttnGateSpec>,
-    /// `qkv_fused::QKV_TENSOR_CREATORS`: which Q/K/V biases the graph
+    /// `qkv_fused::qkv_tensors`: which Q/K/V biases the graph
     /// creates, and how.
     pub qkv_tensors: crate::qkv_fused::QkvTensors,
     /// A present `blk.N.attn_norm_2` feeds attention and `attn_norm`
@@ -494,12 +503,12 @@ impl ArchFacts {
             audited: crate::capability::is_audited_generic(arch),
             moe: MoeFacts {
                 sigmoid_by_default: t::SIGMOID_GATING_ARCHITECTURES.contains(&arch),
-                gating_literal: t::GATING_LITERAL_ARCHITECTURES
-                    .iter()
-                    .find(|(name, _)| *name == arch)
-                    .map(|(_, g)| *g),
-                reads_expert_weights_norm: t::EXPERT_WEIGHTS_NORM_READERS.contains(&arch),
-                reads_expert_weights_scale: t::EXPERT_WEIGHTS_SCALE_READERS.contains(&arch),
+                // No table: `mimo2`, `llama4` and `nemotron_h_moe` are in
+                // `crate::models`.
+                gating_literal: None,
+                // No table: every reader is in `crate::models`.
+                reads_expert_weights_norm: false,
+                reads_expert_weights_scale: false,
                 no_topk_renormalize: t::NO_TOPK_RENORMALIZE_ARCHITECTURES.contains(&arch),
                 // No table: `bailingmoe` and `kolibri1` are in `crate::models`.
                 leading_dense_key_is_inert: false,
@@ -553,12 +562,14 @@ impl ArchFacts {
             norm: NormFacts {
                 // No table: `cohere2moe` was the only row.
                 norm_by_rms_eps_key: false,
-                block_sub_norms: crate::sub_norms::block_sub_norms(arch),
+                // No table: `bitnet` was the only row.
+                block_sub_norms: false,
                 // No table: `muse-glimmer` was the only row.
                 post_norm_eps_literal: None,
             },
             scaling: ScalingFacts {
-                multipliers: crate::scalar_multipliers::multiplier_support_from_table(arch),
+                // No table: `minimax-01` was the last row.
+                multipliers: crate::scalar_multipliers::MultiplierSupport::NONE,
                 // No table: `grok` and `muse-glimmer` are in `crate::models`.
                 logit_softcap: false,
                 // Only read once the profile resolved; an unknown name
@@ -577,40 +588,45 @@ impl ArchFacts {
                 rope_factors: crate::rope_factors::rope_factors_from_table(arch),
             },
             topology: TopologyFacts {
-                pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(arch),
+                // No table: `mamba` and `mamba2` were the only rows.
+                pure_recurrent_block: None,
                 // No table: `granite_swa` was the only row.
                 reads_rope_pattern: false,
                 // No table: `talkie` was the only row.
                 skip_stream: false,
-                parallel_ssm: crate::mamba2::parallel_with_attention(arch),
+                // No table: `falcon-h1` was the only row.
+                parallel_ssm: false,
                 // No table: the five ALiBi graphs are in `crate::models`.
                 alibi: None,
                 // No table: all eight graphs are in `crate::models`.
                 parallel_residual: None,
                 per_layer_shapes: crate::layer_shapes::per_layer_shapes_from_table(arch),
-                rope_gated_on_finetuned: crate::rope_finetuned::ROPE_GATED_ON_FINETUNED
-                    .contains(&arch),
+                // No table: `granite`, `granitehybrid` and `granite-hybrid`
+                // are in `crate::models`.
+                rope_gated_on_finetuned: false,
                 reads_nextn: crate::mtp_blocks::reads_nextn_from_table(arch),
                 // No table: `mimo2` was the only row.
                 split_kv_head_dims: false,
-                shortconv: crate::shortconv::is_shortconv_architecture_from_table(arch),
+                // No table: `lfm2`, `lfm2moe` and `lfm3` are in `crate::models`.
+                shortconv: false,
                 // No table: `beam` is in `crate::models`.
                 residual_form: crate::residual_form::ResidualForm::Sum,
             },
             tensors: TensorFacts {
                 // No table: `gpt-oss` states it in `crate::models::gpt_oss`.
                 gpt_oss_layers: false,
-                norm_sites: NormSites::with_function(
-                    arch,
-                    crate::norm::norm_function_from_table(arch),
-                ),
+                // No table: every graph whose norm sites are not the
+                // generic ones is in `crate::models`.
+                norm_sites: NormSites::GENERIC,
                 per_head_layer_norm_qk: crate::qk_layer_norm::per_head_layer_norm_lines_from_table(
                     arch,
                 ),
                 // No table: `talkie` was the only row.
                 per_head_scalar_qk_gain: false,
-                per_head_distinct_qk_norm: crate::capability::uses_per_head_distinct_qk_norm(arch),
-                q_gate_interleaved: crate::attn_gate::q_gate_interleaved(arch),
+                // No table: `plamo2` was the only row.
+                per_head_distinct_qk_norm: false,
+                // No table: `qwen35`, `qwen35moe` and `qwen3next` were the rows.
+                q_gate_interleaved: false,
                 // No table: `lfm3` was the only row.
                 post_norms_both_or_neither: None,
                 // No table: `cohere2moe` was the only row.
@@ -620,20 +636,24 @@ impl ArchFacts {
                 // No table: `hunyuan-dense`, `hunyuan-moe`, `maincoder` and
                 // `talkie` are in `crate::models`.
                 qk_norm_after_rope: false,
-                attn_out_bias: crate::proj_bias::attn_out_presence_from_table(arch),
-                ffn_bias: crate::proj_bias::ffn_presence_from_table(arch),
+                // No table: every bias creator is in `crate::models`.
+                attn_out_bias: None,
+                ffn_bias: None,
                 output_bias: crate::proj_bias::output_presence_from_table(arch),
                 // No table: `gpt2`, `starcoder` and `mpt` are in `crate::models`.
                 position_embd: None,
-                attn_gate: crate::attn_gate::attn_gate_spec_from_table(arch),
-                qkv_tensors: crate::qkv_fused::qkv_tensors_from_table(arch),
+                // No table: every softmax gate is in `crate::models`.
+                attn_gate: None,
+                // No table: `plamo2` was the last row.
+                qkv_tensors: crate::qkv_fused::QkvTensors::Helper,
                 // No table: `falcon` was the only row.
                 attn_norm_2_feeds_attention: false,
                 // No table: `grok` and `arctic` are in `crate::models`.
                 parallel_dense: None,
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
-                unread_layer_tensors: crate::unread_tensors::unread_layer_tensors_from_table(arch),
+                // No table: `falcon-h1` was the last row.
+                unread_layer_tensors: &[],
                 output_head: crate::required_tensors::output_head_from_table(arch),
                 // No table: `apertus` is in `crate::models`.
                 vocab_size_out: None,

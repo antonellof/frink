@@ -65,33 +65,19 @@ pub enum QkvTensors {
     SplitUnbiased,
 }
 
-/// The generic-path graphs that do not call `create_tensor_qkv` for
-/// their attention, with the lines that create the weight and the bias.
-/// Measured over all `src/models/*.cpp` at `604cc430` (`grep -nE
-/// 'ATTN_(QKV|Q|K|V) *, *"(weight|bias)"'`). Not here because frink does
-/// not run them on this loader: `modern-bert`, `neo-bert`, `cogvlm`
-/// (deferred), `gemma4` (its own engine), `granite-switch`, `lfm2`'s
-/// decision head and the MLA graphs (refused or dedicated). `qwen`,
-/// `dbrx`, `falcon`, `gptneox`, `bloom`, `gpt2`, `jais`, `mpt`,
-/// `starcoder` and `bailingmoe2` state theirs in `crate::models`.
-pub const QKV_TENSOR_CREATORS: &[(&str, QkvTensors, &str)] = &[
-    ("bitnet", QkvTensors::SplitUnbiased, "bitnet.cpp:26-28"),
-    ("openelm", QkvTensors::Fused(None), "openelm.cpp:34"),
-    ("plamo2", QkvTensors::Fused(None), "plamo2.cpp:91"),
-];
-
-/// The [`QkvTensors`] the loader reads for `arch`, through the registry.
+/// The [`QkvTensors`] the loader reads for `arch`, through the registry
+/// (`TensorFacts::qkv_tensors`).
+///
+/// The rows that are not [`QkvTensors::Helper`] are the generic-path
+/// graphs that do not call `create_tensor_qkv`, measured over all
+/// `src/models/*.cpp` at `604cc430` (`grep -nE 'ATTN_(QKV|Q|K|V) *,
+/// *"(weight|bias)"'`); every one states its row in `crate::models`
+/// (`plamo2` last, #403 step 9j). Not counted because frink does not run
+/// them on this loader: `modern-bert`, `neo-bert`, `cogvlm` (deferred),
+/// `gemma4` (its own engine), `granite-switch`, `lfm2`'s decision head
+/// and the MLA graphs (refused or dedicated).
 pub fn qkv_tensors(arch: &str) -> QkvTensors {
     crate::models::ArchFacts::of(arch).tensors.qkv_tensors
-}
-
-/// [`QkvTensors`] for `arch` from [`QKV_TENSOR_CREATORS`] alone (the rest
-/// are in `crate::models`).
-pub(crate) fn qkv_tensors_from_table(arch: &str) -> QkvTensors {
-    QKV_TENSOR_CREATORS
-        .iter()
-        .find(|(n, _, _)| *n == arch)
-        .map_or(QkvTensors::Helper, |(_, b, _)| *b)
 }
 
 /// Where Q, K and V live inside a fused `attn_qkv` tensor.

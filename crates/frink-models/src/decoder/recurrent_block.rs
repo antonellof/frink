@@ -161,7 +161,7 @@ impl Decoder {
     }
 
     /// `falcon-h1.cpp:156-158`: on an attention layer that ALSO runs the
-    /// Mamba-2 block (`crate::mamba2::PARALLEL_WITH_ATTENTION`), the
+    /// Mamba-2 block (`crate::mamba2::parallel_with_attention`), the
     /// block's output over the same `normed` rows attention reads, or
     /// `None` for a layer without the block. Run BEFORE the attention
     /// push so the two never disagree about which token the state saw;

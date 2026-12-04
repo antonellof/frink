@@ -220,8 +220,10 @@ are returned when it ends.
   reads as another position's tokens.
 - Chunked prefill: `serving/batch/prefill.rs:181`, with a test pinning
   that chunking does not change the logits.
-- Quantized KV wires: `f16`, `q8_0`, `fp8`, `q4`, the last with a
-  Hadamard rotation on K.
+- Quantized KV wires: `f16`, `q8_0`, `fp8`, `q4` on Metal, the last
+  with a Hadamard rotation on K, one type for K and V; `q8_0` on the
+  CPU's host store, behind llama.cpp's attention rotation (#535), K and
+  V each at its own type (`-ctk`, `-ctv`, #788).
 
 **Not implemented:** swapping pages to host memory under pressure. The
 pool is reclaimed from the prefix tree (below) or the request waits.

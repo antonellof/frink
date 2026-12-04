@@ -21,6 +21,17 @@ public specification. ggml and llama.cpp are MIT licensed:
   Copyright (c) 2023-2026 The ggml authors / Georgi Gerganov and
   contributors (llama.cpp)
 
+## Hugging Face checkpoint conversion
+
+`frink-gguf`'s `hf` module reads a Hugging Face checkpoint directory as
+the GGUF llama.cpp's `convert_hf_to_gguf.py` and `gguf-py` write from
+it: which `config.json` keys become which metadata, how tensor names
+map, which tensors are widened to F32, and how `tokenizer.json` becomes
+the `tokenizer.*` keys. Those rules were read from that converter at
+the llama.cpp pin and reimplemented in Rust; no Python source is
+copied. The result is checked byte for byte against the converter's
+own output. llama.cpp is MIT licensed (notice above).
+
 ## safetensors file format
 
 The safetensors binary format (8-byte little-endian header length, UTF-8

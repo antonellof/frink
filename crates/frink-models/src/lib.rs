@@ -46,7 +46,7 @@ mod gdn_prefill;
 #[cfg(feature = "metal")]
 pub mod fused_layer;
 
-/// The `-ctk` value vocabulary, which is llama.cpp's.
+/// The `-ctk` and `-ctv` value vocabulary, which is llama.cpp's.
 pub mod ctk;
 /// What `--list-devices` prints, shared by both front ends.
 pub mod devices;
@@ -178,8 +178,9 @@ pub use engine_factory::{
 pub use execution_plan::{ExecutionPlan, FusedOpCaps, MemoryPlan, PlanGeometry};
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use kv_budget::{
-    host_kv_dtype, host_kv_dtype_from_env, Ceiling, ContextCap, ContextFit, KvBudget,
-    KvBudgetError, KvElem, KvLayout, KvResidency, KvShape, CTX_AUTO_GRANULARITY,
+    engine_kv_dtype, host_kv_dtype, host_kv_types, host_kv_types_from_env, kv_types_from_env,
+    Ceiling, ContextCap, ContextFit, KvBudget, KvBudgetError, KvElem, KvLayout, KvResidency,
+    KvShape, CTX_AUTO_GRANULARITY,
 };
 pub use loader::LoadError;
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};

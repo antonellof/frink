@@ -1,0 +1,27 @@
+//! `xverse` (XVERSE): `src/models/xverse.cpp` at the pinned commit.
+//!
+//! - **REQUIRED `output.weight`** (`:20`, flag `0`).
+//! - Everything else (`:3-12,22-34,41-125`) is the plain pre-norm llama
+//!   graph: RMSNorm, NORM RoPE, `1/sqrt(head_dim)`, SwiGLU, no biases,
+//!   no post-norms, no QK-norm, no window.
+//!
+//! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+
+use super::facts::{ArchFacts, TensorFacts};
+use super::ModelDef;
+use crate::required_tensors::OutputHead;
+
+pub const FACTS: ArchFacts = ArchFacts {
+    tensors: TensorFacts {
+        output_head: OutputHead::Required("xverse.cpp:20"),
+        ..ArchFacts::DEFAULT.tensors
+    },
+    ..ArchFacts::DEFAULT
+};
+
+pub const DEF: ModelDef = ModelDef {
+    names: &["xverse"],
+    source: "src/models/xverse.cpp",
+    facts: FACTS,
+    evidence: Some("tests/fixture_away_graphs.rs: fixture against libllama's logits"),
+};

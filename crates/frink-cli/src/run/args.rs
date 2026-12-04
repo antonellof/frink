@@ -620,12 +620,13 @@ pub struct InferArgs {
     #[arg(long = "mtp", default_value_t = false)]
     pub mtp: bool,
 
-    /// KV cache dtype (llama.cpp `-ctk` analogue). Sets `FRINK_CTK`.
-    /// Values: `f16` (default), `q8_0`, `fp8` (the Q8_0 wire) and `q4`
-    /// (4 bits per element, with a Hadamard rotation on K where the
-    /// head width allows it). An unrecognised value falls back to
-    /// `f16`, as does every value on a backend whose KV cache is the
-    /// host `Vec<f32>`.
+    /// KV cache type for K, llama.cpp's `-ctk`: K only, as upstream; V
+    /// is `-ctv`. Sets `FRINK_CTK`. Values: llama.cpp's set plus `fp8`
+    /// (the Q8_0 wire). `f16` (default) and `f32` everywhere; `q8_0` on
+    /// the CPU's host store (ggml's blocks behind llama.cpp's attention
+    /// rotation, #535) and Metal's device store; `q4_0` on Metal's only.
+    /// A type the backend has no store for falls back and the banner
+    /// says so.
     ///
     /// `env` is not decoration: `docs/CONFIG.md` has always documented
     /// `FRINK_CTK` as "same as `--ctk`", and it could not be, because
@@ -645,6 +646,21 @@ pub struct InferArgs {
         value_parser = frink_models::ctk::parse_value
     )]
     pub ctk: String,
+
+    /// KV cache type for V, llama.cpp's `-ctv` (`LLAMA_ARG_CACHE_TYPE_V`
+    /// upstream), f16 by default. Sets `FRINK_CTV`, and reads it when
+    /// the flag is absent, as `--ctk` does `FRINK_CTK`. The CPU store
+    /// keeps any pair of f32, f16 and q8_0; Metal's keeps one type for
+    /// K and V and refuses a pair that differs.
+    #[arg(
+        long = "ctv",
+        visible_alias = "cache-type-v",
+        value_name = "TYPE",
+        env = "FRINK_CTV",
+        default_value = "f16",
+        value_parser = frink_models::ctk::parse_value
+    )]
+    pub ctv: String,
 }
 
 impl InferArgs {

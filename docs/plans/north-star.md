@@ -153,13 +153,17 @@ DFlash drafts with it (#606, #608).
     KV growth was measured and stays opt-in (#761): it thrashes at the
     per-row cap and stalls ticks on re-prefill (serving-parity-audit).
 17. **Memory**: sliding-window eviction in the paged store and the pool
-    (#61); KV quantization on the host and CUDA stores (#535);
-    continuous batching on by default off Metal once a receipt exists.
+    (#61); KV quantization on the CUDA store and `q4_0` on the host
+    (#535: the CPU `q8_0` store has landed); continuous batching on by
+    default off Metal once a receipt exists.
 
 ### H. Reach
 
 18. **Quantized safetensors** (FP8 blockwise, GPTQ, AWQ) and
-    quantizing a BF16 checkpoint while loading it (#539).
+    quantizing a BF16 checkpoint while loading it (#539). The generic
+    loader it builds on reads BF16/F16 Qwen2 and Qwen3 directories as
+    the converter's GGUF; more architectures come a row at a time, each
+    with the byte-identity check ([`MODELS.md`](../MODELS.md#hugging-face-directories)).
 19. **CPU decode scheduling** (#27): a persistent worker pool in place
     of a fork-join per operation, and the quiet-host receipt.
 20. **Container images** for CPU and CUDA (#544). Small; lands whenever

@@ -15,72 +15,103 @@ pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
 pub mod beam;
+pub mod bitnet;
 pub mod bloom;
+pub mod chatglm;
 pub mod codeshell;
 pub mod cohere2;
 pub mod cohere2moe;
 pub mod command_r;
 pub mod dbrx;
+pub mod deci;
 pub mod deepseek;
 pub mod dots1;
 pub mod ernie4_5;
 pub mod ernie4_5_moe;
+pub mod exaone;
 pub mod exaone4;
 pub mod exaone_moe;
 pub mod facts;
 pub mod falcon;
+pub mod falcon_h1;
 pub mod flint;
+pub mod gemma;
 pub mod gemma2;
 pub mod gemma3;
+pub mod glm4;
+pub mod glm4moe;
 pub mod gpt2;
 pub mod gpt_oss;
 pub mod gptneox;
 pub mod granite;
+pub mod granite_hybrid;
 pub mod granite_moe;
 pub mod granite_swa;
 pub mod grok;
+pub mod hrm_text;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
 pub mod inkling2;
 pub mod inkling2_loop;
+pub mod internlm2;
 pub mod jais;
 pub mod jais2;
+pub mod jamba;
 pub mod kolibri1;
 pub mod laguna;
+pub mod lfm2;
+pub mod lfm2moe;
 pub mod lfm3;
 pub mod llama;
 pub mod llama4;
 pub mod maincoder;
+pub mod mamba;
+pub mod mamba2;
 pub mod maple;
 pub mod mellum;
 pub mod mimo2;
+pub mod minicpm;
+pub mod minimax_01;
+pub mod minimax_m2;
+pub mod mistral3;
 pub mod mpt;
 pub mod muse_glimmer;
+pub mod nanbeige;
 pub mod nemotron;
+pub mod nemotron_h;
+pub mod nemotron_h_moe;
 pub mod olmo;
 pub mod olmo2;
 pub mod olmoe;
+pub mod openelm;
 pub mod orion;
 pub mod pangu_embedded;
 pub mod phi2;
+pub mod phi3;
 pub mod phimoe;
 pub mod plamo;
+pub mod plamo2;
 pub mod plamo3;
 pub mod qwen;
 pub mod qwen2;
 pub mod qwen2moe;
 pub mod qwen3;
+pub mod qwen35;
+pub mod qwen35moe;
 pub mod qwen3moe;
+pub mod qwen3next;
 pub mod refact;
 mod refused_keys;
 pub mod seed_oss;
 pub mod smallthinker;
+pub mod smollm3;
 pub mod spark2_5;
 pub mod stablelm;
 pub mod starcoder;
 pub mod starcoder2;
 pub mod step35;
 pub mod talkie;
+pub mod xverse;
 
 #[cfg(test)]
 mod tests;
@@ -178,6 +209,38 @@ pub const REGISTRY: &[ModelDef] = &[
     orion::DEF,
     pangu_embedded::DEF,
     starcoder2::DEF,
+    xverse::DEF,
+    exaone::DEF,
+    chatglm::DEF,
+    openelm::DEF,
+    deci::DEF,
+    minicpm::DEF,
+    smollm3::DEF,
+    bitnet::DEF,
+    gemma::DEF,
+    glm4::DEF,
+    glm4moe::DEF,
+    hrm_text::DEF,
+    internlm2::DEF,
+    mistral3::DEF,
+    nanbeige::DEF,
+    phi3::DEF,
+    mamba::DEF,
+    mamba2::DEF,
+    jamba::DEF,
+    falcon_h1::DEF,
+    granite_hybrid::DEF,
+    granite_hybrid::ALIAS_DEF,
+    lfm2::DEF,
+    lfm2moe::DEF,
+    minimax_01::DEF,
+    minimax_m2::DEF,
+    nemotron_h::DEF,
+    nemotron_h_moe::DEF,
+    plamo2::DEF,
+    qwen35::DEF,
+    qwen35moe::DEF,
+    qwen3next::DEF,
 ];
 
 /// The registry entry naming `arch`.

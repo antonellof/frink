@@ -53,11 +53,12 @@ def expectations():
 def observe(frink, dumper, path):
     cmd = [frink, "parity", "-m", path, "--dumper", dumper, "--tokens", GRAPH_PROMPT,
            "--decode-steps", STEPS]
-    # The goldens' configuration on both sides: f32 K/V (FRINK_CTK is
-    # read by frink AND the dumper) and llama.cpp off its flash-attention
-    # path, which accumulates V in f16. Either alone moves llama.cpp's
-    # own answer on these fixtures by more than the MATCH line.
-    env = dict(os.environ, FRINK_METAL="0", FRINK_CUDA="0", FRINK_CTK="f32",
+    # The goldens' configuration on both sides: f32 K/V (FRINK_CTK sets
+    # K and FRINK_CTV V, and frink AND the dumper read both) and
+    # llama.cpp off its flash-attention path, which accumulates V in
+    # f16. Either alone moves llama.cpp's own answer on these fixtures by
+    # more than the MATCH line.
+    env = dict(os.environ, FRINK_METAL="0", FRINK_CUDA="0", FRINK_CTK="f32", FRINK_CTV="f32",
                LLAMA_LOGITS_FLASH_ATTN="0")
     # Its own process group, so a reference that never returns (libllama
     # 604cc430 spun in `ggml_compute_forward_rope_flt` on `plamo2_tiny`)

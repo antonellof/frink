@@ -522,31 +522,6 @@ impl MultiplierSupport {
     };
 }
 
-/// The GGUF architectures whose graph applies one or more of the four
-/// multipliers, outside the Gemma family (which [`multiplier_support`]
-/// keys off [`DecoderFamily::GemmaFamily`] instead of naming five
-/// strings that would then have to be kept in step with the catalog).
-///
-/// `granite`, `granitemoe` and `granite-moe` moved to their
-/// `crate::models` files (#403 step 2); [`multiplier_support`] answers
-/// for them through the registry.
-const MULTIPLIER_ARCHITECTURES: &[(&str, MultiplierSupport)] = &[
-    // `granite-hybrid.cpp:4-7` reads the same four, all optional, and
-    // `:113,145-147,175` apply them at the same four sites.
-    ("granitehybrid", MultiplierSupport::GRANITE),
-    ("granite-hybrid", MultiplierSupport::GRANITE),
-    // `granite_swa` is in `crate::models::granite_swa`.
-    ("minicpm", MultiplierSupport::MINICPM),
-    // `talkie` is in `crate::models::talkie`.
-    ("minimax-01", MultiplierSupport::MINIMAX_01),
-    // `muse-glimmer` is in `crate::models::muse_glimmer`.
-    // `hrm-text.cpp:8` reads `embedding_scale` OPTIONAL and
-    // `build_inp_embd` applies it; the other three it never reads.
-    ("hrm_text", MultiplierSupport::EMBEDDING_ONLY),
-    // `command-r`, `cohere2` and `cohere2moe` are in `crate::models`
-    // (#403 step 7b).
-];
-
 /// Which multipliers frink applies for `arch`.
 ///
 /// This is about the KEYS, not about whether the architecture scales
@@ -562,15 +537,6 @@ const MULTIPLIER_ARCHITECTURES: &[(&str, MultiplierSupport)] = &[
 /// branch, which is where an arch-computed value belongs.
 pub fn multiplier_support(arch: &str) -> MultiplierSupport {
     crate::models::ArchFacts::of(arch).scaling.multipliers
-}
-
-/// [`MULTIPLIER_ARCHITECTURES`]' answer alone, for
-/// `ArchFacts::from_tables`.
-pub(crate) fn multiplier_support_from_table(arch: &str) -> MultiplierSupport {
-    MULTIPLIER_ARCHITECTURES
-        .iter()
-        .find(|(n, _)| *n == arch)
-        .map_or(MultiplierSupport::NONE, |(_, s)| *s)
 }
 
 /// The raw values a file declares, before llama.cpp's per-key sentinels

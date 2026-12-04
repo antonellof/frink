@@ -92,22 +92,22 @@ pub enum QkNormStyle {
     /// the 3-d `{head_dim, n_head, n_tokens}` view norms each head and
     /// multiplies by that head's row. The weight is `n_heads * head_dim`
     /// long, the same length as [`QkNormStyle::WholeVector`]'s, which is
-    /// why it is decided by architecture ([`PER_HEAD_DISTINCT_QK_NORM`])
+    /// why it is decided by architecture ([`uses_per_head_distinct_qk_norm`])
     /// and not by the length rule.
     PerHeadDistinct,
 }
 
-/// Architectures whose Q/K norm is the per-head RMSNorm with one weight
-/// row per head ([`QkNormStyle::PerHeadDistinct`]). Measured over the
+/// Is this architecture's Q/K norm the per-head RMSNorm with one weight
+/// row per head ([`QkNormStyle::PerHeadDistinct`])? Measured over the
 /// 155 graphs: `attn_q_norm` created `{n_embd_head_k, n_head}` in five
 /// (`chameleon`, `command-r`, `stablelm`, which norm with LLM_NORM and
 /// are `crate::qk_layer_norm`'s; `talkie`, whose weight is `{1,
-/// n_head}`; and `plamo2`, the one RMS row).
-pub const PER_HEAD_DISTINCT_QK_NORM: &[&str] = &["plamo2"];
-
-/// See [`PER_HEAD_DISTINCT_QK_NORM`].
+/// n_head}`; and `plamo2`, the one RMS row, stated in
+/// `crate::models::plamo2`).
 pub fn uses_per_head_distinct_qk_norm(arch: &str) -> bool {
-    PER_HEAD_DISTINCT_QK_NORM.contains(&arch)
+    crate::models::ArchFacts::of(arch)
+        .tensors
+        .per_head_distinct_qk_norm
 }
 
 /// Does this architecture's Q norm weight hold one scalar per head, with
@@ -863,7 +863,7 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // `exp_probs_b` and `expert_weights_scale`, dense-or-MoE per layer
     // by tensor presence, partial NEOX RoPE. `mimo2.cpp:227` passes the
     // SIGMOID literal into `build_moe_ffn`, so the key is never read
-    // (`GATING_LITERAL_ARCHITECTURES`, measured over every call). Three
+    // (`MoeFacts::gating_literal`, measured over every call). Three
     // fixtures: the converter's fused `attn_qkv` (K rows at 12, V rows
     // at 8), the split spelling, and the same file without the value
     // scale.
@@ -972,7 +972,7 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // Q/K RMSNorm before RoPE (`:68-71,175-182`, the 355B variant),
     // NEOX RoPE (llama-model.cpp:2700), and its pre-FFN norm stored as
     // `blk.N.post_attention_norm` with no `ffn_norm` (`:75,215`;
-    // `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`). The FFN is
+    // `crate::models::glm4moe`). The FFN is
     // DeepSeek-V3's: a leading dense block, sigmoid routing with
     // `exp_probs_b`, `expert_weights_norm` and `expert_weights_scale`
     // read from the file (`:13-17`), a shared expert `n_ff_exp *
@@ -1157,8 +1157,8 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // the residual add, `ffn_norm`, SwiGLU. The attention layers have a
     // PER-HEAD RMS QK norm (`{n_embd_head_k}`, :74-75), NEOX RoPE
     // (llama-model.cpp:2666), a fused or split QKV; the final norm is
-    // stored as `token_embd_norm` (`norm_sites::
-    // OUTPUT_NORM_UNDER_EMBEDDING_NAME`); `output` tied when absent.
+    // stored as `token_embd_norm` (`crate::models::lfm2`); `output`
+    // tied when absent.
     // Four fixtures: split, the converter's fused `attn_qkv`, a separate
     // `output.weight`; the fourth declares a window and is REFUSED by
     // name (lfm2.cpp:24-29 windows the attention layers alone).
@@ -1260,7 +1260,7 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // softmax, `norm_w = false`, `:164`). `mamba` (Mamba-130M to 2.8B,
     // FalconMamba-7B: `ssm.dt_b_c_rms`, the weightless dt / B / C
     // norms) and `mamba2` (Mamba-Codestral-7B): every layer the block,
-    // no attention, no FFN, head_dim 0 (`layer_shapes::PURE_RECURRENT`).
+    // no attention, no FFN, head_dim 0 (`layer_shapes::pure_recurrent_block`).
     "jamba",
     "mamba",
     "mamba2",
@@ -1322,52 +1322,24 @@ pub fn uses_non_parametric_layer_norm(arch: &str) -> bool {
         == crate::norm::NormFunction::LayerNormNoParams
 }
 
-/// Architectures that normalise with a **non-parametric RMSNorm** --
-/// `build_norm(x, nullptr, nullptr, LLM_NORM_RMS, il)` -- at every norm
-/// site: no `attn_norm`, `ffn_norm` or `output_norm` tensor in the file.
+/// Does this architecture normalise with a **non-parametric RMSNorm**
+/// -- `build_norm(x, nullptr, nullptr, LLM_NORM_RMS, il)` -- at every
+/// norm site, with no `attn_norm`, `ffn_norm` or `output_norm` tensor in
+/// the file? Derived from its norm-site row: `talkie` (#403 step 9d) and
+/// `hrm_text` (step 9h) state it in `crate::models`.
 ///
 /// The RMS twin of `olmo`'s non-parametric LayerNorm
-/// (`crate::models::olmo`), and measured the same way: every `build_norm` call with a null weight across all 155
-/// graphs is `olmo.cpp` (three, `LLM_NORM`) and `talkie.cpp` (five,
-/// `LLM_NORM_RMS`: the embeddings at `:50`, `attn_norm` at `:68`, the K
-/// norm at `:90`, `ffn_norm` at `:110`, the final norm at `:137`).
-/// `NormOp::RmsNoParams` is the function; `crate::skip_stream` is the
-/// rest of `talkie`, which states its row in `crate::models::talkie`
-/// (#403 step 9d). This table keeps the rows still in the legacy
-/// tables: `hrm_text`.
-///
-/// **Re-measured 2026-09-19, when the pin moved to `5b59b83`, and the
-/// answer CHANGED**: two graphs that landed upstream in the six weeks
-/// since the last census pass a null weight to `LLM_NORM_RMS` too --
-/// `hrm-text.cpp` at three sites (`:107,144,162`) and
-/// `muse-glimmer.cpp` at one (`:69`, the embeddings). So the function
-/// is no longer one architecture's, and `talkie` is no longer the
-/// hoped-for lone row; both new ones refuse for OTHER reasons today
-/// (`capability::NEOX_ROPE_TRIAGED`, `NORM_ROPE_TRIAGED`) and neither
-/// is admitted here, because a name in this list is a promise that
-/// every norm site of that architecture is served, which nobody has
-/// checked for either. `muse-glimmer`'s is also the first WEIGHTLESS
-/// norm at the EMBEDDING site, where `crate::norm_sites`' row is
-/// `bloom`'s weighted one.
-pub const NON_PARAMETRIC_RMS_NORM: &[&str] = &["hrm_text"];
-
-/// Does this architecture normalise with a non-parametric RMSNorm at
-/// every site? Derived from its norm-site row: `talkie` states it in
-/// `crate::models::talkie`, `hrm_text` is still in
-/// [`NON_PARAMETRIC_RMS_NORM`].
+/// (`crate::models::olmo`). Measured over every `build_norm` call with a
+/// null weight: `olmo.cpp` (three, `LLM_NORM`), `talkie.cpp` (five),
+/// `hrm-text.cpp` (`:107,144,162`) and `muse-glimmer.cpp` (`:69`, the
+/// embeddings only, which is `crate::models::muse_glimmer`'s
+/// weightless embedding norm, not this row).
 pub fn uses_non_parametric_rms_norm(arch: &str) -> bool {
     crate::models::ArchFacts::of(arch)
         .tensors
         .norm_sites
         .function
         == crate::norm::NormFunction::RmsNoParams
-}
-
-/// [`NON_PARAMETRIC_RMS_NORM`] alone, for `norm_function_from_table`
-/// (which `ArchFacts::from_tables` reads, so it cannot go through the
-/// registry).
-pub(crate) fn uses_non_parametric_rms_norm_from_table(arch: &str) -> bool {
-    NON_PARAMETRIC_RMS_NORM.contains(&arch)
 }
 
 /// Does this architecture normalise with a weighted LayerNorm? Its
@@ -1872,7 +1844,7 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // gate, and is audited now: `src/models/spark2-5.cpp:41,97-105`
     // is `step35`'s corner of `crate::attn_gate` with the tensor
     // REQUIRED instead of optional, which is one row of
-    // `ATTN_GATE_ARCHS`, and the rest of its graph (the window ARRAY
+    // `AttnGateSpec`, and the rest of its graph (the window ARRAY
     // with `rope.freq_base_swa`, per-layer head counts, a gated GELU
     // FFN, NEOX RoPE) was already served. The libllama golden is
     // `tests/gated_attention_graphs.rs`; it is the first row closed
@@ -1886,9 +1858,9 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // every stack boundary are `crate::hrm`, one type the four host
     // bodies call rather than four copies of "hold two vectors". Its
     // other facts were served or one table row each: weightless RMS
-    // norms (`NON_PARAMETRIC_RMS_NORM`), a per-element sigmoid gate,
+    // norms (`NormOp::RmsNoParams`), a per-element sigmoid gate,
     // an `embedding_scale`, and NO `output_norm` tensor at all
-    // (`norm_sites::NO_OUTPUT_NORM`, because the last stack's own norm
+    // (`crate::models::hrm_text`, because the last stack's own norm
     // is the final one). `tests/hrm_text_graphs.rs`.
     (
         "qwen4exp",
@@ -2199,7 +2171,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // ungated ReLU-squared FFN -- under ONE `attn_norm` and one
         // residual add (`nemotron-h.cpp:143-158`; `layer_shapes::
         // BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT`, `ZeroKvLayer::
-        // Mamba2UnlessFfn`, `norm_sites::ONE_NORM_PER_LAYER`). Its
+        // Mamba2UnlessFfn`, `crate::models::nemotron_h`). Its
         // attention never calls `ggml_rope_ext` (`:181-193`): the NEOX
         // group entry (llama-model.cpp:2671) is a filler and
         // `rope_layers` answers `Never`. Audited on
@@ -2224,7 +2196,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // AND the Mamba-2 block on EVERY layer, in parallel on the same
         // `attn_norm` output, summed before the residual
         // (`falcon-h1.cpp:137-161`; `crate::mamba2::
-        // PARALLEL_WITH_ATTENTION`, `ModelConfig::parallel_ssm`). NEOX
+        // parallel_with_attention`, `ModelConfig::parallel_ssm`). NEOX
         // RoPE (llama-model.cpp:2615). Audited on
         // tests/falcon_h1_graphs.rs.
         v.push(prof(
@@ -2514,7 +2486,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
             // llama-model.cpp:2681.
             "talkie",
             // Was a `dedicated` refusal on its pre-FFN norm slot; audited
-            // now (`norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`,
+            // now (`crate::models::glm4moe`,
             // tests/glm4moe_graphs.rs). NEOX RoPE: llama-model.cpp:2700
             // (M-RoPE when `rope.dimension_sections` says so, which on
             // text positions is the same rotation; `crate::mrope`).
@@ -2758,7 +2730,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // declares NONE of them against llama.cpp's own logits. Its RoPE
         // is NORM (`llama_model_rope_type`, llama-model.cpp:2580, the
         // consecutive-pairs group), and it is deliberately NOT in
-        // `rope_finetuned::ROPE_GATED_ON_FINETUNED`: it runs Granite's
+        // `TopologyFacts::rope_gated_on_finetuned`: it runs Granite's
         // graph, whose RoPE is gated on `hparams.rope_finetuned`, but
         // `minicpm.cpp:17` pins that true with no key read at all, so
         // the switch Granite exposes is unreachable here.
@@ -2973,7 +2945,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // was missing, its pre-FFN norm stored as
         // `blk.N.post_attention_norm` (`glm4-moe.cpp:75,215`, gpt-oss's
         // slot). That slot is one row in
-        // `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM` now and the
+        // `crate::models::glm4moe` now and the
         // row is audited on the generic NEOX path
         // (`tests/glm4moe_graphs.rs`); see `AUDITED_GENERIC_GQA`.
         v.push(dedicated(
@@ -3123,7 +3095,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // where attention would be (`crate::gdn`, `AttnShape::Gdn`,
         // decided by `gdn::recurrent_layers`), its full-attention layers
         // gate through a double-width `wq` (`attn_gate::
-        // Q_INTERLEAVED_GATE_ARCHS`), per-head QK norm, partial IMROPE
+        // q_gate_interleaved`), per-head QK norm, partial IMROPE
         // (NEOX on text positions, `crate::mrope`), the pre-FFN norm
         // under `post_attention_norm` (`norm_sites`). Audited on
         // tests/qwen35_graphs.rs.
@@ -3191,7 +3163,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // `mamba` and `mamba2` (Mamba-130M to 2.8B, FalconMamba-7B;
         // Mamba-Codestral-7B) left the recurrent group on 2026-09-14:
         // every layer is the one block and no FFN
-        // (`layer_shapes::PURE_RECURRENT`), served by `crate::mamba1` /
+        // (`layer_shapes::pure_recurrent_block`), served by `crate::mamba1` /
         // `crate::mamba2` on the generic path with head_dim 0 and no
         // attention anywhere. `jamba` (AI21 Jamba) left the hybrid
         // group with them: Mamba-1 where `head_count_kv` is 0
@@ -3680,14 +3652,11 @@ pub fn swa_window_override(arch: &str, n_layers: usize) -> SwaWindowOverride {
     (crate::models::ArchFacts::of(arch).rules.swa_window_override)(arch, n_layers)
 }
 
-/// [`swa_window_override`] from this table alone, for
-/// `HparamRules::LEGACY`. `exaone4`'s layer-count gate is
-/// `crate::models::exaone4`'s rule.
-pub fn swa_window_override_from_table(arch: &str, _n_layers: usize) -> SwaWindowOverride {
-    match arch {
-        "phi3" => SwaWindowOverride::Drop,
-        _ => SwaWindowOverride::Honour,
-    }
+/// [`swa_window_override`] for `HparamRules::LEGACY`: the file's
+/// window. Every override is a `crate::models` rule now (`exaone4`'s
+/// layer-count gate, `phi3`'s drop, the seeds and the pin).
+pub fn swa_window_override_from_table(_arch: &str, _n_layers: usize) -> SwaWindowOverride {
+    SwaWindowOverride::Honour
 }
 
 /// Architectures whose FFN gate uses GELU rather than SiLU, i.e. GeGLU
@@ -3741,7 +3710,9 @@ pub fn uses_relu_sqr(arch: &str) -> bool {
 /// [`uses_relu_sqr`] from this list alone (`arcee`, `nemotron` and
 /// `jais2` are in `crate::models`, #403 step 9f).
 pub(crate) fn uses_relu_sqr_from_table(arch: &str) -> bool {
-    matches!(arch, "plm" | "nemotron_h" | "nemotron_h_moe")
+    // `nemotron_h` and `nemotron_h_moe` are in `crate::models` (#403
+    // step 9j).
+    matches!(arch, "plm")
 }
 
 /// Architectures whose FFN is the UNGATED GELU MLP:

@@ -60,6 +60,8 @@ pub const SPLIT_TENSORS_COUNT_KEY: &str = "split.tensors.count";
 pub enum ShardError {
     #[error(transparent)]
     Gguf(#[from] GgufError),
+    #[error(transparent)]
+    Hf(#[from] crate::hf::HfError),
     #[error(
         "'{0}' declares split.count={1} but its filename does not match the \
          canonical '<prefix>-NNNNN-of-MMMMM.gguf' shard pattern, so sibling \
@@ -201,6 +203,14 @@ impl ShardedGguf {
     /// filename) or a plain single-file GGUF (loaded as a one-shard set).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ShardError> {
         let path = path.as_ref();
+        // A directory is a Hugging Face checkpoint (config.json,
+        // safetensors, tokenizer.json), read as the GGUF the pinned
+        // converter would write from it. Every loader opens its model
+        // through here, so this one branch is what lets `-m <dir>`
+        // reach all of them. See `crate::hf`.
+        if path.is_dir() {
+            return crate::hf::open(path);
+        }
         let first = GgufFile::open(path)?;
 
         let declared_count = first.metadata_u64(SPLIT_COUNT_KEY);
@@ -223,15 +233,35 @@ impl ShardedGguf {
     }
 
     fn from_single(file: GgufFile, path: PathBuf) -> Result<Self, ShardError> {
-        let mut index = HashMap::with_capacity(file.tensors.len());
-        for (ti, t) in file.tensors.iter().enumerate() {
-            if index.insert(t.name.clone(), (0, ti)).is_some() {
-                return Err(ShardError::DuplicateTensorName(t.name.clone(), 1, 1));
+        Self::from_parts(vec![file], vec![path])
+    }
+
+    /// One namespace over files that are already open and already
+    /// validated as a set, indexed the one way every constructor
+    /// indexes: a tensor name in two files is refused, never shadowed.
+    /// The Hugging Face directory reader ([`crate::hf`]) builds its
+    /// view through here, so its tensors answer every lookup the same
+    /// way a split GGUF's do.
+    pub(crate) fn from_parts(
+        shards: Vec<GgufFile>,
+        paths: Vec<PathBuf>,
+    ) -> Result<Self, ShardError> {
+        debug_assert_eq!(shards.len(), paths.len());
+        let mut index = HashMap::new();
+        for (si, shard) in shards.iter().enumerate() {
+            for (ti, t) in shard.tensors.iter().enumerate() {
+                if let Some((prev_si, _)) = index.insert(t.name.clone(), (si, ti)) {
+                    return Err(ShardError::DuplicateTensorName(
+                        t.name.clone(),
+                        prev_si as u64 + 1,
+                        si as u64 + 1,
+                    ));
+                }
             }
         }
         Ok(ShardedGguf {
-            shards: vec![file],
-            paths: vec![path],
+            shards,
+            paths,
             index,
             consumed: std::sync::Mutex::new(std::collections::HashSet::new()),
         })
@@ -311,32 +341,15 @@ impl ShardedGguf {
             }
         }
 
-        let mut index = HashMap::new();
-        for (si, shard) in shards.iter().enumerate() {
-            for (ti, t) in shard.tensors.iter().enumerate() {
-                if let Some((prev_si, _)) = index.insert(t.name.clone(), (si, ti)) {
-                    return Err(ShardError::DuplicateTensorName(
-                        t.name.clone(),
-                        prev_si as u64 + 1,
-                        si as u64 + 1,
-                    ));
-                }
-            }
-        }
-
-        if let Some(expected) = shards[0].metadata_u64(SPLIT_TENSORS_COUNT_KEY) {
-            let found = index.len() as u64;
+        let expected = shards[0].metadata_u64(SPLIT_TENSORS_COUNT_KEY);
+        let set = Self::from_parts(shards, paths)?;
+        if let Some(expected) = expected {
+            let found = set.index.len() as u64;
             if expected != found {
                 return Err(ShardError::TensorCountMismatch { expected, found });
             }
         }
-
-        Ok(ShardedGguf {
-            shards,
-            paths,
-            index,
-            consumed: std::sync::Mutex::new(std::collections::HashSet::new()),
-        })
+        Ok(set)
     }
 
     pub fn shard_count(&self) -> usize {
@@ -437,6 +450,17 @@ impl ShardedGguf {
 
     pub fn metadata_str(&self, key: &str) -> Option<&str> {
         self.metadata(key).and_then(|v| v.as_str())
+    }
+
+    /// Every key of the merged metadata namespace, each once, in no
+    /// particular order.
+    pub fn metadata_keys(&self) -> impl Iterator<Item = &str> {
+        let mut seen = std::collections::HashSet::new();
+        self.shards
+            .iter()
+            .flat_map(|s| s.metadata.keys())
+            .map(String::as_str)
+            .filter(move |k| seen.insert(*k))
     }
 }
 

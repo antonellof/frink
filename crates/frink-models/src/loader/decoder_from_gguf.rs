@@ -88,6 +88,11 @@ impl Decoder {
         // from the raw one.
         let facts = crate::models::ArchFacts::of(&arch);
         let is_gpt_oss = facts.tensors.gpt_oss_layers;
+        // A `--ctk` whose store cannot hold this model's heads, refused
+        // before a weight is read, as llama.cpp refuses the context.
+        if let Some(why) = config.kv_dtype_refusal() {
+            return Err(LoadError::UnsupportedFeature(arch, why));
+        }
         // A `<projection>.scale` companion is a multiply llama.cpp
         // applies and frink does not; refused by name here, before
         // the unread-tensor gate can be talked past
@@ -233,7 +238,7 @@ impl Decoder {
                             // `plamo2.cpp:92-93`: `{head_dim, n_head}`, one
                             // row per head, RMS per head. The same length as
                             // a whole-vector weight, so the architecture
-                            // decides (`capability::PER_HEAD_DISTINCT_QK_NORM`).
+                            // decides (`capability::uses_per_head_distinct_qk_norm`).
                             if w.len() != n_heads * config.head_dim {
                                 return Err(LoadError::UnsupportedFeature(
                                     config.name.to_string(),
@@ -327,7 +332,7 @@ impl Decoder {
                         shortconv: None,
                         // falcon-h1.cpp:55-71: the Mamba-2 block beside
                         // attention on every layer (`crate::mamba2::
-                        // PARALLEL_WITH_ATTENTION`).
+                        // parallel_with_attention`).
                         ssm: if config.parallel_ssm {
                             Some(crate::ssm_block::SsmBlock::Mamba2(
                                 crate::mamba2::Mamba2::load(&file, &arch, l, config.hidden_dim)?,

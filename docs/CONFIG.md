@@ -21,7 +21,7 @@ are declared on; see [CLI.md](CLI.md#server-flags).
 
 | Variable | Purpose |
 |---|---|
-| `FRINK_MODEL_PATH` | GGUF path (or Kimi dir); same as `-m`. An encoder-only checkpoint (WordPiece / `bert`) serves `/v1/embeddings`, and the generating routes answer 501 naming the model |
+| `FRINK_MODEL_PATH` | GGUF path, a Hugging Face directory of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, or a Kimi dir; same as `-m`. An encoder-only checkpoint (WordPiece / `bert`) serves `/v1/embeddings`, and the generating routes answer 501 naming the model |
 | `FRINK_EMBEDDING_MODEL_PATH` | An encoder served alongside a generative model in one process. Wins over an active encoder |
 | `FRINK_MODEL_DIR` | Extra directory `GET /admin/models` scans and `POST /admin/download` writes into. Default: the directory holding `FRINK_MODEL_PATH`; with neither, downloads are refused (`412`) |
 | `FRINK_MODEL_NAME` | The model name in `/v1/models` and every response's `model` field. Same as `--alias` |
@@ -56,7 +56,9 @@ default.
 |---|---|
 | `FRINK_METAL` | `1` / `0` / `auto`, Metal offload |
 | `FRINK_METAL_ATTN` | `1` / `0`, fused Metal attention with the KV cache on the device. `-dev` / `-ngl` set it to `1` on Metal unless already set (so `FRINK_METAL_ATTN=0 -ngl 99` is the unfused Metal path); `-dev cpu`, `-dev cuda` and `-dev vulkan` set it to `0` |
-| `FRINK_CTK` | KV cache type, what `-ctk` / `--ctk` sets (`--ctk` wins); values per backend under [`--ctk` on each backend](CLI.md#completion-flags). `frink parity`, `frink bench` and `frink-server` read it too |
+| `FRINK_CTK` | K cache type, what `-ctk` / `--ctk` sets (`--ctk` wins), `f16` when unset. K only, as llama.cpp's `-ctk`: it used to set V too, and V is now `FRINK_CTV`. Values per backend under [`--ctk` and `--ctv` on each backend](CLI.md#completion-flags). `frink parity`, `frink bench`, `frink-server` and the reference dumper (`tools/llama_logits.c`) read it too |
+| `FRINK_CTV` | V cache type, what `-ctv` / `--ctv` sets (`--ctv` wins), `f16` when unset, read by the same programs as `FRINK_CTK`. On `frink-server`, `LLAMA_ARG_CACHE_TYPE_V` is `--ctv` as `LLAMA_ARG_CACHE_TYPE_K` is `--ctk` |
+| `LLAMA_ATTN_ROT_DISABLE` | llama.cpp's own switch, read the same way: a nonzero integer turns off the Walsh-Hadamard rotation a `q8_0` host K/V cache stores its rows under (`frink_core::kv_q8`). Read once per process |
 | `FRINK_CUDA` | `1` / `0` / `auto` (build with `--features cuda`, or `--features rocm`, where the same backend drives an AMD GPU and `--device rocm` sets it) |
 | `FRINK_CUDA_MUL_MM` | Batched prefill GEMM body. On a `rocm` build every kind takes the generic SIMT body (the int8 and tensor-core bodies are NVIDIA PTX). Default on `sm_80`+: Q8_0 and Q4_K take the int8 GEMM (llama.cpp's MMQ), other kinds the f16 tensor-core body. `tc` keeps every kind on the tensor-core body, `simt` on the f32 SIMT one |
 | `FRINK_CUDA_PREFILL_ATTN` | `simt` keeps prefill attention on the f32 SIMT kernel where an `sm_80`+ device would take the tensor-core kernel (head widths 64, 128, 256) |

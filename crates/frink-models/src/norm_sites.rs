@@ -45,46 +45,6 @@ use crate::norm::{NormFunction, NormOp, NormParam};
 use crate::LoadError;
 use frink_gguf::{GgufError, TensorSource};
 
-/// Architectures that store their **pre-FFN** norm under the tensor name
-/// `blk.N.post_attention_norm.weight` and carry no `blk.N.ffn_norm`.
-///
-/// Gemma writes the same tensor name for a genuinely different norm: it
-/// is applied to the attention output *inside* the attention residual,
-/// and Gemma also carries `ffn_norm`. Reading one file's tensor with the
-/// other's meaning silently moves a whole RMSNorm to the wrong side of a
-/// residual add, so the meaning is decided by architecture, not by which
-/// tensors happen to be present.
-///
-/// - `gpt-oss`: `openai-moe.cpp` norms `ffn_inp` with `attn_post_norm`.
-/// - `glm4moe`: `src/models/glm4-moe.cpp:75` creates `attn_post_norm`
-///   and no `ffn_norm`, and `:215` norms `ffn_inp` with it -- the slot
-///   its refusal had named for a year, and the one line that admits
-///   GLM-4.5 / 4.5-Air / 4.6.
-/// - `seed_oss`: `src/models/seed-oss.cpp:36-37` creates `attn_norm` and
-///   `attn_post_norm` and **no** `ffn_norm`, and `:113-115` norms
-///   `ffn_inp` -- the post-attention residual -- with `attn_post_norm`.
-///
-/// This is deliberately NOT `arch == "gpt-oss"`, which is what it used
-/// to be. That one flag also gated gpt-oss's five extra per-layer
-/// tensors (sinks, biases, the SwiGLU clamp), and widening it would have
-/// handed `seed_oss` attention sinks it does not have. Two facts, two
-/// predicates.
-///
-/// `gpt-oss` and `seed_oss` state their rows in `crate::models` (#403
-/// steps 6b and 9e).
-pub const PRE_FFN_NORM_IS_POST_ATTENTION_NORM: &[&str] =
-    &["glm4moe", "qwen35", "qwen35moe", "qwen3next"];
-
-/// Architectures with NO final norm tensor at all.
-///
-/// `hrm-text.cpp:37-45` creates `token_embd`, `output` and
-/// `hrm_z_l_init` and no `output_norm`: every stack ends with its own
-/// weightless RMS (`:162`, `crate::layer_loops::LoopNorm::Weightless`)
-/// and the last stack's IS the final norm, so the lm_head reads what
-/// that norm produced. Asking for the tensor would refuse every real
-/// HRM-Text file.
-pub const NO_OUTPUT_NORM: &[&str] = &["hrm_text"];
-
 /// Does this architecture norm its embeddings without a weight?
 ///
 /// A row of the architecture's `crate::models` definition:
@@ -94,17 +54,6 @@ pub fn weightless_embedding_norm(arch: &str) -> bool {
         .tensors
         .weightless_embedding_norm
 }
-
-/// Architectures whose OUTPUT norm is stored under the embedding-norm
-/// NAME: `token_embd_norm.weight` is `LLM_TENSOR_OUTPUT_NORM_LFM2`
-/// (`llama-arch.cpp:384`, "fix for wrong tensor name"), created at
-/// `lfm2.cpp:36` as `output_norm` and applied at `:212` after the last
-/// layer; nothing norms the embeddings (`:191`). The same name is
-/// `bloom`'s embedding norm (`crate::models::bloom`), one
-/// tensor name feeding two different sites, decided by architecture --
-/// the `attn_output_norm` case again. `lfm2moe` shares the loader line
-/// (`lfm2moe.cpp:31`).
-pub const OUTPUT_NORM_UNDER_EMBEDDING_NAME: &[&str] = &["lfm2", "lfm2moe"];
 
 /// The llama.cpp line where `arch` requires its two OPTIONAL post norms
 /// to be present together or not at all (`lfm3.cpp:53-55`, stated in
@@ -153,16 +102,6 @@ pub fn post_norm_pairing_refusal_for(
         )
     })
 }
-
-/// Architectures with ONE norm per layer, `attn_norm`, whatever the
-/// layer's block is: `nemotron-h.cpp:52` ("all blocks use the attn
-/// norm"), `:145`. Every Nemotron-H layer is a single block with a
-/// single residual add (`layer_shapes::BLOCK_WITHOUT_FFN_KEEPS_ITS_
-/// OUTPUT`), so a layer reads EITHER the attention slot (a Mamba-2 or
-/// attention layer, `ffn_dim 0`) OR the FFN slot (an FFN-only layer,
-/// `AttnShape::Absent`), never both, and pointing the FFN slot at
-/// `attn_norm` is exact.
-pub const ONE_NORM_PER_LAYER: &[&str] = &["nemotron_h", "nemotron_h_moe"];
 
 /// A norm site whose weight the file stores.
 ///
@@ -297,9 +236,9 @@ pub struct NormSites {
     pub ffn: Option<StoredNorm>,
     pub post_attn: Option<StoredNorm>,
     pub post_ffn: Option<StoredNorm>,
-    /// The final norm before the LM head, or `None` for
-    /// [`NO_OUTPUT_NORM`] -- the one architecture whose last stack
-    /// norm IS the final one.
+    /// The final norm before the LM head, or `None` for `hrm_text`
+    /// (`crate::models::hrm_text`), the one architecture whose last
+    /// stack norm IS the final one.
     pub output: Option<StoredNorm>,
     /// The norm on the token embeddings before layer 0, or `None` for
     /// every architecture but `bloom` (`crate::models::bloom`).
@@ -342,29 +281,6 @@ impl NormSites {
         ffn: None,
         ..Self::GENERIC
     };
-
-    /// The legacy tables' row for `arch` under `function`, for
-    /// `ArchFacts::from_tables`; a `crate::models` architecture states
-    /// its row there instead.
-    pub fn with_function(arch: &str, function: NormFunction) -> Self {
-        let mut sites = Self {
-            function,
-            ..Self::GENERIC
-        };
-        if NO_OUTPUT_NORM.contains(&arch) {
-            sites.output = None;
-        } else if OUTPUT_NORM_UNDER_EMBEDDING_NAME.contains(&arch) {
-            sites.output = Some(StoredNorm::required(&["token_embd_norm"]));
-        }
-        if PRE_FFN_NORM_IS_POST_ATTENTION_NORM.contains(&arch) {
-            sites.ffn = Some(StoredNorm::required(&["post_attention_norm"]));
-            sites.post_attn = None;
-        }
-        if ONE_NORM_PER_LAYER.contains(&arch) {
-            sites.ffn = Some(StoredNorm::required(&["attn_norm"]));
-        }
-        sites
-    }
 
     /// This layer's row: the per-architecture row, with the two
     /// pre-norm slots crossed for a layer that carries `attn_norm_2` on
@@ -502,7 +418,12 @@ mod tests {
         assert_eq!(s.embedding, None);
         let b = NormSites::for_arch("bloom");
         assert_eq!(b.output, Some(StoredNorm::required(&["output_norm"])));
-        for arch in OUTPUT_NORM_UNDER_EMBEDDING_NAME {
+        for arch in ["lfm2", "lfm2moe"] {
+            assert_eq!(
+                NormSites::for_arch(arch).output,
+                Some(StoredNorm::required(&["token_embd_norm"])),
+                "{arch}"
+            );
             assert!(
                 NormSites::for_arch(arch).embedding.is_none(),
                 "{arch}: one tensor cannot feed both sites"

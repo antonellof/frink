@@ -203,7 +203,7 @@ fn budget_backend_for(args: &InferArgs) -> frink_models::BudgetBackend {
 }
 
 /// The startup banner, as a value so a test can hold it to the
-/// same `kv_elem_for` the budget prices with.
+/// same `kv_elems_for` the budget prices with.
 fn banner_line(args: &InferArgs, device: OffloadDevice) -> String {
     // The banner reports what this run WILL DO, not what was typed.
     // It used to echo `--ctk` verbatim, so a CPU run printed `ctk=f16`
@@ -211,7 +211,7 @@ fn banner_line(args: &InferArgs, device: OffloadDevice) -> String {
     // at f32 -- the same two-structures-must-agree shape as everywhere
     // else in this repo, and it made the memory warning look wrong
     // (double the KV bytes the banner implied) when the warning was
-    // the only honest line of the two. `kv_elem_for` is now the single
+    // the only honest line of the two. `kv_elems_for` is now the single
     // source, so the number in the banner is the number in the budget.
     //
     // The note says "ignored" only when the request really was not
@@ -221,29 +221,12 @@ fn banner_line(args: &InferArgs, device: OffloadDevice) -> String {
     // "ignored" while doing exactly what was asked. What is genuinely
     // ignored is a selectable dtype on a backend that has no device KV
     // store at all, which is what `KvElem::F32` means here.
-    let effective_ctk = kv_elem_for(args);
-    let requested_ctk = args.ctk.trim();
-    let ctk_note = if !frink_models::ctk::is_served(requested_ctk) {
-        // Accepted because llama.cpp accepts it, and there is no store
-        // behind it here.
-        format!(
-            " (--ctk {requested_ctk} has no frink store; using {})",
-            effective_ctk.as_str()
-        )
-    } else if effective_ctk == frink_models::kv_budget::KvElem::from_ctk(requested_ctk) {
-        String::new()
-    } else {
-        // A block-quantized wire on the host store (it keeps f16), or any
-        // dtype on CUDA (it keeps f32): `host_kv_dtype` says why.
-        format!(
-            " (--ctk {requested_ctk} has no {} host store; using {})",
-            budget_backend_for(args).as_str(),
-            effective_ctk.as_str()
-        )
-    };
+    let (effective_ctk, effective_ctv) = kv_elems_for(args);
+    let ctk_note = kv_half_note(args, "--ctk", &args.ctk, effective_ctk);
+    let ctv_note = kv_half_note(args, "--ctv", &args.ctv, effective_ctv);
 
     format!(
-        "frink: device={} gpu-layers={} ctk={}{}",
+        "frink: device={} gpu-layers={} ctk={}{} ctv={}{}",
         match device {
             OffloadDevice::Auto => "auto",
             OffloadDevice::None => "none",
@@ -255,8 +238,39 @@ fn banner_line(args: &InferArgs, device: OffloadDevice) -> String {
         },
         gpu_layers_note(args, device),
         effective_ctk.as_str(),
-        ctk_note
+        ctk_note,
+        effective_ctv.as_str(),
+        ctv_note
     )
+}
+
+/// What the banner adds after one half's type: nothing when the run
+/// keeps what `flag` asked for, else why it does not.
+fn kv_half_note(
+    args: &InferArgs,
+    flag: &str,
+    requested: &str,
+    effective: frink_models::KvElem,
+) -> String {
+    let requested = requested.trim();
+    if !frink_models::ctk::is_served(requested) {
+        // Accepted because llama.cpp accepts it, and there is no store
+        // behind it here.
+        format!(
+            " ({flag} {requested} has no frink store; using {})",
+            effective.as_str()
+        )
+    } else if effective == frink_models::kv_budget::KvElem::from_ctk(requested) {
+        String::new()
+    } else {
+        // A block-quantized wire on the host store (it keeps f16), or any
+        // type on CUDA (it keeps f32): `host_kv_dtype` says why.
+        format!(
+            " ({flag} {requested} has no {} host store; using {})",
+            budget_backend_for(args).as_str(),
+            effective.as_str()
+        )
+    }
 }
 
 /// `-ngl` as the run will honour it. `-dev cpu -ngl all` offloads
@@ -272,21 +286,40 @@ fn gpu_layers_note(args: &InferArgs, device: OffloadDevice) -> String {
     }
 }
 
-/// Width of the KV store the selected backend will really keep: the
-/// Metal device wire `--ctk` selects, or the host store
-/// [`host_kv_dtype_for`] builds. The same function decides the latter
-/// for the budget and for the caches, so the two cannot disagree.
-fn kv_elem_for(args: &InferArgs) -> frink_models::KvElem {
+/// Widths of the K and the V store the selected backend will really
+/// keep: the Metal device wire `--ctk` and `--ctv` select, or the host
+/// store [`host_kv_types_for`] builds, half by half through the same
+/// `frink_models::host_kv_dtype`, so the banner, the budget and the
+/// caches cannot disagree.
+fn kv_elems_for(args: &InferArgs) -> (frink_models::KvElem, frink_models::KvElem) {
     use frink_models::{BudgetBackend, KvElem};
-    match budget_backend_for(args) {
-        BudgetBackend::Metal => KvElem::from_ctk(&args.ctk),
-        BudgetBackend::Cuda | BudgetBackend::Cpu => KvElem::from(host_kv_dtype_for(args)),
+    let backend = budget_backend_for(args);
+    let half = |ty: &str| match backend {
+        BudgetBackend::Metal => KvElem::from_ctk(ty),
+        BudgetBackend::Cuda | BudgetBackend::Cpu => {
+            KvElem::from(frink_models::host_kv_dtype(backend, ty))
+        }
+    };
+    (half(&args.ctk), half(&args.ctv))
+}
+
+/// The one width the budget prices both halves at: the wider of
+/// [`kv_elems_for`]'s two, an over-charge for a mixed pair
+/// (`KvTypes::wider`).
+fn kv_elem_for(args: &InferArgs) -> frink_models::KvElem {
+    let (k, v) = kv_elems_for(args);
+    if k.bytes_for(32) >= v.bytes_for(32) {
+        k
+    } else {
+        v
     }
 }
 
-/// What this run's host K/V caches store (`frink_models::host_kv_dtype`).
-fn host_kv_dtype_for(args: &InferArgs) -> frink_core::kv_store::KvDtype {
-    frink_models::host_kv_dtype(budget_backend_for(args), &args.ctk)
+/// What this run's host K/V caches store (`frink_models::host_kv_types`),
+/// or why this backend's store cannot hold the `--ctk` / `--ctv` pair.
+fn host_kv_types_for(args: &InferArgs) -> anyhow::Result<frink_core::kv_store::KvTypes> {
+    frink_models::host_kv_types(budget_backend_for(args), &args.ctk, &args.ctv)
+        .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// Resolves `-c/--ctx-size` against the pre-load budget, printing the
@@ -414,9 +447,13 @@ fn apply_backend_env(args: &InferArgs) -> anyhow::Result<()> {
     // SAFETY: single-threaded here; the rayon pool reads none of these.
     unsafe { frink_models::offload::select(device)? };
 
+    // A pair this backend's store cannot hold is refused here, before
+    // the banner claims it.
+    host_kv_types_for(args)?;
     // SAFETY: single-threaded init before Metal/CUDA workers spawn.
     unsafe {
         std::env::set_var("FRINK_CTK", args.ctk.trim());
+        std::env::set_var("FRINK_CTV", args.ctv.trim());
     }
 
     // Held for the banner rather than printed here: this runs before
@@ -630,7 +667,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     // request, from `cparams.n_ctx_seq`).
     let mut config = config;
     config.apply_runtime_context(ctx_size);
-    config.kv_dtype = host_kv_dtype_for(&args);
+    config.kv_types = host_kv_types_for(&args)?;
     let mut decoder = load_decoder_streaming_if_needed(path, config)?;
     decoder
         .attach_lora_specs(&file, &lora_specs)

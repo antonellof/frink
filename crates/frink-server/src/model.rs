@@ -19,7 +19,11 @@
 //! `LoadedModel`/`crate::Model` in `main.rs`). A GGUF checkpoint is a
 //! single file; a Kimi K3 checkpoint is always a directory (its shards,
 //! index, and tokenizer files can't be one file) -- `FRINK_MODEL_PATH`
-//! pointing at a directory vs. a file is what selects between them.
+//! pointing at a directory vs. a file is what selects between them,
+//! with one exception: a Hugging Face directory whose `config.json`
+//! names an architecture `frink-gguf` converts (`frink_gguf::hf`) is
+//! read as the GGUF the pinned converter would write, and served like
+//! one.
 //!
 //! If `FRINK_MODEL_PATH` is unset, falls back to the previous
 //! synthetic-weight demo behavior (small random weights for one of the
@@ -583,7 +587,9 @@ fn load_gemma4_checkpoint(
             _ => None,
         },
     )?;
-    loaded.engine.kv_dtype = crate::budget::server_host_kv_dtype();
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("Gemma-4", crate::budget::server_host_kv_types()?)
+            .map_err(anyhow::Error::msg)?;
     Ok(loaded)
 }
 
@@ -605,13 +611,15 @@ fn load_inkling2_checkpoint(
             _ => None,
         },
     )?;
-    loaded.engine.kv_dtype = crate::budget::server_host_kv_dtype();
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("Inkling 2", crate::budget::server_host_kv_types()?)
+            .map_err(anyhow::Error::msg)?;
     Ok(loaded)
 }
 
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {
     let mut config = ModelConfig::from_gguf(file)?;
-    config.kv_dtype = crate::budget::server_host_kv_dtype();
+    config.kv_types = crate::budget::server_host_kv_types()?;
     if let Some(arch) = file.metadata_str("general.architecture") {
         frink_models::ensure_generic_decoder(arch).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
@@ -856,7 +864,9 @@ fn build_synthetic_decoder(preset: &str) -> anyhow::Result<Decoder> {
 /// `spawn_blocking`.
 pub fn load_from_path(path: &str) -> anyhow::Result<LoadedModel> {
     let path = frink_models::hf_pull::resolve_model_path(path)?;
-    if Path::new(&path).is_dir() {
+    // A Hugging Face directory of an architecture frink-gguf converts
+    // reads as a GGUF; any other directory is a Kimi K3 checkpoint.
+    if Path::new(&path).is_dir() && !frink_gguf::is_convertible_hf_dir(Path::new(&path)) {
         crate::lora::refuse_env_for_engine("Kimi")?;
         load_real_kimi_checkpoint(&path).map(LoadedModel::Kimi)
     } else {

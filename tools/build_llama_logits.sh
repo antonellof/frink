@@ -25,6 +25,19 @@
 #
 #   frink parity -m model.gguf \
 #     --dumper target/llama_logits --dumper target/llama_logits_scratch
+#
+# The second build can be the SAME commit with another ISA: the oracle
+# builds the pin with GGML_NATIVE=OFF (target/oracle/<sha>/), so a
+# GGML_NATIVE=ON build of target/oracle/<sha>/src is a second reference
+# at the pin. That pair was KL 6.9 apart at one greedy decode step on a
+# Q4_K_M checkpoint (#776, docs/CLI.md "The decode half"):
+#
+#   cmake -B /tmp/llama-native -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+#     -DGGML_METAL=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF \
+#     -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF target/oracle/<sha>/src
+#   cmake --build /tmp/llama-native --target llama -j8
+#   LLAMA_CPP_PREFIX=/tmp/llama-native LLAMA_CPP_SOURCE=target/oracle/<sha>/src \
+#     LLAMA_LOGITS_OUT=target/llama_logits_native bash tools/build_llama_logits.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

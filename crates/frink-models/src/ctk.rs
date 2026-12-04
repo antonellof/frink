@@ -1,5 +1,5 @@
-//! The `-ctk` / `--cache-type-k` value vocabulary, which is
-//! llama.cpp's.
+//! The `-ctk` / `--cache-type-k` and `-ctv` / `--cache-type-v` value
+//! vocabulary, which is llama.cpp's (one list for both, as upstream).
 //!
 //! Frink's command shapes are llama.cpp's, so the set of KV cache types
 //! a user may name is llama.cpp's set and nothing else:

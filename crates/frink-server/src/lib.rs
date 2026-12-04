@@ -3828,15 +3828,16 @@ fn price_batcher_config(path: Option<&str>) -> serving::batch::BatcherConfig {
     let Some(path) = path else {
         return batcher;
     };
-    // The HOST store's width, `budget::server_host_kv_dtype` -- the same
+    // The HOST store's width, `budget::server_host_kv_types` -- the same
     // call `model.rs` sets the caches from -- even under Metal attention,
     // where the device also holds a copy at its own wire. Budgeting the
     // host store is the conservative reading.
-    let priced = budget::price_gguf(
-        path,
-        frink_models::KvElem::from(budget::server_host_kv_dtype()),
-        1,
-    );
+    // A pair the backend refuses is refused at load, with its reason;
+    // here it prices nothing. A mixed pair is priced at its wider half.
+    let Ok(kv_types) = budget::server_host_kv_types() else {
+        return batcher;
+    };
+    let priced = budget::price_gguf(path, frink_models::KvElem::from(kv_types.wider()), 1);
     let Some((priced, gguf_ctx, source)) = priced else {
         return batcher;
     };
@@ -11005,7 +11006,7 @@ pub(crate) mod tests {
         let mla_v_head_dim = 2;
 
         let model_cfg = frink_models::ModelConfig {
-            kv_dtype: frink_core::kv_store::KvDtype::F32,
+            kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             rope_layers: frink_models::rope_layers::RopeLayers::All,
             layer_shapes: frink_models::layer_shapes::LayerShapes::Uniform,
             name: "synthetic-kimi-server-test",

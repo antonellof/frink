@@ -202,7 +202,7 @@ impl ModelConfig {
                 // there and a refusal here.
                 let h0 = heads_per_layer.first().copied().unwrap_or(0) as usize;
                 // A pure recurrent model has no heads and no head width
-                // (`layer_shapes::PURE_RECURRENT`); nothing reads one.
+                // (`layer_shapes::pure_recurrent_block`); nothing reads one.
                 match hidden_dim.checked_div(h0) {
                     _ if h0 == 0 && facts.topology.pure_recurrent_block.is_some() => 0,
                     None => {
@@ -508,7 +508,7 @@ impl ModelConfig {
         // checkpoints do not carry it, which is why the fallback below
         // exists at all -- but when one does, the file's own answer wins
         // over an architecture-name guess.
-        // The key only where llama.cpp reads it (`EXPERT_WEIGHTS_NORM_READERS`);
+        // The key only where llama.cpp reads it (`MoeFacts::reads_expert_weights_norm`);
         // everywhere else the graph's literal, which the table below
         // transcribes, whatever the file says.
         let norm_key = if facts.moe.reads_expert_weights_norm {
@@ -534,7 +534,7 @@ impl ModelConfig {
         // `{arch}.expert_weights_scale` (`LLM_KV_EXPERT_WEIGHTS_SCALE`).
         // llama.cpp's `build_moe_ffn` skips the multiply for both 0.0 and
         // 1.0, so both mean "no scaling" and both land on 1.0 here.
-        // And only where llama.cpp reads it (`EXPERT_WEIGHTS_SCALE_READERS`).
+        // And only where llama.cpp reads it (`MoeFacts::reads_expert_weights_scale`).
         let expert_weights_scale = if facts.moe.reads_expert_weights_scale {
             metadata_f32_any(file, &[key("expert_weights_scale")])
                 .filter(|s| *s != 0.0)
@@ -1327,7 +1327,7 @@ impl ModelConfig {
         }
 
         Ok(ModelConfig {
-            kv_dtype: frink_core::kv_store::KvDtype::F32,
+            kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             name,
             n_layers,
             n_mtp_blocks: trunk.n_mtp_blocks,

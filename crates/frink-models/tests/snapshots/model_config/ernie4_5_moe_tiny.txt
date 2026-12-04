@@ -1,7 +1,10 @@
 fixture: crates/frink-models/tests/fixtures/ernie4_5_moe_tiny.gguf
 config: ModelConfig {
     name: "frink-ernie4-5-moe-fixture-step1",
-    kv_dtype: F32,
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
     n_layers: 3,
     n_mtp_blocks: 0,
     hidden_dim: 24,
@@ -81,7 +84,7 @@ cfg.layer[0].attention_kind: Gqa
 cfg.layer[0].is_dense: true
 cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 12 }
 cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[0].kv_dtype: F32
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[0].cache_geometry: (2, 8, 8)
 cfg.layer[1].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
 cfg.layer[1].rotates: true
@@ -89,7 +92,7 @@ cfg.layer[1].rope_theta: Some(10000.0)
 cfg.layer[1].attention_kind: Gqa
 cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 12 }
 cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[1].kv_dtype: F32
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 8, 8)
 cfg.layer[2].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
 cfg.layer[2].rotates: true
@@ -97,7 +100,7 @@ cfg.layer[2].rope_theta: Some(10000.0)
 cfg.layer[2].attention_kind: Gqa
 cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 12 }
 cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[2].kv_dtype: F32
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[2].cache_geometry: (2, 8, 8)
 decoder: LOADED
 dec.embedding: 48x24 F32 None

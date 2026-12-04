@@ -1,7 +1,10 @@
 fixture: crates/frink-models/tests/fixtures/exaone4_32b_mtp_tiny.gguf
 config: ModelConfig {
     name: "frink-exaone4-fixture",
-    kv_dtype: F32,
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
     n_layers: 64,
     n_mtp_blocks: 1,
     hidden_dim: 16,
@@ -87,7 +90,7 @@ cfg.layer[0].rope_theta: Some(10000.0)
 cfg.layer[0].attention_kind: Gqa
 cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[0].kv_dtype: F32
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[0].cache_geometry: (1, 8, 8)
 cfg.layer[1].sliding_window: Some(3)
 cfg.layer[1].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -96,7 +99,7 @@ cfg.layer[1].rope_theta: Some(10000.0)
 cfg.layer[1].attention_kind: Gqa
 cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[1].kv_dtype: F32
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (1, 8, 8)
 cfg.layer[2].sliding_window: Some(3)
 cfg.layer[2].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -105,12 +108,12 @@ cfg.layer[2].rope_theta: Some(10000.0)
 cfg.layer[2].attention_kind: Gqa
 cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[2].kv_dtype: F32
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[2].cache_geometry: (1, 8, 8)
 cfg.layer[3].attention_kind: Gqa
 cfg.layer[3].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[3].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[3].kv_dtype: F32
+cfg.layer[3].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[3].cache_geometry: (1, 8, 8)
 cfg.layer[4].sliding_window: Some(3)
 cfg.layer[4].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -119,7 +122,7 @@ cfg.layer[4].rope_theta: Some(10000.0)
 cfg.layer[4].attention_kind: Gqa
 cfg.layer[4].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[4].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[4].kv_dtype: F32
+cfg.layer[4].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[4].cache_geometry: (1, 8, 8)
 cfg.layer[5].sliding_window: Some(3)
 cfg.layer[5].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -128,7 +131,7 @@ cfg.layer[5].rope_theta: Some(10000.0)
 cfg.layer[5].attention_kind: Gqa
 cfg.layer[5].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[5].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[5].kv_dtype: F32
+cfg.layer[5].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[5].cache_geometry: (1, 8, 8)
 cfg.layer[6].sliding_window: Some(3)
 cfg.layer[6].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -137,12 +140,12 @@ cfg.layer[6].rope_theta: Some(10000.0)
 cfg.layer[6].attention_kind: Gqa
 cfg.layer[6].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[6].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[6].kv_dtype: F32
+cfg.layer[6].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[6].cache_geometry: (1, 8, 8)
 cfg.layer[7].attention_kind: Gqa
 cfg.layer[7].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[7].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[7].kv_dtype: F32
+cfg.layer[7].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[7].cache_geometry: (1, 8, 8)
 cfg.layer[8].sliding_window: Some(3)
 cfg.layer[8].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -151,7 +154,7 @@ cfg.layer[8].rope_theta: Some(10000.0)
 cfg.layer[8].attention_kind: Gqa
 cfg.layer[8].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[8].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[8].kv_dtype: F32
+cfg.layer[8].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[8].cache_geometry: (1, 8, 8)
 cfg.layer[9].sliding_window: Some(3)
 cfg.layer[9].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -160,7 +163,7 @@ cfg.layer[9].rope_theta: Some(10000.0)
 cfg.layer[9].attention_kind: Gqa
 cfg.layer[9].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[9].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[9].kv_dtype: F32
+cfg.layer[9].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[9].cache_geometry: (1, 8, 8)
 cfg.layer[10].sliding_window: Some(3)
 cfg.layer[10].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -169,12 +172,12 @@ cfg.layer[10].rope_theta: Some(10000.0)
 cfg.layer[10].attention_kind: Gqa
 cfg.layer[10].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[10].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[10].kv_dtype: F32
+cfg.layer[10].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[10].cache_geometry: (1, 8, 8)
 cfg.layer[11].attention_kind: Gqa
 cfg.layer[11].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[11].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[11].kv_dtype: F32
+cfg.layer[11].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[11].cache_geometry: (1, 8, 8)
 cfg.layer[12].sliding_window: Some(3)
 cfg.layer[12].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -183,7 +186,7 @@ cfg.layer[12].rope_theta: Some(10000.0)
 cfg.layer[12].attention_kind: Gqa
 cfg.layer[12].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[12].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[12].kv_dtype: F32
+cfg.layer[12].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[12].cache_geometry: (1, 8, 8)
 cfg.layer[13].sliding_window: Some(3)
 cfg.layer[13].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -192,7 +195,7 @@ cfg.layer[13].rope_theta: Some(10000.0)
 cfg.layer[13].attention_kind: Gqa
 cfg.layer[13].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[13].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[13].kv_dtype: F32
+cfg.layer[13].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[13].cache_geometry: (1, 8, 8)
 cfg.layer[14].sliding_window: Some(3)
 cfg.layer[14].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -201,12 +204,12 @@ cfg.layer[14].rope_theta: Some(10000.0)
 cfg.layer[14].attention_kind: Gqa
 cfg.layer[14].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[14].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[14].kv_dtype: F32
+cfg.layer[14].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[14].cache_geometry: (1, 8, 8)
 cfg.layer[15].attention_kind: Gqa
 cfg.layer[15].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[15].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[15].kv_dtype: F32
+cfg.layer[15].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[15].cache_geometry: (1, 8, 8)
 cfg.layer[16].sliding_window: Some(3)
 cfg.layer[16].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -215,7 +218,7 @@ cfg.layer[16].rope_theta: Some(10000.0)
 cfg.layer[16].attention_kind: Gqa
 cfg.layer[16].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[16].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[16].kv_dtype: F32
+cfg.layer[16].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[16].cache_geometry: (1, 8, 8)
 cfg.layer[17].sliding_window: Some(3)
 cfg.layer[17].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -224,7 +227,7 @@ cfg.layer[17].rope_theta: Some(10000.0)
 cfg.layer[17].attention_kind: Gqa
 cfg.layer[17].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[17].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[17].kv_dtype: F32
+cfg.layer[17].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[17].cache_geometry: (1, 8, 8)
 cfg.layer[18].sliding_window: Some(3)
 cfg.layer[18].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -233,12 +236,12 @@ cfg.layer[18].rope_theta: Some(10000.0)
 cfg.layer[18].attention_kind: Gqa
 cfg.layer[18].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[18].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[18].kv_dtype: F32
+cfg.layer[18].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[18].cache_geometry: (1, 8, 8)
 cfg.layer[19].attention_kind: Gqa
 cfg.layer[19].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[19].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[19].kv_dtype: F32
+cfg.layer[19].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[19].cache_geometry: (1, 8, 8)
 cfg.layer[20].sliding_window: Some(3)
 cfg.layer[20].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -247,7 +250,7 @@ cfg.layer[20].rope_theta: Some(10000.0)
 cfg.layer[20].attention_kind: Gqa
 cfg.layer[20].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[20].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[20].kv_dtype: F32
+cfg.layer[20].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[20].cache_geometry: (1, 8, 8)
 cfg.layer[21].sliding_window: Some(3)
 cfg.layer[21].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -256,7 +259,7 @@ cfg.layer[21].rope_theta: Some(10000.0)
 cfg.layer[21].attention_kind: Gqa
 cfg.layer[21].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[21].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[21].kv_dtype: F32
+cfg.layer[21].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[21].cache_geometry: (1, 8, 8)
 cfg.layer[22].sliding_window: Some(3)
 cfg.layer[22].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -265,12 +268,12 @@ cfg.layer[22].rope_theta: Some(10000.0)
 cfg.layer[22].attention_kind: Gqa
 cfg.layer[22].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[22].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[22].kv_dtype: F32
+cfg.layer[22].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[22].cache_geometry: (1, 8, 8)
 cfg.layer[23].attention_kind: Gqa
 cfg.layer[23].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[23].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[23].kv_dtype: F32
+cfg.layer[23].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[23].cache_geometry: (1, 8, 8)
 cfg.layer[24].sliding_window: Some(3)
 cfg.layer[24].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -279,7 +282,7 @@ cfg.layer[24].rope_theta: Some(10000.0)
 cfg.layer[24].attention_kind: Gqa
 cfg.layer[24].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[24].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[24].kv_dtype: F32
+cfg.layer[24].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[24].cache_geometry: (1, 8, 8)
 cfg.layer[25].sliding_window: Some(3)
 cfg.layer[25].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -288,7 +291,7 @@ cfg.layer[25].rope_theta: Some(10000.0)
 cfg.layer[25].attention_kind: Gqa
 cfg.layer[25].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[25].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[25].kv_dtype: F32
+cfg.layer[25].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[25].cache_geometry: (1, 8, 8)
 cfg.layer[26].sliding_window: Some(3)
 cfg.layer[26].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -297,12 +300,12 @@ cfg.layer[26].rope_theta: Some(10000.0)
 cfg.layer[26].attention_kind: Gqa
 cfg.layer[26].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[26].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[26].kv_dtype: F32
+cfg.layer[26].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[26].cache_geometry: (1, 8, 8)
 cfg.layer[27].attention_kind: Gqa
 cfg.layer[27].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[27].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[27].kv_dtype: F32
+cfg.layer[27].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[27].cache_geometry: (1, 8, 8)
 cfg.layer[28].sliding_window: Some(3)
 cfg.layer[28].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -311,7 +314,7 @@ cfg.layer[28].rope_theta: Some(10000.0)
 cfg.layer[28].attention_kind: Gqa
 cfg.layer[28].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[28].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[28].kv_dtype: F32
+cfg.layer[28].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[28].cache_geometry: (1, 8, 8)
 cfg.layer[29].sliding_window: Some(3)
 cfg.layer[29].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -320,7 +323,7 @@ cfg.layer[29].rope_theta: Some(10000.0)
 cfg.layer[29].attention_kind: Gqa
 cfg.layer[29].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[29].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[29].kv_dtype: F32
+cfg.layer[29].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[29].cache_geometry: (1, 8, 8)
 cfg.layer[30].sliding_window: Some(3)
 cfg.layer[30].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -329,12 +332,12 @@ cfg.layer[30].rope_theta: Some(10000.0)
 cfg.layer[30].attention_kind: Gqa
 cfg.layer[30].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[30].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[30].kv_dtype: F32
+cfg.layer[30].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[30].cache_geometry: (1, 8, 8)
 cfg.layer[31].attention_kind: Gqa
 cfg.layer[31].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[31].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[31].kv_dtype: F32
+cfg.layer[31].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[31].cache_geometry: (1, 8, 8)
 cfg.layer[32].sliding_window: Some(3)
 cfg.layer[32].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -343,7 +346,7 @@ cfg.layer[32].rope_theta: Some(10000.0)
 cfg.layer[32].attention_kind: Gqa
 cfg.layer[32].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[32].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[32].kv_dtype: F32
+cfg.layer[32].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[32].cache_geometry: (1, 8, 8)
 cfg.layer[33].sliding_window: Some(3)
 cfg.layer[33].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -352,7 +355,7 @@ cfg.layer[33].rope_theta: Some(10000.0)
 cfg.layer[33].attention_kind: Gqa
 cfg.layer[33].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[33].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[33].kv_dtype: F32
+cfg.layer[33].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[33].cache_geometry: (1, 8, 8)
 cfg.layer[34].sliding_window: Some(3)
 cfg.layer[34].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -361,12 +364,12 @@ cfg.layer[34].rope_theta: Some(10000.0)
 cfg.layer[34].attention_kind: Gqa
 cfg.layer[34].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[34].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[34].kv_dtype: F32
+cfg.layer[34].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[34].cache_geometry: (1, 8, 8)
 cfg.layer[35].attention_kind: Gqa
 cfg.layer[35].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[35].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[35].kv_dtype: F32
+cfg.layer[35].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[35].cache_geometry: (1, 8, 8)
 cfg.layer[36].sliding_window: Some(3)
 cfg.layer[36].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -375,7 +378,7 @@ cfg.layer[36].rope_theta: Some(10000.0)
 cfg.layer[36].attention_kind: Gqa
 cfg.layer[36].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[36].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[36].kv_dtype: F32
+cfg.layer[36].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[36].cache_geometry: (1, 8, 8)
 cfg.layer[37].sliding_window: Some(3)
 cfg.layer[37].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -384,7 +387,7 @@ cfg.layer[37].rope_theta: Some(10000.0)
 cfg.layer[37].attention_kind: Gqa
 cfg.layer[37].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[37].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[37].kv_dtype: F32
+cfg.layer[37].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[37].cache_geometry: (1, 8, 8)
 cfg.layer[38].sliding_window: Some(3)
 cfg.layer[38].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -393,12 +396,12 @@ cfg.layer[38].rope_theta: Some(10000.0)
 cfg.layer[38].attention_kind: Gqa
 cfg.layer[38].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[38].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[38].kv_dtype: F32
+cfg.layer[38].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[38].cache_geometry: (1, 8, 8)
 cfg.layer[39].attention_kind: Gqa
 cfg.layer[39].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[39].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[39].kv_dtype: F32
+cfg.layer[39].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[39].cache_geometry: (1, 8, 8)
 cfg.layer[40].sliding_window: Some(3)
 cfg.layer[40].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -407,7 +410,7 @@ cfg.layer[40].rope_theta: Some(10000.0)
 cfg.layer[40].attention_kind: Gqa
 cfg.layer[40].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[40].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[40].kv_dtype: F32
+cfg.layer[40].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[40].cache_geometry: (1, 8, 8)
 cfg.layer[41].sliding_window: Some(3)
 cfg.layer[41].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -416,7 +419,7 @@ cfg.layer[41].rope_theta: Some(10000.0)
 cfg.layer[41].attention_kind: Gqa
 cfg.layer[41].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[41].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[41].kv_dtype: F32
+cfg.layer[41].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[41].cache_geometry: (1, 8, 8)
 cfg.layer[42].sliding_window: Some(3)
 cfg.layer[42].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -425,12 +428,12 @@ cfg.layer[42].rope_theta: Some(10000.0)
 cfg.layer[42].attention_kind: Gqa
 cfg.layer[42].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[42].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[42].kv_dtype: F32
+cfg.layer[42].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[42].cache_geometry: (1, 8, 8)
 cfg.layer[43].attention_kind: Gqa
 cfg.layer[43].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[43].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[43].kv_dtype: F32
+cfg.layer[43].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[43].cache_geometry: (1, 8, 8)
 cfg.layer[44].sliding_window: Some(3)
 cfg.layer[44].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -439,7 +442,7 @@ cfg.layer[44].rope_theta: Some(10000.0)
 cfg.layer[44].attention_kind: Gqa
 cfg.layer[44].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[44].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[44].kv_dtype: F32
+cfg.layer[44].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[44].cache_geometry: (1, 8, 8)
 cfg.layer[45].sliding_window: Some(3)
 cfg.layer[45].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -448,7 +451,7 @@ cfg.layer[45].rope_theta: Some(10000.0)
 cfg.layer[45].attention_kind: Gqa
 cfg.layer[45].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[45].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[45].kv_dtype: F32
+cfg.layer[45].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[45].cache_geometry: (1, 8, 8)
 cfg.layer[46].sliding_window: Some(3)
 cfg.layer[46].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -457,12 +460,12 @@ cfg.layer[46].rope_theta: Some(10000.0)
 cfg.layer[46].attention_kind: Gqa
 cfg.layer[46].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[46].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[46].kv_dtype: F32
+cfg.layer[46].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[46].cache_geometry: (1, 8, 8)
 cfg.layer[47].attention_kind: Gqa
 cfg.layer[47].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[47].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[47].kv_dtype: F32
+cfg.layer[47].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[47].cache_geometry: (1, 8, 8)
 cfg.layer[48].sliding_window: Some(3)
 cfg.layer[48].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -471,7 +474,7 @@ cfg.layer[48].rope_theta: Some(10000.0)
 cfg.layer[48].attention_kind: Gqa
 cfg.layer[48].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[48].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[48].kv_dtype: F32
+cfg.layer[48].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[48].cache_geometry: (1, 8, 8)
 cfg.layer[49].sliding_window: Some(3)
 cfg.layer[49].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -480,7 +483,7 @@ cfg.layer[49].rope_theta: Some(10000.0)
 cfg.layer[49].attention_kind: Gqa
 cfg.layer[49].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[49].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[49].kv_dtype: F32
+cfg.layer[49].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[49].cache_geometry: (1, 8, 8)
 cfg.layer[50].sliding_window: Some(3)
 cfg.layer[50].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -489,12 +492,12 @@ cfg.layer[50].rope_theta: Some(10000.0)
 cfg.layer[50].attention_kind: Gqa
 cfg.layer[50].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[50].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[50].kv_dtype: F32
+cfg.layer[50].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[50].cache_geometry: (1, 8, 8)
 cfg.layer[51].attention_kind: Gqa
 cfg.layer[51].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[51].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[51].kv_dtype: F32
+cfg.layer[51].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[51].cache_geometry: (1, 8, 8)
 cfg.layer[52].sliding_window: Some(3)
 cfg.layer[52].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -503,7 +506,7 @@ cfg.layer[52].rope_theta: Some(10000.0)
 cfg.layer[52].attention_kind: Gqa
 cfg.layer[52].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[52].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[52].kv_dtype: F32
+cfg.layer[52].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[52].cache_geometry: (1, 8, 8)
 cfg.layer[53].sliding_window: Some(3)
 cfg.layer[53].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -512,7 +515,7 @@ cfg.layer[53].rope_theta: Some(10000.0)
 cfg.layer[53].attention_kind: Gqa
 cfg.layer[53].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[53].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[53].kv_dtype: F32
+cfg.layer[53].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[53].cache_geometry: (1, 8, 8)
 cfg.layer[54].sliding_window: Some(3)
 cfg.layer[54].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -521,12 +524,12 @@ cfg.layer[54].rope_theta: Some(10000.0)
 cfg.layer[54].attention_kind: Gqa
 cfg.layer[54].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[54].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[54].kv_dtype: F32
+cfg.layer[54].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[54].cache_geometry: (1, 8, 8)
 cfg.layer[55].attention_kind: Gqa
 cfg.layer[55].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[55].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[55].kv_dtype: F32
+cfg.layer[55].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[55].cache_geometry: (1, 8, 8)
 cfg.layer[56].sliding_window: Some(3)
 cfg.layer[56].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -535,7 +538,7 @@ cfg.layer[56].rope_theta: Some(10000.0)
 cfg.layer[56].attention_kind: Gqa
 cfg.layer[56].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[56].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[56].kv_dtype: F32
+cfg.layer[56].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[56].cache_geometry: (1, 8, 8)
 cfg.layer[57].sliding_window: Some(3)
 cfg.layer[57].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -544,7 +547,7 @@ cfg.layer[57].rope_theta: Some(10000.0)
 cfg.layer[57].attention_kind: Gqa
 cfg.layer[57].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[57].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[57].kv_dtype: F32
+cfg.layer[57].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[57].cache_geometry: (1, 8, 8)
 cfg.layer[58].sliding_window: Some(3)
 cfg.layer[58].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -553,12 +556,12 @@ cfg.layer[58].rope_theta: Some(10000.0)
 cfg.layer[58].attention_kind: Gqa
 cfg.layer[58].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[58].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[58].kv_dtype: F32
+cfg.layer[58].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[58].cache_geometry: (1, 8, 8)
 cfg.layer[59].attention_kind: Gqa
 cfg.layer[59].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[59].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[59].kv_dtype: F32
+cfg.layer[59].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[59].cache_geometry: (1, 8, 8)
 cfg.layer[60].sliding_window: Some(3)
 cfg.layer[60].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -567,7 +570,7 @@ cfg.layer[60].rope_theta: Some(10000.0)
 cfg.layer[60].attention_kind: Gqa
 cfg.layer[60].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[60].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[60].kv_dtype: F32
+cfg.layer[60].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[60].cache_geometry: (1, 8, 8)
 cfg.layer[61].sliding_window: Some(3)
 cfg.layer[61].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -576,7 +579,7 @@ cfg.layer[61].rope_theta: Some(10000.0)
 cfg.layer[61].attention_kind: Gqa
 cfg.layer[61].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[61].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[61].kv_dtype: F32
+cfg.layer[61].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[61].cache_geometry: (1, 8, 8)
 cfg.layer[62].sliding_window: Some(3)
 cfg.layer[62].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
@@ -585,12 +588,12 @@ cfg.layer[62].rope_theta: Some(10000.0)
 cfg.layer[62].attention_kind: Gqa
 cfg.layer[62].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[62].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[62].kv_dtype: F32
+cfg.layer[62].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[62].cache_geometry: (1, 8, 8)
 cfg.layer[63].attention_kind: Gqa
 cfg.layer[63].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 16 }
 cfg.layer[63].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[63].kv_dtype: F32
+cfg.layer[63].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[63].cache_geometry: (1, 8, 8)
 decoder: LOADED
 dec.embedding: 32x16 F32 None
