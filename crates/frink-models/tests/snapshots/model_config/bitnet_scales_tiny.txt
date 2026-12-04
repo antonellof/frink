@@ -1,7 +1,10 @@
 fixture: crates/frink-models/tests/fixtures/bitnet_scales_tiny.gguf
 config: ModelConfig {
     name: "frink-bitnet-fixture",
-    kv_dtype: F32,
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
     n_layers: 3,
     n_mtp_blocks: 0,
     hidden_dim: 32,
@@ -78,7 +81,7 @@ cfg.layer[0].rope_theta: Some(10000.0)
 cfg.layer[0].attention_kind: Gqa
 cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
 cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[0].kv_dtype: F32
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[0].cache_geometry: (2, 8, 8)
 cfg.layer[1].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
 cfg.layer[1].rotates: true
@@ -86,7 +89,7 @@ cfg.layer[1].rope_theta: Some(10000.0)
 cfg.layer[1].attention_kind: Gqa
 cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
 cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[1].kv_dtype: F32
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 8, 8)
 cfg.layer[2].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
 cfg.layer[2].rotates: true
@@ -94,6 +97,6 @@ cfg.layer[2].rope_theta: Some(10000.0)
 cfg.layer[2].attention_kind: Gqa
 cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
 cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[2].kv_dtype: F32
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[2].cache_geometry: (2, 8, 8)
 decoder: REFUSED: architecture 'bitnet' requires unimplemented feature: per-tensor weight scales (15 tensor(s): blk.0.attn_k.scale, blk.0.attn_q.scale, blk.0.attn_v.scale, blk.0.ffn_gate.scale, … (+11 more)): llama.cpp multiplies each projection's output by its `.scale` / `.input_scale` companion (`build_lora_mm`, llama-graph.cpp:1492-1494), which frink does not apply; running the file without them would put every scaled projection at the wrong magnitude. Re-export without per-tensor scales (the current BitNet converter folds them into the weights)

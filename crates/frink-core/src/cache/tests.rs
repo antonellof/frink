@@ -170,7 +170,7 @@ fn an_f16_cache_is_half_the_bytes_and_keeps_its_dtype_through_every_edit() {
         a.push(r, r).unwrap();
         b.push(r, r).unwrap();
     }
-    assert_eq!(b.dtype(), KvDtype::F16);
+    assert_eq!(b.types(), KvDtype::F16.into());
     assert_eq!(b.allocated_bytes() * 2, a.allocated_bytes());
     let want: Vec<f32> = rows
         .iter()
@@ -187,8 +187,43 @@ fn an_f16_cache_is_half_the_bytes_and_keeps_its_dtype_through_every_edit() {
     assert_eq!(b.rows(), 4);
     assert_eq!(b.v.to_f32_vec(), want[..32].to_vec());
     let c = b.clone();
-    assert_eq!(c.dtype(), KvDtype::F16);
+    assert_eq!(c.types(), KvDtype::F16.into());
     assert_eq!(c.k_rows(), b.k_rows());
+}
+
+/// K and V each keep their own type (`-ctk` and `-ctv` apart, #788),
+/// rotated only when that half is q8_0, through every constructor a
+/// model's caches come from, and a paged store hands the same pair to
+/// the contiguous cache it is copied into.
+#[test]
+fn k_and_v_keep_their_own_types_and_rotations() {
+    use crate::kv_store::KvTypes;
+    let types = KvTypes {
+        k: KvDtype::Q8_0,
+        v: KvDtype::F16,
+    };
+    let mut c = KvCache::with_capacity_split(2, 64, 64, 4).with_types(types);
+    assert_eq!(c.types(), types);
+    assert_eq!((c.k.rotation(), c.v.rotation()), (64, 0));
+    let row: Vec<f32> = (0..128).map(|i| 0.01 * i as f32).collect();
+    c.push(&row, &row).unwrap();
+    // V is f16: exact to f16. K is q8_0: rounded harder.
+    let want_v: Vec<f32> = row
+        .iter()
+        .map(|&x| half::f16::from_f32(x).to_f32())
+        .collect();
+    assert_eq!(c.v.to_f32_vec(), want_v);
+    assert_ne!(c.k.to_f32_vec(), want_v);
+
+    let flipped = KvTypes {
+        k: KvDtype::F16,
+        v: KvDtype::Q8_0,
+    };
+    let store = PagedKvStore::new_split(2, 2, 2, 64, 64).with_types(flipped);
+    assert_eq!(store.types(), flipped);
+    assert_eq!(store.rotations(), (0, 64));
+    let cache = PagedKvCache::new().to_contiguous(&store);
+    assert_eq!(cache.types(), flipped);
 }
 
 #[test]

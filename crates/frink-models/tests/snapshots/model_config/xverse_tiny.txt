@@ -1,7 +1,10 @@
 fixture: crates/frink-models/tests/fixtures/xverse_tiny.gguf
 config: ModelConfig {
     name: "frink-xverse-fixture",
-    kv_dtype: F32,
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
     n_layers: 2,
     n_mtp_blocks: 0,
     hidden_dim: 24,
@@ -78,7 +81,7 @@ cfg.layer[0].rope_theta: Some(10000.0)
 cfg.layer[0].attention_kind: Gqa
 cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 40 }
 cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[0].kv_dtype: F32
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[0].cache_geometry: (2, 6, 6)
 cfg.layer[1].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
 cfg.layer[1].rotates: true
@@ -86,7 +89,7 @@ cfg.layer[1].rope_theta: Some(10000.0)
 cfg.layer[1].attention_kind: Gqa
 cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 40 }
 cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[1].kv_dtype: F32
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 6, 6)
 decoder: LOADED
 dec.embedding: 48x24 F32 None

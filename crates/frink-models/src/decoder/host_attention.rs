@@ -5,7 +5,7 @@ use frink_core::attention::ggml_fa::tiled;
 use frink_core::attention::{
     causal_gqa_attention_prefill_shared_kv_split, causal_gqa_attention_softcap,
 };
-use frink_core::kv_store::{KvDtype, KvRows};
+use frink_core::kv_store::{KvDtype, KvRows, KvTypes};
 
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 use super::cuda_gqa_enabled;
@@ -46,7 +46,7 @@ impl Decoder {
         base_seq_len: usize,
         softcap: Option<f32>,
         window: Option<usize>,
-        dtype: KvDtype,
+        types: KvTypes,
     ) -> Vec<f32> {
         #[cfg(feature = "metal")]
         if self.metal_takes_blocked_prefill(head_dim, v_head_dim) {
@@ -67,7 +67,7 @@ impl Decoder {
         }
         // An f16 store from 64 query rows: ggml's tiled flash attention,
         // the arithmetic llama.cpp's CPU runs for this batch (#584).
-        if dtype == KvDtype::F16 && tiled::takes_tiled(batch_size, v_head_dim) {
+        if types == KvTypes::same(KvDtype::F16) && tiled::takes_tiled(batch_size, v_head_dim) {
             return tiled::causal_gqa_attention_prefill_tiled(
                 q_batch,
                 cache_k,
@@ -116,30 +116,32 @@ impl Decoder {
     }
 
     /// Whether a host prefill batch of `batch_size` queries over a store
-    /// of `dtype` takes ggml's one-chunk flash attention, read straight
+    /// of `types` takes ggml's one-chunk flash attention, read straight
     /// from the store's rows, rather than the blocked f32 kernel.
     ///
     /// An f16 store does under 64 query rows, as llama.cpp's CPU does
     /// (#584, [`frink_core::attention::ggml_fa`]), and a batch the Metal
-    /// kernel takes stays there. A q8_0 store ALWAYS does, at every batch
-    /// width and whatever the Metal kernel would take: ggml has no tiled
-    /// or split path for a quantized K, and the blocked kernels read f32
-    /// rows, which for a q8_0 store would be its dequantized values
-    /// rather than ggml's q8_0 dot (#535, `frink_core::kv_q8`).
+    /// kernel takes stays there. A store with a q8_0 half, or whose K and
+    /// V types differ (`-ctk` and `-ctv` apart, #788), ALWAYS does, at
+    /// every batch width and whatever the Metal kernel would take: ggml's
+    /// tiled and split-KV paths take only K and V of one type in f32 or
+    /// f16, and the blocked kernels read f32 rows, which for a q8_0 half
+    /// would be its dequantized values rather than ggml's q8_0 dot (#535,
+    /// `frink_core::kv_q8`).
     pub(super) fn prefill_takes_one_chunk(
         &self,
         batch_size: usize,
-        dtype: KvDtype,
+        types: KvTypes,
         head_dim: usize,
         v_head_dim: usize,
     ) -> bool {
-        match dtype {
-            KvDtype::Q8_0 => true,
-            KvDtype::F16 => {
+        match types.uniform() {
+            Some(KvDtype::F16) => {
                 frink_core::attention::ggml_fa::takes_f16_one_chunk(batch_size)
                     && !self.metal_takes_blocked_prefill(head_dim, v_head_dim)
             }
-            KvDtype::F32 => false,
+            Some(KvDtype::F32) => false,
+            Some(KvDtype::Q8_0) | None => true,
         }
     }
 

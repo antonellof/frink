@@ -34,7 +34,7 @@ pub(super) fn run_inkling2_infer(
         };
         let mut engine = *engine;
         engine.kv_dtype =
-            frink_models::engine_kv_dtype("Inkling 2", super::host_kv_dtype_for(args))
+            frink_models::engine_kv_dtype("Inkling 2", super::host_kv_types_for(args)?)
                 .map_err(anyhow::Error::msg)?;
         Ok(engine)
     })
@@ -203,8 +203,8 @@ pub(super) fn run_gemma4_infer(
         anyhow::bail!("expected ServedEngine::Gemma4");
     };
     let mut engine = *engine;
-    // The host store the banner announced (`run::host_kv_dtype_for`).
-    engine.kv_dtype = frink_models::engine_kv_dtype("Gemma-4", super::host_kv_dtype_for(&args))
+    // The host store the banner announced (`run::host_kv_types_for`).
+    engine.kv_dtype = frink_models::engine_kv_dtype("Gemma-4", super::host_kv_types_for(&args)?)
         .map_err(anyhow::Error::msg)?;
     eprintln!("frink: loaded in {:.2}s", load_t.elapsed().as_secs_f64());
 
@@ -521,6 +521,7 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         verbose_prompt: _,
         mtp: _,
         ctk: _,
+        ctv: _,
     } = args;
     if !lora.is_empty() || !lora_scaled.is_empty() {
         anyhow::bail!(

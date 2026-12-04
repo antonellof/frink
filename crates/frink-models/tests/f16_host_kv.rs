@@ -65,13 +65,17 @@ fn every_path(d: &Decoder) -> [(&'static str, Vec<f32>); 4] {
 
 fn check(name: &str) {
     let mut d = load_graph_fixture(name);
-    assert_eq!(d.config.kv_dtype, KvDtype::F32, "the library default");
+    assert_eq!(
+        d.config.kv_types,
+        KvDtype::F32.into(),
+        "the library default"
+    );
     let f32_decode = every_path(&d)[1].1.clone();
 
-    d.config.kv_dtype = KvDtype::F16;
+    d.config.kv_types = KvDtype::F16.into();
     let caches = graph_caches(&d);
     assert!(
-        (0..d.config.n_layers).any(|il| caches[il].dtype() == KvDtype::F16),
+        (0..d.config.n_layers).any(|il| caches[il].types() == KvDtype::F16.into()),
         "{name}: no layer's cache came out f16"
     );
 
@@ -105,9 +109,9 @@ fn a_sliding_window_reads_one_f16_store_on_every_path() {
 #[test]
 fn a_short_convolution_keeps_its_history_at_f32_beside_f16_attention() {
     let mut d = load_graph_fixture("lfm2");
-    d.config.kv_dtype = KvDtype::F16;
+    d.config.kv_types = KvDtype::F16.into();
     let caches = graph_caches(&d);
-    let dtypes: Vec<KvDtype> = caches.iter().map(|c| c.dtype()).collect();
+    let dtypes: Vec<KvDtype> = caches.iter().map(|c| c.types().k).collect();
     assert!(dtypes.contains(&KvDtype::F16), "{dtypes:?}");
     assert!(
         dtypes.contains(&KvDtype::F32),

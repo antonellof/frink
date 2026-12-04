@@ -280,7 +280,7 @@ impl Decoder {
             || !layer_ok
             || !tail_ok
             || !self.device_attention_shape_ok(l, layer)
-            || cache.dtype() != frink_core::kv_store::KvDtype::F16
+            || cache.types() != frink_core::kv_store::KvDtype::F16.into()
             || cache.rows() != start_pos
             || cache.positions() != start_pos
         {

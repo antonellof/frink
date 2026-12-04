@@ -588,7 +588,7 @@ fn load_gemma4_checkpoint(
         },
     )?;
     loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("Gemma-4", crate::budget::server_host_kv_dtype())
+        frink_models::engine_kv_dtype("Gemma-4", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     Ok(loaded)
 }
@@ -612,14 +612,14 @@ fn load_inkling2_checkpoint(
         },
     )?;
     loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("Inkling 2", crate::budget::server_host_kv_dtype())
+        frink_models::engine_kv_dtype("Inkling 2", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     Ok(loaded)
 }
 
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {
     let mut config = ModelConfig::from_gguf(file)?;
-    config.kv_dtype = crate::budget::server_host_kv_dtype();
+    config.kv_types = crate::budget::server_host_kv_types()?;
     if let Some(arch) = file.metadata_str("general.architecture") {
         frink_models::ensure_generic_decoder(arch).map_err(|e| anyhow::anyhow!("{e}"))?;
     }

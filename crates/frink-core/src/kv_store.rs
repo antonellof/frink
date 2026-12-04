@@ -68,6 +68,73 @@ impl KvDtype {
     }
 }
 
+/// What a host cache stores its K and its V rows as: llama.cpp's
+/// `type_k` and `type_v`, which `-ctk` and `-ctv` set independently
+/// (`common/arg.cpp`), each f16 by default.
+///
+/// The two halves are separate buffers ([`KvBuf`]), so any pair is a
+/// store; the attention kernels read each half at its own type, as
+/// ggml's one-chunk flash attention does (`kq_vec_dot` from the K type,
+/// `v_to_float` from the V type). A caller that can hold only one type
+/// for both asks [`Self::uniform`] and refuses the rest by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KvTypes {
+    pub k: KvDtype,
+    pub v: KvDtype,
+}
+
+impl KvTypes {
+    /// K and V both at `dtype`.
+    pub const fn same(dtype: KvDtype) -> Self {
+        Self { k: dtype, v: dtype }
+    }
+
+    /// The one type of a pair that agrees, `None` for a mixed pair.
+    pub fn uniform(self) -> Option<KvDtype> {
+        (self.k == self.v).then_some(self.k)
+    }
+
+    /// The wider half: what a budget that prices one element width for
+    /// both halves charges, an over-charge for a mixed pair, which is
+    /// the direction that never approves a context that does not fit.
+    pub const fn wider(self) -> KvDtype {
+        if self.k.bytes_for(32) >= self.v.bytes_for(32) {
+            self.k
+        } else {
+            self.v
+        }
+    }
+
+    /// Whether either half is `dtype`.
+    pub fn either(self, dtype: KvDtype) -> bool {
+        self.k == dtype || self.v == dtype
+    }
+
+    /// The types attention READS the halves at. llama.cpp casts an f32
+    /// K or V to f16 before flash attention (`build_attn_mha`,
+    /// `llama-graph.cpp`), so in a pair whose halves differ an f32 half
+    /// is read as f16: `-ctk f32 -ctv f16` attends exactly as f16/f16
+    /// does, over the f16 rounding of the f32 rows it stores. A pair
+    /// that agrees is read as stored; an f32/f32 store keeps frink's f32
+    /// kernel, the deviation ADR 0009 lists.
+    pub fn attention(self) -> Self {
+        if self.k == self.v {
+            return self;
+        }
+        let read = |d: KvDtype| if d == KvDtype::F32 { KvDtype::F16 } else { d };
+        Self {
+            k: read(self.k),
+            v: read(self.v),
+        }
+    }
+}
+
+impl From<KvDtype> for KvTypes {
+    fn from(dtype: KvDtype) -> Self {
+        Self::same(dtype)
+    }
+}
+
 /// One growable buffer of K (or V) elements, f32, f16 or q8_0.
 ///
 /// A q8_0 buffer is addressed in elements like the others, and every
@@ -453,6 +520,18 @@ impl<'a> KvRows<'a> {
         self.copy_to_f32(&mut out);
         out
     }
+
+    /// [`Self::to_f32_cow`] as attention reads it at `read`
+    /// ([`KvTypes::attention`]): an f32 run read as f16 is rounded to f16
+    /// first, as llama.cpp's cast before flash attention rounds it.
+    pub fn to_f32_cow_read_as(self, read: KvDtype) -> std::borrow::Cow<'a, [f32]> {
+        match (self, read) {
+            (KvRows::F32(s), KvDtype::F16) => {
+                std::borrow::Cow::Owned(s.iter().map(|&x| f16::from_f32(x).to_f32()).collect())
+            }
+            _ => self.to_f32_cow(),
+        }
+    }
 }
 
 /// `src` widened into `dst` (same length). Exact: every f16 is an f32.
@@ -554,6 +633,57 @@ mod tests {
         let row = buf.view().read(0..3, &mut scratch);
         assert_eq!(row, &src);
         assert!(scratch.is_empty(), "an f32 read must not copy");
+    }
+
+    /// A pair is priced at its wider half, so a budget never approves
+    /// a context the store cannot hold.
+    #[test]
+    fn a_pair_is_uniform_only_when_its_halves_agree_and_prices_its_wider_half() {
+        let mixed = KvTypes {
+            k: KvDtype::Q8_0,
+            v: KvDtype::F16,
+        };
+        assert_eq!(mixed.uniform(), None);
+        assert_eq!(mixed.wider(), KvDtype::F16);
+        let mixed = KvTypes {
+            k: KvDtype::F32,
+            v: KvDtype::Q8_0,
+        };
+        assert_eq!(mixed.wider(), KvDtype::F32);
+        assert!(mixed.either(KvDtype::Q8_0) && !mixed.either(KvDtype::F16));
+        assert_eq!(KvTypes::same(KvDtype::F16).uniform(), Some(KvDtype::F16));
+        assert_eq!(KvTypes::from(KvDtype::Q8_0).wider(), KvDtype::Q8_0);
+    }
+
+    /// llama.cpp casts an f32 half to f16 before flash attention, so a
+    /// pair that differs is READ with its f32 half as f16, rounded as the
+    /// cast rounds; a pair that agrees is read as stored.
+    #[test]
+    fn a_mixed_pair_reads_its_f32_half_as_f16() {
+        let pair = |k, v| KvTypes { k, v };
+        assert_eq!(
+            pair(KvDtype::F32, KvDtype::F16).attention(),
+            KvTypes::same(KvDtype::F16)
+        );
+        assert_eq!(
+            pair(KvDtype::Q8_0, KvDtype::F32).attention(),
+            pair(KvDtype::Q8_0, KvDtype::F16)
+        );
+        assert_eq!(
+            KvTypes::same(KvDtype::F32).attention(),
+            KvTypes::same(KvDtype::F32)
+        );
+        let src = [0.1f32, -3.333_333];
+        let rows = KvRows::F32(&src);
+        let read = rows.to_f32_cow_read_as(KvDtype::F16);
+        assert_eq!(
+            &*read,
+            &[
+                f16::from_f32(0.1).to_f32(),
+                f16::from_f32(-3.333_333).to_f32()
+            ]
+        );
+        assert_eq!(&*rows.to_f32_cow_read_as(KvDtype::F32), &src);
     }
 
     #[test]

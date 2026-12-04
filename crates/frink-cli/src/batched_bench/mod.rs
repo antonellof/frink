@@ -255,8 +255,9 @@ pub fn run(args: BatchedBenchArgs) -> anyhow::Result<()> {
     }
     let mut config = ModelConfig::from_gguf(&file)
         .with_context(|| format!("reading model config for arch {arch}"))?;
-    config.kv_dtype =
-        frink_models::host_kv_dtype_from_env(crate::bench_model::active_budget_backend());
+    config.kv_types =
+        frink_models::host_kv_types_from_env(crate::bench_model::active_budget_backend())
+            .map_err(anyhow::Error::msg)?;
 
     let n_kv_max = if args.ctx_size > 0 {
         args.ctx_size

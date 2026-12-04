@@ -203,21 +203,21 @@ impl From<frink_core::kv_store::KvDtype> for KvElem {
     }
 }
 
-/// What the HOST K/V store keeps for a run on `backend` that asked for
-/// `ctk`: THE decision, read by `ModelConfig::kv_dtype` and so by every
-/// cache constructor and every host-KV budget.
+/// What the HOST store keeps for ONE half, K or V, of a run on
+/// `backend` that asked for `ty` (`-ctk` for K, `-ctv` for V).
+/// [`host_kv_types`] is the pair, and the one every caller asks.
 ///
-/// f16 unless `--ctk f32`, as llama.cpp (`llama_context_default_params`
-/// sets `type_k = type_v = GGML_TYPE_F16`). On the CPU `--ctk q8_0` (and
+/// f16 unless `f32`, as llama.cpp (`llama_context_default_params`
+/// sets `type_k = type_v = GGML_TYPE_F16`). On the CPU `q8_0` (and
 /// `fp8`, its other name) is ggml's `q8_0` behind llama.cpp's attention
 /// rotation (`frink_core::kv_q8`, #535); `q4_0` has no host store yet and
-/// keeps f16, which the banner says. On Metal a block-quantized `--ctk`
+/// keeps f16, which the banner says. On Metal a block-quantized type
 /// names the DEVICE wire and the host side keeps f16. CUDA keeps f32,
 /// because its decode kernel uploads f32 host rows and an f16 store
 /// would send every layer to the host kernel instead.
-pub fn host_kv_dtype(backend: crate::BudgetBackend, ctk: &str) -> frink_core::kv_store::KvDtype {
+pub fn host_kv_dtype(backend: crate::BudgetBackend, ty: &str) -> frink_core::kv_store::KvDtype {
     use frink_core::kv_store::KvDtype;
-    match (backend, KvElem::from_ctk(ctk)) {
+    match (backend, KvElem::from_ctk(ty)) {
         (crate::BudgetBackend::Cuda, _) => KvDtype::F32,
         (_, KvElem::F32) => KvDtype::F32,
         (crate::BudgetBackend::Cpu, KvElem::Q8_0) => KvDtype::Q8_0,
@@ -225,32 +225,85 @@ pub fn host_kv_dtype(backend: crate::BudgetBackend, ctk: &str) -> frink_core::kv
     }
 }
 
+/// What the HOST K/V store keeps for a run on `backend` that asked for
+/// K at `ctk` and V at `ctv`: THE decision, read by
+/// `ModelConfig::kv_types` and so by every cache constructor and every
+/// host-KV budget, or why the backend's store cannot hold the pair.
+///
+/// llama.cpp sets the two independently (`-ctk`, `-ctv`, each f16 by
+/// default, `common/arg.cpp`), and so does frink: each half resolves
+/// through [`host_kv_dtype`] on its own. The CPU store keeps any pair of
+/// f32, f16 and q8_0, each half a buffer of its own, and its attention
+/// reads each at its type as ggml's one-chunk kernel does. Metal's device
+/// store keeps ONE wire for K and V (`frink_metal::kv_wire`, which reads
+/// `FRINK_CTK`), so a pair whose halves differ there is refused by name
+/// rather than run at a type nobody asked for.
+pub fn host_kv_types(
+    backend: crate::BudgetBackend,
+    ctk: &str,
+    ctv: &str,
+) -> Result<frink_core::kv_store::KvTypes, String> {
+    if backend == crate::BudgetBackend::Metal && KvElem::from_ctk(ctk) != KvElem::from_ctk(ctv) {
+        return Err(format!(
+            "-ctk {} -ctv {}: the Metal K/V store keeps K and V at one type. Give -ctk and \
+             -ctv the same type, or run on the CPU (-ngl 0), whose store keeps any pair of \
+             f32, f16 and q8_0",
+            ctk.trim(),
+            ctv.trim()
+        ));
+    }
+    Ok(frink_core::kv_store::KvTypes {
+        k: host_kv_dtype(backend, ctk),
+        v: host_kv_dtype(backend, ctv),
+    })
+}
+
 /// The host store a DEDICATED engine (Gemma-4, Inkling 2) keeps for
-/// `dtype`, or why it cannot. The q8_0 store is the generic decoder's:
+/// `types`, or why it cannot. The q8_0 store is the generic decoder's:
 /// its attention, its rotation and its parity evidence are that
 /// decoder's (#535), and neither engine's graph has been read against
-/// llama.cpp's rotation for it. A `--ctk q8_0` an engine would quietly
-/// run at f16 is the accepted-and-ignored flag ADR 0005 forbids, so it
+/// llama.cpp's rotation for it. Neither engine's attention reads K and V
+/// at different types either. A pair an engine would quietly run at
+/// another type is the accepted-and-ignored flag ADR 0005 forbids, so it
 /// is refused by name.
 pub fn engine_kv_dtype(
     engine: &str,
-    dtype: frink_core::kv_store::KvDtype,
+    types: frink_core::kv_store::KvTypes,
 ) -> Result<frink_core::kv_store::KvDtype, String> {
-    match dtype {
-        frink_core::kv_store::KvDtype::Q8_0 => Err(format!(
-            "--ctk q8_0: the {engine} engine has no q8_0 host K/V store; it runs f16 \
-             (the default) or f32. The CPU q8_0 store serves the generic decoder only (#535)"
-        )),
-        d => Ok(d),
+    use frink_core::kv_store::KvDtype;
+    if types.either(KvDtype::Q8_0) {
+        return Err(format!(
+            "-ctk {} -ctv {}: the {engine} engine has no q8_0 host K/V store; it runs f16 \
+             (the default) or f32. The CPU q8_0 store serves the generic decoder only (#535)",
+            types.k.name(),
+            types.v.name()
+        ));
     }
+    types.uniform().ok_or_else(|| {
+        format!(
+            "-ctk {} -ctv {}: the {engine} engine keeps K and V at one type; give -ctk and \
+             -ctv the same type",
+            types.k.name(),
+            types.v.name()
+        )
+    })
 }
 
-/// [`host_kv_dtype`] for a process whose `--ctk` arrives in `FRINK_CTK`
-/// (`frink-server`, which sets it from its flag; a `frink` subcommand
-/// with no flag of its own), f16 when unset as llama.cpp's default is.
-pub fn host_kv_dtype_from_env(backend: crate::BudgetBackend) -> frink_core::kv_store::KvDtype {
-    let ctk = std::env::var("FRINK_CTK").unwrap_or_else(|_| "f16".to_string());
-    host_kv_dtype(backend, &ctk)
+/// [`host_kv_types`] for a process whose `-ctk` and `-ctv` arrive in
+/// `FRINK_CTK` and `FRINK_CTV` (`frink-server`, which sets them from its
+/// flags; a `frink` subcommand with no flag of its own), each f16 when
+/// unset as llama.cpp's default is.
+pub fn host_kv_types_from_env(
+    backend: crate::BudgetBackend,
+) -> Result<frink_core::kv_store::KvTypes, String> {
+    let (ctk, ctv) = kv_types_from_env();
+    host_kv_types(backend, &ctk, &ctv)
+}
+
+/// `FRINK_CTK` and `FRINK_CTV` as given, each `f16` when unset.
+pub fn kv_types_from_env() -> (String, String) {
+    let read = |var: &str| std::env::var(var).unwrap_or_else(|_| "f16".to_string());
+    (read("FRINK_CTK"), read("FRINK_CTV"))
 }
 
 /// How one layer's KV cache is shaped. Which variant applies is a
@@ -410,17 +463,20 @@ impl KvShape {
     /// `MlaConfig`) and should build their shape with
     /// [`KvShape::mla_expanded`].
     /// The host store this config's caches really are: priced at
-    /// [`ModelConfig::kv_dtype`], the field `new_kv_caches` builds them
+    /// [`ModelConfig::kv_types`], the field `new_kv_caches` builds them
     /// from, so a budget cannot restate the width. One element width per
     /// shape, so a model with a layer kept at a different width (a short
     /// convolution's f32 history beside f16 attention) is priced at the
     /// WIDER one: an over-charge, the direction that never approves a
     /// context that does not fit.
     pub fn host(config: &ModelConfig) -> Self {
-        let mut widest = config.kv_dtype;
+        // A mixed K/V pair is priced at its wider half, the same
+        // over-charge (`KvTypes::wider`).
+        let mut widest = config.kv_types.wider();
         for il in 0..config.n_layers {
-            if config.layer_kv_dtype(il).bytes_for(32) > widest.bytes_for(32) {
-                widest = config.layer_kv_dtype(il);
+            let layer = config.layer_kv_types(il).wider();
+            if layer.bytes_for(32) > widest.bytes_for(32) {
+                widest = layer;
             }
         }
         Self::from_config(config, KvElem::from(widest))
@@ -1068,6 +1124,82 @@ mod tests {
         // An unrecognised value falls back to f16, as does junk.
         assert_eq!(KvElem::from_ctk("nonsense"), KvElem::F16);
         assert_eq!(KvElem::from_ctk("  nonsense "), KvElem::F16);
+    }
+
+    /// `-ctk` and `-ctv` are two settings, as llama.cpp's are (#788).
+    /// The CPU store keeps each half at the type its own flag names;
+    /// Metal's keeps one wire and refuses a pair that differs by name;
+    /// CUDA keeps f32 for both whatever was asked, as it did for one
+    /// flag.
+    #[test]
+    fn k_and_v_resolve_half_by_half_and_a_store_that_cannot_hold_the_pair_refuses_it() {
+        use crate::BudgetBackend::{Cpu, Cuda, Metal};
+        use frink_core::kv_store::{KvDtype, KvTypes};
+        let pair = |k, v| KvTypes { k, v };
+        assert_eq!(
+            host_kv_types(Cpu, "q8_0", "f16"),
+            Ok(pair(KvDtype::Q8_0, KvDtype::F16))
+        );
+        assert_eq!(
+            host_kv_types(Cpu, "f32", "q8_0"),
+            Ok(pair(KvDtype::F32, KvDtype::Q8_0))
+        );
+        assert_eq!(
+            host_kv_types(Cpu, "f16", "f16"),
+            Ok(KvTypes::same(KvDtype::F16))
+        );
+        // A half with no host store falls back on its own.
+        assert_eq!(
+            host_kv_types(Cpu, "q4_0", "q8_0"),
+            Ok(pair(KvDtype::F16, KvDtype::Q8_0))
+        );
+        let err = host_kv_types(Metal, "q8_0", "f16").unwrap_err();
+        assert!(
+            err.contains("-ctk q8_0 -ctv f16") && err.contains("one type"),
+            "{err}"
+        );
+        // One wire under two names is one type.
+        assert_eq!(
+            host_kv_types(Metal, "q8_0", "fp8"),
+            Ok(KvTypes::same(KvDtype::F16))
+        );
+        assert_eq!(
+            host_kv_types(Cuda, "q8_0", "f16"),
+            Ok(KvTypes::same(KvDtype::F32))
+        );
+    }
+
+    /// The dedicated engines keep one type for K and V and no q8_0
+    /// store, so either is refused by name rather than run at a type
+    /// nobody asked for.
+    #[test]
+    fn a_dedicated_engine_takes_one_type_for_both_halves_and_no_q8_0() {
+        use frink_core::kv_store::{KvDtype, KvTypes};
+        assert_eq!(
+            engine_kv_dtype("Gemma-4", KvTypes::same(KvDtype::F32)),
+            Ok(KvDtype::F32)
+        );
+        let err = engine_kv_dtype(
+            "Gemma-4",
+            KvTypes {
+                k: KvDtype::F32,
+                v: KvDtype::F16,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("-ctk f32 -ctv f16") && err.contains("one type"),
+            "{err}"
+        );
+        let err = engine_kv_dtype(
+            "Inkling 2",
+            KvTypes {
+                k: KvDtype::F16,
+                v: KvDtype::Q8_0,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("no q8_0 host K/V store"), "{err}");
     }
 
     #[test]

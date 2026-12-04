@@ -74,7 +74,7 @@ fn the_default_flags_forbid_the_metal_greedy_argmax_fold() {
 /// `frink -m m.gguf -dev cpu -ngl all` once printed `ctk=f16` while
 /// the host `KvCache` was `Vec<f32>` and the budget priced it at f32.
 /// The host store honours `--ctk f16` / `f32` now
-/// (`frink_models::host_kv_dtype`), and the banner, the budget and the
+/// (`frink_models::host_kv_types`), and the banner, the budget and the
 /// caches all read that one function, so this pins the answers the
 /// host can give: the flag honoured at f16, f32 and q8_0 (#535), and a
 /// wire with no host store (`q4_0`) falling back to f16 by name.
@@ -83,7 +83,7 @@ fn the_banner_reports_the_kv_dtype_the_run_will_actually_keep() {
     let a = args(&["-m", "m.gguf", "--device", "cpu", "--ctk", "f16"]);
     assert_eq!(kv_elem_for(&a).as_str(), "f16", "llama.cpp's default width");
     assert_eq!(
-        frink_models::KvElem::from(super::host_kv_dtype_for(&a)),
+        frink_models::KvElem::from(super::host_kv_types_for(&a).unwrap().k),
         kv_elem_for(&a),
         "the caches and the budget read one function"
     );
@@ -97,15 +97,17 @@ fn the_banner_reports_the_kv_dtype_the_run_will_actually_keep() {
     assert_eq!(kv_elem_for(&a).as_str(), "f32");
     assert!(banner_line(&a, OffloadDevice::Cpu).contains("ctk=f32"));
 
-    let a = args(&["-m", "m.gguf", "--device", "cpu", "--ctk", "q8_0"]);
+    let a = args(&[
+        "-m", "m.gguf", "--device", "cpu", "--ctk", "q8_0", "--ctv", "q8_0",
+    ]);
     assert_eq!(kv_elem_for(&a).as_str(), "q8_0");
     assert_eq!(
-        super::host_kv_dtype_for(&a),
-        frink_core::kv_store::KvDtype::Q8_0
+        super::host_kv_types_for(&a).unwrap(),
+        frink_core::kv_store::KvDtype::Q8_0.into()
     );
     let line = banner_line(&a, OffloadDevice::Cpu);
     assert!(
-        line.contains("ctk=q8_0") && !line.contains("--ctk q8_0"),
+        line.contains("ctk=q8_0") && line.contains("ctv=q8_0") && !line.contains("--ctk q8_0"),
         "{line}"
     );
 
@@ -117,6 +119,74 @@ fn the_banner_reports_the_kv_dtype_the_run_will_actually_keep() {
         line.contains("--ctk q4_0 has no cpu host store; using f16"),
         "a flag the host cannot honour must say so: {line}"
     );
+}
+
+/// `-ctk` sets K and `-ctv` sets V, each f16 by default, as llama.cpp's
+/// do (`common/arg.cpp`, #788). `-ctk` used to set both, so
+/// `-ctk q8_0` alone, which upstream runs as q8_0 K over f16 V, ran
+/// q8_0 V here too. The CPU store keeps the pair as asked, the banner
+/// names both halves, and the budget prices the wider one.
+#[test]
+fn ctk_sets_k_only_and_ctv_sets_v_as_llama_cpps_do() {
+    use frink_core::kv_store::{KvDtype, KvTypes};
+    let a = args(&["-m", "m.gguf", "--device", "cpu", "--ctk", "q8_0"]);
+    assert_eq!((a.ctk.as_str(), a.ctv.as_str()), ("q8_0", "f16"));
+    assert_eq!(
+        super::host_kv_types_for(&a).unwrap(),
+        KvTypes {
+            k: KvDtype::Q8_0,
+            v: KvDtype::F16
+        },
+        "-ctk q8_0 alone is q8_0 K over llama.cpp's default f16 V"
+    );
+    let line = banner_line(&a, OffloadDevice::Cpu);
+    assert!(line.contains("ctk=q8_0 ctv=f16"), "{line}");
+    assert_eq!(kv_elem_for(&a).as_str(), "f16", "priced at the wider half");
+
+    let a = args(&["-m", "m.gguf", "--device", "cpu", "--cache-type-v", "q8_0"]);
+    assert_eq!(
+        super::host_kv_types_for(&a).unwrap(),
+        KvTypes {
+            k: KvDtype::F16,
+            v: KvDtype::Q8_0
+        }
+    );
+    assert!(banner_line(&a, OffloadDevice::Cpu).contains("ctk=f16 ctv=q8_0"));
+
+    // `FRINK_CTV` is `-ctv`'s variable, as `FRINK_CTK` is `-ctk`'s.
+    use clap::CommandFactory;
+    let cmd = Cli::command();
+    let env_of = |id: &str| {
+        cmd.get_arguments()
+            .find(|a| a.get_id() == id)
+            .and_then(|a| a.get_env())
+            .map(|e| e.to_string_lossy().into_owned())
+    };
+    assert_eq!(env_of("ctk").as_deref(), Some("FRINK_CTK"));
+    assert_eq!(env_of("ctv").as_deref(), Some("FRINK_CTV"));
+}
+
+/// Metal's device store keeps one wire for K and V, so a pair that
+/// differs there is refused by name before anything loads, rather than
+/// run at a type nobody asked for (ADR 0002).
+#[test]
+fn a_metal_run_refuses_k_and_v_of_different_types() {
+    let a = args(&[
+        "-m", "m.gguf", "--device", "metal", "--ngl", "all", "--ctk", "q8_0",
+    ]);
+    if super::budget_backend_for(&a) != frink_models::BudgetBackend::Metal {
+        // A build without Metal does not select it.
+        return;
+    }
+    let err = super::host_kv_types_for(&a).unwrap_err().to_string();
+    assert!(
+        err.contains("-ctk q8_0 -ctv f16") && err.contains("one type"),
+        "{err}"
+    );
+    let a = args(&[
+        "-m", "m.gguf", "--device", "metal", "--ngl", "all", "--ctk", "q8_0", "--ctv", "q8_0",
+    ]);
+    assert!(super::host_kv_types_for(&a).is_ok());
 }
 
 /// GitHub issue #297: `FRINK_CTK` is documented as "same as

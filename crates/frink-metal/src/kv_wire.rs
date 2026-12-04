@@ -9,7 +9,9 @@
 //! softmax.
 //!
 //! Selected by `FRINK_CTK` / `--ctk`: `f16`, `q8_0`, `fp8` (the Q8_0
-//! wire under another name) and `q4`.
+//! wire under another name) and `q4`. One wire holds K and V both, so a
+//! `--ctv` (`FRINK_CTV`) that names another type is refused before this
+//! is read (`frink_models::host_kv_types`, #788).
 
 use std::ptr::NonNull;
 use std::sync::OnceLock;
