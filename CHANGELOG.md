@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-04
+
 ### Added
 
 - **`-ctk q8_0 -ctv q8_0` on the CPU** (#535). The host K/V store
