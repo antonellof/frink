@@ -97,7 +97,7 @@ are the ones worth reading twice.
 ### Changed
 
 - **The Metal eligibility and the fused Metal launches read
-  `LayerSpec` too** (#403 step 14, #PRNUM): the per-layer stack
+  `LayerSpec` too** (#403 step 14, #803): the per-layer stack
   decision, the RoPE handed to each launch, the device attention gate
   and the decode, prefill and hybrid windows. A new test destructures
   `ModelConfig` with no `..`, so a field added later does not compile

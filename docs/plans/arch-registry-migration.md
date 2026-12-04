@@ -97,11 +97,14 @@ eligibility test so a new field forces a Metal decision.
 | 11 | #797 | `crate::arch`: the catalog, `ArchProfile` and its types, the resolvers and the triage, split across `arch.rs`, `arch/catalog.rs`, `arch/catalog_neox.rs`, `arch/catalog_dedicated.rs`, `arch/triage.rs` and `arch/tests.rs`; `capability` re-exports them |
 | 12 | #798 | the evidence notes into each `models/<arch>.rs` header; each standing triage verdict one line naming what is missing and where, its full argument and the closed verdicts' history in `tests/unaudited_triage/arguments.rs` |
 | 13 | #800 | `crate::layer_spec`: `LayerSpec` (dense FFN, window, chunked, RoPE) from `ModelConfig::layer_spec(l)`; the host bodies (`decoder::{rope, qk_norm, attn_block, batch, construct}`) read it, and `layer_window_for_query` / `batch_window` answer through it |
-| 14 | #PRNUM | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
+| 14 | #803 | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
 
 **Next: step 15**, folding `ExecutionPlan` into `ModelPlan`. The CUDA
 and Vulkan stacks still read the per-layer accessors; moving them onto
-`LayerSpec` is the same mechanical change step 14 made for Metal.
+`LayerSpec` is the same mechanical change step 14 made for Metal. `gemma3n`,
+`gemma-embedding` and `dflash` stay in the legacy tables until audited
+(risk 3). Each step's divergences from the pin were filed and fixed
+(#439, #470, #620, #650).
 
 What the landed steps taught, and every later step follows:
 
