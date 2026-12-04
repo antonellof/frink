@@ -5,7 +5,8 @@
 //! traits' `from_float` and `vec_dot` for the dots, and
 //! `ggml_flash_attn_ext` over `q8_0` K and V (no mask) on one thread,
 //! then over K and V of different types (`-ctk` and `-ctv` apart, #788),
-//! an f32 half cast to f16 first as llama.cpp's graph casts it.
+//! an f32 half cast to f16 first as llama.cpp's graph casts it, and
+//! last `ggml_vec_dot_f32` itself (#801).
 //!
 //! The files under `ggml_vectors/` are its stdout, one per ISA the
 //! oracle builds libggml for (`tools/oracle/kv_q8_vectors.sh`, run by
@@ -85,6 +86,8 @@ pub(crate) struct Vectors {
     /// `tanhf <s> <tanhf(s)>`: every score the softcapped case capped,
     /// and the harness's libm's `tanhf` of it.
     pub(crate) tanhf: Vec<(u32, u32)>,
+    /// `vdot n=...`: `ggml_vec_dot_f32`, `(n, bits)` (#801).
+    pub(crate) vdots: Vec<(usize, u32)>,
 }
 
 impl Vectors {
@@ -118,7 +121,10 @@ impl Vectors {
                         .filter(|s| !s.is_empty())
                         .map(hex),
                 );
-            } else if let Some(rest) = line.strip_prefix("dot ") {
+            } else if let Some(rest) = line
+                .strip_prefix("dot ")
+                .or_else(|| line.strip_prefix("vdot "))
+            {
                 let (n, bits) = rest
                     .split_once(' ')
                     .unwrap_or_else(|| panic!("{name}: bad line {line}"));
@@ -135,11 +141,14 @@ impl Vectors {
                 .1
                 .clone()
         };
-        let dots: Vec<(usize, u32)> = sections
-            .iter()
-            .filter(|(h, _)| h.starts_with("dot "))
-            .map(|(_, v)| (v[0] as usize, v[1]))
-            .collect();
+        let widths = |prefix: &str| -> Vec<(usize, u32)> {
+            sections
+                .iter()
+                .filter(|(h, _)| h.starts_with(prefix))
+                .map(|(_, v)| (v[0] as usize, v[1]))
+                .collect()
+        };
+        let (dots, vdots) = (widths("dot "), widths("vdot "));
         let fa: Vec<Vec<u32>> = sections
             .iter()
             .filter(|(h, _)| h.starts_with("case "))
@@ -148,12 +157,14 @@ impl Vectors {
         assert_eq!(dots.len(), 8, "{name}: dots");
         assert_eq!(fa.len(), 7, "{name}: attention cases");
         assert!(!tanhf.is_empty(), "{name}: no softcapped scores");
+        assert!(!vdots.is_empty(), "{name}: no f32 dots");
         Vectors {
             fwht_64: take("fwht n=64 rows=2"),
             fwht_128: take("fwht n=128 rows=1"),
             dots,
             fa,
             tanhf,
+            vdots,
         }
     }
 }

@@ -233,6 +233,34 @@ fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
     );
 }
 
+/// The harness's last draws: `ggml_vec_dot_f32` (the F32 type's
+/// `vec_dot`) at widths on both sides of every body's step, against
+/// [`crate::ggml_f32::vec_dot`]: NEON, AVX2, and on x86 without AVX the
+/// SSE3 body (the qemu Nehalem job, #801).
+#[test]
+fn f32_dot_is_ggmls_bit_for_bit() {
+    let Some(v) = host_vectors() else { return };
+    let mut d = Draws::at_attention();
+    // Past the seven attention cases' `(D, H, HKV, NKV, NQ)`, in the
+    // harness's order: Q, then K, then V.
+    for &(dim, h, hkv, nkv, nq) in &[
+        (128, 4, 2, 5, 1),
+        (96, 2, 1, 7, 2),
+        (64, 2, 2, 3, 1),
+        (128, 4, 2, 5, 1),
+        (96, 2, 1, 7, 2),
+        (64, 2, 2, 3, 1),
+        (64, 4, 2, 4, 1),
+    ] {
+        d.take(dim * nq * h + 2 * hkv * nkv * dim);
+    }
+    for &(n, want) in &v.vdots {
+        let (a, b) = (d.take(n), d.take(n));
+        let got = crate::ggml_f32::vec_dot(&a, &b);
+        assert_eq!(got.to_bits(), want, "n = {n}: frink {got}");
+    }
+}
+
 /// llama.cpp's widths: `n_rot_k` the largest power of two from 64 that
 /// divides the head, `n_rot_v` 64, and nothing below a multiple of 64.
 #[test]

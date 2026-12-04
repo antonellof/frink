@@ -153,6 +153,8 @@ so that dot takes the same 64-element chunks through the SSE3
 `hadd`s, an unfused f32 tail; `frink_core::ggml_f32::vec_dot_sse3`).
 frink took the f64 scalar sum there until #786, whose libggml vectors
 from an SSE4.2-only build, run as a Nehalem, caught it on an f16 K.
+`frink_core::ggml_f32::vec_dot`, the plain F32 dot, takes the same
+SSE3 body on such a host since #801, held to the same libggml.
 
 | Where | llama.cpp | frink | Measured |
 |---|---|---|---|

@@ -16,6 +16,8 @@
 //!   a fused tail misses it by one ulp). AVX2: the same over eight
 //!   lanes, closed by `GGML_F32x8_REDUCE`'s two `hadd`s, and the
 //!   leftovers as GCC compiles them for CI's x86 oracle ([`tail`]).
+//!   x86 without AVX: the SSE3 body ([`vec_dot_sse3`], #801), held to
+//!   an SSE4.2-only libggml on CI's qemu Nehalem job.
 //! - [`sgemm_dot`]: one `tinyBLAS` cell, one register of fused lanes
 //!   over `KN`-element steps closed by `hsum` (`sgemm.cpp`).
 //!
@@ -44,12 +46,54 @@ fn hadd8(l: [f32; 8]) -> f32 {
 /// `ggml_vec_dot_f32(n, &s, x, y)` as the host's ggml computes it.
 pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
-    if cfg!(target_arch = "aarch64") {
-        vec_dot_neon(x, y)
-    } else if cfg!(target_arch = "x86_64") {
-        vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF)
-    } else {
-        x.iter().zip(y).map(|(a, b)| f64::from(a * b)).sum::<f64>() as f32
+    match F32Body::host() {
+        F32Body::Neon => vec_dot_neon(x, y),
+        F32Body::Avx => vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF),
+        F32Body::Sse3 => vec_dot_sse3(x, y),
+        F32Body::Scalar => x.iter().zip(y).map(|(a, b)| f64::from(a * b)).sum::<f64>() as f32,
+    }
+}
+
+/// The body the host's ggml builds `ggml_vec_dot_f32` with: its
+/// `GGML_SIMD` mapping, which on x86 follows the widest set the build
+/// has. An x86 host without AVX runs a build without it, whose mapping
+/// is SSE3's (#801); without SSE3 there is no `GGML_SIMD`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum F32Body {
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    Neon,
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    Avx,
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    Sse3,
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    Scalar,
+}
+
+impl F32Body {
+    /// Probed once per process.
+    fn host() -> Self {
+        static BODY: std::sync::OnceLock<F32Body> = std::sync::OnceLock::new();
+        *BODY.get_or_init(|| {
+            #[cfg(target_arch = "aarch64")]
+            {
+                F32Body::Neon
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if std::is_x86_feature_detected!("avx") {
+                    F32Body::Avx
+                } else if std::is_x86_feature_detected!("sse3") {
+                    F32Body::Sse3
+                } else {
+                    F32Body::Scalar
+                }
+            }
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+            {
+                F32Body::Scalar
+            }
+        })
     }
 }
 
@@ -66,9 +110,9 @@ pub fn vec_dot_neon(x: &[f32], y: &[f32]) -> f32 {
 /// is `_mm_add_ps(_mm_mul_ps(b, c), a)` (no FMA, so unfused),
 /// `GGML_F32x4_REDUCE` folds the registers at offsets 4, 2 and 1 and
 /// closes with two `_mm_hadd_ps`, and the leftovers are `sumf +=
-/// x[i]*y[i]` in f32, which GCC cannot contract without FMA. The
-/// one-chunk flash attention's f16 dot widens K and calls it on such a
-/// host (`attention::ggml_fa`, #786).
+/// x[i]*y[i]` in f32, which GCC cannot contract without FMA. [`vec_dot`]
+/// takes it on such a host (#801), and the one-chunk flash attention's
+/// f16 dot widens K and calls it there (`attention::ggml_fa`, #786).
 pub fn vec_dot_sse3(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
     const EPR: usize = 4;
