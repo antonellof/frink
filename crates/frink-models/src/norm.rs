@@ -182,6 +182,20 @@ pub enum NormOp {
     /// `deepseek32` and `glm-dsa` pass a bias to `LLM_NORM_RMS` on other
     /// engines, `chameleon` passes NULL).
     RmsBias { weight: Vec<f32>, bias: Vec<f32> },
+    /// RMSNorm over `groups` equal slices of the row, each slice
+    /// divided by ITS OWN RMS, then one full-width weight:
+    /// `k2-horizon`'s `k2_horizon_group_rms_norm`
+    /// (`k2-horizon.cpp:121-134`), which reshapes the row to
+    /// `{n_embd / n_groups, n_groups}` before `ggml_rms_norm` and back
+    /// before `ggml_mul`. At every one of its three sites (`:239,300,
+    /// 346`), with `{arch}.attention.group_norm_groups` groups
+    /// ([`NormFunction::RmsGrouped`]). One group is [`Self::Rms`], and
+    /// the loader writes it as that, so only a file that really groups
+    /// reaches this arm.
+    RmsGrouped {
+        weight: std::sync::Arc<[f32]>,
+        groups: usize,
+    },
     /// No norm at all: the branch reads the raw residual.
     ///
     /// `olmo2` and `exaone4`. NOT "an RMSNorm whose weights are all
@@ -239,6 +253,19 @@ impl NormOp {
                 }
                 out
             }
+            Self::RmsGrouped { weight, groups } => {
+                // Each slice is the ordinary weighted RMSNorm over its
+                // own elements: the slice's RMS, then its part of the
+                // weight, in `rms_norm`'s arithmetic.
+                debug_assert_eq!(x.len(), weight.len());
+                debug_assert!(*groups > 0 && x.len().is_multiple_of(*groups));
+                let width = x.len() / groups;
+                let mut out = Vec::with_capacity(x.len());
+                for (xs, ws) in x.chunks_exact(width).zip(weight.chunks_exact(width)) {
+                    out.extend(rms_norm(xs, ws, eps));
+                }
+                out
+            }
             Self::None => x.to_vec(),
         }
     }
@@ -259,6 +286,8 @@ impl NormOp {
             | Self::LayerNorm(_)
             | Self::LayerNormBias { .. }
             | Self::RmsBias { .. }
+            // No fused kernel norms a row in slices: the host body.
+            | Self::RmsGrouped { .. }
             | Self::None => None,
         }
     }
@@ -310,6 +339,12 @@ pub enum NormFunction {
     /// `LLM_NORM_RMS` with a weight AND a bias: `phimoe`
     /// (`capability::BIASED_RMS_NORM`), [`NormOp::RmsBias`].
     RmsBias,
+    /// `LLM_NORM_RMS` with a weight, over this many equal slices of the
+    /// row: `k2-horizon` when its file declares more than one group
+    /// (`NormFacts::rms_groups_key`), [`NormOp::RmsGrouped`]. Carries
+    /// the count because the FILE decides it; the loader writes one
+    /// group as [`Self::Rms`].
+    RmsGrouped(usize),
 }
 
 impl NormFunction {
@@ -341,6 +376,10 @@ impl NormFunction {
             Self::RmsBias => NormOp::RmsBias {
                 weight: load(NormParam::Weight)?,
                 bias: load(NormParam::Bias)?,
+            },
+            Self::RmsGrouped(groups) => NormOp::RmsGrouped {
+                weight: load(NormParam::Weight)?.into(),
+                groups,
             },
         })
     }
@@ -400,6 +439,32 @@ pub fn file_norm_function(
         return NormFunction::Rms;
     }
     arch_function
+}
+
+/// The function at every site of a graph that norms in slices
+/// (`NormFacts::rms_groups_key`): `k2-horizon.cpp:5-8` reads
+/// `attention.group_norm_groups` optionally and takes an absent or zero
+/// count as one group, and `:123` asserts the count divides the row.
+/// One group is `function` itself, so a file that does not group keeps
+/// every fused kernel the plain RMSNorm has.
+pub fn grouped_rms_function(
+    function: NormFunction,
+    groups: Option<u64>,
+    n_embd: usize,
+    line: &str,
+) -> Result<NormFunction, String> {
+    match groups.unwrap_or(0) {
+        0 | 1 => Ok(function),
+        g if function != NormFunction::Rms => Err(format!(
+            "attention.group_norm_groups {g} on a norm that is not a weighted RMSNorm \
+             ({function:?}); {line} groups only `LLM_NORM_RMS`"
+        )),
+        g if g as usize > n_embd || !n_embd.is_multiple_of(g as usize) => Err(format!(
+            "attention.group_norm_groups {g} does not divide n_embd {n_embd}; {line} \
+             asserts it does"
+        )),
+        g => Ok(NormFunction::RmsGrouped(g as usize)),
+    }
 }
 
 /// `(x - mean) / sqrt(var + eps)`, with the BIASED variance.
@@ -626,6 +691,75 @@ mod tests {
                 bias: vec![0.5, -0.5],
             })
         );
+    }
+
+    /// The grouped RMSNorm is each slice's own RMSNorm with its part of
+    /// the weight, which is the whole-row RMSNorm only when the slices
+    /// share one RMS: so a row whose halves differ in magnitude tells
+    /// the two apart, and one group IS the whole-row norm.
+    #[test]
+    fn the_grouped_rms_norm_norms_each_slice_by_its_own_rms() {
+        let x = vec![3.0f32, -4.0, 0.25, 0.5, 12.0, -1.0];
+        let w: Vec<f32> = vec![0.5, -2.0, 1.5, 4.0, 1.0, 0.75];
+        let eps = 1e-5;
+        let grouped = NormOp::RmsGrouped {
+            weight: w.clone().into(),
+            groups: 3,
+        }
+        .apply(&x, eps);
+        let mut want = Vec::new();
+        for (xs, ws) in x.chunks(2).zip(w.chunks(2)) {
+            let ms = xs.iter().map(|v| v * v).sum::<f32>() / 2.0;
+            let s = 1.0 / (ms + eps).sqrt();
+            want.extend(xs.iter().zip(ws).map(|(v, w)| v * s * w));
+        }
+        for (g, e) in grouped.iter().zip(want.iter()) {
+            assert!((g - e).abs() < 1e-5, "got {grouped:?}, want {want:?}");
+        }
+        let whole = NormOp::Rms(w.clone().into()).apply(&x, eps);
+        let worst = grouped
+            .iter()
+            .zip(whole.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(worst > 0.1, "three groups moved the row by only {worst}");
+        let one = NormOp::RmsGrouped {
+            weight: w.clone().into(),
+            groups: 1,
+        }
+        .apply(&x, eps);
+        assert_eq!(one, whole, "one group is the whole-row norm");
+        assert_eq!(
+            NormFunction::RmsGrouped(3).resolve(|_| -> Result<Vec<f32>, ()> { Ok(w.clone()) }),
+            Ok(NormOp::RmsGrouped {
+                weight: w.clone().into(),
+                groups: 3
+            })
+        );
+        assert!(
+            NormOp::RmsGrouped {
+                weight: w.into(),
+                groups: 3
+            }
+            .rms_weights()
+            .is_none(),
+            "no fused kernel norms in slices"
+        );
+    }
+
+    /// An absent, zero or single group is the plain function; a count
+    /// that does not divide the row is `:123`'s assert.
+    #[test]
+    fn the_group_count_is_read_as_the_graph_reads_it() {
+        let f = |g| grouped_rms_function(NormFunction::Rms, g, 32, "k2-horizon.cpp:123");
+        assert_eq!(f(None), Ok(NormFunction::Rms));
+        assert_eq!(f(Some(0)), Ok(NormFunction::Rms));
+        assert_eq!(f(Some(1)), Ok(NormFunction::Rms));
+        assert_eq!(f(Some(4)), Ok(NormFunction::RmsGrouped(4)));
+        for g in [3, 64] {
+            let got = f(Some(g)).expect_err("refused");
+            assert!(got.contains("does not divide n_embd 32"), "{got}");
+        }
     }
 
     /// The parameterless function never asks the file for a weight.

@@ -149,6 +149,20 @@ pub(super) fn no_rope_and_neox(v: &mut Vec<ArchProfile>) {
         ArchPath::GenericGqa { rope: Neox },
         PerHead,
     ));
+    // `k2-horizon` was NEW CODE in `NEOX_ROPE_TRIAGED` on a grouped
+    // RMS norm, a base-2 softplus gate and value experts, and is audited
+    // now (`crate::models::k2_horizon`). Distinct per-head QK norms at
+    // `{head_dim, n_head}` (`k2-horizon.cpp:73-74,255-260`), plain KV,
+    // NEOX (`llama-model.cpp`'s K2_HORIZON row).
+    v.push(prof(
+        "k2-horizon",
+        TextGeneration,
+        StandardGqa,
+        KvGqa,
+        Neox,
+        ArchPath::GenericGqa { rope: Neox },
+        PerHeadDistinct,
+    ));
     // `flint` was NEW CODE in `NEOX_ROPE_TRIAGED` on five rows and is
     // audited now (`crate::models::flint`). Per-head QK norm at
     // `{head_dim}` (`flint.cpp:38-39,120-121`), `iswa` KV (`:102`),

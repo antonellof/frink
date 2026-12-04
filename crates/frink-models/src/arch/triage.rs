@@ -216,13 +216,6 @@ pub(super) const NO_UPSTREAM_ARCH: &str =
 /// [`NORM_ROPE_TRIAGED`].
 pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     (
-        "k2-horizon",
-        TriageClass::NewCode,
-        "a GROUPED RMS norm (`src/models/k2-horizon.cpp:7-10,241`), a base-2 softplus \
-         attention gate (`:283-291`) and value experts that route each token's V \
-         projection (`:26-34,137-190`), none of which the decoder has",
-    ),
-    (
         "qwen4exp",
         TriageClass::NewCode,
         "a gated delta-net over a hybrid memory INDEX (`src/models/qwen4exp.cpp`, \

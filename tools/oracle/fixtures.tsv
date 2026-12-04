@@ -173,6 +173,10 @@ jais_tiny                                match                        make_alibi
 jamba_tiny                               match                        make_mamba_fixture.py OUT
 jina_bert_v2_tiny                        refused                      make_jina_bert_v2_fixture.py OUT
 jina_bert_v3_tiny                        refused                      make_jina_bert_v3_fixture.py OUT
+k2_horizon_groups3_tiny                  both-fail                    make_k2_horizon_fixture.py OUT --groups 3  # refusal evidence: k2-horizon.cpp:123 asserts group_norm_groups divides n_embd
+k2_horizon_novexps_tiny                  both-fail                    make_k2_horizon_fixture.py OUT --no-v-exps  # refusal evidence: k2-horizon.cpp:79 creates attn_v_exps.weight REQUIRED on a routed layer
+k2_horizon_softmax_tiny                  match                        make_k2_horizon_fixture.py OUT --softmax
+k2_horizon_tiny                          match                        make_k2_horizon_fixture.py OUT
 kolibri1_no_bias_tiny                    both-fail                    make_kolibri1_fixture.py OUT --no-bias  # refusal evidence: exp_probs_b is REQUIRED upstream (kolibri1.cpp:54)
 kolibri1_softmax_tiny                    match                        make_kolibri1_fixture.py OUT --softmax
 kolibri1_tiny                            match                        make_kolibri1_fixture.py OUT

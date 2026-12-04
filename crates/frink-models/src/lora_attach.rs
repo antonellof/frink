@@ -391,6 +391,14 @@ impl Decoder {
             Target::Output => Parts::Split(vec![&mut self.output_head]),
             Target::Layer(il, kind) => {
                 let layer = self.layers.get_mut(*il).ok_or_else(no_projection)?;
+                // A layer whose V comes from value experts has no `attn_v`
+                // (`crate::value_experts`), so llama.cpp finds no base
+                // tensor for an adapter's `attn_v` or `attn_qkv` there.
+                if layer.attn.value_experts.is_some()
+                    && matches!(kind, LayerTarget::V | LayerTarget::Qkv)
+                {
+                    return Err(no_projection());
+                }
                 match kind {
                     LayerTarget::Q => Parts::Split(vec![&mut layer.attn.q_proj]),
                     LayerTarget::K => Parts::Split(vec![&mut layer.attn.k_proj]),

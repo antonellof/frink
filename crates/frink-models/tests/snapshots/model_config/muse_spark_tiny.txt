@@ -45,6 +45,7 @@ config: ModelConfig {
         post_ffn: WeightThenNorm,
         attn_out_heads: true,
     },
+    value_experts: None,
     rope_freqs: Some(
         RopeFreqs {
             full: [

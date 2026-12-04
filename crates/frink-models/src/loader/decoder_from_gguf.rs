@@ -17,7 +17,9 @@ use crate::decoder::{AttnWeights, Decoder, ExpertBacking, LayerWeights, MoeWeigh
 use crate::norm::NormOp;
 
 use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLayout};
-use super::layer_parts::{load_attn_sinks, load_dense_expert, load_gpt_oss_layer};
+use super::layer_parts::{
+    check_distinct_k_norm, load_attn_sinks, load_dense_expert, load_gpt_oss_layer,
+};
 use super::model_config::metadata_u64_any;
 #[cfg(feature = "metal")]
 use super::moe_planes::try_build_moe_packed_q4_planes;
@@ -179,6 +181,10 @@ impl Decoder {
                 config.hidden_dim,
                 shape.ffn_dim,
             )?;
+            // The value experts (`crate::value_experts`): a routed layer
+            // of a model that declares a bank projects V through them and
+            // carries no `attn_v` (`k2-horizon.cpp:66,76-81`).
+            let value_bank = config.value_experts.filter(|_| !config.layer_is_dense(l));
             let attn = match shape.attention {
                 crate::layer_shapes::AttnShape::Gqa { n_heads, .. } => {
                     // Q/K/V and their biases come out of ONE decision about
@@ -197,6 +203,7 @@ impl Decoder {
                         l,
                         &config,
                         facts.tensors.qkv_tensors,
+                        value_bank.is_some(),
                     )?;
                     let q_norm =
                         load_f32_vec_optional(&file, &format!("blk.{l}.attn_q_norm.weight"))?;
@@ -268,6 +275,15 @@ impl Decoder {
                                 ),
                             ));
                         }
+                    }
+                    if facts.tensors.per_head_distinct_qk_norm && k_norm.is_some() {
+                        check_distinct_k_norm(
+                            &config,
+                            l,
+                            k_norm.as_deref(),
+                            shape.attention.n_kv_heads(),
+                        )?;
+                        refined_qk_norm = crate::capability::QkNormStyle::PerHeadDistinct;
                     }
                     let attn = AttnWeights {
                         q_proj,
@@ -341,6 +357,13 @@ impl Decoder {
                             None
                         },
                         q_gate_interleaved: facts.tensors.q_gate_interleaved,
+                        value_experts: crate::value_experts::ValueExperts::load_for(
+                            &file,
+                            l,
+                            value_bank,
+                            config.hidden_dim,
+                            shape.attention.n_kv_heads() * config.v_head_dim(),
+                        )?,
                     };
                     crate::layer_shapes::check_gqa_projection_widths(
                         l,

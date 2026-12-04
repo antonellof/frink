@@ -43,6 +43,7 @@ config: ModelConfig {
         post_ffn: NormThenWeight,
         attn_out_heads: false,
     },
+    value_experts: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,

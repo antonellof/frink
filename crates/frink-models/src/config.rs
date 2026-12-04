@@ -266,6 +266,13 @@ pub struct ModelConfig {
     /// [`crate::post_norm::BlockNorms::SANDWICH`] for every
     /// architecture but `muse-spark`.
     pub block_norms: crate::post_norm::BlockNorms,
+    /// `{arch}.attention.value_expert_count` / `value_expert_used_count`
+    /// where the graph routes each routed layer's V through a bank of
+    /// value experts (`crate::value_experts`, `MoeFacts::value_experts`):
+    /// `k2-horizon` when its file declares a bank. `None` everywhere
+    /// else. No fused launch routes V, so a model with a bank stays on
+    /// the host bodies (`Decoder::metal_can_serve_scaled_layers`).
+    pub value_experts: Option<crate::value_experts::ValueExpertCounts>,
     /// Llama 3/3.1/3.2's real per-band RoPE frequency correction (the
     /// `rope_freqs.weight` GGUF tensor, `head_dim/2` elements,
     /// `TENSOR_NOT_REQUIRED` so most architectures leave this `None`).
@@ -1070,6 +1077,7 @@ pub fn glm_5_2() -> ModelConfig {
         moe_interleave_step: None,
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
+        value_experts: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1179,6 +1187,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         moe_interleave_step: None,
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
+        value_experts: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1280,6 +1289,7 @@ pub fn kimi_k3() -> ModelConfig {
         moe_interleave_step: None,
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
+        value_experts: None,
         norm_function: crate::norm::NormFunction::Rms,
         // Kimi K3's real, published attention topology (verified
         // against huggingface.co/moonshotai/Kimi-K3/config.json's
@@ -1405,6 +1415,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         moe_interleave_step: None,
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
+        value_experts: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1487,6 +1498,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         moe_interleave_step: None,
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
+        value_experts: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1571,6 +1583,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         moe_interleave_step: None,
         moe_latent: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
+        value_experts: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,

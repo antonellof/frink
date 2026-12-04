@@ -134,6 +134,9 @@ const GOLDENS: &[(&str, f32)] = &[
     // both sides, the head norm and the weight-first post-FFN norm
     // (`crate::models::muse_spark`).
     ("muse_spark", GRAPH_TOL),
+    // `ee467158`: the grouped RMS norm, the base-2 softplus gate and the
+    // value experts (`crate::models::k2_horizon`).
+    ("k2_horizon", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode

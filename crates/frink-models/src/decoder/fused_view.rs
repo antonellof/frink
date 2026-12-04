@@ -180,13 +180,16 @@ impl Decoder {
             shortconv,
             ssm,
             q_gate_interleaved,
+            value_experts,
         } = attn;
-        // No fused attention kernel gates, norms between the V sum and
-        // `wo`, scales after it, or runs a convolution or a state space
-        // in its place, and only the backends whose caps say so apply
+        // No fused attention kernel gates, routes V, norms between the V
+        // sum and `wo`, scales after it, or runs a convolution or a state
+        // space in its place, and only the backends whose caps say so apply
         // sinks or a bias on `wo`; a layer with any other runs on the
         // host.
         if output_gate.is_some()
+            // Its `v_proj` is empty: V is the value experts' (`crate::value_experts`).
+            || value_experts.is_some()
             || (sinks.is_some() && !caps.sinks)
             || attn_sub_norm.is_some()
             || o_scale.is_some()
@@ -387,6 +390,7 @@ mod tests {
             shortconv: None,
             ssm: None,
             q_gate_interleaved: false,
+            value_experts: None,
         }
     }
 

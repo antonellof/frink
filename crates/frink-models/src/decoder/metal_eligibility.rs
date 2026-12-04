@@ -156,6 +156,9 @@ impl Decoder {
             // their sum back up (`crate::moe_latent`, `maion-coder.cpp:
             // 118-130`).
             && config.moe_latent.is_none()
+            // No fused launch routes V through value experts
+            // (`crate::value_experts`, `k2-horizon.cpp:136-207`).
+            && config.value_experts.is_none()
             && config.clamp_kqv.is_none()
             && config.attn_temperature.is_none()
             // BitNet's two inner norms (`crate::sub_norms`): no fused

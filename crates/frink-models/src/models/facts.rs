@@ -114,6 +114,11 @@ pub struct MoeFacts {
     /// router weight (`ffn_post_exp_norm`), both REQUIRED (`muse-spark`).
     /// `None`: a latent layer has neither.
     pub latent_norms: Option<&'static str>,
+    /// `value_experts`: the lines where the graph reads
+    /// `attention.value_expert_count` / `value_expert_used_count` and
+    /// routes each routed layer's V through that bank (`k2-horizon`).
+    /// `None`: the keys are dead, as upstream.
+    pub value_experts: Option<&'static str>,
 }
 
 /// Sliding-window rows (`capability`, `swa_geometry`).
@@ -189,6 +194,10 @@ pub struct NormFacts {
     /// `post_norm`: the form of the two post-norm sites and the norm over
     /// the attention heads before `wo`.
     pub block_norms: crate::post_norm::BlockNorms,
+    /// The line where the graph reads `{arch}.attention.group_norm_groups`
+    /// and norms every site in that many slices
+    /// (`crate::norm::NormFunction::RmsGrouped`, `k2-horizon.cpp:5`).
+    pub rms_groups_key: Option<&'static str>,
 }
 
 /// Metadata-multiplier rows (`scalar_multipliers`, `capability`).
@@ -510,6 +519,7 @@ impl ArchFacts {
             interleave_step_required: false,
             latent: None,
             latent_norms: None,
+            value_experts: None,
         },
         swa: SwaFacts {
             default_layout: None,
@@ -540,6 +550,7 @@ impl ArchFacts {
             post_norm_eps_literal: None,
             post_norm_eps_key: None,
             block_norms: crate::post_norm::BlockNorms::SANDWICH,
+            rms_groups_key: None,
         },
         scaling: ScalingFacts {
             multipliers: MultiplierSupport::NONE,
@@ -633,6 +644,8 @@ impl ArchFacts {
                 latent: None,
                 // No table: `muse-spark` is in `crate::models`.
                 latent_norms: None,
+                // No table: `k2-horizon` is in `crate::models`.
+                value_experts: None,
             },
             swa: SwaFacts {
                 default_layout: crate::capability::default_swa_layout_from_table(arch),
@@ -681,6 +694,8 @@ impl ArchFacts {
                 // No table: `muse-spark` is in `crate::models`.
                 post_norm_eps_key: None,
                 block_norms: crate::post_norm::BlockNorms::SANDWICH,
+                // No table: `k2-horizon` is in `crate::models`.
+                rms_groups_key: None,
             },
             scaling: ScalingFacts {
                 // No table: `minimax-01` was the last row.
