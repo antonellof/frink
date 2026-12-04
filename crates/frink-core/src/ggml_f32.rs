@@ -48,7 +48,7 @@ pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
     match F32Body::host() {
         F32Body::Neon => vec_dot_neon(x, y),
-        F32Body::Avx => vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF),
+        F32Body::Avx => vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, loop_contracts()),
         F32Body::Sse3 => vec_dot_sse3(x, y),
         F32Body::Scalar => x.iter().zip(y).map(|(a, b)| f64::from(a * b)).sum::<f64>() as f32,
     }
@@ -101,7 +101,9 @@ impl F32Body {
 /// attention's dot widens K and calls it, `attention::ggml_fa`).
 pub fn vec_dot_neon(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
-    vec_dot_lanes::<4>(x, y, vaddvq_any, LOOP_VF)
+    // Every arm64 build has FMA, so the tail contracts on any host
+    // that emulates this form.
+    vec_dot_lanes::<4>(x, y, vaddvq_any, LOOP_VF, true)
 }
 
 /// `ggml_vec_dot_f32`'s `GGML_SIMD` body on an SSE3 build without AVX
@@ -161,9 +163,10 @@ fn vec_dot_lanes<const EPR: usize>(
     y: &[f32],
     close: fn(&[f32]) -> f32,
     vf: usize,
+    fused: bool,
 ) -> f32 {
     let (reg, np) = lanes::<EPR>(x, y);
-    tail(close(&reg), &x[np..], &y[np..], vf)
+    tail(close(&reg), &x[np..], &y[np..], vf, fused)
 }
 
 /// Four registers of `EPR` fused lanes over every whole `4 * EPR`-element
@@ -217,7 +220,7 @@ pub fn vec_sum(x: &[f32]) -> f32 {
 /// backend as the reference's compiler builds it at the pin ([`tail`]
 /// from zero), e.g. `ggml_ssm_conv`'s window dot.
 pub fn scalar_loop_dot(x: &[f32], y: &[f32]) -> f32 {
-    tail(0.0, x, y, LOOP_VF)
+    tail(0.0, x, y, LOOP_VF, loop_contracts())
 }
 
 /// The granule below which a strict float reduction loop is left
@@ -236,16 +239,16 @@ const LOOP_VF: usize = 4;
 /// builds it: vectorized with the products rounded and added in order
 /// (a strict reduction keeps the order and cannot fuse), and the last
 /// `len % vf` elements scalar, where the add contracts into an FMA if
-/// the build has one ([`loop_contracts`]). Measured against libllama
+/// the build has one (`fused`: [`loop_contracts`] for the host's own
+/// build). Measured against libllama
 /// `ee467158` on Apple silicon (a 4-element row sums unfused, a
 /// 2-element one fused), on x86 under GCC (#759), and on x86 without
 /// FMA, where nothing contracts (the qemu Nehalem job, #811).
-fn tail(mut sumf: f32, x: &[f32], y: &[f32], vf: usize) -> f32 {
+fn tail(mut sumf: f32, x: &[f32], y: &[f32], vf: usize, fused: bool) -> f32 {
     let split = x.len() - x.len() % vf;
     for (a, b) in x[..split].iter().zip(&y[..split]) {
         sumf += a * b;
     }
-    let fused = loop_contracts();
     for (a, b) in x[split..].iter().zip(&y[split..]) {
         sumf = if fused {
             a.mul_add(*b, sumf)
