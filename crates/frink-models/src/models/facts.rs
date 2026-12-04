@@ -205,7 +205,7 @@ pub struct TopologyFacts {
     /// `layer_shapes::PER_LAYER_SHAPE_ARCHS`: llama.cpp reads the head and
     /// FFN counts per layer; the note says where.
     pub per_layer_shapes: Option<&'static str>,
-    /// `rope_finetuned::ROPE_GATED_ON_FINETUNED`: a file declaring
+    /// `rope_finetuned::unrotated`: a file declaring
     /// `rope.scaling.finetuned = false` rotates nothing.
     pub rope_gated_on_finetuned: bool,
     /// `mtp_blocks::NEXTN_READERS`: `nextn_predict_layers` blocks are
@@ -568,19 +568,22 @@ impl ArchFacts {
                 rope_factors: crate::rope_factors::rope_factors_from_table(arch),
             },
             topology: TopologyFacts {
-                pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(arch),
+                // No table: `mamba` and `mamba2` were the only rows.
+                pure_recurrent_block: None,
                 // No table: `granite_swa` was the only row.
                 reads_rope_pattern: false,
                 // No table: `talkie` was the only row.
                 skip_stream: false,
-                parallel_ssm: crate::mamba2::parallel_with_attention(arch),
+                // No table: `falcon-h1` was the only row.
+                parallel_ssm: false,
                 // No table: the five ALiBi graphs are in `crate::models`.
                 alibi: None,
                 // No table: all eight graphs are in `crate::models`.
                 parallel_residual: None,
                 per_layer_shapes: crate::layer_shapes::per_layer_shapes_from_table(arch),
-                rope_gated_on_finetuned: crate::rope_finetuned::ROPE_GATED_ON_FINETUNED
-                    .contains(&arch),
+                // No table: `granite`, `granitehybrid` and `granite-hybrid`
+                // are in `crate::models`.
+                rope_gated_on_finetuned: false,
                 reads_nextn: crate::mtp_blocks::reads_nextn_from_table(arch),
                 // No table: `mimo2` was the only row.
                 split_kv_head_dims: false,
@@ -623,7 +626,8 @@ impl ArchFacts {
                 parallel_dense: None,
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
-                unread_layer_tensors: crate::unread_tensors::unread_layer_tensors_from_table(arch),
+                // No table: `falcon-h1` was the last row.
+                unread_layer_tensors: &[],
                 output_head: crate::required_tensors::output_head_from_table(arch),
                 // No table: `apertus` is in `crate::models`.
                 vocab_size_out: None,

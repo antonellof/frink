@@ -187,24 +187,9 @@ pub const ROPE_FACTOR_TENSORS: &[&str] = crate::config::MODEL_LEVEL_TENSORS_READ
 /// graph creates the tensors (module doc's table). Registry
 /// architectures state theirs in their own file (`apertus`, `arcee` and
 /// `pangu-embedded` moved in #403 step 9f; `deci`, `exaone` and `minicpm`
-/// in step 9g; `mistral3`, `nanbeige` and `phi3` in step 9h).
-pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
-    (
-        "granitehybrid",
-        RopeFactors::Applied(FactorTensors::Freqs, "granite-hybrid.cpp:106,120,211-215"),
-    ),
-    (
-        "granite-hybrid",
-        RopeFactors::Applied(FactorTensors::Freqs, "granite-hybrid.cpp:106,120,211-215"),
-    ),
-    (
-        "falcon-h1",
-        RopeFactors::Unread(
-            FactorTensors::Freqs,
-            "falcon-h1.cpp:97 creates, :142-145 pass nullptr",
-        ),
-    ),
-];
+/// in step 9g; `mistral3`, `nanbeige` and `phi3` in step 9h;
+/// `granitehybrid`, `granite-hybrid` and `falcon-h1` in step 9i).
+pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[];
 
 /// The legacy table's answer for `arch` (`ArchFacts::from_tables`).
 pub fn rope_factors_from_table(arch: &str) -> RopeFactors {

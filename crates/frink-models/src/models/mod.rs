@@ -32,6 +32,7 @@ pub mod exaone4;
 pub mod exaone_moe;
 pub mod facts;
 pub mod falcon;
+pub mod falcon_h1;
 pub mod flint;
 pub mod gemma;
 pub mod gemma2;
@@ -42,6 +43,7 @@ pub mod gpt2;
 pub mod gpt_oss;
 pub mod gptneox;
 pub mod granite;
+pub mod granite_hybrid;
 pub mod granite_moe;
 pub mod granite_swa;
 pub mod grok;
@@ -53,12 +55,15 @@ pub mod inkling2_loop;
 pub mod internlm2;
 pub mod jais;
 pub mod jais2;
+pub mod jamba;
 pub mod kolibri1;
 pub mod laguna;
 pub mod lfm3;
 pub mod llama;
 pub mod llama4;
 pub mod maincoder;
+pub mod mamba;
+pub mod mamba2;
 pub mod maple;
 pub mod mellum;
 pub mod mimo2;
@@ -208,6 +213,12 @@ pub const REGISTRY: &[ModelDef] = &[
     mistral3::DEF,
     nanbeige::DEF,
     phi3::DEF,
+    mamba::DEF,
+    mamba2::DEF,
+    jamba::DEF,
+    falcon_h1::DEF,
+    granite_hybrid::DEF,
+    granite_hybrid::ALIAS_DEF,
 ];
 
 /// The registry entry naming `arch`.

@@ -749,3 +749,58 @@ fn the_step_9h_rows_are_pinned() {
         RopeFactors::Applied(FactorTensors::LongRopePair, _)
     ));
 }
+
+/// The rows moved in #403 step 9i (`mamba`, `mamba2`, `jamba`,
+/// `falcon-h1`, `granitehybrid`, `granite-hybrid`), and the tables that
+/// emptied with them (`PURE_RECURRENT`, `PARALLEL_WITH_ATTENTION`,
+/// `UNREAD_LAYER_TENSORS`, `ROPE_GATED_ON_FINETUNED`, and the rows of
+/// `NO_TOPK_RENORMALIZE_ARCHITECTURES`). Each is the one row of its kind
+/// in the registry, so membership is pinned across every registry name.
+#[test]
+fn the_step_9i_rows_are_pinned() {
+    use crate::layer_shapes::ZeroKvLayer;
+    use crate::rope_layers::RopeLayers;
+
+    for name in registry_names() {
+        let facts = ArchFacts::of(name);
+        let want = match name {
+            "mamba" => Some(ZeroKvLayer::Mamba1),
+            "mamba2" => Some(ZeroKvLayer::Mamba2),
+            _ => None,
+        };
+        assert_eq!(facts.topology.pure_recurrent_block, want, "{name}");
+        assert_eq!(facts.topology.parallel_ssm, name == "falcon-h1", "{name}");
+        assert_eq!(
+            facts.topology.rope_gated_on_finetuned,
+            ["granite", "granitehybrid", "granite-hybrid"].contains(&name),
+            "{name}"
+        );
+    }
+    // jamba.cpp:170 passes `norm_w = false`.
+    assert!(ArchFacts::of("jamba").moe.no_topk_renormalize);
+    assert_eq!(
+        ArchFacts::of("falcon-h1").tensors.unread_layer_tensors,
+        &["attn_output.bias"]
+    );
+    // No attention to rotate on `mamba` / `mamba2`, and `jamba.cpp`
+    // builds no RoPE on its attention layers, at any depth.
+    for arch in ["jamba", "mamba", "mamba2"] {
+        for n_layers in [1, 4, 32] {
+            assert_eq!(
+                crate::rope_layers::rope_layers(arch, n_layers, false, 0),
+                RopeLayers::Never,
+                "{arch}"
+            );
+        }
+    }
+    // The alias differs from `granitehybrid` in its reach note alone.
+    let mut alias = ArchFacts::of("granite-hybrid");
+    let base = ArchFacts::of("granitehybrid");
+    assert_eq!(
+        alias.topology.per_layer_shapes,
+        Some(crate::layer_shapes::GRANITE_HYBRID_ALIAS_SHAPES)
+    );
+    alias.topology.per_layer_shapes = base.topology.per_layer_shapes;
+    alias.profile = base.profile;
+    super::facts::tests::assert_same("granite-hybrid", alias, base);
+}

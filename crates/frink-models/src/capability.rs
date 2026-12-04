@@ -1252,7 +1252,7 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // softmax, `norm_w = false`, `:164`). `mamba` (Mamba-130M to 2.8B,
     // FalconMamba-7B: `ssm.dt_b_c_rms`, the weightless dt / B / C
     // norms) and `mamba2` (Mamba-Codestral-7B): every layer the block,
-    // no attention, no FFN, head_dim 0 (`layer_shapes::PURE_RECURRENT`).
+    // no attention, no FFN, head_dim 0 (`layer_shapes::pure_recurrent_block`).
     "jamba",
     "mamba",
     "mamba2",
@@ -2196,7 +2196,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // AND the Mamba-2 block on EVERY layer, in parallel on the same
         // `attn_norm` output, summed before the residual
         // (`falcon-h1.cpp:137-161`; `crate::mamba2::
-        // PARALLEL_WITH_ATTENTION`, `ModelConfig::parallel_ssm`). NEOX
+        // parallel_with_attention`, `ModelConfig::parallel_ssm`). NEOX
         // RoPE (llama-model.cpp:2615). Audited on
         // tests/falcon_h1_graphs.rs.
         v.push(prof(
@@ -2717,7 +2717,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // declares NONE of them against llama.cpp's own logits. Its RoPE
         // is NORM (`llama_model_rope_type`, llama-model.cpp:2580, the
         // consecutive-pairs group), and it is deliberately NOT in
-        // `rope_finetuned::ROPE_GATED_ON_FINETUNED`: it runs Granite's
+        // `TopologyFacts::rope_gated_on_finetuned`: it runs Granite's
         // graph, whose RoPE is gated on `hparams.rope_finetuned`, but
         // `minicpm.cpp:17` pins that true with no key read at all, so
         // the switch Granite exposes is unreachable here.
@@ -3150,7 +3150,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // `mamba` and `mamba2` (Mamba-130M to 2.8B, FalconMamba-7B;
         // Mamba-Codestral-7B) left the recurrent group on 2026-09-14:
         // every layer is the one block and no FFN
-        // (`layer_shapes::PURE_RECURRENT`), served by `crate::mamba1` /
+        // (`layer_shapes::pure_recurrent_block`), served by `crate::mamba1` /
         // `crate::mamba2` on the generic path with head_dim 0 and no
         // attention anywhere. `jamba` (AI21 Jamba) left the hybrid
         // group with them: Mamba-1 where `head_count_kv` is 0

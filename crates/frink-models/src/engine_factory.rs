@@ -344,7 +344,7 @@ mod tests {
     }
 
     /// `mamba2` reaches the generic decoder since 2026-09-14
-    /// (`layer_shapes::PURE_RECURRENT`); RWKV is what the recurrent
+    /// (`layer_shapes::pure_recurrent_block`); RWKV is what the recurrent
     /// stub still refuses.
     #[test]
     fn mamba_is_generic_and_rwkv_is_recurrent_fail_closed() {

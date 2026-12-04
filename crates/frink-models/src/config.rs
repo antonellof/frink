@@ -509,7 +509,7 @@ pub struct ModelConfig {
     pub skip_stream: bool,
     /// Every attention layer ALSO runs a Mamba-2 block on the same
     /// normed input, the two outputs summed (`falcon-h1.cpp:137-161`;
-    /// `crate::mamba2::PARALLEL_WITH_ATTENTION`). The layer's cache
+    /// `crate::mamba2::parallel_with_attention`). The layer's cache
     /// holds the attention rows AND the block's `RecurrentState`, so
     /// [`Self::has_recurrent_layers`] is true and the fused Metal
     /// launches refuse the model.

@@ -64,6 +64,21 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **`mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid` and
+  `granite-hybrid` each state their architecture in one file**
+  (`crate::models`), the first half of the hybrid and recurrent graphs
+  (#403 step 9i, #PRNUM). `granite-hybrid` is `granitehybrid`'s
+  definition with its own reach note (`granite_hybrid::ALIAS_DEF`). No
+  tokens change: every libllama golden for the six passes unchanged,
+  and each architecture's `ArchFacts`, rules included, is the one the
+  legacy tables answered. Four public tables emptied and are gone from
+  `frink-models`: `layer_shapes::PURE_RECURRENT`,
+  `mamba2::PARALLEL_WITH_ATTENTION`, `unread_tensors::UNREAD_LAYER_TENSORS`
+  and `rope_finetuned::ROPE_GATED_ON_FINETUNED`; ask
+  `layer_shapes::pure_recurrent_block`, `mamba2::parallel_with_attention`,
+  `unread_tensors::unread_layer_tensors`, `rope_finetuned::unrotated` or
+  `ArchFacts::of(arch)`.
+
 - **`bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`,
   `mistral3`, `nanbeige` and `phi3` each state their architecture in
   one file** (`crate::models`), the last audited dense graphs outside

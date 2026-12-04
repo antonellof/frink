@@ -202,7 +202,7 @@ impl ModelConfig {
                 // there and a refusal here.
                 let h0 = heads_per_layer.first().copied().unwrap_or(0) as usize;
                 // A pure recurrent model has no heads and no head width
-                // (`layer_shapes::PURE_RECURRENT`); nothing reads one.
+                // (`layer_shapes::pure_recurrent_block`); nothing reads one.
                 match hidden_dim.checked_div(h0) {
                     _ if h0 == 0 && facts.topology.pure_recurrent_block.is_some() => 0,
                     None => {
