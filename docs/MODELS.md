@@ -84,12 +84,18 @@ directory: `config.json`, `model.safetensors` or shards behind
 (`--outtype auto`), so every loader and engine runs unchanged
 (`crates/frink-gguf/src/hf/`). Matrices are served straight from the
 safetensors mmap; 1-D tensors and norms are widened to F32 once, as the
-converter widens them.
+converter widens them. On a Llama-class row the converter also reorders
+the rows of every `q_proj` and `k_proj` (Hugging Face's rotate-half RoPE
+layout to ggml's interleaved pairs) and, for llama3 RoPE, generates a
+`rope_freqs` tensor; those two are built once into memory, everything
+else stays zero copy.
 
 | `architectures[0]` | Runs as | Evidence |
 |---|---|---|
 | `Qwen2ForCausalLM` | `qwen2` | Qwen2.5-0.5B-Instruct (BF16): 29 metadata keys and 290 tensors identical to the pin's conversion; `frink parity` on that conversion MATCH at KL 0, first token and a 16-step decode |
 | `Qwen3ForCausalLM` | `qwen3` | Qwen3-0.6B (BF16): 30 metadata keys and 311 tensors identical; `frink parity` MATCH at KL 0, first token and a 16-step decode |
+| `LlamaForCausalLM` | `llama` | Llama-3.2-1B-Instruct (BF16, llama3 RoPE, Llama 3 tokenizer): 31 metadata keys and 147 tensors identical, the permuted Q/K and the generated `rope_freqs` included; `frink parity` MATCH at KL 0, tokenizer (pre `llama-bpe`, 23 cases), first token and a 16-step decode |
+| `MistralForCausalLM` | `llama` | The converter's same `LlamaModel` class, read by the same code; synthetic fixture only (Mistral's published checkpoints ship a `tokenizer.model` or a Tekken tokenizer, both refused below) |
 
 An F16 checkpoint is read the same way (`general.file_type` 1, the
 matrices verbatim), checked on a synthetic fixture only.
@@ -99,16 +105,32 @@ metadata key the converter writes except the descriptive `general.*`
 ones (name, size label, licence), and every tensor's name, dtype, shape
 and bytes. A new row needs that test green on a real checkpoint.
 
+The llama3 `rope_freqs` values repeat the converter's `torch.float32`
+arithmetic operation for operation (torch divides a scalar by a tensor
+as a reciprocal and a multiply, and that rounding is kept). The one
+step not repeated bit for bit is `base ** x`: torch's vectorised `pow`
+is accurate to one ulp, and the reader takes the correctly rounded
+value. The two agree on base 500000 with head widths 64 and 128 (every
+Llama 3.x shape); a configuration where they differ moves one factor
+by one ulp, and the identity test would report it.
+
 Refused by name, as the converter would write something this reader
 does not: any other architecture; a quantized checkpoint
 (`quantization_config`: FP8, GPTQ, AWQ); F32 or mixed-dtype matrices
-(the converter rounds them); RoPE scaling; expert counts; a
-`tokenizer.model` (SentencePiece); a pre-tokenizer, normalizer or
-post-processor other than Qwen2's byte-level BPE; a Qwen3 reranker; a
+(the converter rounds them); RoPE scaling other than llama3 on a Llama
+row (linear, YaRN, LongRoPE); expert counts; a nested `text_config`; an
+EAGLE-3 draft; a `tokenizer.model` (SentencePiece) or, on Llama, a
+byte-fallback BPE `tokenizer.json` (the converter reads both as a
+SentencePiece-style vocabulary with scores); a pre-tokenizer other than
+Qwen2's or Llama 3's byte-level BPE; a normalizer other than NFC; a
+post-processor other than `ByteLevel` and `TemplateProcessing`; a Llama
+vocabulary of 32016 (CodeLlama's infill tokens); a Qwen3 reranker; a
 sentence-transformers `modules.json`; a list of named chat templates.
 Each config key the converter fills from a `transformers` default when
-it is absent (`head_dim` on Qwen3, the RMSNorm epsilon, the RoPE base)
-is required. Quantized checkpoints and quantizing a BF16 checkpoint
+it is absent (`head_dim` on Qwen3, `vocab_size` on Llama, the head
+counts, the RMSNorm epsilon, the RoPE base) is required; Llama's
+`head_dim` is the exception, because `LlamaConfig`'s default
+(`hidden_size / num_attention_heads`) is reproduced. Quantized checkpoints and quantizing a BF16 checkpoint
 while loading it are the rest of
 [#539](https://github.com/antonellof/frink/issues/539).
 

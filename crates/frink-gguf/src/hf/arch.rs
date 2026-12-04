@@ -11,13 +11,17 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::config::{as_f32, as_u32, kind, Config, CONFIG};
+use super::config::{as_u32, Config, CONFIG};
+use super::rope;
 use super::HfError;
 use crate::GgufValue;
 
 pub(crate) struct HfArch {
     /// `config.json` `architectures[0]`.
     pub hf: &'static str,
+    /// The converter class registered for [`HfArch::hf`], which decides
+    /// everything below the shared `TextModel` behaviour.
+    pub class: Class,
     /// `general.architecture`.
     pub gguf: &'static str,
     /// The GGUF tensor bases llama.cpp's `MODEL_TENSORS[arch]` lists
@@ -31,10 +35,52 @@ pub(crate) struct HfArch {
     pub required: &'static [&'static str],
 }
 
+/// The converter classes the rows use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Class {
+    /// conversion/qwen.py `Qwen2Model`.
+    Qwen2,
+    /// conversion/qwen.py `Qwen3Model(Qwen2Model)`.
+    Qwen3,
+    /// conversion/llama.py `LlamaModel`: Q/K rows permuted
+    /// (`undo_permute`), `{arch}.vocab_size` and
+    /// `{arch}.rope.dimension_count` written, llama3 RoPE turned into a
+    /// `rope_freqs` tensor.
+    Llama,
+}
+
+impl Class {
+    /// `LlamaModel.undo_permute`: the converter reorders the rows of
+    /// every `q_proj` and `k_proj` from Hugging Face's rotate-half RoPE
+    /// layout to ggml's interleaved pairs.
+    pub(crate) fn permutes_qk(self) -> bool {
+        self == Class::Llama
+    }
+}
+
 const QWEN2_TENSORS: &[&str] = &[
     "token_embd",
     "output_norm",
     "output",
+    "attn_norm",
+    "attn_q",
+    "attn_k",
+    "attn_v",
+    "attn_output",
+    "ffn_norm",
+    "ffn_gate",
+    "ffn_down",
+    "ffn_up",
+];
+
+/// llama.cpp's `MODEL_TENSORS[LLAMA]`, less the expert tensors (a
+/// mixture-of-experts count is refused before tensors are mapped) and
+/// `attn_rot_embd` (the rotary buffer the converter drops).
+const LLAMA_TENSORS: &[&str] = &[
+    "token_embd",
+    "output_norm",
+    "output",
+    "rope_freqs",
     "attn_norm",
     "attn_q",
     "attn_k",
@@ -65,14 +111,16 @@ const QWEN3_TENSORS: &[&str] = &[
 
 /// Every row's tokenizer is the converter's `_set_vocab_gpt2`
 /// (byte-level BPE from `tokenizer.json`, see `super::vocab`), which
-/// `Qwen2Model.set_vocab` falls back to when there is no
-/// `tokenizer.model`. A row with another tokenizer needs that path
-/// first.
+/// both `Qwen2Model.set_vocab` and `LlamaModel.set_vocab` fall back to
+/// when there is no `tokenizer.model` (and, for Llama, when
+/// `tokenizer.json` is not a byte-fallback SentencePiece-style BPE). A
+/// row with another tokenizer needs that path first.
 pub(crate) const ARCHS: &[HfArch] = &[
     // conversion/qwen.py `Qwen2Model`, registered for
     // `Qwen2ForCausalLM` (and others this reader does not take).
     HfArch {
         hf: "Qwen2ForCausalLM",
+        class: Class::Qwen2,
         gguf: "qwen2",
         tensors: QWEN2_TENSORS,
         required: &[],
@@ -80,11 +128,32 @@ pub(crate) const ARCHS: &[HfArch] = &[
     // conversion/qwen.py `Qwen3Model(Qwen2Model)`.
     HfArch {
         hf: "Qwen3ForCausalLM",
+        class: Class::Qwen3,
         gguf: "qwen3",
         tensors: QWEN3_TENSORS,
         // `Qwen3Config(head_dim=128)`: a config without it converts
         // with 128, whatever hidden_size / num_attention_heads is.
         required: &["head_dim"],
+    },
+    // conversion/llama.py `LlamaModel`.
+    HfArch {
+        hf: "LlamaForCausalLM",
+        class: Class::Llama,
+        gguf: "llama",
+        tensors: LLAMA_TENSORS,
+        // `LlamaModel.set_gguf_parameters` writes `hparams["vocab_size"]`,
+        // which `LlamaConfig` defaults to 32000 when absent.
+        required: &["vocab_size"],
+    },
+    // The same `LlamaModel` class: a Hugging Face Mistral checkpoint
+    // (`config.json`, not Mistral's own `params.json` layout, which
+    // goes to `MistralModel`) converts exactly as Llama does.
+    HfArch {
+        hf: "MistralForCausalLM",
+        class: Class::Llama,
+        gguf: "llama",
+        tensors: LLAMA_TENSORS,
+        required: &["vocab_size"],
     },
 ];
 
@@ -125,7 +194,7 @@ pub(crate) fn resolve(config: &Config, dir: &Path) -> Result<&'static HfArch, Hf
                   not reproduce",
         });
     }
-    if arch.gguf == "qwen3" {
+    if arch.class == Class::Qwen3 {
         refuse_qwen3_reranker(config, dir)?;
     }
     // `Qwen2Model.set_gguf_parameters` sets a pooling type from a
@@ -167,6 +236,12 @@ const UNREAD: &[(&str, &str)] = &[
     ("rope_theta_local", "a sliding-window RoPE base"),
     ("swa_rope_theta", "a sliding-window RoPE base"),
     ("rope_local_base_freq", "a sliding-window RoPE base"),
+    (
+        "text_config",
+        "a nested text config the converter merges into the top level",
+    ),
+    ("draft_vocab_size", "an EAGLE-3 draft model"),
+    ("transformer_layer_config", "an EAGLE-3 draft model"),
 ];
 
 fn refuse_unread_config(config: &Config) -> Result<(), HfError> {
@@ -286,14 +361,20 @@ pub(crate) fn write_hparams(
             "the key/value head count",
         )?,
     );
-    if let Some(v) = config.get("head_dim") {
-        let d = as_u32("head_dim", v)?;
+    if let Some(d) = head_dim(arch, config)? {
         u32_key("attention.key_length", d);
         u32_key("attention.value_length", d);
     }
+    if arch.class == Class::Llama {
+        // `LlamaModel.set_gguf_parameters`.
+        let vocab = config.find_u32(&["vocab_size"], "the vocabulary size")?;
+        u32_key("vocab_size", vocab);
+        let rope_dim = head_dim(arch, config)?.expect("a Llama row always has a head width");
+        u32_key("rope.dimension_count", rope_dim);
+    }
 
-    let rope_theta = rope_theta(config)?;
-    meta.insert(format!("{a}.rope.freq_base"), GgufValue::F32(rope_theta));
+    let rope = rope::read(config, arch.class == Class::Llama)?;
+    meta.insert(format!("{a}.rope.freq_base"), GgufValue::F32(rope.theta));
     let eps = config.find_f32(&["rms_norm_eps", "norm_eps"], "the RMSNorm epsilon")?;
     meta.insert(
         format!("{a}.attention.layer_norm_rms_epsilon"),
@@ -302,61 +383,29 @@ pub(crate) fn write_hparams(
     Ok(())
 }
 
-/// The converter's `rope_parameters` (`rope_parameters`, else
-/// `rope_scaling`, with `rope_theta` mirrored in). Only plain RoPE is
-/// read: any scaling type, a per-attention-type split or M-RoPE
-/// sections are written by the converter as keys this reader does not
-/// produce, so they are refused by name.
-fn rope_theta(config: &Config) -> Result<f32, HfError> {
-    let params = config
-        .get("rope_parameters")
-        .or_else(|| config.get("rope_scaling"));
-    let params = match params {
-        None => None,
-        Some(Value::Object(m)) => Some(m),
-        Some(other) => {
-            return Err(HfError::Invalid {
-                file: CONFIG,
-                key: "rope_parameters".into(),
-                value: kind(other).into(),
-                why: "RoPE parameters are a JSON object",
-            })
-        }
-    };
-    if let Some(m) = params {
-        for key in ["full_attention", "sliding_attention", "mrope_section"] {
-            if m.contains_key(key) {
-                return Err(HfError::Unsupported(format!(
-                    "{CONFIG} RoPE parameters carry '{key}', which this reader does not convert"
-                )));
-            }
-        }
-        let ty = m
-            .get("rope_type")
-            .or_else(|| m.get("type"))
-            .filter(|v| !v.is_null());
-        if let Some(ty) = ty {
-            if ty.as_str() != Some("default") {
-                return Err(HfError::Unsupported(format!(
-                    "{CONFIG} sets RoPE scaling type {ty}, which this reader does not convert \
-                     yet (only plain RoPE)"
-                )));
-            }
-        }
-        if let Some(theta) = m.get("rope_theta").filter(|v| !v.is_null()) {
-            return as_f32(CONFIG, "rope_parameters.rope_theta", theta);
-        }
+/// The head width the converter writes as `attention.key_length`, if
+/// any: `config.json`'s `head_dim`, else, for a class whose
+/// `transformers` config fills it in (`LlamaConfig`, `MistralConfig`:
+/// `hidden_size // num_attention_heads`), that default. The converter
+/// reads the config through `AutoConfig`, so it sees the filled value.
+pub(crate) fn head_dim(arch: &HfArch, config: &Config) -> Result<Option<u32>, HfError> {
+    if let Some(v) = config.get("head_dim") {
+        return as_u32("head_dim", v).map(Some);
     }
-    config.find_f32(
-        &[
-            "global_rope_theta",
-            "rope_global_theta",
-            "rope_theta_global",
-            "rope_theta",
-            "rotary_emb_base",
-        ],
-        "the RoPE base frequency",
-    )
+    if arch.class != Class::Llama {
+        return Ok(None);
+    }
+    let hidden = config.find_u32(&["hidden_size"], "the embedding width")?;
+    let heads = config.find_u32(&["num_attention_heads"], "the attention head count")?;
+    if heads == 0 {
+        return Err(HfError::Invalid {
+            file: CONFIG,
+            key: "num_attention_heads".into(),
+            value: "0".into(),
+            why: "the head width is hidden_size / num_attention_heads",
+        });
+    }
+    Ok(Some(hidden / heads))
 }
 
 /// The converter's `TensorNameMap` for the decoder-only names these

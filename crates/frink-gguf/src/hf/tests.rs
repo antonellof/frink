@@ -10,13 +10,13 @@ use crate::{GgmlType, GgufValue, ShardError, ShardedGguf};
 
 use super::HfError;
 
-const QWEN2_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+pub(super) const QWEN2_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 /// A scratch directory removed on drop.
-struct Dir(PathBuf);
+pub(super) struct Dir(pub(super) PathBuf);
 
 impl Dir {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let p = std::env::temp_dir().join(format!("frink_hf_{tag}_{}_{n}", std::process::id()));
@@ -24,10 +24,10 @@ impl Dir {
         std::fs::create_dir_all(&p).unwrap();
         Dir(p)
     }
-    fn write(&self, name: &str, body: impl AsRef<[u8]>) {
+    pub(super) fn write(&self, name: &str, body: impl AsRef<[u8]>) {
         std::fs::write(self.0.join(name), body).unwrap();
     }
-    fn json(&self, name: &str, v: &Value) {
+    pub(super) fn json(&self, name: &str, v: &Value) {
         self.write(name, serde_json::to_vec_pretty(v).unwrap());
     }
 }
@@ -39,15 +39,20 @@ impl Drop for Dir {
 }
 
 /// One safetensors tensor: name, dtype tag, shape, raw bytes.
-struct T(String, &'static str, Vec<usize>, Vec<u8>);
+pub(super) struct T(
+    pub(super) String,
+    pub(super) &'static str,
+    pub(super) Vec<usize>,
+    pub(super) Vec<u8>,
+);
 
-fn bf16(vals: &[f32]) -> Vec<u8> {
+pub(super) fn bf16(vals: &[f32]) -> Vec<u8> {
     vals.iter()
         .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
         .collect()
 }
 
-fn safetensors(tensors: &[T]) -> Vec<u8> {
+pub(super) fn safetensors(tensors: &[T]) -> Vec<u8> {
     let mut header = serde_json::Map::new();
     let mut data = Vec::new();
     for T(name, dtype, shape, bytes) in tensors {
@@ -205,7 +210,7 @@ fn checkpoint(tag: &str, edit: impl FnOnce(&mut Value, &mut Value, &mut Vec<T>))
     d
 }
 
-fn open(d: &Dir) -> Result<ShardedGguf, HfError> {
+pub(super) fn open(d: &Dir) -> Result<ShardedGguf, HfError> {
     match ShardedGguf::open(&d.0) {
         Ok(f) => Ok(f),
         Err(ShardError::Hf(e)) => Err(e),
@@ -213,14 +218,14 @@ fn open(d: &Dir) -> Result<ShardedGguf, HfError> {
     }
 }
 
-fn refusal(d: &Dir) -> String {
+pub(super) fn refusal(d: &Dir) -> String {
     match open(d) {
         Ok(_) => panic!("the checkpoint was accepted"),
         Err(e) => e.to_string(),
     }
 }
 
-fn strings(v: &GgufValue) -> Vec<String> {
+pub(super) fn strings(v: &GgufValue) -> Vec<String> {
     match v {
         GgufValue::Array(a) => a.iter().map(|x| x.as_str().unwrap().to_string()).collect(),
         _ => panic!("not an array"),
@@ -418,8 +423,8 @@ fn every_refusal_names_what_it_stopped_at() {
     let cases: &[(&str, Edit, &[&str])] = &[
         (
             "arch",
-            |c, _, _| c["architectures"] = json!(["LlamaForCausalLM"]),
-            &["LlamaForCausalLM", "Qwen3ForCausalLM"],
+            |c, _, _| c["architectures"] = json!(["GemmaForCausalLM"]),
+            &["GemmaForCausalLM", "Qwen3ForCausalLM", "LlamaForCausalLM"],
         ),
         (
             "quant",
@@ -544,8 +549,8 @@ fn every_refusal_names_what_it_stopped_at() {
         ),
         (
             "template_pp",
-            |_, t, _| t["post_processor"] = json!({"type": "TemplateProcessing"}),
-            &["TemplateProcessing"],
+            |_, t, _| t["post_processor"] = json!({"type": "RobertaProcessing"}),
+            &["RobertaProcessing"],
         ),
         (
             "no_merges",
