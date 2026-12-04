@@ -116,21 +116,31 @@ impl Decoder {
     }
 
     /// Whether a host prefill batch of `batch_size` queries over a store
-    /// of `dtype` takes ggml's one-chunk flash attention, read
-    /// straight from the f16 rows, rather than the blocked f32 kernel.
-    /// That is what llama.cpp's CPU runs under 64 query rows (#584,
-    /// [`frink_core::attention::ggml_fa`]). A batch the Metal kernel
-    /// takes stays there: this is about the host's arithmetic only.
-    pub(super) fn prefill_takes_f16_one_chunk(
+    /// of `dtype` takes ggml's one-chunk flash attention, read straight
+    /// from the store's rows, rather than the blocked f32 kernel.
+    ///
+    /// An f16 store does under 64 query rows, as llama.cpp's CPU does
+    /// (#584, [`frink_core::attention::ggml_fa`]), and a batch the Metal
+    /// kernel takes stays there. A q8_0 store ALWAYS does, at every batch
+    /// width and whatever the Metal kernel would take: ggml has no tiled
+    /// or split path for a quantized K, and the blocked kernels read f32
+    /// rows, which for a q8_0 store would be its dequantized values
+    /// rather than ggml's q8_0 dot (#535, `frink_core::kv_q8`).
+    pub(super) fn prefill_takes_one_chunk(
         &self,
         batch_size: usize,
         dtype: KvDtype,
         head_dim: usize,
         v_head_dim: usize,
     ) -> bool {
-        dtype == KvDtype::F16
-            && frink_core::attention::ggml_fa::takes_f16_one_chunk(batch_size)
-            && !self.metal_takes_blocked_prefill(head_dim, v_head_dim)
+        match dtype {
+            KvDtype::Q8_0 => true,
+            KvDtype::F16 => {
+                frink_core::attention::ggml_fa::takes_f16_one_chunk(batch_size)
+                    && !self.metal_takes_blocked_prefill(head_dim, v_head_dim)
+            }
+            KvDtype::F32 => false,
+        }
     }
 
     /// GQA decode reduction for one token. Uses the CUDA `gqa_decode`

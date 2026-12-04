@@ -110,7 +110,8 @@ use crate::decoder::KvWindowPolicy;
 ///
 /// The block-quantized variants are the wire formats
 /// `frink-metal` writes for `FRINK_CTK` (see
-/// `frink_metal::attn::MetalKvDtype`), so their cost is per 32-element
+/// `frink_metal::attn::MetalKvDtype`), and `Q8_0` is also the CPU host
+/// store's (`frink_core::kv_q8`), so their cost is per 32-element
 /// block, not per scalar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KvElem {
@@ -119,7 +120,8 @@ pub enum KvElem {
     /// Metal device KV default (`FRINK_CTK=f16`, llama.cpp `-ctk f16`).
     F16,
     /// ggml Q8_0 wire: 32 elems -> 2-byte scale + 32 int8 = 34 bytes.
-    /// `FRINK_CTK=q8_0|fp8` both land on this width.
+    /// `FRINK_CTK=q8_0|fp8` both land on this width, on Metal's device
+    /// store and on the CPU's host store.
     Q8_0,
     /// 4-bit wire: 32 elems -> 2-byte scale + 16 nibble bytes.
     /// llama.cpp's `-ctk q4_0` spelling.
@@ -196,6 +198,7 @@ impl From<frink_core::kv_store::KvDtype> for KvElem {
         match d {
             frink_core::kv_store::KvDtype::F32 => KvElem::F32,
             frink_core::kv_store::KvDtype::F16 => KvElem::F16,
+            frink_core::kv_store::KvDtype::Q8_0 => KvElem::Q8_0,
         }
     }
 }
@@ -205,19 +208,40 @@ impl From<frink_core::kv_store::KvDtype> for KvElem {
 /// cache constructor and every host-KV budget.
 ///
 /// f16 unless `--ctk f32`, as llama.cpp (`llama_context_default_params`
-/// sets `type_k = type_v = GGML_TYPE_F16`). A block-quantized `--ctk`
-/// (`q8_0`, `q4_0`, `fp8`) names a Metal DEVICE wire; the host has no
-/// such store and keeps f16, which the banner says. CUDA keeps f32,
+/// sets `type_k = type_v = GGML_TYPE_F16`). On the CPU `--ctk q8_0` (and
+/// `fp8`, its other name) is ggml's `q8_0` behind llama.cpp's attention
+/// rotation (`frink_core::kv_q8`, #535); `q4_0` has no host store yet and
+/// keeps f16, which the banner says. On Metal a block-quantized `--ctk`
+/// names the DEVICE wire and the host side keeps f16. CUDA keeps f32,
 /// because its decode kernel uploads f32 host rows and an f16 store
 /// would send every layer to the host kernel instead.
 pub fn host_kv_dtype(backend: crate::BudgetBackend, ctk: &str) -> frink_core::kv_store::KvDtype {
     use frink_core::kv_store::KvDtype;
-    match backend {
-        crate::BudgetBackend::Cuda => KvDtype::F32,
-        crate::BudgetBackend::Cpu | crate::BudgetBackend::Metal => match KvElem::from_ctk(ctk) {
-            KvElem::F32 => KvDtype::F32,
-            KvElem::F16 | KvElem::Q8_0 | KvElem::Q4_0 => KvDtype::F16,
-        },
+    match (backend, KvElem::from_ctk(ctk)) {
+        (crate::BudgetBackend::Cuda, _) => KvDtype::F32,
+        (_, KvElem::F32) => KvDtype::F32,
+        (crate::BudgetBackend::Cpu, KvElem::Q8_0) => KvDtype::Q8_0,
+        (_, KvElem::F16 | KvElem::Q8_0 | KvElem::Q4_0) => KvDtype::F16,
+    }
+}
+
+/// The host store a DEDICATED engine (Gemma-4, Inkling 2) keeps for
+/// `dtype`, or why it cannot. The q8_0 store is the generic decoder's:
+/// its attention, its rotation and its parity evidence are that
+/// decoder's (#535), and neither engine's graph has been read against
+/// llama.cpp's rotation for it. A `--ctk q8_0` an engine would quietly
+/// run at f16 is the accepted-and-ignored flag ADR 0005 forbids, so it
+/// is refused by name.
+pub fn engine_kv_dtype(
+    engine: &str,
+    dtype: frink_core::kv_store::KvDtype,
+) -> Result<frink_core::kv_store::KvDtype, String> {
+    match dtype {
+        frink_core::kv_store::KvDtype::Q8_0 => Err(format!(
+            "--ctk q8_0: the {engine} engine has no q8_0 host K/V store; it runs f16 \
+             (the default) or f32. The CPU q8_0 store serves the generic decoder only (#535)"
+        )),
+        d => Ok(d),
     }
 }
 
@@ -395,7 +419,7 @@ impl KvShape {
     pub fn host(config: &ModelConfig) -> Self {
         let mut widest = config.kv_dtype;
         for il in 0..config.n_layers {
-            if config.layer_kv_dtype(il).elem_bytes() > widest.elem_bytes() {
+            if config.layer_kv_dtype(il).bytes_for(32) > widest.bytes_for(32) {
                 widest = config.layer_kv_dtype(il);
             }
         }

@@ -307,7 +307,11 @@ pub fn load_inkling2_engine_from_path(path: &std::path::Path) -> Result<ServedEn
         }
     }
     let mut engine = crate::models::inkling2::load_inkling2_engine(&file)?;
-    engine.kv_dtype = crate::host_kv_dtype_from_env(crate::BudgetBackend::Cpu);
+    engine.kv_dtype = crate::engine_kv_dtype(
+        "Inkling 2",
+        crate::host_kv_dtype_from_env(crate::BudgetBackend::Cpu),
+    )
+    .map_err(|e| LoadError::UnsupportedFeature("inkling2".to_string(), e))?;
     Ok(ServedEngine::Inkling2(Box::new(engine)))
 }
 

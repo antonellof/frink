@@ -142,8 +142,9 @@ impl PagedKvStore {
             "with_dtype on a paged store with blocks in use"
         );
         if self.k.dtype() != dtype {
-            self.k = KvBuf::zeroed(dtype, self.k.len());
-            self.v = KvBuf::zeroed(dtype, self.v.len());
+            let (k_rot, v_rot) = crate::kv_q8::attn_rotations(self.head_dim, self.v_head_dim);
+            self.k = KvBuf::zeroed(dtype, self.k.len()).with_rotation(k_rot);
+            self.v = KvBuf::zeroed(dtype, self.v.len()).with_rotation(v_rot);
         }
         self
     }
@@ -151,6 +152,11 @@ impl PagedKvStore {
     /// What this store's rows are stored as.
     pub fn dtype(&self) -> KvDtype {
         self.k.dtype()
+    }
+
+    /// `(n_rot_k, n_rot_v)` of a q8_0 store, `None` for f32 and f16.
+    pub fn q8_rotations(&self) -> Option<(usize, usize)> {
+        (self.dtype() == KvDtype::Q8_0).then(|| (self.k.rotation(), self.v.rotation()))
     }
 
     /// Copies every position of block `src` over block `dst`.

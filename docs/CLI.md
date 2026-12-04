@@ -43,7 +43,7 @@ flag of its tool.
 | cli, server | `-dev` | One of `auto`, `none`, `cpu`, `metal`, `cuda`, `rocm`, `vulkan`; llama.cpp takes a device list (`CUDA0,ROCm0,Vulkan1`) | frink places a model on one backend. `rocm` runs on `ROCm0`, the first device `HIP_VISIBLE_DEVICES` leaves visible, as llama.cpp's HIP build does; an RDNA2-4 or CDNA2-4 device is served and any other `gfx` is refused by name. `vulkan` runs on `Vulkan0`; pick another with `GGML_VK_VISIBLE_DEVICES`, read as llama.cpp reads it (unset is every discrete and integrated GPU, so a CPU driver such as lavapipe must be named). Unlike llama.cpp, a token that is not an index is an error, a device without 16-bit storage buffers is not dropped, and one GPU exposed by two drivers (RADV and AMDVLK) is not merged |
 | cli, server | `-ngl` | `0`, `auto`, `all`, or a count at or above the layer count. A PARTIAL count is refused | frink has no partial layer placement. Use `-ngl 0` for CPU or `-ngl all` for the whole model |
 | bench | `-ngl` | A count: `0` (the default) is CPU, the layer count or more offloads every layer, a partial count is refused | Same |
-| cli, server | `-ctk` | llama.cpp's types are accepted; `f16`, `q8_0`, `q4_0` and frink's `fp8` are served, the rest fall back and the banner says so. See [`--ctk` on each backend](#completion-flags) | Only Metal's device store takes a quantized type |
+| cli, server | `-ctk` | llama.cpp's types are accepted; `f16`, `q8_0`, `q4_0` and frink's `fp8` are served, the rest fall back and the banner says so. See [`--ctk` on each backend](#completion-flags) | One flag sets K and V both (llama.cpp's `-ctk` sets K, `-ctv` V; there is no `-ctv` here). `q8_0` has a CPU store; `q4_0` only Metal's device store; CUDA's store is f32 |
 | server | `-c` | `0` is refused. Unset derives the ceiling from the device budget, capped at the trained context | llama.cpp's `-c 0` means the trained context, which may not fit; omit the flag instead |
 | server | `-np` | The cap on concurrent sequences under continuous batching; implies `-cb`. `-1` (auto) is refused, omit it | frink has no fixed slots |
 | server | `-b` | `-b` and `-ub` resolve to ONE prefill chunk (the smaller named). `/infill` sizes its prefix and suffix by `-b` alone, as llama.cpp does | No logical/physical batch split |
@@ -63,7 +63,7 @@ flag of its tool.
 | bench | `-pg` | One pair per run; refused on the Gemma-4 engine, which has no combined row yet | Same |
 | bench | `-m` | One model per run | `frink bench --suite` runs several, each in its own process |
 | bench | `-fa` | One value per run: `on` / `auto` accepted, `off` and comma-separated sweeps refused | One run measures one configuration |
-| bench | `-ctk` | `f16` (the default) or `f32` on CPU and Metal; a type the KV store would fall back from (`q8_0`, `q4_0`, ...) is refused, as is a sweep | A row labelled with a type it did not measure is not a measurement |
+| bench | `-ctk` | `f16` (the default) or `f32` on CPU and Metal, and `q8_0` on the CPU; a type the KV store would fall back from (`q4_0`, `q8_0` on Metal, ...) is refused, as is a sweep | A row labelled with a type it did not measure is not a measurement |
 | bench | `-ctv` | Must equal `-ctk` | The KV store holds K and V in one type |
 | bench | `-o` | `csv`, `json`, `jsonl` and `sql` carry llama-bench's field names and statistics (`avg_ts` the mean, `stddev_ts` the sample stddev), but llama.cpp-only fields (`cpu_mask`, `poll`, `split_mode`, `tensor_split`, `n_batch`, `n_ubatch`, `build_number`, ...) are absent rather than defaulted. `md` is frink's own table | A defaulted field would read as a measurement |
 | cli | `-co` | Colours the prompt echo and the timing lines on stderr; stdout is never coloured. A bare `-co` means `on` | stdout stays plain so it pipes; `NO_COLOR` still wins under `auto` |
@@ -158,10 +158,20 @@ repair pass. The same machine serves `response_format` and
 
 **`--ctk` on each backend.** The host KV cache (CPU, and the host side
 of Metal) keeps `f16` by default and `f32` under `--ctk f32`, as
-llama.cpp does. The block-quantized wires (`q8_0`, `fp8`, `q4_0`) exist
-only in the Metal device store; on the host they fall back to `f16` and
-the startup banner says so. CUDA keeps an `f32` host store, and the
-banner says that too. `--ctx-size auto` prices the store the run really
+llama.cpp does. On the CPU `--ctk q8_0` (and `fp8`, its other name)
+keeps K and V as ggml's `q8_0` blocks, as llama.cpp's `-ctk q8_0 -ctv
+q8_0` does: each row rotated by llama.cpp's Walsh-Hadamard attention
+rotation and quantized as it is written, Q rotated and rounded to
+`q8_0` to meet it, and ggml's flash attention over the blocks at every
+batch width (`frink_core::kv_q8`). `LLAMA_ATTN_ROT_DISABLE=1` turns the
+rotation off on both engines. A head that is not a whole number of
+32-element blocks is refused at load, in llama.cpp's words; the
+dedicated engines (Gemma-4, Inkling 2) refuse `q8_0` by name, and slot
+files refuse a `q8_0` cache. `q4_0` exists only in the Metal device
+store; on the CPU it falls back to `f16` and the startup banner says
+so. On Metal the block-quantized types name the device store and the
+host side keeps `f16`. CUDA keeps an `f32` host store, and the banner
+says that too. `--ctx-size auto` prices the store the run really
 builds.
 
 **Sampler order.** llama.cpp's chain in llama.cpp's order: penalties,
@@ -496,8 +506,12 @@ own quantization loss there is 3.7e-2 and frink's 2.8e-2. The graph
 was right; `attention_scale = 1` amplifies each engine's flips.
 
 `LLAMA_LOGITS_FLASH_ATTN=0` keeps the reference off its flash-attention
-path. `FRINK_CTK=f32` runs an f32 K/V cache on BOTH sides; the dumper
-reads the same variable.
+path. `FRINK_CTK=f32` runs an f32 K/V cache on BOTH sides, and
+`FRINK_CTK=q8_0` a q8_0 one (K and V); the dumper reads the same
+variable. Qwen3-1.7B Q8_0 with `FRINK_METAL=0 FRINK_CTK=q8_0` is KL 0
+against libllama at the pin: first token and a 16-step decode on a
+5-token prompt, first token and an 8-step decode on a 300-token one
+(#535).
 
 A Metal run is judged against a Metal reference. ggml-metal multiplies
 a quantized weight by f32 activations where ggml-cpu first quantizes

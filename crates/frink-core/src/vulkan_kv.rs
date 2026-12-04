@@ -58,6 +58,15 @@ fn host_rows(buf: &KvBuf, width: usize, from: usize, to: usize) -> Vec<u32> {
     match buf {
         KvBuf::F32(v) => pairs(v[range].iter().map(|x| f16::from_f32(*x))),
         KvBuf::F16(v) => pairs(v[range].iter().copied()),
+        // The Vulkan stack mirrors f16 caches only (`vulkan_stack` turns
+        // a q8_0 one away); this is the values, not ggml's arithmetic.
+        KvBuf::Q8_0(b) => pairs(
+            b.view()
+                .slice(range)
+                .to_f32_vec()
+                .into_iter()
+                .map(f16::from_f32),
+        ),
     }
 }
 

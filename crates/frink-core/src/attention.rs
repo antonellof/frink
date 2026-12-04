@@ -10,6 +10,7 @@
 //! primitives into full RoPE-carrying MLA forward passes.
 
 use crate::cache::PagedKvStore;
+use crate::kv_q8::Q8Rows;
 use crate::kv_store::KvRows;
 
 pub mod ggml_fa;
@@ -2582,6 +2583,24 @@ trait KvRowSource: Sync {
 
     /// Whether every row is f16, so [`Self::rows_f16`] always answers.
     fn is_f16(&self) -> bool;
+
+    /// The same rows as q8_0 blocks, when both K and V are stored that
+    /// way: what ggml's one-chunk kernel reads from a q8_0 cache.
+    fn rows_q8(&self, t: usize, kv_h: usize) -> Option<(Q8Rows<'_>, Q8Rows<'_>)>;
+
+    /// The rotations of a q8_0 store, `(n_rot_k, n_rot_v)`, when both
+    /// halves are q8_0 (`crate::kv_q8`): the kernel rotates Q by the
+    /// first and its output back by the second.
+    fn q8_rotations(&self) -> Option<(usize, usize)>;
+}
+
+/// Both halves of a K/V row pair as q8_0, or `None` otherwise.
+#[inline]
+fn both_q8<'a>(k: KvRows<'a>, v: KvRows<'a>) -> Option<(Q8Rows<'a>, Q8Rows<'a>)> {
+    match (k, v) {
+        (KvRows::Q8_0(k), KvRows::Q8_0(v)) => Some((k, v)),
+        _ => None,
+    }
 }
 
 /// Both halves of a K/V row pair as f16, or `None` when either is f32.
@@ -2631,6 +2650,20 @@ impl KvRowSource for ContiguousRows<'_> {
 
     fn is_f16(&self) -> bool {
         both_f16(self.k, self.v).is_some()
+    }
+
+    #[inline]
+    fn rows_q8(&self, t: usize, kv_h: usize) -> Option<(Q8Rows<'_>, Q8Rows<'_>)> {
+        let row = t * self.n_kv_heads + kv_h;
+        let (hd, vd) = (self.head_dim, self.v_head_dim);
+        both_q8(
+            self.k.slice(row * hd..(row + 1) * hd),
+            self.v.slice(row * vd..(row + 1) * vd),
+        )
+    }
+
+    fn q8_rotations(&self) -> Option<(usize, usize)> {
+        both_q8(self.k, self.v).map(|(k, v)| (k.rot(), v.rot()))
     }
 }
 
@@ -2683,6 +2716,25 @@ impl KvRowSource for PagedRows<'_> {
 
     fn is_f16(&self) -> bool {
         self.store.dtype() == crate::kv_store::KvDtype::F16
+    }
+
+    #[inline]
+    fn rows_q8(&self, t: usize, kv_h: usize) -> Option<(Q8Rows<'_>, Q8Rows<'_>)> {
+        let block_id = self.block_table[t / self.block_size];
+        let offset = t % self.block_size;
+        let (hd, vd) = (self.head_dim, self.v_head_dim);
+        both_q8(
+            self.store
+                .k_row(block_id, offset)
+                .slice(kv_h * hd..(kv_h + 1) * hd),
+            self.store
+                .v_row(block_id, offset)
+                .slice(kv_h * vd..(kv_h + 1) * vd),
+        )
+    }
+
+    fn q8_rotations(&self) -> Option<(usize, usize)> {
+        self.store.q8_rotations()
     }
 }
 
@@ -2752,6 +2804,12 @@ fn attend_in_head_runs(
     if rows.is_f16() {
         attend_in_head_runs_f16(
             rows, head, out, group_size, v_head_dim, keys, per_task, spread,
+        );
+        return;
+    }
+    if let Some(rot) = rows.q8_rotations() {
+        attend_in_head_runs_q8(
+            rows, rot, head, out, group_size, v_head_dim, keys, per_task, spread,
         );
         return;
     }
@@ -2856,6 +2914,73 @@ fn attend_in_head_runs_f16(
             .enumerate()
         {
             state.finish(ops, out_h, head.sinks.map(|s| s[h0 + j]));
+        }
+    };
+    match spread {
+        Spread::Workers => crate::par::chunks_mut(out, per_task * v_head_dim, 1, attend_run),
+        Spread::ThisThread => {
+            for (task, out_run) in out.chunks_mut(per_task * v_head_dim).enumerate() {
+                attend_run(task, out_run);
+            }
+        }
+    }
+}
+
+/// [`attend_in_head_runs`] over a q8_0 store: ggml's one-chunk flash
+/// attention as llama.cpp's CPU runs it for a quantized K, which is
+/// every query row (quantized K takes neither the tiled nor the split-KV
+/// path, `ggml_compute_forward_flash_attn_ext_f16`). Per query head:
+/// the query rotated by the store's `n_rot_k` and rounded to q8_0, each
+/// K·Q dot `ggml_vec_dot_q8_0_q8_0`, each V row dequantized once per
+/// run and accumulated with `ggml_vec_mad_f32`, then the head's output
+/// rotated back by `n_rot_v`, as `build_attn` does after the flash op
+/// (`crate::kv_q8`).
+#[allow(clippy::too_many_arguments)]
+fn attend_in_head_runs_q8(
+    rows: &impl KvRowSource,
+    (k_rot, v_rot): (usize, usize),
+    head: &HeadTerms<'_>,
+    out: &mut [f32],
+    group_size: usize,
+    v_head_dim: usize,
+    keys: std::ops::Range<usize>,
+    per_task: usize,
+    spread: Spread,
+) {
+    use ggml_fa::{alibi_mask, dot_q8, kq_scale, q8_query, F16Head, F16Ops, VRow};
+    let hd = head.head_dim;
+    let ops = F16Ops::host();
+    let (scale, softcap) = kq_scale(head.scale, head.attn_softcap);
+    let attend_run = |task: usize, out_run: &mut [f32]| {
+        let h0 = task * per_task;
+        let kv_h = h0 / group_size;
+        let n_run = out_run.len() / v_head_dim;
+        let mut states: Vec<F16Head> = (0..n_run).map(|_| F16Head::new(v_head_dim)).collect();
+        let queries: Vec<frink_quant::Q8Activations> = (0..n_run)
+            .map(|j| q8_query(&head.q[(h0 + j) * hd..(h0 + j + 1) * hd], k_rot))
+            .collect();
+        let mut v32 = vec![0f32; v_head_dim];
+        for t in keys.clone() {
+            let (k_t, v_t) = rows
+                .rows_q8(t, kv_h)
+                .expect("a q8_0 store answers every row as q8_0");
+            v_t.dequantize_into(&mut v32);
+            for (j, (state, q8)) in states.iter_mut().zip(&queries).enumerate() {
+                let h = h0 + j;
+                let mask = head
+                    .alibi
+                    .map_or(0.0, |s| alibi_mask(s[h], t as f32 - head.q_pos))
+                    + head.bias(h, t);
+                state.fold(ops, dot_q8(k_t, q8), scale, softcap, VRow::F32(&v32), mask);
+            }
+        }
+        for (j, (state, out_h)) in states
+            .into_iter()
+            .zip(out_run.chunks_mut(v_head_dim))
+            .enumerate()
+        {
+            state.finish(ops, out_h, head.sinks.map(|s| s[h0 + j]));
+            crate::kv_q8::fwht_rows(out_h, v_rot);
         }
     };
     match spread {
