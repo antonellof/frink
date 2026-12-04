@@ -994,9 +994,27 @@ impl ModelConfig {
             || (0..self.n_layers).any(|il| self.layer_shape(il).attention.is_recurrent())
     }
 
+    /// How many caches a sequence holds: one per layer, plus the router
+    /// layer's of an adapter switch (`crate::adapter_switch`,
+    /// `granite-switch.cpp:61-71`: `n_layer_all = n_real + 1`, held by the
+    /// same KV cache). Every cache constructor and every count of a
+    /// sequence's caches reads this, never `n_layers`.
+    pub fn kv_layer_count(&self) -> usize {
+        self.n_layers + usize::from(self.adapter_switch.is_some())
+    }
+
+    /// Whether cache `il` is the adapter switch's router layer.
+    pub fn is_router_cache(&self, il: usize) -> bool {
+        self.adapter_switch.is_some() && il == self.n_layers
+    }
+
     /// Layer `il`'s cache geometry (`AttnShape::cache_geometry` at this
-    /// model's widths).
+    /// model's widths). The router layer is one head at the K width
+    /// (`granite-switch.cpp:69-70`; K and V widths are equal there).
     pub fn layer_cache_geometry(&self, il: usize) -> (usize, usize, usize) {
+        if self.is_router_cache(il) {
+            return (1, self.head_dim, self.head_dim);
+        }
         self.layer_shape(il).attention.cache_geometry(
             self.head_dim,
             self.v_head_dim(),
@@ -1026,6 +1044,9 @@ impl ModelConfig {
     /// Every cache constructor below asks this, and nothing else decides
     /// it.
     pub fn layer_kv_types(&self, il: usize) -> frink_core::kv_store::KvTypes {
+        if self.is_router_cache(il) {
+            return self.kv_types;
+        }
         match self.layer_shape(il).attention {
             AttnShape::ShortConv => {
                 frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32)
@@ -1046,7 +1067,7 @@ impl ModelConfig {
     pub fn kv_dtype_refusal(&self) -> Option<String> {
         use frink_core::kv_store::KvDtype;
         let block = frink_quant::Q8_0_BLOCK_ELEMS;
-        (0..self.n_layers).find_map(|il| {
+        (0..self.kv_layer_count()).find_map(|il| {
             let types = self.layer_kv_types(il);
             let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
             let (half, key, width, flag) = if n_kv_heads == 0 {
@@ -1072,7 +1093,7 @@ impl ModelConfig {
     /// twenty copies of one geometry decision, and every one of them was
     /// wrong for a model whose layers differ.
     pub fn new_kv_caches(&self) -> Vec<KvCache> {
-        (0..self.n_layers)
+        (0..self.kv_layer_count())
             .map(|il| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::new_split(n_kv_heads, head_dim, v_head_dim)
@@ -1083,7 +1104,7 @@ impl ModelConfig {
 
     /// The same, pre-allocated for `max_seq_len` positions.
     pub fn new_kv_caches_with_capacity(&self, max_seq_len: usize) -> Vec<KvCache> {
-        (0..self.n_layers)
+        (0..self.kv_layer_count())
             .map(|il| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::with_capacity_split(n_kv_heads, head_dim, v_head_dim, max_seq_len)
@@ -1099,7 +1120,7 @@ impl ModelConfig {
         pool: &std::sync::Arc<std::sync::Mutex<frink_core::cache::KvBlockPool>>,
         max_seq_len: usize,
     ) -> Result<Vec<KvCache>, frink_core::cache::KvPoolExhausted> {
-        (0..self.n_layers)
+        (0..self.kv_layer_count())
             .map(|il| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::with_pool_split(
@@ -1117,7 +1138,7 @@ impl ModelConfig {
     /// One paged store per layer, each sized for that layer.
     pub fn new_paged_kv(&self, block_size: usize, blocks_per_layer: usize) -> SharedPagedKv {
         SharedPagedKv::from_stores(
-            (0..self.n_layers)
+            (0..self.kv_layer_count())
                 .map(|il| {
                     let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                     PagedKvStore::new_split(
@@ -1140,7 +1161,9 @@ impl ModelConfig {
     pub fn kv_heads_all_layers(&self) -> usize {
         (0..self.n_layers)
             .map(|il| self.layer_shape(il).attention.n_kv_heads())
-            .sum()
+            .sum::<usize>()
+            // The adapter switch's router layer: one head at the K width.
+            + usize::from(self.adapter_switch.is_some())
     }
 }
 

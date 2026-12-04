@@ -147,13 +147,6 @@ pub fn unaudited_refusal_detail(arch: &str) -> String {
 /// between them enforce.
 pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     (
-        "graniteswitch",
-        TriageClass::NewCode,
-        "a per-token ADAPTER selection: `src/models/granite-switch.cpp` threads \
-         `adapter_ids` through the layer so each token's FFN reads a different adapter \
-         of an expert, an indexing dimension frink's MoE does not have",
-    ),
-    (
         "ergo",
         TriageClass::NewCode,
         "a SCALED residual (`src/models/ergo.cpp:133,180`, learned per-channel \

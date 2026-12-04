@@ -67,7 +67,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 10,
+        n, 9,
         "the unaudited count moved. It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
@@ -205,7 +205,9 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          its per-channel residual and the norms around its latent experts \
          (`frink_models::models::muse_spark`, tests/muse_spark_graphs.rs), and 11 to 10 the \
          same day when `k2-horizon` closed on its grouped RMS norm, base-2 softplus gate and \
-         value experts (`frink_models::models::k2_horizon`, tests/k2_horizon_graphs.rs)"
+         value experts (`frink_models::models::k2_horizon`, tests/k2_horizon_graphs.rs), and \
+         10 to 9 the same day when `graniteswitch` closed on its per-token adapter selection \
+         (`frink_models::models::granite_switch`, tests/granite_switch_graphs.rs)"
     );
 }
 
@@ -471,8 +473,9 @@ fn the_remaining_work_is_counted() {
     // Plus the six the 2026-12-02 move to `ee467158` brought in, less
     // `flint`, `beam` and `maion-coder`, which closed on 2026-12-04, and
     // less `muse-spark` and `k2-horizon` from the 2026-10-28 move, which
-    // closed the same day.
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 10);
+    // closed the same day, and less `graniteswitch` from the 2026-09-19
+    // move, which closed the same day too.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 9);
 }
 
 /// `minicpm3` is refused as an MLA model, not as an unaudited one.
@@ -1244,11 +1247,14 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 1, 8, 1),
+        (0, 1, 7, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 1, 8, 1) since 2026-12-04, \
-         when `k2-horizon` closed on its grouped RMS norm, base-2 softplus gate and value \
-         experts (`frink_models::models::k2_horizon`, tests/k2_horizon_graphs.rs). It was \
+         update this and docs/MODELS.md together. It is (0, 1, 7, 1) since 2026-12-04, \
+         when `graniteswitch` closed on its per-token adapter selection \
+         (`frink_models::models::granite_switch`, tests/granite_switch_graphs.rs). It was \
+         (0, 1, 8, 1) for part of that day, after `k2-horizon` closed on its grouped RMS \
+         norm, base-2 softplus gate and value experts \
+         (`frink_models::models::k2_horizon`, tests/k2_horizon_graphs.rs). It was \
          (0, 1, 9, 1) for part of that day, after `muse-spark` closed on its per-channel residual and the norms around its \
          latent experts (`frink_models::models::muse_spark`, tests/muse_spark_graphs.rs). \
          It was (0, 1, 10, 1) for part of that day, after `maion-coder` closed on its latent MoE (`frink_models::models::maion_coder`, \
@@ -1283,11 +1289,12 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          of `minimax-m2` is that a row whose verdict names its own closing evidence and \
          does not go and get it is a refusal that could have been a row. The NEW CODE \
          column went 1 to 7 the same day (`granite_swa`, `graniteswitch`, `muse-glimmer`, \
-         `hrm_text`, `minimax-01`, `qwen4exp`, plus `grovemoe`). It is back to 3 (`graniteswitch`, `qwen4exp`, \
-         `grovemoe`): `granite_swa` and `muse-glimmer` closed on norm facts nothing else \
-         upstream has, `hrm_text` on its two-stack schedule, and `minimax-01` on \
-         `frink_models::lightning` plus `frink_models::normed_residual`, where the BLOCK \
-         was the cheap half because the seam that selects it already existed. \
+         `hrm_text`, `minimax-01`, `qwen4exp`, plus `grovemoe`). It went back to 3 \
+         (`graniteswitch`, `qwen4exp`, `grovemoe`): `granite_swa` and `muse-glimmer` closed \
+         on norm facts nothing else upstream has, `hrm_text` on its two-stack schedule, and \
+         `minimax-01` on `frink_models::lightning` plus `frink_models::normed_residual`, \
+         where the BLOCK was the cheap half because the seam that selects it already \
+         existed; and `graniteswitch` closed on 2026-12-04 on `frink_models::adapter_switch`. \
          That column went 26 to 24 when `olmo2` and `exaone4` closed together -- \
          one topology, one implementation -- 24 to 21 when `granite`, `granitemoe` \
          and the `granite-moe` alias closed on ONE implementation of their four scalar \
@@ -1370,7 +1377,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 10);
+    assert_eq!(fixture + arm + new_code + unknown, 9);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

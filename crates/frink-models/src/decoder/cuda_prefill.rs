@@ -65,6 +65,9 @@ impl Decoder {
             || self.position_embd.is_some()
             || self.config.skip_stream
             || self.hrm_z_l_init.is_some()
+            // The device gather would read the activation token's row,
+            // not its substitute's (`crate::adapter_switch`).
+            || self.config.adapter_switch.is_some()
         {
             return None;
         }

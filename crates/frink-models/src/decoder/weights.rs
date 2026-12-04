@@ -501,6 +501,12 @@ pub struct LayerWeights {
     /// and handed to every residual add through
     /// `ModelConfig::residual_add`.
     pub residual_gates: Option<crate::residual_form::ResidualGates>,
+    /// The per-token LoRA banks of all seven projections
+    /// (`crate::adapter_switch`, `granite-switch.cpp:113-130`): `Some` on
+    /// every layer of a model whose `ModelConfig::adapter_switch` is set.
+    /// The host bodies add each row's slot's delta; no fused stack serves
+    /// such a model.
+    pub switch: Option<crate::adapter_switch::SwitchedLora>,
 }
 
 /// The per-layer weights the gpt-oss graph carries and the generic GQA

@@ -26,8 +26,24 @@ impl Decoder {
     /// `pos` is the token's position, which a learned position table
     /// (`crate::position_embd`) indexes: `gpt2.cpp:74-77` add row `pos`
     /// after `build_inp_embd`'s scale and before anything else.
+    ///
+    /// An adapter switch's activation token is embedded as its
+    /// substitute, straight from `tok_embd` (`granite-switch.cpp:250-253`
+    /// gathers the rows itself rather than through `build_inp_embd`, so a
+    /// runtime LoRA on `token_embd` is not applied there either).
     pub(super) fn embed_token(&self, token_id: usize, pos: usize) -> Vec<f32> {
-        let mut row = self.embedding.dequant_row(token_id);
+        let mut row = match &self.config.adapter_switch {
+            None => self.embedding.dequant_row(token_id),
+            Some(switch) => {
+                let row_id = switch.substitute(token_id);
+                match &self.embedding {
+                    frink_core::weight_matrix::WeightMatrix::Adapted { base, .. } => {
+                        base.dequant_row(row_id)
+                    }
+                    plain => plain.dequant_row(row_id),
+                }
+            }
+        };
         if let Some(scale) = self.config.embedding_scale {
             for v in row.iter_mut() {
                 *v *= scale;

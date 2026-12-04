@@ -293,6 +293,7 @@ impl Decoder {
         plan: Option<&frink_moe::PlacementPlan>,
         inputs: BranchInputs,
         skip: Option<SkipStream<'_>>,
+        slots: crate::adapter_switch::AdapterSlots<'_>,
     ) {
         if self.config.layer_shape(layer_idx).ffn_dim == 0 {
             return;
@@ -312,9 +313,13 @@ impl Decoder {
             // is one row and `minimax-01.cpp:434-440` is sequential).
             FfnInput::LayerInput(x) => x,
         };
-        let mut ffn_out = match oai {
-            Some(oai) => Self::gpt_oss_ffn(layer, oai, &normed2, &self.config, hidden_dim),
-            None => Self::run_ffn_block(
+        // A layer with switched LoRA banks runs its FFN with each row's
+        // deltas (`crate::adapter_switch`); there is no other form of it.
+        let switched = self.switched_ffn_rows(layer_idx, layer, &normed2, slots, 1);
+        let mut ffn_out = match (switched, oai) {
+            (Some(out), _) => out,
+            (None, Some(oai)) => Self::gpt_oss_ffn(layer, oai, &normed2, &self.config, hidden_dim),
+            (None, None) => Self::run_ffn_block(
                 layer_idx,
                 layer,
                 &normed2,
@@ -452,6 +457,7 @@ impl Decoder {
         kernels: BatchedFfnKernels,
         skip: Option<SkipStream<'_>>,
         dump: Option<&crate::tensor_dump::TensorDump>,
+        slots: crate::adapter_switch::AdapterSlots<'_>,
     ) {
         if self.config.layer_shape(layer_idx).ffn_dim == 0 {
             return;
@@ -525,7 +531,11 @@ impl Decoder {
             }
         };
 
+        // A switched layer's rows, each with its own slot's deltas, on
+        // either kernel choice (`crate::adapter_switch`).
+        let switched = self.switched_ffn_rows(layer_idx, layer, &normed2_batch, slots, batch_size);
         let batched: Option<Vec<f32>> = match kernels {
+            _ if switched.is_some() => switched,
             BatchedFfnKernels::PerRow => None,
             BatchedFfnKernels::Prefill => {
                 #[cfg(feature = "metal")]

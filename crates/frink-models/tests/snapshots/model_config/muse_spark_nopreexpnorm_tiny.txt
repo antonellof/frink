@@ -46,6 +46,7 @@ config: ModelConfig {
         attn_out_heads: true,
     },
     value_experts: None,
+    adapter_switch: None,
     rope_freqs: Some(
         RopeFreqs {
             full: [

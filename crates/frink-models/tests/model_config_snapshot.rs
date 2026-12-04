@@ -265,7 +265,12 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
             v.used,
             wm(&v.router),
             opt_vec(&v.router_bias),
-            v.experts.iter().map(wm).collect::<Vec<_>>().join(", ")
+            v.experts
+                .slices
+                .iter()
+                .map(wm)
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         None => "None".into(),
     };
@@ -420,6 +425,7 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
             moe,
             out_scale,
             residual_gates,
+            switch,
         } = layer;
         attn_digest(&format!("dec.layer[{l}].attn"), attn, out);
         moe_digest(&format!("dec.layer[{l}].moe"), moe, out);
@@ -435,6 +441,25 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
                 vec_digest(&g.ffn_alpha),
                 vec_digest(&g.ffn_beta)
             );
+        }
+        if let Some(sw) = switch {
+            let bank = |b: &frink_models::adapter_switch::LoraBank| {
+                let side = |s: &frink_models::slot_bank::SlotBank| {
+                    s.slices.iter().map(wm).collect::<Vec<_>>().join(", ")
+                };
+                format!("a [{}] b [{}]", side(&b.a), side(&b.b))
+            };
+            for (name, b) in [
+                ("q", &sw.q),
+                ("k", &sw.k),
+                ("v", &sw.v),
+                ("o", &sw.o),
+                ("gate", &sw.gate),
+                ("up", &sw.up),
+                ("down", &sw.down),
+            ] {
+                let _ = writeln!(out, "dec.layer[{l}].switch.{name}: {}", bank(b));
+            }
         }
     }
 }

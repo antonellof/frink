@@ -488,9 +488,14 @@ impl KvShape {
         // the two disagreed about every hybrid: this module multiplied
         // by `n_layers` while the constructor built empty caches for
         // the recurrent ones.
+        // The adapter switch's router layer keeps one head's row per
+        // position (`ModelConfig::kv_layer_count`); priced as a whole
+        // layer, an over-charge of `n_kv_heads - 1` heads, the direction
+        // that never approves a context that does not fit.
         let kv_layers = (0..config.n_layers)
             .filter(|&l| config.layer_shape(l).attention.n_kv_heads() > 0)
-            .count();
+            .count()
+            + usize::from(config.adapter_switch.is_some());
         debug_assert!(
             kv_layers == config.n_layers
                 || (0..config.n_layers).all(|l| config.layer_sliding_window(l).is_none()),

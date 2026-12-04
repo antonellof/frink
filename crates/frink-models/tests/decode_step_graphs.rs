@@ -137,6 +137,10 @@ const GOLDENS: &[(&str, f32)] = &[
     // `ee467158`: the grouped RMS norm, the base-2 softplus gate and the
     // value experts (`crate::models::k2_horizon`).
     ("k2_horizon", GRAPH_TOL),
+    // `ee467158`: the per-token adapter switch, its router layer's own
+    // cache past the last block and the seven switched LoRA deltas
+    // (`crate::models::granite_switch`).
+    ("granite_switch", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode
@@ -233,7 +237,9 @@ fn row_only(d: &Decoder, prompt: &[usize]) -> Vec<Vec<f32>> {
 fn paged(d: &Decoder, prompt: &[usize]) -> Vec<Vec<f32>> {
     let blocks = (prompt.len() + STEPS).div_ceil(BLOCK) + 2;
     let store = d.config.new_paged_kv(BLOCK, blocks);
-    let mut kv: Vec<PagedKvCache> = (0..d.layers.len()).map(|_| PagedKvCache::new()).collect();
+    let mut kv: Vec<PagedKvCache> = (0..d.config.kv_layer_count())
+        .map(|_| PagedKvCache::new())
+        .collect();
     let mut logits = d
         .forward_batch_last_paged(prompt, 0, &mut kv, &store)
         .expect("store sized for the whole run");
