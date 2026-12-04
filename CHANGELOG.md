@@ -15,8 +15,31 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`frink run` takes llama.cpp's `--dynatemp-range`, `--dynatemp-exp`,
+  `-l` / `--logit-bias`, `--mirostat`, `--mirostat-lr` and
+  `--mirostat-ent`** (#404). Dynamic temperature is llama.cpp's
+  `temp_ext` step, held to libllama at the pin on a table that covers
+  both exponents, a range wider than the temperature, the greedy
+  collapse and a single candidate (`tools/oracle/temp_ext.c`); it is
+  refused with `--temp 0`, where upstream samples and frink decodes
+  greedily. The logit bias is parsed with upstream's stream grammar and
+  added before the penalties, where upstream's chain puts it; `nan`,
+  `+inf` and hexadecimal biases are refused, and so is the bias with
+  `--model-draft`. `--mirostat 0` and its two parameters are accepted,
+  inert as upstream; `--mirostat 1|2` is refused by name. llama-cli
+  flags frink does not accept: 144 to 138.
+
+### Changed
+
+- Continuous-batch preemption (`FRINK_CB_PREEMPT_AFTER_TICKS`) stays opt-in after a measurement on an Apple M5 Max: it gave no throughput gain, thrashed at the per-row cap and stalled ticks on re-prefill. The figures are in `docs/plans/serving-parity-audit.md` (#761).
+
 ### Fixed
 
+- **llama.cpp's negative values parse on `frink run`.** `--seed -1`,
+  `--top-nsigma -1` and `--dry-penalty-last-n -1`, upstream's own
+  documented values, were refused as an unknown flag `-1`.
 - **`frink parity --decode-steps` judges each step the way it judges
   the first token** (#776). The decode half compared against the first
   `--dumper` alone, with the absolute 1e-2 KL line that the first-token

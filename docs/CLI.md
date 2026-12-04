@@ -106,7 +106,9 @@ Same via explicit subcommand: `frink run -m …`.
 These have llama.cpp's meaning (differences above): `-m` / `--model`,
 `-hf` / `-hfr` / `--hf-repo`, `-hff` / `--hf-file`, `-p` / `--prompt`,
 `-f` / `--file`, `-n` / `--n-predict` / `--predict`, `-c` / `--ctx-size`,
-`-t` / `--threads`, `--temp` / `--temperature`, `--top-k`, `--top-p`,
+`-t` / `--threads`, `--temp` / `--temperature`, `--dynatemp-range`,
+`--dynatemp-exp`, `--mirostat` (only `0`, see below), `--mirostat-lr`,
+`--mirostat-ent`, `-l` / `--logit-bias`, `--top-k`, `--top-p`,
 `--min-p`, `--repeat-penalty`, `--repeat-last-n`, `--presence-penalty`,
 `--frequency-penalty`, `--typical` / `--typical-p`, `--top-nsigma` /
 `--top-n-sigma`, `--xtc-probability`, `--xtc-threshold`,
@@ -180,6 +182,36 @@ and drops it. `penalties` must come first and `temperature` must be
 present. A sampler frink does not implement is refused by name, never
 skipped: `mirostat` (upstream runs it in place of the chain) and
 `infill` (needs the model's FIM tokens).
+
+**Dynamic temperature.** `--dynatemp-range N` turns the temperature step
+into llama.cpp's `temp_ext`: each token's temperature is
+`lo + (hi - lo) * (H / ln n)^exp` with `lo = max(0, temp - N)` and
+`hi = temp + N`, where `H` is the entropy of the candidates that reached
+the step and `n` how many there are; `--dynatemp-exp` is `exp`
+(default 1). The
+step is checked against libllama at the pin
+(`tools/oracle/temp_ext.c`). A range of 0 or below is off. With
+`--temp 0` or below it is refused: llama.cpp samples there and frink
+decodes greedily.
+
+**Mirostat.** `--mirostat 0` (the default) is accepted, and so are
+`--mirostat-lr` and `--mirostat-ent`, which upstream reads only under
+Mirostat and which therefore change nothing at `0` there either.
+`--mirostat 1` and `2` are refused by name: upstream replaces the whole
+chain with a stateful sampler frink does not have.
+
+**Logit bias.** `-l` / `--logit-bias TOKEN_ID(+/-)BIAS` (repeatable,
+`15043+1`, `15043-1`, `15043-inf`) is parsed as llama.cpp's stream
+parser reads it, so `15043 + 1.5` and trailing text after the number
+parse too, and is added to the logits before the penalties, where
+upstream's chain puts it. Biases on one id add; an id outside the
+vocabulary moves nothing, as upstream. A `nan` or `+inf` bias and a
+hexadecimal number are refused, where upstream accepts them; it is also
+refused with `--model-draft`.
+
+llama.cpp's negative values parse: `--seed -1`, `--top-nsigma -1`,
+`--dry-penalty-last-n -1`, `--dynatemp-range -1`. They were refused as
+an unknown flag `-1` before.
 
 **Speculative decoding.** `-md` / `-d` / `--model-draft FILE` loads a
 smaller GGUF of the same family and tokenizer that proposes tokens; the
