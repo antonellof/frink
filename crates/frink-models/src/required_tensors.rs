@@ -157,8 +157,7 @@ pub fn load_embedding<F: TensorSource>(
 /// the fact is right the day one is served.
 pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // `apertus`, `codeshell`, `nemotron` and `orion` state theirs in
-    // `crate::models` (#403 step 9f).
-    ("flint", OutputHead::Required("flint.cpp:28")),
+    // `crate::models` (#403 step 9f), and `flint` its own.
     ("internlm2", OutputHead::Required("internlm2.cpp:20")),
     ("maion-coder", OutputHead::Required("maion-coder.cpp:35")),
     ("minimax-m2", OutputHead::Required("minimax-m2.cpp:21")),

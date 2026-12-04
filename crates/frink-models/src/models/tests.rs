@@ -123,12 +123,13 @@ fn the_registry_pattern_readers_are_pinned() {
             "step35",
             "mimo2",
             "lfm3",
+            "flint",
         ]
         .contains(&name)
         {
             // `get_arr` with no scalar attempt: kolibri1.cpp:17,
             // maple.cpp:10, spark2-5.cpp:8, granite-swa.cpp:17,
-            // step35.cpp:26, mimo2.cpp:12, lfm3.cpp:13.
+            // step35.cpp:26, mimo2.cpp:12, lfm3.cpp:13, flint.cpp:13.
             PatternKeyRead::PerLayerBool
         } else {
             PatternKeyRead::Unread

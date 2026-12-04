@@ -121,6 +121,9 @@ const GOLDENS: &[(&str, f32)] = &[
     // the router that ranks `logits + exp_probs_b` before the sigmoid
     // (`kolibri1.cpp:138`), so every step routes on the rule.
     ("kolibri1", GRAPH_TOL),
+    // `ee467158`: the window array with a file-given RoPE mask, sinks,
+    // a leading dense layer and a shared expert (`crate::models::flint`).
+    ("flint", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode
