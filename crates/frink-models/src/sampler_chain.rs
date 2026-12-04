@@ -395,6 +395,55 @@ impl Candidates {
         }
     }
 
+    /// `llama_sampler_temp_ext_apply` (`src/llama-sampler.cpp:2140`):
+    /// the temperature step with llama.cpp's `--dynatemp-range` and
+    /// `--dynatemp-exp`.
+    ///
+    /// With `delta <= 0` it is [`Self::temperature`]. Otherwise the
+    /// temperature is chosen per token from the candidates that reached
+    /// this step: `min + (max - min) * (H / ln n)^exponent`, where `H`
+    /// is the entropy of their softmax, `n` how many there are, `min`
+    /// is `max(0, temp - delta)` and `max` is `temp + delta`. A single
+    /// candidate is left untouched, as upstream returns before scaling.
+    ///
+    /// A chosen temperature of zero (reachable when `delta >= temp` and
+    /// the distribution is a point mass) is upstream's greedy collapse,
+    /// `llama_sampler_temp_impl` with `temp <= 0`: every candidate but
+    /// the maximum goes to `-inf`. [`Self::temperature`] skips that case
+    /// because frink takes the greedy path before the chain for a
+    /// non-positive `--temp`; here it can only arise inside the step.
+    pub(crate) fn temperature_ext(&mut self, temp: f32, delta: f32, exponent: f32) {
+        if delta <= 0.0 {
+            self.temperature(temp);
+            return;
+        }
+        let min_temp = (temp - delta).max(0.0);
+        let max_temp = temp + delta;
+        if self.len() <= 1 {
+            return;
+        }
+        let max_entropy = -(1.0f32 / self.len() as f32).ln();
+        self.softmax();
+        let entropy: f32 = self
+            .probs
+            .iter()
+            .filter(|&&p| p > 0.0)
+            .map(|&p| -(p * p.ln()))
+            .sum();
+        let normalized = entropy / max_entropy;
+        let dyn_temp = min_temp + (max_temp - min_temp) * normalized.powf(exponent);
+        if dyn_temp <= 0.0 {
+            // Sorted, so the maximum is the first candidate.
+            for l in self.logits.iter_mut().skip(1) {
+                *l = f32::NEG_INFINITY;
+            }
+            return;
+        }
+        for l in self.logits.iter_mut() {
+            *l /= dyn_temp;
+        }
+    }
+
     /// The surviving candidates as a full-vocabulary distribution:
     /// softmaxed over the survivors, scattered back to token ids, zero
     /// everywhere the chain filtered out.
@@ -738,5 +787,48 @@ mod tests {
         c.dry(&std::collections::HashMap::new());
         assert_eq!(c.ids, vec![0, 1, 2]);
         assert_eq!(c.logits, vec![3.0, 2.0, 1.0]);
+    }
+
+    /// Dynamic temperature against libllama at the pin.
+    ///
+    /// Each row is `llama_sampler_init_temp_ext(temp, delta, exponent)`
+    /// applied by libllama (ee467158) to the logits on the left, and its
+    /// logits printed by token id, by `tools/oracle/temp_ext.c`. Cover:
+    /// two exponents, a range wider than
+    /// the temperature, a uniform list (normalised entropy 1, so `max`),
+    /// a point mass whose chosen temperature is 0 (the greedy collapse),
+    /// a single candidate (left untouched) and a negative range (plain
+    /// temperature).
+    #[test]
+    fn dynamic_temperature_matches_libllama() {
+        /// Logits in, `temp`, `delta`, `exponent`, libllama's logits out.
+        type Case<'a> = (&'a [f32], f32, f32, f32, &'a [f32]);
+        let a = [3.0f32, 1.0, 0.5, -1.0, 2.0];
+        let ninf = f32::NEG_INFINITY;
+        #[rustfmt::skip]
+        let cases: &[Case] = &[
+            (&a, 0.8, 0.5, 1.0, &[3.162_083_6, 1.054_027_9, 0.527_013_96, -1.054_027_9, 2.108_055_8]),
+            (&a, 0.8, 0.5, 2.0, &[4.161_663_5, 1.387_221_1, 0.693_610_55, -1.387_221_1, 2.774_442_2]),
+            (&a, 1.0, 2.0, 0.5, &[1.241_549_7, 0.413_849_92, 0.206_924_96, -0.413_849_92, 0.827_699_84]),
+            (&[1.0, 1.0, 1.0, 1.0], 0.7, 0.3, 1.0, &[1.0, 1.0, 1.0, 1.0]),
+            (&[0.0, -200.0, -200.0], 0.5, 1.0, 1.0, &[0.0, ninf, ninf]),
+            (&[2.0], 0.5, 1.0, 1.0, &[2.0]),
+            (&a, 0.8, -1.0, 1.0, &[3.75, 1.25, 0.625, -1.25, 2.5]),
+        ];
+        for &(logits, temp, delta, exponent, want) in cases {
+            let mut c = Candidates::new(logits);
+            c.temperature_ext(temp, delta, exponent);
+            let mut got = vec![f32::NAN; logits.len()];
+            for (&id, &l) in c.ids.iter().zip(c.logits.iter()) {
+                got[id] = l;
+            }
+            for (id, (&g, &w)) in got.iter().zip(want).enumerate() {
+                let close = g == w || (g - w).abs() <= 1e-6 * w.abs().max(1.0);
+                assert!(
+                    close,
+                    "temp {temp} delta {delta} exp {exponent}: token {id} is {g}, libllama {w}"
+                );
+            }
+        }
     }
 }

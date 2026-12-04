@@ -522,3 +522,144 @@ fn a_bad_reasoning_value_is_refused() {
     let mut parsed = args(&["-m", "x", "--reasoning", "maybe"]);
     assert!(parsed.resolve_template_flags().is_err());
 }
+
+/// llama.cpp's documented negative values parse, through the same
+/// argv rewrite and command the binary uses. `--seed -1`,
+/// `--top-nsigma -1` and `--dry-penalty-last-n -1` were refused as an
+/// unknown flag `-1`.
+#[test]
+fn llama_cpps_negative_values_parse() {
+    let argv = [
+        "frink",
+        "-m",
+        "x.gguf",
+        "--seed",
+        "-1",
+        "--top-nsigma",
+        "-1",
+        "--dry-penalty-last-n",
+        "-1",
+        "--dynatemp-range",
+        "-0.5",
+        "-l",
+        "-5-1",
+    ]
+    .map(String::from)
+    .to_vec();
+    let argv = crate::argv::rewrite_llama_style_argv(argv).expect("rewrite");
+    let crate::Commands::Run(a) = crate::argv::parse(argv).expect("parses").command else {
+        panic!("not run");
+    };
+    assert_eq!(a.seed, -1);
+    assert_eq!(a.top_n_sigma, -1.0);
+    assert_eq!(a.dry_penalty_last_n, -1);
+    assert_eq!(a.dynatemp_range, -0.5);
+    assert_eq!(a.logit_bias[0].token, -5);
+}
+
+/// `--dynatemp-range` and `--dynatemp-exp` reach the sampler, with
+/// llama.cpp's defaults (`common/common.h:244-245`) when not given.
+#[test]
+fn dynatemp_flags_reach_the_sampler() {
+    let s = args(&["-m", "x.gguf"])
+        .sampling(None, 4096)
+        .expect("no dry");
+    assert_eq!((s.dynatemp_range, s.dynatemp_exponent), (0.0, 1.0));
+    let s = args(&[
+        "-m",
+        "x.gguf",
+        "--dynatemp-range",
+        "0.5",
+        "--dynatemp-exp",
+        "2",
+    ])
+    .sampling(None, 4096)
+    .expect("no dry");
+    assert_eq!((s.dynatemp_range, s.dynatemp_exponent), (0.5, 2.0));
+}
+
+/// The sampler flags frink cannot honour are refused by name before
+/// anything loads, and their neutral values pass.
+#[test]
+fn mirostat_and_greedy_dynatemp_are_refused_by_name() {
+    let check = |argv: &[&str]| args(argv).check_sampler_flags();
+    for v in ["1", "2"] {
+        let err = check(&["-m", "x.gguf", "--mirostat", v])
+            .expect_err("mirostat is not implemented")
+            .to_string();
+        assert!(
+            err.contains("--mirostat") && err.contains("not implemented"),
+            "{err}"
+        );
+    }
+    let err = check(&["-m", "x.gguf", "--mirostat", "3"])
+        .expect_err("no such version")
+        .to_string();
+    assert!(err.contains("expected 0"), "{err}");
+    // Inert at --mirostat 0, as upstream reads them only under Mirostat.
+    check(&[
+        "-m",
+        "x.gguf",
+        "--mirostat",
+        "0",
+        "--mirostat-lr",
+        "0.2",
+        "--mirostat-ent",
+        "3",
+    ])
+    .expect("--mirostat 0 is the default chain");
+
+    let err = check(&["-m", "x.gguf", "--temp", "0", "--dynatemp-range", "0.5"])
+        .expect_err("greedy here, sampled upstream")
+        .to_string();
+    assert!(err.contains("--dynatemp-range"), "{err}");
+    check(&["-m", "x.gguf", "--temp", "0.7", "--dynatemp-range", "0.5"]).expect("sampled");
+    // A range of zero or below is upstream's off switch, so greedy is fine.
+    check(&["-m", "x.gguf", "--temp", "0", "--dynatemp-range", "-1"]).expect("off");
+}
+
+/// `-l` / `--logit-bias` is repeatable, takes a leading `-` id, and is
+/// added to the logits BEFORE the penalties, where upstream's chain
+/// puts it (`common/sampling.cpp:338-349`).
+///
+/// The case is built so the order decides the greedy token: token 1
+/// has logit -1, is in the history, and gets `+2`. Bias first, then a
+/// repeat penalty of 2: `(-1 + 2) / 2 = 0.5`, above token 0's 0.3.
+/// Penalty first: `-1 * 2 + 2 = 0`, below it.
+#[test]
+fn logit_bias_runs_before_the_penalties() {
+    let a = args(&[
+        "-m",
+        "x.gguf",
+        "--temp",
+        "0",
+        "--repeat-penalty",
+        "2",
+        "-l",
+        "1+2",
+        "--logit-bias",
+        "-5-1",
+    ]);
+    assert_eq!(a.logit_bias.len(), 2);
+    let sampling = a.sampling(None, 4096).expect("no dry");
+    let mut step = super::TokenStep::new(frink_models::sampling::Sampler::new(1), None)
+        .with_logit_bias(a.logit_bias.clone());
+    // With every penalty off, the bias alone must keep a device
+    // `lm_head + argmax` fold from skipping it.
+    let neutral = args(&["-m", "x.gguf", "--temp", "0", "--repeat-penalty", "1"])
+        .sampling(None, 4096)
+        .expect("no dry");
+    assert!(
+        step.needs_vocab_logits(&neutral),
+        "a device argmax never sees the bias"
+    );
+    let history = [1usize];
+    let next = step
+        .next(
+            &[0.3, -1.0],
+            &sampling,
+            frink_models::PenaltyWindow::new(&history, &[]),
+        )
+        .expect("no grammar");
+    assert_eq!(next, Some(1));
+}

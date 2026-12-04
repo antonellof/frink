@@ -161,7 +161,8 @@ const UNSUPPORTED: &[Unsupported] = &[
     off_at(
         "dynatemp_range",
         0.0,
-        "dynamic temperature sampling is not implemented",
+        "dynamic temperature is not wired into the server's request path yet (the sampler \
+         has it: `frink run --dynatemp-range`)",
     ),
     off_at("mirostat", 0.0, "mirostat sampling is not implemented"),
     off_at(
