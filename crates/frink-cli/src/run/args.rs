@@ -10,7 +10,13 @@ use clap::Args;
 use frink_models::{SamplerOrder, SamplingParams};
 
 /// llama.cpp-compatible completion flags.
+///
+/// `allow_negative_numbers` because llama.cpp's own documented values
+/// include `--seed -1`, `--top-nsigma -1`, `--dry-penalty-last-n -1`
+/// and `--dynatemp-range -1`, and clap otherwise reads `-1` as an
+/// unknown flag, so those spellings parsed and their values did not.
 #[derive(Args, Debug, Clone)]
+#[command(allow_negative_numbers = true)]
 pub struct InferArgs {
     /// Model path (GGUF). Alias of llama.cpp `-m`.
     #[arg(
@@ -103,6 +109,53 @@ pub struct InferArgs {
     /// Sampling temperature (`0` = greedy).
     #[arg(long = "temp", visible_alias = "temperature", default_value_t = 0.8)]
     pub temperature: f32,
+
+    /// Dynamic temperature range, llama.cpp's `--dynatemp-range`
+    /// (`0.0` = off). Each token's temperature is then picked in
+    /// `[max(0, temp - N), temp + N]` from the entropy of the
+    /// candidates that reach the temperature step. Refused with a
+    /// `--temp` of zero or below, where frink decodes greedily before
+    /// the chain runs and llama.cpp would sample.
+    #[arg(long = "dynatemp-range", value_name = "N", default_value_t = 0.0)]
+    pub dynatemp_range: f32,
+
+    /// Dynamic temperature exponent, llama.cpp's `--dynatemp-exp`: how
+    /// the normalised entropy maps onto the range. Read only while
+    /// `--dynatemp-range` is positive, as upstream.
+    #[arg(long = "dynatemp-exp", value_name = "N", default_value_t = 1.0)]
+    pub dynatemp_exp: f32,
+
+    /// llama.cpp's `--mirostat` (`0` = off, `1` = Mirostat, `2` =
+    /// Mirostat 2.0). Only `0` runs: Mirostat replaces the whole chain
+    /// with a stateful sampler frink does not have, so `1` and `2` are
+    /// refused by name rather than run as the ordinary chain.
+    #[arg(long = "mirostat", value_name = "N", default_value_t = 0)]
+    pub mirostat: i32,
+
+    /// Mirostat learning rate (eta), llama.cpp's `--mirostat-lr`. Read
+    /// only by Mirostat, so with `--mirostat 0` it changes nothing,
+    /// exactly as upstream.
+    #[arg(long = "mirostat-lr", value_name = "N", default_value_t = 0.1)]
+    pub mirostat_lr: f32,
+
+    /// Mirostat target entropy (tau), llama.cpp's `--mirostat-ent`.
+    /// Inert with `--mirostat 0`, as upstream.
+    #[arg(long = "mirostat-ent", value_name = "N", default_value_t = 5.0)]
+    pub mirostat_ent: f32,
+
+    /// Add a bias to one token's logit, llama.cpp's `-l` /
+    /// `--logit-bias TOKEN_ID(+/-)BIAS`, e.g. `15043+1`, `15043-1` or
+    /// `15043-inf` to ban the token. Repeatable; biases on one id add.
+    /// Applied before the penalties, as upstream's chain does.
+    #[arg(
+        short = 'l',
+        long = "logit-bias",
+        value_name = "TOKEN_ID(+/-)BIAS",
+        action = clap::ArgAction::Append,
+        allow_hyphen_values = true,
+        value_parser = super::logit_bias::parse_entry
+    )]
+    pub logit_bias: Vec<super::logit_bias::BiasEntry>,
 
     /// Top-k sampling (`0` = disabled).
     #[arg(long = "top-k", default_value_t = 40)]
@@ -619,6 +672,7 @@ impl InferArgs {
         if let Some(mode) = &self.flash_attn {
             frink_core::argv::check_flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;
         }
+        self.check_sampler_flags()?;
         self.resolve_template_flags()?;
         if let Some(token) = &self.hf_token {
             // SAFETY: single-threaded, before any worker or download.
@@ -627,6 +681,34 @@ impl InferArgs {
         self.read_system_prompt_file()?;
         crate::cli_output::set_colour(self.colour_choice()?);
         crate::cli_output::set_show_timings(self.show_timings_enabled());
+        Ok(())
+    }
+
+    /// The sampler flags whose llama.cpp meaning frink cannot honour,
+    /// refused by name before anything loads (ADR 0002).
+    pub(crate) fn check_sampler_flags(&self) -> anyhow::Result<()> {
+        match self.mirostat {
+            0 => {}
+            1 | 2 => anyhow::bail!(
+                "--mirostat {}: Mirostat is not implemented. llama.cpp replaces the whole \
+                 sampler chain with a stateful Mirostat sampler for it, and running the \
+                 ordinary chain instead would be a different sampler. Use --mirostat 0",
+                self.mirostat
+            ),
+            other => anyhow::bail!(
+                "--mirostat {other}: expected 0 (off), 1 (Mirostat) or 2 (Mirostat 2.0)"
+            ),
+        }
+        if self.dynatemp_range > 0.0 && self.temperature <= 0.0 {
+            anyhow::bail!(
+                "--dynatemp-range {} with --temp {}: llama.cpp samples here, picking a \
+                 temperature up to {} per token, and frink decodes greedily whenever --temp \
+                 is zero or below. Pass a positive --temp",
+                self.dynatemp_range,
+                self.temperature,
+                self.temperature + self.dynatemp_range
+            );
+        }
         Ok(())
     }
 
@@ -799,6 +881,8 @@ impl InferArgs {
     ) -> anyhow::Result<SamplingParams> {
         Ok(SamplingParams {
             temperature: self.temperature,
+            dynatemp_range: self.dynatemp_range,
+            dynatemp_exponent: self.dynatemp_exp,
             top_p: self.top_p,
             min_p: self.min_p,
             top_k: self.top_k,
