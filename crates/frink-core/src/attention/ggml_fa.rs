@@ -83,6 +83,7 @@ const CHUNK: usize = 64;
 /// |---|---|---|
 /// | `Chunked4` | `GGML_SIMD` with 4-lane f32 registers (NEON) | K widened 64 elements at a time; each chunk is `ggml_vec_dot_f32` (4 x 4 fused lanes, register tree, `vaddvq_f32`, fused f32 tail); the chunk sums added in f64 |
 /// | `Avx { fused }` | `__AVX__ && __F16C__` | 4 x 8 f32 lanes over 32-element steps, then 8-element steps into register 0; `(r0+r1)+(r2+r3)`, `lo+hi`, `movehl`, `movehdup`; f64 tail |
+/// | `Sse3` | `GGML_SIMD` with SSE3 and no AVX (x86 without AVX) | as `Chunked4`, each chunk [`crate::ggml_f32::vec_dot_sse3`] (8 x 4 unfused lanes, offsets 4, 2, 1, two `hadd`s, unfused f32 tail) |
 /// | `Scalar` | none | f64 sum of f32 products |
 ///
 /// `ggml_vec_mad_f16_f32` is elementwise on every form, `y + f32(x)*v`,
@@ -98,6 +99,8 @@ pub(crate) enum F16Form {
     Avx {
         fused: bool,
     },
+    #[cfg_attr(not(any(target_arch = "x86_64", test)), allow(dead_code))]
+    Sse3,
     Scalar,
 }
 
@@ -127,7 +130,7 @@ impl F16Ops {
         match self.form {
             F16Form::Chunked4 => true,
             F16Form::Avx { fused } => fused,
-            F16Form::Scalar => false,
+            F16Form::Sse3 | F16Form::Scalar => false,
         }
     }
 
@@ -150,7 +153,8 @@ impl F16Ops {
             "dot_f16_f32: K and Q rows differ in width"
         );
         match self.form {
-            F16Form::Chunked4 => dot_chunked4(k, q),
+            F16Form::Chunked4 => dot_chunked(k, q, crate::ggml_f32::vec_dot_neon),
+            F16Form::Sse3 => dot_chunked(k, q, crate::ggml_f32::vec_dot_sse3),
             F16Form::Avx { fused } => dot_avx(k, q, fused),
             F16Form::Scalar => tail_dot(0.0, k, q, 0),
         }
@@ -207,6 +211,11 @@ fn probe_host() -> F16Ops {
                 },
             };
         }
+        if !std::is_x86_feature_detected!("avx") && std::is_x86_feature_detected!("sse3") {
+            return F16Ops {
+                form: F16Form::Sse3,
+            };
+        }
     }
     #[allow(unreachable_code)]
     F16Ops {
@@ -227,18 +236,19 @@ fn tail_dot(reduced: f32, k: &[f16], q: &[f32], from: usize) -> f32 {
 
 /// `ggml_vec_dot_f16_f32`'s `GGML_SIMD` branch: K widened to f32 64
 /// elements at a time, each chunk (and the short last one) through
-/// `ggml_vec_dot_f32` ([`crate::ggml_f32::vec_dot_neon`], whose leftover
-/// loop is unfused by groups of four and fused after, as clang compiles
-/// it: a head of 8 has an all-unfused tail), the chunk results summed in
+/// `ggml_vec_dot_f32` (on NEON [`crate::ggml_f32::vec_dot_neon`], whose
+/// leftover loop is unfused by groups of four and fused after, as clang
+/// compiles it: a head of 8 has an all-unfused tail; on SSE3 without AVX
+/// [`crate::ggml_f32::vec_dot_sse3`]), the chunk results summed in
 /// `ggml_float` (f64).
-fn dot_chunked4(k: &[f16], q: &[f32]) -> f32 {
+fn dot_chunked(k: &[f16], q: &[f32], vec_dot_f32: fn(&[f32], &[f32]) -> f32) -> f32 {
     let mut sumf = 0f64;
     let mut tx = [0f32; CHUNK];
     for (kc, qc) in k.chunks(CHUNK).zip(q.chunks(CHUNK)) {
         for (t, h) in tx.iter_mut().zip(kc) {
             *t = h.to_f32();
         }
-        sumf += crate::ggml_f32::vec_dot_neon(&tx[..kc.len()], qc) as f64;
+        sumf += vec_dot_f32(&tx[..kc.len()], qc) as f64;
     }
     sumf as f32
 }

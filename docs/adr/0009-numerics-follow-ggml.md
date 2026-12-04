@@ -147,6 +147,13 @@ on `qwen3moe_tiny` and a WRONG 32-step decode (KL 6.8e-3) on
 Qwen3-1.7B Q8_0; following the pin brings both to `kqv_out-0` bit for
 bit and the Qwen3-1.7B decode to KL 0 over 32 steps (#722).
 
+On x86 without AVX, ggml built with SSE3 still defines `GGML_SIMD`,
+so that dot takes the same 64-element chunks through the SSE3
+`ggml_vec_dot_f32` (eight registers of four unfused lanes, two
+`hadd`s, an unfused f32 tail; `frink_core::ggml_f32::vec_dot_sse3`).
+frink took the f64 scalar sum there until #786, whose libggml vectors
+from an SSE4.2-only build, run as a Nehalem, caught it on an f16 K.
+
 | Where | llama.cpp | frink | Measured |
 |---|---|---|---|
 | CPU decode over 512 or more cells | split-KV flash attention: one chunk per thread, each with its own f32 accumulator, merged in f32 | the one-chunk kernel over the whole range | not measured; the chunk boundaries follow llama.cpp's thread count, which frink cannot know |

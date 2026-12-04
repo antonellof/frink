@@ -60,6 +60,47 @@ pub fn vec_dot_neon(x: &[f32], y: &[f32]) -> f32 {
     vec_dot_lanes::<4>(x, y, vaddvq_any, LOOP_VF)
 }
 
+/// `ggml_vec_dot_f32`'s `GGML_SIMD` body on an SSE3 build without AVX
+/// (`simd-mappings.h`'s `__SSE3__` branch, a Nehalem): `GGML_F32_ARR`
+/// is 8 registers of 4 lanes over 32-element steps, `GGML_F32x4_FMA`
+/// is `_mm_add_ps(_mm_mul_ps(b, c), a)` (no FMA, so unfused),
+/// `GGML_F32x4_REDUCE` folds the registers at offsets 4, 2 and 1 and
+/// closes with two `_mm_hadd_ps`, and the leftovers are `sumf +=
+/// x[i]*y[i]` in f32, which GCC cannot contract without FMA. The
+/// one-chunk flash attention's f16 dot widens K and calls it on such a
+/// host (`attention::ggml_fa`, #786).
+pub fn vec_dot_sse3(x: &[f32], y: &[f32]) -> f32 {
+    assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
+    const EPR: usize = 4;
+    const ARR: usize = 8;
+    let step = ARR * EPR;
+    let np = x.len() - x.len() % step;
+    let mut sum = [[0f32; EPR]; ARR];
+    for i in (0..np).step_by(step) {
+        for (j, reg) in sum.iter_mut().enumerate() {
+            for (l, lane) in reg.iter_mut().enumerate() {
+                let e = i + j * EPR + l;
+                *lane += x[e] * y[e];
+            }
+        }
+    }
+    for off in [4, 2, 1] {
+        for i in 0..off {
+            for l in 0..EPR {
+                sum[i][l] += sum[off + i][l];
+            }
+        }
+    }
+    // `_mm_hadd_ps(x0, x0)` is `[x0+x1, x2+x3, ..]`; the second `hadd`'s
+    // lane 0 adds those two.
+    let r = sum[0];
+    let mut sumf = (r[0] + r[1]) + (r[2] + r[3]);
+    for (a, b) in x[np..].iter().zip(&y[np..]) {
+        sumf += a * b;
+    }
+    sumf
+}
+
 fn vaddvq_any(l: &[f32]) -> f32 {
     vaddvq([l[0], l[1], l[2], l[3]])
 }
@@ -342,6 +383,28 @@ mod tests {
             .map(|i| ((i as u32 * 3 + seed) as f32 * 0.11).cos() * 0.9)
             .collect();
         (x, y)
+    }
+
+    /// The SSE3 body accumulates unfused, in the registers and in the
+    /// leftovers: `-1` then `(1 + 2^-12)^2` into one lane is `2^-11`
+    /// with the product rounded first, `2^-11 + 2^-24` fused (the NEON
+    /// form). Element 32 is register 0, lane 0 of the second step; of
+    /// 33 elements it is the one leftover.
+    #[test]
+    fn the_sse3_body_and_its_leftovers_are_unfused() {
+        let a = 1.0 + 2f32.powi(-12);
+        for n in [64, 33] {
+            let mut x = vec![0f32; n];
+            let mut y = vec![0f32; n];
+            (x[0], y[0]) = (1.0, -1.0);
+            (x[32], y[32]) = (a, a);
+            assert_eq!(vec_dot_sse3(&x, &y), 2f32.powi(-11), "n = {n}");
+            assert_eq!(
+                vec_dot_neon(&x, &y),
+                2f32.powi(-11) + 2f32.powi(-24),
+                "n = {n}"
+            );
+        }
     }
 
     /// The leftover loop: the products of every whole group of

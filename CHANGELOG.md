@@ -278,6 +278,27 @@ are the ones worth reading twice.
   `unread_tensors::unread_layer_tensors`, `rope_finetuned::unrotated` or
   `ArchFacts::of(arch)`.
 
+- **The host KV dot and flash-attention tests run on x86**
+  (#786), the `q8_0` cases and the mixed `-ctk`/`-ctv` ones (#788).
+  They held frink to libggml vectors captured on Apple silicon
+  and ran there only. The oracle now writes the vectors itself, one
+  set per ISA under `crates/frink-core/src/kv_q8/ggml_vectors/`
+  (`tools/oracle/kv_q8_vectors.sh`, run by `scripts/oracle.sh`): CI's
+  x86 oracle job from its AVX2 libggml and from a second libggml built
+  at SSE4.2 only and run under qemu as a Nehalem, Apple silicon from
+  its own build. Each host checks the set whose libggml takes its
+  forms: `build + test` the AVX2 one, `test-x86-64-no-avx2` the
+  generic one, and the oracle job runs them on its own image. An x86
+  host with AVX but not AVX2, FMA and F16C has no oracle build and
+  checks the transforms only. The softcapped case is also the C
+  library's `tanhf`, which ggml and frink both call per score: the
+  first x86 run failed it by 1 to 5 ulp on `build + test`, now on
+  ubuntu-26.04, whose glibc has a correctly rounded `tanhf`, against
+  vectors from the oracle's ubuntu-24.04 (glibc 2.39). The harness
+  now prints each capped score with its libm's `tanhf`, and a host
+  whose `tanhf` answers otherwise skips that case and says so; the
+  oracle job and the no-AVX job, on the vectors' image, check it.
+  The no-AVX set caught a real deviation, fixed under Fixed.
 - **`bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`,
   `mistral3`, `nanbeige` and `phi3` each state their architecture in
   one file** (`crate::models`), the last audited dense graphs outside
@@ -312,6 +333,16 @@ are the ones worth reading twice.
 - Continuous-batch preemption (`FRINK_CB_PREEMPT_AFTER_TICKS`) stays opt-in after a measurement on an Apple M5 Max: it gave no throughput gain, thrashed at the per-row cap and stalled ticks on re-prefill. The figures are in `docs/plans/serving-parity-audit.md` (#761).
 
 ### Fixed
+
+- **The one-chunk flash attention's f16 K dot on x86 without AVX**
+  (#786). ggml built with SSE3 and no AVX still defines `GGML_SIMD`, so
+  `ggml_vec_dot_f16_f32` widens K in 64-element chunks and dots each
+  with the SSE3 `ggml_vec_dot_f32`: eight registers of four unfused
+  lanes, folded at offsets 4, 2 and 1, two `hadd`s, an unfused f32
+  tail. frink summed f32 products in f64 there, which left 234 of 384
+  outputs of the K f16 / V q8_0 case off libggml on such a host (an
+  f16 K cache takes this dot whatever the V type)
+  (`frink_core::ggml_f32::vec_dot_sse3`).
 
 - **The NEON `Q8_0` x `Q8` dot accumulated unfused.** ggml's
   `ggml_vec_dot_q8_0_q8_0` scale-accumulates with `vmlaq_n_f32`, which

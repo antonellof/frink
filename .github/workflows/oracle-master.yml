@@ -28,6 +28,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r tools/oracle/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user
       - name: Resolve master
         id: key
         run: |
@@ -38,5 +39,6 @@ jobs:
           path: |
             target/oracle/${{ steps.key.outputs.sha }}/src
             target/oracle/${{ steps.key.outputs.sha }}/build
-          key: libllama-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.cc }}-${{ steps.key.outputs.sha }}-${{ hashFiles('tools/oracle/llama_build.sh') }}
+            target/oracle/${{ steps.key.outputs.sha }}/build-x86-generic
+          key: libllama-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.cc }}-${{ steps.key.outputs.sha }}-${{ hashFiles('tools/oracle/llama_build.sh', 'tools/oracle/kv_q8_vectors.sh') }}
       - run: bash scripts/oracle.sh --llama-ref ${{ steps.key.outputs.sha }} --report-only
