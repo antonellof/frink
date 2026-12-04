@@ -73,6 +73,17 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **Each unaudited architecture's refusal is one line naming what is
+  missing and where** (#403 step 12, #PRNUM). The `TRIAGE (...)` detail
+  of the `UnauditedArchitecture` refusal used to carry the whole
+  argument for its verdict, up to twenty lines; it now names the
+  missing piece and the llama.cpp file and lines that decide it, with
+  the same class. The full arguments, and the history of the verdicts
+  that closed, are in `tests/unaudited_triage/arguments.rs`, where a
+  test pins each short verdict to the source its argument reads. The
+  evidence notes of every audited architecture moved from
+  `capability.rs` into its `crate::models` file.
+
 - **The architecture catalog moved to `crate::arch`** (#403 step 11,
   #797): `ArchProfile`, `ArchPath`, `ArchScope`, `DecoderFamily`,
   `MemoryKind`, `QkNormStyle`, `architecture_catalog`, `resolve_profile`,
