@@ -238,7 +238,7 @@ impl Decoder {
                             // `plamo2.cpp:92-93`: `{head_dim, n_head}`, one
                             // row per head, RMS per head. The same length as
                             // a whole-vector weight, so the architecture
-                            // decides (`capability::PER_HEAD_DISTINCT_QK_NORM`).
+                            // decides (`capability::uses_per_head_distinct_qk_norm`).
                             if w.len() != n_heads * config.head_dim {
                                 return Err(LoadError::UnsupportedFeature(
                                     config.name.to_string(),

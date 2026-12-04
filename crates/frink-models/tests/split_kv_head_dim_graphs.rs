@@ -53,7 +53,7 @@
 //! architecture here while llama.cpp reads the key in twenty
 //! per-architecture loaders and nowhere else: the fixture declares
 //! `2.5`, `mimo2.cpp` never reads it, and libllama's golden is
-//! unscaled. `EXPERT_WEIGHTS_SCALE_READERS` / `EXPERT_WEIGHTS_NORM_READERS`
+//! unscaled. `MoeFacts::reads_expert_weights_scale` / `MoeFacts::reads_expert_weights_norm`
 //! in the loader are the readers, measured.
 //!
 //! Regenerating (both halves must be redone together if a fixture
@@ -236,7 +236,7 @@ fn the_loader_resolves_the_row_the_way_llama_cpp_does() {
     assert!(c.moe.norm_topk_prob, "`norm_w = true` literal at :227");
     // The file declares `expert_weights_scale = 2.5` and `mimo2.cpp`
     // reads the key nowhere, so libllama ran the fixture UNSCALED (the
-    // golden) and so must frink: `EXPERT_WEIGHTS_SCALE_READERS`. This
+    // golden) and so must frink: `MoeFacts::reads_expert_weights_scale`. This
     // was the bisection's finding -- every other knob in the fixture
     // was right and this one key moved the logits by 1e-1.
     assert_eq!(c.moe.expert_weights_scale, 1.0);

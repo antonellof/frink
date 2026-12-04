@@ -118,6 +118,27 @@ are the ones worth reading twice.
   bit for bit. llama-cli flags frink does not accept: 138 to 137;
   llama-server's 222 to 221, and its variables 121 to 120.
 
+- **`lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`,
+  `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe` and `qwen3next` each
+  state their architecture in one file** (`crate::models`), the last
+  audited names outside the registry (#403 step 9j, #792). No tokens
+  change: every libllama golden for the ten passes unchanged, and each
+  architecture's `ArchFacts`, rules included, is the one the legacy
+  tables answered. Eleven tables emptied and are gone from
+  `frink-models`: `shortconv::SHORTCONV_ARCHITECTURES`,
+  `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`,
+  `norm_sites::OUTPUT_NORM_UNDER_EMBEDDING_NAME`,
+  `norm_sites::ONE_NORM_PER_LAYER` (with `NormSites::with_function`),
+  `qkv_fused::QKV_TENSOR_CREATORS`, `attn_gate::Q_INTERLEAVED_GATE_ARCHS`,
+  `proj_bias::ATTN_OUT_BIAS_CREATORS`, `proj_bias::FFN_BIAS_CREATORS`,
+  `capability::PER_HEAD_DISTINCT_QK_NORM` and the crate-private gating
+  literal, `expert_weights_*` reader and multiplier tables; ask
+  `ArchFacts::of(arch)` or the lookup function each fed
+  (`shortconv::is_shortconv_architecture`, `NormSites::for_arch`,
+  `qkv_fused::qkv_tensors`, `attn_gate::q_gate_interleaved`,
+  `proj_bias::attn_out_presence`, `proj_bias::ffn_presence`,
+  `capability::uses_per_head_distinct_qk_norm`).
+
 - **`mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid` and
   `granite-hybrid` each state their architecture in one file**
   (`crate::models`), the first half of the hybrid and recurrent graphs

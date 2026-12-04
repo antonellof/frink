@@ -44,22 +44,28 @@ fn the_architectures_llama_cpp_does_not_renormalise_are_pinned() {
 /// Same shape as the `deepseek` top-k renormalisation bug, and as
 /// `phi3`'s sliding window: the file is silent and the architecture
 /// decides.
-/// The literal table and its name list are two spellings of one
-/// fact; this is what keeps them one.
+/// The gating literals on this loader, every one stated by a
+/// `crate::models` definition: the three SIGMOID literals
+/// (`mimo2.cpp:227`, `llama4`, `nemotron-h.cpp`), so a hand-written
+/// SOFTMAX key must not turn any of them.
 #[test]
-fn the_gating_literal_names_are_the_gating_literal_table() {
-    let from_table: Vec<&str> = GATING_LITERAL_ARCHITECTURES
+fn the_gating_literals_are_the_three_sigmoid_graphs() {
+    let mut named: Vec<&str> = crate::models::REGISTRY
         .iter()
-        .map(|(n, _)| *n)
+        .filter(|d| d.facts.moe.gating_literal.is_some())
+        .flat_map(|d| d.names.iter().copied())
         .collect();
-    assert_eq!(from_table, GATING_LITERAL_NAMES);
-    // `mimo2.cpp:227` passes the SIGMOID literal, so the key is
-    // never read there; a hand-written SOFTMAX key must not turn it.
-    // (`mimo2` states it in `crate::models::mimo2`.)
-    assert!(matches!(
-        crate::models::ArchFacts::of("mimo2").moe.gating_literal,
-        Some(GatingFunction::Sigmoid)
-    ));
+    named.sort_unstable();
+    assert_eq!(named, ["llama4", "mimo2", "nemotron_h_moe"]);
+    for arch in named {
+        assert!(
+            matches!(
+                crate::models::ArchFacts::of(arch).moe.gating_literal,
+                Some(GatingFunction::Sigmoid)
+            ),
+            "{arch}"
+        );
+    }
 }
 
 #[test]
@@ -90,8 +96,8 @@ fn the_architectures_llama_cpp_defaults_to_sigmoid_gating_are_pinned() {
 /// Every name in every architecture-keyed behaviour table is a name
 /// the catalog actually resolves, on the generic-GQA path.
 ///
-/// These five tables are the repo's dominant bug shape in its purest
-/// form: five lists of strings that have to agree with a sixth
+/// These tables are the repo's dominant bug shape in its purest
+/// form: lists of strings that have to agree with another
 /// structure (`capability::architecture_catalog`) about what an
 /// architecture is called, with nothing checking it. A typo, a
 /// hyphen where the GGUF has an underscore, or a name that later
@@ -109,16 +115,9 @@ fn the_architectures_llama_cpp_defaults_to_sigmoid_gating_are_pinned() {
 fn every_architecture_keyed_behaviour_table_names_a_real_generic_row() {
     let tables: &[(&str, &[&str])] = &[
         ("SIGMOID_GATING_ARCHITECTURES", SIGMOID_GATING_ARCHITECTURES),
-        ("GATING_LITERAL_ARCHITECTURES", GATING_LITERAL_NAMES),
-        ("EXPERT_WEIGHTS_SCALE_READERS", EXPERT_WEIGHTS_SCALE_READERS),
-        ("EXPERT_WEIGHTS_NORM_READERS", EXPERT_WEIGHTS_NORM_READERS),
         (
             "NO_TOPK_RENORMALIZE_ARCHITECTURES",
             NO_TOPK_RENORMALIZE_ARCHITECTURES,
-        ),
-        (
-            "PRE_FFN_NORM_IS_POST_ATTENTION_NORM",
-            crate::norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM,
         ),
     ];
     for (table, names) in tables {
@@ -143,37 +142,6 @@ fn every_architecture_keyed_behaviour_table_names_a_real_generic_row() {
                  loader, so the entry cannot fire. Either drop it, or add it to \
                  DEDICATED_OWNS_ITS_BEHAVIOUR naming what applies the behaviour instead",
                 profile.path
-            );
-        }
-    }
-}
-
-/// The remaining legacy table that describes how a layer is BUILT,
-/// rather than how it is routed, only carries architectures that are
-/// audited (`QK_NORM_AFTER_ROPE_ARCHITECTURES` moved to `crate::models`
-/// in #403 step 9d, and `LEADING_DENSE_KEY_IS_INERT` in step 9e).
-///
-/// The distinction matters and is not pedantry. A routing default
-/// (`SIGMOID_GATING_ARCHITECTURES`, `NO_TOPK_RENORMALIZE_ARCHITECTURES`)
-/// is allowed to name an architecture that still refuses: it is
-/// written down ahead of time so a later admission inherits the
-/// right answer, and the tables say so. But the table below changes
-/// which TENSOR a layer reads and in what order, and each row was added
-/// for specific audited architectures whose fixtures prove the change
-/// is right. An unaudited name appearing here would be a guess about
-/// a graph nobody verified.
-#[test]
-fn the_layer_shape_tables_only_name_audited_architectures() {
-    for (table, names) in [(
-        "PRE_FFN_NORM_IS_POST_ATTENTION_NORM",
-        crate::norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM,
-    )] {
-        for arch in names {
-            assert!(
-                crate::capability::is_audited_generic(arch),
-                "{table} names `{arch}`, which is not in AUDITED_GENERIC_GQA. Either it \
-                 has a fixture proving the change is right -- audit it -- or the entry \
-                 is a guess about a graph"
             );
         }
     }

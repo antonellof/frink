@@ -58,6 +58,8 @@ pub mod jais2;
 pub mod jamba;
 pub mod kolibri1;
 pub mod laguna;
+pub mod lfm2;
+pub mod lfm2moe;
 pub mod lfm3;
 pub mod llama;
 pub mod llama4;
@@ -68,11 +70,15 @@ pub mod maple;
 pub mod mellum;
 pub mod mimo2;
 pub mod minicpm;
+pub mod minimax_01;
+pub mod minimax_m2;
 pub mod mistral3;
 pub mod mpt;
 pub mod muse_glimmer;
 pub mod nanbeige;
 pub mod nemotron;
+pub mod nemotron_h;
+pub mod nemotron_h_moe;
 pub mod olmo;
 pub mod olmo2;
 pub mod olmoe;
@@ -83,12 +89,16 @@ pub mod phi2;
 pub mod phi3;
 pub mod phimoe;
 pub mod plamo;
+pub mod plamo2;
 pub mod plamo3;
 pub mod qwen;
 pub mod qwen2;
 pub mod qwen2moe;
 pub mod qwen3;
+pub mod qwen35;
+pub mod qwen35moe;
 pub mod qwen3moe;
+pub mod qwen3next;
 pub mod refact;
 mod refused_keys;
 pub mod seed_oss;
@@ -219,6 +229,16 @@ pub const REGISTRY: &[ModelDef] = &[
     falcon_h1::DEF,
     granite_hybrid::DEF,
     granite_hybrid::ALIAS_DEF,
+    lfm2::DEF,
+    lfm2moe::DEF,
+    minimax_01::DEF,
+    minimax_m2::DEF,
+    nemotron_h::DEF,
+    nemotron_h_moe::DEF,
+    plamo2::DEF,
+    qwen35::DEF,
+    qwen35moe::DEF,
+    qwen3next::DEF,
 ];
 
 /// The registry entry naming `arch`.

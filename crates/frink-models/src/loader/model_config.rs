@@ -508,7 +508,7 @@ impl ModelConfig {
         // checkpoints do not carry it, which is why the fallback below
         // exists at all -- but when one does, the file's own answer wins
         // over an architecture-name guess.
-        // The key only where llama.cpp reads it (`EXPERT_WEIGHTS_NORM_READERS`);
+        // The key only where llama.cpp reads it (`MoeFacts::reads_expert_weights_norm`);
         // everywhere else the graph's literal, which the table below
         // transcribes, whatever the file says.
         let norm_key = if facts.moe.reads_expert_weights_norm {
@@ -534,7 +534,7 @@ impl ModelConfig {
         // `{arch}.expert_weights_scale` (`LLM_KV_EXPERT_WEIGHTS_SCALE`).
         // llama.cpp's `build_moe_ffn` skips the multiply for both 0.0 and
         // 1.0, so both mean "no scaling" and both land on 1.0 here.
-        // And only where llama.cpp reads it (`EXPERT_WEIGHTS_SCALE_READERS`).
+        // And only where llama.cpp reads it (`MoeFacts::reads_expert_weights_scale`).
         let expert_weights_scale = if facts.moe.reads_expert_weights_scale {
             metadata_f32_any(file, &[key("expert_weights_scale")])
                 .filter(|s| *s != 0.0)
