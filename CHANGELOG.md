@@ -15,6 +15,52 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **frink-server takes llama-server's remaining sampling flags**
+  (#404): `-s` / `--seed`, `--ignore-eos`, `-l` / `--logit-bias`,
+  `--grammar`, `--grammar-file`, `-j` / `--json-schema`, `-jf` /
+  `--json-schema-file`, `--adaptive-target` and `--adaptive-decay`. Each
+  sets what a request that leaves its field out is served with, on every
+  generation route, with upstream's rules for what replaces it: a
+  request's own `logit_bias` (`null` and `{}` included) replaces the
+  `-l` list; a request's grammar, JSON `response_format`, or tools in
+  use replace the default grammar; `seed: -1` on `/completion` still
+  draws a fresh seed. They lower to `FRINK_SAMPLING_DEFAULTS` and are
+  checked at startup. `--adaptive-*` are inert, as upstream's are unless
+  a chain names `adaptive_p`, which is now refused by name as an
+  unimplemented sampler rather than an unknown one. Not accepted
+  llama-server flags: 197 to 188.
+- **A GGUF's own sampling defaults** (`general.sampling.*`) are read on
+  every load and applied under the flags, as `common_init_sampler_from_model`
+  does: file, then flag, then request, each key masked only by its own
+  flag (`--samplers` masks the sequence, `--sampler-seq` does not, as
+  upstream). Values are read through upstream's text, six decimals. A
+  key frink cannot serve (Mirostat, a sequence naming a sampler frink
+  lacks) refuses the checkpoint at load by name; `--mirostat 0`, now
+  kept in the defaults, masks the file's Mirostat. The unused
+  `RecommendedSampling` is gone.
+
+### Changed
+
+- **What a client gets with no flags now depends on the GGUF.** A
+  checkpoint that carries `general.sampling.temp` (Qwen3's conversion
+  sets 0.6, top-k 20, top-p 0.95) is sampled at those values, with a
+  fresh seed per request, when the request names none; one with no keys
+  decodes greedily, as before. The baseline beneath both is unchanged.
+- **`ignore_eos` bans the end-of-generation tokens** with a `-inf` bias
+  on every route, as llama.cpp's request field does; before, it only
+  kept generating past them.
+- **`/v1/completions` without a `seed` draws a fresh one** (or takes
+  `-s`), as the other routes and llama-server do; it used seed 0.
+- **The chat response cache keys on the resolved temperature and the
+  fixed seed** (the request's, else `-s`). A request with no
+  `temperature` sampled under a default temperature was cached as if it
+  were greedy.
+- `frink run -l`'s parser moved to `frink_models::sampling::logit_bias_arg`,
+  shared with the server, beside C's `strtol` / `strtof` readers
+  (`frink_models::c_number`).
+
 ## [0.76.0] - 2026-12-04
 
 ### Added

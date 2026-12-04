@@ -68,11 +68,20 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 "All three generation wires" means `/v1/chat/completions`,
 `/v1/completions` and `/completion`.
 
+A field a request leaves out takes the server's default, in llama.cpp's
+order: the GGUF's own `general.sampling.*`, then the sampling flags,
+then the request ([CLI.md](CLI.md#sampling-defaults)). With no flag, a
+sampler knob neither the file nor the request sets keeps frink-server's
+baseline (greedy, every filter off), so a GGUF that carries
+`general.sampling.temp` samples at that temperature and one that
+carries no keys decodes greedily.
+
 | Field | Status |
 |---|---|
 | `model`, `messages` | Supported |
 | `max_tokens` · `max_completion_tokens` | One budget, read as aliases as llama-server does. Two that disagree are a 400 naming both. Default 32768. An explicit `0` is a 400 |
-| `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `seed`, `stop` | Supported |
+| `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `stop` | Supported |
+| `seed` | Supported on all three generation wires. Absent, the server's `-s`, else a fresh seed per request (`/v1/completions` used seed 0 before). frink's generator is not llama.cpp's, so a seed reproduces frink's draws, not upstream's. A request with a fixed seed (its own or `-s`) is cacheable |
 | `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers` | Supported, llama.cpp's spellings; absent means the sampler is off |
 | `dynatemp_range`, `dynatemp_exponent` | Supported, llama.cpp's dynamic temperature (`temp_ext`): each token's temperature is picked in `[max(0, temperature - range), temperature + range]` from the entropy of the candidates that reach the step. A range of 0 or below is off. A positive range with a `temperature` of 0 or below (absent included, which is 0 here) is a **501** naming `dynatemp_range`: llama.cpp samples there and frink decodes greedily |
 | `samplers` | Supported. The chain order, as a list of names or a `;`-separated string. Defaults to llama.cpp's default chain |
@@ -86,7 +95,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400 |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
 | `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires |
-| `logit_bias` | All three generation wires, in llama.cpp's two forms: an object `{"<key>": <bias>}` or an array of `[key, bias]` pairs. A key is a token id (an object key when `strtol` reads all of it) or text, tokenized without BOS or special tokens and biasing each of its tokens. A bias of `false` bans the token. Each entry is added in request order before sampling, so a token named twice gets both. A negative id or one past the vocabulary is skipped, as upstream. A numeric bias outside `-100..100` (llama.cpp has no limit), a `true` or string bias and a malformed pair are a **400** where upstream skips them. `{}`, `[]` and `null` accepted. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
+| `logit_bias` | All three generation wires, in llama.cpp's two forms: an object `{"<key>": <bias>}` or an array of `[key, bias]` pairs. A key is a token id (an object key when `strtol` reads all of it) or text, tokenized without BOS or special tokens and biasing each of its tokens. A bias of `false` bans the token. Each entry is added in request order before sampling, so a token named twice gets both. A negative id or one past the vocabulary is skipped, as upstream. A numeric bias outside `-100..100` (llama.cpp has no limit), a `true` or string bias and a malformed pair are a **400** where upstream skips them. `{}`, `[]` and `null` accepted. Any value, `null` and `{}` included, replaces the server's `-l` list and the bans `--ignore-eos` adds, as upstream's handler clears that list first. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
 | `allowed_token_ids`, `bad_words` | All three generation wires, in the grammar's mask. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
 | `echo` | On `/v1/completions`; **501** on the two message wires. Prompt and completion come back as one `text`; with `logprobs` the arrays cover both. After truncation it echoes the kept tokens |
 | `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` see the truncated prompt. Below 1 is a **400** |
@@ -94,7 +103,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `return_tokens_as_token_ids` | All three generation wires: each reported token is spelled `token_id:123` in `tokens`, the `top_logprobs` keys and chat's `content[].token`. `text` is unchanged |
 | `use_beam_search`, `prompt_embeds` | 501 naming the field on all three generation wires. `use_beam_search: false` is served |
 | `response_format: json_object` | Supported: the grammar for the schema `{"type": "object"}`, as llama.cpp builds it, so a closed object ends the turn. An answer cut short of a closed object (`max_tokens`, a stop string) is a 400. 501 on the Inkling format (see [Reasoning content](#reasoning-content)) |
-| `grammar` | Supported. llama.cpp's GBNF field, enforced per token |
+| `grammar` | Supported. llama.cpp's GBNF field, enforced per token. A request with no `grammar`, no JSON `response_format` and no tools in use runs under the server's `--grammar` or `-j`, if one is set |
 | `response_format: json_schema` | Supported: compiled to GBNF and enforced per token. 501 on the Inkling format |
 | Other `response_format` types | 400 naming the type, `text` included on this route |
 | `session_id` | Frink extension (server-side history). The reply is stored split as the response returned it: `content`, `reasoning_content` and `tool_calls` (choice 0 after `best_of` ranking), so the next turn renders as if the client had replayed that response |
@@ -105,7 +114,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `reasoning_format` | llama.cpp's per-request field (`server-common.cpp:1469-1471`). `none` leaves the thought in `content`, opened by whatever block the generation prompt wrote (`<think>\n` when the template opened it), streamed and whole alike; `auto`, `deepseek` and `deepseek-legacy` split it into `reasoning_content`, as with no field (at the pin `deepseek-legacy` differs only in a `/props` flag). Any other name is refused at deserialization like any malformed body, with llama.cpp's message `Unknown reasoning format: …`. `none` on the harmony and ATEM channel formats is 501 by name; on Inkling the thinking block stays in `content` with its own two markers, as llama.cpp keeps it. Also accepted at the top level of a `/v1/responses` body |
 | `reasoning_budget_message` | llama.cpp's text forced before the closer when `reasoning_budget_tokens` runs out (`server-schema.cpp:386-398`), tokenized with special tokens parsed. Empty or absent forces the closer alone; no effect without a budget. Also accepted at the top level of a `/v1/responses` body |
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
-| `ignore_eos` | Frink extension: run past the model's end-of-generation tokens to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer |
+| `ignore_eos` | llama.cpp's field, on all three generation wires: `true` biases every end-of-generation token to `-inf` and runs past them, to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer. Absent, the server's `--ignore-eos` |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
 | `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, a content continuation for an always-open family, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off |
 | `reasoning_budget_tokens` / `thinking_budget_tokens` | llama.cpp's sampler-level budget (`common/reasoning-budget.cpp`). `-1` or absent takes `--reasoning-budget` (default `-1`, unrestricted); `N` allows N tokens of thought after the opener, then forces the closer, so the answer still ends with `finish_reason: "stop"`; `0` forces the closer immediately. The closer is not counted, waits for a split UTF-8 character, and a second block gets a fresh budget. Below `-1` is a 400. Also accepted at the top level of a `/v1/responses` body. No effect on a checkpoint with no reasoning format; the harmony and ATEM channel formats and Inkling's block format are 501 by name |
@@ -1335,7 +1344,7 @@ field frink has no value for is left out rather than defaulted.
 
 | Field | Value |
 |---|---|
-| `default_generation_settings.params` | What `/completion` resolves an empty request to: the samplers in default order by llama.cpp's names, each knob at its default (the server's sampling flags included, see [CLI.md](CLI.md#sampling-defaults)), and the options frink lacks (`mirostat`, `n_probs`, `min_keep`, `n_keep`, `timings_per_token`, `post_sampling_probs`) at their off value. `n_predict` and `max_tokens` are `-1` |
+| `default_generation_settings.params` | What `/completion` resolves an empty request to: the samplers in default order by llama.cpp's names, each knob at its default (the GGUF's `general.sampling.*` and the server's sampling flags included, see [CLI.md](CLI.md#sampling-defaults)), `ignore_eos` at `--ignore-eos`, and the options frink lacks (`mirostat`, `n_probs`, `min_keep`, `n_keep`, `timings_per_token`, `post_sampling_probs`) at their off value. `n_predict` and `max_tokens` are `-1` |
 | `default_generation_settings.n_ctx` | The per-request context ceiling |
 | `total_slots` | The `-np` seats of the continuous batcher |
 | `model_alias` | The served name (`-a`, or the model's own) |
@@ -1354,8 +1363,9 @@ field frink has no value for is left out rather than defaulted.
 
 Left out:
 
-- `seed` in `params` (llama.cpp's `4294967295` would read here as a fixed
-  seed; frink draws one per request).
+- `seed` in `params` without `-s` (llama.cpp's `4294967295` would read
+  here as a fixed seed; frink draws one per request). With `-s` it is
+  that seed.
 - `mirostat_tau`, `mirostat_eta`,
   `adaptive_target`, `adaptive_decay`, `n_discard`.
 - `chat_format`, `reasoning_format`, `reasoning_in_content`,

@@ -17,7 +17,7 @@ use frink_models::{
 
 mod args;
 mod engines;
-mod logit_bias;
+use frink_models::sampling::logit_bias_arg as logit_bias;
 mod prompt;
 mod tokenizer;
 pub use args::*;

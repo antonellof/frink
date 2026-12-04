@@ -114,6 +114,12 @@ pub(crate) struct ActiveModel {
     ///
     /// `None` for the synthetic fallback and for a Kimi directory.
     pub(crate) checkpoint_path: Option<PathBuf>,
+    /// The sampler defaults this model's requests fill their gaps from:
+    /// llama-server's sampling flags over the GGUF's own
+    /// `general.sampling.*` (`crate::sampling_defaults::for_file`).
+    /// Travels with the model, as `ceiling` does, because the file half
+    /// is a property of the checkpoint.
+    pub(crate) sampling: crate::sampling_defaults::ServedDefaults,
 }
 
 /// `FRINK_MODEL_NAME`, cached because `name()` returns a `&str` and is
@@ -172,7 +178,8 @@ impl ActiveModel {
                 .as_ref()
                 .and_then(|c| c.limit())
                 .unwrap_or(usize::MAX),
-            defaults: crate::sampling_defaults::server_defaults(),
+            defaults: &self.sampling.knobs,
+            request: &self.sampling.request,
         }
     }
 

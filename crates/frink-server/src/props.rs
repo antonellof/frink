@@ -191,7 +191,7 @@ fn default_params(active: &ActiveModel) -> Value {
         // `/completion`'s own default: until the context is full.
         "max_tokens": crate::completion::N_PREDICT_UNBOUNDED,
         "n_predict": crate::completion::N_PREDICT_UNBOUNDED,
-        "ignore_eos": false,
+        "ignore_eos": model.request.ignore_eos(None),
         "stream": false,
         "samplers": samplers,
         "lora": [],
@@ -202,6 +202,12 @@ fn default_params(active: &ActiveModel) -> Value {
     // from `/completion`'s own table, so the default reported is one it
     // accepts.
     let fields = params.as_object_mut().expect("a JSON object literal");
+    // `-s`. Without it every request draws a fresh seed, which is no
+    // value, so the field is left out rather than reported as
+    // upstream's `LLAMA_DEFAULT_SEED`, which frink does not read as one.
+    if let Some(seed) = model.request.fixed_seed(None) {
+        fields.insert("seed".into(), json!(seed));
+    }
     for int in ["mirostat", "n_keep", "n_probs", "min_keep"] {
         if let Some(v) = crate::completion::inert_number(int) {
             fields.insert(int.into(), json!(v as i64));

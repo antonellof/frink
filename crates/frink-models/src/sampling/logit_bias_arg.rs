@@ -16,11 +16,15 @@
 //! of an infinite logit is `inf - inf`), and a hexadecimal float, which
 //! `strtof` reads and Rust's float parser does not.
 //!
-//! Applied by `TokenStep` to the raw logits before the sampler, which
-//! is where upstream's chain puts it: the logit-bias sampler is added
-//! before the `--samplers` loop (`common/sampling.cpp:338-349`), so it
-//! runs before the penalties. An id outside the vocabulary moves
-//! nothing, as upstream's search finds no candidate for it.
+//! One parser for `frink run -l` and `frink-server -l`, so the two
+//! cannot read one spelling two ways. Both apply the entries to the raw
+//! logits before the sampler, which is where upstream's chain puts it:
+//! the logit-bias sampler is added before the `--samplers` loop
+//! (`common/sampling.cpp:338-349`), so it runs before the penalties. An
+//! id outside the vocabulary moves nothing, as upstream's search finds
+//! no candidate for it.
+
+use crate::c_number::{is_c_space, strtof, CFloat};
 
 /// One `TOKEN_ID(+/-)BIAS`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,11 +79,6 @@ pub fn apply(entries: &[BiasEntry], logits: &mut [f32]) {
     }
 }
 
-/// C's `isspace` in the "C" locale.
-fn is_c_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
-}
-
 /// `istream >> int32_t`: an optional sign and at least one digit;
 /// overflow fails the extraction.
 fn take_int(s: &str) -> Option<(i32, &str)> {
@@ -95,67 +94,16 @@ fn take_int(s: &str) -> Option<(i32, &str)> {
     Some((s[..i].parse().ok()?, &s[i..]))
 }
 
-/// `std::stof`: leading whitespace skipped, the longest decimal float
-/// prefix read, the rest ignored. `None` where `stof` throws (no
-/// conversion, or `ERANGE`) and for a hexadecimal float.
+/// `std::stof`: `strtof`, which throws where it reads nothing or sets
+/// `ERANGE`. `None` there, and for a hexadecimal float.
 fn stof_prefix(s: &str) -> Option<f32> {
-    let s = s.trim_start_matches(is_c_space);
-    let b = s.as_bytes();
-    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
-    let body = &s[i..];
-    let lower = body.to_ascii_lowercase();
-    if lower.starts_with("0x") {
-        return None;
+    match strtof(s) {
+        CFloat::Value {
+            value,
+            erange: false,
+        } => Some(value),
+        _ => None,
     }
-    for word in ["infinity", "inf", "nan"] {
-        if lower.starts_with(word) {
-            return s[..i + word.len()].parse().ok();
-        }
-    }
-    let int_start = i;
-    while b.get(i).is_some_and(u8::is_ascii_digit) {
-        i += 1;
-    }
-    let mut mantissa_digits = i - int_start;
-    if b.get(i) == Some(&b'.') {
-        let frac_start = i + 1;
-        let mut j = frac_start;
-        while b.get(j).is_some_and(u8::is_ascii_digit) {
-            j += 1;
-        }
-        if mantissa_digits > 0 || j > frac_start {
-            mantissa_digits += j - frac_start;
-            i = j;
-        }
-    }
-    if mantissa_digits == 0 {
-        return None;
-    }
-    let mantissa_end = i;
-    if matches!(b.get(i), Some(b'e' | b'E')) {
-        let mut j = i + 1;
-        if matches!(b.get(j), Some(b'+' | b'-')) {
-            j += 1;
-        }
-        let exp_start = j;
-        while b.get(j).is_some_and(u8::is_ascii_digit) {
-            j += 1;
-        }
-        if j > exp_start {
-            i = j;
-        }
-    }
-    let text = &s[..i];
-    let v: f32 = text.parse().ok()?;
-    let nonzero_mantissa = s[int_start..mantissa_end]
-        .bytes()
-        .any(|c| matches!(c, b'1'..=b'9'));
-    // `strtof` sets ERANGE on overflow and on an underflow to a
-    // subnormal or zero, and `std::stof` turns ERANGE into a throw.
-    if v.is_infinite() || (nonzero_mantissa && (v == 0.0 || v.is_subnormal())) {
-        return None;
-    }
-    Some(v)
 }
 
 #[cfg(test)]

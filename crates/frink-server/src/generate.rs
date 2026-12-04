@@ -1774,13 +1774,16 @@ pub struct GenerationParams {
     /// `frink run`) counts nothing. Rides here for the reason `cancel`
     /// does: the batch worker gets it with the job.
     pub(crate) serving: Option<crate::stats::ServingFeed>,
-    /// Run past the model's own end-of-generation tokens.
+    /// Run past the model's own end-of-generation tokens: do not stop
+    /// on one. llama.cpp's `ignore_eos` also bans them, and that half
+    /// rides `logit_bias` (`crate::request_defaults`), where upstream
+    /// puts it, so a request's own `logit_bias` can clear it as
+    /// upstream's does.
     ///
-    /// For benchmarking, and for nothing else. A serving run needs every
-    /// request to produce EXACTLY `max_tokens`, or the slowest
-    /// percentile is whichever request happened to be asked for the
-    /// most tokens -- a fact about the prompts, reported as a fact about
-    /// the server.
+    /// A serving run needs every request to produce EXACTLY
+    /// `max_tokens`, or the slowest percentile is whichever request
+    /// happened to be asked for the most tokens -- a fact about the
+    /// prompts, reported as a fact about the server.
     ///
     /// Suppresses the MODEL's set only. A stop string or stop token the
     /// caller supplied still ends the answer: the caller asking to

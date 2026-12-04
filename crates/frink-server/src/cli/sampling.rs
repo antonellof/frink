@@ -6,16 +6,17 @@
 //! own field still wins. They lower to `FRINK_SAMPLING_DEFAULTS`
 //! (`crate::sampling_defaults`), merged over whatever that variable
 //! already holds, and every check runs through
-//! `SamplingDefaults::knobs`, so a flag and the variable set by hand are
-//! refused for the same reasons.
+//! `SamplingDefaults::knobs` and `RequestDefaults::from_defaults`, so a
+//! flag and the variable set by hand are refused for the same reasons.
 //!
-//! The flags llama.cpp's server takes and this one does not yet (`-s`,
-//! `--ignore-eos`, `-l`, `--grammar`, `--grammar-file`, `-j`, `-jf`,
-//! `--adaptive-*`) are unknown flags here, which clap refuses.
+//! Every sampling flag llama-server takes is accepted here. A GGUF's own
+//! `general.sampling.*` keys sit under them (`crate::sampling_defaults`).
 
 use clap::Args;
 use frink_models::sampler_order::SamplerOrder;
+use frink_models::sampling::logit_bias_arg::parse_entry;
 
+use crate::request_defaults::RequestDefaults;
 use crate::sampling_defaults::{SamplingDefaults, ENV};
 
 #[derive(Args, Debug, Default, PartialEq)]
@@ -190,6 +191,82 @@ pub struct SamplingFlags {
     /// llama.cpp's `--mirostat-ent`, inert with `--mirostat 0`.
     #[arg(long = "mirostat-ent", value_name = "N", allow_negative_numbers = true)]
     mirostat_ent: Option<f32>,
+
+    /// llama.cpp's `--adaptive-target`. Read only by the `adaptive_p`
+    /// sampler, which runs only when a chain names it; frink refuses
+    /// that name, so this is inert, as upstream's is without it.
+    #[arg(
+        long = "adaptive-target",
+        value_name = "N",
+        allow_negative_numbers = true
+    )]
+    adaptive_target: Option<f32>,
+
+    /// llama.cpp's `--adaptive-decay`, inert as `--adaptive-target` is.
+    #[arg(
+        long = "adaptive-decay",
+        value_name = "N",
+        allow_negative_numbers = true
+    )]
+    adaptive_decay: Option<f32>,
+
+    /// Default RNG seed, llama.cpp's `-s` / `--seed`. `-1` (or
+    /// 4294967295) is a fresh seed per request, the default. A request's
+    /// `seed` wins.
+    #[arg(
+        short = 's',
+        long = "seed",
+        value_name = "SEED",
+        allow_negative_numbers = true
+    )]
+    seed: Option<i64>,
+
+    /// llama.cpp's `--ignore-eos`: run past the end-of-generation tokens
+    /// and bias each to `-inf`, for a request that does not say. A
+    /// request's own `logit_bias` replaces those biases, as upstream.
+    #[arg(long = "ignore-eos")]
+    ignore_eos: bool,
+
+    /// A default logit bias, llama.cpp's `-l` / `--logit-bias
+    /// TOKEN_ID(+/-)BIAS`. Repeatable. A request that carries
+    /// `logit_bias` replaces the whole list, as upstream.
+    #[arg(
+        short = 'l',
+        long = "logit-bias",
+        value_name = "TOKEN_ID(+/-)BIAS",
+        allow_hyphen_values = true,
+        value_parser = |s: &str| parse_entry(s).map(|_| s.to_string())
+    )]
+    logit_bias: Vec<String>,
+
+    /// A default GBNF grammar, llama.cpp's `--grammar`.
+    #[arg(long = "grammar", value_name = "GRAMMAR", group = "default_grammar")]
+    grammar: Option<String>,
+
+    /// The default grammar read from a file, llama.cpp's
+    /// `--grammar-file`.
+    #[arg(long = "grammar-file", value_name = "FNAME", group = "default_grammar")]
+    grammar_file: Option<String>,
+
+    /// A default JSON Schema, converted to a grammar, llama.cpp's `-j` /
+    /// `--json-schema`.
+    #[arg(
+        short = 'j',
+        long = "json-schema",
+        value_name = "SCHEMA",
+        group = "default_grammar"
+    )]
+    json_schema: Option<String>,
+
+    /// The default JSON Schema read from a file, llama.cpp's `-jf` /
+    /// `--json-schema-file`.
+    #[arg(
+        long = "json-schema-file",
+        visible_alias = "jf",
+        value_name = "FILE",
+        group = "default_grammar"
+    )]
+    json_schema_file: Option<String>,
 }
 
 impl SamplingFlags {
@@ -223,6 +300,17 @@ impl SamplingFlags {
             // Inert with Mirostat off, which `mirostat` below ensures.
             mirostat_lr: _,
             mirostat_ent: _,
+            // Inert without `adaptive_p` in the chain, which no chain
+            // here can name.
+            adaptive_target: _,
+            adaptive_decay: _,
+            seed,
+            ignore_eos,
+            logit_bias,
+            grammar,
+            grammar_file,
+            json_schema,
+            json_schema_file,
         } = self;
         match mirostat {
             None | Some(0) => {}
@@ -280,19 +368,48 @@ impl SamplingFlags {
             }
             d.dry_sequence_breakers = Some(breakers);
         }
+        // The two spellings of the chain stay apart: a GGUF's sequence
+        // replaces `--sampler-seq` and not `--samplers`
+        // (`SamplingDefaults::over_file`).
         if let Some(names) = samplers {
             d.samplers = Some(names.clone());
+            d.sampler_seq = None;
         }
         if let Some(chars) = sampler_seq {
-            let order = SamplerOrder::from_chars(chars)
+            SamplerOrder::from_chars(chars)
                 .map_err(|e| anyhow::anyhow!("--sampler-seq {chars}: {e}"))?;
-            d.samplers = Some(order.to_string());
+            d.sampler_seq = Some(chars.clone());
+            d.samplers = None;
+        }
+        // `--mirostat 0` is kept: it masks a GGUF's
+        // `general.sampling.mirostat`, as upstream's flag does.
+        set_int(&mut d.mirostat, mirostat);
+        if let Some(seed) = seed {
+            d.seed = Some(*seed);
+        }
+        if *ignore_eos {
+            d.ignore_eos = Some(true);
+        }
+        if !logit_bias.is_empty() {
+            d.logit_bias = Some(logit_bias.clone());
+        }
+        // One default grammar: a flag replaces whichever the variable
+        // held, as the last of upstream's grammar flags wins.
+        let grammar_flag = [grammar, grammar_file, json_schema, json_schema_file]
+            .into_iter()
+            .any(Option::is_some);
+        if grammar_flag {
+            d.grammar = grammar.clone();
+            d.grammar_file = grammar_file.clone();
+            d.json_schema = json_schema.clone();
+            d.json_schema_file = json_schema_file.clone();
         }
         if d == before {
             return Ok(None);
         }
-        d.knobs()
-            .map_err(|why| anyhow::anyhow!("{why} (from the sampling flags and {ENV})"))?;
+        let context = |why: String| anyhow::anyhow!("{why} (from the sampling flags and {ENV})");
+        d.knobs().map_err(context)?;
+        RequestDefaults::from_defaults(&d).map_err(context)?;
         Ok(Some(serde_json::to_string(&d)?))
     }
 }
@@ -387,18 +504,87 @@ mod tests {
                 dynatemp_range: Some(0.4),
                 dynatemp_exponent: Some(2.0),
                 samplers: Some("top_k;temperature".to_string()),
+                // Kept: it masks a GGUF's `general.sampling.mirostat`.
+                mirostat: Some(0),
+                ..SamplingDefaults::default()
             }
         );
     }
 
+    /// The request defaults' flags land in their fields too, `-l`
+    /// repeatable and in order.
+    #[test]
+    fn each_request_default_flag_sets_its_field() {
+        let d = lowered(&[
+            "-s",
+            "42",
+            "--ignore-eos",
+            "-l",
+            "15043+1",
+            "--logit-bias",
+            "2-inf",
+            "-j",
+            r#"{"type": "boolean"}"#,
+        ])
+        .expect("parses")
+        .expect("set");
+        assert_eq!(
+            d,
+            SamplingDefaults {
+                seed: Some(42),
+                ignore_eos: Some(true),
+                logit_bias: Some(vec!["15043+1".to_string(), "2-inf".to_string()]),
+                json_schema: Some(r#"{"type": "boolean"}"#.to_string()),
+                ..SamplingDefaults::default()
+            }
+        );
+        let g = lowered(&["--grammar", "root ::= \"a\""])
+            .expect("parses")
+            .expect("set");
+        assert_eq!(g.grammar.as_deref(), Some("root ::= \"a\""));
+        let files = lowered(&["--grammar-file", "g.gbnf"]);
+        assert!(
+            files
+                .unwrap_err()
+                .to_string()
+                .contains("--grammar-file g.gbnf"),
+            "the file is read when the flags are checked"
+        );
+        let jf = ServerArgs::parse_llama_style(["frink-server", "-jf", "s.json"].map(String::from));
+        assert_eq!(jf.sampling.json_schema_file.as_deref(), Some("s.json"));
+    }
+
+    /// A grammar flag replaces whichever default grammar the variable
+    /// held: one constraint, as upstream's last grammar flag wins.
+    #[test]
+    fn a_grammar_flag_replaces_the_variables_grammar() {
+        let args = ServerArgs::try_parse_from(["frink-server", "--grammar", "root ::= \"a\""])
+            .expect("parses");
+        let json = args
+            .sampling
+            .lowered(Some(r#"{"json_schema": "{}"}"#))
+            .expect("valid")
+            .expect("set");
+        let d: SamplingDefaults = serde_json::from_str(&json).expect("parses");
+        assert_eq!((d.grammar.is_some(), d.json_schema), (true, None));
+    }
+
     /// No sampling flag, no variable written: `FRINK_SAMPLING_DEFAULTS`
-    /// set by hand stays as it was.
+    /// set by hand stays as it was. `--adaptive-*` and Mirostat's two
+    /// parameters are inert and set nothing either.
     #[test]
     fn no_flag_leaves_the_variable_alone() {
         assert_eq!(lowered(&[]).expect("parses"), None);
-        // `--mirostat 0` and its two parameters set nothing either.
         assert_eq!(
-            lowered(&["--mirostat", "0", "--mirostat-lr", "0.3"]).expect("parses"),
+            lowered(&[
+                "--mirostat-lr",
+                "0.3",
+                "--adaptive-target",
+                "0.5",
+                "--adaptive-decay",
+                "0.9"
+            ])
+            .expect("parses"),
             None
         );
     }
@@ -442,13 +628,17 @@ mod tests {
         );
     }
 
-    /// `--sampler-seq` is the same chain as `--samplers`, by name.
+    /// `--sampler-seq` is the same chain as `--samplers`, by name, kept
+    /// apart so a GGUF's sequence can replace it as upstream's does.
     #[test]
     fn sampler_seq_lowers_to_the_named_chain() {
         let d = lowered(&["--sampler-seq", "kt"])
             .expect("parses")
             .expect("set");
-        assert_eq!(d.samplers.as_deref(), Some("top_k;temperature"));
+        assert_eq!(d.sampler_seq.as_deref(), Some("kt"));
+        assert_eq!(d.samplers, None);
+        let order = d.knobs().expect("valid").sampler_order.expect("a chain");
+        assert_eq!(order.to_string(), "top_k;temperature");
     }
 
     /// What upstream throws on, Mirostat, and what frink cannot run as
@@ -469,9 +659,21 @@ mod tests {
             ),
             (&["--samplers", "mirostat"][..], "samplers"),
             (&["--sampler-seq", "kq"][..], "--sampler-seq"),
+            (&["-s", "-2"][..], "seed"),
+            (&["--seed", "4294967296"][..], "seed"),
+            (&["--grammar", "root ::= \"a"][..], "--grammar"),
+            (&["-j", "{"][..], "--json-schema"),
         ] {
             let err = lowered(argv).expect_err("refused").to_string();
             assert!(err.contains(names), "{argv:?}: {err}");
+        }
+        // clap refuses these before lowering: a malformed `-l` (upstream
+        // throws on it) and two grammar flags at once.
+        for argv in [
+            &["-l", "15043"][..],
+            &["--grammar", "root ::= \"a\"", "-j", "{}"][..],
+        ] {
+            assert!(lowered(argv).is_err(), "{argv:?} parsed");
         }
     }
 

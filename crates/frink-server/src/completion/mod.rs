@@ -46,7 +46,6 @@
 //! is in it.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::response::Response;
@@ -317,7 +316,7 @@ pub(crate) struct CompletionRequest {
     /// Refused through `unsupported_sampling`, shared with both OpenAI
     /// routes: three routes disagreeing about one field is the bug this
     /// server keeps re-fixing.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::logit_bias::present")]
     logit_bias: Option<Value>,
     /// The ORDER the sampler chain runs in, upstream's own field.
     /// Decided through `unsupported_sampling`, shared with both OpenAI
@@ -429,19 +428,20 @@ impl CompletionRequest {
         }
     }
 
-    /// The seed, with `-1` meaning "choose one".
+    /// The seed: the request's, else the server's `-s`, else a fresh
+    /// one. `-1` is upstream's `LLAMA_DEFAULT_SEED`, "choose one", and
+    /// chooses one even under `-s`, as upstream's request field
+    /// overwrites the default with it.
     ///
     /// A random seed is genuinely random rather than a fixed stand-in:
     /// a client that asked not to pin the sampler and got the same
     /// answer every time would have been given the opposite of what it
     /// asked for.
-    fn seed(&self) -> u64 {
+    fn seed(&self, defaults: &crate::request_defaults::RequestDefaults) -> u64 {
         match self.seed {
-            None | Some(-1) => SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
-                .unwrap_or(0),
+            Some(-1) => crate::request_defaults::random_seed(),
             Some(s) => s as u64,
+            None => defaults.seed(None),
         }
     }
 
@@ -898,11 +898,29 @@ mod tests {
     /// asked for the opposite.
     #[test]
     fn an_explicit_seed_is_kept_and_minus_one_is_not_a_constant() {
-        assert_eq!(request(json!({"prompt": "hi", "seed": 42})).seed(), 42);
-        let a = request(json!({"prompt": "hi", "seed": -1})).seed();
-        let b = request(json!({"prompt": "hi"})).seed();
+        let none = &crate::request_defaults::NONE;
+        assert_eq!(request(json!({"prompt": "hi", "seed": 42})).seed(none), 42);
+        let a = request(json!({"prompt": "hi", "seed": -1})).seed(none);
+        let b = request(json!({"prompt": "hi"})).seed(none);
         // Two draws from a nanosecond clock; equality would mean the
         // "random" seed is a constant.
         assert!(a != b || a != 0, "a random seed must vary: {a} {b}");
+    }
+
+    /// `-s 7` seeds a request that names none; its own seed wins, and
+    /// its `-1` still asks for a fresh one, as upstream's does.
+    #[test]
+    fn the_server_seed_fills_a_silent_request() {
+        let seeded = crate::request_defaults::RequestDefaults::from_defaults(
+            &crate::sampling_defaults::SamplingDefaults {
+                seed: Some(7),
+                ..Default::default()
+            },
+        )
+        .expect("valid");
+        assert_eq!(request(json!({"prompt": "hi"})).seed(&seeded), 7);
+        assert_eq!(request(json!({"prompt": "hi", "seed": 3})).seed(&seeded), 3);
+        let fresh = request(json!({"prompt": "hi", "seed": -1})).seed(&seeded);
+        assert_ne!(fresh, 7, "-1 asks for a fresh seed even under -s");
     }
 }

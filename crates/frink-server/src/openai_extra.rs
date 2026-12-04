@@ -268,7 +268,7 @@ pub(crate) struct CompletionsRequest {
     prompt_logprobs: Option<serde_json::Value>,
     #[serde(default)]
     suffix: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::logit_bias::present")]
     logit_bias: Option<serde_json::Value>,
     /// llama.cpp's `samplers`: the ORDER the sampler chain runs in.
     /// Decided by `unsupported_sampling::parse_sampler_order`, shared
@@ -586,6 +586,16 @@ pub async fn completions(
     // this wire will render it.
     let n_logprobs = req.n_logprobs()?;
     let n_prompt = req.n_prompt_logprobs()?;
+    let defaults = active.sampler_model();
+    // The request's `grammar`, else the server's `--grammar` / `-j`.
+    let (grammar, grammar_type) =
+        match crate::grammar_request::for_request(req.grammar.as_deref(), None)? {
+            Some(own) => (Some(own), crate::grammar_request::GrammarType::User),
+            None => defaults.request.completion_grammar().map_or(
+                (None, crate::grammar_request::GrammarType::User),
+                |(g, kind)| (Some(g), kind),
+            ),
+        };
     let params = GenerationParams {
         cache_salt: crate::cache_salt::namespace(req.unimplemented.cache_salt.as_deref()),
         // Also on when `best_of` is ranking, because the score IS the
@@ -615,8 +625,10 @@ pub async fn completions(
         // `allowed_token_ids` and `bad_words`, both steering the
         // draw. The bad words are still STRINGS here; the layer
         // with the tokenizer resolves them (`run_generation_emit`).
-        logit_bias: crate::logit_bias::LogitBias::parse(
+        // The request's own, else `-l` and `--ignore-eos`'s bans.
+        logit_bias: defaults.request.logit_bias(
             req.logit_bias.as_ref(),
+            req.ignore_eos,
             "/v1/completions",
         )?,
         keep_special_tokens: req.unimplemented.keep_special_tokens(),
@@ -629,19 +641,20 @@ pub async fn completions(
         max_tokens: req.max_tokens,
         sampling: req
             .sampling_knobs()?
-            .resolve(active.sampler_model())
+            .resolve(defaults)
             .map_err(|e| e.refusal("/v1/completions"))?,
-        seed: req.seed.unwrap_or(0),
+        // The request's own, else `-s`, else a fresh one.
+        seed: defaults.request.seed(req.seed),
         stop: req.stop_sequences(),
-        grammar: crate::grammar_request::for_request(req.grammar.as_deref(), None)?,
-        grammar_type: crate::grammar_request::GrammarType::User,
+        grammar,
+        grammar_type,
         // `/v1/completions` is buffered rather than streamed here, so
         // there is no first chunk on which to state a request id and
         // nothing for a client to name in a cancel.
         stop_token_ids: Vec::new(),
         cancel: None,
         serving: None,
-        ignore_eos: req.ignore_eos.unwrap_or(false),
+        ignore_eos: defaults.request.ignore_eos(req.ignore_eos),
         // A raw completion has no reasoning format (`reasoning: None`
         // above), so there is no block for a budget to bound.
         reasoning_budget: crate::reasoning_budget::ReasoningBudget::Unrestricted,

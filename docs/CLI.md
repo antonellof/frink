@@ -69,9 +69,12 @@ flag of its tool.
 | bench | `-ctv` | As `-ctk`, for V. A pair that differs runs on the CPU and is refused on Metal | Metal's device store holds K and V in one type |
 | bench | `-o` | `csv`, `json`, `jsonl` and `sql` carry llama-bench's field names and statistics (`avg_ts` the mean, `stddev_ts` the sample stddev), but llama.cpp-only fields (`cpu_mask`, `poll`, `split_mode`, `tensor_split`, `n_batch`, `n_ubatch`, `build_number`, ...) are absent rather than defaulted. `md` is frink's own table | A defaulted field would read as a measurement |
 | cli | `-co` | Colours the prompt echo and the timing lines on stderr; stdout is never coloured. A bare `-co` means `on` | stdout stays plain so it pipes; `NO_COLOR` still wins under `auto` |
-| server | `--temp` | Unset, a request with no `temperature` is greedy (0); llama-server's default is 0.8. Likewise `--top-k` (0), `--top-p` (1.0) and `--min-p` (0.0) when unset. A flag given sets the default as upstream. See [Sampling defaults](#sampling-defaults) | frink-server's request baseline is "do nothing the caller did not ask for" |
+| server | `--temp` | Unset, and with no `general.sampling.temp` in the GGUF, a request with no `temperature` is greedy (0); llama-server's default is 0.8. Likewise `--top-k` (0), `--top-p` (1.0) and `--min-p` (0.0) when neither sets them. A flag given, or a key the file carries, sets the default as upstream. See [Sampling defaults](#sampling-defaults) | frink-server's request baseline is "do nothing the caller did not ask for" |
 | server | `--dynatemp-range` | A positive range needs a positive `--temp`, or it is refused at startup | Unset, frink-server's default temperature is 0, where frink decodes greedily and llama.cpp would sample |
 | server | `--dry-base` | Below 1 is refused at startup; llama.cpp keeps 1.75 and says nothing | A flag that silently does not take is not honoured |
+| server | `-s` | A value below `-1` or above `4294967295` is refused at startup, where llama.cpp wraps it into 32 bits. A seed reproduces frink's own draws: the generator is not llama.cpp's | A wrapped seed is a seed nobody typed |
+| server | `--ignore-eos` | Applied to a model with no EOS token too, banning the end-of-generation tokens it has; llama-server drops the flag there with a warning | A flag given is a flag honoured |
+| cli, server | `--grammar` | `--grammar`, `--grammar-file`, `-j` and `-jf` are mutually exclusive: two of them refuse, where llama.cpp keeps the last | One constraint, stated once |
 | server | `--metrics` | Accepted and changes nothing: `/metrics` is always served | No switch to turn the endpoint off |
 | server | `--cors-origins` | Exact origins only. llama.cpp's default `*` and its special value `localhost` are refused | No wildcard; without the flag CORS is off |
 
@@ -1192,16 +1195,63 @@ naming a sampler frink lacks, and a positive `--dynatemp-range` without
 a positive `--temp`. `GET /props` reports the defaults in
 `default_generation_settings.params`.
 
-A knob no flag sets keeps frink-server's own baseline, which is not
-llama-server's: greedy, with every filter off. `--temp 0.8 --top-k 40
---top-p 0.95 --min-p 0.05` gives llama-server's out-of-the-box sampler.
-The sampling defaults a GGUF carries (`general.sampling.*`), which
-llama-server applies under the flags, are not read yet.
+The request defaults that are not sampler knobs, each with llama.cpp's
+meaning and with no `LLAMA_ARG_*` variable, as upstream declares none:
 
-Not accepted yet: `-s` / `--seed`, `--ignore-eos`, `-l` /
-`--logit-bias`, `--grammar`, `--grammar-file`, `-j` / `--json-schema`,
-`-jf` / `--json-schema-file` and `--adaptive-target` /
-`--adaptive-decay`; each is an unknown flag.
+- `-s` / `--seed`: the seed a request with no `seed` runs under. `-1`
+  (the default) or `4294967295` is a fresh seed per request; another
+  negative value or one above `4294967295` is refused. A request's
+  `seed: -1` on `/completion` still draws a fresh one. frink's
+  generator is not llama.cpp's, so a seed reproduces frink's draws.
+- `--ignore-eos`: a request with no `ignore_eos` runs past the
+  end-of-generation tokens, which are biased to `-inf`. As upstream,
+  those biases sit in the `-l` list, so a request carrying its own
+  `logit_bias` (`null` and `{}` included) replaces them while still
+  running past the tokens, and a request `ignore_eos: true` adds them
+  again.
+- `-l` / `--logit-bias TOKEN_ID(+/-)BIAS`, repeatable: the bias list of
+  a request with no `logit_bias`, parsed by the same parser as `frink
+  run -l` ([Completion flags](#completion-flags)), so a `nan` or `+inf`
+  bias and a hexadecimal number are refused where upstream accepts
+  them. A request's `logit_bias` replaces the whole list.
+- `--grammar`, `--grammar-file`, `-j` / `--json-schema`, `-jf` /
+  `--json-schema-file`: the constraint of a request that states none.
+  On `/completion` and `/v1/completions` a non-empty `grammar` or a
+  `json_schema` replaces it; on the chat routes a `grammar`, a JSON
+  `response_format`, or tools in use (upstream builds their grammar in
+  its place). `-j '{}'` is any JSON value on the completion routes and
+  any object on the chat routes, as upstream's two paths read it. A
+  schema binds after a reasoning block closes, a `--grammar` from the
+  first token. Checked at startup: a grammar that does not compile, a
+  schema with no grammar, or a file that cannot be read stops the
+  server.
+- `--adaptive-target`, `--adaptive-decay`: accepted and inert. Upstream
+  reads them only when the chain names `adaptive_p`, and a chain naming
+  it is refused by name here.
+
+**The GGUF's own defaults.** A checkpoint converted from a
+`generation_config.json` carries `general.sampling.*` (`sequence`,
+`top_k`, `top_p`, `min_p`, `xtc_probability`, `xtc_threshold`, `temp`,
+`penalty_last_n`, `penalty_repeat`, `mirostat`). As llama-server does
+(`common_init_sampler_from_model`), each key becomes the default for
+its field unless the flag for that field was given (`--samplers`, not
+`--sampler-seq`, masks `sequence`, as upstream), and a request's own
+field wins over both: file, then flag, then request. Values are read
+as upstream reads them, through six decimals. Read again on every
+load, `/admin/models/load` included. A key frink cannot serve refuses
+the checkpoint at load, naming it: `mirostat` 1 or 2 (pass `--mirostat
+0` to serve the file anyway), a `sequence` naming a sampler frink
+lacks, and a value the flag itself would refuse.
+
+A knob neither a flag nor the file sets keeps frink-server's own
+baseline, which is not llama-server's: greedy, with every filter off.
+`--temp 0.8 --top-k 40 --top-p 0.95 --min-p 0.05` gives llama-server's
+out-of-the-box sampler. **What a client gets with no flags** therefore
+depends on the file: a GGUF that carries `general.sampling.temp` (the
+converter at the pin writes it from a `generation_config.json` that
+sets `temperature`; Qwen3's sets 0.6 with top-k 20 and top-p 0.95) is
+sampled at that temperature, with a fresh seed per request; one that
+carries no keys decodes greedily, as before.
 
 **Environment.** llama-server's own variables (`LLAMA_ARG_MODEL`,
 `LLAMA_ARG_CTX_SIZE`, `LLAMA_ARG_N_GPU_LAYERS`, `LLAMA_API_KEY`, ...)

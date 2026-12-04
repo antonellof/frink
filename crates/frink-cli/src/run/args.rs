@@ -273,11 +273,11 @@ pub struct InferArgs {
     /// The order the sampler chain runs in, `;`-separated, llama.cpp's
     /// `--samplers`.
     ///
-    /// frink implements five of upstream's samplers, so a chain naming
-    /// `dry`, `xtc`, `typ_p`, `top_n_sigma`, `mirostat` or `infill` is
-    /// REFUSED by that name rather than built without it: a caller who
-    /// asked for `xtc` and was quietly served a chain with no XTC in it
-    /// got a different sampler and no way to tell.
+    /// frink implements llama.cpp's default chain, so a chain naming
+    /// `mirostat`, `infill` or `adaptive_p` is REFUSED by that name
+    /// rather than built without it: a caller who asked for one and was
+    /// quietly served a chain without it got a different sampler and no
+    /// way to tell.
     ///
     /// Two further rules the refusal explains when it fires:
     /// `penalties` must be first (frink penalises the whole vocabulary

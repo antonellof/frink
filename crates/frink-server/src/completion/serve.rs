@@ -100,6 +100,22 @@ pub(crate) async fn serve(
     prompt: CompletionPrompt,
     arrival: Arrival,
 ) -> Result<Response, ApiError> {
+    let defaults = active.sampler_model();
+    // The request's `grammar` / `json_schema`, else the server's
+    // `--grammar` / `-j` (`crate::request_defaults`).
+    let (grammar, grammar_type) = match req.constraint()? {
+        // No reasoning format on a raw completion, so the type gates
+        // nothing here; stated for what it is (`json_schema` is
+        // upstream's OUTPUT_FORMAT, `grammar` its USER).
+        Some(own) if req.json_schema.is_some() => {
+            (Some(own), crate::grammar_request::GrammarType::OutputFormat)
+        }
+        Some(own) => (Some(own), crate::grammar_request::GrammarType::User),
+        None => defaults.request.completion_grammar().map_or(
+            (None, crate::grammar_request::GrammarType::User),
+            |(g, kind)| (Some(g), kind),
+        ),
+    };
     let mut params = GenerationParams {
         cache_salt: None,
         prompt_logprobs: None,
@@ -114,8 +130,12 @@ pub(crate) async fn serve(
         // Set by the STREAMING routes, which are the only ones whose
         // delivery order a client can observe (`crate::round_robin`).
         interleave_choices: false,
-        // llama.cpp's native wire carries neither field.
-        logit_bias: crate::logit_bias::LogitBias::parse(req.logit_bias.as_ref(), "/completion")?,
+        // The request's own, else `-l` and `--ignore-eos`'s bans.
+        logit_bias: defaults.request.logit_bias(
+            req.logit_bias.as_ref(),
+            req.ignore_eos,
+            "/completion",
+        )?,
         keep_special_tokens: false,
         truncate_prompt_tokens: None,
         token_mask: crate::token_mask::TokenMask::default(),
@@ -126,23 +146,16 @@ pub(crate) async fn serve(
         max_tokens: 0,
         sampling: req
             .sampling_knobs()?
-            .resolve(active.sampler_model())
+            .resolve(defaults)
             .map_err(|e| e.refusal("/completion"))?,
-        seed: req.seed(),
+        seed: req.seed(defaults.request),
         stop: req.stop.clone().unwrap_or_default(),
-        grammar: req.constraint()?,
-        // No reasoning format on a raw completion, so the type gates
-        // nothing here; stated for what it is (`json_schema` is
-        // upstream's OUTPUT_FORMAT, `grammar` its USER).
-        grammar_type: if req.json_schema.is_some() {
-            crate::grammar_request::GrammarType::OutputFormat
-        } else {
-            crate::grammar_request::GrammarType::User
-        },
+        grammar,
+        grammar_type,
         stop_token_ids: Vec::new(),
         cancel: None,
         serving: None,
-        ignore_eos: req.ignore_eos.unwrap_or(false),
+        ignore_eos: defaults.request.ignore_eos(req.ignore_eos),
         // A raw completion has no reasoning format (`reasoning: None`
         // above), so there is no block for a budget to bound.
         reasoning_budget: crate::reasoning_budget::ReasoningBudget::Unrestricted,

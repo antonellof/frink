@@ -21,15 +21,16 @@
 //! dependency tree the same minimal, pure-Rust shape as the rest of
 //! this crate.
 
+mod gguf_defaults;
 mod greedy_equivalence;
+pub mod logit_bias_arg;
 mod params;
 mod penalties;
 pub mod reasoning_budget;
-mod recommended;
 mod rng;
 
+pub use gguf_defaults::GgufSamplingDefaults;
 pub use params::SamplingParams;
-pub use recommended::{RecommendedSampling, RequestedSampling};
 pub use rng::{LogitMask, Sampler};
 
 use crate::penalty_window::PenaltyWindow;

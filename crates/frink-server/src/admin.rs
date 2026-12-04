@@ -563,7 +563,10 @@ fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, path: String
     }
     task.start();
 
-    let loaded = match crate::model::load_from_path(&path) {
+    let crate::model::Checkpoint {
+        model: loaded,
+        sampling,
+    } = match crate::model::load_from_path(&path) {
         Ok(loaded) => loaded,
         Err(e) => {
             tracing::warn!("admin load of '{id}' failed: {e}");
@@ -608,6 +611,7 @@ fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, path: String
         batcher,
         ceiling,
         checkpoint_path: Some(PathBuf::from(&path)),
+        sampling,
     })));
     state.set_last_load_error(None);
     // Dropped here, outside the swap's write lock and after it: any
