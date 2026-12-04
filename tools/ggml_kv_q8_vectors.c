@@ -13,7 +13,8 @@
 // ggml_flash_attn_ext calls over q8_0 K and V on one thread, then four
 // over K and V of different types (q8_0/f16, f16/q8_0, f32/f16,
 // f16/f32: -ctk and -ctv apart, #788), an f32 half cast to f16 before
-// the flash op as llama.cpp's graph casts it. The answers are those of
+// the flash op as llama.cpp's graph casts it, then seventeen
+// ggml_vec_dot_f32 calls (#801). The answers are those of
 // the ISA libggml was built for, and under a softcap of its C library's
 // tanhf, which each capped case also prints per score.
 
@@ -131,6 +132,17 @@ static void dot_case(int n) {
     printf("dot n=%d 0x%08x\n", n, *(uint32_t*)&s);
 }
 
+// ggml_vec_dot_f32, the F32 type's vec_dot (#801): its body follows the
+// SIMD width libggml was built for (NEON, AVX2, SSE3 without AVX).
+static void vdot_case(int n) {
+    const struct ggml_type_traits_cpu * tf = ggml_get_type_traits_cpu(GGML_TYPE_F32);
+    float a[4096], b[4096];
+    for (int i = 0; i < n; i++) a[i] = rnd();
+    for (int i = 0; i < n; i++) b[i] = rnd();
+    float s; tf->vec_dot(n, &s, 0, a, 0, b, 0, 1);
+    printf("vdot n=%d 0x%08x\n", n, *(uint32_t*)&s);
+}
+
 int main(void) {
     ggml_cpu_init();
     fwht_case(64, 2);
@@ -144,5 +156,8 @@ int main(void) {
     fa_case_kv(96, 2, 1, 7, 2, 0.0f, GGML_TYPE_F16, GGML_TYPE_Q8_0);
     fa_case_kv(64, 2, 2, 3, 1, 30.0f, GGML_TYPE_F32, GGML_TYPE_F16);
     fa_case_kv(64, 4, 2, 4, 1, 0.0f, GGML_TYPE_F16, GGML_TYPE_F32);
+    // f32 dots at widths around every body's step and leftover split.
+    static const int vdot_widths[] = {1, 3, 4, 5, 8, 15, 16, 17, 31, 32, 33, 47, 64, 65, 100, 128, 131};
+    for (unsigned i = 0; i < sizeof vdot_widths / sizeof vdot_widths[0]; i++) vdot_case(vdot_widths[i]);
     return 0;
 }
