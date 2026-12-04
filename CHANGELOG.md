@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-04
+
 ### Added
 
 - **`-m <dir>` reads SentencePiece tokenizers** (#539). A
@@ -34,6 +36,35 @@ are the ones worth reading twice.
   `tokenizer.model` (the converter asks `transformers` for that
   vocabulary, and the pin does not fix its answers) and a Tekken-only
   Mistral tokenizer.
+
+### Changed
+
+- **The KV pool reserves a sliding-window layer's window, not the
+  whole sequence** (on #61). With `FRINK_KV_POOL_BLOCKS`, each layer
+  that evicts behind its window (`FRINK_KV_WINDOW`, on by default)
+  reserves `KvWindow::peak_rows`: the larger of the prompt and
+  `window + slack` plus one speculative block, as llama.cpp sizes its
+  SWA cache at the window plus one batch. Dense layers still reserve
+  every position, and the pool's immovable refusal names the same
+  reservation. Gemma-3-4B at host f32, 16-position blocks, a 512-token
+  prompt and `max_tokens` 32256: 9,126,805,504 bytes reserved per
+  request before, 1,771,700,224 now. Tokens are bit-identical to a run
+  that keeps every row. A prompt longer than the window is still
+  reserved whole, and the paged store still holds an alternating
+  model's whole context.
+
+### Fixed
+
+- **`ggml_ssm_conv`'s window dot on x86 without FMA** (#811).
+  `frink_core::ggml_f32::scalar_loop_dot` fused the products past the
+  last group of four on every host, as clang on arm64 and GCC with
+  `-mfma` contract `sumf += s*c`; a build without FMA contracts
+  nothing, so on such a host (a Nehalem) Inkling 2's short convolution
+  could differ from libggml in the last bits. The tail fuses only where
+  the host has FMA, and the same rule now holds for `ggml_vec_dot_f32`'s
+  leftovers. The kv_q8 harness also prints `ggml_ssm_conv` at eleven
+  tap counts, so the conv is held to libggml on every ISA set, the
+  SSE4.2-only one on CI's qemu Nehalem job included.
 
 ## [0.77.0] - 2026-12-04
 
@@ -114,19 +145,6 @@ are the ones worth reading twice.
 
 ### Changed
 
-- **The KV pool reserves a sliding-window layer's window, not the
-  whole sequence** (on #61). With `FRINK_KV_POOL_BLOCKS`, each layer
-  that evicts behind its window (`FRINK_KV_WINDOW`, on by default)
-  reserves `KvWindow::peak_rows`: the larger of the prompt and
-  `window + slack` plus one speculative block, as llama.cpp sizes its
-  SWA cache at the window plus one batch. Dense layers still reserve
-  every position, and the pool's immovable refusal names the same
-  reservation. Gemma-3-4B at host f32, 16-position blocks, a 512-token
-  prompt and `max_tokens` 32256: 9,126,805,504 bytes reserved per
-  request before, 1,771,700,224 now. Tokens are bit-identical to a run
-  that keeps every row. A prompt longer than the window is still
-  reserved whole, and the paged store still holds an alternating
-  model's whole context.
 - **What a client gets with no flags now depends on the GGUF.** A
   checkpoint that carries `general.sampling.temp` (Qwen3's conversion
   sets 0.6, top-k 20, top-p 0.95) is sampled at those values, with a
@@ -145,17 +163,6 @@ are the ones worth reading twice.
   shared with the server, beside C's `strtol` / `strtof` readers.
 
 ### Fixed
-
-- **`ggml_ssm_conv`'s window dot on x86 without FMA** (#811).
-  `frink_core::ggml_f32::scalar_loop_dot` fused the products past the
-  last group of four on every host, as clang on arm64 and GCC with
-  `-mfma` contract `sumf += s*c`; a build without FMA contracts
-  nothing, so on such a host (a Nehalem) Inkling 2's short convolution
-  could differ from libggml in the last bits. The tail fuses only where
-  the host has FMA, and the same rule now holds for `ggml_vec_dot_f32`'s
-  leftovers. The kv_q8 harness also prints `ggml_ssm_conv` at eleven
-  tap counts, so the conv is held to libggml on every ISA set, the
-  SSE4.2-only one on CI's qemu Nehalem job included.
 
 - **`ggml_vec_dot_f32` on x86 without AVX** (#801). ggml built with
   SSE3 and no AVX runs its SSE3 body (eight registers of four unfused
