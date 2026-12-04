@@ -1,8 +1,9 @@
 //! `tokenizer.json` and `tokenizer_config.json` as the `tokenizer.*`
 //! keys the converter writes: `TextModel.get_vocab_base` and
-//! `_set_vocab_gpt2` for the vocabulary, gguf-py's `SpecialVocab` for
-//! the merges, special-token ids, add-token flags, normalizer flags and
-//! chat template.
+//! `_set_vocab_gpt2` for the vocabulary and merges, gguf-py's
+//! `SpecialVocab` (`super::special`) for the special-token ids,
+//! add-token flags, normalizer flags and chat template, and the few
+//! keys `LlamaModel.set_vocab` adds around them.
 //!
 //! The converter names the pre-tokenizer (`tokenizer.ggml.pre`) by
 //! hashing what the Hugging Face tokenizer does to a probe string. That
@@ -18,11 +19,12 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use super::arch::Class;
 use super::config::{kind, Config};
-use super::{read_json, HfError};
+use super::{read_json, special, HfError};
 use crate::GgufValue;
 
-const TOKENIZER: &str = "tokenizer.json";
+pub(super) const TOKENIZER: &str = "tokenizer.json";
 const TOKENIZER_CONFIG: &str = "tokenizer_config.json";
 
 /// gguf-py `TokenType`.
@@ -32,28 +34,47 @@ const USER_DEFINED: i32 = 4;
 const UNUSED: i32 = 5;
 
 /// A `tokenizer.json` pre-tokenizer this reader can name: the `Split`
-/// regex (verbatim, as Hugging Face spells it), and the
-/// `tokenizer.ggml.pre` the converter's hash table assigns to the
-/// tokenizers that use it. Every name the converter can assign to one
-/// regex selects the same llama.cpp pre-tokenizer arm, so naming the
-/// arm by its canonical name is the same tokenization.
-const PRE_TOKENIZERS: &[(&str, &str)] = &[(
-    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
-    "qwen2",
-)];
+/// regex (verbatim, as Hugging Face spells it), the BPE model's
+/// `ignore_merges`, and the `tokenizer.ggml.pre` the converter's hash
+/// table assigns to the tokenizers that use them. Every name the
+/// converter can assign to one such pair selects the same llama.cpp
+/// pre-tokenizer arm with the same `ignore_merges`, so naming the arm by
+/// its canonical name is the same tokenization. (The names in one arm
+/// may still differ in their `clean_spaces` and `add_bos` defaults,
+/// which the `tokenizer.ggml.clean_spaces` and `add_bos_token` keys
+/// override whenever `SpecialVocab` writes them.)
+const PRE_TOKENIZERS: &[(&str, bool, &str)] = &[
+    (
+        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+        false,
+        "qwen2",
+    ),
+    // Llama 3: llama.cpp's `LLAMA_VOCAB_PRE_TYPE_LLAMA3` arm
+    // (`llama-bpe`, `llama3`, `falcon3`, ...), which sets
+    // `ignore_merges`. The same regex without it is `smaug-bpe` or
+    // `dbrx`, another arm, and is refused.
+    (
+        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+        true,
+        "llama-bpe",
+    ),
+];
 
 pub(crate) fn write(
     dir: &Path,
+    class: Class,
     config: &Config,
     vocab_rows: u64,
     meta: &mut HashMap<String, GgufValue>,
 ) -> Result<(), HfError> {
-    // `Qwen2Model.set_vocab` tries SentencePiece first and only falls
-    // back to byte-level BPE when there is no `tokenizer.model`.
+    // `Qwen2Model.set_vocab` and `LlamaModel.set_vocab` try
+    // SentencePiece first and only fall back to byte-level BPE when
+    // there is no `tokenizer.model`.
     if dir.join("tokenizer.model").is_file() {
         return Err(HfError::Unsupported(
             "tokenizer.model is present, so the converter would build a SentencePiece \
-             vocabulary; only tokenizer.json byte-level BPE is read yet"
+             vocabulary (tokenizer.ggml.model 'llama', with scores); only tokenizer.json \
+             byte-level BPE is read yet"
                 .into(),
         ));
     }
@@ -100,7 +121,48 @@ pub(crate) fn write(
         }
     };
     let model = obj(&tok, TOKENIZER, "model")?;
+    if class == Class::Llama
+        && model.get("type").and_then(Value::as_str) == Some("BPE")
+        && model.get("byte_fallback").and_then(Value::as_bool) == Some(true)
+    {
+        // `LlamaModel.set_vocab` then tries `LlamaHfVocab`, which
+        // builds a SentencePiece-style vocabulary from it.
+        return Err(HfError::Unsupported(format!(
+            "{TOKENIZER} is a byte-fallback BPE, which the converter reads as a \
+             SentencePiece-style vocabulary (LlamaHfVocab, tokenizer.ggml.model 'llama'); \
+             not read yet"
+        )));
+    }
     let pre = name_pre_tokenizer(&tok, model)?;
+    let config_vocab = config.get("vocab_size").and_then(Value::as_u64);
+    if class == Class::Llama && config_vocab == Some(32016) {
+        return Err(HfError::Unsupported(
+            "vocab_size 32016 makes the converter add CodeLlama fill-in-the-middle token \
+             ids, which this reader does not write"
+                .into(),
+        ));
+    }
+    // `LlamaModel.set_vocab` writes `add_prefix_space` before the
+    // vocabulary.
+    if class == Class::Llama {
+        match tc.as_ref().and_then(|m| m.get("add_prefix_space")) {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(b)) => {
+                meta.insert(
+                    "tokenizer.ggml.add_space_prefix".into(),
+                    GgufValue::Bool(*b),
+                );
+            }
+            Some(other) => {
+                return Err(invalid(
+                    TOKENIZER_CONFIG,
+                    "add_prefix_space",
+                    &other.to_string(),
+                    "the converter writes it as a bool",
+                ))
+            }
+        }
+    }
 
     // The vocabulary size. The converter takes config.json's
     // `vocab_size`; llama.cpp then requires the token embedding to have
@@ -156,10 +218,19 @@ pub(crate) fn write(
         "tokenizer.ggml.merges".into(),
         GgufValue::Array(merges.into_iter().map(GgufValue::String).collect()),
     );
-    special_vocab(dir, &tok, tc, config, meta)
+    special::write(dir, &tok, tc, config, meta)?;
+    // `LlamaModel.set_vocab`, after `SpecialVocab`: "granite small
+    // models" (any vocabulary of 49152) never add BOS.
+    if class == Class::Llama && config_vocab == Some(49152) {
+        meta.insert(
+            "tokenizer.ggml.add_bos_token".into(),
+            GgufValue::Bool(false),
+        );
+    }
+    Ok(())
 }
 
-fn invalid(file: &'static str, key: &str, value: &str, why: &'static str) -> HfError {
+pub(super) fn invalid(file: &'static str, key: &str, value: &str, why: &'static str) -> HfError {
     HfError::Invalid {
         file,
         key: key.into(),
@@ -207,11 +278,18 @@ fn name_pre_tokenizer(
             model.get("type").map_or("absent".into(), Value::to_string)
         )));
     }
-    for key in ["byte_fallback", "ignore_merges"] {
-        if !is_false(model.get(key)) {
-            return Err(unsupported(format!("model sets '{key}'")));
-        }
+    if !is_false(model.get("byte_fallback")) {
+        return Err(unsupported("model sets 'byte_fallback'".into()));
     }
+    let ignore_merges = match model.get("ignore_merges") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => {
+            return Err(unsupported(format!(
+                "model sets 'ignore_merges' to {other}"
+            )))
+        }
+    };
     for key in ["continuing_subword_prefix", "end_of_word_suffix"] {
         if !is_empty(model.get(key)) {
             return Err(unsupported(format!("model sets '{key}'")));
@@ -248,19 +326,23 @@ fn name_pre_tokenizer(
     let regex = regex.ok_or_else(|| unsupported(format!("pre_tokenizer {pre}")))?;
     PRE_TOKENIZERS
         .iter()
-        .find(|(r, _)| *r == regex)
-        .map(|(_, name)| *name)
-        .ok_or_else(|| unsupported(format!("pre-tokenizer regex {regex:?}")))
+        .find(|(r, im, _)| *r == regex && *im == ignore_merges)
+        .map(|(_, _, name)| *name)
+        .ok_or_else(|| {
+            unsupported(format!(
+                "pre-tokenizer regex {regex:?} with ignore_merges {ignore_merges}"
+            ))
+        })
 }
 
 /// One `added_tokens` entry of `tokenizer.json`.
-struct Added<'a> {
-    id: u64,
-    content: &'a str,
+pub(super) struct Added<'a> {
+    pub(super) id: u64,
+    pub(super) content: &'a str,
     special: bool,
 }
 
-fn added_tokens(tok: &Map<String, Value>) -> Result<Vec<Added<'_>>, HfError> {
+pub(super) fn added_tokens(tok: &Map<String, Value>) -> Result<Vec<Added<'_>>, HfError> {
     let Some(list) = tok.get("added_tokens") else {
         return Ok(Vec::new());
     };
@@ -414,221 +496,4 @@ fn merges(model: &Map<String, Value>) -> Result<Vec<String>, HfError> {
             _ => Err(bad(m)),
         })
         .collect()
-}
-
-/// The special token types `SpecialVocab` looks for, in its order.
-const SPECIAL_TYPES: &[&str] = &["bos", "eos", "unk", "sep", "pad", "cls", "mask"];
-
-/// The GGUF key `GGUFWriter.add_{typ}_token_id` writes. `cls` has no
-/// writer method, so the converter drops it; so does this.
-fn id_key(typ: &str) -> Option<&'static str> {
-    Some(match typ {
-        "bos" => "tokenizer.ggml.bos_token_id",
-        "eos" => "tokenizer.ggml.eos_token_id",
-        "unk" => "tokenizer.ggml.unknown_token_id",
-        "sep" => "tokenizer.ggml.seperator_token_id",
-        "pad" => "tokenizer.ggml.padding_token_id",
-        "mask" => "tokenizer.ggml.mask_token_id",
-        _ => return None,
-    })
-}
-
-/// `GGUFWriter.add_add_{typ}_token`; only these three exist.
-fn add_key(typ: &str) -> Option<&'static str> {
-    Some(match typ {
-        "bos" => "tokenizer.ggml.add_bos_token",
-        "eos" => "tokenizer.ggml.add_eos_token",
-        "sep" => "tokenizer.ggml.add_sep_token",
-        _ => return None,
-    })
-}
-
-/// gguf-py `SpecialVocab(dir, load_merges=True)` minus the merges:
-/// special-token ids, add-token flags, the chat template and the
-/// normalizer and clean-up flags. The `TemplateProcessing` and
-/// `RobertaProcessing` post-processors, whose parse rewrites the
-/// special tokens, are refused rather than half-reproduced.
-fn special_vocab(
-    dir: &Path,
-    tok: &Map<String, Value>,
-    mut tc: Option<Map<String, Value>>,
-    config: &Config,
-    meta: &mut HashMap<String, GgufValue>,
-) -> Result<(), HfError> {
-    let mut ids: Vec<(&str, u64)> = Vec::new();
-    let mut add: Vec<(&str, bool)> = Vec::new();
-
-    // `normalizer`: only NFC reaches here (see `name_pre_tokenizer`).
-    if tok
-        .get("normalizer")
-        .and_then(|n| n.get("type"))
-        .and_then(Value::as_str)
-        == Some("NFC")
-    {
-        meta.insert(
-            "tokenizer.ggml.normalizer.nfc".into(),
-            GgufValue::Bool(true),
-        );
-    }
-
-    let added = added_tokens(tok)?;
-    if let Some(tc) = tc.as_mut() {
-        // A missing BOS falls back to CLS and a missing EOS to SEP.
-        let truthy = |v: Option<&Value>| match v {
-            None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-            Some(Value::String(s)) => !s.is_empty(),
-            Some(_) => true,
-        };
-        if !truthy(tc.get("bos_token")) && truthy(tc.get("cls_token")) {
-            let cls = tc["cls_token"].clone();
-            tc.insert("bos_token".into(), cls);
-        }
-        if !truthy(tc.get("eos_token")) && truthy(tc.get("sep_token")) {
-            let sep = tc["sep_token"].clone();
-            tc.insert("eos_token".into(), sep);
-        }
-    }
-    if let Some(pp) = tok.get("post_processor").filter(|v| !v.is_null()) {
-        let procs: Vec<&Value> = match pp.get("processors").and_then(Value::as_array) {
-            Some(list) => list.iter().collect(),
-            None => vec![pp],
-        };
-        for p in procs {
-            match p.get("type").and_then(Value::as_str) {
-                Some("ByteLevel") => {
-                    for typ in ["bos", "eos"] {
-                        if !add.iter().any(|(t, _)| *t == typ) {
-                            add.push((typ, false));
-                        }
-                    }
-                }
-                other => {
-                    return Err(HfError::Unsupported(format!(
-                        "{TOKENIZER} post_processor {} decides which special tokens are added; \
-                         only ByteLevel is read yet",
-                        other.unwrap_or("of unknown type")
-                    )))
-                }
-            }
-        }
-    }
-
-    if let Some(tc) = &tc {
-        if let Some(t) = chat_template(dir, tc)? {
-            meta.insert("tokenizer.chat_template".into(), GgufValue::String(t));
-        }
-        if let Some(Value::Bool(b)) = tc.get("clean_up_tokenization_spaces") {
-            meta.insert("tokenizer.ggml.clean_spaces".into(), GgufValue::Bool(*b));
-        }
-        for &typ in SPECIAL_TYPES {
-            if let Some(Value::Bool(b)) = tc.get(&format!("add_{typ}_token")) {
-                if !add.iter().any(|(t, _)| *t == typ) {
-                    add.push((typ, *b));
-                }
-            }
-            let content = match tc.get(&format!("{typ}_token")) {
-                Some(Value::String(s)) => Some(s.as_str()),
-                Some(Value::Object(o)) => o.get("content").and_then(Value::as_str),
-                _ => None,
-            };
-            if let Some(content) = content {
-                let id = added
-                    .iter()
-                    .find(|a| a.content == content)
-                    .map(|a| Value::from(a.id));
-                set_id(&mut ids, typ, id.as_ref())?;
-            }
-        }
-    }
-    // `_try_load_from_config_json`: ids not already set.
-    let text_config = config.get("text_config");
-    for &typ in SPECIAL_TYPES {
-        let key = format!("{typ}_token_id");
-        let v = config.get(&key).or_else(|| {
-            text_config
-                .and_then(|t| t.get(&key))
-                .filter(|v| !v.is_null())
-        });
-        set_id(&mut ids, typ, v)?;
-    }
-
-    for (typ, id) in ids {
-        if let Some(key) = id_key(typ) {
-            let id = u32::try_from(id).map_err(|_| {
-                invalid(
-                    "special tokens",
-                    typ,
-                    &id.to_string(),
-                    "written as a uint32",
-                )
-            })?;
-            meta.insert(key.into(), GgufValue::U32(id));
-        }
-    }
-    for (typ, b) in add {
-        if let Some(key) = add_key(typ) {
-            meta.insert(key.into(), GgufValue::Bool(b));
-        }
-    }
-    Ok(())
-}
-
-/// `SpecialVocab._set_special_token`: an integer id, the first one
-/// found for a type wins, a negative one is refused (the converter
-/// raises). Anything that is not an integer is not an id and is
-/// skipped, as there.
-fn set_id(ids: &mut Vec<(&str, u64)>, typ: &'static str, v: Option<&Value>) -> Result<(), HfError> {
-    let Some(v) = v.filter(|v| v.is_i64() || v.is_u64()) else {
-        return Ok(());
-    };
-    let id = v.as_u64().ok_or_else(|| {
-        invalid(
-            "special tokens",
-            typ,
-            &v.to_string(),
-            "a token id cannot be negative",
-        )
-    })?;
-    if !ids.iter().any(|(t, _)| *t == typ) {
-        ids.push((typ, id));
-    }
-    Ok(())
-}
-
-/// The chat template: `chat_template.jinja` wins over
-/// `chat_template.json`, which wins over `tokenizer_config.json`. A
-/// list of named templates is refused: the converter writes it as a
-/// set of keys this reader does not produce yet.
-fn chat_template(dir: &Path, tc: &Map<String, Value>) -> Result<Option<String>, HfError> {
-    let jinja = dir.join("chat_template.jinja");
-    if jinja.is_file() {
-        if dir.join("additional_chat_templates").is_dir() {
-            return Err(HfError::Unsupported(
-                "additional_chat_templates/ makes the converter write a list of named chat \
-                 templates, which this reader does not produce yet"
-                    .into(),
-            ));
-        }
-        return std::fs::read_to_string(&jinja)
-            .map(Some)
-            .map_err(|source| HfError::Io {
-                path: jinja.display().to_string(),
-                source,
-            });
-    }
-    let value = match read_json(dir, "chat_template.json")? {
-        Some(v) => v.get("chat_template").cloned(),
-        None => tc.get("chat_template").cloned(),
-    };
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s)),
-        Some(Value::Array(_)) => Err(HfError::Unsupported(
-            "the chat template is a list of named templates, which the converter writes as \
-             keys this reader does not produce yet"
-                .into(),
-        )),
-        // The converter warns and drops a template of any other type.
-        Some(_) => Ok(None),
-    }
 }

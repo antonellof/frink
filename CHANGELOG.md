@@ -40,6 +40,28 @@ are the ones worth reading twice.
   lacks) refuses the checkpoint at load by name; `--mirostat 0`, now
   kept in the defaults, masks the file's Mirostat. The unused
   `RecommendedSampling` is gone.
+- **`-m <dir>` reads Llama and Mistral checkpoints** (#539). Rows
+  `LlamaForCausalLM` and `MistralForCausalLM` (both the converter's
+  `LlamaModel`) join Qwen2 and Qwen3. The converter permutes every
+  `q_proj` and `k_proj` (bias included) from rotate-half to ggml's
+  interleaved RoPE pairs and generates `rope_freqs` for llama3 RoPE;
+  those tensors are built once into memory and every other matrix is
+  still served from the mmap. Also new, as the converter writes them:
+  `llama.vocab_size`, `llama.rope.dimension_count`, `head_dim` defaulted
+  to `hidden_size / num_attention_heads` as `LlamaConfig` does, Llama
+  3's pre-tokenizer (`llama-bpe`, keyed on the regex and
+  `ignore_merges`), gguf-py's `TemplateProcessing` parse (add-BOS,
+  add-EOS, add-SEP, the EOS it may rewrite and the EOT/EOM it may add),
+  `add_prefix_space`, and the never-add-BOS override for a 49152-token
+  vocabulary. On Llama-3.2-1B-Instruct (BF16) every metadata key and
+  every tensor is identical to the pin converter's output (31 keys, 147
+  tensors), and `frink parity` on that output is MATCH at KL 0 against
+  libllama (tokenizer, first token, 16-step decode). Refused by name:
+  SentencePiece (`tokenizer.model`) and byte-fallback BPE vocabularies,
+  RoPE scaling other than llama3, CodeLlama's 32016-token vocabulary, a
+  nested `text_config`, EAGLE-3 drafts, and a `head_dim` that does not
+  match `q_proj`'s rows (it would size `rope_freqs` from the config
+  alone).
 - **`graniteswitch` runs** (#538). `src/models/granite-switch.cpp` is
   Granite's dense body (the four scalar multipliers,
   `rope.scaling.finetuned` as the RoPE switch, a fused `attn_qkv`, the

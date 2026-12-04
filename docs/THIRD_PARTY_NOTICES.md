@@ -26,8 +26,9 @@ public specification. ggml and llama.cpp are MIT licensed:
 `frink-gguf`'s `hf` module reads a Hugging Face checkpoint directory as
 the GGUF llama.cpp's `convert_hf_to_gguf.py` and `gguf-py` write from
 it: which `config.json` keys become which metadata, how tensor names
-map, which tensors are widened to F32, and how `tokenizer.json` becomes
-the `tokenizer.*` keys. Those rules were read from that converter at
+map, which tensors are widened to F32, how Llama's Q/K rows are
+permuted and its llama3 `rope_freqs` computed, and how `tokenizer.json`
+becomes the `tokenizer.*` keys. Those rules were read from that converter at
 the llama.cpp pin and reimplemented in Rust; no Python source is
 copied. The result is checked byte for byte against the converter's
 own output. llama.cpp is MIT licensed (notice above).

@@ -10,6 +10,12 @@
 //! other dtype the converter would round, so this reader refuses it
 //! rather than round differently.
 //!
+//! `LlamaModel` also reorders the rows of every `q_proj` and `k_proj`
+//! (`undo_permute`, see [`permute_rows`]), and writes a generated
+//! `rope_freqs` tensor for llama3 RoPE. Those cannot be served from the
+//! mmap; they, and only they, are materialised next to the widened
+//! tensors.
+//!
 //! The converter also forces F32 on a few tensor kinds whatever their
 //! rank (`_tensor_requires_f32`: routers, position embeddings,
 //! convolutions). No row in `super::arch::ARCHS` maps one; a row that
@@ -22,8 +28,9 @@ use std::sync::Arc;
 use frink_safetensors::SafetensorsDtype;
 use memmap2::{Mmap, MmapMut};
 
-use super::arch::{is_skipped, map_tensor, HfArch};
-use super::config::Config;
+use super::arch::{head_dim, is_skipped, map_tensor, HfArch};
+use super::config::{Config, CONFIG};
+use super::rope;
 use super::{HfError, Weights};
 use crate::{GgmlType, GgufFile, GgufValue, TensorInfo};
 
@@ -43,12 +50,18 @@ enum Source {
         offset: u64,
         dtype: GgmlType,
     },
-    /// A 16-bit float tensor the converter widens to F32. Exact.
-    Widen {
+    /// A tensor the converter transforms: its rows permuted for RoPE
+    /// (`permute`, the head count), then, if `widen`, a 16-bit float
+    /// widened to F32. Both are exact.
+    Build {
         file: usize,
         name: String,
         from: SafetensorsDtype,
+        permute: Option<u32>,
+        widen: bool,
     },
+    /// A tensor the converter generates (`rope_freqs`), F32.
+    Generated(Vec<f32>),
 }
 
 pub(crate) struct Plan<'w> {
@@ -68,6 +81,12 @@ pub(crate) fn plan<'w>(
         "the layer count",
     )?;
     let files = weights.files();
+    let permute = arch
+        .class
+        .permutes_qk()
+        .then(|| qk_heads(config))
+        .transpose()?;
+    let mut q_rows = None;
 
     // The file type: the one dtype every matrix shares. The converter
     // takes the first matrix it meets and rounds the rest to it; a
@@ -120,6 +139,29 @@ pub(crate) fn plan<'w>(
             }
             let shape: Vec<u64> = t.shape.iter().rev().map(|&d| d as u64).collect();
             let to_f32 = t.shape.len() <= 1 || gguf.ends_with("_norm.weight");
+            // `LlamaModel.modify_tensors` permutes `q_proj` with the head
+            // count and `k_proj` with the key/value head count.
+            let heads = match (&permute, base_of(&gguf)) {
+                (Some((n_head, _)), "attn_q") => Some(*n_head),
+                (Some((_, n_kv)), "attn_k") => Some(*n_kv),
+                _ => None,
+            };
+            if let Some(h) = heads {
+                let rows = t.shape.first().copied().unwrap_or(0) as u64;
+                if rows == 0 || !rows.is_multiple_of(2 * h as u64) {
+                    return Err(HfError::Invalid {
+                        file: CONFIG,
+                        key: "num_attention_heads|num_key_value_heads".into(),
+                        value: h.to_string(),
+                        why: "the converter reshapes q_proj/k_proj rows into (heads, 2, rows / \
+                              heads / 2), which needs rows to be a positive multiple of \
+                              2 * heads",
+                    });
+                }
+                if base_of(&gguf) == "attn_q" {
+                    q_rows = Some(rows);
+                }
+            }
             let mapped = |dtype| -> Result<Source, HfError> {
                 let (_, range) = file.tensor_mapped_range(&t.name)?;
                 Ok(Source::Mapped {
@@ -128,14 +170,19 @@ pub(crate) fn plan<'w>(
                     dtype,
                 })
             };
+            let build = |from, widen| Source::Build {
+                file: fi,
+                name: t.name.clone(),
+                from,
+                permute: heads,
+                widen,
+            };
             let source = match (to_f32, t.dtype) {
-                (true, SafetensorsDtype::F32) => mapped(GgmlType::F32)?,
-                (true, d @ (SafetensorsDtype::BF16 | SafetensorsDtype::F16)) => Source::Widen {
-                    file: fi,
-                    name: t.name.clone(),
-                    from: d,
-                },
-                (false, d) if d == matrix_dtype => mapped(ggml_of(d))?,
+                (true, SafetensorsDtype::F32) if heads.is_none() => mapped(GgmlType::F32)?,
+                (true, d @ SafetensorsDtype::F32) => build(d, false),
+                (true, d @ (SafetensorsDtype::BF16 | SafetensorsDtype::F16)) => build(d, true),
+                (false, d) if d == matrix_dtype && heads.is_none() => mapped(ggml_of(d))?,
+                (false, d) if d == matrix_dtype => build(d, false),
                 (_, d) => {
                     return Err(HfError::Unsupported(format!(
                         "tensor '{}' is {d:?}, which the converter would not copy verbatim",
@@ -153,11 +200,74 @@ pub(crate) fn plan<'w>(
     let vocab_rows = vocab_rows.ok_or_else(|| {
         HfError::Unsupported("the checkpoint has no token embedding (token_embd.weight)".into())
     })?;
+    if let Some(p) = rope::read(config, arch.class.permutes_qk())?.llama3 {
+        tensors.push(rope_freqs(arch, config, p, permute, q_rows)?);
+    }
     Ok(Plan {
         files,
         tensors,
         matrix_dtype,
         vocab_rows,
+    })
+}
+
+/// `blk.N.attn_q.weight` -> `attn_q`; `token_embd.weight` -> `token_embd`.
+fn base_of(gguf: &str) -> &str {
+    let stem = gguf
+        .strip_suffix(".weight")
+        .or_else(|| gguf.strip_suffix(".bias"))
+        .unwrap_or(gguf);
+    match stem.strip_prefix("blk.") {
+        Some(rest) => rest.split_once('.').map_or(rest, |(_, b)| b),
+        None => stem,
+    }
+}
+
+/// `LlamaModel.modify_tensors`' head counts: `find_hparam(["n_heads",
+/// "num_attention_heads"])` for `q_proj`, and for `k_proj` the
+/// key/value head count (its `permute` takes `n_head_kv` whenever it
+/// differs from `n_head`).
+fn qk_heads(config: &Config) -> Result<(u32, u32), HfError> {
+    let n_head = config.find_u32(
+        &["n_heads", "num_attention_heads"],
+        "the attention head count",
+    )?;
+    let n_kv = config.find_u32(
+        &["n_kv_heads", "num_key_value_heads"],
+        "the key/value head count",
+    )?;
+    Ok((n_head, n_kv))
+}
+
+/// The generated `rope_freqs.weight`. Its length is half the head
+/// width, a config value; the head width times the head count must be
+/// the row count of `q_proj`, which the safetensors parser bounded by
+/// the file's bytes, so a hostile `head_dim` is refused before it sizes
+/// anything.
+fn rope_freqs(
+    arch: &HfArch,
+    config: &Config,
+    p: rope::Llama3,
+    heads: Option<(u32, u32)>,
+    q_rows: Option<u64>,
+) -> Result<Planned, HfError> {
+    let dim = head_dim(arch, config)?.expect("llama3 RoPE is read only for a Llama row");
+    let n_head = heads.map(|(h, _)| h).expect("a Llama row permutes Q/K");
+    if q_rows != Some(dim as u64 * n_head as u64) {
+        return Err(HfError::Invalid {
+            file: CONFIG,
+            key: "head_dim".into(),
+            value: dim.to_string(),
+            why: "llama3 RoPE writes head_dim / 2 factors, and head_dim * num_attention_heads \
+                  must be the row count of q_proj, which it is not",
+        });
+    }
+    let theta = rope::read(config, true)?.theta;
+    let values = rope::llama3_factors(theta, dim, p);
+    Ok(Planned {
+        gguf: "rope_freqs.weight".into(),
+        shape: vec![values.len() as u64],
+        source: Source::Generated(values),
     })
 }
 
@@ -198,58 +308,111 @@ impl<'w> Plan<'w> {
         dir: &Path,
         meta: HashMap<String, GgufValue>,
     ) -> Result<(Vec<GgufFile>, Vec<PathBuf>), HfError> {
-        // Widened bytes. Each source span was checked against its shape
-        // by the safetensors parser, so this total is at most twice the
-        // checkpoint's own bytes plus padding: a size derived from the
-        // input, not one a header can choose.
-        let mut widened = Vec::new();
+        // Materialised bytes: widened tensors (twice their source),
+        // permuted ones (the size of their source) and generated ones
+        // (bounded where they are planned). Each source span was checked
+        // against its shape by the safetensors parser, so this total is
+        // at most twice the checkpoint's own bytes plus padding and a
+        // generated tensor no longer than a `q_proj`: a size derived
+        // from the input, not one a header can choose.
+        let mut built = Vec::new();
         let mut len = 0usize;
         for t in &self.tensors {
-            if let Source::Widen { file, name, .. } = &t.source {
-                let src = self.files[*file].1.tensor_bytes(name)?;
-                let out = (src.len() / 2)
-                    .checked_mul(4)
-                    .ok_or_else(|| too_big(name))?;
-                let start = len.next_multiple_of(ALIGN);
-                len = start.checked_add(out).ok_or_else(|| too_big(name))?;
-                widened.push((t.gguf.clone(), start));
-            }
+            let out = match &t.source {
+                Source::Mapped { .. } => continue,
+                Source::Build {
+                    file, name, widen, ..
+                } => {
+                    let src = self.files[*file].1.tensor_bytes(name)?.len();
+                    match widen {
+                        true => (src / 2).checked_mul(4).ok_or_else(|| too_big(name))?,
+                        false => src,
+                    }
+                }
+                Source::Generated(v) => v.len() * 4,
+            };
+            let start = len.next_multiple_of(ALIGN);
+            len = start.checked_add(out).ok_or_else(|| too_big(&t.gguf))?;
+            built.push((start, out));
         }
         let mut anon = MmapMut::map_anon(len.max(1)).map_err(|source| HfError::Io {
-            path: "anonymous mapping for widened tensors".into(),
+            path: "anonymous mapping for converted tensors".into(),
             source,
         })?;
         let mut synth_tensors = Vec::new();
         let mut per_file: Vec<Vec<TensorInfo>> = vec![Vec::new(); self.files.len()];
-        let mut starts = widened.into_iter();
+        let mut starts = built.into_iter();
         for t in self.tensors {
-            match t.source {
-                Source::Widen { file, name, from } => {
-                    let (_, start) = starts.next().expect("one start per widened tensor");
-                    let src = self.files[file].1.tensor_bytes(&name)?;
-                    let dst = &mut anon[start..start + src.len() / 2 * 4];
-                    widen(from, src, dst);
+            let (file, name, from, permute, widen) = match t.source {
+                Source::Mapped {
+                    file,
+                    offset,
+                    dtype,
+                } => {
+                    per_file[file].push(TensorInfo {
+                        name: t.gguf,
+                        shape: t.shape,
+                        dtype,
+                        offset,
+                    });
+                    continue;
+                }
+                Source::Generated(values) => {
+                    let (start, out) = starts.next().expect("one span per built tensor");
+                    let dst = &mut anon[start..start + out];
+                    for (o, v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&values) {
+                        *o = v.to_le_bytes();
+                    }
                     synth_tensors.push(TensorInfo {
                         name: t.gguf,
                         shape: t.shape,
                         dtype: GgmlType::F32,
                         offset: start as u64,
                     });
+                    continue;
                 }
-                Source::Mapped {
+                Source::Build {
                     file,
-                    offset,
-                    dtype,
-                } => per_file[file].push(TensorInfo {
-                    name: t.gguf,
-                    shape: t.shape,
-                    dtype,
-                    offset,
-                }),
-            }
+                    name,
+                    from,
+                    permute,
+                    widen,
+                } => (file, name, from, permute, widen),
+            };
+            let (start, out) = starts.next().expect("one span per built tensor");
+            let src = self.files[file].1.tensor_bytes(&name)?;
+            let rows = t.shape.last().copied().unwrap_or(1) as usize;
+            let permuted;
+            let src = match permute {
+                Some(heads) => {
+                    permuted = permute_rows(src, rows, heads as usize);
+                    permuted.as_slice()
+                }
+                None => src,
+            };
+            let dst = &mut anon[start..start + out];
+            let dtype = match widen {
+                true => {
+                    widen_into(from, src, dst);
+                    GgmlType::F32
+                }
+                false => {
+                    dst.copy_from_slice(src);
+                    match from {
+                        SafetensorsDtype::F32 => GgmlType::F32,
+                        d => ggml_of(d),
+                    }
+                }
+            };
+            synth_tensors.push(TensorInfo {
+                name: t.gguf,
+                shape: t.shape,
+                dtype,
+                offset: start as u64,
+            });
         }
         let anon: Mmap = anon.make_read_only().map_err(|source| HfError::Io {
-            path: "anonymous mapping for widened tensors".into(),
+            path: "anonymous mapping for converted tensors".into(),
             source,
         })?;
 
@@ -292,9 +455,32 @@ fn too_big(name: &str) -> HfError {
     ))
 }
 
+/// `LlamaModel.permute`: `w.reshape(heads, 2, rows / heads / 2,
+/// ...).swapaxes(1, 2).reshape(w.shape)`. Within each head the first
+/// half of the rows and the second half are interleaved: output row
+/// `2i + j` of a head is input row `j * half + i`. A pure reordering of
+/// whole rows, so it is the same bytes in any dtype. `src` is `rows`
+/// rows of equal width (a 1-D bias is `rows` rows of one element); the
+/// planner checked `rows` is a positive multiple of `2 * heads`.
+pub(crate) fn permute_rows(src: &[u8], rows: usize, heads: usize) -> Vec<u8> {
+    let width = src.len() / rows;
+    let per_head = rows / heads;
+    let half = per_head / 2;
+    let mut out = Vec::with_capacity(src.len());
+    for h in 0..heads {
+        for i in 0..half {
+            for j in 0..2 {
+                let r = h * per_head + j * half + i;
+                out.extend_from_slice(&src[r * width..(r + 1) * width]);
+            }
+        }
+    }
+    out
+}
+
 /// 16-bit floats to F32, the exact widening the converter's
 /// `torch.Tensor.to(torch.float32)` performs.
-fn widen(from: SafetensorsDtype, src: &[u8], dst: &mut [u8]) {
+fn widen_into(from: SafetensorsDtype, src: &[u8], dst: &mut [u8]) {
     let (pairs, _) = src.as_chunks::<2>();
     let (outs, _) = dst.as_chunks_mut::<4>();
     for (o, p) in outs.iter_mut().zip(pairs) {

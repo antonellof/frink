@@ -15,9 +15,12 @@
 //!
 //! Zero copy where the converter copies verbatim: a BF16 or F16 matrix
 //! is served straight out of the safetensors mmap. The converter widens
-//! every 1-D tensor and every `*_norm.weight` to F32; those, and only
-//! those, are widened once into an anonymous mapping here. Widening a
-//! 16-bit float is exact, so it is the same F32 the converter writes.
+//! every 1-D tensor and every `*_norm.weight` to F32, permutes the rows
+//! of a Llama `q_proj` and `k_proj` for ggml's RoPE layout, and
+//! generates `rope_freqs` for llama3 RoPE; those, and only those, are
+//! built once into an anonymous mapping here. Widening a 16-bit float
+//! and reordering rows are exact, so they are the same bytes the
+//! converter writes.
 //!
 //! What it does not do, it refuses by name (ADR 0002): an architecture
 //! outside [`arch::ARCHS`], a config key the converter would turn into
@@ -29,9 +32,13 @@
 
 mod arch;
 mod config;
+mod rope;
+mod special;
 mod tensors;
 mod vocab;
 
+#[cfg(test)]
+mod llama_tests;
 #[cfg(test)]
 mod tests;
 
@@ -112,7 +119,7 @@ pub(crate) fn open(dir: &Path) -> Result<ShardedGguf, ShardError> {
     meta.insert("general.quantization_version".into(), GgufValue::U32(2));
     config::write_sampling(dir, &mut meta)?;
     arch::write_hparams(arch, &config, &mut meta)?;
-    vocab::write(dir, &config, plan.vocab_rows(), &mut meta)?;
+    vocab::write(dir, arch.class, &config, plan.vocab_rows(), &mut meta)?;
 
     let (shards, paths) = plan.into_files(dir, meta)?;
     ShardedGguf::from_parts(shards, paths)
