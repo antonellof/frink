@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-04
+
 ### Added
 
 - **`-m <dir>` reads SentencePiece tokenizers** (#539). A
