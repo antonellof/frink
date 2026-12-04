@@ -228,7 +228,11 @@ fn forced_logits(
         };
         let mut engine = *engine;
         // Like for like with the dumper, as for the generic decoder below.
-        engine.kv_dtype = frink_models::host_kv_dtype_from_env(frink_models::BudgetBackend::Cpu);
+        engine.kv_dtype = frink_models::engine_kv_dtype(
+            "Gemma-4",
+            frink_models::host_kv_dtype_from_env(frink_models::BudgetBackend::Cpu),
+        )
+        .map_err(anyhow::Error::msg)?;
         return Ok(engine_rows(&engine, prompt, forced));
     }
     // Inkling 2 on its own engine, token by token, on the host store the

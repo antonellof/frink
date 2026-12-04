@@ -1016,6 +1016,41 @@ impl ModelConfig {
         }
     }
 
+    /// Why this config's caches cannot be built at [`Self::kv_dtype`],
+    /// or `None` when they can.
+    ///
+    /// A q8_0 store holds whole 32-element blocks, so every cached K and
+    /// V head must be a multiple of 32 wide. llama.cpp refuses the
+    /// context otherwise (`llama_init_from_model`: "K cache type q8_0
+    /// with block size 32 does not divide n_embd_head_k"), and so does
+    /// this, in its words, before a weight is loaded.
+    pub fn kv_dtype_refusal(&self) -> Option<String> {
+        let block = frink_quant::Q8_0_BLOCK_ELEMS;
+        (0..self.n_layers)
+            .filter(|&il| self.layer_kv_dtype(il) == frink_core::kv_store::KvDtype::Q8_0)
+            .find_map(|il| {
+                let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
+                let (half, width) = if n_kv_heads == 0 {
+                    return None;
+                } else if !head_dim.is_multiple_of(block) {
+                    ("K", head_dim)
+                } else if !v_head_dim.is_multiple_of(block) {
+                    ("V", v_head_dim)
+                } else {
+                    return None;
+                };
+                let key = if half == "K" {
+                    "n_embd_head_k"
+                } else {
+                    "n_embd_head_v"
+                };
+                Some(format!(
+                    "{half} cache type q8_0 with block size {block} does not divide \
+                     {key}={width} (layer {il}); run it with --ctk f16 or f32"
+                ))
+            })
+    }
+
     /// One contiguous cache per layer, each sized for that layer.
     ///
     /// The twenty-odd call sites that used to spell

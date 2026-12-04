@@ -620,12 +620,12 @@ pub struct InferArgs {
     #[arg(long = "mtp", default_value_t = false)]
     pub mtp: bool,
 
-    /// KV cache dtype (llama.cpp `-ctk` analogue). Sets `FRINK_CTK`.
-    /// Values: `f16` (default), `q8_0`, `fp8` (the Q8_0 wire) and `q4`
-    /// (4 bits per element, with a Hadamard rotation on K where the
-    /// head width allows it). An unrecognised value falls back to
-    /// `f16`, as does every value on a backend whose KV cache is the
-    /// host `Vec<f32>`.
+    /// KV cache dtype (llama.cpp `-ctk` analogue), for K and V both.
+    /// Sets `FRINK_CTK`. Values: llama.cpp's set plus `fp8` (the Q8_0
+    /// wire). `f16` (default) and `f32` everywhere; `q8_0` on the CPU's
+    /// host store (ggml's blocks behind llama.cpp's attention rotation,
+    /// #535) and Metal's device store; `q4_0` on Metal's only. A type
+    /// the backend has no store for falls back and the banner says so.
     ///
     /// `env` is not decoration: `docs/CONFIG.md` has always documented
     /// `FRINK_CTK` as "same as `--ctk`", and it could not be, because

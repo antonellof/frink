@@ -57,6 +57,7 @@ default.
 | `FRINK_METAL` | `1` / `0` / `auto`, Metal offload |
 | `FRINK_METAL_ATTN` | `1` / `0`, fused Metal attention with the KV cache on the device. `-dev` / `-ngl` set it to `1` on Metal unless already set (so `FRINK_METAL_ATTN=0 -ngl 99` is the unfused Metal path); `-dev cpu`, `-dev cuda` and `-dev vulkan` set it to `0` |
 | `FRINK_CTK` | KV cache type, what `-ctk` / `--ctk` sets (`--ctk` wins); values per backend under [`--ctk` on each backend](CLI.md#completion-flags). `frink parity`, `frink bench` and `frink-server` read it too |
+| `LLAMA_ATTN_ROT_DISABLE` | llama.cpp's own switch, read the same way: a nonzero integer turns off the Walsh-Hadamard rotation a `q8_0` host K/V cache stores its rows under (`frink_core::kv_q8`). Read once per process |
 | `FRINK_CUDA` | `1` / `0` / `auto` (build with `--features cuda`, or `--features rocm`, where the same backend drives an AMD GPU and `--device rocm` sets it) |
 | `FRINK_CUDA_MUL_MM` | Batched prefill GEMM body. On a `rocm` build every kind takes the generic SIMT body (the int8 and tensor-core bodies are NVIDIA PTX). Default on `sm_80`+: Q8_0 and Q4_K take the int8 GEMM (llama.cpp's MMQ), other kinds the f16 tensor-core body. `tc` keeps every kind on the tensor-core body, `simt` on the f32 SIMT one |
 | `FRINK_CUDA_PREFILL_ATTN` | `simt` keeps prefill attention on the f32 SIMT kernel where an `sm_80`+ device would take the tensor-core kernel (head widths 64, 128, 256) |

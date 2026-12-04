@@ -17,6 +17,25 @@ are the ones worth reading twice.
 
 ### Added
 
+- **`--ctk q8_0` on the CPU** (#535). The host K/V store keeps K and V
+  as ggml's `q8_0` blocks, as llama.cpp's `-ctk q8_0 -ctv q8_0` does,
+  where it used to fall back to f16 with a note: rows rotated by
+  llama.cpp's Walsh-Hadamard attention rotation (`n_rot_k` the largest
+  power of two from 64 dividing the head, `n_rot_v` 64,
+  `LLAMA_ATTN_ROT_DISABLE` honoured) and quantized by the host's
+  `quantize_row_q8_0`; the query rotated and rounded to `q8_0`, each
+  K·Q dot `ggml_vec_dot_q8_0_q8_0`, V dequantized into
+  `ggml_vec_mad_f32`, the output rotated back, at every batch width as
+  ggml's one-chunk flash kernel runs it. Evidence: Qwen3-1.7B Q8_0 with
+  `FRINK_METAL=0 FRINK_CTK=q8_0` is KL 0 against libllama at the pin
+  (first token and a 16-step decode on a 5-token prompt, first token
+  and an 8-step decode on a 300-token one);
+  a new 128-wide-head fixture matches libllama's q8_0-cache decode bit
+  for bit over 32 steps, and the kernel matches `ggml_flash_attn_ext`
+  over `q8_0` K and V. The reference dumper takes `FRINK_CTK=q8_0`. A
+  head that is not whole 32-element blocks is refused at load in
+  llama.cpp's words; Gemma-4, Inkling 2 and slot files refuse a `q8_0`
+  cache by name. CUDA's store and a host `q4_0` remain.
 - **`flint` runs** (#538). `src/models/flint.cpp` is five rows on
   seams frink already served, wired in `crate::models::flint`: per-head
   QK RMS and attention sinks over an iSWA cache, the file's per-layer
@@ -99,6 +118,11 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **The NEON `Q8_0` x `Q8` dot accumulated unfused.** ggml's
+  `ggml_vec_dot_q8_0_q8_0` scale-accumulates with `vmlaq_n_f32`, which
+  clang and gcc contract to a fused `fmla`; frink's NEON body rounded
+  the product first, an ulp off libggml's on four blocks and more. It
+  is fused now (#535).
 - **`attention.rope_pattern` is read as llama.cpp's `get_arr` reads
   it** (#538). Frink read it as a scalar-or-array of `block_count`
   integers: a bool array (what `add_rope_pattern` writes) was refused,

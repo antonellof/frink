@@ -587,7 +587,9 @@ fn load_gemma4_checkpoint(
             _ => None,
         },
     )?;
-    loaded.engine.kv_dtype = crate::budget::server_host_kv_dtype();
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("Gemma-4", crate::budget::server_host_kv_dtype())
+            .map_err(anyhow::Error::msg)?;
     Ok(loaded)
 }
 
@@ -609,7 +611,9 @@ fn load_inkling2_checkpoint(
             _ => None,
         },
     )?;
-    loaded.engine.kv_dtype = crate::budget::server_host_kv_dtype();
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("Inkling 2", crate::budget::server_host_kv_dtype())
+            .map_err(anyhow::Error::msg)?;
     Ok(loaded)
 }
 

@@ -109,8 +109,10 @@ pub struct ServerArgs {
     )]
     alias: Option<String>,
 
-    /// KV cache dtype, llama.cpp's `--cache-type-k`. Metal only; the
-    /// CPU and CUDA KV cache is the host `Vec<f32>`.
+    /// KV cache dtype, llama.cpp's `--cache-type-k`, for K and V both:
+    /// `f16` (the default) or `f32` on every host store, `q8_0` on the
+    /// CPU's (#535) and Metal's device store, `q4_0` on Metal's only.
+    /// CUDA's host store is f32.
     ///
     /// Validated against the same vocabulary `frink run` uses
     /// (`frink_models::ctk`): the two flags set the same variable, and

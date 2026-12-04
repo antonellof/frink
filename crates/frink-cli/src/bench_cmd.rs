@@ -45,8 +45,9 @@ pub struct BenchCmd {
     pub offline: bool,
     /// KV cache type for K, llama-bench's `-ctk`. One value per run, and
     /// only one this backend's KV store actually holds (`f16`, the
-    /// default, or `f32` on CPU and Metal): a type the store would fall
-    /// back from is refused, since the row would measure another one.
+    /// default, or `f32` on CPU and Metal, `q8_0` on the CPU): a type the
+    /// store would fall back from is refused, since the row would
+    /// measure another one.
     #[arg(long = "cache-type-k", visible_alias = "ctk", value_name = "TYPE")]
     pub cache_type_k: Option<String>,
     /// KV cache type for V, llama-bench's `-ctv`. frink's KV store has one

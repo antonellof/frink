@@ -308,7 +308,11 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
             };
             let mut engine = *engine;
             // The store the generic arm above keeps, for the same reason.
-            engine.kv_dtype = frink_models::host_kv_dtype_from_env(active_budget_backend());
+            engine.kv_dtype = frink_models::engine_kv_dtype(
+                "Gemma-4",
+                frink_models::host_kv_dtype_from_env(active_budget_backend()),
+            )
+            .map_err(anyhow::Error::msg)?;
             let load_s = load_t.elapsed().as_secs_f64();
             let params_b = estimate_gemma4_params(&engine);
             // pp* runs `Engine::prefill`, as `frink run` does: batched on

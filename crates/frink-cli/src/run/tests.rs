@@ -75,9 +75,9 @@ fn the_default_flags_forbid_the_metal_greedy_argmax_fold() {
 /// the host `KvCache` was `Vec<f32>` and the budget priced it at f32.
 /// The host store honours `--ctk f16` / `f32` now
 /// (`frink_models::host_kv_dtype`), and the banner, the budget and the
-/// caches all read that one function, so this pins the three answers
-/// the host can give: the flag honoured, the flag honoured the other
-/// way, and a device-only wire falling back to f16 by name.
+/// caches all read that one function, so this pins the answers the
+/// host can give: the flag honoured at f16, f32 and q8_0 (#535), and a
+/// wire with no host store (`q4_0`) falling back to f16 by name.
 #[test]
 fn the_banner_reports_the_kv_dtype_the_run_will_actually_keep() {
     let a = args(&["-m", "m.gguf", "--device", "cpu", "--ctk", "f16"]);
@@ -98,11 +98,23 @@ fn the_banner_reports_the_kv_dtype_the_run_will_actually_keep() {
     assert!(banner_line(&a, OffloadDevice::Cpu).contains("ctk=f32"));
 
     let a = args(&["-m", "m.gguf", "--device", "cpu", "--ctk", "q8_0"]);
+    assert_eq!(kv_elem_for(&a).as_str(), "q8_0");
+    assert_eq!(
+        super::host_kv_dtype_for(&a),
+        frink_core::kv_store::KvDtype::Q8_0
+    );
+    let line = banner_line(&a, OffloadDevice::Cpu);
+    assert!(
+        line.contains("ctk=q8_0") && !line.contains("--ctk q8_0"),
+        "{line}"
+    );
+
+    let a = args(&["-m", "m.gguf", "--device", "cpu", "--ctk", "q4_0"]);
     assert_eq!(kv_elem_for(&a).as_str(), "f16");
     let line = banner_line(&a, OffloadDevice::Cpu);
     assert!(line.contains("ctk=f16"), "{line}");
     assert!(
-        line.contains("--ctk q8_0 has no cpu host store; using f16"),
+        line.contains("--ctk q4_0 has no cpu host store; using f16"),
         "a flag the host cannot honour must say so: {line}"
     );
 }

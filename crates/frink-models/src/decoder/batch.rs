@@ -751,11 +751,12 @@ impl Decoder {
                 // f32 for the blocked kernel's many reads of each row;
                 // borrowed for an f32 store, widened once for f16.
                 //
-                // Under 64 query rows an f16 store is read as f16 instead:
-                // that is ggml's one-chunk flash attention, the arithmetic
-                // llama.cpp runs for this batch (#584,
+                // Under 64 query rows an f16 store is read as f16 instead,
+                // and a q8_0 store is read as q8_0 at every width: that is
+                // ggml's one-chunk flash attention, the arithmetic
+                // llama.cpp runs for this batch (#584, #535,
                 // `frink_core::attention::ggml_fa`).
-                let one_chunk = self.prefill_takes_f16_one_chunk(
+                let one_chunk = self.prefill_takes_one_chunk(
                     batch_size,
                     cache.k_rows().dtype(),
                     head_dim,

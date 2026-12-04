@@ -576,8 +576,11 @@ impl KvCache {
             "with_dtype on a cache that already holds rows"
         );
         if self.k.dtype() != dtype {
-            self.k = KvBuf::with_capacity(dtype, self.k.capacity());
-            self.v = KvBuf::with_capacity(dtype, self.v.capacity());
+            // A q8_0 store rotates as llama.cpp's does for these widths
+            // (`crate::kv_q8`); f32 and f16 ignore the rotation.
+            let (k_rot, v_rot) = crate::kv_q8::attn_rotations(self.head_dim, self.v_head_dim);
+            self.k = KvBuf::with_capacity(dtype, self.k.capacity()).with_rotation(k_rot);
+            self.v = KvBuf::with_capacity(dtype, self.v.capacity()).with_rotation(v_rot);
         }
         self
     }

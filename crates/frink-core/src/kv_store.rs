@@ -24,6 +24,8 @@ use half::f16;
 use half::slice::HalfFloatSliceExt;
 use std::ops::Range;
 
+use crate::kv_q8::{Q8Buf, Q8Rows};
+
 /// What one element of a host K/V row is stored as.
 ///
 /// No `Default`: the library builds f32 caches (every libllama golden in
@@ -38,14 +40,21 @@ pub enum KvDtype {
     F32,
     /// Two bytes, rounded at write. llama.cpp's default.
     F16,
+    /// ggml's `block_q8_0`, 34 bytes per 32 elements, written behind
+    /// llama.cpp's attention rotation: `-ctk q8_0` (`crate::kv_q8`).
+    Q8_0,
 }
 
 impl KvDtype {
-    /// Bytes per stored element.
-    pub const fn elem_bytes(self) -> usize {
+    /// Bytes `elems` stored elements take. A block-quantized dtype
+    /// prices whole blocks.
+    pub const fn bytes_for(self, elems: usize) -> usize {
         match self {
-            KvDtype::F32 => 4,
-            KvDtype::F16 => 2,
+            KvDtype::F32 => elems * 4,
+            KvDtype::F16 => elems * 2,
+            KvDtype::Q8_0 => {
+                elems.div_ceil(frink_quant::Q8_0_BLOCK_ELEMS) * frink_quant::Q8_0_BLOCK_BYTES
+            }
         }
     }
 
@@ -54,15 +63,23 @@ impl KvDtype {
         match self {
             KvDtype::F32 => "f32",
             KvDtype::F16 => "f16",
+            KvDtype::Q8_0 => "q8_0",
         }
     }
 }
 
-/// One growable buffer of K (or V) elements, f32 or f16.
+/// One growable buffer of K (or V) elements, f32, f16 or q8_0.
+///
+/// A q8_0 buffer is addressed in elements like the others, and every
+/// range it is given must fall on its 32-element blocks: K and V rows
+/// are whole heads, and a head ragged against the block is refused
+/// before a q8_0 cache is built (`frink_models` names it, as llama.cpp
+/// does).
 #[derive(Debug, Clone, PartialEq)]
 pub enum KvBuf {
     F32(Vec<f32>),
     F16(Vec<f16>),
+    Q8_0(Q8Buf),
 }
 
 impl KvBuf {
@@ -74,6 +91,7 @@ impl KvBuf {
         match dtype {
             KvDtype::F32 => KvBuf::F32(Vec::with_capacity(elems)),
             KvDtype::F16 => KvBuf::F16(Vec::with_capacity(elems)),
+            KvDtype::Q8_0 => KvBuf::Q8_0(Q8Buf::with_capacity(elems, 0)),
         }
     }
 
@@ -82,6 +100,11 @@ impl KvBuf {
         match dtype {
             KvDtype::F32 => KvBuf::F32(vec![0.0; elems]),
             KvDtype::F16 => KvBuf::F16(vec![f16::ZERO; elems]),
+            KvDtype::Q8_0 => {
+                let mut b = Q8Buf::with_capacity(elems, 0);
+                b.extend_zeros(elems);
+                KvBuf::Q8_0(b)
+            }
         }
     }
 
@@ -96,6 +119,25 @@ impl KvBuf {
         match self {
             KvBuf::F32(_) => KvDtype::F32,
             KvBuf::F16(_) => KvDtype::F16,
+            KvBuf::Q8_0(_) => KvDtype::Q8_0,
+        }
+    }
+
+    /// The same (empty) buffer, a q8_0 one storing its rows rotated by
+    /// `rot` (`crate::kv_q8::attn_rot_k` / `attn_rot_v`); a no-op on f32
+    /// and f16, which llama.cpp never rotates.
+    pub fn with_rotation(mut self, rot: usize) -> Self {
+        if let KvBuf::Q8_0(b) = &mut self {
+            b.set_rot(rot);
+        }
+        self
+    }
+
+    /// The rotation a q8_0 buffer stores under; 0 for the others.
+    pub fn rotation(&self) -> usize {
+        match self {
+            KvBuf::Q8_0(b) => b.rot(),
+            KvBuf::F32(_) | KvBuf::F16(_) => 0,
         }
     }
 
@@ -103,6 +145,7 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => v.len(),
             KvBuf::F16(v) => v.len(),
+            KvBuf::Q8_0(b) => b.len(),
         }
     }
 
@@ -115,22 +158,28 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => v.capacity(),
             KvBuf::F16(v) => v.capacity(),
+            KvBuf::Q8_0(b) => b.capacity(),
         }
     }
 
     pub fn allocated_bytes(&self) -> usize {
-        self.capacity() * self.dtype().elem_bytes()
+        match self {
+            KvBuf::Q8_0(b) => b.allocated_bytes(),
+            KvBuf::F32(_) | KvBuf::F16(_) => self.dtype().bytes_for(self.capacity()),
+        }
     }
 
-    /// Appends `elems` zeros (zero is exact at either dtype).
+    /// Appends `elems` zeros (zero is exact at every dtype).
     pub fn extend_zeros(&mut self, elems: usize) {
         match self {
             KvBuf::F32(v) => v.resize(v.len() + elems, 0.0),
             KvBuf::F16(v) => v.resize(v.len() + elems, f16::ZERO),
+            KvBuf::Q8_0(b) => b.extend_zeros(elems),
         }
     }
 
-    /// Appends `src`, rounding to this buffer's dtype.
+    /// Appends `src`, rounding to this buffer's dtype (a q8_0 buffer
+    /// rotates, then quantizes).
     pub fn extend_from_f32(&mut self, src: &[f32]) {
         match self {
             KvBuf::F32(v) => v.extend_from_slice(src),
@@ -139,6 +188,7 @@ impl KvBuf {
                 v.resize(start + src.len(), f16::ZERO);
                 v[start..].convert_from_f32_slice(src);
             }
+            KvBuf::Q8_0(b) => b.extend_from_f32(src),
         }
     }
 
@@ -148,6 +198,7 @@ impl KvBuf {
         match (self, rows) {
             (KvBuf::F32(v), KvRows::F32(r)) => v.extend_from_slice(r),
             (KvBuf::F16(v), KvRows::F16(r)) => v.extend_from_slice(r),
+            (KvBuf::Q8_0(b), KvRows::Q8_0(r)) => b.extend_from_rows(r),
             (buf, rows) => buf.extend_from_f32(&rows.to_f32_vec()),
         }
     }
@@ -159,6 +210,7 @@ impl KvBuf {
         match (self, rows) {
             (KvBuf::F32(v), KvRows::F32(r)) => v[start..end].copy_from_slice(r),
             (KvBuf::F16(v), KvRows::F16(r)) => v[start..end].copy_from_slice(r),
+            (KvBuf::Q8_0(b), KvRows::Q8_0(r)) => b.write_rows(start, r),
             (buf, rows) => buf.write_f32(start, &rows.to_f32_vec()),
         }
     }
@@ -169,6 +221,7 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => v[start..end].copy_from_slice(src),
             KvBuf::F16(v) => v[start..end].convert_from_f32_slice(src),
+            KvBuf::Q8_0(b) => b.write_f32(start, src),
         }
     }
 
@@ -176,6 +229,7 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => v.truncate(elems),
             KvBuf::F16(v) => v.truncate(elems),
+            KvBuf::Q8_0(b) => b.truncate(elems),
         }
     }
 
@@ -192,6 +246,7 @@ impl KvBuf {
             KvBuf::F16(v) => {
                 v.drain(..elems);
             }
+            KvBuf::Q8_0(b) => b.drain_front(elems),
         }
     }
 
@@ -199,6 +254,7 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => v.reserve_exact(additional),
             KvBuf::F16(v) => v.reserve_exact(additional),
+            KvBuf::Q8_0(b) => b.reserve_exact(additional),
         }
     }
 
@@ -206,6 +262,7 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => v.shrink_to(elems),
             KvBuf::F16(v) => v.shrink_to(elems),
+            KvBuf::Q8_0(b) => b.shrink_to(elems),
         }
     }
 
@@ -213,6 +270,7 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => v.copy_within(src, dst),
             KvBuf::F16(v) => v.copy_within(src, dst),
+            KvBuf::Q8_0(b) => b.copy_within(src, dst),
         }
     }
 
@@ -221,6 +279,7 @@ impl KvBuf {
         match self {
             KvBuf::F32(v) => KvRows::F32(v),
             KvBuf::F16(v) => KvRows::F16(v),
+            KvBuf::Q8_0(b) => KvRows::Q8_0(b.view()),
         }
     }
 
@@ -235,12 +294,12 @@ impl KvBuf {
     pub fn as_f32(&self) -> Option<&[f32]> {
         match self {
             KvBuf::F32(v) => Some(v),
-            KvBuf::F16(_) => None,
+            KvBuf::F16(_) | KvBuf::Q8_0(_) => None,
         }
     }
 }
 
-/// A borrowed run of K (or V) elements, f32 or f16.
+/// A borrowed run of K (or V) elements, f32, f16 or q8_0.
 ///
 /// What every host attention kernel takes for its cache operands.
 /// `From<&[f32]>` keeps a caller holding plain f32 rows (a batched
@@ -249,6 +308,7 @@ impl KvBuf {
 pub enum KvRows<'a> {
     F32(&'a [f32]),
     F16(&'a [f16]),
+    Q8_0(Q8Rows<'a>),
 }
 
 /// Equal when the dtypes agree and every element does, bit-pattern
@@ -260,6 +320,7 @@ impl PartialEq for KvRows<'_> {
         match (self, other) {
             (KvRows::F32(a), KvRows::F32(b)) => a == b,
             (KvRows::F16(a), KvRows::F16(b)) => a == b,
+            (KvRows::Q8_0(a), KvRows::Q8_0(b)) => a == b,
             _ => false,
         }
     }
@@ -300,6 +361,7 @@ impl<'a> KvRows<'a> {
         match self {
             KvRows::F32(s) => s.len(),
             KvRows::F16(s) => s.len(),
+            KvRows::Q8_0(r) => r.len(),
         }
     }
 
@@ -311,6 +373,7 @@ impl<'a> KvRows<'a> {
         match self {
             KvRows::F32(_) => KvDtype::F32,
             KvRows::F16(_) => KvDtype::F16,
+            KvRows::Q8_0(_) => KvDtype::Q8_0,
         }
     }
 
@@ -318,7 +381,7 @@ impl<'a> KvRows<'a> {
     pub fn as_f32(self) -> Option<&'a [f32]> {
         match self {
             KvRows::F32(s) => Some(s),
-            KvRows::F16(_) => None,
+            KvRows::F16(_) | KvRows::Q8_0(_) => None,
         }
     }
 
@@ -327,13 +390,16 @@ impl<'a> KvRows<'a> {
         match self {
             KvRows::F32(s) => KvRows::F32(&s[range]),
             KvRows::F16(s) => KvRows::F16(&s[range]),
+            KvRows::Q8_0(r) => KvRows::Q8_0(r.slice(range)),
         }
     }
 
     /// `range` as f32: borrowed when the store is f32, converted into
     /// `scratch` when it is f16. The hot readers call this once per key
     /// row with a scratch they own for the whole loop, so an f32 store
-    /// pays one match and an f16 store one SIMD widen per row.
+    /// pays one match and an f16 store one SIMD widen per row. A q8_0
+    /// store is dequantized and rotated back; the attention kernels
+    /// never come here for one (they read its blocks).
     #[inline]
     pub fn read<'s>(self, range: Range<usize>, scratch: &'s mut Vec<f32>) -> &'s [f32]
     where
@@ -350,6 +416,15 @@ impl<'a> KvRows<'a> {
                 widen_f16(src, dst);
                 dst
             }
+            KvRows::Q8_0(r) => {
+                let src = r.slice(range);
+                if scratch.len() < src.len() {
+                    scratch.resize(src.len(), 0.0);
+                }
+                let dst = &mut scratch[..src.len()];
+                src.copy_to_f32(dst);
+                dst
+            }
         }
     }
 
@@ -358,6 +433,7 @@ impl<'a> KvRows<'a> {
         match self {
             KvRows::F32(s) => dst.copy_from_slice(s),
             KvRows::F16(s) => widen_f16(s, dst),
+            KvRows::Q8_0(r) => r.copy_to_f32(dst),
         }
     }
 
@@ -368,7 +444,7 @@ impl<'a> KvRows<'a> {
     pub fn to_f32_cow(self) -> std::borrow::Cow<'a, [f32]> {
         match self {
             KvRows::F32(s) => std::borrow::Cow::Borrowed(s),
-            KvRows::F16(_) => std::borrow::Cow::Owned(self.to_f32_vec()),
+            KvRows::F16(_) | KvRows::Q8_0(_) => std::borrow::Cow::Owned(self.to_f32_vec()),
         }
     }
 
