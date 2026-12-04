@@ -8,7 +8,7 @@
 //! engine has not implemented. But llama.cpp itself has a few
 //! `create_tensor(..., TENSOR_NOT_REQUIRED)` slots that no line of the
 //! graph consumes, and for those the honest answer is the one upstream
-//! gives: load, ignore, and say so here. Each row below names the line
+//! gives: load, ignore, and say so here. Each row names the line
 //! that creates the tensor, the line that would have read it and
 //! passes `NULL` instead, and the fixture that MEASURED libllama's
 //! logits byte-identical with and without it.
@@ -19,35 +19,17 @@
 
 use frink_gguf::ShardedGguf;
 
-/// Legacy per-architecture table of per-layer tensor suffixes (after
-/// `blk.N.`) that llama.cpp creates and never reads, for architectures
-/// not yet in `crate::models`.
-///
-/// * `falcon-h1`: `falcon-h1.cpp:76` creates `attn_output.bias`
-///   (`TENSOR_NOT_REQUIRED`) and `:154` passes `NULL` as `wo_b` into
-///   `build_attn`, so a file that carries it is loaded and never adds
-///   it. `conversion/falcon_h1.py` writes no attention bias.
-///
-/// `apertus`, `ernie4_5` and `ernie4_5-moe` state their unread slots
-/// (with their llama.cpp lines and fixture evidence) in
-/// `crate::models` (#403 step 9f).
-pub const UNREAD_LAYER_TENSORS: &[(&str, &[&str])] = &[("falcon-h1", &["attn_output.bias"])];
-
-/// The suffixes llama.cpp leaves unread for `arch`, or an empty slice.
+/// The suffixes llama.cpp leaves unread for `arch` (after `blk.N.`), or
+/// an empty slice. Every row is stated in `crate::models`
+/// (`TensorFacts::unread_layer_tensors`): `apertus`, `ernie4_5` and
+/// `ernie4_5-moe` (#403 step 9f, with their lines and fixture evidence)
+/// and `falcon-h1` (step 9i: `falcon-h1.cpp:91` creates
+/// `attn_output.bias` `TENSOR_NOT_REQUIRED` and `build_attn` gets `NULL`
+/// for `wo_b`, so a file that carries it loads and never adds it).
 pub fn unread_layer_tensors(arch: &str) -> &'static [&'static str] {
     crate::models::ArchFacts::of(arch)
         .tensors
         .unread_layer_tensors
-}
-
-/// [`unread_layer_tensors`] from [`UNREAD_LAYER_TENSORS`] alone, for
-/// `ArchFacts::from_tables`.
-pub(crate) fn unread_layer_tensors_from_table(arch: &str) -> &'static [&'static str] {
-    UNREAD_LAYER_TENSORS
-        .iter()
-        .find(|(a, _)| *a == arch)
-        .map(|(_, t)| *t)
-        .unwrap_or(&[])
 }
 
 /// Marks every such tensor the file carries as deliberately unread, and
@@ -121,11 +103,6 @@ mod tests {
         }
         for arch in ["llama", "qwen3", "arcee", "olmo2", "step35"] {
             assert!(unread_layer_tensors(arch).is_empty(), "{arch}");
-        }
-        for (_, suffixes) in UNREAD_LAYER_TENSORS {
-            for s in *suffixes {
-                assert!(s.ends_with(".bias"), "{s}");
-            }
         }
         for def in crate::models::REGISTRY {
             for s in def.facts.tensors.unread_layer_tensors {

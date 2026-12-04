@@ -80,8 +80,6 @@ pub const ATTN_OUT_BIAS_CREATORS: &[(&str, Presence)] = &[
     // and `minicpm` too (step 9g), `mistral3` in step 9h.
     // `ernie4_5` creates it and never adds it: `crate::unread_tensors`.
     // `granite-swa.cpp:79`, optional as every Granite row's is.
-    ("granitehybrid", Presence::Optional),
-    ("granite-hybrid", Presence::Optional),
     ("nemotron_h", Presence::Optional),
     ("nemotron_h_moe", Presence::Optional),
 ];
@@ -96,8 +94,6 @@ pub const FFN_BIAS_CREATORS: &[(&str, Presence, bool)] = &[
     // `mistral3` in step 9h.
     // `granite-swa.cpp:100-102`, the dense branch only (its MoE branch
     // creates no expert biases, as `granite.cpp`'s does not).
-    ("granitehybrid", Presence::Optional, true),
-    ("granite-hybrid", Presence::Optional, true),
     ("nemotron_h", Presence::Optional, false),
 ];
 

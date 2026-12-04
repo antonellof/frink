@@ -13,7 +13,7 @@
 //! MoE FFN per layer by whether the router tensor exists (`:89-101,152`;
 //! `moe_interleave::DENSE_LAYER_BY_ROUTER_ABSENCE`). The pure models run
 //! the block on every layer with no FFN (`mamba.cpp:73-88`;
-//! `layer_shapes::PURE_RECURRENT`, head_dim 0).
+//! `layer_shapes::pure_recurrent_block`, head_dim 0).
 //!
 //! # Where the numbers come from
 //!

@@ -332,7 +332,7 @@ impl Decoder {
                         shortconv: None,
                         // falcon-h1.cpp:55-71: the Mamba-2 block beside
                         // attention on every layer (`crate::mamba2::
-                        // PARALLEL_WITH_ATTENTION`).
+                        // parallel_with_attention`).
                         ssm: if config.parallel_ssm {
                             Some(crate::ssm_block::SsmBlock::Mamba2(
                                 crate::mamba2::Mamba2::load(&file, &arch, l, config.hidden_dim)?,

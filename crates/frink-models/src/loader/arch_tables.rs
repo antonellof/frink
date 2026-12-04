@@ -183,11 +183,12 @@ pub(super) const DEDICATED_OWNS_ITS_BEHAVIOUR: &[(&str, &str)] = &[
 // Frink therefore renormalised where llama.cpp does not. Same class of
 // bug as the OLMoE one above, and latent only because `deepseek` is
 // unaudited and refuses first.
-// `jamba.cpp:164` passes `norm_w = false` and its converter writes no
-// `expert_weights_norm` (`conversion/jamba.py:24-54`).
 // `llama4.cpp:228` passes `false` beside its SIGMOID literal
 // (`GATING_LITERAL_ARCHITECTURES`): the top-k sigmoid scores weight
 // the experts unrenormalised.
-// `qwen2moe`, `olmoe` and `deepseek` state their rows in `crate::models`
-// (#403 steps 4, 6 and 9e).
-pub(crate) const NO_TOPK_RENORMALIZE_ARCHITECTURES: &[&str] = &["jamba"];
+// `qwen2moe`, `olmoe`, `deepseek` and `jamba` state their rows in
+// `crate::models` (#403 steps 4, 6, 9e and 9i), so the table is empty.
+// It stays until the snapshots are regenerated (#403 step 10): the
+// loader's best-effort note for a softmax MoE file without the key names
+// it, and 37 `model_config` snapshots pin that text.
+pub(crate) const NO_TOPK_RENORMALIZE_ARCHITECTURES: &[&str] = &[];

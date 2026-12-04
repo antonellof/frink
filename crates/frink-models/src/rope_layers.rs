@@ -286,10 +286,8 @@ pub fn rope_layers_from_table(
         // `nemotron-h.cpp:181-193` builds its attention with no
         // `ggml_rope_ext` at all: the Mamba-2 layers carry position.
         "nemotron_h" | "nemotron_h_moe" => RopeLayers::Never,
-        // `jamba.cpp:98` ("No RoPE :)"); `mamba` / `mamba2` have no
-        // attention at all. All three are `LLAMA_ROPE_TYPE_NONE`
-        // (llama-model.cpp:2555-2557).
-        "jamba" | "mamba" | "mamba2" => RopeLayers::Never,
+        // `jamba`, `mamba` and `mamba2` are in `crate::models` (#403
+        // step 9i).
         // `smollm3` is in `crate::models::smollm3` (#403 step 9g).
         _ => RopeLayers::All,
     }

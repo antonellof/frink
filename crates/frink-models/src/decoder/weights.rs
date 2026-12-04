@@ -114,7 +114,7 @@ pub struct AttnWeights {
     /// The state-space block (`crate::ssm_block`): `Some` on exactly the
     /// layers whose shape is `AttnShape::Mamba1` / `Mamba2`, and on
     /// every GQA layer of a `ModelConfig::parallel_ssm` model
-    /// (`crate::mamba2::PARALLEL_WITH_ATTENTION`); the same rules as
+    /// (`crate::mamba2::parallel_with_attention`); the same rules as
     /// `shortconv` otherwise.
     pub ssm: Option<crate::ssm_block::SsmBlock>,
     /// `attn_q` is `2 * n_heads * head_dim` wide, each head's `[q, gate]`

@@ -32,7 +32,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     names.extend(t::EXPERT_WEIGHTS_NORM_READERS);
     names.extend(t::EXPERT_WEIGHTS_SCALE_READERS);
     names.extend(t::NO_TOPK_RENORMALIZE_ARCHITECTURES);
-    names.extend(crate::layer_shapes::PURE_RECURRENT.iter().map(|r| r.0));
     names.extend(crate::act_layers::CLAMP_BEFORE_SILU.iter().map(|r| r.0));
     names.extend(
         crate::layer_shapes::PER_LAYER_SHAPE_ARCHS
@@ -46,11 +45,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     );
     names.extend(
         crate::swa_layers::LOAD_SWA_PATTERN_CALLERS
-            .iter()
-            .map(|r| r.0),
-    );
-    names.extend(
-        crate::unread_tensors::UNREAD_LAYER_TENSORS
             .iter()
             .map(|r| r.0),
     );
@@ -80,7 +74,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
             names.extend(table);
         }
     }
-    names.extend(crate::rope_finetuned::ROPE_GATED_ON_FINETUNED);
     names.extend(crate::mtp_blocks::NEXTN_READERS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::ATTN_OUT_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::proj_bias::FFN_BIAS_CREATORS.iter().map(|r| r.0));
