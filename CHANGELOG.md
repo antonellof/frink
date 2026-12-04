@@ -31,6 +31,10 @@ are the ones worth reading twice.
   inert as upstream; `--mirostat 1|2` is refused by name. llama-cli
   flags frink does not accept: 144 to 138.
 
+### Changed
+
+- Continuous-batch preemption (`FRINK_CB_PREEMPT_AFTER_TICKS`) stays opt-in after a measurement on an Apple M5 Max: it gave no throughput gain, thrashed at the per-row cap and stalled ticks on re-prefill. The figures are in `docs/plans/serving-parity-audit.md` (#761).
+
 ### Fixed
 
 - **llama.cpp's negative values parse on `frink run`.** `--seed -1`,
