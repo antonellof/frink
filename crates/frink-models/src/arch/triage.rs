@@ -154,14 +154,6 @@ pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
          of an expert, an indexing dimension frink's MoE does not have",
     ),
     (
-        "muse-spark",
-        TriageClass::NewCode,
-        "a NORM-PRESERVING residual (`src/models/muse-spark.cpp:53-59`, per-channel \
-         `attn_resid_alpha` / `_beta` at every residual add) and a latent MoE with a \
-         post-expert norm (`:66-74`, `llama-graph.cpp:2556-2560`), neither of which any \
-         decoder body here has",
-    ),
-    (
         "ergo",
         TriageClass::NewCode,
         "a SCALED residual (`src/models/ergo.cpp:133,180`, learned per-channel \

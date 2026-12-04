@@ -157,8 +157,8 @@ pub fn load_embedding<F: TensorSource>(
 /// the fact is right the day one is served.
 pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // `apertus`, `codeshell`, `nemotron` and `orion` state theirs in
-    // `crate::models` (#403 step 9f), and `flint` and `maion-coder` their own.
-    ("muse-spark", OutputHead::Required("muse-spark.cpp:33")),
+    // `crate::models` (#403 step 9f), and `flint`, `maion-coder` and
+    // `muse-spark` their own.
     // `xverse` and `openelm` state theirs in `crate::models`
     // (#403 step 9g).
     // Refused for other reasons today.

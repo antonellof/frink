@@ -169,9 +169,8 @@ pub const PER_LAYER_ARRAY_READERS: &[(&str, &str)] = &[
     ("gemma4-assistant", "src/models/gemma4-assistant.cpp:7"),
     ("dflash", "src/models/dflash.cpp:119"),
     ("dots3note", "src/models/dots3note.cpp:34"),
-    ("muse-spark", "src/models/muse-spark.cpp:17"),
     // `step35`, `mimo2` and `lfm3` are in `crate::models` (#403 step 9c), `flint` too,
-    // and `beam` and `maion-coder`.
+    // and `beam`, `maion-coder` and `muse-spark`.
 ];
 
 /// `LLAMA_MAX_LAYERS` (`llama-hparams.h:11`): the longest array `get_arr`

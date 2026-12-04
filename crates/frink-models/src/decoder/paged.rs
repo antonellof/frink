@@ -84,7 +84,8 @@ impl Decoder {
                 residual_add(
                     &mut hidden,
                     &projected,
-                    self.config.residual_add(l, Sublayer::Attention),
+                    self.config
+                        .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
                 );
             }
             self.ffn_block_row(

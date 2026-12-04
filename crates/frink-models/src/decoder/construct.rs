@@ -212,6 +212,7 @@ impl Decoder {
                 attn,
                 moe,
                 out_scale: None,
+                residual_gates: None,
             });
         }
 

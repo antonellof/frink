@@ -9,8 +9,6 @@ use frink_core::attention::causal_gqa_attention_row;
 use frink_core::cache::KvCache;
 use frink_core::kv_store::KvRows;
 #[cfg(feature = "metal")]
-use frink_core::matmul::rms_norm;
-#[cfg(feature = "metal")]
 use frink_moe::GluAct;
 use rayon::prelude::*;
 
@@ -448,7 +446,11 @@ impl Decoder {
                         residual_add(
                             &mut hidden_batch,
                             &projected,
-                            self.config.residual_add(l, Sublayer::Attention),
+                            self.config.residual_add(
+                                l,
+                                Sublayer::Attention,
+                                layer.residual_gates.as_ref(),
+                            ),
                         );
                         break 'attention;
                     }
@@ -471,7 +473,11 @@ impl Decoder {
                         residual_add(
                             &mut hidden_batch,
                             &out,
-                            self.config.residual_add(l, Sublayer::Attention),
+                            self.config.residual_add(
+                                l,
+                                Sublayer::Attention,
+                                layer.residual_gates.as_ref(),
+                            ),
                         );
                         break 'attention;
                     }
@@ -615,25 +621,23 @@ impl Decoder {
                                                 .attn
                                                 .o_proj
                                                 .apply_batch(&attn_out_batch, batch_size);
+                                            // `metal_can_serve_scaled_layers`
+                                            // holds the two epsilons equal here.
                                             let projected_batch =
-                                                if let Some(post) = &layer.attn.post_attn_norm {
-                                                    projected_batch
-                                                        .chunks(hidden_dim)
-                                                        .flat_map(|row| {
-                                                            rms_norm(
-                                                                row,
-                                                                post,
-                                                                self.config.rms_norm_eps,
-                                                            )
-                                                        })
-                                                        .collect::<Vec<_>>()
-                                                } else {
-                                                    projected_batch
-                                                };
+                                                self.config.block_norms.post_attn.apply(
+                                                    layer.attn.post_attn_norm.as_deref(),
+                                                    projected_batch,
+                                                    hidden_dim,
+                                                    self.config.post_norm_eps(),
+                                                );
                                             residual_add(
                                                 &mut hidden_batch,
                                                 &projected_batch,
-                                                self.config.residual_add(l, Sublayer::Attention),
+                                                self.config.residual_add(
+                                                    l,
+                                                    Sublayer::Attention,
+                                                    layer.residual_gates.as_ref(),
+                                                ),
                                             );
                                             true
                                         },
@@ -910,7 +914,8 @@ impl Decoder {
                 residual_add(
                     &mut hidden_batch,
                     &projected_batch,
-                    self.config.residual_add(l, Sublayer::Attention),
+                    self.config
+                        .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
                 );
             } // 'attention
             if let Some(d) = dump {

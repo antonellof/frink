@@ -15,6 +15,43 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`muse-spark` runs** (#538). `src/models/muse-spark.cpp` is
+  `muse-glimmer`'s attention over an iSWA cache with every layer routed
+  through a latent MoE, and three pieces no graph here had, each a
+  parameter of a shared seam. The residual is a per-channel mix,
+  `x * alpha + branch * beta`, with four learned vectors per layer
+  (`ResidualForm::PerChannel`, `crate::residual_form`), taken by every
+  host body's residual add. The norms around a branch come in two new
+  orders and one new place (`crate::post_norm`): each attention head is
+  normed with no weight before the sigmoid gate, the attention branch
+  is normed with no weight after `wo`, and `post_ffw_norm` multiplies
+  the FFN branch BEFORE its RMS; every host post-norm site now applies
+  the architecture's form through one function, which is
+  `build_norm`'s order everywhere else. The latent experts gain a norm
+  on either side (`crate::moe_latent`): `ffn_pre_exp_norm` on their
+  operand and `build_moe_ffn`'s `post_exp_norm` (the weight, then RMS)
+  on each expert's output before its router weight, in the row and the
+  batched prefill bodies alike. `post_norm_epsilon` is read, REQUIRED,
+  and runs those three sites. No fused kernel has any of this, so every
+  Metal, CUDA and Vulkan stack refuses the model and `-ngl` keeps it on
+  the host bodies. The rest is rows: the window array with RoPE on the
+  sliding layers only at a REQUIRED `rope.freq_base_swa`, unscaled;
+  `expert_gating_func`, `expert_weights_norm` and `expert_weights_scale`
+  read and REQUIRED, `exp_probs_b` REQUIRED; `logit_scale` and the final
+  softcap REQUIRED. A file without one of the keys the graph reads with
+  `get_key`, the QK norms, the gate, `post_ffw_norm`, `exp_probs_b`, the
+  residual vectors or an expert norm, with a `post_attention_norm`
+  tensor, with gating other than softmax or sigmoid, or with an
+  attention softcap or a negative final one, is refused by name; the
+  last two checks are one function with `beam` now. Evidence: two
+  fixtures against libllama at the pin (first-token KL 2.1e-14 and
+  2.1e-14, max abs 1.3e-6) and a 32-step greedy decode; `frink parity`
+  MATCH on both, decode worst KL 6.5e-11; each of 23 seams dropped moves
+  the logits by 0.13 to 4.5. The output head row now cites
+  `muse-spark.cpp:34`, the line that creates it.
+
 ## [0.75.0] - 2026-12-04
 
 ### Added

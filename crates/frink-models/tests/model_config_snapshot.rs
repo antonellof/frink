@@ -322,7 +322,20 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
     let _ = writeln!(out, "{p}.dense_bias: {db}");
     let _ = writeln!(out, "{p}.exps_norm: {}", opt_vec(exps_norm));
     let latent = match latent {
-        Some(l) => format!("Some(down {} up {})", wm(&l.down), wm(&l.up)),
+        // The expert norms only where a layer has them, so the other
+        // snapshots keep their lines.
+        Some(l) => match &l.norms {
+            None => format!("Some(down {} up {})", wm(&l.down), wm(&l.up)),
+            Some(n) => format!(
+                "Some(down {} up {} pre_exp_norm {} @{} post_exp_norm {} @{})",
+                wm(&l.down),
+                wm(&l.up),
+                vec_digest(&n.operand),
+                n.operand_eps,
+                vec_digest(&n.expert_out),
+                n.expert_out_eps
+            ),
+        },
         None => "None".into(),
     };
     let _ = writeln!(out, "{p}.latent: {latent}");
@@ -396,10 +409,23 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
             attn,
             moe,
             out_scale,
+            residual_gates,
         } = layer;
         attn_digest(&format!("dec.layer[{l}].attn"), attn, out);
         moe_digest(&format!("dec.layer[{l}].moe"), moe, out);
         let _ = writeln!(out, "dec.layer[{l}].out_scale: {out_scale:?}");
+        // Printed only where a model has them, so the other snapshots
+        // keep their lines.
+        if let Some(g) = residual_gates {
+            let _ = writeln!(
+                out,
+                "dec.layer[{l}].residual_gates: attn {} {} ffn {} {}",
+                vec_digest(&g.attn_alpha),
+                vec_digest(&g.attn_beta),
+                vec_digest(&g.ffn_alpha),
+                vec_digest(&g.ffn_beta)
+            );
+        }
     }
 }
 
