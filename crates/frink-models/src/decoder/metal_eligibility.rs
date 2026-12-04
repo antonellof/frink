@@ -609,6 +609,9 @@ mod tests {
             n_dense_leading_layers: _,
             moe_interleave_step: _,
             moe_latent: _,
+            // Refused in `metal_can_serve_scaled_layers`: no fused launch
+            // routes V through value experts (`crate::value_experts`).
+            value_experts: _,
             rope_freqs: _,
             rope_freqs_long: _,
             rope_freqs_short: _,
