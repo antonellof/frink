@@ -21,11 +21,12 @@ use serde_json::{Map, Value};
 
 use super::arch::Class;
 use super::config::{kind, Config};
-use super::{read_json, special, HfError};
+use super::{read_json, sentencepiece, special, vocab_spm, HfError};
 use crate::GgufValue;
 
 pub(super) const TOKENIZER: &str = "tokenizer.json";
-const TOKENIZER_CONFIG: &str = "tokenizer_config.json";
+pub(super) const TOKENIZER_CONFIG: &str = "tokenizer_config.json";
+const TEKKEN: &str = "tekken.json";
 
 /// gguf-py `TokenType`.
 const NORMAL: i32 = 1;
@@ -67,29 +68,7 @@ pub(crate) fn write(
     vocab_rows: u64,
     meta: &mut HashMap<String, GgufValue>,
 ) -> Result<(), HfError> {
-    // `Qwen2Model.set_vocab` and `LlamaModel.set_vocab` try
-    // SentencePiece first and only fall back to byte-level BPE when
-    // there is no `tokenizer.model`.
-    if dir.join("tokenizer.model").is_file() {
-        return Err(HfError::Unsupported(
-            "tokenizer.model is present, so the converter would build a SentencePiece \
-             vocabulary (tokenizer.ggml.model 'llama', with scores); only tokenizer.json \
-             byte-level BPE is read yet"
-                .into(),
-        ));
-    }
-    let tc = match read_json(dir, TOKENIZER_CONFIG)? {
-        None => None,
-        Some(Value::Object(m)) => Some(m),
-        Some(other) => {
-            return Err(invalid(
-                TOKENIZER_CONFIG,
-                "<root>",
-                kind(&other),
-                "it is a JSON object",
-            ))
-        }
-    };
+    let tc = read_object(dir, TOKENIZER_CONFIG)?;
     if let Some(class) = tc
         .as_ref()
         .and_then(|m| m.get("tokenizer_class"))
@@ -103,37 +82,14 @@ pub(crate) fn write(
             ));
         }
     }
-    let tok = match read_json(dir, TOKENIZER)? {
-        Some(Value::Object(m)) => m,
-        Some(other) => {
-            return Err(invalid(
-                TOKENIZER,
-                "<root>",
-                kind(&other),
-                "it is a JSON object",
-            ))
-        }
-        None => {
-            return Err(HfError::Unsupported(format!(
-                "{} has no {TOKENIZER}",
-                dir.display()
-            )))
-        }
-    };
-    let model = obj(&tok, TOKENIZER, "model")?;
-    if class == Class::Llama
-        && model.get("type").and_then(Value::as_str) == Some("BPE")
-        && model.get("byte_fallback").and_then(Value::as_bool) == Some(true)
-    {
-        // `LlamaModel.set_vocab` then tries `LlamaHfVocab`, which
-        // builds a SentencePiece-style vocabulary from it.
+    // `LlamaModel.set_vocab` takes a Tekken tokenizer before trying
+    // SentencePiece.
+    if class == Class::Llama && dir.join(TEKKEN).is_file() && !dir.join(TOKENIZER).is_file() {
         return Err(HfError::Unsupported(format!(
-            "{TOKENIZER} is a byte-fallback BPE, which the converter reads as a \
-             SentencePiece-style vocabulary (LlamaHfVocab, tokenizer.ggml.model 'llama'); \
-             not read yet"
+            "{TEKKEN} with no {TOKENIZER} makes the converter build a Mistral Tekken \
+             vocabulary (_set_vocab_mistral), which this reader does not write"
         )));
     }
-    let pre = name_pre_tokenizer(&tok, model)?;
     let config_vocab = config.get("vocab_size").and_then(Value::as_u64);
     if class == Class::Llama && config_vocab == Some(32016) {
         return Err(HfError::Unsupported(
@@ -164,6 +120,40 @@ pub(crate) fn write(
         }
     }
 
+    // `Qwen2Model.set_vocab` and `LlamaModel.set_vocab` try
+    // SentencePiece first and only fall back to `tokenizer.json` when
+    // there is no `tokenizer.model`.
+    if dir.join(sentencepiece::FILE).is_file() {
+        let tok = read_object(dir, TOKENIZER)?;
+        vocab_spm::write(dir, config, vocab_rows, tok.as_ref(), tc, meta)?;
+        granite_small(class, config_vocab, meta);
+        return Ok(());
+    }
+    let Some(tok) = read_object(dir, TOKENIZER)? else {
+        return Err(HfError::Unsupported(format!(
+            "{} has neither {} nor {TOKENIZER}",
+            dir.display(),
+            sentencepiece::FILE
+        )));
+    };
+    let model = obj(&tok, TOKENIZER, "model")?;
+    if class == Class::Llama
+        && model.get("type").and_then(Value::as_str) == Some("BPE")
+        && model.get("byte_fallback").and_then(Value::as_bool) == Some(true)
+    {
+        // `LlamaModel.set_vocab` then tries `LlamaHfVocab`, which
+        // builds a SentencePiece-style vocabulary from it through
+        // `transformers.AutoTokenizer`: its base size, added tokens and
+        // special ids are whatever the installed `transformers` answers,
+        // which the pin does not fix.
+        return Err(HfError::Unsupported(format!(
+            "{TOKENIZER} is a byte-fallback BPE with no {}, which the converter reads \
+             through transformers' AutoTokenizer (LlamaHfVocab, tokenizer.ggml.model \
+             'llama'), whose answers the pin does not fix; not read",
+            sentencepiece::FILE
+        )));
+    }
+    let pre = name_pre_tokenizer(&tok, model)?;
     // The vocabulary size. The converter takes config.json's
     // `vocab_size`; llama.cpp then requires the token embedding to have
     // that many rows. The embedding's rows are bounded by the bytes of
@@ -218,16 +208,29 @@ pub(crate) fn write(
         "tokenizer.ggml.merges".into(),
         GgufValue::Array(merges.into_iter().map(GgufValue::String).collect()),
     );
-    special::write(dir, &tok, tc, config, meta)?;
-    // `LlamaModel.set_vocab`, after `SpecialVocab`: "granite small
-    // models" (any vocabulary of 49152) never add BOS.
+    special::write(dir, Some(&tok), tc, config, None, meta)?;
+    granite_small(class, config_vocab, meta);
+    Ok(())
+}
+
+/// `LlamaModel.set_vocab`, after `SpecialVocab`: "granite small models"
+/// (any vocabulary of 49152) never add BOS.
+fn granite_small(class: Class, config_vocab: Option<u64>, meta: &mut HashMap<String, GgufValue>) {
     if class == Class::Llama && config_vocab == Some(49152) {
         meta.insert(
             "tokenizer.ggml.add_bos_token".into(),
             GgufValue::Bool(false),
         );
     }
-    Ok(())
+}
+
+/// `dir/name` as a JSON object, or `None` when the file does not exist.
+fn read_object(dir: &Path, name: &'static str) -> Result<Option<Map<String, Value>>, HfError> {
+    match read_json(dir, name)? {
+        None => Ok(None),
+        Some(Value::Object(m)) => Ok(Some(m)),
+        Some(other) => Err(invalid(name, "<root>", kind(&other), "it is a JSON object")),
+    }
 }
 
 pub(super) fn invalid(file: &'static str, key: &str, value: &str, why: &'static str) -> HfError {
@@ -371,7 +374,7 @@ pub(super) fn added_tokens(tok: &Map<String, Value>) -> Result<Vec<Added<'_>>, H
 }
 
 /// `TextModel.does_token_look_special`.
-fn looks_special(t: &str) -> bool {
+pub(super) fn looks_special(t: &str) -> bool {
     matches!(t, "<pad>" | "<mask>" | "<2mass>" | "[@BOS@]")
         || (t.starts_with("<|") && t.ends_with("|>"))
         || (t.starts_with("<\u{ff5c}") && t.ends_with("\u{ff5c}>"))

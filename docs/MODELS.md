@@ -77,8 +77,9 @@ counted separately. `frink archs` is the authoritative list.
 
 `-m` (and `FRINK_MODEL_PATH`) also take a Hugging Face checkpoint
 directory: `config.json`, `model.safetensors` or shards behind
-`model.safetensors.index.json`, `tokenizer.json`, and optionally
-`tokenizer_config.json`, `generation_config.json` and
+`model.safetensors.index.json`, `tokenizer.json` or a SentencePiece
+`tokenizer.model` (or both), and optionally `tokenizer_config.json`,
+`added_tokens.json`, `generation_config.json` and
 `chat_template.jinja`. `frink-gguf` reads it as the GGUF the pin's
 `convert_hf_to_gguf.py` writes from it with its defaults
 (`--outtype auto`), so every loader and engine runs unchanged
@@ -90,12 +91,32 @@ layout to ggml's interleaved pairs) and, for llama3 RoPE, generates a
 `rope_freqs` tensor; those two are built once into memory, everything
 else stays zero copy.
 
+A `tokenizer.model` wins over `tokenizer.json`, as in the converter
+(`_set_vocab_sentencepiece`): the vocabulary is `tokenizer.ggml.model`
+`llama` with pre-tokenizer `default`, and each id's piece, score and type
+(unknown, control, unused, byte, else normal) come from the SentencePiece
+model; `added_tokens.json` and `tokenizer_config.json`'s
+`added_tokens_decoder` then overwrite theirs with score -1000, and ids
+the model does not fill are `[PAD{id}]`. The model file is a protobuf,
+and only the fields the converter asks the `sentencepiece` library for
+are read (`crates/frink-gguf/src/hf/sentencepiece.rs`), every length
+bounded by the bytes left. A model the library would refuse to load is
+refused too (an empty or repeated piece, no unknown piece or two, a
+malformed or missing byte piece), and so is a piece type the schema
+does not define, a known field in the wrong wire type, a group, or a
+piece that is not UTF-8. The library's normalizer
+(`normalizer_spec`) is not read: no key the converter writes comes from
+it, so a malformed precompiled character map, which the library would
+reject, is not caught. gguf-py's normalizer and Metaspace flags
+(`tokenizer.ggml.normalizer.*`, `tokenizer.ggml.metaspace.prepend_scheme`)
+are read from `tokenizer.json` on every path.
+
 | `architectures[0]` | Runs as | Evidence |
 |---|---|---|
 | `Qwen2ForCausalLM` | `qwen2` | Qwen2.5-0.5B-Instruct (BF16): 29 metadata keys and 290 tensors identical to the pin's conversion; `frink parity` on that conversion MATCH at KL 0, first token and a 16-step decode |
 | `Qwen3ForCausalLM` | `qwen3` | Qwen3-0.6B (BF16): 30 metadata keys and 311 tensors identical; `frink parity` MATCH at KL 0, first token and a 16-step decode |
-| `LlamaForCausalLM` | `llama` | Llama-3.2-1B-Instruct (BF16, llama3 RoPE, Llama 3 tokenizer): 31 metadata keys and 147 tensors identical, the permuted Q/K and the generated `rope_freqs` included; `frink parity` MATCH at KL 0, tokenizer (pre `llama-bpe`, 23 cases), first token and a 16-step decode |
-| `MistralForCausalLM` | `llama` | The converter's same `LlamaModel` class, read by the same code; synthetic fixture only (Mistral's published checkpoints ship a `tokenizer.model` or a Tekken tokenizer, both refused below) |
+| `LlamaForCausalLM` | `llama` | Llama-3.2-1B-Instruct (BF16, llama3 RoPE, Llama 3 tokenizer): 31 metadata keys and 147 tensors identical, the permuted Q/K and the generated `rope_freqs` included; `frink parity` MATCH at KL 0, tokenizer (pre `llama-bpe`, 23 cases), first token and a 16-step decode. TinyLlama-1.1B-Chat-v1.0 (BF16, SentencePiece `tokenizer.model`): @TINY_KEYS@ metadata keys and @TINY_TENSORS@ tensors identical, every `tokenizer.ggml.*` key (tokens, scores, types) included; `frink parity` @TINY_PARITY@ |
+| `MistralForCausalLM` | `llama` | The converter's same `LlamaModel` class, read by the same code; synthetic fixture only (Mistral's published checkpoints are 7B and up; their `tokenizer.model` takes the SentencePiece path TinyLlama checks, and a Tekken-only tokenizer is refused below) |
 
 An F16 checkpoint is read the same way (`general.file_type` 1, the
 matrices verbatim), checked on a synthetic fixture only.
@@ -119,10 +140,14 @@ does not: any other architecture; a quantized checkpoint
 (`quantization_config`: FP8, GPTQ, AWQ); F32 or mixed-dtype matrices
 (the converter rounds them); RoPE scaling other than llama3 on a Llama
 row (linear, YaRN, LongRoPE); expert counts; a nested `text_config`; an
-EAGLE-3 draft; a `tokenizer.model` (SentencePiece) or, on Llama, a
-byte-fallback BPE `tokenizer.json` (the converter reads both as a
-SentencePiece-style vocabulary with scores); a pre-tokenizer other than
-Qwen2's or Llama 3's byte-level BPE; a normalizer other than NFC; a
+EAGLE-3 draft; on Llama, a byte-fallback BPE `tokenizer.json` with no
+`tokenizer.model` (the converter builds that vocabulary through
+`transformers.AutoTokenizer`, whose answers the pin does not fix) and a
+`tekken.json` with no `tokenizer.json` (Mistral's Tekken vocabulary); a
+`vocab_size_per_layer_input`; an `added_tokens.json` or
+`added_tokens_decoder` id that is not a plain non-negative integer; a
+`tokenizer.json`-only pre-tokenizer other than
+Qwen2's or Llama 3's byte-level BPE; a normalizer other than NFC there; a
 post-processor other than `ByteLevel` and `TemplateProcessing`; a Llama
 vocabulary of 32016 (CodeLlama's infill tokens); a Qwen3 reranker; a
 sentence-transformers `modules.json`; a list of named chat templates.

@@ -35,7 +35,7 @@ CPU is behind on prefill, and CUDA is behind on both.
 | MoE routing | Softmax and sigmoid, router biases, expert-weight scales and norms, shared experts, a dense FFN summed with the routed output (Arctic, Grok-2), routing on the raw layer input (SmallThinker), the weight on the expert's input (Llama 4), interleaved experts |
 | Attention extras | Sinks, gates (sigmoid and softplus), per-position temperature, logit softcaps, split K/V head widths, MTP blocks skipped inside `block_count` |
 | Encoders | BERT, nomic-bert, jina-bert-v2 (ALiBi), jina-bert-v3, NeoBERT and EuroBERT (pre-norm RMS) for `/v1/embeddings`; a cross-encoder rank head for `/v1/rerank` and `/v1/score` |
-| Hugging Face directories | `-m <dir>` reads `config.json` + safetensors + `tokenizer.json` as the GGUF llama.cpp's converter writes, byte for byte: BF16 and F16 Qwen2, Qwen3 and Llama (Mistral through the same converter class, llama3 RoPE included) today, everything else refused by name ([`MODELS.md`](MODELS.md#hugging-face-directories)). Quantized safetensors (FP8, GPTQ, AWQ) are not read yet (#539) |
+| Hugging Face directories | `-m <dir>` reads `config.json` + safetensors + `tokenizer.json` or a SentencePiece `tokenizer.model` as the GGUF llama.cpp's converter writes, byte for byte: BF16 and F16 Qwen2, Qwen3 and Llama (Mistral through the same converter class, llama3 RoPE included) today, everything else refused by name ([`MODELS.md`](MODELS.md#hugging-face-directories)). Quantized safetensors (FP8, GPTQ, AWQ) are not read yet (#539) |
 | Quantization beyond llama.cpp's | PrismML `PTQ1_0` with a folded Hadamard rotation, verified on the real Ternary-Bonsai-2-27B checkpoint |
 
 GLM-5.2, Kimi and DeepSeek-V4 have not run end to end on a real

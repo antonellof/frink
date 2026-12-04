@@ -569,9 +569,19 @@ fn every_refusal_names_what_it_stopped_at() {
 
 #[test]
 fn files_the_converter_would_read_differently_are_refused() {
+    // `Qwen2Model.set_vocab` tries SentencePiece first too: a
+    // `tokenizer.model` wins over `tokenizer.json`, and one the library
+    // could not load is refused.
     let d = checkpoint("spm", |_, _, _| {});
     d.write("tokenizer.model", b"x");
     assert!(refusal(&d).contains("tokenizer.model"));
+    d.write(
+        "tokenizer.model",
+        super::sentencepiece::tests::encode_model(&[("<unk>", 0.0, 2)], false),
+    );
+    let f = open(&d).unwrap();
+    assert_eq!(f.metadata_str("tokenizer.ggml.model"), Some("llama"));
+    assert!(f.metadata("tokenizer.ggml.merges").is_none());
 
     let d = checkpoint("st_modules", |_, _, _| {});
     d.write("modules.json", b"[]");
