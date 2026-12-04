@@ -132,11 +132,27 @@ matched to a sequence by its row count, so a recompute adopting a
 prefix as long as the previous prompt attended over that prompt's keys.
 The arena now records which cache it mirrors (`KvCache::identity`).
 
-**Not measured.** No serving figure above was taken with preemption
-on (and so with lazy growth), and none is quoted for it. Each eviction costs a re-prefill, so
-whether it should be on by default is a measurement question this
-audit does not answer. `frink_scheduler_preempted_total` on `/metrics`
-counts evictions.
+**Measured once, stays opt-in (#761).** On an Apple M5 Max at v0.73.0
+(Qwen3-1.7B Q8_0, Metal, `-cb`, `FRINK_CB_KV_BLOCKS=6` of 256 so that
+only two requests fit and the rest queue; `frink serve-bench` with 48
+requests, concurrency 16, about 500 prompt tokens and 256 output tokens
+each), three rounds alternating off, `FRINK_CB_PREEMPT_AFTER_TICKS=0`
+and `=16`:
+
+| round | output tok/s off / 0 / 16 | mean TTFT s off / 0 / 16 | p99 TPOT ms off / 0 / 16 |
+|---|---|---|---|
+| 1 | 18.2 / 12.6 / 17.7 | 173 / 232 / 119 | 504 / 703 / 1895 |
+| 2 | 13.9 / 14.7 / 16.6 | 219 / 195 / 162 | 627 / 557 / 1672 |
+| 3 | 35.0 / 22.6 / 23.0 | 85 / 127 / 107 | 180 / 383 / 1645 |
+
+The host was an interactive desktop, not a quiet one (the off arm alone
+ranges 13.9 to 35.0), so only the paired direction is read from it:
+`0` costs throughput in two rounds of three, `16` lowers mean TTFT in
+two of three but pushes p99 TPOT past 1.6 s because an evicted row's
+re-prefill stalls the tick, and both evict about 190 times for 48
+requests, so the per-row cap of four binds and the policy thrashes in
+this regime. Nothing here argues for turning it on by default.
+`frink_scheduler_preempted_total` on `/metrics` counts evictions.
 
 Preemption happens between ticks, never inside one: a GPU cannot
 preempt a running kernel.
@@ -280,7 +296,7 @@ the one number in this document that did not come off a socket.
 
 | | |
 |---|---|
-| Preemption / row eviction | Implemented, opt-in (`FRINK_CB_PREEMPT_AFTER_TICKS`). Recompute-style, triggered by a wait bound; see Preemption above. Not measured. |
+| Preemption / row eviction | Implemented, opt-in (`FRINK_CB_PREEMPT_AFTER_TICKS`). Recompute-style, triggered by a wait bound; see Preemption above. Measured on Metal, no gain, stays off (#761). |
 | KV swap to host | Not implemented. Pages come back from the tree or the request waits. |
 | Per-layer sliding-window eviction on paged KV | Not implemented. A page group holds one block in every layer, so the paged store slides only a model whose every layer shares one window; an alternating model (Gemma-2/3, gpt-oss) holds its whole context there. The contiguous store, which the server uses without `FRINK_PAGED_KV_BLOCKS`, evicts per layer by default, with speculative rollback, the prefix cache and `n > 1` forks working on it ([#61](https://github.com/antonellof/frink/issues/61)). |
 | Tensor / pipeline parallel | Not implemented. Single process, single device. |

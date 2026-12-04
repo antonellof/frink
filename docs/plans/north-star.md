@@ -149,9 +149,9 @@ DFlash drafts with it (#606, #608).
     drafter (#533), recurrent targets drafting in the batch (needs a
     batched checkpoint), and per-token recurrent snapshots so a partial
     accept does not replay.
-16. **Scheduling**: preemption (and with it lazy KV growth) on by
-    default after a quiet-host measurement (#690), and a request
-    priority (#541).
+16. **Scheduling**: a request priority (#541). Preemption with lazy
+    KV growth was measured and stays opt-in (#761): it thrashes at the
+    per-row cap and stalls ticks on re-prefill (serving-parity-audit).
 17. **Memory**: sliding-window eviction in the paged store and the pool
     (#61); KV quantization on the host and CUDA stores (#535);
     continuous batching on by default off Metal once a receipt exists.

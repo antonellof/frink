@@ -15,6 +15,10 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Changed
+
+- Continuous-batch preemption (`FRINK_CB_PREEMPT_AFTER_TICKS`) stays opt-in after a measurement on an Apple M5 Max: it gave no throughput gain, thrashed at the per-row cap and stalled ticks on re-prefill. The figures are in `docs/plans/serving-parity-audit.md` (#761).
+
 ## [0.73.0] - 2026-12-03
 
 ### Added
