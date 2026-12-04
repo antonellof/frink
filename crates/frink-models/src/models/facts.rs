@@ -41,7 +41,8 @@ pub struct ArchFacts {
     /// The catalog row (`capability::resolve_profile`). `None` is an
     /// unknown name, which the loader refuses first.
     pub profile: Option<&'static ArchProfile>,
-    /// `capability::is_audited_generic`.
+    /// `capability::is_audited_generic`: the registry definition has
+    /// evidence.
     pub audited: bool,
     pub moe: MoeFacts,
     pub swa: SwaFacts,
@@ -76,7 +77,15 @@ pub struct MoeFacts {
     /// the field stays 0 and the multiply is skipped. Found by `mimo2`'s
     /// fixture: `mimo2.cpp` reads the key nowhere.
     pub reads_expert_weights_scale: bool,
-    /// `NO_TOPK_RENORMALIZE_ARCHITECTURES`.
+    /// The graph passes `norm_w = false` into `build_moe_ffn`, so the
+    /// selected experts' weights are NOT renormalised when the file has
+    /// no `expert_weights_norm` key (GGUF carries no other key for it:
+    /// it is hardcoded per graph upstream and in HF). Getting it wrong
+    /// silently changes every MoE layer of a file that loads fine:
+    /// OLMoE and Qwen1.5-MoE emitted garbage, and `deepseek` (V1,
+    /// `deepseek.cpp:145-155`, whose converter never writes the key)
+    /// renormalised where llama.cpp does not. `qwen2moe`, `olmoe`,
+    /// `deepseek`, `jamba` and `llama4` state it.
     pub no_topk_renormalize: bool,
     /// The graph ignores `leading_dense_block_count` (`bailingmoe`,
     /// `kolibri1`, stated in `crate::models`).
@@ -273,7 +282,7 @@ pub struct TensorFacts {
     /// `proj_bias::ffn_presence`: the dense FFN biases, and
     /// whether `ffn_gate.bias` is among them.
     pub ffn_bias: Option<(Presence, bool)>,
-    /// `proj_bias::OUTPUT_BIAS_CREATORS`: `output.bias` on the LM head.
+    /// `proj_bias::output_presence`: `output.bias` on the LM head.
     pub output_bias: Option<Presence>,
     /// `position_embd`: a learned position table added to the
     /// embeddings, whether it is REQUIRED, and the llama.cpp lines.
@@ -550,7 +559,9 @@ impl ArchFacts {
         let profile = crate::capability::resolve_profile(arch);
         Self {
             profile,
-            audited: crate::capability::is_audited_generic(arch),
+            // No table: only a registry definition's evidence audits a
+            // name (`crate::models::AUDITED`, #403 step 10).
+            audited: false,
             moe: MoeFacts {
                 sigmoid_by_default: t::SIGMOID_GATING_ARCHITECTURES.contains(&arch),
                 // No table: `mimo2`, `llama4` and `nemotron_h_moe` are in
@@ -559,7 +570,8 @@ impl ArchFacts {
                 // No table: every reader is in `crate::models`.
                 reads_expert_weights_norm: false,
                 reads_expert_weights_scale: false,
-                no_topk_renormalize: t::NO_TOPK_RENORMALIZE_ARCHITECTURES.contains(&arch),
+                // No table: every row is in `crate::models` (#403 step 10).
+                no_topk_renormalize: false,
                 // No table: `bailingmoe` and `kolibri1` are in `crate::models`.
                 leading_dense_key_is_inert: false,
                 // No table: `llama4` was the only row.
@@ -691,7 +703,9 @@ impl ArchFacts {
                 // No table: every bias creator is in `crate::models`.
                 attn_out_bias: None,
                 ffn_bias: None,
-                output_bias: crate::proj_bias::output_presence_from_table(arch),
+                // No table: `qwen2`, `phimoe`, `phi2` and `gpt2` are in
+                // `crate::models`.
+                output_bias: None,
                 // No table: `gpt2`, `starcoder` and `mpt` are in `crate::models`.
                 position_embd: None,
                 // No table: every softmax gate is in `crate::models`.
@@ -717,13 +731,14 @@ impl ArchFacts {
     /// The facts every loader reads: the `crate::models` registry
     /// entry naming `arch`, else the legacy tables.
     ///
-    /// The catalog row and the audited flag still come from
-    /// `capability.rs` for a registry name (steps 10 and 11 move them).
+    /// The catalog row still comes from `capability.rs` for a registry
+    /// name (step 11 moves it); the audited flag is the definition's
+    /// evidence.
     pub fn of(arch: &str) -> Self {
         match super::find(arch) {
             Some(def) => Self {
                 profile: crate::capability::resolve_profile(arch),
-                audited: crate::capability::is_audited_generic(arch),
+                audited: def.evidence.is_some(),
                 ..def.facts
             },
             None => Self::from_tables(arch),

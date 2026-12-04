@@ -73,29 +73,15 @@ pub enum Presence {
     Optional,
 }
 
-/// Generic-path graphs that create `output.bias` on the LM head,
-/// `{n_vocab}`, added right after `build_lora_mm(output, cur)`.
+/// Whether `arch`'s graph creates `output.bias` (`{n_vocab}`, added
+/// right after `build_lora_mm(output, cur)`), through the registry.
 /// Measured: `grep -l 'LLM_TENSOR_OUTPUT, *"bias"'` over all 155 graphs
 /// is `phi2.cpp:22` (REQUIRED, `:136`), `phimoe.cpp:23` (REQUIRED),
 /// `qwen2.cpp:27` (optional, `:147-148`), `gpt2.cpp:25` (optional,
-/// `:144-145`, since `ee467158`), and `qwen2vl` / `dream` /
-/// `wavtokenizer-dec` on no engine here.
-pub const OUTPUT_BIAS_CREATORS: &[(&str, Presence)] = &[
-    // `qwen2`, `phimoe`, `phi2` and `gpt2` state their rows in
-    // `crate::models` (#403 steps 4, 6 and 7a; #702).
-];
-
-/// Whether `arch`'s graph creates `output.bias`, through the registry.
+/// `:144-145`, since `ee467158`), every one a `crate::models` row, and
+/// `qwen2vl` / `dream` / `wavtokenizer-dec` on no engine here.
 pub fn output_presence(arch: &str) -> Option<Presence> {
     crate::models::ArchFacts::of(arch).tensors.output_bias
-}
-
-/// [`OUTPUT_BIAS_CREATORS`]' answer alone, for `ArchFacts::from_tables`.
-pub(crate) fn output_presence_from_table(arch: &str) -> Option<Presence> {
-    OUTPUT_BIAS_CREATORS
-        .iter()
-        .find(|(n, _)| *n == arch)
-        .map(|(_, p)| *p)
 }
 
 /// `output.bias`: `Some` when the architecture's graph creates it and

@@ -117,13 +117,8 @@ fn the_architectures_llama_cpp_defaults_to_sigmoid_gating_are_pinned() {
 /// Sabotage to confirm: add `"seedoss"` to any list below.
 #[test]
 fn every_architecture_keyed_behaviour_table_names_a_real_generic_row() {
-    let tables: &[(&str, &[&str])] = &[
-        ("SIGMOID_GATING_ARCHITECTURES", SIGMOID_GATING_ARCHITECTURES),
-        (
-            "NO_TOPK_RENORMALIZE_ARCHITECTURES",
-            NO_TOPK_RENORMALIZE_ARCHITECTURES,
-        ),
-    ];
+    let tables: &[(&str, &[&str])] =
+        &[("SIGMOID_GATING_ARCHITECTURES", SIGMOID_GATING_ARCHITECTURES)];
     for (table, names) in tables {
         for arch in *names {
             let profile = crate::capability::resolve_profile(arch).unwrap_or_else(|| {

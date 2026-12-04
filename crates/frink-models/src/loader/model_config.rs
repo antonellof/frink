@@ -527,12 +527,11 @@ impl ModelConfig {
         let norm_topk_prob = match norm_key {
             Some(v) => v,
             None => {
-                // See `NO_TOPK_RENORMALIZE_ARCHITECTURES`'s doc comment:
-                // an architecture-name lookup, the same convention
-                // `gating`'s fallback above uses.
+                // The graph's literal (`MoeFacts::no_topk_renormalize`'s
+                // doc), the same convention `gating`'s fallback above uses.
                 if is_moe && matches!(gating, GatingFunction::Softmax) {
                     best_effort_fields.push(
-                        "moe.norm_topk_prob (no expert_weights_norm key; defaulted by architecture-name lookup against NO_TOPK_RENORMALIZE_ARCHITECTURES)",
+                        "moe.norm_topk_prob (no expert_weights_norm key; defaulted from the graph's norm_w literal, MoeFacts::no_topk_renormalize)",
                     );
                 }
                 !facts.moe.no_topk_renormalize

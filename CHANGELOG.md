@@ -41,6 +41,19 @@ are the ones worth reading twice.
   each of the eleven seams moves the logits by more than 0.06 when
   dropped.
 
+### Changed
+
+- **`capability::AUDITED_GENERIC_GQA` is derived from the registry**
+  (#403 step 10, #794): it is `crate::models::AUDITED`, every name of
+  every `crate::models` definition that states its evidence, built at
+  compile time, so an architecture is audited in exactly one place. The
+  names are the same, so no behaviour changes and no golden moves. The two
+  emptied legacy tables are gone (`proj_bias::OUTPUT_BIAS_CREATORS` and
+  the crate-private `NO_TOPK_RENORMALIZE_ARCHITECTURES`), and the
+  best-effort note a softmax MoE file without `expert_weights_norm`
+  gets now names `MoeFacts::no_topk_renormalize` (37 `model_config`
+  snapshots regenerated for that one line).
+
 ## [0.74.0] - 2026-12-04
 
 ### Added

@@ -83,7 +83,7 @@ config: ModelConfig {
     ffn_activation: Gelu,
     best_effort_fields: [
         "moe.gating (no expert_gating_func key and architecture not in the known-sigmoid list; defaulted to softmax)",
-        "moe.norm_topk_prob (no expert_weights_norm key; defaulted by architecture-name lookup against NO_TOPK_RENORMALIZE_ARCHITECTURES)",
+        "moe.norm_topk_prob (no expert_weights_norm key; defaulted from the graph's norm_w literal, MoeFacts::no_topk_renormalize)",
     ],
 }
 cfg.layer[0].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)

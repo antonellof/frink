@@ -28,7 +28,6 @@ pub(crate) fn every_tabled_name() -> Vec<&'static str> {
 pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
     names.extend(t::SIGMOID_GATING_ARCHITECTURES);
-    names.extend(t::NO_TOPK_RENORMALIZE_ARCHITECTURES);
     names.extend(crate::act_layers::CLAMP_BEFORE_SILU.iter().map(|r| r.0));
     names.extend(
         crate::layer_shapes::PER_LAYER_SHAPE_ARCHS
@@ -51,7 +50,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
             .map(|r| r.0),
     );
     names.extend(crate::mtp_blocks::NEXTN_READERS.iter().map(|r| r.0));
-    names.extend(crate::proj_bias::OUTPUT_BIAS_CREATORS.iter().map(|r| r.0));
     names.extend(crate::rope_factors::ROPE_FACTOR_GRAPHS.iter().map(|r| r.0));
     names.extend(crate::required_tensors::OUTPUT_HEADS.iter().map(|r| r.0));
     names.sort_unstable();
@@ -195,13 +193,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 // No legacy table: only a definition states it.
                 reads_expert_weights_norm: def.is_some_and(|f| f.moe.reads_expert_weights_norm),
                 reads_expert_weights_scale: def.is_some_and(|f| f.moe.reads_expert_weights_scale),
-                // A table with no public lookup: the definition's
-                // statement, else the table (`no_registry_name_remains_in_a_legacy_table`
-                // holds the table empty for registry names).
-                no_topk_renormalize: def
-                    .map_or(t::NO_TOPK_RENORMALIZE_ARCHITECTURES.contains(&name), |f| {
-                        f.moe.no_topk_renormalize
-                    }),
+                // No legacy table: only a definition states it.
+                no_topk_renormalize: def.is_some_and(|f| f.moe.no_topk_renormalize),
                 // No legacy table: only a definition states it.
                 leading_dense_key_is_inert: def.is_some_and(|f| f.moe.leading_dense_key_is_inert),
                 routed_weight_before_ffn: crate::routed_weight_site::weight_before_ffn(name),

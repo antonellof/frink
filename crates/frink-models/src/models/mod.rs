@@ -129,12 +129,13 @@ pub struct ModelDef {
     /// The llama.cpp file the facts were read from.
     pub source: &'static str,
     /// Every table row, stated here instead of in the legacy tables.
-    /// `profile` and `audited` stay `None` / `false`: the catalog and
-    /// `capability::AUDITED_GENERIC_GQA` still own them (plan steps 10
-    /// and 11), and [`ArchFacts::of`] fills them in.
+    /// `profile` and `audited` stay `None` / `false`: the catalog still
+    /// owns the profile (plan step 11), the audited flag is
+    /// [`Self::evidence`], and [`ArchFacts::of`] fills both in.
     pub facts: ArchFacts,
     /// Why the generic path is trusted for these names, or `None` for
-    /// an unaudited row. A test holds it to `AUDITED_GENERIC_GQA`.
+    /// an unaudited row. [`AUDITED`] (`capability::AUDITED_GENERIC_GQA`)
+    /// is every name of every definition that has it.
     pub evidence: Option<&'static str>,
 }
 
@@ -244,6 +245,46 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen35moe::DEF,
     qwen3next::DEF,
 ];
+
+/// How many names [`AUDITED`] holds: every name of every definition with
+/// evidence.
+const fn audited_len() -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < REGISTRY.len() {
+        if REGISTRY[i].evidence.is_some() {
+            n += REGISTRY[i].names.len();
+        }
+        i += 1;
+    }
+    n
+}
+
+const AUDITED_NAMES: [&str; audited_len()] = {
+    let mut out = [""; audited_len()];
+    let mut k = 0;
+    let mut i = 0;
+    while i < REGISTRY.len() {
+        if REGISTRY[i].evidence.is_some() {
+            let names = REGISTRY[i].names;
+            let mut j = 0;
+            while j < names.len() {
+                out[k] = names[j];
+                k += 1;
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+};
+
+/// Every architecture whose use of the shared generic path is backed by
+/// evidence, in registry order: the names of each [`ModelDef`] whose
+/// [`ModelDef::evidence`] is `Some` (plan step 10, #403). Derived at
+/// compile time, so a definition cannot be audited in one place and not
+/// the other; `capability::AUDITED_GENERIC_GQA` is this list.
+pub const AUDITED: &[&str] = &AUDITED_NAMES;
 
 /// The registry entry naming `arch`.
 pub fn find(arch: &str) -> Option<&'static ModelDef> {

@@ -1,10 +1,9 @@
 //! The per-architecture tables the config resolution reads that still
 //! have rows outside `crate::models`: which graphs default to sigmoid
-//! gating, which do not renormalise top-k, and the dedicated engines
-//! that own a behaviour. Each row carries the llama.cpp line that
-//! decides it. The gating literals and the two `expert_weights_*` key
-//! readers are `crate::models` rows (`MoeFacts`; the last moved in #403
-//! step 9j).
+//! gating, and the dedicated engines that own a behaviour. Each row carries the llama.cpp line that
+//! decides it. The gating literals, the two `expert_weights_*` key
+//! readers and the top-k renormalisation literal are `crate::models`
+//! rows (`MoeFacts`; the last moved in #403 steps 9i and 9j).
 
 /// Architecture-family name strings (GGUF's `general.architecture` value)
 /// known, from reading ik_llama.cpp's `llama-hparams.cpp`
@@ -63,39 +62,3 @@ pub(super) const DEDICATED_OWNS_ITS_BEHAVIOUR: &[(&str, &str)] = &[
     // row now (2026-09-12) and the sigmoid default is live in THIS
     // loader.
 ];
-
-/// Architecture-family names whose real reference implementation skips
-/// renormalizing top-k softmax routing weights after selection (GGUF
-/// carries no metadata key for this -- it's hardcoded per-architecture in
-/// both the real HF `transformers` model code and llama.cpp's
-/// `build_moe_ffn` call sites, not read from the file). Confirmed for
-/// `olmoe` against `OlmoeTopKRouter.forward` in
-/// `transformers/models/olmoe/modeling_olmoe.py` (`config.norm_topk_prob`
-/// is `false` in the real published config.json) and llama.cpp's
-/// `src/models/olmoe.cpp` (`build_moe_ffn(..., false, ...,
-/// LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, ...)`). See
-/// `MoeLayerConfig::norm_topk_prob`'s doc comment for why this matters:
-/// getting it wrong silently produces wrong generation output even
-/// though the file loads and shape-validates fine.
-// Architectures whose reference graphs pass `norm_w=false` to
-// `build_moe_ffn` (llama.cpp) / `norm_topk_prob=false` in HF config.
-// Qwen2-MoE: `.scratch/llama.cpp/src/models/qwen2moe.cpp` -- Softmax +
-// `false` for the norm_topk slot. Renormalizing top-k weights made
-// Qwen1.5-MoE greedy decode emit garbage despite shared-expert load.
-// `deepseek` (V1) added 2026-09-01 by the unaudited-refusal triage.
-// `src/models/deepseek.cpp:145-155` passes `norm_w=false`, and
-// `conversion/deepseek.py`'s `DeepseekModel` never writes
-// `{arch}.expert_weights_norm` -- only `DeepseekV2Model` does -- so no
-// real `deepseek` GGUF carries the key to override the default with.
-// Frink therefore renormalised where llama.cpp does not. Same class of
-// bug as the OLMoE one above, and latent only because `deepseek` is
-// unaudited and refuses first.
-// `llama4.cpp:228` passes `false` beside its SIGMOID literal
-// (`MoeFacts::gating_literal`): the top-k sigmoid scores weight
-// the experts unrenormalised.
-// `qwen2moe`, `olmoe`, `deepseek` and `jamba` state their rows in
-// `crate::models` (#403 steps 4, 6, 9e and 9i), so the table is empty.
-// It stays until the snapshots are regenerated (#403 step 10): the
-// loader's best-effort note for a softmax MoE file without the key names
-// it, and 37 `model_config` snapshots pin that text.
-pub(crate) const NO_TOPK_RENORMALIZE_ARCHITECTURES: &[&str] = &[];
