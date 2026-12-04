@@ -165,6 +165,13 @@ pub(super) fn norm_rope(v: &mut Vec<ArchProfile>) {
     for n in ["granite", "granitemoe", "granite-moe"] {
         v.push(gqa_norm(n));
     }
+    // `graniteswitch` was NEW CODE in `NORM_ROPE_TRIAGED` on its
+    // per-token adapter selection, and is audited now
+    // (`crate::models::granite_switch`, `crate::adapter_switch`). NORM
+    // RoPE: `llama-model.cpp`'s GRANITE_SWITCH row, which
+    // `tests/rope_layout.rs` pins; plain KV with one router layer past
+    // the last block.
+    v.push(gqa_norm("graniteswitch"));
     // Granite 4.0 (`granitehybrid`; `granite-hybrid` is the frink
     // alias every Granite row carries). `granite-hybrid.cpp` is the
     // Granite graph with a Mamba-2 block where `head_count_kv` is 0

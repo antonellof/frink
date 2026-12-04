@@ -17,6 +17,34 @@ are the ones worth reading twice.
 
 ### Added
 
+- **`graniteswitch` runs** (#538). `src/models/granite-switch.cpp` is
+  Granite's dense body (the four scalar multipliers,
+  `rope.scaling.finetuned` as the RoPE switch, a fused `attn_qkv`, the
+  tied head) with a per-token LoRA adapter selection
+  (`crate::adapter_switch`). An adapter activation token is embedded as
+  its substitute. A router attention layer past the last block, one head
+  over its own KV cache with `K = +-gain` and `V = slot` in lane 0, picks
+  each token's adapter slot, and all seven projections add that slot's
+  `B[slot] (A[slot] x)`. The router's cache is one more per-layer cache:
+  `ModelConfig::kv_layer_count` is what every cache constructor, the
+  paged stores, the KV budget and the server's pool sizing count, and
+  every host body (the row body, the batched prefill, the paged bodies
+  and the multi-sequence body) routes each row through it before its
+  layer loop. The stacked LoRA tensors and `k2-horizon`'s value experts
+  are one type, `crate::slot_bank::SlotBank`. `ModelConfig::adapter_switch`
+  and `TopologyFacts::adapter_switch` are new. No fused kernel routes a
+  token, so the Metal, CUDA and Vulkan stacks and the device embedding
+  gathers refuse the model and `-ngl` keeps it on the host bodies; slot
+  save and restore refuse it too, as the slot file holds one geometry.
+  A file whose adapter token arrays miss an adapter, whose substitutes
+  fall outside the vocabulary, whose counts exceed llama.cpp's bounds,
+  whose head, value and rotary widths differ, or without one of its
+  LoRA tensors, is refused by name. Evidence against libllama at
+  `ee467158`: first-token KL 1.6e-15 and 3.1e-13 (a router at the
+  default gain that routes the prompt to slots 0, 1 and 2, and a soft
+  router at gain 0.5), `frink parity` MATCH with a 32-step decode on
+  both, and the decode within 1.2e-5 of libllama on every body.
+
 - **`k2-horizon` runs** (#538). `src/models/k2-horizon.cpp` is GQA with
   distinct per-head QK norms over a plain KV cache, leading dense layers
   and routed ones after them, and three pieces no graph here had, each a

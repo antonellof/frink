@@ -36,7 +36,8 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
 use frink_moe::{GatingFunction, MoeLayerConfig, SelectionRule};
 
-use crate::loader::{load_f32_vec_optional, load_weight_matrix, split_expert_tensor, LoadError};
+use crate::loader::{load_f32_vec_optional, load_weight_matrix, LoadError};
+use crate::slot_bank::SlotBank;
 
 /// `{arch}.attention.value_expert_count` and `value_expert_used_count`
 /// (`k2-horizon.cpp:25-33`), on a model that declares a bank.
@@ -90,8 +91,9 @@ pub struct ValueExperts {
     /// the selection scores only (`:151-158`).
     pub router_bias: Option<Vec<f32>>,
     /// `blk.N.attn_v_exps.weight` split per expert, `n_embd_v_gqa` rows
-    /// of `n_embd` each.
-    pub experts: Vec<WeightMatrix>,
+    /// of `n_embd` each (`crate::slot_bank`, which the per-token LoRA of
+    /// `crate::adapter_switch` indexes the same way).
+    pub experts: SlotBank,
     /// How many experts each token takes.
     pub used: usize,
 }
@@ -143,19 +145,14 @@ impl ValueExperts {
                 )));
             }
         }
-        let experts =
-            split_expert_tensor(file, &format!("blk.{l}.attn_v_exps.weight"), counts.count)?;
-        if let Some(e) = experts
-            .iter()
-            .find(|e| e.rows() != v_width || e.cols() != hidden_dim)
-        {
-            return Err(shape_error(format!(
-                "blk.{l}.attn_v_exps.weight's experts are {}x{}, not {{n_embd {hidden_dim}, \
-                 n_embd_v_gqa {v_width}}}",
-                e.cols(),
-                e.rows()
-            )));
-        }
+        let experts = SlotBank::load(
+            file,
+            &format!("blk.{l}.attn_v_exps.weight"),
+            counts.count,
+            v_width,
+            hidden_dim,
+            "k2-horizon.cpp:79 {n_embd, n_embd_v_gqa, n_value_expert}",
+        )?;
         Ok(Self {
             router,
             router_bias,
@@ -180,7 +177,7 @@ impl ValueExperts {
 
     /// The V width every expert writes.
     pub fn width(&self) -> usize {
-        self.experts.first().map_or(0, WeightMatrix::rows)
+        self.experts.rows()
     }
 
     /// One token's V from its normed input `x`.
@@ -207,8 +204,9 @@ impl ValueExperts {
         for (&e, &w) in routing.expert_ids.iter().zip(routing.weights.iter()) {
             // `:184-186`: the expert's row, its SiLU, its weight; then
             // `:198-203` add the weighted rows in top-k order.
-            let row: Vec<f32> = self.experts[e]
-                .apply(x)
+            let row: Vec<f32> = self
+                .experts
+                .apply(e, x)
                 .into_iter()
                 .map(|v| frink_core::matmul::silu(v) * w)
                 .collect();
@@ -289,7 +287,9 @@ mod tests {
         let bank = ValueExperts {
             router: m(n, hidden, 0.3),
             router_bias: Some(vec![0.0, 0.9, -0.4, 0.2]),
-            experts: (0..n).map(|e| m(width, hidden, 1.0 + e as f32)).collect(),
+            experts: SlotBank {
+                slices: (0..n).map(|e| m(width, hidden, 1.0 + e as f32)).collect(),
+            },
             used: 2,
         };
         let x: Vec<f32> = (0..hidden).map(|i| 0.4 * i as f32 - 0.7).collect();
@@ -306,7 +306,7 @@ mod tests {
         let mut want = vec![0.0f32; width];
         for &e in chosen {
             let w = probs[e] / sum * 2.5;
-            for (o, v) in want.iter_mut().zip(bank.experts[e].apply(&x)) {
+            for (o, v) in want.iter_mut().zip(bank.experts.apply(e, &x)) {
                 *o += v / (1.0 + (-v).exp()) * w;
             }
         }
@@ -317,7 +317,9 @@ mod tests {
         let unbiased = ValueExperts {
             router_bias: None,
             router: m(n, hidden, 0.3),
-            experts: (0..n).map(|e| m(width, hidden, 1.0 + e as f32)).collect(),
+            experts: SlotBank {
+                slices: (0..n).map(|e| m(width, hidden, 1.0 + e as f32)).collect(),
+            },
             used: 2,
         };
         let worst = got

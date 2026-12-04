@@ -803,7 +803,13 @@ fn the_step_9i_rows_are_pinned() {
         assert_eq!(facts.topology.parallel_ssm, name == "falcon-h1", "{name}");
         assert_eq!(
             facts.topology.rope_gated_on_finetuned,
-            ["granite", "granitehybrid", "granite-hybrid"].contains(&name),
+            [
+                "granite",
+                "granitehybrid",
+                "granite-hybrid",
+                "graniteswitch"
+            ]
+            .contains(&name),
             "{name}"
         );
     }

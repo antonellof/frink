@@ -37,7 +37,16 @@ impl Decoder {
         #[cfg(feature = "metal")]
         frink_metal::gpu::clear_resident_activation();
 
-        assert_eq!(kv_caches.len(), self.config.n_layers);
+        assert_eq!(kv_caches.len(), self.config.kv_layer_count());
+        // The layers' caches, and the adapter switch's router cache past
+        // them (`crate::adapter_switch`): the row's slot is routed once,
+        // before any layer reads it.
+        let (kv_caches, router_kv) = kv_caches.split_at_mut(self.config.n_layers);
+        let slot =
+            self.config.adapter_switch.as_ref().map(|switch| {
+                [self.route_row(switch, token_id, KvStep::Decode(&mut router_kv[0]))]
+            });
+        let slots = slot.as_ref().map(|s| &s[..]);
         // Read only by the Metal arms below: the host layer body moved
         // into `attn_block` / `ffn_block_row`, which read the geometry
         // off `self.config` themselves.
@@ -1137,6 +1146,7 @@ impl Decoder {
                                     .map(|p| p.layer_plan(self.physical_index(l))),
                                 inputs,
                                 skip_rows.as_deref().map(|rows| SkipStream { rows }),
+                                slots,
                             );
                         }
                         continue;
@@ -1212,6 +1222,7 @@ impl Decoder {
                     KvStep::Decode(&mut *cache),
                     tail,
                     precomputed,
+                    slots,
                 );
                 // The attention layer's inputs came back instead of its
                 // output: run the whole layer on the device, at the head
@@ -1265,7 +1276,7 @@ impl Decoder {
                     if let Some(g) = gate {
                         crate::attn_gate::apply_interleaved_gate(&mut attn_out, g);
                     }
-                    let projected = self.project_attn_rows(layer, &attn_out, 1);
+                    let projected = self.project_attn_rows(layer, &attn_out, 1, slots);
                     residual_add(
                         &mut hidden,
                         &projected,
@@ -1285,6 +1296,7 @@ impl Decoder {
                             .map(|p| p.layer_plan(self.physical_index(l))),
                         inputs,
                         skip_rows.as_deref().map(|rows| SkipStream { rows }),
+                        slots,
                     );
                     continue;
                 }
@@ -1312,7 +1324,7 @@ impl Decoder {
                     // The launch refused after the predicate said yes,
                     // which only a device error does: finish the layer
                     // on the host from the branch it handed back.
-                    let p = self.project_attn_rows(layer, &branch, 1);
+                    let p = self.project_attn_rows(layer, &branch, 1, slots);
                     residual_add(
                         &mut hidden,
                         &p,
@@ -1344,6 +1356,7 @@ impl Decoder {
                         .map(|p| p.layer_plan(self.physical_index(l))),
                     inputs,
                     skip_rows.as_deref().map(|rows| SkipStream { rows }),
+                    slots,
                 );
                 self.hrm_store(hrm.as_mut(), l, &hidden);
             }

@@ -159,6 +159,11 @@ impl Decoder {
             // No fused launch routes V through value experts
             // (`crate::value_experts`, `k2-horizon.cpp:136-207`).
             && config.value_experts.is_none()
+            // No fused launch routes a token to an adapter slot or adds a
+            // per-row LoRA delta, and the stacks keep one KV plane per
+            // layer with no router layer past them
+            // (`crate::adapter_switch`, `granite-switch.cpp:262-286`).
+            && config.adapter_switch.is_none()
             && config.clamp_kqv.is_none()
             && config.attn_temperature.is_none()
             // BitNet's two inner norms (`crate::sub_norms`): no fused
@@ -612,6 +617,9 @@ mod tests {
             // Refused in `metal_can_serve_scaled_layers`: no fused launch
             // routes V through value experts (`crate::value_experts`).
             value_experts: _,
+            // Refused in `metal_can_serve_scaled_layers`: no fused launch
+            // routes a token to an adapter slot (`crate::adapter_switch`).
+            adapter_switch: _,
             rope_freqs: _,
             rope_freqs_long: _,
             rope_freqs_short: _,

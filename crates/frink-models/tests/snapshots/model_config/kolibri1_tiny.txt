@@ -44,6 +44,7 @@ config: ModelConfig {
         attn_out_heads: false,
     },
     value_experts: None,
+    adapter_switch: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,

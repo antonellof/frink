@@ -19,8 +19,8 @@ impl Decoder {
         kv_caches: &mut [PagedKvCache],
         stores: &SharedPagedKv,
     ) -> Result<Vec<f32>, PagedStoreExhausted> {
-        assert_eq!(kv_caches.len(), self.config.n_layers);
-        assert_eq!(stores.layer_count(), self.config.n_layers);
+        assert_eq!(kv_caches.len(), self.config.kv_layer_count());
+        assert_eq!(stores.layer_count(), self.config.kv_layer_count());
         // All layers advance or none do. Pushing per layer with `?` and
         // failing at layer 3 of 4 leaves layers 0..2 holding a position
         // the rest do not, and nothing downstream reports it: the next
@@ -48,6 +48,22 @@ impl Decoder {
                     .expect("checked against free_block_count under this same guard");
             }
         }
+
+        // The layers' caches, and the adapter switch's router cache past
+        // them (`crate::adapter_switch`), its pages reserved above with
+        // the rest.
+        let (kv_caches, router_kv) = kv_caches.split_at_mut(self.config.n_layers);
+        let slot = self.config.adapter_switch.as_ref().map(|switch| {
+            [self.route_row(
+                switch,
+                token_id,
+                KvStep::Paged {
+                    cache: &mut router_kv[0],
+                    stores,
+                },
+            )]
+        });
+        let slots = slot.as_ref().map(|s| &s[..]);
 
         let mut hidden = self.embed_token(token_id, pos);
         let skip_rows = self.config.skip_stream.then(|| hidden.clone());
@@ -80,6 +96,7 @@ impl Decoder {
                     cache: &mut *cache,
                     stores,
                 },
+                slots,
             ) {
                 residual_add(
                     &mut hidden,
@@ -98,6 +115,7 @@ impl Decoder {
                     .map(|p| p.layer_plan(self.physical_index(l))),
                 inputs,
                 skip_rows.as_deref().map(|rows| SkipStream { rows }),
+                slots,
             );
             self.hrm_store(hrm.as_mut(), l, &hidden);
         }
@@ -123,8 +141,8 @@ impl Decoder {
         stores: &SharedPagedKv,
         every_row: bool,
     ) -> Result<Vec<Vec<f32>>, PagedStoreExhausted> {
-        assert_eq!(kv_caches.len(), self.config.n_layers);
-        assert_eq!(stores.layer_count(), self.config.n_layers);
+        assert_eq!(kv_caches.len(), self.config.kv_layer_count());
+        assert_eq!(stores.layer_count(), self.config.kv_layer_count());
         if tokens.is_empty() {
             return Ok(Vec::new());
         }

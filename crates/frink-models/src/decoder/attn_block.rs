@@ -21,6 +21,7 @@ use frink_core::matmul::rms_norm;
 use frink_core::recurrent_state::RecurrentState;
 
 use super::{Decoder, LayerWeights};
+use crate::adapter_switch::AdapterSlots;
 use crate::layer_shapes::AttnShape;
 
 /// Where one row's K/V is written, and what that implies for the kernel
@@ -121,7 +122,21 @@ impl Decoder {
     /// A layer whose V comes from its value experts projects Q and K
     /// here and V through `crate::value_experts::project_v_rows`, the
     /// one place every host body takes V from.
+    ///
+    /// A layer with switched LoRA banks adds its row's slot's deltas to
+    /// all three (`crate::adapter_switch`).
     fn project_qkv(
+        layer: &LayerWeights,
+        moe: &frink_moe::MoeLayerConfig,
+        normed: &[f32],
+        slots: AdapterSlots<'_>,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let (mut q, mut k, mut v) = Self::project_qkv_base(layer, moe, normed);
+        Self::add_switched_qkv(layer, normed, slots, 1, &mut q, &mut k, &mut v);
+        (q, k, v)
+    }
+
+    fn project_qkv_base(
         layer: &LayerWeights,
         moe: &frink_moe::MoeLayerConfig,
         normed: &[f32],
@@ -183,6 +198,9 @@ impl Decoder {
     /// The head counts are THIS layer's (`ModelConfig::layer_shape`),
     /// which is what makes deci's and openelm's per-layer widths one
     /// body with everyone else's.
+    ///
+    /// `slots` is this row's adapter slot (`crate::adapter_switch`), or
+    /// `None` on a model without a switch.
     pub(crate) fn attn_block(
         &self,
         layer_idx: usize,
@@ -190,8 +208,18 @@ impl Decoder {
         normed: &[f32],
         pos: usize,
         kv: KvStep<'_>,
+        slots: AdapterSlots<'_>,
     ) -> Option<Vec<f32>> {
-        self.attn_block_tail(layer_idx, layer, normed, pos, kv, AttnTail::apply(), None)
+        self.attn_block_tail(
+            layer_idx,
+            layer,
+            normed,
+            pos,
+            kv,
+            AttnTail::apply(),
+            None,
+            slots,
+        )
     }
 
     /// [`Self::attn_block`] with the choice of who applies `wo`.
@@ -213,6 +241,7 @@ impl Decoder {
             '_,
         >,
         precomputed: Option<(Vec<f32>, Vec<f32>, Vec<f32>)>,
+        slots: AdapterSlots<'_>,
     ) -> Option<Vec<f32>> {
         let head_dim = self.config.head_dim;
         let (n_heads, n_kv_heads) = match self.config.layer_shape(layer_idx).attention {
@@ -240,7 +269,7 @@ impl Decoder {
             // wrote the residual this layer norms
             // (`GdnRun::attn_head`): one wait covered both.
             Some(qkv) => qkv,
-            None => Self::project_qkv(layer, &self.config.moe, normed),
+            None => Self::project_qkv(layer, &self.config.moe, normed, slots),
         };
         // qwen35.cpp:191-199: the gate rides in `wq`; split it off
         // before anything reads a Q width.
@@ -311,7 +340,7 @@ impl Decoder {
             *slot = Some(branch);
             return None;
         }
-        let mut projected = self.project_attn_rows(layer, &branch, 1);
+        let mut projected = self.project_attn_rows(layer, &branch, 1, slots);
         Self::add_parallel_ssm(&mut projected, ssm);
         Some(projected)
     }
@@ -339,9 +368,10 @@ impl Decoder {
         attn_out: &mut [f32],
         rows: usize,
         q_gate: Option<&[f32]>,
+        slots: AdapterSlots<'_>,
     ) -> Vec<f32> {
         let branch = self.attn_branch_rows(layer, normed, attn_out, rows, q_gate);
-        self.project_attn_rows(layer, &branch, rows)
+        self.project_attn_rows(layer, &branch, rows, slots)
     }
 
     /// Everything the attention tail does BEFORE `wo`: the interleaved
@@ -393,19 +423,23 @@ impl Decoder {
         }
     }
 
-    /// `wo` and everything after it: the `{1}` scale companion, the
-    /// bias, the value scale, the post-attention norm.
+    /// `wo` and everything after it: the switched delta, the `{1}` scale
+    /// companion, the bias, the value scale, the post-attention norm.
     pub(crate) fn project_attn_rows(
         &self,
         layer: &LayerWeights,
         attn_out: &[f32],
         rows: usize,
+        slots: AdapterSlots<'_>,
     ) -> Vec<f32> {
         let mut projected = if rows == 1 {
             layer.attn.o_proj.apply(attn_out)
         } else {
             layer.attn.o_proj.apply_batch(attn_out, rows)
         };
+        // `granite-switch.cpp:378`: `wo x + B[slot] (A[slot] x)`
+        // (`crate::adapter_switch`).
+        Self::add_switched_o(layer, attn_out, slots, rows, &mut projected);
         // `build_lora_mm(wo, cur, wo_s)`: the `{1}` companion multiplied
         // onto the projection's output (`crate::weight_scales`)...
         if let Some(scale) = layer.attn.o_scale {

@@ -11,16 +11,6 @@ use frink_models::capability::unaudited_triage;
 /// the same llama.cpp source file the argument does.
 const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
     (
-        "graniteswitch",
-        "a per-token ADAPTER selection. `src/models/granite-switch.cpp` threads an \
-         `adapter_ids` tensor through the layer body so each token's FFN reads a \
-         different expert adapter, which is a second indexing dimension the MoE layer \
-         here does not have (frink routes tokens to experts; this routes them to \
-         adapters OF an expert). Its other half is small and named: `:9-12` read \
-         `rope.scaling.finetuned` and fill `rope_pattern` with it, which is \
-         `rope_finetuned::unrotated` plus the per-layer array `granite_swa` needs",
-    ),
-    (
         "ergo",
         "a SCALED residual, ungated ReLU-squared experts and a per-expert post norm. \
          `src/models/ergo.cpp:133,180` multiply the residual by learned per-channel \
