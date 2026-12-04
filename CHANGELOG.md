@@ -74,7 +74,7 @@ are the ones worth reading twice.
 ### Changed
 
 - **The host decode paths read one per-layer value**
-  (`frink_models::layer_spec::LayerSpec`, #403 step 13, #PRNUM): the
+  (`frink_models::layer_spec::LayerSpec`, #403 step 13, #800): the
   dense-or-MoE FFN, the sliding window and whether it is chunked, and the
   layer's RoPE, built by `ModelConfig::layer_spec(l)` from the per-layer
   accessors. The RoPE, QK-norm, attention, batched prefill and
