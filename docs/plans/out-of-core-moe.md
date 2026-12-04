@@ -159,7 +159,7 @@ slot count and an expected tok/s range from this host's own curve.
 
 ## deepseek4 is a consumer, not a gate
 
-`capability.rs` registers `deepseek4` as dedicated ("needs CSA/HCA +
+The catalog (`crate::arch`) registers `deepseek4` as dedicated ("needs CSA/HCA +
 mHC assembly"), and `deepseek_v4_decoder.rs` is synthetic weights only.
 Build and verify everything on MoEs that load (OLMoE Q4_0,
 Qwen1.5-MoE, `test_moe_fixture`) and track the loader separately.

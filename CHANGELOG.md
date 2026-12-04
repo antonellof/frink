@@ -73,6 +73,17 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **The architecture catalog moved to `crate::arch`** (#403 step 11,
+  #797): `ArchProfile`, `ArchPath`, `ArchScope`, `DecoderFamily`,
+  `MemoryKind`, `QkNormStyle`, `architecture_catalog`, `resolve_profile`,
+  `resolve_architecture`, `canonical_architecture` and the triage
+  (`TriageClass`, `UnauditedTriage`, `TRIAGE_PENDING`,
+  `unaudited_triage`, `unaudited_refusal_detail`), split into files
+  under 700 lines. `capability` re-exports every one of them, so no path
+  changes for a caller. The catalog is the same rows in the same order:
+  a dump of it, every triage verdict, every refusal text and the
+  coverage report is byte-identical.
+
 - **`capability::AUDITED_GENERIC_GQA` is derived from the registry**
   (#403 step 10, #794): it is `crate::models::AUDITED`, every name of
   every `crate::models` definition that states its evidence, built at
