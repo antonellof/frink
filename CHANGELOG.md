@@ -15,6 +15,28 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`frink run` takes llama.cpp's `--dynatemp-range`, `--dynatemp-exp`,
+  `-l` / `--logit-bias`, `--mirostat`, `--mirostat-lr` and
+  `--mirostat-ent`** (#404). Dynamic temperature is llama.cpp's
+  `temp_ext` step, held to libllama at the pin on a table that covers
+  both exponents, a range wider than the temperature, the greedy
+  collapse and a single candidate (`tools/oracle/temp_ext.c`); it is
+  refused with `--temp 0`, where upstream samples and frink decodes
+  greedily. The logit bias is parsed with upstream's stream grammar and
+  added before the penalties, where upstream's chain puts it; `nan`,
+  `+inf` and hexadecimal biases are refused, and so is the bias with
+  `--model-draft`. `--mirostat 0` and its two parameters are accepted,
+  inert as upstream; `--mirostat 1|2` is refused by name. llama-cli
+  flags frink does not accept: 144 to 138.
+
+### Fixed
+
+- **llama.cpp's negative values parse on `frink run`.** `--seed -1`,
+  `--top-nsigma -1` and `--dry-penalty-last-n -1`, upstream's own
+  documented values, were refused as an unknown flag `-1`.
+
 ## [0.73.0] - 2026-12-03
 
 ### Added

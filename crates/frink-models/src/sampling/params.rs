@@ -26,6 +26,19 @@ use crate::sampler_order::SamplerOrder;
 #[derive(Debug, Clone)]
 pub struct SamplingParams {
     pub temperature: f32,
+    /// Dynamic temperature's half-width, llama.cpp's `dynatemp_range`
+    /// (`common/common.h:244`, default **0.0 = disabled**; a negative
+    /// value disables it too, upstream tests `delta > 0`).
+    ///
+    /// When on, the temperature step is `llama_sampler_temp_ext`: it
+    /// picks a temperature in `[max(0, temp - range), temp + range]`
+    /// from the normalised entropy of the candidates that reached it.
+    /// See [`crate::sampler_chain::Candidates::temperature_ext`].
+    pub dynatemp_range: f32,
+    /// How the normalised entropy maps onto that range, llama.cpp's
+    /// `dynatemp_exponent` (default 1.0). Read only while
+    /// [`Self::dynatemp_range`] is positive, as upstream.
+    pub dynatemp_exponent: f32,
     /// Nucleus sampling threshold in (0.0, 1.0]. 1.0 disables top-p
     /// filtering (every token with nonzero probability is eligible).
     pub top_p: f32,
@@ -113,6 +126,8 @@ impl Default for SamplingParams {
     fn default() -> Self {
         SamplingParams {
             temperature: 0.0,
+            dynatemp_range: 0.0,
+            dynatemp_exponent: 1.0,
             top_p: 1.0,
             min_p: 0.0,
             top_k: 0,
@@ -177,6 +192,8 @@ mod tests {
         assert_eq!(d.xtc_threshold, 0.1, "llama.cpp's default threshold");
         assert!(!d.xtc_can_fire());
         assert!(!d.dry.is_enabled(), "dry_multiplier 0.0 disables dry");
+        assert_eq!(d.dynatemp_range, 0.0, "0.0 disables dynamic temperature");
+        assert_eq!(d.dynatemp_exponent, 1.0, "llama.cpp's default exponent");
     }
 
     /// Both halves of the XTC guard, because only one of them is

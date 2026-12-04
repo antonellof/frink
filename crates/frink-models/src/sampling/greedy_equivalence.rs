@@ -93,6 +93,9 @@ pub(crate) fn step_effect(step: ChainStep, params: &SamplingParams) -> StepEffec
     // that consumes it; binding it is what keeps the pattern exhaustive.
     let SamplingParams {
         temperature,
+        // Read in the `Temperature` arm, whose verdict covers them.
+        dynatemp_range,
+        dynatemp_exponent: _,
         top_p,
         min_p,
         top_k,
@@ -201,8 +204,16 @@ pub(crate) fn step_effect(step: ChainStep, params: &SamplingParams) -> StepEffec
         // change WHICH index is maximal, so temperature is never a
         // reason to refuse a fold -- and it is never `Inert` either,
         // since there is no value at which it stops touching scores.
+        //
+        // Dynamic temperature (`dynatemp_range > 0`) is the same verdict:
+        // it divides by one temperature chosen per token, which is
+        // positive or, at zero, the same greedy collapse.
         ChainStep::Temperature => {
             debug_assert!(!temperature.is_nan(), "a NaN temperature is not a chain");
+            debug_assert!(
+                !dynatemp_range.is_nan(),
+                "a NaN dynatemp range is not a chain"
+            );
             StepEffect::KeepsTheMaximum
         }
     }
