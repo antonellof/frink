@@ -36,7 +36,12 @@ are the ones worth reading twice.
   its first argmax that differs from the first dumper's. F32 and Q8_0
   checkpoints keep the 1e-2 line, so the oracle's fixture runs read as
   before. `docs/CLI.md` and `tools/build_llama_logits.sh` say how to
-  build a second reference at the pin (`GGML_NATIVE=ON`).
+  build a second reference at the pin (`GGML_NATIVE=ON`). With both
+  builds as references, one CPU step at a 64-token prompt still reads
+  WRONG (KL 4.4e-2 against a measured 2.2e-2). Per-layer dumps of that
+  row put frink closer to the oracle than the other build is through
+  layer 24, and its top-1/top-2 logit gap between the two builds' gaps.
+  `docs/CLI.md` records it.
 
 ## [0.73.0] - 2026-12-03
 

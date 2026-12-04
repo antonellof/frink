@@ -595,9 +595,13 @@ Two builds still do not bound every step. Like the logit half, their
 spread misses what a flipped activation-quant step does (see above).
 On that file with a 64-token prompt, decode step 4 reads `WRONG` against
 both builds: KL 4.4e-2, line 2.2e-2. The same context prefilled as 68
-tokens shows why. At the output row the two llama.cpp builds' hidden
-states are 48% apart (relative L2 at `result_norm`) and frink's are 68%
-from the oracle build's. On the decisive top-1/top-2 pair, frink's
+tokens shows why. At the output row frink is closer to the oracle build
+than the other build is up to layer 24 (relative L2 at `l_out-0`:
+5.7e-6 against 7.4e-4; at `l_out-24`: 2.2e-2 against 4.1e-2). From
+there the row amplifies every difference. At `result_norm` the two
+builds are 48% apart and frink is 68% from the oracle. Metal frink,
+with f32 activations, reads DRIFT there at KL 1.1e-2. On the decisive
+top-1/top-2 pair, frink's
 logit gap of 4.53 sits between the builds' 5.19 and 3.79. The
 dequantized file is the arbiter there, and at 27B it does not fit this
 host.
