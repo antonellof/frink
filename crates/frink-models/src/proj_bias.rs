@@ -28,8 +28,9 @@
 //! ```
 //!
 //! restricted to the generic path, with `REQ` where `create_tensor(...,
-//! 0)` and `opt` where `TENSOR_NOT_REQUIRED`: [`ATTN_OUT_BIAS_CREATORS`]
-//! and [`FFN_BIAS_CREATORS`] below carry every row and its flag. The
+//! 0)` and `opt` where `TENSOR_NOT_REQUIRED`: each row and its flag is
+//! stated in `crate::models` (`TensorFacts::attn_out_bias` and
+//! `TensorFacts::ffn_bias`; the last legacy rows moved in #403 step 9j). The
 //! rows that REQUIRE them and refused for nothing else -- `starcoder2`,
 //! `codeshell`, `jais2` -- close on this module
 //! (`tests/proj_bias_graphs.rs`); the rows that create them OPTIONAL
@@ -71,31 +72,6 @@ pub enum Presence {
     /// `TENSOR_NOT_REQUIRED`: applied when present.
     Optional,
 }
-
-/// Generic-path graphs not yet in `crate::models` that create
-/// `blk.N.attn_output.bias`.
-pub const ATTN_OUT_BIAS_CREATORS: &[(&str, Presence)] = &[
-    // `apertus`, `codeshell`, `jais2`, `nemotron`, `pangu-embedded` and
-    // `starcoder2` state theirs in `crate::models` (#403 step 9f), `deci`
-    // and `minicpm` too (step 9g), `mistral3` in step 9h.
-    // `ernie4_5` creates it and never adds it: `crate::unread_tensors`.
-    // `granite-swa.cpp:79`, optional as every Granite row's is.
-    ("nemotron_h", Presence::Optional),
-    ("nemotron_h_moe", Presence::Optional),
-];
-
-/// Generic-path graphs not yet in `crate::models` that create
-/// `blk.N.ffn_up.bias` and `blk.N.ffn_down.bias` (the same flag for
-/// both in every graph), and whether they also create
-/// `blk.N.ffn_gate.bias`.
-pub const FFN_BIAS_CREATORS: &[(&str, Presence, bool)] = &[
-    // `codeshell`, `jais2`, `nemotron` and `starcoder2` state theirs in
-    // `crate::models` (#403 step 9f), `deci` and `minicpm` too (step 9g),
-    // `mistral3` in step 9h.
-    // `granite-swa.cpp:100-102`, the dense branch only (its MoE branch
-    // creates no expert biases, as `granite.cpp`'s does not).
-    ("nemotron_h", Presence::Optional, false),
-];
 
 /// Generic-path graphs that create `output.bias` on the LM head,
 /// `{n_vocab}`, added right after `build_lora_mm(output, cur)`.
@@ -147,22 +123,6 @@ pub fn attn_out_presence(arch: &str) -> Option<Presence> {
 /// among them.
 pub fn ffn_presence(arch: &str) -> Option<(Presence, bool)> {
     crate::models::ArchFacts::of(arch).tensors.ffn_bias
-}
-
-/// [`ATTN_OUT_BIAS_CREATORS`]' answer alone, for `ArchFacts::from_tables`.
-pub(crate) fn attn_out_presence_from_table(arch: &str) -> Option<Presence> {
-    ATTN_OUT_BIAS_CREATORS
-        .iter()
-        .find(|(n, _)| *n == arch)
-        .map(|(_, p)| *p)
-}
-
-/// [`FFN_BIAS_CREATORS`]' answer alone, for `ArchFacts::from_tables`.
-pub(crate) fn ffn_presence_from_table(arch: &str) -> Option<(Presence, bool)> {
-    FFN_BIAS_CREATORS
-        .iter()
-        .find(|(n, _, _)| *n == arch)
-        .map(|(_, p, g)| (*p, *g))
 }
 
 fn load_bias(
@@ -273,10 +233,12 @@ mod tests {
     /// reason (`tests/attn_bias.rs` pins the bias half of that).
     #[test]
     fn every_creator_is_a_generic_row() {
-        let names: Vec<&str> = ATTN_OUT_BIAS_CREATORS
+        let names: Vec<&str> = crate::models::REGISTRY
             .iter()
-            .map(|(n, _)| *n)
-            .chain(FFN_BIAS_CREATORS.iter().map(|(n, _, _)| *n))
+            .filter(|d| {
+                d.facts.tensors.attn_out_bias.is_some() || d.facts.tensors.ffn_bias.is_some()
+            })
+            .flat_map(|d| d.names.iter().copied())
             .collect();
         for name in names {
             let profile = crate::capability::resolve_profile(name)

@@ -146,7 +146,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          contiguous arms collapsed onto, the batched prefill kernel, the projection \
          check and the fused-QKV cut all took the V width, and building it found \
          `expert_weights_scale` honoured for every architecture where llama.cpp reads it \
-         in twenty loaders (`EXPERT_WEIGHTS_SCALE_READERS`), and 6 until `nanbeige` \
+         in twenty loaders (`MoeFacts::reads_expert_weights_scale`), and 6 until `nanbeige` \
          closed on the layer loop (`frink_models::layer_loops`, \
          tests/layer_loop_graphs.rs) -- one graph of 155 reads `num_loops`; the weights \
          are shared and the KV is not, so `Decoder::layers` stays physical, `n_layers` is \
@@ -1196,7 +1196,7 @@ fn the_gated_attention_seam_closed_two_rows_and_narrowed_the_third() {
 /// fixtures (tests/split_kv_head_dim_graphs.rs), so it carries no
 /// verdict. Building it found `expert_weights_scale` honoured for every
 /// architecture where llama.cpp reads it in twenty loaders and nowhere
-/// else; the loader's `EXPERT_WEIGHTS_SCALE_READERS` is the measurement.
+/// else; the loader's `MoeFacts::reads_expert_weights_scale` is the measurement.
 #[test]
 fn mimo2_is_audited_and_carries_no_stale_verdict() {
     assert!(is_audited_generic("mimo2"));

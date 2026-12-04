@@ -97,8 +97,8 @@ pub struct AttnWeights {
     /// `blk.N.attn_output.bias`, added right after `wo` (and after
     /// `o_scale`, the order `build_attn` has). Loaded for the
     /// architectures whose graph creates the tensor
-    /// (`crate::proj_bias::attn_out_presence`, from `crate::models` or
-    /// `ATTN_OUT_BIAS_CREATORS`), which includes
+    /// (`crate::proj_bias::attn_out_presence`, from `crate::models`),
+    /// which includes
     /// gpt-oss, whose bias used to live on its side table; `None`
     /// everywhere else, where a present tensor is refused as unread.
     /// The fused Metal launches refuse a layer that has one through
@@ -119,7 +119,7 @@ pub struct AttnWeights {
     pub ssm: Option<crate::ssm_block::SsmBlock>,
     /// `attn_q` is `2 * n_heads * head_dim` wide, each head's `[q, gate]`
     /// interleaved, and `sigmoid(gate)` multiplies the attention output
-    /// before `wo` (`crate::attn_gate::Q_INTERLEAVED_GATE_ARCHS`). The
+    /// before `wo` (`crate::attn_gate::q_gate_interleaved`). The
     /// projection stays one matrix; the three host bodies split its
     /// output. The fused Metal launches refuse the layer.
     pub q_gate_interleaved: bool,

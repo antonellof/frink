@@ -92,22 +92,22 @@ pub enum QkNormStyle {
     /// the 3-d `{head_dim, n_head, n_tokens}` view norms each head and
     /// multiplies by that head's row. The weight is `n_heads * head_dim`
     /// long, the same length as [`QkNormStyle::WholeVector`]'s, which is
-    /// why it is decided by architecture ([`PER_HEAD_DISTINCT_QK_NORM`])
+    /// why it is decided by architecture ([`uses_per_head_distinct_qk_norm`])
     /// and not by the length rule.
     PerHeadDistinct,
 }
 
-/// Architectures whose Q/K norm is the per-head RMSNorm with one weight
-/// row per head ([`QkNormStyle::PerHeadDistinct`]). Measured over the
+/// Is this architecture's Q/K norm the per-head RMSNorm with one weight
+/// row per head ([`QkNormStyle::PerHeadDistinct`])? Measured over the
 /// 155 graphs: `attn_q_norm` created `{n_embd_head_k, n_head}` in five
 /// (`chameleon`, `command-r`, `stablelm`, which norm with LLM_NORM and
 /// are `crate::qk_layer_norm`'s; `talkie`, whose weight is `{1,
-/// n_head}`; and `plamo2`, the one RMS row).
-pub const PER_HEAD_DISTINCT_QK_NORM: &[&str] = &["plamo2"];
-
-/// See [`PER_HEAD_DISTINCT_QK_NORM`].
+/// n_head}`; and `plamo2`, the one RMS row, stated in
+/// `crate::models::plamo2`).
 pub fn uses_per_head_distinct_qk_norm(arch: &str) -> bool {
-    PER_HEAD_DISTINCT_QK_NORM.contains(&arch)
+    crate::models::ArchFacts::of(arch)
+        .tensors
+        .per_head_distinct_qk_norm
 }
 
 /// Does this architecture's Q norm weight hold one scalar per head, with
@@ -863,7 +863,7 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // `exp_probs_b` and `expert_weights_scale`, dense-or-MoE per layer
     // by tensor presence, partial NEOX RoPE. `mimo2.cpp:227` passes the
     // SIGMOID literal into `build_moe_ffn`, so the key is never read
-    // (`GATING_LITERAL_ARCHITECTURES`, measured over every call). Three
+    // (`MoeFacts::gating_literal`, measured over every call). Three
     // fixtures: the converter's fused `attn_qkv` (K rows at 12, V rows
     // at 8), the split spelling, and the same file without the value
     // scale.
@@ -972,7 +972,7 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // Q/K RMSNorm before RoPE (`:68-71,175-182`, the 355B variant),
     // NEOX RoPE (llama-model.cpp:2700), and its pre-FFN norm stored as
     // `blk.N.post_attention_norm` with no `ffn_norm` (`:75,215`;
-    // `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`). The FFN is
+    // `crate::models::glm4moe`). The FFN is
     // DeepSeek-V3's: a leading dense block, sigmoid routing with
     // `exp_probs_b`, `expert_weights_norm` and `expert_weights_scale`
     // read from the file (`:13-17`), a shared expert `n_ff_exp *
@@ -1157,8 +1157,8 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // the residual add, `ffn_norm`, SwiGLU. The attention layers have a
     // PER-HEAD RMS QK norm (`{n_embd_head_k}`, :74-75), NEOX RoPE
     // (llama-model.cpp:2666), a fused or split QKV; the final norm is
-    // stored as `token_embd_norm` (`norm_sites::
-    // OUTPUT_NORM_UNDER_EMBEDDING_NAME`); `output` tied when absent.
+    // stored as `token_embd_norm` (`crate::models::lfm2`); `output`
+    // tied when absent.
     // Four fixtures: split, the converter's fused `attn_qkv`, a separate
     // `output.weight`; the fourth declares a window and is REFUSED by
     // name (lfm2.cpp:24-29 windows the attention layers alone).
@@ -2171,7 +2171,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // ungated ReLU-squared FFN -- under ONE `attn_norm` and one
         // residual add (`nemotron-h.cpp:143-158`; `layer_shapes::
         // BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT`, `ZeroKvLayer::
-        // Mamba2UnlessFfn`, `norm_sites::ONE_NORM_PER_LAYER`). Its
+        // Mamba2UnlessFfn`, `crate::models::nemotron_h`). Its
         // attention never calls `ggml_rope_ext` (`:181-193`): the NEOX
         // group entry (llama-model.cpp:2671) is a filler and
         // `rope_layers` answers `Never`. Audited on
@@ -2486,7 +2486,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
             // llama-model.cpp:2681.
             "talkie",
             // Was a `dedicated` refusal on its pre-FFN norm slot; audited
-            // now (`norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`,
+            // now (`crate::models::glm4moe`,
             // tests/glm4moe_graphs.rs). NEOX RoPE: llama-model.cpp:2700
             // (M-RoPE when `rope.dimension_sections` says so, which on
             // text positions is the same rotation; `crate::mrope`).
@@ -2932,7 +2932,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // was missing, its pre-FFN norm stored as
         // `blk.N.post_attention_norm` (`glm4-moe.cpp:75,215`, gpt-oss's
         // slot). That slot is one row in
-        // `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM` now and the
+        // `crate::models::glm4moe` now and the
         // row is audited on the generic NEOX path
         // (`tests/glm4moe_graphs.rs`); see `AUDITED_GENERIC_GQA`.
         v.push(dedicated(
@@ -3082,7 +3082,7 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // where attention would be (`crate::gdn`, `AttnShape::Gdn`,
         // decided by `gdn::recurrent_layers`), its full-attention layers
         // gate through a double-width `wq` (`attn_gate::
-        // Q_INTERLEAVED_GATE_ARCHS`), per-head QK norm, partial IMROPE
+        // q_gate_interleaved`), per-head QK norm, partial IMROPE
         // (NEOX on text positions, `crate::mrope`), the pre-FFN norm
         // under `post_attention_norm` (`norm_sites`). Audited on
         // tests/qwen35_graphs.rs.
@@ -3697,7 +3697,9 @@ pub fn uses_relu_sqr(arch: &str) -> bool {
 /// [`uses_relu_sqr`] from this list alone (`arcee`, `nemotron` and
 /// `jais2` are in `crate::models`, #403 step 9f).
 pub(crate) fn uses_relu_sqr_from_table(arch: &str) -> bool {
-    matches!(arch, "plm" | "nemotron_h" | "nemotron_h_moe")
+    // `nemotron_h` and `nemotron_h_moe` are in `crate::models` (#403
+    // step 9j).
+    matches!(arch, "plm")
 }
 
 /// Architectures whose FFN is the UNGATED GELU MLP:

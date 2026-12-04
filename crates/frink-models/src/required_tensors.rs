@@ -159,7 +159,6 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // `apertus`, `codeshell`, `nemotron` and `orion` state theirs in
     // `crate::models` (#403 step 9f), and `flint` its own.
     ("maion-coder", OutputHead::Required("maion-coder.cpp:35")),
-    ("minimax-m2", OutputHead::Required("minimax-m2.cpp:21")),
     ("muse-spark", OutputHead::Required("muse-spark.cpp:33")),
     // `xverse` and `openelm` state theirs in `crate::models`
     // (#403 step 9g).

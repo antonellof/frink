@@ -187,24 +187,18 @@ pub const HRM_TEXT: AttnGateSpec = AttnGateSpec {
     lines: "src/models/hrm-text.cpp:77-78,113-134",
 };
 
-/// The three graphs whose FULL-attention layers gate the softmax output
-/// through a double-width `wq` (`qwen35.cpp:59,191-199,229-231`,
-/// `qwen35moe.cpp`, `qwen3next.cpp`): `attn_q` is `2 * n_head *
-/// head_dim` rows, each head's `[q, gate]` interleaved, and
-/// `sigmoid(gate) * attn` runs before `wo`. Loaded as the fused matrix
-/// (`AttnWeights::q_gate_interleaved`) and split AFTER the projection
-/// ([`split_interleaved_q_gate`]), so a quantized `wq` stays one matrix
-/// on its quantized path.
-pub const Q_INTERLEAVED_GATE_ARCHS: &[(&str, &str)] = &[
-    ("qwen35", "src/models/qwen35.cpp:59,191-199,229-231"),
-    ("qwen35moe", "src/models/qwen35moe.cpp"),
-    ("qwen3next", "src/models/qwen3next.cpp"),
-];
-
 /// True when `arch`'s full-attention layers project their gate inside
-/// `attn_q`.
+/// `attn_q` (`TensorFacts::q_gate_interleaved`): `attn_q` is `2 * n_head
+/// * head_dim` rows, each head's `[q, gate]` interleaved, and
+/// `sigmoid(gate) * attn` runs before `wo` (`qwen35.cpp:59,191-199,229-231`;
+/// `qwen35moe` and `qwen3next` the same, all three in `crate::models`).
+/// Loaded as the fused matrix (`AttnWeights::q_gate_interleaved`) and
+/// split AFTER the projection ([`split_interleaved_q_gate`]), so a
+/// quantized `wq` stays one matrix on its quantized path.
 pub fn q_gate_interleaved(arch: &str) -> bool {
-    Q_INTERLEAVED_GATE_ARCHS.iter().any(|(a, _)| *a == arch)
+    crate::models::ArchFacts::of(arch)
+        .tensors
+        .q_gate_interleaved
 }
 
 /// Splits `rows` rows of a `2 * n_heads * head_dim`-wide `wq` output

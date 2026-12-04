@@ -179,7 +179,7 @@ fn arctic_matches_llama_cpp_on_all_three_paths() {
 /// `expert_weights_scale` is read by nothing in `arctic.cpp`; libllama's
 /// logits for the declaring file are byte-identical to the base file's
 /// (measured), so the golden is the same array and frink must not be
-/// the one that honours it (`EXPERT_WEIGHTS_SCALE_READERS`).
+/// the one that honours it (`MoeFacts::reads_expert_weights_scale`).
 #[test]
 fn arctic_ignores_expert_weights_scale_as_llama_cpp_does() {
     let file = frink_gguf::GgufFile::open(common::graph_fixture_path(ARCTIC_WSCALE)).unwrap();

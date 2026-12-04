@@ -471,7 +471,8 @@ fn the_registry_step_9f_tables_are_pinned() {
         "starcoder",
         "starcoder2",
     ];
-    let relu_sqr = ["arcee", "jais2", "nemotron"];
+    // `nemotron_h` and `nemotron_h_moe` joined in step 9j.
+    let relu_sqr = ["arcee", "jais2", "nemotron", "nemotron_h", "nemotron_h_moe"];
 
     for name in registry_names() {
         let facts = ArchFacts::of(name);
@@ -803,4 +804,98 @@ fn the_step_9i_rows_are_pinned() {
     alias.topology.per_layer_shapes = base.topology.per_layer_shapes;
     alias.profile = base.profile;
     super::facts::tests::assert_same("granite-hybrid", alias, base);
+}
+
+/// The rows moved in #403 step 9j (`lfm2`, `lfm2moe`, `minimax-01`,
+/// `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`,
+/// `qwen35moe`, `qwen3next`) emptied eleven tables; each table's
+/// membership is pinned here across every registry name, so a
+/// definition that drops its row, or one that gains it by accident,
+/// turns this red.
+#[test]
+fn the_step_9j_rows_are_pinned() {
+    use crate::norm_sites::StoredNorm;
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+    use crate::rope_layers::RopeLayers;
+    use crate::scalar_multipliers::MultiplierSupport;
+    use frink_moe::GatingFunction;
+
+    let qwen35 = ["qwen35", "qwen35moe", "qwen3next"];
+    let lfm = ["lfm2", "lfm2moe", "lfm3"];
+    let nemotron_h = ["nemotron_h", "nemotron_h_moe"];
+    for name in registry_names() {
+        let f = ArchFacts::of(name);
+        assert_eq!(
+            f.topology.shortconv,
+            lfm.contains(&name),
+            "{name}: shortconv"
+        );
+        assert_eq!(
+            f.tensors.q_gate_interleaved,
+            qwen35.contains(&name),
+            "{name}: q_gate_interleaved"
+        );
+        assert_eq!(
+            f.tensors.per_head_distinct_qk_norm,
+            name == "plamo2",
+            "{name}: per_head_distinct_qk_norm"
+        );
+        let sites = f.tensors.norm_sites;
+        assert_eq!(
+            sites.output == Some(StoredNorm::required(&["token_embd_norm"])),
+            ["lfm2", "lfm2moe"].contains(&name),
+            "{name}: output norm under the embedding name"
+        );
+        assert_eq!(
+            sites.ffn == Some(StoredNorm::required(&["attn_norm"])),
+            nemotron_h.contains(&name),
+            "{name}: one norm per layer"
+        );
+        let gated = matches!(f.moe.gating_literal, Some(GatingFunction::Sigmoid));
+        assert_eq!(
+            gated,
+            ["llama4", "mimo2", "nemotron_h_moe"].contains(&name),
+            "{name}: SIGMOID gating literal"
+        );
+    }
+    for arch in qwen35 {
+        let f = ArchFacts::of(arch);
+        assert!(f.topology.reads_nextn, "{arch}");
+        assert_eq!(
+            f.tensors.norm_sites.ffn,
+            Some(StoredNorm::required(&["post_attention_norm"])),
+            "{arch}"
+        );
+        assert_eq!(f.tensors.norm_sites.post_attn, None, "{arch}");
+    }
+    for arch in nemotron_h {
+        let f = ArchFacts::of(arch);
+        assert!(f.ffn.relu_sqr, "{arch}");
+        assert_eq!(f.tensors.attn_out_bias, Some(Presence::Optional), "{arch}");
+        for n_layers in [1, 4, 52] {
+            assert_eq!(
+                crate::rope_layers::rope_layers(arch, n_layers, false, 0),
+                RopeLayers::Never,
+                "{arch}"
+            );
+        }
+    }
+    let nemotron_h = ArchFacts::of("nemotron_h");
+    let moe = ArchFacts::of("nemotron_h_moe");
+    assert_eq!(
+        nemotron_h.tensors.ffn_bias,
+        Some((Presence::Optional, false))
+    );
+    assert_eq!(moe.tensors.ffn_bias, None);
+    assert!(moe.moe.reads_expert_weights_norm && moe.moe.reads_expert_weights_scale);
+    assert!(moe.topology.reads_nextn && !nemotron_h.topology.reads_nextn);
+    assert_eq!(
+        ArchFacts::of("minimax-01").scaling.multipliers,
+        MultiplierSupport::MINIMAX_01
+    );
+    assert_eq!(
+        ArchFacts::of("plamo2").tensors.qkv_tensors,
+        QkvTensors::Fused(None)
+    );
 }

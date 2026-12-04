@@ -125,6 +125,32 @@ pub const NANBEIGE_SHAPES: &str =
          `LayerShapes::replicated` does the same and `crate::layer_loops` is the seam the row \
          closed on";
 
+/// `lfm2`'s reach note, stated by `crate::models::lfm2` (#403 step 9j).
+pub const LFM2_SHAPES: &str =
+    "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2.cpp:10,72,130-132)";
+
+/// `lfm2moe`'s reach note, stated by `crate::models::lfm2moe` (#403 step 9j).
+pub const LFM2MOE_SHAPES: &str =
+    "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2moe.cpp:13,63)";
+
+/// `nemotron_h`'s reach note, stated by `crate::models::nemotron_h` (#403
+/// step 9j).
+pub const NEMOTRON_H_SHAPES: &str =
+    "generic. nemotron-h.cpp:9-11 (hparams), :53-98 (loader) and :146-153 (graph): \
+         n_head_kv(i) == 0 && n_ff(i) == 0 marks a Mamba-2 layer, n_ff(i) == 0 alone an \
+         attention layer, the rest an FFN-only layer; one block per layer \
+         (`BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT`), served since 2026-09-14";
+
+/// `nemotron_h_moe`'s reach note, stated by `crate::models::nemotron_h_moe`
+/// (#403 step 9j).
+pub const NEMOTRON_H_MOE_SHAPES: &str =
+    "nemotron-h.cpp:9-11, the same rule; its latent ungated ReLU-squared MoE (:79-90) is \
+         not served yet";
+
+/// `plamo2`'s reach note, stated by `crate::models::plamo2` (#403 step 9j).
+pub const PLAMO2_SHAPES: &str =
+    "hybrid: n_head_kv(i) == 0 marks a recurrent layer (plamo2.cpp:19,82-84,218-219)";
+
 /// `jamba`'s reach note, stated by `crate::models::jamba` (#403 step 9i).
 pub const JAMBA_SHAPES: &str =
     "generic. jamba.cpp:8-10 (hparams), :37-58 (loader) and :90-92 (graph): n_head_kv(i) \
@@ -163,31 +189,11 @@ pub const PER_LAYER_SHAPE_ARCHS: &[(&str, &str)] = &[
         "dedicated engine. gemma4-assistant.cpp:53-55 (loader) and :134-138 (graph)",
     ),
     // `jamba` is in `crate::models` ([`JAMBA_SHAPES`]).
-    (
-        "lfm2",
-        "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2.cpp:10,72,130-132)",
-    ),
-    (
-        "lfm2moe",
-        "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2moe.cpp:13,63)",
-    ),
+    // `lfm2` and `lfm2moe` are in `crate::models` ([`LFM2_SHAPES`],
+    // [`LFM2MOE_SHAPES`]).
     // `lfm3` is in `crate::models` ([`LFM3_SHAPES`]).
-    (
-        "nemotron_h",
-        "generic. nemotron-h.cpp:9-11 (hparams), :53-98 (loader) and :146-153 (graph): \
-         n_head_kv(i) == 0 && n_ff(i) == 0 marks a Mamba-2 layer, n_ff(i) == 0 alone an \
-         attention layer, the rest an FFN-only layer; one block per layer \
-         (`BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT`), served since 2026-09-14",
-    ),
-    (
-        "nemotron_h_moe",
-        "nemotron-h.cpp:9-11, the same rule; its latent ungated ReLU-squared MoE (:79-90) is \
-         not served yet",
-    ),
-    (
-        "plamo2",
-        "hybrid: n_head_kv(i) == 0 marks a recurrent layer (plamo2.cpp:19,82-84,218-219)",
-    ),
+    // `nemotron_h`, `nemotron_h_moe` and `plamo2` are in `crate::models`
+    // ([`NEMOTRON_H_SHAPES`], [`NEMOTRON_H_MOE_SHAPES`], [`PLAMO2_SHAPES`]).
     // `granitehybrid` and `granite-hybrid` are in `crate::models`
     // ([`GRANITEHYBRID_SHAPES`], [`GRANITE_HYBRID_ALIAS_SHAPES`]).
     (
@@ -936,7 +942,7 @@ pub(crate) fn check_gqa_projection_widths(
         unreachable!("only GQA layers have Q/K/V to check")
     };
     // `qwen35.cpp:59`: the query and its gate share one projection
-    // (`crate::attn_gate::Q_INTERLEAVED_GATE_ARCHS`).
+    // (`crate::attn_gate::q_gate_interleaved`).
     let q_rows = if attn.q_gate_interleaved { 2 } else { 1 } * n_heads * head_dim;
     let want = [
         ("attn_q", attn.q_proj.rows(), q_rows),

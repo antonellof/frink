@@ -275,22 +275,17 @@ pub fn never(_arch: &str, _n_layers: usize, _has_window: bool, _dense: usize) ->
     RopeLayers::Never
 }
 
-/// [`rope_layers`] from this table alone, for `HparamRules::LEGACY`.
+/// [`rope_layers`] for `HparamRules::LEGACY`: every layer rotates. Every
+/// per-layer gate and every graph with no RoPE is a `crate::models` rule
+/// (`smollm3`, `jamba`, `mamba`, `mamba2`, `nemotron_h`,
+/// `nemotron_h_moe`, the ALiBi and learned-position graphs, ...).
 pub fn rope_layers_from_table(
-    arch: &str,
+    _arch: &str,
     _n_layers: usize,
     _has_sliding_window: bool,
     _n_dense_lead: usize,
 ) -> RopeLayers {
-    match arch {
-        // `nemotron-h.cpp:181-193` builds its attention with no
-        // `ggml_rope_ext` at all: the Mamba-2 layers carry position.
-        "nemotron_h" | "nemotron_h_moe" => RopeLayers::Never,
-        // `jamba`, `mamba` and `mamba2` are in `crate::models` (#403
-        // step 9i).
-        // `smollm3` is in `crate::models::smollm3` (#403 step 9g).
-        _ => RopeLayers::All,
-    }
+    RopeLayers::All
 }
 
 /// Every architecture llama.cpp gates RoPE on per layer, with the line

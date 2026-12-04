@@ -56,7 +56,7 @@ eligibility test so a new field forces a Metal decision.
 | 6 | MoE routing families (olmoe, dots1, gpt-oss, phimoe, dbrx, grok, llama4) | per-family tests |
 | 7 | Parallel residual families | `parallel_residual_graphs.rs` |
 | 8 | ALiBi and learned positions | `alibi_graphs.rs`, `position_embd_graphs.rs` |
-| 9 | SWA families, in batches 9a to 9c, then 9d for QK norm after RoPE and `talkie`, 9e for the remaining `one_match_arm_graphs` / parallel-dense MoE graphs, and 9f for the biased-LayerNorm, ungated-FFN, and projection-bias dense graphs, 9g for the fixture-away, per-layer-shape, MiniCPM and no-RoPE-layer dense graphs, 9h for the remaining audited dense graphs, 9i and 9j for the hybrid and recurrent graphs (the window's KV eviction itself is #61, separate) | `swa_pattern.rs`, `window_array_graphs.rs`, `one_match_arm_graphs.rs`, `skip_stream_graphs.rs`, `parallel_dense_ffn_graphs.rs`, `biased_layer_norm_graphs.rs`, `proj_bias_graphs.rs`, `per_layer_activation_graphs.rs`, `ungated_ffn_graphs.rs`, `pangu_embedded_graphs.rs`, `fixture_away_graphs.rs`, `per_layer_shape_graphs.rs`, `minicpm_graphs.rs`, `no_rope_layer_graphs.rs`, `sub_norm_graphs.rs`, `glm4_graphs.rs`, `glm4moe_graphs.rs`, `hrm_text_graphs.rs`, `attn_temperature_graphs.rs`, `layer_loop_graphs.rs`, `mamba_graphs.rs`, `falcon_h1_graphs.rs`, `granite_hybrid_graphs.rs` |
+| 9 | SWA families, in batches 9a to 9c, then 9d for QK norm after RoPE and `talkie`, 9e for the remaining `one_match_arm_graphs` / parallel-dense MoE graphs, and 9f for the biased-LayerNorm, ungated-FFN, and projection-bias dense graphs, 9g for the fixture-away, per-layer-shape, MiniCPM and no-RoPE-layer dense graphs, 9h for the remaining audited dense graphs, 9i and 9j for the hybrid and recurrent graphs (the window's KV eviction itself is #61, separate) | `swa_pattern.rs`, `window_array_graphs.rs`, `one_match_arm_graphs.rs`, `skip_stream_graphs.rs`, `parallel_dense_ffn_graphs.rs`, `biased_layer_norm_graphs.rs`, `proj_bias_graphs.rs`, `per_layer_activation_graphs.rs`, `ungated_ffn_graphs.rs`, `pangu_embedded_graphs.rs`, `fixture_away_graphs.rs`, `per_layer_shape_graphs.rs`, `minicpm_graphs.rs`, `no_rope_layer_graphs.rs`, `sub_norm_graphs.rs`, `glm4_graphs.rs`, `glm4moe_graphs.rs`, `hrm_text_graphs.rs`, `attn_temperature_graphs.rs`, `layer_loop_graphs.rs`, `mamba_graphs.rs`, `falcon_h1_graphs.rs`, `granite_hybrid_graphs.rs`, `lfm2_graphs.rs`, `minimax_01_graphs.rs`, `minimax_m2_graphs.rs`, `nemotron_h_graphs.rs`, `plamo2_graphs.rs`, `qwen35_graphs.rs` |
 | 10 | `AUDITED_GENERIC_GQA` derived from the registry | `documented_counts.rs`, `arch_coverage.rs` |
 | 11 | Catalog and `ArchProfile` move to `arch.rs` | `arch_coverage.rs` |
 | 12 | Triage prose shrinks to one line per row; arguments move into `tests/unaudited_triage.rs`, evidence prose into each `models/<arch>.rs` header | `unaudited_triage.rs` |
@@ -89,16 +89,16 @@ eligibility test so a new field forces a Metal decision.
 | 9g | #780 | `xverse`, `exaone`, `chatglm`, `openelm`, `deci`, `minicpm`, `smollm3` |
 | 9h | #783 | `bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`, `mistral3`, `nanbeige`, `phi3` |
 | 9i | #787 | `mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid`, `granite-hybrid` |
+| 9j | #PRNUM | `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe`, `qwen3next` |
 
-**Next: the audited names still in the legacy tables**, then step 10,
-deriving `AUDITED_GENERIC_GQA` from the registry, then steps 11 to 15.
-Step 10 needs every audited name in the registry first. Still outside
-it (step 9j): `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`,
-`nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe` and
-`qwen3next`. `loader::arch_tables::NO_TOPK_RENORMALIZE_ARCHITECTURES`
+**Next: step 10**, deriving `AUDITED_GENERIC_GQA` from the registry,
+then steps 11 to 15. Since 9j every audited name is a registry entry,
+and the legacy behaviour tables that remain hold only unaudited, refused
+or dedicated rows. `loader::arch_tables::NO_TOPK_RENORMALIZE_ARCHITECTURES`
 is empty since 9i and stays until step 10 regenerates the
-`model_config` snapshots, whose best-effort text names it. `gemma3n`, `gemma-embedding`
-and `dflash` stay in the legacy tables until audited (risk 3). Each step's divergences from
+`model_config` snapshots, whose best-effort text names it.
+`gemma3n`, `gemma-embedding` and `dflash` stay in the legacy tables
+until audited (risk 3). Each step's divergences from
 the pin were filed and fixed (#439, #470, #620, #650).
 
 What the landed steps taught, and every later step follows:
