@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-04
+
 ### Added
 
 - **`maion-coder` runs** (#538). `src/models/maion-coder.cpp` runs its
