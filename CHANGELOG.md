@@ -28,12 +28,12 @@ are the ones worth reading twice.
   refused. gguf-py's normalizer and Metaspace flags are now read from
   `tokenizer.json` on every path. On TinyLlama-1.1B-Chat-v1.0 (BF16)
   every metadata key and tensor is identical to the pin converter's
-  output (@TINY_KEYS@ keys, @TINY_TENSORS@ tensors), and `frink parity`
-  on it is @TINY_PARITY_SHORT@. Still refused by name: a Llama
-  byte-fallback `tokenizer.json` with no `tokenizer.model` (the converter
-  asks `transformers` for that vocabulary, and the pin does not fix its
-  answers) and a Tekken-only Mistral tokenizer.
-
+  output (29 keys, 201 tensors), and `frink parity` on it is MATCH at
+  KL 0 against libllama (tokenizer, first token, 16-step decode). Still
+  refused by name: a Llama byte-fallback `tokenizer.json` with no
+  `tokenizer.model` (the converter asks `transformers` for that
+  vocabulary, and the pin does not fix its answers) and a Tekken-only
+  Mistral tokenizer.
 - **frink-server takes llama-server's remaining sampling flags**
   (#404): `-s` / `--seed`, `--ignore-eos`, `-l` / `--logit-bias`,
   `--grammar`, `--grammar-file`, `-j` / `--json-schema`, `-jf` /
