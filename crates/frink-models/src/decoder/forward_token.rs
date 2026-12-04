@@ -277,7 +277,7 @@ impl Decoder {
                                 packed,
                                 extras: self.metal_attn_extras(layer),
                                 rope: self.metal_layer_rope(li),
-                                window: self.config.layer_sliding_window(li),
+                                window: self.config.layer_spec(li).sliding_window,
                                 oai: self.metal_moe_oai(li),
                             });
                         }
@@ -466,7 +466,7 @@ impl Decoder {
                                         // Refused upstream of here
                                         // (`fused_attn_layer_ok`).
                                         q_scale: None,
-                                        window: self.config.layer_sliding_window(li),
+                                        window: self.config.layer_spec(li).sliding_window,
                                     },
                                 ),
                                 ffn: Some(frink_metal::attn::DenseFfnMetal {

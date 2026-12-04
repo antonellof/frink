@@ -10,9 +10,10 @@
 //! mutate `d.config.*` after load see the new answer. The host bodies
 //! (`decoder::rope`, `decoder::qk_norm`, `decoder::attn_block`,
 //! `decoder::batch`, `decoder::construct`) read a layer's choices from
-//! here; a test scans them so a direct accessor call cannot come back.
-//! The GPU stacks (Metal, CUDA, Vulkan) still read the accessors; plan
-//! step 14 moves the Metal eligibility onto this.
+//! here, and so do the Metal eligibility checks and the fused Metal
+//! launches (step 14); a test scans them so a direct accessor call
+//! cannot come back. The CUDA and Vulkan stacks still read the
+//! accessors.
 
 use crate::config::{BatchWindow, LayerRopeParams, ModelConfig};
 
@@ -185,6 +186,29 @@ mod tests {
             ),
             ("decoder/batch.rs", include_str!("decoder/batch.rs")),
             ("decoder/construct.rs", include_str!("decoder/construct.rs")),
+            // The Metal side (#403 step 14): eligibility, the fused
+            // decode and prefill launches, the hybrid stack, the device
+            // attention gate.
+            (
+                "decoder/metal_eligibility.rs",
+                include_str!("decoder/metal_eligibility.rs"),
+            ),
+            (
+                "decoder/metal_prefill.rs",
+                include_str!("decoder/metal_prefill.rs"),
+            ),
+            (
+                "decoder/metal_hybrid.rs",
+                include_str!("decoder/metal_hybrid.rs"),
+            ),
+            (
+                "decoder/device_attention.rs",
+                include_str!("decoder/device_attention.rs"),
+            ),
+            (
+                "decoder/forward_token.rs",
+                include_str!("decoder/forward_token.rs"),
+            ),
         ];
         let direct = [
             "config.layer_is_dense(",
@@ -193,6 +217,7 @@ mod tests {
             "config.layer_rotates(",
             "config.layer_window_for_query(",
             "config.batch_window(",
+            "config.layer_rope_theta(",
         ];
         for (name, src) in files {
             // Only the code, not the tests at the bottom of the file.

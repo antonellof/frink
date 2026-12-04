@@ -96,6 +96,14 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **The Metal eligibility and the fused Metal launches read
+  `LayerSpec` too** (#403 step 14, #PRNUM): the per-layer stack
+  decision, the RoPE handed to each launch, the device attention gate
+  and the decode, prefill and hybrid windows. A new test destructures
+  `ModelConfig` with no `..`, so a field added later does not compile
+  until somebody decides what the fused Metal launches do with it. No
+  tokens change.
+
 - **The host decode paths read one per-layer value**
   (`frink_models::layer_spec::LayerSpec`, #403 step 13, #800): the
   dense-or-MoE FFN, the sliding window and whether it is chunked, and the
