@@ -13,7 +13,7 @@ use crate::kv_store::{KvBuf, KvDtype};
 // sums, which frink's `Q8_0Form::Scalar` and scalar dot mirror), whose
 // bits these vectors do not hold, so the tests run on Apple silicon
 // only. Pinning the x86 forms needs `tools/ggml_kv_q8_vectors.c` run
-// against an x86 libggml (#535 lists it).
+// against an x86 libggml (#786).
 #[path = "ggml_vectors.rs"]
 #[cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
