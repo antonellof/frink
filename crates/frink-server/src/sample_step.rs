@@ -189,6 +189,14 @@ pub(crate) fn sample_next(
              did not tokenize them"
         )));
     }
+    // A text `logit_bias` key, for the same reason: an unbiased answer
+    // to a biased request.
+    if let Some(first) = params.logit_bias.unresolved() {
+        return Err(DecodeError::Unsupported(format!(
+            "a text `logit_bias` key reached the sampler unresolved (first: {first:?}); the \
+             decode path did not tokenize it"
+        )));
+    }
     if state.budget.is_none() {
         match &params.reasoning_budget {
             crate::reasoning_budget::ReasoningBudget::Unrestricted => {}
@@ -235,8 +243,8 @@ pub(crate) fn sample_next(
     let (next, drawn_probs) = {
         let mut mask = |scores: &mut [f32]| {
             // First because llama.cpp applies it first, and NOT
-            // because the result depends on it: a bias is finite and
-            // every mask below writes `-f32::INFINITY`, so the
+            // because the result depends on it: a bias is finite or
+            // `-inf`, every mask below writes `-f32::INFINITY`, so the
             // intersection is the same whichever runs first. That is
             // the same argument the comment below makes for the
             // masks, and `crate::logit_bias` records the sabotage that

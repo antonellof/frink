@@ -39,13 +39,13 @@ const TABLE: &str = include_str!("../tests/llama_cpp_flags.txt");
 /// (`--ui-mcp-proxy-allow-private-urls`, `--allow-unauthenticated-tools`,
 /// `--ui-agent`, `--media-allow-private-urls`, `--tts-lang`,
 /// `--tts-voice`), none of which frink parses: 143 to 144 and 215 to 222.
-const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 137), ("server", 221), ("bench", 20)];
+const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 137), ("server", 197), ("bench", 20)];
 
 /// `LLAMA_ARG_*` variables on llama-server flags that frink-server does
 /// not read. Same ratchet.
 #[cfg(feature = "serve")]
 /// 116 until the `ee467158` pin brought five new server variables.
-const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 120;
+const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 113;
 
 #[derive(Debug)]
 struct Row {
