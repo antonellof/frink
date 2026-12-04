@@ -11,6 +11,33 @@
 //!   LongRoPE pair under `longrope`, else `rope_freqs.weight`.
 //!
 //! Evidence: `tests/per_layer_shape_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `deci`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/per_layer_shape_graphs.rs: the PER-LAYER-SHAPE pair, two
+//! rows on one seam (`crate::layer_shapes`). llama.cpp reads
+//! `head_count`, `head_count_kv` and `feed_forward_length` as
+//! scalar-or-array for every architecture and hands most graphs
+//! layer 0; these two index the arrays in both their tensor loader
+//! and their graph, and frink carried all three as scalars. The
+//! scan that sized the seam is recorded in
+//! `layer_shapes::PER_LAYER_SHAPE_ARCHS`.
+//!
+//! `deci` (deci.cpp:30-34 loader, :103-105 graph): all three per
+//! layer AND a three-way branch on them -- `n_head == 0` passes the
+//! residual through with no norm (:107-109), `n_head_kv == 0` runs
+//! `attn_norm` then `wo` alone (:115-118), `n_ff == 0` skips the FFN
+//! (:147-149). `AttnShape::{Gqa, Linear, Absent}` and
+//! `LayerShape::ffn_dim` are those, and the fixture has one layer of
+//! each kind. A second fixture is the DeciLM-7B shape
+//! (conversion/deci.py:114-118: `head_count_kv` alone as an array).
+//! The FFN-free layer WITH attention is refused: `:147-149`
+//! `continue`s before the residual add, and scaling that layer's
+//! attention weights by 3 leaves libllama's logits byte-identical
+//! (measured), so the branch is dead in the reference graph and
+//! frink will not pin it. NORM RoPE (llama-model.cpp:2576).
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

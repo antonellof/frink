@@ -6,6 +6,12 @@
 //!   no post-norms, no QK-norm, no window.
 //!
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `xverse`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `xverse` (xverse.cpp:3-12,14-35,59-121): the same, with no biases.
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;

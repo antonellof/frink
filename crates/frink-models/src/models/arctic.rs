@@ -14,6 +14,24 @@
 //!   `load_arch_hparams` (`:3-14`).
 //!
 //! Evidence: `tests/parallel_dense_ffn_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `arctic`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/parallel_dense_ffn_graphs.rs: a dense SiLU FFN sized
+//! `{n_embd, n_embd}` on EVERY layer (`arctic.cpp:38-42`) summed with
+//! the routed experts (`:154`), and the routed branch -- router and
+//! experts -- reading `ffn_norm_exps(inpSA)`, the layer INPUT under
+//! a second norm (`:45,135-152`), while the dense half reads
+//! `ffn_norm(ffn_inp)` (`:118-132`). `crate::parallel_dense_ffn`
+//! (two rows, `grok` the other) and `RouterInput::NormedLayerInput`
+//! (one row). `norm_w = true` literal, softmax,
+//! `expert_weights_scale` read by nothing (`:3-14`; a second fixture
+//! declares it and libllama's logits are byte-identical). NORM RoPE
+//! (llama-model.cpp:2588). Every fused Metal MoE launch refuses the
+//! model (shared experts on every layer, a non-default router
+//! operand).
 
 use super::facts::{ArchFacts, MoeFacts, TensorFacts};
 use super::ModelDef;

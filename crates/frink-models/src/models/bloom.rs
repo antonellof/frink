@@ -11,6 +11,12 @@
 //!   (`:44-45`), `attn_output` and the dense FFN's up and down.
 //!
 //! Evidence: `tests/alibi_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `bloom`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `refact` under the same evidence (`crate::models::refact`).
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, TensorFacts, TopologyFacts};
 use super::ModelDef;

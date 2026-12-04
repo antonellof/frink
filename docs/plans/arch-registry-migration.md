@@ -91,9 +91,13 @@ eligibility test so a new field forces a Metal decision.
 | 9i | #787 | `mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid`, `granite-hybrid` |
 | 9j | #792 | `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe`, `qwen3next` |
 | 10 | #794 | `AUDITED_GENERIC_GQA` is `crate::models::AUDITED`, derived at compile time from the definitions with evidence; `NO_TOPK_RENORMALIZE_ARCHITECTURES` and `OUTPUT_BIAS_CREATORS` deleted |
+| 11 | #797 | `crate::arch`: the catalog, `ArchProfile` and its types, the resolvers and the triage, split across `arch.rs`, `arch/catalog.rs`, `arch/catalog_neox.rs`, `arch/catalog_dedicated.rs`, `arch/triage.rs` and `arch/tests.rs`; `capability` re-exports them |
+| 12 | #798 | the evidence notes into each `models/<arch>.rs` header; each standing triage verdict one line naming what is missing and where, its full argument and the closed verdicts' history in `tests/unaudited_triage/arguments.rs` |
 
-**Next: step 11**, the catalog and `ArchProfile` moving to `arch.rs`,
-then steps 12 to 15. The evidence notes the hand-written
+**Next: step 13**, `layer_plan` on the host paths, then steps 14 and
+15. Step 14 runs on the development M5 Max (`cargo test -p frink-metal
+--features metal -- --ignored`, correctness only) and on CI's real-GPU
+Metal job. The evidence notes the hand-written
 `AUDITED_GENERIC_GQA` carried are a comment block beside the derived
 const in `capability.rs` until step 12 moves each into its
 `models/<arch>.rs` header. `gemma3n`, `gemma-embedding` and `dflash`
@@ -103,9 +107,11 @@ the pin were filed and fixed (#439, #470, #620, #650).
 What the landed steps taught, and every later step follows:
 
 - `ModelDef` is `{ names, source, facts, evidence }` for now. `profile`
-  needs the catalog to be `const` (step 11), and `plan` waits for
-  `layer_plan` (step 13); `ArchFacts::of` fills `profile` from
-  `capability.rs` until then, and `audited` from `evidence` (step 10).
+  needs the catalog to be `const`, which step 11 did not do (it moved
+  the catalog to `crate::arch` as it was, a `OnceLock` built by three
+  section functions), and `plan` waits for `layer_plan` (step 13);
+  `ArchFacts::of` fills `profile` from `crate::arch` until then, and
+  `audited` from `evidence` (step 10).
 - A public name-keyed lookup whose row moves has other readers (tests,
   `capability.rs`, other resolvers), so it answers through
   `ArchFacts::of`, and `from_tables` reads a `_from_table` twin so the
@@ -139,5 +145,8 @@ What the landed steps taught, and every later step follows:
    not change which positions a windowed layer keeps.
 6. The audited count is pinned in several docs; step 10 must keep it.
 
-`capability.rs` should fall from about 5000 lines to about 1500 after
-step 12, and under 1000 after step 11.
+`capability.rs` fell from about 5000 lines to about 2300 at step 11
+(the catalog, its types and the triage moved to `crate::arch`, split so
+no file passes 700) and to about 1300 at step 12, when the evidence
+notes moved into the model files. What is left is the name-keyed
+feature lookups and the SWA rules.

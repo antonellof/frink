@@ -9,6 +9,15 @@
 //! `llama-embed` is not here: it has its own catalog row, and
 //! `capability::canonical_architecture` folds it to `llama` for the
 //! decoder's tensor rows, so it reads this definition there.
+//!
+//! # Evidence notes: `llama`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! TinyLlama, Mistral, Mixtral, SmolLM2, Llama-3.x all tag llama.
+//!
+//! Bench rows in benchmarks/suite.json, measured against llama.cpp
+//! on the same host and file.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

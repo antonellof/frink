@@ -5,6 +5,23 @@
 //! RoPE ([`crate::alibi::alibi_rope_layers`]).
 //!
 //! Evidence: `tests/alibi_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `refact`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/alibi_graphs.rs: the four ALiBi rows (`crate::alibi`), no
+//! rotation (`rope_layers::RopeLayers::Never`), the bias `slope_h *
+//! (p_key - p_query)` on every score. `refact.cpp:12` (the literal 8;
+//! RMSNorm, split Q/K/V, SwiGLU, multi-query), `bloom.cpp:18` (the
+//! literal; the biased LayerNorm on the embeddings and every site, a
+//! fused `attn_qkv` with bias, the required projection biases, the
+//! ungated GELU), `mpt.cpp:6` (`attention.max_alibi_bias`; the
+//! weighted LayerNorm, its biases and `position_embd` optional, the
+//! ungated GELU, `clamp_kqv`), `jais.cpp:5` (the key; the biased
+//! LayerNorm, the required projection biases with `ffn_gate.bias`,
+//! SwiGLU). Baichuan-13B is the same seam on a row that was audited
+//! for the 7B: `baichuan.cpp:11-14` at 40 layers.
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, TopologyFacts};
 use super::ModelDef;

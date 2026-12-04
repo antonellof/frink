@@ -5,6 +5,12 @@
 //! `attn_norm(x)` ([`crate::parallel_residual::PLAMO`]). No other row.
 //!
 //! Evidence: `tests/parallel_residual_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `plamo`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `gptneox` under the same evidence (`crate::models::gptneox`).
 
 use super::facts::{ArchFacts, TopologyFacts};
 use super::ModelDef;

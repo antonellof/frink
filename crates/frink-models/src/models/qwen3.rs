@@ -8,6 +8,14 @@
 //! `crate::rank_head`'s.
 //!
 //! Evidence: the Qwen3-0.6B row in `benchmarks/suite.json`.
+//!
+//! # Evidence notes: `qwen3`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Qwen3-0.6B.
+//!
+//! Listed with `llama` under the same evidence (`crate::models::llama`).
 
 use super::facts::ArchFacts;
 use super::ModelDef;

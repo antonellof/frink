@@ -14,6 +14,30 @@
 //!   is unreachable here.
 //!
 //! Evidence: `tests/minicpm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `minicpm`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/minicpm_graphs.rs: MiniCPM, which was never an unaudited
+//! row -- it was refused BY NAME, because the thing it does is
+//! invisible in the file. `models.h:1594-1601` is
+//! `using graph = llama_model_granite::graph`, so it is the Granite
+//! graph object verbatim; what `minicpm.cpp:5-7` adds is DEFAULTS,
+//! assigning an embedding multiplier of 12.0, a residual multiplier
+//! of `1.4/sqrt(n_layer)` and a logit multiplier of `256/n_embd`
+//! before `:12-14` lets the file override them. A MiniCPM export
+//! carrying none of the three keys is still scaled by all three, so
+//! `unsupported_scaling_keys` -- a key-PRESENCE gate -- can see
+//! nothing to refuse. `scalar_multipliers::MultiplierDefaults` is
+//! that hook, and the fixture that evidences it declares NO key at
+//! all, which is the only fixture shape that can tell the hook from
+//! its absence. A second fixture declares all three and pins that
+//! the file still wins.
+//!
+//! It is Granite's arithmetic minus one column: `minicpm.cpp:3-24`
+//! never reads `{arch}.attention.scale`, so that key stays refused
+//! for this row by the derived list.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

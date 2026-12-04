@@ -10,6 +10,20 @@
 //!   to the logits right after the head when present (`:144-145`).
 //!
 //! Evidence: `tests/position_embd_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `gpt2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/position_embd_graphs.rs: `gpt2` (GPT-2) and `starcoder`
+//! (StarCoder, SantaCoder), ONE graph (`gpt2.cpp` and `starcoder.cpp`
+//! differ in `head_count_kv 1` and a size table): the biased
+//! LayerNorm, a fused `attn_qkv` with its bias, REQUIRED
+//! `attn_output.bias` and FFN biases, the ungated GELU, a sequential
+//! residual, `output` tied when absent, and `position_embd.weight`
+//! `{n_embd, n_ctx_train}` ADDED to the token embedding before layer 0
+//! (`:19,74-77`) with no `ggml_rope` anywhere (`crate::position_embd`,
+//! `rope_layers::RopeLayers::Never`).
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, TensorFacts};
 use super::ModelDef;

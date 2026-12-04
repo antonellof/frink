@@ -7,6 +7,18 @@
 //! there.
 //!
 //! Evidence: `tests/qwen35_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `qwen3next`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/qwen35_graphs.rs: `qwen3next` (Qwen3-Next-80B-A3B), the
+//! same layers with the V heads GROUPED over the K heads
+//! (`qwen3next.cpp:521-539`, `HeadMap::Grouped`), beta and alpha in
+//! one `ssm_ba` projection (`:96,422-436`, split by row into
+//! `gdn::BetaAlpha` at load) and
+//! plain NEOX RoPE (`:282-291`). The legacy fused `ssm_in` is refused
+//! by name.
 
 use super::ModelDef;
 

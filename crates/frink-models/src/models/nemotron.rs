@@ -12,6 +12,12 @@
 //! - **REQUIRED `output.weight`** (`:20`, flag `0`).
 //!
 //! Evidence: `tests/biased_layer_norm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `nemotron`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `orion` under the same evidence (`crate::models::orion`).
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;

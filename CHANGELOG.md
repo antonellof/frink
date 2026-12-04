@@ -73,6 +73,28 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **Each unaudited architecture's refusal is one line naming what is
+  missing and where** (#403 step 12, #798). The `TRIAGE (...)` detail
+  of the `UnauditedArchitecture` refusal used to carry the whole
+  argument for its verdict, up to twenty lines; it now names the
+  missing piece and the llama.cpp file and lines that decide it, with
+  the same class. The full arguments, and the history of the verdicts
+  that closed, are in `tests/unaudited_triage/arguments.rs`, where a
+  test pins each short verdict to the source its argument reads. The
+  evidence notes of every audited architecture moved from
+  `capability.rs` into its `crate::models` file.
+
+- **The architecture catalog moved to `crate::arch`** (#403 step 11,
+  #797): `ArchProfile`, `ArchPath`, `ArchScope`, `DecoderFamily`,
+  `MemoryKind`, `QkNormStyle`, `architecture_catalog`, `resolve_profile`,
+  `resolve_architecture`, `canonical_architecture` and the triage
+  (`TriageClass`, `UnauditedTriage`, `TRIAGE_PENDING`,
+  `unaudited_triage`, `unaudited_refusal_detail`), split into files
+  under 700 lines. `capability` re-exports every one of them, so no path
+  changes for a caller. The catalog is the same rows in the same order:
+  a dump of it, every triage verdict, every refusal text and the
+  coverage report is byte-identical.
+
 - **`capability::AUDITED_GENERIC_GQA` is derived from the registry**
   (#403 step 10, #794): it is `crate::models::AUDITED`, every name of
   every `crate::models` definition that states its evidence, built at

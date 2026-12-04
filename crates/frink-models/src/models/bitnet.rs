@@ -14,6 +14,32 @@
 //!   by name (`crate::weight_scales`).
 //!
 //! Evidence: `tests/sub_norm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `bitnet`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/sub_norm_graphs.rs: `bitnet`, NEW CODE on the two norms
+//! INSIDE the blocks. `bitnet.cpp:24,36` require `attn_sub_norm`
+//! `{n_embd}` and `ffn_sub_norm` `{n_ff}`; `:101-106` RMS-norm the
+//! attention output BEFORE `wo` (the other side of that matmul from
+//! Gemma's `post_attention_norm`), and `:127-141` call `build_ffn`
+//! with a NULL down projection, norm the `silu(gate) * up` product,
+//! and apply `ffn_down` by hand. One graph of 155 has either tensor
+//! (measured, `crate::sub_norms`). `ModelConfig::block_sub_norms` is
+//! the one fact: the loader REQUIRES the pair on it, every fused
+//! Metal launch refuses on it, and the arithmetic sits in the one
+//! attention tail (`attn_out_to_residual_rows`) and the one dense
+//! FFN row body (`frink_moe::run_expert_sub_normed`, which shares
+//! its gate/up half with `run_expert` and cannot reach the fused
+//! on-device SwiGLU). No `output` tensor (`:14-17,164`: the LM head
+//! is `tok_embd`), `rope.scaling.type = linear` at factor 1
+//! (`conversion/bitnet.py:19-20`), NEOX RoPE (llama-model.cpp:2625),
+//! plain SwiGLU, `1/sqrt(head_dim)`. Its optional per-projection
+//! `.scale` tensors (`:27-43`), which llama.cpp multiplies in and the
+//! current converter no longer writes, are REFUSED by name
+//! (`crate::weight_scales`) from a fixture that carries them and
+//! whose libllama logits differ from the unscaled file's (measured).
 
 use super::facts::{ArchFacts, NormFacts, TensorFacts};
 use super::ModelDef;

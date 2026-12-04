@@ -14,6 +14,14 @@
 //!   seed (#440).
 //!
 //! Evidence: the Gemma-2-2B row in `benchmarks/suite.json`.
+//!
+//! # Evidence notes: `gemma2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Gemma-2-2B.
+//!
+//! Listed with `llama` under the same evidence (`crate::models::llama`).
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts};
 use super::ModelDef;

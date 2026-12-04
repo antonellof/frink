@@ -8,6 +8,22 @@
 //!   SwiGLU, and no projection biases (`:93` passes `NULL` for `wo_b`).
 //!
 //! Evidence: `tests/biased_layer_norm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `orion`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/biased_layer_norm_graphs.rs: the two rows of the old
+//! "LayerNorm-with-bias group" that needed only the norm
+//! (`uses_biased_layer_norm`, `NormOp::LayerNormBias`). `orion`
+//! (Orion-14B): a Llama whose every norm is `build_norm(x, w, b,
+//! LLM_NORM)` (`orion.cpp:63-66,104-107,127-130`), NEOX RoPE with no
+//! `rope.dimension_count` and no `rope.freq_base` in the file. `nemotron`
+//! (Nemotron-4, Minitron): the same norm (`nemotron.cpp:71-74,111-114,
+//! 136-139`), the ungated ReLU-squared FFN (`:118-123`), partial NEOX
+//! RoPE, `rope.scaling.type` `none` or `linear`; its OPTIONAL
+//! `attn_output.bias` / `ffn_up.bias` / `ffn_down.bias` (`:31,40-41`)
+//! are refused as unread when a file carries them.
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;

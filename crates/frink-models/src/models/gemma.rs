@@ -9,6 +9,25 @@
 //!   and `gemma3` no 27B branch (`:6-10`).
 //!
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `gemma`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `gemma` (gemma.cpp:3-11,13-34,41-138): Gemma-1, the oldest row of
+//! the family and the last one that was not evidenced. Its three
+//! Gemma-specific pieces were already implemented for `GemmaFamily`
+//! and the fixture is what proves each of them: the sqrt(n_embd)
+//! embedding scale (:49), GeGLU rather than SwiGLU (:112,
+//! LLM_FFN_GELU) and a `1/sqrt(head_dim)` attention scale that
+//! llama.cpp reaches by scaling Q at :86 and passing kq_scale = 1.0f
+//! at :91, which is what leaving `attention_scale` as None already
+//! produces. Its lm_head is TIED with no fallback (:20), so the
+//! fixture ships no `output.weight` and the embedding scale is not
+//! cancelled downstream. Gemma-1 declares no softcap and no sliding
+//! window, so the Gemma-2/3 machinery must resolve to inert, and
+//! `tests/fixture_away_graphs.rs` asserts that rather than assuming
+//! it.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

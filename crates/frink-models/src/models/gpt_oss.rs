@@ -17,6 +17,12 @@
 //!   (`crate::swa_layers::LOAD_SWA_PATTERN_CALLERS`, #420).
 //!
 //! Evidence: `tests/gptoss_graph.rs`, against libllama.
+//!
+//! # Evidence notes: `gpt-oss`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Pinned against real libllama logits in tests/.
 
 use super::facts::{ArchFacts, SwaFacts, TensorFacts};
 use super::ModelDef;

@@ -7,6 +7,25 @@
 //! - **A fused `attn_qkv` with no bias** (`:45`).
 //!
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `plamo3`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `plamo3` (plamo3.cpp:3-60,91-193): the sandwich-norm row, and the
+//! only one here with a sliding window. Its verdict was FIXTURE-AWAY
+//! and was WRONG by one tensor name: plamo3 is the sole architecture
+//! upstream that creates ATTN_POST_NORM / FFN_POST_NORM through the
+//! two-argument `tn` overload (:52,55), so it asks for
+//! `blk.N.post_attention_norm` and `blk.N.post_ffw_norm` with NO
+//! `.weight`, and gguf-py emits exactly those names for it. frink
+//! read only the suffixed spelling; `load_norm_vec_either_spelling`
+//! in loader.rs now reads both, and says why.
+//!
+//! Its SWA is a real pattern with a real phase -- period from
+//! `attention.sliding_window_pattern`, `dense_first = false` from
+//! `set_swa_pattern`'s default -- and the fixture sets a window
+//! narrower than the prompt so the mask actually bites.
 
 use super::facts::{ArchFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
