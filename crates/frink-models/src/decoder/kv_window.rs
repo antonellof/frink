@@ -32,6 +32,10 @@
 //! - **The paged prefill's scratch copy** is read back by offset, so it
 //!   never evicts either.
 //! - **Context shift** is refused before any of this is reached.
+//! - **The KV pool** holds these same caches and reserves for each
+//!   layer only what it can hold at once
+//!   ([`KvWindowPolicy::pooled_kv_rows`]), since a pooled cache cannot
+//!   grow mid-forward without asking the pool.
 //!
 //! # What the switch refuses to do
 //!
@@ -138,6 +142,37 @@ impl KvWindowPolicy {
     ) -> Option<KvWindow> {
         self.window_for(config.layer_sliding_window(layer_idx))
     }
+
+    /// Positions each layer cache of `config` reserves from the KV pool
+    /// for one request: a `prompt` forwarded as one batch, then decoded
+    /// to `max_seq_len` positions (#61).
+    ///
+    /// A layer that keeps every row reserves the whole sequence, as the
+    /// pool always did. A layer that evicts reserves
+    /// [`KvWindow::peak_rows`], the most it holds between a forward's
+    /// pushes and the eviction after it, so its blocks stop growing with
+    /// the answer. Built from [`Self::layer_window`], the predicate
+    /// `Decoder::kv_window_for_layer` evicts by, so a layer reserves a
+    /// window's worth only if it really drops rows behind one. The
+    /// adapter switch's router cache is not a decoder layer and never
+    /// evicts.
+    pub fn pooled_kv_rows(
+        &self,
+        config: &crate::config::ModelConfig,
+        prompt: usize,
+        max_seq_len: usize,
+    ) -> Vec<usize> {
+        // An empty prompt still forwards one bootstrap token.
+        let prompt = prompt.max(1);
+        (0..config.kv_layer_count())
+            .map(|il| {
+                let window = (il < config.n_layers)
+                    .then(|| self.layer_window(config, il))
+                    .flatten();
+                window.map_or(max_seq_len, |w| w.peak_rows(max_seq_len, prompt))
+            })
+            .collect()
+    }
 }
 
 /// Never evicts, as a value. NOT what a run gets, which is
@@ -233,5 +268,41 @@ mod tests {
     #[test]
     fn a_zero_window_does_not_become_an_evicting_window() {
         assert_eq!(KvWindowPolicy::on().window_for(Some(0)), None);
+    }
+
+    /// The pool's reservation follows the eviction, layer by layer: a
+    /// windowed layer reserves the window's peak however long the
+    /// answer, a dense one the whole sequence, and with the switch off
+    /// every layer reserves what the pool always did. Sabotaged by
+    /// reserving `max_seq_len` for every layer, the first assertion on
+    /// a windowed layer goes red.
+    #[test]
+    fn a_pooled_windowed_layer_reserves_its_window_and_a_dense_one_everything() {
+        let mut cfg = crate::config::test_dense_fixture();
+        cfg.n_layers = 4;
+        cfg.sliding_window = Some(16);
+        cfg.swa_layers = crate::swa_layers::SwaLayers::period(2, false);
+        let w = KvWindowPolicy::on()
+            .layer_window(&cfg, 0)
+            .expect("layer 0 slides");
+        assert!(
+            KvWindowPolicy::on().layer_window(&cfg, 1).is_none(),
+            "layer 1 is dense"
+        );
+        let peak = w.max_rows() + w.max_rollback();
+        for max_seq_len in [peak, 4 * peak, 1000 * peak] {
+            let rows = KvWindowPolicy::on().pooled_kv_rows(&cfg, 8, max_seq_len);
+            assert_eq!(rows, vec![peak, max_seq_len, peak, max_seq_len]);
+            assert_eq!(
+                KvWindowPolicy::off().pooled_kv_rows(&cfg, 8, max_seq_len),
+                vec![max_seq_len; 4]
+            );
+        }
+        // A prompt longer than the peak is pushed whole before the
+        // first eviction, so it is reserved whole.
+        let long = KvWindowPolicy::on().pooled_kv_rows(&cfg, 5 * peak, 6 * peak);
+        assert_eq!(long[0], 5 * peak);
+        // A sequence shorter than the window never reaches it.
+        assert_eq!(KvWindowPolicy::on().pooled_kv_rows(&cfg, 3, 10)[0], 10);
     }
 }
