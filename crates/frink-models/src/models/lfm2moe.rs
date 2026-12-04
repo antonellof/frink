@@ -7,6 +7,19 @@
 //! FFN is read from the file.
 //!
 //! Evidence: `tests/lfm2_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `lfm2moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/lfm2_graphs.rs: `lfm2moe` (LFM2-8B-A1B, LFM2-24B-A2B) is
+//! `lfm2`'s graph (`models.h:1899`) with `leading_dense_block_count`
+//! dense layers and a sigmoid MoE on the rest, `exp_probs_b` REQUIRED
+//! (`lfm2moe.cpp:8,38-47`), `norm_w = true` (lfm2.cpp:118); the
+//! gating function comes from the key, which the converter writes
+//! as SIGMOID (`conversion/lfm2.py:109`). `expert_weights_scale` is
+//! read by nothing in its hparams (the fixture declares 2.5 and the
+//! golden is unscaled).
 
 use super::facts::{ArchFacts, TopologyFacts};
 use super::ModelDef;

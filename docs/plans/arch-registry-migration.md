@@ -92,10 +92,12 @@ eligibility test so a new field forces a Metal decision.
 | 9j | #792 | `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe`, `qwen3next` |
 | 10 | #794 | `AUDITED_GENERIC_GQA` is `crate::models::AUDITED`, derived at compile time from the definitions with evidence; `NO_TOPK_RENORMALIZE_ARCHITECTURES` and `OUTPUT_BIAS_CREATORS` deleted |
 | 11 | #797 | `crate::arch`: the catalog, `ArchProfile` and its types, the resolvers and the triage, split across `arch.rs`, `arch/catalog.rs`, `arch/catalog_neox.rs`, `arch/catalog_dedicated.rs`, `arch/triage.rs` and `arch/tests.rs`; `capability` re-exports them |
+| 12 | #798 | the evidence notes into each `models/<arch>.rs` header; each standing triage verdict one line naming what is missing and where, its full argument and the closed verdicts' history in `tests/unaudited_triage/arguments.rs` |
 
-**Next: step 12**, the triage prose shrinking to one line per row and
-the evidence notes moving into each `models/<arch>.rs` header, then
-steps 13 to 15. The evidence notes the hand-written
+**Next: step 13**, `layer_plan` on the host paths, then steps 14 and
+15. Step 14 runs on the development M5 Max (`cargo test -p frink-metal
+--features metal -- --ignored`, correctness only) and on CI's real-GPU
+Metal job. The evidence notes the hand-written
 `AUDITED_GENERIC_GQA` carried are a comment block beside the derived
 const in `capability.rs` until step 12 moves each into its
 `models/<arch>.rs` header. `gemma3n`, `gemma-embedding` and `dflash`
@@ -145,5 +147,6 @@ What the landed steps taught, and every later step follows:
 
 `capability.rs` fell from about 5000 lines to about 2300 at step 11
 (the catalog, its types and the triage moved to `crate::arch`, split so
-no file passes 700); about 1000 of the rest is the evidence-notes block
-step 12 moves into the model files, which brings it under 1500.
+no file passes 700) and to about 1300 at step 12, when the evidence
+notes moved into the model files. What is left is the name-keyed
+feature lookups and the SWA rules.

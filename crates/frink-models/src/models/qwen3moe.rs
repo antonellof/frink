@@ -6,6 +6,17 @@
 //!
 //! Evidence: `tests/qwen3moe_graph.rs`, a two-layer fixture against
 //! libllama on all three forward paths.
+//!
+//! # Evidence notes: `qwen3moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/qwen3moe_graph.rs: a synthetic 2-layer fixture
+//! (scripts/make_qwen3moe_fixture.py) compared against llama.cpp's
+//! own qwen3moe graph via libllama, on all three forward paths.
+//! Carries per-head QK norm before RoPE, head_dim * n_head != n_embd,
+//! GQA, NEOX RoPE, softmax gating with renormalised top-k, and
+//! n_ff != n_ff_exp.
 
 use super::facts::ArchFacts;
 use super::ModelDef;

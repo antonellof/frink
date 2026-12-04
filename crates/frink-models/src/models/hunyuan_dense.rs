@@ -13,6 +13,21 @@
 //!   "before").
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `hunyuan-dense`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `hunyuan-dense`: the same post-RoPE QK-norm order (it has no graph
+//! of its own -- models.h:1830-1834 derives it from
+//! llama_model_hunyuan_vl) PLUS the NTK-alpha RoPE base rescale at
+//! hunyuan-vl.cpp:8-12, which is now `rope_ntk_alpha`. Its fixture
+//! carries `hunyuan-dense.rope.scaling.alpha` explicitly, because the
+//! HUNYUAN_DENSE converter does that arithmetic in Python and writes
+//! the already-scaled base (conversion/hunyuan.py:254-281) -- the
+//! `add_rope_scaling_alpha` at :356 is HunyuanVLTextModel, i.e. the
+//! separate `hunyuan-vl` row. The triage verdict cited that line for
+//! this architecture and was wrong about it.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

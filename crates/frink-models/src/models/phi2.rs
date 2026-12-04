@@ -9,6 +9,19 @@
 //!   down, and on the LM head (`output.bias`, `:22,136`).
 //!
 //! Evidence: `tests/phi2_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `phi2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/phi2_graphs.rs: `phi2` (Phi-2, Phi-1.5). `phi2.cpp:67,108,
+//! 116-117` the shared-norm parallel residual over the biased
+//! LayerNorm; `:30` Q/K/V biases through `create_tensor_qkv` (split
+//! or fused, both matched); `:33,36,39` REQUIRED `attn_output.bias`,
+//! `ffn_down.bias`, `ffn_up.bias` (`crate::proj_bias`); `:108-114`
+//! the ungated GELU; `:22,136` an `output.bias` on the LM head,
+//! REQUIRED, added right after the head (`Decoder::output_bias`);
+//! `rope.dimension_count = partial_rotary_factor * head_dim`, NEOX.
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

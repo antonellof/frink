@@ -10,6 +10,12 @@
 //!   with flag `0`.
 //!
 //! Evidence: `tests/proj_bias_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `jais2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `starcoder2` under the same evidence (`crate::models::starcoder2`).
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;

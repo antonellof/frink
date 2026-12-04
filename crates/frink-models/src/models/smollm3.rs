@@ -8,6 +8,17 @@
 //!   graph with NORM RoPE and an optional tied `output.weight`.
 //!
 //! Evidence: `tests/no_rope_layer_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `smollm3`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `smollm3` (smollm3.cpp:5,69): `(il + 1) % 4 != 0`, nine layers of
+//! a 36-layer SmolLM3-3B unrotated, from a literal with no GGUF key.
+//! The graph is otherwise the plain pre-norm llama one, so this is
+//! the row where the rule is the ONLY thing -- which is why it was
+//! in the "No RoPE at all" refusal group beside the ALiBi
+//! architectures until the rule existed.
 
 use super::facts::{ArchFacts, HparamRules};
 use super::ModelDef;

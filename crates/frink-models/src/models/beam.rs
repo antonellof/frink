@@ -29,6 +29,18 @@
 //! final logit softcap, off when absent (`:10-11,247-251`).
 //!
 //! Evidence: `tests/beam_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `beam`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/beam_graphs.rs: `beam`, GQA with per-head QK RMS over an
+//! iSWA cache, NoPE full layers under a power-form attention
+//! temperature (`crate::attn_temperature::BEAM`), a per-element gate
+//! with a per-head bias (`crate::attn_gate::BEAM`), sandwich norms,
+//! leading dense layers and sigmoid experts, joined by a residual that
+//! scales the stream as well as the branch (`crate::residual_form`,
+//! `beam.cpp:109-113`). Two fixtures and a 32-step decode.
 
 use frink_gguf::{GgufValue, TensorSource};
 

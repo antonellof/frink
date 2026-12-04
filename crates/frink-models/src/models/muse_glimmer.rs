@@ -14,6 +14,16 @@
 //!   logit softcaps.
 //!
 //! Evidence: `tests/muse_glimmer_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `muse-glimmer`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/muse_glimmer_graphs.rs: `muse-glimmer`, the fourth row
+//! closed against the moved pin. Two norm facts no other
+//! architecture has -- a weightless RMS on the EMBEDDINGS and a
+//! post-norm epsilon that is a literal in the graph rather than the
+//! model's key -- on top of four tables that each gained one name.
 
 use super::facts::{ArchFacts, HparamRules, NormFacts, ScalingFacts, SwaFacts, TensorFacts};
 use super::ModelDef;

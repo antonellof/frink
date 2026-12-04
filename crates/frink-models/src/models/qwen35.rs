@@ -16,6 +16,21 @@
 //! ([`crate::models::qwen35moe`], [`crate::models::qwen3next`]).
 //!
 //! Evidence: `tests/qwen35_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `qwen35`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/qwen35_graphs.rs: `qwen35` (Qwen3.5 0.8B to 27B). The gated
+//! delta net (`crate::gdn`: `qwen35.cpp:236-317` over
+//! `delta-net-base.cpp:289-365`, V heads TILED over K heads) on the
+//! layers `attention.recurrent_layers` / `full_attention_interval`
+//! name (`:17-24`), gated full attention elsewhere (`:186-234`: the
+//! gate interleaved in `wq`, per-head QK norm, partial IMROPE over
+//! `rope.dimension_sections`, NEOX on text positions), the pre-FFN
+//! norm stored as `post_attention_norm` (`:65,146-148`), SwiGLU,
+//! `nextn_predict_layers` skipped as an MTP block. Three fixtures:
+//! the interval, the array, a separate `output.weight`.
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

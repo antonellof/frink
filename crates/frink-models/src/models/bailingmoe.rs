@@ -16,6 +16,14 @@
 //!   not given one shared expert or a default top-k.
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `bailingmoe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `bailingmoe`: llama.cpp reads leading_dense_block_count and never
+//! branches on it (bailingmoe.cpp:5 vs :39-54). The fixture sets the
+//! key to 1 and ships NO dense FFN on layer 0.
 
 use frink_gguf::TensorSource;
 

@@ -20,6 +20,35 @@
 //!
 //! Evidence: `tests/skip_stream_graphs.rs`, two fixtures against
 //! libllama.
+//!
+//! # Evidence notes: `talkie`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/skip_stream_graphs.rs: `talkie`, NEW CODE on FOUR things,
+//! each one graph of 155 (measured). No norm weights: every
+//! `build_norm` is `(x, nullptr, nullptr, LLM_NORM_RMS)` (`talkie.cpp:
+//! 50,68,90,110,137`) -- `NormOp::RmsNoParams`, the RMS twin of
+//! OLMo-1's `LayerNormNoParams`, through the same `NormFunction`
+//! table, so no site loads a tensor the file does not have. A
+//! per-head SCALAR Q gain (`attn_q_norm` is `{1, n_head}`, `:26`)
+//! applied AFTER RoPE with a weightless per-head K norm beside it
+//! (`:82-91`) -- `QkNormStyle::PerHeadScalar`, decided by
+//! architecture because the weight's length is ambiguous with
+//! `head_dim`. The embedding skip stream: the embeddings normed
+//! before layer 0 (`:50`) and added into every layer's output times
+//! `layer_output_scale` (`:123-126`) -- `crate::skip_stream`, one
+//! `bool` for both halves, the norm at the ONE embedding site and the
+//! add at the end of BOTH FFN bodies. And the two `{1}` companions
+//! its converter writes (`conversion/talkie.py:26-31`),
+//! `attn_output.scale` / `ffn_down.scale`, multiplied onto `wo` and
+//! `down` as `build_lora_mm` multiplies them -- `AttnWeights::o_scale`
+//! / `MoeWeights::down_scale`, the two `crate::weight_scales` serves
+//! for any architecture, the rest still refused. `logit_scale`
+//! REQUIRED and multiplied (`:5,141`; `MultiplierSupport::TALKIE`, the
+//! `grok` use). Every fused Metal launch refuses the model. Two
+//! fixtures: the converter's shape with the gains, and the same file
+//! without them, whose golden differs.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

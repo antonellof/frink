@@ -11,6 +11,14 @@
 //! default is "before" and this row is the exception.
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `maincoder`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `maincoder` and `hunyuan-moe`: per-head QK norm applied AFTER RoPE
+//! (maincoder.cpp:78-95, hunyuan-moe.cpp:93-118). Both fixtures use
+//! QK-norm weights centred near 1.5 so the ordering is visible.
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;

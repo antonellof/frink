@@ -16,6 +16,24 @@
 //!   are refused, as upstream refuses them (#461).
 //!
 //! Evidence: `tests/dbrx_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `dbrx`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/dbrx_graphs.rs: DBRX, NEW CODE on three blockers that each
+//! extended a seam landed the day before. `dbrx.cpp:69-71`, `:110-112`
+//! and `:140-142` norm with `LLM_NORM` and a weight but no bias, which
+//! is `crate::norm::NormOp::LayerNorm` -- the variant the OLMo-1 work
+//! deliberately left unwritten until a row called it; `dbrx.cpp:5`
+//! reads `attention.clamp_kqv` as REQUIRED, which `crate::clamp_kqv`
+//! applies after the bias through the ONE helper every host body
+//! shares (`decoder/qkv_bias.rs`); and `dbrx.cpp:34,110-113` keep the
+//! pre-FFN norm under `blk.N.attn_output_norm`, which
+//! `crate::norm_sites` reads into the same slot `gpt-oss` keeps under
+//! `post_attention_norm`. Fused `attn_qkv` (:31), NEOX RoPE
+//! (llama-model.cpp:2617), SiLU MoE with softmax gating and top-k
+//! renormalisation (:115-125), untied lm_head (:24).
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

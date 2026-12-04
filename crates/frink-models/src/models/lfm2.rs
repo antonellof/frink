@@ -10,6 +10,24 @@
 //! - Per-head QK-norm and NEOX RoPE come from the catalog row.
 //!
 //! Evidence: `tests/lfm2_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `lfm2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/lfm2_graphs.rs: `lfm2` (LFM2-350M / 700M / 1.2B / 2.6B), the
+//! first HYBRID row on the generic path. `lfm2.cpp:9-11` marks a
+//! layer recurrent when `n_head_kv(il) == 0`, and `:192-208` is ONE
+//! residual topology for both kinds: `attn_norm`, the short
+//! convolution (`crate::shortconv`, `AttnShape::ShortConv`) or GQA,
+//! the residual add, `ffn_norm`, SwiGLU. The attention layers have a
+//! PER-HEAD RMS QK norm (`{n_embd_head_k}`, :74-75), NEOX RoPE
+//! (llama-model.cpp:2666), a fused or split QKV; the final norm is
+//! stored as `token_embd_norm` (`crate::models::lfm2`); `output`
+//! tied when absent.
+//! Four fixtures: split, the converter's fused `attn_qkv`, a separate
+//! `output.weight`; the fourth declares a window and is REFUSED by
+//! name (lfm2.cpp:24-29 windows the attention layers alone).
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

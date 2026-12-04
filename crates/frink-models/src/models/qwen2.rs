@@ -7,6 +7,14 @@
 //!
 //! Evidence: the Qwen2.5-0.5B row in `benchmarks/suite.json`, measured
 //! against llama.cpp on the same host and file.
+//!
+//! # Evidence notes: `qwen2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Qwen2.5-0.5B.
+//!
+//! Listed with `llama` under the same evidence (`crate::models::llama`).
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;

@@ -15,6 +15,19 @@
 //! - **Per-layer head counts** (`:33-37,76-77`).
 //!
 //! Evidence: `tests/gated_attention_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `spark2_5`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/gated_attention_graphs.rs: `spark2_5` (Spark-2.5 1.7B),
+//! the first architecture closed against the pin moved on
+//! 2026-09-19. Its one blocker was the per-head sigmoid attention
+//! gate, which is `crate::attn_gate`'s existing pair with the
+//! tensor REQUIRED (`src/models/spark2-5.cpp:41,97-105`); the
+//! fixture carries the window ARRAY with its own RoPE base, the
+//! per-layer head counts that size the gate, and a full-attention
+//! layer in the middle of sliding ones.
 
 use super::facts::{ArchFacts, FfnFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

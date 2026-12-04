@@ -12,6 +12,24 @@
 //!   reaches the throw upstream and is not refused for it here.
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `deepseek`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/one_match_arm_graphs.rs: five architectures that were
+//! triaged ONE MATCH ARM, each admitted with the same evidence
+//! qwen3moe has -- a synthetic fixture whose golden logits come from
+//! llama.cpp's own graph via libllama, checked on all three forward
+//! paths. The arm each one needed is named beside it; every fixture
+//! is built so that getting that arm wrong moves the logits by orders
+//! of magnitude more than the comparison tolerance.
+//!
+//! `deepseek` (V1, not the MLA deepseek2): top-k weights are NOT
+//! renormalised (deepseek.cpp:145-155 passes norm_w=false and no
+//! converter writes expert_weights_norm), so the fixture carries no
+//! such key and the answer has to come from
+//! `MoeFacts::no_topk_renormalize`.
 
 use frink_gguf::TensorSource;
 

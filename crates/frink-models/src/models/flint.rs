@@ -32,6 +32,16 @@
 //!   rescale that only an f16 activation path can see.
 //!
 //! Evidence: `tests/flint_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `flint`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/flint_graphs.rs: `flint`, GQA with per-head QK RMS and
+//! REQUIRED sinks over an iSWA cache whose per-layer RoPE mask is the
+//! file's (`flint.cpp:14`, `RopeLayers::FileMask`), then leading dense
+//! layers and routed experts plus a shared expert. Five rows on served
+//! seams (`crate::models::flint`); first token and a 32-step decode.
 
 use frink_gguf::{GgufValue, TensorSource};
 

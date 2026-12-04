@@ -8,6 +8,14 @@
 //!   (`:19-24`).
 //!
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `exaone`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `exaone` (exaone.cpp:3-10,12-40,65-121): EXAONE 3.x, NEOX RoPE,
+//! tied lm_head. NOT `exaone4` (no pre-norms) and NOT `exaone-moe`
+//! (no RoPE on the full-attention layers); both stay refusing.
 
 use super::facts::{ArchFacts, ScalingFacts};
 use super::ModelDef;

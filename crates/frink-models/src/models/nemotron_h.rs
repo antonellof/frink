@@ -10,6 +10,18 @@
 //!   optional `ffn_up` / `ffn_down` biases (no gate bias).
 //!
 //! Evidence: `tests/nemotron_h_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `nemotron_h`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/nemotron_h_graphs.rs: `nemotron_h` (Nemotron-H 8B / 47B /
+//! 56B, Nemotron-3 Nano dense). Every layer ONE block -- Mamba-2
+//! (`n_head_kv == 0 && n_ff == 0`), attention (`n_ff == 0`, no RoPE,
+//! optional `attn_output.bias`) or the ungated ReLU-squared FFN
+//! (optional biases) -- under `attn_norm` with one residual add
+//! (`nemotron-h.cpp:9-11,143-158`). Three fixtures: plain, the three
+//! optional biases, a separate `output.weight`.
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, TensorFacts, TopologyFacts};
 use super::ModelDef;

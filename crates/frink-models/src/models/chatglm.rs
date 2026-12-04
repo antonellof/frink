@@ -11,6 +11,26 @@
 //!   (`conversion/chatglm.py:151` writes `head_dim * 0.5`).
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `chatglm`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/one_match_arm_graphs.rs: the FUSED-`attn_qkv.bias` pair.
+//! `create_tensor_qkv` (llama-model.cpp:2886-2900) creates the bias
+//! beside a fused `wqkv`, and `build_qkv` (llama-graph.cpp:1605-1609)
+//! adds it to the fused projection before splitting. frink split the
+//! fused WEIGHT and then looked for the bias only under the split
+//! `attn_q.bias` names, so it was dropped and all three projections
+//! ran unbiased. Both halves now come out of one decision in
+//! `qkv_fused`, sliced by the same spans.
+//!
+//! `chatglm` (chatglm.cpp:25-52,58-161) was the LAST ONE MATCH ARM
+//! row anywhere in this file. It also pins the two things that made
+//! it look fixture-away and are not: PARTIAL RoPE
+//! (conversion/chatglm.py:151 writes `rope_dimension_count` as
+//! `head_dim * 0.5`) and the fused gate+up SwiGLU
+//! (chatglm.cpp:48,128-133), which is phi3's call shape.
 
 use super::facts::ArchFacts;
 use super::ModelDef;

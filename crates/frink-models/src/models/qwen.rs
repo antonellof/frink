@@ -16,6 +16,18 @@
 //!   (#447).
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `qwen`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `qwen` is Qwen-1 (`QWenLMHeadModel`), not qwen2/qwen3. Its
+//! `attn_qkv.bias` is REQUIRED (qwen.cpp:28, flag `0`), which is
+//! stronger than chatglm's optional one, and it needed a SECOND arm
+//! the chatglm verdict did not name: qwen.cpp:33-35 sizes every FFN
+//! matrix at `n_ff / 2`, because Qwen-1's `intermediate_size` counts
+//! gate and up together. See `FFN_LENGTH_COUNTS_GATE_AND_UP` in
+//! loader.rs.
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;

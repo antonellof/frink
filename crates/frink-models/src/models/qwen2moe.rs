@@ -12,6 +12,14 @@
 //!
 //! Evidence: the Qwen1.5-MoE-A2.7B row in `benchmarks/suite.json`, and
 //! `tests/qwen2moe_paris.rs`.
+//!
+//! # Evidence notes: `qwen2moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Qwen1.5-MoE-A2.7B.
+//!
+//! Listed with `llama` under the same evidence (`crate::models::llama`).
 
 use super::facts::{ArchFacts, MoeFacts};
 use super::ModelDef;

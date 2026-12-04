@@ -11,6 +11,12 @@
 //!   read from the file.
 //!
 //! Evidence: `tests/mamba_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `mamba`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `jamba` under the same evidence (`crate::models::jamba`).
 
 use super::facts::{ArchFacts, HparamRules, TopologyFacts};
 use super::ModelDef;

@@ -7,6 +7,12 @@
 //! default is "before").
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `hunyuan-moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `maincoder` under the same evidence (`crate::models::maincoder`).
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;

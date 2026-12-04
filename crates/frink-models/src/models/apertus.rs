@@ -20,6 +20,29 @@
 //! including a fixture carrying nonzero `attn_{q,k}_norm.bias` and
 //! missing-tensor refusals (`apertus_nooutput_tiny`,
 //! `apertus_noqnorm_tiny`, `apertus_noknorm_tiny`).
+//!
+//! # Evidence notes: `apertus`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/per_layer_activation_graphs.rs: `apertus` (apertus.cpp:6-9,
+//! 45-46, 93-96, 129-142), the first architecture whose FFN
+//! activation takes PARAMETERS THAT VARY BY LAYER -- xIELU with four
+//! `n_layer`-long arrays (`xielu.alpha_n`, `.alpha_p`, `.beta`,
+//! `.eps`, no architecture prefix) that `ggml_xielu` folds through
+//! a softplus at graph build. `crate::act_layers` reads them exactly
+//! as `get_key_or_arr` does (an array at `n_layer` length or a
+//! scalar broadcast; a second fixture carries the scalar form and
+//! libllama honours the broadcast), `frink_moe::GluAct::Xielu`
+//! carries one layer's four, and `ModelConfig::layer_ffn_act(il)`
+//! replaced the model-wide `GluAct::from(ffn_activation)` at every
+//! FFN body, so no site can take the activation without saying
+//! which layer's. The FFN is UNGATED like `arcee`'s and takes the
+//! same gate-to-up alias; per-head RMS QK-norm before RoPE; NEOX.
+//! Its optional `attn_q_norm.bias` / `attn_k_norm.bias` are created
+//! and never read upstream (`crate::unread_tensors`, measured). No
+//! fused Metal kernel spells xIELU, so every Metal launch refuses
+//! it through `ModelConfig::model_ffn_act`.
 
 use frink_gguf::TensorSource;
 

@@ -14,6 +14,22 @@
 //!   a file declaring one ([`swa_window_override`]).
 //!
 //! Evidence: `tests/phimoe_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `phimoe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/phimoe_graphs.rs: `phimoe` (Phi-3.5-MoE-instruct). `phi3`'s
+//! graph (`models.h:632`) on `phimoe.cpp`'s tensors: the RMSNorm with
+//! a bias at every site (`:20-21,28-29,35-36`, `NormOp::RmsBias`),
+//! Q/K/V biases through `create_tensor_qkv`, `attn_output.bias` and
+//! `output.bias` REQUIRED (`crate::proj_bias`), softmax top-2
+//! routing renormalised (`phi3.cpp:153-163`), LongRoPE's
+//! `rope_factors_long` / `_short` pair with `rope.scaling.attn_factor`,
+//! NEOX. `phimoe.cpp:3-10` read no window key, so the
+//! `attention.sliding_window` every export writes is dead metadata
+//! (`swa_window_override`, the `phi3` answer; libllama `n_swa = 0`,
+//! measured).
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, TensorFacts};
 use super::ModelDef;
