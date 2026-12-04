@@ -11,9 +11,8 @@
 //! (`decoder::rope`, `decoder::qk_norm`, `decoder::attn_block`,
 //! `decoder::batch`, `decoder::construct`) read a layer's choices from
 //! here, and so do the Metal eligibility checks and the fused Metal
-//! launches (step 14); a test scans them so a direct accessor call
-//! cannot come back. The CUDA and Vulkan stacks still read the
-//! accessors.
+//! launches (step 14), the Vulkan stack and the CUDA prefill stack; a
+//! test scans them so a direct accessor call cannot come back.
 
 use crate::config::{BatchWindow, LayerRopeParams, ModelConfig};
 
@@ -209,15 +208,31 @@ mod tests {
                 "decoder/forward_token.rs",
                 include_str!("decoder/forward_token.rs"),
             ),
+            // The Vulkan stack and the CUDA prefill stack, with the
+            // fused-attention eligibility they share with Metal.
+            (
+                "decoder/vulkan_stack.rs",
+                include_str!("decoder/vulkan_stack.rs"),
+            ),
+            (
+                "decoder/cuda_prefill.rs",
+                include_str!("decoder/cuda_prefill.rs"),
+            ),
+            (
+                "decoder/fused_view.rs",
+                include_str!("decoder/fused_view.rs"),
+            ),
         ];
+        // Any receiver (`self.config`, the Vulkan stack's `c`), except
+        // `batch_window`, which `LayerSpec` spells too.
         let direct = [
-            "config.layer_is_dense(",
-            "config.layer_sliding_window(",
-            "config.layer_rope(",
-            "config.layer_rotates(",
-            "config.layer_window_for_query(",
+            ".layer_is_dense(",
+            ".layer_sliding_window(",
+            ".layer_rope(",
+            ".layer_rotates(",
+            ".layer_window_for_query(",
             "config.batch_window(",
-            "config.layer_rope_theta(",
+            ".layer_rope_theta(",
         ];
         for (name, src) in files {
             // Only the code, not the tests at the bottom of the file.

@@ -463,7 +463,7 @@ impl Decoder {
             sinks,
             o_bias,
         } = Self::fused_attn_extras(layer, FusedAttnCaps::CUDA)?;
-        let rope = self.config.layer_rope(l).map(|r| LayerRopeCuda {
+        let rope = self.config.layer_spec(l).rope.map(|r| LayerRopeCuda {
             theta: r.theta,
             freq_factors: r.freq_factors.map(|v| &**v),
             rot_dim: r.rot_dim.unwrap_or(head_dim),
@@ -537,7 +537,7 @@ impl Decoder {
             // `layer_supports_fused_attn`.
             attn_scale: 1.0 / (head_dim as f32).sqrt(),
             attn_softcap: self.config.attn_logit_softcap,
-            window: self.config.layer_sliding_window(l),
+            window: self.config.layer_spec(l).sliding_window,
             // The kernel reads f32 rows. CUDA keeps an f32 host store
             // (`kv_budget::host_kv_dtype`); an f16 one, which a CUDA
             // build can still be handed, takes the host body rather than
