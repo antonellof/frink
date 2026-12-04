@@ -161,8 +161,8 @@ DFlash drafts with it (#606, #608).
 
 18. **Quantized safetensors** (FP8 blockwise, GPTQ, AWQ) and
     quantizing a BF16 checkpoint while loading it (#539). The generic
-    loader it builds on reads BF16/F16 Qwen2 and Qwen3 directories as
-    the converter's GGUF; more architectures come a row at a time, each
+    loader it builds on reads BF16/F16 Qwen2, Qwen3 and Llama (and
+    Mistral) directories as the converter's GGUF; more architectures come a row at a time, each
     with the byte-identity check ([`MODELS.md`](../MODELS.md#hugging-face-directories)).
 19. **CPU decode scheduling** (#27): a persistent worker pool in place
     of a fork-join per operation, and the quiet-host receipt.

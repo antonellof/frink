@@ -10,4 +10,5 @@ weights stay on disk until kernels touch them.
 (`config.json`, safetensors, `tokenizer.json`) of a supported
 architecture and reads it as the GGUF llama.cpp's
 `convert_hf_to_gguf.py` writes from it, matrices served from the
-safetensors mmap.
+safetensors mmap (except the few the converter transforms: Llama's
+permuted Q/K rows and its generated `rope_freqs`).
