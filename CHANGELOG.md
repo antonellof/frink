@@ -17,6 +17,29 @@ are the ones worth reading twice.
 
 ### Added
 
+- **`maion-coder` runs** (#538). `src/models/maion-coder.cpp` runs its
+  routed experts in a latent width: the router reads the normed FFN
+  input, the experts read `ffn_latent_down` of it and their weighted
+  sum goes back through `ffn_latent_up`. That is a parameter of the
+  host MoE bodies now (`crate::moe_latent`, `MoeWeights::latent`), the
+  row body and the batched prefill body alike, with nothing changed for
+  a layer without it; `moe_latent_size` stays refused by name on every
+  other architecture. No fused kernel has the projections, so every
+  Metal, CUDA and Vulkan stack and the per-layer Metal MoE launches
+  refuse the model, and `-ngl` keeps it on the host bodies. The rest is
+  rows: the interleave step (`crate::moe_interleave`, a second row
+  beside `llama4`, whose refusals now read the row's lines), the window
+  array with RoPE on the sliding layers only, sandwich and QK norms,
+  softmax routing with `norm_w` whatever `expert_gating_func`,
+  `expert_weights_norm`, `expert_weights_scale` and
+  `leading_dense_block_count` say. A file without `moe_latent_size`,
+  the step, the window keys, the QK or sandwich norms or a latent
+  projection, with a zero step, latent size or window, or a window
+  array of the wrong length, is refused by name. Evidence: two fixtures
+  against libllama at the pin (first-token KL 6.6e-14 and 7.9e-14, max
+  abs 4.1e-6) and a 32-step greedy decode; `frink parity` MATCH on both;
+  each of the eleven seams moves the logits by more than 0.06 when
+  dropped.
 - **frink-server takes llama-server's sampling flags as server-wide
   defaults** (#404): `--temp`, `--top-k`, `--top-p`, `--min-p`,
   `--top-nsigma`, `--xtc-probability`, `--xtc-threshold`, `--typical`,

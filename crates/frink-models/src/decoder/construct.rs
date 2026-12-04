@@ -194,6 +194,7 @@ impl Decoder {
                 ffn_sub_norm: None,
                 down_scale: None,
                 exps_norm: None,
+                latent: None,
                 parallel_sum_scale: None,
                 parallel: None,
                 dense_bias: None,

@@ -220,6 +220,12 @@ pub struct MoeWeights {
     /// such a model, `None` everywhere else. Read by
     /// `Decoder::router_operand`, the one constructor of the operand.
     pub exps_norm: Option<Vec<f32>>,
+    /// The latent MoE's two projections (`crate::moe_latent`): `Some` on
+    /// a routed layer of a model whose `ModelConfig::moe_latent` says so
+    /// (`maion-coder`), whose experts then read and write that width.
+    /// `None` everywhere else. Read by the two host MoE bodies; every
+    /// fused launch refuses a layer that has it.
+    pub latent: Option<crate::moe_latent::LatentProj>,
     /// The factor on `ffn_out + moe_out` for a layer whose dense FFN is
     /// summed with its experts (`crate::parallel_dense_ffn`): `Some`
     /// only when the loader filled `shared_experts` from the dense

@@ -24,7 +24,7 @@
 //! the name (`mtp_blocks::trunk_layers`, `kv_head_dims`, `clamp_kqv`,
 //! `swa_geometry::rotary_widths`, the decoder's `load_*` helpers, ...).
 
-use frink_gguf::TensorSource;
+use frink_gguf::{GgufValue, TensorSource};
 use frink_moe::{GatingFunction, SelectionRule};
 
 use crate::capability::{ArchProfile, DecoderFamily, SwaPattern, SwaWindowOverride};
@@ -64,7 +64,9 @@ pub struct MoeFacts {
     /// `build_moe_ffn(` call site: four SIGMOID literals at `604cc430`,
     /// three of them on this loader (`mimo2`, `llama4`, `nemotron_h_moe`);
     /// the SOFTMAX literals are not stated, because every converter for
-    /// them writes no key or SOFTMAX, so key and literal agree.
+    /// them writes no key or SOFTMAX, so key and literal agree, except
+    /// `maion-coder`'s (`maion-coder.cpp:128`), whose fixture writes a
+    /// SIGMOID key to show the graph never reads it.
     pub gating_literal: Option<GatingFunction>,
     /// `load_arch_hparams` reads `{arch}.expert_weights_norm`
     /// (`LLM_KV_EXPERT_WEIGHTS_NORM`); elsewhere `norm_w` is the graph's
@@ -103,6 +105,10 @@ pub struct MoeFacts {
     /// as a REQUIRED key even though its loader does not branch on it
     /// (`ernie4_5-moe`).
     pub interleave_step_required: bool,
+    /// `moe_latent`: the llama.cpp lines where the graph runs its routed
+    /// experts in `moe_latent_size` between `ffn_latent_down` and
+    /// `ffn_latent_up` (`maion-coder`). `None` refuses the key by name.
+    pub latent: Option<&'static str>,
 }
 
 /// Sliding-window rows (`capability`, `swa_geometry`).
@@ -375,6 +381,49 @@ pub fn zero_expert_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> O
     })
 }
 
+/// The graph's `GGML_ASSERT(n_embd_head == n_embd_head_v())` and
+/// `GGML_ASSERT(n_embd_head == n_rot)` (`line`: `flint.cpp:91-92`,
+/// `maion-coder.cpp:74-75`), all three at layer 0
+/// (`llama-graph.cpp:1770`, `llama-hparams.h:503-512`), with the
+/// defaults `llama-model.cpp:1741-1778` gives each key. A sliding
+/// layer 0 takes the `_swa` widths.
+pub fn head_width_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> Option<String> {
+    let key = |s: &str| format!("{arch}.{s}");
+    let u = |s: &str| file.metadata_u64(&key(s));
+    let n_embd = u("embedding_length")?;
+    let n_head = match file.metadata(&key("attention.head_count"))? {
+        GgufValue::Array(items) => items.first()?.as_u64()?,
+        v => v.as_u64()?,
+    };
+    if n_head == 0 {
+        return None;
+    }
+    let first_slides = match file.metadata(&key("attention.sliding_window_pattern")) {
+        Some(GgufValue::Array(items)) => items.first().is_some_and(|v| {
+            matches!(v, GgufValue::Bool(true)) || v.as_u64().is_some_and(|x| x != 0)
+        }),
+        _ => false,
+    };
+    let k_full = u("attention.key_length").unwrap_or(n_embd / n_head);
+    let v_full = u("attention.value_length").unwrap_or(n_embd / n_head);
+    let rot_full = u("rope.dimension_count").unwrap_or(k_full);
+    let (k, v, rot) = if first_slides {
+        (
+            u("attention.key_length_swa").unwrap_or(k_full),
+            u("attention.value_length_swa").unwrap_or(v_full),
+            u("rope.dimension_count_swa").unwrap_or(rot_full),
+        )
+    } else {
+        (k_full, v_full, rot_full)
+    };
+    (k != v || v != rot).then(|| {
+        format!(
+            "layer 0's key width {k}, value width {v} and rotary width {rot} differ: \
+             {line} asserts all three equal"
+        )
+    })
+}
+
 impl HparamRules {
     /// Today's name-keyed functions.
     pub const LEGACY: Self = Self {
@@ -416,6 +465,7 @@ impl ArchFacts {
             selection: SelectionRule::BiasAfterGating,
             interleave_step_honoured: None,
             interleave_step_required: false,
+            latent: None,
         },
         swa: SwaFacts {
             default_layout: None,
@@ -533,6 +583,8 @@ impl ArchFacts {
                 interleave_step_honoured: None,
                 // No table: `ernie4_5-moe` was the only row.
                 interleave_step_required: false,
+                // No table: `maion-coder` is in `crate::models`.
+                latent: None,
             },
             swa: SwaFacts {
                 default_layout: crate::capability::default_swa_layout_from_table(arch),

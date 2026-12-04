@@ -11054,6 +11054,7 @@ pub(crate) mod tests {
             // `ModelConfig::layer_attention_kind`'s, not this test's.
             n_dense_leading_layers: 1,
             moe_interleave_step: None,
+            moe_latent: None,
             norm_function: frink_models::norm::NormFunction::Rms,
             attention: AttentionKind::KimiHybrid(KimiHybridAttention {
                 kda_layers: vec![1],

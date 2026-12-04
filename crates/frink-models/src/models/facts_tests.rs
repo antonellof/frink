@@ -189,6 +189,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 )
                 .is_some(),
                 // No legacy table: only a definition states it.
+                latent: def.and_then(|f| f.moe.latent),
+                // No legacy table: only a definition states it.
                 reads_expert_weights_norm: def.is_some_and(|f| f.moe.reads_expert_weights_norm),
                 reads_expert_weights_scale: def.is_some_and(|f| f.moe.reads_expert_weights_scale),
                 // No legacy table: only a definition states it.

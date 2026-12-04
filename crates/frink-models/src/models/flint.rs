@@ -36,7 +36,8 @@
 use frink_gguf::{GgufValue, TensorSource};
 
 use super::facts::{
-    zero_expert_refusal, ArchFacts, HparamRules, MoeFacts, SwaFacts, TopologyFacts,
+    head_width_refusal, zero_expert_refusal, ArchFacts, HparamRules, MoeFacts, SwaFacts,
+    TopologyFacts,
 };
 use super::ModelDef;
 
@@ -129,7 +130,7 @@ fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<S
     if let Some(reason) = zero_expert_refusal(file, arch, "flint.cpp:53-58") {
         return Some(reason);
     }
-    if let Some(reason) = head_width_refusal(file, arch) {
+    if let Some(reason) = head_width_refusal(file, arch, "flint.cpp:91-92") {
         return Some(reason);
     }
     // Created with flag 0 (`:38-41`), where the generic loader treats
@@ -149,48 +150,6 @@ fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<S
         }
     }
     None
-}
-
-/// `:89-92`: `GGML_ASSERT(n_embd_head == n_embd_head_k())` and
-/// `GGML_ASSERT(n_embd_head == n_rot)`, all three at layer 0
-/// (`llama-graph.cpp:1770`, `llama-hparams.h:503-512`), with the
-/// defaults `llama-model.cpp:1741-1778` gives each key. A sliding
-/// layer 0 takes the `_swa` widths.
-fn head_width_refusal(file: &dyn TensorSource, arch: &str) -> Option<String> {
-    let key = |s: &str| format!("{arch}.{s}");
-    let u = |s: &str| file.metadata_u64(&key(s));
-    let n_embd = u("embedding_length")?;
-    let n_head = match file.metadata(&key("attention.head_count"))? {
-        GgufValue::Array(items) => items.first()?.as_u64()?,
-        v => v.as_u64()?,
-    };
-    if n_head == 0 {
-        return None;
-    }
-    let first_slides = match file.metadata(&key("attention.sliding_window_pattern")) {
-        Some(GgufValue::Array(items)) => items.first().is_some_and(|v| {
-            matches!(v, GgufValue::Bool(true)) || v.as_u64().is_some_and(|x| x != 0)
-        }),
-        _ => false,
-    };
-    let k_full = u("attention.key_length").unwrap_or(n_embd / n_head);
-    let v_full = u("attention.value_length").unwrap_or(n_embd / n_head);
-    let rot_full = u("rope.dimension_count").unwrap_or(k_full);
-    let (k, v, rot) = if first_slides {
-        (
-            u("attention.key_length_swa").unwrap_or(k_full),
-            u("attention.value_length_swa").unwrap_or(v_full),
-            u("rope.dimension_count_swa").unwrap_or(rot_full),
-        )
-    } else {
-        (k_full, v_full, rot_full)
-    };
-    (k != v || v != rot).then(|| {
-        format!(
-            "layer 0's key width {k}, value width {v} and rotary width {rot} differ: \
-             flint.cpp:91-92 asserts all three equal"
-        )
-    })
 }
 
 #[cfg(test)]

@@ -56,10 +56,14 @@
 //! decode path that no loadable checkpoint reaches and no golden run
 //! could check.
 //!
-//! # The one loader that HONOURS the step
+//! # The loaders that HONOUR the step
 //!
 //! `grep -n n_moe_layer_step src/models/*.cpp` over all 155 graphs is
-//! the two ERNIE lines above and `llama4.cpp:6,64`. Llama 4 reads the
+//! the two ERNIE lines above and `llama4.cpp:6,64`; the `ee467158` pin
+//! added `maion-coder.cpp:6,9-10,38`, whose loader and graph both make
+//! layer `i` routed when `(i + 1) % step == 0`, with no leading-dense
+//! prefix and a zero step a throw (`crate::models::maion_coder`, the
+//! second row). Llama 4 reads the
 //! key as REQUIRED (`:6`) and its TENSOR LOADER branches on it
 //! (`:64`, `is_moe_layer = n_moe_layer_step > 0 && (i + 1) % step ==
 //! 0`, the routed triple plus a shared expert on those layers and the
@@ -94,7 +98,7 @@ pub fn interleave_step(
 
 /// [`interleave_step`] given the row (`ArchFacts`): the llama.cpp lines
 /// where the loader honours the step (`llama4`, `llama4.cpp:6,49-51,64`,
-/// is the one graph with one).
+/// and `maion-coder`, `maion-coder.cpp:6,9-10,38`).
 pub fn interleave_step_for(
     arch: &str,
     row: Option<&'static str>,
@@ -104,23 +108,28 @@ pub fn interleave_step_for(
     let Some(lines) = row else {
         return Ok(None);
     };
+    // The messages are the row's, not one graph's: `llama4.cpp:49-51`
+    // throws "cannot have zero experts" (measured on
+    // `scripts/make_llama4_fixture.py --dense`, a dense Llama 4 such as
+    // MobileLLM) and `maion-coder.cpp:9-10` "requires a positive ...
+    // expert count"; a step of 0 loads every layer dense in the first
+    // and throws in the second.
     if n_experts == 0 {
         return Err(format!(
-            "`{arch}.expert_count` is 0: llama.cpp throws `{arch} model cannot have zero \
-             experts` before creating a tensor ({lines}; measured on \
-             scripts/make_llama4_fixture.py --dense), so a dense Llama 4 (MobileLLM) has no \
-             reference graph to match"
+            "`{arch}.expert_count` is 0: llama.cpp throws that the model cannot have zero \
+             experts before creating a tensor ({lines}), so a dense file has no reference \
+             graph to match"
         ));
     }
     match step {
         None => Err(format!(
             "`{arch}.interleave_moe_layer_step` is missing; llama.cpp reads it as a REQUIRED \
-             key ({lines}) and every export writes it (conversion/llama.py:392)"
+             key ({lines})"
         )),
         Some(0) => Err(format!(
-            "`{arch}.interleave_moe_layer_step` is 0: {lines} then loads EVERY layer dense \
-             with `expert_count` nonzero, a file no converter writes and no fixture has a \
-             libllama golden for"
+            "`{arch}.interleave_moe_layer_step` is 0: llama.cpp ({lines}) either throws or \
+             loads EVERY layer dense with `expert_count` nonzero, a file no converter writes \
+             and no fixture has a libllama golden for"
         )),
         Some(step) => Ok(Some(step as usize)),
     }

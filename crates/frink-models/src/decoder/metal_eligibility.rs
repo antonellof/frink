@@ -148,6 +148,10 @@ impl Decoder {
             // and the hybrid and prefill runs' `residual_scale` uniform
             // is a branch scale only (`crate::residual_form`).
             && config.residual_form.device_refusal().is_none()
+            // No fused launch projects the experts' operand down and
+            // their sum back up (`crate::moe_latent`, `maion-coder.cpp:
+            // 118-130`).
+            && config.moe_latent.is_none()
             && config.clamp_kqv.is_none()
             && config.attn_temperature.is_none()
             // BitNet's two inner norms (`crate::sub_norms`): no fused
@@ -501,6 +505,10 @@ impl Decoder {
             && config.moe.expert_group_count.is_none()
             && layer.moe.exp_probs_bias.is_none()
             && config.moe.expert_weights_scale == 1.0
+            // Not routing, but every caller runs the experts on `normed2`
+            // right after: a latent layer's read `ffn_latent_down` of it
+            // (`crate::moe_latent`).
+            && layer.moe.latent.is_none()
     }
 
     /// MoE layer eligible for resident Metal decode (attn+router+experts
