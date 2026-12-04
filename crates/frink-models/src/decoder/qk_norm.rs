@@ -144,7 +144,7 @@ impl Decoder {
         if self.qk_norm_after_rope {
             self.apply_qk_norms_batch(layer, q_batch, k_batch, q_width, kv_width);
         }
-        if self.config.weightless_qk_norm && self.config.layer_rotates(layer_idx) {
+        if self.config.weightless_qk_norm && self.config.layer_spec(layer_idx).rotates() {
             // `llama4.cpp:182-185`: no tensor, both projections, each
             // head on its own.
             for row in q_batch

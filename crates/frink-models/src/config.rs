@@ -804,8 +804,7 @@ impl ModelConfig {
     /// is chunked (`crate::chunked_swa`), the `pos % chunk + 1`
     /// positions of the query's own chunk. `None` for a full layer.
     pub fn layer_window_for_query(&self, il: usize, pos: usize) -> Option<usize> {
-        let w = self.layer_sliding_window(il)?;
-        Some(if self.swa_chunked { pos % w + 1 } else { w })
+        self.layer_spec(il).window_for_query(pos)
     }
 
     /// The window a batch of `batch_size` queries starting at
@@ -813,15 +812,7 @@ impl ModelConfig {
     /// one window for the blocked kernel, or one per query where a
     /// chunked layer's queries do not share a chunk start.
     pub fn batch_window(&self, il: usize, start_pos: usize, batch_size: usize) -> BatchWindow {
-        match self.layer_sliding_window(il) {
-            None => BatchWindow::Uniform(None),
-            Some(w) if !self.swa_chunked => BatchWindow::Uniform(Some(w)),
-            // Every query in the first chunk sees its whole causal
-            // prefix: `pos / chunk == 0` for all of them
-            // (`llama-hparams.h:419-425`), which is the full mask.
-            Some(chunk) if start_pos + batch_size <= chunk => BatchWindow::Uniform(None),
-            Some(_) => BatchWindow::PerQuery,
-        }
+        self.layer_spec(il).batch_window(start_pos, batch_size)
     }
 
     /// The sliding window of the first layer that has one, or `None`

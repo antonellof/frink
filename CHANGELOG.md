@@ -73,6 +73,14 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **The host decode paths read one per-layer value**
+  (`frink_models::layer_spec::LayerSpec`, #403 step 13, #PRNUM): the
+  dense-or-MoE FFN, the sliding window and whether it is chunked, and the
+  layer's RoPE, built by `ModelConfig::layer_spec(l)` from the per-layer
+  accessors. The RoPE, QK-norm, attention, batched prefill and
+  construction bodies read it; a test keeps them from calling the
+  accessors one at a time again. No tokens change.
+
 - **Each unaudited architecture's refusal is one line naming what is
   missing and where** (#403 step 12, #798). The `TRIAGE (...)` detail
   of the `UnauditedArchitecture` refusal used to carry the whole

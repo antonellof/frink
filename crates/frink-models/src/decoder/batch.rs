@@ -787,7 +787,10 @@ impl Decoder {
                     (cache_k.into(), cache_v.into())
                 };
                 let softcap = self.config.attn_logit_softcap;
-                let batch_window = self.config.batch_window(l, start_pos, batch_size);
+                let batch_window = self
+                    .config
+                    .layer_spec(l)
+                    .batch_window(start_pos, batch_size);
                 // A layer with sinks takes the per-query path, windowed
                 // or not: the blocked kernel has no sink term. So does a
                 // chunked layer whose queries straddle a chunk boundary
@@ -842,7 +845,7 @@ impl Decoder {
                                     seq_len_b,
                                     // Row `b` is position `start_pos + b`,
                                     // as the RoPE loop above had it.
-                                    self.config.layer_window_for_query(l, start_pos + b),
+                                    self.config.layer_spec(l).window_for_query(start_pos + b),
                                     sinks,
                                     // The sink arm carries no softcap, as
                                     // `push_and_attend_row` has it.

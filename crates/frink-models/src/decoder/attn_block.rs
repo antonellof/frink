@@ -455,7 +455,10 @@ impl Decoder {
             KvStep::Decode(cache) | KvStep::Batched(cache) => cache.positions(),
             KvStep::Paged { cache, .. } => cache.seq_len(),
         };
-        let window = self.config.layer_window_for_query(layer_idx, query_pos);
+        let window = self
+            .config
+            .layer_spec(layer_idx)
+            .window_for_query(query_pos);
         // The sink arm carries no softcap, matching llama.cpp's.
         let softcap = if sinks.is_some() {
             None
