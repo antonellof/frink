@@ -4,6 +4,7 @@
 use frink_gguf::TensorSource;
 
 use super::model_config::metadata_f32_any;
+use crate::rope_overrides::RopeOverrides;
 
 /// `{arch}.rope.scaling.type` as llama.cpp reads it: `"linear"` when
 /// the key is absent (`llama-model.cpp:1714-1715` at `ee467158`).
@@ -24,6 +25,45 @@ pub(crate) fn declared_factor(file: &impl TensorSource, arch: &str) -> Option<f3
         .filter(|f| *f != 0.0)
 }
 
+/// The scaling type the context runs: `--rope-scaling` when given,
+/// else the file's ([`scaling_type`]), as `llama-context.cpp:221,259-
+/// 261` resolve `cparams.rope_scaling_type`.
+pub(crate) fn effective_type<'a>(
+    file: &'a impl TensorSource,
+    arch: &str,
+    ov: &RopeOverrides,
+) -> &'a str {
+    match ov.scaling_type {
+        Some(t) => t.name(),
+        None => scaling_type(file, arch),
+    }
+}
+
+/// The scaling factor the context runs, `1 / cparams.rope_freq_scale`:
+/// `--rope-freq-scale` (or `1 / --rope-scale`) when given, else
+/// [`declared_factor`] (`llama-context.cpp:226`), and `None` under the
+/// `none` type, which forces a scale of 1 (`:263-265`).
+pub(crate) fn effective_factor(
+    file: &impl TensorSource,
+    arch: &str,
+    ov: &RopeOverrides,
+) -> Option<f32> {
+    if effective_type(file, arch, ov).eq_ignore_ascii_case("none") {
+        return None;
+    }
+    ov.freq_scale
+        .map(|s| 1.0 / s)
+        .or_else(|| declared_factor(file, arch))
+}
+
+/// Where a factor came from, for a refusal to name.
+fn factor_source(arch: &str, ov: &RopeOverrides) -> String {
+    match ov.freq_scale {
+        Some(s) => format!("--rope-freq-scale {s}"),
+        None => format!("`{arch}.rope.scaling.factor`"),
+    }
+}
+
 /// The `linear` RoPE scaling factor, if this file declares one.
 ///
 /// Deliberately separate from [`yarn_scaling_from_gguf`]: YaRN needs an
@@ -36,19 +76,48 @@ pub(crate) fn declared_factor(file: &impl TensorSource, arch: &str) -> Option<f3
 pub(super) fn linear_scaling_from_gguf(
     file: &impl TensorSource,
     arch: &str,
+    ov: &RopeOverrides,
 ) -> Result<Option<f32>, String> {
-    if !scaling_type(file, arch).eq_ignore_ascii_case("linear") {
+    if !effective_type(file, arch, ov).eq_ignore_ascii_case("linear") {
         return Ok(None);
     }
-    match declared_factor(file, arch) {
+    match effective_factor(file, arch, ov) {
         None => Ok(None),
         Some(1.0) => Ok(None),
         Some(f) if f.is_finite() && f > 1.0 => Ok(Some(f)),
         Some(f) => Err(format!(
-            "linear RoPE scaling factor {f} (`{arch}.rope.scaling.factor`): llama.cpp \
-             rotates position p at p / {f}, a compression frink does not build"
+            "linear RoPE scaling factor {f} ({}): llama.cpp rotates position p at p / {f}, a \
+             compression frink does not build",
+            factor_source(arch, ov)
         )),
     }
+}
+
+/// A non-zero `yarn_ext_factor` under a scaling type that is not YaRN
+/// but does scale (`linear`, `longrope` with a factor) makes ggml's
+/// `rope_yarn` ramp between the interpolated and extrapolated angle of
+/// THAT scaling (`ggml-cpu/ops.cpp:6324-6330`): a combination no
+/// converter writes and frink does not build. Read on the values the
+/// context runs, so `--rope-scaling linear --yarn-ext-factor 1` is
+/// refused as the same file would be.
+pub(crate) fn ext_factor_refusal(
+    file: &impl TensorSource,
+    arch: &str,
+    ov: &RopeOverrides,
+    ext_factor: f32,
+) -> Option<String> {
+    if ext_factor == 0.0 {
+        return None;
+    }
+    let kind = effective_type(file, arch, ov);
+    let scales = effective_factor(file, arch, ov).is_some_and(|f| f.is_finite() && f > 1.0);
+    (scales && !kind.eq_ignore_ascii_case("yarn")).then(|| {
+        format!(
+            "`{arch}.rope.scaling.yarn_ext_factor` = {ext_factor} with rope.scaling.type = \
+             \"{kind}\": llama.cpp mixes YaRN's ramp into a {kind} scaling (ggml rope_yarn), \
+             which frink does not implement"
+        )
+    })
 }
 
 /// Why an engine that implements no RoPE scaling (`engine`) cannot
@@ -88,9 +157,9 @@ pub(crate) fn unscaled_engine_refusal(
         let attn = metadata_f32_any(file, &[format!("{arch}.rope.scaling.attn_factor")]);
         Ok(crate::yarn_magnitude::rope_magnitude(
             arch,
-            yarn_ext_factor(file, arch)?,
+            yarn_ext_factor(file, arch, &RopeOverrides::NONE)?,
             None,
-            yarn_attn_factor_key(file, arch)?,
+            yarn_attn_factor_key(file, arch, &RopeOverrides::NONE)?,
             0.0,
             attn.unwrap_or(1.0),
         ))
@@ -117,11 +186,19 @@ pub(crate) fn unscaled_engine_refusal(
 /// 2055-2056` writes it from an HF YaRN block's `extrapolation_factor`.
 /// A non-finite value is refused: nothing upstream says what it rotates
 /// to.
-pub(crate) fn yarn_ext_factor(file: &impl TensorSource, arch: &str) -> Result<f32, String> {
+///
+/// `--yarn-ext-factor` replaces the key, and `--rope-scaling` the type
+/// the default follows (`llama-context.cpp:203,267-269`).
+pub(crate) fn yarn_ext_factor(
+    file: &impl TensorSource,
+    arch: &str,
+    ov: &RopeOverrides,
+) -> Result<f32, String> {
+    if let Some(v) = ov.yarn_ext_factor {
+        return Ok(v);
+    }
     let key = format!("{arch}.rope.scaling.yarn_ext_factor");
-    let is_yarn = file
-        .metadata_str(&format!("{arch}.rope.scaling.type"))
-        .is_some_and(|t| t.eq_ignore_ascii_case("yarn"));
+    let is_yarn = effective_type(file, arch, ov).eq_ignore_ascii_case("yarn");
     match metadata_f32_any(file, std::slice::from_ref(&key)) {
         Some(v) if !v.is_finite() => Err(format!("`{key}` = {v} is not a finite number")),
         Some(v) if v >= 0.0 => Ok(v),
@@ -137,7 +214,16 @@ pub(crate) fn yarn_ext_factor(file: &impl TensorSource, arch: &str) -> Result<f3
 /// (`llama-model.cpp:2968-2996`) returns it unchanged there and
 /// recomputes the YaRN magnitude from the factor everywhere else
 /// (`crate::yarn_magnitude::rope_magnitude`).
-pub(crate) fn yarn_attn_factor_key(file: &impl TensorSource, arch: &str) -> Result<f32, String> {
+///
+/// `--yarn-attn-factor` replaces it (`llama-context.cpp:204`).
+pub(crate) fn yarn_attn_factor_key(
+    file: &impl TensorSource,
+    arch: &str,
+    ov: &RopeOverrides,
+) -> Result<f32, String> {
+    if let Some(v) = ov.yarn_attn_factor {
+        return Ok(v);
+    }
     let key = format!("{arch}.rope.scaling.yarn_attn_factor");
     match metadata_f32_any(file, std::slice::from_ref(&key)) {
         Some(v) if !v.is_finite() => Err(format!("`{key}` = {v} is not a finite number")),
@@ -207,22 +293,39 @@ pub(crate) fn n_ctx_orig_yarn(file: &impl TensorSource, arch: &str) -> Option<us
 /// when it is not 0, else `context_length`. A file with neither key
 /// (which libllama refuses, `context_length` being a REQUIRED key) is
 /// refused by name rather than rotated unscaled (#712).
+///
+/// The overrides ([`RopeOverrides`]) replace the type, the factor, the
+/// betas, the ext factor and `orig_ctx` where llama.cpp's context does
+/// (`--yarn-orig-ctx` reaches only this ramp, `llama-model.cpp:2944`).
+/// A factor below 1 that an override produces (a `--rope-freq-scale`
+/// above 1, or `--rope-scaling yarn` over such a declaration) is
+/// refused: llama.cpp compresses the positions, which frink does not
+/// build.
 pub(crate) fn yarn_scaling_from_gguf(
     file: &impl TensorSource,
     arch: &str,
     orig_ctx: Option<usize>,
+    ov: &RopeOverrides,
 ) -> Result<Option<frink_core::attention::YarnScaling>, String> {
     let key = |suffix: &str| format!("{arch}.{suffix}");
-    let Some(scaling_type) = file.metadata_str(&key("rope.scaling.type")) else {
-        return Ok(None);
-    };
-    if !scaling_type.eq_ignore_ascii_case("yarn") {
+    if !effective_type(file, arch, ov).eq_ignore_ascii_case("yarn") {
         return Ok(None);
     }
-    let Some(factor) = declared_factor(file, arch).filter(|f| f.is_finite() && *f > 1.0) else {
+    let factor = effective_factor(file, arch, ov);
+    let overridden = ov.freq_scale.is_some() || ov.scaling_type.is_some();
+    if let Some(f) = factor.filter(|f| overridden && !(f.is_finite() && *f >= 1.0)) {
+        return Err(format!(
+            "YaRN factor {f} ({}): llama.cpp rotates the interpolated bands at p / {f}, a \
+             compression frink does not build",
+            factor_source(arch, ov)
+        ));
+    }
+    let Some(factor) = factor.filter(|f| f.is_finite() && *f > 1.0) else {
         return Ok(None);
     };
-    let Some(orig_max_pos) = orig_ctx
+    let Some(orig_max_pos) = ov
+        .yarn_orig_ctx
+        .or(orig_ctx)
         .filter(|n| *n > 0)
         .or_else(|| context_length(file, arch))
     else {
@@ -233,7 +336,10 @@ pub(crate) fn yarn_scaling_from_gguf(
              (llama-model.cpp:1707-1708, llama-context.cpp:228-230), and requires the second"
         ));
     };
-    let beta = |suffix: &str, default: f32| -> Result<f32, String> {
+    let beta = |suffix: &str, given: Option<f32>, default: f32| -> Result<f32, String> {
+        if let Some(v) = given {
+            return Ok(v);
+        }
         let name = key(&format!("rope.scaling.yarn_{suffix}"));
         match metadata_f32_any(file, std::slice::from_ref(&name)) {
             None => Ok(default),
@@ -254,14 +360,14 @@ pub(crate) fn yarn_scaling_from_gguf(
         .unwrap_or(32.0);
     Ok(Some(frink_core::attention::YarnScaling {
         factor,
-        beta_fast: beta("beta_fast", beta_fast_default)?,
-        beta_slow: beta("beta_slow", 1.0)?,
+        beta_fast: beta("beta_fast", ov.yarn_beta_fast, beta_fast_default)?,
+        beta_slow: beta("beta_slow", ov.yarn_beta_slow, 1.0)?,
         orig_max_pos,
         // No GGUF key carries the reference's `truncate` flag, and its
         // default is `true`; a file that wanted the fractional range
         // would have no way to say so here.
         truncate: true,
-        ext_factor: yarn_ext_factor(file, arch)?,
+        ext_factor: yarn_ext_factor(file, arch, ov)?,
     }))
 }
 

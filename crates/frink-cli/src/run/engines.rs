@@ -522,7 +522,16 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         mtp: _,
         ctk: _,
         ctv: _,
+        rope,
     } = args;
+    let rope = rope.overrides()?;
+    if !rope.is_empty() {
+        anyhow::bail!(
+            "{} is not implemented for the {arch} engine (only the generic decoder applies \
+             llama.cpp's RoPE overrides); refusing rather than rotating at the model's values",
+            rope.flags()
+        );
+    }
     if !lora.is_empty() || !lora_scaled.is_empty() {
         anyhow::bail!(
             "--lora is not implemented for the {arch} engine (only the generic decoder \
