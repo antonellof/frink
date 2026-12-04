@@ -1,9 +1,7 @@
 //! The loader's unit tests, by what they load. This file holds the
 //! hand-written GGUF builders the submodules share.
 
-use super::arch_tables::{
-    DEDICATED_OWNS_ITS_BEHAVIOUR, NO_TOPK_RENORMALIZE_ARCHITECTURES, SIGMOID_GATING_ARCHITECTURES,
-};
+use super::arch_tables::{DEDICATED_OWNS_ITS_BEHAVIOUR, SIGMOID_GATING_ARCHITECTURES};
 use super::*;
 use crate::config::ModelConfig;
 use byteorder::{LittleEndian, WriteBytesExt};

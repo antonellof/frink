@@ -90,23 +90,22 @@ eligibility test so a new field forces a Metal decision.
 | 9h | #783 | `bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`, `mistral3`, `nanbeige`, `phi3` |
 | 9i | #787 | `mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid`, `granite-hybrid` |
 | 9j | #792 | `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe`, `qwen3next` |
+| 10 | #794 | `AUDITED_GENERIC_GQA` is `crate::models::AUDITED`, derived at compile time from the definitions with evidence; `NO_TOPK_RENORMALIZE_ARCHITECTURES` and `OUTPUT_BIAS_CREATORS` deleted |
 
-**Next: step 10**, deriving `AUDITED_GENERIC_GQA` from the registry,
-then steps 11 to 15. Since 9j every audited name is a registry entry,
-and the legacy behaviour tables that remain hold only unaudited, refused
-or dedicated rows. `loader::arch_tables::NO_TOPK_RENORMALIZE_ARCHITECTURES`
-is empty since 9i and stays until step 10 regenerates the
-`model_config` snapshots, whose best-effort text names it.
-`gemma3n`, `gemma-embedding` and `dflash` stay in the legacy tables
-until audited (risk 3). Each step's divergences from
+**Next: step 11**, the catalog and `ArchProfile` moving to `arch.rs`,
+then steps 12 to 15. The evidence notes the hand-written
+`AUDITED_GENERIC_GQA` carried are a comment block beside the derived
+const in `capability.rs` until step 12 moves each into its
+`models/<arch>.rs` header. `gemma3n`, `gemma-embedding` and `dflash`
+stay in the legacy tables until audited (risk 3). Each step's divergences from
 the pin were filed and fixed (#439, #470, #620, #650).
 
 What the landed steps taught, and every later step follows:
 
 - `ModelDef` is `{ names, source, facts, evidence }` for now. `profile`
   needs the catalog to be `const` (step 11), and `plan` waits for
-  `layer_plan` (step 13); `ArchFacts::of` fills `profile` and `audited`
-  from `capability.rs` until then.
+  `layer_plan` (step 13); `ArchFacts::of` fills `profile` from
+  `capability.rs` until then, and `audited` from `evidence` (step 10).
 - A public name-keyed lookup whose row moves has other readers (tests,
   `capability.rs`, other resolvers), so it answers through
   `ArchFacts::of`, and `from_tables` reads a `_from_table` twin so the
