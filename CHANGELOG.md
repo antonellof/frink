@@ -21,7 +21,7 @@ are the ones worth reading twice.
   `smollm3` each state their architecture in one file**
   (`crates/frink-models/src/models/`), the fixture-away,
   per-layer-shape, MiniCPM and no-RoPE-layer dense graphs (#403 step
-  9g). `smollm3`'s every-fourth-layer RoPE gate is now its own
+  9g, #780). `smollm3`'s every-fourth-layer RoPE gate is now its own
   `HparamRules::rope_layers`, and the `deci` and `openelm` reach notes
   are `layer_shapes::DECI_SHAPES` and `layer_shapes::OPENELM_SHAPES`.
   No tokens change: every libllama golden for the seven passes
