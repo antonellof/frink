@@ -18,7 +18,7 @@ are the ones worth reading twice.
 ### Changed
 
 - **`capability::AUDITED_GENERIC_GQA` is derived from the registry**
-  (#403 step 10, #PRNUM): it is `crate::models::AUDITED`, every name of
+  (#403 step 10, #794): it is `crate::models::AUDITED`, every name of
   every `crate::models` definition that states its evidence, built at
   compile time, so an architecture is audited in exactly one place. The
   names are the same, so no behaviour changes and no golden moves. The two
