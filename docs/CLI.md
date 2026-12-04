@@ -590,6 +590,54 @@ to see the spread between two llama.cpp builds.
 its own argmax and frink is fed the same tokens, so every step compares
 two distributions over one context. The worst step is the verdict.
 
+Each step is judged by the logit half's rule, with every `--dumper`:
+the WRONG line is the spread the references measure between themselves
+at that step, never under 1e-2. With one reference, a K-quant checkpoint
+has no KL line, and only a top-1 flip that is not a tie is `WRONG`.
+frink follows the first dumper's tokens. Each further dumper runs its
+own greedy decode, so it counts at a step only while its argmax at
+every earlier step was the first dumper's. Each non-MATCH step line
+prints its WRONG line and how many references it rests on.
+
+The second reference matters most here. A greedy decode can reach a
+step where any change in arithmetic moves the distribution a lot. On
+Qwen3.8-27B-UD-Q4_K_M with `--prompt-tokens 512` (#776), two builds of
+the same pinned llama.cpp, `GGML_NATIVE` off and on, are KL 6.9 apart
+at decode step 5 and disagree on its top-1. frink is 6.3e-3 from the
+native build there. One such step at a 64-token prompt moves frink by
+KL 2.0e-1 between its int8 and f32 activations, and llama.cpp by
+6.4e-3 with flash attention on or off. A second build of the same
+commit is enough:
+
+```bash
+cmake -B /tmp/llama-native -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+  -DGGML_METAL=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF \
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
+  target/oracle/$(cat tools/llama_cpp_pin)/src
+cmake --build /tmp/llama-native --target llama -j8
+LLAMA_CPP_PREFIX=/tmp/llama-native \
+  LLAMA_CPP_SOURCE=target/oracle/$(cat tools/llama_cpp_pin)/src \
+  LLAMA_LOGITS_OUT=target/llama_logits_native bash tools/build_llama_logits.sh
+./target/release/frink parity -m model.gguf --decode-steps 8 \
+  --dumper target/oracle/$(cat tools/llama_cpp_pin)/llama_logits \
+  --dumper target/llama_logits_native
+```
+
+Two builds still do not bound every step. Like the logit half, their
+spread misses what a flipped activation-quant step does (see above).
+On that file with a 64-token prompt, decode step 4 reads `WRONG` against
+both builds: KL 4.4e-2, line 2.2e-2. The same context prefilled as 68
+tokens shows why. At the output row frink is closer to the oracle build
+than the other build is up to layer 24 (relative L2 at `l_out-0`:
+5.7e-6 against 7.4e-4; at `l_out-24`: 2.2e-2 against 4.1e-2). From
+there the row amplifies every difference. At `result_norm` the two
+builds are 48% apart and frink is 68% from the oracle. Metal frink,
+with f32 activations, reads DRIFT there at KL 1.1e-2. On the decisive
+top-1/top-2 pair, frink's
+logit gap of 4.53 sits between the builds' 5.19 and 3.79. The
+dequantized file is the arbiter there, and at 27B it does not fit this
+host.
+
 `--tokens 3,7,11` compares on those ids and skips the tokenizer half,
 for synthetic fixtures whose vocabularies libllama cannot load.
 

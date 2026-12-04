@@ -76,6 +76,31 @@ are the ones worth reading twice.
 - **llama.cpp's negative values parse on `frink run`.** `--seed -1`,
   `--top-nsigma -1` and `--dry-penalty-last-n -1`, upstream's own
   documented values, were refused as an unknown flag `-1`.
+- **`frink parity --decode-steps` judges each step the way it judges
+  the first token** (#776). The decode half compared against the first
+  `--dumper` alone, with the absolute 1e-2 KL line that the first-token
+  half refuses to use for a K-quant checkpoint with one reference
+  (#111). It reported Qwen3.8-27B-UD-Q4_K_M (`qwen35`) as WRONG after
+  prompts of 64 tokens and more, on CPU and Metal. That was the
+  instrument, not the engine. On the 5-token loop `--prompt-tokens`
+  stretches, the steps that predict the loop's fourth token amplify any
+  change in arithmetic. Two builds of the pinned llama.cpp (`GGML_NATIVE`
+  off and on, otherwise the same) are KL 1.2e-2 apart there at a
+  64-token prompt, 1.2e-1 at 128, and 6.9 at 512, where they disagree
+  on the top-1. frink is 6.3e-3 from the native build at that 512 step,
+  and moves by 2.0e-1 at the 64-token step between its own int8 and f32
+  activations. Every step now goes through the first-token half's band
+  and verdict, with every dumper that still shares frink's context. A
+  further dumper runs its own greedy decode and stops counting after
+  its first argmax that differs from the first dumper's. F32 and Q8_0
+  checkpoints keep the 1e-2 line, so the oracle's fixture runs read as
+  before. `docs/CLI.md` and `tools/build_llama_logits.sh` say how to
+  build a second reference at the pin (`GGML_NATIVE=ON`). With both
+  builds as references, one CPU step at a 64-token prompt still reads
+  WRONG (KL 4.4e-2 against a measured 2.2e-2). Per-layer dumps of that
+  row put frink closer to the oracle than the other build is through
+  layer 24, and its top-1/top-2 logit gap between the two builds' gaps.
+  `docs/CLI.md` records it.
 
 ## [0.73.0] - 2026-12-03
 
