@@ -38,12 +38,7 @@ pub(super) fn print_report(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| model.to_string());
-    let verdict = match r.verdict {
-        Verdict::Match => "MATCH",
-        Verdict::Drift => "DRIFT",
-        Verdict::TieFlip => "TIE-FLIP",
-        Verdict::Wrong => "WRONG",
-    };
+    let verdict = r.verdict.label();
     println!(
         "parity {name}: {verdict} ({n_tokens}-token prompt, first-token distribution, \
          frink {backend} vs llama.cpp {ref_side})"

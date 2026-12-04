@@ -350,7 +350,10 @@ enum Commands {
         tokens: Option<Vec<u32>>,
         /// Also compare a greedy decode of this many steps, each frink
         /// step fed llama.cpp's own previous token. Prefill parity alone
-        /// cannot see a defect that shows only once decode starts.
+        /// cannot see a defect that shows only once decode starts. Each
+        /// step is judged like the first token, against every --dumper
+        /// still sharing frink's context, so a K-quant decode needs a
+        /// second reference for a KL-based WRONG.
         #[arg(long, default_value_t = 0)]
         decode_steps: usize,
     },

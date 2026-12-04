@@ -268,8 +268,14 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
     }
     if args.decode_steps > 0 {
         println!();
-        let worst = decode::run(&dumpers[0], Path::new(&path), &tokens, args.decode_steps)?;
-        if worst == decode::StepVerdict::Wrong {
+        let worst = decode::run(
+            &dumpers,
+            Path::new(&path),
+            &tokens,
+            args.decode_steps,
+            &quant,
+        )?;
+        if worst == Verdict::Wrong {
             failures.push("frink's greedy decode disagrees with llama.cpp's".to_string());
         }
     }
