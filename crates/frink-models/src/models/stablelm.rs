@@ -11,6 +11,22 @@
 //!
 //! Evidence: `tests/stablelm_graphs.rs` and
 //! `tests/parallel_residual_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `stablelm`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/stablelm_graphs.rs: `stablelm` (StableLM-2-1.6B, StableLM-3B-
+//! 4E1T), the sixth row of the old group, on the same
+//! `NormOp::LayerNormBias` with the OPTIONAL `ffn_norm.bias`
+//! (`stablelm.cpp:39`) required beside its weight, Q/K/V biases
+//! through `create_tensor_qkv`, partial NEOX RoPE, SwiGLU. Two shapes
+//! behind the same string are refused by name: a layer with no
+//! `ffn_norm` is the PARALLEL residual (`:129-138`,
+//! `crate::parallel_residual`) and a layer with `attn_q_norm` applies
+//! a per-head LAYERNORM (`:34-35,84-97`, `crate::qk_layer_norm`);
+//! StableLM-2-12B has both. `use_parallel_residual` is read by
+//! nothing in the graph and ignored here as there (measured).
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

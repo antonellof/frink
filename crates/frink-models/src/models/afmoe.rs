@@ -16,6 +16,31 @@
 //!   refused by name (#620), not given one shared expert.
 //!
 //! Evidence: `tests/gated_attention_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `afmoe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/gated_attention_graphs.rs: the GATED-ATTENTION pair, two
+//! rows on one seam (`crate::attn_gate`). `afmoe.cpp:73,154,183-185`,
+//! `laguna.cpp:110-124,211,246-257` and `step35.cpp:96,268-284` each
+//! project a gate from the SAME normed input Q/K/V read and multiply
+//! the attention output by it BEFORE `wo`; they differ in the
+//! activation (sigmoid / softplus), in the width (per element / per
+//! head / decided by the tensor's shape) and in whether the tensor
+//! may be absent. Read side by side before being called one cause:
+//! the three graphs, six create sites measured over all 155.
+//!
+//! `afmoe` (afmoe.cpp:73,120,154,183-185): sigmoid, per element,
+//! REQUIRED. The other afmoe-only fact is `:120`, `sqrt(n_embd)` on
+//! the embeddings from arithmetic -- the only non-Gemma graph that
+//! does it (`embeddings_scaled_by_sqrt_n_embd`). Everything else it
+//! needs it already had, and the fixture carries all of it: dual
+//! norms on both blocks, per-head QK norm before RoPE, leading
+//! dense, `exp_probs_b`, one shared expert, sigmoid gating with NO
+//! key (`:29-30`), the NoPE layer from `crate::rope_layers`, and a
+//! window with its own `rope.freq_base_swa`. NEOX RoPE
+//! (llama-model.cpp:2676-2677).
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts, TensorFacts};
 use super::ModelDef;

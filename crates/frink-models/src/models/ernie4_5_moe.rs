@@ -19,6 +19,23 @@
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama, including
 //! a fixture carrying a nonzero `attn_output.bias`.
+//!
+//! # Evidence notes: `ernie4_5-moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `ernie4_5-moe`: the MoE sibling of the audited `ernie4_5`. Its
+//! interleave step is a REFUSAL rather than an implementation, and
+//! that is the finding, not a shortcut: llama.cpp's tensor loader
+//! (ernie4-5.cpp:49) creates expert tensors for every layer past the
+//! leading-dense prefix with NO step in the condition, while its
+//! graph (ernie4-5-moe.cpp:64) takes the dense branch when
+//! `(il + 1) % step != 0`, so a checkpoint whose interleave really
+//! interleaves cannot be loaded by llama.cpp at all -- measured, on a
+//! two-step fixture, as `check_tensor_dims: tensor
+//! 'blk.2.ffn_gate_inp.weight' not found`. Both published ERNIE-4.5
+//! MoE checkpoints carry a step of 1, which is what the golden
+//! fixture pins; `moe_interleave` refuses anything else by name.
 
 use super::facts::{ArchFacts, MoeFacts, TensorFacts};
 use super::ModelDef;

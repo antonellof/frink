@@ -40,6 +40,16 @@
 //!   graph passes `w_scale = 1.0`.
 //!
 //! Evidence: `tests/kolibri1_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `kolibri1`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/kolibri1_graphs.rs: `kolibri1` (Aleph-Alpha Kolibri-1,
+//! 78B-A3.5B), the first row in `crate::models` that was never in the
+//! legacy tables. Its router ranks `logits + exp_probs_b` BEFORE the
+//! sigmoid (`kolibri1.cpp:138`), `frink_moe::SelectionRule::
+//! BiasBeforeGating`; the rest is rows the file states.
 
 use frink_gguf::TensorSource;
 use frink_moe::SelectionRule;

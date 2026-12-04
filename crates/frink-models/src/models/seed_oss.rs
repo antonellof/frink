@@ -8,6 +8,14 @@
 //!   [`super::gpt_oss`], without its attention sinks or biases.
 //!
 //! Evidence: `tests/one_match_arm_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `seed_oss`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `seed_oss`: the pre-FFN norm is stored as post_attention_norm and
+//! there is no ffn_norm (seed-oss.cpp:36-37,113-115) -- gpt-oss's
+//! slot, now a named list rather than an `arch == "gpt-oss"` flag.
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;

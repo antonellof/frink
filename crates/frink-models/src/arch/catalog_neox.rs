@@ -265,16 +265,10 @@ pub(super) fn no_rope_and_neox(v: &mut Vec<ArchProfile>) {
         )
         .triaged(
             TriageClass::Unknown,
-            "there is no llama.cpp graph to diff against. `phi4` is NOT in LLM_ARCH_NAMES \
-             -- src/llama-arch.cpp:44 lists \"phi3\" and there is no phi4 entry -- so this \
-             row is a frink-only alias and no llama.cpp-produced GGUF can carry the \
-             string. frink admits it as PhiFamily/NEOX, i.e. phi3's fused-QKV and fused \
-             gate+up graph, on the assumption that a file spelling it means the same \
-             thing. WHAT WOULD SETTLE IT: a real GGUF whose general.architecture is \
-             literally `phi4`. If its blk.0 carries attn_qkv.weight it is phi3's graph \
-             and this row is fixture-away behind an already-audited phi3; if it carries \
-             split attn_q/attn_k/attn_v it is a Llama-shaped graph and belongs on a \
-             different row",
+            "there is no llama.cpp graph: `phi4` is not in LLM_ARCH_NAMES \
+             (src/llama-arch.cpp:44 lists `phi3`), so the row is a frink-only alias. \
+             WHAT WOULD SETTLE IT: a real GGUF declaring `phi4`; `attn_qkv.weight` in \
+             blk.0 makes it phi3's graph, split Q/K/V a Llama-shaped one",
         ),
     );
     // Llama 4 (Scout, Maverick): was a `DedicatedOnly` refusal on

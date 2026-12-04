@@ -7,6 +7,14 @@
 //! garbage with every tensor loaded, which is why the row exists.
 //!
 //! Evidence: the OLMoE-1B-7B row in `benchmarks/suite.json`.
+//!
+//! # Evidence notes: `olmoe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! OLMoE-1B-7B.
+//!
+//! Listed with `llama` under the same evidence (`crate::models::llama`).
 
 use super::facts::{ArchFacts, MoeFacts};
 use super::ModelDef;

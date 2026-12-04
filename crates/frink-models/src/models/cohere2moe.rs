@@ -25,6 +25,26 @@
 //!   is present.
 //!
 //! Evidence: `tests/cohere2moe_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `cohere2moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/cohere2moe_graphs.rs: `cohere2moe` (Cohere2 MoE, the 49-layer
+//! 30B-A3B), the `cohere2` graph -- the shared-norm parallel
+//! residual, a REQUIRED window and `logit_scale`, NORM RoPE -- with
+//! routed experts on three rows: a layer rotates when it slides OR
+//! sits in the dense prefix (`cohere2moe.cpp:177-179,192`,
+//! `RopeLayers::SlidingOrLeadingDense`); `(moe_out + shexp) * 0.5`
+//! on a layer with a shared expert (`:248-260`,
+//! `parallel_dense_ffn::SHARED_EXPERT_SUM_SCALE`); the norm FUNCTION
+//! from which epsilon key the file carries (`:4-11,166`,
+//! `norm::NORM_BY_RMS_EPS_KEY`: LayerNorm for every real export, RMS
+//! under a nonzero `layer_norm_rms_epsilon`). Sigmoid when the gating
+//! key is absent, `expert_weights_norm` / `_scale` read, the
+//! per-layer window array, an MTP block skipped. Four fixtures:
+//! LayerNorm, RMS, the MTP block (libllama byte-identical to the
+//! trunk's golden), softmax with `norm_w = true`.
 
 use super::facts::{
     ArchFacts, HparamRules, MoeFacts, NormFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,

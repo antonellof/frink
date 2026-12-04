@@ -12,6 +12,14 @@
 //!   catalog row and is not named here.
 //!
 //! Evidence: the Phi-4-mini row in `benchmarks/suite.json`.
+//!
+//! # Evidence notes: `phi3`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Phi-4-mini tags phi3.
+//!
+//! Listed with `llama` under the same evidence (`crate::models::llama`).
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts};
 use super::ModelDef;

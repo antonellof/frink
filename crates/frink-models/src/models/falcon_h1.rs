@@ -12,6 +12,20 @@
 //!   into the weights by the converter.
 //!
 //! Evidence: `tests/falcon_h1_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `falcon-h1`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/falcon_h1_graphs.rs: `falcon-h1` (Falcon-H1 0.5B to 34B).
+//! Attention and the Mamba-2 block IN PARALLEL on every layer, both
+//! reading `attn_norm(x)`, summed before the one residual add
+//! (`falcon-h1.cpp:137-161`); NEOX RoPE; `ssm_norm` optional (`:70`);
+//! `attn_output.bias` created and never read (`:76,154`,
+//! `crate::unread_tensors`); `ffn_norm` under the two-argument
+//! `LLM_TN` spelling (`:80`, no `.weight`). Every multiplier is folded
+//! into the weights by the converter. Three fixtures: plain, without
+//! `ssm_norm`, a separate `output.weight`.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

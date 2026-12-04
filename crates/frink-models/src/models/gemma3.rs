@@ -9,6 +9,14 @@
 //!   family in the catalog row.
 //!
 //! Evidence: the Gemma-3-1B row in `benchmarks/suite.json`.
+//!
+//! # Evidence notes: `gemma3`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Gemma-3-1B.
+//!
+//! Listed with `llama` under the same evidence (`crate::models::llama`).
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts};
 use super::ModelDef;

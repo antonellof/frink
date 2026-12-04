@@ -12,6 +12,36 @@
 //!   FFN is the gated ReLU (`:158`, `ggml_reglu_split`).
 //!
 //! Evidence: `tests/router_input_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `smallthinker`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/router_input_graphs.rs: `smallthinker`, NEW CODE on the
+//! ROUTER OPERAND -- `smallthinker.cpp:111` computes the router
+//! logits from `inpL`, the raw layer input before `attn_norm` and
+//! before attention, and `:151-161` passes them into `build_moe_ffn`
+//! as a precomputed `probs` with a NULL `ffn_gate_inp`. Four graphs
+//! of 155 pass `probs_in` (measured, `crate::router_input`); this is
+//! the only one on the generic path whose operand is not the normed
+//! FFN input the experts read. `RouterInput::RawLayerInput`, captured
+//! in ONE function (`Decoder::router_operand`) where each host body
+//! applies `attn_norm`; the GPU router paths refuse it through
+//! `gpu_router_matches_host_routing`. Its experts are `LLM_FFN_RELU`
+//! (`:158`) with a REAL gate -- `ggml_reglu_split`, `relu(gate) *
+//! up`, `FfnActivation::Reglu` -- which is NOT `arcee`'s ungated
+//! `relu(up)^2`; the one graph that passes it (`uses_reglu`). `:8`
+//! pins `n_swa = 4096` over whatever window the file declares
+//! (`swa_window_override`; libllama's logits are byte-identical for
+//! a declared 3 and a declared 4096, measured). NoPE on `il % 4 ==
+//! 0` from the `n_no_rope_layer_step` default (`crate::rope_layers`),
+//! everything rotated without a window (`:18`). Sigmoid or softmax
+//! gating from `expert_gating_func` (`conversion/smallthinker.py:
+//! 27-30`), `norm_w = true` literal, no shared expert, NEOX RoPE.
+//! Three fixtures: the window-declared shape, the no-window shape,
+//! and a hand-written `sliding_window_pattern = 2` with
+//! `rope.freq_base_swa` that pins the SWA period reading the key
+//! while the NoPE step stays the literal 4.
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, MoeFacts, SwaFacts};
 use super::ModelDef;

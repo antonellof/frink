@@ -12,6 +12,14 @@
 //!
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama, including
 //! a fixture carrying a nonzero `attn_output.bias`.
+//!
+//! # Evidence notes: `ernie4_5`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `ernie4_5` DENSE (ernie4-5.cpp:36-69,95-149): NORM RoPE, head_dim
+//! decoupled from n_embd/n_head. `ernie4_5-moe` is a different row
+//! with its own fixture, above.
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;

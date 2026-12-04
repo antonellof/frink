@@ -11,6 +11,17 @@
 //!
 //! Evidence: `tests/alibi_graphs.rs` (the 13B shape) and
 //! `tests/no_rope_layer_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `baichuan`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `baichuan` (baichuan.cpp:5-14,17-40,64-137): the 7B ONLY. The 13B
+//! is a different model under the same string and is refused by name
+//! on `block_count == 40` in loader.rs before this list is consulted,
+//! because llama.cpp picks ALiBi-and-no-RoPE off the layer count with
+//! no GGUF key to declare it. The fixture therefore has 32 layers: a
+//! 2-layer one would be LLM_TYPE_UNKNOWN and get no RoPE at all.
 
 use super::facts::{ArchFacts, HparamRules, TopologyFacts};
 use super::ModelDef;

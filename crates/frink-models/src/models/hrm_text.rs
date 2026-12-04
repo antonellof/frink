@@ -14,6 +14,16 @@
 //!   the name there.
 //!
 //! Evidence: `tests/hrm_text_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `hrm_text`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/hrm_text_graphs.rs: `hrm_text` (DFM Mimir 1B), the fifth
+//! row closed against the moved pin and the first decoder here with
+//! TWO residual streams. `crate::hrm` holds them and
+//! `crate::layer_loops::LayerLoops::Hrm` is the schedule that says
+//! which stack a logical layer runs and which stream it writes.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

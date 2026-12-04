@@ -8,6 +8,12 @@
 //!   `attn_output` and the dense FFN's up and down.
 //!
 //! Evidence: `tests/position_embd_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `starcoder`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `gpt2` under the same evidence (`crate::models::gpt2`).
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, TensorFacts};
 use super::ModelDef;

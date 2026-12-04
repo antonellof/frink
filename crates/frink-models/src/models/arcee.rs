@@ -8,6 +8,31 @@
 //!   NORM RoPE and optional tied `output.weight`.
 //!
 //! Evidence: `tests/ungated_ffn_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `arcee`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/ungated_ffn_graphs.rs: Arcee AFM, NEW CODE on ONE fact --
+//! the FFN has no gate. `arcee.cpp:39-40` creates `ffn_up` and
+//! `ffn_down` only, and `:123-128` is `build_ffn` with a NULL gate,
+//! `LLM_FFN_RELU_SQR` and `LLM_FFN_SEQ`: `down(relu(up(x))^2)`.
+//! frink spells that as `FfnActivation::ReluSqr`, which the loader
+//! serves by ALIASING the expert's gate to its up matrix and
+//! `frink_moe::GluAct::ReluSqr` (reads `up` alone), so the gated
+//! struct and every gated path are untouched and `relu(up)^2` is
+//! what they compute; the dense hot paths skip the aliased matmul.
+//! (`GluAct::Reglu`, `relu(gate) * up`, served it until
+//! `smallthinker` needed that op on a REAL gate; see `uses_reglu`.)
+//! No fused device kernel spells it, so `fused_kernel_gelu_flag`
+//! returns `None` and `metal_can_serve_model` keeps the model off
+//! the stacks -- which replaced six `gelu = !is_swiglu()` sites
+//! that would have run a third activation as GELU. Everything else
+//! is `llama` (:6 says so): NORM RoPE (llama-model.cpp:2600),
+//! optional `output.weight` with a tied fallback (:20-25),
+//! `n_embd_head == n_rot` asserted (:51-52). The same FFN is in
+//! `plm`, `nemotron`, `jais2` and `nemotron-h`, each of which refuses
+//! for something else; see `uses_relu_sqr`.
 
 use super::facts::{ArchFacts, FfnFacts, ScalingFacts};
 use super::ModelDef;

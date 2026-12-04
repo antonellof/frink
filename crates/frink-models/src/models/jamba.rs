@@ -12,6 +12,20 @@
 //!   (`crate::moe_interleave`, keyed on the name there).
 //!
 //! Evidence: `tests/mamba_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `jamba`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/mamba_graphs.rs: `jamba` (AI21 Jamba-v0.1 / 1.5): the
+//! Mamba-1 block (`crate::mamba1`, `mamba-base.cpp:4-148`, with the
+//! REQUIRED dt / B / C norms, `jamba.cpp:49,52-53`) where
+//! `head_count_kv` is 0, attention with no RoPE elsewhere (`:98`),
+//! dense or MoE per layer by the router's presence (`:89-101,152`;
+//! softmax, `norm_w = false`, `:164`). `mamba` (Mamba-130M to 2.8B,
+//! FalconMamba-7B: `ssm.dt_b_c_rms`, the weightless dt / B / C
+//! norms) and `mamba2` (Mamba-Codestral-7B): every layer the block,
+//! no attention, no FFN, head_dim 0 (`layer_shapes::pure_recurrent_block`).
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, TopologyFacts};
 use super::ModelDef;

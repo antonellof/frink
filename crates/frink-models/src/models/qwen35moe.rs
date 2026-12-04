@@ -6,6 +6,15 @@
 //! NextN blocks. The MoE FFN is read from the file.
 //!
 //! Evidence: `tests/qwen35_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `qwen35moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/qwen35_graphs.rs: `qwen35moe` (Qwen3.5-35B-A3B and up), the
+//! same layers with `qwen2moe`'s FFN on every one
+//! (`qwen35moe.cpp:98-107,496-538`: softmax, `norm_w = true`, a
+//! shared expert scaled by `sigmoid(ffn_gate_inp_shexp . x)`).
 
 use super::ModelDef;
 

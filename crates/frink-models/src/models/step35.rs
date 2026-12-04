@@ -15,6 +15,12 @@
 //!
 //! Evidence: `tests/clamped_swiglu_graphs.rs` and
 //! `tests/gated_attention_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `step35`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `apertus` under the same evidence (`crate::models::apertus`).
 
 use super::facts::{
     ArchFacts, FfnFacts, MoeFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,

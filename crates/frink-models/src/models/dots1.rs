@@ -8,6 +8,12 @@
 //! on every graph without them they are dead metadata.
 //!
 //! Evidence: `tests/moe_routing_bias.rs`, a fixture against libllama.
+//!
+//! # Evidence notes: `dots1`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `gpt-oss` under the same evidence (`crate::models::gpt_oss`).
 
 use super::facts::{ArchFacts, MoeFacts};
 use super::ModelDef;

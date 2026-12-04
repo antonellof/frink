@@ -19,6 +19,18 @@
 //! `granite-moe` is a frink-only alias (`llama-arch.cpp:104` spells it
 //! `granitemoe`), evidenced by a byte-identical fixture asserted against
 //! `granitemoe`'s libllama golden.
+//!
+//! # Evidence notes: `granitemoe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `granite` under the same evidence (`crate::models::granite`).
+//!
+//! # Evidence notes: `granite-moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `granite` under the same evidence (`crate::models::granite`).
 
 use super::facts::{ArchFacts, ScalingFacts, TopologyFacts};
 use super::ModelDef;

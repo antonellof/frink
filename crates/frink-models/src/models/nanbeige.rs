@@ -8,6 +8,31 @@
 //!   `crate::layer_loops`, keyed on the name there.
 //!
 //! Evidence: `tests/layer_loop_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `nanbeige`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/layer_loop_graphs.rs: `nanbeige`, NEW CODE on RUNNING THE
+//! SAME PHYSICAL LAYERS MORE THAN ONCE. `nanbeige.cpp:6-12` read
+//! `num_loops` / `skip_loop_final_norm`, `:19-31` set `n_layer_all =
+//! n_phys * n_loops` and replicate the per-layer arrays, `:69-73`
+//! alias `layers[i + j * n_phys] = layers[i]`, and `:167-175` norm
+//! the residual with `output_norm` after every pass but the last
+//! unless the flag skips it. One graph of 155 reads either key
+//! (measured, `crate::layer_loops`). The weights are shared and the
+//! KV is not, and the seam says that rather than copying weights:
+//! `Decoder::layers` stays physical, `ModelConfig::n_layers` is the
+//! logical count every KV cache and per-layer table is sized by,
+//! `Decoder::layer_for(l)` / `physical_index(l)` are the ONE mapping
+//! the three host bodies, the gpt-oss side table and the residency
+//! plan go through, and the loop norm sits at the end of BOTH FFN
+//! bodies so every caller gets it. The fused Metal launches refuse a
+//! looped model (one `l` for weights and KV). Everything inside a
+//! pass is plain Llama (NORM RoPE, `LlamaModel` converter). Three
+//! fixtures: two passes over two layers with the loop norm, the same
+//! with `skip_loop_final_norm`, and `num_loops = 1`, which is the
+//! plain path every real export without looping takes.
 
 use super::facts::{ArchFacts, ScalingFacts, TopologyFacts};
 use super::ModelDef;

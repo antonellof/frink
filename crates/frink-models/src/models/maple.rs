@@ -11,6 +11,18 @@
 //! A file without the window is refused, as libllama refuses it (#470).
 //!
 //! Evidence: `tests/no_rope_layer_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `maple`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/no_rope_layer_graphs.rs: `maple` (Maple-20B), the second
+//! row closed against the pin moved on 2026-09-19. Its one blocker
+//! was the per-layer RoPE gate -- `maple.cpp:88` rotates the
+//! sliding layers and not the full ones, `RopeLayers::SlidingOnly`
+//! -- and the fixture carries the window array, the per-layer
+//! expert widths, the per-head QK norm and the clamp arrays beside
+//! it, with layer 2 the unrotated one.
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, SwaFacts, TopologyFacts};
 use super::ModelDef;

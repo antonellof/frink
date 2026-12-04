@@ -23,6 +23,24 @@
 //! Evidence: `tests/post_norm_only_graphs.rs` (1.2B shape) and
 //! `tests/no_rope_layer_graphs.rs` (the 64-layer shape), against
 //! libllama.
+//!
+//! # Evidence notes: `exaone4`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `exaone4` (exaone4.cpp:60-67,118,152-169): the same graph with
+//! PER-HEAD QK-norm instead -- :61-62 sizes them `{n_embd_head_k}`
+//! and :127-128 applies them to what `build_qkv` already reshaped.
+//! NOT the audited `exaone` row, which is EXAONE 3.x and a plain
+//! pre-norm llama.
+//!
+//! BOTH SIZES run. EXAONE-4 32B (`block_count == 64`) used to be
+//! refused by name: llama.cpp turns SWA on off the layer count
+//! (:4-9) and then ropes only the sliding layers (:116), so its
+//! full-attention layers get no rotation. `crate::rope_layers`
+//! implements that rule and `capability::swa_disabled_by_arch`
+//! carries the layer-count gate it depends on, with a 64-layer
+//! libllama-golden fixture in `tests/no_rope_layer_graphs.rs`.
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

@@ -13,6 +13,12 @@
 //!   optional), refused by name when present (`crate::qk_layer_norm`).
 //!
 //! Evidence: `tests/alibi_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `mpt`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `refact` under the same evidence (`crate::models::refact`).
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

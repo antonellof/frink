@@ -16,6 +16,26 @@
 //! built from [`FACTS`] with that one field replaced.
 //!
 //! Evidence: `tests/granite_hybrid_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `granitehybrid`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/granite_hybrid_graphs.rs: `granitehybrid` (Granite-4.0-H
+//! Micro / Tiny / Small) and its frink alias. `granite.cpp`'s four
+//! multipliers and optional biases with a MAMBA-2 block on the
+//! zero-KV layers (`granite-hybrid.cpp:17-19,163`; `crate::mamba2`,
+//! `AttnShape::Mamba2`, the state as `RecurrentState` beside the
+//! layer's cache), dense or MoE with the shared expert, and
+//! `rope.scaling.finetuned = false` (every real export) rotating
+//! nothing. Three fixtures: NoPE dense, rotated dense (Bamba's
+//! shape), NoPE MoE with the shared expert.
+//!
+//! # Evidence notes: `granite-hybrid`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `granitehybrid` under the same evidence (`crate::models::granite_hybrid`).
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
