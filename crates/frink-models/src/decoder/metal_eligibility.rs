@@ -580,6 +580,11 @@ mod tests {
     #[test]
     fn every_config_field_has_a_metal_decision() {
         let ModelConfig {
+            // Refused whole-model by `metal_can_serve_layers`
+            // (`block_norms.device_refusal()`): no fused launch spells a
+            // norm over the heads before `wo` or the post-norm forms
+            // `muse-spark.cpp:129-133,145,191-192` use (`crate::post_norm`).
+            block_norms: _,
             swa_chunked: _,
             name: _,
             kv_types: _,
