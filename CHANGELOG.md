@@ -134,7 +134,7 @@ are the ones worth reading twice.
 ### Changed
 
 - **The Vulkan stack and the CUDA prefill stack read `LayerSpec`**
-  (#403, #PRNUM): the window, whether it is chunked and the RoPE each
+  (#403, #807): the window, whether it is chunked and the RoPE each
   layer hands its launch. The test that keeps the host bodies and the
   Metal launches off the per-layer accessors now scans these files too.
   No tokens change.
