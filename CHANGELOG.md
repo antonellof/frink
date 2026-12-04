@@ -133,7 +133,7 @@ are the ones worth reading twice.
 
 ### Changed
 
-- **`ExecutionPlan` is gone** (#403 step 15, #PRNUM). It, `FusedOpCaps`,
+- **`ExecutionPlan` is gone** (#403 step 15, #806). It, `FusedOpCaps`,
   `MemoryPlan`, `PlanGeometry`, the `Decoder::execution_plan` and
   `plan_cache` fields and `ExecutionPlan::probe_metal_caps` were built at
   every load and read by nothing, and every field the plan held is

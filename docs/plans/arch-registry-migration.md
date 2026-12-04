@@ -102,7 +102,7 @@ eligibility test so a new field forces a Metal decision.
 | 12 | #798 | the evidence notes into each `models/<arch>.rs` header; each standing triage verdict one line naming what is missing and where, its full argument and the closed verdicts' history in `tests/unaudited_triage/arguments.rs` |
 | 13 | #800 | `crate::layer_spec`: `LayerSpec` (dense FFN, window, chunked, RoPE) from `ModelConfig::layer_spec(l)`; the host bodies (`decoder::{rope, qk_norm, attn_block, batch, construct}`) read it, and `layer_window_for_query` / `batch_window` answer through it |
 | 14 | #803 | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
-| 15 | #PRNUM | `ExecutionPlan`, `FusedOpCaps`, `MemoryPlan`, `PlanGeometry`, `Decoder::execution_plan` / `plan_cache` and `probe_metal_caps` deleted: built at every load and read by nothing, every field already on `ModelConfig` or `ArchProfile`; the 209 `model_config` snapshots lose their `dec.execution_plan` line |
+| 15 | #806 | `ExecutionPlan`, `FusedOpCaps`, `MemoryPlan`, `PlanGeometry`, `Decoder::execution_plan` / `plan_cache` and `probe_metal_caps` deleted: built at every load and read by nothing, every field already on `ModelConfig` or `ArchProfile`; the 209 `model_config` snapshots lose their `dec.execution_plan` line |
 
 **Done: steps 0 to 15.** What is left of #403 is outside the numbered
 steps: the CUDA and Vulkan stacks still read the per-layer accessors
