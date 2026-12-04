@@ -46,6 +46,21 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **`xverse`, `exaone`, `chatglm`, `openelm`, `deci`, `minicpm` and
+  `smollm3` each state their architecture in one file**
+  (`crates/frink-models/src/models/`), the fixture-away,
+  per-layer-shape, MiniCPM and no-RoPE-layer dense graphs (#403 step
+  9g, #780). `smollm3`'s every-fourth-layer RoPE gate is now its own
+  `HparamRules::rope_layers`, and the `deci` and `openelm` reach notes
+  are `layer_shapes::DECI_SHAPES` and `layer_shapes::OPENELM_SHAPES`.
+  No tokens change: every libllama golden for the seven passes
+  unchanged, and each architecture's `ArchFacts` is the one the legacy
+  tables answered. Their rows are gone from `OUTPUT_HEADS`,
+  `ROPE_FACTOR_GRAPHS`, `ATTN_OUT_BIAS_CREATORS`, `FFN_BIAS_CREATORS`,
+  `QKV_TENSOR_CREATORS`, `PER_LAYER_SHAPE_ARCHS` and the private
+  `MULTIPLIER_ARCHITECTURES`; ask
+  `ArchFacts::of(arch)` or the lookup function for each.
+
 - Continuous-batch preemption (`FRINK_CB_PREEMPT_AFTER_TICKS`) stays opt-in after a measurement on an Apple M5 Max: it gave no throughput gain, thrashed at the per-row cap and stalled ticks on re-prefill. The figures are in `docs/plans/serving-parity-audit.md` (#761).
 
 ### Fixed

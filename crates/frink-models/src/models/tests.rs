@@ -576,3 +576,83 @@ fn the_step_9f_bias_and_unread_rows_are_pinned() {
         );
     }
 }
+
+/// The rows moved in #403 step 9g (`xverse`, `exaone`, `chatglm`,
+/// `openelm`, `deci`, `minicpm`, `smollm3`). `xverse` has no fixture in
+/// `tests/snapshots/model_config/`, and `smollm3`'s rule is code, so
+/// both are pinned against the lines their files cite.
+#[test]
+fn the_step_9g_rows_are_pinned() {
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+    use crate::required_tensors::OutputHead;
+    use crate::rope_factors::{FactorTensors, RopeFactors};
+    use crate::scalar_multipliers::MultiplierSupport;
+
+    // xverse.cpp:20, flag `0`.
+    assert_eq!(
+        ArchFacts::of("xverse").tensors.output_head,
+        OutputHead::Required("xverse.cpp:20")
+    );
+    assert_eq!(
+        ArchFacts::of("exaone").scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::Freqs, "exaone.cpp:35,75,81,84")
+    );
+
+    // Every chatglm fact is the generic path's.
+    let chatglm = ArchFacts::of("chatglm");
+    let mut want = ArchFacts::DEFAULT;
+    want.profile = chatglm.profile;
+    want.audited = chatglm.audited;
+    super::facts::tests::assert_same("chatglm", chatglm, want);
+
+    let openelm = ArchFacts::of("openelm");
+    assert_eq!(openelm.tensors.qkv_tensors, QkvTensors::Fused(None));
+    assert_eq!(
+        openelm.tensors.output_head,
+        OutputHead::TiedOnly("openelm.cpp:23")
+    );
+    assert_eq!(
+        openelm.topology.per_layer_shapes,
+        Some(crate::layer_shapes::OPENELM_SHAPES)
+    );
+
+    for arch in ["deci", "minicpm"] {
+        let f = ArchFacts::of(arch);
+        assert_eq!(f.tensors.attn_out_bias, Some(Presence::Optional), "{arch}");
+        assert_eq!(
+            f.tensors.ffn_bias,
+            Some((Presence::Optional, true)),
+            "{arch}"
+        );
+        assert!(
+            matches!(
+                f.scaling.rope_factors,
+                RopeFactors::Applied(FactorTensors::ByScalingType, _)
+            ),
+            "{arch}"
+        );
+    }
+    assert_eq!(
+        ArchFacts::of("deci").topology.per_layer_shapes,
+        Some(crate::layer_shapes::DECI_SHAPES)
+    );
+    assert_eq!(
+        ArchFacts::of("minicpm").scaling.multipliers,
+        MultiplierSupport::MINICPM
+    );
+
+    // smollm3.cpp:5-7: `(il + 1) % 4 != 0` at any depth, window or not.
+    for n_layers in [1, 4, 36] {
+        for window in [false, true] {
+            let rope = crate::rope_layers::rope_layers("smollm3", n_layers, window, 0);
+            for il in 0..n_layers {
+                assert_eq!(
+                    rope.rotates(il, false),
+                    (il + 1) % 4 != 0,
+                    "smollm3: layer {il} of {n_layers}"
+                );
+            }
+        }
+    }
+}
