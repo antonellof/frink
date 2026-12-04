@@ -266,7 +266,7 @@ impl Decoder {
             || self.gpt_oss.is_some()
             || layer.attn.post_attn_norm.is_some()
             || layer.attn.post_ffn_norm.is_some()
-            || self.config.layer_sliding_window(layer_idx).is_some()
+            || self.config.layer_spec(layer_idx).sliding_window.is_some()
             || !self.config.layer_ffn_acts(layer_idx).all_swiglu()
             // `Some(base)` when this layer rotates at the model's own
             // base, so this ONE comparison covers both stack-only RoPE
@@ -274,7 +274,8 @@ impl Decoder {
             // layer that does not rotate at all (`crate::rope_layers`,
             // EXAONE-4 32B's full-attention layers). A second predicate
             // beside it is exactly the drift this file keeps paying for.
-            || self.config.layer_rope_theta(layer_idx) != Some(self.config.rope_theta)
+            || self.config.layer_spec(layer_idx).rope.map(|r| r.theta)
+                != Some(self.config.rope_theta)
     }
 
     /// BOTH halves of layer `il`'s RoPE, in the shape the Metal
@@ -303,7 +304,7 @@ impl Decoder {
             theta,
             freq_factors,
             rot_dim,
-        } = self.config.layer_rope(layer_idx)?;
+        } = self.config.layer_spec(layer_idx).rope?;
         assert_eq!(
             rot_dim,
             self.config.rope_dim.filter(|w| *w < self.config.head_dim),
@@ -564,5 +565,85 @@ impl Decoder {
         Self::moe_packed_q4(moe).filter(|p| {
             frink_metal::gpu::moe_packed_mul_mv_id_supported(p.gate_kind, p.up_kind, p.down_kind)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::ModelConfig;
+
+    /// Every `ModelConfig` field, destructured with no `..`, so a NEW
+    /// field does not compile here until somebody has decided whether
+    /// the fused Metal launches can serve a model that sets it (#403
+    /// step 14, the plan's Metal guard). The decision lives in
+    /// `Decoder::metal_can_serve_layers` (a whole-model refusal) or
+    /// `Decoder::layer_needs_metal_stack` (per layer, through
+    /// `crate::layer_spec::LayerSpec`); a field that needs neither is
+    /// listed here with no further change, which is itself the decision.
+    #[test]
+    fn every_config_field_has_a_metal_decision() {
+        let ModelConfig {
+            // Refused whole-model by `metal_can_serve_layers`
+            // (`block_norms.device_refusal()`): no fused launch spells a
+            // norm over the heads before `wo` or the post-norm forms
+            // `muse-spark.cpp:129-133,145,191-192` use (`crate::post_norm`).
+            block_norms: _,
+            swa_chunked: _,
+            name: _,
+            kv_types: _,
+            n_layers: _,
+            n_mtp_blocks: _,
+            hidden_dim: _,
+            n_heads: _,
+            n_kv_heads: _,
+            head_dim: _,
+            v_head_dim: _,
+            vocab_size: _,
+            rope_theta: _,
+            rms_norm_eps: _,
+            post_norm_eps: _,
+            norm_function: _,
+            moe: _,
+            attention: _,
+            sliding_window: _,
+            n_dense_leading_layers: _,
+            moe_interleave_step: _,
+            moe_latent: _,
+            rope_freqs: _,
+            rope_freqs_long: _,
+            rope_freqs_short: _,
+            rope_orig_ctx: _,
+            rope_dim: _,
+            rope_dim_swa: _,
+            rope_attn_factor: _,
+            rope_layout: _,
+            qk_norm_style: _,
+            swa_layers: _,
+            rope_layers: _,
+            layer_shapes: _,
+            attn_logit_softcap: _,
+            final_logit_softcap: _,
+            embedding_scale: _,
+            residual_scale: _,
+            normed_residual_scale: _,
+            residual_form: _,
+            logit_multiplier: _,
+            attention_scale: _,
+            clamp_kqv: _,
+            attn_temperature: _,
+            router_input: _,
+            block_sub_norms: _,
+            parallel_residual: _,
+            learned_positions: _,
+            attn_value_scale: _,
+            alibi_max_bias: _,
+            layer_loops: _,
+            skip_stream: _,
+            parallel_ssm: _,
+            weightless_qk_norm: _,
+            rope_theta_swa: _,
+            ffn_activation: _,
+            best_effort_fields: _,
+        } = crate::config::test_dense_fixture();
     }
 }

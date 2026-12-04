@@ -35,7 +35,11 @@ impl Decoder {
         start_pos: usize,
         batch_size: usize,
     ) -> Option<Option<usize>> {
-        match self.config.batch_window(layer_idx, start_pos, batch_size) {
+        match self
+            .config
+            .layer_spec(layer_idx)
+            .batch_window(start_pos, batch_size)
+        {
             crate::config::BatchWindow::Uniform(window) => Some(window),
             crate::config::BatchWindow::PerQuery => None,
         }

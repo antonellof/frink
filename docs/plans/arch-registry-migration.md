@@ -97,16 +97,14 @@ eligibility test so a new field forces a Metal decision.
 | 11 | #797 | `crate::arch`: the catalog, `ArchProfile` and its types, the resolvers and the triage, split across `arch.rs`, `arch/catalog.rs`, `arch/catalog_neox.rs`, `arch/catalog_dedicated.rs`, `arch/triage.rs` and `arch/tests.rs`; `capability` re-exports them |
 | 12 | #798 | the evidence notes into each `models/<arch>.rs` header; each standing triage verdict one line naming what is missing and where, its full argument and the closed verdicts' history in `tests/unaudited_triage/arguments.rs` |
 | 13 | #800 | `crate::layer_spec`: `LayerSpec` (dense FFN, window, chunked, RoPE) from `ModelConfig::layer_spec(l)`; the host bodies (`decoder::{rope, qk_norm, attn_block, batch, construct}`) read it, and `layer_window_for_query` / `batch_window` answer through it |
+| 14 | #803 | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
 
-**Next: step 14**, Metal eligibility derived from the plan (the Metal
-stacks still read the per-layer accessors), then step 15. Step 14 runs on the development M5 Max (`cargo test -p frink-metal
---features metal -- --ignored`, correctness only) and on CI's real-GPU
-Metal job. The evidence notes the hand-written
-`AUDITED_GENERIC_GQA` carried are a comment block beside the derived
-const in `capability.rs` until step 12 moves each into its
-`models/<arch>.rs` header. `gemma3n`, `gemma-embedding` and `dflash`
-stay in the legacy tables until audited (risk 3). Each step's divergences from
-the pin were filed and fixed (#439, #470, #620, #650).
+**Next: step 15**, folding `ExecutionPlan` into `ModelPlan`. The CUDA
+and Vulkan stacks still read the per-layer accessors; moving them onto
+`LayerSpec` is the same mechanical change step 14 made for Metal. `gemma3n`,
+`gemma-embedding` and `dflash` stay in the legacy tables until audited
+(risk 3). Each step's divergences from the pin were filed and fixed
+(#439, #470, #620, #650).
 
 What the landed steps taught, and every later step follows:
 
@@ -144,7 +142,10 @@ What the landed steps taught, and every later step follows:
 2. Named refusals must still precede the unaudited refusal.
 3. Refused rows with table entries written ahead stay in the legacy
    tables until audited.
-4. Metal eligibility parity tests need hardware (step 14).
+4. Metal eligibility parity tests need hardware (step 14): run on the
+   development M5 Max (`cargo test -p frink-metal --features metal --
+   --ignored`, `cargo test -p frink-models --features metal`) and on
+   CI's real-GPU Metal job.
 5. The SWA window is shared with KV eviction (#61): steps 13 and 14 must
    not change which positions a windowed layer keeps.
 6. The audited count is pinned in several docs; step 10 must keep it.
