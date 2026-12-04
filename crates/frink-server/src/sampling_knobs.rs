@@ -229,6 +229,11 @@ impl SamplingKnobs {
         };
         Ok(SamplingParams {
             temperature: temperature.unwrap_or(0.0),
+            // The wire refuses a non-zero `dynatemp_range`
+            // (`crate::completion`'s `off_at` table), so the server
+            // never turns it on.
+            dynatemp_range: 0.0,
+            dynatemp_exponent: 1.0,
             top_p: top_p.unwrap_or(1.0),
             min_p: min_p.unwrap_or(0.0),
             top_k: top_k.unwrap_or(0),
