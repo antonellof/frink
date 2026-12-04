@@ -68,7 +68,7 @@ use frink_models::ModelConfig;
 // `build_moe_ffn`, and `conversion/deepseek.py`'s `DeepseekModel` never
 // writes `{arch}.expert_weights_norm` (only `DeepseekV2Model` does, at
 // :354), so no real `deepseek` GGUF carries the key. frink has to get
-// the answer from `NO_TOPK_RENORMALIZE_ARCHITECTURES`, and the fixture
+// the answer from `MoeFacts::no_topk_renormalize`, and the fixture
 // has no such key for exactly that reason.
 
 const DEEPSEEK_GOLDEN: [f32; 48] = [
