@@ -150,40 +150,32 @@ fn nvfp4_is_recognized_and_refused_rather_than_absent() {
     );
 }
 
-/// **`ExecutionPlan` is still read by nothing**, which is what its row
-/// claims.
-///
-/// Pinned in the other direction from the two above: this one fails
-/// when somebody WIRES it, which is the moment the row becomes wrong
-/// and the moment nobody thinks to reread a capability table.
+/// **There is no load-time execution plan, and the row does not claim
+/// one.** `ExecutionPlan` (with `FusedOpCaps`, `MemoryPlan`,
+/// `PlanGeometry` and `Decoder::plan_cache`) was built at every load and
+/// read by nothing; every field it held was already on `ModelConfig` or
+/// the catalog's `ArchProfile`, so #403 step 15 deleted it rather than
+/// fold it into a new type nothing would read either. This fails if the
+/// type comes back, or the row goes back to describing it.
 #[test]
-fn the_execution_plan_row_is_still_true() {
-    let readers: Vec<String> = sources()
+fn the_execution_plan_stays_deleted() {
+    let back: Vec<String> = sources()
         .into_iter()
-        .filter(|(p, _)| {
-            let s = p.to_string_lossy();
-            // The #403 snapshot guard records the plan so the migration
-            // that folds it into `ModelPlan` can show it unchanged; a
-            // snapshot is not a consumer.
-            !s.ends_with("documented_capabilities.rs")
-                && !s.contains("execution_plan.rs")
-                && !s.ends_with("model_config_snapshot.rs")
+        .filter(|(p, _)| !p.to_string_lossy().ends_with("documented_capabilities.rs"))
+        .filter(|(_, t)| {
+            let code = without_comments(t);
+            code.contains("ExecutionPlan") || code.contains("execution_plan")
         })
-        .filter(|(_, t)| without_comments(t).contains("execution_plan."))
         .map(|(p, _)| p.to_string_lossy().into_owned())
         .collect();
-
+    assert!(
+        back.is_empty(),
+        "{back:?} define or read an execution plan again; give it a reader and a \
+         'Graph-compatible execution' row that says so, or delete it"
+    );
     let row = capability_row("Graph-compatible execution");
-    if readers.is_empty() {
-        assert!(
-            row.contains("read by nothing"),
-            "nothing reads the plan and the row no longer says so: {row}"
-        );
-    } else {
-        panic!(
-            "{readers:?} now read the execution plan; \
-             update the 'Graph-compatible execution' row, which still says \
-             it is read by nothing"
-        );
-    }
+    assert!(
+        !row.contains("ExecutionPlan"),
+        "the row still describes the deleted plan: {row}"
+    );
 }

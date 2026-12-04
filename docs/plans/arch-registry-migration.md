@@ -29,8 +29,12 @@ tensors, refusals, engine choice). A few decisions are code, not rows
   reusing today's row types; `ArchFacts::DEFAULT` means "absent from
   every table"; `HparamRules` holds function pointers for the
   code-shaped decisions.
-- `ModelPlan { config: ModelConfig, layers, decoder: DecoderFacts }`.
-  `ModelConfig` is unchanged. `DecoderFacts` absorbs `ExecutionPlan`.
+- `ModelPlan { config: ModelConfig, layers, decoder: DecoderFacts }`,
+  with `DecoderFacts` absorbing `ExecutionPlan`. Not built: step 15
+  found `ExecutionPlan` had no reader and every field it held already on
+  `ModelConfig` or the catalog's `ArchProfile`, so it was deleted rather
+  than folded into a type nothing would read. `ModelConfig` is unchanged
+  and the per-layer half is `LayerSpec` (step 13).
 - `LayerPlan` is a pure function, `ModelConfig::layer_plan(l)`, built
   from today's per-layer accessors. Not a cache: 86 tests mutate
   `d.config.*` after load. Landed in step 13 as `crate::layer_spec::
@@ -65,7 +69,7 @@ eligibility test so a new field forces a Metal decision.
 | 12 | Triage prose shrinks to one line per row; arguments move into `tests/unaudited_triage.rs`, evidence prose into each `models/<arch>.rs` header | `unaudited_triage.rs` |
 | 13 | `layer_plan` on the host paths | decoder tests |
 | 14 | Metal eligibility derived from the plan | ignored Metal tests on hardware |
-| 15 | Fold `ExecutionPlan` into `ModelPlan` | `documented_capabilities.rs:160` |
+| 15 | Delete `ExecutionPlan` (no reader; its fields are on `ModelConfig` / `ArchProfile`) | `documented_capabilities.rs` (`the_execution_plan_stays_deleted`), the `model_config` snapshots |
 
 ## Progress
 
@@ -98,10 +102,12 @@ eligibility test so a new field forces a Metal decision.
 | 12 | #798 | the evidence notes into each `models/<arch>.rs` header; each standing triage verdict one line naming what is missing and where, its full argument and the closed verdicts' history in `tests/unaudited_triage/arguments.rs` |
 | 13 | #800 | `crate::layer_spec`: `LayerSpec` (dense FFN, window, chunked, RoPE) from `ModelConfig::layer_spec(l)`; the host bodies (`decoder::{rope, qk_norm, attn_block, batch, construct}`) read it, and `layer_window_for_query` / `batch_window` answer through it |
 | 14 | #803 | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
+| 15 | #806 | `ExecutionPlan`, `FusedOpCaps`, `MemoryPlan`, `PlanGeometry`, `Decoder::execution_plan` / `plan_cache` and `probe_metal_caps` deleted: built at every load and read by nothing, every field already on `ModelConfig` or `ArchProfile`; the 209 `model_config` snapshots lose their `dec.execution_plan` line |
 
-**Next: step 15**, folding `ExecutionPlan` into `ModelPlan`. The CUDA
-and Vulkan stacks still read the per-layer accessors; moving them onto
-`LayerSpec` is the same mechanical change step 14 made for Metal. `gemma3n`,
+**Done: steps 0 to 15.** What is left of #403 is outside the numbered
+steps: the CUDA and Vulkan stacks still read the per-layer accessors
+(moving them onto `LayerSpec` is the change step 14 made for Metal), and
+`ModelDef.profile` needs the catalog to become `const`. `gemma3n`,
 `gemma-embedding` and `dflash` stay in the legacy tables until audited
 (risk 3). Each step's divergences from the pin were filed and fixed
 (#439, #470, #620, #650).

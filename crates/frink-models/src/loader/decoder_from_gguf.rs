@@ -84,8 +84,8 @@ impl Decoder {
         )
         .to_string();
         // The tensor-table rows, from the CANONICAL name above
-        // (`crate::models::facts`); `family` / `memory` below still come
-        // from the raw one.
+        // (`crate::models::facts`); the RoPE-factor rows below still
+        // come from the raw one.
         let facts = crate::models::ArchFacts::of(&arch);
         let is_gpt_oss = facts.tensors.gpt_oss_layers;
         // A `--ctk` whose store cannot hold this model's heads, refused
@@ -887,19 +887,6 @@ impl Decoder {
         let raw_facts = crate::models::ArchFacts::of(
             file.metadata_str("general.architecture").unwrap_or("llama"),
         );
-        let family = raw_facts
-            .family()
-            .unwrap_or(crate::capability::DecoderFamily::StandardGqa);
-        let memory_kind = raw_facts
-            .profile
-            .map(|p| p.memory)
-            .unwrap_or(crate::capability::MemoryKind::KvGqa);
-        let execution_plan = crate::execution_plan::ExecutionPlan::from_config(
-            &config,
-            family,
-            memory_kind,
-            crate::execution_plan::ExecutionPlan::probe_metal_caps(),
-        );
 
         let alibi_slopes = crate::decoder::config_alibi_slopes(&config);
         let decoder = Decoder {
@@ -930,9 +917,7 @@ impl Decoder {
             metal_attn_kv: std::sync::Mutex::new(None),
             #[cfg(feature = "metal")]
             metal_hybrid: std::sync::Mutex::new(None),
-            execution_plan,
             kv_window: crate::decoder::KvWindowPolicy::from_env(),
-            plan_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             lora_adapters: Vec::new(),
         };
         // Resolve every kernel the model will need while we still have a

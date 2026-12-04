@@ -213,10 +213,6 @@ pub struct Decoder {
     /// conv windows. Lazily allocated; the host caches stay authoritative.
     #[cfg(feature = "metal")]
     pub(crate) metal_hybrid: std::sync::Mutex<Option<metal_hybrid::HybridDeviceState>>,
-    /// Load-time execution plan (family, fused-op caps, SWA/RoPE
-    /// policy). Built once; hot path must not re-resolve architecture
-    /// strings. See [`crate::execution_plan`].
-    pub execution_plan: crate::execution_plan::ExecutionPlan,
     /// May a windowed layer's host [`KvCache`] drop rows that have
     /// fallen behind its window? On unless `FRINK_KV_WINDOW=0`; see
     /// [`kv_window`] for what else turns it off. A field
@@ -228,14 +224,6 @@ pub struct Decoder {
     /// (`WeightMatrix::Adapted`); this list is what a server lists and
     /// rescales. See [`crate::lora_attach`].
     pub lora_adapters: Vec<crate::lora_attach::LoraAttached>,
-    /// Cache key hit → fused caps last used for that geometry (enables
-    /// decode/prefill plan reuse without rebuilding residency).
-    pub plan_cache: std::sync::Mutex<
-        std::collections::HashMap<
-            crate::execution_plan::PlanGeometry,
-            crate::execution_plan::FusedOpCaps,
-        >,
-    >,
 }
 
 /// Every source file of this module -- `decoder.rs` and everything
