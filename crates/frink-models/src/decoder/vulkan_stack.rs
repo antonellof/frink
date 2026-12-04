@@ -202,12 +202,16 @@ struct PreNorm<'a> {
 }
 
 impl<'a> PreNorm<'a> {
-    /// `None` for [`NormOp::None`]: the block reads the residual stream.
-    /// Exhaustive, so a new norm has to say how the device runs it.
-    fn of(n: &'a crate::norm::NormOp) -> Option<Self> {
+    /// `Some(None)` for [`NormOp::None`]: the block reads the residual
+    /// stream. `None` for a norm no device op spells, which keeps the
+    /// layer on the host: the grouped RMSNorm (`k2-horizon`), whose
+    /// slices each take their own RMS. Exhaustive, so a new norm has to
+    /// say how the device runs it.
+    fn of(n: &'a crate::norm::NormOp) -> Option<Option<Self>> {
         use crate::norm::NormOp;
         let (kind, weight, bias) = match n {
-            NormOp::None => return None,
+            NormOp::None => return Some(None),
+            NormOp::RmsGrouped { .. } => return None,
             NormOp::Rms(w) => (NormKind::Rms, Some(&w[..]), None),
             NormOp::RmsNoParams => (NormKind::Rms, None, None),
             NormOp::RmsBias { weight, bias } => (NormKind::Rms, Some(&weight[..]), Some(&bias[..])),
@@ -217,7 +221,7 @@ impl<'a> PreNorm<'a> {
                 (NormKind::Layer, Some(&weight[..]), Some(&bias[..]))
             }
         };
-        Some(Self { kind, weight, bias })
+        Some(Some(Self { kind, weight, bias }))
     }
 
     /// The dispatches it records: the norm, and the bias add.
@@ -366,8 +370,8 @@ impl Decoder {
         };
         let ex = experts.first()?;
         Some(StackLayer {
-            attn_norm: PreNorm::of(&layer.attn.norm_weight),
-            ffn_norm: PreNorm::of(&layer.moe.norm_weight),
+            attn_norm: PreNorm::of(&layer.attn.norm_weight)?,
+            ffn_norm: PreNorm::of(&layer.moe.norm_weight)?,
             post_attn_norm: layer.attn.post_attn_norm.as_deref(),
             post_ffn_norm: layer.attn.post_ffn_norm.as_deref(),
             gate: job(&ex.gate)?,
