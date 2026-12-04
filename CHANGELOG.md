@@ -17,6 +17,39 @@ are the ones worth reading twice.
 
 ### Added
 
+- **`k2-horizon` runs** (#538). `src/models/k2-horizon.cpp` is GQA with
+  distinct per-head QK norms over a plain KV cache, leading dense layers
+  and routed ones after them, and three pieces no graph here had, each a
+  parameter of a shared seam. Every norm, the final one too, divides the
+  row into `attention.group_norm_groups` slices, each normed by its own
+  RMS before one full-width weight (`NormFunction::RmsGrouped`,
+  `crate::norm`); one group is the plain RMSNorm, and a count that does
+  not divide `n_embd` is refused. The optional attention gate is a
+  base-2 softplus, `log2(1 + 2^x)` (`GateAct::Softplus2`,
+  `crate::attn_gate`). On the routed layers of a file that declares
+  `attention.value_expert_count`, V is a routed sum of value experts,
+  `silu(attn_v_exps[e] · x)`, weighted by `attn_v_gate` with the FFN
+  experts' gating, renormalisation and scale (`crate::value_experts`);
+  every host body (the row body, the batched prefill and the
+  multi-sequence body) takes V through one function, and such a layer
+  carries no `attn_v`. `ModelConfig::value_experts` is new. No fused
+  kernel has any of the three, so the Metal, CUDA and Vulkan stacks
+  refuse a layer that routes V or groups its norms and `-ngl` keeps it
+  on the host bodies; a LoRA adapter naming `attn_v` on such a layer is
+  refused, as llama.cpp finds no base tensor for it. The rest is rows:
+  sigmoid gating from an absent or NONE `expert_gating_func`,
+  `expert_weights_norm` (default false) and `expert_weights_scale` read,
+  `exp_probs_b` and the gate optional. A file whose value expert counts
+  fail llama.cpp's asserts, without a routed layer's value experts or
+  expert width, with gating other than softmax or sigmoid, with a
+  per-layer expert width that differs between routed layers, or with
+  key and value widths that differ, is refused by name. Evidence: two
+  fixtures against libllama at the pin (first-token KL 1.8e-13 and
+  4.3e-12, max abs 1.2e-6 and 5.7e-6) and a 32-step greedy decode
+  (worst 4.5e-6 on every body); `frink parity` MATCH on both, decode
+  32/32; decode equals prefill within 2.9e-6. Each of 15 seams dropped
+  moves the logits by 0.71 to 3.5, and two refusal fixtures fail in
+  both engines.
 - **`muse-spark` runs** (#538). `src/models/muse-spark.cpp` is
   `muse-glimmer`'s attention over an iSWA cache with every layer routed
   through a latent MoE, and three pieces no graph here had, each a

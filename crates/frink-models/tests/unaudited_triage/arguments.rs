@@ -44,16 +44,6 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
          residual carries scalar learned scales (`:62-63,224,240`)",
     ),
     (
-        "k2-horizon",
-        "a GROUPED RMS norm on every layer and value experts (K2 Horizon dense and \
-         MoVA). `src/models/k2-horizon.cpp:7-10,241` norm the layer input in \
-         `attention.layernorm_groups` groups, which `crate::norm` has no variant for; \
-         `:283-291` gate the attention output by a BASE-2 softplus (`softplus(x ln 2) / \
-         ln 2`), a third `GateAct`; and `:26-34,137-190` route each token's V \
-         projection to `value_expert_used_count` of `value_expert_count` experts \
-         (MoVA), an attention block frink does not have.",
-    ),
-    (
         "qwen4exp",
         "the largest graph upstream has (`src/models/qwen4exp.cpp`, 1297 lines). A \
          gated delta-net (`:1`, `build_layer_attn_linear`, the fourth caller of the \
@@ -335,6 +325,11 @@ fn each_short_verdict_cites_the_source_its_argument_reads() {
 // closed on 2026-12-04 (`crate::models::muse_spark`,
 // `crate::residual_form`, `crate::post_norm`, `crate::moe_latent`,
 // tests/muse_spark_graphs.rs).
+//
+// `k2-horizon` was NEW CODE here on a grouped RMS norm, a base-2
+// softplus attention gate and value experts (MoVA), and closed on
+// 2026-12-04 (`crate::models::k2_horizon`, `crate::norm`,
+// `crate::attn_gate`, `crate::value_experts`, tests/k2_horizon_graphs.rs).
 // --- Landed upstream AFTER the 2026-08-04 pin (see the NORM group).
 // `maple` was HERE for one PR, ONE MATCH ARM on the per-layer RoPE
 // gate, and is audited now: `src/models/maple.cpp:88` rotates only

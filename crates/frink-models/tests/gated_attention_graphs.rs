@@ -555,7 +555,7 @@ fn the_gate_and_its_activation_are_visible_in_the_logits() {
             let g = layer.attn.output_gate.as_mut().unwrap();
             g.act = match g.act {
                 GateAct::Sigmoid => GateAct::Softplus,
-                GateAct::Softplus => GateAct::Sigmoid,
+                GateAct::Softplus | GateAct::Softplus2 => GateAct::Sigmoid,
             };
         }
         let mut kv = graph_caches(&d);

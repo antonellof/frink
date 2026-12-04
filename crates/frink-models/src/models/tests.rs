@@ -868,7 +868,7 @@ fn the_step_9j_rows_are_pinned() {
         );
         assert_eq!(
             f.tensors.per_head_distinct_qk_norm,
-            name == "plamo2",
+            matches!(name, "plamo2" | "k2-horizon"),
             "{name}: per_head_distinct_qk_norm"
         );
         let sites = f.tensors.norm_sites;

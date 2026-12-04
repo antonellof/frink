@@ -949,6 +949,7 @@ mod tests {
             moe_interleave_step: None,
             moe_latent: None,
             block_norms: crate::post_norm::BlockNorms::SANDWICH,
+            value_experts: None,
             norm_function: crate::norm::NormFunction::Rms,
             attention: crate::config::AttentionKind::KimiHybrid(
                 crate::config::KimiHybridAttention {

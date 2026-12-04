@@ -89,7 +89,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `talkie` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `glm4moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `minimax-01` | TextGeneration | Hybrid | Hybrid | generic-gqa |
-| `k2-horizon` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `qwen4exp` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `minicpm5_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
@@ -104,6 +103,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `kolibri1` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `beam` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `maion-coder` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
+| `k2-horizon` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `flint` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `qwen3` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
 | `qwen3moe` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |

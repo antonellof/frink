@@ -57,6 +57,7 @@ pub mod internlm2;
 pub mod jais;
 pub mod jais2;
 pub mod jamba;
+pub mod k2_horizon;
 pub mod kolibri1;
 pub mod laguna;
 pub mod lfm2;
@@ -158,6 +159,7 @@ pub const REGISTRY: &[ModelDef] = &[
     beam::DEF,
     maion_coder::DEF,
     muse_spark::DEF,
+    k2_horizon::DEF,
     olmoe::DEF,
     dots1::DEF,
     phimoe::DEF,

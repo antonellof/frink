@@ -163,6 +163,9 @@ fn norm(n: &NormOp) -> String {
             vec_digest(weight),
             vec_digest(bias)
         ),
+        NormOp::RmsGrouped { weight, groups } => {
+            format!("RmsGrouped(weight {}, groups {groups})", vec_digest(weight))
+        }
         NormOp::None => "None".into(),
     }
 }
@@ -216,6 +219,7 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         shortconv,
         ssm,
         q_gate_interleaved,
+        value_experts,
     } = a;
     let _ = writeln!(out, "{p}.q_proj: {}", wm(q_proj));
     let _ = writeln!(out, "{p}.k_proj: {}", wm(k_proj));
@@ -255,6 +259,17 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
     };
     let _ = writeln!(out, "{p}.ssm: {ssm}");
     let _ = writeln!(out, "{p}.q_gate_interleaved: {q_gate_interleaved:?}");
+    let ve = match value_experts {
+        Some(v) => format!(
+            "Some(used={} router {} bias {} experts [{}])",
+            v.used,
+            wm(&v.router),
+            opt_vec(&v.router_bias),
+            v.experts.iter().map(wm).collect::<Vec<_>>().join(", ")
+        ),
+        None => "None".into(),
+    };
+    let _ = writeln!(out, "{p}.value_experts: {ve}");
 }
 
 fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
