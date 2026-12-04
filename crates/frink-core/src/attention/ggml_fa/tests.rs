@@ -115,6 +115,7 @@ fn every_form_is_the_dot_product() {
             F16Form::Chunked4,
             F16Form::Avx { fused: true },
             F16Form::Avx { fused: false },
+            F16Form::Sse3,
             F16Form::Scalar,
         ] {
             let got = F16Ops::emulated(form).dot(&k, &q) as f64;
