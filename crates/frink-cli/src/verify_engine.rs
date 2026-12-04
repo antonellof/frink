@@ -224,7 +224,7 @@ fn forced_logits(
     // llama.cpp's RoPE overrides, read from the variables the dumper
     // reads too (`tools/llama_logits.c`), so both sides of the
     // comparison run the same context. The generic decoder applies
-    // them; every engine dispatched to below it takes none.
+    // them; the dedicated engines dispatched to below take none.
     let rope =
         frink_models::rope_overrides::RopeOverrides::from_env().map_err(anyhow::Error::msg)?;
     let dedicated = GEMMA4_ARCHES.contains(&arch)

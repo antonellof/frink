@@ -601,7 +601,21 @@ overrides on both sides the same way (`--rope-scale N` is
 `FRINK_ROPE_FREQ_SCALE=1/N`); `frink parity`'s logits comparison is the
 only frink command that reads them, and the others that load a model
 through the same path refuse them.
-PARITY_EVIDENCE
+With `FRINK_METAL=0` on a 119-token prose prompt and an 8-step decode
+(#404): TinyLlama-1.1B BF16 under `FRINK_ROPE_FREQ_BASE=50000` and under
+`FRINK_ROPE_FREQ_SCALE=0.25` is KL 0 at the first token and every step,
+as is Llama-3.2-1B BF16 (its `rope_freqs.weight` composed with the
+override) under `FRINK_ROPE_FREQ_SCALE=0.5 FRINK_ROPE_FREQ_BASE=200000`.
+Three YaRN settings on TinyLlama (`FRINK_ROPE_SCALING=yarn` with
+`FRINK_ROPE_FREQ_SCALE=0.125 FRINK_YARN_ORIG_CTX=256`; with every YaRN
+float set; with `FRINK_YARN_EXT_FACTOR=0 FRINK_YARN_ATTN_FACTOR=0.8`)
+are KL 1.3e-5 to 1.8e-5 at the first token and 1.2e-4 at worst over the
+decode: frink folds the ramp into per-band divisors where ggml computes
+it in the kernel. Each override moves libllama's own first-token
+distribution by KL 3.6e-2 to 3.3 from the unoverridden run, so none of
+those numbers is a comparison of two unchanged models;
+`FRINK_ROPE_SCALING=none FRINK_ROPE_FREQ_SCALE=0.5` moves it by 0, as
+`none` forces the scale to 1.
 Qwen3-1.7B Q8_0 with `FRINK_METAL=0 FRINK_CTK=q8_0 FRINK_CTV=q8_0` is
 KL 0 against libllama at the pin: first token and a 16-step decode on a
 5-token prompt, first token and an 8-step decode on a 300-token one

@@ -27,7 +27,10 @@ are the ones worth reading twice.
   LongRoPE factor tensors, a draft model, the dedicated engines, a scale
   above 1, and values with no meaning. `frink parity` and the reference
   dumper read the same overrides from `FRINK_ROPE_*` / `FRINK_YARN_*`.
-  PARITY_SUMMARY The unaccepted llama-cli
+  Base and linear overrides are KL 0 against libllama at the pin on
+  TinyLlama-1.1B and Llama-3.2-1B (BF16, CPU), YaRN ones 1.8e-5 at
+  worst at the first token, while each moves libllama's own output by
+  KL 3.6e-2 to 3.3 (`docs/CLI.md`, the logit half). The unaccepted llama-cli
   flags drop from 137 to 128.
 
 - **`-m <dir>` reads SentencePiece tokenizers** (#539). A
