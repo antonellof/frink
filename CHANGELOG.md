@@ -30,6 +30,24 @@ are the ones worth reading twice.
   3.6e-13 and 3.5e-13, max abs 2.0e-6) and a 32-step greedy decode;
   `frink parity` MATCH on both; each of the nine seams moves the
   logits by more than 0.14 when dropped.
+- **`-m` takes a Hugging Face checkpoint directory** (#539, step 1 of
+  the generic safetensors loader). `config.json`, safetensors weights
+  (single file or sharded behind an index) and `tokenizer.json` are
+  read as the GGUF the pin's `convert_hf_to_gguf.py` writes from them
+  with its defaults: the same metadata, tensor names, dtypes and bytes,
+  matrices served straight from the safetensors mmap. Every loader and
+  engine runs unchanged, on the CLI and the server (`FRINK_MODEL_PATH`;
+  a directory of any other architecture still goes to the Kimi K3
+  engine there). Rows: `Qwen2ForCausalLM` and `Qwen3ForCausalLM`, BF16
+  or F16. On Qwen2.5-0.5B-Instruct and Qwen3-0.6B every metadata key
+  and every tensor is identical to the converter's output
+  (`crates/frink-gguf/tests/hf_matches_converter.rs`), and `frink
+  parity` on that output is KL 0 against libllama, first token and a
+  16-step decode. Anything else (other architectures, quantized
+  checkpoints, F32 or mixed matrices, RoPE scaling, SentencePiece or
+  unrecognised tokenizers, rerankers, embedding models) is refused by
+  name. A hostile `vocab_size` is bounded by the embedding's rows,
+  which the safetensors header bounds by the file's bytes.
 - **`frink run` takes llama.cpp's `--dynatemp-range`, `--dynatemp-exp`,
   `-l` / `--logit-bias`, `--mirostat`, `--mirostat-lr` and
   `--mirostat-ent`** (#404). Dynamic temperature is llama.cpp's

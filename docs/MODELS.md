@@ -67,6 +67,45 @@ counted separately. `frink archs` is the authoritative list.
 | Vision | Frink finds an mmproj file and warns. An `image_url` in a request is an error |
 | MTP draft heads | `--mtp` errors until a multi-token-prediction drafter exists. Speculation uses prompt lookup or a draft GGUF (`-md`: an autoregressive model or a DFlash draft) |
 
+## Hugging Face directories
+
+`-m` (and `FRINK_MODEL_PATH`) also take a Hugging Face checkpoint
+directory: `config.json`, `model.safetensors` or shards behind
+`model.safetensors.index.json`, `tokenizer.json`, and optionally
+`tokenizer_config.json`, `generation_config.json` and
+`chat_template.jinja`. `frink-gguf` reads it as the GGUF the pin's
+`convert_hf_to_gguf.py` writes from it with its defaults
+(`--outtype auto`), so every loader and engine runs unchanged
+(`crates/frink-gguf/src/hf/`). Matrices are served straight from the
+safetensors mmap; 1-D tensors and norms are widened to F32 once, as the
+converter widens them.
+
+| `architectures[0]` | Runs as | Evidence |
+|---|---|---|
+| `Qwen2ForCausalLM` | `qwen2` | Qwen2.5-0.5B-Instruct (BF16): 29 metadata keys and 290 tensors identical to the pin's conversion; `frink parity` on that conversion MATCH at KL 0, first token and a 16-step decode |
+| `Qwen3ForCausalLM` | `qwen3` | Qwen3-0.6B (BF16): 30 metadata keys and 311 tensors identical; `frink parity` MATCH at KL 0, first token and a 16-step decode |
+
+An F16 checkpoint is read the same way (`general.file_type` 1, the
+matrices verbatim), checked on a synthetic fixture only.
+
+"Identical" is `crates/frink-gguf/tests/hf_matches_converter.rs`: every
+metadata key the converter writes except the descriptive `general.*`
+ones (name, size label, licence), and every tensor's name, dtype, shape
+and bytes. A new row needs that test green on a real checkpoint.
+
+Refused by name, as the converter would write something this reader
+does not: any other architecture; a quantized checkpoint
+(`quantization_config`: FP8, GPTQ, AWQ); F32 or mixed-dtype matrices
+(the converter rounds them); RoPE scaling; expert counts; a
+`tokenizer.model` (SentencePiece); a pre-tokenizer, normalizer or
+post-processor other than Qwen2's byte-level BPE; a Qwen3 reranker; a
+sentence-transformers `modules.json`; a list of named chat templates.
+Each config key the converter fills from a `transformers` default when
+it is absent (`head_dim` on Qwen3, the RMSNorm epsilon, the RoPE base)
+is required. Quantized checkpoints and quantizing a BF16 checkpoint
+while loading it are the rest of
+[#539](https://github.com/antonellof/frink/issues/539).
+
 ## Why a model stops
 
 A model whose graph Frink only partly implements would load, run fast,

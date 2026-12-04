@@ -38,6 +38,7 @@ flag of its tool.
 
 | Tool | Flag | frink | Why |
 |---|---|---|---|
+| cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
 | cli, server | `-dev` | One of `auto`, `none`, `cpu`, `metal`, `cuda`, `rocm`, `vulkan`; llama.cpp takes a device list (`CUDA0,ROCm0,Vulkan1`) | frink places a model on one backend. `rocm` runs on `ROCm0`, the first device `HIP_VISIBLE_DEVICES` leaves visible, as llama.cpp's HIP build does; an RDNA2-4 or CDNA2-4 device is served and any other `gfx` is refused by name. `vulkan` runs on `Vulkan0`; pick another with `GGML_VK_VISIBLE_DEVICES`, read as llama.cpp reads it (unset is every discrete and integrated GPU, so a CPU driver such as lavapipe must be named). Unlike llama.cpp, a token that is not an index is an error, a device without 16-bit storage buffers is not dropped, and one GPU exposed by two drivers (RADV and AMDVLK) is not merged |
@@ -89,6 +90,9 @@ flag of its tool.
   -n 256 --temp 0.8 --top-k 40 --top-p 0.95 --repeat-penalty 1.1 -s 42
 ./target/release/frink -m model.gguf -p "Hi" -n 64 -t 8 -c 4096
 ./target/release/frink -m model.gguf -p "Hi" -n 64 -c auto   # largest context that fits
+
+# A Hugging Face checkpoint directory, no conversion step (see MODELS.md)
+./target/release/frink -m /path/to/Qwen3-0.6B -p "Hi" -n 32 --temp 0
 
 # List devices, then select Metal (requires a --features metal build)
 ./target/release/frink --list-devices
@@ -992,7 +996,8 @@ same tokens as CPU. CUDA and CPU serve the adapter on every path.
 
 `llama-server` command lines run unchanged where the flag is accepted
 (differences in the table at the top). Accepted with llama.cpp's
-meaning: `-m` / `--model` (a GGUF or a Kimi directory), `-hf` / `-hfr`
+meaning: `-m` / `--model` (a GGUF, a Hugging Face directory of a
+converted architecture, or a Kimi directory), `-hf` / `-hfr`
 / `--hf-repo`, `-hff` / `--hf-file`, `-c` / `--ctx-size` (sets
 `FRINK_CB_MAX_CONTEXT`), `--api-key`, `--api-key-file`, `-a` /
 `--alias`, `-ctk` / `--ctk` / `--cache-type-k`, `--host`, `--port`,
