@@ -55,6 +55,7 @@ config: ModelConfig {
     ),
     residual_scale: None,
     normed_residual_scale: None,
+    residual_form: Sum,
     logit_multiplier: Some(
         0.5773503,
     ),

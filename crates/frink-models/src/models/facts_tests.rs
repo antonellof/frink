@@ -316,6 +316,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 .then(|| crate::clamp_kqv::resolve_clamp(name, None).is_err()),
                 // No legacy table: only a definition states it.
                 attn_temperature_literal: def.and_then(|f| f.scaling.attn_temperature_literal),
+                // No legacy table: only a definition states it.
+                attn_temperature_keyed: def.and_then(|f| f.scaling.attn_temperature_keyed),
                 reads_attn_value_scale: crate::attn_value_scale::resolve_attn_value_scale(
                     name,
                     Some(0.5),
@@ -353,6 +355,10 @@ fn the_facts_agree_with_every_public_lookup() {
                 reads_nextn: crate::mtp_blocks::reads_nextn(name),
                 split_kv_head_dims: crate::kv_head_dims::admits_split_kv_head_dims(name),
                 shortconv: crate::shortconv::is_shortconv_architecture(name),
+                // No legacy table: only a definition states it.
+                residual_form: def.map_or(crate::residual_form::ResidualForm::Sum, |f| {
+                    f.topology.residual_form
+                }),
             },
             tensors: TensorFacts {
                 gpt_oss_layers: name == "gpt-oss",

@@ -217,6 +217,7 @@ fn a_per_position_temperature_keeps_the_model_off_every_fused_metal_path() {
         floor_scale: std::num::NonZeroU32::new(2).unwrap(),
         offset: 0.0,
         unrotated_layers_only: false,
+        form: crate::attn_temperature::TemperatureForm::FlooredLog,
     });
     let d = Decoder::new_random_small(tempered.clone(), 1, 32);
     assert!(
@@ -326,6 +327,21 @@ fn a_chunked_window_and_the_weightless_qk_norm_each_keep_the_model_on_the_host()
     let mut normed = plain;
     normed.weightless_qk_norm = true;
     assert!(!Decoder::metal_can_serve_model(&normed, false));
+}
+
+/// `beam`'s depth-scaled residual (`crate::residual_form`) keeps the
+/// model off every fused launch, the hybrid and prefill runs (which
+/// carry a branch-only `residual_scale`) included.
+#[test]
+fn the_depth_scaled_residual_keeps_the_model_on_the_host() {
+    let mut plain = phi_like_config();
+    plain.rope_dim = None;
+    plain.rope_attn_factor = 1.0;
+    assert!(Decoder::metal_can_serve_scaled_layers(&plain, false));
+    let mut beam = plain;
+    beam.residual_form = crate::residual_form::ResidualForm::DepthScaled;
+    assert!(!Decoder::metal_can_serve_scaled_layers(&beam, false));
+    assert!(!Decoder::metal_can_serve_model(&beam, false));
 }
 
 #[test]
@@ -563,6 +579,7 @@ fn an_output_gate_or_attention_sinks_keep_the_layer_off_the_launches_without_the
         )),
         act: crate::attn_gate::GateAct::Sigmoid,
         width: crate::attn_gate::GateWidth::PerHead,
+        bias: None,
     });
     assert!(
         !d.layer_supports_metal_attn(&d.layers[0]),

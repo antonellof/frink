@@ -777,8 +777,8 @@ pub fn resolve(
     })
 }
 
-/// `hidden += scale.unwrap_or(1.0) * branch`, the ONE residual add in
-/// the generic decoder.
+/// `hidden = branch * branch_scale + hidden * stream_scale`, the ONE
+/// residual add in the generic decoder.
 ///
 /// Every `hidden[i] += branch[i]` in `decoder.rs` goes through here, and
 /// that is the whole point of the function existing. `residual_scale`
@@ -789,18 +789,32 @@ pub fn resolve(
 /// precisely the shape that has cost this repo eight model features, so
 /// the scalar is a parameter of a shared function rather than a rule
 /// eighteen call sites are trusted to remember.
+///
+/// The parameter is a [`crate::residual_form::ResidualAdd`], which a
+/// site obtains from `ModelConfig::residual_add(layer, sublayer)`:
+/// `beam.cpp:109-113` scales the stream too, by a factor that depends
+/// on the add's depth, so every site names which add it is closing
+/// (`crate::residual_form`).
 #[inline]
-pub fn residual_add(hidden: &mut [f32], branch: &[f32], scale: Option<f32>) {
+pub fn residual_add(hidden: &mut [f32], branch: &[f32], add: crate::residual_form::ResidualAdd) {
     debug_assert_eq!(hidden.len(), branch.len());
-    match scale {
-        None => {
+    match (add.branch_scale, add.stream_scale) {
+        (None, None) => {
             for (h, b) in hidden.iter_mut().zip(branch.iter()) {
                 *h += *b;
             }
         }
-        Some(s) => {
+        (Some(s), None) => {
             for (h, b) in hidden.iter_mut().zip(branch.iter()) {
                 *h += s * *b;
+            }
+        }
+        (s, Some(r)) => {
+            // `ggml_add(ggml_scale(h, hs), ggml_scale(r, rs))`: each side
+            // rounded to f32 before the sum.
+            let s = s.unwrap_or(1.0);
+            for (h, b) in hidden.iter_mut().zip(branch.iter()) {
+                *h = *b * s + *h * r;
             }
         }
     }
@@ -1052,11 +1066,19 @@ mod tests {
     #[test]
     fn the_residual_add_scales_the_branch_and_not_the_stream() {
         let mut hidden = vec![1.0f32, 2.0, 3.0];
-        residual_add(&mut hidden, &[10.0, 20.0, 30.0], Some(0.5));
+        residual_add(
+            &mut hidden,
+            &[10.0, 20.0, 30.0],
+            crate::residual_form::ResidualAdd::scaled(Some(0.5)),
+        );
         assert_eq!(hidden, vec![6.0, 12.0, 18.0]);
 
         let mut hidden = vec![1.0f32, 2.0, 3.0];
-        residual_add(&mut hidden, &[10.0, 20.0, 30.0], None);
+        residual_add(
+            &mut hidden,
+            &[10.0, 20.0, 30.0],
+            crate::residual_form::ResidualAdd::PLAIN,
+        );
         assert_eq!(
             hidden,
             vec![11.0, 22.0, 33.0],

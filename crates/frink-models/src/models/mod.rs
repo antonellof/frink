@@ -14,6 +14,7 @@ pub mod arctic;
 pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
+pub mod beam;
 pub mod bloom;
 pub mod codeshell;
 pub mod cohere2;
@@ -120,6 +121,7 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen3moe::DEF,
     kolibri1::DEF,
     flint::DEF,
+    beam::DEF,
     olmoe::DEF,
     dots1::DEF,
     phimoe::DEF,

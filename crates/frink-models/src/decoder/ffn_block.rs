@@ -54,6 +54,7 @@ use frink_core::matmul::rms_norm;
 
 use super::{Decoder, GptOssLayer, LayerWeights};
 use crate::norm::NormOp;
+use crate::residual_form::Sublayer;
 use crate::router_input::RouterInput;
 use crate::scalar_multipliers::residual_add;
 use crate::skip_stream::SkipStream;
@@ -328,7 +329,11 @@ impl Decoder {
         if let Some(post) = &layer.attn.post_ffn_norm {
             ffn_out = rms_norm(&ffn_out, post, self.config.post_norm_eps());
         }
-        residual_add(hidden, &ffn_out, self.config.residual_scale);
+        residual_add(
+            hidden,
+            &ffn_out,
+            self.config.residual_add(layer_idx, Sublayer::Ffn),
+        );
         Self::apply_skip_stream(layer, hidden, skip, 1, hidden_dim);
         self.apply_loop_norm(layer_idx, hidden, 1);
     }
@@ -486,7 +491,11 @@ impl Decoder {
                     rows.extend_from_slice(&ffn_out);
                 }
                 let hidden_row = &mut hidden_batch[b * hidden_dim..(b + 1) * hidden_dim];
-                residual_add(hidden_row, &ffn_out, config.residual_scale);
+                residual_add(
+                    hidden_row,
+                    &ffn_out,
+                    config.residual_add(layer_idx, Sublayer::Ffn),
+                );
             }
             if let (Some(d), Some(rows)) = (dump, dumped) {
                 d.write(out_name, Some(layer_idx), 1, hidden_dim, &rows);
@@ -567,7 +576,11 @@ impl Decoder {
                     .flat_map(|row| rms_norm(row, post, config.post_norm_eps()))
                     .collect();
             }
-            residual_add(hidden_batch, &ffn_batch, config.residual_scale);
+            residual_add(
+                hidden_batch,
+                &ffn_batch,
+                config.residual_add(layer_idx, Sublayer::Ffn),
+            );
             Self::apply_skip_stream(layer, hidden_batch, skip, batch_size, hidden_dim);
             self.apply_loop_norm(layer_idx, hidden_batch, batch_size);
             return;
@@ -605,7 +618,11 @@ impl Decoder {
                 ffn_out = rms_norm(&ffn_out, post, config.post_norm_eps());
             }
             let hidden_row = &mut hidden_batch[b * hidden_dim..(b + 1) * hidden_dim];
-            residual_add(hidden_row, &ffn_out, config.residual_scale);
+            residual_add(
+                hidden_row,
+                &ffn_out,
+                config.residual_add(layer_idx, Sublayer::Ffn),
+            );
         }
         Self::apply_skip_stream(layer, hidden_batch, skip, batch_size, hidden_dim);
         self.apply_loop_norm(layer_idx, hidden_batch, batch_size);

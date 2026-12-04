@@ -80,6 +80,7 @@ config: ModelConfig {
     normed_residual_scale: Some(
         1.0,
     ),
+    residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
     clamp_kqv: None,

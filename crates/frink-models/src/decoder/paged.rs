@@ -4,6 +4,7 @@
 use crate::skip_stream::SkipStream;
 use frink_core::cache::{KvCache, PagedKvCache, PagedStoreExhausted, SharedPagedKv};
 
+use crate::residual_form::Sublayer;
 use crate::scalar_multipliers::residual_add;
 
 use super::{Decoder, KvStep};
@@ -80,7 +81,11 @@ impl Decoder {
                     stores,
                 },
             ) {
-                residual_add(&mut hidden, &projected, self.config.residual_scale);
+                residual_add(
+                    &mut hidden,
+                    &projected,
+                    self.config.residual_add(l, Sublayer::Attention),
+                );
             }
             self.ffn_block_row(
                 l,

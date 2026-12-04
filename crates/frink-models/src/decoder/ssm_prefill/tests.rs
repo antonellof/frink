@@ -65,7 +65,7 @@ fn normed(hidden: &[f32], w: &[f32], eps: f32) -> Vec<f32> {
 
 /// `h += s * out`, the host's `residual_add`.
 fn add(h: &mut [f32], out: &[f32], s: Option<f32>) {
-    crate::scalar_multipliers::residual_add(h, out, s);
+    crate::scalar_multipliers::residual_add(h, out, crate::residual_form::ResidualAdd::scaled(s));
 }
 
 /// `ffn_norm`, gate, up, down.

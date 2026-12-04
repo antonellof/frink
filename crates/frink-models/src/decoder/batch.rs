@@ -14,6 +14,7 @@ use frink_core::matmul::rms_norm;
 use frink_moe::GluAct;
 use rayon::prelude::*;
 
+use crate::residual_form::Sublayer;
 use crate::scalar_multipliers::residual_add;
 
 use super::ffn_block;
@@ -444,7 +445,11 @@ impl Decoder {
                     // deci.cpp:115-118: `attn_norm` then `wo`, nothing else.
                     crate::layer_shapes::AttnShape::Linear => {
                         let projected = layer.attn.o_proj.apply_batch(&normed_batch, batch_size);
-                        residual_add(&mut hidden_batch, &projected, self.config.residual_scale);
+                        residual_add(
+                            &mut hidden_batch,
+                            &projected,
+                            self.config.residual_add(l, Sublayer::Attention),
+                        );
                         break 'attention;
                     }
                     // lfm2.cpp:197 / granite-hybrid.cpp:163: the rows are
@@ -463,7 +468,11 @@ impl Decoder {
                             batch_size,
                             KvStep::Batched(cache),
                         );
-                        residual_add(&mut hidden_batch, &out, self.config.residual_scale);
+                        residual_add(
+                            &mut hidden_batch,
+                            &out,
+                            self.config.residual_add(l, Sublayer::Attention),
+                        );
                         break 'attention;
                     }
                     crate::layer_shapes::AttnShape::Gqa { .. } => {}
@@ -624,7 +633,7 @@ impl Decoder {
                                             residual_add(
                                                 &mut hidden_batch,
                                                 &projected_batch,
-                                                self.config.residual_scale,
+                                                self.config.residual_add(l, Sublayer::Attention),
                                             );
                                             true
                                         },
@@ -893,7 +902,7 @@ impl Decoder {
                 residual_add(
                     &mut hidden_batch,
                     &projected_batch,
-                    self.config.residual_scale,
+                    self.config.residual_add(l, Sublayer::Attention),
                 );
             } // 'attention
             if let Some(d) = dump {

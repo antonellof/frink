@@ -143,6 +143,11 @@ impl Decoder {
             // leaves the device in any of these stacks
             // (`crate::normed_residual`).
             && config.normed_residual_scale.is_none()
+            // `beam.cpp:109-113` scales the stream as well as the branch;
+            // every fused launch adds its branch to an unscaled stream,
+            // and the hybrid and prefill runs' `residual_scale` uniform
+            // is a branch scale only (`crate::residual_form`).
+            && config.residual_form.device_refusal().is_none()
             && config.clamp_kqv.is_none()
             && config.attn_temperature.is_none()
             // BitNet's two inner norms (`crate::sub_norms`): no fused

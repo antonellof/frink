@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/beam_zerotempscale_tiny.gguf
+config: REFUSED: architecture 'beam' requires unimplemented feature: `beam.attention.temperature_scale` is 0; src/models/beam.cpp:38-51 reads it as optional over a default of its own and throws on a zero value, so llama.cpp refuses the file
