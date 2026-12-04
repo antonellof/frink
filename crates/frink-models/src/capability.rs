@@ -1314,52 +1314,24 @@ pub fn uses_non_parametric_layer_norm(arch: &str) -> bool {
         == crate::norm::NormFunction::LayerNormNoParams
 }
 
-/// Architectures that normalise with a **non-parametric RMSNorm** --
-/// `build_norm(x, nullptr, nullptr, LLM_NORM_RMS, il)` -- at every norm
-/// site: no `attn_norm`, `ffn_norm` or `output_norm` tensor in the file.
+/// Does this architecture normalise with a **non-parametric RMSNorm**
+/// -- `build_norm(x, nullptr, nullptr, LLM_NORM_RMS, il)` -- at every
+/// norm site, with no `attn_norm`, `ffn_norm` or `output_norm` tensor in
+/// the file? Derived from its norm-site row: `talkie` (#403 step 9d) and
+/// `hrm_text` (step 9h) state it in `crate::models`.
 ///
 /// The RMS twin of `olmo`'s non-parametric LayerNorm
-/// (`crate::models::olmo`), and measured the same way: every `build_norm` call with a null weight across all 155
-/// graphs is `olmo.cpp` (three, `LLM_NORM`) and `talkie.cpp` (five,
-/// `LLM_NORM_RMS`: the embeddings at `:50`, `attn_norm` at `:68`, the K
-/// norm at `:90`, `ffn_norm` at `:110`, the final norm at `:137`).
-/// `NormOp::RmsNoParams` is the function; `crate::skip_stream` is the
-/// rest of `talkie`, which states its row in `crate::models::talkie`
-/// (#403 step 9d). This table keeps the rows still in the legacy
-/// tables: `hrm_text`.
-///
-/// **Re-measured 2026-09-19, when the pin moved to `5b59b83`, and the
-/// answer CHANGED**: two graphs that landed upstream in the six weeks
-/// since the last census pass a null weight to `LLM_NORM_RMS` too --
-/// `hrm-text.cpp` at three sites (`:107,144,162`) and
-/// `muse-glimmer.cpp` at one (`:69`, the embeddings). So the function
-/// is no longer one architecture's, and `talkie` is no longer the
-/// hoped-for lone row; both new ones refuse for OTHER reasons today
-/// (`capability::NEOX_ROPE_TRIAGED`, `NORM_ROPE_TRIAGED`) and neither
-/// is admitted here, because a name in this list is a promise that
-/// every norm site of that architecture is served, which nobody has
-/// checked for either. `muse-glimmer`'s is also the first WEIGHTLESS
-/// norm at the EMBEDDING site, where `crate::norm_sites`' row is
-/// `bloom`'s weighted one.
-pub const NON_PARAMETRIC_RMS_NORM: &[&str] = &["hrm_text"];
-
-/// Does this architecture normalise with a non-parametric RMSNorm at
-/// every site? Derived from its norm-site row: `talkie` states it in
-/// `crate::models::talkie`, `hrm_text` is still in
-/// [`NON_PARAMETRIC_RMS_NORM`].
+/// (`crate::models::olmo`). Measured over every `build_norm` call with a
+/// null weight: `olmo.cpp` (three, `LLM_NORM`), `talkie.cpp` (five),
+/// `hrm-text.cpp` (`:107,144,162`) and `muse-glimmer.cpp` (`:69`, the
+/// embeddings only, which is `crate::models::muse_glimmer`'s
+/// weightless embedding norm, not this row).
 pub fn uses_non_parametric_rms_norm(arch: &str) -> bool {
     crate::models::ArchFacts::of(arch)
         .tensors
         .norm_sites
         .function
         == crate::norm::NormFunction::RmsNoParams
-}
-
-/// [`NON_PARAMETRIC_RMS_NORM`] alone, for `norm_function_from_table`
-/// (which `ArchFacts::from_tables` reads, so it cannot go through the
-/// registry).
-pub(crate) fn uses_non_parametric_rms_norm_from_table(arch: &str) -> bool {
-    NON_PARAMETRIC_RMS_NORM.contains(&arch)
 }
 
 /// Does this architecture normalise with a weighted LayerNorm? Its
@@ -1872,7 +1844,7 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // gate, and is audited now: `src/models/spark2-5.cpp:41,97-105`
     // is `step35`'s corner of `crate::attn_gate` with the tensor
     // REQUIRED instead of optional, which is one row of
-    // `ATTN_GATE_ARCHS`, and the rest of its graph (the window ARRAY
+    // `AttnGateSpec`, and the rest of its graph (the window ARRAY
     // with `rope.freq_base_swa`, per-layer head counts, a gated GELU
     // FFN, NEOX RoPE) was already served. The libllama golden is
     // `tests/gated_attention_graphs.rs`; it is the first row closed
@@ -1886,9 +1858,9 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // every stack boundary are `crate::hrm`, one type the four host
     // bodies call rather than four copies of "hold two vectors". Its
     // other facts were served or one table row each: weightless RMS
-    // norms (`NON_PARAMETRIC_RMS_NORM`), a per-element sigmoid gate,
+    // norms (`NormOp::RmsNoParams`), a per-element sigmoid gate,
     // an `embedding_scale`, and NO `output_norm` tensor at all
-    // (`norm_sites::NO_OUTPUT_NORM`, because the last stack's own norm
+    // (`crate::models::hrm_text`, because the last stack's own norm
     // is the final one). `tests/hrm_text_graphs.rs`.
     (
         "qwen4exp",
@@ -3667,14 +3639,11 @@ pub fn swa_window_override(arch: &str, n_layers: usize) -> SwaWindowOverride {
     (crate::models::ArchFacts::of(arch).rules.swa_window_override)(arch, n_layers)
 }
 
-/// [`swa_window_override`] from this table alone, for
-/// `HparamRules::LEGACY`. `exaone4`'s layer-count gate is
-/// `crate::models::exaone4`'s rule.
-pub fn swa_window_override_from_table(arch: &str, _n_layers: usize) -> SwaWindowOverride {
-    match arch {
-        "phi3" => SwaWindowOverride::Drop,
-        _ => SwaWindowOverride::Honour,
-    }
+/// [`swa_window_override`] for `HparamRules::LEGACY`: the file's
+/// window. Every override is a `crate::models` rule now (`exaone4`'s
+/// layer-count gate, `phi3`'s drop, the seeds and the pin).
+pub fn swa_window_override_from_table(_arch: &str, _n_layers: usize) -> SwaWindowOverride {
+    SwaWindowOverride::Honour
 }
 
 /// Architectures whose FFN gate uses GELU rather than SiLU, i.e. GeGLU

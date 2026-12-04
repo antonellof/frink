@@ -119,6 +119,12 @@ pub const OPENELM_SHAPES: &str =
     "generic. openelm.cpp:26-28 (loader) and :67-69 (graph): all three per layer, sizing \
          one fused wqkv per layer";
 
+/// `nanbeige`'s reach note, stated by `crate::models::nanbeige` (#403 step 9h).
+pub const NANBEIGE_SHAPES: &str =
+    "nanbeige.cpp:24-26 copies each physical layer's arrays to every logical slot; \
+         `LayerShapes::replicated` does the same and `crate::layer_loops` is the seam the row \
+         closed on";
+
 /// Architectures whose llama.cpp tensor loader AND graph both index the
 /// per-layer arrays, with the lines. Anything else gets layer 0 from
 /// `LLAMA_LOAD_LOCALS` upstream, so a file whose layers disagree cannot
@@ -132,12 +138,7 @@ pub const OPENELM_SHAPES: &str =
 pub const PER_LAYER_SHAPE_ARCHS: &[(&str, &str)] = &[
     // `deci`, `openelm`, `mimo2` and `step35` are in `crate::models`
     // ([`DECI_SHAPES`], [`OPENELM_SHAPES`], [`MIMO2_SHAPES`], [`STEP35_SHAPES`]).
-    (
-        "nanbeige",
-        "nanbeige.cpp:24-26 copies each physical layer's arrays to every logical slot; \
-         `LayerShapes::replicated` does the same and `crate::layer_loops` is the seam the row \
-         closed on",
-    ),
+    // `nanbeige` is in `crate::models` ([`NANBEIGE_SHAPES`]).
     (
         "gemma4",
         "dedicated engine. gemma4.cpp:64-67,91 (loader) and :179-184 (graph)",

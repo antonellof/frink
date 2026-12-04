@@ -33,7 +33,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     names.extend(t::EXPERT_WEIGHTS_SCALE_READERS);
     names.extend(t::NO_TOPK_RENORMALIZE_ARCHITECTURES);
     names.extend(crate::layer_shapes::PURE_RECURRENT.iter().map(|r| r.0));
-    names.extend(crate::attn_gate::ATTN_GATE_ARCHS.iter().map(|r| r.0));
     names.extend(crate::act_layers::CLAMP_BEFORE_SILU.iter().map(|r| r.0));
     names.extend(
         crate::layer_shapes::PER_LAYER_SHAPE_ARCHS
@@ -75,7 +74,6 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
         use crate::norm_sites as ns;
         for table in [
             ns::PRE_FFN_NORM_IS_POST_ATTENTION_NORM,
-            ns::NO_OUTPUT_NORM,
             ns::OUTPUT_NORM_UNDER_EMBEDDING_NAME,
             ns::ONE_NORM_PER_LAYER,
         ] {

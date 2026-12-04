@@ -257,7 +257,7 @@ pub struct TensorFacts {
     /// `position_embd`: a learned position table added to the
     /// embeddings, whether it is REQUIRED, and the llama.cpp lines.
     pub position_embd: Option<(Presence, &'static str)>,
-    /// `attn_gate::ATTN_GATE_ARCHS`: the gate on the attention output.
+    /// `attn_gate::attn_gate_spec`: the gate on the attention output.
     pub attn_gate: Option<crate::attn_gate::AttnGateSpec>,
     /// `qkv_fused::QKV_TENSOR_CREATORS`: which Q/K/V biases the graph
     /// creates, and how.
@@ -545,7 +545,8 @@ impl ArchFacts {
             norm: NormFacts {
                 // No table: `cohere2moe` was the only row.
                 norm_by_rms_eps_key: false,
-                block_sub_norms: crate::sub_norms::block_sub_norms(arch),
+                // No table: `bitnet` was the only row.
+                block_sub_norms: false,
                 // No table: `muse-glimmer` was the only row.
                 post_norm_eps_literal: None,
             },
@@ -588,10 +589,10 @@ impl ArchFacts {
             tensors: TensorFacts {
                 // No table: `gpt-oss` states it in `crate::models::gpt_oss`.
                 gpt_oss_layers: false,
-                norm_sites: NormSites::with_function(
-                    arch,
-                    crate::norm::norm_function_from_table(arch),
-                ),
+                // No table names a function: every non-RMS norm graph
+                // (`olmo`, `talkie`, `hrm_text`, the biased LayerNorms) is
+                // in `crate::models`.
+                norm_sites: NormSites::with_function(arch, crate::norm::NormFunction::Rms),
                 per_head_layer_norm_qk: crate::qk_layer_norm::per_head_layer_norm_lines_from_table(
                     arch,
                 ),
@@ -613,7 +614,8 @@ impl ArchFacts {
                 output_bias: crate::proj_bias::output_presence_from_table(arch),
                 // No table: `gpt2`, `starcoder` and `mpt` are in `crate::models`.
                 position_embd: None,
-                attn_gate: crate::attn_gate::attn_gate_spec_from_table(arch),
+                // No table: every softmax gate is in `crate::models`.
+                attn_gate: None,
                 qkv_tensors: crate::qkv_fused::qkv_tensors_from_table(arch),
                 // No table: `falcon` was the only row.
                 attn_norm_2_feeds_attention: false,

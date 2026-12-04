@@ -72,18 +72,8 @@ use frink_gguf::{GgufError, TensorSource};
 ///
 /// `gpt-oss` and `seed_oss` state their rows in `crate::models` (#403
 /// steps 6b and 9e).
-pub const PRE_FFN_NORM_IS_POST_ATTENTION_NORM: &[&str] =
-    &["glm4moe", "qwen35", "qwen35moe", "qwen3next"];
-
-/// Architectures with NO final norm tensor at all.
-///
-/// `hrm-text.cpp:37-45` creates `token_embd`, `output` and
-/// `hrm_z_l_init` and no `output_norm`: every stack ends with its own
-/// weightless RMS (`:162`, `crate::layer_loops::LoopNorm::Weightless`)
-/// and the last stack's IS the final norm, so the lm_head reads what
-/// that norm produced. Asking for the tensor would refuse every real
-/// HRM-Text file.
-pub const NO_OUTPUT_NORM: &[&str] = &["hrm_text"];
+/// `glm4moe` states its row in `crate::models::glm4moe` (step 9h).
+pub const PRE_FFN_NORM_IS_POST_ATTENTION_NORM: &[&str] = &["qwen35", "qwen35moe", "qwen3next"];
 
 /// Does this architecture norm its embeddings without a weight?
 ///
@@ -297,9 +287,9 @@ pub struct NormSites {
     pub ffn: Option<StoredNorm>,
     pub post_attn: Option<StoredNorm>,
     pub post_ffn: Option<StoredNorm>,
-    /// The final norm before the LM head, or `None` for
-    /// [`NO_OUTPUT_NORM`] -- the one architecture whose last stack
-    /// norm IS the final one.
+    /// The final norm before the LM head, or `None` for `hrm_text`
+    /// (`crate::models::hrm_text`), the one architecture whose last
+    /// stack norm IS the final one.
     pub output: Option<StoredNorm>,
     /// The norm on the token embeddings before layer 0, or `None` for
     /// every architecture but `bloom` (`crate::models::bloom`).
@@ -351,9 +341,7 @@ impl NormSites {
             function,
             ..Self::GENERIC
         };
-        if NO_OUTPUT_NORM.contains(&arch) {
-            sites.output = None;
-        } else if OUTPUT_NORM_UNDER_EMBEDDING_NAME.contains(&arch) {
+        if OUTPUT_NORM_UNDER_EMBEDDING_NAME.contains(&arch) {
             sites.output = Some(StoredNorm::required(&["token_embd_norm"]));
         }
         if PRE_FFN_NORM_IS_POST_ATTENTION_NORM.contains(&arch) {

@@ -29,7 +29,7 @@ pub(crate) const SIGMOID_GATING_ARCHITECTURES: &[&str] = &[
     // `cohere2moe` is in `crate::models::cohere2moe` (#403 step 7b).
     // `step35` is in `crate::models::step35` (#403 step 9c).
     "deepseek2",
-    "glm4moe",
+    // `glm4moe` is in `crate::models::glm4moe` (#403 step 9h).
 ];
 
 /// Architectures whose graph passes a gating LITERAL into
@@ -92,8 +92,7 @@ pub(super) const GATING_LITERAL_NAMES: &[&str] = &["nemotron_h_moe"];
 pub(crate) const EXPERT_WEIGHTS_SCALE_READERS: &[&str] = &[
     // `bailingmoe`, `bailingmoe2` and `deepseek` are in `crate::models` (#403 step 9e).
     // `dots1` is in `crate::models::dots1` (#403 step 6).
-    // `glm4-moe.cpp:13-14` read both the scale and the norm.
-    "glm4moe",
+    // `glm4moe` is in `crate::models::glm4moe` (#403 step 9h).
     // `nemotron-h.cpp:19` (`routed_scaling_factor`, 2.5 on Nemotron-3 Nano).
     "nemotron_h_moe",
     // `step35` is in `crate::models::step35` (#403 step 9c).
@@ -119,7 +118,7 @@ pub(crate) const EXPERT_WEIGHTS_SCALE_READERS: &[&str] = &[
 pub(crate) const EXPERT_WEIGHTS_NORM_READERS: &[&str] = &[
     // `bailingmoe` and `bailingmoe2` are in `crate::models` (#403 step 9e).
     // `dots1` is in `crate::models::dots1` (#403 step 6).
-    "glm4moe",
+    // `glm4moe` is in `crate::models::glm4moe` (#403 step 9h).
     // `mellum` is in `crate::models::mellum`.
     // `nemotron-h.cpp:18` (`norm_topk_prob`).
     "nemotron_h_moe",

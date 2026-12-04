@@ -291,7 +291,7 @@ fn every_stack_ends_with_a_weightless_norm_and_writes_one_stream() {
         ]
     );
     // There is no `output_norm` tensor to read: the last stack's own
-    // norm is the final one (`norm_sites::NO_OUTPUT_NORM`).
+    // norm is the final one (`frink_models::models::hrm_text`).
     assert_eq!(d.final_norm, NormOp::None);
     // And every layer norms without a weight.
     assert!(d.hrm_z_l_init.is_some());

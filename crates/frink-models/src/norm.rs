@@ -147,8 +147,8 @@ pub enum NormOp {
     /// a caller; the biased form still has none.
     LayerNormNoParams,
     /// `build_norm(x, nullptr, nullptr, LLM_NORM_RMS, il)`: `x /
-    /// sqrt(mean(x^2) + eps)` with no weight. `talkie`'s every norm
-    /// site (`capability::NON_PARAMETRIC_RMS_NORM`); the RMS twin of
+    /// sqrt(mean(x^2) + eps)` with no weight. `talkie`'s and `hrm_text`'s
+    /// every norm site (`capability::uses_non_parametric_rms_norm`); the RMS twin of
     /// [`Self::LayerNormNoParams`].
     RmsNoParams,
     /// LayerNorm with a learned weight and no bias:
@@ -304,8 +304,8 @@ pub enum NormFunction {
     /// `LLM_NORM` with neither: `olmo`
     /// (`capability::NON_PARAMETRIC_LAYER_NORM`).
     LayerNormNoParams,
-    /// `LLM_NORM_RMS` with a null weight: `talkie`
-    /// (`capability::NON_PARAMETRIC_RMS_NORM`), [`NormOp::RmsNoParams`].
+    /// `LLM_NORM_RMS` with a null weight: `talkie` and `hrm_text`
+    /// (`capability::uses_non_parametric_rms_norm`), [`NormOp::RmsNoParams`].
     RmsNoParams,
     /// `LLM_NORM_RMS` with a weight AND a bias: `phimoe`
     /// (`capability::BIASED_RMS_NORM`), [`NormOp::RmsBias`].
@@ -400,18 +400,6 @@ pub fn file_norm_function(
         return NormFunction::Rms;
     }
     arch_function
-}
-
-/// The architecture's own function from the legacy lists alone, for
-/// `ArchFacts::from_tables` (`olmo`'s non-parametric LayerNorm, `talkie`'s
-/// non-parametric RMSNorm, and every biased LayerNorm graph are in
-/// `crate::models`; `hrm_text`'s is still a legacy row).
-pub(crate) fn norm_function_from_table(arch: &str) -> NormFunction {
-    if crate::capability::uses_non_parametric_rms_norm_from_table(arch) {
-        NormFunction::RmsNoParams
-    } else {
-        NormFunction::Rms
-    }
 }
 
 /// `(x - mean) / sqrt(var + eps)`, with the BIASED variance.

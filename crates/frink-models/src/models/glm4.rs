@@ -1,0 +1,32 @@
+//! `glm4` (GLM-4-0414, GLM-Z1, GLM-OCR): `src/models/glm4.cpp` at the
+//! pinned commit.
+//!
+//! - **NextN blocks inside `block_count`** (`:28,50-60`): the last
+//!   `nextn_predict_layers` blocks are MTP blocks, skipped as llama.cpp
+//!   skips them (`crate::mtp_blocks`).
+//! - Everything else is read from the file or the catalog row: Q/K/V
+//!   biases (`:42`), NORM RoPE over half of each head, Gemma-2's
+//!   `post_attention_norm` and `post_ffw_norm` beside `attn_norm` and
+//!   `ffn_norm`, the fused SwiGLU `ffn_up` of `{n_embd, 2 * n_ff}` (the
+//!   Phi-3 split), and the tied fallback head. A GLM-4.1V text tower's
+//!   `rope.dimension_sections` is refused by name (`crate::mrope`).
+//!
+//! Evidence: `tests/glm4_graphs.rs`, against libllama.
+
+use super::facts::{ArchFacts, TopologyFacts};
+use super::ModelDef;
+
+pub const FACTS: ArchFacts = ArchFacts {
+    topology: TopologyFacts {
+        reads_nextn: true,
+        ..ArchFacts::DEFAULT.topology
+    },
+    ..ArchFacts::DEFAULT
+};
+
+pub const DEF: ModelDef = ModelDef {
+    names: &["glm4"],
+    source: "src/models/glm4.cpp",
+    facts: FACTS,
+    evidence: Some("tests/glm4_graphs.rs: fixtures against libllama's logits"),
+};

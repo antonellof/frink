@@ -46,6 +46,22 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **`bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`,
+  `mistral3`, `nanbeige` and `phi3` each state their architecture in
+  one file** (`crate::models`), the last audited dense graphs outside
+  the registry (#403 step 9h, #PRNUM). `phi3`'s dropped window is its
+  own `HparamRules::swa_window_override`, `hrm_text`'s gate is
+  `attn_gate::HRM_TEXT`, and `nanbeige`'s reach note is
+  `layer_shapes::NANBEIGE_SHAPES`. No tokens change: every libllama
+  golden for the nine passes unchanged, and each architecture's
+  `ArchFacts`, rules included, is the one the legacy tables answered.
+  Four public tables emptied and are gone from `frink-models`:
+  `sub_norms::SUB_NORM_ARCHS`, `norm_sites::NO_OUTPUT_NORM`,
+  `capability::NON_PARAMETRIC_RMS_NORM` and `attn_gate::ATTN_GATE_ARCHS`;
+  ask `ArchFacts::of(arch)`, `sub_norms::block_sub_norms`,
+  `capability::uses_non_parametric_rms_norm` or
+  `attn_gate::attn_gate_spec`.
+
 - **`xverse`, `exaone`, `chatglm`, `openelm`, `deci`, `minicpm` and
   `smollm3` each state their architecture in one file**
   (`crates/frink-models/src/models/`), the fixture-away,
