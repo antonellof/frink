@@ -67,7 +67,7 @@ are the ones worth reading twice.
 - **`mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid` and
   `granite-hybrid` each state their architecture in one file**
   (`crate::models`), the first half of the hybrid and recurrent graphs
-  (#403 step 9i, #PRNUM). `granite-hybrid` is `granitehybrid`'s
+  (#403 step 9i, #787). `granite-hybrid` is `granitehybrid`'s
   definition with its own reach note (`granite_hybrid::ALIAS_DEF`). No
   tokens change: every libllama golden for the six passes unchanged,
   and each architecture's `ArchFacts`, rules included, is the one the
