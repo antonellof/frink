@@ -164,7 +164,7 @@ Never quote a ratio that has no matching file under
 | `FRINK_METAL` | `1` (Metal), `0` for CPU runs |
 | `FRINK_METAL_ATTN` | `1` |
 | `FRINK_METAL_FA_VEC` | default **on** for `head_dim` in {64,96,128,256}, `0` = legacy GQA |
-| `FRINK_CTK` | `f16` unless the row says otherwise |
+| `FRINK_CTK`, `FRINK_CTV` | `f16` unless the row says otherwise |
 | `FRINK_CPU_INT_DOT` | **on by default** in both binaries, `0` opts out |
 | `FRINK_CPU_THREADS` | unset = performance cores (6 on Host B) |
 | `FRINK_CUDA_GQA` / `FRINK_CUDA_GRAPH` | CUDA path (not Host B) |

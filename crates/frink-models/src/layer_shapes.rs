@@ -1003,16 +1003,50 @@ impl ModelConfig {
         }
     }
 
-    /// What layer `il`'s cache stores its rows as: [`Self::kv_dtype`],
-    /// except a short convolution's history, which is that layer's STATE
-    /// and stays f32 as llama.cpp's `r` cache does (`type_r` is
-    /// `GGML_TYPE_F32` whatever `-ctk` says). Every cache constructor
-    /// below asks this, and nothing else decides it.
-    pub fn layer_kv_dtype(&self, il: usize) -> frink_core::kv_store::KvDtype {
+    /// What layer `il`'s cache stores its K and V rows as:
+    /// [`Self::kv_types`], except a short convolution's history, which is
+    /// that layer's STATE and stays f32 as llama.cpp's `r` cache does
+    /// (`type_r` is `GGML_TYPE_F32` whatever `-ctk` and `-ctv` say).
+    /// Every cache constructor below asks this, and nothing else decides
+    /// it.
+    pub fn layer_kv_types(&self, il: usize) -> frink_core::kv_store::KvTypes {
         match self.layer_shape(il).attention {
-            AttnShape::ShortConv => frink_core::kv_store::KvDtype::F32,
-            _ => self.kv_dtype,
+            AttnShape::ShortConv => {
+                frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32)
+            }
+            _ => self.kv_types,
         }
+    }
+
+    /// Why this config's caches cannot be built at [`Self::kv_types`],
+    /// or `None` when they can.
+    ///
+    /// A q8_0 half holds whole 32-element blocks, so a q8_0 K needs every
+    /// cached K head a multiple of 32 wide, and a q8_0 V every V head.
+    /// llama.cpp checks each half on its own and refuses the context
+    /// otherwise (`llama_init_from_model`: "K cache type q8_0 with block
+    /// size 32 does not divide n_embd_head_k", and the same for V), and
+    /// so does this, in its words, before a weight is loaded.
+    pub fn kv_dtype_refusal(&self) -> Option<String> {
+        use frink_core::kv_store::KvDtype;
+        let block = frink_quant::Q8_0_BLOCK_ELEMS;
+        (0..self.n_layers).find_map(|il| {
+            let types = self.layer_kv_types(il);
+            let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
+            let (half, key, width, flag) = if n_kv_heads == 0 {
+                return None;
+            } else if types.k == KvDtype::Q8_0 && !head_dim.is_multiple_of(block) {
+                ("K", "n_embd_head_k", head_dim, "-ctk")
+            } else if types.v == KvDtype::Q8_0 && !v_head_dim.is_multiple_of(block) {
+                ("V", "n_embd_head_v", v_head_dim, "-ctv")
+            } else {
+                return None;
+            };
+            Some(format!(
+                "{half} cache type q8_0 with block size {block} does not divide \
+                 {key}={width} (layer {il}); run it with {flag} f16 or f32"
+            ))
+        })
     }
 
     /// One contiguous cache per layer, each sized for that layer.
@@ -1026,7 +1060,7 @@ impl ModelConfig {
             .map(|il| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::new_split(n_kv_heads, head_dim, v_head_dim)
-                    .with_dtype(self.layer_kv_dtype(il))
+                    .with_types(self.layer_kv_types(il))
             })
             .collect()
     }
@@ -1037,7 +1071,7 @@ impl ModelConfig {
             .map(|il| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::with_capacity_split(n_kv_heads, head_dim, v_head_dim, max_seq_len)
-                    .with_dtype(self.layer_kv_dtype(il))
+                    .with_types(self.layer_kv_types(il))
             })
             .collect()
     }
@@ -1059,7 +1093,7 @@ impl ModelConfig {
                     std::sync::Arc::clone(pool),
                     max_seq_len,
                 )
-                .map(|c| c.with_dtype(self.layer_kv_dtype(il)))
+                .map(|c| c.with_types(self.layer_kv_types(il)))
             })
             .collect()
     }
@@ -1077,7 +1111,7 @@ impl ModelConfig {
                         head_dim,
                         v_head_dim,
                     )
-                    .with_dtype(self.layer_kv_dtype(il))
+                    .with_types(self.layer_kv_types(il))
                 })
                 .collect(),
         )

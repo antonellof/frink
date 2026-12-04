@@ -88,6 +88,11 @@ impl Decoder {
         // from the raw one.
         let facts = crate::models::ArchFacts::of(&arch);
         let is_gpt_oss = facts.tensors.gpt_oss_layers;
+        // A `--ctk` whose store cannot hold this model's heads, refused
+        // before a weight is read, as llama.cpp refuses the context.
+        if let Some(why) = config.kv_dtype_refusal() {
+            return Err(LoadError::UnsupportedFeature(arch, why));
+        }
         // A `<projection>.scale` companion is a multiply llama.cpp
         // applies and frink does not; refused by name here, before
         // the unread-tensor gate can be talked past

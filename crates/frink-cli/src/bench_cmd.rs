@@ -43,14 +43,16 @@ pub struct BenchCmd {
     /// naming the cache directory.
     #[arg(long, default_value_t = false)]
     pub offline: bool,
-    /// KV cache type for K, llama-bench's `-ctk`. One value per run, and
-    /// only one this backend's KV store actually holds (`f16`, the
-    /// default, or `f32` on CPU and Metal): a type the store would fall
-    /// back from is refused, since the row would measure another one.
+    /// KV cache type for K, llama-bench's `-ctk`, K only. One value per
+    /// run, and only one this backend's KV store actually holds (`f16`,
+    /// the default, or `f32` on CPU and Metal, `q8_0` on the CPU): a type
+    /// the store would fall back from is refused, since the row would
+    /// measure another one.
     #[arg(long = "cache-type-k", visible_alias = "ctk", value_name = "TYPE")]
     pub cache_type_k: Option<String>,
-    /// KV cache type for V, llama-bench's `-ctv`. frink's KV store has one
-    /// type for K and V, so this must equal `-ctk` (or be left out).
+    /// KV cache type for V, llama-bench's `-ctv`, under `-ctk`'s rules.
+    /// The CPU store keeps any pair of f32, f16 and q8_0; Metal's keeps
+    /// one type for K and V and refuses a pair that differs.
     #[arg(long = "cache-type-v", visible_alias = "ctv", value_name = "TYPE")]
     pub cache_type_v: Option<String>,
     /// Prompt tokens for the `pp<N>` batched-prefill row (`0` skips).
@@ -243,37 +245,42 @@ fn check_cache_type(flag: &str, value: &str) -> anyhow::Result<String> {
 }
 
 impl BenchCmd {
-    /// The llama-bench flags settled before any worker thread exists
-    /// (`main` calls this ahead of `bench_model::apply_env`): `-ctk` /
-    /// `-ctv` checked and written to `FRINK_CTK`, `-hft` to `HF_TOKEN`,
-    /// and `-hf` resolved to a local path, as `frink run` resolves it
-    /// before its own backend setup.
-    pub fn apply_llama_flags(&mut self) -> anyhow::Result<()> {
-        let k = match &self.cache_type_k {
-            Some(v) => Some(check_cache_type("--cache-type-k", v)?),
-            None => None,
+    /// `-ctk` and `-ctv`, each checked on its own (llama-bench sets them
+    /// independently) and normalised. What the backend's store holds is
+    /// checked once the backend is known (`bench_model::run`).
+    pub(crate) fn checked_cache_types(&self) -> anyhow::Result<(Option<String>, Option<String>)> {
+        let check = |flag: &str, value: &Option<String>| match value {
+            Some(v) => check_cache_type(flag, v).map(Some),
+            None => Ok(None),
         };
-        if let Some(v) = &self.cache_type_v {
-            let v = check_cache_type("--cache-type-v", v)?;
-            let k_or_default = k.clone().unwrap_or_else(|| "f16".to_string());
-            if v != k_or_default {
-                anyhow::bail!(
-                    "--cache-type-v {v} with K at {k_or_default}: frink's KV store holds K and \
-                     V in one type, so a V type different from K's cannot be measured"
-                );
-            }
-        }
+        Ok((
+            check("--cache-type-k", &self.cache_type_k)?,
+            check("--cache-type-v", &self.cache_type_v)?,
+        ))
+    }
+
+    /// The llama-bench flags settled before any worker thread exists
+    /// (`main` calls this ahead of `bench_model::apply_env`): `-ctk` and
+    /// `-ctv` checked and written to `FRINK_CTK` and `FRINK_CTV`, `-hft`
+    /// to `HF_TOKEN`, and `-hf` resolved to a local path, as `frink run`
+    /// resolves it before its own backend setup.
+    pub fn apply_llama_flags(&mut self) -> anyhow::Result<()> {
+        let (k, v) = self.checked_cache_types()?;
         // SAFETY: called from `main` while the process is single-threaded,
         // before the download below or any worker pool starts.
         unsafe {
             if let Some(k) = &k {
                 std::env::set_var("FRINK_CTK", k);
             }
+            if let Some(v) = &v {
+                std::env::set_var("FRINK_CTV", v);
+            }
             if let Some(token) = &self.hf_token {
                 std::env::set_var("HF_TOKEN", token);
             }
         }
         self.cache_type_k = k;
+        self.cache_type_v = v;
         if let Some(spec) = self.hf_repo.take() {
             self.model = Some(crate::hf::resolve(
                 &spec,
@@ -292,7 +299,7 @@ impl BenchCmd {
             hf_token: _,
             offline: _,
             cache_type_k,
-            cache_type_v: _,
+            cache_type_v,
             n_prompt,
             n_gen,
             n_depth,
@@ -392,6 +399,7 @@ impl BenchCmd {
                 output,
                 output_err,
                 cache_type_k,
+                cache_type_v,
             });
         }
         if verbose {

@@ -191,6 +191,8 @@ impl KvRowsVec {
         match dtype {
             KvDtype::F32 => Self::F32(Vec::new()),
             KvDtype::F16 => Self::F16(Vec::new()),
+            // Every loader refuses it first (`crate::engine_kv_dtype`).
+            KvDtype::Q8_0 => panic!("the Inkling 2 engine has no q8_0 K/V store (#535)"),
         }
     }
 

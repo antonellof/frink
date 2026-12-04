@@ -2453,8 +2453,14 @@ mod simd_aarch64 {
         acc
     }
 
-    /// NEON Q8_0 × Q8 int-dot with SDOT (Apple Silicon / ARMv8.2+).
-    /// Two-block unroll + float4 scale-accumulate (llama.cpp ARM style).
+    /// NEON Q8_0 × Q8 int-dot with SDOT (Apple Silicon / ARMv8.2+):
+    /// `ggml_vec_dot_q8_0_q8_0`'s NEON body, bit for bit. Two blocks per
+    /// step into two float4 accumulators; ggml's `vmlaq_n_f32` is
+    /// `a + b*c` in the compiler's `arm_neon.h`, which clang and gcc
+    /// contract to one `fmla`, so the scale-accumulate here is fused
+    /// (`vfmaq_n_f32`), and so is the odd block's scalar
+    /// `sumf += sumi*(dx*dy)`. Unfused, a dot over four blocks was an
+    /// ulp off libggml's (`frink_core::kv_q8` tests, #535).
     #[target_feature(enable = "neon,dotprod")]
     pub unsafe fn dot_q8_0_q8_neon_sdot(row_bytes: &[u8], act: &Q8Activations) -> f32 {
         debug_assert_eq!(row_bytes.len() % Q8_0_BLOCK_BYTES, 0);
@@ -2480,8 +2486,8 @@ mod simd_aarch64 {
                 isum0 = neon_sdot(isum0, w0, a0);
                 isum1 = neon_sdot(isum1, w1, a1);
             }
-            sumv0 = vmlaq_n_f32(sumv0, vcvtq_f32_s32(isum0), dw0 * act.d[b]);
-            sumv1 = vmlaq_n_f32(sumv1, vcvtq_f32_s32(isum1), dw1 * act.d[b + 1]);
+            sumv0 = vfmaq_n_f32(sumv0, vcvtq_f32_s32(isum0), dw0 * act.d[b]);
+            sumv1 = vfmaq_n_f32(sumv1, vcvtq_f32_s32(isum1), dw1 * act.d[b + 1]);
             b += 2;
         }
         let mut acc = vaddvq_f32(sumv0) + vaddvq_f32(sumv1);
@@ -2495,7 +2501,7 @@ mod simd_aarch64 {
                 let a = vld1q_s8(act.q.as_ptr().add(base + g * 16));
                 isum = neon_sdot(isum, w, a);
             }
-            acc += dw * act.d[b] * vaddvq_s32(isum) as f32;
+            acc = (vaddvq_s32(isum) as f32).mul_add(dw * act.d[b], acc);
         }
         acc
     }

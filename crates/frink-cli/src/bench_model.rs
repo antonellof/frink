@@ -229,6 +229,8 @@ pub struct BenchArgs {
     /// against what the active backend's store holds before anything
     /// is timed.
     pub cache_type_k: Option<String>,
+    /// llama-bench's `-ctv`, the same for V (`FRINK_CTV`).
+    pub cache_type_v: Option<String>,
 }
 
 pub fn run(args: BenchArgs) -> anyhow::Result<()> {
@@ -244,17 +246,24 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
         );
     }
     let (load_start, thermal_start) = bench_contract::preflight_host(args.max_load)?;
-    if let Some(want) = &args.cache_type_k {
+    for (flag, want) in [
+        ("--cache-type-k", &args.cache_type_k),
+        ("--cache-type-v", &args.cache_type_v),
+    ] {
+        let Some(want) = want else { continue };
         let held = frink_models::kv_budget::host_kv_dtype(active_budget_backend(), want).name();
         if held != want {
             anyhow::bail!(
-                "--cache-type-k {want}: the {} KV store would hold {held}, so the row would \
+                "{flag} {want}: the {} KV store would hold {held}, so the row would \
                  measure {held} and be labelled {want}. frink bench takes the types this \
                  backend stores",
                 active_backend()
             );
         }
     }
+    // The pair, which a backend may refuse though it holds each half.
+    let kv_types = frink_models::host_kv_types_from_env(active_budget_backend())
+        .map_err(anyhow::Error::msg)?;
     let model = crate::pull::resolve_model_path(&args.model)?;
     let path = Path::new(&model);
     if !path.exists() {
@@ -293,7 +302,7 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
             // `llama-bench` measures at f16 K/V unless `-ctk` says
             // otherwise, so the row it is compared against keeps the
             // store `frink run` would.
-            config.kv_dtype = frink_models::host_kv_dtype_from_env(active_budget_backend());
+            config.kv_types = kv_types;
             let params_b = estimate_params(&config);
             let load_t = Instant::now();
             let decoder = Decoder::from_gguf(path, config)?;
@@ -308,7 +317,8 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
             };
             let mut engine = *engine;
             // The store the generic arm above keeps, for the same reason.
-            engine.kv_dtype = frink_models::host_kv_dtype_from_env(active_budget_backend());
+            engine.kv_dtype =
+                frink_models::engine_kv_dtype("Gemma-4", kv_types).map_err(anyhow::Error::msg)?;
             let load_s = load_t.elapsed().as_secs_f64();
             let params_b = estimate_gemma4_params(&engine);
             // pp* runs `Engine::prefill`, as `frink run` does: batched on
@@ -376,12 +386,8 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
                 .map(|(_, t)| t.shape.iter().product::<u64>())
                 .sum(),
             n_threads: threads,
-            type_k: frink_models::host_kv_dtype_from_env(active_budget_backend())
-                .name()
-                .to_string(),
-            type_v: frink_models::host_kv_dtype_from_env(active_budget_backend())
-                .name()
-                .to_string(),
+            type_k: kv_types.k.name().to_string(),
+            type_v: kv_types.v.name().to_string(),
             n_gpu_layers: args.n_gpu_layers,
         };
         let tests: Vec<output::TestRecord> = rows

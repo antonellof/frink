@@ -19,7 +19,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::kv_store::{KvBuf, KvDtype, KvRows};
+use crate::kv_store::{KvBuf, KvDtype, KvRows, KvTypes};
 use crate::kv_swa::KvWindow;
 
 /// Returned by `KvCache::push` (and `with_pool`) when a pool-backed
@@ -149,7 +149,8 @@ pub struct KvCache {
     /// (`crate::kv_store`): f32 from every constructor, f16 once
     /// [`Self::with_dtype`] says so, which is what a model's caches do.
     pub k: KvBuf,
-    /// `[rows, n_kv_heads, v_head_dim]`, flattened, same dtype as `k`.
+    /// `[rows, n_kv_heads, v_head_dim]`, flattened, at the V type
+    /// ([`Self::with_types`]), which need not be `k`'s.
     pub v: KvBuf,
     /// This sequence's KV on the Metal device, when a layer's attention
     /// runs there.
@@ -570,21 +571,37 @@ impl KvCache {
     /// written would round them a second time on an f16 round trip,
     /// and no caller has a reason to. Capacity is kept, so a cache
     /// pre-allocated for a context stays pre-allocated.
-    pub fn with_dtype(mut self, dtype: KvDtype) -> Self {
+    pub fn with_dtype(self, dtype: KvDtype) -> Self {
+        self.with_types(KvTypes::same(dtype))
+    }
+
+    /// The same cache storing K at `types.k` and V at `types.v`
+    /// (llama.cpp's `-ctk` and `-ctv`), under [`Self::with_dtype`]'s
+    /// conditions.
+    pub fn with_types(mut self, types: KvTypes) -> Self {
         assert!(
             self.k.is_empty() && self.v.is_empty(),
-            "with_dtype on a cache that already holds rows"
+            "with_types on a cache that already holds rows"
         );
-        if self.k.dtype() != dtype {
-            self.k = KvBuf::with_capacity(dtype, self.k.capacity());
-            self.v = KvBuf::with_capacity(dtype, self.v.capacity());
+        // A q8_0 half rotates as llama.cpp's does for its width
+        // (`crate::kv_q8`): K by `n_rot_k` when K is quantized, V by
+        // `n_rot_v` when V is, each on its own; f32 and f16 ignore it.
+        let (k_rot, v_rot) = crate::kv_q8::attn_rotations(self.head_dim, self.v_head_dim);
+        if self.k.dtype() != types.k {
+            self.k = KvBuf::with_capacity(types.k, self.k.capacity()).with_rotation(k_rot);
+        }
+        if self.v.dtype() != types.v {
+            self.v = KvBuf::with_capacity(types.v, self.v.capacity()).with_rotation(v_rot);
         }
         self
     }
 
-    /// What this cache's rows are stored as.
-    pub fn dtype(&self) -> KvDtype {
-        self.k.dtype()
+    /// What this cache's K and V rows are stored as.
+    pub fn types(&self) -> KvTypes {
+        KvTypes {
+            k: self.k.dtype(),
+            v: self.v.dtype(),
+        }
     }
 
     /// Every K row, borrowed at the store's dtype: what the attention

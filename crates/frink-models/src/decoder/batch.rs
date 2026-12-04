@@ -751,20 +751,25 @@ impl Decoder {
                 // f32 for the blocked kernel's many reads of each row;
                 // borrowed for an f32 store, widened once for f16.
                 //
-                // Under 64 query rows an f16 store is read as f16 instead:
-                // that is ggml's one-chunk flash attention, the arithmetic
-                // llama.cpp runs for this batch (#584,
+                // Under 64 query rows an f16 store is read as f16 instead,
+                // and a q8_0 store is read as q8_0 at every width: that is
+                // ggml's one-chunk flash attention, the arithmetic
+                // llama.cpp runs for this batch (#584, #535,
                 // `frink_core::attention::ggml_fa`).
-                let one_chunk = self.prefill_takes_f16_one_chunk(
-                    batch_size,
-                    cache.k_rows().dtype(),
-                    head_dim,
-                    v_head_dim,
-                );
+                //
+                // A pair whose halves differ reads an f32 half as f16, as
+                // llama.cpp's cast before flash attention does
+                // (`KvTypes::attention`, #788).
+                let attend = cache.types().attention();
+                let one_chunk =
+                    self.prefill_takes_one_chunk(batch_size, attend, head_dim, v_head_dim);
                 let (cache_k_wide, cache_v_wide) = if one_chunk {
                     (Default::default(), Default::default())
                 } else {
-                    (cache.k_rows().to_f32_cow(), cache.v_rows().to_f32_cow())
+                    (
+                        cache.k_rows().to_f32_cow_read_as(attend.k),
+                        cache.v_rows().to_f32_cow_read_as(attend.v),
+                    )
                 };
                 let (cache_k, cache_v) = (&*cache_k_wide, &*cache_v_wide);
                 let (rows_k, rows_v): (KvRows<'_>, KvRows<'_>) = if one_chunk {
@@ -809,7 +814,7 @@ impl Decoder {
                         base_seq_len,
                         softcap,
                         window,
-                        cache.k_rows().dtype(),
+                        attend,
                     ),
                     None => {
                         let mut out = vec![0f32; batch_size * out_width];

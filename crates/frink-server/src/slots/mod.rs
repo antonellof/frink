@@ -243,6 +243,32 @@ fn serving_identity(active: &ActiveModel) -> Result<(SlotIdentity, Arc<Decoder>)
             "unsupported_feature",
         ));
     }
+    // The body is f32 rows. An f16 row widens and narrows back exactly;
+    // a q8_0 row is rotated and quantized (`frink_core::kv_q8`), and
+    // widening it and storing it again would quantize it a second time.
+    //
+    // The file also names ONE type for K and V (its identity's), so a
+    // cache whose halves differ (`--ctk` and `--ctv` apart) is refused
+    // too rather than restored at a type it was not saved at.
+    let types = decoder.config.kv_types;
+    let dtype = match types.uniform() {
+        Some(d) if d != frink_core::kv_store::KvDtype::Q8_0 => d,
+        _ => {
+            return Err(error(
+                StatusCode::NOT_IMPLEMENTED,
+                format!(
+                    "slots hold f32 or f16 K/V rows, one type for K and V; this server's \
+                     cache is K {} and V {} (--ctk {} --ctv {}), which does not round trip \
+                     through the slot file's f32 body",
+                    types.k.name(),
+                    types.v.name(),
+                    types.k.name(),
+                    types.v.name()
+                ),
+                "unsupported_feature",
+            ));
+        }
+    };
     let fingerprint = identity::fingerprint_gguf(path).map_err(|e| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -257,7 +283,7 @@ fn serving_identity(active: &ActiveModel) -> Result<(SlotIdentity, Arc<Decoder>)
             n_layers: decoder.layers.len(),
             n_kv_heads: config.n_kv_heads,
             head_dim: config.head_dim,
-            dtype: config.kv_dtype,
+            dtype,
             fingerprint,
         },
         Arc::clone(decoder),

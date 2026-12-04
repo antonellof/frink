@@ -71,6 +71,9 @@ fn dtype_tag(dtype: KvDtype) -> u32 {
     match dtype {
         KvDtype::F32 => DTYPE_F32,
         KvDtype::F16 => DTYPE_F16,
+        // `slots::serving_identity` refuses a q8_0 cache before a file
+        // is written: its rows do not round trip through f32.
+        KvDtype::Q8_0 => panic!("a q8_0 cache has no slot file encoding"),
     }
 }
 
@@ -162,7 +165,10 @@ pub(crate) fn encode(identity: &SlotIdentity, payload: &SlotPayload) -> Vec<u8> 
     );
     let dtype = identity.dtype;
     assert!(
-        payload.layers.iter().all(|l| l.dtype() == dtype),
+        payload
+            .layers
+            .iter()
+            .all(|l| l.types() == frink_core::kv_store::KvTypes::same(dtype)),
         "slot file format holds one KV dtype, and it is the identity's"
     );
 

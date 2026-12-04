@@ -228,7 +228,9 @@ fn forced_logits(
         };
         let mut engine = *engine;
         // Like for like with the dumper, as for the generic decoder below.
-        engine.kv_dtype = frink_models::host_kv_dtype_from_env(frink_models::BudgetBackend::Cpu);
+        engine.kv_dtype = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
+            .and_then(|types| frink_models::engine_kv_dtype("Gemma-4", types))
+            .map_err(anyhow::Error::msg)?;
         return Ok(engine_rows(&engine, prompt, forced));
     }
     // Inkling 2 on its own engine, token by token, on the host store the
@@ -266,9 +268,12 @@ fn forced_logits(
     let mut config = ModelConfig::from_gguf(file).context("reading model config")?;
     config.apply_runtime_context(runtime_ctx);
     // The reference dumper runs llama.cpp's default context, f16 K/V
-    // (`tools/llama_logits.c` takes `llama_context_default_params`), so
-    // this side keeps the host store llama.cpp would: like for like.
-    config.kv_dtype = frink_models::host_kv_dtype_from_env(frink_models::BudgetBackend::Cpu);
+    // (`tools/llama_logits.c` takes `llama_context_default_params`), or
+    // the K and V types `FRINK_CTK` and `FRINK_CTV` name, which it reads
+    // too, so this side keeps the host store llama.cpp would: like for
+    // like.
+    config.kv_types = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
+        .map_err(anyhow::Error::msg)?;
     let decoder = Decoder::from_gguf(path, config)?;
     let mut caches: Vec<KvCache> = decoder.config.new_kv_caches();
     let mut rows = vec![decoder.forward_batch_last(prompt, 0, &mut caches)];

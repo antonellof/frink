@@ -55,9 +55,19 @@ const VULKAN_GOLDEN_TOL: f32 = 0.2;
 const MIN_SERVED: usize = 49;
 
 /// Fixtures whose Vulkan decode is not within rounding of the CPU's,
-/// each with what was measured. The gate fails if this set and the
-/// measured one differ in either direction.
-pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[];
+/// or not one submission per run of layers, each with what was
+/// measured. The gate fails if this set and the measured one differ in
+/// either direction.
+///
+/// - `qwen3_kv_q8` (#535): within rounding (worst 1.7e-4 against a bound
+///   of 1.3e-2 on lavapipe, 2026-12-04), and two submissions per pass
+///   where the gate allows one: the layer stack takes both layers in one
+///   run, and the output head, the only Q8_0 head of the fixtures that
+///   reach the stack (64 x 128, the tied embedding), is a Vulkan matvec
+///   of its own after it (`WeightMatrix::apply` from the decode body).
+///   The stack does not take the head; until it does, a Q8_0 head costs
+///   a second wait per token.
+pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &["qwen3_kv_q8"];
 
 /// The fixture whose gated delta-net layers and gated attention layer
 /// the stack must serve, and the kernel registry must record as Vulkan
@@ -167,7 +177,7 @@ pub fn run() {
         };
         assert_eq!(cpu.len(), STEPS, "{name}: CPU child row count");
         let mut d = common::load_graph_fixture(&name);
-        d.config.kv_dtype = KvDtype::F16;
+        d.config.kv_types = KvDtype::F16.into();
         let before = submissions();
         let run = std::panic::AssertUnwindSafe(|| prefill_then_row(&d, &common::GRAPH_PROMPT));
         let gpu = match std::panic::catch_unwind(run) {
@@ -222,7 +232,7 @@ pub fn run() {
             failures.push((name.clone(), why));
         }
         if name == F32_KV_FIXTURE {
-            d.config.kv_dtype = KvDtype::F32;
+            d.config.kv_types = KvDtype::F32.into();
             let before = submissions();
             prefill_then_row(&d, &common::GRAPH_PROMPT);
             let n = submissions() - before;

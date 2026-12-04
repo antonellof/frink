@@ -178,7 +178,28 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
             return Err(LoadError::DedicatedArchitectureRequired(a, r));
         }
     }
+    // llama.cpp refuses an MLA context whose K and V types differ
+    // (`llama_init_from_model`: "model does not support different K and
+    // V cache types"), and so does this, in its words.
+    let (ctk, ctv) = crate::kv_types_from_env();
+    if let Some(why) = mla_kv_pair_refusal(&ctk, &ctv) {
+        return Err(LoadError::UnsupportedFeature(arch.to_string(), why));
+    }
     Ok(ServedEngine::Mla(mla_gguf_loader::load_mla_engine(&file)?))
+}
+
+/// Why an MLA model cannot run K at `ctk` and V at `ctv`, or `None`.
+fn mla_kv_pair_refusal(ctk: &str, ctv: &str) -> Option<String> {
+    let (k, v) = (
+        ctk.trim().to_ascii_lowercase(),
+        ctv.trim().to_ascii_lowercase(),
+    );
+    (k != v).then(|| {
+        format!(
+            "model does not support different K ({k}) and V ({v}) cache types; give -ctk \
+             and -ctv the same type"
+        )
+    })
 }
 
 /// Neither `glm4moe` nor `glm4` is here: GLM-4.5 / 4.5-Air / 4.6 and
@@ -307,13 +328,27 @@ pub fn load_inkling2_engine_from_path(path: &std::path::Path) -> Result<ServedEn
         }
     }
     let mut engine = crate::models::inkling2::load_inkling2_engine(&file)?;
-    engine.kv_dtype = crate::host_kv_dtype_from_env(crate::BudgetBackend::Cpu);
+    engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
+        .and_then(|types| crate::engine_kv_dtype("Inkling 2", types))
+        .map_err(|e| LoadError::UnsupportedFeature("inkling2".to_string(), e))?;
     Ok(ServedEngine::Inkling2(Box::new(engine)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// llama.cpp's MLA refusal, in its words: one type for both halves
+    /// (`llama_init_from_model`), however each is spelled.
+    #[test]
+    fn mla_refuses_k_and_v_of_different_types() {
+        let why = mla_kv_pair_refusal("q8_0", "f16").expect("a pair that differs");
+        assert!(
+            why.contains("does not support different K (q8_0) and V (f16) cache types"),
+            "{why}"
+        );
+        assert_eq!(mla_kv_pair_refusal("f16", " F16 "), None);
+    }
 
     #[test]
     fn llama_and_qwen3_select_generic_decoder() {

@@ -17,6 +17,27 @@ are the ones worth reading twice.
 
 ### Added
 
+- **`-ctk q8_0 -ctv q8_0` on the CPU** (#535). The host K/V store
+  keeps K and V as ggml's `q8_0` blocks, as llama.cpp's does,
+  where it used to fall back to f16 with a note: rows rotated by
+  llama.cpp's Walsh-Hadamard attention rotation (`n_rot_k` the largest
+  power of two from 64 dividing the head, `n_rot_v` 64,
+  `LLAMA_ATTN_ROT_DISABLE` honoured) and quantized by the host's
+  `quantize_row_q8_0`; the query rotated and rounded to `q8_0`, each
+  K·Q dot `ggml_vec_dot_q8_0_q8_0`, V dequantized into
+  `ggml_vec_mad_f32`, the output rotated back, at every batch width as
+  ggml's one-chunk flash kernel runs it. Evidence: Qwen3-1.7B Q8_0 with
+  `FRINK_METAL=0 FRINK_CTK=q8_0 FRINK_CTV=q8_0` is KL 0 against
+  libllama at the pin
+  (first token and a 16-step decode on a 5-token prompt, first token
+  and an 8-step decode on a 300-token one);
+  a new 128-wide-head fixture matches libllama's q8_0-cache decode bit
+  for bit over 32 steps, and the kernel matches `ggml_flash_attn_ext`
+  over `q8_0` K and V. The reference dumper takes `q8_0` in
+  `FRINK_CTK` and `FRINK_CTV`. A
+  head that is not whole 32-element blocks is refused at load in
+  llama.cpp's words; Gemma-4, Inkling 2 and slot files refuse a `q8_0`
+  cache by name. CUDA's store and a host `q4_0` remain.
 - **`flint` runs** (#538). `src/models/flint.cpp` is five rows on
   seams frink already served, wired in `crate::models::flint`: per-head
   QK RMS and attention sinks over an iSWA cache, the file's per-layer
@@ -63,6 +84,39 @@ are the ones worth reading twice.
   flags frink does not accept: 144 to 138.
 
 ### Changed
+
+- **`-ctk` sets the K cache type only, and `-ctv` / `--cache-type-v`
+  the V cache type** (#788), each `f16` by default, as llama.cpp's
+  `-ctk` and `-ctv` do (`common/arg.cpp`), on `frink run`,
+  `frink-server` and `frink bench`. `-ctk` used to set both, so
+  `-ctk q8_0` alone, which llama.cpp runs as q8_0 K over f16 V, ran a
+  q8_0 V too; it now runs llama.cpp's pair, and `-ctk q8_0 -ctv q8_0`
+  is the old behaviour. `FRINK_CTK` likewise means K only, and the new
+  `FRINK_CTV` is `-ctv`'s variable; `frink-server` also reads
+  `LLAMA_ARG_CACHE_TYPE_V`. The CPU store keeps any pair of `f32`,
+  `f16` and `q8_0`: each half its own buffer, rotated only when it is
+  `q8_0` (`n_rot_k`, `n_rot_v` on their own, as upstream), read by
+  ggml's one-chunk flash attention at its own type (`kq_vec_dot` from
+  K, `v_to_float` from V) at every batch width, and an `f32` half
+  beside another type read as the `f16` llama.cpp casts it to before
+  flash attention. A `q8_0` half whose heads are not whole blocks is
+  refused naming that half's flag. Refused by name: a pair that
+  differs on Metal (its device store keeps one type for K and V), on
+  the Gemma-4 and Inkling 2 engines, on the MLA engine (in llama.cpp's
+  words), and in slot files. The banner names both halves, and
+  `--ctx-size auto` prices a mixed pair at its wider half. The
+  reference dumper reads `FRINK_CTV`, and `tools/oracle` sets
+  `FRINK_CTV=f32` beside `FRINK_CTK=f32`. Evidence: `frink parity` on
+  Qwen3-1.7B Q8_0 (`FRINK_METAL=0`) is KL 0 against libllama at the
+  pin for q8_0/f16 and f16/q8_0 (first token and a 16-step decode on a
+  5-token prompt, first token and an 8-step decode on a 300-token
+  one), and so are f32/q8_0 and q8_0/f32; f32/f16 and f16/f32 are KL 0
+  at the first token and decode exactly as uniform f16 does (4.6e-7 at
+  worst, uniform f16's own figure, on the 300-token prompt); the `qwen3_kv_q8_tiny` fixture matches libllama's
+  32-step decode bit for bit with q8_0 K over f16 V and f16 K over
+  q8_0 V; the kernel matches `ggml_flash_attn_ext` on four mixed pairs
+  bit for bit. llama-cli flags frink does not accept: 138 to 137;
+  llama-server's 222 to 221, and its variables 121 to 120.
 
 - **`mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid` and
   `granite-hybrid` each state their architecture in one file**
@@ -114,6 +168,11 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **The NEON `Q8_0` x `Q8` dot accumulated unfused.** ggml's
+  `ggml_vec_dot_q8_0_q8_0` scale-accumulates with `vmlaq_n_f32`, which
+  clang and gcc contract to a fused `fmla`; frink's NEON body rounded
+  the product first, an ulp off libggml's on four blocks and more. It
+  is fused now (#535).
 - **`attention.rope_pattern` is read as llama.cpp's `get_arr` reads
   it** (#538). Frink read it as a scalar-or-array of `block_count`
   integers: a bool array (what `add_rope_pattern` writes) was refused,
