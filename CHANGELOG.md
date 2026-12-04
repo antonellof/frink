@@ -121,7 +121,7 @@ are the ones worth reading twice.
 - **`lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`,
   `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe` and `qwen3next` each
   state their architecture in one file** (`crate::models`), the last
-  audited names outside the registry (#403 step 9j, #PRNUM). No tokens
+  audited names outside the registry (#403 step 9j, #792). No tokens
   change: every libllama golden for the ten passes unchanged, and each
   architecture's `ArchFacts`, rules included, is the one the legacy
   tables answered. Eleven tables emptied and are gone from

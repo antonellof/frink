@@ -89,7 +89,7 @@ eligibility test so a new field forces a Metal decision.
 | 9g | #780 | `xverse`, `exaone`, `chatglm`, `openelm`, `deci`, `minicpm`, `smollm3` |
 | 9h | #783 | `bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`, `mistral3`, `nanbeige`, `phi3` |
 | 9i | #787 | `mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid`, `granite-hybrid` |
-| 9j | #PRNUM | `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe`, `qwen3next` |
+| 9j | #792 | `lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe`, `qwen3next` |
 
 **Next: step 10**, deriving `AUDITED_GENERIC_GQA` from the registry,
 then steps 11 to 15. Since 9j every audited name is a registry entry,
