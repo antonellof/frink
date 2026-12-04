@@ -74,7 +74,7 @@ are the ones worth reading twice.
 ### Changed
 
 - **Each unaudited architecture's refusal is one line naming what is
-  missing and where** (#403 step 12, #PRNUM). The `TRIAGE (...)` detail
+  missing and where** (#403 step 12, #798). The `TRIAGE (...)` detail
   of the `UnauditedArchitecture` refusal used to carry the whole
   argument for its verdict, up to twenty lines; it now names the
   missing piece and the llama.cpp file and lines that decide it, with
