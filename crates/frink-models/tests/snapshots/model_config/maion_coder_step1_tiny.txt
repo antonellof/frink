@@ -42,6 +42,11 @@ config: ModelConfig {
     moe_latent: Some(
         16,
     ),
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
     rope_freqs: Some(
         RopeFreqs {
             full: [

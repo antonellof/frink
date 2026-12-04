@@ -346,6 +346,16 @@ impl Decoder {
         rows: usize,
         q_gate: Option<&[f32]>,
     ) -> Vec<f32> {
+        // muse-spark.cpp:129-133: each head normed, no weight, BEFORE
+        // the gate (`crate::post_norm`). No graph has it beside the
+        // interleaved Q gate.
+        if self.config.block_norms.attn_out_heads {
+            crate::post_norm::norm_heads(
+                attn_out,
+                self.config.v_head_dim(),
+                self.config.rms_norm_eps,
+            );
+        }
         if let Some(gate) = q_gate {
             crate::attn_gate::apply_interleaved_gate(attn_out, gate);
         }
@@ -406,14 +416,13 @@ impl Decoder {
                 *x *= scale;
             }
         }
-        if let Some(post) = &layer.attn.post_attn_norm {
-            let hidden = post.len();
-            projected = projected
-                .chunks(hidden)
-                .flat_map(|row| rms_norm(row, post, self.config.post_norm_eps()))
-                .collect();
-        }
-        projected
+        // The post-attention norm in the row's form (`crate::post_norm`).
+        self.config.block_norms.post_attn.apply(
+            layer.attn.post_attn_norm.as_deref(),
+            projected,
+            self.config.hidden_dim,
+            self.config.post_norm_eps(),
+        )
     }
 
     /// Appends one row's K/V to whichever backing `kv` names, then

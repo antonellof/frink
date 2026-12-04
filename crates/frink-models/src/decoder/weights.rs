@@ -487,6 +487,12 @@ pub struct LayerWeights {
     /// layer's output (`talkie.cpp:123-126`, `crate::skip_stream`).
     /// `Some` only on a `ModelConfig::skip_stream` model.
     pub out_scale: Option<f32>,
+    /// The per-channel vectors of the two residual adds
+    /// (`crate::residual_form::ResidualForm::PerChannel`,
+    /// `muse-spark.cpp:54-60`). `Some` exactly on a model of that form,
+    /// and handed to every residual add through
+    /// `ModelConfig::residual_add`.
+    pub residual_gates: Option<crate::residual_form::ResidualGates>,
 }
 
 /// The per-layer weights the gpt-oss graph carries and the generic GQA

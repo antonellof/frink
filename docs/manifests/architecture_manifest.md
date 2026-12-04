@@ -57,7 +57,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `mpt` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `jais` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `graniteswitch` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
-| `muse-spark` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `ergo` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `limite` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `olmoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
@@ -99,6 +98,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `clover_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `hrm_text` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `muse-glimmer` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
+| `muse-spark` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `granite_swa` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `maple` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `kolibri1` | TextGeneration | StandardGqa | KvIswa | generic-gqa |

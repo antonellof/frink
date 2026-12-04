@@ -4,23 +4,30 @@
 use super::*;
 use crate::kv_store::{KvBuf, KvDtype};
 
-// The transforms are every ISA's (`fwht_rows`). The dots and the
-// attention cases are libggml's answers on Apple silicon, where both
-// engines take the NEON forms: ties to even in `quantize_row_q8_0`, the
-// two fused float4 accumulators of `ggml_vec_dot_q8_0_q8_0`, a fused
-// `ggml_vec_mad_f32`. An x86 host takes other forms on both sides (the
-// AVX2 bodies, or without AVX ggml's generic C: `roundf` and unfused
-// sums, which frink's `Q8_0Form::Scalar` and scalar dot mirror), whose
-// bits these vectors do not hold, so the tests run on Apple silicon
-// only. Pinning the x86 forms needs `tools/ggml_kv_q8_vectors.c` run
-// against an x86 libggml (#786).
+// The transforms are every ISA's (`fwht_rows`), so every set must hold
+// the same bits for them. The dots and the attention cases are each
+// ISA's own: on Apple silicon both engines take the NEON forms (ties to
+// even in `quantize_row_q8_0`, the two fused float4 accumulators of
+// `ggml_vec_dot_q8_0_q8_0`, a fused `ggml_vec_mad_f32`); on x86 with
+// AVX2 the AVX bodies (inverse `127/amax`, fused 8-lane sums); without
+// AVX ggml's generic C (`roundf`, unfused sums), which frink's
+// `Q8_0Form::Scalar` and scalar dot mirror. Each host checks the set
+// [`host_set`] names (#786).
 #[path = "ggml_vectors.rs"]
-#[cfg_attr(
-    not(all(target_os = "macos", target_arch = "aarch64")),
-    allow(dead_code)
-)]
 mod ggml_vectors;
 use ggml_vectors::*;
+
+/// Every dot width the harness draws, in its order.
+const DOT_WIDTHS: [usize; 8] = [32, 64, 96, 128, 160, 192, 224, 256];
+
+/// The host's set, or `None` (said on stderr) where the oracle has none.
+fn host_vectors() -> Option<Vectors> {
+    let set = host_set();
+    if set.is_none() {
+        eprintln!("no libggml vector set for this host's ISA; nothing to check");
+    }
+    set.map(Vectors::load)
+}
 
 fn bits(x: &[f32]) -> Vec<u32> {
     x.iter().map(|v| v.to_bits()).collect()
@@ -38,36 +45,42 @@ impl Draws {
         (0..n).map(|_| self.0.next()).collect()
     }
     /// Past the transforms and the dots, to the first attention case.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn at_attention() -> Self {
         let mut d = Self::new();
         d.take(64 * 2 + 128);
-        for &(n, _) in &DOTS {
+        for n in DOT_WIDTHS {
             d.take(2 * n);
         }
         d
     }
 }
 
+/// On every host, against every ISA's set: the transform is the same
+/// bits everywhere.
 #[test]
 fn fwht_is_ggmls_bit_for_bit() {
     let mut d = Draws::new();
-    let mut x = d.take(64 * 2);
-    fwht_rows(&mut x, 64);
-    assert_eq!(bits(&x), FWHT_64.to_vec(), "n = 64");
-    let mut x = d.take(128);
-    fwht_rows(&mut x, 128);
-    assert_eq!(bits(&x), FWHT_128.to_vec(), "n = 128");
+    let mut x64 = d.take(64 * 2);
+    fwht_rows(&mut x64, 64);
+    let mut x128 = d.take(128);
+    fwht_rows(&mut x128, 128);
+    for (name, _) in SETS {
+        let v = Vectors::load(name);
+        assert_eq!(bits(&x64), v.fwht_64, "{name}: n = 64");
+        assert_eq!(bits(&x128), v.fwht_128, "{name}: n = 128");
+    }
 }
 
 /// `quantize_row_q8_0` then `ggml_vec_dot_q8_0_q8_0` at every block
 /// count from 1 to 8: the odd counts end in ggml's scalar tail block.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn q8_0_dot_is_ggmls_bit_for_bit() {
+    let Some(v) = host_vectors() else { return };
     let mut d = Draws::new();
     d.take(64 * 2 + 128);
-    for &(n, want) in &DOTS {
+    let widths: Vec<usize> = v.dots.iter().map(|&(n, _)| n).collect();
+    assert_eq!(widths, DOT_WIDTHS);
+    for &(n, want) in &v.dots {
         let (a, b) = (d.take(n), d.take(n));
         let row = KvBuf::from_f32(KvDtype::Q8_0, &a);
         let crate::kv_store::KvRows::Q8_0(row) = row.view() else {
@@ -79,7 +92,6 @@ fn q8_0_dot_is_ggmls_bit_for_bit() {
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 /// One `ggml_flash_attn_ext` case of the harness through frink's
 /// contiguous kernel: K and V quantized from the same draws (so the
 /// store's encoder is checked too), no rotation (the flash op has none;
@@ -96,7 +108,6 @@ fn fa_case(
     fa_case_kv(d, dim, h, hkv, nkv, nq, cap, KvDtype::Q8_0, KvDtype::Q8_0)
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 /// [`fa_case`] with K stored at `tk` and V at `tv`, as the harness's
 /// `fa_case_kv` draws them.
 #[allow(clippy::too_many_arguments)]
@@ -151,34 +162,51 @@ fn fa_case_kv(
     out
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+/// Whether this host's `tanhf` is the one the vectors were drawn with,
+/// on every score the harness capped; says so on stderr when not.
+///
+/// A capped case is also the C library's `tanhf`, which both engines
+/// call per score: the vectors hold the harness's libm, and a host of
+/// the same ISA on another libm (CI's `build + test` on ubuntu-26.04,
+/// whose glibc rounds `tanhf` correctly, against the oracle image's
+/// glibc 2.39) has a different oracle answer, one libggml would give
+/// there too. The oracle job runs these tests on the vectors' own image
+/// (`scripts/oracle.sh`), so the capped cases are always checked there.
+fn libm_is_the_vectors(v: &Vectors) -> bool {
+    let other = v
+        .tanhf
+        .iter()
+        .filter(|&&(s, t)| f32::from_bits(s).tanh().to_bits() != t)
+        .count();
+    if other > 0 {
+        eprintln!(
+            "this host's tanhf differs from the vectors' libm on {other} of {} capped scores; \
+             the softcapped cases are not this host's oracle answer",
+            v.tanhf.len()
+        );
+    }
+    other == 0
+}
+
 #[test]
 fn flash_attention_over_a_q8_0_store_is_ggmls_bit_for_bit() {
+    let Some(v) = host_vectors() else { return };
     let mut d = Draws::at_attention();
-    assert_eq!(
-        fa_case(&mut d, 128, 4, 2, 5, 1, 0.0),
-        FA_D128.to_vec(),
-        "D=128"
-    );
-    assert_eq!(
-        fa_case(&mut d, 96, 2, 1, 7, 2, 0.0),
-        FA_D96.to_vec(),
-        "D=96"
-    );
-    assert_eq!(
-        fa_case(&mut d, 64, 2, 2, 3, 1, 30.0),
-        FA_D64.to_vec(),
-        "D=64, softcap"
-    );
+    assert_eq!(fa_case(&mut d, 128, 4, 2, 5, 1, 0.0), v.fa[0], "D=128");
+    assert_eq!(fa_case(&mut d, 96, 2, 1, 7, 2, 0.0), v.fa[1], "D=96");
+    let capped = fa_case(&mut d, 64, 2, 2, 3, 1, 30.0);
+    if libm_is_the_vectors(&v) {
+        assert_eq!(capped, v.fa[2], "D=64, softcap");
+    }
 }
 
 /// K and V of different types (`-ctk` and `-ctv` apart, #788): ggml's
 /// one-chunk kernel takes `kq_vec_dot` from the K type and `v_to_float`
 /// from the V type, and so does frink's, bit for bit with libggml.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
     use KvDtype::{F16, F32, Q8_0};
+    let Some(v) = host_vectors() else { return };
     let mut d = Draws::at_attention();
     // Past the three q8_0 cases, in the harness's order.
     fa_case(&mut d, 128, 4, 2, 5, 1, 0.0);
@@ -186,22 +214,21 @@ fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
     fa_case(&mut d, 64, 2, 2, 3, 1, 30.0);
     assert_eq!(
         fa_case_kv(&mut d, 128, 4, 2, 5, 1, 0.0, Q8_0, F16),
-        FA_MIXED_Q8_F16.to_vec(),
+        v.fa[3],
         "K q8_0, V f16"
     );
     assert_eq!(
         fa_case_kv(&mut d, 96, 2, 1, 7, 2, 0.0, F16, Q8_0),
-        FA_MIXED_F16_Q8.to_vec(),
+        v.fa[4],
         "K f16, V q8_0"
     );
-    assert_eq!(
-        fa_case_kv(&mut d, 64, 2, 2, 3, 1, 30.0, F32, F16),
-        FA_MIXED_F32_F16.to_vec(),
-        "K f32, V f16, softcap"
-    );
+    let capped = fa_case_kv(&mut d, 64, 2, 2, 3, 1, 30.0, F32, F16);
+    if libm_is_the_vectors(&v) {
+        assert_eq!(capped, v.fa[5], "K f32, V f16, softcap");
+    }
     assert_eq!(
         fa_case_kv(&mut d, 64, 4, 2, 4, 1, 0.0, F16, F32),
-        FA_MIXED_F16_F32.to_vec(),
+        v.fa[6],
         "K f16, V f32"
     );
 }

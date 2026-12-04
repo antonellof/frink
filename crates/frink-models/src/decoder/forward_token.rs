@@ -1033,7 +1033,7 @@ impl Decoder {
                                                             residual_add(
                                                                 &mut hidden,
                                                                 &ffn_out,
-                                                                self.config.residual_add(l, Sublayer::Ffn),
+                                                                self.config.residual_add(l, Sublayer::Ffn, layer.residual_gates.as_ref()),
                                                             );
                                                             did_metal_attn = true;
                                                             did_metal_moe = true; // skip second FFN
@@ -1086,8 +1086,11 @@ impl Decoder {
                                                 residual_add(
                                                     &mut hidden,
                                                     &projected,
-                                                    self.config
-                                                        .residual_add(l, Sublayer::Attention),
+                                                    self.config.residual_add(
+                                                        l,
+                                                        Sublayer::Attention,
+                                                        layer.residual_gates.as_ref(),
+                                                    ),
                                                 );
                                                 did_metal_attn = true;
                                             }
@@ -1266,7 +1269,11 @@ impl Decoder {
                     residual_add(
                         &mut hidden,
                         &projected,
-                        self.config.residual_add(l, Sublayer::Attention),
+                        self.config.residual_add(
+                            l,
+                            Sublayer::Attention,
+                            layer.residual_gates.as_ref(),
+                        ),
                     );
                     self.ffn_block_row(
                         l,
@@ -1309,14 +1316,22 @@ impl Decoder {
                     residual_add(
                         &mut hidden,
                         &p,
-                        self.config.residual_add(l, Sublayer::Attention),
+                        self.config.residual_add(
+                            l,
+                            Sublayer::Attention,
+                            layer.residual_gates.as_ref(),
+                        ),
                     );
                 }
                 if let Some(projected) = projected {
                     residual_add(
                         &mut hidden,
                         &projected,
-                        self.config.residual_add(l, Sublayer::Attention),
+                        self.config.residual_add(
+                            l,
+                            Sublayer::Attention,
+                            layer.residual_gates.as_ref(),
+                        ),
                     );
                 }
                 self.ffn_block_row(

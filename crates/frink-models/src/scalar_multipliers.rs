@@ -762,8 +762,26 @@ pub fn resolve(
 /// on the add's depth, so every site names which add it is closing
 /// (`crate::residual_form`).
 #[inline]
-pub fn residual_add(hidden: &mut [f32], branch: &[f32], add: crate::residual_form::ResidualAdd) {
+pub fn residual_add(
+    hidden: &mut [f32],
+    branch: &[f32],
+    add: crate::residual_form::ResidualAdd<'_>,
+) {
     debug_assert_eq!(hidden.len(), branch.len());
+    // `ggml_add(ggml_mul(x, alpha), ggml_mul(branch, beta))`
+    // (`muse-spark.cpp:153-155`): each product rounded to f32 before the
+    // sum, one row of vectors repeated over every row.
+    if let Some((alpha, beta)) = add.channels {
+        let width = alpha.len();
+        debug_assert_eq!(beta.len(), width);
+        debug_assert_eq!(hidden.len() % width, 0);
+        for (h_row, b_row) in hidden.chunks_mut(width).zip(branch.chunks(width)) {
+            for (((h, b), a), w) in h_row.iter_mut().zip(b_row).zip(alpha).zip(beta) {
+                *h = *h * a + *b * w;
+            }
+        }
+        return;
+    }
     match (add.branch_scale, add.stream_scale) {
         (None, None) => {
             for (h, b) in hidden.iter_mut().zip(branch.iter()) {

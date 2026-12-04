@@ -77,6 +77,7 @@ pub mod minimax_m2;
 pub mod mistral3;
 pub mod mpt;
 pub mod muse_glimmer;
+pub mod muse_spark;
 pub mod nanbeige;
 pub mod nemotron;
 pub mod nemotron_h;
@@ -156,6 +157,7 @@ pub const REGISTRY: &[ModelDef] = &[
     flint::DEF,
     beam::DEF,
     maion_coder::DEF,
+    muse_spark::DEF,
     olmoe::DEF,
     dots1::DEF,
     phimoe::DEF,

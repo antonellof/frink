@@ -163,26 +163,11 @@ fn load_checks(file: &dyn TensorSource, arch: &str, n_layers: usize) -> Option<S
         }
     }
     // `logit_softcap` lets the generic loader apply an attention
-    // softcap; `beam.cpp` never reads one, so a file declaring it would
-    // be answered differently here.
-    for k in ["attention.logit_softcapping", "attn_logit_softcapping"] {
-        if file.metadata(&key(k)).is_some() {
-            return Some(format!(
-                "`{arch}.{k}` is declared; beam.cpp never reads an attention softcap and frink \
-                 would apply it"
-            ));
-        }
-    }
-    // `:247`: `!= 0.0f`, so a negative cap applies upstream; the loader
-    // here keeps only a positive one.
-    if let Some(cap) = file
-        .metadata_f32(&key("final_logit_softcapping"))
-        .filter(|&c| c < 0.0)
+    // softcap that `beam.cpp` never reads, and `:247` applies a negative
+    // final cap (`!= 0.0f`) the loader here drops.
+    if let Some(reason) = super::facts::softcap_refusal(file, arch, "beam.cpp", "beam.cpp:247-251")
     {
-        return Some(format!(
-            "final_logit_softcapping is {cap}; beam.cpp:247-251 applies a negative cap and \
-             frink applies only a positive one"
-        ));
+        return Some(reason);
     }
     // Created with flag 0 (`:74,79-80,86,96`), where the generic loader
     // treats each as optional. The gate and its bias are

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/muse_spark_nopostnormeps_tiny.gguf
+config: REFUSED: architecture 'muse-spark' requires unimplemented feature: `muse-spark.post_norm_epsilon` is absent; muse-spark.cpp:5 reads it as a REQUIRED key

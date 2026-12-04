@@ -181,7 +181,11 @@ impl Decoder {
                         residual_add(
                             &mut hidden_batch,
                             &projected,
-                            self.config.residual_add(l, Sublayer::Attention),
+                            self.config.residual_add(
+                                l,
+                                Sublayer::Attention,
+                                layer.residual_gates.as_ref(),
+                            ),
                         );
                         break 'attention;
                     }
@@ -208,7 +212,11 @@ impl Decoder {
                         residual_add(
                             &mut hidden_batch,
                             &out,
-                            self.config.residual_add(l, Sublayer::Attention),
+                            self.config.residual_add(
+                                l,
+                                Sublayer::Attention,
+                                layer.residual_gates.as_ref(),
+                            ),
                         );
                         break 'attention;
                     }
@@ -347,7 +355,8 @@ impl Decoder {
                 residual_add(
                     &mut hidden_batch,
                     &projected_batch,
-                    self.config.residual_add(l, Sublayer::Attention),
+                    self.config
+                        .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
                 );
             } // 'attention
 

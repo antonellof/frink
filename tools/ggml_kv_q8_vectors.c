@@ -1,10 +1,11 @@
-// The libggml answers frink_core::kv_q8's tests pin (#535):
-// crates/frink-core/src/kv_q8/ggml_vectors.rs is this program's output at the pin.
-//
-// Build against the oracle's CPU libggml (tools/oracle/llama_build.sh):
+// The libggml answers frink_core::kv_q8's tests pin (#535, #786, #788): each
+// file under crates/frink-core/src/kv_q8/ggml_vectors/ is this program's
+// stdout at the pin, against one ISA's libggml. tools/oracle/kv_q8_vectors.sh
+// builds and runs it from scripts/oracle.sh (Apple silicon: aarch64.txt;
+// CI's x86 oracle job: x86_avx2.txt and x86_generic.txt). By hand:
 //   O=target/oracle/$(cat tools/llama_cpp_pin)
 //   cc -O2 -std=c11 tools/ggml_kv_q8_vectors.c -I$O/src/ggml/include \
-//      -L$O/build/bin -lggml -lggml-base -lggml-cpu -Wl,-rpath,$O/build/bin -o /tmp/kvq8
+//      -L$O/build/bin -lggml -lggml-base -lggml-cpu -lm -Wl,-rpath,$O/build/bin -o /tmp/kvq8
 //
 // It draws its inputs from one LCG, in order: two Walsh-Hadamard transforms
 // (ggml_mul_mat with GGML_HINT_SRC0_IS_HADAMARD, the CPU's FWHT), eight
@@ -12,8 +13,9 @@
 // ggml_flash_attn_ext calls over q8_0 K and V on one thread, then four
 // over K and V of different types (q8_0/f16, f16/q8_0, f32/f16,
 // f16/f32: -ctk and -ctv apart, #788), an f32 half cast to f16 before
-// the flash op as llama.cpp's graph casts it. The answers are the host
-// ISA's; the checked-in ones are Apple silicon's.
+// the flash op as llama.cpp's graph casts it. The answers are those of
+// the ISA libggml was built for, and under a softcap of its C library's
+// tanhf, which each capped case also prints per score.
 
 #include <stdio.h>
 #include <stdint.h>
@@ -68,6 +70,30 @@ static void fa_case_kv(int D, int H, int HKV, int NKV, int NQ, float softcap,
     float * od = out->data;
     for (int i = 0; i < D*H*NQ; i++) printf("0x%08x,%c", *(uint32_t*)&od[i], (i % 8 == 7) ? '\n' : ' ');
     printf("\n");
+    // Under a softcap the answer is also the C library's tanhf, which
+    // ggml calls per score (`s = logit_softcap*tanhf(s)`): two hosts of
+    // one ISA with different libms (glibc 2.39's tanhf and the
+    // correctly rounded one of later glibc) answer differently. Each
+    // score ggml capped, computed as ggml computes it (Q through the K
+    // type's vec_dot_type, the K type's vec_dot), and this libm's tanhf
+    // of it, so a reader can tell whether its own libm is this one.
+    if (softcap != 0.0f) {
+        float scale = 1.0f/sqrtf((float)D);
+        scale /= softcap;
+        const struct ggml_type_traits_cpu * tkt = ggml_get_type_traits_cpu(ka->type);
+        const struct ggml_type_traits_cpu * tqt = ggml_get_type_traits_cpu(tkt->vec_dot_type);
+        char qq[16384];
+        for (int h = 0; h < H; h++) for (int iq = 0; iq < NQ; iq++) {
+            tqt->from_float((float*)((char*)q->data + iq*q->nb[1] + h*q->nb[2]), qq, D);
+            for (int t = 0; t < NKV; t++) {
+                float s;
+                tkt->vec_dot(D, &s, 0, (char*)ka->data + t*ka->nb[1] + (h/(H/HKV))*ka->nb[2], 0, qq, 0, 1);
+                s = s*scale;
+                float th = tanhf(s);
+                printf("tanhf 0x%08x 0x%08x\n", *(uint32_t*)&s, *(uint32_t*)&th);
+            }
+        }
+    }
     ggml_free(ctx);
 }
 

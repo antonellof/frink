@@ -317,6 +317,11 @@ jobs:
   # (which also set the answer) and not the CPU model. When this job
   # rewrites goldens, the rewritten files are uploaded as the
   # `oracle-rewritten-goldens` artifact: that is the answer to commit.
+  #
+  # It also writes libggml's q8_0 KV vectors for x86 (#786,
+  # tools/oracle/kv_q8_vectors.sh): from this AVX2 build, and from a
+  # second libggml at SSE4.2 only, run under qemu as a Nehalem, which
+  # is the set `test-x86-64-no-avx2` holds frink to.
   oracle:
     name: llama.cpp oracle (frink parity at the pin)
     runs-on: ubuntu-24.04
@@ -328,6 +333,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r tools/oracle/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user
       - name: Cache key
         id: key
         run: |
@@ -338,7 +344,8 @@ jobs:
           path: |
             target/oracle/${{ steps.key.outputs.pin }}/src
             target/oracle/${{ steps.key.outputs.pin }}/build
-          key: libllama-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.cc }}-${{ steps.key.outputs.pin }}-${{ hashFiles('tools/oracle/llama_build.sh') }}
+            target/oracle/${{ steps.key.outputs.pin }}/build-x86-generic
+          key: libllama-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.cc }}-${{ steps.key.outputs.pin }}-${{ hashFiles('tools/oracle/llama_build.sh', 'tools/oracle/kv_q8_vectors.sh') }}
       - run: bash scripts/oracle.sh
       # The pre-tokenizer split oracle against this runner's libllama,
       # which links libstdc++: upstream runs two of its three split
@@ -352,13 +359,13 @@ jobs:
           --work target/regex_split
       - name: What the oracle rewrote
         if: failure()
-        run: git --no-pager diff -- crates/frink-models/tests ':!*.gguf' | head -400
+        run: git --no-pager diff -- crates/frink-models/tests crates/frink-core/src/kv_q8/ggml_vectors ':!*.gguf' | head -400
       - name: Rewritten goldens and fixtures, as files
         if: failure()
         run: |
           mkdir -p target/oracle-rewritten
-          git ls-files -m -- crates/frink-models/tests > target/oracle-rewritten/files.txt
-          git --no-pager diff -- crates/frink-models/tests ':!*.gguf' > target/oracle-rewritten/goldens.diff
+          git ls-files -m -- crates/frink-models/tests crates/frink-core/src/kv_q8/ggml_vectors > target/oracle-rewritten/files.txt
+          git --no-pager diff -- crates/frink-models/tests crates/frink-core/src/kv_q8/ggml_vectors ':!*.gguf' > target/oracle-rewritten/goldens.diff
           tar -czf target/oracle-rewritten/rewritten.tgz -T target/oracle-rewritten/files.txt
           cp target/oracle/*/summary.md target/oracle-rewritten/ 2>/dev/null || true
       - uses: actions/upload-artifact@v4

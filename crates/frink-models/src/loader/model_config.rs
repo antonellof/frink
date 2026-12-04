@@ -1352,11 +1352,17 @@ impl ModelConfig {
             rope_theta,
             rms_norm_eps,
             // `NormFacts::post_norm_eps_literal`: the architecture's, which
-            // is the model's for all but one graph of 155.
-            post_norm_eps: crate::norm::post_norm_eps_for(
-                facts.norm.post_norm_eps_literal,
-                rms_norm_eps,
-            ),
+            // is the model's for all but two graphs; `muse-spark` reads
+            // its own key (`NormFacts::post_norm_eps_key`), REQUIRED, so
+            // `HparamRules::refusal` has already refused a file without it.
+            post_norm_eps: match facts.norm.post_norm_eps_key {
+                Some(_) => {
+                    metadata_f32_any(file, &[key("post_norm_epsilon")]).unwrap_or(rms_norm_eps)
+                }
+                None => {
+                    crate::norm::post_norm_eps_for(facts.norm.post_norm_eps_literal, rms_norm_eps)
+                }
+            },
             // No GGUF file encodes a hybrid KDA/Gated-MLA attention
             // topology today; every real checkpoint loaded this way
             // runs the standard Gqa path.
@@ -1418,6 +1424,7 @@ impl ModelConfig {
             n_dense_leading_layers,
             moe_interleave_step,
             moe_latent,
+            block_norms: facts.norm.block_norms,
             norm_function,
             rope_freqs,
             rope_layout,

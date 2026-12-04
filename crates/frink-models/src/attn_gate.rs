@@ -176,6 +176,18 @@ pub const MUSE_GLIMMER: AttnGateSpec = AttnGateSpec {
     lines: "src/models/muse-glimmer.cpp:46,100-135",
 };
 
+/// `muse-spark`'s gate, stated by its `crate::models` file: `muse-glimmer`'s
+/// row, created at `:51` and projected from the attention input at
+/// `:109`, its sigmoid multiplied in at `:135-138`. The weightless head
+/// norm `:129-132` puts before it is `crate::post_norm`'s.
+pub const MUSE_SPARK: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Sigmoid,
+    widths: &[GateWidth::PerElement],
+    presence: GatePresence::Required,
+    bias: GateBias::Absent,
+    lines: "src/models/muse-spark.cpp:51,109,135-138",
+};
+
 /// `step35`'s gate, stated by its `crate::models` file (#403 step 9c).
 pub const STEP35: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
@@ -594,6 +606,7 @@ mod tests {
                 "laguna",
                 "lfm3",
                 "muse-glimmer",
+                "muse-spark",
                 "spark2_5",
                 "step35"
             ]
