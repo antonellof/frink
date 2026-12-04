@@ -87,7 +87,7 @@ eligibility test so a new field forces a Metal decision.
 | 9e | #649 | `arctic`, `bailingmoe`, `bailingmoe2`, `deepseek`, `ernie4_5`, `ernie4_5-moe`, `seed_oss` |
 | 9f | #666 | `apertus`, `arcee`, `codeshell`, `jais2`, `nemotron`, `orion`, `pangu-embedded`, `starcoder2` |
 | 9g | #780 | `xverse`, `exaone`, `chatglm`, `openelm`, `deci`, `minicpm`, `smollm3` |
-| 9h | #PRNUM | `bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`, `mistral3`, `nanbeige`, `phi3` |
+| 9h | #783 | `bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`, `mistral3`, `nanbeige`, `phi3` |
 
 **Next: the audited names still in the legacy tables**, then step 10,
 deriving `AUDITED_GENERIC_GQA` from the registry, then steps 11 to 15.

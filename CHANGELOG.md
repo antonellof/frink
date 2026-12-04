@@ -49,7 +49,7 @@ are the ones worth reading twice.
 - **`bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`,
   `mistral3`, `nanbeige` and `phi3` each state their architecture in
   one file** (`crate::models`), the last audited dense graphs outside
-  the registry (#403 step 9h, #PRNUM). `phi3`'s dropped window is its
+  the registry (#403 step 9h, #783). `phi3`'s dropped window is its
   own `HparamRules::swa_window_override`, `hrm_text`'s gate is
   `attn_gate::HRM_TEXT`, and `nanbeige`'s reach note is
   `layer_shapes::NANBEIGE_SHAPES`. No tokens change: every libllama
