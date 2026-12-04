@@ -15,6 +15,22 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Changed
+
+- **`xverse`, `exaone`, `chatglm`, `openelm`, `deci`, `minicpm` and
+  `smollm3` each state their architecture in one file**
+  (`crates/frink-models/src/models/`), the fixture-away,
+  per-layer-shape, MiniCPM and no-RoPE-layer dense graphs (#403 step
+  9g). `smollm3`'s every-fourth-layer RoPE gate is now its own
+  `HparamRules::rope_layers`, and the `deci` and `openelm` reach notes
+  are `layer_shapes::DECI_SHAPES` and `layer_shapes::OPENELM_SHAPES`.
+  No tokens change: every libllama golden for the seven passes
+  unchanged, and each architecture's `ArchFacts` is the one the legacy
+  tables answered. Their rows are gone from `OUTPUT_HEADS`,
+  `ROPE_FACTOR_GRAPHS`, `ATTN_OUT_BIAS_CREATORS`, `FFN_BIAS_CREATORS`,
+  `QKV_TENSOR_CREATORS` and `PER_LAYER_SHAPE_ARCHS`; ask
+  `ArchFacts::of(arch)` or the lookup function for each.
+
 ## [0.73.0] - 2026-12-03
 
 ### Added

@@ -1,0 +1,35 @@
+//! `smollm3` (SmolLM3): `src/models/smollm3.cpp` at the pinned commit.
+//!
+//! - **No RoPE on the last layer of each four** (`:5-8`, read at
+//!   `:84-85`): `n_no_rope_layer_step` is ASSIGNED 4 with no key read,
+//!   so every SmolLM3 file leaves 9 of a 36-layer SmolLM3-3B's layers
+//!   unrotated ([`rope_layers`]).
+//! - Everything else (`:16-43,49-140`) is the plain pre-norm llama
+//!   graph with NORM RoPE and an optional tied `output.weight`.
+//!
+//! Evidence: `tests/no_rope_layer_graphs.rs`, against libllama.
+
+use super::facts::{ArchFacts, HparamRules};
+use super::ModelDef;
+use crate::rope_layers::{NoRopePhase, RopeLayers};
+
+/// `smollm3.cpp:5-7`: layer `il` rotates when `(il + 1) % 4 != 0`,
+/// whatever the file says and however many layers it has.
+pub fn rope_layers(_arch: &str, _n_layers: usize, _has_window: bool, _dense: usize) -> RopeLayers {
+    crate::rope_layers::default_no_rope_every(NoRopePhase::LastOfPeriod)
+}
+
+pub const FACTS: ArchFacts = ArchFacts {
+    rules: HparamRules {
+        rope_layers,
+        ..HparamRules::LEGACY
+    },
+    ..ArchFacts::DEFAULT
+};
+
+pub const DEF: ModelDef = ModelDef {
+    names: &["smollm3"],
+    source: "src/models/smollm3.cpp",
+    facts: FACTS,
+    evidence: Some("tests/no_rope_layer_graphs.rs: fixture against libllama's logits"),
+};

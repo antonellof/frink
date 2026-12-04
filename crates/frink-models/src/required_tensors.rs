@@ -163,7 +163,8 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     ("maion-coder", OutputHead::Required("maion-coder.cpp:35")),
     ("minimax-m2", OutputHead::Required("minimax-m2.cpp:21")),
     ("muse-spark", OutputHead::Required("muse-spark.cpp:33")),
-    ("xverse", OutputHead::Required("xverse.cpp:20")),
+    // `xverse` and `openelm` state theirs in `crate::models`
+    // (#403 step 9g).
     // Refused for other reasons today.
     ("arwkv7", OutputHead::Required("arwkv7.cpp:53")),
     ("deepseek4", OutputHead::Required("deepseek4.cpp:95")),
@@ -207,7 +208,6 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
         "gemma4-assistant",
         OutputHead::TiedOnly("gemma4-assistant.cpp:35"),
     ),
-    ("openelm", OutputHead::TiedOnly("openelm.cpp:23")),
     // `:24` is the create, commented out; `:25` duplicates.
     ("plm", OutputHead::TiedOnly("plm.cpp:24-25")),
     ("pockettts", OutputHead::TiedOnly("pockettts.cpp:24")),

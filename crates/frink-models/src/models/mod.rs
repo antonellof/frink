@@ -15,15 +15,18 @@ pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
 pub mod bloom;
+pub mod chatglm;
 pub mod codeshell;
 pub mod cohere2;
 pub mod cohere2moe;
 pub mod command_r;
 pub mod dbrx;
+pub mod deci;
 pub mod deepseek;
 pub mod dots1;
 pub mod ernie4_5;
 pub mod ernie4_5_moe;
+pub mod exaone;
 pub mod exaone4;
 pub mod exaone_moe;
 pub mod facts;
@@ -52,12 +55,14 @@ pub mod maincoder;
 pub mod maple;
 pub mod mellum;
 pub mod mimo2;
+pub mod minicpm;
 pub mod mpt;
 pub mod muse_glimmer;
 pub mod nemotron;
 pub mod olmo;
 pub mod olmo2;
 pub mod olmoe;
+pub mod openelm;
 pub mod orion;
 pub mod pangu_embedded;
 pub mod phi2;
@@ -73,12 +78,14 @@ pub mod refact;
 mod refused_keys;
 pub mod seed_oss;
 pub mod smallthinker;
+pub mod smollm3;
 pub mod spark2_5;
 pub mod stablelm;
 pub mod starcoder;
 pub mod starcoder2;
 pub mod step35;
 pub mod talkie;
+pub mod xverse;
 
 #[cfg(test)]
 mod tests;
@@ -174,6 +181,13 @@ pub const REGISTRY: &[ModelDef] = &[
     orion::DEF,
     pangu_embedded::DEF,
     starcoder2::DEF,
+    xverse::DEF,
+    exaone::DEF,
+    chatglm::DEF,
+    openelm::DEF,
+    deci::DEF,
+    minicpm::DEF,
+    smollm3::DEF,
 ];
 
 /// The registry entry naming `arch`.

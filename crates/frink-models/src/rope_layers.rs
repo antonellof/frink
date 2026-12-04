@@ -282,7 +282,6 @@ pub fn rope_layers_from_table(
     _has_sliding_window: bool,
     _n_dense_lead: usize,
 ) -> RopeLayers {
-    let no_rope_every = default_no_rope_every;
     match arch {
         // `nemotron-h.cpp:181-193` builds its attention with no
         // `ggml_rope_ext` at all: the Mamba-2 layers carry position.
@@ -291,10 +290,7 @@ pub fn rope_layers_from_table(
         // attention at all. All three are `LLAMA_ROPE_TYPE_NONE`
         // (llama-model.cpp:2555-2557).
         "jamba" | "mamba" | "mamba2" => RopeLayers::Never,
-        // `smollm3.cpp:5` assigns the step unconditionally, so this is
-        // every SmolLM3 file: 9 of a 36-layer SmolLM3-3B's layers get no
-        // rotation.
-        "smollm3" => no_rope_every(NoRopePhase::LastOfPeriod),
+        // `smollm3` is in `crate::models::smollm3` (#403 step 9g).
         _ => RopeLayers::All,
     }
 }

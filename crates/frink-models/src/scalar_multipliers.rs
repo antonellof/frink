@@ -535,8 +535,8 @@ const MULTIPLIER_ARCHITECTURES: &[(&str, MultiplierSupport)] = &[
     // `:113,145-147,175` apply them at the same four sites.
     ("granitehybrid", MultiplierSupport::GRANITE),
     ("granite-hybrid", MultiplierSupport::GRANITE),
-    // `granite_swa` is in `crate::models::granite_swa`.
-    ("minicpm", MultiplierSupport::MINICPM),
+    // `granite_swa` is in `crate::models::granite_swa`, `minicpm` in
+    // `crate::models::minicpm`.
     // `talkie` is in `crate::models::talkie`.
     ("minimax-01", MultiplierSupport::MINIMAX_01),
     // `muse-glimmer` is in `crate::models::muse_glimmer`.
