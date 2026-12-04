@@ -235,19 +235,47 @@ const LOOP_VF: usize = 4;
 /// The leftover loop `sumf += x[i]*y[i]` as the reference's compiler
 /// builds it: vectorized with the products rounded and added in order
 /// (a strict reduction keeps the order and cannot fuse), and the last
-/// `len % vf` elements scalar, where the add contracts into an FMA.
-/// Measured against libllama `ee467158` on Apple silicon (a 4-element
-/// row sums unfused, a 2-element one fused) and on x86 under GCC
-/// (#759).
+/// `len % vf` elements scalar, where the add contracts into an FMA if
+/// the build has one ([`loop_contracts`]). Measured against libllama
+/// `ee467158` on Apple silicon (a 4-element row sums unfused, a
+/// 2-element one fused), on x86 under GCC (#759), and on x86 without
+/// FMA, where nothing contracts (the qemu Nehalem job, #811).
 fn tail(mut sumf: f32, x: &[f32], y: &[f32], vf: usize) -> f32 {
     let split = x.len() - x.len() % vf;
     for (a, b) in x[..split].iter().zip(&y[..split]) {
         sumf += a * b;
     }
+    let fused = loop_contracts();
     for (a, b) in x[split..].iter().zip(&y[split..]) {
-        sumf = a.mul_add(*b, sumf);
+        sumf = if fused {
+            a.mul_add(*b, sumf)
+        } else {
+            sumf + a * b
+        };
     }
     sumf
+}
+
+/// Whether the host's ggml build contracts `s + a*b` in a scalar loop:
+/// clang on arm64 always has FMA; GCC on x86 contracts only when the
+/// build targets FMA, which a host without it is not built for (#811).
+/// Probed once per process.
+fn loop_contracts() -> bool {
+    static FUSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FUSED.get_or_init(|| {
+        #[cfg(target_arch = "aarch64")]
+        {
+            true
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            std::is_x86_feature_detected!("fma")
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        {
+            false
+        }
+    })
 }
 
 /// One `tinyBLAS` cell: `KN` fused lanes over `KN`-element steps, then
@@ -452,7 +480,8 @@ mod tests {
     }
 
     /// The leftover loop: the products of every whole group of
-    /// four (on x86 too: GCC, #759) added unfused in order, the rest fused. Measured: a
+    /// four (on x86 too: GCC, #759) added unfused in order, the rest fused
+    /// where the build has FMA (unfused without, #811). Measured: a
     /// 4-wide `attn_rel_bias` row and an 8-wide head are unfused, a
     /// 2-state depth mix fused (libllama `ee467158`, Apple silicon). The
     /// SSE3 body, without FMA, adds them all unfused (#801).
@@ -468,16 +497,22 @@ mod tests {
             for i in split..n {
                 want = x[i].mul_add(y[i], want);
             }
-            // The SSE3 body (x86 without AVX, so no FMA) adds every
-            // leftover unfused ([`vec_dot_sse3`]).
+            // A build without FMA contracts nothing (#811), and the SSE3
+            // body (x86 without AVX) adds every leftover unfused
+            // ([`vec_dot_sse3`], #801).
             let unfused = x.iter().zip(&y).fold(0f32, |s, (a, b)| s + a * b);
+            let want_loop = if loop_contracts() { want } else { unfused };
             let want_dot = if F32Body::host() == F32Body::Sse3 {
                 unfused
             } else {
-                want
+                want_loop
             };
             assert_eq!(vec_dot(&x, &y).to_bits(), want_dot.to_bits(), "n = {n}");
-            assert_eq!(scalar_loop_dot(&x, &y).to_bits(), want.to_bits(), "n = {n}");
+            assert_eq!(
+                scalar_loop_dot(&x, &y).to_bits(),
+                want_loop.to_bits(),
+                "n = {n}"
+            );
         }
         // The two halves must disagree somewhere, or this pins nothing.
         let differs = (1..64u32).any(|s| {
