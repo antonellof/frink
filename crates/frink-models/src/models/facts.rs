@@ -181,6 +181,9 @@ pub struct ScalingFacts {
     /// `attn_temperature`: a LITERAL attention temperature, read from no
     /// key (`llama4`).
     pub attn_temperature_literal: Option<crate::attn_temperature::AttnTemperature>,
+    /// `attn_temperature`: the temperature keys read as optional over the
+    /// graph's own defaults, a zero value a throw (`beam`).
+    pub attn_temperature_keyed: Option<crate::attn_temperature::KeyedTemperature>,
     /// `attn_value_scale`: reads `{arch}.attention.value_scale` and scales
     /// the attention branch after `wo` (`mimo2.cpp:14-17,180-183`).
     pub reads_attn_value_scale: bool,
@@ -226,6 +229,9 @@ pub struct TopologyFacts {
     /// `shortconv`: layers with `head_count_kv == 0` run a short
     /// convolution block (`lfm2`, `lfm2moe`, `lfm3`).
     pub shortconv: bool,
+    /// `residual_form`: how each branch rejoins the stream (`beam.cpp:109-113`
+    /// scales the stream too).
+    pub residual_form: crate::residual_form::ResidualForm,
 }
 
 /// Decoder tensor-table rows (`Decoder::from_gguf`, canonical name).
@@ -436,6 +442,7 @@ impl ArchFacts {
             embeddings_scaled_by_sqrt_n_embd: false,
             clamp_kqv: None,
             attn_temperature_literal: None,
+            attn_temperature_keyed: None,
             reads_attn_value_scale: false,
             rope_ntk_alpha: false,
             rope_factors: crate::rope_factors::RopeFactors::NotCreated,
@@ -452,6 +459,7 @@ impl ArchFacts {
             reads_nextn: false,
             split_kv_head_dims: false,
             shortconv: false,
+            residual_form: crate::residual_form::ResidualForm::Sum,
         },
         tensors: TensorFacts {
             gpt_oss_layers: false,
@@ -572,6 +580,8 @@ impl ArchFacts {
                 clamp_kqv: crate::clamp_kqv::clamp_row_from_table(arch),
                 // No table: `llama4` was the only row.
                 attn_temperature_literal: None,
+                // No table: `beam` is in `crate::models`.
+                attn_temperature_keyed: None,
                 // No table: `mimo2` was the only row.
                 reads_attn_value_scale: false,
                 rope_ntk_alpha: crate::rope_ntk_alpha::rescales_rope_base_from_table(arch),
@@ -599,6 +609,8 @@ impl ArchFacts {
                 split_kv_head_dims: false,
                 // No table: `lfm2`, `lfm2moe` and `lfm3` are in `crate::models`.
                 shortconv: false,
+                // No table: `beam` is in `crate::models`.
+                residual_form: crate::residual_form::ResidualForm::Sum,
             },
             tensors: TensorFacts {
                 // No table: `gpt-oss` states it in `crate::models::gpt_oss`.

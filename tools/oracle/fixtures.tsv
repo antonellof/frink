@@ -32,6 +32,10 @@ bailingmoe2_tiny                         match                        make_baili
 bailingmoe_noshared_tiny                 both-fail                    make_bailingmoe_fixture.py OUT --no-shared-count  # refusal evidence: bailingmoe.cpp:7 reads expert_shared_count REQUIRED (#650)
 bailingmoe_noused_tiny                   both-fail                    make_bailingmoe_fixture.py OUT --zero-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0, bailingmoe.cpp:44-46 throws (#650)
 bailingmoe_tiny                          match                        make_bailingmoe_fixture.py OUT
+beam_defaults_tiny                       match                        make_beam_fixture.py OUT --defaults
+beam_nogatebias_tiny                     both-fail                    make_beam_fixture.py OUT --no-gate-bias  # refusal evidence: beam.cpp:83 creates attn_gate.bias REQUIRED
+beam_tiny                                match                        make_beam_fixture.py OUT
+beam_zerotempscale_tiny                  both-fail                    make_beam_fixture.py OUT --zero-temp-scale  # refusal evidence: beam.cpp:43-45 throws on attention.temperature_scale = 0
 bitnet_scales_tiny                       refused                      make_bitnet_fixture.py OUT --with-scales
 bitnet_tiny                              match                        make_bitnet_fixture.py OUT
 bloom_tiny                               match                        make_alibi_fixture.py OUT --arch bloom

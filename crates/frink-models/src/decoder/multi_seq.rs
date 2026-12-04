@@ -6,6 +6,7 @@ use crate::skip_stream::SkipStream;
 use frink_core::cache::{KvCache, PagedKvCache, SharedPagedKv};
 use rayon::prelude::*;
 
+use crate::residual_form::Sublayer;
 use crate::scalar_multipliers::residual_add;
 
 use super::ffn_block;
@@ -177,7 +178,11 @@ impl Decoder {
                     crate::layer_shapes::AttnShape::Absent => break 'attention,
                     crate::layer_shapes::AttnShape::Linear => {
                         let projected = layer.attn.o_proj.apply_batch(&normed_batch, batch_size);
-                        residual_add(&mut hidden_batch, &projected, self.config.residual_scale);
+                        residual_add(
+                            &mut hidden_batch,
+                            &projected,
+                            self.config.residual_add(l, Sublayer::Attention),
+                        );
                         break 'attention;
                     }
                     // lfm2.cpp:197 / granite-hybrid.cpp:163: each row is
@@ -200,7 +205,11 @@ impl Decoder {
                                 step,
                             ));
                         }
-                        residual_add(&mut hidden_batch, &out, self.config.residual_scale);
+                        residual_add(
+                            &mut hidden_batch,
+                            &out,
+                            self.config.residual_add(l, Sublayer::Attention),
+                        );
                         break 'attention;
                     }
                     crate::layer_shapes::AttnShape::Gqa { .. } => {}
@@ -338,7 +347,7 @@ impl Decoder {
                 residual_add(
                     &mut hidden_batch,
                     &projected_batch,
-                    self.config.residual_scale,
+                    self.config.residual_add(l, Sublayer::Attention),
                 );
             } // 'attention
 

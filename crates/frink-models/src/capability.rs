@@ -1199,6 +1199,14 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // layers and routed experts plus a shared expert. Five rows on served
     // seams (`crate::models::flint`); first token and a 32-step decode.
     "flint",
+    // tests/beam_graphs.rs: `beam`, GQA with per-head QK RMS over an
+    // iSWA cache, NoPE full layers under a power-form attention
+    // temperature (`crate::attn_temperature::BEAM`), a per-element gate
+    // with a per-head bias (`crate::attn_gate::BEAM`), sandwich norms,
+    // leading dense layers and sigmoid experts, joined by a residual that
+    // scales the stream as well as the branch (`crate::residual_form`,
+    // `beam.cpp:109-113`). Two fixtures and a 32-step decode.
+    "beam",
     // tests/pangu_embedded_graphs.rs: `pangu-embedded` (openPangu-
     // Embedded-1B / 7B), a decoder LLM that had been filed as an
     // embedding model from its name. `pangu-embed.cpp` is `llama.cpp`'s
@@ -1797,18 +1805,10 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // (the RoPE mask, the window array, REQUIRED sinks, leading dense
     // layers, a shared expert) and closed on 2026-12-04
     // (`crate::models::flint`, tests/flint_graphs.rs).
-    (
-        "beam",
-        TriageClass::NewCode,
-        "a SCALED residual and a second attention-temperature form. \
-         `src/models/beam.cpp:109-113` adds every branch as `h / sqrt(i) + r * \
-         sqrt((i - 1) / i)` where `i` counts the residual adds so far, which no decoder body \
-         here has (`crate::normed_residual` is a different topology); `:37-51` set \
-         `attn_temp_pow`, the NEW power form `(1 + (pos + 1) / length) ^ scale` \
-         (`llama-graph.cpp:221-227`) on the NoPE full layers, beside the log form \
-         `crate::attn_temperature` serves. Also a per-head attention-gate BIAS (`:83,183`), \
-         sandwich norms and a sigmoid MoE",
-    ),
+    //
+    // `beam` was NEW CODE here on a scaled residual, a power-form
+    // attention temperature and a per-head attention-gate bias, and
+    // closed on 2026-12-04 (`crate::models::beam`, tests/beam_graphs.rs).
     (
         "maion-coder",
         TriageClass::NewCode,
@@ -2607,6 +2607,19 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // (`:69`), NEOX (`llama-model.cpp:3667`).
         v.push(prof(
             "kolibri1",
+            TextGeneration,
+            StandardGqa,
+            KvIswa,
+            Neox,
+            ArchPath::GenericGqa { rope: Neox },
+            PerHead,
+        ));
+        // `beam` was NEW CODE in `NEOX_ROPE_TRIAGED` on three new pieces
+        // and is audited now (`crate::models::beam`). Per-head QK norm at
+        // `{head_dim}` (`beam.cpp:79-80,153-154`), `iswa` KV (`:132`),
+        // NEOX (`llama-model.cpp`'s BEAM row).
+        v.push(prof(
+            "beam",
             TextGeneration,
             StandardGqa,
             KvIswa,
@@ -4240,7 +4253,7 @@ mod audit_tests {
             }
         }
         assert!(
-            seen == 14,
+            seen == 13,
             "every unaudited generic architecture is triaged; found {seen}. \
              It was 47 until the triage found `minicpm3` was an MLA model on the \
              generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -4401,7 +4414,9 @@ mod audit_tests {
              ARM, `ergo`, `limite`, `domynedge`, `ricursive` and `clover_moe` NEW CODE \
              (docs/plans/parity-audit-2026-12-02.md). And 14 on 2026-12-04, when `flint` \
              closed on the five rows its verdict named (`crate::models::flint`, \
-             tests/flint_graphs.rs)"
+             tests/flint_graphs.rs). And 13 the same day, when `beam` closed on its depth-scaled \
+             residual, power-form temperature and biased gate (`crate::models::beam`, \
+             tests/beam_graphs.rs)"
         );
     }
 

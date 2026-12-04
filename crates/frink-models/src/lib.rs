@@ -121,6 +121,7 @@ pub mod recurrent_engine;
 pub mod required_tensors;
 pub mod rerank_pooler;
 pub mod residency_report;
+pub mod residual_form;
 pub mod rope_factors;
 pub mod rope_finetuned;
 pub mod rope_layers;

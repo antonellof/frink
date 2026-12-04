@@ -124,6 +124,9 @@ const GOLDENS: &[(&str, f32)] = &[
     // `ee467158`: the window array with a file-given RoPE mask, sinks,
     // a leading dense layer and a shared expert (`crate::models::flint`).
     ("flint", GRAPH_TOL),
+    // `ee467158`: the depth-scaled residual, the power-form temperature on
+    // the NoPE layers and the biased attention gate (`crate::models::beam`).
+    ("beam", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode

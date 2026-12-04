@@ -31,6 +31,7 @@
 //! | `mistral3` | `attention.temperature_scale` | `n_ctx_orig_yarn` | 0 | all | `mistral3.cpp:5,14-17,109-111,153-156` |
 //! | `deepseek2` (+ `mistral4`, `models.h:1311` reuses its hparams) | `attention.temperature_scale` | `attention.temperature_length` | 0 | all | `deepseek2.cpp:46-49,457-460,595-598,632-635` |
 //! | `llama4` | literal `0.1` | literal `8192` | literal `1.0` | the NON-ROPE layers only, and only on its chunked-SWA branch | `llama4.cpp:15-17,122-123,175-176` |
+//! | `beam` | `attention.temperature_scale`, default `0.1` | `attention.temperature_length`, default `2048` | literal `1.0` | the NoPE full layers only, and in the POWER form `(1 + (pos + 1) / length) ^ scale` (`llama-graph.cpp:320-326`); a zero value of either key throws ([`BEAM`], added on 2026-12-04 from the `ee467158` pin) | `beam.cpp:38-51,128-130,165` |
 //!
 //! Two other hits are NOT this feature and are recorded so nobody
 //! re-derives it: `grok.cpp:23` reads `attention.temperature_length`
@@ -112,6 +113,23 @@ pub struct AttnTemperature {
     /// readers scale every layer (`mistral3.cpp:153-156` has no
     /// branch).
     pub unrotated_layers_only: bool,
+    /// Which of `llama-graph.cpp:320-334`'s two formulas: the floored
+    /// log every reader but `beam` uses, or `beam`'s power form
+    /// (`hparams.attn_temp_pow`, `beam.cpp:51`).
+    pub form: TemperatureForm,
+}
+
+/// The two attention-temperature formulas `llm_graph_input_attn_temp::
+/// set_input` computes (`llama-graph.cpp:320-334`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemperatureForm {
+    /// `log(floor((pos + offset) / floor_scale) + 1) * scale + 1`
+    /// (`:328-333`): 1 below the first floor, stepping at each one.
+    FlooredLog,
+    /// `(1 + (pos + offset) / floor_scale) ^ scale`, computed as
+    /// `exp(scale * log1p(...))` in double (`:320-326`): smooth, and not
+    /// 1 at any position when the offset is positive.
+    Power,
 }
 
 impl AttnTemperature {
@@ -126,11 +144,23 @@ impl AttnTemperature {
     /// ~1e-7 on any real file and disagree by a whole step on a position
     /// that lands exactly on a floor boundary after single-precision
     /// rounding.
+    ///
+    /// The power form (`:320-326`) is double throughout: `pos` is read
+    /// into a `double`, the float offset and the integer length are
+    /// promoted, and `exp(scale * log1p(x))` is stored to `float` once.
     #[inline]
     pub fn scale_at(self, pos: usize) -> f32 {
-        let pos = pos as f32;
-        let floored = ((pos + self.offset) / (self.floor_scale.get() as f32)).floor();
-        ((f64::from(floored) + 1.0).ln() * f64::from(self.scale) + 1.0) as f32
+        match self.form {
+            TemperatureForm::FlooredLog => {
+                let pos = pos as f32;
+                let floored = ((pos + self.offset) / (self.floor_scale.get() as f32)).floor();
+                ((f64::from(floored) + 1.0).ln() * f64::from(self.scale) + 1.0) as f32
+            }
+            TemperatureForm::Power => {
+                let x = (pos as f64 + f64::from(self.offset)) / f64::from(self.floor_scale.get());
+                (f64::from(self.scale) * x.ln_1p()).exp() as f32
+            }
+        }
     }
 
     /// Multiplies each row of a `[rows, q_width]` Q batch by that row's
@@ -203,6 +233,36 @@ pub const LLAMA4: AttnTemperature = AttnTemperature {
     floor_scale: NonZeroU32::new(8192).unwrap(),
     offset: 1.0,
     unrotated_layers_only: true,
+    form: TemperatureForm::FlooredLog,
+};
+
+/// A graph that reads `attention.temperature_scale` and
+/// `attention.temperature_length` as OPTIONAL keys over defaults of its
+/// own, and throws on a zero value of either rather than switching the
+/// temperature off. `beam` is the one ([`BEAM`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeyedTemperature {
+    /// The temperature a file declaring neither key gets; the keys
+    /// replace `scale` and `floor_scale`.
+    pub defaults: AttnTemperature,
+    /// The lines that seed the defaults and throw.
+    pub lines: &'static str,
+}
+
+/// `beam.cpp:38-51`: scale 0.1 and length 2048 unless the file says
+/// otherwise, offset 1 ("NoPE query scale uses pos + 1"), the POWER
+/// form, and only on the NoPE full layers (`:158-166`, the `else` of the
+/// RoPE branch, the full layers being exactly the unrotated ones,
+/// `:32-33`). `crate::models::beam` states it.
+pub const BEAM: KeyedTemperature = KeyedTemperature {
+    defaults: AttnTemperature {
+        scale: 0.1,
+        floor_scale: NonZeroU32::new(2048).unwrap(),
+        offset: 1.0,
+        unrotated_layers_only: true,
+        form: TemperatureForm::Power,
+    },
+    lines: "src/models/beam.cpp:38-51",
 };
 
 /// What the file declares, gathered by the loader.
@@ -226,6 +286,12 @@ pub enum AttnTemperatureError {
     ZeroFloor(FloorSource),
     /// The floor does not fit the `uint32_t` llama.cpp stores it in.
     FloorTooLarge(u64),
+    /// A [`KeyedTemperature`] graph throws on a zero value of this key
+    /// (`beam.cpp:43-48`); the lines are the row's.
+    KeyedZero {
+        key: &'static str,
+        lines: &'static str,
+    },
 }
 
 impl AttnTemperatureError {
@@ -249,6 +315,10 @@ impl AttnTemperatureError {
                 "`{arch}`'s attention-temperature floor {v} does not fit the uint32 \
                  llama.cpp stores `n_attn_temp_floor_scale` in"
             ),
+            AttnTemperatureError::KeyedZero { key, lines } => format!(
+                "`{arch}.{key}` is 0; {lines} reads it as optional over a default of its own \
+                 and throws on a zero value, so llama.cpp refuses the file"
+            ),
         }
     }
 }
@@ -265,21 +335,22 @@ pub fn resolve_attn_temperature(
     arch: &str,
     declared: DeclaredTemperature,
 ) -> Result<Option<AttnTemperature>, AttnTemperatureError> {
+    let scaling = crate::models::ArchFacts::of(arch).scaling;
     resolve_attn_temperature_for(
         arch,
-        crate::models::ArchFacts::of(arch)
-            .scaling
-            .attn_temperature_literal,
+        scaling.attn_temperature_literal,
+        scaling.attn_temperature_keyed,
         declared,
     )
 }
 
-/// [`resolve_attn_temperature`] given the literal row (`ArchFacts`);
-/// the key readers ([`ATTN_TEMPERATURE_READERS`]) are still keyed on
-/// `arch`.
+/// [`resolve_attn_temperature`] given the literal and keyed rows
+/// (`ArchFacts`); the key readers ([`ATTN_TEMPERATURE_READERS`]) are
+/// still keyed on `arch`.
 pub fn resolve_attn_temperature_for(
     arch: &str,
     literal: Option<AttnTemperature>,
+    keyed: Option<KeyedTemperature>,
     declared: DeclaredTemperature,
 ) -> Result<Option<AttnTemperature>, AttnTemperatureError> {
     // The literal seeders first: the file's keys are not read for them
@@ -287,6 +358,31 @@ pub fn resolve_attn_temperature_for(
     // value is dead metadata as it is on every non-reader.
     if let Some(literal) = literal {
         return Ok(Some(literal));
+    }
+    // `beam.cpp:39-48`: each key optional over the row's default, a zero
+    // value of either a throw.
+    if let Some(KeyedTemperature { defaults, lines }) = keyed {
+        let scale = declared.scale.unwrap_or(defaults.scale);
+        if scale == 0.0 {
+            return Err(AttnTemperatureError::KeyedZero {
+                key: "attention.temperature_scale",
+                lines,
+            });
+        }
+        let length = declared
+            .length
+            .unwrap_or(u64::from(defaults.floor_scale.get()));
+        let length =
+            u32::try_from(length).map_err(|_| AttnTemperatureError::FloorTooLarge(length))?;
+        let floor_scale = NonZeroU32::new(length).ok_or(AttnTemperatureError::KeyedZero {
+            key: "attention.temperature_length",
+            lines,
+        })?;
+        return Ok(Some(AttnTemperature {
+            scale,
+            floor_scale,
+            ..defaults
+        }));
     }
     let Some((_, floor_source, _)) = ATTN_TEMPERATURE_READERS
         .iter()
@@ -313,6 +409,7 @@ pub fn resolve_attn_temperature_for(
         // `deepseek2.cpp:49`); only llama4's literal is 1.0.
         offset: 0.0,
         unrotated_layers_only: false,
+        form: TemperatureForm::FlooredLog,
     }))
 }
 
@@ -326,6 +423,7 @@ mod tests {
             floor_scale: NonZeroU32::new(floor).unwrap(),
             offset: 0.0,
             unrotated_layers_only: false,
+            form: TemperatureForm::FlooredLog,
         }
     }
 
@@ -393,6 +491,81 @@ mod tests {
         assert_eq!(no_offset.scale_at(8191), 1.0);
         assert!(llama4.scale_at(8191) > 1.0, "llama4 steps at 8191");
         assert_eq!(llama4.scale_at(8191), no_offset.scale_at(8192));
+    }
+
+    /// `beam`'s power form against `llama-graph.cpp:320-326` evaluated
+    /// by hand: `(1 + (pos + 1) / length) ^ scale`, already above 1 at
+    /// position 0, and smooth rather than stepped. The float scale is
+    /// promoted, not re-read as a double literal (`(double) f_attn_temp_scale`).
+    #[test]
+    fn the_power_form_is_beams() {
+        let t = AttnTemperature {
+            scale: 0.8,
+            floor_scale: NonZeroU32::new(3).unwrap(),
+            ..BEAM.defaults
+        };
+        for pos in 0..8usize {
+            let want = (f64::from(0.8f32) * ((pos as f64 + 1.0) / 3.0).ln_1p()).exp() as f32;
+            assert_eq!(t.scale_at(pos), want, "position {pos}");
+        }
+        assert!(t.scale_at(0) > 1.0);
+        assert!(t.scale_at(2) > t.scale_at(1) && t.scale_at(1) > t.scale_at(0));
+        // The defaults: 0.1 over 2048, offset 1.
+        let d = BEAM.defaults;
+        assert_eq!(
+            d.scale_at(2047),
+            (f64::from(0.1f32) * 2f64.ln()).exp() as f32
+        );
+    }
+
+    /// `beam.cpp:39-48`: each key optional over its default, zero a
+    /// throw, and every other graph's keys never reach the row.
+    #[test]
+    fn the_keyed_row_reads_each_key_over_its_default_and_throws_on_zero() {
+        let none = DeclaredTemperature {
+            scale: None,
+            length: None,
+            n_ctx_orig_yarn: Some(4096),
+        };
+        let got = resolve_attn_temperature_for("beam", None, Some(BEAM), none);
+        assert_eq!(got, Ok(Some(BEAM.defaults)));
+        let both = DeclaredTemperature {
+            scale: Some(0.8),
+            length: Some(3),
+            ..none
+        };
+        let got = resolve_attn_temperature_for("beam", None, Some(BEAM), both)
+            .unwrap()
+            .unwrap();
+        assert_eq!((got.scale, got.floor_scale.get()), (0.8, 3));
+        assert_eq!(got.form, TemperatureForm::Power);
+        assert!(got.unrotated_layers_only);
+        for (set, key) in [
+            (
+                DeclaredTemperature {
+                    scale: Some(0.0),
+                    ..none
+                },
+                "attention.temperature_scale",
+            ),
+            (
+                DeclaredTemperature {
+                    length: Some(0),
+                    ..none
+                },
+                "attention.temperature_length",
+            ),
+        ] {
+            let err = resolve_attn_temperature_for("beam", None, Some(BEAM), set).unwrap_err();
+            assert_eq!(
+                err,
+                AttnTemperatureError::KeyedZero {
+                    key,
+                    lines: BEAM.lines
+                }
+            );
+            assert!(err.message("beam").contains("beam.cpp:38-51"));
+        }
     }
 
     /// `apply_rows` scales every channel of a row by that ROW's

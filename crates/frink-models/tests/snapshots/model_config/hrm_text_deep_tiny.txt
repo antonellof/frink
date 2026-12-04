@@ -56,6 +56,7 @@ config: ModelConfig {
     ),
     residual_scale: None,
     normed_residual_scale: None,
+    residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
     clamp_kqv: None,
@@ -143,7 +144,7 @@ dec.layer[0].attn.k_proj: 16x32 F32 None
 dec.layer[0].attn.v_proj: 16x32 F32 None
 dec.layer[0].attn.o_proj: 32x32 F32 None
 dec.layer[0].attn.norm_weight: RmsNoParams
-dec.layer[0].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[0].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[0].moe.router: 1x32 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
 dec.layer[0].moe.norm_weight: RmsNoParams
@@ -153,7 +154,7 @@ dec.layer[1].attn.k_proj: 16x32 F32 None
 dec.layer[1].attn.v_proj: 16x32 F32 None
 dec.layer[1].attn.o_proj: 32x32 F32 None
 dec.layer[1].attn.norm_weight: RmsNoParams
-dec.layer[1].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[1].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[1].moe.router: 1x32 F32 None
 dec.layer[1].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
 dec.layer[1].moe.norm_weight: RmsNoParams
@@ -163,7 +164,7 @@ dec.layer[2].attn.k_proj: 16x32 F32 None
 dec.layer[2].attn.v_proj: 16x32 F32 None
 dec.layer[2].attn.o_proj: 32x32 F32 None
 dec.layer[2].attn.norm_weight: RmsNoParams
-dec.layer[2].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[2].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[2].moe.router: 1x32 F32 None
 dec.layer[2].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
 dec.layer[2].moe.norm_weight: RmsNoParams
@@ -173,7 +174,7 @@ dec.layer[3].attn.k_proj: 16x32 F32 None
 dec.layer[3].attn.v_proj: 16x32 F32 None
 dec.layer[3].attn.o_proj: 32x32 F32 None
 dec.layer[3].attn.norm_weight: RmsNoParams
-dec.layer[3].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[3].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[3].moe.router: 1x32 F32 None
 dec.layer[3].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
 dec.layer[3].moe.norm_weight: RmsNoParams

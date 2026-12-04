@@ -987,6 +987,7 @@ mod tests {
             embedding_scale: None,
             residual_scale: None,
             normed_residual_scale: None,
+            residual_form: crate::residual_form::ResidualForm::Sum,
             clamp_kqv: None,
             attn_temperature: None,
             router_input: crate::router_input::RouterInput::NormedFfnInput,

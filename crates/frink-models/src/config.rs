@@ -392,6 +392,10 @@ pub struct ModelConfig {
     /// is a real value here, because the field carries the topology as
     /// well as the multiplier.
     pub normed_residual_scale: Option<f32>,
+    /// How each sublayer's branch rejoins the stream: the plain sum
+    /// (times [`Self::residual_scale`]), or `beam.cpp`'s depth-scaled mix
+    /// (`crate::residual_form`). Read only through [`Self::residual_add`].
+    pub residual_form: crate::residual_form::ResidualForm,
     /// Multiplier applied to the lm_head's output, after the projection
     /// and before [`Self::final_logit_softcap`].
     ///
@@ -874,6 +878,19 @@ impl ModelConfig {
         self.post_norm_eps
     }
 
+    /// The residual add closing `site` of layer `layer`: the one value
+    /// every host body hands `scalar_multipliers::residual_add`, so no
+    /// body adds a branch without naming which add it is
+    /// (`crate::residual_form`).
+    #[inline]
+    pub fn residual_add(
+        &self,
+        layer: usize,
+        site: crate::residual_form::Sublayer,
+    ) -> crate::residual_form::ResidualAdd {
+        self.residual_form.add(self.residual_scale, layer, site)
+    }
+
     pub fn layer_rope(&self, layer_idx: usize) -> Option<LayerRopeParams<'_>> {
         let sliding = self.layer_sliding_window(layer_idx).is_some();
         if !self.rope_layers.rotates(layer_idx, sliding) {
@@ -1066,6 +1083,7 @@ pub fn glm_5_2() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1171,6 +1189,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1308,6 +1327,7 @@ pub fn kimi_k3() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1391,6 +1411,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1469,6 +1490,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1550,6 +1572,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,

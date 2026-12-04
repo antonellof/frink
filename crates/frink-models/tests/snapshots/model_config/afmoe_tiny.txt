@@ -64,6 +64,7 @@ config: ModelConfig {
     ),
     residual_scale: None,
     normed_residual_scale: None,
+    residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
     clamp_kqv: None,
@@ -136,7 +137,7 @@ dec.layer[0].attn.q_norm: len=8 sum=12.77679967880249 fnv=644c22385683a944
 dec.layer[0].attn.k_norm: len=8 sum=11.48409116268158 fnv=d09147404802a47c
 dec.layer[0].attn.post_attn_norm: len=32 sum=32.15602111816406 fnv=7811d1b1effeba20
 dec.layer[0].attn.post_ffn_norm: len=32 sum=33.97462773323059 fnv=5a9b39dd60646937
-dec.layer[0].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[0].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[0].moe.router: 1x32 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
 dec.layer[0].moe.norm_weight: Rms(len=32 sum=31.7949178814888 fnv=1c05724311b3f9aa)
@@ -150,7 +151,7 @@ dec.layer[1].attn.q_norm: len=8 sum=12.830870509147644 fnv=07c79798a130fd91
 dec.layer[1].attn.k_norm: len=8 sum=12.907902359962463 fnv=cecfe00beedb4497
 dec.layer[1].attn.post_attn_norm: len=32 sum=32.86027246713638 fnv=f5602d3b3be4273f
 dec.layer[1].attn.post_ffn_norm: len=32 sum=32.44754844903946 fnv=0dd3349eb7aec389
-dec.layer[1].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[1].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[1].moe.router: 6x32 F32 None
 dec.layer[1].moe.experts: Resident(n=6 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
 dec.layer[1].moe.shared_experts[0]: gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None
@@ -166,7 +167,7 @@ dec.layer[2].attn.q_norm: len=8 sum=12.47361147403717 fnv=5abdcbeee4b9f2fc
 dec.layer[2].attn.k_norm: len=8 sum=12.670256614685059 fnv=4b7ca8749ae28b6a
 dec.layer[2].attn.post_attn_norm: len=32 sum=32.72211492061615 fnv=eac732fd27efa5d0
 dec.layer[2].attn.post_ffn_norm: len=32 sum=32.05325931310654 fnv=742cbc4c238d47f9
-dec.layer[2].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[2].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[2].moe.router: 6x32 F32 None
 dec.layer[2].moe.experts: Resident(n=6 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
 dec.layer[2].moe.shared_experts[0]: gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None
@@ -182,7 +183,7 @@ dec.layer[3].attn.q_norm: len=8 sum=11.781071901321411 fnv=a7154afaf6ec95f7
 dec.layer[3].attn.k_norm: len=8 sum=11.82756781578064 fnv=b78dd0fa79fc35f4
 dec.layer[3].attn.post_attn_norm: len=32 sum=30.42657369375229 fnv=9408b45c100e8968
 dec.layer[3].attn.post_ffn_norm: len=32 sum=30.03191727399826 fnv=c0dfc11b34b7e991
-dec.layer[3].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement })
+dec.layer[3].attn.output_gate: Some(AttnGate { proj: 32x32, act: Sigmoid, width: PerElement, bias: None })
 dec.layer[3].moe.router: 6x32 F32 None
 dec.layer[3].moe.experts: Resident(n=6 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
 dec.layer[3].moe.shared_experts[0]: gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None

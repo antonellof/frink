@@ -934,6 +934,7 @@ impl ModelConfig {
         let attn_temperature = crate::attn_temperature::resolve_attn_temperature_for(
             &arch,
             facts.scaling.attn_temperature_literal,
+            facts.scaling.attn_temperature_keyed,
             crate::attn_temperature::DeclaredTemperature {
                 scale: metadata_f32_any(file, &[key("attention.temperature_scale")]),
                 length: metadata_u64_any(file, &[key("attention.temperature_length")]),
@@ -1418,6 +1419,7 @@ impl ModelConfig {
             embedding_scale,
             residual_scale: multipliers.residual_scale,
             normed_residual_scale: multipliers.normed_residual_scale,
+            residual_form: facts.topology.residual_form,
             clamp_kqv,
             attn_temperature,
             logit_multiplier: multipliers.logit_multiplier,

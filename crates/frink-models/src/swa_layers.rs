@@ -27,8 +27,8 @@
 //! Nineteen graphs call `load_swa_pattern` ([`LOAD_SWA_PATTERN_CALLERS`])
 //! and fifteen read the array with `get_arr` ([`PER_LAYER_ARRAY_READERS`]
 //! has thirteen; `beam.cpp:23-25` and `maion-coder.cpp:15-17` also throw
-//! unless the array has `n_layer_all` entries, and both are refused by
-//! name for other things). Every other graph reads the key in no form.
+//! unless the array has `n_layer_all` entries: `crate::models::beam` states
+//! that throw, and `maion-coder` is refused by name for other things). Every other graph reads the key in no form.
 //!
 //! Real exports write an array that AGREES with the seeded period
 //! (`conversion/exaone.py:84`, `olmo.py:59-66`, `gemma.py:532-535`), so a
@@ -169,7 +169,8 @@ pub const PER_LAYER_ARRAY_READERS: &[(&str, &str)] = &[
     ("dflash", "src/models/dflash.cpp:119"),
     ("dots3note", "src/models/dots3note.cpp:34"),
     ("muse-spark", "src/models/muse-spark.cpp:17"),
-    // `step35`, `mimo2` and `lfm3` are in `crate::models` (#403 step 9c), `flint` too.
+    // `step35`, `mimo2` and `lfm3` are in `crate::models` (#403 step 9c), `flint` too,
+    // and `beam`.
 ];
 
 /// `LLAMA_MAX_LAYERS` (`llama-hparams.h:11`): the longest array `get_arr`
