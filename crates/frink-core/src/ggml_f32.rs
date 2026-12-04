@@ -49,7 +49,7 @@ pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     match F32Body::host() {
         F32Body::Neon => vec_dot_neon(x, y),
         F32Body::Avx => vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF),
-        F32Body::Sse3 => vec_dot_sse3(x, y),
+        F32Body::Sse3 => vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF),
         F32Body::Scalar => x.iter().zip(y).map(|(a, b)| f64::from(a * b)).sum::<f64>() as f32,
     }
 }
