@@ -183,7 +183,7 @@ impl Decoder {
     /// decoded token (#630).
     #[cfg(feature = "metal")]
     pub(crate) fn device_attention_shape_ok(&self, l: usize, layer: &LayerWeights) -> bool {
-        self.config.layer_sliding_window(l).is_none()
+        self.config.layer_spec(l).sliding_window.is_none()
             && layer.attn.sinks.is_none()
             && self.alibi_slopes.is_none()
             && self.config.v_head_dim() == self.config.head_dim
