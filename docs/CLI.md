@@ -143,8 +143,11 @@ These have llama.cpp's meaning (differences above): `-m` / `--model`,
 `--reasoning-preserve` / `--no-reasoning-preserve`,
 `-fa` / `--flash-attn`, `-st` /
 `--single-turn`, `-e` / `--escape`, `--no-escape`, `--ignore-eos`,
-`--verbose-prompt`, and `--usage` (llama.cpp's third spelling of
-help) and `--version` on every subcommand.
+`--verbose-prompt`, `--rope-scaling`, `--rope-scale`,
+`--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx`,
+`--yarn-ext-factor`, `--yarn-attn-factor`, `--yarn-beta-slow`,
+`--yarn-beta-fast` (see below), and `--usage` (llama.cpp's third
+spelling of help) and `--version` on every subcommand.
 
 frink's own:
 
@@ -156,13 +159,35 @@ frink's own:
 | `--ctk fp8`, `--ctv fp8` | The Q8_0 wire under another name |
 | `--mtp` | Errors: MTP draft heads (`num_nextn_predict_layers`) are not loaded from GGUF yet |
 
-The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2) refuse `--lora` and
-`--model-draft` by name.
+The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2) refuse `--lora`,
+`--model-draft` and the RoPE overrides by name.
 
 Generated text goes to stdout; load and throughput timings go to stderr
 (`--no-show-timings` drops the timing lines, the speculative summary
 included). `--no-warmup` skips the throwaway forward pass before the
 timed prompt, so the prompt rate then includes first-dispatch cost.
+
+**RoPE and YaRN overrides.** `--rope-scaling {none,linear,yarn}`,
+`--rope-freq-base N`, `--rope-freq-scale N` (`--rope-scale N` is
+`--rope-freq-scale 1/N`, and the later of the two wins),
+`--yarn-orig-ctx N`, `--yarn-ext-factor N`, `--yarn-attn-factor N`,
+`--yarn-beta-slow N` and `--yarn-beta-fast N` are llama.cpp's context
+parameters, with llama.cpp's "not set" values as defaults (`0` for the
+base, the scale and the original context, `-1` for the four YaRN
+floats). Each replaces the model's value where llama.cpp's context
+does: the type decides the YaRN ext factor's default and `none` turns a
+declared scaling off; the base and the scale are what every layer
+rotates at; `--yarn-orig-ctx` moves only the YaRN ramp (the LongRoPE
+pick and Mistral-3's temperature floor keep the model's); the YaRN
+floats replace the `rope.scaling.yarn_*` keys, and the YaRN magnitude is
+recomputed from the new scale. Refused by name: a model with
+sliding-window layers (llama.cpp gives a sliding layer the override or
+the model's own sliding-layer values depending on the graph), a scaling
+override on a model with LongRoPE factor tensors, `--rope-scaling` that
+differs from the file's type on OLMo-2, a scale above 1 (a position
+compression frink does not build), a YaRN ext factor mixed into linear
+scaling, a draft model, the dedicated engines, and a value with no
+meaning (non-finite, a negative base, scale or context, a beta of 0).
 
 **Structured output.** `--grammar`, `--grammar-file` and `-j` all end
 at one stack machine that masks every token that cannot continue a
@@ -569,6 +594,14 @@ path. `FRINK_CTK` sets the K cache type and `FRINK_CTV` the V cache
 type on BOTH sides, each `f16` when unset: `FRINK_CTK=f32 FRINK_CTV=f32`
 runs an f32 K/V cache, `FRINK_CTK=q8_0 FRINK_CTV=q8_0` a q8_0 one, and
 the pair may differ; the dumper reads the same two variables.
+`FRINK_ROPE_SCALING`, `FRINK_ROPE_FREQ_BASE`, `FRINK_ROPE_FREQ_SCALE`,
+`FRINK_YARN_ORIG_CTX`, `FRINK_YARN_EXT_FACTOR`, `FRINK_YARN_ATTN_FACTOR`,
+`FRINK_YARN_BETA_SLOW` and `FRINK_YARN_BETA_FAST` are `frink run`'s RoPE
+overrides on both sides the same way (`--rope-scale N` is
+`FRINK_ROPE_FREQ_SCALE=1/N`); `frink parity`'s logits comparison is the
+only frink command that reads them, and the others that load a model
+through the same path refuse them.
+PARITY_EVIDENCE
 Qwen3-1.7B Q8_0 with `FRINK_METAL=0 FRINK_CTK=q8_0 FRINK_CTV=q8_0` is
 KL 0 against libllama at the pin: first token and a 16-step decode on a
 5-token prompt, first token and an 8-step decode on a 300-token one

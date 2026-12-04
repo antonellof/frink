@@ -39,6 +39,17 @@ impl ModelConfig {
     /// returned config's `best_effort_fields`, following the same
     /// confirmed-vs-estimated discipline as the hand-written presets.
     pub fn from_gguf(file: &impl TensorSource) -> Result<Self, LoadError> {
+        Self::from_gguf_with_rope(file, &crate::rope_overrides::RopeOverrides::NONE)
+    }
+
+    /// [`Self::from_gguf`] with llama.cpp's RoPE context overrides
+    /// (`--rope-freq-base`, `--rope-scaling`, `--yarn-*`, ...) applied
+    /// where llama.cpp's context applies them, or refused by name where
+    /// frink cannot (`crate::rope_overrides`).
+    pub fn from_gguf_with_rope(
+        file: &impl TensorSource,
+        rope_overrides: &crate::rope_overrides::RopeOverrides,
+    ) -> Result<Self, LoadError> {
         let arch = file
             .metadata_str("general.architecture")
             .ok_or_else(|| LoadError::MissingHparam("general.architecture".to_string()))?
@@ -265,6 +276,11 @@ impl ModelConfig {
             head_dim,
             metadata_f32_any(file, &[key("rope.scaling.alpha")]),
         );
+        // `--rope-freq-base` replaces the base the context runs, alpha
+        // or not (`llama-context.cpp:225`, after `hunyuan-vl.cpp:8-12`
+        // has scaled the TRAINED one). The sliding layers' base is the
+        // trained one's business; a model with them is refused below.
+        let rope_theta = rope_overrides.freq_base.unwrap_or(rope_theta);
         // The norm FUNCTION is the architecture's, except where the file
         // decides it (`crate::norm::NORM_BY_RMS_EPS_KEY`): a present and
         // nonzero RMS epsilon means RMSNorm there, and a zero one is
@@ -1141,37 +1157,30 @@ impl ModelConfig {
         // vector. See `config::RopeFreqs`.
         let rope_freqs_unscaled = rope_freqs.clone();
 
-        // The two YaRN keys besides the betas, read for every
-        // architecture (`llama-model.cpp:1737-1738` at `ee467158`, #699).
-        let yarn_ext_factor = super::rope_scaling::yarn_ext_factor(file, &arch)
-            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
-        let yarn_attn_key = super::rope_scaling::yarn_attn_factor_key(file, &arch)
-            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
-        // A non-zero `yarn_ext_factor` under a scaling type that is not
-        // YaRN but does scale (`linear`, `longrope` with a factor) makes
-        // ggml's `rope_yarn` ramp between the interpolated and
-        // extrapolated angle of THAT scaling (`ggml-cpu/ops.cpp:6324-
-        // 6330`): a combination no converter writes and frink does not
-        // build.
-        if yarn_ext_factor != 0.0 {
-            let kind = file
-                .metadata_str(&key("rope.scaling.type"))
-                .unwrap_or("linear");
-            let scales = super::rope_scaling::declared_factor(file, &arch)
-                .is_some_and(|f| f.is_finite() && f > 1.0);
-            if scales && !kind.eq_ignore_ascii_case("yarn") && !kind.eq_ignore_ascii_case("none") {
-                return Err(LoadError::UnsupportedFeature(
-                    arch.clone(),
-                    format!(
-                        "`{arch}.rope.scaling.yarn_ext_factor` = {yarn_ext_factor} with \
-                         rope.scaling.type = \"{kind}\": llama.cpp mixes YaRN's ramp into a \
-                         {kind} scaling (ggml rope_yarn), which frink does not implement"
-                    ),
-                ));
-            }
+        // What frink cannot apply the RoPE overrides to as llama.cpp
+        // would (`RopeOverrides::refusal`).
+        if let Some(why) = rope_overrides.refusal(
+            &arch,
+            super::rope_scaling::scaling_type(file, &arch),
+            sliding_window.is_some(),
+            rope_freqs_long.is_some() || rope_freqs_short.is_some(),
+        ) {
+            return Err(LoadError::UnsupportedFeature(arch.clone(), why));
         }
 
-        let rope_freqs = match linear_scaling_from_gguf(file, &arch)
+        // The two YaRN keys besides the betas, read for every
+        // architecture (`llama-model.cpp:1737-1738` at `ee467158`, #699).
+        let yarn_ext_factor = super::rope_scaling::yarn_ext_factor(file, &arch, rope_overrides)
+            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
+        let yarn_attn_key = super::rope_scaling::yarn_attn_factor_key(file, &arch, rope_overrides)
+            .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
+        if let Some(why) =
+            super::rope_scaling::ext_factor_refusal(file, &arch, rope_overrides, yarn_ext_factor)
+        {
+            return Err(LoadError::UnsupportedFeature(arch.clone(), why));
+        }
+
+        let rope_freqs = match linear_scaling_from_gguf(file, &arch, rope_overrides)
             .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?
         {
             None => rope_freqs,
@@ -1204,7 +1213,7 @@ impl ModelConfig {
                 }
             }
         };
-        let yarn = yarn_scaling_from_gguf(file, &arch, rope_orig_ctx)
+        let yarn = yarn_scaling_from_gguf(file, &arch, rope_orig_ctx, rope_overrides)
             .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
         // YaRN's MAGNITUDE half (`crate::yarn_magnitude`): llama.cpp
         // multiplies the rotated channels of q and k by a YaRN term on

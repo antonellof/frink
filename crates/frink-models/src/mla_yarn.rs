@@ -118,9 +118,13 @@ pub fn resolve_mla_yarn(
     // `yarn_attn_factor` key and the graph's `attn_factor_org` /
     // `kq_scale` follow it (`deepseek2.cpp:433-438`), which is not
     // written here.
-    let ext_factor = crate::loader::rope_scaling::yarn_ext_factor(file, arch).map_err(refuse)?;
+    // The dedicated engines take no RoPE override: `frink run` and
+    // `frink parity` refuse one before they load (`crate::rope_overrides`).
+    const NONE: &crate::rope_overrides::RopeOverrides = &crate::rope_overrides::RopeOverrides::NONE;
+    let ext_factor =
+        crate::loader::rope_scaling::yarn_ext_factor(file, arch, NONE).map_err(refuse)?;
     let yarn_attn_key =
-        crate::loader::rope_scaling::yarn_attn_factor_key(file, arch).map_err(refuse)?;
+        crate::loader::rope_scaling::yarn_attn_factor_key(file, arch, NONE).map_err(refuse)?;
     if ext_factor == 0.0 && yarn_attn_key != 1.0 {
         return Err(refuse(format!(
             "`{arch}.rope.scaling.yarn_attn_factor` = {yarn_attn_key} with an ext_factor of 0: \
@@ -165,7 +169,7 @@ pub fn resolve_mla_yarn(
         )));
     }
     let Some(scaling) =
-        crate::loader::yarn_scaling_from_gguf(file, arch, orig_ctx).map_err(refuse)?
+        crate::loader::yarn_scaling_from_gguf(file, arch, orig_ctx, NONE).map_err(refuse)?
     else {
         // `yarn` with a factor at or below 1: llama.cpp's `get_mscale`
         // floors at 1 and its ramp is the identity, so the file is a

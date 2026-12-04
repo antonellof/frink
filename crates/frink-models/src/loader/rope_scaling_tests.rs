@@ -24,20 +24,32 @@ fn file(keys: &[(&str, V)]) -> StubSource {
 #[test]
 fn linear_scaling_is_the_default_type_and_reads_the_legacy_key() {
     let f = file(&[("llama.rope.scaling.factor", V::F32(4.0))]);
-    assert_eq!(linear_scaling_from_gguf(&f, "llama"), Ok(Some(4.0)));
+    assert_eq!(
+        linear_scaling_from_gguf(&f, "llama", &RopeOverrides::NONE),
+        Ok(Some(4.0))
+    );
     let f = file(&[("llama.rope.scale_linear", V::F32(2.0))]);
-    assert_eq!(linear_scaling_from_gguf(&f, "llama"), Ok(Some(2.0)));
+    assert_eq!(
+        linear_scaling_from_gguf(&f, "llama", &RopeOverrides::NONE),
+        Ok(Some(2.0))
+    );
     // `rope.scaling.factor` wins, and 0 means undeclared.
     let f = file(&[
         ("llama.rope.scaling.factor", V::F32(0.0)),
         ("llama.rope.scale_linear", V::F32(2.0)),
     ]);
-    assert_eq!(linear_scaling_from_gguf(&f, "llama"), Ok(None));
+    assert_eq!(
+        linear_scaling_from_gguf(&f, "llama", &RopeOverrides::NONE),
+        Ok(None)
+    );
     let f = file(&[
         ("llama.rope.scaling.type", V::String("yarn".into())),
         ("llama.rope.scaling.factor", V::F32(4.0)),
     ]);
-    assert_eq!(linear_scaling_from_gguf(&f, "llama"), Ok(None));
+    assert_eq!(
+        linear_scaling_from_gguf(&f, "llama", &RopeOverrides::NONE),
+        Ok(None)
+    );
 }
 
 /// A linear factor below 1 compresses positions in llama.cpp; frink
@@ -46,11 +58,14 @@ fn linear_scaling_is_the_default_type_and_reads_the_legacy_key() {
 fn a_compressing_or_non_finite_linear_factor_is_refused() {
     for v in [0.5, -2.0, f32::INFINITY] {
         let f = file(&[("llama.rope.scaling.factor", V::F32(v))]);
-        let why = linear_scaling_from_gguf(&f, "llama").expect_err("refused");
+        let why = linear_scaling_from_gguf(&f, "llama", &RopeOverrides::NONE).expect_err("refused");
         assert!(why.contains("rope.scaling.factor"), "{v}: {why}");
     }
     let f = file(&[("llama.rope.scaling.factor", V::F32(1.0))]);
-    assert_eq!(linear_scaling_from_gguf(&f, "llama"), Ok(None));
+    assert_eq!(
+        linear_scaling_from_gguf(&f, "llama", &RopeOverrides::NONE),
+        Ok(None)
+    );
 }
 
 /// What an engine with no RoPE scaling must refuse: a factor that

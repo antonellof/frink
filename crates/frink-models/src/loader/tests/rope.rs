@@ -216,25 +216,46 @@ fn yarn_betas_are_read_for_every_architecture_under_the_yarn_spelling() {
     for arch in [
         "llama", "qwen3", "gpt-oss", "olmo2", "laguna", "mistral3", "grok",
     ] {
-        let y = yarn_scaling_from_gguf(&declared(arch), arch, Some(4096))
-            .expect("finite betas load")
-            .unwrap_or_else(|| panic!("{arch}: yarn declared"));
+        let y = yarn_scaling_from_gguf(
+            &declared(arch),
+            arch,
+            Some(4096),
+            &crate::rope_overrides::RopeOverrides::NONE,
+        )
+        .expect("finite betas load")
+        .unwrap_or_else(|| panic!("{arch}: yarn declared"));
         assert_eq!((y.beta_fast, y.beta_slow), (8.0, 2.0), "{arch}");
         assert_eq!(y.ext_factor, 1.0, "{arch}: YaRN's default ext_factor");
     }
     let unprefixed = base("qwen3")
         .with_key("qwen3.rope.scaling.beta_fast", V::F32(4.0))
         .with_key("qwen3.rope.scaling.beta_slow", V::F32(0.5));
-    let y = yarn_scaling_from_gguf(&unprefixed, "qwen3", Some(4096))
-        .unwrap()
-        .unwrap();
+    let y = yarn_scaling_from_gguf(
+        &unprefixed,
+        "qwen3",
+        Some(4096),
+        &crate::rope_overrides::RopeOverrides::NONE,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!((y.beta_fast, y.beta_slow), (32.0, 1.0), "unprefixed");
-    let y = yarn_scaling_from_gguf(&base("grok"), "grok", Some(4096))
-        .unwrap()
-        .unwrap();
+    let y = yarn_scaling_from_gguf(
+        &base("grok"),
+        "grok",
+        Some(4096),
+        &crate::rope_overrides::RopeOverrides::NONE,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!((y.beta_fast, y.beta_slow), (8.0, 1.0), "grok's seed");
     let bad = base("qwen3").with_key("qwen3.rope.scaling.yarn_beta_slow", V::F32(0.0));
-    let err = yarn_scaling_from_gguf(&bad, "qwen3", Some(4096)).unwrap_err();
+    let err = yarn_scaling_from_gguf(
+        &bad,
+        "qwen3",
+        Some(4096),
+        &crate::rope_overrides::RopeOverrides::NONE,
+    )
+    .unwrap_err();
     assert!(err.contains("qwen3.rope.scaling.yarn_beta_slow"), "{err}");
 }
 

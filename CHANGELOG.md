@@ -17,6 +17,19 @@ are the ones worth reading twice.
 
 ### Added
 
+- **`frink run` takes llama-cli's RoPE and YaRN overrides** (#404):
+  `--rope-scaling`, `--rope-scale`, `--rope-freq-base`,
+  `--rope-freq-scale`, `--yarn-orig-ctx`, `--yarn-ext-factor`,
+  `--yarn-attn-factor`, `--yarn-beta-slow` and `--yarn-beta-fast`, with
+  llama.cpp's "not set" defaults and each applied where llama.cpp's
+  context applies it (`ModelConfig::from_gguf_with_rope`). Refused by
+  name: a model with sliding-window layers, a scaling override over
+  LongRoPE factor tensors, a draft model, the dedicated engines, a scale
+  above 1, and values with no meaning. `frink parity` and the reference
+  dumper read the same overrides from `FRINK_ROPE_*` / `FRINK_YARN_*`.
+  PARITY_SUMMARY The unaccepted llama-cli
+  flags drop from 137 to 128.
+
 - **`-m <dir>` reads SentencePiece tokenizers** (#539). A
   `tokenizer.model` becomes the converter's `_set_vocab_sentencepiece`
   vocabulary on Qwen2, Qwen3 and Llama rows: `tokenizer.ggml.model`
