@@ -213,7 +213,7 @@ carries.
 lease, not a contiguous buffer, so its KV is scattered and its pages
 are returned when it ends.
 
-- Copy-on-write fork: `generate.rs:426`. A fork shares whole page
+- Copy-on-write fork: `generate.rs:428`. A fork shares whole page
   groups and copies only the part-written tail. It REFUSES on a
   sliding-window model (`ForkRefused::SlidingWindow`), because two
   sequences recycling out of one page set is a use-after-free that
@@ -240,7 +240,7 @@ matched unlocked leaf and cascading into a newly childless parent.
 - Namespaces: `salted.rs` is one tree per caller salt over one page
   pool, with round-robin eviction across namespaces. Two callers with
   byte-identical prompts share nothing.
-- Reclamation is wired on both decode paths: `generate.rs:984`
+- Reclamation is wired on both decode paths: `generate.rs:987`
   (`reclaim_from_tree`) calls `evict` for `acquire_paged_caches`,
   which the private loop and the batched worker both go through, and
   for a lease growing mid-answer (`PagedLease::grow_to`, #690); the
@@ -300,7 +300,7 @@ the one number in this document that did not come off a socket.
 |---|---|
 | Preemption / row eviction | Implemented, opt-in (`FRINK_CB_PREEMPT_AFTER_TICKS`). Recompute-style, triggered by a wait bound; see Preemption above. Measured on Metal, no gain, stays off (#761). |
 | KV swap to host | Not implemented. Pages come back from the tree or the request waits. |
-| Per-layer sliding-window eviction on paged KV | Not implemented. A page group holds one block in every layer, so the paged store slides only a model whose every layer shares one window; an alternating model (Gemma-2/3, gpt-oss) holds its whole context there. The contiguous store, which the server uses without `FRINK_PAGED_KV_BLOCKS`, evicts per layer by default, with speculative rollback, the prefix cache and `n > 1` forks working on it ([#61](https://github.com/antonellof/frink/issues/61)). |
+| Per-layer sliding-window eviction on paged KV | Not implemented. A page group holds one block in every layer, so the paged store slides only a model whose every layer shares one window; an alternating model (Gemma-2/3, gpt-oss) holds its whole context there. The contiguous store, which the server uses without `FRINK_PAGED_KV_BLOCKS`, evicts per layer by default, with speculative rollback, the prefix cache and `n > 1` forks working on it; on the KV pool (`FRINK_KV_POOL_BLOCKS`) a windowed layer reserves only its window's peak, or the prompt when that is longer ([#61](https://github.com/antonellof/frink/issues/61)). |
 | Tensor / pipeline parallel | Not implemented. Single process, single device. |
 | Disaggregated prefill | Not implemented. |
 | Multi-device expert residency | Not implemented. Expert residency executes on one device, through the host and Metal expert slots (`frink-core/src/expert_slab.rs`, #406). Nothing spreads experts across devices. |

@@ -13,16 +13,18 @@ use crate::policy::anchor::{decode_slide, AnchorState, SlidingRequest, WindowPol
 use crate::policy::pool_budget::SWA_RETAIN_GAP;
 use crate::policy::radix::{align_down, Handle, SaltedRadix};
 use frink_core::cache::{
-    KvBlockPool, KvCache, KvPoolExhausted as CacheKvPoolExhausted, PageGroup, PagedKvCache,
-    PagedStoreExhausted, SharedPagedKv,
+    KvBlockPool, KvCache, PageGroup, PagedKvCache, PagedStoreExhausted, SharedPagedKv,
 };
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::StopTokens;
-use frink_models::{Ceiling, Decoder, Engine, KvShape, PrefixCache, TextTokenizer};
+use frink_models::{Decoder, Engine, PrefixCache, TextTokenizer};
 
 use crate::budget::ContextCeiling;
 
 use crate::model::ServerTokenizer;
+
+mod kv_pool;
+use kv_pool::{acquire_pooled_caches, pool_immovable_refusal};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -721,8 +723,9 @@ impl PagedLease {
 /// front is not an optimisation -- it is what makes the decode loop's
 /// signature honest. `sample_until_stop` takes a closure returning
 /// `Vec<f32>`, with nowhere to report a store that ran dry at token 300
-/// of 400, the same reason `acquire_pooled_caches` sizes for
-/// `max_seq_len` rather than growing (a real panic in live testing).
+/// of 400, the same reason `acquire_pooled_caches` sizes each layer for
+/// the most it will hold rather than growing (a real panic in live
+/// testing).
 ///
 /// WITH a window the answer is the prompt plus a bound, because the
 /// slide gives pages back to this request faster than decode consumes
@@ -1413,103 +1416,6 @@ impl Kv {
             Kv::Contiguous(caches) => Some(caches),
             Kv::Paged(_) => None,
         }
-    }
-}
-
-/// Retries acquiring one `KvCache` per layer from `config.pool` until
-/// either all of them succeed or `config.queue_wait` has elapsed since
-/// the first attempt. Sleeping between attempts happens on whichever
-/// thread calls this -- fine here since generation already runs on
-/// tokio's blocking-thread pool (`spawn_blocking`), not an async
-/// reactor thread that a `std::thread::sleep` would otherwise stall.
-///
-/// `max_seq_len` (this request's real worst-case sequence length --
-/// prompt length plus `max_tokens`) is passed straight through to
-/// `KvCache::with_pool`, so each layer's cache reserves enough blocks
-/// for the *whole* request up front rather than growing mid-decode.
-/// This isn't just an optimization: `Decoder::forward_token`/
-/// `forward_batch` treat `KvCache::push` as infallible, so a pooled
-/// cache that under-reserves at construction and then fails to
-/// acquire another block later (because some other request took the
-/// pool's remaining capacity in the meantime) would panic mid-decode
-/// instead of failing this request cleanly at admission time -- caught
-/// by a real panic during live testing before this fix.
-/// The typed refusal for a request the KV pool can *never* satisfy, or
-/// `None` when the pool could serve it once enough blocks come back.
-///
-/// A request holds one `KvCache` per layer and each reserves
-/// `ceil(max_seq_len / block_size)` blocks up front (see
-/// [`acquire_pooled_caches`]), so its whole-pool cost is
-/// `n_layers * blocks_per_layer`. When that exceeds
-/// `KvBlockPool::total_blocks` the request is refused by arithmetic
-/// rather than by exhaustion: an *empty* pool would refuse it
-/// identically, which is precisely the test for whether "retry shortly"
-/// is a true statement. Before this existed, such a request slept
-/// through `FRINK_KV_POOL_QUEUE_TIMEOUT_MS` and then got a 503 with a
-/// `Retry-After` that could never come good.
-///
-/// Priced in real KV bytes through `ceiling`'s `KvShape` when one is
-/// available, so the refusal names bytes rather than an opaque block
-/// count. Positions, not bytes, decide it: the pool's own ledger is in
-/// positions and this must agree with the acquisition it is predicting.
-fn pool_immovable_refusal(
-    decoder: &Decoder,
-    config: &KvPoolConfig,
-    max_seq_len: usize,
-) -> Option<DecodeError> {
-    let (block_size, total_blocks) = {
-        let pool = config.pool.lock().unwrap_or_else(|p| p.into_inner());
-        (pool.block_size(), pool.total_blocks())
-    };
-    // One cache per LAYER CACHE, the adapter switch's router layer
-    // included (`ModelConfig::kv_layer_count`): what
-    // `new_kv_caches_with_pool` leases.
-    let n_caches = decoder.config.kv_layer_count();
-    if block_size == 0 || n_caches == 0 {
-        return None;
-    }
-    let blocks_per_layer = max_seq_len.div_ceil(block_size).max(1);
-    let needed = blocks_per_layer.saturating_mul(n_caches);
-    if needed <= total_blocks {
-        return None;
-    }
-    // The largest per-layer reservation the whole pool could cover, and
-    // therefore the longest sequence it can ever hold. Floors to zero
-    // for a pool too small for even one block per layer, which is an
-    // honest answer: such a pool serves nothing.
-    let blocks_per_layer_limit = total_blocks / n_caches;
-    let positions_limit = blocks_per_layer_limit * block_size;
-    let shape = KvShape::host(&decoder.config);
-    Some(DecodeError::KvBudgetExceeded {
-        binding: Ceiling::DeviceMemory.code(),
-        estimated_bytes: shape.kv_bytes_for_tokens(max_seq_len),
-        limit_bytes: shape.kv_bytes_for_tokens(positions_limit),
-        positions: max_seq_len,
-        positions_limit,
-        detail: format!(
-            "request needs {needed} KV pool blocks ({max_seq_len} token positions at \
-             {block_size} per block, across {} layers) but the whole pool is {total_blocks} \
-             blocks; an idle server would refuse it identically",
-            n_caches
-        ),
-    })
-}
-
-fn acquire_pooled_caches(
-    decoder: &Decoder,
-    config: &KvPoolConfig,
-    max_seq_len: usize,
-) -> Result<Vec<KvCache>, CacheKvPoolExhausted> {
-    let deadline = Instant::now() + config.queue_wait;
-    loop {
-        let attempt: Result<Vec<KvCache>, CacheKvPoolExhausted> = decoder
-            .config
-            .new_kv_caches_with_pool(&config.pool, max_seq_len);
-        let now = Instant::now();
-        if attempt.is_ok() || now >= deadline {
-            return attempt;
-        }
-        std::thread::sleep(Duration::from_millis(10).min(deadline - now));
     }
 }
 
@@ -2397,7 +2303,7 @@ pub fn generate<'p>(
     // "this will never work", and an operator sent to the wrong one
     // tunes the wrong knob.
     if let Some(config) = kv_pool {
-        if let Some(err) = pool_immovable_refusal(decoder, config, max_seq_len) {
+        if let Some(err) = pool_immovable_refusal(decoder, config, prompt_tokens, max_seq_len) {
             return Err(err);
         }
     }
@@ -2519,7 +2425,7 @@ pub fn generate<'p>(
                 .map_err(|_| DecodeError::KvPoolExhausted)?,
             ),
             (None, Some(config)) => Kv::Contiguous(
-                acquire_pooled_caches(decoder, config, max_seq_len)
+                acquire_pooled_caches(decoder, config, prompt_tokens, max_seq_len)
                     .map_err(|_| DecodeError::KvPoolExhausted)?,
             ),
             (None, None) => Kv::Contiguous(decoder.config.new_kv_caches()),
@@ -3022,6 +2928,7 @@ mod tests {
 
     use super::*;
     use frink_models::config::test_dense_fixture;
+    use frink_models::KvShape;
 
     /// Which endings may be replayed to a LATER caller, enumerated so
     /// the answer is on the record rather than inferred from whichever
@@ -3668,7 +3575,7 @@ mod tests {
         assert!(kv.truncate_to(&decoder, 0), "and can undo it");
     }
 
-    fn greedy_params(max_tokens: usize) -> GenerationParams {
+    pub(super) fn greedy_params(max_tokens: usize) -> GenerationParams {
         GenerationParams {
             cache_salt: None,
             prompt_logprobs: None,
@@ -4910,7 +4817,7 @@ mod tests {
         );
     }
 
-    fn pool_config(pool: Arc<Mutex<KvBlockPool>>, queue_wait: Duration) -> KvPoolConfig {
+    pub(super) fn pool_config(pool: Arc<Mutex<KvBlockPool>>, queue_wait: Duration) -> KvPoolConfig {
         KvPoolConfig {
             pool,
             queue_wait,
@@ -6516,61 +6423,6 @@ mod tests {
             pool.lock().unwrap().free_blocks(),
             11,
             "a rejected request must leave the pool exactly as it found it"
-        );
-    }
-
-    /// A refusal's two halves must describe ONE reservation.
-    ///
-    /// `pool_immovable_refusal` reports `estimated_bytes` from
-    /// `KvShape::kv_bytes_for_tokens` beside a block count of
-    /// `max_seq_len.div_ceil(block_size) * n_layers`. The block count
-    /// has never had a window in it -- `KvCache::with_pool` reserves
-    /// `max_seq_len` positions for every layer -- while the byte figure
-    /// used to discount the sliding layers. For gpt-oss at 8192
-    /// positions the message therefore said ~390 MiB next to a ~768 MiB
-    /// reservation the same function had just rejected (#33).
-    ///
-    /// Two decoders, same shape, one with a window: the refusal must
-    /// price them identically, because the pool reserves for them
-    /// identically.
-    #[test]
-    fn the_pool_refusals_byte_figure_does_not_discount_a_window_the_pool_still_reserves() {
-        let full = small_decoder();
-        let mut alternating_cfg = test_dense_fixture();
-        alternating_cfg.sliding_window = Some(4);
-        alternating_cfg.swa_layers = frink_models::swa_layers::SwaLayers::period(2, false);
-        let alternating = Decoder::new_random_small(alternating_cfg, 2, 256);
-        assert_eq!(
-            alternating.config.uniform_sliding_window(),
-            None,
-            "an alternating model is the case no store may recycle"
-        );
-
-        // A pool that cannot cover one block per layer, so both models
-        // reach the immovable refusal.
-        let pool = Arc::new(Mutex::new(KvBlockPool::new(8, 1)));
-        let config = pool_config(pool, Duration::ZERO);
-        let max_seq_len = 64;
-
-        let bytes_of =
-            |decoder: &Decoder| match pool_immovable_refusal(decoder, &config, max_seq_len) {
-                Some(DecodeError::KvBudgetExceeded {
-                    estimated_bytes, ..
-                }) => estimated_bytes,
-                other => panic!("expected an immovable refusal, got {other:?}"),
-            };
-
-        let windowed_bytes = bytes_of(&alternating);
-        assert_eq!(
-            windowed_bytes,
-            bytes_of(&full),
-            "the window discounts nothing the pool reserves"
-        );
-        // And that figure is the whole reservation the refusal names:
-        // every layer, every position.
-        assert_eq!(
-            windowed_bytes,
-            KvShape::host(&full.config).per_token_kv_bytes() * max_seq_len as u64
         );
     }
 

@@ -476,6 +476,10 @@ impl KvCache {
     /// decision made once, honestly, before any generation work starts,
     /// exactly mirroring `with_capacity`'s worst-case pre-allocation --
     /// just drawn from a shared pool instead of a private allocation.
+    /// `max_seq_len` is the most ROWS the cache will hold at once: a
+    /// cache that evicts behind a window ([`Self::arm_window`]) is given
+    /// [`crate::kv_swa::KvWindow::peak_rows`] rather than its sequence
+    /// length, and its drains make room inside that capacity.
     /// Returns `Err(KvPoolExhausted)` without mutating anything if the
     /// pool doesn't have that many blocks free.
     pub fn with_pool(

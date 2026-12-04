@@ -1113,22 +1113,32 @@ impl ModelConfig {
             .collect()
     }
 
-    /// The same, each layer's storage leased from `pool`. The first
-    /// layer that cannot be leased fails the whole set, as before.
+    /// The same, each layer's storage leased from `pool`, cache `il`
+    /// reserving `rows[il]` positions up front (`KvCache::with_pool`).
+    /// [`crate::decoder::KvWindowPolicy::pooled_kv_rows`] says how
+    /// many: the whole sequence for a layer that keeps every row, the
+    /// window's peak for one that evicts (#61). The first layer that
+    /// cannot be leased fails the whole set, as before.
     pub fn new_kv_caches_with_pool(
         &self,
         pool: &std::sync::Arc<std::sync::Mutex<frink_core::cache::KvBlockPool>>,
-        max_seq_len: usize,
+        rows: &[usize],
     ) -> Result<Vec<KvCache>, frink_core::cache::KvPoolExhausted> {
-        (0..self.kv_layer_count())
-            .map(|il| {
+        assert_eq!(
+            rows.len(),
+            self.kv_layer_count(),
+            "one reservation per layer cache"
+        );
+        rows.iter()
+            .enumerate()
+            .map(|(il, &reserve)| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::with_pool_split(
                     n_kv_heads,
                     head_dim,
                     v_head_dim,
                     std::sync::Arc::clone(pool),
-                    max_seq_len,
+                    reserve,
                 )
                 .map(|c| c.with_types(self.layer_kv_types(il)))
             })

@@ -92,6 +92,19 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **The KV pool reserves a sliding-window layer's window, not the
+  whole sequence** (on #61). With `FRINK_KV_POOL_BLOCKS`, each layer
+  that evicts behind its window (`FRINK_KV_WINDOW`, on by default)
+  reserves `KvWindow::peak_rows`: the larger of the prompt and
+  `window + slack` plus one speculative block, as llama.cpp sizes its
+  SWA cache at the window plus one batch. Dense layers still reserve
+  every position, and the pool's immovable refusal names the same
+  reservation. Gemma-3-4B at host f32, 16-position blocks, a 512-token
+  prompt and `max_tokens` 32256: 9,126,805,504 bytes reserved per
+  request before, 1,771,700,224 now. Tokens are bit-identical to a run
+  that keeps every row. A prompt longer than the window is still
+  reserved whole, and the paged store still holds an alternating
+  model's whole context.
 - **What a client gets with no flags now depends on the GGUF.** A
   checkpoint that carries `general.sampling.temp` (Qwen3's conversion
   sets 0.6, top-k 20, top-p 0.95) is sampled at those values, with a

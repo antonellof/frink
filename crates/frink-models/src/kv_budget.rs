@@ -1535,8 +1535,10 @@ mod tests {
     }
 
     /// The pool-backed store is the other thing a server allocates, and
-    /// it reserves `max_seq_len` positions for EVERY layer up front
-    /// (`KvCache::with_pool`), rounded up to whole blocks. The budget
+    /// with nothing evicting it reserves `max_seq_len` positions for
+    /// EVERY layer up front (`KvCache::with_pool`), rounded up to whole
+    /// blocks: its largest reservation, since a windowed layer reserves
+    /// less (`KvWindowPolicy::pooled_kv_rows`). The budget
     /// must never be under that either -- an admitted request whose
     /// reservation exceeds the estimate is exactly the OOM #33 is about.
     #[test]

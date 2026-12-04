@@ -126,6 +126,31 @@ impl KvWindow {
         self.window + self.slack
     }
 
+    /// The most rows a cache evicting behind this window ever holds at
+    /// once over a sequence of `positions`, between a forward's pushes
+    /// and the eviction after it: what a store that cannot grow
+    /// mid-forward (the KV pool, #61) must reserve up front.
+    ///
+    /// Two forwards bound it, given that the holder evicts after every
+    /// forward ([`Self::rows_after`] rows are left, at most
+    /// [`Self::max_rows`]):
+    ///
+    /// - the prompt's, which pushes `prompt` rows into an empty cache
+    ///   (the server's private path forwards the prompt as one batch);
+    /// - every later one, which pushes at most [`Self::max_rollback`]
+    ///   rows on top of `max_rows`: one for a decode step, and a
+    ///   speculative block no longer than the rollback limit, which
+    ///   every speculative caller bounds its block by.
+    ///
+    /// Never above `positions`, since a cache cannot hold a row that was
+    /// never pushed. llama.cpp's SWA cache is sized the same way:
+    /// `n_swa + n_ubatch` cells (`llama-kv-cache-iswa.cpp`), the window
+    /// plus the largest batch one forward writes.
+    pub fn peak_rows(&self, positions: usize, prompt: usize) -> usize {
+        let decode = self.max_rows() + self.max_rollback();
+        prompt.max(decode).min(positions)
+    }
+
     /// **The rule.** Rows resident once the sequence has consumed
     /// `positions` positions and the holder has evicted at every step.
     ///
@@ -289,6 +314,48 @@ mod tests {
         assert!(KvWindow::with_default_slack(24).unwrap().max_rollback() >= 5);
         // The smallest windows still build: a reserve of zero is legal.
         assert_eq!(KvWindow::with_default_slack(1).unwrap().max_rollback(), 1);
+    }
+
+    /// `peak_rows` against the loop it bounds: a prompt pushed in one
+    /// batch, then forwards of every length up to the rollback limit,
+    /// each followed by the eviction the holder runs, and rollbacks of
+    /// rejected blocks. The rows held between a push and its eviction
+    /// never pass the bound. Sabotaged by dropping `max_rollback` from
+    /// the decode term, this goes red on the first block longer than
+    /// one row past a full window.
+    #[test]
+    fn no_forward_holds_more_rows_than_peak_rows() {
+        for (window, slack, reserve) in shapes() {
+            let w = KvWindow::new(window, slack)
+                .and_then(|w| w.with_reserve(reserve))
+                .expect("positive window, reserve inside the slack");
+            for prompt in [0usize, 1, window, window + slack + 3, 40] {
+                let total = prompt + 120;
+                let bound = w.peak_rows(total, prompt.max(1));
+                let (mut positions, mut rows) = (prompt.max(1), prompt.max(1));
+                assert!(rows <= bound, "the prompt alone passed {bound}");
+                rows = rows.min(w.rows_after(positions));
+                let mut block = 1;
+                while positions + block <= total {
+                    // The push, before any eviction: the peak.
+                    rows += block;
+                    positions += block;
+                    assert!(
+                        rows <= bound,
+                        "window {window} slack {slack} reserve {reserve} prompt {prompt}: \
+                         {rows} rows after a {block}-row forward, bound {bound}"
+                    );
+                    rows = rows.min(w.rows_after(positions));
+                    // Every other block is rejected but its first row,
+                    // as a speculative verify does.
+                    if block > 1 && positions % 2 == 0 {
+                        rows -= block - 1;
+                        positions -= block - 1;
+                    }
+                    block = block % w.max_rollback() + 1;
+                }
+            }
+        }
     }
 
     /// The point of the whole exercise: resident rows STOP GROWING.

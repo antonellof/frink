@@ -112,7 +112,7 @@ default.
 | `FRINK_SAMPLING_DEFAULTS` | Server-wide sampling defaults, a JSON object in llama.cpp's request field names (`temperature`, `top_k`, `top_p`, `min_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `typical_p`, `repeat_last_n`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers`, `dynatemp_range`, `dynatemp_exponent`, `samplers` as a `;`-separated string, `sampler_seq` as `--sampler-seq`'s characters, `mirostat`), and the request defaults `seed`, `ignore_eos`, `logit_bias` (a list of `TOKEN_ID(+/-)BIAS` strings), and one of `grammar`, `grammar_file`, `json_schema` (the schema's text) or `json_schema_file`. Laid over the GGUF's own `general.sampling.*` on every load; a request's own field wins. An unknown key or a value the flags would refuse stops startup. Set by the sampling flags, laid over its current value ([CLI.md](CLI.md#sampling-defaults)) |
 | `FRINK_PREFILL_ASSISTANT` | Continue a trailing assistant message by default. `0`/`false` off. `--prefill-assistant` / `--no-prefill-assistant`. Default on |
 | `FRINK_SSE_ORPHAN_TIMEOUT_MS` | How long a streaming send waits for a stalled client before the generation is cancelled (default `30000`; `0` disables) |
-| `FRINK_KV_POOL_BLOCKS` | KV block-pool size (blocks). Bounds the KV all requests may hold; each request still owns a private buffer |
+| `FRINK_KV_POOL_BLOCKS` | KV block-pool size (blocks). Bounds the KV all requests may hold; each request still owns a private buffer. A sliding-window layer reserves its window, a dense one the whole sequence (see [`FRINK_KV_WINDOW`](#frink_kv_window)) |
 | `FRINK_KV_POOL_BLOCK_SIZE` | Tokens per KV pool block |
 | `FRINK_KV_POOL_QUEUE_TIMEOUT_MS` | How long a request waits for free KV before rejection (default `0`). Applies to the pool and paged KV |
 | `FRINK_KV_BYTE_BUDGET` | Byte ceiling for the KV block pool, and for a live re-split of it through `POST /v1/cache/rebuild`. Exclusive with `FRINK_KV_POOL_BLOCKS` |
@@ -288,10 +288,32 @@ How state that moves backwards is handled:
 
 It turns itself off under `FRINK_METAL_ATTN` (on by default on Metal;
 `FRINK_METAL_ATTN=0` attends on the host and evicts as the CPU does),
-and on a draft model's decoder. The paged store
-(`FRINK_PAGED_KV_BLOCKS`) and the KV pool (`FRINK_KV_POOL_BLOCKS`) do
-not evict, and are still priced at the full number
-([#61](https://github.com/antonellof/frink/issues/61)), as is the
-server's own pre-load ceiling. The byte figures in a context-length
-refusal (`ContextCeiling::bytes_for`) are the unwindowed ones; the
-decision itself uses the windowed ceiling.
+and on a draft model's decoder.
+
+The KV pool (`FRINK_KV_POOL_BLOCKS`) holds the same evicting caches,
+and a windowed layer reserves its window from it rather than the whole
+sequence: `KvWindow::peak_rows`, the larger of the prompt (forwarded as
+one batch before the layer first evicts) and `window + slack` plus one
+speculative block (`KvWindow::max_rollback`), as llama.cpp sizes its
+SWA cache at the window plus one batch. A dense layer still reserves
+every position. Gemma-3-4B at host f32 with 16-position blocks, per
+request:
+
+| Prompt + `max_tokens` | Every layer reserves the sequence | Windowed layers reserve their window | Saved |
+|---|---|---|---|
+| 512 + 8192 | 2,424,307,712 | 786,038,784 | 1,638,268,928 |
+| 512 + 32256 | 9,126,805,504 | 1,771,700,224 | 7,355,105,280 |
+| 4096 + 4096 | 2,281,701,376 | 1,308,622,848 | 973,078,528 |
+
+A prompt longer than the window is still reserved whole, because the
+layer holds all of it while the prompt is attended over (#61's prompt
+region). The pool's immovable refusal names this same reservation.
+
+The paged store (`FRINK_PAGED_KV_BLOCKS`) does not evict per layer
+(a page group holds one block in every layer, so only a model whose
+every layer slides by one window slides there), and the server's own
+pre-load ceiling is still priced at the full number
+([#61](https://github.com/antonellof/frink/issues/61)) because it is
+computed before the store is chosen. The byte figures in a
+context-length refusal (`ContextCeiling::bytes_for`) are the unwindowed
+ones; the decision itself uses the windowed ceiling.

@@ -409,16 +409,17 @@ pub fn price_gguf(
         //
         // Sliding-window eviction (#61 step 2) is a property of the
         // contiguous host `KvCache`, and it is not the only store this
-        // server allocates. `FRINK_KV_POOL_BLOCKS` reserves
-        // `max_seq_len` positions per layer from a shared pool up front
-        // and never gives a block back mid-sequence, and
-        // `FRINK_PAGED_KV_BLOCKS` runs the paged store, whose decode
-        // arm never calls `evict_layer_kv` at all (#61 step 4). Either
-        // holds the whole context however narrow the window is.
+        // server allocates. `FRINK_PAGED_KV_BLOCKS` runs the paged
+        // store, whose decode arm never calls `evict_layer_kv` at all
+        // (#61 step 4), so an alternating model holds its whole context
+        // there however narrow the window is. `FRINK_KV_POOL_BLOCKS`
+        // reserves a windowed layer's window (`generate::kv_pool`), but
+        // its whole prompt when that is longer, which this ceiling does
+        // not see either.
         //
-        // This runs before either is chosen, so pricing the window here
-        // would hand a pooled or paged deployment a ceiling smaller
-        // than the memory it goes on to reserve -- which is exactly #33,
+        // This runs before the store is chosen, so pricing the window
+        // here would hand a paged deployment a ceiling smaller than the
+        // memory it goes on to reserve -- which is exactly #33,
         // admitted and then OOM, in the direction that hurts. An
         // over-estimate only costs context.
         //
