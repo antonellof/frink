@@ -23,6 +23,7 @@
 use super::facts::{ArchFacts, FfnFacts, HparamRules, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::alibi::MaxAlibiBias;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -71,6 +72,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["mpt"],
     source: "src/models/mpt.cpp",
+    profile: ArchProfile::gqa_norm("mpt"),
     facts: FACTS,
     evidence: Some("tests/alibi_graphs.rs: fixtures against libllama's logits"),
 };

@@ -43,6 +43,7 @@
 
 use super::facts::{ArchFacts, NormFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::qkv_fused::QkvTensors;
 use crate::required_tensors::OutputHead;
 
@@ -62,6 +63,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["bitnet"],
     source: "src/models/bitnet.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on the two norms
+    // INSIDE the blocks (`bitnet.cpp:24,36`), audited now on
+    // `crate::sub_norms` (`tests/sub_norm_graphs.rs`). NEOX
+    // RoPE: llama-model.cpp:2625.
+    profile: ArchProfile::gqa_neox("bitnet"),
     facts: FACTS,
     evidence: Some("tests/sub_norm_graphs.rs: sub-norm fixtures against libllama's logits"),
 };

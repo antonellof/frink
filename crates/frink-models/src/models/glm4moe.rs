@@ -39,6 +39,7 @@
 
 use super::facts::{ArchFacts, MoeFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm_sites::{NormSites, StoredNorm};
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -66,6 +67,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["glm4moe"],
     source: "src/models/glm4-moe.cpp",
+    // Was a `dedicated` refusal on its pre-FFN norm slot; audited
+    // now (`crate::models::glm4moe`,
+    // tests/glm4moe_graphs.rs). NEOX RoPE: llama-model.cpp:2700
+    // (M-RoPE when `rope.dimension_sections` says so, which on
+    // text positions is the same rotation; `crate::mrope`).
+    profile: ArchProfile::gqa_neox("glm4moe"),
     facts: FACTS,
     evidence: Some("tests/glm4moe_graphs.rs: 355B and Air fixtures against libllama's logits"),
 };

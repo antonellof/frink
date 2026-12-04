@@ -14,6 +14,7 @@
 
 use super::facts::{ArchFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     topology: TopologyFacts {
@@ -31,6 +32,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["plamo"],
     source: "src/models/plamo.cpp",
+    profile: ArchProfile::gqa_neox("plamo"),
     facts: FACTS,
     evidence: Some("tests/parallel_residual_graphs.rs: a fixture against libllama's logits"),
 };

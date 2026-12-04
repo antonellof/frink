@@ -21,6 +21,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -47,6 +48,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["nemotron"],
     source: "src/models/nemotron.cpp",
+    profile: ArchProfile::gqa_neox("nemotron"),
     facts: FACTS,
     evidence: Some(
         "tests/biased_layer_norm_graphs.rs: biased LayerNorm and ungated ReLU^2 fixture against \

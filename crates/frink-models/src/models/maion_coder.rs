@@ -43,6 +43,7 @@ use super::facts::{
     head_width_refusal, zero_expert_refusal, ArchFacts, HparamRules, MoeFacts, SwaFacts,
 };
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::rope_layers::RopeLayers;
 use crate::swa_layers::PatternKeyRead;
 
@@ -92,6 +93,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["maion-coder"],
     source: "src/models/maion-coder.cpp",
+    // `maion-coder` was NEW CODE in `NEOX_ROPE_TRIAGED` on a latent
+    // MoE and is audited now (`crate::models::maion_coder`). Per-head
+    // QK norm at `{head_dim}` (`maion-coder.cpp:44-45,93-94`), `iswa`
+    // KV (`:79`), NEOX (`llama-model.cpp`'s MAION_CODER row).
+    profile: ArchProfile::gqa_neox("maion-coder")
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some(
         "tests/maion_coder_graphs.rs: fixtures whose routed experts run in a latent width \

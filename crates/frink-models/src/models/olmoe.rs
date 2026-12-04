@@ -18,6 +18,7 @@
 
 use super::facts::{ArchFacts, MoeFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -35,6 +36,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["olmoe"],
     source: "src/models/olmoe.cpp",
+    profile: ArchProfile::gqa_neox("olmoe"),
     facts: FACTS,
     evidence: Some("benchmarks/suite.json: OLMoE-1B-7B against llama.cpp"),
 };

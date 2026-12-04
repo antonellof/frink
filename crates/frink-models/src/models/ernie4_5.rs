@@ -23,6 +23,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
@@ -35,6 +36,9 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["ernie4_5"],
     source: "src/models/ernie4-5.cpp",
+    // Was FIXTURE-AWAY in `NORM_ROPE_TRIAGED` and now has the fixture:
+    // `tests/fixture_away_graphs.rs`, same evidence standard.
+    profile: ArchProfile::gqa_norm("ernie4_5"),
     facts: FACTS,
     evidence: Some(
         "tests/fixture_away_graphs.rs: dense ERNIE-4.5 fixture, with and without an unread \

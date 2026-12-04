@@ -32,6 +32,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::qkv_fused::QkvTensors;
@@ -60,6 +61,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["falcon"],
     source: "src/models/falcon.cpp",
+    // `falcon` (Falcon-7B / 40B / 180B): the shared-norm parallel
+    // residual at 7B and the two-norm one at 40B, whose second norm
+    // is `attn_norm_2` FOR ATTENTION (`norm_sites::
+    // ATTN_NORM_2_FEEDS_ATTENTION`), over the biased LayerNorm, a
+    // fused `attn_qkv` with no bias, the ungated GELU FFN
+    // (tests/falcon_graphs.rs). NEOX RoPE: llama-model.cpp:2651.
+    profile: ArchProfile::gqa_neox("falcon"),
     facts: FACTS,
     evidence: Some("tests/falcon_graphs.rs: the 7B and 40B shapes against libllama's logits"),
 };

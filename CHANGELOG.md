@@ -35,6 +35,23 @@ are the ones worth reading twice.
   vocabulary, and the pin does not fix its answers) and a Tekken-only
   Mistral tokenizer.
 
+### Changed
+
+- **Each `crate::models` definition carries its catalog row** (#403).
+  `ModelDef::profile` is the `ArchProfile` of the definition's first
+  name, `ArchProfile` has `const` constructors (`new`, `gqa_norm`,
+  `gqa_neox`, `dedicated`, `deferred`, `with_family`, `with_memory`,
+  `with_qk_norm`), and `architecture_catalog` is a `static` built at
+  compile time from the registry, the triaged generic rows and the rows
+  no definition holds yet (`arch/catalog_rows.rs`), in place of the
+  `OnceLock` the three section functions filled. The build fails when a
+  definition's profile is named for another name or a name has two rows.
+  Every row, every `resolve_profile` / `canonical_architecture` answer,
+  every triage verdict and refusal text and every `ArchFacts` is
+  byte-identical; the catalog lists the registry's rows first, so the
+  generated `docs/manifests/architecture_manifest.md` has the same rows
+  in a new order.
+
 ## [0.77.0] - 2026-12-04
 
 ### Added

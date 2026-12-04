@@ -34,6 +34,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     topology: TopologyFacts {
@@ -53,6 +54,14 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["granitemoe", "granite-moe"],
     source: "src/models/granite-moe.cpp",
+    // The Granite family. All three were NEW CODE in `NORM_ROPE_TRIAGED`
+    // on the four scalar multipliers, which `crate::scalar_multipliers`
+    // now implements once for all of them
+    // (`tests/granite_family_graphs.rs`). `granite-moe` is a frink-only
+    // alias -- `llama-arch.cpp:101` spells it `granitemoe` -- and is a
+    // second name of this definition so it cannot be given a different row
+    // from the one it aliases.
+    profile: ArchProfile::gqa_norm("granitemoe"),
     facts: FACTS,
     evidence: Some(
         "tests/granite_family_graphs.rs: a MoE fixture against libllama's logits, the \

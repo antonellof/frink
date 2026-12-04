@@ -16,6 +16,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
@@ -28,6 +29,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["hunyuan-moe"],
     source: "src/models/hunyuan-moe.cpp",
+    // Audited by libllama-golden fixtures in
+    // `tests/one_match_arm_graphs.rs`: `hunyuan-moe` needed the
+    // post-RoPE QK-norm order, `seed_oss` the gpt-oss pre-FFN
+    // norm slot.
+    profile: ArchProfile::gqa_neox("hunyuan-moe"),
     facts: FACTS,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: QK norm after RoPE, a fixture against libllama's logits",

@@ -29,6 +29,7 @@
 
 use super::facts::{ArchFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::qkv_fused::QkvTensors;
 use crate::swa_layers::PatternKeyRead;
@@ -56,6 +57,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["plamo3"],
     source: "src/models/plamo3.cpp",
+    profile: ArchProfile::gqa_neox("plamo3"),
     facts: FACTS,
     evidence: Some("tests/fixture_away_graphs.rs: a fixture against libllama's logits"),
 };

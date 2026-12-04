@@ -17,6 +17,7 @@
 
 use super::facts::{ArchFacts, MoeFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -35,6 +36,14 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["dots1"],
     source: "src/models/dots1.cpp",
+    // `llama_model_rope_type` puts it in the NEOX group
+    // (llama-model.cpp:2613-2683). It was one of 24 rows on frink's
+    // interleaved (NORM) list that reach the generic GQA decoder, so every
+    // one of them rotated the wrong pairs of every Q/K head and answered
+    // fluently and wrongly. Pinned by `rope_layout_matches_llama_cpp`
+    // (`tests/rope_layout.rs`); dots1 additionally checked end-to-end
+    // against llama.cpp's own logits in `tests/moe_routing_bias.rs`.
+    profile: ArchProfile::gqa_neox("dots1"),
     facts: FACTS,
     evidence: Some("tests/moe_routing_bias.rs: a fixture against libllama's logits"),
 };

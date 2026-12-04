@@ -33,6 +33,7 @@
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaWindowOverride;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
@@ -72,6 +73,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["phimoe"],
     source: "src/models/phimoe.cpp",
+    // `phimoe` (Phi-3.5-MoE): `phi3`'s graph on routed experts with
+    // the biased RMSNorm (`BIASED_RMS_NORM`), `attn_output.bias`
+    // and `output.bias` (`crate::proj_bias`), LongRoPE, its window
+    // key dead metadata as `phi3`'s (tests/phimoe_graphs.rs). NEOX
+    // RoPE: llama-model.cpp:2638.
+    profile: ArchProfile::gqa_neox("phimoe"),
     facts: FACTS,
     evidence: Some("tests/phimoe_graphs.rs: a fixture against libllama's logits"),
 };

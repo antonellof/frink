@@ -30,6 +30,7 @@
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 
@@ -54,6 +55,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["stablelm"],
     source: "src/models/stablelm.cpp",
+    // `stablelm` was DedicatedOnly on its REQUIRED LayerNorm biases;
+    // audited now for the sequential shape, its parallel residual
+    // (`crate::parallel_residual`) and per-head LayerNorm QK norm
+    // (`crate::qk_layer_norm`) refused by name from fixtures libllama
+    // runs (tests/stablelm_graphs.rs). NEOX RoPE: llama-model.cpp:2624.
+    profile: ArchProfile::gqa_neox("stablelm"),
     facts: FACTS,
     evidence: Some("tests/stablelm_graphs.rs: fixtures against libllama's logits"),
 };

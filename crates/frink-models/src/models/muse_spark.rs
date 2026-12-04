@@ -65,6 +65,7 @@ use super::facts::{
     ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
 };
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::rope_layers::RopeLayers;
 use crate::scalar_multipliers::MultiplierSupport;
 use crate::swa_layers::PatternKeyRead;
@@ -136,6 +137,15 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["muse-spark"],
     source: "src/models/muse-spark.cpp",
+    // `muse-spark` was NEW CODE in `NORM_ROPE_TRIAGED` on a per-channel
+    // residual and a latent MoE normed on both sides, and is audited now
+    // (`crate::models::muse_spark`). NORM RoPE: `llama_model_rope_type`
+    // puts LLM_ARCH_MUSE_SPARK in the NORM group, which
+    // `tests/rope_layout.rs` pins. Per-head QK norm at `{head_dim}`
+    // (`muse-spark.cpp:47-48,113-114`), `iswa` KV (`:91`).
+    profile: ArchProfile::gqa_norm("muse-spark")
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some(
         "tests/muse_spark_graphs.rs: a fixture whose every layer routes through latent experts \

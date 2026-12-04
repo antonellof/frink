@@ -41,6 +41,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
@@ -67,6 +68,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["deci"],
     source: "src/models/deci.cpp",
+    // `deci` was NEW CODE in `NORM_ROPE_TRIAGED` on per-layer
+    // shapes, which `crate::layer_shapes` implements
+    // (`tests/per_layer_shape_graphs.rs`). NORM RoPE: LLM_ARCH_DECI
+    // is in the consecutive-pairs group (llama-model.cpp:2576).
+    profile: ArchProfile::gqa_norm("deci"),
     facts: FACTS,
     evidence: Some("tests/per_layer_shape_graphs.rs: fixtures against libllama's logits"),
 };

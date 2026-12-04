@@ -19,10 +19,14 @@
 
 use super::facts::ArchFacts;
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, QkNormStyle};
 
 pub const DEF: ModelDef = ModelDef {
     names: &["qwen3"],
     source: "src/models/qwen3.cpp",
+    profile: ArchProfile::gqa_neox("qwen3")
+        .with_family(DecoderFamily::Qwen3Family)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: ArchFacts::DEFAULT,
     evidence: Some("benchmarks/suite.json: Qwen3-0.6B against llama.cpp"),
 };

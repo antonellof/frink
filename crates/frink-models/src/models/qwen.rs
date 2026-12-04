@@ -31,6 +31,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 use crate::qkv_fused::QkvTensors;
 
@@ -51,6 +52,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["qwen"],
     source: "src/models/qwen.cpp",
+    // Was a `DedicatedOnly` bias refusal, not an unaudited row:
+    // its only dropped bias was the FUSED `attn_qkv.bias`, which
+    // `crate::qkv_fused` applies now. Qwen-1 only; qwen2 and
+    // later store the split spelling and were already audited.
+    profile: ArchProfile::gqa_neox("qwen"),
     facts: FACTS,
     evidence: Some("tests/one_match_arm_graphs.rs: a fixture against libllama's logits"),
 };

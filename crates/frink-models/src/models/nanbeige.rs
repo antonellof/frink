@@ -36,6 +36,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -53,6 +54,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["nanbeige"],
     source: "src/models/nanbeige.cpp",
+    // `nanbeige` was NEW CODE in `NORM_ROPE_TRIAGED` on the layer
+    // loop (`nanbeige.cpp:19-31`), audited now on
+    // `crate::layer_loops` (`tests/layer_loop_graphs.rs`). NORM RoPE:
+    // its converter is `LlamaModel` (`conversion/nanbeige.py:8`) and
+    // `LLM_ARCH_NANBEIGE` sits in the NORM group, which
+    // `tests/rope_layout.rs` pins.
+    profile: ArchProfile::gqa_norm("nanbeige"),
     facts: FACTS,
     evidence: Some("tests/layer_loop_graphs.rs: fixtures against libllama's logits"),
 };

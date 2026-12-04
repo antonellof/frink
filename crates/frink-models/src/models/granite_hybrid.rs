@@ -39,6 +39,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind};
 use crate::proj_bias::Presence;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 use crate::scalar_multipliers::MultiplierSupport;
@@ -73,6 +74,17 @@ const EVIDENCE: Option<&str> = Some(
 pub const DEF: ModelDef = ModelDef {
     names: &["granitehybrid"],
     source: "src/models/granite-hybrid.cpp",
+    // Granite 4.0 (`granitehybrid`; `granite-hybrid` is the frink
+    // alias every Granite row carries). `granite-hybrid.cpp` is the
+    // Granite graph with a Mamba-2 block where `head_count_kv` is 0
+    // (`crate::mamba2`, `AttnShape::Mamba2`), and its converter
+    // writes `rope.scaling.finetuned = false` for every export with
+    // a Mamba layer, so the attention layers rotate NOTHING
+    // (`crate::rope_finetuned`, `RopeLayers::Never`). Audited on
+    // tests/granite_hybrid_graphs.rs.
+    profile: ArchProfile::gqa_norm("granitehybrid")
+        .with_family(DecoderFamily::Hybrid)
+        .with_memory(MemoryKind::Hybrid),
     facts: FACTS,
     evidence: EVIDENCE,
 };
@@ -80,6 +92,17 @@ pub const DEF: ModelDef = ModelDef {
 /// `granite-hybrid`: [`FACTS`] with the alias's reach note.
 pub const ALIAS_DEF: ModelDef = ModelDef {
     names: &["granite-hybrid"],
+    // Granite 4.0 (`granitehybrid`; `granite-hybrid` is the frink
+    // alias every Granite row carries). `granite-hybrid.cpp` is the
+    // Granite graph with a Mamba-2 block where `head_count_kv` is 0
+    // (`crate::mamba2`, `AttnShape::Mamba2`), and its converter
+    // writes `rope.scaling.finetuned = false` for every export with
+    // a Mamba layer, so the attention layers rotate NOTHING
+    // (`crate::rope_finetuned`, `RopeLayers::Never`). Audited on
+    // tests/granite_hybrid_graphs.rs.
+    profile: ArchProfile::gqa_norm("granite-hybrid")
+        .with_family(DecoderFamily::Hybrid)
+        .with_memory(MemoryKind::Hybrid),
     facts: ArchFacts {
         topology: TopologyFacts {
             per_layer_shapes: Some(crate::layer_shapes::GRANITE_HYBRID_ALIAS_SHAPES),

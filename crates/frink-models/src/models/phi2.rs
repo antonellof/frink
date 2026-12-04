@@ -25,6 +25,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -56,6 +57,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["phi2"],
     source: "src/models/phi2.cpp",
+    // `phi2` (Phi-2, Phi-1.5): the shared-norm parallel residual
+    // over the biased LayerNorm, Q/K/V biases, `attn_output.bias`
+    // and the FFN biases, the ungated GELU, and an `output.bias` on
+    // the LM head (`proj_bias::output_presence`); partial NEOX
+    // rotary (tests/phi2_graphs.rs). NEOX RoPE: llama-model.cpp:2636.
+    profile: ArchProfile::gqa_neox("phi2"),
     facts: FACTS,
     evidence: Some("tests/phi2_graphs.rs: a fixture against libllama's logits"),
 };

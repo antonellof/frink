@@ -43,7 +43,9 @@ tensors, refusals, engine choice). A few decisions are code, not rows
   placement plan.
 - `models/mod.rs`: `ModelDef { names, source, profile, facts, evidence,
   plan }` and `REGISTRY`. `AUDITED_GENERIC_GQA` becomes derived from
-  entries with evidence, keeping its name and API.
+  entries with evidence, keeping its name and API. Landed without
+  `plan`, for the reason `ModelPlan` was not built; `profile` is the
+  catalog row, and the catalog is derived from it.
 
 Guards (`models/tests.rs`): every registry name resolves exactly once;
 audited if and only if it has evidence; no registry name remains in a
@@ -104,22 +106,27 @@ eligibility test so a new field forces a Metal decision.
 | 14 | #803 | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
 | 15 | #806 | `ExecutionPlan`, `FusedOpCaps`, `MemoryPlan`, `PlanGeometry`, `Decoder::execution_plan` / `plan_cache` and `probe_metal_caps` deleted: built at every load and read by nothing, every field already on `ModelConfig` or `ArchProfile`; the 209 `model_config` snapshots lose their `dec.execution_plan` line |
 | CUDA, Vulkan | #807 | the Vulkan stack (`vulkan_stack_layer`: window, chunked, RoPE) and the CUDA prefill stack (its RoPE and window) read `LayerSpec`; the scan in `layer_spec.rs` covers `vulkan_stack.rs`, `cuda_prefill.rs` and `fused_view.rs` and matches the accessors on any receiver. No second field guard: their model-wide fence is Metal's, which `every_config_field_has_a_metal_decision` already pins |
+| Profile | this PR | `ModelDef::profile`: each definition states its `ArchProfile` with `const` constructors; `architecture_catalog` is a `static` built at compile time from the registry, `arch/triage.rs`'s triaged rows and `arch/catalog_rows.rs` (`arch/catalog_neox.rs` deleted), and the build fails when a profile is named for another name or a name has two rows. The registry's rows come first, so `docs/manifests/architecture_manifest.md` reorders; every row and every per-name answer is byte-identical |
 
-**Done: steps 0 to 15, and the CUDA and Vulkan stacks onto
-`LayerSpec`.** What is left of #403 is outside the numbered steps:
-`ModelDef.profile` needs the catalog to become `const`. `gemma3n`,
-`gemma-embedding` and `dflash` stay in the legacy tables until audited
-(risk 3). Each step's divergences from the pin were filed and fixed
+**Done: steps 0 to 15, the CUDA and Vulkan stacks onto `LayerSpec`,
+and `ModelDef.profile` with a `const` catalog.** `gemma3n`,
+`gemma-embedding` and `dflash` stay in the legacy tables, and their rows
+in `arch/catalog_rows.rs`, until audited (risk 3). Each step's divergences from the pin were filed and fixed
 (#439, #470, #620, #650).
 
 What the landed steps taught, and every later step follows:
 
-- `ModelDef` is `{ names, source, facts, evidence }` for now. `profile`
-  needs the catalog to be `const`, which step 11 did not do (it moved
-  the catalog to `crate::arch` as it was, a `OnceLock` built by three
-  section functions), and `plan` waits for `layer_plan` (step 13);
-  `ArchFacts::of` fills `profile` from `crate::arch` until then, and
-  `audited` from `evidence` (step 10).
+- `ModelDef` is `{ names, source, profile, facts, evidence }`. `plan`
+  was not added: `LayerSpec` (step 13) is a function of `ModelConfig`
+  and nothing reads a per-definition plan. `profile` is the first
+  name's catalog row; the catalog is built from it at compile time, so
+  `ArchFacts::of` reads `profile` from `crate::arch` (the row under the
+  name asked for, which differs from `ModelDef::profile` only in
+  `gguf_name` for an alias) and `audited` from `evidence` (step 10).
+  A new definition states its row with `ArchProfile::gqa_norm` /
+  `gqa_neox` and the `with_*` setters, and its catalog row leaves
+  `arch/catalog_rows.rs` in the same PR (the build refuses a name with
+  two rows).
 - A public name-keyed lookup whose row moves has other readers (tests,
   `capability.rs`, other resolvers), so it answers through
   `ArchFacts::of`, and `from_tables` reads a `_from_table` twin so the

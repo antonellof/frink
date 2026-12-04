@@ -51,6 +51,7 @@
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::rope_layers::{NoRopePhase, RopeLayers};
 use frink_moe::GatingFunction;
@@ -109,6 +110,17 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["llama4"],
     source: "src/models/llama4.cpp",
+    // Llama 4 (Scout, Maverick): was a `DedicatedOnly` refusal on
+    // an engine that never existed, audited now on
+    // tests/llama4_graphs.rs. The chunked window is
+    // `crate::chunked_swa`, the literal temperature on the unrotated
+    // layers `attn_temperature::LITERAL_ATTN_TEMPERATURE`, the
+    // weightless post-RoPE QK norm `crate::weightless_qk_norm`, the
+    // honoured interleave step `moe_interleave::
+    // INTERLEAVE_STEP_HONOURED_BY_LOADER`. NORM RoPE:
+    // llama-model.cpp's `LLM_ARCH_LLAMA4` sits in the NORM group,
+    // pinned by `tests/rope_layout.rs`.
+    profile: ArchProfile::gqa_norm("llama4"),
     facts: FACTS,
     evidence: Some("tests/llama4_graphs.rs: fixtures against libllama's logits"),
 };

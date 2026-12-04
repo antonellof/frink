@@ -26,6 +26,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, SwaFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::rope_layers::RopeLayers;
 use crate::swa_layers::PatternKeyRead;
 
@@ -66,6 +67,16 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["maple"],
     source: "src/models/maple.cpp",
+    // `maple` was ONE MATCH ARM in `NEOX_ROPE_TRIAGED` for one PR on the
+    // per-layer RoPE gate and is audited now on `crate::rope_layers`
+    // (`tests/no_rope_layer_graphs.rs`). It states its QK norm because
+    // that norm is PER HEAD (`maple.cpp:49-50,84-88`, a `{head_dim}`
+    // weight applied to each head), and `ArchProfile::gqa_neox` alone hands out
+    // `WholeVector` -- which loads, runs and normalises over the whole
+    // projection, the silent-wrong shape this column exists to prevent.
+    profile: ArchProfile::gqa_neox("maple")
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some("tests/no_rope_layer_graphs.rs: a fixture against libllama's logits"),
 };

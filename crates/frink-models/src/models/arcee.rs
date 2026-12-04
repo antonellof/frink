@@ -36,6 +36,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, ScalingFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -53,6 +54,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["arcee"],
     source: "src/models/arcee.cpp",
+    // `arcee` was NEW CODE in `NORM_ROPE_TRIAGED` on the ungated
+    // ReLU-squared FFN, which `FfnActivation::ReluSqr` implements
+    // (`tests/ungated_ffn_graphs.rs`). NORM RoPE: LLM_ARCH_ARCEE is
+    // in the consecutive-pairs group (llama-model.cpp:2600).
+    profile: ArchProfile::gqa_norm("arcee"),
     facts: FACTS,
     evidence: Some("tests/ungated_ffn_graphs.rs: ungated ReLU^2 fixture against libllama's logits"),
 };

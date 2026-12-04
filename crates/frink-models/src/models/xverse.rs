@@ -15,6 +15,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::required_tensors::OutputHead;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -28,6 +29,9 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["xverse"],
     source: "src/models/xverse.cpp",
+    // Was FIXTURE-AWAY in `NORM_ROPE_TRIAGED` and now has the fixture:
+    // `tests/fixture_away_graphs.rs`, same evidence standard.
+    profile: ArchProfile::gqa_norm("xverse"),
     facts: FACTS,
     evidence: Some("tests/fixture_away_graphs.rs: fixture against libllama's logits"),
 };
