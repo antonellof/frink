@@ -15,8 +15,6 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
-## [0.76.0] - 2026-12-04
-
 ### Added
 
 - **`graniteswitch` runs** (#538). `src/models/granite-switch.cpp` is
@@ -46,6 +44,10 @@ are the ones worth reading twice.
   default gain that routes the prompt to slots 0, 1 and 2, and a soft
   router at gain 0.5), `frink parity` MATCH with a 32-step decode on
   both, and the decode within 1.2e-5 of libllama on every body.
+
+## [0.76.0] - 2026-12-04
+
+### Added
 
 - **`k2-horizon` runs** (#538). `src/models/k2-horizon.cpp` is GQA with
   distinct per-head QK norms over a plain KV cache, leading dense layers
