@@ -114,6 +114,7 @@ pub mod penalty_window;
 pub mod plamo2_ssm;
 pub mod pooling;
 pub mod position_embd;
+pub mod post_norm;
 pub mod prefix_cache;
 pub mod proj_bias;
 pub mod qk_layer_norm;

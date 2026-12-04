@@ -148,13 +148,14 @@ fn the_registry_pattern_readers_are_pinned() {
             "flint",
             "beam",
             "maion-coder",
+            "muse-spark",
         ]
         .contains(&name)
         {
             // `get_arr` with no scalar attempt: kolibri1.cpp:17,
             // maple.cpp:10, spark2-5.cpp:8, granite-swa.cpp:17,
             // step35.cpp:26, mimo2.cpp:12, lfm3.cpp:13, flint.cpp:13,
-            // beam.cpp:23,27, maion-coder.cpp:15,19.
+            // beam.cpp:23,27, maion-coder.cpp:15,19, muse-spark.cpp:17.
             PatternKeyRead::PerLayerBool
         } else {
             PatternKeyRead::Unread
@@ -253,7 +254,7 @@ fn the_registry_parallel_dense_and_router_input_rows_are_pinned() {
 /// The two MoE flags whose legacy tables emptied into the registry in
 /// #403 step 9e: `bailingmoe` (`bailingmoe.cpp:5,39-54`) and `kolibri1`
 /// (`kolibri1.cpp:52-61`) ignore `leading_dense_block_count`, as
-/// `maion-coder` does (its loader never reads it), and `ernie4_5-moe`
+/// `maion-coder` and `muse-spark` do (their loaders never read it), and `ernie4_5-moe`
 /// requires `interleave_moe_layer_step` (`ernie4-5.cpp:11`).
 #[test]
 fn the_registry_leading_dense_inert_and_interleave_required_rows_are_pinned() {
@@ -261,7 +262,10 @@ fn the_registry_leading_dense_inert_and_interleave_required_rows_are_pinned() {
         let facts = ArchFacts::of(name);
         assert_eq!(
             facts.moe.leading_dense_key_is_inert,
-            matches!(name, "bailingmoe" | "kolibri1" | "maion-coder"),
+            matches!(
+                name,
+                "bailingmoe" | "kolibri1" | "maion-coder" | "muse-spark"
+            ),
             "{name}"
         );
         assert_eq!(

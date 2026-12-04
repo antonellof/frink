@@ -118,14 +118,11 @@ impl Decoder {
         // for the whole batch before reading any of it.
 
         // A latent layer's experts read `ffn_latent_down` of the routed
-        // operand and write that width (`crate::moe_latent`); the router
-        // above read the full width. Every other layer's experts read
-        // the operand itself, `hidden_dim` wide.
-        let latent_input = layer
-            .moe
-            .latent
-            .as_ref()
-            .map(|l| l.down.apply(routed_input));
+        // operand (normed, where the layer has `ffn_pre_exp_norm`) and
+        // write that width (`crate::moe_latent`); the router above read
+        // the full width. Every other layer's experts read the operand
+        // itself, `hidden_dim` wide.
+        let latent_input = layer.moe.latent.as_ref().map(|l| l.enter(routed_input, 1));
         let routed_input = latent_input.as_deref().unwrap_or(routed_input);
         let routed_dim = routed_input.len();
 
@@ -147,7 +144,7 @@ impl Decoder {
             }
         }
 
-        let routed_outputs: Vec<(Vec<f32>, f32)> = {
+        let mut routed_outputs: Vec<(Vec<f32>, f32)> = {
             // llama.cpp mul_mat_id: one shared Q8 act + flat (slot,row)
             // parallel over all top-k experts (not serial expert loops each
             // with their own rayon fork-join).
@@ -183,6 +180,13 @@ impl Decoder {
                 Self::cpu_moe_serial_experts(experts, routed_input, &decision, plan, act, before)
             })
         };
+        // `ffn_post_exp_norm` on each expert's output, before its router
+        // weight (`crate::moe_latent`); a no-op on a layer without it.
+        if let Some(latent) = &layer.moe.latent {
+            for (out, _) in routed_outputs.iter_mut() {
+                latent.expert_out(out);
+            }
+        }
         // Shared experts fire on every token regardless of routing, so
         // there's no offload decision to make for them the way there
         // is for routed experts -- always CPU, matching `run_expert`.
@@ -417,7 +421,7 @@ impl Decoder {
             .moe
             .latent
             .as_ref()
-            .map(|l| l.down.apply_batch(routed_batch, batch_size));
+            .map(|l| l.enter(routed_batch, batch_size));
         let routed_batch = latent_batch.as_deref().unwrap_or(routed_batch);
         let width = routed_batch.len() / batch_size;
 
@@ -441,13 +445,20 @@ impl Decoder {
                 gathered[i * width..(i + 1) * width].copy_from_slice(&input);
                 out_weights.push(w);
             }
-            let down = layer.moe.with_expert(eid, |ex| {
+            let mut down = layer.moe.with_expert(eid, |ex| {
                 let ffn_acts = ex.gate.quantize_batch_acts(&gathered, n);
                 let gate = ex.gate.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
                 let up = ex.up.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
                 let activated = act.apply(&gate, &up);
                 ex.down.apply_batch_routed(&activated, n, None)
             });
+            // `ffn_post_exp_norm` on each row, before its weight, as in
+            // the row body.
+            if let Some(latent) = &layer.moe.latent {
+                for out in down.chunks_mut(width) {
+                    latent.expert_out(out);
+                }
+            }
             for (i, (&(tok, _), &w)) in toks.iter().zip(out_weights.iter()).enumerate() {
                 let out = &down[i * width..(i + 1) * width];
                 let row = &mut acc[tok * width..(tok + 1) * width];

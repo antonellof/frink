@@ -279,22 +279,10 @@ pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // when the pin moved from `5b59b83` to `604cc430` (913 commits, 14
     // new graph files, 13 new names). See
     // that pin's audit, docs/plans/parity-audit-2026-10-28.md at a1579e53.
-    (
-        "muse-spark",
-        TriageClass::NewCode,
-        "a NORM-PRESERVING residual and a latent MoE. `src/models/muse-spark.cpp:53-59` \
-         create per-channel `attn_resid_alpha` / `attn_resid_beta` (and the FFN pair) that \
-         scale the stream and the branch separately at every residual add, which no decoder \
-         body here has; `:66-74` run the routed experts in a `moe_latent_size` width between \
-         `ffn_latent_down` / `ffn_latent_up` (`crate::moe_latent` serves that much for \
-         `maion-coder`), with a weighted RMS norm on the latent input (`ffn_pre_exp_norm`) and \
-         the NEW `post_exp_norm` argument of `build_moe_ffn` (`llama-graph.cpp:2556-2560`, \
-         one caller of 169) on each expert's output before its router weight. The rest is \
-         served: a weightless embedding RMS (`:87`), the per-element sigmoid attention \
-         gate, RoPE on the sliding layers only, `logit_scale` with a final softcap, and the \
-         post-norm epsilon, which is now a KEY (`post_norm_epsilon`, `:5`) rather than \
-         `muse-glimmer`'s literal",
-    ),
+    // `muse-spark` was NEW CODE here on a per-channel residual and a
+    // latent MoE normed on both sides, and closed on 2026-12-04
+    // (`crate::models::muse_spark`, `crate::residual_form`,
+    // `crate::post_norm`, `crate::moe_latent`, tests/muse_spark_graphs.rs).
     // --- Landed upstream AFTER the 2026-10-28 pin, read on 2026-12-02
     // when the pin moved from `604cc430` to `ee467158` (985 commits, 23
     // new graph files, 20 new names). See

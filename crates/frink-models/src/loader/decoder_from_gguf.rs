@@ -592,6 +592,15 @@ impl Decoder {
                     l,
                     config.hidden_dim,
                     width,
+                    // The norms on either side of the experts, where the
+                    // row states them (`MoeFacts::latent_norms`).
+                    facts
+                        .moe
+                        .latent_norms
+                        .map(|_| crate::moe_latent::LatentNormEps {
+                            operand: config.rms_norm_eps,
+                            expert_out: config.post_norm_eps(),
+                        }),
                 )?),
                 _ => None,
             };
@@ -758,10 +767,20 @@ impl Decoder {
             // REQUIRED there, untouched everywhere else.
             let out_scale =
                 crate::skip_stream::load_out_scale(&file, &arch, config.skip_stream, l)?;
+            // The per-channel residual's four vectors (`crate::residual_form`),
+            // REQUIRED on such a model and read nowhere else.
+            let residual_gates = crate::residual_form::ResidualGates::load(
+                config.residual_form,
+                &file,
+                &arch,
+                l,
+                config.hidden_dim,
+            )?;
             layers.push(LayerWeights {
                 attn,
                 moe,
                 out_scale,
+                residual_gates,
             });
         }
 

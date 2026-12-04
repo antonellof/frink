@@ -260,6 +260,12 @@ pub struct ModelConfig {
     /// everywhere else; every other architecture refuses the key by name
     /// (`ArchFacts::unsupported_feature_keys`).
     pub moe_latent: Option<usize>,
+    /// The norms around each branch beyond its pre-norm: the form of the
+    /// two post-norm sites, and a weightless norm over the attention
+    /// heads before `wo` (`crate::post_norm`, `NormFacts::block_norms`).
+    /// [`crate::post_norm::BlockNorms::SANDWICH`] for every
+    /// architecture but `muse-spark`.
+    pub block_norms: crate::post_norm::BlockNorms,
     /// Llama 3/3.1/3.2's real per-band RoPE frequency correction (the
     /// `rope_freqs.weight` GGUF tensor, `head_dim/2` elements,
     /// `TENSOR_NOT_REQUIRED` so most architectures leave this `None`).
@@ -889,12 +895,14 @@ impl ModelConfig {
     /// body adds a branch without naming which add it is
     /// (`crate::residual_form`).
     #[inline]
-    pub fn residual_add(
+    pub fn residual_add<'a>(
         &self,
         layer: usize,
         site: crate::residual_form::Sublayer,
-    ) -> crate::residual_form::ResidualAdd {
-        self.residual_form.add(self.residual_scale, layer, site)
+        gates: Option<&'a crate::residual_form::ResidualGates>,
+    ) -> crate::residual_form::ResidualAdd<'a> {
+        self.residual_form
+            .add(self.residual_scale, layer, site, gates)
     }
 
     pub fn layer_rope(&self, layer_idx: usize) -> Option<LayerRopeParams<'_>> {
@@ -1070,6 +1078,7 @@ pub fn glm_5_2() -> ModelConfig {
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
         moe_latent: None,
+        block_norms: crate::post_norm::BlockNorms::SANDWICH,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1178,6 +1187,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         n_dense_leading_layers: 3,
         moe_interleave_step: None,
         moe_latent: None,
+        block_norms: crate::post_norm::BlockNorms::SANDWICH,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1278,6 +1288,7 @@ pub fn kimi_k3() -> ModelConfig {
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
         moe_latent: None,
+        block_norms: crate::post_norm::BlockNorms::SANDWICH,
         norm_function: crate::norm::NormFunction::Rms,
         // Kimi K3's real, published attention topology (verified
         // against huggingface.co/moonshotai/Kimi-K3/config.json's
@@ -1402,6 +1413,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
         moe_latent: None,
+        block_norms: crate::post_norm::BlockNorms::SANDWICH,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1483,6 +1495,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
         moe_latent: None,
+        block_norms: crate::post_norm::BlockNorms::SANDWICH,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1566,6 +1579,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
         moe_latent: None,
+        block_norms: crate::post_norm::BlockNorms::SANDWICH,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,

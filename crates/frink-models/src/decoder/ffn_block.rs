@@ -326,13 +326,17 @@ impl Decoder {
         };
         Self::apply_parallel_sum_scale(layer, &mut ffn_out);
         Self::apply_down_scale(layer, &mut ffn_out);
-        if let Some(post) = &layer.attn.post_ffn_norm {
-            ffn_out = rms_norm(&ffn_out, post, self.config.post_norm_eps());
-        }
+        let ffn_out = self.config.block_norms.post_ffn.apply(
+            layer.attn.post_ffn_norm.as_deref(),
+            ffn_out,
+            hidden_dim,
+            self.config.post_norm_eps(),
+        );
         residual_add(
             hidden,
             &ffn_out,
-            self.config.residual_add(layer_idx, Sublayer::Ffn),
+            self.config
+                .residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
         );
         Self::apply_skip_stream(layer, hidden, skip, 1, hidden_dim);
         self.apply_loop_norm(layer_idx, hidden, 1);
@@ -494,7 +498,7 @@ impl Decoder {
                 residual_add(
                     hidden_row,
                     &ffn_out,
-                    config.residual_add(layer_idx, Sublayer::Ffn),
+                    config.residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
                 );
             }
             if let (Some(d), Some(rows)) = (dump, dumped) {
@@ -570,16 +574,16 @@ impl Decoder {
             }
             Self::apply_parallel_sum_scale(layer, &mut ffn_batch);
             Self::apply_down_scale(layer, &mut ffn_batch);
-            if let Some(post) = &layer.attn.post_ffn_norm {
-                ffn_batch = ffn_batch
-                    .chunks(hidden_dim)
-                    .flat_map(|row| rms_norm(row, post, config.post_norm_eps()))
-                    .collect();
-            }
+            let ffn_batch = config.block_norms.post_ffn.apply(
+                layer.attn.post_ffn_norm.as_deref(),
+                ffn_batch,
+                hidden_dim,
+                config.post_norm_eps(),
+            );
             residual_add(
                 hidden_batch,
                 &ffn_batch,
-                config.residual_add(layer_idx, Sublayer::Ffn),
+                config.residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
             );
             Self::apply_skip_stream(layer, hidden_batch, skip, batch_size, hidden_dim);
             self.apply_loop_norm(layer_idx, hidden_batch, batch_size);
@@ -614,14 +618,17 @@ impl Decoder {
             };
             Self::apply_parallel_sum_scale(layer, &mut ffn_out);
             Self::apply_down_scale(layer, &mut ffn_out);
-            if let Some(post) = &layer.attn.post_ffn_norm {
-                ffn_out = rms_norm(&ffn_out, post, config.post_norm_eps());
-            }
+            let ffn_out = config.block_norms.post_ffn.apply(
+                layer.attn.post_ffn_norm.as_deref(),
+                ffn_out,
+                hidden_dim,
+                config.post_norm_eps(),
+            );
             let hidden_row = &mut hidden_batch[b * hidden_dim..(b + 1) * hidden_dim];
             residual_add(
                 hidden_row,
                 &ffn_out,
-                config.residual_add(layer_idx, Sublayer::Ffn),
+                config.residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
             );
         }
         Self::apply_skip_stream(layer, hidden_batch, skip, batch_size, hidden_dim);

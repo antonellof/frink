@@ -246,6 +246,10 @@ mpt_tiny                                 match                        make_alibi
 muse_glimmer_model_rope_tiny             match                        make_muse_glimmer_fixture.py OUT --model-rope
 muse_glimmer_nowindow_tiny               both-fail                    make_muse_glimmer_fixture.py OUT --no-window  # refusal evidence: muse-glimmer.cpp:5 reads the window REQUIRED (#620)
 muse_glimmer_tiny                        match                        make_muse_glimmer_fixture.py OUT
+muse_spark_nopostnormeps_tiny            both-fail                    make_muse_spark_fixture.py OUT --no-post-norm-eps  # refusal evidence: muse-spark.cpp:5 reads post_norm_epsilon REQUIRED
+muse_spark_nopreexpnorm_tiny             both-fail                    make_muse_spark_fixture.py OUT --no-pre-exp-norm  # refusal evidence: muse-spark.cpp:70 creates ffn_pre_exp_norm.weight REQUIRED
+muse_spark_softmax_tiny                  match                        make_muse_spark_fixture.py OUT --softmax
+muse_spark_tiny                          match                        make_muse_spark_fixture.py OUT
 nanbeige_loop1_tiny                      match                        make_nanbeige_fixture.py OUT --loops 1
 nanbeige_skipnorm_tiny                   match                        make_nanbeige_fixture.py OUT --skip-loop-norm
 nanbeige_tiny                            match                        make_nanbeige_fixture.py OUT

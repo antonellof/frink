@@ -148,6 +148,10 @@ impl Decoder {
             // and the hybrid and prefill runs' `residual_scale` uniform
             // is a branch scale only (`crate::residual_form`).
             && config.residual_form.device_refusal().is_none()
+            // `muse-spark.cpp:129-133,145,191-192`: a norm over the
+            // heads before `wo`, and post-norms in the two forms no
+            // fused kernel spells (`crate::post_norm`).
+            && config.block_norms.device_refusal().is_none()
             // No fused launch projects the experts' operand down and
             // their sum back up (`crate::moe_latent`, `maion-coder.cpp:
             // 118-130`).
