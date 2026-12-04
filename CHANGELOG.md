@@ -15,8 +15,6 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
-## [0.77.0] - 2026-12-04
-
 ### Added
 
 - **`-m <dir>` reads SentencePiece tokenizers** (#539). A
@@ -36,6 +34,11 @@ are the ones worth reading twice.
   `tokenizer.model` (the converter asks `transformers` for that
   vocabulary, and the pin does not fix its answers) and a Tekken-only
   Mistral tokenizer.
+
+## [0.77.0] - 2026-12-04
+
+### Added
+
 - **frink-server takes llama-server's remaining sampling flags**
   (#404): `-s` / `--seed`, `--ignore-eos`, `-l` / `--logit-bias`,
   `--grammar`, `--grammar-file`, `-j` / `--json-schema`, `-jf` /
