@@ -1,6 +1,6 @@
 //! Falcon-H1 (`falcon-h1`), checked against llama.cpp itself: attention
 //! AND the Mamba-2 block on every layer, in parallel
-//! (`crate::mamba2::PARALLEL_WITH_ATTENTION`, `ModelConfig::parallel_ssm`).
+//! (`crate::mamba2::parallel_with_attention`, `ModelConfig::parallel_ssm`).
 //!
 //! `falcon-h1.cpp:137-161`: `attn_norm(x)` feeds both the rotated GQA
 //! (`:141-154`) and `build_mamba2_layer` (`:158`), the two outputs are

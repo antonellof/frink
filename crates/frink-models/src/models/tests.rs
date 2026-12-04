@@ -21,17 +21,39 @@ fn every_registry_name_resolves_exactly_once() {
     }
 }
 
-/// `AUDITED_GENERIC_GQA` still owns the audited flag (step 10 derives
-/// it from here); until then the two must say the same thing.
+/// `AUDITED_GENERIC_GQA` is derived from the registry (step 10): every
+/// name of every definition with evidence, in registry order, once, and
+/// nothing else. A catalog name with no definition is never audited, so
+/// the only way to audit an architecture is to state it in
+/// `crate::models` with its evidence.
 #[test]
-fn a_registry_name_is_audited_if_and_only_if_it_has_evidence() {
+fn the_audited_list_is_the_registry_with_evidence() {
+    let want: Vec<&str> = REGISTRY
+        .iter()
+        .filter(|d| d.evidence.is_some())
+        .flat_map(|d| d.names.iter().copied())
+        .collect();
+    assert_eq!(crate::capability::AUDITED_GENERIC_GQA, want.as_slice());
+    let mut unique = want.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), want.len(), "a name audited twice");
     for def in REGISTRY {
         for name in def.names {
             assert_eq!(
+                ArchFacts::of(name).audited,
                 def.evidence.is_some(),
-                crate::capability::is_audited_generic(name),
-                "`{name}`: evidence {:?} against AUDITED_GENERIC_GQA",
+                "`{name}`: evidence {:?}",
                 def.evidence
+            );
+        }
+    }
+    for p in crate::capability::architecture_catalog() {
+        if super::find(p.gguf_name).is_none() {
+            assert!(
+                !crate::capability::is_audited_generic(p.gguf_name),
+                "`{}` is audited with no registry definition",
+                p.gguf_name
             );
         }
     }
@@ -124,12 +146,15 @@ fn the_registry_pattern_readers_are_pinned() {
             "mimo2",
             "lfm3",
             "flint",
+            "beam",
+            "maion-coder",
         ]
         .contains(&name)
         {
             // `get_arr` with no scalar attempt: kolibri1.cpp:17,
             // maple.cpp:10, spark2-5.cpp:8, granite-swa.cpp:17,
-            // step35.cpp:26, mimo2.cpp:12, lfm3.cpp:13, flint.cpp:13.
+            // step35.cpp:26, mimo2.cpp:12, lfm3.cpp:13, flint.cpp:13,
+            // beam.cpp:23,27, maion-coder.cpp:15,19.
             PatternKeyRead::PerLayerBool
         } else {
             PatternKeyRead::Unread
@@ -227,15 +252,16 @@ fn the_registry_parallel_dense_and_router_input_rows_are_pinned() {
 
 /// The two MoE flags whose legacy tables emptied into the registry in
 /// #403 step 9e: `bailingmoe` (`bailingmoe.cpp:5,39-54`) and `kolibri1`
-/// (`kolibri1.cpp:52-61`) ignore `leading_dense_block_count`, and
-/// `ernie4_5-moe` requires `interleave_moe_layer_step` (`ernie4-5.cpp:11`).
+/// (`kolibri1.cpp:52-61`) ignore `leading_dense_block_count`, as
+/// `maion-coder` does (its loader never reads it), and `ernie4_5-moe`
+/// requires `interleave_moe_layer_step` (`ernie4-5.cpp:11`).
 #[test]
 fn the_registry_leading_dense_inert_and_interleave_required_rows_are_pinned() {
     for name in registry_names() {
         let facts = ArchFacts::of(name);
         assert_eq!(
             facts.moe.leading_dense_key_is_inert,
-            matches!(name, "bailingmoe" | "kolibri1"),
+            matches!(name, "bailingmoe" | "kolibri1" | "maion-coder"),
             "{name}"
         );
         assert_eq!(
@@ -471,7 +497,8 @@ fn the_registry_step_9f_tables_are_pinned() {
         "starcoder",
         "starcoder2",
     ];
-    let relu_sqr = ["arcee", "jais2", "nemotron"];
+    // `nemotron_h` and `nemotron_h_moe` joined in step 9j.
+    let relu_sqr = ["arcee", "jais2", "nemotron", "nemotron_h", "nemotron_h_moe"];
 
     for name in registry_names() {
         let facts = ArchFacts::of(name);
@@ -748,4 +775,153 @@ fn the_step_9h_rows_are_pinned() {
         ArchFacts::of("phi3").scaling.rope_factors,
         RopeFactors::Applied(FactorTensors::LongRopePair, _)
     ));
+}
+
+/// The rows moved in #403 step 9i (`mamba`, `mamba2`, `jamba`,
+/// `falcon-h1`, `granitehybrid`, `granite-hybrid`), and the tables that
+/// emptied with them (`PURE_RECURRENT`, `PARALLEL_WITH_ATTENTION`,
+/// `UNREAD_LAYER_TENSORS`, `ROPE_GATED_ON_FINETUNED`, and the rows of
+/// `NO_TOPK_RENORMALIZE_ARCHITECTURES`). Each is the one row of its kind
+/// in the registry, so membership is pinned across every registry name.
+#[test]
+fn the_step_9i_rows_are_pinned() {
+    use crate::layer_shapes::ZeroKvLayer;
+    use crate::rope_layers::RopeLayers;
+
+    for name in registry_names() {
+        let facts = ArchFacts::of(name);
+        let want = match name {
+            "mamba" => Some(ZeroKvLayer::Mamba1),
+            "mamba2" => Some(ZeroKvLayer::Mamba2),
+            _ => None,
+        };
+        assert_eq!(facts.topology.pure_recurrent_block, want, "{name}");
+        assert_eq!(facts.topology.parallel_ssm, name == "falcon-h1", "{name}");
+        assert_eq!(
+            facts.topology.rope_gated_on_finetuned,
+            ["granite", "granitehybrid", "granite-hybrid"].contains(&name),
+            "{name}"
+        );
+    }
+    // jamba.cpp:170 passes `norm_w = false`.
+    assert!(ArchFacts::of("jamba").moe.no_topk_renormalize);
+    assert_eq!(
+        ArchFacts::of("falcon-h1").tensors.unread_layer_tensors,
+        &["attn_output.bias"]
+    );
+    // No attention to rotate on `mamba` / `mamba2`, and `jamba.cpp`
+    // builds no RoPE on its attention layers, at any depth.
+    for arch in ["jamba", "mamba", "mamba2"] {
+        for n_layers in [1, 4, 32] {
+            assert_eq!(
+                crate::rope_layers::rope_layers(arch, n_layers, false, 0),
+                RopeLayers::Never,
+                "{arch}"
+            );
+        }
+    }
+    // The alias differs from `granitehybrid` in its reach note alone.
+    let mut alias = ArchFacts::of("granite-hybrid");
+    let base = ArchFacts::of("granitehybrid");
+    assert_eq!(
+        alias.topology.per_layer_shapes,
+        Some(crate::layer_shapes::GRANITE_HYBRID_ALIAS_SHAPES)
+    );
+    alias.topology.per_layer_shapes = base.topology.per_layer_shapes;
+    alias.profile = base.profile;
+    super::facts::tests::assert_same("granite-hybrid", alias, base);
+}
+
+/// The rows moved in #403 step 9j (`lfm2`, `lfm2moe`, `minimax-01`,
+/// `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`,
+/// `qwen35moe`, `qwen3next`) emptied eleven tables; each table's
+/// membership is pinned here across every registry name, so a
+/// definition that drops its row, or one that gains it by accident,
+/// turns this red.
+#[test]
+fn the_step_9j_rows_are_pinned() {
+    use crate::norm_sites::StoredNorm;
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+    use crate::rope_layers::RopeLayers;
+    use crate::scalar_multipliers::MultiplierSupport;
+    use frink_moe::GatingFunction;
+
+    let qwen35 = ["qwen35", "qwen35moe", "qwen3next"];
+    let lfm = ["lfm2", "lfm2moe", "lfm3"];
+    let nemotron_h = ["nemotron_h", "nemotron_h_moe"];
+    for name in registry_names() {
+        let f = ArchFacts::of(name);
+        assert_eq!(
+            f.topology.shortconv,
+            lfm.contains(&name),
+            "{name}: shortconv"
+        );
+        assert_eq!(
+            f.tensors.q_gate_interleaved,
+            qwen35.contains(&name),
+            "{name}: q_gate_interleaved"
+        );
+        assert_eq!(
+            f.tensors.per_head_distinct_qk_norm,
+            name == "plamo2",
+            "{name}: per_head_distinct_qk_norm"
+        );
+        let sites = f.tensors.norm_sites;
+        assert_eq!(
+            sites.output == Some(StoredNorm::required(&["token_embd_norm"])),
+            ["lfm2", "lfm2moe"].contains(&name),
+            "{name}: output norm under the embedding name"
+        );
+        assert_eq!(
+            sites.ffn == Some(StoredNorm::required(&["attn_norm"])),
+            nemotron_h.contains(&name),
+            "{name}: one norm per layer"
+        );
+        let gated = matches!(f.moe.gating_literal, Some(GatingFunction::Sigmoid));
+        assert_eq!(
+            gated,
+            ["llama4", "mimo2", "nemotron_h_moe"].contains(&name),
+            "{name}: SIGMOID gating literal"
+        );
+    }
+    for arch in qwen35 {
+        let f = ArchFacts::of(arch);
+        assert!(f.topology.reads_nextn, "{arch}");
+        assert_eq!(
+            f.tensors.norm_sites.ffn,
+            Some(StoredNorm::required(&["post_attention_norm"])),
+            "{arch}"
+        );
+        assert_eq!(f.tensors.norm_sites.post_attn, None, "{arch}");
+    }
+    for arch in nemotron_h {
+        let f = ArchFacts::of(arch);
+        assert!(f.ffn.relu_sqr, "{arch}");
+        assert_eq!(f.tensors.attn_out_bias, Some(Presence::Optional), "{arch}");
+        for n_layers in [1, 4, 52] {
+            assert_eq!(
+                crate::rope_layers::rope_layers(arch, n_layers, false, 0),
+                RopeLayers::Never,
+                "{arch}"
+            );
+        }
+    }
+    let nemotron_h = ArchFacts::of("nemotron_h");
+    let moe = ArchFacts::of("nemotron_h_moe");
+    assert_eq!(
+        nemotron_h.tensors.ffn_bias,
+        Some((Presence::Optional, false))
+    );
+    assert_eq!(moe.tensors.ffn_bias, None);
+    assert!(moe.moe.reads_expert_weights_norm && moe.moe.reads_expert_weights_scale);
+    assert!(moe.topology.reads_nextn && !nemotron_h.topology.reads_nextn);
+    assert_eq!(
+        ArchFacts::of("minimax-01").scaling.multipliers,
+        MultiplierSupport::MINIMAX_01
+    );
+    assert_eq!(
+        ArchFacts::of("plamo2").tensors.qkv_tensors,
+        QkvTensors::Fused(None)
+    );
 }

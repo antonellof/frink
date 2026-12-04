@@ -1,7 +1,10 @@
 fixture: crates/frink-models/tests/fixtures/kolibri1_softmax_tiny.gguf
 config: ModelConfig {
     name: "frink-kolibri1-fixture",
-    kv_dtype: F32,
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
     n_layers: 4,
     n_mtp_blocks: 0,
     hidden_dim: 32,
@@ -34,6 +37,7 @@ config: ModelConfig {
     ),
     n_dense_leading_layers: 0,
     moe_interleave_step: None,
+    moe_latent: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,
@@ -60,6 +64,7 @@ config: ModelConfig {
     embedding_scale: None,
     residual_scale: None,
     normed_residual_scale: None,
+    residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
     clamp_kqv: None,
@@ -90,7 +95,7 @@ cfg.layer[0].rope_theta: Some(50.0)
 cfg.layer[0].attention_kind: Gqa
 cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[0].kv_dtype: F32
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[0].cache_geometry: (2, 8, 8)
 cfg.layer[1].sliding_window: Some(3)
 cfg.layer[1].rope: Some(theta=50.0 rot_dim=None freq_factors=None)
@@ -99,12 +104,12 @@ cfg.layer[1].rope_theta: Some(50.0)
 cfg.layer[1].attention_kind: Gqa
 cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[1].kv_dtype: F32
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 8, 8)
 cfg.layer[2].attention_kind: Gqa
 cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[2].kv_dtype: F32
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[2].cache_geometry: (2, 8, 8)
 cfg.layer[3].sliding_window: Some(3)
 cfg.layer[3].rope: Some(theta=50.0 rot_dim=None freq_factors=None)
@@ -113,7 +118,7 @@ cfg.layer[3].rope_theta: Some(50.0)
 cfg.layer[3].attention_kind: Gqa
 cfg.layer[3].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[3].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[3].kv_dtype: F32
+cfg.layer[3].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[3].cache_geometry: (2, 8, 8)
 decoder: LOADED
 dec.embedding: 48x32 F32 None

@@ -17,8 +17,100 @@ are the ones worth reading twice.
 
 ### Added
 
-- **`--ctk q8_0` on the CPU** (#535). The host K/V store keeps K and V
-  as ggml's `q8_0` blocks, as llama.cpp's `-ctk q8_0 -ctv q8_0` does,
+- **`maion-coder` runs** (#538). `src/models/maion-coder.cpp` runs its
+  routed experts in a latent width: the router reads the normed FFN
+  input, the experts read `ffn_latent_down` of it and their weighted
+  sum goes back through `ffn_latent_up`. That is a parameter of the
+  host MoE bodies now (`crate::moe_latent`, `MoeWeights::latent`), the
+  row body and the batched prefill body alike, with nothing changed for
+  a layer without it; `moe_latent_size` stays refused by name on every
+  other architecture. No fused kernel has the projections, so every
+  Metal, CUDA and Vulkan stack and the per-layer Metal MoE launches
+  refuse the model, and `-ngl` keeps it on the host bodies. The rest is
+  rows: the interleave step (`crate::moe_interleave`, a second row
+  beside `llama4`, whose refusals now read the row's lines), the window
+  array with RoPE on the sliding layers only, sandwich and QK norms,
+  softmax routing with `norm_w` whatever `expert_gating_func`,
+  `expert_weights_norm`, `expert_weights_scale` and
+  `leading_dense_block_count` say. A file without `moe_latent_size`,
+  the step, the window keys, the QK or sandwich norms or a latent
+  projection, with a zero step, latent size or window, or a window
+  array of the wrong length, is refused by name. Evidence: two fixtures
+  against libllama at the pin (first-token KL 6.6e-14 and 7.9e-14, max
+  abs 4.1e-6) and a 32-step greedy decode; `frink parity` MATCH on both;
+  each of the eleven seams moves the logits by more than 0.06 when
+  dropped.
+- **frink-server takes llama-server's sampling flags as server-wide
+  defaults** (#404): `--temp`, `--top-k`, `--top-p`, `--min-p`,
+  `--top-nsigma`, `--xtc-probability`, `--xtc-threshold`, `--typical`,
+  `--repeat-last-n`, `--repeat-penalty`, `--presence-penalty`,
+  `--frequency-penalty`, the five `--dry-*` flags, `--dynatemp-range`,
+  `--dynatemp-exp`, `--samplers`, `--sampler-seq`, `--mirostat` (only
+  `0`) with `--mirostat-lr` and `--mirostat-ent`, and the seven
+  `LLAMA_ARG_*` variables llama.cpp declares on them. Each sets what a
+  request that leaves the field out is served with, on every generation
+  route, as upstream's `params_base.sampling` does; the request's own
+  field wins. They lower to the new `FRINK_SAMPLING_DEFAULTS`, and
+  `/props` reports them. What llama.cpp's flags throw on is refused at
+  startup, and so are `--dry-base` below 1 (ignored upstream) and a
+  positive `--dynatemp-range` without a positive `--temp`. llama-server
+  flags frink does not accept: 221 to 197; unread `LLAMA_ARG_*`
+  variables: 120 to 113.
+- **`dynatemp_range` and `dynatemp_exponent` are served on all three
+  generation routes** (#404), through the `temp_ext` step `frink run`
+  already runs, and echoed in `/completion`'s `generation_settings` and
+  `/props`. They were a 501 on `/completion` and, on the two OpenAI
+  routes, dropped without a word. A positive range over a temperature
+  of 0 or below is a 501 naming the field: llama.cpp samples there and
+  frink decodes greedily.
+- **`logit_bias` takes llama.cpp's forms** (#404): an array of
+  `[token, bias]` pairs, text keys tokenized without BOS or special
+  tokens (in the object and in a pair), and `false` to ban a token.
+  Entries apply in request order, one addition each, so a token named
+  twice gets both shifts as upstream; before, a repeated id kept only
+  its first bias. Entries upstream skips silently (a `true` bias, a
+  malformed pair) are a 400.
+
+### Changed
+
+- **`capability::AUDITED_GENERIC_GQA` is derived from the registry**
+  (#403 step 10, #794): it is `crate::models::AUDITED`, every name of
+  every `crate::models` definition that states its evidence, built at
+  compile time, so an architecture is audited in exactly one place. The
+  names are the same, so no behaviour changes and no golden moves. The two
+  emptied legacy tables are gone (`proj_bias::OUTPUT_BIAS_CREATORS` and
+  the crate-private `NO_TOPK_RENORMALIZE_ARCHITECTURES`), and the
+  best-effort note a softmax MoE file without `expert_weights_norm`
+  gets now names `MoeFacts::no_topk_renormalize` (37 `model_config`
+  snapshots regenerated for that one line).
+
+## [0.74.0] - 2026-12-04
+
+### Added
+
+- **`beam` runs** (#538). `src/models/beam.cpp` brings three things no
+  graph here had, each landed as a parameter of a shared seam:
+  a residual that scales the stream as well as the branch,
+  `h / sqrt(i) + r * sqrt((i - 1) / i)` (`crate::residual_form`; the
+  one residual add now takes the add's layer and sublayer, so every host
+  body names which add it closes); the power-form attention temperature
+  `(1 + (pos + 1) / length) ^ scale` on the NoPE full layers
+  (`attn_temperature::TemperatureForm::Power`, keys optional over 0.1
+  and 2048); and a per-head bias on the attention gate
+  (`attn_gate::GateBias`). Every fused device stack (Metal, CUDA,
+  Vulkan) adds an unscaled residual, so `metal_can_serve_scaled_layers`
+  keeps beam on the host bodies. A file without the gate bias, the QK
+  or sandwich norms or `exp_probs_b`, with a zero temperature scale or
+  length, a window array of the wrong length or with no sliding layer,
+  or with an attention softcap, is refused by name. Evidence: two
+  fixtures against libllama at the pin (first-token KL 1.8e-13 and
+  2.7e-13, max abs 2.9e-6) and a 32-step greedy decode; `frink parity`
+  MATCH on both; each of the fourteen seams moves the logits by more
+  than 0.09 when dropped. The depth-scaled stream is the plain sum
+  times `1 / sqrt(n)`, and only RMS norms read it, so the form shows
+  only through the norm epsilon (the fixture runs at 0.25).
+- **`-ctk q8_0 -ctv q8_0` on the CPU** (#535). The host K/V store
+  keeps K and V as ggml's `q8_0` blocks, as llama.cpp's does,
   where it used to fall back to f16 with a note: rows rotated by
   llama.cpp's Walsh-Hadamard attention rotation (`n_rot_k` the largest
   power of two from 64 dividing the head, `n_rot_v` 64,
@@ -27,12 +119,14 @@ are the ones worth reading twice.
   K·Q dot `ggml_vec_dot_q8_0_q8_0`, V dequantized into
   `ggml_vec_mad_f32`, the output rotated back, at every batch width as
   ggml's one-chunk flash kernel runs it. Evidence: Qwen3-1.7B Q8_0 with
-  `FRINK_METAL=0 FRINK_CTK=q8_0` is KL 0 against libllama at the pin
+  `FRINK_METAL=0 FRINK_CTK=q8_0 FRINK_CTV=q8_0` is KL 0 against
+  libllama at the pin
   (first token and a 16-step decode on a 5-token prompt, first token
   and an 8-step decode on a 300-token one);
   a new 128-wide-head fixture matches libllama's q8_0-cache decode bit
   for bit over 32 steps, and the kernel matches `ggml_flash_attn_ext`
-  over `q8_0` K and V. The reference dumper takes `FRINK_CTK=q8_0`. A
+  over `q8_0` K and V. The reference dumper takes `q8_0` in
+  `FRINK_CTK` and `FRINK_CTV`. A
   head that is not whole 32-element blocks is refused at load in
   llama.cpp's words; Gemma-4, Inkling 2 and slot files refuse a `q8_0`
   cache by name. CUDA's store and a host `q4_0` remain.
@@ -83,8 +177,78 @@ are the ones worth reading twice.
 
 ### Changed
 
-- **The host `q8_0` KV dot and flash-attention tests run on x86**
-  (#786). They held frink to libggml vectors captured on Apple silicon
+- **`-ctk` sets the K cache type only, and `-ctv` / `--cache-type-v`
+  the V cache type** (#788), each `f16` by default, as llama.cpp's
+  `-ctk` and `-ctv` do (`common/arg.cpp`), on `frink run`,
+  `frink-server` and `frink bench`. `-ctk` used to set both, so
+  `-ctk q8_0` alone, which llama.cpp runs as q8_0 K over f16 V, ran a
+  q8_0 V too; it now runs llama.cpp's pair, and `-ctk q8_0 -ctv q8_0`
+  is the old behaviour. `FRINK_CTK` likewise means K only, and the new
+  `FRINK_CTV` is `-ctv`'s variable; `frink-server` also reads
+  `LLAMA_ARG_CACHE_TYPE_V`. The CPU store keeps any pair of `f32`,
+  `f16` and `q8_0`: each half its own buffer, rotated only when it is
+  `q8_0` (`n_rot_k`, `n_rot_v` on their own, as upstream), read by
+  ggml's one-chunk flash attention at its own type (`kq_vec_dot` from
+  K, `v_to_float` from V) at every batch width, and an `f32` half
+  beside another type read as the `f16` llama.cpp casts it to before
+  flash attention. A `q8_0` half whose heads are not whole blocks is
+  refused naming that half's flag. Refused by name: a pair that
+  differs on Metal (its device store keeps one type for K and V), on
+  the Gemma-4 and Inkling 2 engines, on the MLA engine (in llama.cpp's
+  words), and in slot files. The banner names both halves, and
+  `--ctx-size auto` prices a mixed pair at its wider half. The
+  reference dumper reads `FRINK_CTV`, and `tools/oracle` sets
+  `FRINK_CTV=f32` beside `FRINK_CTK=f32`. Evidence: `frink parity` on
+  Qwen3-1.7B Q8_0 (`FRINK_METAL=0`) is KL 0 against libllama at the
+  pin for q8_0/f16 and f16/q8_0 (first token and a 16-step decode on a
+  5-token prompt, first token and an 8-step decode on a 300-token
+  one), and so are f32/q8_0 and q8_0/f32; f32/f16 and f16/f32 are KL 0
+  at the first token and decode exactly as uniform f16 does (4.6e-7 at
+  worst, uniform f16's own figure, on the 300-token prompt); the `qwen3_kv_q8_tiny` fixture matches libllama's
+  32-step decode bit for bit with q8_0 K over f16 V and f16 K over
+  q8_0 V; the kernel matches `ggml_flash_attn_ext` on four mixed pairs
+  bit for bit. llama-cli flags frink does not accept: 138 to 137;
+  llama-server's 222 to 221, and its variables 121 to 120.
+
+- **`lfm2`, `lfm2moe`, `minimax-01`, `minimax-m2`, `nemotron_h`,
+  `nemotron_h_moe`, `plamo2`, `qwen35`, `qwen35moe` and `qwen3next` each
+  state their architecture in one file** (`crate::models`), the last
+  audited names outside the registry (#403 step 9j, #792). No tokens
+  change: every libllama golden for the ten passes unchanged, and each
+  architecture's `ArchFacts`, rules included, is the one the legacy
+  tables answered. Eleven tables emptied and are gone from
+  `frink-models`: `shortconv::SHORTCONV_ARCHITECTURES`,
+  `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`,
+  `norm_sites::OUTPUT_NORM_UNDER_EMBEDDING_NAME`,
+  `norm_sites::ONE_NORM_PER_LAYER` (with `NormSites::with_function`),
+  `qkv_fused::QKV_TENSOR_CREATORS`, `attn_gate::Q_INTERLEAVED_GATE_ARCHS`,
+  `proj_bias::ATTN_OUT_BIAS_CREATORS`, `proj_bias::FFN_BIAS_CREATORS`,
+  `capability::PER_HEAD_DISTINCT_QK_NORM` and the crate-private gating
+  literal, `expert_weights_*` reader and multiplier tables; ask
+  `ArchFacts::of(arch)` or the lookup function each fed
+  (`shortconv::is_shortconv_architecture`, `NormSites::for_arch`,
+  `qkv_fused::qkv_tensors`, `attn_gate::q_gate_interleaved`,
+  `proj_bias::attn_out_presence`, `proj_bias::ffn_presence`,
+  `capability::uses_per_head_distinct_qk_norm`).
+
+- **`mamba`, `mamba2`, `jamba`, `falcon-h1`, `granitehybrid` and
+  `granite-hybrid` each state their architecture in one file**
+  (`crate::models`), the first half of the hybrid and recurrent graphs
+  (#403 step 9i, #787). `granite-hybrid` is `granitehybrid`'s
+  definition with its own reach note (`granite_hybrid::ALIAS_DEF`). No
+  tokens change: every libllama golden for the six passes unchanged,
+  and each architecture's `ArchFacts`, rules included, is the one the
+  legacy tables answered. Four public tables emptied and are gone from
+  `frink-models`: `layer_shapes::PURE_RECURRENT`,
+  `mamba2::PARALLEL_WITH_ATTENTION`, `unread_tensors::UNREAD_LAYER_TENSORS`
+  and `rope_finetuned::ROPE_GATED_ON_FINETUNED`; ask
+  `layer_shapes::pure_recurrent_block`, `mamba2::parallel_with_attention`,
+  `unread_tensors::unread_layer_tensors`, `rope_finetuned::unrotated` or
+  `ArchFacts::of(arch)`.
+
+- **The host KV dot and flash-attention tests run on x86**
+  (#786), the `q8_0` cases and the mixed `-ctk`/`-ctv` ones (#788).
+  They held frink to libggml vectors captured on Apple silicon
   and ran there only. The oracle now writes the vectors itself, one
   set per ISA under `crates/frink-core/src/kv_q8/ggml_vectors/`
   (`tools/oracle/kv_q8_vectors.sh`, run by `scripts/oracle.sh`): CI's

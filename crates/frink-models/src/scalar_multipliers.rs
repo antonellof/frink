@@ -522,29 +522,6 @@ impl MultiplierSupport {
     };
 }
 
-/// The GGUF architectures whose graph applies one or more of the four
-/// multipliers, outside the Gemma family (which [`multiplier_support`]
-/// keys off [`DecoderFamily::GemmaFamily`] instead of naming five
-/// strings that would then have to be kept in step with the catalog).
-///
-/// `granite`, `granitemoe` and `granite-moe` moved to their
-/// `crate::models` files (#403 step 2); [`multiplier_support`] answers
-/// for them through the registry.
-const MULTIPLIER_ARCHITECTURES: &[(&str, MultiplierSupport)] = &[
-    // `granite-hybrid.cpp:4-7` reads the same four, all optional, and
-    // `:113,145-147,175` apply them at the same four sites.
-    ("granitehybrid", MultiplierSupport::GRANITE),
-    ("granite-hybrid", MultiplierSupport::GRANITE),
-    // `granite_swa` is in `crate::models::granite_swa`, `minicpm` in
-    // `crate::models::minicpm`.
-    // `talkie` is in `crate::models::talkie`.
-    ("minimax-01", MultiplierSupport::MINIMAX_01),
-    // `muse-glimmer` is in `crate::models::muse_glimmer`.
-    // `hrm_text` is in `crate::models::hrm_text`.
-    // `command-r`, `cohere2` and `cohere2moe` are in `crate::models`
-    // (#403 step 7b).
-];
-
 /// Which multipliers frink applies for `arch`.
 ///
 /// This is about the KEYS, not about whether the architecture scales
@@ -560,15 +537,6 @@ const MULTIPLIER_ARCHITECTURES: &[(&str, MultiplierSupport)] = &[
 /// branch, which is where an arch-computed value belongs.
 pub fn multiplier_support(arch: &str) -> MultiplierSupport {
     crate::models::ArchFacts::of(arch).scaling.multipliers
-}
-
-/// [`MULTIPLIER_ARCHITECTURES`]' answer alone, for
-/// `ArchFacts::from_tables`.
-pub(crate) fn multiplier_support_from_table(arch: &str) -> MultiplierSupport {
-    MULTIPLIER_ARCHITECTURES
-        .iter()
-        .find(|(n, _)| *n == arch)
-        .map_or(MultiplierSupport::NONE, |(_, s)| *s)
 }
 
 /// The raw values a file declares, before llama.cpp's per-key sentinels
@@ -775,8 +743,8 @@ pub fn resolve(
     })
 }
 
-/// `hidden += scale.unwrap_or(1.0) * branch`, the ONE residual add in
-/// the generic decoder.
+/// `hidden = branch * branch_scale + hidden * stream_scale`, the ONE
+/// residual add in the generic decoder.
 ///
 /// Every `hidden[i] += branch[i]` in `decoder.rs` goes through here, and
 /// that is the whole point of the function existing. `residual_scale`
@@ -787,18 +755,32 @@ pub fn resolve(
 /// precisely the shape that has cost this repo eight model features, so
 /// the scalar is a parameter of a shared function rather than a rule
 /// eighteen call sites are trusted to remember.
+///
+/// The parameter is a [`crate::residual_form::ResidualAdd`], which a
+/// site obtains from `ModelConfig::residual_add(layer, sublayer)`:
+/// `beam.cpp:109-113` scales the stream too, by a factor that depends
+/// on the add's depth, so every site names which add it is closing
+/// (`crate::residual_form`).
 #[inline]
-pub fn residual_add(hidden: &mut [f32], branch: &[f32], scale: Option<f32>) {
+pub fn residual_add(hidden: &mut [f32], branch: &[f32], add: crate::residual_form::ResidualAdd) {
     debug_assert_eq!(hidden.len(), branch.len());
-    match scale {
-        None => {
+    match (add.branch_scale, add.stream_scale) {
+        (None, None) => {
             for (h, b) in hidden.iter_mut().zip(branch.iter()) {
                 *h += *b;
             }
         }
-        Some(s) => {
+        (Some(s), None) => {
             for (h, b) in hidden.iter_mut().zip(branch.iter()) {
                 *h += s * *b;
+            }
+        }
+        (s, Some(r)) => {
+            // `ggml_add(ggml_scale(h, hs), ggml_scale(r, rs))`: each side
+            // rounded to f32 before the sum.
+            let s = s.unwrap_or(1.0);
+            for (h, b) in hidden.iter_mut().zip(branch.iter()) {
+                *h = *b * s + *h * r;
             }
         }
     }
@@ -1050,11 +1032,19 @@ mod tests {
     #[test]
     fn the_residual_add_scales_the_branch_and_not_the_stream() {
         let mut hidden = vec![1.0f32, 2.0, 3.0];
-        residual_add(&mut hidden, &[10.0, 20.0, 30.0], Some(0.5));
+        residual_add(
+            &mut hidden,
+            &[10.0, 20.0, 30.0],
+            crate::residual_form::ResidualAdd::scaled(Some(0.5)),
+        );
         assert_eq!(hidden, vec![6.0, 12.0, 18.0]);
 
         let mut hidden = vec![1.0f32, 2.0, 3.0];
-        residual_add(&mut hidden, &[10.0, 20.0, 30.0], None);
+        residual_add(
+            &mut hidden,
+            &[10.0, 20.0, 30.0],
+            crate::residual_form::ResidualAdd::PLAIN,
+        );
         assert_eq!(
             hidden,
             vec![11.0, 22.0, 33.0],

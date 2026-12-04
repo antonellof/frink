@@ -97,8 +97,8 @@ pub struct AttnWeights {
     /// `blk.N.attn_output.bias`, added right after `wo` (and after
     /// `o_scale`, the order `build_attn` has). Loaded for the
     /// architectures whose graph creates the tensor
-    /// (`crate::proj_bias::attn_out_presence`, from `crate::models` or
-    /// `ATTN_OUT_BIAS_CREATORS`), which includes
+    /// (`crate::proj_bias::attn_out_presence`, from `crate::models`),
+    /// which includes
     /// gpt-oss, whose bias used to live on its side table; `None`
     /// everywhere else, where a present tensor is refused as unread.
     /// The fused Metal launches refuse a layer that has one through
@@ -114,12 +114,12 @@ pub struct AttnWeights {
     /// The state-space block (`crate::ssm_block`): `Some` on exactly the
     /// layers whose shape is `AttnShape::Mamba1` / `Mamba2`, and on
     /// every GQA layer of a `ModelConfig::parallel_ssm` model
-    /// (`crate::mamba2::PARALLEL_WITH_ATTENTION`); the same rules as
+    /// (`crate::mamba2::parallel_with_attention`); the same rules as
     /// `shortconv` otherwise.
     pub ssm: Option<crate::ssm_block::SsmBlock>,
     /// `attn_q` is `2 * n_heads * head_dim` wide, each head's `[q, gate]`
     /// interleaved, and `sigmoid(gate)` multiplies the attention output
-    /// before `wo` (`crate::attn_gate::Q_INTERLEAVED_GATE_ARCHS`). The
+    /// before `wo` (`crate::attn_gate::q_gate_interleaved`). The
     /// projection stays one matrix; the three host bodies split its
     /// output. The fused Metal launches refuse the layer.
     pub q_gate_interleaved: bool,
@@ -220,6 +220,12 @@ pub struct MoeWeights {
     /// such a model, `None` everywhere else. Read by
     /// `Decoder::router_operand`, the one constructor of the operand.
     pub exps_norm: Option<Vec<f32>>,
+    /// The latent MoE's two projections (`crate::moe_latent`): `Some` on
+    /// a routed layer of a model whose `ModelConfig::moe_latent` says so
+    /// (`maion-coder`), whose experts then read and write that width.
+    /// `None` everywhere else. Read by the two host MoE bodies; every
+    /// fused launch refuses a layer that has it.
+    pub latent: Option<crate::moe_latent::LatentProj>,
     /// The factor on `ffn_out + moe_out` for a layer whose dense FFN is
     /// summed with its experts (`crate::parallel_dense_ffn`): `Some`
     /// only when the loader filled `shared_experts` from the dense

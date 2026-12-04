@@ -552,20 +552,35 @@ fn bench_takes_llama_benchs_hub_and_cache_type_flags() {
     );
 }
 
-/// A V type other than K's, and llama-bench's sweep, are refused before
-/// anything is downloaded or loaded.
+/// `-ctk` and `-ctv` are two settings, as llama-bench's are (#788): a
+/// V type other than K's is checked on its own and kept, and
+/// llama-bench's sweep is refused before anything is downloaded or
+/// loaded, on either flag.
 #[test]
-fn bench_refuses_a_split_kv_type_and_a_cache_type_sweep() {
-    let mut b = match parse_cli(rewrite(&[
-        "frink", "bench", "-m", "m.gguf", "-ctk", "f32", "-ctv", "f16",
+fn bench_takes_k_and_v_apart_and_refuses_a_cache_type_sweep() {
+    let b = match parse_cli(rewrite(&[
+        "frink", "bench", "-m", "m.gguf", "-ctk", "Q8_0", "-ctv", "f16",
     ]))
     .command
     {
         super::Commands::Bench(b) => b,
         _ => panic!("not bench"),
     };
-    let err = b.apply_llama_flags().unwrap_err().to_string();
-    assert!(err.contains("one type"), "{err}");
+    let (k, v) = b.checked_cache_types().unwrap();
+    assert_eq!((k.as_deref(), v.as_deref()), (Some("q8_0"), Some("f16")));
+    let b = match parse_cli(rewrite(&[
+        "frink", "bench", "-m", "m.gguf", "-ctv", "f16,q8_0",
+    ]))
+    .command
+    {
+        super::Commands::Bench(b) => b,
+        _ => panic!("not bench"),
+    };
+    let err = b.checked_cache_types().unwrap_err().to_string();
+    assert!(
+        err.contains("--cache-type-v") && err.contains("sweep"),
+        "{err}"
+    );
     let mut b = match parse_cli(rewrite(&[
         "frink", "bench", "-m", "m.gguf", "-ctk", "f16,q8_0",
     ]))

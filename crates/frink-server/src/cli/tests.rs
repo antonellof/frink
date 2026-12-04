@@ -27,6 +27,35 @@ fn the_server_accepts_exactly_the_cache_types_the_cli_does() {
     }
 }
 
+/// `--ctk` sets K and `--ctv` sets V, as llama-server's do (#788):
+/// `-ctv` is one flag, takes the same vocabulary, and
+/// `LLAMA_ARG_CACHE_TYPE_V` stands in for it as
+/// `LLAMA_ARG_CACHE_TYPE_K` does for `--ctk`.
+#[test]
+fn ctv_is_llama_servers_v_cache_type_with_its_variable() {
+    let a = ServerArgs::try_parse_from(rewrite(
+        ["frink-server", "-ctk", "q8_0", "-ctv", "F16"]
+            .map(String::from)
+            .to_vec(),
+    ))
+    .unwrap();
+    assert_eq!(
+        (a.ctk.as_deref(), a.ctv.as_deref()),
+        (Some("q8_0"), Some("f16"))
+    );
+    let e = ServerArgs::try_parse_from(["frink-server", "--cache-type-v", "turbo4"])
+        .expect_err("turbo4 was accepted for V");
+    assert!(e.to_string().contains("unsupported cache type"), "{e}");
+
+    let mut cmd = ServerArgs::command();
+    cmd.build();
+    let argv = crate::llama_env::prepend_llama_arg_env(&cmd, Vec::new(), |k| {
+        (k == "LLAMA_ARG_CACHE_TYPE_V").then(|| "q8_0".to_string())
+    })
+    .unwrap();
+    assert_eq!(argv, ["--ctv=q8_0"]);
+}
+
 #[test]
 fn parses_llama_server_style_options() {
     let argv = [

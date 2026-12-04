@@ -14,6 +14,7 @@ pub mod arctic;
 pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
+pub mod beam;
 pub mod bitnet;
 pub mod bloom;
 pub mod chatglm;
@@ -32,6 +33,7 @@ pub mod exaone4;
 pub mod exaone_moe;
 pub mod facts;
 pub mod falcon;
+pub mod falcon_h1;
 pub mod flint;
 pub mod gemma;
 pub mod gemma2;
@@ -42,6 +44,7 @@ pub mod gpt2;
 pub mod gpt_oss;
 pub mod gptneox;
 pub mod granite;
+pub mod granite_hybrid;
 pub mod granite_moe;
 pub mod granite_swa;
 pub mod grok;
@@ -53,21 +56,31 @@ pub mod inkling2_loop;
 pub mod internlm2;
 pub mod jais;
 pub mod jais2;
+pub mod jamba;
 pub mod kolibri1;
 pub mod laguna;
+pub mod lfm2;
+pub mod lfm2moe;
 pub mod lfm3;
 pub mod llama;
 pub mod llama4;
 pub mod maincoder;
+pub mod maion_coder;
+pub mod mamba;
+pub mod mamba2;
 pub mod maple;
 pub mod mellum;
 pub mod mimo2;
 pub mod minicpm;
+pub mod minimax_01;
+pub mod minimax_m2;
 pub mod mistral3;
 pub mod mpt;
 pub mod muse_glimmer;
 pub mod nanbeige;
 pub mod nemotron;
+pub mod nemotron_h;
+pub mod nemotron_h_moe;
 pub mod olmo;
 pub mod olmo2;
 pub mod olmoe;
@@ -78,12 +91,16 @@ pub mod phi2;
 pub mod phi3;
 pub mod phimoe;
 pub mod plamo;
+pub mod plamo2;
 pub mod plamo3;
 pub mod qwen;
 pub mod qwen2;
 pub mod qwen2moe;
 pub mod qwen3;
+pub mod qwen35;
+pub mod qwen35moe;
 pub mod qwen3moe;
+pub mod qwen3next;
 pub mod refact;
 mod refused_keys;
 pub mod seed_oss;
@@ -112,12 +129,13 @@ pub struct ModelDef {
     /// The llama.cpp file the facts were read from.
     pub source: &'static str,
     /// Every table row, stated here instead of in the legacy tables.
-    /// `profile` and `audited` stay `None` / `false`: the catalog and
-    /// `capability::AUDITED_GENERIC_GQA` still own them (plan steps 10
-    /// and 11), and [`ArchFacts::of`] fills them in.
+    /// `profile` and `audited` stay `None` / `false`: the catalog still
+    /// owns the profile (plan step 11), the audited flag is
+    /// [`Self::evidence`], and [`ArchFacts::of`] fills both in.
     pub facts: ArchFacts,
     /// Why the generic path is trusted for these names, or `None` for
-    /// an unaudited row. A test holds it to `AUDITED_GENERIC_GQA`.
+    /// an unaudited row. [`AUDITED`] (`capability::AUDITED_GENERIC_GQA`)
+    /// is every name of every definition that has it.
     pub evidence: Option<&'static str>,
 }
 
@@ -136,6 +154,8 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen3moe::DEF,
     kolibri1::DEF,
     flint::DEF,
+    beam::DEF,
+    maion_coder::DEF,
     olmoe::DEF,
     dots1::DEF,
     phimoe::DEF,
@@ -208,7 +228,63 @@ pub const REGISTRY: &[ModelDef] = &[
     mistral3::DEF,
     nanbeige::DEF,
     phi3::DEF,
+    mamba::DEF,
+    mamba2::DEF,
+    jamba::DEF,
+    falcon_h1::DEF,
+    granite_hybrid::DEF,
+    granite_hybrid::ALIAS_DEF,
+    lfm2::DEF,
+    lfm2moe::DEF,
+    minimax_01::DEF,
+    minimax_m2::DEF,
+    nemotron_h::DEF,
+    nemotron_h_moe::DEF,
+    plamo2::DEF,
+    qwen35::DEF,
+    qwen35moe::DEF,
+    qwen3next::DEF,
 ];
+
+/// How many names [`AUDITED`] holds: every name of every definition with
+/// evidence.
+const fn audited_len() -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < REGISTRY.len() {
+        if REGISTRY[i].evidence.is_some() {
+            n += REGISTRY[i].names.len();
+        }
+        i += 1;
+    }
+    n
+}
+
+const AUDITED_NAMES: [&str; audited_len()] = {
+    let mut out = [""; audited_len()];
+    let mut k = 0;
+    let mut i = 0;
+    while i < REGISTRY.len() {
+        if REGISTRY[i].evidence.is_some() {
+            let names = REGISTRY[i].names;
+            let mut j = 0;
+            while j < names.len() {
+                out[k] = names[j];
+                k += 1;
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+};
+
+/// Every architecture whose use of the shared generic path is backed by
+/// evidence, in registry order: the names of each [`ModelDef`] whose
+/// [`ModelDef::evidence`] is `Some` (plan step 10, #403). Derived at
+/// compile time, so a definition cannot be audited in one place and not
+/// the other; `capability::AUDITED_GENERIC_GQA` is this list.
+pub const AUDITED: &[&str] = &AUDITED_NAMES;
 
 /// The registry entry naming `arch`.
 pub fn find(arch: &str) -> Option<&'static ModelDef> {

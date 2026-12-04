@@ -913,7 +913,7 @@ mod tests {
         // 0), 1 = MoE+MLA -- covering every real attention/FFN
         // combination `load_kimi_gguf_layer` must dispatch correctly.
         let model_cfg = crate::config::ModelConfig {
-            kv_dtype: frink_core::kv_store::KvDtype::F32,
+            kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             // Kimi's stack has no per-layer RoPE gate; llama.cpp writes
             // no `use_rope` for it (`crate::rope_layers`).
             rope_layers: crate::rope_layers::RopeLayers::All,
@@ -947,6 +947,7 @@ mod tests {
             },
             n_dense_leading_layers: 1,
             moe_interleave_step: None,
+            moe_latent: None,
             norm_function: crate::norm::NormFunction::Rms,
             attention: crate::config::AttentionKind::KimiHybrid(
                 crate::config::KimiHybridAttention {
@@ -987,6 +988,7 @@ mod tests {
             embedding_scale: None,
             residual_scale: None,
             normed_residual_scale: None,
+            residual_form: crate::residual_form::ResidualForm::Sum,
             clamp_kqv: None,
             attn_temperature: None,
             router_input: crate::router_input::RouterInput::NormedFfnInput,

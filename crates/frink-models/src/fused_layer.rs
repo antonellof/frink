@@ -277,6 +277,7 @@ impl<'a> LayerFfnParts<'a> {
             down_scale,
             dense_bias,
             exps_norm,
+            latent,
             parallel_sum_scale,
             parallel,
             // Telemetry, and the fused path keeps it: the host body
@@ -294,6 +295,8 @@ impl<'a> LayerFfnParts<'a> {
             || down_scale.is_some()
             || dense_bias.is_some()
             || exps_norm.is_some()
+            // No fused launch has the two projections (`crate::moe_latent`).
+            || latent.is_some()
             || parallel_sum_scale.is_some()
             || parallel.is_some()
             || layer.attn.post_attn_norm.is_some()

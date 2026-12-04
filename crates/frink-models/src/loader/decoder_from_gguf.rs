@@ -238,7 +238,7 @@ impl Decoder {
                             // `plamo2.cpp:92-93`: `{head_dim, n_head}`, one
                             // row per head, RMS per head. The same length as
                             // a whole-vector weight, so the architecture
-                            // decides (`capability::PER_HEAD_DISTINCT_QK_NORM`).
+                            // decides (`capability::uses_per_head_distinct_qk_norm`).
                             if w.len() != n_heads * config.head_dim {
                                 return Err(LoadError::UnsupportedFeature(
                                     config.name.to_string(),
@@ -332,7 +332,7 @@ impl Decoder {
                         shortconv: None,
                         // falcon-h1.cpp:55-71: the Mamba-2 block beside
                         // attention on every layer (`crate::mamba2::
-                        // PARALLEL_WITH_ATTENTION`).
+                        // parallel_with_attention`).
                         ssm: if config.parallel_ssm {
                             Some(crate::ssm_block::SsmBlock::Mamba2(
                                 crate::mamba2::Mamba2::load(&file, &arch, l, config.hidden_dim)?,
@@ -583,6 +583,19 @@ impl Decoder {
                 None
             };
 
+            // The latent MoE's projections (`crate::moe_latent`), on a
+            // routed layer of a model whose row reads `moe_latent_size`.
+            let latent = match config.moe_latent {
+                Some(width) if !is_dense_layer => Some(crate::moe_latent::LatentProj::load(
+                    &file,
+                    &arch,
+                    l,
+                    config.hidden_dim,
+                    width,
+                )?),
+                _ => None,
+            };
+
             let router = if !is_dense_layer {
                 load_weight_matrix(&file, &format!("blk.{l}.ffn_gate_inp.weight"))?
             } else {
@@ -672,6 +685,7 @@ impl Decoder {
                 shared_expert_gate: shared_expert_gate.map(Into::into),
                 exp_probs_bias,
                 exps_norm,
+                latent,
                 parallel_sum_scale,
                 // The dense FFN's biases (`crate::proj_bias`), on a dense
                 // layer; a routed layer's experts carry none on the

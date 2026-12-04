@@ -50,7 +50,7 @@
 //! the first's graph (`using graph = llama_model_lfm2::graph`). At the
 //! `604cc430` pin the block moved into `lfm-base.cpp`
 //! (`llm_build_lfm_base::build_lfm_shortconv`) and a third graph,
-//! `lfm3.cpp`, calls it (`:165-171`). So [`SHORTCONV_ARCHITECTURES`] is
+//! `lfm3.cpp`, calls it (`:165-171`). So [`is_shortconv_architecture`] has
 //! three rows, and what `head_count_kv 0` means on the OTHER hybrid rows
 //! (a Mamba-2 block, a gated delta-net block, a KDA block) is recorded
 //! in `layer_shapes::ZeroKvLayer` and refused by name until a body
@@ -90,20 +90,6 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
 
 use crate::loader::{load_f32_vec, load_weight_matrix, LoadError};
-
-/// The remaining legacy rows that build the short-conv block, with the
-/// lines that decide which layers run it (`lfm3` is in
-/// `crate::models::lfm3`).
-pub const SHORTCONV_ARCHITECTURES: &[(&str, &str)] = &[
-    (
-        "lfm2",
-        "lfm2.cpp:9-11 (is_recr), :80-82 (tensors), :139-189 (block)",
-    ),
-    (
-        "lfm2moe",
-        "lfm2moe.cpp:12-14, :66-69; the graph is lfm2's (models.h:1899)",
-    ),
-];
 
 /// True when `arch` norms the short-conv block's output with
 /// `attn_post_norm` before the residual add (`lfm3.cpp:178-181`, outside
@@ -166,12 +152,6 @@ pub fn shortconv_window_refusal(
 /// True for an architecture whose zero-KV layers are short convolutions.
 pub fn is_shortconv_architecture(arch: &str) -> bool {
     crate::models::ArchFacts::of(arch).topology.shortconv
-}
-
-/// [`is_shortconv_architecture`] from [`SHORTCONV_ARCHITECTURES`] alone,
-/// for `ArchFacts::from_tables`.
-pub(crate) fn is_shortconv_architecture_from_table(arch: &str) -> bool {
-    SHORTCONV_ARCHITECTURES.iter().any(|(a, _)| *a == arch)
 }
 
 /// One conv layer's weights.

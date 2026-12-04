@@ -37,13 +37,6 @@
 //! and `granite-moe.cpp` does not read it at all, so a `granitemoe`
 //! file that declares it false rotates too.
 
-/// Architectures whose graph builds no positions and applies no RoPE
-/// when `{arch}.rope.scaling.finetuned` is false. `granite` states it
-/// in `crate::models::granite`; `granitemoe` runs the same graph but its
-/// hparam loader never reads the key, so it is NOT gated
-/// (`crate::models::granite_moe`, #439).
-pub const ROPE_GATED_ON_FINETUNED: &[&str] = &["granitehybrid", "granite-hybrid"];
-
 /// True when `arch` gates its RoPE on the key and the file declares it
 /// false: the model rotates NOTHING (`RopeLayers::Never`).
 ///
@@ -75,7 +68,11 @@ mod tests {
     /// RoPE" would unrotate every real Granite-3 checkpoint there is.
     #[test]
     fn only_an_explicit_false_switches_rotation_off() {
-        for arch in ROPE_GATED_ON_FINETUNED {
+        let gated = crate::models::REGISTRY
+            .iter()
+            .filter(|d| d.facts.topology.rope_gated_on_finetuned)
+            .flat_map(|d| d.names.iter());
+        for arch in gated {
             assert!(unrotated(arch, Some(false)), "{arch}: an explicit false");
             assert!(
                 !unrotated(arch, Some(true)),

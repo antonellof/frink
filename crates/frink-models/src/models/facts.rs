@@ -24,7 +24,7 @@
 //! the name (`mtp_blocks::trunk_layers`, `kv_head_dims`, `clamp_kqv`,
 //! `swa_geometry::rotary_widths`, the decoder's `load_*` helpers, ...).
 
-use frink_gguf::TensorSource;
+use frink_gguf::{GgufValue, TensorSource};
 use frink_moe::{GatingFunction, SelectionRule};
 
 use crate::capability::{ArchProfile, DecoderFamily, SwaPattern, SwaWindowOverride};
@@ -41,7 +41,8 @@ pub struct ArchFacts {
     /// The catalog row (`capability::resolve_profile`). `None` is an
     /// unknown name, which the loader refuses first.
     pub profile: Option<&'static ArchProfile>,
-    /// `capability::is_audited_generic`.
+    /// `capability::is_audited_generic`: the registry definition has
+    /// evidence.
     pub audited: bool,
     pub moe: MoeFacts,
     pub swa: SwaFacts,
@@ -58,14 +59,33 @@ pub struct ArchFacts {
 pub struct MoeFacts {
     /// `SIGMOID_GATING_ARCHITECTURES`: sigmoid when the file has no key.
     pub sigmoid_by_default: bool,
-    /// `GATING_LITERAL_ARCHITECTURES`: the graph's literal, which wins
-    /// over the file's key.
+    /// The gating LITERAL the graph passes into `build_moe_ffn`, which
+    /// wins over the file's `expert_gating_func`. Measured over every
+    /// `build_moe_ffn(` call site: four SIGMOID literals at `604cc430`,
+    /// three of them on this loader (`mimo2`, `llama4`, `nemotron_h_moe`);
+    /// the SOFTMAX literals are not stated, because every converter for
+    /// them writes no key or SOFTMAX, so key and literal agree, except
+    /// `maion-coder`'s (`maion-coder.cpp:128`), whose fixture writes a
+    /// SIGMOID key to show the graph never reads it.
     pub gating_literal: Option<GatingFunction>,
-    /// `EXPERT_WEIGHTS_NORM_READERS`.
+    /// `load_arch_hparams` reads `{arch}.expert_weights_norm`
+    /// (`LLM_KV_EXPERT_WEIGHTS_NORM`); elsewhere `norm_w` is the graph's
+    /// literal ([`Self::no_topk_renormalize`]) whatever the file says.
     pub reads_expert_weights_norm: bool,
-    /// `EXPERT_WEIGHTS_SCALE_READERS`.
+    /// `load_arch_hparams` reads `{arch}.expert_weights_scale`
+    /// (`LLM_KV_EXPERT_WEIGHTS_SCALE`); elsewhere the key is dead upstream,
+    /// the field stays 0 and the multiply is skipped. Found by `mimo2`'s
+    /// fixture: `mimo2.cpp` reads the key nowhere.
     pub reads_expert_weights_scale: bool,
-    /// `NO_TOPK_RENORMALIZE_ARCHITECTURES`.
+    /// The graph passes `norm_w = false` into `build_moe_ffn`, so the
+    /// selected experts' weights are NOT renormalised when the file has
+    /// no `expert_weights_norm` key (GGUF carries no other key for it:
+    /// it is hardcoded per graph upstream and in HF). Getting it wrong
+    /// silently changes every MoE layer of a file that loads fine:
+    /// OLMoE and Qwen1.5-MoE emitted garbage, and `deepseek` (V1,
+    /// `deepseek.cpp:145-155`, whose converter never writes the key)
+    /// renormalised where llama.cpp does not. `qwen2moe`, `olmoe`,
+    /// `deepseek`, `jamba` and `llama4` state it.
     pub no_topk_renormalize: bool,
     /// The graph ignores `leading_dense_block_count` (`bailingmoe`,
     /// `kolibri1`, stated in `crate::models`).
@@ -85,6 +105,10 @@ pub struct MoeFacts {
     /// as a REQUIRED key even though its loader does not branch on it
     /// (`ernie4_5-moe`).
     pub interleave_step_required: bool,
+    /// `moe_latent`: the llama.cpp lines where the graph runs its routed
+    /// experts in `moe_latent_size` between `ffn_latent_down` and
+    /// `ffn_latent_up` (`maion-coder`). `None` refuses the key by name.
+    pub latent: Option<&'static str>,
 }
 
 /// Sliding-window rows (`capability`, `swa_geometry`).
@@ -172,6 +196,9 @@ pub struct ScalingFacts {
     /// `attn_temperature`: a LITERAL attention temperature, read from no
     /// key (`llama4`).
     pub attn_temperature_literal: Option<crate::attn_temperature::AttnTemperature>,
+    /// `attn_temperature`: the temperature keys read as optional over the
+    /// graph's own defaults, a zero value a throw (`beam`).
+    pub attn_temperature_keyed: Option<crate::attn_temperature::KeyedTemperature>,
     /// `attn_value_scale`: reads `{arch}.attention.value_scale` and scales
     /// the attention branch after `wo` (`mimo2.cpp:14-17,180-183`).
     pub reads_attn_value_scale: bool,
@@ -205,7 +232,7 @@ pub struct TopologyFacts {
     /// `layer_shapes::PER_LAYER_SHAPE_ARCHS`: llama.cpp reads the head and
     /// FFN counts per layer; the note says where.
     pub per_layer_shapes: Option<&'static str>,
-    /// `rope_finetuned::ROPE_GATED_ON_FINETUNED`: a file declaring
+    /// `rope_finetuned::unrotated`: a file declaring
     /// `rope.scaling.finetuned = false` rotates nothing.
     pub rope_gated_on_finetuned: bool,
     /// `mtp_blocks::NEXTN_READERS`: `nextn_predict_layers` blocks are
@@ -217,6 +244,9 @@ pub struct TopologyFacts {
     /// `shortconv`: layers with `head_count_kv == 0` run a short
     /// convolution block (`lfm2`, `lfm2moe`, `lfm3`).
     pub shortconv: bool,
+    /// `residual_form`: how each branch rejoins the stream (`beam.cpp:109-113`
+    /// scales the stream too).
+    pub residual_form: crate::residual_form::ResidualForm,
 }
 
 /// Decoder tensor-table rows (`Decoder::from_gguf`, canonical name).
@@ -247,19 +277,19 @@ pub struct TensorFacts {
     /// The per-head Q/K norm runs AFTER RoPE (`maincoder.cpp:78-95`,
     /// `hunyuan-moe.cpp:93-118`). No GGUF key states the order.
     pub qk_norm_after_rope: bool,
-    /// `proj_bias::ATTN_OUT_BIAS_CREATORS`: `blk.N.attn_output.bias`.
+    /// `proj_bias::attn_out_presence`: `blk.N.attn_output.bias`.
     pub attn_out_bias: Option<Presence>,
-    /// `proj_bias::FFN_BIAS_CREATORS`: the dense FFN biases, and
+    /// `proj_bias::ffn_presence`: the dense FFN biases, and
     /// whether `ffn_gate.bias` is among them.
     pub ffn_bias: Option<(Presence, bool)>,
-    /// `proj_bias::OUTPUT_BIAS_CREATORS`: `output.bias` on the LM head.
+    /// `proj_bias::output_presence`: `output.bias` on the LM head.
     pub output_bias: Option<Presence>,
     /// `position_embd`: a learned position table added to the
     /// embeddings, whether it is REQUIRED, and the llama.cpp lines.
     pub position_embd: Option<(Presence, &'static str)>,
     /// `attn_gate::attn_gate_spec`: the gate on the attention output.
     pub attn_gate: Option<crate::attn_gate::AttnGateSpec>,
-    /// `qkv_fused::QKV_TENSOR_CREATORS`: which Q/K/V biases the graph
+    /// `qkv_fused::qkv_tensors`: which Q/K/V biases the graph
     /// creates, and how.
     pub qkv_tensors: crate::qkv_fused::QkvTensors,
     /// A present `blk.N.attn_norm_2` feeds attention and `attn_norm`
@@ -351,6 +381,49 @@ pub fn zero_expert_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> O
     })
 }
 
+/// The graph's `GGML_ASSERT(n_embd_head == n_embd_head_v())` and
+/// `GGML_ASSERT(n_embd_head == n_rot)` (`line`: `flint.cpp:91-92`,
+/// `maion-coder.cpp:74-75`), all three at layer 0
+/// (`llama-graph.cpp:1770`, `llama-hparams.h:503-512`), with the
+/// defaults `llama-model.cpp:1741-1778` gives each key. A sliding
+/// layer 0 takes the `_swa` widths.
+pub fn head_width_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> Option<String> {
+    let key = |s: &str| format!("{arch}.{s}");
+    let u = |s: &str| file.metadata_u64(&key(s));
+    let n_embd = u("embedding_length")?;
+    let n_head = match file.metadata(&key("attention.head_count"))? {
+        GgufValue::Array(items) => items.first()?.as_u64()?,
+        v => v.as_u64()?,
+    };
+    if n_head == 0 {
+        return None;
+    }
+    let first_slides = match file.metadata(&key("attention.sliding_window_pattern")) {
+        Some(GgufValue::Array(items)) => items.first().is_some_and(|v| {
+            matches!(v, GgufValue::Bool(true)) || v.as_u64().is_some_and(|x| x != 0)
+        }),
+        _ => false,
+    };
+    let k_full = u("attention.key_length").unwrap_or(n_embd / n_head);
+    let v_full = u("attention.value_length").unwrap_or(n_embd / n_head);
+    let rot_full = u("rope.dimension_count").unwrap_or(k_full);
+    let (k, v, rot) = if first_slides {
+        (
+            u("attention.key_length_swa").unwrap_or(k_full),
+            u("attention.value_length_swa").unwrap_or(v_full),
+            u("rope.dimension_count_swa").unwrap_or(rot_full),
+        )
+    } else {
+        (k_full, v_full, rot_full)
+    };
+    (k != v || v != rot).then(|| {
+        format!(
+            "layer 0's key width {k}, value width {v} and rotary width {rot} differ: \
+             {line} asserts all three equal"
+        )
+    })
+}
+
 impl HparamRules {
     /// Today's name-keyed functions.
     pub const LEGACY: Self = Self {
@@ -392,6 +465,7 @@ impl ArchFacts {
             selection: SelectionRule::BiasAfterGating,
             interleave_step_honoured: None,
             interleave_step_required: false,
+            latent: None,
         },
         swa: SwaFacts {
             default_layout: None,
@@ -427,6 +501,7 @@ impl ArchFacts {
             embeddings_scaled_by_sqrt_n_embd: false,
             clamp_kqv: None,
             attn_temperature_literal: None,
+            attn_temperature_keyed: None,
             reads_attn_value_scale: false,
             rope_ntk_alpha: false,
             rope_factors: crate::rope_factors::RopeFactors::NotCreated,
@@ -443,6 +518,7 @@ impl ArchFacts {
             reads_nextn: false,
             split_kv_head_dims: false,
             shortconv: false,
+            residual_form: crate::residual_form::ResidualForm::Sum,
         },
         tensors: TensorFacts {
             gpt_oss_layers: false,
@@ -483,16 +559,19 @@ impl ArchFacts {
         let profile = crate::capability::resolve_profile(arch);
         Self {
             profile,
-            audited: crate::capability::is_audited_generic(arch),
+            // No table: only a registry definition's evidence audits a
+            // name (`crate::models::AUDITED`, #403 step 10).
+            audited: false,
             moe: MoeFacts {
                 sigmoid_by_default: t::SIGMOID_GATING_ARCHITECTURES.contains(&arch),
-                gating_literal: t::GATING_LITERAL_ARCHITECTURES
-                    .iter()
-                    .find(|(name, _)| *name == arch)
-                    .map(|(_, g)| *g),
-                reads_expert_weights_norm: t::EXPERT_WEIGHTS_NORM_READERS.contains(&arch),
-                reads_expert_weights_scale: t::EXPERT_WEIGHTS_SCALE_READERS.contains(&arch),
-                no_topk_renormalize: t::NO_TOPK_RENORMALIZE_ARCHITECTURES.contains(&arch),
+                // No table: `mimo2`, `llama4` and `nemotron_h_moe` are in
+                // `crate::models`.
+                gating_literal: None,
+                // No table: every reader is in `crate::models`.
+                reads_expert_weights_norm: false,
+                reads_expert_weights_scale: false,
+                // No table: every row is in `crate::models` (#403 step 10).
+                no_topk_renormalize: false,
                 // No table: `bailingmoe` and `kolibri1` are in `crate::models`.
                 leading_dense_key_is_inert: false,
                 // No table: `llama4` was the only row.
@@ -504,6 +583,8 @@ impl ArchFacts {
                 interleave_step_honoured: None,
                 // No table: `ernie4_5-moe` was the only row.
                 interleave_step_required: false,
+                // No table: `maion-coder` is in `crate::models`.
+                latent: None,
             },
             swa: SwaFacts {
                 default_layout: crate::capability::default_swa_layout_from_table(arch),
@@ -551,7 +632,8 @@ impl ArchFacts {
                 post_norm_eps_literal: None,
             },
             scaling: ScalingFacts {
-                multipliers: crate::scalar_multipliers::multiplier_support_from_table(arch),
+                // No table: `minimax-01` was the last row.
+                multipliers: crate::scalar_multipliers::MultiplierSupport::NONE,
                 // No table: `grok` and `muse-glimmer` are in `crate::models`.
                 logit_softcap: false,
                 // Only read once the profile resolved; an unknown name
@@ -562,44 +644,53 @@ impl ArchFacts {
                 clamp_kqv: crate::clamp_kqv::clamp_row_from_table(arch),
                 // No table: `llama4` was the only row.
                 attn_temperature_literal: None,
+                // No table: `beam` is in `crate::models`.
+                attn_temperature_keyed: None,
                 // No table: `mimo2` was the only row.
                 reads_attn_value_scale: false,
                 rope_ntk_alpha: crate::rope_ntk_alpha::rescales_rope_base_from_table(arch),
                 rope_factors: crate::rope_factors::rope_factors_from_table(arch),
             },
             topology: TopologyFacts {
-                pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(arch),
+                // No table: `mamba` and `mamba2` were the only rows.
+                pure_recurrent_block: None,
                 // No table: `granite_swa` was the only row.
                 reads_rope_pattern: false,
                 // No table: `talkie` was the only row.
                 skip_stream: false,
-                parallel_ssm: crate::mamba2::parallel_with_attention(arch),
+                // No table: `falcon-h1` was the only row.
+                parallel_ssm: false,
                 // No table: the five ALiBi graphs are in `crate::models`.
                 alibi: None,
                 // No table: all eight graphs are in `crate::models`.
                 parallel_residual: None,
                 per_layer_shapes: crate::layer_shapes::per_layer_shapes_from_table(arch),
-                rope_gated_on_finetuned: crate::rope_finetuned::ROPE_GATED_ON_FINETUNED
-                    .contains(&arch),
+                // No table: `granite`, `granitehybrid` and `granite-hybrid`
+                // are in `crate::models`.
+                rope_gated_on_finetuned: false,
                 reads_nextn: crate::mtp_blocks::reads_nextn_from_table(arch),
                 // No table: `mimo2` was the only row.
                 split_kv_head_dims: false,
-                shortconv: crate::shortconv::is_shortconv_architecture_from_table(arch),
+                // No table: `lfm2`, `lfm2moe` and `lfm3` are in `crate::models`.
+                shortconv: false,
+                // No table: `beam` is in `crate::models`.
+                residual_form: crate::residual_form::ResidualForm::Sum,
             },
             tensors: TensorFacts {
                 // No table: `gpt-oss` states it in `crate::models::gpt_oss`.
                 gpt_oss_layers: false,
-                // No table names a function: every non-RMS norm graph
-                // (`olmo`, `talkie`, `hrm_text`, the biased LayerNorms) is
-                // in `crate::models`.
-                norm_sites: NormSites::with_function(arch, crate::norm::NormFunction::Rms),
+                // No table: every graph whose norm sites are not the
+                // generic ones is in `crate::models`.
+                norm_sites: NormSites::GENERIC,
                 per_head_layer_norm_qk: crate::qk_layer_norm::per_head_layer_norm_lines_from_table(
                     arch,
                 ),
                 // No table: `talkie` was the only row.
                 per_head_scalar_qk_gain: false,
-                per_head_distinct_qk_norm: crate::capability::uses_per_head_distinct_qk_norm(arch),
-                q_gate_interleaved: crate::attn_gate::q_gate_interleaved(arch),
+                // No table: `plamo2` was the only row.
+                per_head_distinct_qk_norm: false,
+                // No table: `qwen35`, `qwen35moe` and `qwen3next` were the rows.
+                q_gate_interleaved: false,
                 // No table: `lfm3` was the only row.
                 post_norms_both_or_neither: None,
                 // No table: `cohere2moe` was the only row.
@@ -609,21 +700,26 @@ impl ArchFacts {
                 // No table: `hunyuan-dense`, `hunyuan-moe`, `maincoder` and
                 // `talkie` are in `crate::models`.
                 qk_norm_after_rope: false,
-                attn_out_bias: crate::proj_bias::attn_out_presence_from_table(arch),
-                ffn_bias: crate::proj_bias::ffn_presence_from_table(arch),
-                output_bias: crate::proj_bias::output_presence_from_table(arch),
+                // No table: every bias creator is in `crate::models`.
+                attn_out_bias: None,
+                ffn_bias: None,
+                // No table: `qwen2`, `phimoe`, `phi2` and `gpt2` are in
+                // `crate::models`.
+                output_bias: None,
                 // No table: `gpt2`, `starcoder` and `mpt` are in `crate::models`.
                 position_embd: None,
                 // No table: every softmax gate is in `crate::models`.
                 attn_gate: None,
-                qkv_tensors: crate::qkv_fused::qkv_tensors_from_table(arch),
+                // No table: `plamo2` was the last row.
+                qkv_tensors: crate::qkv_fused::QkvTensors::Helper,
                 // No table: `falcon` was the only row.
                 attn_norm_2_feeds_attention: false,
                 // No table: `grok` and `arctic` are in `crate::models`.
                 parallel_dense: None,
                 // No table: `lfm3` was the only row.
                 conv_output_post_normed: false,
-                unread_layer_tensors: crate::unread_tensors::unread_layer_tensors_from_table(arch),
+                // No table: `falcon-h1` was the last row.
+                unread_layer_tensors: &[],
                 output_head: crate::required_tensors::output_head_from_table(arch),
                 // No table: `apertus` is in `crate::models`.
                 vocab_size_out: None,
@@ -635,13 +731,14 @@ impl ArchFacts {
     /// The facts every loader reads: the `crate::models` registry
     /// entry naming `arch`, else the legacy tables.
     ///
-    /// The catalog row and the audited flag still come from
-    /// `capability.rs` for a registry name (steps 10 and 11 move them).
+    /// The catalog row still comes from `capability.rs` for a registry
+    /// name (step 11 moves it); the audited flag is the definition's
+    /// evidence.
     pub fn of(arch: &str) -> Self {
         match super::find(arch) {
             Some(def) => Self {
                 profile: crate::capability::resolve_profile(arch),
-                audited: crate::capability::is_audited_generic(arch),
+                audited: def.evidence.is_some(),
                 ..def.facts
             },
             None => Self::from_tables(arch),

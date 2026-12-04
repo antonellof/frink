@@ -154,12 +154,15 @@ pub(crate) fn total_slots(active: &ActiveModel) -> Option<usize> {
 /// `task_params::to_json(true)` for an empty `/completion` request.
 fn default_params(active: &ActiveModel) -> Value {
     // An empty request resolves through the same function a real one
-    // does. DRY is off in it, which is why the resolution cannot fail;
-    // the wire defaults of DRY's own knobs are `DryRequest`'s.
-    let Ok(s) = SamplingKnobs::default().resolve(active.sampler_model()) else {
+    // does, server-wide defaults (`--temp`, `--dry-base`, ...) included.
+    // DRY's own knobs are reported as given, over `DryRequest`'s wire
+    // defaults, because a resolved DRY that is off keeps no values.
+    let model = active.sampler_model();
+    let Ok(s) = SamplingKnobs::default().resolve(model) else {
         return Value::Object(Map::new());
     };
-    let dry = DryRequest::default();
+    let given = SamplingKnobs::default().over(model.defaults);
+    let base = DryRequest::default();
     let samplers: Vec<&str> = s
         .sampler_order
         .steps()
@@ -168,6 +171,8 @@ fn default_params(active: &ActiveModel) -> Value {
         .collect();
     let mut params = json!({
         "temperature": s.temperature,
+        "dynatemp_range": s.dynatemp_range,
+        "dynatemp_exponent": s.dynatemp_exponent,
         "top_k": s.top_k,
         "top_p": s.top_p,
         "min_p": s.min_p,
@@ -179,10 +184,10 @@ fn default_params(active: &ActiveModel) -> Value {
         "repeat_penalty": s.repetition_penalty,
         "presence_penalty": s.presence_penalty,
         "frequency_penalty": s.frequency_penalty,
-        "dry_multiplier": dry.multiplier,
-        "dry_base": dry.base,
-        "dry_allowed_length": dry.allowed_length,
-        "dry_penalty_last_n": dry.penalty_last_n,
+        "dry_multiplier": given.dry_multiplier.unwrap_or(base.multiplier),
+        "dry_base": given.dry_base.unwrap_or(base.base),
+        "dry_allowed_length": given.dry_allowed_length.unwrap_or(base.allowed_length),
+        "dry_penalty_last_n": given.dry_penalty_last_n.unwrap_or(base.penalty_last_n),
         // `/completion`'s own default: until the context is full.
         "max_tokens": crate::completion::N_PREDICT_UNBOUNDED,
         "n_predict": crate::completion::N_PREDICT_UNBOUNDED,
@@ -193,13 +198,10 @@ fn default_params(active: &ActiveModel) -> Value {
     });
     // The samplers and options frink does not have, at the value
     // `/completion` serves them at: the OFF value, which is a true
-    // statement about this server (no dynamic temperature, no mirostat
-    // ever runs here). Read from `/completion`'s own table, so the
-    // default reported is one it accepts.
+    // statement about this server (no mirostat ever runs here). Read
+    // from `/completion`'s own table, so the default reported is one it
+    // accepts.
     let fields = params.as_object_mut().expect("a JSON object literal");
-    if let Some(v) = crate::completion::inert_number("dynatemp_range") {
-        fields.insert("dynatemp_range".into(), json!(v));
-    }
     for int in ["mirostat", "n_keep", "n_probs", "min_keep"] {
         if let Some(v) = crate::completion::inert_number(int) {
             fields.insert(int.into(), json!(v as i64));

@@ -165,7 +165,10 @@ pub(crate) fn encode(identity: &SlotIdentity, payload: &SlotPayload) -> Vec<u8> 
     );
     let dtype = identity.dtype;
     assert!(
-        payload.layers.iter().all(|l| l.dtype() == dtype),
+        payload
+            .layers
+            .iter()
+            .all(|l| l.types() == frink_core::kv_store::KvTypes::same(dtype)),
         "slot file format holds one KV dtype, and it is the identity's"
     );
 

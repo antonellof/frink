@@ -3,7 +3,9 @@
 //! `tools/ggml_kv_q8_vectors.c`: `ggml_mul_mat` with
 //! `GGML_HINT_SRC0_IS_HADAMARD` for the transforms, the `q8_0` CPU
 //! traits' `from_float` and `vec_dot` for the dots, and
-//! `ggml_flash_attn_ext` over `q8_0` K and V (no mask) on one thread.
+//! `ggml_flash_attn_ext` over `q8_0` K and V (no mask) on one thread,
+//! then over K and V of different types (`-ctk` and `-ctv` apart, #788),
+//! an f32 half cast to f16 first as llama.cpp's graph casts it.
 //!
 //! The files under `ggml_vectors/` are its stdout, one per ISA the
 //! oracle builds libggml for (`tools/oracle/kv_q8_vectors.sh`, run by
@@ -76,7 +78,9 @@ pub(crate) struct Vectors {
     pub(crate) fwht_128: Vec<u32>,
     /// `dot n=...`: `(n, bits)` for n = 32..=256 by 32.
     pub(crate) dots: Vec<(usize, u32)>,
-    /// The three `case ...` outputs `[D, H, NQ]`, in the harness's order.
+    /// The seven `case ...` outputs `[D, H, NQ]`, in the harness's order:
+    /// three over `q8_0` K and V, then four over K and V of different
+    /// types (#788).
     pub(crate) fa: Vec<Vec<u32>>,
     /// `tanhf <s> <tanhf(s)>`: every score the softcapped case capped,
     /// and the harness's libm's `tanhf` of it.
@@ -142,7 +146,7 @@ impl Vectors {
             .map(|(_, v)| v.clone())
             .collect();
         assert_eq!(dots.len(), 8, "{name}: dots");
-        assert_eq!(fa.len(), 3, "{name}: attention cases");
+        assert_eq!(fa.len(), 7, "{name}: attention cases");
         assert!(!tanhf.is_empty(), "{name}: no softcapped scores");
         Vectors {
             fwht_64: take("fwht n=64 rows=2"),

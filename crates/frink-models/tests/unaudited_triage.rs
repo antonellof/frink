@@ -67,7 +67,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 14,
+        n, 12,
         "the unaudited count moved. It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
@@ -146,7 +146,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          contiguous arms collapsed onto, the batched prefill kernel, the projection \
          check and the fused-QKV cut all took the V width, and building it found \
          `expert_weights_scale` honoured for every architecture where llama.cpp reads it \
-         in twenty loaders (`EXPERT_WEIGHTS_SCALE_READERS`), and 6 until `nanbeige` \
+         in twenty loaders (`MoeFacts::reads_expert_weights_scale`), and 6 until `nanbeige` \
          closed on the layer loop (`frink_models::layer_loops`, \
          tests/layer_loop_graphs.rs) -- one graph of 155 reads `num_loops`; the weights \
          are shared and the KV is not, so `Decoder::layers` stays physical, `n_layers` is \
@@ -197,7 +197,11 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          generic-path candidates -- `minicpm5_moe`, `ergo`, `limite`, `domynedge`, \
          `ricursive`, `clover_moe` (docs/plans/parity-audit-2026-12-02.md), and 15 to 14 \
          on 2026-12-04 when `flint` closed on the five table rows its verdict named \
-         (`frink_models::models::flint`, tests/flint_graphs.rs)"
+         (`frink_models::models::flint`, tests/flint_graphs.rs), and 14 to 13 the same day \
+         when `beam` closed on its depth-scaled residual, power-form temperature and biased \
+         gate (`frink_models::models::beam`, tests/beam_graphs.rs), and 13 to 12 the same day \
+         when `maion-coder` closed on its latent MoE (`frink_models::models::maion_coder`, \
+         tests/maion_coder_graphs.rs)"
     );
 }
 
@@ -461,8 +465,8 @@ fn the_remaining_work_is_counted() {
     // `604cc430` brought in, less `lfm3`, which closed the same day,
     // and `kolibri1`, which closed the next.
     // Plus the six the 2026-12-02 move to `ee467158` brought in, less
-    // `flint`, which closed on 2026-12-04.
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 14);
+    // `flint`, `beam` and `maion-coder`, which closed on 2026-12-04.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 12);
 }
 
 /// `minicpm3` is refused as an MLA model, not as an unaudited one.
@@ -1196,7 +1200,7 @@ fn the_gated_attention_seam_closed_two_rows_and_narrowed_the_third() {
 /// fixtures (tests/split_kv_head_dim_graphs.rs), so it carries no
 /// verdict. Building it found `expert_weights_scale` honoured for every
 /// architecture where llama.cpp reads it in twenty loaders and nowhere
-/// else; the loader's `EXPERT_WEIGHTS_SCALE_READERS` is the measurement.
+/// else; the loader's `MoeFacts::reads_expert_weights_scale` is the measurement.
 #[test]
 fn mimo2_is_audited_and_carries_no_stale_verdict() {
     assert!(is_audited_generic("mimo2"));
@@ -1234,10 +1238,14 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 1, 12, 1),
+        (0, 1, 10, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 1, 12, 1) since 2026-12-04, \
-         when `flint` closed on its five table rows (`frink_models::models::flint`, \
+         update this and docs/MODELS.md together. It is (0, 1, 10, 1) since 2026-12-04, \
+         when `maion-coder` closed on its latent MoE (`frink_models::models::maion_coder`, \
+         tests/maion_coder_graphs.rs). It was (0, 1, 11, 1) for part of that day, after \
+         `beam` closed on its depth-scaled residual, power-form temperature and biased \
+         gate (`frink_models::models::beam`, tests/beam_graphs.rs). It was (0, 1, 12, 1) for \
+         part of that day, after `flint` closed on its five table rows (`frink_models::models::flint`, \
          tests/flint_graphs.rs). It was (0, 1, 13, 1) from 2026-12-02, when the pin move to `ee467158` added `minicpm5_moe` to ONE MATCH ARM (an \
          attention gate row and routing keys) and `ergo`, `limite`, `domynedge`, \
          `ricursive` and `clover_moe` to NEW CODE. It was (0, 0, 8, 1) from 2026-10-29, \
@@ -1352,7 +1360,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 14);
+    assert_eq!(fixture + arm + new_code + unknown, 12);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

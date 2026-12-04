@@ -369,11 +369,13 @@ pub(crate) fn server_backend() -> frink_models::BudgetBackend {
     }
 }
 
-/// What this server's host K/V caches store: `--ctk` (which `cli.rs`
-/// carries in `FRINK_CTK`, f16 when unset, llama-server's default) on
-/// this build's backend, through the one function `frink run` asks too.
-pub(crate) fn server_host_kv_dtype() -> frink_core::kv_store::KvDtype {
-    frink_models::host_kv_dtype_from_env(server_backend())
+/// What this server's host K/V caches store: `--ctk` and `--ctv` (which
+/// `cli.rs` carries in `FRINK_CTK` and `FRINK_CTV`, each f16 when unset,
+/// llama-server's default) on this build's backend, through the one
+/// function `frink run` asks too, or why this backend's store cannot
+/// hold the pair.
+pub(crate) fn server_host_kv_types() -> anyhow::Result<frink_core::kv_store::KvTypes> {
+    frink_models::host_kv_types_from_env(server_backend()).map_err(anyhow::Error::msg)
 }
 
 /// Returns `None` -- and logs why -- for every reason the CLI treats as

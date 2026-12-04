@@ -144,7 +144,7 @@ pub struct Decoder {
     pub final_norm: NormOp,
     pub output_head: WeightMatrix, // [vocab_size, hidden_dim]
     /// `output.bias`, `[vocab_size]`, added to the logits right after
-    /// the head (`crate::proj_bias::OUTPUT_BIAS_CREATORS`: `phi2` and
+    /// the head (`crate::proj_bias::output_presence`: `phi2` and
     /// `phimoe` REQUIRE it, `qwen2` and `gpt2` create it optional). Applied in
     /// `decoder::lm_head::Logits`, the one place the head's
     /// post-projection transforms run; a head with a bias is never

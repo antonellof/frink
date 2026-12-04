@@ -83,7 +83,7 @@ pub(crate) fn resolve_v_head_dim_for(
     let v_head_dim = value_length.unwrap_or(head_dim);
     if v_head_dim == head_dim || admits_split {
         // A pure recurrent model has no heads and no head width at all
-        // (`layer_shapes::PURE_RECURRENT`): zero is its answer.
+        // (`layer_shapes::pure_recurrent_block`): zero is its answer.
         if v_head_dim == 0 && !pure_recurrent {
             return Err(LoadError::UnsupportedFeature(
                 arch.to_string(),

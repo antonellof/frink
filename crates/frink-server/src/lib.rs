@@ -87,6 +87,7 @@ pub(crate) mod responses;
 mod resume;
 mod round_robin;
 mod sample_step;
+mod sampling_defaults;
 mod sampling_knobs;
 mod sampling_loop;
 mod score;
@@ -296,6 +297,9 @@ impl Model {
     ///   `true` (`json_value(body, "parse_special", true)`).
     /// * DRY sequence breakers: `AsText`
     ///   (`llama-sampler.cpp`: `vocab.tokenize(str, false, false)`).
+    /// * a text `logit_bias` key: `AsText` (`server-schema.cpp`:
+    ///   `common_tokenize(ctx.vocab, key, false)`, `parse_special`
+    ///   defaulting to false).
     /// * a stop string that is one token: `Parse`. This is frink's own
     ///   mechanism (llama.cpp matches stop strings on decoded text and
     ///   tokenizes them only to trim `n_probs`), and a caller who names
@@ -1309,9 +1313,9 @@ impl ChatCompletionRequest {
         &self,
         model: crate::sampling_knobs::SamplerModel<'_>,
     ) -> Result<SamplingParams, ApiError> {
-        self.sampling_knobs()?.resolve(model).map_err(|e| {
-            unsupported_feature(&format!("`dry_multiplier` on /v1/chat/completions: {e}"))
-        })
+        self.sampling_knobs()?
+            .resolve(model)
+            .map_err(|e| e.refusal("/v1/chat/completions"))
     }
 
     fn stop_sequences(&self) -> Vec<String> {
@@ -2427,6 +2431,12 @@ fn run_generation_emit(
         resolved
             .token_mask
             .resolve(|text| model.encode(text, SpecialTokens::Parse));
+        // A text `logit_bias` key, at the same seam. llama.cpp
+        // tokenizes it with `common_tokenize(vocab, text, false)`: no
+        // BOS and special tokens read as text, which is `AsText`.
+        resolved
+            .logit_bias
+            .resolve(|text| model.encode(text, SpecialTokens::AsText));
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
         // and whether the template opened the block is a fact about its
@@ -3828,15 +3838,16 @@ fn price_batcher_config(path: Option<&str>) -> serving::batch::BatcherConfig {
     let Some(path) = path else {
         return batcher;
     };
-    // The HOST store's width, `budget::server_host_kv_dtype` -- the same
+    // The HOST store's width, `budget::server_host_kv_types` -- the same
     // call `model.rs` sets the caches from -- even under Metal attention,
     // where the device also holds a copy at its own wire. Budgeting the
     // host store is the conservative reading.
-    let priced = budget::price_gguf(
-        path,
-        frink_models::KvElem::from(budget::server_host_kv_dtype()),
-        1,
-    );
+    // A pair the backend refuses is refused at load, with its reason;
+    // here it prices nothing. A mixed pair is priced at its wider half.
+    let Ok(kv_types) = budget::server_host_kv_types() else {
+        return batcher;
+    };
+    let priced = budget::price_gguf(path, frink_models::KvElem::from(kv_types.wider()), 1);
     let Some((priced, gguf_ctx, source)) = priced else {
         return batcher;
     };
@@ -4376,6 +4387,8 @@ pub fn run_server(args: ServerArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     apply_cli_overrides(&args)?;
+    // After the flags lowered to it, before any request resolves.
+    sampling_defaults::init_from_env()?;
     cli::record_offload_ask(&args);
 
     // Before the model is loaded and before the port is bound: refuse
@@ -5891,7 +5904,7 @@ pub(crate) mod tests {
     /// decode loop actually emits chunks: `run_generation_emit`
     /// suppresses `emit` for a synthetic model, and a streaming test
     /// against one would see only the terminal frame.
-    fn streaming_test_app() -> Router {
+    pub(crate) fn streaming_test_app() -> Router {
         let mut cfg = test_dense_fixture();
         cfg.vocab_size = 256;
         let model = Model::Gguf(GgufModel {
@@ -11005,7 +11018,7 @@ pub(crate) mod tests {
         let mla_v_head_dim = 2;
 
         let model_cfg = frink_models::ModelConfig {
-            kv_dtype: frink_core::kv_store::KvDtype::F32,
+            kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             rope_layers: frink_models::rope_layers::RopeLayers::All,
             layer_shapes: frink_models::layer_shapes::LayerShapes::Uniform,
             name: "synthetic-kimi-server-test",
@@ -11041,6 +11054,7 @@ pub(crate) mod tests {
             // `ModelConfig::layer_attention_kind`'s, not this test's.
             n_dense_leading_layers: 1,
             moe_interleave_step: None,
+            moe_latent: None,
             norm_function: frink_models::norm::NormFunction::Rms,
             attention: AttentionKind::KimiHybrid(KimiHybridAttention {
                 kda_layers: vec![1],
@@ -11078,6 +11092,7 @@ pub(crate) mod tests {
             embedding_scale: None,
             residual_scale: None,
             normed_residual_scale: None,
+            residual_form: frink_models::residual_form::ResidualForm::Sum,
             clamp_kqv: None,
             attn_temperature: None,
             router_input: frink_models::router_input::RouterInput::NormedFfnInput,

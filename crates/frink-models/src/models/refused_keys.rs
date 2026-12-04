@@ -89,14 +89,20 @@ impl ArchFacts {
         // LATENT width the layer projects into with `ffn_latent_down` and
         // out of with `ffn_latent_up`, while the router and the shared
         // expert read the unprojected input. Nemotron-3 Nano writes no such
-        // key; Nemotron-3 Super does. The generic MoE bodies run their
-        // experts at `hidden_dim`, so a nonzero value stops here, by name.
-        out.push((
-            key("moe_latent_size"),
-            "a latent MoE (nemotron-h.cpp:206-208: the experts read `ffn_latent_down(x)` and \
-             their sum is `ffn_latent_up`ed back), which the generic MoE bodies, which run \
-             the experts at hidden_dim, do not have",
-        ));
+        // key; Nemotron-3 Super does. The host MoE bodies run that shape
+        // (`crate::moe_latent`) for a graph that states it
+        // (`MoeFacts::latent`, `maion-coder`); everywhere else a nonzero
+        // value stops here, by name: `nemotron_h_moe`'s latent layers add
+        // a shared expert after the projection back, and no fixture has
+        // checked that order against libllama.
+        if self.moe.latent.is_none() {
+            out.push((
+                key("moe_latent_size"),
+                "a latent MoE (nemotron-h.cpp:206-208: the experts read `ffn_latent_down(x)` and \
+                 their sum is `ffn_latent_up`ed back), which this architecture's row does not \
+                 state (`MoeFacts::latent`; maion-coder is the one that does)",
+            ));
+        }
         // `{arch}.decision.block_count` (`LLM_KV_DECISION_BLOCK_COUNT`, new at
         // the `604cc430` pin): the file's LAST blocks are a decision head, not
         // decoder layers. `lfm2.cpp` (an architecture frink serves) reads it

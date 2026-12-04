@@ -177,7 +177,7 @@ pub fn run() {
         };
         assert_eq!(cpu.len(), STEPS, "{name}: CPU child row count");
         let mut d = common::load_graph_fixture(&name);
-        d.config.kv_dtype = KvDtype::F16;
+        d.config.kv_types = KvDtype::F16.into();
         let before = submissions();
         let run = std::panic::AssertUnwindSafe(|| prefill_then_row(&d, &common::GRAPH_PROMPT));
         let gpu = match std::panic::catch_unwind(run) {
@@ -232,7 +232,7 @@ pub fn run() {
             failures.push((name.clone(), why));
         }
         if name == F32_KV_FIXTURE {
-            d.config.kv_dtype = KvDtype::F32;
+            d.config.kv_types = KvDtype::F32.into();
             let before = submissions();
             prefill_then_row(&d, &common::GRAPH_PROMPT);
             let n = submissions() - before;

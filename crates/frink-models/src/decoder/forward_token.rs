@@ -11,6 +11,7 @@ use frink_moe::GluAct;
 
 #[cfg(feature = "metal")]
 use crate::norm::NormOp;
+use crate::residual_form::Sublayer;
 use crate::scalar_multipliers::residual_add;
 
 use super::attn_block;
@@ -1032,7 +1033,7 @@ impl Decoder {
                                                             residual_add(
                                                                 &mut hidden,
                                                                 &ffn_out,
-                                                                self.config.residual_scale,
+                                                                self.config.residual_add(l, Sublayer::Ffn),
                                                             );
                                                             did_metal_attn = true;
                                                             did_metal_moe = true; // skip second FFN
@@ -1085,7 +1086,8 @@ impl Decoder {
                                                 residual_add(
                                                     &mut hidden,
                                                     &projected,
-                                                    self.config.residual_scale,
+                                                    self.config
+                                                        .residual_add(l, Sublayer::Attention),
                                                 );
                                                 did_metal_attn = true;
                                             }
@@ -1261,7 +1263,11 @@ impl Decoder {
                         crate::attn_gate::apply_interleaved_gate(&mut attn_out, g);
                     }
                     let projected = self.project_attn_rows(layer, &attn_out, 1);
-                    residual_add(&mut hidden, &projected, self.config.residual_scale);
+                    residual_add(
+                        &mut hidden,
+                        &projected,
+                        self.config.residual_add(l, Sublayer::Attention),
+                    );
                     self.ffn_block_row(
                         l,
                         layer,
@@ -1300,10 +1306,18 @@ impl Decoder {
                     // which only a device error does: finish the layer
                     // on the host from the branch it handed back.
                     let p = self.project_attn_rows(layer, &branch, 1);
-                    residual_add(&mut hidden, &p, self.config.residual_scale);
+                    residual_add(
+                        &mut hidden,
+                        &p,
+                        self.config.residual_add(l, Sublayer::Attention),
+                    );
                 }
                 if let Some(projected) = projected {
-                    residual_add(&mut hidden, &projected, self.config.residual_scale);
+                    residual_add(
+                        &mut hidden,
+                        &projected,
+                        self.config.residual_add(l, Sublayer::Attention),
+                    );
                 }
                 self.ffn_block_row(
                     l,

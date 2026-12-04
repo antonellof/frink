@@ -37,7 +37,8 @@ pub(crate) struct SamplingKnobs {
     /// configured would be a behaviour change no caller asked for, and
     /// an HTTP client is not running llama.cpp's command line. The
     /// number lives on the CLI flag, where the person who typed it can
-    /// see it.
+    /// see it: `frink-server --min-p 0.05` makes it the default
+    /// (`crate::sampling_defaults`).
     pub(crate) min_p: Option<f32>,
     pub(crate) top_k: Option<usize>,
     /// llama.cpp's `typical_p` / `typ_p`. `None` resolves to `1.0`,
@@ -85,6 +86,11 @@ pub(crate) struct SamplingKnobs {
     /// which resolves to frink's default chain and therefore samples
     /// exactly what it did before this field existed.
     pub(crate) sampler_order: Option<SamplerOrder>,
+    /// llama.cpp's `dynatemp_range`. `None` resolves to `0.0`, off.
+    pub(crate) dynatemp_range: Option<f32>,
+    /// llama.cpp's `dynatemp_exponent`. `None` resolves to upstream's
+    /// `1.0`, read only while the range is positive.
+    pub(crate) dynatemp_exponent: Option<f32>,
 }
 
 /// The sampler fields llama.cpp's chain gained over OpenAI's schema,
@@ -113,6 +119,8 @@ pub(crate) struct ExtraSamplerFields {
     pub(crate) dry_allowed_length: Option<i32>,
     pub(crate) dry_penalty_last_n: Option<i32>,
     pub(crate) dry_sequence_breakers: Option<Vec<String>>,
+    pub(crate) dynatemp_range: Option<f32>,
+    pub(crate) dynatemp_exponent: Option<f32>,
 }
 
 impl ExtraSamplerFields {
@@ -134,6 +142,8 @@ impl ExtraSamplerFields {
             dry_allowed_length,
             dry_penalty_last_n,
             dry_sequence_breakers,
+            dynatemp_range,
+            dynatemp_exponent,
         } = self;
         knobs.typical_p = *typical_p;
         knobs.top_n_sigma = *top_n_sigma;
@@ -144,6 +154,8 @@ impl ExtraSamplerFields {
         knobs.dry_allowed_length = *dry_allowed_length;
         knobs.dry_penalty_last_n = *dry_penalty_last_n;
         knobs.dry_sequence_breakers = dry_sequence_breakers.clone();
+        knobs.dynatemp_range = *dynatemp_range;
+        knobs.dynatemp_exponent = *dynatemp_exponent;
     }
 }
 
@@ -166,6 +178,69 @@ pub(crate) struct SamplerModel<'a> {
     /// clamp degenerates to, and is derived rather than a chosen
     /// constant that would silently truncate someone's window.
     pub(crate) context_size: usize,
+    /// The server-wide defaults llama-server's sampling flags set
+    /// (`crate::sampling_defaults`): what a knob the request left out
+    /// resolves to before this server's own baseline does.
+    pub(crate) defaults: &'a SamplingKnobs,
+}
+
+/// No server-wide defaults: every gap resolves to the baseline.
+pub(crate) static NO_DEFAULTS: SamplingKnobs = SamplingKnobs {
+    temperature: None,
+    top_p: None,
+    min_p: None,
+    top_k: None,
+    typical_p: None,
+    top_n_sigma: None,
+    xtc_probability: None,
+    xtc_threshold: None,
+    dry_multiplier: None,
+    dry_base: None,
+    dry_allowed_length: None,
+    dry_penalty_last_n: None,
+    dry_sequence_breakers: None,
+    repetition_penalty: None,
+    presence_penalty: None,
+    frequency_penalty: None,
+    penalty_last_n: None,
+    sampler_order: None,
+    dynatemp_range: None,
+    dynatemp_exponent: None,
+};
+
+/// Why a request's knobs cannot be resolved into a sampler this server
+/// runs as llama.cpp would.
+#[derive(Debug)]
+pub(crate) enum KnobsRefused {
+    /// DRY asked for against a checkpoint with no vocabulary.
+    Dry(DryVocabMissing),
+    /// Dynamic temperature over a temperature of zero or below.
+    /// llama.cpp samples there (its chain ends in `dist`, not
+    /// `greedy`, whenever `dynatemp_range` is non-zero, and
+    /// `temp_ext` picks a temperature up to `range` per token); frink
+    /// decodes greedily before the chain runs whenever the temperature
+    /// is zero or below.
+    GreedyDynatemp { temperature: f32, range: f32 },
+}
+
+impl KnobsRefused {
+    /// The 501 a route answers with, naming the field.
+    pub(crate) fn refusal(&self, route: &str) -> crate::ApiError {
+        match self {
+            KnobsRefused::Dry(e) => {
+                crate::unsupported_feature(&format!("`dry_multiplier` on {route}: {e}"))
+            }
+            KnobsRefused::GreedyDynatemp { temperature, range } => {
+                crate::unsupported_feature(&format!(
+                    "`dynatemp_range` {range} with `temperature` {temperature} on {route}: \
+                     llama.cpp samples here, picking a temperature up to {} per token, and \
+                     frink decodes greedily whenever the temperature is zero or below. Send a \
+                     positive `temperature`",
+                    temperature + range
+                ))
+            }
+        }
+    }
 }
 
 impl SamplerModel<'_> {
@@ -180,23 +255,20 @@ impl SamplerModel<'_> {
         SamplerModel {
             vocab: None,
             context_size: usize::MAX,
+            defaults: &NO_DEFAULTS,
         }
     }
 }
 
 impl SamplingKnobs {
-    /// Fill every gap the request left with this server's default.
+    /// This request's knobs, each gap filled from `defaults`: what
+    /// llama.cpp's server does when it starts a request's params from
+    /// `params_base.sampling` (`eval_llama_cmpl_schema`) and lets each
+    /// field the body carries overwrite one.
     ///
-    /// **The destructure is exhaustive ON PURPOSE, with no `..`.** A
-    /// knob added to this struct and not read here is an `unused
-    /// variable` warning, and `cargo clippy -- -D warnings` is a gate in
-    /// this repo, so it does not compile. That is the whole defence
-    /// against the defect this module's header describes: a field the
-    /// wire accepts, serde deserializes, and the sampler never sees.
-    pub(crate) fn resolve(
-        &self,
-        model: SamplerModel<'_>,
-    ) -> Result<SamplingParams, DryVocabMissing> {
+    /// Exhaustive, with no `..`, for the reason [`Self::resolve`]
+    /// gives.
+    pub(crate) fn over(&self, defaults: &SamplingKnobs) -> SamplingKnobs {
         let SamplingKnobs {
             temperature,
             top_p,
@@ -216,7 +288,66 @@ impl SamplingKnobs {
             frequency_penalty,
             penalty_last_n,
             sampler_order,
+            dynatemp_range,
+            dynatemp_exponent,
         } = self;
+        SamplingKnobs {
+            temperature: temperature.or(defaults.temperature),
+            top_p: top_p.or(defaults.top_p),
+            min_p: min_p.or(defaults.min_p),
+            top_k: top_k.or(defaults.top_k),
+            typical_p: typical_p.or(defaults.typical_p),
+            top_n_sigma: top_n_sigma.or(defaults.top_n_sigma),
+            xtc_probability: xtc_probability.or(defaults.xtc_probability),
+            xtc_threshold: xtc_threshold.or(defaults.xtc_threshold),
+            dry_multiplier: dry_multiplier.or(defaults.dry_multiplier),
+            dry_base: dry_base.or(defaults.dry_base),
+            dry_allowed_length: dry_allowed_length.or(defaults.dry_allowed_length),
+            dry_penalty_last_n: dry_penalty_last_n.or(defaults.dry_penalty_last_n),
+            dry_sequence_breakers: dry_sequence_breakers
+                .clone()
+                .or_else(|| defaults.dry_sequence_breakers.clone()),
+            repetition_penalty: repetition_penalty.or(defaults.repetition_penalty),
+            presence_penalty: presence_penalty.or(defaults.presence_penalty),
+            frequency_penalty: frequency_penalty.or(defaults.frequency_penalty),
+            penalty_last_n: penalty_last_n.or(defaults.penalty_last_n),
+            sampler_order: sampler_order.or(defaults.sampler_order),
+            dynatemp_range: dynatemp_range.or(defaults.dynatemp_range),
+            dynatemp_exponent: dynatemp_exponent.or(defaults.dynatemp_exponent),
+        }
+    }
+
+    /// Fill every gap the request left with this server's default.
+    ///
+    /// **The destructure is exhaustive ON PURPOSE, with no `..`.** A
+    /// knob added to this struct and not read here is an `unused
+    /// variable` warning, and `cargo clippy -- -D warnings` is a gate in
+    /// this repo, so it does not compile. That is the whole defence
+    /// against the defect this module's header describes: a field the
+    /// wire accepts, serde deserializes, and the sampler never sees.
+    pub(crate) fn resolve(&self, model: SamplerModel<'_>) -> Result<SamplingParams, KnobsRefused> {
+        let SamplingKnobs {
+            temperature,
+            top_p,
+            min_p,
+            top_k,
+            typical_p,
+            top_n_sigma,
+            xtc_probability,
+            xtc_threshold,
+            dry_multiplier,
+            dry_base,
+            dry_allowed_length,
+            dry_penalty_last_n,
+            dry_sequence_breakers,
+            repetition_penalty,
+            presence_penalty,
+            frequency_penalty,
+            penalty_last_n,
+            sampler_order,
+            dynatemp_range,
+            dynatemp_exponent,
+        } = &self.over(model.defaults);
         let defaults = DryRequest::default();
         let dry = DryRequest {
             multiplier: dry_multiplier.unwrap_or(defaults.multiplier),
@@ -227,13 +358,18 @@ impl SamplingKnobs {
                 .clone()
                 .unwrap_or(defaults.sequence_breakers),
         };
+        let temperature = temperature.unwrap_or(0.0);
+        let dynatemp_range = dynatemp_range.unwrap_or(0.0);
+        if dynatemp_range > 0.0 && temperature <= 0.0 {
+            return Err(KnobsRefused::GreedyDynatemp {
+                temperature,
+                range: dynatemp_range,
+            });
+        }
         Ok(SamplingParams {
-            temperature: temperature.unwrap_or(0.0),
-            // The wire refuses a non-zero `dynatemp_range`
-            // (`crate::completion`'s `off_at` table), so the server
-            // never turns it on.
-            dynatemp_range: 0.0,
-            dynatemp_exponent: 1.0,
+            temperature,
+            dynatemp_range,
+            dynatemp_exponent: dynatemp_exponent.unwrap_or(1.0),
             top_p: top_p.unwrap_or(1.0),
             min_p: min_p.unwrap_or(0.0),
             top_k: top_k.unwrap_or(0),
@@ -241,7 +377,9 @@ impl SamplingKnobs {
             top_n_sigma: top_n_sigma.unwrap_or(-1.0),
             xtc_probability: xtc_probability.unwrap_or(0.0),
             xtc_threshold: xtc_threshold.unwrap_or(0.1),
-            dry: dry.resolve(model.vocab, model.context_size)?,
+            dry: dry
+                .resolve(model.vocab, model.context_size)
+                .map_err(KnobsRefused::Dry)?,
             repetition_penalty: repetition_penalty.unwrap_or(1.0),
             penalty_last_n: penalty_last_n.unwrap_or(DEFAULT_PENALTY_LAST_N),
             presence_penalty: presence_penalty.unwrap_or(0.0),
@@ -393,6 +531,7 @@ mod tests {
         SamplerModel {
             vocab: Some(&TinyVocab),
             context_size: 4096,
+            defaults: &NO_DEFAULTS,
         }
     }
 
@@ -409,6 +548,8 @@ mod tests {
             dry_allowed_length: Some(3),
             dry_penalty_last_n: Some(128),
             dry_sequence_breakers: Some(vec!["\n".to_string()]),
+            dynatemp_range: Some(0.3),
+            dynatemp_exponent: Some(1.5),
         }
     }
 
@@ -432,7 +573,11 @@ mod tests {
     fn every_extra_wire_sampler_field_changes_the_resolved_sampler() {
         let live = live_fields();
         let key_of = |fields: &ExtraSamplerFields| {
-            let mut knobs = SamplingKnobs::default();
+            // A positive temperature, which dynamic temperature needs.
+            let mut knobs = SamplingKnobs {
+                temperature: Some(0.8),
+                ..SamplingKnobs::default()
+            };
             fields.apply(&mut knobs);
             crate::response_cache::sampling_key(
                 &knobs
@@ -506,6 +651,20 @@ mod tests {
                     ..live.clone()
                 },
             ),
+            (
+                "dynatemp_range",
+                ExtraSamplerFields {
+                    dynatemp_range: Some(0.6),
+                    ..live.clone()
+                },
+            ),
+            (
+                "dynatemp_exponent",
+                ExtraSamplerFields {
+                    dynatemp_exponent: Some(2.0),
+                    ..live.clone()
+                },
+            ),
         ];
 
         let probed: std::collections::BTreeSet<String> =
@@ -552,6 +711,9 @@ mod tests {
             "dry_allowed_length": 3,
             "dry_penalty_last_n": 128,
             "dry_sequence_breakers": ["\n"],
+            "dynatemp_range": 0.3,
+            "dynatemp_exponent": 1.5,
+            "temperature": 0.8,
         });
         let with = |mut body: serde_json::Value| {
             for (k, v) in extras.as_object().expect("an object") {
@@ -597,6 +759,41 @@ mod tests {
         assert_eq!(resolved.dry.allowed_length(), 3);
         assert_eq!(resolved.dry.penalty_last_n(), 128);
         assert_eq!(resolved.dry.breakers().raw(), ["\n".to_string()]);
+        assert_eq!(resolved.dynatemp_range, 0.3);
+        assert_eq!(resolved.dynatemp_exponent, 1.5);
+    }
+
+    /// **Dynamic temperature over a greedy temperature is refused by
+    /// name**, on every route: llama.cpp samples there (its chain ends
+    /// in `dist` whenever `dynatemp_range` is non-zero) and frink
+    /// decodes greedily before the chain. An absent temperature is this
+    /// server's 0, so it is refused too.
+    #[test]
+    fn dynamic_temperature_over_a_greedy_temperature_is_refused() {
+        for temperature in [None, Some(0.0), Some(-1.0)] {
+            let knobs = SamplingKnobs {
+                temperature,
+                dynatemp_range: Some(0.5),
+                ..SamplingKnobs::default()
+            };
+            let err = knobs
+                .resolve(SamplerModel::absent())
+                .expect_err("greedy with a range");
+            let (status, body) = err.refusal("/r");
+            assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED);
+            let message = body.0["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("dynatemp_range"), "{message}");
+        }
+        // A range of zero or below is off, so greedy is served, as
+        // upstream's `delta > 0` test reads it.
+        for range in [0.0, -0.5] {
+            SamplingKnobs {
+                dynatemp_range: Some(range),
+                ..SamplingKnobs::default()
+            }
+            .resolve(SamplerModel::absent())
+            .expect("off");
+        }
     }
 
     /// A request that says nothing about the new samplers resolves to
@@ -650,5 +847,58 @@ mod tests {
             .expect("no breakers needs no vocabulary");
         assert!(resolved.dry.is_enabled());
         assert!(resolved.dry.breakers().is_empty());
+    }
+}
+
+/// `dynatemp_range` and `dynatemp_exponent` through the real routes.
+#[cfg(test)]
+mod wire_tests {
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    use crate::tests::{post_json_uri, streaming_test_app};
+
+    /// Served, and echoed in `generation_settings` as resolved: the
+    /// field used to be a 501.
+    ///
+    /// Sabotage: drop the two `knobs.dynatemp_*` lines in
+    /// `ExtraSamplerFields::apply`; the echo reads 0 and 1 and this goes
+    /// red.
+    #[tokio::test]
+    async fn dynamic_temperature_is_served_on_completion() {
+        let (status, body) = post_json_uri(
+            &streaming_test_app(),
+            frink_api::routes::COMPLETION,
+            json!({
+                "prompt": "hi",
+                "n_predict": 4,
+                "temperature": 0.8,
+                "dynatemp_range": 0.5,
+                "dynatemp_exponent": 2.0,
+                "seed": 7
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let settings = &body["generation_settings"];
+        assert_eq!(settings["dynatemp_range"], json!(0.5), "{settings}");
+        assert_eq!(settings["dynatemp_exponent"], json!(2.0), "{settings}");
+    }
+
+    /// Without a positive temperature the request is refused naming the
+    /// field, on both wires.
+    #[tokio::test]
+    async fn dynamic_temperature_without_a_temperature_is_refused_by_name() {
+        for (route, budget) in [
+            (frink_api::routes::COMPLETION, "n_predict"),
+            (frink_api::routes::V1_COMPLETIONS, "max_tokens"),
+        ] {
+            let mut body = json!({"model": "x", "prompt": "hi", "dynatemp_range": 0.5});
+            body[budget] = json!(4);
+            let (status, out) = post_json_uri(&streaming_test_app(), route, body).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{route}: {out}");
+            let message = out["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("dynatemp_range"), "{route}: {message}");
+        }
     }
 }

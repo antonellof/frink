@@ -28,11 +28,6 @@ pub(crate) fn every_tabled_name() -> Vec<&'static str> {
 pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
     names.extend(t::SIGMOID_GATING_ARCHITECTURES);
-    names.extend(t::GATING_LITERAL_ARCHITECTURES.iter().map(|(n, _)| *n));
-    names.extend(t::EXPERT_WEIGHTS_NORM_READERS);
-    names.extend(t::EXPERT_WEIGHTS_SCALE_READERS);
-    names.extend(t::NO_TOPK_RENORMALIZE_ARCHITECTURES);
-    names.extend(crate::layer_shapes::PURE_RECURRENT.iter().map(|r| r.0));
     names.extend(crate::act_layers::CLAMP_BEFORE_SILU.iter().map(|r| r.0));
     names.extend(
         crate::layer_shapes::PER_LAYER_SHAPE_ARCHS
@@ -50,42 +45,11 @@ pub(crate) fn behaviour_table_names() -> Vec<&'static str> {
             .map(|r| r.0),
     );
     names.extend(
-        crate::unread_tensors::UNREAD_LAYER_TENSORS
-            .iter()
-            .map(|r| r.0),
-    );
-    names.extend(
-        crate::shortconv::SHORTCONV_ARCHITECTURES
-            .iter()
-            .map(|r| r.0),
-    );
-    names.extend(
         crate::qk_layer_norm::PER_HEAD_LAYER_NORM_QK
             .iter()
             .map(|r| r.0),
     );
-    names.extend(crate::capability::PER_HEAD_DISTINCT_QK_NORM);
-    names.extend(
-        crate::attn_gate::Q_INTERLEAVED_GATE_ARCHS
-            .iter()
-            .map(|r| r.0),
-    );
-    {
-        use crate::norm_sites as ns;
-        for table in [
-            ns::PRE_FFN_NORM_IS_POST_ATTENTION_NORM,
-            ns::OUTPUT_NORM_UNDER_EMBEDDING_NAME,
-            ns::ONE_NORM_PER_LAYER,
-        ] {
-            names.extend(table);
-        }
-    }
-    names.extend(crate::rope_finetuned::ROPE_GATED_ON_FINETUNED);
     names.extend(crate::mtp_blocks::NEXTN_READERS.iter().map(|r| r.0));
-    names.extend(crate::proj_bias::ATTN_OUT_BIAS_CREATORS.iter().map(|r| r.0));
-    names.extend(crate::proj_bias::FFN_BIAS_CREATORS.iter().map(|r| r.0));
-    names.extend(crate::proj_bias::OUTPUT_BIAS_CREATORS.iter().map(|r| r.0));
-    names.extend(crate::qkv_fused::QKV_TENSOR_CREATORS.iter().map(|r| r.0));
     names.extend(crate::rope_factors::ROPE_FACTOR_GRAPHS.iter().map(|r| r.0));
     names.extend(crate::required_tensors::OUTPUT_HEADS.iter().map(|r| r.0));
     names.sort_unstable();
@@ -216,34 +180,21 @@ fn the_facts_agree_with_every_public_lookup() {
                     .map_or(t::SIGMOID_GATING_ARCHITECTURES.contains(&name), |f| {
                         f.moe.sigmoid_by_default
                     }),
-                gating_literal: def.map_or(
-                    t::GATING_LITERAL_ARCHITECTURES
-                        .iter()
-                        .find(|(n, _)| *n == name)
-                        .map(|(_, g)| *g),
-                    |f| f.moe.gating_literal,
-                ),
+                // No legacy table: only a definition states it.
+                gating_literal: def.and_then(|f| f.moe.gating_literal),
                 // No legacy table: only a definition states it.
                 interleave_step_honoured: def.and_then(|f| f.moe.interleave_step_honoured),
                 interleave_step_required: crate::moe_interleave::interleave_step_refusal(
                     name, None,
                 )
                 .is_some(),
-                reads_expert_weights_norm: def
-                    .map_or(t::EXPERT_WEIGHTS_NORM_READERS.contains(&name), |f| {
-                        f.moe.reads_expert_weights_norm
-                    }),
-                reads_expert_weights_scale: def
-                    .map_or(t::EXPERT_WEIGHTS_SCALE_READERS.contains(&name), |f| {
-                        f.moe.reads_expert_weights_scale
-                    }),
-                // A table with no public lookup: the definition's
-                // statement, else the table (`no_registry_name_remains_in_a_legacy_table`
-                // holds the table empty for registry names).
-                no_topk_renormalize: def
-                    .map_or(t::NO_TOPK_RENORMALIZE_ARCHITECTURES.contains(&name), |f| {
-                        f.moe.no_topk_renormalize
-                    }),
+                // No legacy table: only a definition states it.
+                latent: def.and_then(|f| f.moe.latent),
+                // No legacy table: only a definition states it.
+                reads_expert_weights_norm: def.is_some_and(|f| f.moe.reads_expert_weights_norm),
+                reads_expert_weights_scale: def.is_some_and(|f| f.moe.reads_expert_weights_scale),
+                // No legacy table: only a definition states it.
+                no_topk_renormalize: def.is_some_and(|f| f.moe.no_topk_renormalize),
                 // No legacy table: only a definition states it.
                 leading_dense_key_is_inert: def.is_some_and(|f| f.moe.leading_dense_key_is_inert),
                 routed_weight_before_ffn: crate::routed_weight_site::weight_before_ffn(name),
@@ -314,6 +265,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 .then(|| crate::clamp_kqv::resolve_clamp(name, None).is_err()),
                 // No legacy table: only a definition states it.
                 attn_temperature_literal: def.and_then(|f| f.scaling.attn_temperature_literal),
+                // No legacy table: only a definition states it.
+                attn_temperature_keyed: def.and_then(|f| f.scaling.attn_temperature_keyed),
                 reads_attn_value_scale: crate::attn_value_scale::resolve_attn_value_scale(
                     name,
                     Some(0.5),
@@ -351,6 +304,10 @@ fn the_facts_agree_with_every_public_lookup() {
                 reads_nextn: crate::mtp_blocks::reads_nextn(name),
                 split_kv_head_dims: crate::kv_head_dims::admits_split_kv_head_dims(name),
                 shortconv: crate::shortconv::is_shortconv_architecture(name),
+                // No legacy table: only a definition states it.
+                residual_form: def.map_or(crate::residual_form::ResidualForm::Sum, |f| {
+                    f.topology.residual_form
+                }),
             },
             tensors: TensorFacts {
                 gpt_oss_layers: name == "gpt-oss",

@@ -202,7 +202,7 @@ impl ModelConfig {
                 // there and a refusal here.
                 let h0 = heads_per_layer.first().copied().unwrap_or(0) as usize;
                 // A pure recurrent model has no heads and no head width
-                // (`layer_shapes::PURE_RECURRENT`); nothing reads one.
+                // (`layer_shapes::pure_recurrent_block`); nothing reads one.
                 match hidden_dim.checked_div(h0) {
                     _ if h0 == 0 && facts.topology.pure_recurrent_block.is_some() => 0,
                     None => {
@@ -330,6 +330,14 @@ impl ModelConfig {
             n_experts,
         )
         .map_err(|reason| LoadError::UnsupportedFeature(arch.clone(), reason))?;
+        // The latent width (`crate::moe_latent`), read where the row says
+        // the graph reads it. An absent or zero key is refused below by
+        // the row's own throws (`facts.refusal`), before this returns.
+        let moe_latent = facts
+            .moe
+            .latent
+            .and_then(|_| metadata_u64_any(file, &[key("moe_latent_size")]))
+            .map(|v| v as usize);
         let first_moe_layer = (n_dense_leading_layers..n_layers)
             .find(|&il| !moe_interleave_step.is_some_and(|step| !(il + 1).is_multiple_of(step)))
             .unwrap_or(n_layers.saturating_sub(1));
@@ -508,7 +516,7 @@ impl ModelConfig {
         // checkpoints do not carry it, which is why the fallback below
         // exists at all -- but when one does, the file's own answer wins
         // over an architecture-name guess.
-        // The key only where llama.cpp reads it (`EXPERT_WEIGHTS_NORM_READERS`);
+        // The key only where llama.cpp reads it (`MoeFacts::reads_expert_weights_norm`);
         // everywhere else the graph's literal, which the table below
         // transcribes, whatever the file says.
         let norm_key = if facts.moe.reads_expert_weights_norm {
@@ -519,12 +527,11 @@ impl ModelConfig {
         let norm_topk_prob = match norm_key {
             Some(v) => v,
             None => {
-                // See `NO_TOPK_RENORMALIZE_ARCHITECTURES`'s doc comment:
-                // an architecture-name lookup, the same convention
-                // `gating`'s fallback above uses.
+                // The graph's literal (`MoeFacts::no_topk_renormalize`'s
+                // doc), the same convention `gating`'s fallback above uses.
                 if is_moe && matches!(gating, GatingFunction::Softmax) {
                     best_effort_fields.push(
-                        "moe.norm_topk_prob (no expert_weights_norm key; defaulted by architecture-name lookup against NO_TOPK_RENORMALIZE_ARCHITECTURES)",
+                        "moe.norm_topk_prob (no expert_weights_norm key; defaulted from the graph's norm_w literal, MoeFacts::no_topk_renormalize)",
                     );
                 }
                 !facts.moe.no_topk_renormalize
@@ -534,7 +541,7 @@ impl ModelConfig {
         // `{arch}.expert_weights_scale` (`LLM_KV_EXPERT_WEIGHTS_SCALE`).
         // llama.cpp's `build_moe_ffn` skips the multiply for both 0.0 and
         // 1.0, so both mean "no scaling" and both land on 1.0 here.
-        // And only where llama.cpp reads it (`EXPERT_WEIGHTS_SCALE_READERS`).
+        // And only where llama.cpp reads it (`MoeFacts::reads_expert_weights_scale`).
         let expert_weights_scale = if facts.moe.reads_expert_weights_scale {
             metadata_f32_any(file, &[key("expert_weights_scale")])
                 .filter(|s| *s != 0.0)
@@ -934,6 +941,7 @@ impl ModelConfig {
         let attn_temperature = crate::attn_temperature::resolve_attn_temperature_for(
             &arch,
             facts.scaling.attn_temperature_literal,
+            facts.scaling.attn_temperature_keyed,
             crate::attn_temperature::DeclaredTemperature {
                 scale: metadata_f32_any(file, &[key("attention.temperature_scale")]),
                 length: metadata_u64_any(file, &[key("attention.temperature_length")]),
@@ -1326,7 +1334,7 @@ impl ModelConfig {
         }
 
         Ok(ModelConfig {
-            kv_dtype: frink_core::kv_store::KvDtype::F32,
+            kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             name,
             n_layers,
             n_mtp_blocks: trunk.n_mtp_blocks,
@@ -1409,6 +1417,7 @@ impl ModelConfig {
             },
             n_dense_leading_layers,
             moe_interleave_step,
+            moe_latent,
             norm_function,
             rope_freqs,
             rope_layout,
@@ -1418,6 +1427,7 @@ impl ModelConfig {
             embedding_scale,
             residual_scale: multipliers.residual_scale,
             normed_residual_scale: multipliers.normed_residual_scale,
+            residual_form: facts.topology.residual_form,
             clamp_kqv,
             attn_temperature,
             logit_multiplier: multipliers.logit_multiplier,

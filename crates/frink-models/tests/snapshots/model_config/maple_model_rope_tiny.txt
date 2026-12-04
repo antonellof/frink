@@ -1,7 +1,10 @@
 fixture: crates/frink-models/tests/fixtures/maple_model_rope_tiny.gguf
 config: ModelConfig {
     name: "frink-maple-fixture",
-    kv_dtype: F32,
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
     n_layers: 4,
     n_mtp_blocks: 0,
     hidden_dim: 32,
@@ -34,6 +37,7 @@ config: ModelConfig {
     ),
     n_dense_leading_layers: 0,
     moe_interleave_step: None,
+    moe_latent: None,
     rope_freqs: Some(
         RopeFreqs {
             full: [
@@ -70,6 +74,7 @@ config: ModelConfig {
     embedding_scale: None,
     residual_scale: None,
     normed_residual_scale: None,
+    residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
     clamp_kqv: None,
@@ -107,7 +112,7 @@ config: ModelConfig {
     ),
     best_effort_fields: [
         "moe.gating (no expert_gating_func key and architecture not in the known-sigmoid list; defaulted to softmax)",
-        "moe.norm_topk_prob (no expert_weights_norm key; defaulted by architecture-name lookup against NO_TOPK_RENORMALIZE_ARCHITECTURES)",
+        "moe.norm_topk_prob (no expert_weights_norm key; defaulted from the graph's norm_w literal, MoeFacts::no_topk_renormalize)",
     ],
 }
 cfg.layer[0].sliding_window: Some(3)
@@ -117,7 +122,7 @@ cfg.layer[0].rope_theta: Some(40000.0)
 cfg.layer[0].attention_kind: Gqa
 cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[0].ffn_acts: LayerFfnActs { routed: SwigluClamped { limit: 2.0, form: BeforeSilu }, dense: Swiglu }
-cfg.layer[0].kv_dtype: F32
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[0].cache_geometry: (2, 8, 8)
 cfg.layer[1].sliding_window: Some(3)
 cfg.layer[1].rope: Some(theta=40000.0 rot_dim=None freq_factors=len=4 sum=8.0 fnv=d599f186a8b13c65)
@@ -126,12 +131,12 @@ cfg.layer[1].rope_theta: Some(40000.0)
 cfg.layer[1].attention_kind: Gqa
 cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[1].kv_dtype: F32
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 8, 8)
 cfg.layer[2].attention_kind: Gqa
 cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[2].ffn_acts: LayerFfnActs { routed: SwigluClamped { limit: 1.5, form: BeforeSilu }, dense: Swiglu }
-cfg.layer[2].kv_dtype: F32
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[2].cache_geometry: (2, 8, 8)
 cfg.layer[3].sliding_window: Some(3)
 cfg.layer[3].rope: Some(theta=40000.0 rot_dim=None freq_factors=len=4 sum=8.0 fnv=d599f186a8b13c65)
@@ -140,7 +145,7 @@ cfg.layer[3].rope_theta: Some(40000.0)
 cfg.layer[3].attention_kind: Gqa
 cfg.layer[3].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[3].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[3].kv_dtype: F32
+cfg.layer[3].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[3].cache_geometry: (2, 8, 8)
 decoder: LOADED
 dec.embedding: 48x32 F32 None

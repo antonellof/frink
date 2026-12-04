@@ -106,9 +106,8 @@ pub enum LoadError {
     StrictKernels(String),
 }
 
-// The norm-slot lists (`PRE_FFN_NORM_IS_POST_ATTENTION_NORM` and its
-// siblings) live in `crate::norm_sites`, beside the table that reads
-// them; the tests in `loader/tests/` still walk them.
+// Where each norm slot is stored is a `crate::models` row
+// (`TensorFacts::norm_sites`, read through `crate::norm_sites`).
 
 #[cfg(test)]
 mod tests;

@@ -11,7 +11,7 @@
 //! the ONE thing genuinely missing: the pre-FFN norm stored as
 //! `blk.N.post_attention_norm.weight` with no `blk.N.ffn_norm`
 //! (`glm4-moe.cpp:75`, applied to `ffn_inp` at `:215`, gpt-oss's slot).
-//! That is one row in `norm_sites::PRE_FFN_NORM_IS_POST_ATTENTION_NORM`,
+//! That is one row of `crate::models::glm4moe`,
 //! and with it the row matches libllama at 1e-15: everything else --
 //! Q/K/V biases, the optional per-head Q/K norm before RoPE, NEOX
 //! partial RoPE, a leading dense block, sigmoid routing with

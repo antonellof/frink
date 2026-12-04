@@ -1,7 +1,10 @@
 fixture: crates/frink-models/tests/fixtures/laguna_tiny.gguf
 config: ModelConfig {
     name: "frink-laguna-fixture",
-    kv_dtype: F32,
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
     n_layers: 3,
     n_mtp_blocks: 0,
     hidden_dim: 32,
@@ -32,6 +35,7 @@ config: ModelConfig {
     sliding_window: None,
     n_dense_leading_layers: 1,
     moe_interleave_step: None,
+    moe_latent: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,
@@ -51,6 +55,7 @@ config: ModelConfig {
     embedding_scale: None,
     residual_scale: None,
     normed_residual_scale: None,
+    residual_form: Sum,
     logit_multiplier: None,
     attention_scale: None,
     clamp_kqv: None,
@@ -79,7 +84,7 @@ cfg.layer[0].attention_kind: Gqa
 cfg.layer[0].is_dense: true
 cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[0].kv_dtype: F32
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[0].cache_geometry: (2, 8, 8)
 cfg.layer[1].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
 cfg.layer[1].rotates: true
@@ -87,7 +92,7 @@ cfg.layer[1].rope_theta: Some(10000.0)
 cfg.layer[1].attention_kind: Gqa
 cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[1].kv_dtype: F32
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 8, 8)
 cfg.layer[2].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
 cfg.layer[2].rotates: true
@@ -95,7 +100,7 @@ cfg.layer[2].rope_theta: Some(10000.0)
 cfg.layer[2].attention_kind: Gqa
 cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 16 }
 cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
-cfg.layer[2].kv_dtype: F32
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[2].cache_geometry: (2, 8, 8)
 decoder: LOADED
 dec.embedding: 48x32 F32 None
@@ -111,7 +116,7 @@ dec.layer[0].attn.o_proj: 32x32 F32 None
 dec.layer[0].attn.norm_weight: Rms(len=32 sum=31.46761256456375 fnv=69d69bc8ca52df52)
 dec.layer[0].attn.q_norm: len=8 sum=11.600323379039764 fnv=12943f3c0fcea0a3
 dec.layer[0].attn.k_norm: len=8 sum=12.4913729429245 fnv=9a5b04719b453a9a
-dec.layer[0].attn.output_gate: Some(AttnGate { proj: 32x32, act: Softplus, width: PerElement })
+dec.layer[0].attn.output_gate: Some(AttnGate { proj: 32x32, act: Softplus, width: PerElement, bias: None })
 dec.layer[0].moe.router: 1x32 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
 dec.layer[0].moe.norm_weight: Rms(len=32 sum=30.061447203159332 fnv=f4501b9ece90cd88)
@@ -123,7 +128,7 @@ dec.layer[1].attn.o_proj: 32x32 F32 None
 dec.layer[1].attn.norm_weight: Rms(len=32 sum=31.225680351257324 fnv=4b61a710028aa0fa)
 dec.layer[1].attn.q_norm: len=8 sum=11.943400621414185 fnv=a8a56cde3ef2d8fe
 dec.layer[1].attn.k_norm: len=8 sum=12.434073209762573 fnv=949884c339fe4ea7
-dec.layer[1].attn.output_gate: Some(AttnGate { proj: 32x32, act: Softplus, width: PerElement })
+dec.layer[1].attn.output_gate: Some(AttnGate { proj: 32x32, act: Softplus, width: PerElement, bias: None })
 dec.layer[1].moe.router: 6x32 F32 None
 dec.layer[1].moe.experts: Resident(n=6 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
 dec.layer[1].moe.shared_experts[0]: gate 24x32 F32 None up 24x32 F32 None down 32x24 F32 None
@@ -137,7 +142,7 @@ dec.layer[2].attn.o_proj: 32x32 F32 None
 dec.layer[2].attn.norm_weight: Rms(len=32 sum=35.274127423763275 fnv=eba32ab53f362039)
 dec.layer[2].attn.q_norm: len=8 sum=12.335327982902527 fnv=6fa15a06e5f6939a
 dec.layer[2].attn.k_norm: len=8 sum=10.552679777145386 fnv=cc3c07c2dc1ba812
-dec.layer[2].attn.output_gate: Some(AttnGate { proj: 32x32, act: Softplus, width: PerElement })
+dec.layer[2].attn.output_gate: Some(AttnGate { proj: 32x32, act: Softplus, width: PerElement, bias: None })
 dec.layer[2].moe.router: 6x32 F32 None
 dec.layer[2].moe.experts: Resident(n=6 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
 dec.layer[2].moe.shared_experts[0]: gate 24x32 F32 None up 24x32 F32 None down 32x24 F32 None

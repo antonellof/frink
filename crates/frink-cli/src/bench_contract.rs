@@ -325,12 +325,13 @@ mod tests {
         assert!(err.contains("#126"), "{err}");
     }
 
-    /// A GPU row that cannot name its card is refused too. In a build
-    /// without that backend the probe always answers `None`, which is
-    /// exactly the "cannot name it" case.
+    /// A GPU row that cannot name its card is refused too. Vulkan has
+    /// no name probe in any build, so it is the "cannot name it" case
+    /// on every host; Metal was not, since a `--features metal` build
+    /// on a Mac names the GPU and the refusal never came.
     #[test]
     fn a_gpu_receipt_without_an_accelerator_name_is_not_written() {
-        let err = receipt_common("metal", "Metal", 4, 1.0, unmeasured_host(), &[])
+        let err = receipt_common("vulkan", "Vulkan", 4, 1.0, unmeasured_host(), &[])
             .map(|_| ())
             .unwrap_err()
             .to_string();

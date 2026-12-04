@@ -14,6 +14,7 @@ use frink_core::matmul::rms_norm;
 use frink_moe::GluAct;
 use rayon::prelude::*;
 
+use crate::residual_form::Sublayer;
 use crate::scalar_multipliers::residual_add;
 
 use super::ffn_block;
@@ -444,7 +445,11 @@ impl Decoder {
                     // deci.cpp:115-118: `attn_norm` then `wo`, nothing else.
                     crate::layer_shapes::AttnShape::Linear => {
                         let projected = layer.attn.o_proj.apply_batch(&normed_batch, batch_size);
-                        residual_add(&mut hidden_batch, &projected, self.config.residual_scale);
+                        residual_add(
+                            &mut hidden_batch,
+                            &projected,
+                            self.config.residual_add(l, Sublayer::Attention),
+                        );
                         break 'attention;
                     }
                     // lfm2.cpp:197 / granite-hybrid.cpp:163: the rows are
@@ -463,7 +468,11 @@ impl Decoder {
                             batch_size,
                             KvStep::Batched(cache),
                         );
-                        residual_add(&mut hidden_batch, &out, self.config.residual_scale);
+                        residual_add(
+                            &mut hidden_batch,
+                            &out,
+                            self.config.residual_add(l, Sublayer::Attention),
+                        );
                         break 'attention;
                     }
                     crate::layer_shapes::AttnShape::Gqa { .. } => {}
@@ -624,7 +633,7 @@ impl Decoder {
                                             residual_add(
                                                 &mut hidden_batch,
                                                 &projected_batch,
-                                                self.config.residual_scale,
+                                                self.config.residual_add(l, Sublayer::Attention),
                                             );
                                             true
                                         },
@@ -756,16 +765,20 @@ impl Decoder {
                 // ggml's one-chunk flash attention, the arithmetic
                 // llama.cpp runs for this batch (#584, #535,
                 // `frink_core::attention::ggml_fa`).
-                let one_chunk = self.prefill_takes_one_chunk(
-                    batch_size,
-                    cache.k_rows().dtype(),
-                    head_dim,
-                    v_head_dim,
-                );
+                //
+                // A pair whose halves differ reads an f32 half as f16, as
+                // llama.cpp's cast before flash attention does
+                // (`KvTypes::attention`, #788).
+                let attend = cache.types().attention();
+                let one_chunk =
+                    self.prefill_takes_one_chunk(batch_size, attend, head_dim, v_head_dim);
                 let (cache_k_wide, cache_v_wide) = if one_chunk {
                     (Default::default(), Default::default())
                 } else {
-                    (cache.k_rows().to_f32_cow(), cache.v_rows().to_f32_cow())
+                    (
+                        cache.k_rows().to_f32_cow_read_as(attend.k),
+                        cache.v_rows().to_f32_cow_read_as(attend.v),
+                    )
                 };
                 let (cache_k, cache_v) = (&*cache_k_wide, &*cache_v_wide);
                 let (rows_k, rows_v): (KvRows<'_>, KvRows<'_>) = if one_chunk {
@@ -810,7 +823,7 @@ impl Decoder {
                         base_seq_len,
                         softcap,
                         window,
-                        cache.k_rows().dtype(),
+                        attend,
                     ),
                     None => {
                         let mut out = vec![0f32; batch_size * out_width];
@@ -894,7 +907,7 @@ impl Decoder {
                 residual_add(
                     &mut hidden_batch,
                     &projected_batch,
-                    self.config.residual_scale,
+                    self.config.residual_add(l, Sublayer::Attention),
                 );
             } // 'attention
             if let Some(d) = dump {

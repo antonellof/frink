@@ -44,7 +44,7 @@
 //!    (`granite.cpp:206`) and `granite.cpp:33-35` lets a file switch it
 //!    off. `minicpm.cpp:17` pins it `true` with no key read at all, so
 //!    that switch is unreachable here and `minicpm` is deliberately
-//!    absent from `rope_finetuned::ROPE_GATED_ON_FINETUNED`.
+//!    absent from `TopologyFacts::rope_gated_on_finetuned`.
 //!
 //! **Why two goldens.** The defaults have to be applied BEFORE the file
 //! and not after. A hook that ran the other way round would agree with

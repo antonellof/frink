@@ -125,6 +125,47 @@ pub const NANBEIGE_SHAPES: &str =
          `LayerShapes::replicated` does the same and `crate::layer_loops` is the seam the row \
          closed on";
 
+/// `lfm2`'s reach note, stated by `crate::models::lfm2` (#403 step 9j).
+pub const LFM2_SHAPES: &str =
+    "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2.cpp:10,72,130-132)";
+
+/// `lfm2moe`'s reach note, stated by `crate::models::lfm2moe` (#403 step 9j).
+pub const LFM2MOE_SHAPES: &str =
+    "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2moe.cpp:13,63)";
+
+/// `nemotron_h`'s reach note, stated by `crate::models::nemotron_h` (#403
+/// step 9j).
+pub const NEMOTRON_H_SHAPES: &str =
+    "generic. nemotron-h.cpp:9-11 (hparams), :53-98 (loader) and :146-153 (graph): \
+         n_head_kv(i) == 0 && n_ff(i) == 0 marks a Mamba-2 layer, n_ff(i) == 0 alone an \
+         attention layer, the rest an FFN-only layer; one block per layer \
+         (`BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT`), served since 2026-09-14";
+
+/// `nemotron_h_moe`'s reach note, stated by `crate::models::nemotron_h_moe`
+/// (#403 step 9j).
+pub const NEMOTRON_H_MOE_SHAPES: &str =
+    "nemotron-h.cpp:9-11, the same rule; its latent ungated ReLU-squared MoE (:79-90) is \
+         not served yet";
+
+/// `plamo2`'s reach note, stated by `crate::models::plamo2` (#403 step 9j).
+pub const PLAMO2_SHAPES: &str =
+    "hybrid: n_head_kv(i) == 0 marks a recurrent layer (plamo2.cpp:19,82-84,218-219)";
+
+/// `jamba`'s reach note, stated by `crate::models::jamba` (#403 step 9i).
+pub const JAMBA_SHAPES: &str =
+    "generic. jamba.cpp:8-10 (hparams), :37-58 (loader) and :90-92 (graph): n_head_kv(i) \
+         == 0 marks a Mamba-1 layer (`crate::mamba1`), served since 2026-09-14";
+
+/// `granitehybrid`'s reach note, stated by `crate::models::granite_hybrid`
+/// (#403 step 9i).
+pub const GRANITEHYBRID_SHAPES: &str =
+    "generic. granite-hybrid.cpp:17-19 (hparams), :58-77 (loader) and :137-140 (graph): \
+         n_head_kv(i) == 0 marks a Mamba-2 layer (`crate::mamba2`), served since 2026-09-14";
+
+/// The `granite-hybrid` alias's reach note (`crate::models::granite_hybrid`).
+pub const GRANITE_HYBRID_ALIAS_SHAPES: &str =
+    "generic. the frink alias of `granitehybrid` (granite-hybrid.cpp:17-19), the same rule";
+
 /// Architectures whose llama.cpp tensor loader AND graph both index the
 /// per-layer arrays, with the lines. Anything else gets layer 0 from
 /// `LLAMA_LOAD_LOCALS` upstream, so a file whose layers disagree cannot
@@ -147,45 +188,14 @@ pub const PER_LAYER_SHAPE_ARCHS: &[(&str, &str)] = &[
         "gemma4-assistant",
         "dedicated engine. gemma4-assistant.cpp:53-55 (loader) and :134-138 (graph)",
     ),
-    (
-        "jamba",
-        "generic. jamba.cpp:8-10 (hparams), :37-58 (loader) and :90-92 (graph): n_head_kv(i) \
-         == 0 marks a Mamba-1 layer (`crate::mamba1`), served since 2026-09-14",
-    ),
-    (
-        "lfm2",
-        "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2.cpp:10,72,130-132)",
-    ),
-    (
-        "lfm2moe",
-        "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm2moe.cpp:13,63)",
-    ),
+    // `jamba` is in `crate::models` ([`JAMBA_SHAPES`]).
+    // `lfm2` and `lfm2moe` are in `crate::models` ([`LFM2_SHAPES`],
+    // [`LFM2MOE_SHAPES`]).
     // `lfm3` is in `crate::models` ([`LFM3_SHAPES`]).
-    (
-        "nemotron_h",
-        "generic. nemotron-h.cpp:9-11 (hparams), :53-98 (loader) and :146-153 (graph): \
-         n_head_kv(i) == 0 && n_ff(i) == 0 marks a Mamba-2 layer, n_ff(i) == 0 alone an \
-         attention layer, the rest an FFN-only layer; one block per layer \
-         (`BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT`), served since 2026-09-14",
-    ),
-    (
-        "nemotron_h_moe",
-        "nemotron-h.cpp:9-11, the same rule; its latent ungated ReLU-squared MoE (:79-90) is \
-         not served yet",
-    ),
-    (
-        "plamo2",
-        "hybrid: n_head_kv(i) == 0 marks a recurrent layer (plamo2.cpp:19,82-84,218-219)",
-    ),
-    (
-        "granitehybrid",
-        "generic. granite-hybrid.cpp:17-19 (hparams), :58-77 (loader) and :137-140 (graph): \
-         n_head_kv(i) == 0 marks a Mamba-2 layer (`crate::mamba2`), served since 2026-09-14",
-    ),
-    (
-        "granite-hybrid",
-        "generic. the frink alias of `granitehybrid` (granite-hybrid.cpp:17-19), the same rule",
-    ),
+    // `nemotron_h`, `nemotron_h_moe` and `plamo2` are in `crate::models`
+    // ([`NEMOTRON_H_SHAPES`], [`NEMOTRON_H_MOE_SHAPES`], [`PLAMO2_SHAPES`]).
+    // `granitehybrid` and `granite-hybrid` are in `crate::models`
+    // ([`GRANITEHYBRID_SHAPES`], [`GRANITE_HYBRID_ALIAS_SHAPES`]).
     (
         "kimi-linear",
         "hybrid: n_head_kv(i) == 0 marks a KDA layer (kimi-linear.cpp:18)",
@@ -284,23 +294,18 @@ pub enum AttnShape {
 pub const BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT: &[&str] =
     &["nemotron_h", "nemotron_h_moe", "mamba", "mamba2"];
 
-/// Architectures with NO attention anywhere: every layer is the named
-/// block and nothing else (`mamba.cpp:73-88`, `mamba2.cpp`; the
-/// converter writes `head_count 0` and `feed_forward_length 0`,
-/// `conversion/mamba.py:155-156`). `LayerShapes::resolve` builds every
-/// layer from this table, because the counts alone -- `(0, 0)` -- are
-/// deci's attention-free layer on every other architecture.
-pub const PURE_RECURRENT: &[(&str, ZeroKvLayer)] = &[
-    ("mamba", ZeroKvLayer::Mamba1),
-    ("mamba2", ZeroKvLayer::Mamba2),
-];
-
-/// The block every layer of a pure recurrent model is, or `None`.
+/// The block every layer of `arch` is, for an architecture with NO
+/// attention anywhere: every layer is the named block and nothing else
+/// (`mamba.cpp:98-117`, `mamba2.cpp`; the converter writes `head_count 0`
+/// and `feed_forward_length 0`, `conversion/mamba.py:155-156`).
+/// `LayerShapes::resolve` builds every layer from this answer, because
+/// the counts alone -- `(0, 0)` -- are deci's attention-free layer on
+/// every other architecture. `mamba` and `mamba2` state theirs in
+/// `crate::models` (`TopologyFacts::pure_recurrent_block`, #403 step 9i).
 pub fn pure_recurrent_block(arch: &str) -> Option<ZeroKvLayer> {
-    PURE_RECURRENT
-        .iter()
-        .find(|(a, _)| *a == arch)
-        .map(|(_, k)| *k)
+    crate::models::ArchFacts::of(arch)
+        .topology
+        .pure_recurrent_block
 }
 
 /// What `head_count_kv == 0` with `head_count > 0` MEANS for an
@@ -346,7 +351,7 @@ impl ZeroKvLayer {
             "jamba" => ZeroKvLayer::Mamba1,
             // `falcon-h1.cpp:161` runs the Mamba-2 block IN PARALLEL with
             // attention on every layer (`crate::mamba2::
-            // PARALLEL_WITH_ATTENTION`), so its KV count is never zero;
+            // parallel_with_attention`), so its KV count is never zero;
             // a zero here is not that graph.
             "falcon-h1" => ZeroKvLayer::Unserved(
                 "no falcon-h1 layer has a zero KV count: falcon-h1.cpp:137-161 runs attention \
@@ -585,7 +590,7 @@ impl LayerShapes {
             return Ok(LayerShapes::PerLayer(shapes));
         }
         // A pure recurrent model: every layer the one block, no FFN
-        // (`PURE_RECURRENT`). Its arrays are uniform zeros, which would
+        // ([`pure_recurrent_block`]). Its arrays are uniform zeros, which would
         // otherwise read as a zero-head GQA model.
         if let Some(kind) = pure_recurrent_block(arch) {
             let shape = AttnShape::from_counts(1, 0, 0, kind)
@@ -937,7 +942,7 @@ pub(crate) fn check_gqa_projection_widths(
         unreachable!("only GQA layers have Q/K/V to check")
     };
     // `qwen35.cpp:59`: the query and its gate share one projection
-    // (`crate::attn_gate::Q_INTERLEAVED_GATE_ARCHS`).
+    // (`crate::attn_gate::q_gate_interleaved`).
     let q_rows = if attn.q_gate_interleaved { 2 } else { 1 } * n_heads * head_dim;
     let want = [
         ("attn_q", attn.q_proj.rows(), q_rows),
@@ -1004,51 +1009,50 @@ impl ModelConfig {
         }
     }
 
-    /// What layer `il`'s cache stores its rows as: [`Self::kv_dtype`],
-    /// except a short convolution's history, which is that layer's STATE
-    /// and stays f32 as llama.cpp's `r` cache does (`type_r` is
-    /// `GGML_TYPE_F32` whatever `-ctk` says). Every cache constructor
-    /// below asks this, and nothing else decides it.
-    pub fn layer_kv_dtype(&self, il: usize) -> frink_core::kv_store::KvDtype {
+    /// What layer `il`'s cache stores its K and V rows as:
+    /// [`Self::kv_types`], except a short convolution's history, which is
+    /// that layer's STATE and stays f32 as llama.cpp's `r` cache does
+    /// (`type_r` is `GGML_TYPE_F32` whatever `-ctk` and `-ctv` say).
+    /// Every cache constructor below asks this, and nothing else decides
+    /// it.
+    pub fn layer_kv_types(&self, il: usize) -> frink_core::kv_store::KvTypes {
         match self.layer_shape(il).attention {
-            AttnShape::ShortConv => frink_core::kv_store::KvDtype::F32,
-            _ => self.kv_dtype,
+            AttnShape::ShortConv => {
+                frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32)
+            }
+            _ => self.kv_types,
         }
     }
 
-    /// Why this config's caches cannot be built at [`Self::kv_dtype`],
+    /// Why this config's caches cannot be built at [`Self::kv_types`],
     /// or `None` when they can.
     ///
-    /// A q8_0 store holds whole 32-element blocks, so every cached K and
-    /// V head must be a multiple of 32 wide. llama.cpp refuses the
-    /// context otherwise (`llama_init_from_model`: "K cache type q8_0
-    /// with block size 32 does not divide n_embd_head_k"), and so does
-    /// this, in its words, before a weight is loaded.
+    /// A q8_0 half holds whole 32-element blocks, so a q8_0 K needs every
+    /// cached K head a multiple of 32 wide, and a q8_0 V every V head.
+    /// llama.cpp checks each half on its own and refuses the context
+    /// otherwise (`llama_init_from_model`: "K cache type q8_0 with block
+    /// size 32 does not divide n_embd_head_k", and the same for V), and
+    /// so does this, in its words, before a weight is loaded.
     pub fn kv_dtype_refusal(&self) -> Option<String> {
+        use frink_core::kv_store::KvDtype;
         let block = frink_quant::Q8_0_BLOCK_ELEMS;
-        (0..self.n_layers)
-            .filter(|&il| self.layer_kv_dtype(il) == frink_core::kv_store::KvDtype::Q8_0)
-            .find_map(|il| {
-                let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
-                let (half, width) = if n_kv_heads == 0 {
-                    return None;
-                } else if !head_dim.is_multiple_of(block) {
-                    ("K", head_dim)
-                } else if !v_head_dim.is_multiple_of(block) {
-                    ("V", v_head_dim)
-                } else {
-                    return None;
-                };
-                let key = if half == "K" {
-                    "n_embd_head_k"
-                } else {
-                    "n_embd_head_v"
-                };
-                Some(format!(
-                    "{half} cache type q8_0 with block size {block} does not divide \
-                     {key}={width} (layer {il}); run it with --ctk f16 or f32"
-                ))
-            })
+        (0..self.n_layers).find_map(|il| {
+            let types = self.layer_kv_types(il);
+            let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
+            let (half, key, width, flag) = if n_kv_heads == 0 {
+                return None;
+            } else if types.k == KvDtype::Q8_0 && !head_dim.is_multiple_of(block) {
+                ("K", "n_embd_head_k", head_dim, "-ctk")
+            } else if types.v == KvDtype::Q8_0 && !v_head_dim.is_multiple_of(block) {
+                ("V", "n_embd_head_v", v_head_dim, "-ctv")
+            } else {
+                return None;
+            };
+            Some(format!(
+                "{half} cache type q8_0 with block size {block} does not divide \
+                 {key}={width} (layer {il}); run it with {flag} f16 or f32"
+            ))
+        })
     }
 
     /// One contiguous cache per layer, each sized for that layer.
@@ -1062,7 +1066,7 @@ impl ModelConfig {
             .map(|il| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::new_split(n_kv_heads, head_dim, v_head_dim)
-                    .with_dtype(self.layer_kv_dtype(il))
+                    .with_types(self.layer_kv_types(il))
             })
             .collect()
     }
@@ -1073,7 +1077,7 @@ impl ModelConfig {
             .map(|il| {
                 let (n_kv_heads, head_dim, v_head_dim) = self.layer_cache_geometry(il);
                 KvCache::with_capacity_split(n_kv_heads, head_dim, v_head_dim, max_seq_len)
-                    .with_dtype(self.layer_kv_dtype(il))
+                    .with_types(self.layer_kv_types(il))
             })
             .collect()
     }
@@ -1095,7 +1099,7 @@ impl ModelConfig {
                     std::sync::Arc::clone(pool),
                     max_seq_len,
                 )
-                .map(|c| c.with_dtype(self.layer_kv_dtype(il)))
+                .map(|c| c.with_types(self.layer_kv_types(il)))
             })
             .collect()
     }
@@ -1113,7 +1117,7 @@ impl ModelConfig {
                         head_dim,
                         v_head_dim,
                     )
-                    .with_dtype(self.layer_kv_dtype(il))
+                    .with_types(self.layer_kv_types(il))
                 })
                 .collect(),
         )

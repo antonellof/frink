@@ -11,6 +11,7 @@
 //! | `afmoe` | `attn_norm(x)` | sigmoid | per element (`n_head * head_dim`) | required | `afmoe.cpp:73,154,183-185` |
 //! | `laguna` | `attn_norm(x)` | **softplus** | per head OR per element, by tensor shape | required | `laguna.cpp:110-124,211,246-257` |
 //! | `step35` | `attn_norm(x)` | sigmoid | per head (`n_head`) | **optional** | `step35.cpp:96,268-284` |
+//! | `beam` | `attn_norm(x)` | sigmoid | per element, plus a REQUIRED per-head bias on the logits ([`GateBias`]) | required | `beam.cpp:82-83,174-182` |
 //!
 //! What is IDENTICAL: the gate is projected from the same normed input
 //! the Q/K/V projections read (`attn_inp` at `afmoe.cpp:148`,
@@ -111,6 +112,19 @@ pub enum GatePresence {
     Optional,
 }
 
+/// A bias on the gate logits, added before the activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateBias {
+    /// No bias tensor; a file carrying `blk.N.attn_gate.bias` is refused
+    /// by `loader::assert_every_tensor_consumed`.
+    Absent,
+    /// `blk.N.attn_gate.bias`, `{n_head}`, REQUIRED, one value per head
+    /// broadcast over that head's gate logits whatever the gate's width
+    /// (`beam.cpp:83,176-177`: `ggml_reshape_3d(bias, 1, n_head, 1)`
+    /// added to the `{head_dim, n_head, n_tokens}` gate).
+    PerHeadRequired,
+}
+
 /// One architecture's gate, as its llama.cpp graph spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttnGateSpec {
@@ -120,6 +134,7 @@ pub struct AttnGateSpec {
     /// for exactly one, so any other fails their loaders' shape check.
     pub widths: &'static [GateWidth],
     pub presence: GatePresence,
+    pub bias: GateBias,
     /// The lines that decide the row.
     pub lines: &'static str,
 }
@@ -130,6 +145,7 @@ pub const SPARK2_5: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
     widths: &[GateWidth::PerHead],
     presence: GatePresence::Required,
+    bias: GateBias::Absent,
     lines: "src/models/spark2-5.cpp:41,97-105",
 };
 
@@ -138,6 +154,7 @@ pub const AFMOE: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
     widths: &[GateWidth::PerElement],
     presence: GatePresence::Required,
+    bias: GateBias::Absent,
     lines: "src/models/afmoe.cpp:73,154,183-185",
 };
 
@@ -146,6 +163,7 @@ pub const LAGUNA: AttnGateSpec = AttnGateSpec {
     act: GateAct::Softplus,
     widths: &[GateWidth::PerHead, GateWidth::PerElement],
     presence: GatePresence::Required,
+    bias: GateBias::Absent,
     lines: "src/models/laguna.cpp:110-124,211,246-257",
 };
 
@@ -154,6 +172,7 @@ pub const MUSE_GLIMMER: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
     widths: &[GateWidth::PerElement],
     presence: GatePresence::Required,
+    bias: GateBias::Absent,
     lines: "src/models/muse-glimmer.cpp:46,100-135",
 };
 
@@ -162,6 +181,7 @@ pub const STEP35: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
     widths: &[GateWidth::PerHead],
     presence: GatePresence::Optional,
+    bias: GateBias::Absent,
     lines: "src/models/step35.cpp:96,268-284",
 };
 
@@ -170,7 +190,18 @@ pub const LFM3: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
     widths: &[GateWidth::PerHead],
     presence: GatePresence::Required,
+    bias: GateBias::Absent,
     lines: "src/models/lfm3.cpp:77,132-139",
+};
+
+/// `beam`'s gate (`beam.cpp:82-83,174-182`): sigmoid, per element, with
+/// a REQUIRED per-head bias on the logits. Stated by `crate::models::beam`.
+pub const BEAM: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Sigmoid,
+    widths: &[GateWidth::PerElement],
+    presence: GatePresence::Required,
+    bias: GateBias::PerHeadRequired,
+    lines: "src/models/beam.cpp:82-83,174-182",
 };
 
 /// `hrm_text`'s gate, stated by its `crate::models` file (#403 step 9h).
@@ -184,27 +215,22 @@ pub const HRM_TEXT: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
     widths: &[GateWidth::PerElement],
     presence: GatePresence::Required,
+    bias: GateBias::Absent,
     lines: "src/models/hrm-text.cpp:77-78,113-134",
 };
 
-/// The three graphs whose FULL-attention layers gate the softmax output
-/// through a double-width `wq` (`qwen35.cpp:59,191-199,229-231`,
-/// `qwen35moe.cpp`, `qwen3next.cpp`): `attn_q` is `2 * n_head *
-/// head_dim` rows, each head's `[q, gate]` interleaved, and
-/// `sigmoid(gate) * attn` runs before `wo`. Loaded as the fused matrix
-/// (`AttnWeights::q_gate_interleaved`) and split AFTER the projection
-/// ([`split_interleaved_q_gate`]), so a quantized `wq` stays one matrix
-/// on its quantized path.
-pub const Q_INTERLEAVED_GATE_ARCHS: &[(&str, &str)] = &[
-    ("qwen35", "src/models/qwen35.cpp:59,191-199,229-231"),
-    ("qwen35moe", "src/models/qwen35moe.cpp"),
-    ("qwen3next", "src/models/qwen3next.cpp"),
-];
-
 /// True when `arch`'s full-attention layers project their gate inside
-/// `attn_q`.
+/// `attn_q` (`TensorFacts::q_gate_interleaved`): `attn_q` is `2 * n_head
+/// * head_dim` rows, each head's `[q, gate]` interleaved, and
+/// `sigmoid(gate) * attn` runs before `wo` (`qwen35.cpp:59,191-199,229-231`;
+/// `qwen35moe` and `qwen3next` the same, all three in `crate::models`).
+/// Loaded as the fused matrix (`AttnWeights::q_gate_interleaved`) and
+/// split AFTER the projection ([`split_interleaved_q_gate`]), so a
+/// quantized `wq` stays one matrix on its quantized path.
 pub fn q_gate_interleaved(arch: &str) -> bool {
-    Q_INTERLEAVED_GATE_ARCHS.iter().any(|(a, _)| *a == arch)
+    crate::models::ArchFacts::of(arch)
+        .tensors
+        .q_gate_interleaved
 }
 
 /// Splits `rows` rows of a `2 * n_heads * head_dim`-wide `wq` output
@@ -265,6 +291,8 @@ pub struct AttnGate {
     pub proj: WeightMatrix,
     pub act: GateAct,
     pub width: GateWidth,
+    /// `blk.N.attn_gate.bias`, one value per head ([`GateBias`]).
+    pub bias: Option<Vec<f32>>,
 }
 
 impl std::fmt::Debug for AttnGate {
@@ -276,6 +304,7 @@ impl std::fmt::Debug for AttnGate {
             )
             .field("act", &self.act)
             .field("width", &self.width)
+            .field("bias", &self.bias.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -348,10 +377,40 @@ impl AttnGate {
                 ),
             ));
         }
+        let bias = match spec.bias {
+            GateBias::Absent => None,
+            GateBias::PerHeadRequired => {
+                let bias_name = format!("blk.{l}.attn_gate.bias");
+                if file.find_tensor(&bias_name).is_none() {
+                    return Err(LoadError::UnsupportedFeature(
+                        arch.to_string(),
+                        format!(
+                            "{bias_name} is missing; {arch}'s graph adds it to the gate logits \
+                             ({}) and llama.cpp refuses the file without it",
+                            spec.lines
+                        ),
+                    ));
+                }
+                let b = crate::loader::load_f32_vec(file, &bias_name)?;
+                if b.len() != n_heads {
+                    return Err(LoadError::UnsupportedFeature(
+                        arch.to_string(),
+                        format!(
+                            "{bias_name} has {} values; {arch}'s graph ({}) takes one per head \
+                             ({n_heads})",
+                            b.len(),
+                            spec.lines
+                        ),
+                    ));
+                }
+                Some(b)
+            }
+        };
         Ok(Some(AttnGate {
             proj,
             act: spec.act,
             width,
+            bias,
         }))
     }
 
@@ -372,18 +431,26 @@ impl AttnGate {
         };
         debug_assert_eq!(gates.len(), rows * gate_width);
         let out_width = attn_out.len() / rows;
+        // The per-head bias, `0.0` where there is none: adding a zero is
+        // exact, so one loop serves both.
+        let bias_of = |h: usize| self.bias.as_ref().map_or(0.0, |b| b[h]);
         for (row, g) in attn_out.chunks_mut(out_width).zip(gates.chunks(gate_width)) {
             match self.width {
                 GateWidth::PerElement => {
                     debug_assert_eq!(row.len(), g.len());
-                    for (x, &gv) in row.iter_mut().zip(g.iter()) {
-                        *x *= self.act.apply(gv);
+                    for (h, (head, gh)) in
+                        row.chunks_mut(head_dim).zip(g.chunks(head_dim)).enumerate()
+                    {
+                        let b = bias_of(h);
+                        for (x, &gv) in head.iter_mut().zip(gh.iter()) {
+                            *x *= self.act.apply(gv + b);
+                        }
                     }
                 }
                 GateWidth::PerHead => {
                     debug_assert_eq!(row.len(), g.len() * head_dim);
-                    for (head, &gv) in row.chunks_mut(head_dim).zip(g.iter()) {
-                        let s = self.act.apply(gv);
+                    for (h, (head, &gv)) in row.chunks_mut(head_dim).zip(g.iter()).enumerate() {
+                        let s = self.act.apply(gv + bias_of(h));
                         for x in head.iter_mut() {
                             *x *= s;
                         }
@@ -405,6 +472,7 @@ mod tests {
             proj: WeightMatrix::F32(Tensor::new(data, vec![rows, cols])),
             act,
             width,
+            bias: None,
         }
     }
 
@@ -457,6 +525,30 @@ mod tests {
         }
     }
 
+    /// `beam.cpp:176-178`: the per-head bias is added to every logit of
+    /// its head, before the sigmoid, on a per-element gate.
+    #[test]
+    fn a_per_head_bias_shifts_each_heads_logits_before_the_activation() {
+        let (n_heads, head_dim, hidden) = (3, 4, 5);
+        let normed: Vec<f32> = (0..hidden).map(|i| 0.1 * i as f32 - 0.2).collect();
+        let base: Vec<f32> = (0..n_heads * head_dim).map(|i| 1.0 + i as f32).collect();
+        let mut g = gate(
+            n_heads * head_dim,
+            hidden,
+            GateAct::Sigmoid,
+            GateWidth::PerElement,
+        );
+        let bias = vec![-2.0f32, 0.5, 1.5];
+        g.bias = Some(bias.clone());
+        let mut out = base.clone();
+        g.apply_rows(&normed, &mut out, 1, head_dim);
+        let logits = g.proj.apply(&normed);
+        for i in 0..n_heads * head_dim {
+            let want = base[i] * GateAct::Sigmoid.apply(logits[i] + bias[i / head_dim]);
+            assert_eq!(out[i], want, "channel {i}");
+        }
+    }
+
     /// The batched body and the row body are one function: gating two
     /// rows at once equals gating each alone.
     #[test]
@@ -497,6 +589,7 @@ mod tests {
             names,
             [
                 "afmoe",
+                "beam",
                 "hrm_text",
                 "laguna",
                 "lfm3",

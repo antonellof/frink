@@ -56,7 +56,8 @@ default.
 |---|---|
 | `FRINK_METAL` | `1` / `0` / `auto`, Metal offload |
 | `FRINK_METAL_ATTN` | `1` / `0`, fused Metal attention with the KV cache on the device. `-dev` / `-ngl` set it to `1` on Metal unless already set (so `FRINK_METAL_ATTN=0 -ngl 99` is the unfused Metal path); `-dev cpu`, `-dev cuda` and `-dev vulkan` set it to `0` |
-| `FRINK_CTK` | KV cache type, what `-ctk` / `--ctk` sets (`--ctk` wins); values per backend under [`--ctk` on each backend](CLI.md#completion-flags). `frink parity`, `frink bench` and `frink-server` read it too |
+| `FRINK_CTK` | K cache type, what `-ctk` / `--ctk` sets (`--ctk` wins), `f16` when unset. K only, as llama.cpp's `-ctk`: it used to set V too, and V is now `FRINK_CTV`. Values per backend under [`--ctk` and `--ctv` on each backend](CLI.md#completion-flags). `frink parity`, `frink bench`, `frink-server` and the reference dumper (`tools/llama_logits.c`) read it too |
+| `FRINK_CTV` | V cache type, what `-ctv` / `--ctv` sets (`--ctv` wins), `f16` when unset, read by the same programs as `FRINK_CTK`. On `frink-server`, `LLAMA_ARG_CACHE_TYPE_V` is `--ctv` as `LLAMA_ARG_CACHE_TYPE_K` is `--ctk` |
 | `LLAMA_ATTN_ROT_DISABLE` | llama.cpp's own switch, read the same way: a nonzero integer turns off the Walsh-Hadamard rotation a `q8_0` host K/V cache stores its rows under (`frink_core::kv_q8`). Read once per process |
 | `FRINK_CUDA` | `1` / `0` / `auto` (build with `--features cuda`, or `--features rocm`, where the same backend drives an AMD GPU and `--device rocm` sets it) |
 | `FRINK_CUDA_MUL_MM` | Batched prefill GEMM body. On a `rocm` build every kind takes the generic SIMT body (the int8 and tensor-core bodies are NVIDIA PTX). Default on `sm_80`+: Q8_0 and Q4_K take the int8 GEMM (llama.cpp's MMQ), other kinds the f16 tensor-core body. `tc` keeps every kind on the tensor-core body, `simt` on the f32 SIMT one |
@@ -108,6 +109,7 @@ default.
 | `FRINK_CHAT_TEMPLATE` | A chat template in place of the checkpoint's: Jinja source, or `chatml`. Set by `--chat-template` / `--chat-template-file` |
 | `FRINK_CHAT_TEMPLATE_KWARGS` | JSON object of template variables for every render, under a request's own. Set by `--chat-template-kwargs`, `-rea`, `--reasoning-effort`, `--reasoning-preserve`. Default `{"preserve_reasoning": true}` |
 | `FRINK_REASONING_BUDGET` | Default `reasoning_budget_tokens`: `-1` unrestricted (default), `0` end the thought at once, `N` tokens. `--reasoning-budget N` |
+| `FRINK_SAMPLING_DEFAULTS` | Server-wide sampling defaults, a JSON object in llama.cpp's request field names (`temperature`, `top_k`, `top_p`, `min_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `typical_p`, `repeat_last_n`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers`, `dynatemp_range`, `dynatemp_exponent`, `samplers` as a `;`-separated string). A request's own field wins. An unknown key or a value the flags would refuse stops startup. Set by the sampling flags, laid over its current value ([CLI.md](CLI.md#sampling-defaults)) |
 | `FRINK_PREFILL_ASSISTANT` | Continue a trailing assistant message by default. `0`/`false` off. `--prefill-assistant` / `--no-prefill-assistant`. Default on |
 | `FRINK_SSE_ORPHAN_TIMEOUT_MS` | How long a streaming send waits for a stalled client before the generation is cancelled (default `30000`; `0` disables) |
 | `FRINK_KV_POOL_BLOCKS` | KV block-pool size (blocks). Bounds the KV all requests may hold; each request still owns a private buffer |

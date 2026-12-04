@@ -165,14 +165,14 @@ impl RopeLayout {
 #[derive(Debug, Clone)]
 pub struct ModelConfig {
     pub name: &'static str,
-    /// What every host K/V cache this model builds stores its rows as
-    /// (`frink_core::kv_store`). A RUN choice, not a fact of the file:
-    /// the loader sets it from `kv_budget::host_kv_dtype`, which reads
-    /// `--ctk` and the backend, and every cache constructor and every
-    /// host-KV budget reads it here, so the store and its price cannot
-    /// disagree. A short convolution's history stays f32 whatever this
-    /// says ([`Self::layer_kv_dtype`]).
-    pub kv_dtype: frink_core::kv_store::KvDtype,
+    /// What every host K/V cache this model builds stores its K and its
+    /// V rows as (`frink_core::kv_store`). A RUN choice, not a fact of
+    /// the file: the loader sets it from `kv_budget::host_kv_types`,
+    /// which reads `-ctk`, `-ctv` and the backend, and every cache
+    /// constructor and every host-KV budget reads it here, so the store
+    /// and its price cannot disagree. A short convolution's history
+    /// stays f32 whatever this says ([`Self::layer_kv_types`]).
+    pub kv_types: frink_core::kv_store::KvTypes,
     /// Decoder layers: llama.cpp's `n_layer()`, which is the file's
     /// `block_count` MINUS [`Self::n_mtp_blocks`].
     pub n_layers: usize,
@@ -254,6 +254,12 @@ pub struct ModelConfig {
     /// layer `il` is MoE when `(il + 1) % step == 0`. `None` everywhere
     /// else, including the ERNIE files whose step is 1.
     pub moe_interleave_step: Option<usize>,
+    /// `{arch}.moe_latent_size` where the graph runs its routed experts
+    /// in that width between `ffn_latent_down` and `ffn_latent_up`
+    /// (`crate::moe_latent`, `MoeFacts::latent`): `maion-coder`. `None`
+    /// everywhere else; every other architecture refuses the key by name
+    /// (`ArchFacts::unsupported_feature_keys`).
+    pub moe_latent: Option<usize>,
     /// Llama 3/3.1/3.2's real per-band RoPE frequency correction (the
     /// `rope_freqs.weight` GGUF tensor, `head_dim/2` elements,
     /// `TENSOR_NOT_REQUIRED` so most architectures leave this `None`).
@@ -392,6 +398,10 @@ pub struct ModelConfig {
     /// is a real value here, because the field carries the topology as
     /// well as the multiplier.
     pub normed_residual_scale: Option<f32>,
+    /// How each sublayer's branch rejoins the stream: the plain sum
+    /// (times [`Self::residual_scale`]), or `beam.cpp`'s depth-scaled mix
+    /// (`crate::residual_form`). Read only through [`Self::residual_add`].
+    pub residual_form: crate::residual_form::ResidualForm,
     /// Multiplier applied to the lm_head's output, after the projection
     /// and before [`Self::final_logit_softcap`].
     ///
@@ -509,7 +519,7 @@ pub struct ModelConfig {
     pub skip_stream: bool,
     /// Every attention layer ALSO runs a Mamba-2 block on the same
     /// normed input, the two outputs summed (`falcon-h1.cpp:137-161`;
-    /// `crate::mamba2::PARALLEL_WITH_ATTENTION`). The layer's cache
+    /// `crate::mamba2::parallel_with_attention`). The layer's cache
     /// holds the attention rows AND the block's `RecurrentState`, so
     /// [`Self::has_recurrent_layers`] is true and the fused Metal
     /// launches refuse the model.
@@ -874,6 +884,19 @@ impl ModelConfig {
         self.post_norm_eps
     }
 
+    /// The residual add closing `site` of layer `layer`: the one value
+    /// every host body hands `scalar_multipliers::residual_add`, so no
+    /// body adds a branch without naming which add it is
+    /// (`crate::residual_form`).
+    #[inline]
+    pub fn residual_add(
+        &self,
+        layer: usize,
+        site: crate::residual_form::Sublayer,
+    ) -> crate::residual_form::ResidualAdd {
+        self.residual_form.add(self.residual_scale, layer, site)
+    }
+
     pub fn layer_rope(&self, layer_idx: usize) -> Option<LayerRopeParams<'_>> {
         let sliding = self.layer_sliding_window(layer_idx).is_some();
         if !self.rope_layers.rotates(layer_idx, sliding) {
@@ -1005,7 +1028,7 @@ impl ModelConfig {
 /// hparams as published placeholders).
 pub fn glm_5_2() -> ModelConfig {
     ModelConfig {
-        kv_dtype: frink_core::kv_store::KvDtype::F32,
+        kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
         sliding_window: None,
         name: "glm-5.2",
         attention: AttentionKind::Gqa,
@@ -1046,6 +1069,7 @@ pub fn glm_5_2() -> ModelConfig {
         // applies here too.
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1066,6 +1090,7 @@ pub fn glm_5_2() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1104,7 +1129,7 @@ pub fn glm_5_2() -> ModelConfig {
 /// placeholders for smoke/bench.
 pub fn deepseek_v4_pro() -> ModelConfig {
     ModelConfig {
-        kv_dtype: frink_core::kv_store::KvDtype::F32,
+        kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
         sliding_window: None,
         name: "deepseek-v4-pro",
         attention: AttentionKind::Gqa,
@@ -1152,6 +1177,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         // not confirmed against V4 Pro's own config.json.
         n_dense_leading_layers: 3,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1171,6 +1197,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1208,7 +1235,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
 /// treat this preset as a runnable Kimi substitute.
 pub fn kimi_k3() -> ModelConfig {
     ModelConfig {
-        kv_dtype: frink_core::kv_store::KvDtype::F32,
+        kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
         sliding_window: None,
         name: "kimi-k3",
         n_layers: 93,
@@ -1250,6 +1277,7 @@ pub fn kimi_k3() -> ModelConfig {
         // "first_k_dense_replace": 1.
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         // Kimi K3's real, published attention topology (verified
         // against huggingface.co/moonshotai/Kimi-K3/config.json's
@@ -1308,6 +1336,7 @@ pub fn kimi_k3() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1341,7 +1370,7 @@ pub fn kimi_k3() -> ModelConfig {
 /// independent NumPy reference implementation reading the same file.
 pub fn test_dense_fixture() -> ModelConfig {
     ModelConfig {
-        kv_dtype: frink_core::kv_store::KvDtype::F32,
+        kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
         sliding_window: None,
         name: "frink-test-dense",
         attention: AttentionKind::Gqa,
@@ -1372,6 +1401,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         },
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1391,6 +1421,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1420,7 +1451,7 @@ pub fn test_dense_fixture() -> ModelConfig {
 /// `test_dense_fixture` verifies the single-expert path.
 pub fn test_moe_fixture() -> ModelConfig {
     ModelConfig {
-        kv_dtype: frink_core::kv_store::KvDtype::F32,
+        kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
         sliding_window: None,
         name: "frink-test-moe",
         attention: AttentionKind::Gqa,
@@ -1451,6 +1482,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         },
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1469,6 +1501,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
@@ -1501,7 +1534,7 @@ pub fn test_moe_fixture() -> ModelConfig {
 /// documented, not implemented or tested.
 pub fn test_mixed_fixture() -> ModelConfig {
     ModelConfig {
-        kv_dtype: frink_core::kv_store::KvDtype::F32,
+        kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
         sliding_window: None,
         name: "frink-test-mixed",
         attention: AttentionKind::Gqa,
@@ -1532,6 +1565,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         },
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1550,6 +1584,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         embedding_scale: None,
         residual_scale: None,
         normed_residual_scale: None,
+        residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,

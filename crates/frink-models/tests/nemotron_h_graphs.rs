@@ -10,7 +10,7 @@
 //! On the generic layer those are "a block with `ffn_dim 0`"
 //! (`layer_shapes::BLOCK_WITHOUT_FFN_KEEPS_ITS_OUTPUT`: the output IS
 //! added, unlike deci's) and "no block, an FFN" whose pre-norm is
-//! `attn_norm` (`norm_sites::ONE_NORM_PER_LAYER`).
+//! `attn_norm` (`crate::models::nemotron_h`).
 //!
 //! # Where the numbers come from
 //!

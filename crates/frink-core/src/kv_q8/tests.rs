@@ -105,8 +105,25 @@ fn fa_case(
     nq: usize,
     cap: f32,
 ) -> Vec<u32> {
+    fa_case_kv(d, dim, h, hkv, nkv, nq, cap, KvDtype::Q8_0, KvDtype::Q8_0)
+}
+
+/// [`fa_case`] with K stored at `tk` and V at `tv`, as the harness's
+/// `fa_case_kv` draws them.
+#[allow(clippy::too_many_arguments)]
+fn fa_case_kv(
+    d: &mut Draws,
+    dim: usize,
+    h: usize,
+    hkv: usize,
+    nkv: usize,
+    nq: usize,
+    cap: f32,
+    tk: KvDtype,
+    tv: KvDtype,
+) -> Vec<u32> {
     let q = d.take(dim * nq * h);
-    let draw_rows = |d: &mut Draws| {
+    let draw_rows = |d: &mut Draws, dtype: KvDtype| {
         // Drawn `[hkv][nkv][dim]`; the cache is `[nkv][hkv][dim]`.
         let drawn = d.take(hkv * nkv * dim);
         let mut rows = vec![0f32; drawn.len()];
@@ -116,9 +133,10 @@ fn fa_case(
                 rows[(t * hkv + kh) * dim..][..dim].copy_from_slice(src);
             }
         }
-        KvBuf::from_f32(KvDtype::Q8_0, &rows)
+        KvBuf::from_f32(dtype, &rows)
     };
-    let (k, v) = (draw_rows(d), draw_rows(d));
+    let k = draw_rows(d, tk);
+    let v = draw_rows(d, tv);
     let mut out = vec![0u32; dim * h * nq];
     for iq in 0..nq {
         // `q` is `[h][nq][dim]` in the harness.
@@ -144,36 +162,74 @@ fn fa_case(
     out
 }
 
+/// Whether this host's `tanhf` is the one the vectors were drawn with,
+/// on every score the harness capped; says so on stderr when not.
+///
+/// A capped case is also the C library's `tanhf`, which both engines
+/// call per score: the vectors hold the harness's libm, and a host of
+/// the same ISA on another libm (CI's `build + test` on ubuntu-26.04,
+/// whose glibc rounds `tanhf` correctly, against the oracle image's
+/// glibc 2.39) has a different oracle answer, one libggml would give
+/// there too. The oracle job runs these tests on the vectors' own image
+/// (`scripts/oracle.sh`), so the capped cases are always checked there.
+fn libm_is_the_vectors(v: &Vectors) -> bool {
+    let other = v
+        .tanhf
+        .iter()
+        .filter(|&&(s, t)| f32::from_bits(s).tanh().to_bits() != t)
+        .count();
+    if other > 0 {
+        eprintln!(
+            "this host's tanhf differs from the vectors' libm on {other} of {} capped scores; \
+             the softcapped cases are not this host's oracle answer",
+            v.tanhf.len()
+        );
+    }
+    other == 0
+}
+
 #[test]
 fn flash_attention_over_a_q8_0_store_is_ggmls_bit_for_bit() {
     let Some(v) = host_vectors() else { return };
     let mut d = Draws::at_attention();
     assert_eq!(fa_case(&mut d, 128, 4, 2, 5, 1, 0.0), v.fa[0], "D=128");
     assert_eq!(fa_case(&mut d, 96, 2, 1, 7, 2, 0.0), v.fa[1], "D=96");
-    // The capped case is also the C library's `tanhf`, which both
-    // engines call per score: the vectors hold the harness's libm, and
-    // a host of the same ISA on another libm (glibc 2.39 on CI's oracle
-    // image against the correctly rounded `tanhf` of a later glibc)
-    // has a different oracle answer, one libggml would give there too.
-    // Checked where this libm is the harness's: the oracle job runs
-    // these tests on its own image (`scripts/oracle.sh`).
-    let other_libm = v
-        .tanhf
-        .iter()
-        .filter(|&&(s, t)| f32::from_bits(s).tanh().to_bits() != t)
-        .count();
-    if other_libm > 0 {
-        eprintln!(
-            "this host's tanhf differs from the vectors' libm on {other_libm} of {} capped \
-             scores; the softcapped case is not this host's oracle answer",
-            v.tanhf.len()
-        );
-        return;
+    let capped = fa_case(&mut d, 64, 2, 2, 3, 1, 30.0);
+    if libm_is_the_vectors(&v) {
+        assert_eq!(capped, v.fa[2], "D=64, softcap");
+    }
+}
+
+/// K and V of different types (`-ctk` and `-ctv` apart, #788): ggml's
+/// one-chunk kernel takes `kq_vec_dot` from the K type and `v_to_float`
+/// from the V type, and so does frink's, bit for bit with libggml.
+#[test]
+fn flash_attention_over_mixed_k_and_v_types_is_ggmls_bit_for_bit() {
+    use KvDtype::{F16, F32, Q8_0};
+    let Some(v) = host_vectors() else { return };
+    let mut d = Draws::at_attention();
+    // Past the three q8_0 cases, in the harness's order.
+    fa_case(&mut d, 128, 4, 2, 5, 1, 0.0);
+    fa_case(&mut d, 96, 2, 1, 7, 2, 0.0);
+    fa_case(&mut d, 64, 2, 2, 3, 1, 30.0);
+    assert_eq!(
+        fa_case_kv(&mut d, 128, 4, 2, 5, 1, 0.0, Q8_0, F16),
+        v.fa[3],
+        "K q8_0, V f16"
+    );
+    assert_eq!(
+        fa_case_kv(&mut d, 96, 2, 1, 7, 2, 0.0, F16, Q8_0),
+        v.fa[4],
+        "K f16, V q8_0"
+    );
+    let capped = fa_case_kv(&mut d, 64, 2, 2, 3, 1, 30.0, F32, F16);
+    if libm_is_the_vectors(&v) {
+        assert_eq!(capped, v.fa[5], "K f32, V f16, softcap");
     }
     assert_eq!(
-        fa_case(&mut d, 64, 2, 2, 3, 1, 30.0),
-        v.fa[2],
-        "D=64, softcap"
+        fa_case_kv(&mut d, 64, 4, 2, 4, 1, 0.0, F16, F32),
+        v.fa[6],
+        "K f16, V f32"
     );
 }
 

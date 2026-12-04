@@ -20,6 +20,8 @@ use std::path::PathBuf;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use frink_models::gpu_layers::GpuLayers;
 
+mod sampling;
+
 // `PartialEq` so frink-cli's serve tests can assert that both front
 // ends parse a command line into the SAME arguments, rather than
 // asserting field by field and missing whichever one is added next.
@@ -109,10 +111,10 @@ pub struct ServerArgs {
     )]
     alias: Option<String>,
 
-    /// KV cache dtype, llama.cpp's `--cache-type-k`, for K and V both:
-    /// `f16` (the default) or `f32` on every host store, `q8_0` on the
-    /// CPU's (#535) and Metal's device store, `q4_0` on Metal's only.
-    /// CUDA's host store is f32.
+    /// KV cache type for K, llama.cpp's `--cache-type-k`, K only as
+    /// upstream (V is `--ctv`): `f16` (the default) or `f32` on every
+    /// host store, `q8_0` on the CPU's (#535) and Metal's device store,
+    /// `q4_0` on Metal's only. CUDA's host store is f32.
     ///
     /// Validated against the same vocabulary `frink run` uses
     /// (`frink_models::ctk`): the two flags set the same variable, and
@@ -125,6 +127,18 @@ pub struct ServerArgs {
         value_parser = frink_models::ctk::parse_value
     )]
     ctk: Option<String>,
+
+    /// KV cache type for V, llama.cpp's `--cache-type-v`, under `--ctk`'s
+    /// vocabulary and f16 by default. Sets `FRINK_CTV`. The CPU store
+    /// keeps any pair of f32, f16 and q8_0; Metal's keeps one type for K
+    /// and V and refuses a pair that differs, at startup.
+    #[arg(
+        long = "ctv",
+        visible_alias = "cache-type-v",
+        value_name = "TYPE",
+        value_parser = frink_models::ctk::parse_value
+    )]
+    ctv: Option<String>,
 
     /// Accepted and already the default: frink always compiles and
     /// evaluates the GGUF's own `tokenizer.chat_template`. llama.cpp
@@ -458,6 +472,11 @@ pub struct ServerArgs {
         conflicts_with = "prefill_assistant"
     )]
     no_prefill_assistant: bool,
+
+    /// llama-server's sampling flags, as the defaults a request's absent
+    /// fields resolve to. Lowered to `FRINK_SAMPLING_DEFAULTS`.
+    #[command(flatten)]
+    pub(crate) sampling: sampling::SamplingFlags,
 }
 
 impl ServerArgs {
@@ -786,6 +805,10 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
         // SAFETY: called before the runtime starts worker threads.
         unsafe { std::env::set_var("FRINK_CTK", ctk.trim()) };
     }
+    if let Some(ctv) = &args.ctv {
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe { std::env::set_var("FRINK_CTV", ctv.trim()) };
+    }
     // Refused by NAME rather than ignored. A prompt framed by a
     // hand-written guess instead of the checkpoint's own template is
     // the kind of wrong answer that reads as a model quality problem,
@@ -1001,6 +1024,12 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
         // llama.cpp `-np` is only meaningful with continuous batching.
         // SAFETY: called before the runtime starts worker threads.
         unsafe { std::env::set_var("FRINK_CONTINUOUS_BATCHING", "1") };
+    }
+
+    let existing = std::env::var(crate::sampling_defaults::ENV).ok();
+    if let Some(value) = args.sampling.lowered(existing.as_deref())? {
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe { std::env::set_var(crate::sampling_defaults::ENV, value) };
     }
 
     Ok(())

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/maion_coder_shortpattern_tiny.gguf
+config: REFUSED: architecture 'maion-coder' requires unimplemented feature: attention.sliding_window_pattern has 3 entries for 4 layers; maion-coder.cpp:16-18 requires one per layer
