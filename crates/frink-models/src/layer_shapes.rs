@@ -108,6 +108,17 @@ pub const LFM3_SHAPES: &str =
     "hybrid: n_head_kv(il) == 0 marks a recurrent layer (lfm3.cpp:8-10,61,165); the \
          attention layers' per-layer widths at :105-107";
 
+/// `deci`'s reach note, stated by `crate::models::deci` (#403 step 9g).
+pub const DECI_SHAPES: &str =
+    "generic. deci.cpp:30-34 (loader) and :103-105 (graph): all three per layer, with \
+         n_head == 0 an attention-free layer, n_head_kv == 0 a wo-only layer and n_ff == 0 \
+         an FFN-free layer";
+
+/// `openelm`'s reach note, stated by `crate::models::openelm` (#403 step 9g).
+pub const OPENELM_SHAPES: &str =
+    "generic. openelm.cpp:26-28 (loader) and :67-69 (graph): all three per layer, sizing \
+         one fused wqkv per layer";
+
 /// Architectures whose llama.cpp tensor loader AND graph both index the
 /// per-layer arrays, with the lines. Anything else gets layer 0 from
 /// `LLAMA_LOAD_LOCALS` upstream, so a file whose layers disagree cannot
@@ -119,18 +130,8 @@ pub const LFM3_SHAPES: &str =
 /// recorded where the next person will look, and each names what else
 /// it needs.
 pub const PER_LAYER_SHAPE_ARCHS: &[(&str, &str)] = &[
-    (
-        "deci",
-        "generic. deci.cpp:30-34 (loader) and :103-105 (graph): all three per layer, with \
-         n_head == 0 an attention-free layer, n_head_kv == 0 a wo-only layer and n_ff == 0 \
-         an FFN-free layer",
-    ),
-    (
-        "openelm",
-        "generic. openelm.cpp:26-28 (loader) and :67-69 (graph): all three per layer, sizing \
-         one fused wqkv per layer",
-    ),
-    // `mimo2` and `step35` are in `crate::models` ([`MIMO2_SHAPES`], [`STEP35_SHAPES`]).
+    // `deci`, `openelm`, `mimo2` and `step35` are in `crate::models`
+    // ([`DECI_SHAPES`], [`OPENELM_SHAPES`], [`MIMO2_SHAPES`], [`STEP35_SHAPES`]).
     (
         "nanbeige",
         "nanbeige.cpp:24-26 copies each physical layer's arrays to every logical slot; \

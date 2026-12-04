@@ -381,6 +381,24 @@ impl ShardedSafetensors {
         self.weight_map.keys().map(String::as_str)
     }
 
+    /// Every shard the index names, as `(path, file)`, in shard-name
+    /// order. For a reader that has to see each file's own tensor
+    /// table rather than only the names the `weight_map` lists: a
+    /// converter reads every tensor of every part file, so a tensor the
+    /// index forgot is still part of the checkpoint.
+    pub fn shards(&self) -> Vec<(&Path, &SafetensorsFile)> {
+        let mut out: Vec<(&str, &Path, &SafetensorsFile)> = self
+            .shards
+            .iter()
+            .filter_map(|(name, file)| {
+                let path = self.shard_paths.get(name)?;
+                Some((name.as_str(), path.as_path(), file))
+            })
+            .collect();
+        out.sort_by_key(|(name, _, _)| *name);
+        out.into_iter().map(|(_, p, f)| (p, f)).collect()
+    }
+
     pub fn tensor_info(&self, name: &str) -> Option<&TensorInfo> {
         let shard_name = self.weight_map.get(name)?;
         self.shards.get(shard_name)?.tensor_info(name)

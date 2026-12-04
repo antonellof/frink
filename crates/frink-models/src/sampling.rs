@@ -210,7 +210,11 @@ fn filtered_distribution(
                     candidates.xtc(params.xtc_probability, params.xtc_threshold, chance);
                 }
             }
-            ChainStep::Temperature => candidates.temperature(params.temperature),
+            ChainStep::Temperature => candidates.temperature_ext(
+                params.temperature,
+                params.dynatemp_range,
+                params.dynatemp_exponent,
+            ),
         }
     }
     candidates.into_distribution(vocab)
@@ -896,5 +900,41 @@ mod tests {
         );
         assert_eq!(penalized[1], 0.0);
         assert_eq!(penalized.iter().sum::<f32>(), 1.0);
+    }
+
+    /// The chain's temperature step is llama.cpp's `temp_ext`, so
+    /// `dynatemp_range` reaches the distribution that is sampled.
+    ///
+    /// libllama scales these logits by `1 / 0.948_7` at `--temp 0.8
+    /// --dynatemp-range 0.5` (the first row of
+    /// `sampler_chain::tests::dynamic_temperature_matches_libllama`), so
+    /// tokens 0 and 4, two apart, end `exp(1.054_03)` apart in
+    /// probability; plain `--temp 0.8` puts them `exp(1.25)` apart.
+    #[test]
+    fn dynamic_temperature_reaches_the_sampled_distribution() {
+        let logits = [3.0f32, 1.0, 0.5, -1.0, 2.0];
+        let params = SamplingParams {
+            temperature: 0.8,
+            dynatemp_range: 0.5,
+            ..SamplingParams::default()
+        };
+        let ratio = |p: &SamplingParams| {
+            let probs = sampling_distribution(&logits, p, PenaltyWindow::new(&[], &[]), None);
+            probs[0] / probs[4]
+        };
+        assert!(
+            (ratio(&params) - 1.054_03f32.exp()).abs() < 1e-4,
+            "{}",
+            ratio(&params)
+        );
+        let off = SamplingParams {
+            dynatemp_range: 0.0,
+            ..params.clone()
+        };
+        assert!(
+            (ratio(&off) - 1.25f32.exp()).abs() < 1e-4,
+            "{}",
+            ratio(&off)
+        );
     }
 }

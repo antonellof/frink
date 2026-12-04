@@ -73,10 +73,10 @@ pub enum QkvTensors {
 /// (deferred), `gemma4` (its own engine), `granite-switch`, `lfm2`'s
 /// decision head and the MLA graphs (refused or dedicated). `qwen`,
 /// `dbrx`, `falcon`, `gptneox`, `bloom`, `gpt2`, `jais`, `mpt`,
-/// `starcoder` and `bailingmoe2` state theirs in `crate::models`.
+/// `starcoder`, `bailingmoe2` and `openelm` state theirs in
+/// `crate::models`.
 pub const QKV_TENSOR_CREATORS: &[(&str, QkvTensors, &str)] = &[
     ("bitnet", QkvTensors::SplitUnbiased, "bitnet.cpp:26-28"),
-    ("openelm", QkvTensors::Fused(None), "openelm.cpp:34"),
     ("plamo2", QkvTensors::Fused(None), "plamo2.cpp:91"),
 ];
 

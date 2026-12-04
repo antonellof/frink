@@ -410,17 +410,29 @@ impl ModelConfig {
         // `{arch}.attention.rope_pattern`: one entry per layer, nonzero
         // meaning "this layer rotates" (`llama-hparams.cpp:333-343`).
         // Read only where llama.cpp reads it, because
-        // `llama-model.cpp:1314` seeds the array with 1 for every
-        // architecture and only `granite-swa.cpp:43` reads it back --
-        // so honouring it elsewhere would answer differently from
-        // upstream on a file that carries it as dead metadata.
+        // `llama-model.cpp:1677` seeds the array with 1 for every
+        // architecture and only `granite-swa.cpp:43` and `flint.cpp:14`
+        // read it back -- so honouring it elsewhere would answer
+        // differently from upstream on a file that carries it as dead
+        // metadata. Both read it with `get_arr`, so it is read as
+        // `get_arr` reads it (`crate::swa_layers::get_arr_layer_flags`):
+        // a bool or integer ARRAY of any length up to `LLAMA_MAX_LAYERS`,
+        // the layers past its end keeping the seed of 1. A scalar is not
+        // an array, which leaves the whole seed: `granite-swa.cpp:43`
+        // passes `required = false`, and `flint.cpp:14` throws, which
+        // `crate::models::flint` refuses.
         let rope_pattern: Option<std::sync::Arc<[bool]>> = if facts.topology.reads_rope_pattern {
-            crate::layer_shapes::read_u64_per_layer(
-                file,
-                &key("attention.rope_pattern"),
-                block_count,
-            )?
-            .map(|v| v.into_iter().map(|x| x != 0).collect())
+            let rope_key = key("attention.rope_pattern");
+            match file.metadata(&rope_key) {
+                Some(GgufValue::Array(items)) => Some(crate::swa_layers::get_arr_layer_flags(
+                    &arch,
+                    &rope_key,
+                    items,
+                    block_count,
+                    true,
+                )?),
+                _ => None,
+            }
         } else {
             None
         };

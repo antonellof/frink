@@ -38,6 +38,7 @@ flag of its tool.
 
 | Tool | Flag | frink | Why |
 |---|---|---|---|
+| cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
 | cli, server | `-dev` | One of `auto`, `none`, `cpu`, `metal`, `cuda`, `rocm`, `vulkan`; llama.cpp takes a device list (`CUDA0,ROCm0,Vulkan1`) | frink places a model on one backend. `rocm` runs on `ROCm0`, the first device `HIP_VISIBLE_DEVICES` leaves visible, as llama.cpp's HIP build does; an RDNA2-4 or CDNA2-4 device is served and any other `gfx` is refused by name. `vulkan` runs on `Vulkan0`; pick another with `GGML_VK_VISIBLE_DEVICES`, read as llama.cpp reads it (unset is every discrete and integrated GPU, so a CPU driver such as lavapipe must be named). Unlike llama.cpp, a token that is not an index is an error, a device without 16-bit storage buffers is not dropped, and one GPU exposed by two drivers (RADV and AMDVLK) is not merged |
@@ -90,6 +91,9 @@ flag of its tool.
 ./target/release/frink -m model.gguf -p "Hi" -n 64 -t 8 -c 4096
 ./target/release/frink -m model.gguf -p "Hi" -n 64 -c auto   # largest context that fits
 
+# A Hugging Face checkpoint directory, no conversion step (see MODELS.md)
+./target/release/frink -m /path/to/Qwen3-0.6B -p "Hi" -n 32 --temp 0
+
 # List devices, then select Metal (requires a --features metal build)
 ./target/release/frink --list-devices
 ./target/release/frink -m models/Llama-3.2-1B-Instruct-Q4_K_M.gguf \
@@ -106,7 +110,9 @@ Same via explicit subcommand: `frink run -m …`.
 These have llama.cpp's meaning (differences above): `-m` / `--model`,
 `-hf` / `-hfr` / `--hf-repo`, `-hff` / `--hf-file`, `-p` / `--prompt`,
 `-f` / `--file`, `-n` / `--n-predict` / `--predict`, `-c` / `--ctx-size`,
-`-t` / `--threads`, `--temp` / `--temperature`, `--top-k`, `--top-p`,
+`-t` / `--threads`, `--temp` / `--temperature`, `--dynatemp-range`,
+`--dynatemp-exp`, `--mirostat` (only `0`, see below), `--mirostat-lr`,
+`--mirostat-ent`, `-l` / `--logit-bias`, `--top-k`, `--top-p`,
 `--min-p`, `--repeat-penalty`, `--repeat-last-n`, `--presence-penalty`,
 `--frequency-penalty`, `--typical` / `--typical-p`, `--top-nsigma` /
 `--top-n-sigma`, `--xtc-probability`, `--xtc-threshold`,
@@ -190,6 +196,36 @@ and drops it. `penalties` must come first and `temperature` must be
 present. A sampler frink does not implement is refused by name, never
 skipped: `mirostat` (upstream runs it in place of the chain) and
 `infill` (needs the model's FIM tokens).
+
+**Dynamic temperature.** `--dynatemp-range N` turns the temperature step
+into llama.cpp's `temp_ext`: each token's temperature is
+`lo + (hi - lo) * (H / ln n)^exp` with `lo = max(0, temp - N)` and
+`hi = temp + N`, where `H` is the entropy of the candidates that reached
+the step and `n` how many there are; `--dynatemp-exp` is `exp`
+(default 1). The
+step is checked against libllama at the pin
+(`tools/oracle/temp_ext.c`). A range of 0 or below is off. With
+`--temp 0` or below it is refused: llama.cpp samples there and frink
+decodes greedily.
+
+**Mirostat.** `--mirostat 0` (the default) is accepted, and so are
+`--mirostat-lr` and `--mirostat-ent`, which upstream reads only under
+Mirostat and which therefore change nothing at `0` there either.
+`--mirostat 1` and `2` are refused by name: upstream replaces the whole
+chain with a stateful sampler frink does not have.
+
+**Logit bias.** `-l` / `--logit-bias TOKEN_ID(+/-)BIAS` (repeatable,
+`15043+1`, `15043-1`, `15043-inf`) is parsed as llama.cpp's stream
+parser reads it, so `15043 + 1.5` and trailing text after the number
+parse too, and is added to the logits before the penalties, where
+upstream's chain puts it. Biases on one id add; an id outside the
+vocabulary moves nothing, as upstream. A `nan` or `+inf` bias and a
+hexadecimal number are refused, where upstream accepts them; it is also
+refused with `--model-draft`.
+
+llama.cpp's negative values parse: `--seed -1`, `--top-nsigma -1`,
+`--dry-penalty-last-n -1`, `--dynatemp-range -1`. They were refused as
+an unknown flag `-1` before.
 
 **Speculative decoding.** `-md` / `-d` / `--model-draft FILE` loads a
 smaller GGUF of the same family and tokenizer that proposes tokens; the
@@ -571,6 +607,54 @@ to see the spread between two llama.cpp builds.
 `--decode-steps N` adds a greedy decode of N steps: llama.cpp feeds back
 its own argmax and frink is fed the same tokens, so every step compares
 two distributions over one context. The worst step is the verdict.
+
+Each step is judged by the logit half's rule, with every `--dumper`:
+the WRONG line is the spread the references measure between themselves
+at that step, never under 1e-2. With one reference, a K-quant checkpoint
+has no KL line, and only a top-1 flip that is not a tie is `WRONG`.
+frink follows the first dumper's tokens. Each further dumper runs its
+own greedy decode, so it counts at a step only while its argmax at
+every earlier step was the first dumper's. Each non-MATCH step line
+prints its WRONG line and how many references it rests on.
+
+The second reference matters most here. A greedy decode can reach a
+step where any change in arithmetic moves the distribution a lot. On
+Qwen3.8-27B-UD-Q4_K_M with `--prompt-tokens 512` (#776), two builds of
+the same pinned llama.cpp, `GGML_NATIVE` off and on, are KL 6.9 apart
+at decode step 5 and disagree on its top-1. frink is 6.3e-3 from the
+native build there. One such step at a 64-token prompt moves frink by
+KL 2.0e-1 between its int8 and f32 activations, and llama.cpp by
+6.4e-3 with flash attention on or off. A second build of the same
+commit is enough:
+
+```bash
+cmake -B /tmp/llama-native -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+  -DGGML_METAL=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF \
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
+  target/oracle/$(cat tools/llama_cpp_pin)/src
+cmake --build /tmp/llama-native --target llama -j8
+LLAMA_CPP_PREFIX=/tmp/llama-native \
+  LLAMA_CPP_SOURCE=target/oracle/$(cat tools/llama_cpp_pin)/src \
+  LLAMA_LOGITS_OUT=target/llama_logits_native bash tools/build_llama_logits.sh
+./target/release/frink parity -m model.gguf --decode-steps 8 \
+  --dumper target/oracle/$(cat tools/llama_cpp_pin)/llama_logits \
+  --dumper target/llama_logits_native
+```
+
+Two builds still do not bound every step. Like the logit half, their
+spread misses what a flipped activation-quant step does (see above).
+On that file with a 64-token prompt, decode step 4 reads `WRONG` against
+both builds: KL 4.4e-2, line 2.2e-2. The same context prefilled as 68
+tokens shows why. At the output row frink is closer to the oracle build
+than the other build is up to layer 24 (relative L2 at `l_out-0`:
+5.7e-6 against 7.4e-4; at `l_out-24`: 2.2e-2 against 4.1e-2). From
+there the row amplifies every difference. At `result_norm` the two
+builds are 48% apart and frink is 68% from the oracle. Metal frink,
+with f32 activations, reads DRIFT there at KL 1.1e-2. On the decisive
+top-1/top-2 pair, frink's
+logit gap of 4.53 sits between the builds' 5.19 and 3.79. The
+dequantized file is the arbiter there, and at 27B it does not fit this
+host.
 
 `--tokens 3,7,11` compares on those ids and skips the tokenizer half,
 for synthetic fixtures whose vocabularies libllama cannot load.
@@ -974,7 +1058,8 @@ same tokens as CPU. CUDA and CPU serve the adapter on every path.
 
 `llama-server` command lines run unchanged where the flag is accepted
 (differences in the table at the top). Accepted with llama.cpp's
-meaning: `-m` / `--model` (a GGUF or a Kimi directory), `-hf` / `-hfr`
+meaning: `-m` / `--model` (a GGUF, a Hugging Face directory of a
+converted architecture, or a Kimi directory), `-hf` / `-hfr`
 / `--hf-repo`, `-hff` / `--hf-file`, `-c` / `--ctx-size` (sets
 `FRINK_CB_MAX_CONTEXT`), `--api-key`, `--api-key-file`, `-a` /
 `--alias`, `-ctk` / `--ctk` / `--cache-type-k`, `--host`, `--port`,

@@ -297,6 +297,8 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SamplingKey {
     pub temperature_bits: u32,
+    pub dynatemp_range_bits: u32,
+    pub dynatemp_exponent_bits: u32,
     pub top_p_bits: u32,
     pub min_p_bits: u32,
     pub top_k: usize,
@@ -346,6 +348,8 @@ pub struct DryKey {
 pub fn sampling_key(params: &SamplingParams) -> SamplingKey {
     let SamplingParams {
         temperature,
+        dynatemp_range,
+        dynatemp_exponent,
         top_p,
         min_p,
         top_k,
@@ -362,6 +366,8 @@ pub fn sampling_key(params: &SamplingParams) -> SamplingKey {
     } = params;
     SamplingKey {
         temperature_bits: temperature.to_bits(),
+        dynatemp_range_bits: dynatemp_range.to_bits(),
+        dynatemp_exponent_bits: dynatemp_exponent.to_bits(),
         top_p_bits: top_p.to_bits(),
         min_p_bits: min_p.to_bits(),
         top_k: *top_k,

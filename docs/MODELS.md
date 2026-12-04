@@ -39,6 +39,7 @@ can do is [`FEATURES.md`](FEATURES.md).
 | Spark-2.5 (`spark2_5`), Maple-20B (`maple`), `muse-glimmer`, DFM Mimir (`hrm_text`) | |
 | Inkling 2, Inkling-2-Mini (`inkling2`, `inkling2_loop`) | Dedicated engine on the CPU and Metal: relative attention with no RoPE, a short convolution on K, V and both sublayer outputs, attention over depth for the residual, `situ` experts, and for the loop a core run `loop.count` times under low-rank controllers. Three fixtures match libllama on the first token and a 32-step decode, the Q8_0 one bit for bit with an f16 cache and a binding window. The device run's fixture (`inkling2_loop_metal_tiny`, 128-wide heads, looped) is KL 0 on the first token and a 32-step decode both with the default f16 cache and in the oracle's f32-cache, flash-attention-off configuration, where the attention is ggml's non-flash graph over the cache's padded `n_kv` ([#759](https://github.com/antonellof/frink/issues/759)). Inkling-2-Mini Q8_0 is bit for bit against libllama on the CPU (first token and a 16-step decode at KL 0, Apple silicon, [#693](https://github.com/antonellof/frink/issues/693)). On Metal (`-ngl all`) a request runs whole on the device ([#746](https://github.com/antonellof/frink/issues/746)): its K/V (f16) and conv state stay resident and every token, prompt tokens included, is one command buffer with one wait, the projections, short convolutions, depth mix, relative-bias attention, routing, `situ` experts (`mul_mv_id` on the merged gate/up plane), loop controllers and the head all on the GPU; before, a decode token of Inkling-2-Mini waited 1169 times and uploaded every slot's K/V. `frink verify --backend metal` gives the same 64 tokens as the CPU (5- and 40-token prompts). A file the device run cannot take (a head width other than 128, 256 or 512, an f32 `--ctk`, experts not in one mapped plane) runs on the host body, and the kernel registry names why. `frink serve` loads it too, one request at a time from a fresh state as the other dedicated engines. A build without Metal refuses `-ngl` other than 0, in `frink run` and `frink serve` alike, and `-dev` naming CUDA, ROCm or Vulkan is refused everywhere |
 | LFM3 (`lfm3`), Kolibri-1 (`kolibri1`) | Kolibri-1's router ranks `logits + exp_probs_b` before the sigmoid (`kolibri1.cpp:138`); under Metal its biased routing runs on the host |
+| Flint (`flint`) | Which layers rotate is the file's `attention.rope_pattern`, read as llama.cpp's `get_arr` reads it. A file without `attn_sinks`, the QK norms or `attention.rope_pattern`, or with `expert_shared_count = 0` (llama.cpp runs the shared expert anyway), is refused by name |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
 | BERT (`bert`), nomic-bert (`nomic-bert`), jina-bert-v2 (`jina-bert-v2`), jina-bert-v3 (`jina-bert-v3`), NeoBERT (`neo-bert`), EuroBERT (`eurobert`) | Encoders, for `/v1/embeddings`. A cross-encoder with a rank head answers `/v1/rerank`; `/v1/score` takes either |
 
@@ -58,13 +59,52 @@ counted separately. `frink archs` is the authoritative list.
 | Kimi K3, DeepSeek V4 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
-| `flint`, `beam`, `maion-coder`, `k2-horizon`, `muse-spark`, `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
+| `beam`, `maion-coder`, `k2-horizon`, `muse-spark`, `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
 | `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
 | `kokoro`, `tiny-voca`, `zonos3`, `moshi` | Speech models; deferred with the audio scope |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
 | `dflash` | A speculative draft, not a model: load it with `-md` beside its target |
 | Vision | Frink finds an mmproj file and warns. An `image_url` in a request is an error |
 | MTP draft heads | `--mtp` errors until a multi-token-prediction drafter exists. Speculation uses prompt lookup or a draft GGUF (`-md`: an autoregressive model or a DFlash draft) |
+
+## Hugging Face directories
+
+`-m` (and `FRINK_MODEL_PATH`) also take a Hugging Face checkpoint
+directory: `config.json`, `model.safetensors` or shards behind
+`model.safetensors.index.json`, `tokenizer.json`, and optionally
+`tokenizer_config.json`, `generation_config.json` and
+`chat_template.jinja`. `frink-gguf` reads it as the GGUF the pin's
+`convert_hf_to_gguf.py` writes from it with its defaults
+(`--outtype auto`), so every loader and engine runs unchanged
+(`crates/frink-gguf/src/hf/`). Matrices are served straight from the
+safetensors mmap; 1-D tensors and norms are widened to F32 once, as the
+converter widens them.
+
+| `architectures[0]` | Runs as | Evidence |
+|---|---|---|
+| `Qwen2ForCausalLM` | `qwen2` | Qwen2.5-0.5B-Instruct (BF16): 29 metadata keys and 290 tensors identical to the pin's conversion; `frink parity` on that conversion MATCH at KL 0, first token and a 16-step decode |
+| `Qwen3ForCausalLM` | `qwen3` | Qwen3-0.6B (BF16): 30 metadata keys and 311 tensors identical; `frink parity` MATCH at KL 0, first token and a 16-step decode |
+
+An F16 checkpoint is read the same way (`general.file_type` 1, the
+matrices verbatim), checked on a synthetic fixture only.
+
+"Identical" is `crates/frink-gguf/tests/hf_matches_converter.rs`: every
+metadata key the converter writes except the descriptive `general.*`
+ones (name, size label, licence), and every tensor's name, dtype, shape
+and bytes. A new row needs that test green on a real checkpoint.
+
+Refused by name, as the converter would write something this reader
+does not: any other architecture; a quantized checkpoint
+(`quantization_config`: FP8, GPTQ, AWQ); F32 or mixed-dtype matrices
+(the converter rounds them); RoPE scaling; expert counts; a
+`tokenizer.model` (SentencePiece); a pre-tokenizer, normalizer or
+post-processor other than Qwen2's byte-level BPE; a Qwen3 reranker; a
+sentence-transformers `modules.json`; a list of named chat templates.
+Each config key the converter fills from a `transformers` default when
+it is absent (`head_dim` on Qwen3, the RMSNorm epsilon, the RoPE base)
+is required. Quantized checkpoints and quantizing a BF16 checkpoint
+while loading it are the rest of
+[#539](https://github.com/antonellof/frink/issues/539).
 
 ## Why a model stops
 
@@ -321,9 +361,9 @@ row for row, and fails on a catalog name without a row.
 
 ## The unaudited architectures
 
-None of the 15 is a fixture away. One, `minicpm5_moe`, is a single
+None of the 14 is a fixture away. One, `minicpm5_moe`, is a single
 match arm away (table rows on served seams); each of the others needs
-code or a reading nobody has done. All 15 have now been read on both
+code or a reading nobody has done. All 14 have now been read on both
 sides. Each
 refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
 line that decides it, so trust `frink -m <file>` over this table.
@@ -332,7 +372,7 @@ line that decides it, so trust `frink -m <file>` over this table.
 |---|---|
 | fixture-away | 0 |
 | one match arm | 1 |
-| new code | 13 |
+| new code | 12 |
 | unknown | 1 |
 
 Upstream keeps adding architectures, so this count rises whenever the
@@ -342,7 +382,6 @@ is the last move's audit).
 
 | Architecture | What is missing |
 |---|---|
-| `flint` | Five table rows on served seams (the rope-pattern mask, the window array, required sinks, leading dense layers, a shared expert), none wired or checked by a fixture. Its `flint` pre-tokenizer is served and splits as libllama does (#629) |
 | `beam` | A scaled residual (`h / sqrt(i) + r * sqrt((i - 1) / i)`) and a power-form attention temperature |
 | `maion-coder` | A latent MoE (the experts run between `ffn_latent_down` and `ffn_latent_up`) |
 | `k2-horizon` | A grouped RMS norm, a base-2 softplus attention gate, and value experts (MoVA) |

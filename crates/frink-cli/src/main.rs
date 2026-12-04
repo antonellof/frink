@@ -350,7 +350,10 @@ enum Commands {
         tokens: Option<Vec<u32>>,
         /// Also compare a greedy decode of this many steps, each frink
         /// step fed llama.cpp's own previous token. Prefill parity alone
-        /// cannot see a defect that shows only once decode starts.
+        /// cannot see a defect that shows only once decode starts. Each
+        /// step is judged like the first token, against every --dumper
+        /// still sharing frink's context, so a K-quant decode needs a
+        /// second reference for a KL-based WRONG.
         #[arg(long, default_value_t = 0)]
         decode_steps: usize,
     },
@@ -717,7 +720,14 @@ fn main() -> anyhow::Result<()> {
         Commands::SplicePooler(args) => splice_pooler::run(args)?,
         Commands::Inspect { path } => {
             let file = ShardedGguf::open(&path)?;
-            if file.shard_count() > 1 {
+            if std::path::Path::new(&path).is_dir() {
+                // The first "shard" is the metadata and widened
+                // tensors; the rest are the safetensors files.
+                println!(
+                    "Hugging Face directory, read as the converter's GGUF: {} safetensors file(s)",
+                    file.shard_count() - 1
+                );
+            } else if file.shard_count() > 1 {
                 println!("Split GGUF: {} shards", file.shard_count());
                 for p in file.shard_paths() {
                     println!("  {}", p.display());

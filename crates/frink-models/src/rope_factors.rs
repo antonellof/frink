@@ -186,16 +186,9 @@ pub const ROPE_FACTOR_TENSORS: &[&str] = crate::config::MODEL_LEVEL_TENSORS_READ
 /// The legacy rows: every architecture not yet in `crate::models` whose
 /// graph creates the tensors (module doc's table). Registry
 /// architectures state theirs in their own file (`apertus`, `arcee` and
-/// `pangu-embedded` moved in #403 step 9f).
+/// `pangu-embedded` moved in #403 step 9f; `deci`, `exaone` and `minicpm`
+/// in step 9g).
 pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
-    (
-        "deci",
-        RopeFactors::Applied(FactorTensors::ByScalingType, "deci.cpp:55-61,122,128,131"),
-    ),
-    (
-        "exaone",
-        RopeFactors::Applied(FactorTensors::Freqs, "exaone.cpp:35,75,81,84"),
-    ),
     (
         "granitehybrid",
         RopeFactors::Applied(FactorTensors::Freqs, "granite-hybrid.cpp:106,120,211-215"),
@@ -203,13 +196,6 @@ pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
     (
         "granite-hybrid",
         RopeFactors::Applied(FactorTensors::Freqs, "granite-hybrid.cpp:106,120,211-215"),
-    ),
-    (
-        "minicpm",
-        RopeFactors::Applied(
-            FactorTensors::ByScalingType,
-            "minicpm.cpp:53-59; granite.cpp:217-225",
-        ),
     ),
     (
         "mistral3",

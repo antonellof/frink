@@ -4,7 +4,8 @@
 use super::calibration::Band;
 use super::{metrics, KL_NOISE};
 
-#[derive(Debug, PartialEq, Eq)]
+/// Ordered worst last, so the decode half's worst step is a `max`.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub(super) enum Verdict {
     /// Same distribution to within accumulation-order noise.
     Match,
@@ -16,6 +17,17 @@ pub(super) enum Verdict {
     TieFlip,
     /// Different distributions.
     Wrong,
+}
+
+impl Verdict {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Verdict::Match => "MATCH",
+            Verdict::Drift => "DRIFT",
+            Verdict::TieFlip => "TIE-FLIP",
+            Verdict::Wrong => "WRONG",
+        }
+    }
 }
 
 pub(super) struct Report {

@@ -449,6 +449,15 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         strict_budget: _,
         threads: _,
         temperature: _,
+        // Through `sampling()` (dynatemp), `check_sampler_flags`
+        // (mirostat) and the shared `TokenStep` (logit bias), which
+        // every engine loop samples with.
+        dynatemp_range: _,
+        dynatemp_exp: _,
+        mirostat: _,
+        mirostat_lr: _,
+        mirostat_ent: _,
+        logit_bias: _,
         top_k: _,
         top_p: _,
         grammar: _,

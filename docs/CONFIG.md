@@ -21,7 +21,7 @@ are declared on; see [CLI.md](CLI.md#server-flags).
 
 | Variable | Purpose |
 |---|---|
-| `FRINK_MODEL_PATH` | GGUF path (or Kimi dir); same as `-m`. An encoder-only checkpoint (WordPiece / `bert`) serves `/v1/embeddings`, and the generating routes answer 501 naming the model |
+| `FRINK_MODEL_PATH` | GGUF path, a Hugging Face directory of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, or a Kimi dir; same as `-m`. An encoder-only checkpoint (WordPiece / `bert`) serves `/v1/embeddings`, and the generating routes answer 501 naming the model |
 | `FRINK_EMBEDDING_MODEL_PATH` | An encoder served alongside a generative model in one process. Wins over an active encoder |
 | `FRINK_MODEL_DIR` | Extra directory `GET /admin/models` scans and `POST /admin/download` writes into. Default: the directory holding `FRINK_MODEL_PATH`; with neither, downloads are refused (`412`) |
 | `FRINK_MODEL_NAME` | The model name in `/v1/models` and every response's `model` field. Same as `--alias` |
