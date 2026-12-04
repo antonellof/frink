@@ -14,6 +14,7 @@ pub mod arctic;
 pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
+pub mod bitnet;
 pub mod bloom;
 pub mod chatglm;
 pub mod codeshell;
@@ -32,8 +33,11 @@ pub mod exaone_moe;
 pub mod facts;
 pub mod falcon;
 pub mod flint;
+pub mod gemma;
 pub mod gemma2;
 pub mod gemma3;
+pub mod glm4;
+pub mod glm4moe;
 pub mod gpt2;
 pub mod gpt_oss;
 pub mod gptneox;
@@ -41,10 +45,12 @@ pub mod granite;
 pub mod granite_moe;
 pub mod granite_swa;
 pub mod grok;
+pub mod hrm_text;
 pub mod hunyuan_dense;
 pub mod hunyuan_moe;
 pub mod inkling2;
 pub mod inkling2_loop;
+pub mod internlm2;
 pub mod jais;
 pub mod jais2;
 pub mod kolibri1;
@@ -57,8 +63,10 @@ pub mod maple;
 pub mod mellum;
 pub mod mimo2;
 pub mod minicpm;
+pub mod mistral3;
 pub mod mpt;
 pub mod muse_glimmer;
+pub mod nanbeige;
 pub mod nemotron;
 pub mod olmo;
 pub mod olmo2;
@@ -67,6 +75,7 @@ pub mod openelm;
 pub mod orion;
 pub mod pangu_embedded;
 pub mod phi2;
+pub mod phi3;
 pub mod phimoe;
 pub mod plamo;
 pub mod plamo3;
@@ -190,6 +199,15 @@ pub const REGISTRY: &[ModelDef] = &[
     deci::DEF,
     minicpm::DEF,
     smollm3::DEF,
+    bitnet::DEF,
+    gemma::DEF,
+    glm4::DEF,
+    glm4moe::DEF,
+    hrm_text::DEF,
+    internlm2::DEF,
+    mistral3::DEF,
+    nanbeige::DEF,
+    phi3::DEF,
 ];
 
 /// The registry entry naming `arch`.

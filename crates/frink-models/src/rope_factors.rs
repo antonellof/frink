@@ -187,7 +187,7 @@ pub const ROPE_FACTOR_TENSORS: &[&str] = crate::config::MODEL_LEVEL_TENSORS_READ
 /// graph creates the tensors (module doc's table). Registry
 /// architectures state theirs in their own file (`apertus`, `arcee` and
 /// `pangu-embedded` moved in #403 step 9f; `deci`, `exaone` and `minicpm`
-/// in step 9g).
+/// in step 9g; `mistral3`, `nanbeige` and `phi3` in step 9h).
 pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
     (
         "granitehybrid",
@@ -196,18 +196,6 @@ pub const ROPE_FACTOR_GRAPHS: &[(&str, RopeFactors)] = &[
     (
         "granite-hybrid",
         RopeFactors::Applied(FactorTensors::Freqs, "granite-hybrid.cpp:106,120,211-215"),
-    ),
-    (
-        "mistral3",
-        RopeFactors::Applied(FactorTensors::ByScalingType, "mistral3.cpp:65-71,179-192"),
-    ),
-    (
-        "nanbeige",
-        RopeFactors::Applied(FactorTensors::Freqs, "nanbeige.cpp:57,113-124"),
-    ),
-    (
-        "phi3",
-        RopeFactors::Applied(FactorTensors::LongRopePair, "phi3.cpp:54-55,97-114"),
     ),
     (
         "falcon-h1",

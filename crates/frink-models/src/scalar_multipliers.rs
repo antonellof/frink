@@ -540,9 +540,7 @@ const MULTIPLIER_ARCHITECTURES: &[(&str, MultiplierSupport)] = &[
     // `talkie` is in `crate::models::talkie`.
     ("minimax-01", MultiplierSupport::MINIMAX_01),
     // `muse-glimmer` is in `crate::models::muse_glimmer`.
-    // `hrm-text.cpp:8` reads `embedding_scale` OPTIONAL and
-    // `build_inp_embd` applies it; the other three it never reads.
-    ("hrm_text", MultiplierSupport::EMBEDDING_ONLY),
+    // `hrm_text` is in `crate::models::hrm_text`.
     // `command-r`, `cohere2` and `cohere2moe` are in `crate::models`
     // (#403 step 7b).
 ];

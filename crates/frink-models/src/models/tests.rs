@@ -170,9 +170,10 @@ fn only_hunyuan_dense_rescales_the_rope_base_in_the_registry() {
 }
 
 /// `talkie` is the one graph with the embedding skip stream, the
-/// per-head scalar Q gain and the weightless RMSNorm at every site
-/// (`talkie.cpp:26,50-52,68,90,110,123-126,137`) among the registry
-/// rows, and its REQUIRED `logit_scale` is multiplied onto the logits
+/// per-head scalar Q gain among the registry rows, one of the two with
+/// the weightless RMSNorm at every site
+/// (`talkie.cpp:26,50-52,68,90,110,123-126,137`; `hrm_text` is the
+/// other), and its REQUIRED `logit_scale` is multiplied onto the logits
 /// (`:5,141`).
 #[test]
 fn the_talkie_rows_are_pinned() {
@@ -183,9 +184,10 @@ fn the_talkie_rows_are_pinned() {
         let is_talkie = name == "talkie";
         assert_eq!(facts.topology.skip_stream, is_talkie, "{name}");
         assert_eq!(facts.tensors.per_head_scalar_qk_gain, is_talkie, "{name}");
+        // `hrm_text` shares the weightless norms (#403 step 9h).
         assert_eq!(
             facts.tensors.norm_sites.function == NormFunction::RmsNoParams,
-            is_talkie,
+            is_talkie || name == "hrm_text",
             "{name}"
         );
     }
@@ -655,4 +657,95 @@ fn the_step_9g_rows_are_pinned() {
             }
         }
     }
+}
+
+/// The rows moved in #403 step 9h (`bitnet`, `gemma`, `glm4`,
+/// `glm4moe`, `hrm_text`, `internlm2`, `mistral3`, `nanbeige`, `phi3`),
+/// and the tables that emptied with them (`SUB_NORM_ARCHS`,
+/// `NO_OUTPUT_NORM`, `NON_PARAMETRIC_RMS_NORM`, `ATTN_GATE_ARCHS` and
+/// `phi3`'s arm of `swa_window_override_from_table`). `phi3` has no
+/// snapshot fixture, so its two rows are pinned here.
+#[test]
+fn the_step_9h_rows_are_pinned() {
+    use crate::capability::SwaWindowOverride;
+    use crate::norm::NormFunction;
+    use crate::proj_bias::Presence;
+    use crate::qkv_fused::QkvTensors;
+    use crate::required_tensors::OutputHead;
+    use crate::rope_factors::{FactorTensors, RopeFactors};
+    use crate::scalar_multipliers::MultiplierSupport;
+
+    let bitnet = ArchFacts::of("bitnet");
+    assert!(bitnet.norm.block_sub_norms);
+    assert_eq!(bitnet.tensors.qkv_tensors, QkvTensors::SplitUnbiased);
+    assert_eq!(
+        bitnet.tensors.output_head,
+        OutputHead::TiedOnly("bitnet.cpp:15,164")
+    );
+
+    let gemma = ArchFacts::of("gemma");
+    assert!(gemma.scaling.embeddings_scaled_by_sqrt_n_embd);
+    assert_eq!(
+        gemma.tensors.output_head,
+        OutputHead::TiedOnly("gemma.cpp:20")
+    );
+    assert_eq!(
+        ArchFacts::of("internlm2").tensors.output_head,
+        OutputHead::Required("internlm2.cpp:20")
+    );
+
+    assert!(ArchFacts::of("glm4").topology.reads_nextn);
+    let glm4moe = ArchFacts::of("glm4moe");
+    assert!(glm4moe.topology.reads_nextn);
+    assert!(glm4moe.moe.sigmoid_by_default);
+    assert!(glm4moe.moe.reads_expert_weights_norm);
+    assert!(glm4moe.moe.reads_expert_weights_scale);
+    assert_eq!(
+        glm4moe.tensors.norm_sites.ffn,
+        Some(crate::norm_sites::StoredNorm::required(&[
+            "post_attention_norm"
+        ]))
+    );
+    assert_eq!(glm4moe.tensors.norm_sites.post_attn, None);
+
+    let hrm = ArchFacts::of("hrm_text");
+    assert_eq!(hrm.tensors.norm_sites.function, NormFunction::RmsNoParams);
+    assert_eq!(hrm.tensors.norm_sites.output, None);
+    assert_eq!(hrm.tensors.attn_gate, Some(crate::attn_gate::HRM_TEXT));
+    assert_eq!(hrm.scaling.multipliers, MultiplierSupport::EMBEDDING_ONLY);
+
+    let mistral3 = ArchFacts::of("mistral3");
+    assert_eq!(mistral3.tensors.attn_out_bias, Some(Presence::Optional));
+    assert_eq!(mistral3.tensors.ffn_bias, Some((Presence::Optional, true)));
+    assert!(matches!(
+        mistral3.scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::ByScalingType, _)
+    ));
+
+    let nanbeige = ArchFacts::of("nanbeige");
+    assert_eq!(
+        nanbeige.topology.per_layer_shapes,
+        Some(crate::layer_shapes::NANBEIGE_SHAPES)
+    );
+    assert!(matches!(
+        nanbeige.scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::Freqs, _)
+    ));
+
+    // phi3.cpp:13-23 drops a declared window at every depth; `phi4`, the
+    // frink-only alias with its own unaudited row, honours it as before.
+    for n_layers in [1, 32, 40, 64] {
+        assert_eq!(
+            crate::capability::swa_window_override("phi3", n_layers),
+            SwaWindowOverride::Drop
+        );
+        assert_eq!(
+            crate::capability::swa_window_override("phi4", n_layers),
+            SwaWindowOverride::Honour
+        );
+    }
+    assert!(matches!(
+        ArchFacts::of("phi3").scaling.rope_factors,
+        RopeFactors::Applied(FactorTensors::LongRopePair, _)
+    ));
 }

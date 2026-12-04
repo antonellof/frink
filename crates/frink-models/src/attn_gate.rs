@@ -65,7 +65,7 @@ use crate::loader::{load_weight_matrix, LoadError};
 
 /// The non-linearity the gate logits go through. Two, because the
 /// three graphs use two; a third architecture adds a variant here and
-/// a row in [`ATTN_GATE_ARCHS`], nowhere else.
+/// its `crate::models` row ([`AttnGateSpec`]), nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateAct {
     /// `1 / (1 + exp(-x))`, ggml `op_sigmoid` (`unary-ops.cpp:31-33`).
@@ -173,31 +173,19 @@ pub const LFM3: AttnGateSpec = AttnGateSpec {
     lines: "src/models/lfm3.cpp:77,132-139",
 };
 
-/// The remaining legacy rows whose graph gates its softmax attention
-/// output through `LLM_TENSOR_ATTN_GATE`. See the module doc for the
-/// three that store a different thing under the same name.
-pub const ATTN_GATE_ARCHS: &[(&str, AttnGateSpec)] = &[
-    // `afmoe` is in `crate::models` ([`AFMOE`]).
-    // `laguna` is in `crate::models` ([`LAGUNA`]).
-    // `step35` is in `crate::models` ([`STEP35`]).
-    // `hrm-text.cpp:77-78` creates the tensor REQUIRED at
-    // `{n_embd, n_head * head_dim}` and `:113-134` sigmoid it and
-    // multiply it into the attention output PER ELEMENT before `wo`;
-    // its own comment calls it "the same shape as qwen3next attention
-    // layers", which is `afmoe`'s corner here.
-    (
-        "hrm_text",
-        AttnGateSpec {
-            act: GateAct::Sigmoid,
-            widths: &[GateWidth::PerElement],
-            presence: GatePresence::Required,
-            lines: "src/models/hrm-text.cpp:77-78,113-134",
-        },
-    ),
-    // `muse-glimmer` is in `crate::models` ([`MUSE_GLIMMER`]).
-    // `spark2_5` is in `crate::models::spark2_5` ([`SPARK2_5`]).
-    // `lfm3` is in `crate::models` ([`LFM3`]).
-];
+/// `hrm_text`'s gate, stated by its `crate::models` file (#403 step 9h).
+/// `hrm-text.cpp:77-78` creates the tensor REQUIRED at
+/// `{n_embd, n_head * head_dim}` and `:113-134` sigmoid it and multiply
+/// it into the attention output PER ELEMENT before `wo`; its own comment
+/// calls it "the same shape as qwen3next attention layers", which is
+/// [`AFMOE`]'s corner. Every softmax gate is a `crate::models` row now,
+/// so no legacy table remains.
+pub const HRM_TEXT: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Sigmoid,
+    widths: &[GateWidth::PerElement],
+    presence: GatePresence::Required,
+    lines: "src/models/hrm-text.cpp:77-78,113-134",
+};
 
 /// The three graphs whose FULL-attention layers gate the softmax output
 /// through a double-width `wq` (`qwen35.cpp:59,191-199,229-231`,
@@ -254,7 +242,7 @@ pub fn apply_interleaved_gate(attn_out: &mut [f32], gate: &[f32]) {
 
 /// The three graphs that create `LLM_TENSOR_ATTN_GATE` for the gated
 /// delta-net's `z` projection instead. Recorded so the measurement
-/// behind [`ATTN_GATE_ARCHS`] is checkable, and so nobody adds them to
+/// behind the softmax gates is checkable, and so nobody gives them
 /// it: their `attn_gate` is consumed by `build_norm_gated` on recurrent
 /// layers and is `crate::gdn`'s business.
 pub const GDN_Z_GATE_ARCHS: &[(&str, &str)] = &[
@@ -268,15 +256,6 @@ pub const GDN_Z_GATE_ARCHS: &[(&str, &str)] = &[
 /// refused by `loader::assert_every_tensor_consumed`, not honoured.
 pub fn attn_gate_spec(arch: &str) -> Option<AttnGateSpec> {
     crate::models::ArchFacts::of(arch).tensors.attn_gate
-}
-
-/// [`attn_gate_spec`] from [`ATTN_GATE_ARCHS`] alone, for
-/// `ArchFacts::from_tables`.
-pub(crate) fn attn_gate_spec_from_table(arch: &str) -> Option<AttnGateSpec> {
-    ATTN_GATE_ARCHS
-        .iter()
-        .find(|(n, _)| *n == arch)
-        .map(|(_, s)| *s)
 }
 
 /// One layer's loaded gate.
@@ -507,16 +486,11 @@ mod tests {
     /// corner again.
     #[test]
     fn the_table_covers_the_softmax_gates_and_excludes_the_gdn_z_gates() {
-        // The table's rows and the `crate::models` definitions' gates.
-        let mut names: Vec<&str> = ATTN_GATE_ARCHS
+        // Every row is a `crate::models` definition's gate.
+        let mut names: Vec<&str> = crate::models::REGISTRY
             .iter()
-            .map(|(n, _)| *n)
-            .chain(
-                crate::models::REGISTRY
-                    .iter()
-                    .filter(|d| d.facts.tensors.attn_gate.is_some())
-                    .flat_map(|d| d.names.iter().copied()),
-            )
+            .filter(|d| d.facts.tensors.attn_gate.is_some())
+            .flat_map(|d| d.names.iter().copied())
             .collect();
         names.sort_unstable();
         assert_eq!(
@@ -531,7 +505,8 @@ mod tests {
                 "step35"
             ]
         );
-        for (arch, spec) in ATTN_GATE_ARCHS {
+        for arch in &names {
+            let spec = attn_gate_spec(arch).expect("a gate");
             assert!(spec.lines.contains(".cpp:"), "`{arch}` cites no line");
             assert!(!spec.widths.is_empty(), "`{arch}` admits no width");
         }

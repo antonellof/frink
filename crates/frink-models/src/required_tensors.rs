@@ -158,7 +158,6 @@ pub fn load_embedding<F: TensorSource>(
 pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // `apertus`, `codeshell`, `nemotron` and `orion` state theirs in
     // `crate::models` (#403 step 9f), and `flint` its own.
-    ("internlm2", OutputHead::Required("internlm2.cpp:20")),
     ("maion-coder", OutputHead::Required("maion-coder.cpp:35")),
     ("minimax-m2", OutputHead::Required("minimax-m2.cpp:21")),
     ("muse-spark", OutputHead::Required("muse-spark.cpp:33")),
@@ -199,10 +198,8 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     ),
     ("moshi", OutputHead::Required("moshi.cpp:33")),
     ("raon1", OutputHead::Required("raon1-mini.cpp:85")),
-    // `bitnet.cpp` creates no `output` at all and multiplies by
-    // `tok_embd` (`:15,164`).
-    ("bitnet", OutputHead::TiedOnly("bitnet.cpp:15,164")),
-    ("gemma", OutputHead::TiedOnly("gemma.cpp:20")),
+    // `bitnet`, `gemma` and `internlm2` state theirs in `crate::models`
+    // (#403 step 9h).
     (
         "gemma4-assistant",
         OutputHead::TiedOnly("gemma4-assistant.cpp:35"),

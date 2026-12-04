@@ -64,13 +64,12 @@ fn the_gating_literal_names_are_the_gating_literal_table() {
 
 #[test]
 fn the_architectures_llama_cpp_defaults_to_sigmoid_gating_are_pinned() {
-    for arch in ["deepseek2", "glm4moe"] {
-        assert!(
-            SIGMOID_GATING_ARCHITECTURES.contains(&arch),
-            "{arch} sets SIGMOID when the gating key is absent"
-        );
-    }
-    // `afmoe`, `laguna` and `step35` state it in `crate::models` (#403 steps 9b, 9c).
+    assert!(
+        SIGMOID_GATING_ARCHITECTURES.contains(&"deepseek2"),
+        "deepseek2 sets SIGMOID when the gating key is absent"
+    );
+    // `afmoe`, `laguna`, `step35` and `glm4moe` state it in `crate::models`
+    // (#403 steps 9b, 9c, 9h).
     for arch in ["afmoe", "deepseek2", "glm4moe", "laguna", "step35"] {
         assert!(
             crate::models::ArchFacts::of(arch).moe.sigmoid_by_default,

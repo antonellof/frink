@@ -31,7 +31,7 @@
 //! `grep -l 'attn_sub_norm\|ffn_sub_norm' src/models/*.cpp` over all
 //! 155 graphs (2026-09-12) is `bitnet.cpp`. `LLM_TENSOR_ATTN_SUB_NORM`
 //! and `LLM_TENSOR_FFN_SUB_NORM` (`llama-arch.cpp:510-511`) are created
-//! by no other `load_arch_tensors`. So [`SUB_NORM_ARCHS`] has one row,
+//! by no other `load_arch_tensors`. So [`block_sub_norms`] has one row,
 //! and the fact is a `bool` rather than an enum: there is no second
 //! shape to name, and a variant with no caller is the OLMo lesson
 //! (`capability::WEIGHTED_LAYER_NORM`).
@@ -79,14 +79,11 @@ use crate::loader::load_f32_vec;
 use crate::LoadError;
 use frink_gguf::TensorSource;
 
-/// Architectures whose blocks carry the two inner norms, with the
-/// graph lines that create and apply them.
-pub const SUB_NORM_ARCHS: &[(&str, &str)] =
-    &[("bitnet", "src/models/bitnet.cpp:24,36,101-106,135-140")];
-
-/// Whether this architecture's blocks norm INSIDE the two sublayers.
+/// Whether this architecture's blocks norm INSIDE the two sublayers:
+/// `bitnet` alone (`crate::models::bitnet`,
+/// `src/models/bitnet.cpp:24,32,86,120` at the pin).
 pub fn block_sub_norms(arch: &str) -> bool {
-    SUB_NORM_ARCHS.iter().any(|(name, _)| *name == arch)
+    crate::models::ArchFacts::of(arch).norm.block_sub_norms
 }
 
 /// Layer `l`'s two inner norm weights, for a model whose config says it
@@ -154,12 +151,16 @@ mod tests {
         }
     }
 
-    /// Every table row is an architecture the generic loader can reach
-    /// and has audited, so the seam it names is a seam something asks
-    /// and something evidences.
+    /// Every row is an architecture the generic loader can reach and has
+    /// audited, so the seam it names is a seam something asks and
+    /// something evidences.
     #[test]
-    fn every_table_row_is_on_the_generic_path() {
-        for (arch, line) in SUB_NORM_ARCHS {
+    fn every_row_is_on_the_generic_path() {
+        let rows = crate::models::REGISTRY
+            .iter()
+            .filter(|d| d.facts.norm.block_sub_norms)
+            .flat_map(|d| d.names.iter().map(move |n| (n, d.source)));
+        for (arch, line) in rows {
             let profile = crate::capability::resolve_profile(arch)
                 .unwrap_or_else(|| panic!("`{arch}` ({line}) is not a registered architecture"));
             assert!(

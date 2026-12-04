@@ -636,9 +636,11 @@ fn bitnet_is_audited_and_carries_no_stale_verdict() {
     assert!(unaudited_triage("bitnet").is_none());
     // The seam's own census agrees about which row it serves.
     assert!(frink_models::sub_norms::block_sub_norms("bitnet"));
-    assert!(frink_models::sub_norms::SUB_NORM_ARCHS
+    assert!(frink_models::models::REGISTRY
         .iter()
-        .all(|(name, _)| is_audited_generic(name)));
+        .filter(|d| d.facts.norm.block_sub_norms)
+        .flat_map(|d| d.names.iter())
+        .all(|name| is_audited_generic(name)));
 }
 
 /// `nanbeige`'s verdict named one thing, the layer loop, and said the
