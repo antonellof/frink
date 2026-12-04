@@ -105,7 +105,6 @@ dec.embedding: 48x32 F32 None
 dec.final_norm: Rms(len=32 sum=-0.6349811144173145 fnv=1939ee37bddd5d9e)
 dec.output_head: 48x32 F32 None
 dec.lora_adapters: 0
-dec.execution_plan: ExecutionPlan { family: StandardGqa, rope: Neox, qk_norm: PerHead, ffn_activation: Swiglu, memory: MemoryPlan { kind: KvGqa, swa_layers: All, sliding_window: None }, fused: FusedOpCaps { metal_flash_attn: false, metal_swiglu: false, metal_matvec: false, cuda_gqa: false }, embedding_scale: None, attention_scale: None, rope_theta_swa: None, attn_logit_softcap: None, final_logit_softcap: None }
 dec.layers: 2
 dec.layer[0].attn.q_proj: 32x32 F32 None
 dec.layer[0].attn.k_proj: 32x32 F32 None

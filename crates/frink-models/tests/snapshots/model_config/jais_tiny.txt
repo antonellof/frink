@@ -110,7 +110,6 @@ dec.final_norm: LayerNormBias(weight len=32 sum=53.29011955857277 fnv=b6640b769c
 dec.output_head: 48x32 F32 None
 dec.alibi_slopes: len=4 sum=0.33203125 fnv=b50bee257f8c9939
 dec.lora_adapters: 0
-dec.execution_plan: ExecutionPlan { family: StandardGqa, rope: Norm, qk_norm: WholeVector, ffn_activation: Swiglu, memory: MemoryPlan { kind: KvGqa, swa_layers: All, sliding_window: None }, fused: FusedOpCaps { metal_flash_attn: false, metal_swiglu: false, metal_matvec: false, cuda_gqa: false }, embedding_scale: None, attention_scale: Some(0.125), rope_theta_swa: None, attn_logit_softcap: None, final_logit_softcap: None }
 dec.layers: 3
 dec.layer[0].attn.q_proj: 32x32 F32 None
 dec.layer[0].attn.k_proj: 32x32 F32 None

@@ -166,6 +166,14 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **`ExecutionPlan` is gone** (#403 step 15, #806). It, `FusedOpCaps`,
+  `MemoryPlan`, `PlanGeometry`, the `Decoder::execution_plan` and
+  `plan_cache` fields and `ExecutionPlan::probe_metal_caps` were built at
+  every load and read by nothing, and every field the plan held is
+  already on `ModelConfig` or the catalog's `ArchProfile`. Code that
+  named them reads those instead. No tokens change; the
+  `model_config` snapshots lose their `dec.execution_plan` line.
+
 - **The Metal eligibility and the fused Metal launches read
   `LayerSpec` too** (#403 step 14, #803): the per-layer stack
   decision, the RoPE handed to each launch, the device attention gate

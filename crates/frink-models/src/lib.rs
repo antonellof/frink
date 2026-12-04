@@ -34,7 +34,6 @@ pub mod embedding_model;
 pub mod encoder;
 pub mod engine;
 pub mod engine_factory;
-pub mod execution_plan;
 pub mod expert_counts;
 pub mod gdn;
 pub mod gdn_fused;
@@ -180,7 +179,6 @@ pub use engine_factory::{
     load_inkling2_engine_from_path, load_mla_engine_from_path, select_engine_kind,
     EngineSelectError, SelectedEngineKind, ServedEngine,
 };
-pub use execution_plan::{ExecutionPlan, FusedOpCaps, MemoryPlan, PlanGeometry};
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use kv_budget::{
     engine_kv_dtype, host_kv_dtype, host_kv_types, host_kv_types_from_env, kv_types_from_env,

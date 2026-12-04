@@ -50,8 +50,8 @@ use crate::loader::LoadError;
 /// `ggml_xielu` folds them ([`XieluParams::from_gguf`]).
 ///
 /// `Arc` because `ModelConfig` is cloned per request in the server and
-/// `FfnActivation` is compared in `ExecutionPlan`; a shared slice is
-/// both a cheap clone and a value comparison.
+/// `FfnActivation` is compared by value; a shared slice is both a cheap
+/// clone and a value comparison.
 #[derive(Debug, Clone, PartialEq)]
 pub struct XieluLayers(Arc<[XieluParams]>);
 
