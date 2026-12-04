@@ -87,6 +87,20 @@ are the ones worth reading twice.
 - `frink run -l`'s parser moved to `frink_models::sampling::logit_bias_arg`,
   shared with the server, beside C's `strtol` / `strtof` readers.
 
+### Fixed
+
+- **`ggml_vec_dot_f32` on x86 without AVX** (#801). ggml built with
+  SSE3 and no AVX runs its SSE3 body (eight registers of four unfused
+  lanes over 32-element steps, folded at offsets 4, 2 and 1, two
+  `hadd`s, an unfused f32 tail); `frink_core::ggml_f32::vec_dot` took
+  the AVX2 form on every x86 host, fused, which an F32 product on such
+  a host (Inkling 2's router, depth mix and attention over an f32
+  cache) rounds differently. It now probes the host once and takes the
+  SSE3 body there. The harness behind the kv_q8 vectors
+  (`tools/ggml_kv_q8_vectors.c`) also prints `ggml_vec_dot_f32` at
+  seventeen widths, so the dot is held to libggml on every ISA set,
+  the SSE4.2-only one on CI's qemu Nehalem job included.
+
 ## [0.76.0] - 2026-12-04
 
 ### Added
