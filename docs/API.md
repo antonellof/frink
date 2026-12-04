@@ -74,6 +74,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `max_tokens` · `max_completion_tokens` | One budget, read as aliases as llama-server does. Two that disagree are a 400 naming both. Default 32768. An explicit `0` is a 400 |
 | `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `seed`, `stop` | Supported |
 | `typical_p`, `top_n_sigma`, `xtc_probability`, `xtc_threshold`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers` | Supported, llama.cpp's spellings; absent means the sampler is off |
+| `dynatemp_range`, `dynatemp_exponent` | Supported, llama.cpp's dynamic temperature (`temp_ext`): each token's temperature is picked in `[max(0, temperature - range), temperature + range]` from the entropy of the candidates that reach the step. A range of 0 or below is off. A positive range with a `temperature` of 0 or below (absent included, which is 0 here) is a **501** naming `dynatemp_range`: llama.cpp samples there and frink decodes greedily |
 | `samplers` | Supported. The chain order, as a list of names or a `;`-separated string. Defaults to llama.cpp's default chain |
 | `presence_penalty`, `frequency_penalty` | Supported |
 | `stream` | Supported (SSE). `usage` rides the final chunk, so `stream_options` needs nothing more |
@@ -85,7 +86,7 @@ Request bodies are capped at axum's 2 MiB default; a larger body is a
 | `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400 |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
 | `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires |
-| `logit_bias` | All three generation wires. `{"<token id>": <bias>}`, added before sampling, range `-100..100`; outside is a **400**. `{}` and `null` accepted. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
+| `logit_bias` | All three generation wires, in llama.cpp's two forms: an object `{"<key>": <bias>}` or an array of `[key, bias]` pairs. A key is a token id (an object key when `strtol` reads all of it) or text, tokenized without BOS or special tokens and biasing each of its tokens. A bias of `false` bans the token. Each entry is added in request order before sampling, so a token named twice gets both. A negative id or one past the vocabulary is skipped, as upstream. A numeric bias outside `-100..100` (llama.cpp has no limit), a `true` or string bias and a malformed pair are a **400** where upstream skips them. `{}`, `[]` and `null` accepted. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
 | `allowed_token_ids`, `bad_words` | All three generation wires, in the grammar's mask. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
 | `echo` | On `/v1/completions`; **501** on the two message wires. Prompt and completion come back as one `text`; with `logprobs` the arrays cover both. After truncation it echoes the kept tokens |
 | `truncate_prompt_tokens` | All three generation wires: keeps the prompt's last `k` tokens before prefill, so KV, `usage.prompt_tokens`, the prefix cache and `echo` see the truncated prompt. Below 1 is a **400** |
@@ -1170,7 +1171,8 @@ as served here (`logprobs`, `prompt_logprobs`, `n`, `best_of`, `echo`,
 `cache_salt`, `allowed_token_ids`, `bad_words`,
 `truncate_prompt_tokens`, `skip_special_tokens`,
 `return_tokens_as_token_ids`). An absent `min_p` is `0.0` (off) on both
-routes, not llama.cpp's CLI default of `0.05`.
+routes, not llama.cpp's CLI default of `0.05`, unless the server's own
+`--min-p` sets a default ([CLI.md](CLI.md#sampling-defaults)).
 
 The route answers with one JSON body. Refused by name: `stream: true`
 (use `/completion` or `/v1/chat/completions`), token-id prompts
@@ -1198,7 +1200,8 @@ grammar and stop machinery as `/v1/completions`.
 `stream` · `stop` · `temperature` · `top_p` · `min_p` · `top_k` ·
 `typical_p` · `top_n_sigma` · `xtc_probability` · `xtc_threshold` ·
 `dry_multiplier` · `dry_base` · `dry_allowed_length` ·
-`dry_penalty_last_n` · `dry_sequence_breakers` · `repeat_penalty` ·
+`dry_penalty_last_n` · `dry_sequence_breakers` · `dynatemp_range` ·
+`dynatemp_exponent` · `repeat_penalty` ·
 `repeat_last_n` · `presence_penalty` · `frequency_penalty` · `samplers`
 · `seed` (`-1` draws one) · `ignore_eos` · `grammar` · `json_schema` ·
 `logit_bias` · `lora` · `cache_prompt`.
@@ -1243,7 +1246,7 @@ Each option below is served at the value where llama.cpp treats it as
 off (stock clients send most of them explicitly) and is a 501 naming the
 field at any other value:
 
-`dynatemp_range` · `mirostat` · `n_probs` and `post_sampling_probs` ·
+`mirostat` · `n_probs` and `post_sampling_probs` ·
 `min_keep` · `return_tokens` · `n_indent` · `n_keep` (frink refuses an
 oversized request rather than shifting context) · `n_cmpl` ·
 `n_cache_reuse` · `t_max_predict_ms` · `id_slot` ·
@@ -1253,7 +1256,7 @@ oversized request rather than shifting context) · `n_cmpl` ·
 Also refused: token-id prompts, multiple prompts, `prompt.multimodal_data`,
 and the fields the chat table marks as 501 on this route, such as `n`
 above 1. Parameters of a switched-off sampler (`mirostat_tau`,
-`mirostat_eta`, `dynatemp_exponent`) are accepted. A field llama.cpp
+`mirostat_eta`) are accepted. A field llama.cpp
 does not define is ignored, as upstream.
 
 ### Response fields
@@ -1332,7 +1335,7 @@ field frink has no value for is left out rather than defaulted.
 
 | Field | Value |
 |---|---|
-| `default_generation_settings.params` | What `/completion` resolves an empty request to: the samplers in default order by llama.cpp's names, each knob at its default, and the options frink lacks (`dynatemp_range`, `mirostat`, `n_probs`, `min_keep`, `n_keep`, `timings_per_token`, `post_sampling_probs`) at their off value. `n_predict` and `max_tokens` are `-1` |
+| `default_generation_settings.params` | What `/completion` resolves an empty request to: the samplers in default order by llama.cpp's names, each knob at its default (the server's sampling flags included, see [CLI.md](CLI.md#sampling-defaults)), and the options frink lacks (`mirostat`, `n_probs`, `min_keep`, `n_keep`, `timings_per_token`, `post_sampling_probs`) at their off value. `n_predict` and `max_tokens` are `-1` |
 | `default_generation_settings.n_ctx` | The per-request context ceiling |
 | `total_slots` | The `-np` seats of the continuous batcher |
 | `model_alias` | The served name (`-a`, or the model's own) |
@@ -1353,7 +1356,7 @@ Left out:
 
 - `seed` in `params` (llama.cpp's `4294967295` would read here as a fixed
   seed; frink draws one per request).
-- `dynatemp_exponent`, `mirostat_tau`, `mirostat_eta`,
+- `mirostat_tau`, `mirostat_eta`,
   `adaptive_target`, `adaptive_decay`, `n_discard`.
 - `chat_format`, `reasoning_format`, `reasoning_in_content`,
   `generation_prompt`, `speculative.types`, `backend_sampling`.

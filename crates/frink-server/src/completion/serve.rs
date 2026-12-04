@@ -127,9 +127,7 @@ pub(crate) async fn serve(
         sampling: req
             .sampling_knobs()?
             .resolve(active.sampler_model())
-            .map_err(|e| {
-                crate::unsupported_feature(&format!("`dry_multiplier` on /completion: {e}"))
-            })?,
+            .map_err(|e| e.refusal("/completion"))?,
         seed: req.seed(),
         stop: req.stop.clone().unwrap_or_default(),
         grammar: req.constraint()?,

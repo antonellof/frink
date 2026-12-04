@@ -69,6 +69,9 @@ flag of its tool.
 | bench | `-ctv` | As `-ctk`, for V. A pair that differs runs on the CPU and is refused on Metal | Metal's device store holds K and V in one type |
 | bench | `-o` | `csv`, `json`, `jsonl` and `sql` carry llama-bench's field names and statistics (`avg_ts` the mean, `stddev_ts` the sample stddev), but llama.cpp-only fields (`cpu_mask`, `poll`, `split_mode`, `tensor_split`, `n_batch`, `n_ubatch`, `build_number`, ...) are absent rather than defaulted. `md` is frink's own table | A defaulted field would read as a measurement |
 | cli | `-co` | Colours the prompt echo and the timing lines on stderr; stdout is never coloured. A bare `-co` means `on` | stdout stays plain so it pipes; `NO_COLOR` still wins under `auto` |
+| server | `--temp` | Unset, a request with no `temperature` is greedy (0); llama-server's default is 0.8. Likewise `--top-k` (0), `--top-p` (1.0) and `--min-p` (0.0) when unset. A flag given sets the default as upstream. See [Sampling defaults](#sampling-defaults) | frink-server's request baseline is "do nothing the caller did not ask for" |
+| server | `--dynatemp-range` | A positive range needs a positive `--temp`, or it is refused at startup | Unset, frink-server's default temperature is 0, where frink decodes greedily and llama.cpp would sample |
+| server | `--dry-base` | Below 1 is refused at startup; llama.cpp keeps 1.75 and says nothing | A flag that silently does not take is not honoured |
 | server | `--metrics` | Accepted and changes nothing: `/metrics` is always served | No switch to turn the endpoint off |
 | server | `--cors-origins` | Exact origins only. llama.cpp's default `*` and its special value `localhost` are refused | No wildcard; without the flag CORS is off |
 
@@ -1109,7 +1112,8 @@ converted architecture, or a Kimi directory), `-hf` / `-hfr`
 `--metrics`, `--slots` / `--no-slots` (sets `FRINK_ENDPOINT_SLOTS`;
 `GET /slots` is on by default, as upstream), `--spm-infill` (sets
 `FRINK_SPM_INFILL`; `/infill` puts the suffix first), `--usage` and
-`--version`.
+`--version`, and the sampling flags under
+[Sampling defaults](#sampling-defaults).
 
 frink's own behaviour:
 
@@ -1155,6 +1159,49 @@ frink's own behaviour:
   drafter whose KV lands on the device (`--device cpu`), and a DFlash
   draft beside `FRINK_PREFIX_CACHE_ENTRIES` or paged KV. `--draft-max`
   (default 3) and `--draft-p-min` (default 0) are llama.cpp's.
+
+### Sampling defaults
+
+llama-server's sampling flags set the value a request that leaves the
+field out is served with; a request's own field still wins, on every
+generation route (`/v1/chat/completions`, `/v1/completions`,
+`/completion`). Accepted with llama.cpp's meaning: `--temp` /
+`--temperature` (below 0 is 0), `--top-k` (0 or below is off),
+`--top-p`, `--min-p`, `--top-nsigma` / `--top-n-sigma`,
+`--xtc-probability`, `--xtc-threshold`, `--typical` / `--typical-p`,
+`--repeat-last-n`, `--repeat-penalty`, `--presence-penalty`,
+`--frequency-penalty`, `--dry-multiplier`, `--dry-base`,
+`--dry-allowed-length`, `--dry-penalty-last-n`,
+`--dry-sequence-breaker` (repeatable; the first replaces the four
+defaults and `none` clears the list), `--dynatemp-range`,
+`--dynatemp-exp`, `--samplers`, `--sampler-seq` / `--sampling-seq`,
+`--mirostat` (only `0`; `1` and `2` are refused by name, as on
+`frink run`), `--mirostat-lr` and `--mirostat-ent` (inert with
+Mirostat off, as upstream). Their variables `LLAMA_ARG_TEMPERATURE`,
+`LLAMA_ARG_TOP_K`, `LLAMA_ARG_TOP_P`, `LLAMA_ARG_MIN_P`,
+`LLAMA_ARG_REPEAT_PENALTY`, `LLAMA_ARG_PRESENCE_PENALTY` and
+`LLAMA_ARG_FREQUENCY_PENALTY` are read too.
+
+The flags lower to `FRINK_SAMPLING_DEFAULTS` ([CONFIG.md](CONFIG.md)),
+laid over whatever that variable already holds. Refused at startup, as
+llama.cpp's flags throw: `--repeat-penalty` that is not finite and
+above 0, a non-finite `--presence-penalty` or `--frequency-penalty`, a
+negative `--repeat-last-n` or `--dry-penalty-last-n`. Refused where
+llama.cpp would not: `--dry-base` below 1, a NaN, a `--samplers` chain
+naming a sampler frink lacks, and a positive `--dynatemp-range` without
+a positive `--temp`. `GET /props` reports the defaults in
+`default_generation_settings.params`.
+
+A knob no flag sets keeps frink-server's own baseline, which is not
+llama-server's: greedy, with every filter off. `--temp 0.8 --top-k 40
+--top-p 0.95 --min-p 0.05` gives llama-server's out-of-the-box sampler.
+The sampling defaults a GGUF carries (`general.sampling.*`), which
+llama-server applies under the flags, are not read yet.
+
+Not accepted yet: `-s` / `--seed`, `--ignore-eos`, `-l` /
+`--logit-bias`, `--grammar`, `--grammar-file`, `-j` / `--json-schema`,
+`-jf` / `--json-schema-file` and `--adaptive-target` /
+`--adaptive-decay`; each is an unknown flag.
 
 **Environment.** llama-server's own variables (`LLAMA_ARG_MODEL`,
 `LLAMA_ARG_CTX_SIZE`, `LLAMA_ARG_N_GPU_LAYERS`, `LLAMA_API_KEY`, ...)

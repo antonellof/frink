@@ -284,7 +284,9 @@ mod tests {
         for (bias, expected_refusal) in [
             (serde_json::json!({"50256": -100.0}), false),
             (serde_json::json!({}), false),
-            (serde_json::json!([]), true),
+            (serde_json::json!([]), false),
+            (serde_json::json!([[50256, false]]), false),
+            (serde_json::json!("x"), true),
             (serde_json::json!({"1": 1e9}), true),
         ] {
             let chat: crate::ChatCompletionRequest = serde_json::from_value(serde_json::json!({

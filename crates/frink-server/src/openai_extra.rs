@@ -630,9 +630,7 @@ pub async fn completions(
         sampling: req
             .sampling_knobs()?
             .resolve(active.sampler_model())
-            .map_err(|e| {
-                crate::unsupported_feature(&format!("`dry_multiplier` on /v1/completions: {e}"))
-            })?,
+            .map_err(|e| e.refusal("/v1/completions"))?,
         seed: req.seed.unwrap_or(0),
         stop: req.stop_sequences(),
         grammar: crate::grammar_request::for_request(req.grammar.as_deref(), None)?,

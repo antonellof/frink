@@ -20,6 +20,8 @@ use std::path::PathBuf;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use frink_models::gpu_layers::GpuLayers;
 
+mod sampling;
+
 // `PartialEq` so frink-cli's serve tests can assert that both front
 // ends parse a command line into the SAME arguments, rather than
 // asserting field by field and missing whichever one is added next.
@@ -470,6 +472,11 @@ pub struct ServerArgs {
         conflicts_with = "prefill_assistant"
     )]
     no_prefill_assistant: bool,
+
+    /// llama-server's sampling flags, as the defaults a request's absent
+    /// fields resolve to. Lowered to `FRINK_SAMPLING_DEFAULTS`.
+    #[command(flatten)]
+    pub(crate) sampling: sampling::SamplingFlags,
 }
 
 impl ServerArgs {
@@ -1017,6 +1024,12 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
         // llama.cpp `-np` is only meaningful with continuous batching.
         // SAFETY: called before the runtime starts worker threads.
         unsafe { std::env::set_var("FRINK_CONTINUOUS_BATCHING", "1") };
+    }
+
+    let existing = std::env::var(crate::sampling_defaults::ENV).ok();
+    if let Some(value) = args.sampling.lowered(existing.as_deref())? {
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe { std::env::set_var(crate::sampling_defaults::ENV, value) };
     }
 
     Ok(())
