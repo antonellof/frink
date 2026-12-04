@@ -31,6 +31,10 @@ are the ones worth reading twice.
   `frink parity` MATCH on both; each of the nine seams moves the
   logits by more than 0.14 when dropped.
 
+### Changed
+
+- Continuous-batch preemption (`FRINK_CB_PREEMPT_AFTER_TICKS`) stays opt-in after a measurement on an Apple M5 Max: it gave no throughput gain, thrashed at the per-row cap and stalled ticks on re-prefill. The figures are in `docs/plans/serving-parity-audit.md` (#761).
+
 ### Fixed
 
 - **`attention.rope_pattern` is read as llama.cpp's `get_arr` reads
