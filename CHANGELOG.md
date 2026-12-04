@@ -15,8 +15,31 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-04
+
 ### Added
 
+- **`beam` runs** (#538). `src/models/beam.cpp` brings three things no
+  graph here had, each landed as a parameter of a shared seam:
+  a residual that scales the stream as well as the branch,
+  `h / sqrt(i) + r * sqrt((i - 1) / i)` (`crate::residual_form`; the
+  one residual add now takes the add's layer and sublayer, so every host
+  body names which add it closes); the power-form attention temperature
+  `(1 + (pos + 1) / length) ^ scale` on the NoPE full layers
+  (`attn_temperature::TemperatureForm::Power`, keys optional over 0.1
+  and 2048); and a per-head bias on the attention gate
+  (`attn_gate::GateBias`). Every fused device stack (Metal, CUDA,
+  Vulkan) adds an unscaled residual, so `metal_can_serve_scaled_layers`
+  keeps beam on the host bodies. A file without the gate bias, the QK
+  or sandwich norms or `exp_probs_b`, with a zero temperature scale or
+  length, a window array of the wrong length or with no sliding layer,
+  or with an attention softcap, is refused by name. Evidence: two
+  fixtures against libllama at the pin (first-token KL 1.8e-13 and
+  2.7e-13, max abs 2.9e-6) and a 32-step greedy decode; `frink parity`
+  MATCH on both; each of the fourteen seams moves the logits by more
+  than 0.09 when dropped. The depth-scaled stream is the plain sum
+  times `1 / sqrt(n)`, and only RMS norms read it, so the form shows
+  only through the norm epsilon (the fixture runs at 0.25).
 - **`maion-coder` runs** (#538). `src/models/maion-coder.cpp` runs its
   routed experts in a latent width: the router reads the normed FFN
   input, the experts read `ffn_latent_down` of it and their weighted
@@ -110,27 +133,6 @@ are the ones worth reading twice.
 
 ### Added
 
-- **`beam` runs** (#538). `src/models/beam.cpp` brings three things no
-  graph here had, each landed as a parameter of a shared seam:
-  a residual that scales the stream as well as the branch,
-  `h / sqrt(i) + r * sqrt((i - 1) / i)` (`crate::residual_form`; the
-  one residual add now takes the add's layer and sublayer, so every host
-  body names which add it closes); the power-form attention temperature
-  `(1 + (pos + 1) / length) ^ scale` on the NoPE full layers
-  (`attn_temperature::TemperatureForm::Power`, keys optional over 0.1
-  and 2048); and a per-head bias on the attention gate
-  (`attn_gate::GateBias`). Every fused device stack (Metal, CUDA,
-  Vulkan) adds an unscaled residual, so `metal_can_serve_scaled_layers`
-  keeps beam on the host bodies. A file without the gate bias, the QK
-  or sandwich norms or `exp_probs_b`, with a zero temperature scale or
-  length, a window array of the wrong length or with no sliding layer,
-  or with an attention softcap, is refused by name. Evidence: two
-  fixtures against libllama at the pin (first-token KL 1.8e-13 and
-  2.7e-13, max abs 2.9e-6) and a 32-step greedy decode; `frink parity`
-  MATCH on both; each of the fourteen seams moves the logits by more
-  than 0.09 when dropped. The depth-scaled stream is the plain sum
-  times `1 / sqrt(n)`, and only RMS norms read it, so the form shows
-  only through the norm epsilon (the fixture runs at 0.25).
 - **`-ctk q8_0 -ctv q8_0` on the CPU** (#535). The host K/V store
   keeps K and V as ggml's `q8_0` blocks, as llama.cpp's does,
   where it used to fall back to f16 with a note: rows rotated by
