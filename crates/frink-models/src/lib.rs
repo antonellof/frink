@@ -80,6 +80,7 @@ pub mod kv_head_dims;
 pub mod latent_moe;
 pub mod layer_loops;
 pub mod layer_shapes;
+pub mod layer_spec;
 /// MiniMax-01's lightning attention block.
 pub mod lightning;
 pub mod loader;

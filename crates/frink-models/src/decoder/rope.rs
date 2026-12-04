@@ -93,7 +93,7 @@ impl Decoder {
             theta,
             freq_factors,
             rot_dim,
-        }) = self.config.layer_rope(layer_idx)
+        }) = self.config.layer_spec(layer_idx).rope
         else {
             return;
         };
@@ -124,7 +124,7 @@ impl Decoder {
     #[inline]
     pub(crate) fn apply_rope_attn_factor(&self, q: &mut [f32], k: &mut [f32], layer_idx: usize) {
         let m = self.config.rope_attn_factor;
-        let Some(rope) = self.config.layer_rope(layer_idx) else {
+        let Some(rope) = self.config.layer_spec(layer_idx).rope else {
             return;
         };
         if m == 1.0 {
@@ -202,7 +202,7 @@ impl Decoder {
         };
         // `llama4.cpp:163-177`: the multiply is the `else` of the RoPE
         // branch, so a rotating layer is left alone.
-        if temp.unrotated_layers_only && self.config.layer_rotates(layer_idx) {
+        if temp.unrotated_layers_only && self.config.layer_spec(layer_idx).rotates() {
             return;
         }
         temp.apply_rows(q, q_width, pos_of_row);

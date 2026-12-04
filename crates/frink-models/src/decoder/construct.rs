@@ -158,7 +158,7 @@ impl Decoder {
             // dense-equivalent FFN regardless of this model's global
             // MoE topology, matching the DeepSeek-2/3-family
             // convention found in ik_llama.cpp's source.
-            let is_dense_layer = config.layer_is_dense(layer_idx);
+            let is_dense_layer = config.layer_spec(layer_idx).dense_ffn;
             let n_experts = if is_dense_layer {
                 1
             } else {
