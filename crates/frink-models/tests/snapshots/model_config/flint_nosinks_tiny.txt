@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/flint_nosinks_tiny.gguf
+config: REFUSED: architecture 'flint' requires unimplemented feature: `blk.0.attn_sinks.weight` is absent; flint.cpp:38-41 creates it as REQUIRED

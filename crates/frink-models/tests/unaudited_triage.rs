@@ -67,7 +67,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 15,
+        n, 14,
         "the unaudited count moved. It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
@@ -195,7 +195,9 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          tests/kolibri1_graphs.rs), and 9 to 15 on 2026-12-02 when the pin moved to \
          `ee467158` (985 commits, 169 graphs to 192): six of its twenty new names are \
          generic-path candidates -- `minicpm5_moe`, `ergo`, `limite`, `domynedge`, \
-         `ricursive`, `clover_moe` (docs/plans/parity-audit-2026-12-02.md)"
+         `ricursive`, `clover_moe` (docs/plans/parity-audit-2026-12-02.md), and 15 to 14 \
+         on 2026-12-04 when `flint` closed on the five table rows its verdict named \
+         (`frink_models::models::flint`, tests/flint_graphs.rs)"
     );
 }
 
@@ -458,8 +460,9 @@ fn the_remaining_work_is_counted() {
     // plus the seven generic-path candidates the 2026-10-28 move to
     // `604cc430` brought in, less `lfm3`, which closed the same day,
     // and `kolibri1`, which closed the next.
-    // Plus the six the 2026-12-02 move to `ee467158` brought in.
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 15);
+    // Plus the six the 2026-12-02 move to `ee467158` brought in, less
+    // `flint`, which closed on 2026-12-04.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 14);
 }
 
 /// `minicpm3` is refused as an MLA model, not as an unaudited one.
@@ -1229,10 +1232,11 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 1, 13, 1),
+        (0, 1, 12, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 1, 13, 1) since 2026-12-02, \
-         when the pin move to `ee467158` added `minicpm5_moe` to ONE MATCH ARM (an \
+         update this and docs/MODELS.md together. It is (0, 1, 12, 1) since 2026-12-04, \
+         when `flint` closed on its five table rows (`frink_models::models::flint`, \
+         tests/flint_graphs.rs). It was (0, 1, 13, 1) from 2026-12-02, when the pin move to `ee467158` added `minicpm5_moe` to ONE MATCH ARM (an \
          attention gate row and routing keys) and `ergo`, `limite`, `domynedge`, \
          `ricursive` and `clover_moe` to NEW CODE. It was (0, 0, 8, 1) from 2026-10-29, \
          when `kolibri1` closed on `frink_moe::SelectionRule::BiasBeforeGating` \
@@ -1346,7 +1350,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 15);
+    assert_eq!(fixture + arm + new_code + unknown, 14);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

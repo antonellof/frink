@@ -15,6 +15,33 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **`flint` runs** (#538). `src/models/flint.cpp` is five rows on
+  seams frink already served, wired in `crate::models::flint`: per-head
+  QK RMS and attention sinks over an iSWA cache, the file's per-layer
+  RoPE mask (`attention.rope_pattern`), the sliding layers roped with
+  the model's base and scale, leading dense layers, and routed experts
+  plus a shared expert with gating, `norm_w`, `w_scale` and
+  `exp_probs_b` from the file. A file without `attn_sinks`, the QK
+  norms or the RoPE mask, or with a scalar mask, a zero shared-expert
+  count or unequal layer-0 head and rotary widths, is refused by name.
+  Evidence: two fixtures against libllama at the pin (first-token KL
+  3.6e-13 and 3.5e-13, max abs 2.0e-6) and a 32-step greedy decode;
+  `frink parity` MATCH on both; each of the nine seams moves the
+  logits by more than 0.14 when dropped.
+
+### Fixed
+
+- **`attention.rope_pattern` is read as llama.cpp's `get_arr` reads
+  it** (#538). Frink read it as a scalar-or-array of `block_count`
+  integers: a bool array (what `add_rope_pattern` writes) was refused,
+  a short array was refused where llama.cpp keeps the later layers
+  rotating, and a scalar was repeated over every layer where
+  `granite-swa.cpp:43` ignores it. The window array and the RoPE mask
+  now share one reader, `swa_layers::get_arr_layer_flags`, each with
+  its own seed.
+
 ## [0.73.0] - 2026-12-03
 
 ### Added

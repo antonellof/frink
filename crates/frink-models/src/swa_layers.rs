@@ -168,14 +168,57 @@ pub const PER_LAYER_ARRAY_READERS: &[(&str, &str)] = &[
     ("gemma4-assistant", "src/models/gemma4-assistant.cpp:7"),
     ("dflash", "src/models/dflash.cpp:119"),
     ("dots3note", "src/models/dots3note.cpp:34"),
-    ("flint", "src/models/flint.cpp:13"),
     ("muse-spark", "src/models/muse-spark.cpp:17"),
-    // `step35`, `mimo2` and `lfm3` are in `crate::models` (#403 step 9c).
+    // `step35`, `mimo2` and `lfm3` are in `crate::models` (#403 step 9c), `flint` too.
 ];
 
 /// `LLAMA_MAX_LAYERS` (`llama-hparams.h:11`): the longest array `get_arr`
 /// accepts into `is_swa_impl`.
 pub const LLAMA_MAX_LAYERS: usize = 512;
+
+/// `get_arr(key, std::array<uint32_t, LLAMA_MAX_LAYERS>)` over a
+/// per-layer flag array, as `n_layers` flags
+/// (`llama-model-loader.cpp:352-405`): the cap and no other length
+/// check, entry `il` is layer `il`, and a layer past the array's end
+/// keeps `seed`, the value the common loader filled the array with
+/// before the graph's read. `is_swa_impl` is seeded 0
+/// (`llama-model.cpp:1465`, [`read_swa_layers`]), `rope_pattern` 1
+/// (`llama-model.cpp:1677`, `loader::model_config`).
+///
+/// One reader for both, so the two arrays cannot come to disagree on
+/// how `get_arr` treats a short array or a bool entry.
+pub(crate) fn get_arr_layer_flags(
+    arch: &str,
+    key: &str,
+    items: &[GgufValue],
+    n_layers: usize,
+    seed: bool,
+) -> Result<Arc<[bool]>, LoadError> {
+    if items.len() > LLAMA_MAX_LAYERS {
+        return Err(LoadError::UnsupportedFeature(
+            arch.to_string(),
+            format!(
+                "{key} has {} entries; llama.cpp refuses an array longer than \
+                 LLAMA_MAX_LAYERS = {LLAMA_MAX_LAYERS} (llama-model-loader.cpp:382-384)",
+                items.len()
+            ),
+        ));
+    }
+    let mut out = vec![seed; n_layers];
+    for (il, item) in items.iter().take(n_layers).enumerate() {
+        // `get_arr` admits BOOL, UINT32 and INT32 arrays into the
+        // `uint32_t` layer array (`:368-371`) and tests a bool entry as
+        // `x != 0` (`:394-401`); `as_bool` is that rule for every
+        // integer width.
+        out[il] = item.as_bool().ok_or_else(|| {
+            LoadError::UnsupportedFeature(
+                arch.to_string(),
+                format!("{key} entry {il} is not a bool or integer: {item:?}"),
+            )
+        })?;
+    }
+    Ok(out.into())
+}
 
 /// Every graph that calls `load_swa_pattern`, with the line. The seed
 /// each passes is `capability::default_swa_layout`'s row (or the
@@ -235,34 +278,10 @@ pub fn read_swa_layers(
             seeded.is_some_and(|p| p.dense_first),
         ))
     };
+    // `get_arr`, the layers past the array's end keeping the zero seed
+    // (module doc).
     let per_layer = |items: &[GgufValue]| -> Result<SwaLayers, LoadError> {
-        // `get_arr` (`llama-model-loader.cpp:382-384`): no length check
-        // but the cap; entry `il` is layer `il`, and a layer past the
-        // array's end keeps the zero seed (module doc).
-        if items.len() > LLAMA_MAX_LAYERS {
-            return Err(LoadError::UnsupportedFeature(
-                arch.to_string(),
-                format!(
-                    "{key} has {} entries; llama.cpp refuses an array longer than \
-                     LLAMA_MAX_LAYERS = {LLAMA_MAX_LAYERS} (llama-model-loader.cpp:382-384)",
-                    items.len()
-                ),
-            ));
-        }
-        let mut out = vec![false; trunk.n_layers];
-        for (il, item) in items.iter().take(trunk.n_layers).enumerate() {
-            // `get_arr` admits BOOL, UINT32 and INT32 arrays into the
-            // `uint32_t` layer array (`:368-371`) and tests a bool entry
-            // as `x != 0` (`:394-401`); `as_bool` is that rule for every
-            // integer width.
-            out[il] = item.as_bool().ok_or_else(|| {
-                LoadError::UnsupportedFeature(
-                    arch.to_string(),
-                    format!("{key} entry {il} is not a bool or integer: {item:?}"),
-                )
-            })?;
-        }
-        Ok(SwaLayers::PerLayer(out.into()))
+        get_arr_layer_flags(arch, key, items, trunk.n_layers, false).map(SwaLayers::PerLayer)
     };
     match pattern_key_read(arch) {
         // No read: the file's key, scalar or array, is dead metadata.
@@ -371,6 +390,22 @@ mod tests {
         assert!(layers.slides(0));
         assert!(!layers.slides(1));
         assert!(!layers.slides(2));
+    }
+
+    /// `get_arr` over a short array leaves the later layers at the
+    /// array's SEED: 0 for `is_swa_impl`, 1 for `rope_pattern`. A bool
+    /// entry and an integer one are both read as `x != 0`.
+    #[test]
+    fn a_short_array_keeps_each_arrays_own_seed() {
+        let items = [GgufValue::Bool(false), GgufValue::U32(1)];
+        for seed in [false, true] {
+            let got = get_arr_layer_flags("x", KEY, &items, 4, seed).expect("reads");
+            assert_eq!(&*got, &[false, true, seed, seed], "seed {seed}");
+        }
+        let long = vec![GgufValue::Bool(true); LLAMA_MAX_LAYERS + 1];
+        assert!(get_arr_layer_flags("x", KEY, &long, 4, true).is_err());
+        let bad = [GgufValue::F32(1.0)];
+        assert!(get_arr_layer_flags("x", KEY, &bad, 4, true).is_err());
     }
 
     /// The census and the table are one thing: every listed reader

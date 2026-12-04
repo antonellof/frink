@@ -1193,6 +1193,12 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // sigmoid (`kolibri1.cpp:138`), `frink_moe::SelectionRule::
     // BiasBeforeGating`; the rest is rows the file states.
     "kolibri1",
+    // tests/flint_graphs.rs: `flint`, GQA with per-head QK RMS and
+    // REQUIRED sinks over an iSWA cache whose per-layer RoPE mask is the
+    // file's (`flint.cpp:14`, `RopeLayers::FileMask`), then leading dense
+    // layers and routed experts plus a shared expert. Five rows on served
+    // seams (`crate::models::flint`); first token and a 32-step decode.
+    "flint",
     // tests/pangu_embedded_graphs.rs: `pangu-embedded` (openPangu-
     // Embedded-1B / 7B), a decoder LLM that had been filed as an
     // embedding model from its name. `pangu-embed.cpp` is `llama.cpp`'s
@@ -1814,18 +1820,11 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // its router, which ranks `logits + exp_probs_b` BEFORE the sigmoid
     // (`kolibri1.cpp:138`). It closed on 2026-10-29 on
     // `frink_moe::SelectionRule` (`crate::models::kolibri1`).
-    (
-        "flint",
-        TriageClass::NewCode,
-        "the graph is served seams, wired nowhere yet. `src/models/flint.cpp` is GQA with \
-         per-head QK RMS, `attention.rope_pattern` (`:14`, `RopeLayers::FileMask`, the \
-         second reader of 169 after `granite_swa`), the window ARRAY (`:13`), REQUIRED \
-         sinks (`:41`), leading dense layers and a shared expert -- each one table row, \
-         and five of them is more than one match arm. Its `flint` pre-tokenizer, a \
-         SEQUENCE of three regexes (`src/llama-vocab.cpp:285-290`), is served and splits \
-         as libllama does (#629). The amax rescale `llama-graph.cpp:2532` adds for it is \
-         a power-of-two divide and multiply around `down_exps`, an identity in f32",
-    ),
+    //
+    // `flint` was NEW CODE here on five table rows over served seams
+    // (the RoPE mask, the window array, REQUIRED sinks, leading dense
+    // layers, a shared expert) and closed on 2026-12-04
+    // (`crate::models::flint`, tests/flint_graphs.rs).
     (
         "beam",
         TriageClass::NewCode,
@@ -2636,6 +2635,19 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // (`:69`), NEOX (`llama-model.cpp:3667`).
         v.push(prof(
             "kolibri1",
+            TextGeneration,
+            StandardGqa,
+            KvIswa,
+            Neox,
+            ArchPath::GenericGqa { rope: Neox },
+            PerHead,
+        ));
+        // `flint` was NEW CODE in `NEOX_ROPE_TRIAGED` on five rows and is
+        // audited now (`crate::models::flint`). Per-head QK norm at
+        // `{head_dim}` (`flint.cpp:38-39,120-121`), `iswa` KV (`:102`),
+        // NEOX (`llama-model.cpp`'s FLINT row).
+        v.push(prof(
+            "flint",
             TextGeneration,
             StandardGqa,
             KvIswa,
@@ -4257,7 +4269,7 @@ mod audit_tests {
             }
         }
         assert!(
-            seen == 15,
+            seen == 14,
             "every unaudited generic architecture is triaged; found {seen}. \
              It was 47 until the triage found `minicpm3` was an MLA model on the \
              generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -4416,7 +4428,9 @@ mod audit_tests {
              `604cc430` to `ee467158` (985 commits, 169 graphs to 192, 20 new names): \
              six are generic-path candidates and triaged here -- `minicpm5_moe` ONE MATCH \
              ARM, `ergo`, `limite`, `domynedge`, `ricursive` and `clover_moe` NEW CODE \
-             (docs/plans/parity-audit-2026-12-02.md)"
+             (docs/plans/parity-audit-2026-12-02.md). And 14 on 2026-12-04, when `flint` \
+             closed on the five rows its verdict named (`crate::models::flint`, \
+             tests/flint_graphs.rs)"
         );
     }
 

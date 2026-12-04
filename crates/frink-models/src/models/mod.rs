@@ -28,6 +28,7 @@ pub mod exaone4;
 pub mod exaone_moe;
 pub mod facts;
 pub mod falcon;
+pub mod flint;
 pub mod gemma2;
 pub mod gemma3;
 pub mod gpt2;
@@ -118,6 +119,7 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen3::DEF,
     qwen3moe::DEF,
     kolibri1::DEF,
+    flint::DEF,
     olmoe::DEF,
     dots1::DEF,
     phimoe::DEF,
