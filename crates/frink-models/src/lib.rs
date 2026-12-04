@@ -19,6 +19,7 @@ pub mod attn_value_scale;
 pub mod bert_encoder;
 pub mod bert_gguf_loader;
 pub mod block_residual;
+mod c_number;
 pub mod capability;
 pub mod chat_template;
 pub mod chunked_swa;

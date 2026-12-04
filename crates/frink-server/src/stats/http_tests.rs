@@ -44,6 +44,7 @@ fn server(batched: bool) -> Arc<AppState> {
             batcher: Some(batcher),
             ceiling: None,
             checkpoint_path: None,
+            sampling: Default::default(),
         }));
     }
     Arc::new(state)

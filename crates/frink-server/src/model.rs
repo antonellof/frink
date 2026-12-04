@@ -432,7 +432,26 @@ fn is_glm52_arch(arch: &str) -> bool {
     arch == "glm-dsa"
 }
 
-pub fn load() -> anyhow::Result<LoadedModel> {
+/// A checkpoint as loaded, and the sampler defaults its requests fill
+/// their gaps from: the sampling flags over the GGUF's own
+/// `general.sampling.*` (`crate::sampling_defaults::for_file`), or the
+/// flags alone where there is no GGUF.
+pub(crate) struct Checkpoint {
+    pub(crate) model: LoadedModel,
+    pub(crate) sampling: crate::sampling_defaults::ServedDefaults,
+}
+
+impl Checkpoint {
+    /// A checkpoint with no GGUF sampling keys behind it.
+    fn flags_only(model: LoadedModel) -> Self {
+        Checkpoint {
+            model,
+            sampling: crate::sampling_defaults::flags_only(),
+        }
+    }
+}
+
+pub(crate) fn load() -> anyhow::Result<Checkpoint> {
     match std::env::var("FRINK_MODEL_PATH") {
         Ok(path) => load_from_path(&path),
         Err(_) => {
@@ -443,7 +462,7 @@ pub fn load() -> anyhow::Result<LoadedModel> {
                  FRINK_MODEL_PATH=/path/to/model.gguf (or a Kimi K3 checkpoint directory) to \
                  serve a real model."
             );
-            Ok(LoadedModel::Gguf(GgufLoaded {
+            Ok(Checkpoint::flags_only(LoadedModel::Gguf(GgufLoaded {
                 decoder: build_synthetic_decoder(&preset)?,
                 tokenizer: ServerTokenizer::Byte,
                 stop_tokens: StopTokens::default(),
@@ -451,12 +470,12 @@ pub fn load() -> anyhow::Result<LoadedModel> {
                 facts: GgufFacts::default(),
                 is_synthetic: true,
                 chat_template: crate::chat_template::PromptTemplate::for_synthetic_weights()?,
-            }))
+            })))
         }
     }
 }
 
-fn load_gguf_file(path: &str) -> anyhow::Result<LoadedModel> {
+fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
     let file = ShardedGguf::open(path)?;
     if file.shard_count() > 1 {
         tracing::info!(
@@ -467,23 +486,29 @@ fn load_gguf_file(path: &str) -> anyhow::Result<LoadedModel> {
     }
     let arch = file.metadata_str("general.architecture");
     frink_models::mmproj::warn_mmproj_if_present(Path::new(path), arch);
+    // Before every decoder dispatch: an encoder has no output head,
+    // so none of them could ever serve it, and it samples nothing.
+    if arch.is_some_and(frink_models::is_embedding_arch) {
+        return load_encoder_checkpoint(path)
+            .map(|e| Checkpoint::flags_only(LoadedModel::Encoder(e)));
+    }
+    // Read before the weights, so a default this server cannot serve
+    // refuses the checkpoint before the expensive part of the load.
+    let sampling =
+        crate::sampling_defaults::for_file(&file).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    let with = |model| Checkpoint { model, sampling };
     if let Some(arch) = arch {
-        // Before every decoder dispatch: an encoder has no output head,
-        // so none of them could ever serve it.
-        if frink_models::is_embedding_arch(arch) {
-            return load_encoder_checkpoint(path).map(LoadedModel::Encoder);
-        }
         if is_glm52_arch(arch) {
             crate::lora::refuse_env_for_engine("GLM-5.2")?;
-            return load_glm52_checkpoint(path, &file).map(LoadedModel::Glm52);
+            return load_glm52_checkpoint(path, &file).map(|m| with(LoadedModel::Glm52(m)));
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Mla)) {
             crate::lora::refuse_env_for_engine("MLA")?;
-            return load_mla_checkpoint(path, &file).map(LoadedModel::Mla);
+            return load_mla_checkpoint(path, &file).map(|m| with(LoadedModel::Mla(m)));
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Gemma4)) {
             crate::lora::refuse_env_for_engine("Gemma-4")?;
-            return load_gemma4_checkpoint(path, &file).map(LoadedModel::Gemma4);
+            return load_gemma4_checkpoint(path, &file).map(|m| with(LoadedModel::Gemma4(m)));
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Inkling2)) {
             crate::lora::refuse_env_for_engine("Inkling 2")?;
@@ -492,10 +517,10 @@ fn load_gguf_file(path: &str) -> anyhow::Result<LoadedModel> {
                 crate::cli::offload_ask(),
                 cfg!(feature = "metal"),
             )?;
-            return load_inkling2_checkpoint(path, &file).map(LoadedModel::Inkling2);
+            return load_inkling2_checkpoint(path, &file).map(|m| with(LoadedModel::Inkling2(m)));
         }
     }
-    load_real_gguf_checkpoint(path, &file).map(LoadedModel::Gguf)
+    load_real_gguf_checkpoint(path, &file).map(|m| with(LoadedModel::Gguf(m)))
 }
 
 /// Opens a GGUF on one of the dedicated engines. `load` builds the
@@ -862,13 +887,13 @@ fn build_synthetic_decoder(preset: &str) -> anyhow::Result<Decoder> {
 /// Blocking and CPU-bound (it mmaps, and for a Kimi checkpoint touches
 /// every expert range). Callers on the Tokio runtime must put it on
 /// `spawn_blocking`.
-pub fn load_from_path(path: &str) -> anyhow::Result<LoadedModel> {
+pub(crate) fn load_from_path(path: &str) -> anyhow::Result<Checkpoint> {
     let path = frink_models::hf_pull::resolve_model_path(path)?;
     // A Hugging Face directory of an architecture frink-gguf converts
     // reads as a GGUF; any other directory is a Kimi K3 checkpoint.
     if Path::new(&path).is_dir() && !frink_gguf::is_convertible_hf_dir(Path::new(&path)) {
         crate::lora::refuse_env_for_engine("Kimi")?;
-        load_real_kimi_checkpoint(&path).map(LoadedModel::Kimi)
+        load_real_kimi_checkpoint(&path).map(|k| Checkpoint::flags_only(LoadedModel::Kimi(k)))
     } else {
         load_gguf_file(&path)
     }

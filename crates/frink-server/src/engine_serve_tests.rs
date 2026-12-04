@@ -25,7 +25,10 @@ fn fixture(name: &str) -> String {
 }
 
 fn load_inkling(name: &str) -> model::EngineLoaded<frink_models::Inkling2Engine> {
-    match model::load_from_path(&fixture(name)).expect("the fixture loads for serving") {
+    match model::load_from_path(&fixture(name))
+        .expect("the fixture loads for serving")
+        .model
+    {
         model::LoadedModel::Inkling2(m) => m,
         _ => panic!("{name} must be served by the Inkling 2 engine"),
     }

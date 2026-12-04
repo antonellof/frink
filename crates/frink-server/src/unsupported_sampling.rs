@@ -158,7 +158,7 @@ mod tests {
     /// they did not ask for.
     #[test]
     fn a_sampler_frink_lacks_is_refused_by_name_as_not_implemented() {
-        for name in ["mirostat", "infill"] {
+        for name in ["mirostat", "infill", "adaptive_p"] {
             let body = serde_json::json!([name, "temperature"]);
             let (status, message) = parse_sampler_order(Some(&body), "/completion")
                 .expect_err("{name} must be refused, not skipped");

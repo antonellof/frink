@@ -278,6 +278,14 @@ impl StopTokens {
         u32::try_from(id).is_ok_and(|id| self.ids.contains(&id))
     }
 
+    /// Every id, ascending: an order that does not depend on the set's
+    /// hashing, for a caller that writes one entry per id.
+    pub fn sorted_ids(&self) -> Vec<usize> {
+        let mut ids: Vec<usize> = self.ids.iter().map(|&id| id as usize).collect();
+        ids.sort_unstable();
+        ids
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }

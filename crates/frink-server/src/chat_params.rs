@@ -75,6 +75,21 @@ impl ChatCompletionRequest {
         &self,
         model: crate::sampling_knobs::SamplerModel<'_>,
     ) -> Result<GenerationParams, ApiError> {
+        // The request's own constraint, else the server's `--grammar` /
+        // `-j` (`crate::request_defaults`).
+        let (grammar, grammar_type) = match grammar_request::for_request(
+            self.grammar.as_deref(),
+            self.response_format.as_ref(),
+        )? {
+            Some(own) => (
+                Some(own),
+                grammar_request::type_for(self.grammar.as_deref()),
+            ),
+            None => match model.request.chat_grammar(self.tools_active()) {
+                Some((default, kind)) => (Some(default), kind),
+                None => (None, grammar_request::GrammarType::User),
+            },
+        };
         Ok(GenerationParams {
             cache_salt: crate::cache_salt::namespace(self.unimplemented.cache_salt.as_deref()),
             prompt_logprobs: None,
@@ -91,8 +106,10 @@ impl ChatCompletionRequest {
             // `allowed_token_ids` and `bad_words`, both steering the
             // draw. The bad words are still STRINGS here; the layer
             // with the tokenizer resolves them (`run_generation_emit`).
-            logit_bias: crate::logit_bias::LogitBias::parse(
+            // The request's own, else `-l` and `--ignore-eos`'s bans.
+            logit_bias: model.request.logit_bias(
                 self.logit_bias.as_ref(),
+                self.ignore_eos,
                 "/v1/chat/completions",
             )?,
             keep_special_tokens: self.unimplemented.keep_special_tokens(),
@@ -109,22 +126,19 @@ impl ChatCompletionRequest {
             reasoning: None,
             max_tokens: self.output_budget(),
             sampling: self.sampling_params(model)?,
-            seed: self.resolved_seed(),
+            seed: model.request.seed(self.seed),
             stop: self.effective_stop_sequences(),
             // Resolved by `run_generation_emit`, the layer that holds a
             // tokenizer: a request body names stop strings, and only
             // the model can say which of them are single tokens.
             stop_token_ids: Vec::new(),
-            grammar: grammar_request::for_request(
-                self.grammar.as_deref(),
-                self.response_format.as_ref(),
-            )?,
-            grammar_type: grammar_request::type_for(self.grammar.as_deref()),
+            grammar,
+            grammar_type,
             // Filled in by the handler that owns the request id --
             // the request body cannot name its own cancel token.
             cancel: None,
             serving: None,
-            ignore_eos: self.ignore_eos.unwrap_or(false),
+            ignore_eos: model.request.ignore_eos(self.ignore_eos),
             // The number only; it is tokenized against the checkpoint
             // at `run_generation_emit`, beside `stop_token_ids`.
             reasoning_budget: reasoning_budget::ReasoningBudget::from_tokens(
@@ -187,7 +201,10 @@ impl ChatCompletionRequest {
             && params.grammar_type == grammar_request::GrammarType::OutputFormat
         {
             return Err(unsupported_feature(
-                "response_format is not implemented for the inkling chat format: llama.cpp                  writes the schema into the block grammar (a text block after the thinking                  blocks), which this server's output grammar does not. Ask for JSON in the                  prompt instead.",
+                "response_format (or the server's -j / --json-schema) is not implemented for \
+                 the inkling chat format: llama.cpp writes the schema into the block grammar (a \
+                 text block after the thinking blocks), which this server's output grammar does \
+                 not. Ask for JSON in the prompt instead.",
             ));
         }
         if let Some(stop) = template.end_of_turn() {
@@ -214,13 +231,18 @@ impl ChatCompletionRequest {
 
     /// A request only has a deterministic outcome -- and therefore is
     /// only safe to serve from or populate into the whole-response
-    /// cache -- when it's plain greedy decode (temperature <= 0) or an
-    /// explicit seed was given. Anything else must always regenerate:
-    /// a "cache hit" for an unseeded sampled request would silently
-    /// replay one random draw forever, defeating the purpose of
-    /// sampling and surprising any client expecting fresh output per
-    /// call.
-    pub(crate) fn is_cacheable(&self) -> bool {
+    /// cache -- when it RESOLVED to greedy decode (temperature <= 0) or
+    /// its seed is fixed, by the request or by `-s`. Anything else must
+    /// always regenerate: a "cache hit" for an unseeded sampled request
+    /// would silently replay one random draw forever, defeating the
+    /// purpose of sampling and surprising any client expecting fresh
+    /// output per call.
+    ///
+    /// The resolved temperature, not the request's field: a request with
+    /// no `temperature` samples under `--temp` or the GGUF's
+    /// `general.sampling.temp` (`crate::sampling_defaults`), and reading
+    /// the field alone would cache that draw as if it were greedy.
+    pub(crate) fn is_cacheable(&self, params: &GenerationParams, fixed_seed: Option<u64>) -> bool {
         // A request that asked for logprobs must MISS and must not
         // store: `CachedCompletion` holds text and finish reasons, not
         // distributions, so replaying an entry for it would answer a
@@ -235,7 +257,7 @@ impl ChatCompletionRequest {
         if self.n_logprobs().is_ok_and(|n| n.is_some()) {
             return false;
         }
-        self.temperature.unwrap_or(0.0) <= 0.0 || self.seed.is_some()
+        params.sampling.temperature <= 0.0 || fixed_seed.is_some()
     }
 
     /// The cache key for this request under the parameters it will
@@ -252,23 +274,20 @@ impl ChatCompletionRequest {
     /// [`Self::generation_params_for_template`], not
     /// [`Self::generation_params`]: the template's end-of-turn stop and
     /// a forced `tool_choice`'s grammar are added there, and both change
-    /// the answer.
-    pub(crate) fn cache_key(&self, prompt: &str, params: &GenerationParams) -> CacheKey {
+    /// the answer. `fixed_seed` is the request's seed, else `-s`
+    /// (`RequestDefaults::fixed_seed`): the one the run used.
+    pub(crate) fn cache_key(
+        &self,
+        prompt: &str,
+        params: &GenerationParams,
+        fixed_seed: Option<u64>,
+    ) -> CacheKey {
         CacheKey {
             model: self.model.clone(),
             prompt: prompt.to_string(),
             generation: response_cache::generation_key(params),
-            seed: self.seed,
+            seed: fixed_seed,
         }
-    }
-
-    pub(crate) fn resolved_seed(&self) -> u64 {
-        self.seed.unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0xDEFA017)
-        })
     }
 }
 

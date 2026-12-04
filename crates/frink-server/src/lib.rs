@@ -80,6 +80,7 @@ mod props;
 mod reasoning_budget;
 mod reasoning_format;
 mod reasoning_tokens;
+mod request_defaults;
 mod request_tail;
 mod rerank;
 mod response_cache;
@@ -197,6 +198,7 @@ pub(crate) struct EngineView<'a> {
     name: &'a str,
     chat_template: &'a chat_template::PromptTemplate,
     vocab_size: usize,
+    stop_tokens: &'a StopTokens,
 }
 
 impl<E: frink_models::Engine> model::EngineLoaded<E> {
@@ -207,6 +209,7 @@ impl<E: frink_models::Engine> model::EngineLoaded<E> {
             name: self.name.as_str(),
             chat_template: &self.chat_template,
             vocab_size: frink_models::Engine::vocab_size(&self.engine),
+            stop_tokens: &self.stop_tokens,
         }
     }
 }
@@ -236,6 +239,17 @@ impl Model {
             ModelView::Gguf(m) => m.chat_template.clone(),
             ModelView::Kimi(m) => m.chat_template.clone(),
             ModelView::Engine(m) => m.chat_template.clone(),
+        }
+    }
+
+    /// The model's end-of-generation tokens, ascending: the set a stop
+    /// is decided on, and the set `ignore_eos` bans
+    /// (`crate::logit_bias::LogitBias::ban_end_of_generation`).
+    pub(crate) fn end_of_generation(&self) -> Vec<usize> {
+        match self.view() {
+            ModelView::Gguf(m) => m.stop_tokens.sorted_ids(),
+            ModelView::Kimi(m) => m.stop_tokens.sorted_ids(),
+            ModelView::Engine(m) => m.stop_tokens.sorted_ids(),
         }
     }
 
@@ -1057,13 +1071,14 @@ struct ChatCompletionRequest {
     /// Run past the model's own end-of-generation tokens, so this
     /// request produces exactly `max_tokens`.
     ///
-    /// A serving-benchmark knob, under the spelling the other
-    /// OpenAI-compatible servers use. It
-    /// exists because a benchmark whose requests stop at their own EOS
-    /// finishes them at different lengths, and the slowest percentile
-    /// is then whichever request happened to be asked for the most
-    /// tokens -- a fact about the prompts, reported as a fact about the
-    /// server. It does NOT withdraw the caller's own `stop` strings.
+    /// llama.cpp's field: `true` also biases every end-of-generation
+    /// token to `-inf` (`crate::request_defaults`), and absent takes the
+    /// server's `--ignore-eos`. A serving benchmark needs it, because
+    /// requests that stop at their own EOS finish at different lengths,
+    /// and the slowest percentile is then whichever request happened to
+    /// be asked for the most tokens -- a fact about the prompts,
+    /// reported as a fact about the server. It does NOT withdraw the
+    /// caller's own `stop` strings.
     #[serde(default)]
     ignore_eos: Option<bool>,
     #[serde(default)]
@@ -1140,13 +1155,10 @@ struct ChatCompletionRequest {
     frequency_penalty: Option<f32>,
     #[serde(default)]
     response_format: Option<serde_json::Value>,
-    /// Declared ONLY so it can be refused by name -- see
-    /// [`crate::unsupported_sampling::refuse_logit_bias`], which
-    /// `/v1/completions` calls with the same rules. Undeclared, serde
-    /// dropped it and the caller got a 200 whose answer was sampled
-    /// from unbiased logits, which is indistinguishable from having had
-    /// the bias honoured.
-    #[serde(default)]
+    /// llama.cpp's forms (`crate::logit_bias`). `Some` whenever the body
+    /// carries it, `null` included: any value replaces the server's `-l`
+    /// list (`crate::request_defaults`).
+    #[serde(default, deserialize_with = "crate::logit_bias::present")]
     logit_bias: Option<serde_json::Value>,
     /// llama.cpp's per-request `lora: [{id, scale}]`: the scale of every
     /// loaded adapter for THIS request, unnamed adapters at 0. Resolved
@@ -2433,10 +2445,13 @@ fn run_generation_emit(
             .resolve(|text| model.encode(text, SpecialTokens::Parse));
         // A text `logit_bias` key, at the same seam. llama.cpp
         // tokenizes it with `common_tokenize(vocab, text, false)`: no
-        // BOS and special tokens read as text, which is `AsText`.
-        resolved
-            .logit_bias
-            .resolve(|text| model.encode(text, SpecialTokens::AsText));
+        // BOS and special tokens read as text, which is `AsText`. The
+        // end-of-generation tokens `ignore_eos` bans are the model's
+        // too.
+        resolved.logit_bias.resolve(
+            |text| model.encode(text, SpecialTokens::AsText),
+            &model.end_of_generation(),
+        );
         // The reasoning budget's markers, for the same reason and at
         // the same seam: `<think>` is a token id only to this model,
         // and whether the template opened the block is a fact about its
@@ -2998,9 +3013,10 @@ async fn chat_completions_full(
     let mut params =
         req.generation_params_for_template(&template, active.name(), active.sampler_model())?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
+    let fixed_seed = active.sampler_model().request.fixed_seed(req.seed);
     let key = req
-        .is_cacheable()
-        .then(|| req.cache_key(prompt.text(), &params));
+        .is_cacheable(&params, fixed_seed)
+        .then(|| req.cache_key(prompt.text(), &params, fixed_seed));
 
     // Per choice, alongside `completion`: a cache HIT carries none,
     // and cannot -- which is safe only because a request that asked
@@ -3992,6 +4008,9 @@ struct StartupModels {
     embedding: Option<Arc<frink_models::EmbeddingModel>>,
     /// `--model-draft`, already checked against `loaded`.
     draft: Option<server_draft::ServerDraft>,
+    /// The sampler defaults `loaded` is served with
+    /// (`model::Checkpoint::sampling`).
+    sampling: sampling_defaults::ServedDefaults,
 }
 
 fn continuous_batching_env() -> Option<bool> {
@@ -4141,6 +4160,7 @@ fn build_app_state(
         loaded,
         embedding,
         draft,
+        sampling,
     } = models;
     let configured_path = std::env::var("FRINK_MODEL_PATH").ok();
     let (loaded, batcher, ceiling) = activate_loaded_model(
@@ -4175,6 +4195,7 @@ fn build_app_state(
             batcher,
             ceiling,
             checkpoint_path: configured_path.as_deref().map(PathBuf::from),
+            sampling,
         }))),
         paged_kv,
         load_in_progress: std::sync::atomic::AtomicBool::new(false),
@@ -4491,7 +4512,10 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
     // active model.
     let embedding_model = load_embedding_model()?;
 
-    let mut loaded = model::load()?;
+    let model::Checkpoint {
+        model: mut loaded,
+        sampling,
+    } = model::load()?;
     match &loaded {
         model::LoadedModel::Gguf(g) => tracing::info!(
             "loaded GGUF model '{}' (synthetic={}, tokenizer={})",
@@ -4980,6 +5004,7 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
             loaded,
             embedding: embedding_model,
             draft,
+            sampling,
         },
         kv_pool,
         paged_kv,
@@ -5358,6 +5383,7 @@ pub(crate) mod tests {
                 batcher: None,
                 ceiling: None,
                 checkpoint_path,
+                sampling: Default::default(),
             }))),
             load_in_progress: std::sync::atomic::AtomicBool::new(false),
             tasks: Arc::new(tasks::TaskRegistry::new()),
@@ -5568,6 +5594,7 @@ pub(crate) mod tests {
             batcher: None,
             ceiling: None,
             checkpoint_path: None,
+            sampling: Default::default(),
         })
         .tap_into(state)
     }
@@ -5645,6 +5672,7 @@ pub(crate) mod tests {
             batcher: None,
             ceiling: None,
             checkpoint_path: None,
+            sampling: Default::default(),
         })));
         drop(previous);
         // The registry has let go; the in-flight request has not.
@@ -5905,22 +5933,33 @@ pub(crate) mod tests {
     /// suppresses `emit` for a synthetic model, and a streaming test
     /// against one would see only the terminal frame.
     pub(crate) fn streaming_test_app() -> Router {
+        streaming_test_app_with(Default::default(), StopTokens::default())
+    }
+
+    /// [`streaming_test_app`] serving `sampling` as its defaults (what
+    /// the flags and a GGUF's keys would have set), with `stop_tokens`
+    /// as the model's end-of-generation set.
+    pub(crate) fn streaming_test_app_with(
+        sampling: sampling_defaults::ServedDefaults,
+        stop_tokens: StopTokens,
+    ) -> Router {
         let mut cfg = test_dense_fixture();
         cfg.vocab_size = 256;
         let model = Model::Gguf(GgufModel {
             decoder: Arc::new(Decoder::new_random_small(cfg, 2, 256)),
             tokenizer: Arc::new(ServerTokenizer::Byte),
-            stop_tokens: StopTokens::default(),
+            stop_tokens,
             bos_id: None,
             facts: model::GgufFacts::default(),
             is_synthetic: false,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
         });
-        test_app_with_state(Arc::new(test_state(
-            model,
-            ResponseCache::new(1000, Duration::from_secs(3600)),
-        )))
+        let state = test_state(model, ResponseCache::new(1000, Duration::from_secs(3600)));
+        if let Some(active) = state.active.write().expect("unpoisoned").as_mut() {
+            Arc::get_mut(active).expect("the only handle").sampling = sampling;
+        }
+        test_app_with_state(Arc::new(state))
     }
 
     /// llama.cpp's native endpoint is a different WIRE, not a shorter
@@ -8421,7 +8460,9 @@ pub(crate) mod tests {
         // Through the real `FRINK_MODEL_PATH` loader, not by
         // constructing an `EmbeddingModel` directly: the routing
         // decision is half of what is under test.
-        let loaded = model::load_from_path(path.to_str().unwrap()).expect("load bge as the model");
+        let loaded = model::load_from_path(path.to_str().unwrap())
+            .expect("load bge as the model")
+            .model;
         assert!(
             matches!(loaded, model::LoadedModel::Encoder(_)),
             "an encoder-only GGUF reached a decoder loader"
@@ -8446,6 +8487,7 @@ pub(crate) mod tests {
             batcher,
             ceiling,
             checkpoint_path: None,
+            sampling: Default::default(),
         })));
         let app = test_app_with_state(Arc::new(state));
 
@@ -9510,27 +9552,63 @@ pub(crate) mod tests {
 
     #[test]
     fn is_cacheable_true_for_greedy_or_seeded_requests() {
+        let cacheable = |body: &serde_json::Value, model: crate::sampling_knobs::SamplerModel| {
+            let req: ChatCompletionRequest = serde_json::from_value(body.clone()).unwrap();
+            let params = req.generation_params(model).expect("params");
+            req.is_cacheable(&params, model.request.fixed_seed(req.seed))
+        };
+        let absent = crate::sampling_knobs::SamplerModel::absent;
         let mut req_body = serde_json::json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
         });
-        let req: ChatCompletionRequest = serde_json::from_value(req_body.clone()).unwrap();
         assert!(
-            req.is_cacheable(),
+            cacheable(&req_body, absent()),
             "default (temperature 0) must be cacheable"
         );
 
-        req_body["temperature"] = serde_json::json!(0.8);
-        let req: ChatCompletionRequest = serde_json::from_value(req_body.clone()).unwrap();
+        // A server-wide `--temp` (or a GGUF's `general.sampling.temp`)
+        // samples a request that names no temperature: the resolved
+        // temperature decides, not the field.
+        let warm = crate::sampling_defaults::SamplingDefaults {
+            temperature: Some(0.8),
+            ..Default::default()
+        }
+        .knobs()
+        .expect("valid");
+        let under_temp = crate::sampling_knobs::SamplerModel {
+            defaults: &warm,
+            ..absent()
+        };
         assert!(
-            !req.is_cacheable(),
+            !cacheable(&req_body, under_temp),
+            "a default temperature samples, so an unseeded request must not be cached"
+        );
+        // `-s` fixes the seed, which makes that draw reproducible.
+        let seeded = crate::request_defaults::RequestDefaults::from_defaults(
+            &crate::sampling_defaults::SamplingDefaults {
+                seed: Some(42),
+                ..Default::default()
+            },
+        )
+        .expect("valid");
+        assert!(cacheable(
+            &req_body,
+            crate::sampling_knobs::SamplerModel {
+                request: &seeded,
+                ..under_temp
+            }
+        ));
+
+        req_body["temperature"] = serde_json::json!(0.8);
+        assert!(
+            !cacheable(&req_body, absent()),
             "unseeded sampling must never be cacheable"
         );
 
         req_body["seed"] = serde_json::json!(42);
-        let req: ChatCompletionRequest = serde_json::from_value(req_body).unwrap();
         assert!(
-            req.is_cacheable(),
+            cacheable(&req_body, absent()),
             "sampling with an explicit seed is deterministic and must be cacheable"
         );
     }
@@ -9647,6 +9725,7 @@ pub(crate) mod tests {
             batcher: None,
             ceiling: None,
             checkpoint_path: None,
+            sampling: Default::default(),
         };
         let tools: Vec<ToolDef> = serde_json::from_value(serde_json::json!([
             {"type": "function", "function": {"name": "a", "parameters":
@@ -10082,7 +10161,7 @@ pub(crate) mod tests {
             let params = req
                 .generation_params(crate::sampling_knobs::SamplerModel::absent())
                 .expect("params");
-            req.cache_key("prompt", &params)
+            req.cache_key("prompt", &params, req.seed)
         };
         let baseline = key_for(base.clone());
         for (knob, value) in [
@@ -10129,7 +10208,7 @@ pub(crate) mod tests {
             let params = req
                 .generation_params(crate::sampling_knobs::SamplerModel::absent())
                 .expect("params");
-            req.cache_key("prompt", &params)
+            req.cache_key("prompt", &params, req.seed)
         };
         let baseline = key_for(base.clone());
         for (field, value) in [
@@ -11373,6 +11452,7 @@ pub(crate) mod tests {
                 loaded: model::LoadedModel::Kimi(loaded),
                 embedding: None,
                 draft: None,
+                sampling: Default::default(),
             },
             None,
             None,
@@ -11424,6 +11504,7 @@ pub(crate) mod tests {
                 loaded: model::LoadedModel::Kimi(loaded),
                 embedding: None,
                 draft: None,
+                sampling: Default::default(),
             },
             None,
             None,
@@ -11493,6 +11574,7 @@ pub(crate) mod tests {
                 loaded: model::LoadedModel::Kimi(loaded),
                 embedding: None,
                 draft: None,
+                sampling: Default::default(),
             },
             None,
             None,

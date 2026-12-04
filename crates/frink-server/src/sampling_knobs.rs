@@ -178,13 +178,19 @@ pub(crate) struct SamplerModel<'a> {
     /// clamp degenerates to, and is derived rather than a chosen
     /// constant that would silently truncate someone's window.
     pub(crate) context_size: usize,
-    /// The server-wide defaults llama-server's sampling flags set
-    /// (`crate::sampling_defaults`): what a knob the request left out
-    /// resolves to before this server's own baseline does.
+    /// The defaults llama-server's sampling flags set, over the GGUF's
+    /// own `general.sampling.*` (`crate::sampling_defaults`): what a
+    /// knob the request left out resolves to before this server's own
+    /// baseline does.
     pub(crate) defaults: &'a SamplingKnobs,
+    /// `-s`, `--ignore-eos`, `-l` and the grammar flags
+    /// (`crate::request_defaults`).
+    pub(crate) request: &'a crate::request_defaults::RequestDefaults,
 }
 
-/// No server-wide defaults: every gap resolves to the baseline.
+/// No server-wide defaults: every gap resolves to the baseline. For
+/// tests; a served model carries its own (`ActiveModel::sampling`).
+#[cfg(test)]
 pub(crate) static NO_DEFAULTS: SamplingKnobs = SamplingKnobs {
     temperature: None,
     top_p: None,
@@ -256,6 +262,7 @@ impl SamplerModel<'_> {
             vocab: None,
             context_size: usize::MAX,
             defaults: &NO_DEFAULTS,
+            request: &crate::request_defaults::NONE,
         }
     }
 }
@@ -532,6 +539,7 @@ mod tests {
             vocab: Some(&TinyVocab),
             context_size: 4096,
             defaults: &NO_DEFAULTS,
+            request: &crate::request_defaults::NONE,
         }
     }
 

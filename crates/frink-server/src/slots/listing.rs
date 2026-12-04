@@ -179,6 +179,7 @@ mod tests {
                 frink_models::KvShape::host(&decoder.config),
             ))),
             checkpoint_path: None,
+            sampling: Default::default(),
         })));
         state
     }

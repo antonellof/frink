@@ -59,7 +59,16 @@
 //! What a test CAN pin, and does, is the intersection itself: a token
 //! forced by a bias and forbidden by `allowed_token_ids` does not come
 //! back.
+//!
+//! # The server's list
+//!
+//! A request with no `logit_bias` runs under the server's: `-l`'s
+//! entries, and `--ignore-eos`'s `-inf` on every end-of-generation token
+//! (`crate::request_defaults`). Which tokens those are is the model's to
+//! say, so the ban is one entry until the same seam that tokenizes a text
+//! key lists them.
 
+use frink_models::sampling::logit_bias_arg::BiasEntry;
 use serde_json::Value;
 
 use crate::ApiError;
@@ -78,6 +87,22 @@ enum Entry {
     /// Text not yet tokenized, and the bias every one of its tokens
     /// gets.
     Text(String, f32),
+    /// `-inf` on every end-of-generation token of the model, which only
+    /// the model can list: what `ignore_eos` adds upstream
+    /// (`logit_bias_eog`, every token `llama_vocab_is_eog` names).
+    EndOfGeneration,
+}
+
+/// `#[serde(deserialize_with)]` for a request's `logit_bias`: `Some`
+/// whenever the body carries the field, `null` included. Upstream's
+/// handler runs for any value present, clearing the `-l` list first, so
+/// `"logit_bias": null` is a request for no biases at all, and serde's
+/// own `Option` would read it as absent.
+pub(crate) fn present<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Value as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 /// Per-token additive shifts for one request.
@@ -107,6 +132,7 @@ impl std::hash::Hash for LogitBias {
                     text.hash(state);
                     bias.to_bits().hash(state);
                 }
+                Entry::EndOfGeneration => 2u8.hash(state),
             }
         }
     }
@@ -239,12 +265,41 @@ impl LogitBias {
         Ok(bias as f32)
     }
 
+    /// `-l`'s entries, as the server-wide default list. A negative id is
+    /// skipped, as applying it upstream finds no candidate; an id past
+    /// the vocabulary is skipped by [`Self::apply`].
+    pub(crate) fn from_flag(entries: &[BiasEntry]) -> Self {
+        LogitBias {
+            entries: entries
+                .iter()
+                .filter_map(|e| {
+                    usize::try_from(e.token)
+                        .ok()
+                        .map(|id| Entry::Id(id, e.bias))
+                })
+                .collect(),
+        }
+    }
+
+    /// Ban every end-of-generation token, as `ignore_eos` does upstream.
+    /// Which tokens those are is the model's to say, so they are listed
+    /// where the model is ([`Self::resolve`]).
+    pub(crate) fn ban_end_of_generation(&mut self) {
+        self.entries.push(Entry::EndOfGeneration);
+    }
+
     /// Tokenizes every text key in place, so the order the request
-    /// wrote is the order the shifts are applied in.
+    /// wrote is the order the shifts are applied in, and lists the
+    /// model's end-of-generation tokens where a ban on them was asked
+    /// for.
     ///
     /// `encode` must be llama.cpp's `common_tokenize(vocab, text,
     /// false)`: no BOS, special tokens read as text.
-    pub(crate) fn resolve(&mut self, encode: impl Fn(&str) -> Vec<usize>) {
+    pub(crate) fn resolve(
+        &mut self,
+        encode: impl Fn(&str) -> Vec<usize>,
+        end_of_generation: &[usize],
+    ) {
         if self.unresolved().is_none() {
             return;
         }
@@ -256,15 +311,21 @@ impl LogitBias {
                     .into_iter()
                     .map(|id| Entry::Id(id, bias))
                     .collect(),
+                Entry::EndOfGeneration => end_of_generation
+                    .iter()
+                    .map(|&id| Entry::Id(id, f32::NEG_INFINITY))
+                    .collect(),
             })
             .collect();
     }
 
-    /// The first text key no tokenizer has seen. A generation must STOP
-    /// on this rather than answer unbiased.
+    /// The first entry no model has resolved: a text key, or the
+    /// end-of-generation ban. A generation must STOP on this rather
+    /// than answer unbiased.
     pub(crate) fn unresolved(&self) -> Option<&str> {
         self.entries.iter().find_map(|e| match e {
             Entry::Text(text, _) => Some(text.as_str()),
+            Entry::EndOfGeneration => Some("the end-of-generation tokens `ignore_eos` bans"),
             Entry::Id(..) => None,
         })
     }
@@ -359,15 +420,18 @@ mod tests {
         let mut bias = parse(json!({"1": 2.0, "ab": 3.0, "-": 1.0}));
         assert_eq!(bias.unresolved(), Some("ab"));
         assert!(!bias.is_empty());
-        bias.resolve(|text| {
-            text.bytes()
-                .map(|b| match b {
-                    b'a' => 2,
-                    b'b' => 3,
-                    _ => 1000,
-                })
-                .collect()
-        });
+        bias.resolve(
+            |text| {
+                text.bytes()
+                    .map(|b| match b {
+                        b'a' => 2,
+                        b'b' => 3,
+                        _ => 1000,
+                    })
+                    .collect()
+            },
+            &[],
+        );
         assert_eq!(bias.unresolved(), None);
         // "ab" -> [2, 3]; "-" -> one id far past this vocabulary.
         assert_eq!(applied(&bias, 4), vec![0.0, 2.0, 3.0, 3.0]);

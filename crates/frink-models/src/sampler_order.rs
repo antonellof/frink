@@ -35,7 +35,7 @@
 //!
 //! frink implements llama.cpp's whole default chain: `penalties`,
 //! `dry`, `top_n_sigma`, `top_k`, `typ_p`, `top_p`, `min_p`, `xtc` and
-//! `temperature`. `mirostat` and `infill` are named in the table purely
+//! `temperature`. `mirostat`, `infill` and `adaptive_p` are named in the table purely
 //! so that asking for one is a refusal that says WHICH sampler is
 //! missing, rather than an unknown-name error or, far worse, a chain
 //! quietly built without it. A caller who asked for `mirostat` and was
@@ -114,6 +114,7 @@ sampler_names! {
     Temperature => 't', "temperature" | "temp",
     Mirostat    => '?', "mirostat",
     Infill      => 'i', "infill",
+    AdaptiveP   => 'a', "adaptive_p" | "adaptive-p" | "adaptivep",
 }
 
 /// A step the frink chain can actually run.
@@ -201,6 +202,11 @@ impl SamplerName {
             SamplerName::Infill => Err(
                 "the infill sampler is not implemented: it needs the model's FIM tokens \
                  and a whitespace-aware candidate merge that this engine does not have",
+            ),
+            SamplerName::AdaptiveP => Err(
+                "the adaptive-p sampler is not implemented: upstream runs it last, in \
+                 place of the final draw, with state (`--adaptive-target`, \
+                 `--adaptive-decay`) carried across tokens, which this chain does not have",
             ),
         }
     }
@@ -625,7 +631,7 @@ mod tests {
     /// whole reason those names are in the table at all.
     #[test]
     fn a_real_but_unimplemented_sampler_is_refused_with_its_reason() {
-        for name in ["mirostat", "infill"] {
+        for name in ["mirostat", "infill", "adaptive_p"] {
             let err = format!("top_k;{name};temperature")
                 .parse::<SamplerOrder>()
                 .expect_err(&format!("`{name}` must be refused, not skipped"));

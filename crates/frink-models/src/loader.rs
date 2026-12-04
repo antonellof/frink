@@ -30,7 +30,6 @@ mod layer_parts;
 mod model_config;
 mod moe_planes;
 pub(crate) mod rope_scaling;
-mod sampling_metadata;
 mod tensor_audit;
 mod tensors;
 
