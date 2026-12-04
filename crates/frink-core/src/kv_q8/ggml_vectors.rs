@@ -14,6 +14,12 @@
 //! | `aarch64.txt` | the oracle's build on Apple silicon (NEON) | NEON |
 //! | `x86_avx2.txt` | the oracle's x86-64 build (AVX2, FMA, F16C), CI | AVX, fused |
 //! | `x86_generic.txt` | SSE4.2 only (a Nehalem), CI | scalar |
+//!
+//! The softcapped attention case is also the harness's C library: ggml
+//! calls `tanhf` per score, and so does frink (`f32::tanh`). Its
+//! `tanhf` lines record each capped score and that libm's answer, so a
+//! host on another libm (CI's ubuntu-26.04 glibc rounds `tanhf`
+//! correctly; the oracle's ubuntu-24.04 glibc 2.39 does not) can tell.
 
 /// The harness's generator: `st = st * 1664525 + 1013904223`, then the
 /// top 24 bits as a float in [-2, 2).
@@ -72,6 +78,9 @@ pub(crate) struct Vectors {
     pub(crate) dots: Vec<(usize, u32)>,
     /// The three `case ...` outputs `[D, H, NQ]`, in the harness's order.
     pub(crate) fa: Vec<Vec<u32>>,
+    /// `tanhf <s> <tanhf(s)>`: every score the softcapped case capped,
+    /// and the harness's libm's `tanhf` of it.
+    pub(crate) tanhf: Vec<(u32, u32)>,
 }
 
 impl Vectors {
@@ -84,12 +93,18 @@ impl Vectors {
             .unwrap_or_else(|| panic!("no vector set {name}"))
             .1;
         let mut sections: Vec<(&str, Vec<u32>)> = Vec::new();
+        let mut tanhf = Vec::new();
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
-            if line.starts_with("0x") {
+            if let Some(rest) = line.strip_prefix("tanhf ") {
+                let (x, y) = rest
+                    .split_once(' ')
+                    .unwrap_or_else(|| panic!("{name}: bad line {line}"));
+                tanhf.push((hex(x), hex(y)));
+            } else if line.starts_with("0x") {
                 let (_, vals) = sections
                     .last_mut()
                     .unwrap_or_else(|| panic!("{name}: values before a header"));
@@ -128,11 +143,13 @@ impl Vectors {
             .collect();
         assert_eq!(dots.len(), 8, "{name}: dots");
         assert_eq!(fa.len(), 3, "{name}: attention cases");
+        assert!(!tanhf.is_empty(), "{name}: no softcapped scores");
         Vectors {
             fwht_64: take("fwht n=64 rows=2"),
             fwht_128: take("fwht n=128 rows=1"),
             dots,
             fa,
+            tanhf,
         }
     }
 }

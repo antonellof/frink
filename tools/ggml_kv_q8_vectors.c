@@ -49,6 +49,27 @@ static void fa_case(int D, int H, int HKV, int NKV, int NQ, float softcap) {
     float * od = out->data;
     for (int i = 0; i < D*H*NQ; i++) printf("0x%08x,%c", *(uint32_t*)&od[i], (i % 8 == 7) ? '\n' : ' ');
     printf("\n");
+    // Under a softcap the answer is also the C library's tanhf, which
+    // ggml calls per score (`s = logit_softcap*tanhf(s)`): two hosts of
+    // one ISA with different libms (glibc 2.39's tanhf and the
+    // correctly rounded one of later glibc) answer differently. Each
+    // score ggml capped, as ggml computes it, and this libm's tanhf of
+    // it, so a reader can tell whether its own libm is this one.
+    if (softcap != 0.0f) {
+        float scale = 1.0f/sqrtf((float)D);
+        scale /= softcap;
+        char qq[8192];
+        for (int h = 0; h < H; h++) for (int iq = 0; iq < NQ; iq++) {
+            tq->from_float((float*)((char*)q->data + iq*q->nb[1] + h*q->nb[2]), qq, D);
+            for (int t = 0; t < NKV; t++) {
+                float s;
+                tq->vec_dot(D, &s, 0, (char*)k->data + t*k->nb[1] + (h/(H/HKV))*k->nb[2], 0, qq, 0, 1);
+                s = s*scale;
+                float th = tanhf(s);
+                printf("tanhf 0x%08x 0x%08x\n", *(uint32_t*)&s, *(uint32_t*)&th);
+            }
+        }
+    }
     ggml_free(ctx);
 }
 

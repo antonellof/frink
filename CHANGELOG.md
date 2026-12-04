@@ -92,8 +92,16 @@ are the ones worth reading twice.
   at SSE4.2 only and run under qemu as a Nehalem, Apple silicon from
   its own build. Each host checks the set whose libggml takes its
   forms: `build + test` the AVX2 one, `test-x86-64-no-avx2` the
-  generic one. An x86 host with AVX but not AVX2, FMA and F16C has no
-  oracle build and checks the transforms only.
+  generic one, and the oracle job runs them on its own image. An x86
+  host with AVX but not AVX2, FMA and F16C has no oracle build and
+  checks the transforms only. The softcapped case is also the C
+  library's `tanhf`, which ggml and frink both call per score: the
+  first x86 run failed it by 1 to 5 ulp on `build + test`, now on
+  ubuntu-26.04, whose glibc has a correctly rounded `tanhf`, against
+  vectors from the oracle's ubuntu-24.04 (glibc 2.39). The harness
+  now prints each capped score with its libm's `tanhf`, and a host
+  whose `tanhf` answers otherwise skips that case and says so; the
+  oracle job and the no-AVX job, on the vectors' image, check it.
 - **`bitnet`, `gemma`, `glm4`, `glm4moe`, `hrm_text`, `internlm2`,
   `mistral3`, `nanbeige` and `phi3` each state their architecture in
   one file** (`crate::models`), the last audited dense graphs outside

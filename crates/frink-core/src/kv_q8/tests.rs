@@ -150,6 +150,26 @@ fn flash_attention_over_a_q8_0_store_is_ggmls_bit_for_bit() {
     let mut d = Draws::at_attention();
     assert_eq!(fa_case(&mut d, 128, 4, 2, 5, 1, 0.0), v.fa[0], "D=128");
     assert_eq!(fa_case(&mut d, 96, 2, 1, 7, 2, 0.0), v.fa[1], "D=96");
+    // The capped case is also the C library's `tanhf`, which both
+    // engines call per score: the vectors hold the harness's libm, and
+    // a host of the same ISA on another libm (glibc 2.39 on CI's oracle
+    // image against the correctly rounded `tanhf` of a later glibc)
+    // has a different oracle answer, one libggml would give there too.
+    // Checked where this libm is the harness's: the oracle job runs
+    // these tests on its own image (`scripts/oracle.sh`).
+    let other_libm = v
+        .tanhf
+        .iter()
+        .filter(|&&(s, t)| f32::from_bits(s).tanh().to_bits() != t)
+        .count();
+    if other_libm > 0 {
+        eprintln!(
+            "this host's tanhf differs from the vectors' libm on {other_libm} of {} capped \
+             scores; the softcapped case is not this host's oracle answer",
+            v.tanhf.len()
+        );
+        return;
+    }
     assert_eq!(
         fa_case(&mut d, 64, 2, 2, 3, 1, 30.0),
         v.fa[2],
