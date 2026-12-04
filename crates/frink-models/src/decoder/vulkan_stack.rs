@@ -408,8 +408,9 @@ impl Decoder {
         // A sliding window is the attention op's; a chunked one
         // (`crate::chunked_swa`) gives each query its own width, which
         // the op does not do.
-        let window = c.layer_sliding_window(li);
-        if window.is_some() && c.swa_chunked {
+        let spec = c.layer_spec(li);
+        let window = spec.sliding_window;
+        if window.is_some() && spec.chunked_window {
             return None;
         }
         if c.attn_logit_softcap.is_some()
@@ -438,7 +439,7 @@ impl Decoder {
         {
             return None;
         }
-        let rope = c.layer_rope(li).map(|r| {
+        let rope = spec.rope.map(|r| {
             let rot = r.rot_dim.unwrap_or(c.head_dim);
             let tables = (pos..pos + batch)
                 .flat_map(|p| {

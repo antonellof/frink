@@ -103,10 +103,10 @@ eligibility test so a new field forces a Metal decision.
 | 13 | #800 | `crate::layer_spec`: `LayerSpec` (dense FFN, window, chunked, RoPE) from `ModelConfig::layer_spec(l)`; the host bodies (`decoder::{rope, qk_norm, attn_block, batch, construct}`) read it, and `layer_window_for_query` / `batch_window` answer through it |
 | 14 | #803 | the Metal eligibility (`layer_needs_metal_stack`, `metal_layer_rope`, `device_attention_shape_ok`), the fused decode, prefill and hybrid launches read `LayerSpec`; `every_config_field_has_a_metal_decision` destructures `ModelConfig` with no `..` |
 | 15 | #806 | `ExecutionPlan`, `FusedOpCaps`, `MemoryPlan`, `PlanGeometry`, `Decoder::execution_plan` / `plan_cache` and `probe_metal_caps` deleted: built at every load and read by nothing, every field already on `ModelConfig` or `ArchProfile`; the 209 `model_config` snapshots lose their `dec.execution_plan` line |
+| CUDA, Vulkan | #PRNUM | the Vulkan stack (`vulkan_stack_layer`: window, chunked, RoPE) and the CUDA prefill stack (its RoPE and window) read `LayerSpec`; the scan in `layer_spec.rs` covers `vulkan_stack.rs`, `cuda_prefill.rs` and `fused_view.rs` and matches the accessors on any receiver. No second field guard: their model-wide fence is Metal's, which `every_config_field_has_a_metal_decision` already pins |
 
-**Done: steps 0 to 15.** What is left of #403 is outside the numbered
-steps: the CUDA and Vulkan stacks still read the per-layer accessors
-(moving them onto `LayerSpec` is the change step 14 made for Metal), and
+**Done: steps 0 to 15, and the CUDA and Vulkan stacks onto
+`LayerSpec`.** What is left of #403 is outside the numbered steps:
 `ModelDef.profile` needs the catalog to become `const`. `gemma3n`,
 `gemma-embedding` and `dflash` stay in the legacy tables until audited
 (risk 3). Each step's divergences from the pin were filed and fixed
@@ -151,7 +151,11 @@ What the landed steps taught, and every later step follows:
 4. Metal eligibility parity tests need hardware (step 14): run on the
    development M5 Max (`cargo test -p frink-metal --features metal --
    --ignored`, `cargo test -p frink-models --features metal`) and on
-   CI's real-GPU Metal job.
+   CI's real-GPU Metal job. The CUDA side of the `LayerSpec` move is
+   compile-checked by CI (`--features cuda`, the ROCm census) and still
+   needs a GPU run (`cargo test -p frink-cuda --features cuda --
+   --ignored` and the CUDA model tests); the Vulkan side runs in CI's
+   lavapipe job.
 5. The SWA window is shared with KV eviction (#61): steps 13 and 14 must
    not change which positions a windowed layer keeps.
 6. The audited count is pinned in several docs; step 10 must keep it.

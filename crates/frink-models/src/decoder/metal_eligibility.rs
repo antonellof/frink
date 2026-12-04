@@ -577,6 +577,13 @@ mod tests {
     /// `Decoder::layer_needs_metal_stack` (per layer, through
     /// `crate::layer_spec::LayerSpec`); a field that needs neither is
     /// listed here with no further change, which is itself the decision.
+    ///
+    /// The same guard covers the CUDA, ROCm and Vulkan stacks: their
+    /// model-wide fence is this one (`metal_can_serve_model` through
+    /// `layer_supports_fused_attn` and `fused_prefill_dense_layer_eligible`,
+    /// `metal_can_serve_layers` in `vulkan_stack_layer`), and their
+    /// per-layer reads go through `LayerSpec` (#403), so a second
+    /// destructure per backend would ask the same question again.
     #[test]
     fn every_config_field_has_a_metal_decision() {
         let ModelConfig {
