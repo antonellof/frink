@@ -114,7 +114,6 @@ dec.final_norm: RmsBias(weight len=32 sum=50.28105390071869 fnv=a6fef1ab050fdf1b
 dec.output_head: 48x32 F32 None
 dec.output_bias: len=48 sum=-2.2034732922911644 fnv=fa5def1cc314dc10
 dec.lora_adapters: 0
-dec.execution_plan: ExecutionPlan { family: StandardGqa, rope: Neox, qk_norm: WholeVector, ffn_activation: Swiglu, memory: MemoryPlan { kind: KvGqa, swa_layers: All, sliding_window: None }, fused: FusedOpCaps { metal_flash_attn: false, metal_swiglu: false, metal_matvec: false, cuda_gqa: false }, embedding_scale: None, attention_scale: None, rope_theta_swa: None, attn_logit_softcap: None, final_logit_softcap: None }
 dec.layers: 3
 dec.layer[0].attn.q_proj: 32x32 F32 None
 dec.layer[0].attn.k_proj: 16x32 F32 None

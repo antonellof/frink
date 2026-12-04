@@ -376,11 +376,6 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
     );
     let _ = writeln!(out, "dec.qk_norm_after_rope: {:?}", d.qk_norm_after_rope);
     let _ = writeln!(out, "dec.lora_adapters: {}", d.lora_adapters.len());
-    // The fused-op caps are a probe of the backend this build has, not
-    // a fact of the file: masked so a `metal` build digests the same.
-    let mut plan = d.execution_plan.clone();
-    plan.fused = Default::default();
-    let _ = writeln!(out, "dec.execution_plan: {plan:?}");
     match &d.gpt_oss {
         Some(g) => {
             for (l, layer) in g.layers.iter().enumerate() {
