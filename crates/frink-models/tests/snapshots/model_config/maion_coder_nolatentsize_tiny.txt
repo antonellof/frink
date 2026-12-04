@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/maion_coder_nolatentsize_tiny.gguf
+config: REFUSED: architecture 'maion-coder' requires unimplemented feature: `maion-coder.moe_latent_size` is absent; maion-coder.cpp:7 reads it as a REQUIRED key

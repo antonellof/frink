@@ -99,6 +99,7 @@ pub mod mla_yarn;
 pub mod mmproj;
 pub mod models;
 pub mod moe_interleave;
+pub mod moe_latent;
 pub mod mrope;
 pub mod mtp_blocks;
 pub mod norm;

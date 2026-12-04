@@ -330,6 +330,14 @@ impl ModelConfig {
             n_experts,
         )
         .map_err(|reason| LoadError::UnsupportedFeature(arch.clone(), reason))?;
+        // The latent width (`crate::moe_latent`), read where the row says
+        // the graph reads it. An absent or zero key is refused below by
+        // the row's own throws (`facts.refusal`), before this returns.
+        let moe_latent = facts
+            .moe
+            .latent
+            .and_then(|_| metadata_u64_any(file, &[key("moe_latent_size")]))
+            .map(|v| v as usize);
         let first_moe_layer = (n_dense_leading_layers..n_layers)
             .find(|&il| !moe_interleave_step.is_some_and(|step| !(il + 1).is_multiple_of(step)))
             .unwrap_or(n_layers.saturating_sub(1));
@@ -1410,6 +1418,7 @@ impl ModelConfig {
             },
             n_dense_leading_layers,
             moe_interleave_step,
+            moe_latent,
             norm_function,
             rope_freqs,
             rope_layout,

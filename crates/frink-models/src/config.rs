@@ -254,6 +254,12 @@ pub struct ModelConfig {
     /// layer `il` is MoE when `(il + 1) % step == 0`. `None` everywhere
     /// else, including the ERNIE files whose step is 1.
     pub moe_interleave_step: Option<usize>,
+    /// `{arch}.moe_latent_size` where the graph runs its routed experts
+    /// in that width between `ffn_latent_down` and `ffn_latent_up`
+    /// (`crate::moe_latent`, `MoeFacts::latent`): `maion-coder`. `None`
+    /// everywhere else; every other architecture refuses the key by name
+    /// (`ArchFacts::unsupported_feature_keys`).
+    pub moe_latent: Option<usize>,
     /// Llama 3/3.1/3.2's real per-band RoPE frequency correction (the
     /// `rope_freqs.weight` GGUF tensor, `head_dim/2` elements,
     /// `TENSOR_NOT_REQUIRED` so most architectures leave this `None`).
@@ -1063,6 +1069,7 @@ pub fn glm_5_2() -> ModelConfig {
         // applies here too.
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1170,6 +1177,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         // not confirmed against V4 Pro's own config.json.
         n_dense_leading_layers: 3,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1269,6 +1277,7 @@ pub fn kimi_k3() -> ModelConfig {
         // "first_k_dense_replace": 1.
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         // Kimi K3's real, published attention topology (verified
         // against huggingface.co/moonshotai/Kimi-K3/config.json's
@@ -1392,6 +1401,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         },
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1472,6 +1482,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         },
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,
@@ -1554,6 +1565,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         },
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
+        moe_latent: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
         rope_attn_factor: 1.0,

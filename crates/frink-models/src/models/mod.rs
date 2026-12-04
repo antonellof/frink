@@ -65,6 +65,7 @@ pub mod lfm3;
 pub mod llama;
 pub mod llama4;
 pub mod maincoder;
+pub mod maion_coder;
 pub mod mamba;
 pub mod mamba2;
 pub mod maple;
@@ -153,6 +154,7 @@ pub const REGISTRY: &[ModelDef] = &[
     kolibri1::DEF,
     flint::DEF,
     beam::DEF,
+    maion_coder::DEF,
     olmoe::DEF,
     dots1::DEF,
     phimoe::DEF,

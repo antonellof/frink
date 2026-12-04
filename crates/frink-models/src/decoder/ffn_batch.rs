@@ -117,16 +117,30 @@ impl Decoder {
         // (`try_metal_moe_topk` and `MoeWeights::with_experts`) each ask
         // for the whole batch before reading any of it.
 
+        // A latent layer's experts read `ffn_latent_down` of the routed
+        // operand and write that width (`crate::moe_latent`); the router
+        // above read the full width. Every other layer's experts read
+        // the operand itself, `hidden_dim` wide.
+        let latent_input = layer
+            .moe
+            .latent
+            .as_ref()
+            .map(|l| l.down.apply(routed_input));
+        let routed_input = latent_input.as_deref().unwrap_or(routed_input);
+        let routed_dim = routed_input.len();
+
         // Metal: fuse all top-k experts into one CB (one wait) when every
         // routed expert has Metal matvec launches. Shared experts (rare
         // for OLMoE) still run on the host after.
         // `launch_moe_topk_swiglu` is SwiGLU-only, so a GeGLU MoE layer
         // keeps the host path rather than taking a kernel that computes
-        // a different activation.
+        // a different activation. A latent layer keeps it too: the
+        // launch writes `hidden_dim` and has no projection back.
         #[cfg(feature = "metal")]
         if frink_core::metal_dense_enabled()
             && act.is_swiglu()
             && layer.moe.shared_experts.is_empty()
+            && layer.moe.latent.is_none()
         {
             if let Some(fused) = Self::try_metal_moe_topk(layer, routed_input, &decision) {
                 return fused;
@@ -160,7 +174,7 @@ impl Decoder {
                         experts,
                         routed_input,
                         &decision,
-                        hidden_dim,
+                        routed_dim,
                         act,
                     ) {
                         return outs;
@@ -193,7 +207,20 @@ impl Decoder {
             }
         }
 
-        combine_expert_outputs(&routed_outputs, &shared_outputs, hidden_dim)
+        match &layer.moe.latent {
+            None => combine_expert_outputs(&routed_outputs, &shared_outputs, hidden_dim),
+            // The weighted sum in the latent width, then `ffn_latent_up`
+            // (`maion-coder.cpp:130`), then the shared experts, which
+            // read the unprojected input (`nemotron-h.cpp:206-231`).
+            Some(latent) => {
+                let routed = combine_expert_outputs(&routed_outputs, &[], routed_dim);
+                combine_expert_outputs(
+                    &[(latent.up.apply(&routed), 1.0)],
+                    &shared_outputs,
+                    hidden_dim,
+                )
+            }
+        }
     }
 
     /// The dense FFN for a whole batch of positions in three batched
@@ -384,24 +411,34 @@ impl Decoder {
             }
         }
 
-        let mut acc = vec![0f32; batch_size * hidden_dim];
+        // A latent layer's experts read and write the latent width
+        // (`crate::moe_latent`), as in the row body.
+        let latent_batch = layer
+            .moe
+            .latent
+            .as_ref()
+            .map(|l| l.down.apply_batch(routed_batch, batch_size));
+        let routed_batch = latent_batch.as_deref().unwrap_or(routed_batch);
+        let width = routed_batch.len() / batch_size;
+
+        let mut acc = vec![0f32; batch_size * width];
         for (eid, toks) in buckets.iter().enumerate() {
             if toks.is_empty() {
                 continue;
             }
             let n = toks.len();
-            let mut gathered = vec![0f32; n * hidden_dim];
+            let mut gathered = vec![0f32; n * width];
             // Each gathered row is one (token, slot): the slot's input
             // and the weight its output carries come from the one
             // helper the row body uses (`crate::routed_weight_site`).
             let mut out_weights = Vec::with_capacity(n);
             for (i, &(tok, w)) in toks.iter().enumerate() {
                 let (input, w) = crate::routed_weight_site::routed_slot(
-                    &routed_batch[tok * hidden_dim..(tok + 1) * hidden_dim],
+                    &routed_batch[tok * width..(tok + 1) * width],
                     w,
                     config.moe.routed_weight_before_ffn,
                 );
-                gathered[i * hidden_dim..(i + 1) * hidden_dim].copy_from_slice(&input);
+                gathered[i * width..(i + 1) * width].copy_from_slice(&input);
                 out_weights.push(w);
             }
             let down = layer.moe.with_expert(eid, |ex| {
@@ -412,13 +449,18 @@ impl Decoder {
                 ex.down.apply_batch_routed(&activated, n, None)
             });
             for (i, (&(tok, _), &w)) in toks.iter().zip(out_weights.iter()).enumerate() {
-                let out = &down[i * hidden_dim..(i + 1) * hidden_dim];
-                let row = &mut acc[tok * hidden_dim..(tok + 1) * hidden_dim];
+                let out = &down[i * width..(i + 1) * width];
+                let row = &mut acc[tok * width..(tok + 1) * width];
                 for (a, &o) in row.iter_mut().zip(out.iter()) {
                     *a += w * o;
                 }
             }
         }
+        // `ffn_latent_up` on the latent sums, before the shared experts.
+        let mut acc = match &layer.moe.latent {
+            Some(latent) => latent.up.apply_batch(&acc, batch_size),
+            None => acc,
+        };
 
         Self::accumulate_shared_experts_batch(
             layer,

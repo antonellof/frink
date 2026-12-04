@@ -39,6 +39,7 @@ config: ModelConfig {
     moe_interleave_step: Some(
         2,
     ),
+    moe_latent: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,

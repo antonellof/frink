@@ -1207,6 +1207,13 @@ pub const AUDITED_GENERIC_GQA: &[&str] = &[
     // scales the stream as well as the branch (`crate::residual_form`,
     // `beam.cpp:109-113`). Two fixtures and a 32-step decode.
     "beam",
+    // tests/maion_coder_graphs.rs: `maion-coder`, GQA with per-head QK
+    // RMS over an iSWA cache, NoPE full layers, sandwich norms and a MoE
+    // every `interleave_moe_layer_step` layers whose experts run in a
+    // latent width between `ffn_latent_down` and `ffn_latent_up`
+    // (`crate::moe_latent`, `maion-coder.cpp:118-130`). Two fixtures and
+    // a 32-step decode.
+    "maion-coder",
     // tests/pangu_embedded_graphs.rs: `pangu-embedded` (openPangu-
     // Embedded-1B / 7B), a decoder LLM that had been filed as an
     // embedding model from its name. `pangu-embed.cpp` is `llama.cpp`'s
@@ -1694,8 +1701,8 @@ const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
          create per-channel `attn_resid_alpha` / `attn_resid_beta` (and the FFN pair) that \
          scale the stream and the branch separately at every residual add, which no decoder \
          body here has; `:66-74` run the routed experts in a `moe_latent_size` width between \
-         `ffn_latent_down` / `ffn_latent_up` (the latent MoE `nemotron-h` Super is refused \
-         for by name), with a weighted RMS norm on the latent input (`ffn_pre_exp_norm`) and \
+         `ffn_latent_down` / `ffn_latent_up` (`crate::moe_latent` serves that much for \
+         `maion-coder`), with a weighted RMS norm on the latent input (`ffn_pre_exp_norm`) and \
          the NEW `post_exp_norm` argument of `build_moe_ffn` (`llama-graph.cpp:2556-2560`, \
          one caller of 169) on each expert's output before its router weight. The rest is \
          served: a weightless embedding RMS (`:87`), the per-element sigmoid attention \
@@ -1809,16 +1816,10 @@ const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     // `beam` was NEW CODE here on a scaled residual, a power-form
     // attention temperature and a per-head attention-gate bias, and
     // closed on 2026-12-04 (`crate::models::beam`, tests/beam_graphs.rs).
-    (
-        "maion-coder",
-        TriageClass::NewCode,
-        "a LATENT MoE (`src/models/maion-coder.cpp:7,54-58,122-134`): the router reads the \
-         normed input while the experts run in `moe_latent_size` between `ffn_latent_down` \
-         and `ffn_latent_up` -- the shape frink refuses by name for Nemotron-3 Super \
-         (`capability::unsupported_feature_keys`). The rest is served: RoPE on the sliding \
-         layers only (`:20,97`), the window ARRAY, sandwich norms, MoE every \
-         `interleave_moe_layer_step` layers, softmax routing with `norm_w = true`",
-    ),
+    //
+    // `maion-coder` was NEW CODE here on a latent MoE and closed on
+    // 2026-12-04 (`crate::models::maion_coder`, `crate::moe_latent`,
+    // tests/maion_coder_graphs.rs).
     (
         "k2-horizon",
         TriageClass::NewCode,
@@ -2620,6 +2621,19 @@ pub fn architecture_catalog() -> &'static [ArchProfile] {
         // NEOX (`llama-model.cpp`'s BEAM row).
         v.push(prof(
             "beam",
+            TextGeneration,
+            StandardGqa,
+            KvIswa,
+            Neox,
+            ArchPath::GenericGqa { rope: Neox },
+            PerHead,
+        ));
+        // `maion-coder` was NEW CODE in `NEOX_ROPE_TRIAGED` on a latent
+        // MoE and is audited now (`crate::models::maion_coder`). Per-head
+        // QK norm at `{head_dim}` (`maion-coder.cpp:44-45,93-94`), `iswa`
+        // KV (`:79`), NEOX (`llama-model.cpp`'s MAION_CODER row).
+        v.push(prof(
+            "maion-coder",
             TextGeneration,
             StandardGqa,
             KvIswa,
@@ -4253,7 +4267,7 @@ mod audit_tests {
             }
         }
         assert!(
-            seen == 13,
+            seen == 12,
             "every unaudited generic architecture is triaged; found {seen}. \
              It was 47 until the triage found `minicpm3` was an MLA model on the \
              generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -4416,7 +4430,8 @@ mod audit_tests {
              closed on the five rows its verdict named (`crate::models::flint`, \
              tests/flint_graphs.rs). And 13 the same day, when `beam` closed on its depth-scaled \
              residual, power-form temperature and biased gate (`crate::models::beam`, \
-             tests/beam_graphs.rs)"
+             tests/beam_graphs.rs), and 12 when `maion-coder` closed on its latent MoE \
+             (`crate::models::maion_coder`, tests/maion_coder_graphs.rs)"
         );
     }
 

@@ -583,6 +583,19 @@ impl Decoder {
                 None
             };
 
+            // The latent MoE's projections (`crate::moe_latent`), on a
+            // routed layer of a model whose row reads `moe_latent_size`.
+            let latent = match config.moe_latent {
+                Some(width) if !is_dense_layer => Some(crate::moe_latent::LatentProj::load(
+                    &file,
+                    &arch,
+                    l,
+                    config.hidden_dim,
+                    width,
+                )?),
+                _ => None,
+            };
+
             let router = if !is_dense_layer {
                 load_weight_matrix(&file, &format!("blk.{l}.ffn_gate_inp.weight"))?
             } else {
@@ -672,6 +685,7 @@ impl Decoder {
                 shared_expert_gate: shared_expert_gate.map(Into::into),
                 exp_probs_bias,
                 exps_norm,
+                latent,
                 parallel_sum_scale,
                 // The dense FFN's biases (`crate::proj_bias`), on a dense
                 // layer; a routed layer's experts carry none on the

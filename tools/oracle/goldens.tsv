@@ -206,6 +206,9 @@ fixtures/decode_steps/flint.txt decode REF_DECODE_STEPS=32 $F/flint_tiny.gguf @G
 beam_graphs.rs:BEAM_GOLDEN logits $F/beam_tiny.gguf @GRAPH
 beam_graphs.rs:BEAM_DEFAULTS_GOLDEN logits $F/beam_defaults_tiny.gguf @GRAPH
 fixtures/decode_steps/beam.txt decode REF_DECODE_STEPS=32 $F/beam_tiny.gguf @GRAPH
+maion_coder_graphs.rs:MAION_GOLDEN logits $F/maion_coder_tiny.gguf @GRAPH
+maion_coder_graphs.rs:MAION_STEP1_GOLDEN logits $F/maion_coder_step1_tiny.gguf @GRAPH
+fixtures/decode_steps/maion_coder.txt decode REF_DECODE_STEPS=32 $F/maion_coder_tiny.gguf @GRAPH
 fixtures/decode_steps/inkling2.txt decode REF_DECODE_STEPS=32 $F/inkling2_tiny.gguf @GRAPH
 fixtures/decode_steps/inkling2_loop.txt decode REF_DECODE_STEPS=32 $F/inkling2_loop_tiny.gguf @GRAPH
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH

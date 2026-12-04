@@ -947,6 +947,7 @@ mod tests {
             },
             n_dense_leading_layers: 1,
             moe_interleave_step: None,
+            moe_latent: None,
             norm_function: crate::norm::NormFunction::Rms,
             attention: crate::config::AttentionKind::KimiHybrid(
                 crate::config::KimiHybridAttention {

@@ -35,6 +35,7 @@ config: ModelConfig {
     sliding_window: None,
     n_dense_leading_layers: 0,
     moe_interleave_step: None,
+    moe_latent: None,
     rope_freqs: None,
     rope_freqs_long: None,
     rope_freqs_short: None,

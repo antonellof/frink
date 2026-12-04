@@ -41,6 +41,7 @@ can do is [`FEATURES.md`](FEATURES.md).
 | LFM3 (`lfm3`), Kolibri-1 (`kolibri1`) | Kolibri-1's router ranks `logits + exp_probs_b` before the sigmoid (`kolibri1.cpp:138`); under Metal its biased routing runs on the host |
 | Flint (`flint`) | Which layers rotate is the file's `attention.rope_pattern`, read as llama.cpp's `get_arr` reads it. A file without `attn_sinks`, the QK norms or `attention.rope_pattern`, or with `expert_shared_count = 0` (llama.cpp runs the shared expert anyway), is refused by name |
 | Beam (`beam`) | Every branch rejoins the stream as `h / sqrt(i) + r * sqrt((i - 1) / i)` (`crate::residual_form`), the NoPE full layers take the power-form attention temperature `(1 + (pos + 1) / length) ^ scale`, and the attention gate carries a per-head bias. The fused Metal, CUDA and Vulkan stacks add an unscaled residual, so `-ngl` keeps it on the host bodies. A file without the gate bias, the QK or sandwich norms or `exp_probs_b`, with a zero temperature scale or length, a window array of the wrong length or with no sliding layer, or with an attention softcap, is refused by name |
+| Maion-Coder (`maion-coder`) | The routed experts run in `moe_latent_size` between `ffn_latent_down` and `ffn_latent_up` while the router reads the full width (`crate::moe_latent`), on every `interleave_moe_layer_step`-th layer; routing is softmax with `norm_w` whatever the file's routing keys say. No fused kernel has the two projections, so `-ngl` keeps it on the host bodies. A file without `moe_latent_size`, the interleave step, the QK or sandwich norms or a latent projection, with a zero step, latent size or window, or with a window array of the wrong length, is refused by name |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
 | BERT (`bert`), nomic-bert (`nomic-bert`), jina-bert-v2 (`jina-bert-v2`), jina-bert-v3 (`jina-bert-v3`), NeoBERT (`neo-bert`), EuroBERT (`eurobert`) | Encoders, for `/v1/embeddings`. A cross-encoder with a rank head answers `/v1/rerank`; `/v1/score` takes either |
 
@@ -60,7 +61,7 @@ counted separately. `frink archs` is the authoritative list.
 | Kimi K3, DeepSeek V4 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
-| `maion-coder`, `k2-horizon`, `muse-spark`, `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
+| `k2-horizon`, `muse-spark`, `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `graniteswitch`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
 | `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
 | `kokoro`, `tiny-voca`, `zonos3`, `moshi` | Speech models; deferred with the audio scope |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
@@ -362,9 +363,9 @@ row for row, and fails on a catalog name without a row.
 
 ## The unaudited architectures
 
-None of the 13 is a fixture away. One, `minicpm5_moe`, is a single
+None of the 12 is a fixture away. One, `minicpm5_moe`, is a single
 match arm away (table rows on served seams); each of the others needs
-code or a reading nobody has done. All 13 have now been read on both
+code or a reading nobody has done. All 12 have now been read on both
 sides. Each
 refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
 line that decides it, so trust `frink -m <file>` over this table.
@@ -373,7 +374,7 @@ line that decides it, so trust `frink -m <file>` over this table.
 |---|---|
 | fixture-away | 0 |
 | one match arm | 1 |
-| new code | 11 |
+| new code | 10 |
 | unknown | 1 |
 
 Upstream keeps adding architectures, so this count rises whenever the
@@ -383,7 +384,6 @@ is the last move's audit).
 
 | Architecture | What is missing |
 |---|---|
-| `maion-coder` | A latent MoE (the experts run between `ffn_latent_down` and `ffn_latent_up`) |
 | `k2-horizon` | A grouped RMS norm, a base-2 softplus attention gate, and value experts (MoVA) |
 | `muse-spark` | A norm-preserving residual with per-channel alpha/beta tensors, and a latent MoE with a post-expert norm |
 | `minicpm5_moe` | Table rows only: a per-element attention output gate from its own `attn_gate` tensor, sigmoid routing with `exp_probs_b`, leading dense layers and a shared expert |
