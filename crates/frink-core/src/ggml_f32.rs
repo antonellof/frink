@@ -454,7 +454,8 @@ mod tests {
     /// The leftover loop: the products of every whole group of
     /// four (on x86 too: GCC, #759) added unfused in order, the rest fused. Measured: a
     /// 4-wide `attn_rel_bias` row and an 8-wide head are unfused, a
-    /// 2-state depth mix fused (libllama `ee467158`, Apple silicon).
+    /// 2-state depth mix fused (libllama `ee467158`, Apple silicon). The
+    /// SSE3 body, without FMA, adds them all unfused (#801).
     #[test]
     fn the_leftover_loop_is_unfused_by_groups_and_fused_after() {
         for n in [1, 2, 3, 4, 6, 8, 12] {
@@ -467,7 +468,15 @@ mod tests {
             for i in split..n {
                 want = x[i].mul_add(y[i], want);
             }
-            assert_eq!(vec_dot(&x, &y).to_bits(), want.to_bits(), "n = {n}");
+            // The SSE3 body (x86 without AVX, so no FMA) adds every
+            // leftover unfused ([`vec_dot_sse3`]).
+            let unfused = x.iter().zip(&y).fold(0f32, |s, (a, b)| s + a * b);
+            let want_dot = if F32Body::host() == F32Body::Sse3 {
+                unfused
+            } else {
+                want
+            };
+            assert_eq!(vec_dot(&x, &y).to_bits(), want_dot.to_bits(), "n = {n}");
             assert_eq!(scalar_loop_dot(&x, &y).to_bits(), want.to_bits(), "n = {n}");
         }
         // The two halves must disagree somewhere, or this pins nothing.
