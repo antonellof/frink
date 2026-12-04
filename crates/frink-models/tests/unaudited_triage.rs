@@ -1396,3 +1396,8 @@ fn the_per_layer_activation_seam_closed_two_rows() {
         );
     }
 }
+
+// The argument behind each standing verdict, and the closed verdicts'
+// history (#403 step 12).
+#[path = "unaudited_triage/arguments.rs"]
+mod arguments;

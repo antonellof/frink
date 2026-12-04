@@ -12,6 +12,20 @@
 //! A file without the window is refused, as libllama refuses it (#470).
 //!
 //! Evidence: `tests/granite_swa_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `granite_swa`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/granite_swa_graphs.rs: `granite_swa` (Granite 4.1), the
+//! third row closed against the moved pin. Its blockers were two
+//! per-layer tables: the `expert_used_count` ARRAY, which the
+//! loader reads scalar-or-array since the pin moved, and
+//! `attention.rope_pattern`, the FIRST upstream graph that lets the
+//! file say which layers rotate (`RopeLayers::FileMask`). The
+//! fixture's rope pattern and window array disagree about which
+//! layer is special, so a loader that read one into the other is
+//! caught.
 
 use super::facts::{ArchFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

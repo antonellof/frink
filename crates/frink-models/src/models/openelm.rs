@@ -11,6 +11,20 @@
 //!   from the catalog row.
 //!
 //! Evidence: `tests/per_layer_shape_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `openelm`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `openelm` (openelm.cpp:26-28 loader, :67-69 graph): all three per
+//! layer, one fused `wqkv` per layer sized `(2*n_head_kv(i) +
+//! n_head(i)) * n_embd_head_k` (:34) -- `qkv_fused::FusedQkvRows::of`
+//! takes the layer now -- per-head QK-norm before RoPE (:82-102),
+//! NEOX RoPE (llama-model.cpp:2650), a tied lm_head with no fallback
+//! (:22). The fixture's three layers share no KV width and no FFN
+//! width. Its converter writes the arrays (conversion/openelm.py:
+//! 57-59), which `layer_shapes::read_u64_per_layer` reads where
+//! `GgufValue::as_u64` used to die on them.
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

@@ -12,6 +12,24 @@
 //!   `rope.dimension_sections` is refused by name (`crate::mrope`).
 //!
 //! Evidence: `tests/glm4_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `glm4`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/glm4_graphs.rs: GLM-4-0414 (9B, 32B), GLM-Z1, GLM-OCR.
+//! Plain GQA with Q/K/V biases (`glm4.cpp:42`), NORM RoPE over the
+//! first half of each head (`partial_rotary_factor = 0.5`,
+//! llama-model.cpp:2699), Gemma-2's `post_attention_norm` and
+//! `post_ffw_norm` in Gemma-2's slots (`:144-148,166-169`) beside the
+//! ordinary `attn_norm` / `ffn_norm` (`:41,48`), a FUSED SwiGLU `ffn_up`
+//! of `{n_embd, 2 * n_ff}` with no gate (`:50,158-163`, the Phi-3
+//! split), NextN blocks inside `block_count` for GLM-OCR (`:8,54-64`,
+//! `crate::mtp_blocks`), a tied lm_head when `output` is absent. A
+//! GLM-4.1V text tower's `rope.dimension_sections` is REFUSED
+//! (`crate::mrope`): llama.cpp rotates that file M-RoPE over weights
+//! the converter permuted to NEOX, and its logits differ from the
+//! plain file's by 0.72 (measured).
 
 use super::facts::{ArchFacts, TopologyFacts};
 use super::ModelDef;

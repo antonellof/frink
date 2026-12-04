@@ -15,6 +15,27 @@
 //!   355B shape) and NEOX RoPE come from the file and the catalog row.
 //!
 //! Evidence: `tests/glm4moe_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `glm4moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/glm4moe_graphs.rs: GLM-4.5 / GLM-4.5-Air / GLM-4.6. Plain
+//! GQA with Q/K/V biases (`glm4-moe.cpp:62`), an OPTIONAL per-head
+//! Q/K RMSNorm before RoPE (`:68-71,175-182`, the 355B variant),
+//! NEOX RoPE (llama-model.cpp:2700), and its pre-FFN norm stored as
+//! `blk.N.post_attention_norm` with no `ffn_norm` (`:75,215`;
+//! `crate::models::glm4moe`). The FFN is
+//! DeepSeek-V3's: a leading dense block, sigmoid routing with
+//! `exp_probs_b`, `expert_weights_norm` and `expert_weights_scale`
+//! read from the file (`:13-17`), a shared expert `n_ff_exp *
+//! n_expert_shared` wide (`:96-104`), summed with the routed output
+//! (`:252`). NextN blocks inside `block_count` are skipped
+//! (`crate::mtp_blocks`). Two fixtures: the 355B shape with the Q/K
+//! norms and the Air shape without. A file whose
+//! `rope.dimension_sections` declare M-RoPE (a GLM-4.5V text tower)
+//! rotates NEOX here, which is what M-RoPE computes on text
+//! positions (measured byte-identical; `crate::mrope`).
 
 use super::facts::{ArchFacts, MoeFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

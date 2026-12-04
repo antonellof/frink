@@ -13,6 +13,22 @@
 //!   (`crate::qk_layer_norm`).
 //!
 //! Evidence: `tests/command_r_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `command-r`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/command_r_graphs.rs: `command-r` (Command-R 35B, Aya-23).
+//! `command-r.cpp:68` is `build_norm(inpL, attn_norm, NULL, LLM_NORM)`,
+//! the weighted LayerNorm without a bias `dbrx` gave its caller
+//! (`WEIGHTED_LAYER_NORM`); `:106-119` the shared-norm parallel
+//! residual (`crate::parallel_residual`); `:137-138` a `logit_scale`
+//! MULTIPLY on the logits (`crate::scalar_multipliers`, the `grok`
+//! use, optional); a tied lm_head (`:21`, `TENSOR_DUPLICATED`), NORM
+//! RoPE, `rope.scaling.type = none` written by its converter.
+//! Command-R+ (64 layers) carries the per-head LayerNorm QK norm
+//! `:28-31` REQUIRE at that depth and is refused by name from a
+//! 64-layer fixture libllama runs (`crate::qk_layer_norm`).
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

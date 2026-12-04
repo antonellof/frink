@@ -10,6 +10,28 @@
 //!   beside the name and are keyed on it there.
 //!
 //! Evidence: `tests/attn_temperature_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `mistral3`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/attn_temperature_graphs.rs: `mistral3` (mistral3.cpp:5,
+//! 14-17, 153-156), every Ministral-3 export. Its one blocker was
+//! the PER-POSITION ATTENTION TEMPERATURE, `attention.temperature_scale`,
+//! which llama-graph.cpp:163-167 turns into `log(floor(pos /
+//! floor_scale) + 1) * scale + 1` per token and the graph multiplies
+//! into Q after RoPE; `crate::attn_temperature` is the seam, with
+//! the census (three graphs of 155 build the input, this the only
+//! generic-path one) and the floor resolved as `llama-model.cpp:
+//! 1164-1165` resolves it -- `context_length` first, the YaRN key
+//! over it -- which the second fixture measures. Two corrections
+//! to its verdict: the graph is either dense or MoE on every layer
+//! with NO leading-dense split and NO shared expert (`:64-84` create
+//! `_shexp` only under an `n_ff_shexp` its hparams never set, and
+//! no graph line reads them); and `rope.scaling.yarn_log_multiplier`
+//! (`:9`) adjusts a YaRN MAGNITUDE term frink turned out not to
+//! apply at all -- `crate::yarn_magnitude`, evidenced on two more
+//! fixtures with the factor at 4. NORM RoPE, `1/sqrt(head_dim)`.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

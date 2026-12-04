@@ -16,6 +16,21 @@
 //!   zero (or absent) is refused by name (#650), not defaulted.
 //!
 //! Evidence: `tests/fixture_away_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `bailingmoe2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `bailingmoe2` (bailingmoe2.cpp:23-87,111-198): Ling-2.0. The one
+//! MoE row in this batch, so the two MoE facts do arise and both are
+//! asserted: SIGMOID gating, read from the file's REQUIRED
+//! `expert_gating_func` (:11) against frink's softmax default, and
+//! `expert_weights_norm` (:10), also read from the file. Its shared
+//! expert is `n_ff_shexp * n_expert_shared` wide (:58), not
+//! `n_ff_shexp`. Per-head QK norm BEFORE RoPE (:123-135), fused
+//! attn_qkv, leading dense layers that llama.cpp really does branch
+//! on (:57) -- unlike `bailingmoe`, which reads the same key and
+//! ignores it.
 
 use frink_gguf::TensorSource;
 

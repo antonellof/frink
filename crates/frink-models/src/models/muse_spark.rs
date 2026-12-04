@@ -45,6 +45,18 @@
 //!   `output.weight` REQUIRED.
 //!
 //! Evidence: `tests/muse_spark_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `muse-spark`
+//!
+//! tests/muse_spark_graphs.rs: every layer routed through latent
+//! experts normed on both sides, joined to the stream by the
+//! per-channel residual, with heads normed before a sigmoid gate, a
+//! weightless post-attention norm, a weight-first post-FFN norm and
+//! NoPE full layers. Two fixtures (sigmoid routing unnormalised and
+//! scaled, softmax normalised), two refusal fixtures and a 32-step
+//! decode. The residual vectors are drawn as the converter resolves a
+//! gate: drawn uniformly apart, they conditioned the stream badly
+//! enough that frink's own decode and prefill parted by 8e-5.
 
 use frink_gguf::{GgufValue, TensorSource};
 

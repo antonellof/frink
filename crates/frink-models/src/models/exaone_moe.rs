@@ -13,6 +13,25 @@
 //!   refused by name (#620), not defaulted to softmax.
 //!
 //! Evidence: `tests/no_rope_layer_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `exaone-moe`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/no_rope_layer_graphs.rs: the PER-LAYER-RoPE group, three
+//! rows on one rule (`crate::rope_layers`). llama.cpp gates rotation
+//! per layer in six architectures and frink had no way to say so,
+//! which cost `smollm3` and `exaone-moe` an outright refusal and
+//! EXAONE-4 32B a refusal by name.
+//!
+//! `exaone-moe` (exaone-moe.cpp:136,155-161): `is_swa(il)` around
+//! both `ggml_rope_ext` calls, with `swa_type` pinned to STANDARD at
+//! :4 -- which is `exaone4.cpp:116` with the second disjunct nailed
+//! false, i.e. the same rule and not a similar one. Its MoE half
+//! (:72-93) is machinery frink already had and the fixture carries
+//! all of it: leading dense, `exp_probs_b`, a shared expert sized by
+//! `expert_shared_feed_forward_length`, sigmoid gating from
+//! metadata, `expert_weights_scale`/`_norm`.
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts, TopologyFacts};
 use super::ModelDef;

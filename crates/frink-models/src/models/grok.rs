@@ -23,6 +23,33 @@
 //!
 //! Evidence: `tests/grok_graphs.rs` and
 //! `tests/parallel_dense_ffn_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `grok`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/grok_graphs.rs: Grok-1, NEW CODE on the MiniCPM shape --
+//! `grok.cpp:5-12` seeds SEVEN hyper-parameters before `:14-27` let
+//! the file override them, so a file declaring none is still scaled
+//! by all of them and a key-presence gate sees nothing.
+//! `scalar_multipliers::MultiplierDefaults::Grok` is that hook:
+//! `embedding_scale` (78.38), `logit_scale` as a MULTIPLY (:211, the
+//! `LogitScaleUse::AsIs` variant the module had named as absent),
+//! `attention.output_scale` (0.0884, a fifth key that resolves into
+//! the `attention_scale` slot) and the attention softcap default of
+//! 30. The attention itself is `kq_scale = 1.0f` (:137) with the
+//! real scale inside the tanh (llama-graph.cpp:2572-2582), which is
+//! exactly "pre-scale Q, then softcap"; `router_logit_softcapping`
+//! and `attention.temperature_length` are read at :20,:23 and applied
+//! NOWHERE in the graph (measured: no other reference in `src/`), so
+//! frink ignores them the same way. `blk.N.attn_output_norm` is the
+//! POST-attention norm here (:143-146, before the residual add at
+//! :148) and `layer_output_norm` / `post_ffw_norm` the post-FFN one
+//! (:75-78, :185-188): a `crate::norm_sites` row. GELU MoE with
+//! softmax gating (:158-168), NEOX RoPE (llama-model.cpp:2616),
+//! tied-with-fallback lm_head (:46-51). Grok-2's parallel dense FFN
+//! (`:171-184`, `sqrt(2)/2` on the sum) is refused BY NAME in
+//! `loader.rs`, so this row is admitted for Grok-1.
 
 use super::facts::{ArchFacts, FfnFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

@@ -15,6 +15,12 @@
 //!
 //! Evidence: `tests/proj_bias_graphs.rs`, against libllama, including
 //! `codeshell_notokenembd_tiny` and `codeshell_nooutput_tiny`.
+//!
+//! # Evidence notes: `codeshell`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! Listed with `starcoder2` under the same evidence (`crate::models::starcoder2`).
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;

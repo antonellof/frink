@@ -11,6 +11,21 @@
 //!   is the ungated GELU).
 //!
 //! Evidence: `tests/parallel_residual_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `gptneox`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/parallel_residual_graphs.rs: the PARALLEL residual
+//! (`crate::parallel_residual`). `gptneox` (Pythia, GPT-NeoX-20B):
+//! `x + attn(ln1(x)) + ffn(ln2(x))` under `use_parallel_residual`
+//! (`gptneox.cpp:5,143-166`) and the sequential form under `false`
+//! (`:167-195`), both matched; the biased LayerNorm, a fused
+//! `attn_qkv` with its bias, REQUIRED `attn_output.bias` and FFN
+//! biases (`crate::proj_bias`), the ungated GELU FFN, a partial NEOX
+//! rotary, no `head_count_kv` in the file. `plamo` (PLaMo-13B): a
+//! Llama whose FFN reads the vector attention read (`plamo.cpp:
+//! 64,97-98,111-112`), one RMSNorm per layer, GQA 8:1, NEOX.
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

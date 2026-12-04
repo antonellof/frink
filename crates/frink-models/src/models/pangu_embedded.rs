@@ -12,6 +12,17 @@
 //!
 //! Evidence: `tests/pangu_embedded_graphs.rs`, against libllama,
 //! including `pangu_embedded_rope_tiny`.
+//!
+//! # Evidence notes: `pangu-embedded`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/pangu_embedded_graphs.rs: `pangu-embedded` (openPangu-
+//! Embedded-1B / 7B), a decoder LLM that had been filed as an
+//! embedding model from its name. `pangu-embed.cpp` is `llama.cpp`'s
+//! graph with a REQUIRED `attn_output.bias` (`:37`), NEOX RoPE,
+//! `n_rot == n_embd_head` (`:59`), fused or split QKV, `output` tied
+//! when absent. Three fixtures: split, fused, separate `output`.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

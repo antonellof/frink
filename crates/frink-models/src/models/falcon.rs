@@ -14,6 +14,21 @@
 //! - **A fused `attn_qkv` with no bias** (`:38`).
 //!
 //! Evidence: `tests/falcon_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `falcon`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/falcon_graphs.rs: `falcon` (Falcon-7B / 40B / 180B).
+//! `falcon.cpp:71-74,124-135` the shared-norm parallel residual over
+//! the biased LayerNorm; `:35-36,79-85` the OPTIONAL `attn_norm_2`
+//! that Falcon-40B carries, which norms the layer input FOR
+//! ATTENTION while `attn_norm` keeps feeding the FFN -- the two-norm
+//! arm with the names crossed (`norm_sites::
+//! ATTN_NORM_2_FEEDS_ATTENTION`, per layer); `:38` a fused
+//! `attn_qkv` with no bias, multi-query at 7B; `:127-131` the
+//! ungated GELU with no biases; NEOX over the whole head; `output`
+//! optional. Both shapes matched.
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

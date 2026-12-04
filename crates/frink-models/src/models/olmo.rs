@@ -17,6 +17,29 @@
 //!   K and V inside the shared `build_qkv` (`crate::clamp_kqv`).
 //!
 //! Evidence: `tests/olmo_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `olmo`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/olmo_graphs.rs: OLMo-1, the THIRD norm shape and the reason
+//! `crate::norm::NormOp` has three variants rather than two. It is
+//! pre-norm like `llama` -- `olmo.cpp:65-67` before attention,
+//! :104-106 before the FFN -- so it is NOT the post-norm-only
+//! topology `olmo2` and `exaone4` share. What differs is the norm
+//! FUNCTION: all three sites are
+//! `build_norm(x, NULL, NULL, LLM_NORM, il)`, a non-parametric
+//! LayerNorm, and `olmo.cpp:15-36` creates no norm tensor at all --
+//! no `attn_norm`, no `ffn_norm`, no `output_norm`.
+//!
+//! Its lm_head is TIED with a fallback (:21-25) and its RoPE is NORM
+//! (llama-model.cpp:2585). Its CLAMP -- `olmo.cpp:5` reads
+//! `{arch}.attention.clamp_kqv`, `llama-graph.cpp:1611-1652` applies
+//! it to Q, K and V inside `build_qkv`, and `conversion/olmo.py:23-25`
+//! really writes it for OLMo-7B-Twin-2T and OLMo-1.7-7B -- was a
+//! refusal by name and is implemented now (`crate::clamp_kqv`), with
+//! the clamped fixture matched against libllama rather than refused:
+//! `dbrx` below needed the same clamp as a REQUIRED key.
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;

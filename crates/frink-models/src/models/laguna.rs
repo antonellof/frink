@@ -14,6 +14,26 @@
 //!   it is refused by name (#620), not given zero dense layers.
 //!
 //! Evidence: `tests/gated_attention_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `laguna`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! `laguna` (laguna.cpp:110-124,211,246-257): SOFTPLUS, per head OR
+//! per element -- `:112-123` reads the width off the stored tensor
+//! and aborts on any other -- REQUIRED. Two fixtures, one per width:
+//! the M.1 shape (no window, per element, uniform heads) and the
+//! XS.2 shape (window, period 4 dense-first, per head, and
+//! `head_count` as a per-layer ARRAY, which `crate::layer_shapes`
+//! carries). One thing stays refused by name in `loader.rs`, from a
+//! fixture that has it: a window together with a RoPE scaling
+//! (`:48,184-192` run the sliding layers with YaRN off, the Olmo-3
+//! rule). `rope.dimension_count_swa` (`:50`) differing from
+//! `rope.dimension_count` -- a second rotary width -- was the other
+//! and is SERVED since `step35` closed on the same two-valued width
+//! (`ModelConfig::rope_dim_swa`, `crate::swa_geometry`); the
+//! XS.2-shaped fixture that carries it matches libllama. NEOX RoPE
+//! (llama-model.cpp:2676-2677).
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

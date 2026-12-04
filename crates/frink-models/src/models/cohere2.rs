@@ -13,6 +13,21 @@
 //!   [`MultiplierSupport::COHERE2`].
 //!
 //! Evidence: `tests/cohere2_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `cohere2`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/cohere2_graphs.rs: `cohere2` (Command-R7B, Command-A).
+//! `command-r.cpp` with a window: `cohere2.cpp:78` the weighted
+//! LayerNorm without a bias, `:120-134` the shared-norm parallel
+//! residual, `:14,153-154` `logit_scale` REQUIRED and multiplied,
+//! `:4-7,13` `swa_type = STANDARD`, period 4 seeded and overridable by
+//! the scalar key, the window REQUIRED (refused when absent,
+//! `swa_geometry::window_required`), `:9-12` the sliding layers' base
+//! following the model's, `:72,91` ONLY the sliding layers rotated
+//! (`rope_layers::SlidingOnly`, the `exaone-moe` rule the first
+//! census missed), a tied lm_head, NORM RoPE, no biases.
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;

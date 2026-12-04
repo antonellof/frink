@@ -17,6 +17,25 @@
 //!   residual add (`:178-181`).
 //!
 //! Evidence: `tests/lfm3_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `lfm3`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/lfm3_graphs.rs: `lfm3` (LFM3-1.7B, the text tower of LFM3-VL
+//! and LFM3-Omni). LFM2's layers (`llm_build_lfm_base`) on four seams
+//! frink already served for other rows: the window ARRAY read with
+//! `get_arr` (`lfm3.cpp:13`, `crate::swa_layers`) with a REQUIRED
+//! `rope.freq_base_swa` (`:20`); a per-HEAD sigmoid attention gate
+//! (`:77,132-139`, `crate::attn_gate`); `rope_freqs` on the FULL
+//! layers only (`:79-82,113`, `swa_geometry::swa_layers_drop_rope_
+//! factors`), which the converter writes as a partial-RoPE mask; and
+//! optional sandwich post norms, both or neither (`:50-55`), that norm
+//! the CONV block's output too (`:178-181`). The final norm is plain
+//! `output_norm`. Two fixtures (with and without the post norms) and
+//! a 32-step greedy decode (tests/decode_step_graphs.rs). The
+//! non-causal d1 decision graph (`attention.causal = false`, `:22-25,
+//! 92-96`) is refused by name.
 
 use frink_gguf::{GgufValue, TensorSource};
 

@@ -21,6 +21,33 @@
 //!   (`:43`, [`weightless_qk_norm`]).
 //!
 //! Evidence: `tests/llama4_graphs.rs`, against libllama.
+//!
+//! # Evidence notes: `llama4`
+//!
+//! From the hand-written `AUDITED_GENERIC_GQA` list (#403 step 12).
+//!
+//! tests/llama4_graphs.rs: `llama4` (Llama 4 Scout 17B-16E, Maverick
+//! 17B-128E), NEW CODE on the CHUNKED window: `llama4.cpp:13-14`
+//! set `LLAMA_SWA_TYPE_CHUNKED` at a literal 8192 on the branch
+//! every export takes, and `llama-hparams.h:419-425` mask every key
+//! before the query's own chunk, so a query at `p` sees `p % 8192 +
+//! 1` positions where a sliding layer sees a constant. One graph of
+//! 140 sets the type (`crate::chunked_swa`); the row's other three
+//! facts each landed on a seam that existed with a per-layer gate:
+//! the literal temperature 0.1 / 8192 / 1.0 on the layers that do
+//! NOT rotate (`:15-17,175-176`, `attn_temperature::
+//! LITERAL_ATTN_TEMPERATURE`), a weightless per-head RMS on Q and K
+//! AFTER RoPE on the layers that do, for every expert count but 128
+//! (`:43,182-188`, `crate::weightless_qk_norm`), and the interleave
+//! step the TENSOR LOADER honours (`:64`, unlike ERNIE's,
+//! `moe_interleave::INTERLEAVE_STEP_HONOURED_BY_LOADER`) with a
+//! shared expert at `n_ff_exp` on the MoE layers, SIGMOID from a
+//! literal with `norm_w = false` (`:228-230`). A declared window of
+//! ZERO (`:8-11`, the converter's spelling for an all-full-attention
+//! MobileLLM) is refused by name because libllama aborts on it
+//! (llama-graph.cpp:159), and zero experts because `:49-51` throw.
+//! Two fixtures: 16 experts at step 2 and 128 experts at step 1
+//! with a separate `output.weight` (no QK norm).
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts};
 use super::ModelDef;
