@@ -15,7 +15,7 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
-## [0.78.0] - 2026-12-04
+## [0.78.0] - 2026-12-06
 
 ### Added
 
@@ -65,6 +65,15 @@ are the ones worth reading twice.
   leftovers. The kv_q8 harness also prints `ggml_ssm_conv` at eleven
   tap counts, so the conv is held to libggml on every ISA set, the
   SSE4.2-only one on CI's qemu Nehalem job included.
+- **Benchmark receipts name the CPU and count its cores on AArch64
+  Linux** (#820, thanks @njetty). `/proc/cpuinfo` there carries
+  implementer and part IDs but no `model name`, `physical id` or
+  `core id`, so `host_spec()` left both fields empty. When those
+  fields are absent the receipt takes the distinct model names from
+  `lscpu` (joined, e.g. `Cortex-A725 + Cortex-X925`) and counts
+  distinct SMT sibling lists in sysfs (`core_cpus_list`, or
+  `thread_siblings_list` on kernels before 5.3). A missing tool or a
+  CPU without topology leaves the field unknown.
 
 ## [0.77.0] - 2026-12-04
 
