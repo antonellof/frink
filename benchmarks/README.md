@@ -56,6 +56,11 @@ backends is refused at write time. Rows are grouped by machine and
 llama.cpp build, and two builds never share a table. Schema-2 receipts
 render with the build marked **unknown**.
 
+On Linux, when `/proc/cpuinfo` omits the CPU model or physical core
+IDs, receipts fall back to `lscpu` (if installed) for the model names
+and kernel sysfs topology for the physical core count. Unavailable
+fields stay unknown.
+
 ## Batched throughput (`frink batched-bench`)
 
 `frink batched-bench` is `llama-batched-bench`: throughput against the

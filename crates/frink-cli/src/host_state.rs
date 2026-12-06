@@ -689,6 +689,57 @@ fn sysctl(key: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
+/// AArch64 can expose several core models on one host. Keep each name
+/// once and sort them so enumeration order does not affect the receipt.
+#[cfg(target_os = "linux")]
+fn linux_cpu_model(cpuinfo: &str, lscpu: impl FnOnce() -> Option<String>) -> Option<String> {
+    let model = cpuinfo.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        let value = value.trim();
+        (key.trim() == "model name" && !value.is_empty()).then_some(value)
+    });
+    if let Some(model) = model {
+        return Some(model.to_owned());
+    }
+
+    let summary = lscpu()?;
+    let models: std::collections::BTreeSet<_> = summary
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            let value = value.trim();
+            (key.trim() == "Model name" && !value.is_empty() && value != "-").then_some(value)
+        })
+        .collect();
+    (!models.is_empty()).then(|| models.into_iter().collect::<Vec<_>>().join(" + "))
+}
+
+/// Use the kernel's SMT sibling lists when cpuinfo has no package/core
+/// IDs. Every visible processor must have topology, or the count would
+/// understate the number of physical cores.
+#[cfg(target_os = "linux")]
+fn linux_sysfs_core_count(
+    cpuinfo: &str,
+    core_siblings: impl Fn(u32) -> Option<String>,
+) -> Option<usize> {
+    let mut cores = std::collections::BTreeSet::new();
+    for cpu in cpuinfo.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if key.trim() != "processor" {
+            return None;
+        }
+        value.trim().parse::<u32>().ok()
+    }) {
+        let siblings = core_siblings(cpu)?;
+        let siblings = siblings.trim();
+        if siblings.is_empty() {
+            return None;
+        }
+        cores.insert(siblings.to_owned());
+    }
+    (!cores.is_empty()).then_some(cores.len())
+}
+
 /// The host's specification, never its identity.
 pub fn host_spec() -> HostSpec {
     let arch = std::env::consts::ARCH;
@@ -713,11 +764,16 @@ pub fn host_spec() -> HostSpec {
     #[cfg(target_os = "linux")]
     let (cpu, cores, perf_cores, ram_gb, os) = {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-        let cpu = info
-            .lines()
-            .find(|l| l.starts_with("model name"))
-            .and_then(|l| l.split_once(':'))
-            .map(|(_, v)| v.trim().to_string());
+        let cpu = linux_cpu_model(&info, || {
+            let output = std::process::Command::new("lscpu")
+                .env("LC_ALL", "C")
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        });
         // Physical cores, not hyperthreads: count distinct
         // (physical id, core id) pairs. Falls back to None rather than
         // reporting thread count as core count, which would make a
@@ -743,7 +799,18 @@ pub fn host_spec() -> HostSpec {
         if let (Some(p), Some(c)) = (phys, core) {
             pairs.insert((p, c));
         }
-        let cores = (!pairs.is_empty()).then_some(pairs.len());
+        let cores = if pairs.is_empty() {
+            // core_cpus_list arrived in Linux 5.3; older kernels name
+            // the same list thread_siblings_list.
+            linux_sysfs_core_count(&info, |cpu| {
+                let dir = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
+                std::fs::read_to_string(format!("{dir}/core_cpus_list"))
+                    .or_else(|_| std::fs::read_to_string(format!("{dir}/thread_siblings_list")))
+                    .ok()
+            })
+        } else {
+            Some(pairs.len())
+        };
         let ram_gb = std::fs::read_to_string("/proc/meminfo")
             .ok()
             .and_then(|m| {
@@ -865,14 +932,49 @@ mod host_spec_tests {
         assert_eq!(host_label(&bare), "riscv64");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn arm_topology_supplies_receipt_fields_absent_from_cpuinfo() {
+        let cpuinfo = "processor : 0\nCPU part : 0xd87\n\nprocessor : 1\n\nprocessor : 2\n";
+        let summary = "Model name: Cortex-X925\nModel name: Cortex-A725\nModel name: Cortex-X925";
+        assert_eq!(
+            linux_cpu_model(cpuinfo, || Some(summary.into())).as_deref(),
+            Some("Cortex-A725 + Cortex-X925")
+        );
+        assert_eq!(linux_cpu_model(cpuinfo, || None), None);
+        assert_eq!(
+            linux_cpu_model("model name : Host CPU", || panic!(
+                "cpuinfo already supplied a model"
+            ))
+            .as_deref(),
+            Some("Host CPU")
+        );
+
+        assert_eq!(
+            linux_sysfs_core_count(cpuinfo, |cpu| Some(
+                if cpu < 2 { "0-1" } else { "2" }.into()
+            )),
+            Some(2)
+        );
+        assert_eq!(
+            linux_sysfs_core_count(cpuinfo, |cpu| (cpu == 0).then(|| "0-1".into())),
+            None
+        );
+    }
+
     /// On a supported platform the fields that make a number
     /// reproducible must actually arrive.
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn a_supported_platform_reports_its_cpu_and_memory() {
         let spec = host_spec();
-        assert!(spec.cpu.is_some(), "no CPU model on a supported platform");
-        assert!(spec.cores.unwrap_or(0) > 0, "no core count");
+        // These Linux fields are best-effort on platforms without x86-style
+        // cpuinfo. Minimal environments may lack lscpu or access to sysfs.
+        #[cfg(any(target_os = "macos", target_arch = "x86_64"))]
+        {
+            assert!(spec.cpu.is_some(), "no CPU model on a supported platform");
+            assert!(spec.cores.unwrap_or(0) > 0, "no core count");
+        }
         assert!(spec.ram_gb.unwrap_or(0.0) > 0.5, "no memory size");
         assert!(spec.os.is_some(), "no OS version");
     }
