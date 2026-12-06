@@ -800,11 +800,13 @@ pub fn host_spec() -> HostSpec {
             pairs.insert((p, c));
         }
         let cores = if pairs.is_empty() {
+            // core_cpus_list arrived in Linux 5.3; older kernels name
+            // the same list thread_siblings_list.
             linux_sysfs_core_count(&info, |cpu| {
-                std::fs::read_to_string(format!(
-                    "/sys/devices/system/cpu/cpu{cpu}/topology/core_cpus_list"
-                ))
-                .ok()
+                let dir = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
+                std::fs::read_to_string(format!("{dir}/core_cpus_list"))
+                    .or_else(|_| std::fs::read_to_string(format!("{dir}/thread_siblings_list")))
+                    .ok()
             })
         } else {
             Some(pairs.len())
