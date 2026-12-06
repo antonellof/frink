@@ -112,6 +112,38 @@ The only feature to choose is the GPU backend: `metal` on Apple
 silicon, `cuda` on Linux with NVIDIA, none for CPU only. `vulkan` is
 early and runs some decode work when `FRINK_VULKAN=1` is set.
 
+### Server containers
+
+Tagged releases publish Linux x86-64 CPU and CUDA server images to
+`ghcr.io/antonellof/frink`. Set `TAG` to a release that includes images
+and `FRINK_API_KEY` to a bearer token. Mount your models read-only and
+publish the server port on loopback:
+
+```bash
+docker run --rm -p 127.0.0.1:8383:8383 \
+  --mount "type=bind,src=$PWD/models,dst=/models,readonly" \
+  -e FRINK_MODEL_PATH=/models/model.gguf -e FRINK_API_KEY \
+  "ghcr.io/antonellof/frink:$TAG"
+```
+
+On an NVIDIA host with the NVIDIA Container Toolkit and a driver
+compatible with CUDA 12.9, add `--gpus all` and use the `${TAG}-cuda`
+tag:
+
+```bash
+docker run --rm --gpus all -p 127.0.0.1:8383:8383 \
+  --mount "type=bind,src=$PWD/models,dst=/models,readonly" \
+  -e FRINK_MODEL_PATH=/models/model.gguf -e FRINK_API_KEY \
+  "ghcr.io/antonellof/frink:${TAG}-cuda"
+```
+
+The model must be readable by the container's UID 10001. Requests to
+`/v1/*` need `Authorization: Bearer <token>`. Mount a volume at
+`/var/lib/frink` to keep conversations across container replacements.
+For a native build from this repository, including Linux AArch64, run
+`docker build --target cpu -t frink:cpu .` or
+`docker build --target cuda -t frink:cuda .`.
+
 ## Quick start
 
 Commands are spelled as in llama.cpp. Frink uses the GPU it was built
