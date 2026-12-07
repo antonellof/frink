@@ -103,10 +103,7 @@ without a rental.
 
 ### D. Architectures
 
-8. **One file per architecture** (#403,
-   [`arch-registry-migration.md`](arch-registry-migration.md)): step
-   11 (the catalog moves to `arch.rs`), then the triage prose, the layer
-   plan and the Metal eligibility derived from the registry.
+8. ~~**One file per architecture** (#403)~~ **DONE**: Each `ModelDef` now carries its `ArchProfile`, `architecture_catalog` is a compile-time `static`, and the old `catalog_dedicated.rs` / `catalog_neox.rs` are deleted.
 9. **The architectures that refuse as unaudited** (#538), each as one
     file with a libllama golden and a greedy decode, or a refusal with
     its reason in [`MODELS.md`](../MODELS.md).
@@ -136,9 +133,7 @@ without a rental.
 
 ### F. Same commands, same API
 
-14. **The flag and `LLAMA_ARG_*` tail** (#404), including automatic
-    memory planning (`--fit` and family, pricing target, draft and every
-    slot) and `--cache-reuse`: implement, or refuse by name.
+14. **The flag and `LLAMA_ARG_*` tail** (#404): RoPE and YaRN overrides now accepted on `frink run`. Still open: automatic memory planning (`--fit` and family, pricing target, draft and every slot) and `--cache-reuse`: implement, or refuse by name.
 
 ### G. A server that holds up under load
 
@@ -167,8 +162,7 @@ DFlash drafts with it (#606, #608).
     with the byte-identity check ([`MODELS.md`](../MODELS.md#hugging-face-directories)).
 19. **CPU decode scheduling** (#27): a persistent worker pool in place
     of a fork-join per operation, and the quiet-host receipt.
-20. **Container images** for CPU and CUDA (#544). Small; lands whenever
-    someone wants it.
+20. ~~**Container images** for CPU and CUDA (#544)~~ **DONE**: CPU and CUDA server images ship, tagged on upstream releases.
 
 **Not now:** tensor, pipeline and multi-node parallelism,
 prefill/decode disaggregation, MCP tool invocation, an embedded chat
