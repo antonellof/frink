@@ -19,6 +19,7 @@ mod args;
 mod engines;
 use frink_models::sampling::logit_bias_arg as logit_bias;
 mod prompt;
+mod rope_args;
 mod tokenizer;
 pub use args::*;
 use engines::{
@@ -625,7 +626,18 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         return run_glm52_infer(args, path, &file);
     }
 
-    let config = ModelConfig::from_gguf(&file)?;
+    let rope = args.rope.overrides()?;
+    if !rope.is_empty() && speculation_draft(&args)?.is_some() {
+        // llama.cpp builds the draft's context from the same parameters
+        // (`common/speculative.cpp`), and frink loads the draft's config
+        // from its own file.
+        anyhow::bail!(
+            "{} with a draft model: llama.cpp applies the RoPE overrides to the draft's \
+             context too, and frink's draft loader does not; drop one of the two",
+            rope.flags()
+        );
+    }
+    let config = ModelConfig::from_gguf_with_rope(&file, &rope)?;
     // Checked here rather than at parse time: the layer count is what
     // makes a given `--ngl N` exact or partial, and it is in the file.
     args.n_gpu_layers.check_supported(config.n_layers)?;

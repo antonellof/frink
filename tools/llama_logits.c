@@ -63,6 +63,11 @@
 //       -ctv do (llama.cpp's own -ctk and -ctv): FRINK_CTK=f32
 //       FRINK_CTV=f32 runs an f32 K/V cache, FRINK_CTK=q8_0
 //       FRINK_CTV=q8_0 a q8_0 one, and a pair may differ.
+//       FRINK_ROPE_SCALING, FRINK_ROPE_FREQ_BASE, FRINK_ROPE_FREQ_SCALE,
+//       FRINK_YARN_ORIG_CTX, FRINK_YARN_EXT_FACTOR, FRINK_YARN_ATTN_FACTOR,
+//       FRINK_YARN_BETA_SLOW and FRINK_YARN_BETA_FAST are llama.cpp's
+//       --rope-scaling, --rope-freq-base, --rope-freq-scale,
+//       --yarn-orig-ctx and --yarn-* flags, read by `frink parity` too.
 //
 //       With LLAMA_LOGITS_DUMP_TENSORS=<dir> it also writes the prompt's
 //       per-layer intermediates into <dir> (see "tensor dump" below),
@@ -215,6 +220,60 @@ static unsigned char * read_all(const char * path, size_t * out_len) {
     fclose(f);
     *out_len = (size_t) n;
     return buf;
+}
+
+// The RoPE context overrides, as `common/arg.cpp:2329-2394` writes them
+// into `common_params` and `common_context_params_to_llama` copies them
+// into the context (`common/common.cpp:1759-1766`): the value as given,
+// sentinels and all, for libllama to resolve. `frink parity` reads the
+// same variables (`frink_models::rope_overrides::ENV_VARS`), so the two
+// engines run one context. An unset or empty variable leaves the
+// default; one that does not parse is refused.
+static bool env_float(const char * name, float * out) {
+    const char * v = getenv(name);
+    if (!v || !*v) {
+        return true;
+    }
+    char * end = NULL;
+    const float f = strtof(v, &end);
+    if (end == v || *end != '\0') {
+        fprintf(stderr, "%s=%s is not a number\n", name, v);
+        return false;
+    }
+    *out = f;
+    return true;
+}
+
+static bool apply_rope_overrides(struct llama_context_params * cp) {
+    const char * kind = getenv("FRINK_ROPE_SCALING");
+    if (kind && *kind) {
+        if (strcmp(kind, "none") == 0) {
+            cp->rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_NONE;
+        } else if (strcmp(kind, "linear") == 0) {
+            cp->rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_LINEAR;
+        } else if (strcmp(kind, "yarn") == 0) {
+            cp->rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_YARN;
+        } else {
+            fprintf(stderr, "FRINK_ROPE_SCALING=%s: llama.cpp takes none, linear or yarn\n", kind);
+            return false;
+        }
+    }
+    const char * orig = getenv("FRINK_YARN_ORIG_CTX");
+    if (orig && *orig) {
+        char * end = NULL;
+        const long n = strtol(orig, &end, 10);
+        if (end == orig || *end != '\0') {
+            fprintf(stderr, "FRINK_YARN_ORIG_CTX=%s is not an integer\n", orig);
+            return false;
+        }
+        cp->yarn_orig_ctx = (uint32_t) n;
+    }
+    return env_float("FRINK_ROPE_FREQ_BASE", &cp->rope_freq_base)
+        && env_float("FRINK_ROPE_FREQ_SCALE", &cp->rope_freq_scale)
+        && env_float("FRINK_YARN_EXT_FACTOR", &cp->yarn_ext_factor)
+        && env_float("FRINK_YARN_ATTN_FACTOR", &cp->yarn_attn_factor)
+        && env_float("FRINK_YARN_BETA_SLOW", &cp->yarn_beta_slow)
+        && env_float("FRINK_YARN_BETA_FAST", &cp->yarn_beta_fast);
 }
 
 static struct llama_model * load_model(const char * path, bool vocab_only) {
@@ -559,6 +618,12 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
             free(tokens);
             return 1;
         }
+    }
+
+    if (!apply_rope_overrides(&cparams)) {
+        llama_model_free(model);
+        free(tokens);
+        return 1;
     }
 
     // Static, not stack (the seen-name table is ~0.3 MB) and not heap:

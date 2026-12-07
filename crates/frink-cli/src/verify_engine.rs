@@ -221,6 +221,25 @@ fn forced_logits(
     let arch = file
         .metadata_str("general.architecture")
         .unwrap_or_default();
+    // llama.cpp's RoPE overrides, read from the variables the dumper
+    // reads too (`tools/llama_logits.c`), so both sides of the
+    // comparison run the same context. The generic decoder applies
+    // them; the dedicated engines dispatched to below take none.
+    let rope =
+        frink_models::rope_overrides::RopeOverrides::from_env().map_err(anyhow::Error::msg)?;
+    let dedicated = GEMMA4_ARCHES.contains(&arch)
+        || arch == "glm-dsa"
+        || matches!(
+            select_engine_kind(arch),
+            Ok(SelectedEngineKind::Inkling2 | SelectedEngineKind::Mla)
+        );
+    if !rope.is_empty() && dedicated {
+        anyhow::bail!(
+            "{}: the {arch} engine takes no RoPE override; unset the FRINK_ROPE_* and \
+             FRINK_YARN_* variables",
+            rope.flags()
+        );
+    }
     if GEMMA4_ARCHES.contains(&arch) {
         let served = load_gemma4_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Gemma4(engine) = served else {
@@ -265,7 +284,8 @@ fn forced_logits(
         };
         return Ok(engine_rows(&engine, prompt, forced));
     }
-    let mut config = ModelConfig::from_gguf(file).context("reading model config")?;
+    let mut config =
+        ModelConfig::from_gguf_with_rope(file, &rope).context("reading model config")?;
     config.apply_runtime_context(runtime_ctx);
     // The reference dumper runs llama.cpp's default context, f16 K/V
     // (`tools/llama_logits.c` takes `llama_context_default_params`), or
@@ -379,6 +399,18 @@ pub(crate) fn load_and_tokenize(
     if GEMMA4_ARCHES.contains(&arch) {
         anyhow::bail!(
             "architecture '{arch}' uses Gemma4Engine; use prefill_logits or frink run, not generic Decoder"
+        );
+    }
+    // The RoPE override variables are `frink parity`'s logits
+    // comparison's (`forced_logits`); a command loading through here
+    // would run without them, so it refuses rather than ignore them.
+    let rope =
+        frink_models::rope_overrides::RopeOverrides::from_env().map_err(anyhow::Error::msg)?;
+    if !rope.is_empty() {
+        anyhow::bail!(
+            "{}: the FRINK_ROPE_* and FRINK_YARN_* variables are read by frink parity's logits \
+             comparison only; unset them",
+            rope.flags()
         );
     }
     let mut config = ModelConfig::from_gguf(&file).context("reading model config")?;

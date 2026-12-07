@@ -131,6 +131,7 @@ pub mod rope_factors;
 pub mod rope_finetuned;
 pub mod rope_layers;
 pub mod rope_ntk_alpha;
+pub mod rope_overrides;
 pub mod routed_weight_site;
 pub mod router_input;
 pub mod safetensors_f32;

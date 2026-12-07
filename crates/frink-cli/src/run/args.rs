@@ -661,6 +661,11 @@ pub struct InferArgs {
         value_parser = frink_models::ctk::parse_value
     )]
     pub ctv: String,
+
+    /// llama.cpp's RoPE and YaRN context overrides
+    /// (`super::rope_args`).
+    #[command(flatten)]
+    pub rope: super::rope_args::RopeArgs,
 }
 
 impl InferArgs {
@@ -689,6 +694,7 @@ impl InferArgs {
             frink_core::argv::check_flash_attn(mode).map_err(|e| anyhow::anyhow!(e))?;
         }
         self.check_sampler_flags()?;
+        self.rope.overrides()?;
         self.resolve_template_flags()?;
         if let Some(token) = &self.hf_token {
             // SAFETY: single-threaded, before any worker or download.
