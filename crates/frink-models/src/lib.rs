@@ -114,6 +114,7 @@ pub mod parallel_dense_ffn;
 pub mod parallel_residual;
 pub mod penalty_window;
 pub mod plamo2_ssm;
+pub mod ple;
 pub mod pooling;
 pub mod position_embd;
 pub mod post_norm;
