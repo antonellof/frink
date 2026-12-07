@@ -104,6 +104,7 @@ pub mod qwen35;
 pub mod qwen35moe;
 pub mod qwen3moe;
 pub mod qwen3next;
+pub mod qwen4exp;
 pub mod refact;
 mod refused_keys;
 pub mod seed_oss;
@@ -258,6 +259,7 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen35::DEF,
     qwen35moe::DEF,
     qwen3next::DEF,
+    qwen4exp::DEF,
 ];
 
 /// How many names [`AUDITED`] holds: every name of every definition with
