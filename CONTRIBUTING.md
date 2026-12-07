@@ -178,7 +178,11 @@ Only when a maintainer asks for a release.
    push publishes for real. Only a manual dispatch defaults to a dry
    run.
 3. Check `gh release view vX.Y.Z` for both tarballs and their
-   checksums, and that the publish run finished green.
+   checksums, and that the publish run finished green. The upstream tag
+   workflow also publishes the CPU and CUDA server images to
+   `ghcr.io/antonellof/frink` with tags `vX.Y.Z` and `vX.Y.Z-cuda`.
+   After the first publish, set the GHCR package visibility to public
+   and check that both tags can be pulled anonymously.
 
 ## Documentation
 
