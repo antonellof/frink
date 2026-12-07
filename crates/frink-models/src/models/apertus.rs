@@ -48,6 +48,7 @@ use frink_gguf::TensorSource;
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 use crate::required_tensors::{self, OutputHead, Required};
 use crate::rope_factors::{FactorTensors, RopeFactors};
@@ -90,6 +91,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["apertus"],
     source: "src/models/apertus.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on xIELU's per-layer
+    // parameter arrays, audited now on `crate::act_layers`
+    // (`tests/per_layer_activation_graphs.rs`). NEOX RoPE:
+    // llama-model.cpp:2671.
+    profile: ArchProfile::gqa_neox("apertus"),
     facts: FACTS,
     evidence: Some(
         "tests/per_layer_activation_graphs.rs: per-layer xIELU and unread QK-norm bias fixtures \

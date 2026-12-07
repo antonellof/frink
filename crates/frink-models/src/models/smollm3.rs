@@ -22,6 +22,7 @@
 
 use super::facts::{ArchFacts, HparamRules};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::rope_layers::{NoRopePhase, RopeLayers};
 
 /// `smollm3.cpp:5-7`: layer `il` rotates when `(il + 1) % 4 != 0`,
@@ -41,6 +42,16 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["smollm3"],
     source: "src/models/smollm3.cpp",
+    // `smollm3` was refused OUTRIGHT, in the catalog's "No RoPE at all"
+    // group, and it was the only row there whose graph is the plain
+    // pre-norm llama one. What it needed was a way to say WHICH LAYERS
+    // ROTATE: `smollm3.cpp:5,69` skip `(il + 1) % 4 == 0`, nine layers of
+    // a 36-layer SmolLM3-3B, with no GGUF key. `crate::rope_layers` says
+    // it now, once, for the six architectures llama.cpp gates per layer,
+    // and `tests/no_rope_layer_graphs.rs` is the libllama-golden evidence.
+    // NORM RoPE: llama-model.cpp puts LLM_ARCH_SMOLLM3 in the
+    // consecutive-pairs group (:2600).
+    profile: ArchProfile::gqa_norm("smollm3"),
     facts: FACTS,
     evidence: Some("tests/no_rope_layer_graphs.rs: fixture against libllama's logits"),
 };

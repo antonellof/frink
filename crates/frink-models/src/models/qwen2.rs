@@ -18,6 +18,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -31,6 +32,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["qwen2"],
     source: "src/models/qwen2.cpp",
+    profile: ArchProfile::gqa_neox("qwen2"),
     facts: FACTS,
     evidence: Some("benchmarks/suite.json: Qwen2.5-0.5B against llama.cpp"),
 };

@@ -32,6 +32,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::scalar_multipliers::MultiplierSupport;
@@ -62,6 +63,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["command-r"],
     source: "src/models/command-r.cpp",
+    // `command-r` (Command-R 35B, Aya-23): the shared-norm parallel
+    // residual over the weighted LayerNorm WITHOUT a bias
+    // (`WEIGHTED_LAYER_NORM`'s second caller) and a `logit_scale`
+    // multiply (tests/command_r_graphs.rs). NORM RoPE:
+    // llama-model.cpp:2582.
+    profile: ArchProfile::gqa_norm("command-r"),
     facts: FACTS,
     evidence: Some("tests/command_r_graphs.rs: a fixture against libllama's logits"),
 };

@@ -29,6 +29,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind};
 use crate::proj_bias::Presence;
 use crate::scalar_multipliers::MultiplierSupport;
 use crate::swa_layers::PatternKeyRead;
@@ -62,6 +63,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["granite_swa"],
     source: "src/models/granite-swa.cpp",
+    // `granite_swa` was NEW CODE in `NORM_ROPE_TRIAGED` for one PR
+    // on its two per-layer tables and is audited now
+    // (`tests/granite_swa_graphs.rs`). NORM RoPE:
+    // `llama_model_rope_type` puts LLM_ARCH_GRANITE_SWA in the
+    // NORM group, which `tests/rope_layout.rs` pins.
+    profile: ArchProfile::gqa_norm("granite_swa").with_memory(MemoryKind::KvIswa),
     facts: FACTS,
     evidence: Some("tests/granite_swa_graphs.rs: a fixture against libllama's logits"),
 };

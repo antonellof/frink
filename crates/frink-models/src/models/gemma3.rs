@@ -20,6 +20,7 @@
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind, QkNormStyle};
 use crate::capability::SwaPattern;
 use crate::swa_layers::PatternKeyRead;
 
@@ -58,6 +59,10 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["gemma3"],
     source: "src/models/gemma3.cpp",
+    profile: ArchProfile::gqa_neox("gemma3")
+        .with_family(DecoderFamily::GemmaFamily)
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some("benchmarks/suite.json: Gemma-3-1B against llama.cpp"),
 };

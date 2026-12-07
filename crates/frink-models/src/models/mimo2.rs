@@ -53,6 +53,7 @@ use frink_moe::GatingFunction;
 
 use super::facts::{ArchFacts, MoeFacts, ScalingFacts, SwaFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::swa_layers::PatternKeyRead;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -85,6 +86,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["mimo2"],
     source: "src/models/mimo2.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on the split K/V head
+    // width (`mimo2.cpp:47-48`), audited now on
+    // `crate::kv_head_dims` (`tests/split_kv_head_dim_graphs.rs`).
+    // NEOX RoPE: `LLM_ARCH_MIMO2` is in the NEOX group,
+    // `tests/rope_layout.rs` pins it.
+    profile: ArchProfile::gqa_neox("mimo2"),
     facts: FACTS,
     evidence: Some("tests/split_kv_head_dim_graphs.rs: three fixtures against libllama's logits"),
 };

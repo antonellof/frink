@@ -44,6 +44,7 @@
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::{SwaPattern, SwaWindowOverride};
 use crate::norm_sites::NormSites;
 use crate::rope_layers::RopeLayers;
@@ -104,6 +105,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["exaone4"],
     source: "src/models/exaone4.cpp",
+    profile: ArchProfile::gqa_neox("exaone4"),
     facts: FACTS,
     evidence: Some(
         "tests/post_norm_only_graphs.rs and tests/no_rope_layer_graphs.rs: the 1.2B and the \

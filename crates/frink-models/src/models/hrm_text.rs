@@ -27,6 +27,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::scalar_multipliers::MultiplierSupport;
@@ -51,6 +52,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["hrm_text"],
     source: "src/models/hrm-text.cpp",
+    // `hrm_text` was NEW CODE in `NEOX_ROPE_TRIAGED` for one PR on its
+    // two-stack schedule and is audited now (`tests/hrm_text_graphs.rs`).
+    // NEOX RoPE: `llama_model_rope_type` puts LLM_ARCH_HRM_TEXT in the
+    // NEOX group, which `tests/rope_layout.rs` pins.
+    profile: ArchProfile::gqa_neox("hrm_text"),
     facts: FACTS,
     evidence: Some("tests/hrm_text_graphs.rs: fixtures against libllama's logits"),
 };

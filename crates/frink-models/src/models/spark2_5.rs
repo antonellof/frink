@@ -31,6 +31,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, SwaFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::swa_layers::PatternKeyRead;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -59,6 +60,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["spark2_5"],
     source: "src/models/spark2-5.cpp",
+    // Was ONE MATCH ARM in `NEOX_ROPE_TRIAGED` for one PR on
+    // the per-head attention gate, audited now on
+    // `crate::attn_gate` (`tests/gated_attention_graphs.rs`).
+    // NEOX RoPE: `llama_model_rope_type` puts
+    // LLM_ARCH_SPARK2_5 in the NEOX group, which
+    // `tests/rope_layout.rs` pins.
+    profile: ArchProfile::gqa_neox("spark2_5"),
     facts: FACTS,
     evidence: Some("tests/gated_attention_graphs.rs: a fixture against libllama's logits"),
 };

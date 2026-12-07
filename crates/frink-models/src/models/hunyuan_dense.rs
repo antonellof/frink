@@ -31,6 +31,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     scaling: ScalingFacts {
@@ -47,6 +48,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["hunyuan-dense"],
     source: "src/models/hunyuan-vl.cpp",
+    // `hunyuan-dense` was ONE MATCH ARM in `NEOX_ROPE_TRIAGED`
+    // and is audited now: the NTK-alpha RoPE base rescale
+    // (`crate::rope_ntk_alpha`) plus the post-RoPE QK-norm order
+    // it shares with `hunyuan-moe`, both against libllama's own
+    // logits.
+    profile: ArchProfile::gqa_neox("hunyuan-dense"),
     facts: FACTS,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: the NTK-alpha RoPE base and QK norm after RoPE, a \

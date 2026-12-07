@@ -27,6 +27,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::required_tensors::OutputHead;
@@ -46,6 +47,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["orion"],
     source: "src/models/orion.cpp",
+    // `orion` and `nemotron` were DedicatedOnly on their REQUIRED
+    // LayerNorm biases; audited now on `NormOp::LayerNormBias`
+    // (tests/biased_layer_norm_graphs.rs). NEOX RoPE:
+    // llama-model.cpp:2653-2654.
+    profile: ArchProfile::gqa_neox("orion"),
     facts: FACTS,
     evidence: Some(
         "tests/biased_layer_norm_graphs.rs: biased LayerNorm and SwiGLU fixture against \

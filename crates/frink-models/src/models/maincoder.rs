@@ -22,6 +22,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
@@ -34,6 +35,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["maincoder"],
     source: "src/models/maincoder.cpp",
+    profile: ArchProfile::gqa_norm("maincoder"),
     facts: FACTS,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: QK norm after RoPE, a fixture against libllama's logits",

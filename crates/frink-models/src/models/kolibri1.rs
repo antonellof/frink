@@ -56,6 +56,7 @@ use frink_moe::SelectionRule;
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, SwaFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::norm_sites::{NormSites, StoredNorm};
 use crate::rope_layers::RopeLayers;
 
@@ -102,6 +103,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["kolibri1"],
     source: "src/models/kolibri1.cpp",
+    // `kolibri1` was NEW CODE in `NEOX_ROPE_TRIAGED` on its router
+    // and is audited now (`crate::models::kolibri1`). Per-head QK
+    // norm at `{head_dim}` (`kolibri1.cpp:47-48,85-86`), `iswa` KV
+    // (`:69`), NEOX (`llama-model.cpp:3667`).
+    profile: ArchProfile::gqa_neox("kolibri1")
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some(
         "tests/kolibri1_graphs.rs: a fixture whose bias ranks the experts differently before \

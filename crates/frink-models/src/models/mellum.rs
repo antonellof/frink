@@ -32,6 +32,7 @@
 
 use super::facts::{ArchFacts, MoeFacts, SwaFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::swa_layers::PatternKeyRead;
 
@@ -66,6 +67,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["mellum"],
     source: "src/models/mellum.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on the sliding-window
+    // ARRAY (`mellum.cpp:12-17`), audited now on
+    // `crate::swa_layers` (`tests/window_array_graphs.rs`); its
+    // window-with-YaRN half stays refused by name. NEOX RoPE:
+    // llama-model.cpp:2682.
+    profile: ArchProfile::gqa_neox("mellum"),
     facts: FACTS,
     evidence: Some("tests/gated_attention_graphs.rs: a fixture against libllama's logits"),
 };

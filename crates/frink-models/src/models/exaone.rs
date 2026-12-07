@@ -19,6 +19,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -32,6 +33,10 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["exaone"],
     source: "src/models/exaone.cpp",
+    // Was FIXTURE-AWAY and now has the fixture
+    // (`tests/fixture_away_graphs.rs`). EXAONE 3.x only: `exaone4` and
+    // `exaone-moe` are different graphs with their own definitions.
+    profile: ArchProfile::gqa_neox("exaone"),
     facts: FACTS,
     evidence: Some("tests/fixture_away_graphs.rs: fixture against libllama's logits"),
 };

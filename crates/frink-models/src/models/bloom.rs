@@ -21,6 +21,7 @@
 use super::facts::{ArchFacts, FfnFacts, HparamRules, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::alibi::MaxAlibiBias;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::{NormSites, StoredNorm};
 use crate::proj_bias::Presence;
@@ -64,6 +65,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["bloom"],
     source: "src/models/bloom.cpp",
+    profile: ArchProfile::gqa_norm("bloom"),
     facts: FACTS,
     evidence: Some("tests/alibi_graphs.rs: a fixture against libllama's logits"),
 };

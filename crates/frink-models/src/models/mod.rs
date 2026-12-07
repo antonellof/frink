@@ -122,6 +122,8 @@ mod tests;
 
 pub use facts::{ArchFacts, HparamRules};
 
+use crate::arch::ArchProfile;
+
 /// One architecture as llama.cpp defines it.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelDef {
@@ -131,10 +133,16 @@ pub struct ModelDef {
     pub names: &'static [&'static str],
     /// The llama.cpp file the facts were read from.
     pub source: &'static str,
+    /// The catalog row of [`Self::names`]' first name; every other name
+    /// gets the same row under its own spelling.
+    /// `crate::arch::architecture_catalog` is built from these at
+    /// compile time, and the build fails when `profile.gguf_name` is not
+    /// `names[0]` or a name has a second row.
+    pub profile: ArchProfile,
     /// Every table row, stated here instead of in the legacy tables.
-    /// `profile` and `audited` stay `None` / `false`: the catalog still
-    /// owns the profile (plan step 11), the audited flag is
-    /// [`Self::evidence`], and [`ArchFacts::of`] fills both in.
+    /// `profile` and `audited` stay `None` / `false`: [`ArchFacts::of`]
+    /// fills in the catalog row of the name it was asked for and the
+    /// audited flag from [`Self::evidence`].
     pub facts: ArchFacts,
     /// Why the generic path is trusted for these names, or `None` for
     /// an unaudited row. [`AUDITED`] (`capability::AUDITED_GENERIC_GQA`)

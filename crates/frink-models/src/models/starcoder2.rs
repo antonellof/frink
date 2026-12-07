@@ -29,6 +29,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -53,6 +54,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["starcoder2"],
     source: "src/models/starcoder2.cpp",
+    // The three whose LAST blocker was the projection biases
+    // (`crate::proj_bias`, tests/proj_bias_graphs.rs). NEOX RoPE:
+    // llama-model.cpp:2649 (starcoder2), :2652 (codeshell), :2662
+    // (jais2).
+    profile: ArchProfile::gqa_neox("starcoder2"),
     facts: FACTS,
     evidence: Some(
         "tests/proj_bias_graphs.rs: biased LayerNorm, ungated GELU and required projection bias \

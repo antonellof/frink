@@ -50,6 +50,7 @@ use super::facts::{
     TopologyFacts,
 };
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -94,6 +95,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["flint"],
     source: "src/models/flint.cpp",
+    // `flint` was NEW CODE in `NEOX_ROPE_TRIAGED` on five rows and is
+    // audited now (`crate::models::flint`). Per-head QK norm at
+    // `{head_dim}` (`flint.cpp:38-39,120-121`), `iswa` KV (`:102`),
+    // NEOX (`llama-model.cpp`'s FLINT row).
+    profile: ArchProfile::gqa_neox("flint")
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some(
         "tests/flint_graphs.rs: a fixture whose RoPE mask is neither every layer nor the \

@@ -24,6 +24,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -53,6 +54,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["codeshell"],
     source: "src/models/codeshell.cpp",
+    profile: ArchProfile::gqa_neox("codeshell"),
     facts: FACTS,
     evidence: Some(
         "tests/proj_bias_graphs.rs: biased LayerNorm, ungated GELU and required projection bias \

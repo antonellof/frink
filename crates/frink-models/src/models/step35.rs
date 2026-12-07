@@ -26,6 +26,7 @@ use super::facts::{
     ArchFacts, FfnFacts, MoeFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
 };
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::swa_layers::PatternKeyRead;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -70,6 +71,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["step35"],
     source: "src/models/step35.cpp",
+    profile: ArchProfile::gqa_neox("step35"),
     facts: FACTS,
     evidence: Some("tests/clamped_swiglu_graphs.rs: fixtures against libllama's logits"),
 };

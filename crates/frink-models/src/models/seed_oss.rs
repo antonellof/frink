@@ -19,6 +19,7 @@
 
 use super::facts::{ArchFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm_sites::{NormSites, StoredNorm};
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -36,6 +37,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["seed_oss"],
     source: "src/models/seed-oss.cpp",
+    profile: ArchProfile::gqa_neox("seed_oss"),
     facts: FACTS,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: pre-FFN norm under post_attention_norm, a fixture \
