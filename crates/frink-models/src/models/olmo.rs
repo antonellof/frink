@@ -43,6 +43,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 
@@ -64,6 +65,16 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["olmo"],
     source: "src/models/olmo.cpp",
+    // OLMo-1 was NEW CODE in `NORM_ROPE_TRIAGED` on its
+    // non-parametric LayerNorm, which `crate::norm::NormOp` now
+    // implements (`tests/olmo_graphs.rs`). NORM RoPE:
+    // `llama_model_rope_type` puts LLM_ARCH_OLMO in the
+    // consecutive-pairs group (llama-model.cpp:2585), which is also
+    // why `conversion/olmo.py:33-36` permutes q_proj and k_proj the
+    // way `LlamaModel` does. Its `olmo.attention.clamp_kqv` was
+    // refused by name and is applied now (`crate::clamp_kqv`),
+    // since `dbrx` needed the same clamp.
+    profile: ArchProfile::gqa_norm("olmo"),
     facts: FACTS,
     evidence: Some(
         "tests/olmo_graphs.rs: the non-parametric LayerNorm and the clamp, each against \

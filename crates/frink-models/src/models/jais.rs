@@ -18,6 +18,7 @@
 use super::facts::{ArchFacts, HparamRules, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::alibi::MaxAlibiBias;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -70,6 +71,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["jais"],
     source: "src/models/jais.cpp",
+    profile: ArchProfile::gqa_norm("jais"),
     facts: FACTS,
     evidence: Some("tests/alibi_graphs.rs: a fixture against libllama's logits"),
 };

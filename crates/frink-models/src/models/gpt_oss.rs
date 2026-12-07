@@ -26,6 +26,7 @@
 
 use super::facts::{ArchFacts, SwaFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::norm_sites::{NormSites, StoredNorm};
 use crate::proj_bias::Presence;
@@ -60,6 +61,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["gpt-oss"],
     source: "src/models/openai-moe.cpp",
+    // llama-model.cpp `llama_model_rope_type`: LLM_ARCH_OPENAI_MOE
+    // falls in the `return LLAMA_ROPE_TYPE_NEOX` group, and a live
+    // load of a gpt-oss GGUF prints `rope type = 2` (= NEOX).
+    // frink had it on the interleaved (NORM) list, which rotates
+    // the wrong pairs of every Q/K head.
+    profile: ArchProfile::gqa_neox("gpt-oss"),
     facts: FACTS,
     evidence: Some("tests/gptoss_graph.rs: a fixture against libllama's logits"),
 };

@@ -17,6 +17,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -48,6 +49,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["starcoder"],
     source: "src/models/starcoder.cpp",
+    profile: ArchProfile::gqa_norm("starcoder"),
     facts: FACTS,
     evidence: Some("tests/position_embd_graphs.rs: a fixture against libllama's logits"),
 };

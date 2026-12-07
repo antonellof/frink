@@ -45,6 +45,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, HparamRules, MoeFacts, SwaFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::{SwaPattern, SwaWindowOverride, SMALLTHINKER_PINNED_WINDOW};
 use crate::rope_layers::{NoRopePhase, RopeLayers, LLAMA_CPP_DEFAULT_NO_ROPE_STEP};
 use crate::router_input::RouterInput;
@@ -96,6 +97,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["smallthinker"],
     source: "src/models/smallthinker.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on the router
+    // operand (`smallthinker.cpp:111`), audited now on
+    // `crate::router_input` (`tests/router_input_graphs.rs`).
+    // NEOX RoPE: llama-model.cpp puts LLM_ARCH_SMALLTHINKER in
+    // the `LLAMA_ROPE_TYPE_NEOX` group, which
+    // `tests/rope_layout.rs` pins.
+    profile: ArchProfile::gqa_neox("smallthinker"),
     facts: FACTS,
     evidence: Some("tests/router_input_graphs.rs: fixtures against libllama's logits"),
 };

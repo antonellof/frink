@@ -28,6 +28,7 @@
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::qkv_fused::QkvTensors;
 use crate::required_tensors::OutputHead;
 
@@ -47,6 +48,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["openelm"],
     source: "src/models/openelm.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on per-layer shapes,
+    // audited now with `deci` on `crate::layer_shapes`
+    // (`tests/per_layer_shape_graphs.rs`). NEOX RoPE:
+    // llama-model.cpp:2650.
+    profile: ArchProfile::gqa_neox("openelm"),
     facts: FACTS,
     evidence: Some("tests/per_layer_shape_graphs.rs: fixture against libllama's logits"),
 };

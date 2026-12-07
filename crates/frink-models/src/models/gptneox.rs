@@ -29,6 +29,7 @@
 
 use super::facts::{ArchFacts, FfnFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::proj_bias::Presence;
@@ -61,6 +62,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["gptneox"],
     source: "src/models/gptneox.cpp",
+    // The parallel residual's two arms, each on a real graph
+    // (`crate::parallel_residual`, tests/parallel_residual_graphs.rs):
+    // `gptneox` (Pythia, GPT-NeoX-20B) under `use_parallel_residual`
+    // with two norms, `plamo` (PLaMo-13B) with the one shared norm.
+    // NEOX RoPE: llama-model.cpp:2651 (gptneox), :2639 (plamo).
+    profile: ArchProfile::gqa_neox("gptneox"),
     facts: FACTS,
     evidence: Some("tests/parallel_residual_graphs.rs: a fixture against libllama's logits"),
 };

@@ -31,6 +31,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, QkNormStyle};
 use crate::required_tensors::OutputHead;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -49,6 +50,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["gemma"],
     source: "src/models/gemma.cpp",
+    // `gemma` was FIXTURE-AWAY in the catalog until it got its fixture
+    // (`tests/fixture_away_graphs.rs`); it is audited now and carries no
+    // verdict at all.
+    profile: ArchProfile::gqa_neox("gemma")
+        .with_family(DecoderFamily::GemmaFamily)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some("tests/fixture_away_graphs.rs: fixture against libllama's logits"),
 };

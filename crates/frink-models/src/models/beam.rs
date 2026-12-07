@@ -46,6 +46,7 @@ use frink_gguf::{GgufValue, TensorSource};
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::rope_layers::RopeLayers;
 use crate::swa_layers::PatternKeyRead;
 
@@ -104,6 +105,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["beam"],
     source: "src/models/beam.cpp",
+    // `beam` was NEW CODE in `NEOX_ROPE_TRIAGED` on three new pieces
+    // and is audited now (`crate::models::beam`). Per-head QK norm at
+    // `{head_dim}` (`beam.cpp:79-80,153-154`), `iswa` KV (`:132`),
+    // NEOX (`llama-model.cpp`'s BEAM row).
+    profile: ArchProfile::gqa_neox("beam")
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some(
         "tests/beam_graphs.rs: a fixture with NoPE full layers under a power-form \

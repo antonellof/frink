@@ -24,6 +24,7 @@
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind, QkNormStyle};
 use crate::qkv_fused::QkvTensors;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -42,6 +43,21 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["plamo2"],
     source: "src/models/plamo2.cpp",
+    // PLaMo-2 (`plamo2`: PLaMo-2 1B / 2B / 8B). Its own SSM block
+    // where the KV count is zero (`crate::plamo2_ssm`, `ZeroKvLayer::
+    // Plamo2`), attention elsewhere with a fused `attn_qkv`, the
+    // per-head QK RMSNorm with a DISTINCT row per head
+    // (`QkNormStyle::PerHeadDistinct`, `plamo2.cpp:92-93,163,166`),
+    // NEOX RoPE (llama-model.cpp:2640), post-attention and post-FFN
+    // norms, the Phi-3 fused `ffn_up`. `kq_scale` is `1/sqrt(v_dim)`
+    // (`:171`), which is `1/sqrt(head_dim)` on every export
+    // (`conversion/plamo.py:99-100` write one width for both); a file
+    // whose two widths differ is refused (`crate::kv_head_dims`).
+    // Audited on tests/plamo2_graphs.rs.
+    profile: ArchProfile::gqa_neox("plamo2")
+        .with_family(DecoderFamily::Hybrid)
+        .with_memory(MemoryKind::Hybrid)
+        .with_qk_norm(QkNormStyle::PerHeadDistinct),
     facts: FACTS,
     evidence: Some("tests/plamo2_graphs.rs: fixtures against libllama's logits"),
 };

@@ -35,6 +35,7 @@ use frink_gguf::TensorSource;
 
 use super::facts::{zero_expert_refusal, ArchFacts, HparamRules, MoeFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 /// `:50-55`, inside the MoE branch (the `else` of `:43`),
 /// so it fires only when some layer is past the dense prefix
@@ -66,6 +67,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["deepseek"],
     source: "src/models/deepseek.cpp",
+    profile: ArchProfile::gqa_norm("deepseek"),
     facts: FACTS,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: no top-k renormalisation, a fixture against libllama's \

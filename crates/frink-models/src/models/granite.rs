@@ -55,6 +55,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 use crate::scalar_multipliers::MultiplierSupport;
 
@@ -82,6 +83,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["granite"],
     source: "src/models/granite.cpp",
+    // The Granite family. All three were NEW CODE in `NORM_ROPE_TRIAGED`
+    // on the four scalar multipliers, which `crate::scalar_multipliers`
+    // now implements once for all of them
+    // (`tests/granite_family_graphs.rs`).
+    profile: ArchProfile::gqa_norm("granite"),
     facts: FACTS,
     evidence: Some("tests/granite_family_graphs.rs: a dense fixture against libllama's logits"),
 };

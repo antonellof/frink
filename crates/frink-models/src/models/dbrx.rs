@@ -37,6 +37,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::{NormSites, StoredNorm};
 use crate::qkv_fused::QkvTensors;
@@ -63,6 +64,17 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["dbrx"],
     source: "src/models/dbrx.cpp",
+    // Were NEW CODE in `NEOX_ROPE_TRIAGED` and are audited now,
+    // each on seams that landed the day before: `dbrx` on the
+    // weighted LayerNorm (`crate::norm`), the QKV clamp
+    // (`crate::clamp_kqv`) and the `attn_output_norm` slot
+    // (`crate::norm_sites`); `grok` on the defaults hook
+    // (`scalar_multipliers::MultiplierDefaults::Grok`), the
+    // scale-inside-softcap attention and the same `norm_sites`
+    // table. NEOX RoPE: llama-model.cpp:2616-2617 put both in
+    // the `n_rot/2`-offset group. `tests/dbrx_graphs.rs`,
+    // `tests/grok_graphs.rs`.
+    profile: ArchProfile::gqa_neox("dbrx"),
     facts: FACTS,
     evidence: Some("tests/dbrx_graphs.rs: a fixture against libllama's logits"),
 };

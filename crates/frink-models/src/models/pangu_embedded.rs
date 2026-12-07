@@ -26,6 +26,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
@@ -47,6 +48,15 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["pangu-embedded"],
     source: "src/models/pangu-embed.cpp",
+    // `pangu-embedded` is openPangu-Embedded-1B / 7B (Huawei), a DECODER
+    // LLM: `PanguEmbeddedForCausalLM`, `conversion/pangu.py` is a
+    // `TextModel` with an `lm_head`, and "Embedded" means edge devices. It
+    // was filed in the catalog as "embedding variant; deferred" and in
+    // `embedding_model::NOT_YET` from the name alone. `pangu-embed.cpp` is
+    // `llama.cpp`'s graph with one REQUIRED `attn_output.bias` (`:37`;
+    // `crate::models::pangu_embedded`), NEOX RoPE (llama-model.cpp:2675).
+    // Audited on tests/pangu_embedded_graphs.rs.
+    profile: ArchProfile::gqa_neox("pangu-embedded"),
     facts: FACTS,
     evidence: Some(
         "tests/pangu_embedded_graphs.rs: required attn_output.bias and unread RoPE factor \

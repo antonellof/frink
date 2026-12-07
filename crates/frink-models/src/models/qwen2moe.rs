@@ -23,6 +23,7 @@
 
 use super::facts::{ArchFacts, MoeFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -40,6 +41,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["qwen2moe"],
     source: "src/models/qwen2moe.cpp",
+    profile: ArchProfile::gqa_neox("qwen2moe"),
     facts: FACTS,
     evidence: Some(
         "benchmarks/suite.json: Qwen1.5-MoE-A2.7B against llama.cpp; tests/qwen2moe_paris.rs",

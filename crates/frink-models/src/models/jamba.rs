@@ -29,6 +29,7 @@
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind};
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -49,6 +50,16 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["jamba"],
     source: "src/models/jamba.cpp",
+    // `jamba` (AI21 Jamba) left the hybrid group with `mamba` and `mamba2`
+    // on 2026-09-14: Mamba-1 where `head_count_kv` is 0
+    // (`ZeroKvLayer::Mamba1`), attention with NO RoPE elsewhere
+    // (`jamba.cpp:98`; `rope_layers` answers `Never`, the NEOX layout is a
+    // filler as `gpt2`'s), dense or MoE per layer by the router's presence
+    // (`moe_interleave::DENSE_LAYER_BY_ROUTER_ABSENCE`). Audited on
+    // tests/mamba_graphs.rs.
+    profile: ArchProfile::gqa_neox("jamba")
+        .with_family(DecoderFamily::Hybrid)
+        .with_memory(MemoryKind::Hybrid),
     facts: FACTS,
     evidence: Some("tests/mamba_graphs.rs: fixtures against libllama's logits"),
 };

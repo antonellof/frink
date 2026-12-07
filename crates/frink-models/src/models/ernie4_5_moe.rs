@@ -39,6 +39,7 @@
 
 use super::facts::{ArchFacts, MoeFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     moe: MoeFacts {
@@ -55,6 +56,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["ernie4_5-moe"],
     source: "src/models/ernie4-5-moe.cpp",
+    // `ernie4_5-moe` was ONE MATCH ARM in `NORM_ROPE_TRIAGED` and is
+    // audited now: the step every real checkpoint carries has a
+    // libllama-golden fixture (`tests/one_match_arm_graphs.rs`) and
+    // any other step is refused by name (`crate::moe_interleave`).
+    profile: ArchProfile::gqa_norm("ernie4_5-moe"),
     facts: FACTS,
     evidence: Some(
         "tests/one_match_arm_graphs.rs: interleave_moe_layer_step = 1 fixture against libllama's \

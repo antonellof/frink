@@ -21,6 +21,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -42,6 +43,7 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["llama"],
     source: "src/models/llama.cpp",
+    profile: ArchProfile::gqa_norm("llama"),
     facts: FACTS,
     evidence: Some(
         "benchmarks/suite.json rows measured against llama.cpp on the same host and file \

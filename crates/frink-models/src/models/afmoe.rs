@@ -44,6 +44,7 @@
 
 use super::facts::{ArchFacts, HparamRules, MoeFacts, ScalingFacts, SwaFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::capability::SwaPattern;
 use crate::rope_layers::{NoRopePhase, RopeLayers};
 use crate::swa_layers::PatternKeyRead;
@@ -89,6 +90,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["afmoe"],
     source: "src/models/afmoe.cpp",
+    // Were NEW CODE in `NEOX_ROPE_TRIAGED` on the gated
+    // attention, audited now on `crate::attn_gate`
+    // (`tests/gated_attention_graphs.rs`). NEOX RoPE:
+    // llama-model.cpp:2676-2677.
+    profile: ArchProfile::gqa_neox("afmoe"),
     facts: FACTS,
     evidence: Some("tests/gated_attention_graphs.rs: a fixture against libllama's logits"),
 };

@@ -244,7 +244,7 @@ const LLAMA_NO_ROPE: &[&str] = &[
 /// Every architecture frink actually routes through a RoPE kernel must
 /// agree with the reference.
 ///
-/// `ArchPath::Deferred` entries are exempt: `capability::deferred_scope`
+/// `ArchPath::Deferred` entries are exempt: `ArchProfile::deferred`
 /// gives all of them the same placeholder layout, and no graph ever
 /// reads it because the load refuses first. Making them agree would be
 /// asserting something about code that does not run.

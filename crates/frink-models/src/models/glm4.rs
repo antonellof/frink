@@ -33,6 +33,7 @@
 
 use super::facts::{ArchFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 
 pub const FACTS: ArchFacts = ArchFacts {
     topology: TopologyFacts {
@@ -45,6 +46,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["glm4"],
     source: "src/models/glm4.cpp",
+    // `glm4` was a `dedicated` refusal sent to the GLM-5.2 MLA loader;
+    // audited now on the generic NORM path (tests/glm4_graphs.rs).
+    // NORM RoPE: llama-model.cpp:2699 (M-RoPE files refused,
+    // `crate::mrope`).
+    profile: ArchProfile::gqa_norm("glm4"),
     facts: FACTS,
     evidence: Some("tests/glm4_graphs.rs: fixtures against libllama's logits"),
 };

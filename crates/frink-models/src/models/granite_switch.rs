@@ -49,6 +49,7 @@ use frink_gguf::TensorSource;
 
 use super::facts::{ArchFacts, HparamRules, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::scalar_multipliers::MultiplierSupport;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -82,6 +83,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["graniteswitch"],
     source: "src/models/granite-switch.cpp",
+    // `graniteswitch` was NEW CODE in `NORM_ROPE_TRIAGED` on its
+    // per-token adapter selection, and is audited now
+    // (`crate::models::granite_switch`, `crate::adapter_switch`). NORM
+    // RoPE: `llama-model.cpp`'s GRANITE_SWITCH row, which
+    // `tests/rope_layout.rs` pins; plain KV with one router layer past
+    // the last block.
+    profile: ArchProfile::gqa_norm("graniteswitch"),
     facts: FACTS,
     evidence: Some(
         "tests/granite_switch_graphs.rs: fixtures whose prompts route tokens to different \

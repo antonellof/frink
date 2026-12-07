@@ -35,6 +35,7 @@
 
 use super::facts::{ArchFacts, MoeFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::router_input::RouterInput;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -52,6 +53,11 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["arctic"],
     source: "src/models/arctic.cpp",
+    // `arctic` was NEW CODE in `NORM_ROPE_TRIAGED` on the parallel
+    // dense + MoE layer, audited now (`crate::parallel_dense_ffn`,
+    // `RouterInput::NormedLayerInput`, tests/parallel_dense_ffn_graphs.rs).
+    // NORM RoPE: llama-model.cpp:2588.
+    profile: ArchProfile::gqa_norm("arctic"),
     facts: FACTS,
     evidence: Some(
         "tests/parallel_dense_ffn_graphs.rs: parallel dense FFN and NormedLayerInput fixtures \

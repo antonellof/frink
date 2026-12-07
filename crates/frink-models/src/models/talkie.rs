@@ -52,6 +52,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::norm::NormFunction;
 use crate::norm_sites::NormSites;
 use crate::scalar_multipliers::MultiplierSupport;
@@ -82,6 +83,12 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["talkie"],
     source: "src/models/talkie.cpp",
+    // Was NEW CODE in `NEOX_ROPE_TRIAGED` on its weightless norms,
+    // per-head scalar Q gain, skip stream and projection gains,
+    // audited now (`crate::skip_stream`,
+    // `tests/skip_stream_graphs.rs`). NEOX RoPE:
+    // llama-model.cpp:2681.
+    profile: ArchProfile::gqa_neox("talkie"),
     facts: FACTS,
     evidence: Some(
         "tests/skip_stream_graphs.rs: two fixtures (with and without the converter's gains) \

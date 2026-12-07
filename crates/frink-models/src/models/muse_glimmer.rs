@@ -27,6 +27,7 @@
 
 use super::facts::{ArchFacts, HparamRules, NormFacts, ScalingFacts, SwaFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::capability::SwaPattern;
 use crate::rope_layers::RopeLayers;
 use crate::scalar_multipliers::MultiplierSupport;
@@ -74,6 +75,16 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["muse-glimmer"],
     source: "src/models/muse-glimmer.cpp",
+    // `muse-glimmer` was NEW CODE in `NORM_ROPE_TRIAGED` for one
+    // PR on its two norm facts and is audited now
+    // (`tests/muse_glimmer_graphs.rs`). NORM RoPE:
+    // `llama_model_rope_type` puts LLM_ARCH_MUSE_GLIMMER in the
+    // NORM group, which `tests/rope_layout.rs` pins. Per-head QK
+    // norm: `muse-glimmer.cpp:40-41` stores `{n_embd_head_k}`
+    // weights and `:106-107` apply them per head.
+    profile: ArchProfile::gqa_norm("muse-glimmer")
+        .with_memory(MemoryKind::KvIswa)
+        .with_qk_norm(QkNormStyle::PerHead),
     facts: FACTS,
     evidence: Some("tests/muse_glimmer_graphs.rs: a fixture against libllama's logits"),
 };

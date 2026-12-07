@@ -11,13 +11,17 @@
 //! branch on them; load-time resolution produces an [`ArchProfile`]
 //! whose fields the decoder reads as plain data.
 //!
+//! The catalog is a `static` built at compile time (`arch/catalog.rs`):
+//! the [`ArchProfile`] each `crate::models` definition states, then the
+//! triaged generic rows (`arch/triage.rs`), then the rows no definition
+//! holds yet (`arch/catalog_rows.rs`).
+//!
 //! `crate::capability` re-exports every item here.
 
 use crate::config::RopeLayout;
 
 mod catalog;
-mod catalog_dedicated;
-mod catalog_neox;
+mod catalog_rows;
 mod triage;
 
 pub use catalog::architecture_catalog;
@@ -151,10 +155,114 @@ pub struct ArchProfile {
     pub triage: Option<UnauditedTriage>,
 }
 
+/// The constructors are `const` so a row can be stated where its
+/// architecture is: in each `crate::models` definition
+/// (`ModelDef::profile`), or in the catalog's own rows for the names no
+/// definition holds yet. [`architecture_catalog`] is built from both at
+/// compile time.
 impl ArchProfile {
-    /// Attach a triage verdict to a catalog row. Private on purpose:
-    /// verdicts are data of the catalog, not something a caller supplies.
-    fn triaged(mut self, class: TriageClass, blocker: &'static str) -> Self {
+    /// Every field stated.
+    pub const fn new(
+        gguf_name: &'static str,
+        scope: ArchScope,
+        family: DecoderFamily,
+        memory: MemoryKind,
+        rope: RopeLayout,
+        path: ArchPath,
+        qk_norm: QkNormStyle,
+    ) -> Self {
+        Self {
+            gguf_name,
+            scope,
+            family,
+            memory,
+            rope,
+            path,
+            qk_norm,
+            triage: None,
+        }
+    }
+
+    /// Text generation on the generic GQA path with `rope` as both the
+    /// layout and the path's: `StandardGqa`, plain KV, whole-vector QK
+    /// norm.
+    const fn generic(gguf_name: &'static str, rope: RopeLayout) -> Self {
+        Self::new(
+            gguf_name,
+            ArchScope::TextGeneration,
+            DecoderFamily::StandardGqa,
+            MemoryKind::KvGqa,
+            rope,
+            ArchPath::GenericGqa { rope },
+            QkNormStyle::WholeVector,
+        )
+    }
+
+    /// [`Self::generic`] with NORM RoPE.
+    pub const fn gqa_norm(gguf_name: &'static str) -> Self {
+        Self::generic(gguf_name, RopeLayout::Norm)
+    }
+
+    /// [`Self::generic`] with NEOX RoPE.
+    pub const fn gqa_neox(gguf_name: &'static str) -> Self {
+        Self::generic(gguf_name, RopeLayout::Neox)
+    }
+
+    /// A text-generation row only a dedicated engine serves.
+    pub const fn dedicated(gguf_name: &'static str, reason: &'static str) -> Self {
+        Self::new(
+            gguf_name,
+            ArchScope::TextGeneration,
+            DecoderFamily::Dedicated,
+            MemoryKind::KvGqa,
+            RopeLayout::Norm,
+            ArchPath::DedicatedOnly { reason },
+            QkNormStyle::WholeVector,
+        )
+    }
+
+    /// A row out of scope for now.
+    pub const fn deferred(gguf_name: &'static str, scope: ArchScope, reason: &'static str) -> Self {
+        Self::new(
+            gguf_name,
+            scope,
+            DecoderFamily::StandardGqa,
+            MemoryKind::None,
+            RopeLayout::Neox,
+            ArchPath::Deferred { reason },
+            QkNormStyle::WholeVector,
+        )
+    }
+
+    /// The same row with another decoder family.
+    pub const fn with_family(mut self, family: DecoderFamily) -> Self {
+        self.family = family;
+        self
+    }
+
+    /// The same row with another memory kind.
+    pub const fn with_memory(mut self, memory: MemoryKind) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    /// The same row with another QK-norm style.
+    pub const fn with_qk_norm(mut self, qk_norm: QkNormStyle) -> Self {
+        self.qk_norm = qk_norm;
+        self
+    }
+
+    /// The same row under another name: a definition's alias
+    /// (`ModelDef::names` past the first).
+    pub(crate) const fn named(mut self, gguf_name: &'static str) -> Self {
+        self.gguf_name = gguf_name;
+        self
+    }
+
+    /// Attach a triage verdict to a catalog row. Crate-private on
+    /// purpose: verdicts are data of the catalog, not something a caller
+    /// supplies.
+    pub(crate) const fn triaged(mut self, class: TriageClass, blocker: &'static str) -> Self {
         self.triage = Some(UnauditedTriage { class, blocker });
         self
     }

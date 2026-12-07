@@ -20,6 +20,7 @@
 
 use super::facts::{ArchFacts, HparamRules, TopologyFacts};
 use super::ModelDef;
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind};
 use crate::layer_shapes::ZeroKvLayer;
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -37,6 +38,15 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["mamba"],
     source: "src/models/mamba.cpp",
+    // `mamba` and `mamba2` (Mamba-130M to 2.8B, FalconMamba-7B;
+    // Mamba-Codestral-7B) left the recurrent group on 2026-09-14: every
+    // layer is the one block and no FFN
+    // (`layer_shapes::pure_recurrent_block`), served by `crate::mamba1` /
+    // `crate::mamba2` on the generic path with head_dim 0 and no attention
+    // anywhere. Audited on tests/mamba_graphs.rs.
+    profile: ArchProfile::gqa_neox("mamba")
+        .with_family(DecoderFamily::Recurrent)
+        .with_memory(MemoryKind::Recurrent),
     facts: FACTS,
     evidence: Some("tests/mamba_graphs.rs: fixtures against libllama's logits"),
 };

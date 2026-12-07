@@ -35,6 +35,7 @@
 
 use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
 use super::ModelDef;
+use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
 use crate::rope_factors::{FactorTensors, RopeFactors};
 
@@ -57,6 +58,13 @@ pub const FACTS: ArchFacts = ArchFacts {
 pub const DEF: ModelDef = ModelDef {
     names: &["mistral3"],
     source: "src/models/mistral3.cpp",
+    // `mistral3` was NEW CODE in `NORM_ROPE_TRIAGED` on the
+    // per-position attention temperature, which
+    // `crate::attn_temperature` implements
+    // (`tests/attn_temperature_graphs.rs`). NORM RoPE:
+    // LLM_ARCH_MISTRAL3 is in the consecutive-pairs group
+    // (llama-model.cpp:2604), which `tests/rope_layout.rs` pins.
+    profile: ArchProfile::gqa_norm("mistral3"),
     facts: FACTS,
     evidence: Some("tests/attn_temperature_graphs.rs: fixtures against libllama's logits"),
 };

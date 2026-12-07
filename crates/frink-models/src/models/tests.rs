@@ -82,6 +82,30 @@ fn no_registry_name_remains_in_a_legacy_table() {
     }
 }
 
+/// The catalog is built from the definitions (`arch::catalog`), so the
+/// two cannot disagree: every name of every definition resolves to that
+/// definition's [`super::ModelDef::profile`] under its own spelling, and
+/// [`ArchFacts::of`] hands out that row. The build itself refuses a
+/// profile named for another name and a name with two rows.
+#[test]
+fn every_registry_name_resolves_to_its_definitions_profile() {
+    for def in REGISTRY {
+        assert_eq!(def.profile.gguf_name, def.names[0]);
+        for &name in def.names {
+            let want = crate::arch::ArchProfile {
+                gguf_name: name,
+                ..def.profile
+            };
+            assert_eq!(
+                crate::capability::resolve_profile(name),
+                Some(&want),
+                "`{name}`'s catalog row is not its definition's profile"
+            );
+            assert_eq!(ArchFacts::of(name).profile, Some(&want), "{name}");
+        }
+    }
+}
+
 /// The catalog fills these in [`ArchFacts::of`]; a definition stating
 /// them would be overwritten without a word.
 #[test]
