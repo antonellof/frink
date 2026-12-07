@@ -47,13 +47,10 @@ pub struct IndexerState {
 impl IndexerState {
     /// A fresh sequence's indexer state: empty, as `build_qsa_sel` zeroes a new sequence's.
     pub fn new(n_pos: usize, indexer_head_size: usize, kpool: usize) -> Self {
-        let n_pool = if kpool > 0 { (n_pos + kpool - 1) / kpool } else { 0 };
+        let n_pool = n_pos.div_ceil(kpool);
         let mut pool_positions: Vec<Vec<Vec<usize>>> = Vec::with_capacity(n_pool);
         for _ in 0..n_pool {
-            let mut positions = Vec::with_capacity(kpool);
-            for _ in 0..kpool {
-                positions.push(0usize);
-            }
+            let positions = vec![0usize; kpool];
             pool_positions.push(vec![positions]);
         }
         Self {
