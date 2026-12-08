@@ -43,7 +43,7 @@
 
 use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
-use crate::arch::{ArchProfile, DecoderFamily, MemoryKind, QkNormStyle};
+use crate::arch::{ArchProfile, DecoderFamily, MemoryKind, QkNormStyle, TriageClass};
 use crate::norm_sites::{NormSites, StoredNorm};
 
 pub const FACTS: ArchFacts = ArchFacts {
@@ -79,7 +79,19 @@ pub const DEF: ModelDef = ModelDef {
     profile: ArchProfile::gqa_neox("qwen4exp")
         .with_family(DecoderFamily::Hybrid)
         .with_memory(MemoryKind::Hybrid)
-        .with_qk_norm(QkNormStyle::PerHead),
+        .with_qk_norm(QkNormStyle::PerHead)
+        .triaged(
+            TriageClass::NewCode,
+            "a GATED DELTA-NET over a hybrid memory INDEX (`src/models/qwen4exp.cpp`, \
+             `llama-memory-hybrid-idx.h:1-20`): a memory class frink does not have, which \
+             selects -- by a block-sparse QSA indexer and a pooled-KV score (`:84-149`, \
+             the PLE n-gram hash with one constant set per layer) -- which KV cells each \
+             layer reads, so no decoder body can serve it",
+        ),
     facts: FACTS,
-    evidence: None, // TODO: add test evidence
+    // The delta-net half is `crate::gdn`'s tested seam; the hybrid memory \
+    // INDEX, the QSA indexer and the PLE hash are not yet served, so the \
+    // graph is refused by name on them while the facts above stay real for \
+    // the trunk frink does load.
+    evidence: None,
 };
