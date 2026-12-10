@@ -61,6 +61,15 @@ IDs, receipts fall back to `lscpu` (if installed) for the model names
 and kernel sysfs topology for the physical core count. Unavailable
 fields stay unknown.
 
+Both benchmark receipts include `kernel_host_fallbacks`, the projection
+fallbacks the kernel registry recorded for accelerator runs. Each row
+names the backend, operation, tensor role when known, quant kind,
+destination, whether the host path is intentional, and the lookup
+count. The `build` phase records load-time predictions. The `dispatch`
+phase records observed lookups across warmup and timed work. The list
+covers the registry's host projection paths. It is `null` when
+`FRINK_KERNEL_REGISTRY=0` and absent from older receipts.
+
 ## Batched throughput (`frink batched-bench`)
 
 `frink batched-bench` is `llama-batched-bench`: throughput against the

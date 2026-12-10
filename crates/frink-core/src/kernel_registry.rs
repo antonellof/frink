@@ -164,8 +164,13 @@ pub mod host_fallback {
     pub const MATVEC: &str = "CPU apply_cpu";
     /// A batched matmul with no accelerator path at all.
     pub const BATCH: &str = "CPU apply_batch";
+    /// A batched accelerator launch failed before taking the host path.
+    pub const BATCH_LAUNCH_FAILED: &str = "CPU apply_batch (the GEMM launch failed)";
+    /// Deliberate host paths for non-quantized projections.
+    pub const F32_MATVEC: &str = "host GEMV";
+    pub const F32_GEMM: &str = "CPU f32 GEMM";
     /// Every name above.
-    pub const ALL: &[&str] = &[MATVEC, BATCH];
+    pub const ALL: &[&str] = &[MATVEC, BATCH, BATCH_LAUNCH_FAILED, F32_MATVEC, F32_GEMM];
 
     /// Whether a fallback named `name` runs on the host.
     pub fn is_host(name: &str) -> bool {

@@ -2343,9 +2343,15 @@ impl WeightMatrix {
                     self.quant_kind(),
                 );
                 if self.quant_kind().is_some() {
-                    crate::kernel_registry::miss(look, "CPU apply_batch");
+                    crate::kernel_registry::miss(
+                        look,
+                        crate::kernel_registry::host_fallback::BATCH,
+                    );
                 } else {
-                    crate::kernel_registry::miss_by_design(look, "CPU f32 GEMM");
+                    crate::kernel_registry::miss_by_design(
+                        look,
+                        crate::kernel_registry::host_fallback::F32_GEMM,
+                    );
                 }
             }
         }
@@ -2442,7 +2448,7 @@ impl WeightMatrix {
                             crate::kernel_registry::op::GEMM_PREFILL,
                             self.quant_kind(),
                         ),
-                        "CPU apply_batch (the GEMM launch failed)",
+                        crate::kernel_registry::host_fallback::BATCH_LAUNCH_FAILED,
                     );
                 }
             }
@@ -3220,7 +3226,7 @@ impl WeightMatrix {
                         crate::kernel_registry::op::MATVEC,
                         None,
                     ),
-                    "host GEMV",
+                    crate::kernel_registry::host_fallback::F32_MATVEC,
                 );
             }
             return None;
@@ -3268,7 +3274,7 @@ impl WeightMatrix {
                     crate::kernel_registry::op::MATVEC,
                     Some(*kind),
                 ),
-                "CPU apply_cpu",
+                crate::kernel_registry::host_fallback::MATVEC,
             );
         }
         None
@@ -3627,7 +3633,7 @@ impl WeightMatrix {
                     crate::kernel_registry::op::GEMM_PREFILL,
                     Some(*kind),
                 ),
-                "CPU apply_batch",
+                crate::kernel_registry::host_fallback::BATCH,
             );
             return None;
         };
@@ -3850,7 +3856,7 @@ impl WeightMatrix {
                     // F32 has no quantized kernel by construction, and a
                     // lone small F32 matvec (an MoE router) is host work
                     // on purpose -- see `apply_gpu`.
-                    None => Outcome::by_design("host GEMV"),
+                    None => Outcome::by_design(host_fallback::F32_MATVEC),
                 },
             );
             reg.record_build_at(
@@ -3867,7 +3873,7 @@ impl WeightMatrix {
                     // here that a new variant would fall through.
                     (false, true, _) => Outcome::slow_path(gemm_fallback),
                     (false, false, Some(_)) => Outcome::slow_path(host_fallback::BATCH),
-                    (false, false, None) => Outcome::by_design("CPU f32 GEMM"),
+                    (false, false, None) => Outcome::by_design(host_fallback::F32_GEMM),
                 },
             );
         }
