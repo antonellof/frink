@@ -15,6 +15,23 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **A CUDA MoE layer that falls out of the resident stack runs its
+  routed experts on the device.** A routed layer that does not ride
+  the stack -- shared experts, a down scale, a dense bias, a router
+  that reads anything but the normed FFN input, an expert kind whose
+  packing is not contiguous, a streamed expert -- used to run each
+  routed expert on the host one at a time (`top_k` round trips per
+  token per layer). The experts now run through the stack's own
+  launches (`frink_cuda::prefill::launch_routed`): the resident
+  stack's routed matvec at a decode token and grouped GEMM at a
+  prefill batch, with the caller's host routing. A latent layer or a
+  routed weight applied before the FFN keeps the host path, where
+  the per-slot outputs are what the latent step reads. The
+  `feat/cuda-moe-id` branch (a second kernel family) is closed by
+  this; its branch is kept.
+
 ## [0.78.0] - 2026-12-06
 
 ### Added

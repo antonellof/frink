@@ -554,7 +554,10 @@ impl Decoder {
 /// bytes and refuses a one-row step whose kind has no matvec, so a kind
 /// added to one CUDA table and not the other takes the host body rather
 /// than the wrong kernel.
-fn proj_view(m: &frink_core::WeightMatrix, batch_size: usize) -> Option<ProjWeights<'_>> {
+pub(super) fn proj_view(
+    m: &frink_core::WeightMatrix,
+    batch_size: usize,
+) -> Option<ProjWeights<'_>> {
     let gemm = m.cuda_mul_mm_view()?;
     let matvec = m.cuda_matvec_launch();
     if ProjWeights::uses_matvec(batch_size) && matvec.is_none() {
@@ -629,7 +632,7 @@ impl ExpertSource for Decoder {
 /// The launch's activation for `GluAct::fused_kernel_gelu_flag`'s
 /// answer: `Some(false)` is SwiGLU, `Some(true)` GeGLU, and `None` (an
 /// activation no fused kernel computes) declines the layer.
-fn cuda_glu(gelu: Option<bool>) -> Option<GluCuda> {
+pub(super) fn cuda_glu(gelu: Option<bool>) -> Option<GluCuda> {
     match gelu? {
         false => Some(GluCuda::Silu),
         true => Some(GluCuda::Gelu),
@@ -638,7 +641,7 @@ fn cuda_glu(gelu: Option<bool>) -> Option<GluCuda> {
 
 /// One line per distinct message per process: a launch that declines
 /// every step would otherwise say so once per step.
-fn warn_once(msg: &str) {
+pub(super) fn warn_once(msg: &str) {
     use std::collections::HashSet;
     use std::sync::Mutex;
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);

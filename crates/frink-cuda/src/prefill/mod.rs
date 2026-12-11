@@ -59,7 +59,7 @@ use held::Held;
 pub use kv_mirror::CudaKvMirror;
 use layer::{run_expert, run_layer_resident, LayerStep};
 use moe::check_expert_shapes;
-pub use moe::routed_batch_supported;
+pub use moe::{launch_routed, routed_batch_supported};
 pub use moe_device::{device_routing_enabled, DeviceGating, DeviceRouting, ExpertSource};
 pub use proj::ProjWeights;
 use shapes::check_layer_shapes;

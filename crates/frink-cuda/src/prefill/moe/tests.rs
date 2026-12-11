@@ -827,3 +827,142 @@ fn a_device_routed_run_replayed_from_a_graph_is_the_eager_run_to_the_bit() {
         );
     }
 }
+
+/// The grouped-GEMM tables the host-routed launch takes: offsets add
+/// up, the gather names each pair's token, and pair-of maps a pair to
+/// its gather slot. Checked on the host, so the launch's grouping is
+/// pinned without a GPU.
+#[test]
+fn the_grouped_tables_agree_with_the_picks() {
+    let fx = RoutedFixture::new(3, false);
+    let twin = fx.twin(3);
+    let (hidden, ffn) = (fx.hidden, fx.ffn);
+    let flat: Vec<(ExpertProjCuda<'static>, f32)> = twin
+        .picks
+        .iter()
+        .flatten()
+        .map(|&(eid, w)| {
+            let (gd, ud, dd) = fx.experts[eid];
+            (
+                ExpertProjCuda {
+                    gate: q8_0_proj(gd, ffn, hidden),
+                    up: q8_0_proj(ud, ffn, hidden),
+                    down: q8_0_proj(dd, hidden, ffn),
+                    bias: None,
+                },
+                w,
+            )
+        })
+        .collect();
+    let k = 2;
+    let (experts, members, weights, group_off, gather, pair_of) =
+        super::group_picks(&flat, 3, k, hidden, ffn).expect("the fixture groups");
+    assert_eq!(weights.len(), 3 * k, "one weight per pair");
+    assert_eq!(pair_of.len(), 3 * k, "one pair-of per pair");
+    assert_eq!(group_off[0], 0);
+    assert_eq!(
+        group_off[experts.len()],
+        gather.len() as i32,
+        "the offsets add up"
+    );
+    for (t, token_picks) in twin.picks.iter().enumerate() {
+        for (slot, &(eid, _w)) in token_picks.iter().enumerate() {
+            let g = experts
+                .iter()
+                .position(|e| e.gate.gemm.data.as_ptr() == fx.experts[eid].0.as_ptr())
+                .unwrap();
+            let pair = t * k + slot;
+            assert_eq!(
+                members[g].iter().filter(|(tt, _)| *tt == t).count(),
+                token_picks.iter().filter(|(e, _)| *e == eid).count(),
+                "the expert's members are its tokens"
+            );
+            assert_eq!(
+                gather[pair_of[pair] as usize] as usize, t,
+                "the pair's gather slot names its token"
+            );
+        }
+    }
+    assert_eq!(experts.len(), members.len(), "one member list per expert");
+    for (g, m) in members.iter().enumerate() {
+        assert_eq!(
+            m.len(),
+            (group_off[g + 1] - group_off[g]) as usize,
+            "an expert's members are its group"
+        );
+    }
+}
+
+/// The host-routed launch at one token: the same matvecs the stack
+/// runs, the experts routed by the caller, and the summed output
+/// against the host twin.
+#[test]
+#[ignore = "requires real CUDA hardware. Not yet run"]
+fn launch_routed_at_one_token_matches_its_host_twin() {
+    launch_routed_matches_its_host_twin(1);
+}
+
+/// The host-routed launch over a prefill batch: the grouped GEMMs over
+/// the tokens each expert was given.
+#[test]
+#[ignore = "requires real CUDA hardware (sm_80 and up). Not yet run"]
+fn launch_routed_batch_matches_its_host_twin() {
+    launch_routed_matches_its_host_twin(6);
+}
+
+fn launch_routed_matches_its_host_twin(batch: usize) {
+    let fx = RoutedFixture::new(batch, false);
+    let twin = fx.twin(batch);
+    let (hidden, ffn) = (fx.hidden, fx.ffn);
+    let normed2 = host_rms_norm_rows(&twin.hidden, &fx.ffn_norm_w, hidden, fx.eps);
+    let flat: Vec<(ExpertProjCuda<'static>, f32)> = twin
+        .picks
+        .iter()
+        .flatten()
+        .map(|&(eid, w)| {
+            let (gd, ud, dd) = fx.experts[eid];
+            (
+                ExpertProjCuda {
+                    gate: q8_0_proj(gd, ffn, hidden),
+                    up: q8_0_proj(ud, ffn, hidden),
+                    down: q8_0_proj(dd, hidden, ffn),
+                    bias: None,
+                },
+                w,
+            )
+        })
+        .collect();
+    let out = super::launch_routed(&flat, fx.glu(), &normed2, batch, hidden, ffn, 2)
+        .expect("the launch serves the fixture");
+    // The twin's own FFN half: each token's experts summed with their weights.
+    let mut want = vec![0f32; batch * hidden];
+    for (t, token_picks) in twin.picks.iter().enumerate() {
+        let x = &normed2[t * hidden..(t + 1) * hidden];
+        let mut sum = vec![0f32; hidden];
+        for &(eid, w) in token_picks {
+            let (gd, ud, dd) = fx.experts[eid];
+            let g =
+                crate::mul_mm_ref::mul_mm_reference(&Q8_0, gd, x, ffn, hidden, 1, hidden / 32 * 34)
+                    .unwrap();
+            let u =
+                crate::mul_mm_ref::mul_mm_reference(&Q8_0, ud, x, ffn, hidden, 1, hidden / 32 * 34)
+                    .unwrap();
+            let act: Vec<f32> = g
+                .iter()
+                .zip(&u)
+                .map(|(&g, &u)| g / (1.0 + (-g).exp()) * u)
+                .collect();
+            let d =
+                crate::mul_mm_ref::mul_mm_reference(&Q8_0, dd, &act, hidden, ffn, 1, ffn / 32 * 34)
+                    .unwrap();
+            for (s, y) in sum.iter_mut().zip(&d) {
+                *s += y * w;
+            }
+        }
+        for (a, y) in want[t * hidden..(t + 1) * hidden].iter_mut().zip(&sum) {
+            *a = *y;
+        }
+    }
+    let tol = if batch == 1 { 1e-2 } else { BATCH_GEMM_TOL };
+    assert_close(&out, &want, tol, "launch_routed");
+}

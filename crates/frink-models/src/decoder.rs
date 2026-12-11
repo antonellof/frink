@@ -16,6 +16,8 @@ mod attn_block;
 mod batch;
 mod construct;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
+mod cuda_moe;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod cuda_prefill;
 #[cfg(feature = "metal")]
 mod device_attention;

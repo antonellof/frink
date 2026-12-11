@@ -144,7 +144,33 @@ impl Decoder {
             }
         }
 
-        let mut routed_outputs: Vec<(Vec<f32>, f32)> = {
+        // CUDA: the experts on the device, through the stack's own
+        // launches. Latent layers keep the host path: the device
+        // launches write the routed width and have no projection back,
+        // and the per-slot outputs are what the latent step reads.
+        // A routed weight applied before the FFN keeps it too: the
+        // device combine weights the output, not the input.
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        let cuda_routed = if !config.moe.routed_weight_before_ffn && layer.moe.latent.is_none() {
+            Self::try_cuda_moe_routed(
+                layer,
+                routed_input,
+                1,
+                &decision.expert_ids,
+                &decision.weights,
+                act,
+            )
+        } else {
+            None
+        };
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        let cuda_routed: Option<Vec<f32>> = None;
+
+        let mut routed_outputs: Vec<(Vec<f32>, f32)> = if let Some(out) = cuda_routed {
+            // One entry per token, weighted by the routing inside the
+            // device combine.
+            vec![(out, 1.0)]
+        } else {
             // llama.cpp mul_mat_id: one shared Q8 act + flat (slot,row)
             // parallel over all top-k experts (not serial expert loops each
             // with their own rayon fork-join).
@@ -406,12 +432,16 @@ impl Decoder {
         }
 
         let mut buckets: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n_experts];
+        let mut flat_ids = Vec::new();
+        let mut flat_weights = Vec::new();
         for b in 0..batch_size {
             let logits = &router_logits_batch[b * n_experts..(b + 1) * n_experts];
             let decision = Self::route_for_layer(layer, logits, config);
             layer.moe.record_activations(&decision.expert_ids);
             for (&eid, &w) in decision.expert_ids.iter().zip(decision.weights.iter()) {
                 buckets[eid].push((b, w));
+                flat_ids.push(eid);
+                flat_weights.push(w);
             }
         }
 
@@ -425,52 +455,75 @@ impl Decoder {
         let routed_batch = latent_batch.as_deref().unwrap_or(routed_batch);
         let width = routed_batch.len() / batch_size;
 
-        let mut acc = vec![0f32; batch_size * width];
-        for (eid, toks) in buckets.iter().enumerate() {
-            if toks.is_empty() {
-                continue;
-            }
-            let n = toks.len();
-            let mut gathered = vec![0f32; n * width];
-            // Each gathered row is one (token, slot): the slot's input
-            // and the weight its output carries come from the one
-            // helper the row body uses (`crate::routed_weight_site`).
-            let mut out_weights = Vec::with_capacity(n);
-            for (i, &(tok, w)) in toks.iter().enumerate() {
-                let (input, w) = crate::routed_weight_site::routed_slot(
-                    &routed_batch[tok * width..(tok + 1) * width],
-                    w,
-                    config.moe.routed_weight_before_ffn,
-                );
-                gathered[i * width..(i + 1) * width].copy_from_slice(&input);
-                out_weights.push(w);
-            }
-            let mut down = layer.moe.with_expert(eid, |ex| {
-                let ffn_acts = ex.gate.quantize_batch_acts(&gathered, n);
-                let gate = ex.gate.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
-                let up = ex.up.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
-                let activated = act.apply(&gate, &up);
-                ex.down.apply_batch_routed(&activated, n, None)
-            });
-            // `ffn_post_exp_norm` on each row, before its weight, as in
-            // the row body.
-            if let Some(latent) = &layer.moe.latent {
-                for out in down.chunks_mut(width) {
-                    latent.expert_out(out);
+        // CUDA: the experts on the device, through the stack's own
+        // grouped GEMMs. Fenced as the row body's device path is: no
+        // latent layer, no per-slot input weighting.
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        let cuda_routed = if !config.moe.routed_weight_before_ffn && layer.moe.latent.is_none() {
+            Self::try_cuda_moe_routed(
+                layer,
+                routed_batch,
+                batch_size,
+                &flat_ids,
+                &flat_weights,
+                act,
+            )
+        } else {
+            None
+        };
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        let cuda_routed: Option<Vec<f32>> = None;
+
+        let mut acc = if let Some(out) = cuda_routed {
+            out
+        } else {
+            let mut acc = vec![0f32; batch_size * width];
+            for (eid, toks) in buckets.iter().enumerate() {
+                if toks.is_empty() {
+                    continue;
+                }
+                let n = toks.len();
+                let mut gathered = vec![0f32; n * width];
+                // Each gathered row is one (token, slot): the slot's input
+                // and the weight its output carries come from the one
+                // helper the row body uses (`crate::routed_weight_site`).
+                let mut out_weights = Vec::with_capacity(n);
+                for (i, &(tok, w)) in toks.iter().enumerate() {
+                    let (input, w) = crate::routed_weight_site::routed_slot(
+                        &routed_batch[tok * width..(tok + 1) * width],
+                        w,
+                        config.moe.routed_weight_before_ffn,
+                    );
+                    gathered[i * width..(i + 1) * width].copy_from_slice(&input);
+                    out_weights.push(w);
+                }
+                let mut down = layer.moe.with_expert(eid, |ex| {
+                    let ffn_acts = ex.gate.quantize_batch_acts(&gathered, n);
+                    let gate = ex.gate.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
+                    let up = ex.up.apply_batch_routed(&gathered, n, ffn_acts.as_ref());
+                    let activated = act.apply(&gate, &up);
+                    ex.down.apply_batch_routed(&activated, n, None)
+                });
+                // `ffn_post_exp_norm` on each row, before its weight, as in
+                // the row body.
+                if let Some(latent) = &layer.moe.latent {
+                    for out in down.chunks_mut(width) {
+                        latent.expert_out(out);
+                    }
+                }
+                for (i, (&(tok, _), &w)) in toks.iter().zip(out_weights.iter()).enumerate() {
+                    let out = &down[i * width..(i + 1) * width];
+                    let row = &mut acc[tok * width..(tok + 1) * width];
+                    for (a, &o) in row.iter_mut().zip(out.iter()) {
+                        *a += w * o;
+                    }
                 }
             }
-            for (i, (&(tok, _), &w)) in toks.iter().zip(out_weights.iter()).enumerate() {
-                let out = &down[i * width..(i + 1) * width];
-                let row = &mut acc[tok * width..(tok + 1) * width];
-                for (a, &o) in row.iter_mut().zip(out.iter()) {
-                    *a += w * o;
-                }
+            // `ffn_latent_up` on the latent sums, before the shared experts.
+            match &layer.moe.latent {
+                Some(latent) => latent.up.apply_batch(&acc, batch_size),
+                None => acc,
             }
-        }
-        // `ffn_latent_up` on the latent sums, before the shared experts.
-        let mut acc = match &layer.moe.latent {
-            Some(latent) => latent.up.apply_batch(&acc, batch_size),
-            None => acc,
         };
 
         Self::accumulate_shared_experts_batch(

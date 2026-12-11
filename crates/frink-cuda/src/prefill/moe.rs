@@ -155,11 +155,9 @@ fn run_routed_batch(
     };
     // The layer's one host wait.
     let logits = xfer::dtoh(dev, "router logits", &logits)?;
-    // Route every token, and group its picks by expert: an expert is
-    // identified by its gate's bytes.
-    let mut experts: Vec<ExpertProjCuda<'_>> = Vec::new();
-    let mut members: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut weights = Vec::new();
+    // Route every token, flatten its picks token-major, and group by
+    // expert: an expert is identified by its gate's bytes.
+    let mut flat: Vec<(ExpertProjCuda<'_>, f32)> = Vec::new();
     let mut k = None;
     for t in 0..batch {
         let picks = route(index, &logits[t * n_experts..(t + 1) * n_experts])?;
@@ -168,7 +166,43 @@ fn run_routed_batch(
                 "resident stack: tokens of a batch routed to different expert counts".to_string(),
             ));
         }
-        for (slot, (ex, w)) in picks.into_iter().enumerate() {
+        flat.extend(picks);
+    }
+    let k = k.unwrap_or(0);
+    let (experts, _members, weights, group_off, gather, pair_of) =
+        group_picks(&flat, batch, k, hidden_dim, ffn_dim)?;
+    launch_grouped_experts(
+        dev, held, &experts, glu, group_off, gather, pair_of, weights, k, batch, hidden_dim,
+        ffn_dim, normed2,
+    )
+}
+
+/// A grouped batch: the chosen experts in first-use order, their
+/// members (`(token, slot)`), the routing weights in token-major order,
+/// and the offsets and gather/pair-of tables the grouped GEMM takes.
+type Grouped<'a> = (
+    Vec<ExpertProjCuda<'a>>,
+    Vec<Vec<(usize, usize)>>,
+    Vec<f32>,
+    Vec<i32>,
+    Vec<i32>,
+    Vec<i32>,
+);
+
+/// Group a batch's host-routed picks by expert: an expert is
+/// identified by its gate's bytes. See [`Grouped`].
+fn group_picks<'a>(
+    flat: &[(ExpertProjCuda<'a>, f32)],
+    batch: usize,
+    k: usize,
+    hidden_dim: usize,
+    ffn_dim: usize,
+) -> Result<Grouped<'a>, CudaError> {
+    let mut experts: Vec<ExpertProjCuda<'_>> = Vec::new();
+    let mut members: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut weights: Vec<f32> = Vec::with_capacity(batch * k);
+    for (t, slots) in flat.chunks(k).enumerate() {
+        for (slot, (ex, w)) in slots.iter().enumerate() {
             let key = ex.gate.gemm.data.as_ptr();
             let g = match experts
                 .iter()
@@ -176,17 +210,16 @@ fn run_routed_batch(
             {
                 Some(g) => g,
                 None => {
-                    check_expert_shapes(&ex, hidden_dim, ffn_dim)?;
-                    experts.push(ex);
+                    check_expert_shapes(ex, hidden_dim, ffn_dim)?;
+                    experts.push(*ex);
                     members.push(Vec::new());
                     experts.len() - 1
                 }
             };
             members[g].push((t, slot));
-            weights.push(w);
+            weights.push(*w);
         }
     }
-    let k = k.unwrap_or(0);
     let mut group_off = Vec::with_capacity(experts.len() + 1);
     let mut gather = Vec::with_capacity(batch * k);
     let mut pair_of = vec![0i32; batch * k];
@@ -197,6 +230,34 @@ fn run_routed_batch(
             gather.push(t as i32);
         }
         group_off.push(gather.len() as i32);
+    }
+    Ok((experts, members, weights, group_off, gather, pair_of))
+}
+
+/// The experts' grouped GEMMs over a batch's already-grouped picks:
+/// every projection of every chosen expert one grouped tensor-core GEMM,
+/// then the per-token summed, weighted output. Shared with the stack's
+/// routed path and with [`launch_routed`].
+#[allow(clippy::too_many_arguments)]
+fn launch_grouped_experts(
+    dev: &Arc<CudaDevice>,
+    held: &mut Held,
+    experts: &[ExpertProjCuda<'_>],
+    glu: GluCuda,
+    group_off: Vec<i32>,
+    gather: Vec<i32>,
+    pair_of: Vec<i32>,
+    weights: Vec<f32>,
+    k: usize,
+    batch: usize,
+    hidden_dim: usize,
+    ffn_dim: usize,
+    normed2: &CudaSlice<f32>,
+) -> Result<CudaSlice<f32>, CudaError> {
+    if experts.is_empty() {
+        return Err(CudaError::Unsupported(
+            "resident stack: a routed layer with no experts".to_string(),
+        ));
     }
     let one_kind = |which: Proj| {
         let first = which.of(&experts[0]);
@@ -221,7 +282,7 @@ fn run_routed_batch(
     > {
         let p0 = which.of(&experts[0]);
         let mut ptrs = Vec::with_capacity(experts.len());
-        for e in &experts {
+        for e in experts {
             let w = crate::gpu::resident_cuda_weights(dev, which.of(e).gemm.data)?;
             ptrs.push(*crate::drv::DevicePtr::device_ptr(&w.slice));
             held.weights.push(w);
@@ -306,6 +367,49 @@ fn run_routed_batch(
     // `weights` is token-major in slot order, the order of `pair_of`.
     let d_w = xfer::htod(dev, "routed weights", &weights)?;
     enqueue_moe_combine_rows(dev, &d, &d_pair_of, &d_w, k, hidden_dim, batch)
+}
+
+/// A host-routed routed FFN layer over a decode token or a prefill
+/// batch: the stack's own routed matvec (`run_experts_together`) or
+/// grouped GEMM ([`launch_grouped_experts`]), with the routing already
+/// done by the caller. `picks[t * k + j]` is token `t`'s `j`-th chosen
+/// expert and its routing weight, flattened token-major; `k` is every
+/// token's expert count. Returns the summed, weighted experts per token,
+/// `[batch][hidden_dim]`, on the host.
+pub fn launch_routed(
+    picks: &[(ExpertProjCuda<'_>, f32)],
+    glu: GluCuda,
+    normed2: &[f32],
+    batch: usize,
+    hidden_dim: usize,
+    ffn_dim: usize,
+    k: usize,
+) -> Result<Vec<f32>, CudaError> {
+    if picks.len() != batch * k || normed2.len() != batch * hidden_dim {
+        return Err(CudaError::Unsupported(
+            "routed layer: picks, batch and activation disagree".to_string(),
+        ));
+    }
+    let dev = shared_device()?;
+    if batch == 1 {
+        let d_x = xfer::htod(&dev, "routed input", normed2)?;
+        let x = MatvecInput::new(&d_x);
+        let mut held = Held::default();
+        let out = run_experts_together(&dev, &mut held, picks, glu, &x, hidden_dim, ffn_dim)?
+            .ok_or_else(|| CudaError::Unsupported("routed matvec unavailable".to_string()))?;
+        let out = xfer::dtoh(&dev, "routed output", &out)?;
+        return Ok(out);
+    }
+    let (experts, _members, weights, group_off, gather, pair_of) =
+        group_picks(picks, batch, k, hidden_dim, ffn_dim)?;
+    let d_x = xfer::htod(&dev, "routed input", normed2)?;
+    let mut held = Held::default();
+    let out = launch_grouped_experts(
+        &dev, &mut held, &experts, glu, group_off, gather, pair_of, weights, k, batch, hidden_dim,
+        ffn_dim, &d_x,
+    )?;
+    let out = xfer::dtoh(&dev, "routed output", &out)?;
+    Ok(out)
 }
 
 /// The device bias tables of a set of routed experts, one entry per
