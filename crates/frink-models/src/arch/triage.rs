@@ -209,13 +209,6 @@ pub(super) const NO_UPSTREAM_ARCH: &str =
 /// [`NORM_ROPE_TRIAGED`].
 pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     (
-        "qwen4exp",
-        TriageClass::NewCode,
-        "a gated delta-net over a hybrid memory INDEX (`src/models/qwen4exp.cpp`, \
-         `llama-memory-hybrid-idx.h`): a memory class frink does not have, and it \
-         decides which state each layer reads",
-    ),
-    (
         "grovemoe",
         TriageClass::NewCode,
         "a SECOND bank of experts (`src/models/grovemoe.cpp:57-59,137,153`), and \

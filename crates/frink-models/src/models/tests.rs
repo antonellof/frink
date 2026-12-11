@@ -870,7 +870,12 @@ fn the_step_9i_rows_are_pinned() {
 /// `minimax-m2`, `nemotron_h`, `nemotron_h_moe`, `plamo2`, `qwen35`,
 /// `qwen35moe`, `qwen3next`) emptied eleven tables; each table's
 /// membership is pinned here across every registry name, so a
-/// definition that drops its row, or one that gains it by accident,
+/// definition that drops its row, or one that gains it by accident.
+/// `qwen4exp` shares `qwen35`'s interleaved `[q|gate]` full-attention
+/// seam and its trunk norm sites (`qwen4exp.cpp:268,290`), and its
+/// reads-nextn block, so it sits in the `qwen35` group for the rows
+/// this test pins; its own seams (hyper-connections, the QSA indexer,
+/// the PLE hash) are not among these tables.
 /// turns this red.
 #[test]
 fn the_step_9j_rows_are_pinned() {
@@ -881,7 +886,7 @@ fn the_step_9j_rows_are_pinned() {
     use crate::scalar_multipliers::MultiplierSupport;
     use frink_moe::GatingFunction;
 
-    let qwen35 = ["qwen35", "qwen35moe", "qwen3next"];
+    let qwen35 = ["qwen35", "qwen35moe", "qwen3next", "qwen4exp"];
     let lfm = ["lfm2", "lfm2moe", "lfm3"];
     let nemotron_h = ["nemotron_h", "nemotron_h_moe"];
     for name in registry_names() {

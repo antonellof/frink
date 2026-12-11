@@ -441,7 +441,7 @@ is the last move's audit).
 | `domynedge` | Per-layer head counts and head widths, and a separate rotary width for the sliding layers |
 | `ricursive` | A value residual: every layer's V mixes in the token embeddings |
 | `clover_moe` | `qwen35moe`'s hybrid with a per-layer expert width |
-| `qwen4exp` | A delta-net over a hybrid memory index, a memory class frink does not have |
+| `qwen4exp` | A gated delta-net over a hybrid memory INDEX (`src/models/qwen4exp.cpp`, `llama-memory-hybrid-idx.h`): a memory class frink does not have, which -- by a block-sparse QSA indexer and a pooled-KV score, the PLE n-gram hash with one constant set per layer -- selects which KV cells each layer reads, so no decoder body can serve it |
 | `grovemoe` | A second expert bank, and llama.cpp's graph and the reference model disagree about it. There is no single graph to match |
 | `phi4` | Not in llama.cpp's `LLM_ARCH_NAMES`, so there is no reference graph to diff against. Frink would admit it as `phi3`'s graph on the assumption that a file spelling it means the same thing, and refuses until a real file settles that |
 
