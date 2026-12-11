@@ -75,8 +75,9 @@ oracle makes each of these cheap to verify.
    `tests/oracle_manifest.rs`). The scheduled `--report-only` run
    against master says when.
 4. **Every quant kind on every backend, and a test that says which do
-   not** (#405). The matrix is generated; the open half is receipts and
-   `frink inspect-plan` naming a host fallback. A CUDA MoE layer that
+   not** (#405). The generated matrix and `frink inspect-plan` report
+   static coverage. Benchmark receipts record the kernel registry's host
+   projection fallbacks. A CUDA MoE layer that
    falls out of the resident stack runs its routed experts on the host
    path one at a time; it should reuse the stack's routed matvec and
    grouped GEMM rather than a second kernel family (ADR 0004; #619 was

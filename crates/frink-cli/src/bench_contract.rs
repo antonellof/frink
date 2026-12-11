@@ -183,6 +183,58 @@ pub fn ensure_label_matches_backend(label: &str, active: &str) -> anyhow::Result
     Ok(())
 }
 
+/// Serialize the registered accelerator projection fallbacks. Use the
+/// kernel matrix's host-path classification so a GPU matvec loop does
+/// not read as a CPU dispatch.
+fn kernel_host_fallbacks(
+    registry: &frink_core::kernel_registry::Registry,
+) -> Vec<serde_json::Value> {
+    use frink_core::kernel_registry::{host_fallback, Outcome, Phase, Severity};
+
+    let mut counts = std::collections::BTreeMap::new();
+    for entry in registry.entries() {
+        let Outcome::Miss { fallback, severity } = entry.outcome else {
+            continue;
+        };
+        let key = entry.key;
+        if !key.backend.is_accelerator() || !host_fallback::is_host(fallback) {
+            continue;
+        }
+        let phase = match entry.phase {
+            Phase::Build => "build",
+            Phase::Run => "dispatch",
+        };
+        let group = (
+            key.backend.as_str(),
+            phase,
+            key.op,
+            key.role,
+            key.kind.map(|kind| kind.name()),
+            fallback,
+            severity == Severity::ByDesign,
+        );
+        *counts.entry(group).or_insert(0) += entry.count;
+    }
+
+    counts
+        .into_iter()
+        .map(
+            |((backend, phase, op, role, quant_kind, fallback, by_design), count)| {
+                serde_json::json!({
+                    "backend": backend,
+                    "phase": phase,
+                    "op": op,
+                    "role": role,
+                    "quant_kind": quant_kind,
+                    "fallback": fallback,
+                    "by_design": by_design,
+                    "count": count,
+                })
+            },
+        )
+        .collect()
+}
+
 /// The fields every engine receipt carries, and the two refusals that
 /// decide whether it is written at all.
 ///
@@ -263,6 +315,8 @@ pub fn receipt_common(
             .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
             .collect::<serde_json::Map<_, _>>(),
         "frink_version": env!("CARGO_PKG_VERSION"),
+        "kernel_host_fallbacks": frink_core::kernel_registry::enabled()
+            .then(|| kernel_host_fallbacks(frink_core::kernel_registry::global())),
     }) else {
         unreachable!("json! with braces is an object");
     };
@@ -272,6 +326,61 @@ pub fn receipt_common(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_records_host_fallbacks_by_phase_and_leaves_device_loops_out() {
+        use frink_core::kernel_registry::{host_fallback, op, Backend, Lookup, Outcome, Registry};
+        use frink_core::weight_matrix::QuantKind;
+
+        let registry = Registry::new();
+        assert!(kernel_host_fallbacks(&registry).is_empty());
+
+        let projection = Lookup::new(Backend::Cuda, op::MATVEC, None);
+        registry.record_build_at(
+            std::panic::Location::caller(),
+            projection.with_role("ffn_up"),
+            Outcome::by_design(host_fallback::F32_MATVEC),
+        );
+        registry.seal();
+
+        let host = Lookup::new(Backend::Cuda, op::GEMM_PREFILL, Some(QuantKind::Q4K));
+        for _ in 0..2 {
+            registry.record_at(
+                std::panic::Location::caller(),
+                host,
+                Outcome::slow_path(host_fallback::BATCH_LAUNCH_FAILED),
+            );
+        }
+        registry.record_at(
+            std::panic::Location::caller(),
+            host,
+            Outcome::slow_path(host_fallback::BATCH_LAUNCH_FAILED),
+        );
+        registry.record_at(
+            std::panic::Location::caller(),
+            host,
+            Outcome::slow_path("CUDA per-position matvec"),
+        );
+        registry.record_at(
+            std::panic::Location::caller(),
+            Lookup::new(Backend::Cpu, op::MATVEC, Some(QuantKind::Q4K)),
+            Outcome::slow_path(host_fallback::MATVEC),
+        );
+        registry.record_at(std::panic::Location::caller(), host, Outcome::Hit);
+
+        let entries = kernel_host_fallbacks(&registry);
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert!(entries.contains(&serde_json::json!({
+            "backend": "cuda", "phase": "build", "op": op::MATVEC,
+            "role": "ffn_up", "quant_kind": null, "fallback": host_fallback::F32_MATVEC,
+            "by_design": true, "count": 1
+        })));
+        assert!(entries.contains(&serde_json::json!({
+            "backend": "cuda", "phase": "dispatch", "op": op::GEMM_PREFILL,
+            "role": "(dispatch)", "quant_kind": "Q4_K", "fallback": host_fallback::BATCH_LAUNCH_FAILED,
+            "by_design": false, "count": 3
+        })));
+    }
 
     /// The receipt guard that #126 needed and did not have.
     #[test]
@@ -345,6 +454,12 @@ mod tests {
         assert_eq!(map["backend_active"], "CPU");
         assert_eq!(map["threads"], 4);
         assert_eq!(map["accelerator"], serde_json::Value::Null);
+        let fallbacks = map.get("kernel_host_fallbacks").expect("receipt field");
+        if frink_core::kernel_registry::enabled() {
+            assert!(fallbacks.is_array());
+        } else {
+            assert!(fallbacks.is_null());
+        }
         // Unmeasured, not "quiet": a null load must not read as passing.
         assert_eq!(map["quiet_host"], serde_json::Value::Null);
         assert_eq!(map["host_thermal_start"]["measured"], false);
