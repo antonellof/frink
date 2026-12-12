@@ -124,8 +124,8 @@ without a rental.
     the replay is measured.
 13. **Vulkan beyond its current stack** (#651), and **AMD**: ROCm on
     RDNA and CDNA, the Ryzen AI NPU spike (#494, [`amd.md`](amd.md)).
-    Vulkan has run only on MoltenVK and lavapipe. Queued for a real
-    driver (RADV, AMDVLK, or an Intel iGPU if no AMD rental exists):
+    The decode gate has run on an NVIDIA GB10 in addition to MoltenVK
+    and lavapipe. Still queued for RADV, AMDVLK, or an Intel iGPU:
     `cargo test -p frink-vulkan --features vulkan` and
     `FRINK_VULKAN=1 cargo test -p frink-core --features vulkan vulkan -- --test-threads 1`,
     then any tok/s figure and the default flip, then zero-copy weights

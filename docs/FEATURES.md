@@ -88,16 +88,16 @@ in CI. Weights stay resident.
 
 The stack runs a run of layers per submission (one per 26 layers on a
 deeper model), for decode or prefill: pre-norm (RMS, LayerNorm,
-weightless or biased), QKV bias, QK norm, RoPE, an f16 KV mirror,
-attention with or without a sliding window, Qwen3.5's output gate in
-`wq`, `wo`, post-norm, SwiGLU or GeGLU, and residuals. A gated
+weightless or biased), QKV and output projection biases, QK norm, RoPE,
+an f16 KV mirror, attention with or without a sliding window, Qwen3.5's
+output gate in `wq`, `wo`, post-norm, SwiGLU or GeGLU, and residuals. A gated
 delta-net layer with a dense FFN (Qwen3.5) runs in the same submission
 (#720): its four projections, the gates, the causal conv, the delta
 rule with the l2 norms of q and k, the gated norm and `ssm_out`, a
 prefill batch stepping the recurrence one token at a time as
 ggml-vulkan does. K and V rows and the recurrent state go back to the
 host cache, which stays the authority. A layer it does not serve
-(attention sinks, a `wo` bias, a chunked window, an attention softcap,
+(attention sinks, a chunked window, an attention softcap,
 RoPE `mscale`, routed experts, a conv wider than 8 taps or a delta-net
 head wider than 256, or an attention layer under `--ctk f32`) runs on
 the host with its matvecs offloaded, and so does every layer of a model
@@ -105,8 +105,12 @@ with any other recurrent block (a short convolution, Mamba) or with
 attention at other head counts.
 
 It is held to the CPU and llama.cpp's decode goldens on lavapipe
-(`decode_step_graphs::vulkan_decode_matches_cpu_and_llama_cpp`), and
-`frink parity` is MATCH on Llama-3.2-3B Q4_K_M at a 300-token prompt.
+(`decode_step_graphs::vulkan_decode_matches_cpu_and_llama_cpp`). The
+same gate passed on an NVIDIA GB10 (driver 580.178.04), where the
+biased Pangu Embedded fixture used one submission for the prefill and
+one per decode token, with a worst logit delta of `1.96e-5` against the
+CPU with the same f16 KV. `frink parity` is MATCH on Llama-3.2-3B
+Q4_K_M at a 300-token prompt.
 It stays opt-in until measured against the CPU on rented hardware (ADR
 0006). It gives AMD and Intel GPUs a path, including ones ROCm does not
 support. The `frink verify --backend vulkan` result #409 closed on
