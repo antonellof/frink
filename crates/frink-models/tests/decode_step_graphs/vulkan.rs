@@ -97,6 +97,9 @@ const MAX_RUN: usize = frink_vulkan::runtime::MAX_DISPATCHES / 19;
 /// take: with an f32 host KV the stack declines and nothing is submitted.
 const F32_KV_FIXTURE: &str = "smollm3";
 
+/// Pangu Embedded has a required, nonzero attention output bias.
+const OUTPUT_BIAS_FIXTURE: &str = "pangu_embedded";
+
 /// Ten greedy tokens, and the same ten with every device KV mirror
 /// dropped after the sixth: the mirrors are rebuilt from the host
 /// caches, and the logits are the same bits. On a windowed layer the
@@ -166,6 +169,7 @@ pub fn run() {
     let mut on_host = Vec::new();
     let mut spread = Vec::new();
     let mut checked_f32_kv = false;
+    let mut checked_output_bias = false;
     for name in common::graph_fixture_names() {
         let Some(cpu) = device_gate::cpu_rows_from_child(
             &name,
@@ -193,6 +197,14 @@ pub fn run() {
             }
         };
         let submitted = submissions() - before;
+        if name == OUTPUT_BIAS_FIXTURE {
+            assert!(d.layers.iter().all(|l| l.attn.o_bias.is_some()));
+            assert_eq!(
+                submitted as usize, STEPS,
+                "{name}: the biased layers must stay on the stack for prefill and decode"
+            );
+            checked_output_bias = true;
+        }
         if submitted == 0 {
             // No Vulkan path serves this fixture (F32 weights, a kind
             // with no shader): Vulkan against CPU would be CPU against
@@ -324,6 +336,7 @@ pub fn run() {
          a refusal moved, or the switch is not live in this process",
         within.len()
     );
+    assert!(checked_output_bias, "{OUTPUT_BIAS_FIXTURE} went unchecked");
     assert!(
         checked_f32_kv,
         "{F32_KV_FIXTURE} was not served, so the f32 KV refusal went unchecked"

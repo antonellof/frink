@@ -106,11 +106,11 @@ impl FusedAttnCaps {
         ..Self::METAL_STACK
     };
     /// The Vulkan decode stack (`vulkan_stack`): the interleaved Q gate
-    /// (#720), and neither the sinks nor `wo`'s bias.
+    /// (#720) and `wo`'s bias, with sinks left to the host.
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     pub(crate) const VULKAN: Self = Self {
         sinks: false,
-        o_bias: false,
+        o_bias: true,
         q_gate: true,
         attention_scale: false,
     };

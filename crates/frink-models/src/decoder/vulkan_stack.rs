@@ -29,7 +29,7 @@
 //! Which attention layers it may take is `fused_view`'s decision, shared
 //! with the Metal and CUDA stacks. The stack declines what its ops do
 //! not compute, so a layer it cannot serve runs on the host body
-//! unchanged: sinks, `wo` bias, a chunked sliding window, an attention
+//! unchanged: sinks, a chunked sliding window, an attention
 //! softcap, RoPE `mscale`, routed experts, and an attention layer whose
 //! host cache is not f16 (`--ctk f32`). A model with a layer that is
 //! neither attention at the model's head counts nor a gated delta net
@@ -63,7 +63,7 @@ use gdn::{GdnBound, GdnMixer};
 
 /// Dispatches a plain layer records in `run_vulkan_stack`: norm, Q, K,
 /// V, two RoPEs, two KV appends, attention (two), `wo`, add, norm, gate,
-/// up, SwiGLU, down, add. A QKV bias, a QK-norm or a post-norm is one
+/// up, SwiGLU, down, add. A projection bias, a QK-norm or a post-norm is one
 /// more each, the output gate in `wq` two, and a layer with no pre-norm
 /// one fewer ([`StackLayer::ops`]).
 const OPS_PER_LAYER: usize = 19;
@@ -122,6 +122,7 @@ struct AttnMixer<'a> {
     q_bias: Option<&'a [f32]>,
     k_bias: Option<&'a [f32]>,
     v_bias: Option<&'a [f32]>,
+    o_bias: Option<&'a [f32]>,
     /// QK-norm weights, applied after the bias and before RoPE: one
     /// `head_dim` weight shared by every head, or one over the whole
     /// projection (`layer_supports_fused_attn` admits only those two).
@@ -144,6 +145,7 @@ impl AttnMixer<'_> {
                 self.q_bias,
                 self.k_bias,
                 self.v_bias,
+                self.o_bias,
                 self.q_norm,
                 self.k_norm,
             ]
@@ -175,6 +177,7 @@ struct AttnBound {
     v: [DeviceBuf; 2],
     /// The QKV biases and QK-norm weights on the device.
     bias: [Option<DeviceBuf>; 3],
+    o_bias: Option<DeviceBuf>,
     qk_norm: [Option<DeviceBuf>; 2],
     cache: DeviceBuf,
     cache_words: usize,
@@ -398,8 +401,6 @@ impl Decoder {
         if !self.fused_attn_layer_ok(layer, FusedAttnCaps::VULKAN) {
             return None;
         }
-        // Sinks and a bias on `wo` are arithmetic the stack's ops do
-        // not do; the QKV biases and the QK-norms are.
         let FusedAttnExtras {
             q_bias,
             k_bias,
@@ -409,7 +410,7 @@ impl Decoder {
             sinks,
             o_bias,
         } = Self::fused_attn_extras(layer, FusedAttnCaps::VULKAN)?;
-        if sinks.is_some() || o_bias.is_some() {
+        if sinks.is_some() {
             return None;
         }
         // A sliding window is the attention op's; a chunked one
@@ -469,6 +470,7 @@ impl Decoder {
             q_bias: q_bias.map(|v| &**v),
             k_bias: k_bias.map(|v| &**v),
             v_bias: v_bias.map(|v| &**v),
+            o_bias: o_bias.map(|v| &**v),
             q_norm: q_norm.map(|v| &**v),
             k_norm: k_norm.map(|v| &**v),
             window,
@@ -718,28 +720,42 @@ impl Decoder {
             };
             let x_attn = pre_norm(&mut ops, pre_attn, h);
             // Each mixer leaves its branch in `proj`.
-            match (&s.mixer, &b.mixer) {
-                (Mixer::Attn(a), BoundMixer::Attn(ab)) => self.record_attn(
-                    &mut ops,
-                    a,
-                    ab,
-                    attn_bufs
-                        .as_ref()
-                        .expect("allocated for an attention layer"),
-                    x_attn,
-                    proj,
-                    seq,
-                ),
-                (Mixer::Gdn(g), BoundMixer::Gdn(gb)) => g.record(&mut ops, gb, x_attn, proj, eps),
+            let output_bias = match (&s.mixer, &b.mixer) {
+                (Mixer::Attn(a), BoundMixer::Attn(ab)) => {
+                    self.record_attn(
+                        &mut ops,
+                        a,
+                        ab,
+                        attn_bufs
+                            .as_ref()
+                            .expect("allocated for an attention layer"),
+                        x_attn,
+                        proj,
+                        seq,
+                    );
+                    ab.o_bias
+                }
+                (Mixer::Gdn(g), BoundMixer::Gdn(gb)) => {
+                    g.record(&mut ops, gb, x_attn, proj, eps);
+                    None
+                }
                 _ => unreachable!("a layer bound as another mixer"),
-            }
+            };
+            let projected = if let Some(bias) = output_bias {
+                // The attention input is no longer needed, so the
+                // pre-norm bias scratch can hold the biased branch.
+                ops.add_bias(proj, bias, normed_biased, dim);
+                normed_biased
+            } else {
+                proj
+            };
             // A post-norm is on the block's output, before the add.
             let attn_out = match post_attn {
                 Some(w) => {
-                    ops.rms_norm(w, proj, post, dim, 1, post_eps);
+                    ops.rms_norm(w, projected, post, dim, 1, post_eps);
                     post
                 }
-                None => proj,
+                None => projected,
             };
             ops.add(h, attn_out, h_mid, dim);
             // --- FFN ---
@@ -815,6 +831,7 @@ impl Decoder {
             constant(a.k_bias)?,
             constant(a.v_bias)?,
         ];
+        let o_bias = constant(a.o_bias)?;
         let qk_norm = [constant(a.q_norm)?, constant(a.k_norm)?];
         let rows = cache.rows();
         let KvCache {
@@ -829,6 +846,7 @@ impl Decoder {
             k,
             v,
             bias,
+            o_bias,
             qk_norm,
             cache: m.buf(),
             cache_words: m.words(),
