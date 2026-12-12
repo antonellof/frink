@@ -78,10 +78,12 @@ oracle makes each of these cheap to verify.
    not** (#405). The generated matrix and `frink inspect-plan` report
    static coverage. Benchmark receipts record the kernel registry's host
    projection fallbacks. A CUDA MoE layer that
-   falls out of the resident stack runs its routed experts on the host
-   path one at a time; it should reuse the stack's routed matvec and
-   grouped GEMM rather than a second kernel family (ADR 0004; #619 was
-   closed for that reason, its branch `feat/cuda-moe-id` kept).
+   falls out of the resident stack runs its routed experts on the
+   device through the stack's own launches: `launch_routed`, the
+   resident stack's routed matvec and grouped GEMM with the caller's
+   host routing, for a decode token and a prefill batch alike
+   (`frink_cuda::prefill::launch_routed`; #619 was closed for that
+   reason, its branch `feat/cuda-moe-id` kept).
 
 ### C. Metal
 
