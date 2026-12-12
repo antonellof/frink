@@ -15,7 +15,17 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-12
+
 ### Added
+
+- **Benchmark receipts record accelerator host fallbacks** (#405). Both
+  `bench` and `batched-bench` carry a `kernel_host_fallbacks` field
+  sourced from the kernel registry, keeping build predictions distinct
+  from dispatch observations, counting repeated lookups together and
+  carrying the tensor role when the registry knows it. Intentional host
+  projections are marked. Disabling the registry writes `null`, so a
+  receipt can tell disabled collection from an empty result.
 
 - **A CUDA MoE layer that falls out of the resident stack runs its
   routed experts on the device.** A routed layer that does not ride
@@ -31,6 +41,16 @@ are the ones worth reading twice.
   the per-slot outputs are what the latent step reads. The
   `feat/cuda-moe-id` branch (a second kernel family) is closed by
   this; its branch is kept.
+
+- **The Vulkan resident stack now applies an attention output bias
+  (`wo` bias) on the device.** Prefill and decode share the existing
+  per-position bias add, and the extra dispatch is counted in the
+  stack budget. The regression gate requires the biased Pangu
+  Embedded fixture to submit once for prefill and once per decode
+  token, then compares its logits against the CPU at the same f16 KV
+  dtype. On an NVIDIA GB10 (580.178.04) the maximum delta was
+  `1.96e-5` across 32 steps; omitting the add failed the gate with a
+  `4.63` delta and greedy divergence at the first step.
 
 ## [0.78.0] - 2026-12-06
 
