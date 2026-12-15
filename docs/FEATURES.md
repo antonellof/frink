@@ -88,19 +88,20 @@ in CI. Weights stay resident.
 
 The stack runs a run of layers per submission (one per 26 layers on a
 deeper model), for decode or prefill: pre-norm (RMS, LayerNorm,
-weightless or biased), QKV and output projection biases, QK norm, RoPE,
-an f16 KV mirror, attention with or without a sliding window, Qwen3.5's
-output gate in `wq`, `wo`, post-norm, SwiGLU or GeGLU, and residuals. A gated
-delta-net layer with a dense FFN (Qwen3.5) runs in the same submission
+weightless or biased), QKV and output projection biases, QK norm, RoPE
+with `mscale`, an f16 KV mirror, attention with or without a sliding
+window, Qwen3.5's output gate in `wq`, `wo`, post-norm, SwiGLU or GeGLU,
+and residuals. A gated delta-net layer with a dense FFN (Qwen3.5) runs
+in the same submission
 (#720): its four projections, the gates, the causal conv, the delta
 rule with the l2 norms of q and k, the gated norm and `ssm_out`, a
 prefill batch stepping the recurrence one token at a time as
 ggml-vulkan does. K and V rows and the recurrent state go back to the
 host cache, which stays the authority. A layer it does not serve
-(attention sinks, a chunked window, an attention softcap,
-RoPE `mscale`, routed experts, a conv wider than 8 taps or a delta-net
-head wider than 256, or an attention layer under `--ctk f32`) runs on
-the host with its matvecs offloaded, and so does every layer of a model
+(attention sinks, a chunked window, an attention softcap, routed
+experts, a conv wider than 8 taps or a delta-net head wider than 256,
+or an attention layer under `--ctk f32`) runs on the host with its
+matvecs offloaded, and so does every layer of a model
 with any other recurrent block (a short convolution, Mamba) or with
 attention at other head counts.
 

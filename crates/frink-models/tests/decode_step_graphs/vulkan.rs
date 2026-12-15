@@ -100,6 +100,9 @@ const F32_KV_FIXTURE: &str = "smollm3";
 /// Pangu Embedded has a required, nonzero attention output bias.
 const OUTPUT_BIAS_FIXTURE: &str = "pangu_embedded";
 
+/// Qwen3's YaRN fixture scales Q and K through the RoPE coefficients.
+const ROPE_MSCALE_FIXTURE: &str = "qwen3_yarn";
+
 /// Ten greedy tokens, and the same ten with every device KV mirror
 /// dropped after the sixth: the mirrors are rebuilt from the host
 /// caches, and the logits are the same bits. On a windowed layer the
@@ -170,6 +173,7 @@ pub fn run() {
     let mut spread = Vec::new();
     let mut checked_f32_kv = false;
     let mut checked_output_bias = false;
+    let mut checked_rope_mscale = false;
     for name in common::graph_fixture_names() {
         let Some(cpu) = device_gate::cpu_rows_from_child(
             &name,
@@ -204,6 +208,14 @@ pub fn run() {
                 "{name}: the biased layers must stay on the stack for prefill and decode"
             );
             checked_output_bias = true;
+        }
+        if name == ROPE_MSCALE_FIXTURE {
+            assert_ne!(d.config.rope_attn_factor, 1.0);
+            assert_eq!(
+                submitted as usize, STEPS,
+                "{name}: YaRN scaling must stay on the stack for prefill and decode"
+            );
+            checked_rope_mscale = true;
         }
         if submitted == 0 {
             // No Vulkan path serves this fixture (F32 weights, a kind
@@ -337,6 +349,7 @@ pub fn run() {
         within.len()
     );
     assert!(checked_output_bias, "{OUTPUT_BIAS_FIXTURE} went unchecked");
+    assert!(checked_rope_mscale, "{ROPE_MSCALE_FIXTURE} went unchecked");
     assert!(
         checked_f32_kv,
         "{F32_KV_FIXTURE} was not served, so the f32 KV refusal went unchecked"

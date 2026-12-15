@@ -30,7 +30,7 @@
 //! with the Metal and CUDA stacks. The stack declines what its ops do
 //! not compute, so a layer it cannot serve runs on the host body
 //! unchanged: sinks, a chunked sliding window, an attention
-//! softcap, RoPE `mscale`, routed experts, and an attention layer whose
+//! softcap, routed experts, and an attention layer whose
 //! host cache is not f16 (`--ctk f32`). A model with a layer that is
 //! neither attention at the model's head counts nor a gated delta net
 //! (a short convolution, Mamba, deci's attention-free layers) runs on
@@ -421,10 +421,7 @@ impl Decoder {
         if window.is_some() && spec.chunked_window {
             return None;
         }
-        if c.attn_logit_softcap.is_some()
-            || c.rope_attn_factor != 1.0
-            || !c.head_dim.is_multiple_of(2)
-        {
+        if c.attn_logit_softcap.is_some() || !c.head_dim.is_multiple_of(2) {
             return None;
         }
         // The device attends over positions, and the host cache holds
@@ -449,7 +446,7 @@ impl Decoder {
         }
         let rope = spec.rope.map(|r| {
             let rot = r.rot_dim.unwrap_or(c.head_dim);
-            let tables = (pos..pos + batch)
+            let mut tables: Vec<f32> = (pos..pos + batch)
                 .flat_map(|p| {
                     frink_core::rope_table::rope_cos_sin(
                         p,
@@ -459,6 +456,13 @@ impl Decoder {
                     )
                 })
                 .collect();
+            // Like ggml's rope_yarn, scale the rotation coefficients.
+            // The shader copies the tail of each head without using them.
+            if c.rope_attn_factor != 1.0 {
+                for coefficient in &mut tables {
+                    *coefficient *= c.rope_attn_factor;
+                }
+            }
             (tables, rot)
         });
         Some(AttnMixer {
