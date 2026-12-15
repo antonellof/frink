@@ -578,6 +578,12 @@ fn cpu_child() -> bool {
     if std::env::var("FRINK_DECODE_STEP_KV").as_deref() == Ok("f16") {
         d.config.kv_types = frink_core::kv_store::KvDtype::F16.into();
     }
+    if let Some(cap) = std::env::var("FRINK_DECODE_STEP_SOFTCAP")
+        .ok()
+        .filter(|cap| !cap.is_empty())
+    {
+        d.config.attn_logit_softcap = Some(cap.parse().expect("test softcap"));
+    }
     let rows = prefill_then_row(&d, &common::GRAPH_PROMPT);
     for row in rows {
         let vals: Vec<String> = row.iter().map(|v| format!("{v:e}")).collect();
@@ -735,6 +741,7 @@ mod metal {
                 &name,
                 "metal_decode_matches_cpu_and_llama_cpp",
                 "f32",
+                None,
             ) else {
                 refused.push(name);
                 continue;

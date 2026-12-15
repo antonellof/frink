@@ -29,8 +29,8 @@
 //! Which attention layers it may take is `fused_view`'s decision, shared
 //! with the Metal and CUDA stacks. The stack declines what its ops do
 //! not compute, so a layer it cannot serve runs on the host body
-//! unchanged: sinks, a chunked sliding window, an attention
-//! softcap, routed experts, and an attention layer whose
+//! unchanged: sinks, a chunked sliding window, routed experts, and an
+//! attention layer whose
 //! host cache is not f16 (`--ctk f32`). A model with a layer that is
 //! neither attention at the model's head counts nor a gated delta net
 //! (a short convolution, Mamba, deci's attention-free layers) runs on
@@ -421,7 +421,7 @@ impl Decoder {
         if window.is_some() && spec.chunked_window {
             return None;
         }
-        if c.attn_logit_softcap.is_some() || !c.head_dim.is_multiple_of(2) {
+        if !c.head_dim.is_multiple_of(2) {
             return None;
         }
         // The device attends over positions, and the host cache holds
@@ -950,6 +950,7 @@ impl Decoder {
                 k_off: 0,
                 v_off: b.v_off,
                 scale: 1.0 / (hd as f32).sqrt(),
+                softcap: c.attn_logit_softcap,
                 window: a.window,
             },
         );

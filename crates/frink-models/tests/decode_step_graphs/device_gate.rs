@@ -8,12 +8,21 @@ use super::*;
 /// The CPU's rows for `name`, or `None` for a fixture the loader
 /// refuses (it never decodes, on any backend). `kv` is the child's host
 /// KV dtype, `f32` or `f16`.
-pub fn cpu_rows_from_child(name: &str, test: &str, kv: &str) -> Option<Vec<Vec<f32>>> {
+pub fn cpu_rows_from_child(
+    name: &str,
+    test: &str,
+    kv: &str,
+    softcap: Option<f32>,
+) -> Option<Vec<Vec<f32>>> {
     let exe = std::env::current_exe().expect("test binary path");
     let out = std::process::Command::new(exe)
         .args(["--include-ignored", "--exact", "--nocapture", test])
         .env("FRINK_DECODE_STEP_CHILD", name)
         .env("FRINK_DECODE_STEP_KV", kv)
+        .env(
+            "FRINK_DECODE_STEP_SOFTCAP",
+            softcap.map_or_else(String::new, |cap| cap.to_string()),
+        )
         .env("FRINK_GOLDEN_BACKEND", "cpu")
         .env("FRINK_METAL", "0")
         .env("FRINK_METAL_ATTN", "0")

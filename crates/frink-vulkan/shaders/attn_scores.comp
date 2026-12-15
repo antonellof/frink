@@ -12,6 +12,7 @@ void main() {
     if (h >= N_HEADS) return;
     uint kvh = h / (N_HEADS / N_KV_HEADS);
     float scale = uintBitsToFloat(p.scale_bits);
+    float softcap = uintBitsToFloat(p.v_off_or_softcap_bits);
     uint seq = attn_seq(), qh = attn_row(h) * p.head_dim, row = attn_row(h) * p.seq_stride;
     for (uint t = attn_start() + gl_LocalInvocationID.x; t < seq; t += 64u) {
         float s = 0.0;
@@ -19,6 +20,11 @@ void main() {
             vec2 k2 = unpackHalf2x16(kv[kv_word(p.k_off, t, kvh, d)]);
             s += q[qh + d] * k2.x + q[qh + d + 1u] * k2.y;
         }
-        scores[row + t] = s * scale;
+        s *= scale;
+        if (softcap > 0.0) {
+            // Clamp the tanh input where its f32 result saturates.
+            s = softcap * tanh(clamp(s / softcap, -10.0, 10.0));
+        }
+        scores[row + t] = s;
     }
 }

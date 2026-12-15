@@ -179,6 +179,7 @@ pub fn run() {
             &name,
             "vulkan_decode_matches_cpu_and_llama_cpp",
             "f16",
+            None,
         ) else {
             refused.push(name);
             continue;
@@ -256,6 +257,31 @@ pub fn run() {
             failures.push((name.clone(), why));
         }
         if name == F32_KV_FIXTURE {
+            // Use the same checkpoint on both backends with a cap
+            // small enough to affect its logits.
+            const SOFTCAP: f32 = 0.05;
+            let capped_cpu = device_gate::cpu_rows_from_child(
+                &name,
+                "vulkan_decode_matches_cpu_and_llama_cpp",
+                "f16",
+                Some(SOFTCAP),
+            )
+            .expect("softcapped CPU fixture");
+            let original_softcap = d.config.attn_logit_softcap.replace(SOFTCAP);
+            let before = submissions();
+            let capped_gpu = prefill_then_row(&d, &common::GRAPH_PROMPT);
+            assert_eq!(submissions() - before, STEPS as u64);
+            let capped = device_gate::agreement(&capped_gpu, &capped_cpu);
+            assert!(
+                capped.worst <= VULKAN_DECODE_TOL && capped.parted.is_none(),
+                "{name}: softcapped Vulkan decode disagrees with CPU, max delta {}",
+                capped.worst
+            );
+            eprintln!(
+                "vulkan-decode {name} with softcap: max delta {:.3e}",
+                capped.worst
+            );
+            d.config.attn_logit_softcap = original_softcap;
             d.config.kv_types = KvDtype::F32.into();
             let before = submissions();
             prefill_then_row(&d, &common::GRAPH_PROMPT);
@@ -277,6 +303,7 @@ pub fn run() {
             &name,
             "vulkan_decode_matches_cpu_and_llama_cpp",
             "f32",
+            None,
         )
         .map_or(0.0, |f32_kv| device_gate::agreement(&f32_kv, &cpu).worst);
         let tol = VULKAN_DECODE_TOL.max(SENSITIVITY_FACTOR * sensitivity);

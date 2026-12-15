@@ -1,7 +1,5 @@
-// The decode attention interface shared by attn_scores and attn_values
-// (frink_core::attention::causal_gqa_attention_row without window,
-// sinks, softcap or ALiBi). The f16 KV cache is one buffer: K at word
-// `k_off`, V at word `v_off`, each [ctx, n_kv_heads, head_dim] in
+// Shared interface for attn_scores and attn_values. The f16 KV cache
+// is one buffer: K and V each hold [ctx, n_kv_heads, head_dim] in
 // halves, two per word, so head_dim is even. Query head h reads KV head
 // h / (n_heads / n_kv_heads). One workgroup per query head.
 layout(local_size_x = 64) in;
@@ -14,7 +12,8 @@ layout(push_constant) uniform Push {
     uint head_dim;
     uint seq_len;
     uint k_off;
-    uint v_off;
+    // V word offset in attn_values; f32 softcap bits in attn_scores.
+    uint v_off_or_softcap_bits;
     uint scale_bits;
     uint seq_stride;
 } p;
