@@ -39,7 +39,7 @@ void main() {
 
     for (uint d = tid; d < p.head_dim; d += 64u) {
         float acc = 0.0;
-        for (uint t = start; t < seq; ++t) acc += exp(scores[row + t] - m) * kv_at(p.v_off, t, kvh, d);
+        for (uint t = start; t < seq; ++t) acc += exp(scores[row + t] - m) * kv_at(p.v_off_or_softcap_bits, t, kvh, d);
         o[attn_row(h) * p.head_dim + d] = acc / l;
     }
 }

@@ -273,7 +273,7 @@ fn gpu_kv_store_rounds_to_f16_as_the_cpu_does() {
     );
 }
 
-/// `causal_gqa_attention_row` without window, sinks, softcap or ALiBi,
+/// `causal_gqa_attention_row` without window, sinks or ALiBi,
 /// over K and V as the f16 cache holds them.
 fn attention_twin(q: &[f32], k: &[f32], v: &[f32], s: AttnShape) -> Vec<f32> {
     let group = s.n_heads / s.n_kv_heads;
@@ -284,11 +284,13 @@ fn attention_twin(q: &[f32], k: &[f32], v: &[f32], s: AttnShape) -> Vec<f32> {
         let at = |t: usize| (t * s.n_kv_heads + kvh) * s.head_dim;
         let scores: Vec<f32> = (0..s.seq_len)
             .map(|t| {
-                qh.iter()
+                let score = qh
+                    .iter()
                     .zip(&k[at(t)..at(t) + s.head_dim])
                     .map(|(a, b)| a * b)
                     .sum::<f32>()
-                    * s.scale
+                    * s.scale;
+                s.softcap.map_or(score, |cap| cap * (score / cap).tanh())
             })
             .collect();
         let m = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
@@ -311,10 +313,10 @@ fn f16_round(v: &[f32]) -> Vec<f32> {
 #[test]
 fn gpu_attention_over_the_f16_cache_matches_its_twin() {
     let Some(mut rt) = runtime() else { return };
-    for (n_heads, n_kv_heads, head_dim, seq_len) in [
-        (4usize, 4usize, 64usize, 7usize),
-        (8, 2, 128, 130),
-        (6, 1, 32, 65),
+    for (n_heads, n_kv_heads, head_dim, seq_len, softcap) in [
+        (4usize, 4usize, 64usize, 7usize, None),
+        (8, 2, 128, 130, Some(0.05)),
+        (6, 1, 32, 65, None),
     ] {
         let row = n_kv_heads * head_dim;
         let k = pseudo_random(11 + seq_len as u64, seq_len * row);
@@ -339,6 +341,7 @@ fn gpu_attention_over_the_f16_cache_matches_its_twin() {
             k_off: 0,
             v_off: half_words,
             scale: 1.0 / (head_dim as f32).sqrt(),
+            softcap,
             window: None,
         };
         let mut batch = Batch::new();
@@ -571,6 +574,7 @@ fn gpu_a_batch_of_positions_is_each_position_alone() {
                 k_off: 0,
                 v_off: half_words,
                 scale: 1.0 / (hd as f32).sqrt(),
+                softcap: None,
                 window: None,
             },
         );
@@ -644,6 +648,7 @@ fn gpu_windowed_attention_is_attention_over_the_last_rows() {
         k_off: 0,
         v_off: half_words,
         scale: 1.0 / (head_dim as f32).sqrt(),
+        softcap: None,
         window,
     };
     // What a query at the end of `seq` positions sees through `window`.

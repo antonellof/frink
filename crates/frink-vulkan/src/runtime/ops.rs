@@ -93,6 +93,8 @@ pub struct AttnShape {
     pub k_off: usize,
     pub v_off: usize,
     pub scale: f32,
+    /// Optional tanh cap on the scaled scores before softmax.
+    pub softcap: Option<f32>,
     /// A sliding window: each query attends over its own position and
     /// the `window - 1` before it. `None` is everything cached.
     pub window: Option<usize>,
@@ -356,9 +358,10 @@ impl<'w> Batch<'w> {
         });
     }
 
-    /// Causal attention: `out[h] = softmax(scale * q_h . K) . V`. The
-    /// first position attends over `shape.seq_len` cached positions and
-    /// each later one over one more, so the batch's own K and V must be
+    /// Causal attention scales and optionally softcaps the scores, then
+    /// applies softmax and reduces V. The first position attends over
+    /// `s.seq_len` cached positions and each later one over one more.
+    /// The batch's own K and V must be
     /// in the cache already. `scores` is scratch for
     /// `n_heads * (seq_len + positions - 1)` values per position.
     pub fn attention(
@@ -377,29 +380,31 @@ impl<'w> Batch<'w> {
             "head counts share a word"
         );
         assert!(s.window != Some(0), "a window of no positions");
-        let push = words(&[
-            s.n_heads as u32 | (s.n_kv_heads as u32) << 16,
-            s.window.unwrap_or(0) as u32,
-            s.head_dim as u32,
-            s.seq_len as u32,
-            s.k_off as u32,
-            s.v_off as u32,
-            s.scale.to_bits(),
-            stride as u32,
-        ]);
+        let push = |v_offset_or_softcap| {
+            words(&[
+                s.n_heads as u32 | (s.n_kv_heads as u32) << 16,
+                s.window.unwrap_or(0) as u32,
+                s.head_dim as u32,
+                s.seq_len as u32,
+                s.k_off as u32,
+                v_offset_or_softcap,
+                s.scale.to_bits(),
+                stride as u32,
+            ])
+        };
         let n_scores = s.n_heads * stride * p;
         let qn = s.n_heads * s.head_dim * p;
         self.ops.push(Op::Shader {
             shader: ATTN_SCORES,
             views: [(cache, 0, cache_words), (q, 0, qn), (scores, 0, n_scores)],
-            push,
+            push: push(s.softcap.unwrap_or(0.0).to_bits()),
             grid: grid(s.n_heads),
             depth: p as u32,
         });
         self.ops.push(Op::Shader {
             shader: ATTN_VALUES,
             views: [(cache, 0, cache_words), (scores, 0, n_scores), (out, 0, qn)],
-            push,
+            push: push(s.v_off as u32),
             grid: grid(s.n_heads),
             depth: p as u32,
         });
