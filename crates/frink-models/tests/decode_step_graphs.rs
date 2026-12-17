@@ -584,6 +584,11 @@ fn cpu_child() -> bool {
     {
         d.config.attn_logit_softcap = Some(cap.parse().expect("test softcap"));
     }
+    if let Ok(width) = std::env::var("FRINK_DECODE_STEP_CHUNK") {
+        d.config.sliding_window = Some(width.parse().expect("test chunk width"));
+        d.config.swa_layers = frink_models::swa_layers::SwaLayers::All;
+        d.config.swa_chunked = true;
+    }
     let rows = prefill_then_row(&d, &common::GRAPH_PROMPT);
     for row in rows {
         let vals: Vec<String> = row.iter().map(|v| format!("{v:e}")).collect();
@@ -741,7 +746,7 @@ mod metal {
                 &name,
                 "metal_decode_matches_cpu_and_llama_cpp",
                 "f32",
-                None,
+                Default::default(),
             ) else {
                 refused.push(name);
                 continue;

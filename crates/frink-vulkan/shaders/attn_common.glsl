@@ -28,12 +28,16 @@ layout(push_constant) uniform Push {
 uint attn_seq() {
     return p.seq_len + gl_WorkGroupID.z;
 }
-// The first position a query attends over: a sliding window of
-// `window` positions that includes its own, or everything when the
-// window is 0 (frink_core::attention::causal_gqa_attention_row).
+// Both passes use the same mask. The high bit selects a chunk whose
+// start is aligned to its width in the absolute KV positions.
 uint attn_start() {
     uint seq = attn_seq();
-    return (p.window != 0u && seq > p.window) ? seq - p.window : 0u;
+    uint width = p.window & 0x7fffffffu;
+    if ((p.window & 0x80000000u) != 0u) {
+        uint pos = seq - 1u;
+        return pos - pos % width;
+    }
+    return (width != 0u && seq > width) ? seq - width : 0u;
 }
 uint attn_row(uint h) {
     return gl_WorkGroupID.z * N_HEADS + h;

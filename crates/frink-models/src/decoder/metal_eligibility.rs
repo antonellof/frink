@@ -90,7 +90,7 @@ impl Decoder {
     /// resident prefill layer (`decoder/cuda_prefill.rs`, #259) asks the
     /// same question through `fused_view`, because the facts are
     /// properties of the model and not of the kernel language. The
-    /// Vulkan stack asks [`Self::metal_can_serve_layers`] and sizes each
+    /// Vulkan stack asks [`Self::fused_can_serve_layers`] and sizes each
     /// layer from its own shape (`vulkan_stack`).
     #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub(super) fn metal_can_serve_model(config: &ModelConfig, lora_attached: bool) -> bool {
@@ -102,41 +102,44 @@ impl Decoder {
     /// head counts. The Metal prefill run takes each layer's own counts
     /// and its own KV mirror (`frink_metal::gdn_prefill_attn`), so it
     /// asks this; everything else asks the whole predicate.
-    #[cfg(any(
-        feature = "metal",
-        any(feature = "cuda", feature = "rocm"),
-        feature = "vulkan"
-    ))]
+    #[cfg(any(feature = "metal", feature = "cuda", feature = "rocm"))]
     pub(super) fn metal_can_serve_layers(config: &ModelConfig, lora_attached: bool) -> bool {
-        // Every fused launch runs attention alone on its layer but the
-        // recurrent decode stack (`decoder::metal_hybrid`); a parallel
-        // Mamba-2 block (`crate::mamba2`) has no kernel in the others.
-        Self::metal_can_serve_mixed_layers(config, lora_attached) && !config.parallel_ssm
+        Self::fused_can_serve_layers(config, lora_attached, false)
     }
 
-    /// [`Self::metal_can_serve_layers`] without the parallel Mamba-2
-    /// fence, for the one launch that runs that block beside attention
-    /// (`frink_metal::attn::TokenMixer::Parallel`).
+    /// The shared model fence for stacks with an unscaled residual and
+    /// no parallel Mamba-2 block. Vulkan can mask chunks per query.
     #[cfg(any(
         feature = "metal",
-        any(feature = "cuda", feature = "rocm"),
+        feature = "cuda",
+        feature = "rocm",
         feature = "vulkan"
     ))]
-    pub(super) fn metal_can_serve_mixed_layers(config: &ModelConfig, lora_attached: bool) -> bool {
-        Self::metal_can_serve_scaled_layers(config, lora_attached)
+    pub(super) fn fused_can_serve_layers(
+        config: &ModelConfig,
+        lora_attached: bool,
+        supports_chunked_windows: bool,
+    ) -> bool {
+        Self::fused_can_serve_scaled_layers(config, lora_attached)
             && config.residual_scale.is_none()
+            && !config.parallel_ssm
+            && (supports_chunked_windows || !config.swa_chunked)
     }
 
-    /// [`Self::metal_can_serve_mixed_layers`] for a launch that applies
-    /// Granite's `residual_scale` itself: the hybrid decode stack
-    /// (`frink_metal::attn::DenseLayerMetal::residual_scale`) and the
-    /// Metal prefill run (`frink_metal::gdn_prefill::RunOptions`).
+    /// The Metal hybrid and prefill stacks apply Granite's residual
+    /// scale and can run a Mamba-2 mixer beside attention.
+    #[cfg(feature = "metal")]
+    pub(super) fn metal_can_serve_scaled_layers(config: &ModelConfig, lora_attached: bool) -> bool {
+        Self::fused_can_serve_scaled_layers(config, lora_attached) && !config.swa_chunked
+    }
+
     #[cfg(any(
         feature = "metal",
-        any(feature = "cuda", feature = "rocm"),
+        feature = "cuda",
+        feature = "rocm",
         feature = "vulkan"
     ))]
-    pub(super) fn metal_can_serve_scaled_layers(config: &ModelConfig, lora_attached: bool) -> bool {
+    fn fused_can_serve_scaled_layers(config: &ModelConfig, lora_attached: bool) -> bool {
         !lora_attached
             // `minimax-01.cpp:249,428`: the residual a fused kernel
             // adds its branch to is the PRE-NORM's output, which never
@@ -177,11 +180,8 @@ impl Decoder {
             // The GPU embedding gather has no add and no stack sees
             // `pos` for it (`crate::position_embd`).
             && !config.learned_positions
-            // Every fused launch takes ONE sliding window per layer; a
-            // chunked layer's window is per query
-            // (`crate::chunked_swa`), and no fused kernel norms Q and K
-            // without a weight after RoPE (`crate::weightless_qk_norm`).
-            && !config.swa_chunked
+            // No fused kernel norms Q and K without a weight after
+            // RoPE (`crate::weightless_qk_norm`).
             && !config.weightless_qk_norm
             // No fused kernel adds a per-key bias (`crate::alibi`).
             && config.alibi_max_bias.is_none()
@@ -589,7 +589,7 @@ mod tests {
     /// The same guard covers the CUDA, ROCm and Vulkan stacks: their
     /// model-wide fence is this one (`metal_can_serve_model` through
     /// `layer_supports_fused_attn` and `fused_prefill_dense_layer_eligible`,
-    /// `metal_can_serve_layers` in `vulkan_stack_layer`), and their
+    /// `fused_can_serve_layers` in `vulkan_stack_layer`), and their
     /// per-layer reads go through `LayerSpec` (#403), so a second
     /// destructure per backend would ask the same question again.
     #[test]
