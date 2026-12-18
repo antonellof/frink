@@ -29,8 +29,7 @@
 //! Which attention layers it may take is `fused_view`'s decision, shared
 //! with the Metal and CUDA stacks. The stack declines what its ops do
 //! not compute, so a layer it cannot serve runs on the host body
-//! unchanged: sinks, a chunked sliding window, routed experts, and an
-//! attention layer whose
+//! unchanged: sinks, routed experts, and an attention layer whose
 //! host cache is not f16 (`--ctk f32`). A model with a layer that is
 //! neither attention at the model's head counts nor a gated delta net
 //! (a short convolution, Mamba, deci's attention-free layers) runs on
@@ -51,7 +50,7 @@ use frink_core::kernel_registry as reg;
 use frink_core::recurrent_state::RecurrentState;
 use frink_core::vulkan_kv::VulkanKvMirror;
 use frink_core::WeightMatrix;
-use frink_vulkan::runtime::ops::{AttnShape, Batch, DeviceBuf, NormKind};
+use frink_vulkan::runtime::ops::{AttnShape, AttnWindow, Batch, DeviceBuf, NormKind};
 use frink_vulkan::runtime::{MatvecJob, Runtime, MAX_DISPATCHES};
 
 use super::fused_view::{FusedAttnCaps, FusedAttnExtras};
@@ -128,8 +127,8 @@ struct AttnMixer<'a> {
     /// projection (`layer_supports_fused_attn` admits only those two).
     q_norm: Option<&'a [f32]>,
     k_norm: Option<&'a [f32]>,
-    /// The layer's sliding window, each query's own position included.
-    window: Option<usize>,
+    /// The layer's window, each query's own position included.
+    window: Option<AttnWindow>,
     /// `wq` is double width with each head's output gate after its
     /// query (`AttnWeights::q_gate_interleaved`, Qwen3.5): split after
     /// the projection, applied as a sigmoid before `wo`.
@@ -348,7 +347,7 @@ impl Decoder {
         // for. An FFN-free layer keeps or drops its branch by
         // architecture, which no op here decides.
         if !Self::dense_ffn_layer_ok(layer)
-            || !Self::metal_can_serve_layers(c, self.lora_attached())
+            || !Self::fused_can_serve_layers(c, self.lora_attached(), true)
             || self.hrm_z_l_init.is_some()
             || shape.ffn_dim == 0
         {
@@ -413,12 +412,9 @@ impl Decoder {
         if sinks.is_some() {
             return None;
         }
-        // A sliding window is the attention op's; a chunked one
-        // (`crate::chunked_swa`) gives each query its own width, which
-        // the op does not do.
         let spec = c.layer_spec(li);
         let window = spec.sliding_window;
-        if window.is_some() && spec.chunked_window {
+        if window.is_some_and(|w| !(1..=AttnWindow::MAX_WIDTH).contains(&w)) {
             return None;
         }
         if !c.head_dim.is_multiple_of(2) {
@@ -477,7 +473,11 @@ impl Decoder {
             o_bias: o_bias.map(|v| &**v),
             q_norm: q_norm.map(|v| &**v),
             k_norm: k_norm.map(|v| &**v),
-            window,
+            window: window.map(if spec.chunked_window {
+                AttnWindow::Chunked
+            } else {
+                AttnWindow::Sliding
+            }),
             q_gate: layer.attn.q_gate_interleaved,
         })
     }

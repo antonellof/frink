@@ -622,10 +622,10 @@ fn gpu_a_batch_of_positions_is_each_position_alone() {
 
 /// A sliding window: the query attends over its own position and the
 /// `window - 1` before it, which is the unwindowed attention over just
-/// those rows. Windows of one, of 70 (past a workgroup) and of more
-/// than the cache holds, then a batch whose positions each slide.
+/// those rows. Also check batched sliding and chunked masks, including
+/// queries immediately before and after a chunk boundary.
 #[test]
-fn gpu_windowed_attention_is_attention_over_the_last_rows() {
+fn gpu_windowed_attention_matches_the_visible_rows() {
     let Some(mut rt) = runtime() else { return };
     let (n_heads, n_kv_heads, head_dim, seq_len) = (4usize, 2usize, 16usize, 130usize);
     let row = n_kv_heads * head_dim;
@@ -640,7 +640,7 @@ fn gpu_windowed_attention_is_attention_over_the_last_rows() {
     fill.kv_store(vb, cache, seq_len * row, half_words, cache_words);
     rt.submit_batch(&fill).unwrap();
     let (kr, vr) = (f16_round(&k), f16_round(&v));
-    let shape = |seq: usize, window: Option<usize>| AttnShape {
+    let shape = |seq: usize, window: Option<AttnWindow>| AttnShape {
         n_heads,
         n_kv_heads,
         head_dim,
@@ -674,7 +674,7 @@ fn gpu_windowed_attention_is_attention_over_the_last_rows() {
             qb,
             scores,
             out,
-            shape(seq_len, Some(window)),
+            shape(seq_len, Some(AttnWindow::Sliding(window))),
         );
         rt.submit_batch(&batch).unwrap();
         close(
@@ -691,16 +691,30 @@ fn gpu_windowed_attention_is_attention_over_the_last_rows() {
     let qsb = upload(&mut rt, &qs);
     let scores = rt.alloc_f32(positions * n_heads * seq_len).unwrap();
     let out = rt.alloc_f32(positions * qn).unwrap();
-    let mut batch = Batch::for_positions(positions);
-    batch.attention(cache, cache_words, qsb, scores, out, shape(first, Some(3)));
-    rt.submit_batch(&batch).unwrap();
-    let got = rt.read_f32(out, 0, positions * qn).unwrap();
-    for z in 0..positions {
-        close(
-            &format!("position {z} of the windowed batch"),
-            &got[z * qn..(z + 1) * qn],
-            &twin(&qs[z * qn..(z + 1) * qn], first + z, 3),
-            1e-4,
+    for window in [AttnWindow::Sliding(3), AttnWindow::Chunked(3)] {
+        let mut batch = Batch::for_positions(positions);
+        batch.attention(
+            cache,
+            cache_words,
+            qsb,
+            scores,
+            out,
+            shape(first, Some(window)),
         );
+        rt.submit_batch(&batch).unwrap();
+        let got = rt.read_f32(out, 0, positions * qn).unwrap();
+        for z in 0..positions {
+            let seq = first + z;
+            let width = match window {
+                AttnWindow::Sliding(width) => width,
+                AttnWindow::Chunked(width) => (seq - 1) % width + 1,
+            };
+            close(
+                &format!("position {z} of the {window:?} batch"),
+                &got[z * qn..(z + 1) * qn],
+                &twin(&qs[z * qn..(z + 1) * qn], seq, width),
+                1e-4,
+            );
+        }
     }
 }

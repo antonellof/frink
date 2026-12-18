@@ -81,6 +81,30 @@ pub enum NormKind {
     Layer,
 }
 
+/// The cached positions a query can see, including its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttnWindow {
+    Sliding(usize),
+    Chunked(usize),
+}
+
+impl AttnWindow {
+    // The high bit of the shared GLSL window word selects chunk masking.
+    pub const MAX_WIDTH: usize = (u32::MAX >> 1) as usize;
+
+    fn encode(self) -> u32 {
+        let (width, chunk_bit) = match self {
+            Self::Sliding(width) => (width, 0),
+            Self::Chunked(width) => (width, 1 << 31),
+        };
+        assert!(
+            (1..=Self::MAX_WIDTH).contains(&width),
+            "invalid attention window width"
+        );
+        width as u32 | chunk_bit
+    }
+}
+
 /// The shape of one decode attention: `q` is `[n_heads, head_dim]`, the
 /// cache holds `seq_len` positions of `[n_kv_heads, head_dim]` K at word
 /// `k_off` and V at word `v_off`.
@@ -95,9 +119,8 @@ pub struct AttnShape {
     pub scale: f32,
     /// Optional tanh cap on the scaled scores before softmax.
     pub softcap: Option<f32>,
-    /// A sliding window: each query attends over its own position and
-    /// the `window - 1` before it. `None` is everything cached.
-    pub window: Option<usize>,
+    /// The mask applied to each query. `None` is full causal attention.
+    pub window: Option<AttnWindow>,
 }
 
 /// What one bound op reads and writes: three `(buffer, f32 offset,
@@ -379,11 +402,11 @@ impl<'w> Batch<'w> {
             s.n_heads < 1 << 16 && s.n_kv_heads < 1 << 16,
             "head counts share a word"
         );
-        assert!(s.window != Some(0), "a window of no positions");
+        let window = s.window.map_or(0, AttnWindow::encode);
         let push = |v_offset_or_softcap| {
             words(&[
                 s.n_heads as u32 | (s.n_kv_heads as u32) << 16,
-                s.window.unwrap_or(0) as u32,
+                window,
                 s.head_dim as u32,
                 s.seq_len as u32,
                 s.k_off as u32,

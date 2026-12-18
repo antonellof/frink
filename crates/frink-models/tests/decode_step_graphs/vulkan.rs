@@ -179,7 +179,7 @@ pub fn run() {
             &name,
             "vulkan_decode_matches_cpu_and_llama_cpp",
             "f16",
-            None,
+            Default::default(),
         ) else {
             refused.push(name);
             continue;
@@ -264,7 +264,10 @@ pub fn run() {
                 &name,
                 "vulkan_decode_matches_cpu_and_llama_cpp",
                 "f16",
-                Some(SOFTCAP),
+                device_gate::AttentionOverrides {
+                    softcap: Some(SOFTCAP),
+                    ..Default::default()
+                },
             )
             .expect("softcapped CPU fixture");
             let original_softcap = d.config.attn_logit_softcap.replace(SOFTCAP);
@@ -282,6 +285,42 @@ pub fn run() {
                 capped.worst
             );
             d.config.attn_logit_softcap = original_softcap;
+            // A six-token prefill crosses a chunk boundary. The
+            // following tokens also cross boundaries in the KV mirror.
+            const CHUNK: usize = 3;
+            let chunked_cpu = device_gate::cpu_rows_from_child(
+                &name,
+                "vulkan_decode_matches_cpu_and_llama_cpp",
+                "f16",
+                device_gate::AttentionOverrides {
+                    chunk_width: Some(CHUNK),
+                    ..Default::default()
+                },
+            )
+            .expect("chunked CPU fixture");
+            let old_window = d.config.sliding_window.replace(CHUNK);
+            let old_pattern = std::mem::replace(
+                &mut d.config.swa_layers,
+                frink_models::swa_layers::SwaLayers::All,
+            );
+            let old_chunked = std::mem::replace(&mut d.config.swa_chunked, true);
+            let before = submissions();
+            let chunked_gpu = prefill_then_row(&d, &common::GRAPH_PROMPT);
+            assert_eq!(submissions() - before, STEPS as u64);
+            let chunked = device_gate::agreement(&chunked_gpu, &chunked_cpu);
+            assert!(
+                chunked.worst <= VULKAN_DECODE_TOL && chunked.parted.is_none(),
+                "{name}: chunked Vulkan decode disagrees with CPU, max delta {}",
+                chunked.worst
+            );
+            a_dropped_mirror_is_rebuilt_to_the_same_logits(&d).expect("rebuild chunked KV mirror");
+            eprintln!(
+                "vulkan-decode {name} with {CHUNK}-token chunks: max delta {:.3e}",
+                chunked.worst
+            );
+            d.config.sliding_window = old_window;
+            d.config.swa_layers = old_pattern;
+            d.config.swa_chunked = old_chunked;
             d.config.kv_types = KvDtype::F32.into();
             let before = submissions();
             prefill_then_row(&d, &common::GRAPH_PROMPT);
@@ -303,7 +342,7 @@ pub fn run() {
             &name,
             "vulkan_decode_matches_cpu_and_llama_cpp",
             "f32",
-            None,
+            Default::default(),
         )
         .map_or(0.0, |f32_kv| device_gate::agreement(&f32_kv, &cpu).worst);
         let tol = VULKAN_DECODE_TOL.max(SENSITIVITY_FACTOR * sensitivity);

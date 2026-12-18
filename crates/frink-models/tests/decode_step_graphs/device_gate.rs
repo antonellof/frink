@@ -5,6 +5,12 @@
 
 use super::*;
 
+#[derive(Default)]
+pub struct AttentionOverrides {
+    pub softcap: Option<f32>,
+    pub chunk_width: Option<usize>,
+}
+
 /// The CPU's rows for `name`, or `None` for a fixture the loader
 /// refuses (it never decodes, on any backend). `kv` is the child's host
 /// KV dtype, `f32` or `f16`.
@@ -12,23 +18,27 @@ pub fn cpu_rows_from_child(
     name: &str,
     test: &str,
     kv: &str,
-    softcap: Option<f32>,
+    attention: AttentionOverrides,
 ) -> Option<Vec<Vec<f32>>> {
     let exe = std::env::current_exe().expect("test binary path");
-    let out = std::process::Command::new(exe)
+    let mut child = std::process::Command::new(exe);
+    child
         .args(["--include-ignored", "--exact", "--nocapture", test])
         .env("FRINK_DECODE_STEP_CHILD", name)
         .env("FRINK_DECODE_STEP_KV", kv)
-        .env(
-            "FRINK_DECODE_STEP_SOFTCAP",
-            softcap.map_or_else(String::new, |cap| cap.to_string()),
-        )
+        .env_remove("FRINK_DECODE_STEP_SOFTCAP")
+        .env_remove("FRINK_DECODE_STEP_CHUNK")
         .env("FRINK_GOLDEN_BACKEND", "cpu")
         .env("FRINK_METAL", "0")
         .env("FRINK_METAL_ATTN", "0")
-        .env("FRINK_VULKAN", "0")
-        .output()
-        .expect("spawning the CPU child");
+        .env("FRINK_VULKAN", "0");
+    if let Some(cap) = attention.softcap {
+        child.env("FRINK_DECODE_STEP_SOFTCAP", cap.to_string());
+    }
+    if let Some(width) = attention.chunk_width {
+        child.env("FRINK_DECODE_STEP_CHUNK", width.to_string());
+    }
+    let out = child.output().expect("spawning the CPU child");
     assert!(
         out.status.success(),
         "{name}: CPU child failed:\n{}",
