@@ -1,8 +1,10 @@
 //! Multimodal / VL serve stub (Qwen2-VL / CogVLM / Gemma4-VL / …).
 //!
-//! Vision primitives for Kimi MoonViT live in [`crate::vision`]; GGUF VL
-//! architectures remain `DeferredMultimodal` in the capability registry
-//! until a projection + chat-template path is wired.
+//! Vision primitives for Kimi MoonViT live in [`crate::vision`]. The
+//! Qwen-VL text towers (`qwen2vl`, `qwen3vl`) run text prompts on the
+//! generic path; every other GGUF VL architecture remains
+//! `DeferredMultimodal` in the capability registry until a projection +
+//! chat-template path is wired.
 //!
 //! Expected pairing (P7): main text GGUF + companion `mmproj*.gguf` beside
 //! it — discovered via [`crate::mmproj::find_mmproj_beside`]. A future

@@ -346,6 +346,14 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
     //    NEOX band for band (`frink_models::mrope`), which
     //    `tests/qwen35_graphs.rs` pins against libllama with the
     //    sections in the file.
+    //  * `qwen2vl`, `qwen3vl` -- `llama_model_rope_type` answers
+    //    `MROPE` and `IMROPE` (`llama-model.cpp:4070-4082` at
+    //    `752103e9`) unconditionally. On text positions that is NEOX
+    //    with the bands ggml gives the fourth position stream left at
+    //    position 0, which frink folds into the per-band divisors
+    //    (`frink_models::mrope::text_rope_divisors`);
+    //    `tests/qwen2vl_graphs.rs` and `tests/qwen3vl_graphs.rs` pin it
+    //    against libllama with and without such a band.
     //  * `qwen4exp` -- `llama_model_rope_type` answers `IMROPE` for it
     //    as it does for `qwen35` (`llama-model.cpp`), and the row is a
     //    NEW CODE refusal on its delta-net and its hybrid memory index,
@@ -360,6 +368,8 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
         "glm4",
         "qwen35",
         "qwen35moe",
+        "qwen2vl",
+        "qwen3vl",
     ];
     let mut undeclared = Vec::new();
     for p in architecture_catalog() {

@@ -1163,6 +1163,24 @@ impl ModelConfig {
             crate::rope_factors::RopeFactors::Unread(..) => (None, None, None),
             _ => (rope_freqs, rope_freqs_long, rope_freqs_short),
         };
+        // M-RoPE on text positions (`crate::mrope`): NEOX, with the
+        // bands ggml gives the fourth position stream at position 0,
+        // spelled as an infinite divisor. Folded before any scaling so
+        // the sliding layers' unscaled copy carries it too.
+        let rope_freqs = match crate::mrope::text_rope_divisors(
+            file,
+            &arch,
+            head_dim,
+            rope_dim.unwrap_or(head_dim),
+        )
+        .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?
+        {
+            None => rope_freqs,
+            Some(bands) => Some(match rope_freqs {
+                None => bands,
+                Some(own) => own.iter().zip(&bands).map(|(a, b)| a * b).collect(),
+            }),
+        };
 
         // See `ModelConfig::rope_attn_factor`. `mut` because YaRN's
         // magnitude term is folded into it below.

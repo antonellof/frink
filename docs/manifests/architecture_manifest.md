@@ -187,8 +187,8 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `zonos3` | DeferredAudio | StandardGqa | None | deferred |
 | `moshi` | DeferredAudio | StandardGqa | None | deferred |
 | `yi-vl` | DeferredMultimodal | StandardGqa | None | deferred |
-| `qwen2vl` | DeferredMultimodal | StandardGqa | None | deferred |
-| `qwen3vl` | DeferredMultimodal | StandardGqa | None | deferred |
+| `qwen2vl` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `qwen3vl` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
 | `qwen3vlmoe` | DeferredMultimodal | StandardGqa | None | deferred |
 | `cogvlm` | DeferredMultimodal | StandardGqa | None | deferred |
 | `chameleon` | DeferredMultimodal | StandardGqa | None | deferred |

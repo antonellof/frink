@@ -10,6 +10,10 @@ models mtmd pairs them with, and the test images.
     ... OUT.gguf --projector qwen2.5o              # the refused negative fixture
     ... OUT.gguf --text                            # the qwen2vl text model
     ... OUT.gguf --text-qwen3vl                    # the qwen3vl text model
+    ... OUT.gguf --text --sections 1,2,1,1 --freq-base 100
+    ... OUT.gguf --text-qwen3vl --sections 3,1,1,0 --freq-base 100
+                                                   # text models whose sections put
+                                                   # bands on the fourth stream
     ... --images DIR                               # small, large, wide and grid .ppm
 
 What the mmproj has, read off `tools/mtmd/models/qwen2vl.cpp`,
@@ -346,7 +350,25 @@ def write_qwen3vl(out_path):
     finish(w, out_path)
 
 
-def write_qwen3vl_text(out_path):
+# The text models' rotation, unless `--sections` / `--freq-base` say
+# otherwise. [2, 2, 2, 0] over 6 bands leaves no band on the fourth
+# (`e`) position stream in either mode, so on text positions both are
+# NEOX band for band. The `_sections` fixtures pick sections that do
+# put a band there (docs/plans/multimodal.md, "Step 4a as landed"):
+#   qwen2vl [1, 2, 1, 1], MROPE: sectors k % 5 are t h h w e, band 5
+#     wraps to t, so band 4 stays at position 0 (the IMROPE rule would
+#     leave band 3 there instead, and plain NEOX none);
+#   qwen3vl [3, 1, 1, 0], IMROPE: sectors t h w t e, band 5 wraps to
+#     t, so band 4 stays at 0 (the MROPE rule would leave none), the
+#     shape of the real [24, 20, 20, 0] whose sectors 61 and 62 fall
+#     past 3 * 20.
+# A base of 100 turns those middle bands far enough over a few
+# positions that a band left at 0 moves the logits.
+TEXT_SECTIONS = [2, 2, 2, 0]
+TEXT_FREQ_BASE = 10000.0
+
+
+def write_qwen3vl_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BASE):
     """`qwen3vl`: `n_deepstack_layers` makes `llama_model_n_embd_inp`
     `n_embd * (1 + 2)`, the width mtmd checks the mmproj's rows
     against (the main merger's 24 and one 24 per deepstack layer).
@@ -370,8 +392,8 @@ def write_qwen3vl_text(out_path):
     w.add_head_count(n_head)
     w.add_head_count_kv(n_head)
     w.add_layer_norm_rms_eps(1e-6)
-    w.add_rope_freq_base(10000.0)
-    w.add_rope_dimension_sections([2, 2, 2, 0])
+    w.add_rope_freq_base(freq_base)
+    w.add_rope_dimension_sections(sections)
     w.add_uint32("qwen3vl.n_deepstack_layers", len(DEEPSTACK))
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
     add_vocab(w)
@@ -409,7 +431,7 @@ def add_vocab(w):
     w.add_add_eos_token(False)
 
 
-def write_text(out_path):
+def write_text(out_path, sections=TEXT_SECTIONS, freq_base=TEXT_FREQ_BASE):
     rnd = rng_for(0x7E47)
     n_head = 2
     head_dim = N_EMBD_TEXT // n_head
@@ -423,9 +445,9 @@ def write_text(out_path):
     w.add_head_count(n_head)
     w.add_head_count_kv(n_head)
     w.add_layer_norm_rms_eps(1e-6)
-    w.add_rope_freq_base(10000.0)
-    # M-RoPE sections over head_dim / 2 = 6 bands (t, h, w).
-    w.add_rope_dimension_sections([2, 2, 2, 0])
+    w.add_rope_freq_base(freq_base)
+    # M-RoPE sections over head_dim / 2 = 6 bands.
+    w.add_rope_dimension_sections(sections)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
     add_vocab(w)
 
@@ -494,11 +516,16 @@ def main(argv):
         write_ppm(os.path.join(out, "grid.ppm"), image(165, 143, 0x4444))
         return
     out = argv[0]
+    rope = {}
+    if "--sections" in argv:
+        rope["sections"] = [int(v) for v in argv[argv.index("--sections") + 1].split(",")]
+    if "--freq-base" in argv:
+        rope["freq_base"] = float(argv[argv.index("--freq-base") + 1])
     if "--text" in argv:
-        write_text(out)
+        write_text(out, **rope)
         return
     if "--text-qwen3vl" in argv:
-        write_qwen3vl_text(out)
+        write_qwen3vl_text(out, **rope)
         return
     if "--qwen25vl" in argv:
         write_qwen25vl(out)
