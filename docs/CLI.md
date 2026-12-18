@@ -22,7 +22,8 @@ Two rules hold for every flag:
 - A flag frink accepts and cannot honour is an error, never ignored.
 
 Of llama.cpp's media flags, `frink run` takes `-mm`/`--mmproj` and
-`--image` ([Image input](#image-input)). The rest of the `mtmd` group
+`--image` ([Image input](#image-input)), and the server `-mm`/`--mmproj`
+and `--media-path` ([`API.md`](API.md#image-input)). The rest of the `mtmd` group
 (`--audio`, `--video`, `--mmproj-url`, `--mmproj-offload`,
 `--image-min-tokens`, ...) does not parse, and the error names
 [`plans/multimodal.md`](plans/multimodal.md) (#407; audio is #855).
@@ -45,6 +46,7 @@ flag of its tool.
 | Tool | Flag | frink | Why |
 |---|---|---|---|
 | cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; one image per prompt; refused on a build with a GPU backend; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
+| server | `--mmproj` | CPU builds only; refused at startup beside `-cb`/`-np`, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. One image per request, and an `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | The GPU encoders are step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
 | cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
@@ -1181,6 +1183,7 @@ converted architecture, or a Kimi directory), `-hf` / `-hfr`
 `FRINK_CB_MAX_CONTEXT`), `--api-key`, `--api-key-file`, `-a` /
 `--alias`, `-ctk` / `--ctk` / `--cache-type-k`, `-ctv` / `--ctv` /
 `--cache-type-v`, `--host`, `--port`,
+`-mm` / `--mmproj`, `--media-path`,
 `-t` / `--threads`, `-dev` / `--device`, `--list-devices`, `-ngl` /
 `--n-gpu-layers`, `-cb` / `--cont-batching`, `-nocb` /
 `--no-cont-batching`, `-np` / `--parallel`, `-b` / `--batch-size`,
@@ -1221,7 +1224,12 @@ frink's own behaviour:
   the N slots `GET /slots` lists and `/props` reports as `total_slots`;
   without it `GET /slots` says there is no slot count.
 - `-b` also sets `FRINK_LOGICAL_BATCH`, the `n_batch` `/infill` budgets
-  its prompt with (default 2048, llama.cpp's).
+  its prompt with and an image prompt is evaluated at (default 2048,
+  llama.cpp's).
+- `--mmproj` sets `FRINK_MMPROJ_PATH` and is checked against the model
+  at startup; `--media-path` sets `FRINK_MEDIA_PATH` and is refused when
+  it is not a directory. What an image request may hold is in
+  [`API.md`](API.md#image-input).
 - `--chat-template` and `--chat-template-file` set
   `FRINK_CHAT_TEMPLATE`, used on every load path. The template is
   checked at startup by rendering one user turn, as llama.cpp does.

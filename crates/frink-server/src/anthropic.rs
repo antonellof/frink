@@ -36,10 +36,13 @@
 //!    unattributable, so a model that ran three tools cannot tell which
 //!    answer belongs to which call.
 //! 3. **Unknown blocks are skipped, never refused.**
-//!    `redacted_thinking`, `image`, and whatever Anthropic ships next
-//!    are dropped from the conversation; the request still runs. A 4xx
-//!    on an unknown block type means one new client version takes the
-//!    whole endpoint down.
+//!    `redacted_thinking` and whatever Anthropic ships next are dropped
+//!    from the conversation; the request still runs. A 4xx on an
+//!    unknown block type means one new client version takes the whole
+//!    endpoint down. An `image` block is not unknown: it becomes an
+//!    `image_url` part, as llama-server makes it (`server-chat.cpp:461`),
+//!    decoded through `--mmproj` and refused by name without one
+//!    (`crate::media`).
 //! 4. **`tool_choice` splits into two lists.** `"none"` hides the tools
 //!    from the template *and* from the output parser -- a caller who
 //!    said "do not call tools" must not have marker-looking prose
@@ -189,6 +192,10 @@ struct ContentBlockIn {
     /// `tool_result` payload: a string, or a list of blocks.
     #[serde(default)]
     content: Option<Value>,
+    /// `image` blocks: `{"type": "base64", "media_type", "data"}` or
+    /// `{"type": "url", "url"}`.
+    #[serde(default)]
+    source: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -359,6 +366,10 @@ struct ConvertedCall {
 struct Turn {
     role: String,
     content: Option<String>,
+    /// The turn's text and image blocks in order, when it holds an
+    /// image: the turn is then these parts, which `crate::media` joins
+    /// as llama-server does, and `content` is not read.
+    parts: Option<Vec<crate::ContentPart>>,
     reasoning: Option<String>,
     tool_calls: Vec<ConvertedCall>,
     tool_call_id: Option<String>,
@@ -378,7 +389,7 @@ impl Turn {
     /// to hang off, and emitting a contentless turn would show the
     /// model a blank turn it never took.
     fn lower(self) -> Option<ChatMessage> {
-        let has_text = self.content.as_ref().is_some_and(|c| !c.is_empty());
+        let has_text = self.content.as_ref().is_some_and(|c| !c.is_empty()) || self.parts.is_some();
         if !has_text && self.tool_calls.is_empty() && self.tool_call_id.is_none() {
             // Nothing usable: an image-only block list, or a turn that
             // carried only thinking. Emitting it anyway would show the
@@ -402,8 +413,9 @@ impl Turn {
             // `None`, not `Some("")`, for a turn that only called tools:
             // that is the OpenAI convention `ChatMessage::content`
             // documents and the one templates are written against.
-            content: match self.content {
-                Some(text) if !text.is_empty() || tool_calls.is_empty() => {
+            content: match (self.parts, self.content) {
+                (Some(parts), _) => Some(MessageContent::Parts(parts)),
+                (None, Some(text)) if !text.is_empty() || tool_calls.is_empty() => {
                     Some(MessageContent::Text(text))
                 }
                 _ => None,
@@ -413,6 +425,25 @@ impl Turn {
             reasoning_content: self.reasoning.filter(|r| !r.is_empty()),
         })
     }
+}
+
+/// An `image` block as the `image_url` part llama-server makes of it
+/// (`server-chat.cpp:461`): base64 data as a `data:` URI, its media type
+/// `image/jpeg` when the block names none, a URL as it is. Any other
+/// source makes no part, as upstream.
+fn image_part(source: Option<&Value>) -> Option<crate::ContentPart> {
+    let source = source?;
+    let field = |key: &str| source.get(key).and_then(Value::as_str);
+    let url = match field("type")? {
+        "base64" => format!(
+            "data:{};base64,{}",
+            field("media_type").unwrap_or("image/jpeg"),
+            field("data").unwrap_or_default()
+        ),
+        "url" => field("url").unwrap_or_default().to_string(),
+        _ => return None,
+    };
+    Some(crate::ContentPart::image_url(Some(url)))
 }
 
 /// The plain text of a message content: a bare string verbatim, or the
@@ -520,11 +551,24 @@ fn convert_prompt(prompt: &PromptFields) -> Vec<ChatMessage> {
         };
         let mut texts: Vec<String> = Vec::new();
         let mut thoughts: Vec<String> = Vec::new();
+        // The text and image blocks in order, kept only when an image is
+        // among them (`Turn::parts`).
+        let mut parts: Vec<crate::ContentPart> = Vec::new();
+        let mut images = 0;
         for block in blocks {
             match block.kind.as_str() {
                 "text" => {
+                    parts.push(crate::ContentPart::text(
+                        block.text.clone().unwrap_or_default(),
+                    ));
                     if let Some(text) = block.text.as_ref().filter(|t| !t.is_empty()) {
                         texts.push(text.clone());
+                    }
+                }
+                "image" => {
+                    if let Some(part) = image_part(block.source.as_ref()) {
+                        parts.push(part);
+                        images += 1;
                     }
                 }
                 "thinking" => {
@@ -566,17 +610,18 @@ fn convert_prompt(prompt: &PromptFields) -> Vec<ChatMessage> {
                 "tool_result" => {
                     // On an assistant turn a tool result has no `role:
                     // "tool"` slot to go to, so it is labelled prose.
-                    texts.push(format!(
-                        "Tool result: {}",
-                        tool_result_text(block.content.as_ref())
-                    ));
+                    let text = format!("Tool result: {}", tool_result_text(block.content.as_ref()));
+                    parts.push(crate::ContentPart::text(text.clone()));
+                    texts.push(text);
                 }
-                // Rule 3. `image` (this is a text-only server),
-                // `redacted_thinking` (an opaque payload with no
+                // Rule 3. `redacted_thinking` (an opaque payload with no
                 // plaintext to render), and anything Anthropic adds
                 // next: skipped, never a rejection of the request.
                 _ => {}
             }
+        }
+        if images > 0 {
+            turn.parts = Some(parts);
         }
         if !texts.is_empty() {
             // Concatenated rather than kept as parts: `MessageContent`'s
@@ -1830,6 +1875,14 @@ pub(crate) async fn count_tokens(
         // (`generate::generate` calls `prepend_bos`). `Model` exposes no
         // BOS id, so this can read one token low on a checkpoint that
         // has one; it is stated rather than guessed at.
+        // An image's rows are counted by encoding it, which is a decode's
+        // work and not a tokenizer's: refused by name rather than
+        // counted as the marker's text.
+        if prompt.media().is_some() {
+            return Err(anthropic_shape(crate::unsupported_feature(
+                "count_tokens with an image is not implemented (docs/plans/multimodal.md)",
+            )));
+        }
         let input_tokens = model.encode(prompt.text(), SpecialTokens::Parse).len();
         Ok::<Value, ApiError>(json!({"input_tokens": input_tokens}))
     })();
@@ -1864,8 +1917,8 @@ pub(crate) async fn count_tokens(
 /// tokenizer is touched, kept separate from each other on purpose.
 ///
 /// An empty `messages` array is a malformed request. A *non-empty* one
-/// that converts to nothing -- an image-only turn on this text-only
-/// server -- is a different client error and says so, because "at least
+/// that converts to nothing -- a turn of skipped blocks only (rule 3)
+/// -- is a different client error and says so, because "at least
 /// one message is required" would be visibly false to a caller who sent
 /// one.
 fn countable_prompt(req: &CountTokensRequest) -> Result<Prepared, ApiError> {
@@ -2156,18 +2209,17 @@ mod tests {
     // -----------------------------------------------------------------
 
     /// **Fails if an unknown block type is a 4xx.** `redacted_thinking`
-    /// and `image` are real blocks Claude Code sends today, and the list
+    /// is a real block Claude Code sends today, and the list
     /// grows without this server's involvement: refusing the request
     /// takes the whole endpoint down for one new client version, while
     /// the surrounding text still answers the question perfectly well.
     #[test]
-    fn redacted_thinking_images_and_unknown_blocks_are_skipped_rather_than_refused() {
+    fn redacted_thinking_and_unknown_blocks_are_skipped_rather_than_refused() {
         let prepared = converted(json!({
             "model": "m",
             "max_tokens": 16,
             "messages": [{"role": "user", "content": [
                 {"type": "redacted_thinking", "data": "opaque"},
-                {"type": "image", "source": {"type": "base64", "data": "..."}},
                 {"type": "some_future_block", "whatever": 1},
                 {"type": "text", "text": "what is this?"},
             ]}],
@@ -2181,6 +2233,37 @@ mod tests {
         assert_eq!(text_of(&prepared.chat.messages[0]), "what is this?");
     }
 
+    /// An `image` block becomes the `image_url` part llama-server makes
+    /// of it (`server-chat.cpp:461`): base64 as a `data:` URI, typed
+    /// `image/jpeg` when the block names no type, a `url` source as it
+    /// is, any other source nothing; the text blocks around it stay parts
+    /// in their order.
+    ///
+    /// Sabotage: default the media type to `image/png`; the first URL
+    /// changes.
+    #[test]
+    fn an_image_block_becomes_an_image_url_part_in_place() {
+        let prepared = converted(json!({
+            "model": "m",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "a"},
+                {"type": "image", "source": {"type": "base64", "data": "QUJD"}},
+                {"type": "image", "source": {"type": "url", "url": "https://x/y.png"}},
+                {"type": "image", "source": {"type": "file", "file_id": "f"}},
+                {"type": "text", "text": "b"},
+            ]}],
+        }));
+        let Some(MessageContent::Parts(parts)) = &prepared.chat.messages[0].content else {
+            panic!("a turn holding an image is parts");
+        };
+        let kinds: Vec<&str> = parts.iter().map(|p| p.kind.as_str()).collect();
+        assert_eq!(kinds, ["text", "image_url", "image_url", "text"]);
+        let url = |i: usize| parts[i].image_url.as_ref().unwrap()["url"].clone();
+        assert_eq!(url(1), json!("data:image/jpeg;base64,QUJD"));
+        assert_eq!(url(2), json!("https://x/y.png"));
+    }
+
     /// A message left with nothing renderable contributes no turn --
     /// rather than a blank one the model reads as a turn it took.
     #[test]
@@ -2190,7 +2273,7 @@ mod tests {
             "max_tokens": 16,
             "messages": [
                 {"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "data": "..."}},
+                    {"type": "redacted_thinking", "data": "..."},
                 ]},
                 {"role": "user", "content": "still here"},
             ],
@@ -3041,8 +3124,8 @@ mod tests {
     }
 
     /// **Fails if "nothing survived conversion" is answered as "no
-    /// messages".** The caller *did* send a message; it was an
-    /// image-only turn this text-only server dropped. Telling them "at
+    /// messages".** The caller *did* send a message; it held only blocks
+    /// this server skips (rule 3). Telling them "at
     /// least one message is required" is visibly false to them and
     /// points at the wrong fix, so the two refusals stay distinct.
     #[test]
@@ -3050,11 +3133,11 @@ mod tests {
         let req = count_request(json!({
             "model": "m",
             "messages": [{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "data": "..."}},
+                {"type": "redacted_thinking", "data": "opaque"},
             ]}],
         }));
         let Err((status, Json(body))) = countable_prompt(&req) else {
-            panic!("an image-only conversation must be refused");
+            panic!("a conversation of skipped blocks must be refused");
         };
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(

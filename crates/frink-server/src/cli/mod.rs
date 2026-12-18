@@ -111,6 +111,21 @@ pub struct ServerArgs {
     )]
     alias: Option<String>,
 
+    /// The multimodal projector for `-m`, llama.cpp's `-mm` /
+    /// `--mmproj`: an `image_url` part on the chat routes (and Responses'
+    /// `input_image`, Messages' `image`) is decoded through it. Sets
+    /// `FRINK_MMPROJ_PATH`. CPU builds only until the GPU step of
+    /// docs/plans/multimodal.md, and refused at startup beside
+    /// continuous batching, the KV pool, the paged store and a draft.
+    #[arg(long = "mmproj", visible_alias = "mm", value_name = "FILE")]
+    mmproj: Option<String>,
+
+    /// The directory a `file://` image URL is read from, llama.cpp's
+    /// `--media-path`. Unset, a `file://` URL is refused. Sets
+    /// `FRINK_MEDIA_PATH`.
+    #[arg(long = "media-path", value_name = "PATH")]
+    media_path: Option<std::path::PathBuf>,
+
     /// KV cache type for K, llama.cpp's `--cache-type-k`, K only as
     /// upstream (V is `--ctv`): `f16` (the default) or `f32` on every
     /// host store, `q8_0` on the CPU's (#535) and Metal's device store,
@@ -800,6 +815,15 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
         }
         // SAFETY: called before the runtime starts worker threads.
         unsafe { std::env::set_var("FRINK_MODEL_NAME", alias) };
+    }
+    if let Some(path) = &args.mmproj {
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe { std::env::set_var(crate::media::MMPROJ_ENV, path) };
+    }
+    if let Some(dir) = &args.media_path {
+        crate::media::check_media_path(dir)?;
+        // SAFETY: called before the runtime starts worker threads.
+        unsafe { std::env::set_var(crate::media::MEDIA_PATH_ENV, dir) };
     }
     if let Some(ctk) = &args.ctk {
         // SAFETY: called before the runtime starts worker threads.

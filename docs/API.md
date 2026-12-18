@@ -46,7 +46,8 @@ implement it), with a message that names the field or the problem.
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
-| Audio / images | Not supported. An `image_url` content part is a 501 that names [`plans/multimodal.md`](plans/multimodal.md) (#407) |
+| Images | One image per request on `/v1/chat/completions` (`image_url`), `/v1/responses` (`input_image`) and `/v1/messages` (`image`), with `--mmproj` on a CPU build (see [Image input](#image-input)) |
+| Audio | Not supported. An `input_audio` part is a 501 that names #855 |
 
 That is the complete list. Every public path is one constant in the
 `frink-api` crate, except the `/v1/conversations` routes, which are the
@@ -1171,6 +1172,65 @@ implies, resolved the same way on `/v1/chat/completions`,
   schema; a declared `string` is passed verbatim (`"018956"` stays a
   string).
 
+## Image input
+
+`frink-server -m qwen2-vl.gguf --mmproj mmproj.gguf` decodes an image
+in a chat request through the Qwen2-VL, Qwen2.5-VL or Qwen3-VL
+projector, as llama-server does
+([`plans/multimodal.md`](plans/multimodal.md), step 5b):
+
+```json
+{"messages": [{"role": "user", "content": [
+  {"type": "text", "text": "What is this?"},
+  {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0..."}}
+]}]}
+```
+
+- `/v1/responses` takes `{"type": "input_image", "image_url": "<url>"}`
+  in a message's content, and `/v1/messages` an `image` block whose
+  `source` is `{"type": "base64", "media_type", "data"}` (`image/jpeg`
+  when no type is named) or `{"type": "url", "url"}`. Both become the
+  `image_url` part above.
+- The URL is a `data:image/...;base64,` URI, raw base64, or `file://NAME`
+  read from `--media-path` (`FRINK_MEDIA_PATH`); without
+  `--media-path`, and for a name with `..`, `:`, `*`, `?`, `"`, `<`,
+  `>`, `|`, a control character or a leading or trailing space, it is a
+  400. The bytes are PNG or JPEG, decoded to the bytes libmtmd's decoder
+  gives; GIF, BMP, Netpbm, TGA, WebP and the rest are a 501 by name,
+  and bytes that are no image a 400.
+- A message holding an image is one string to the template: its parts
+  joined with a newline, none before or after the image, as
+  llama-server joins them. The image's place is a marker drawn for the
+  request, so no text a client sends can stand in for an image.
+- `usage.prompt_tokens` counts the image's rows in the cache.
+  `/props` reports `modalities.vision: true`.
+
+**Remote URLs are not fetched.** An `http://` or `https://` image URL is
+a 501. llama-server downloads it (10 MB, 10 s, public addresses only
+unless `--media-allow-private-urls`). frink does not, by choice: a
+server that fetches what a request names can be pointed at hosts its
+client cannot reach, cloud metadata and the loopback services beside
+it among them, and upstream's guard checks a DNS answer that a second
+lookup, the one that connects, need not repeat. There is no flag that
+turns fetching on (`--media-allow-private-urls` does not parse). Send
+the bytes as a `data:` URI, or put the file under `--media-path`.
+
+Refused by name: a second image or any second media part, audio and
+video parts (501), an image when the model has no projector (501,
+naming `--mmproj`; a projector serves the model the server started
+with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
+or `prompt_logprobs` with an image, and `/v1/messages/count_tokens`
+with an image (501). At startup `--mmproj` is refused on a build with a
+GPU backend, on a dedicated engine, beside continuous batching,
+`FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` or a draft model, and
+when the projector's rows are not the model's width. An image prompt
+skips the prefix and response caches and does not draft, which leaves
+its tokens unchanged. An image inside a Messages `tool_result` is
+dropped with the result's other non-text blocks.
+
+The request body cap (2 MiB, [Authentication](#authentication)) holds
+for an image too, base64 included.
+
 ## Legacy completions
 
 `/v1/completions` takes `prompt` (a string) and `max_tokens` (default
@@ -1351,7 +1411,7 @@ field frink has no value for is left out rather than defaulted.
 | `model_alias` | The served name (`-a`, or the model's own) |
 | `model_ftype` | `general.file_type` in llama.cpp's words (`Q4_K - Medium`), for the generic GGUF decoder |
 | `model_path` | The checkpoint path |
-| `modalities` | `vision`, `video` and `audio` all `false` |
+| `modalities` | `vision` `true` when the model has a projector (`--mmproj`); `video` and `audio` `false` |
 | `endpoint_slots` | `false` under `--no-slots` |
 | `endpoint_props` | `false`: there is no `--props` |
 | `endpoint_metrics` | `true` |
@@ -1496,7 +1556,7 @@ checkpoint's template that no available checkpoint supplies.
 
 ## Not yet
 
-Image and audio input · MCP tool invocation · multi-GPU, tensor
+Audio input, more than one image per request · MCP tool invocation · multi-GPU, tensor
 parallel, prefill/decode disaggregation · streamed argument deltas for
 the JSON-payload tool formats · `stream` on `/v1/completions`. Narrower
 gaps are noted in their sections: refused embedding architectures,

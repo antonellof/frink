@@ -123,9 +123,11 @@ without a rental.
     and step 4 (their text towers, `qwen2vl` and `qwen3vl`, served as
     text models, then decoding through an image from the library on
     the host CPU, held to libmtmd + libllama) are in, and so is step
-    5a: PNG and JPEG decoded to libmtmd's (Wuffs') bytes, and
-    `--mmproj` / `--image` on `frink run`. `image_url` on the server
-    (5b) is next.
+    5: PNG and JPEG decoded to libmtmd's (Wuffs') bytes, `--mmproj` /
+    `--image` on `frink run` (5a), and `--mmproj` on the server with
+    `image_url`, `input_image` and Messages `image` blocks as `data:`
+    URIs or `file://` under `--media-path` (5b). The GPU encoders
+    (step 6) are next.
 
 10b. **Audio** (#855): speech input and text-to-speech, both through
     `libmtmd` as llama.cpp serves them (`llama-tts`, `/tts`,

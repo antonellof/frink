@@ -423,6 +423,7 @@ mod http_tests {
             is_synthetic: true,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
+            mmproj: None,
         });
         (model, decoder)
     }

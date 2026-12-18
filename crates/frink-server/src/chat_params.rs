@@ -47,6 +47,26 @@ impl ChatCompletionRequest {
         kwargs: serde_json::Map<String, serde_json::Value>,
         served_model: &str,
     ) -> Result<crate::prompt_input::RenderedPrompt, ApiError> {
+        // A message holding an image is rendered as its text with a
+        // marker where the image was (`crate::media::take_images`), and
+        // the decoded image rides with the render to the decode.
+        let media_path = crate::media::media_path();
+        let Some((history, media)) = crate::media::take_images(history, media_path.as_deref())?
+        else {
+            return self.render_text(history, template, tools, kwargs, served_model);
+        };
+        self.render_text(&history, template, tools, kwargs, served_model)
+            .map(|rendered| rendered.with_media(Some(media)))
+    }
+
+    fn render_text(
+        &self,
+        history: &[ChatMessage],
+        template: &chat_template::PromptTemplate,
+        tools: &[ToolDef],
+        kwargs: serde_json::Map<String, serde_json::Value>,
+        served_model: &str,
+    ) -> Result<crate::prompt_input::RenderedPrompt, ApiError> {
         match self.continue_final_message.resolve(history) {
             None => prompt_from_messages(history, template, tools, kwargs),
             Some((mode, implied)) => continuation::prompt_continuing_final_message(
@@ -299,28 +319,6 @@ mod tests {
 
     fn chat_request(value: serde_json::Value) -> ChatCompletionRequest {
         serde_json::from_value(value).expect("request")
-    }
-
-    /// An `image_url` part is refused with a 501 that names the plan
-    /// (docs/plans/multimodal.md, issue #407), whatever the URL holds:
-    /// until the decode-with-image step lands, accepting it would mean
-    /// answering about an image nobody looked at (ADR 0005).
-    #[test]
-    fn an_image_url_part_is_a_501_that_names_the_plan() {
-        let req = chat_request(serde_json::json!({
-            "model": "m",
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": "what is this?"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
-            ]}],
-        }));
-        let (status, body) = req.validate_supported_fields().expect_err("refused");
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        let msg = body.0["error"]["message"].as_str().unwrap().to_string();
-        assert!(
-            msg.contains("image_url") && msg.contains("docs/plans/multimodal.md"),
-            "{msg}"
-        );
     }
 
     /// The reasoning split is resolved from the SERVED model, and it is

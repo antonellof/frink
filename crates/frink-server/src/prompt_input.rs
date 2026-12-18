@@ -11,7 +11,17 @@
 //! happens to spell `<|fim_prefix|>`, would give different ids. So the
 //! prompt is a parameter of the one decode path rather than a second
 //! path that takes ids.
+//!
+//! A chat prompt that holds an image (docs/plans/multimodal.md, step
+//! 5b) is text with a marker where the image goes, and the decoded
+//! image beside it ([`RenderedPrompt::media`]). The decode turns that
+//! into chunks of ids and projector rows ([`Prompt::Media`],
+//! `crate::media::chunks`), which is the one shape `generate::generate`
+//! prefills an image from.
 
+use std::sync::Arc;
+
+use frink_models::mmproj::decode::Chunk;
 use frink_models::tokenizer::{prepend_bos, SpecialTokens};
 use frink_models::TextTokenizer;
 
@@ -27,6 +37,25 @@ pub(crate) enum Prompt<'a> {
     /// A chat template's render, tokenized like [`Prompt::Text`], which
     /// also knows where the template's generation prompt begins.
     Chat(&'a RenderedPrompt),
+    /// A chat render that holds an image, as `mtmd_tokenize` chunks it:
+    /// BOS and text as ids, each image as its projector rows. Built by
+    /// `crate::media::chunks`, never by a route.
+    Media {
+        rendered: &'a RenderedPrompt,
+        chunks: &'a [Chunk],
+    },
+}
+
+/// The images of one chat request, decoded, and the marker that stands
+/// for each of them in the rendered text.
+///
+/// The marker is drawn for the request (`crate::media::new_marker`), as
+/// llama-server's `get_media_marker(false)` is, so a client's own text
+/// cannot spell one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RequestMedia {
+    pub(crate) marker: String,
+    pub(crate) images: Vec<frink_models::mmproj::preprocess::RgbImage>,
 }
 
 /// A chat prompt as the template rendered it, and where in it the
@@ -45,6 +74,7 @@ pub(crate) enum Prompt<'a> {
 pub(crate) struct RenderedPrompt {
     text: String,
     generation_at: usize,
+    media: Option<Arc<RequestMedia>>,
 }
 
 impl RenderedPrompt {
@@ -56,7 +86,21 @@ impl RenderedPrompt {
         RenderedPrompt {
             text,
             generation_at,
+            media: None,
         }
+    }
+
+    /// The same render, holding `media`'s images at its markers.
+    pub(crate) fn with_media(self, media: Option<RequestMedia>) -> Self {
+        RenderedPrompt {
+            media: media.map(Arc::new),
+            ..self
+        }
+    }
+
+    /// The images this prompt holds, when it holds any.
+    pub(crate) fn media(&self) -> Option<&RequestMedia> {
+        self.media.as_deref()
     }
 
     /// The whole prompt.
@@ -94,6 +138,27 @@ impl<'a> Prompt<'a> {
             }
             Prompt::Chat(rendered) => Prompt::Text(rendered.text()).tokens(tokenizer, bos_id),
             Prompt::Ids(ids) => ids.to_vec(),
+            // The text ids only, BOS included: what the repetition
+            // penalties and the stop machinery read. The cache holds the
+            // image rows too, which [`Self::media_chunks`] carries.
+            Prompt::Media { chunks, .. } => chunks
+                .iter()
+                .filter_map(|c| match c {
+                    Chunk::Text(ids) => Some(ids.as_slice()),
+                    Chunk::Image(_) => None,
+                })
+                .flatten()
+                .copied()
+                .collect(),
+        }
+    }
+
+    /// The chunks an image prompt prefills, or `None` for a prompt of
+    /// text or ids.
+    pub(crate) fn media_chunks(self) -> Option<&'a [Chunk]> {
+        match self {
+            Prompt::Media { chunks, .. } => Some(chunks),
+            _ => None,
         }
     }
 
@@ -111,7 +176,7 @@ impl<'a> Prompt<'a> {
     pub(crate) fn generation_prompt(self) -> &'a str {
         match self {
             Prompt::Text(text) => text,
-            Prompt::Chat(rendered) => rendered.generation_prompt(),
+            Prompt::Chat(rendered) | Prompt::Media { rendered, .. } => rendered.generation_prompt(),
             Prompt::Ids(_) => "",
         }
     }

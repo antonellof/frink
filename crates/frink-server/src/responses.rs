@@ -272,6 +272,10 @@ struct ConvertedCall {
 struct Turn {
     role: String,
     content: Option<String>,
+    /// The message's text and image parts in order, when it holds an
+    /// `input_image`: the turn is then these parts, which `crate::media`
+    /// joins as llama-server does, and `content` is not read.
+    parts: Option<Vec<crate::ContentPart>>,
     reasoning: Option<String>,
     tool_calls: Vec<ConvertedCall>,
     tool_call_id: Option<String>,
@@ -290,7 +294,7 @@ impl Turn {
     /// content, and merging on it would silently blank a turn that
     /// already had text.
     fn has_text(&self) -> bool {
-        self.content.as_ref().is_some_and(|c| !c.is_empty())
+        self.content.as_ref().is_some_and(|c| !c.is_empty()) || self.parts.is_some()
     }
 
     /// The turn as the renderer wants it, or `None` for a turn that
@@ -329,8 +333,9 @@ impl Turn {
             // `None`, not `Some("")`, for a turn that only called tools:
             // that is the OpenAI convention `ChatMessage::content`
             // documents, and the one the templates are written against.
-            content: match self.content {
-                Some(text) if !text.is_empty() || tool_calls.is_empty() => {
+            content: match (self.parts, self.content) {
+                (Some(parts), _) => Some(MessageContent::Parts(parts)),
+                (None, Some(text)) if !text.is_empty() || tool_calls.is_empty() => {
                     Some(MessageContent::Text(text))
                 }
                 _ => None,
@@ -357,7 +362,14 @@ fn convert_input_item(item: &Value) -> Vec<Turn> {
         "message" => {
             let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
             let role = if role == "developer" { "system" } else { role };
-            vec![Turn::message(role, input_text(item.get("content")))]
+            match input_parts(item.get("content")) {
+                Some(parts) => vec![Turn {
+                    role: role.to_string(),
+                    parts: Some(parts),
+                    ..Turn::default()
+                }],
+                None => vec![Turn::message(role, input_text(item.get("content")))],
+            }
         }
         "function_call" => {
             let id = item
@@ -461,6 +473,7 @@ fn merge_assistant_run(turns: Vec<Turn>) -> Vec<Turn> {
             .expect("mergeable is only true when there is a previous turn");
         if has_text {
             prev.content = turn.content;
+            prev.parts = turn.parts;
         }
         if turn.reasoning.is_some() {
             prev.reasoning = turn.reasoning;
@@ -494,6 +507,41 @@ fn input_text(content: Option<&Value>) -> String {
             .collect(),
         Some(other) => other.to_string(),
     }
+}
+
+/// A part list holding an `input_image`, as the parts llama-server makes
+/// of it (`server-chat.cpp:97-117`): each text part (by the same rule as
+/// [`input_text`]) a `text` part, each `input_image` an `image_url` part
+/// whose URL is its `image_url` string. `None` for any content without
+/// an image, which [`input_text`] renders as before.
+fn input_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
+    let parts = content?.as_array()?;
+    let is_image = |p: &Value| p.get("type").and_then(Value::as_str) == Some("input_image");
+    if !parts.iter().any(is_image) {
+        return None;
+    }
+    Some(
+        parts
+            .iter()
+            .filter_map(|part| {
+                if is_image(part) {
+                    let url = part.get("image_url").and_then(Value::as_str);
+                    return Some(crate::ContentPart::image_url(url.map(str::to_string)));
+                }
+                let text = input_text(Some(&Value::Array(vec![part.clone()])));
+                let textual = match part {
+                    Value::Object(map) => {
+                        matches!(
+                            map.get("type").and_then(Value::as_str),
+                            Some("input_text" | "output_text" | "text")
+                        ) || map.contains_key("text")
+                    }
+                    _ => true,
+                };
+                textual.then(|| crate::ContentPart::text(text))
+            })
+            .collect(),
+    )
 }
 
 /// A tool result as the text a template can render: a string verbatim,
@@ -1770,6 +1818,38 @@ mod tests {
 
     fn converted(value: Value) -> ChatCompletionRequest {
         to_chat_request(&request(value)).expect("the fixture converts")
+    }
+
+    /// A message holding an `input_image` is parts in order, each image
+    /// an `image_url` part with its URL, as llama-server converts it
+    /// (`server-chat.cpp:105`); one without stays text.
+    ///
+    /// Sabotage: return `None` from `input_parts`; the image is dropped
+    /// and the content is text.
+    #[test]
+    fn an_input_image_becomes_an_image_url_part_in_place() {
+        let chat = converted(json!({
+            "model": "m",
+            "input": [
+                {"role": "user", "content": [
+                    {"type": "input_text", "text": "a"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,QUJD"},
+                    {"type": "input_image"},
+                ]},
+                {"role": "user", "content": [{"type": "input_text", "text": "b"}]},
+            ],
+        }));
+        let Some(MessageContent::Parts(parts)) = &chat.messages[0].content else {
+            panic!("a message holding an image is parts");
+        };
+        let kinds: Vec<&str> = parts.iter().map(|p| p.kind.as_str()).collect();
+        assert_eq!(kinds, ["text", "image_url", "image_url"]);
+        assert_eq!(
+            parts[1].image_url.as_ref().unwrap()["url"],
+            json!("data:image/png;base64,QUJD")
+        );
+        assert!(parts[2].image_url.as_ref().unwrap().get("url").is_none());
+        assert_eq!(text_of(&chat.messages[1]), "b");
     }
 
     fn text_of(message: &ChatMessage) -> String {

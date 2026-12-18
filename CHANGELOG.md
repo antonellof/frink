@@ -17,6 +17,20 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Image input on the server** (#407, multimodal step 5b):
+  `frink-server --mmproj FILE` decodes an `image_url` part on
+  `/v1/chat/completions`, an `input_image` on `/v1/responses` and an
+  `image` block on `/v1/messages` through the projector, with
+  llama-server's rules: `data:` URIs and raw base64, `file://` under
+  `--media-path`, a marker drawn per request, the parts joined as
+  `concat_content_parts` joins them. An image sent through each route
+  gives libmtmd's tokens on the `qwen3vl_large` golden, and `/props`
+  reports `modalities.vision`. Remote `http(s)` URLs are refused with
+  the reason (frink does not fetch them), and so are a second image,
+  audio, video, an image without a projector, and `--mmproj` beside
+  continuous batching, the KV pool, the paged store, a draft model or
+  on a GPU build. A Messages `image` block is no longer silently
+  dropped: it is decoded, or refused by name.
 - **Image input on the CLI** (#407, multimodal step 5a):
   `frink run --mmproj FILE --image FILE` decodes one PNG or JPEG image
   through the Qwen2-VL, Qwen2.5-VL and Qwen3-VL projectors and their
@@ -26,8 +40,7 @@ are the ones worth reading twice.
   of libmtmd's own (Wuffs) on every fixture, held by new `rgb` goldens
   from `tools/oracle/image_rgb.c`; the CLI gives libmtmd's tokens on
   four step 4 goldens. `--audio`, `--video`, other image formats, more
-  than one image and GPU builds are refused by name, and the server
-  still answers `image_url` with a 501.
+  than one image and GPU builds are refused by name.
 
 - **The llama.cpp pin moves to `752103e9`** (#841,
   `docs/plans/parity-audit-2026-12-18.md`). `aion` is served: Qwen3's

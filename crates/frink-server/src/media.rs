@@ -1,0 +1,586 @@
+//! Images on the chat routes (docs/plans/multimodal.md, step 5b): the
+//! projector `--mmproj` loads, how a content part's URL becomes bytes,
+//! and how a rendered prompt holding an image becomes the chunks the
+//! decode prefills.
+//!
+//! Upstream at `752103e9`, and what this mirrors:
+//!
+//! - **Parts.** `oaicompat_content_load_media`
+//!   (`tools/server/server-common.cpp:1462`) loads every `image_url`
+//!   part through `handle_media` and puts a media marker in its place.
+//!   `input_audio`, `input_video` and `video_url` are the other media
+//!   parts; any other type but `text` is "unsupported content[].type".
+//!   Responses' `input_image` and Messages' `image` blocks are turned
+//!   into `image_url` parts first (`server-chat.cpp:105`, `:461`).
+//! - **Text.** A message holding media is one string: its parts joined
+//!   with `"\n"`, with no newline before or after a marker
+//!   (`common/chat.cpp:170`, `concat_content_parts` at `:584`).
+//! - **Marker.** Drawn per request (`get_media_marker(false)`,
+//!   `server-common.cpp:199`), so no text a client sends can be read as
+//!   an image.
+//! - **URLs.** `handle_media` (`server-common.cpp:1387`): `http...`
+//!   is fetched, `file://` is read under `--media-path` only and after
+//!   `fs_validate_filename`, `data:` must be `data:image/`, `video/` or
+//!   `audio/` and end in `base64`, and anything else is raw base64.
+//! - **Tokens.** The render is split at the marker and tokenized with
+//!   special tokens parsed, BOS added where the vocabulary adds one
+//!   (`tokenize_chat_prompt`, `chat_input_special` on by default), and
+//!   evaluated at the context's `n_batch`.
+//!
+//! Where frink differs, it refuses by name:
+//!
+//! - **Remote URLs are not fetched.** llama-server downloads an
+//!   `http(s)` image itself (10 MB, 10 s, public addresses only unless
+//!   `--media-allow-private-urls`). A server that fetches what a request
+//!   names can be made to reach hosts its client cannot: the resolve
+//!   check upstream added for that is a DNS answer checked before a
+//!   second lookup connects, which a short-TTL record can change in
+//!   between. frink has no fetch, so there is nothing to configure; the
+//!   client sends the bytes as a `data:` URI. `docs/API.md` says so.
+//! - **One image per request**, until the oracle holds more.
+//! - **No audio or video** (#855).
+//! - **CPU builds only** until step 6, and only on the private decode
+//!   loop: `--mmproj` is refused at startup beside continuous
+//!   batching, the KV pool, the paged store and a draft model.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use frink_core::cache::KvCache;
+use frink_models::mmproj::config::VisionTower;
+use frink_models::mmproj::decode::{
+    eval_chunks, gpu_build_refusal, tokenize, Chunk, Evaluated, PromptText,
+};
+use frink_models::mmproj::image::{decode_image, ImageError};
+use frink_models::tokenizer::SpecialTokens;
+use frink_models::Decoder;
+
+use crate::generate::DecodeError;
+use crate::prompt_input::{Prompt, RenderedPrompt, RequestMedia};
+use crate::{invalid_request, unsupported_feature, ApiError, ChatMessage, MessageContent};
+
+/// `--mmproj` (and `LLAMA_ARG_MMPROJ`) lower to this.
+pub(crate) const MMPROJ_ENV: &str = "FRINK_MMPROJ_PATH";
+
+/// `--media-path` lowers to this: the directory `file://` URLs are read
+/// from. Unset, a `file://` URL is refused.
+pub(crate) const MEDIA_PATH_ENV: &str = "FRINK_MEDIA_PATH";
+
+const PLAN: &str = "docs/plans/multimodal.md";
+
+/// The projector `--mmproj` loaded, and the checkpoint it was checked
+/// against at startup. Set once, before the port is bound.
+struct Projector {
+    tower: Arc<VisionTower>,
+    model_path: PathBuf,
+}
+
+static PROJECTOR: OnceLock<Projector> = OnceLock::new();
+
+/// What else the server was started with that an image prompt cannot
+/// run beside.
+pub(crate) struct Conflicts {
+    pub(crate) continuous_batching: bool,
+    pub(crate) kv_pool: bool,
+    pub(crate) paged_kv: bool,
+    pub(crate) draft: bool,
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Loads `--mmproj` and checks it against the startup model, before
+/// the port is bound: a projector that cannot serve is a refusal, not a
+/// warning. Nothing to do when `--mmproj` was not given.
+pub(crate) fn install(
+    loaded: &crate::model::LoadedModel,
+    conflicts: Conflicts,
+) -> anyhow::Result<()> {
+    if let Some(dir) = media_path() {
+        check_media_path(&dir)?;
+    }
+    let Ok(path) = std::env::var(MMPROJ_ENV) else {
+        return Ok(());
+    };
+    let model_path = std::env::var("FRINK_MODEL_PATH").ok();
+    let tower = check(loaded, model_path.as_deref(), &path, conflicts)?;
+    let model_path = canonical(Path::new(&model_path.unwrap_or_default()));
+    tracing::info!(
+        "multimodal projector {path}: image input on the chat routes for {}",
+        model_path.display()
+    );
+    PROJECTOR
+        .set(Projector {
+            tower: Arc::new(tower),
+            model_path,
+        })
+        .map_err(|_| anyhow::anyhow!("--mmproj was installed twice"))
+}
+
+/// Every startup refusal of `--mmproj`, then the projector itself.
+fn check(
+    loaded: &crate::model::LoadedModel,
+    model_path: Option<&str>,
+    path: &str,
+    conflicts: Conflicts,
+) -> anyhow::Result<VisionTower> {
+    if let Some(why) = gpu_build_refusal() {
+        anyhow::bail!("--mmproj: {why}");
+    }
+    let decoder = match loaded {
+        crate::model::LoadedModel::Gguf(g) if !g.is_synthetic && model_path.is_some() => &g.decoder,
+        crate::model::LoadedModel::Gguf(_) => anyhow::bail!(
+            "--mmproj needs a model (-m / FRINK_MODEL_PATH): the projector feeds a text \
+             model's embedding rows, and the synthetic demo has none"
+        ),
+        crate::model::LoadedModel::Encoder(_) => anyhow::bail!(
+            "--mmproj: the loaded model is an encoder, which generates nothing to answer an \
+             image with"
+        ),
+        other => anyhow::bail!(
+            "--mmproj: the {} engine has no multimodal projector (an image is decoded \
+             through the generic decoder only; see {PLAN})",
+            crate::dedicated_engine_name(other).unwrap_or("dedicated")
+        ),
+    };
+    for (on, what) in [
+        (
+            conflicts.continuous_batching,
+            "continuous batching (--cont-batching / --parallel / FRINK_CONTINUOUS_BATCHING)",
+        ),
+        (conflicts.kv_pool, "FRINK_KV_POOL_BLOCKS"),
+        (conflicts.paged_kv, "FRINK_PAGED_KV_BLOCKS"),
+        (conflicts.draft, "a draft model (--model-draft)"),
+    ] {
+        if on {
+            anyhow::bail!(
+                "--mmproj cannot run beside {what}: an image prompt is decoded on the \
+                 private loop into a contiguous cache of its own, because its positions run \
+                 behind its cache rows ({PLAN}). Drop one of the two"
+            );
+        }
+    }
+    let tower = VisionTower::open(path).map_err(|e| anyhow::anyhow!("--mmproj {path}: {e}"))?;
+    let width = decoder
+        .embedding_row_width()
+        .map_err(|e| anyhow::anyhow!("--mmproj {path}: {e}"))?;
+    if tower.n_embd_out() != width {
+        anyhow::bail!(
+            "--mmproj {path}: the projector writes rows of {} floats and the text model's \
+             embedding rows are {width} wide: the mmproj is not this model's",
+            tower.n_embd_out()
+        );
+    }
+    Ok(tower)
+}
+
+/// The projector for the checkpoint at `path`: the one `--mmproj`
+/// loaded, when `path` is the model it was checked against at startup.
+/// A model `/admin/models/load` swaps in gets none, since nothing
+/// checked the projector against it.
+pub(crate) fn projector_for(path: Option<&str>) -> Option<Arc<VisionTower>> {
+    let projector = PROJECTOR.get()?;
+    let path = canonical(Path::new(path?));
+    (path == projector.model_path).then(|| Arc::clone(&projector.tower))
+}
+
+/// `--media-path`, as the server reads it on every request.
+pub(crate) fn media_path() -> Option<PathBuf> {
+    std::env::var_os(MEDIA_PATH_ENV).map(PathBuf::from)
+}
+
+/// `--media-path`'s check (`common/arg.cpp:3753`): a directory, else the
+/// server does not start.
+pub(crate) fn check_media_path(path: &Path) -> anyhow::Result<()> {
+    if !path.is_dir() {
+        anyhow::bail!("--media-path: not a directory: {}", path.display());
+    }
+    Ok(())
+}
+
+/// A marker no client text can spell: drawn per request, as
+/// `get_media_marker(false)` draws one.
+pub(crate) fn new_marker() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let draw = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default(),
+        );
+        h.finish()
+    };
+    format!("<__media_{:016x}{:016x}__>", draw(), draw())
+}
+
+// ---------------------------------------------------------------------
+// Request side: content parts to text and images
+// ---------------------------------------------------------------------
+
+/// The content-part types upstream reads as media.
+fn is_media_part(kind: &str) -> bool {
+    matches!(
+        kind,
+        "image_url" | "input_audio" | "input_video" | "video_url"
+    )
+}
+
+/// The history with every media part replaced by `marker`, and the
+/// images those parts held, decoded; `None` when no message holds a
+/// media part, so a text-only request is rendered exactly as before.
+pub(crate) fn take_images(
+    history: &[ChatMessage],
+    media_path: Option<&Path>,
+) -> Result<Option<(Vec<ChatMessage>, RequestMedia)>, ApiError> {
+    fn parts_of(m: &ChatMessage) -> Option<&Vec<crate::ContentPart>> {
+        match &m.content {
+            Some(MessageContent::Parts(parts)) => Some(parts),
+            _ => None,
+        }
+    }
+    let media_parts = history
+        .iter()
+        .filter_map(parts_of)
+        .flatten()
+        .filter(|p| is_media_part(&p.kind))
+        .count();
+    if media_parts == 0 {
+        return Ok(None);
+    }
+    if media_parts > 1 {
+        return Err(unsupported_feature(&format!(
+            "{media_parts} media parts in one request: frink decodes one image per prompt \
+             until the oracle holds more ({PLAN}, issue #407)"
+        )));
+    }
+    let marker = new_marker();
+    let mut images = Vec::new();
+    let mut out = history.to_vec();
+    for message in &mut out {
+        let Some(parts) = parts_of(message) else {
+            continue;
+        };
+        if !parts.iter().any(|p| is_media_part(&p.kind)) {
+            continue;
+        }
+        let mut pieces: Vec<(bool, String)> = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part.kind.as_str() {
+                "text" => pieces.push((false, part.text.clone().unwrap_or_default())),
+                "image_url" => {
+                    let url = part
+                        .image_url
+                        .as_ref()
+                        .and_then(|v| v.get("url"))
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            invalid_request(
+                                "an image_url part needs image_url.url",
+                                "messages.content.image_url",
+                            )
+                        })?;
+                    let bytes = load_url(url, media_path)?;
+                    images.push(decode_image(&bytes).map_err(image_error)?);
+                    pieces.push((true, marker.clone()));
+                }
+                "input_audio" => {
+                    return Err(unsupported_feature(
+                        "input_audio content parts are not implemented (audio input is issue \
+                         #855)",
+                    ))
+                }
+                kind @ ("input_video" | "video_url") => {
+                    return Err(unsupported_feature(&format!(
+                        "{kind} content parts are not implemented: frink decodes images only \
+                         ({PLAN})"
+                    )))
+                }
+                other => {
+                    return Err(invalid_request(
+                        &format!("unsupported content[].type: {other}"),
+                        "messages.content",
+                    ))
+                }
+            }
+        }
+        message.content = Some(MessageContent::Text(join_parts(&pieces)));
+    }
+    Ok(Some((out, RequestMedia { marker, images })))
+}
+
+/// `concat_content_parts`: parts joined with `"\n"`, none before or
+/// after a media marker. Each piece is `(is_marker, text)`.
+fn join_parts(pieces: &[(bool, String)]) -> String {
+    let mut text = String::new();
+    let mut last_was_marker = false;
+    for (is_marker, piece) in pieces {
+        let newline = !is_marker && !last_was_marker && !text.is_empty();
+        last_was_marker = *is_marker;
+        if newline {
+            text.push('\n');
+        }
+        text.push_str(piece);
+    }
+    text
+}
+
+/// An image frink will not decode is the client's bytes, refused by
+/// what they are: a format named (GIF, WebP, audio, ...) is a 501, a
+/// file that is not an image at all a 400.
+fn image_error(e: ImageError) -> ApiError {
+    match e {
+        ImageError::Refused(_) => unsupported_feature(&format!("image_url: {e}")),
+        ImageError::Invalid(_) => {
+            invalid_request(&format!("image_url: {e}"), "messages.content.image_url")
+        }
+    }
+}
+
+/// `handle_media`, without the remote fetch.
+pub(crate) fn load_url(url: &str, media_path: Option<&Path>) -> Result<Vec<u8>, ApiError> {
+    let bad = |message: String| invalid_request(&message, "messages.content.image_url.url");
+    // `string_starts_with(url, "http")`, as upstream tests it.
+    if url.starts_with("http") {
+        return Err(unsupported_feature(
+            "remote image URLs are not fetched: a server that downloads what a request names \
+             can be sent to hosts its client cannot reach (see docs/API.md, image input). Send \
+             the image as a data: URI (data:image/png;base64,...), or as file:// under \
+             --media-path",
+        ));
+    }
+    if let Some(file) = url.strip_prefix("file://") {
+        let Some(dir) = media_path else {
+            return Err(bad(
+                "file:// URLs are not allowed unless --media-path is specified".into(),
+            ));
+        };
+        if !validate_filename(file) {
+            return Err(bad(format!("file path is not allowed: {file}")));
+        }
+        // `media_path + file_path`: the directory ends in a separator
+        // upstream, and a leading `/` in the name stays inside it.
+        let mut joined = dir.as_os_str().to_owned();
+        if !joined
+            .to_string_lossy()
+            .ends_with(std::path::MAIN_SEPARATOR)
+        {
+            joined.push(std::path::MAIN_SEPARATOR_STR);
+        }
+        joined.push(file);
+        return std::fs::read(&joined)
+            .map_err(|_| bad(format!("file does not exist or cannot be opened: {file}")));
+    }
+    if url.starts_with("data:") {
+        let parts: Vec<&str> = url.split(',').collect();
+        let [head, data] = parts[..] else {
+            return Err(bad("Invalid uri-encoded base64 value".into()));
+        };
+        if !["data:image/", "data:video/", "data:audio/"]
+            .iter()
+            .any(|p| head.starts_with(p))
+        {
+            return Err(bad(format!("Invalid uri format: {head}")));
+        }
+        if !head.ends_with("base64") {
+            return Err(bad("uri must be base64 encoded".into()));
+        }
+        return Ok(base64_decode(data));
+    }
+    let bytes = base64_decode(url);
+    if bytes.is_empty() {
+        return Err(bad("Invalid base64 value".into()));
+    }
+    Ok(bytes)
+}
+
+/// llama-server's `base64_decode` (`server-common.cpp:377`): standard
+/// alphabet, read up to the first `=` or character outside it, and a
+/// final group of `k` characters gives `k - 1` bytes. Lenient as
+/// upstream is, so the same body decodes to the same bytes.
+fn base64_decode(text: &str) -> Vec<u8> {
+    fn value(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut group = [0u8; 4];
+    let mut n = 0;
+    for v in text.bytes().map_while(value) {
+        group[n] = v;
+        n += 1;
+        if n == 4 {
+            out.extend_from_slice(&[
+                (group[0] << 2) | (group[1] >> 4),
+                (group[1] << 4) | (group[2] >> 2),
+                (group[2] << 6) | group[3],
+            ]);
+            n = 0;
+        }
+    }
+    if n > 1 {
+        group[n..].fill(0);
+        let bytes = [
+            (group[0] << 2) | (group[1] >> 4),
+            (group[1] << 4) | (group[2] >> 2),
+        ];
+        out.extend_from_slice(&bytes[..n - 1]);
+    }
+    out
+}
+
+/// `fs_validate_filename(name, allow_subdirs = true)`
+/// (`common/common.cpp:824`): what a `file://` name may hold.
+fn validate_filename(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 {
+        return false;
+    }
+    // A `&str` is valid UTF-8 already, which is the codepoint walk's
+    // first check; the overlong forms it also refuses cannot be one.
+    let forbidden = |c: char| {
+        let u = c as u32;
+        u <= 0x1F
+            || u == 0x7F
+            || (0x80..=0x9F).contains(&u)
+            || matches!(
+                c,
+                '\u{FF0E}'
+                    | '\u{2215}'
+                    | '\u{2216}'
+                    | '\u{FFFD}'
+                    | '\u{FEFF}'
+                    | ':'
+                    | '*'
+                    | '?'
+                    | '"'
+                    | '<'
+                    | '>'
+                    | '|'
+            )
+    };
+    if name.chars().any(forbidden) {
+        return false;
+    }
+    !(name.starts_with(' ') || name.ends_with(' ') || name.ends_with('.'))
+        && !name.contains("..")
+        && name != "."
+}
+
+// ---------------------------------------------------------------------
+// Decode side: the rendered prompt to chunks, and the prefill
+// ---------------------------------------------------------------------
+
+/// The chunks of a chat prompt that holds an image, or `None` for any
+/// other prompt. Refused by name: a model with no projector, a
+/// dedicated engine, and the batch scheduler.
+pub(crate) fn prompt_chunks(
+    model: &crate::Model,
+    batched: bool,
+    prompt: Prompt<'_>,
+) -> Result<Option<Vec<Chunk>>, DecodeError> {
+    let Prompt::Chat(rendered) = prompt else {
+        return Ok(None);
+    };
+    let Some(media) = rendered.media() else {
+        return Ok(None);
+    };
+    let crate::Model::Gguf(m) = model else {
+        return Err(DecodeError::Unsupported(
+            "image input: the loaded model runs on a dedicated engine, which has no \
+             multimodal projector"
+                .into(),
+        ));
+    };
+    let Some(tower) = m.mmproj.as_deref() else {
+        return Err(DecodeError::Unsupported(match gpu_build_refusal() {
+            Some(why) => format!("image input is not supported: {why}"),
+            None => "image input is not supported: no multimodal projector is loaded for \
+                     this model. Start frink-server with --mmproj FILE beside -m (a projector \
+                     serves the model it was started with, not one /admin/models/load swaps \
+                     in)"
+            .into(),
+        }));
+    };
+    if batched {
+        return Err(DecodeError::Unsupported(
+            "image input decodes on the private loop, and this server runs the batch \
+             scheduler"
+                .into(),
+        ));
+    }
+    chunks(tower, &m.tokenizer, m.bos_id, rendered, media).map(Some)
+}
+
+/// `tokenize_chat_prompt` with a projector: the render split at its
+/// marker, text tokenized with special tokens parsed and BOS in front
+/// where the vocabulary adds one, each image encoded by `tower`.
+///
+/// No EOS at the end: the server's text prompts get none either
+/// (`prompt_input::Prompt::tokens`), and the Qwen-VL vocabularies add
+/// none.
+pub(crate) fn chunks(
+    tower: &VisionTower,
+    tokenizer: &crate::ServerTokenizer,
+    bos_id: Option<usize>,
+    rendered: &RenderedPrompt,
+    media: &RequestMedia,
+) -> Result<Vec<Chunk>, DecodeError> {
+    let rows = media
+        .images
+        .iter()
+        .map(|img| tower.encode_image(img))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| DecodeError::Unsupported(format!("the projector: {e}")))?;
+    let text = PromptText {
+        text: rendered.text(),
+        marker: &media.marker,
+        specials: SpecialTokens::Parse,
+        first: bos_id,
+        last: None,
+    };
+    let encode = |t: &str, s: SpecialTokens| tokenizer.encode(t, s);
+    tokenize(&text, rows, tower.image_markers(), &encode).map_err(DecodeError::Unsupported)
+}
+
+/// Cache rows an image prompt writes: every text token and every image
+/// row. Its positions are fewer (an image advances them by its longer
+/// side), which is why it has a cache of its own.
+pub(crate) fn rows(chunks: &[Chunk]) -> usize {
+    chunks
+        .iter()
+        .map(|c| match c {
+            Chunk::Text(ids) => ids.len(),
+            Chunk::Image(img) => img.n_tokens(),
+        })
+        .sum()
+}
+
+/// `mtmd_helper_eval_chunks` from position 0 into fresh caches, at the
+/// server's `n_batch` (`-b`). Returns the caches, the last token's
+/// logits and the position the next token goes at.
+pub(crate) fn prefill(
+    decoder: &Decoder,
+    chunks: &[Chunk],
+) -> Result<(Vec<KvCache>, Vec<f32>, usize), DecodeError> {
+    let mut caches = decoder.config.new_kv_caches();
+    let Evaluated { logits, n_past } = eval_chunks(
+        decoder,
+        chunks,
+        0,
+        crate::prefill_batch::logical_batch(),
+        &mut caches,
+    )
+    .map_err(DecodeError::Unsupported)?;
+    Ok((caches, logits, n_past))
+}
+
+#[cfg(test)]
+mod tests;
