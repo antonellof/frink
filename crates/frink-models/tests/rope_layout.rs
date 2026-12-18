@@ -351,7 +351,7 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
     //    `752103e9`) unconditionally. On text positions that is NEOX
     //    with the bands ggml gives the fourth position stream left at
     //    position 0, which frink folds into the per-band divisors
-    //    (`frink_models::mrope::text_rope_divisors`);
+    //    (`frink_models::mrope::MropeRotation::text_divisors`);
     //    `tests/qwen2vl_graphs.rs` and `tests/qwen3vl_graphs.rs` pin it
     //    against libllama with and without such a band.
     //  * `qwen4exp` -- `llama_model_rope_type` answers `IMROPE` for it

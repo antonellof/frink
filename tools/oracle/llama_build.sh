@@ -13,6 +13,8 @@
 #                 one request, against libllama-common
 #   mtmd_embd     tools/oracle/mtmd_embd.cpp, libmtmd's image embeddings for
 #                 one mmproj and one image (the multimodal oracle)
+#   mtmd_decode   tools/oracle/mtmd_decode.cpp, libmtmd + libllama's greedy
+#                 decode of a prompt holding one image
 #
 # Source, in order: an existing <work-dir>/src at <sha>; a clone of
 # $LLAMA_CPP_LOCAL (default .scratch/llama.cpp, read only: --shared
@@ -126,4 +128,9 @@ c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_embd.cpp" \
   -I"$SRC/tools/mtmd" -I"$SRC/include" -I"$SRC/ggml/include" \
   -L"$BUILD/bin" -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/mtmd_embd"
+# Decode through an image (kind `mtmd_decode`): `mtmd_helper_eval_chunks`
+# on a prompt holding the media marker, then a greedy decode.
+c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_decode.cpp" \
+  -I"$SRC/tools/mtmd" -I"$SRC/include" -I"$SRC/ggml/include" \
+  -L"$BUILD/bin" -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/mtmd_decode"
 echo "llama.cpp $SHA built under $WORK"

@@ -21,6 +21,7 @@ mod cuda_moe;
 mod cuda_prefill;
 #[cfg(feature = "metal")]
 mod device_attention;
+mod embd_rows;
 mod embed;
 mod entry;
 mod ffn_batch;

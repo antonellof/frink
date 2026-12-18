@@ -78,6 +78,11 @@ impl ModelConfig {
             }
         };
         let qk_norm_style = arch_profile.qk_norm;
+        // `rope.section_order`, read for every architecture as
+        // `llama-model.cpp:1752-1757` reads it (`crate::mrope`).
+        if let Some(reason) = crate::mrope::section_order_refusal(file, &arch) {
+            return Err(LoadError::UnsupportedFeature(arch.clone(), reason));
+        }
         // A vision export's text tower declaring M-RoPE sections on an
         // architecture whose text rotation is NORM (`crate::mrope`).
         if let Some(reason) = crate::mrope::mrope_refusal(file, &arch) {
@@ -1167,14 +1172,12 @@ impl ModelConfig {
         // bands ggml gives the fourth position stream at position 0,
         // spelled as an infinite divisor. Folded before any scaling so
         // the sliding layers' unscaled copy carries it too.
-        let rope_freqs = match crate::mrope::text_rope_divisors(
-            file,
-            &arch,
-            head_dim,
-            rope_dim.unwrap_or(head_dim),
-        )
-        .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?
-        {
+        // An embedding row's per-stream rotation rides beside it in
+        // `ModelConfig::mrope`, its band table the one these came from.
+        let mrope =
+            crate::mrope::read_rotation(file, &arch, head_dim, rope_dim.unwrap_or(head_dim))
+                .map_err(|r| LoadError::UnsupportedFeature(arch.clone(), r))?;
+        let rope_freqs = match mrope.as_ref().and_then(|m| m.text_divisors()) {
             None => rope_freqs,
             Some(bands) => Some(match rope_freqs {
                 None => bands,
@@ -1558,6 +1561,7 @@ impl ModelConfig {
             residual_form: facts.topology.residual_form,
             clamp_kqv,
             attn_temperature,
+            mrope,
             logit_multiplier: multipliers.logit_multiplier,
             attention_scale,
             rope_attn_factor,

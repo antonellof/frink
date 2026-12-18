@@ -267,3 +267,11 @@ qwen3vl_graphs.rs:QWEN3VL_TEXT_GOLDEN logits $F/qwen3vl_text_tiny.gguf @GRAPH
 qwen3vl_graphs.rs:QWEN3VL_SECTIONS_GOLDEN logits $F/qwen3vl_sections_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen3vl_text.txt decode REF_DECODE_STEPS=32 $F/qwen3vl_text_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen3vl_sections.txt decode REF_DECODE_STEPS=32 $F/qwen3vl_sections_tiny.gguf @GRAPH
+fixtures/mtmd_decode/qwen2vl_small.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/small.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/qwen2vl_large.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/qwen2vl_sections.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_sections_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/qwen25vl_wide.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen25vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/wide.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/qwen3vl_small.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/small.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/qwen3vl_large.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/qwen3vl_large_b5.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=5 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/qwen3vl_sections.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_sections_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'

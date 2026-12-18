@@ -88,6 +88,7 @@ config: ModelConfig {
             form: FlooredLog,
         },
     ),
+    mrope: None,
     router_input: NormedFfnInput,
     block_sub_norms: false,
     parallel_residual: false,

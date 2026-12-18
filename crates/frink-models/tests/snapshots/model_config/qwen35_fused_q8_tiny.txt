@@ -94,6 +94,22 @@ config: ModelConfig {
     attention_scale: None,
     clamp_kqv: None,
     attn_temperature: None,
+    mrope: Some(
+        MropeRotation {
+            mode: Imrope,
+            sections: [
+                1,
+                1,
+                0,
+                0,
+            ],
+            band_stream: [
+                0,
+                1,
+            ],
+            embedding_rows: None,
+        },
+    ),
     router_input: NormedFfnInput,
     block_sub_norms: false,
     parallel_residual: false,

@@ -22,8 +22,8 @@
 //!   into `+0.0`, which no later product or sum can tell apart in a
 //!   logit). frink runs no add for a token, and the fixture's golden,
 //!   two deepstack layers deep, holds that. Image rows carry real
-//!   slices; that is the decode-with-image step
-//!   (docs/plans/multimodal.md).
+//!   slices, added as layer `il + 1` begins
+//!   (`crate::decoder::embd_rows`).
 //!
 //! Refused by name ([`load_checks`]), each a file libllama does not
 //! run as a text model:
@@ -37,7 +37,8 @@
 //!
 //! `cls_out` (`:42`) is the reranker head, as `qwen3`'s.
 //!
-//! Evidence: `tests/qwen3vl_graphs.rs`, against libllama.
+//! Evidence: `tests/qwen3vl_graphs.rs`, against libllama, and
+//! `tests/mtmd_decode_graphs.rs` through an image, against libmtmd.
 
 use frink_gguf::{GgufValue, TensorSource};
 

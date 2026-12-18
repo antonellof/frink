@@ -120,9 +120,11 @@ without a rental.
     llama.cpp serves and frink does not. Plan:
     [`multimodal.md`](multimodal.md). Steps 1 to 3 (the Qwen2-VL,
     Qwen2.5-VL and Qwen3-VL vision towers held to libmtmd's embeddings)
-    and step 4a (their text towers, `qwen2vl` and `qwen3vl`, served as
-    text models) are in; image input is not. Feeding the image
-    embeddings through those text towers is next.
+    and step 4 (their text towers, `qwen2vl` and `qwen3vl`, served as
+    text models, then decoding through an image from the library on
+    the host CPU, held to libmtmd + libllama) are in. The front ends
+    (step 5: image decoding, `--mmproj`, `--image`, `image_url`) are
+    next.
 
 10b. **Audio** (#855): speech input and text-to-speech, both through
     `libmtmd` as llama.cpp serves them (`llama-tts`, `/tts`,

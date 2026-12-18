@@ -501,6 +501,13 @@ pub struct ModelConfig {
     /// `Decoder::metal_can_serve_model`, because none has a per-token Q
     /// scale uniform.
     pub attn_temperature: Option<crate::attn_temperature::AttnTemperature>,
+    /// The file's M-RoPE (`crate::mrope`), `None` for a graph that does
+    /// not rotate over position streams. A token's rotation is already
+    /// folded into [`Self::rope_freqs`]; this carries what an embedding
+    /// row needs on top: the stream each band reads, and whether (and how
+    /// wide) embedding rows are decoded at all
+    /// (`Decoder::forward_embd_batch`).
+    pub mrope: Option<crate::mrope::MropeRotation>,
     /// WHICH TENSOR THE MoE ROUTER READS -- the normed FFN input for
     /// every graph but one, the raw layer input for `smallthinker`
     /// (`smallthinker.cpp:111`). See [`crate::router_input`] for the
@@ -1143,6 +1150,7 @@ pub fn glm_5_2() -> ModelConfig {
         residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
+        mrope: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1256,6 +1264,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
+        mrope: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1401,6 +1410,7 @@ pub fn kimi_k3() -> ModelConfig {
         residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
+        mrope: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1492,6 +1502,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
+        mrope: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1578,6 +1589,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
+        mrope: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1667,6 +1679,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         residual_form: crate::residual_form::ResidualForm::Sum,
         clamp_kqv: None,
         attn_temperature: None,
+        mrope: None,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,

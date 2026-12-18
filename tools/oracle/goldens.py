@@ -4,7 +4,7 @@
     tools/oracle/goldens.py <work-dir> [--tol T] [--summary FILE]
 
 <work-dir> is what `tools/oracle/llama_build.sh` built (its
-`ref_logits`, `llama_logits`, `dflash_ref` and `mtmd_embd`).
+`ref_logits`, `llama_logits`, `dflash_ref`, `mtmd_embd` and `mtmd_decode`).
 `tools/oracle/goldens.tsv` says which dumper invocation answers each
 golden. A golden whose fresh answer differs
 from the checked-in one by more than `--tol` (max abs) is REWRITTEN,
@@ -80,6 +80,10 @@ def run(work, words):
     elif kind == "mtmd":
         # libmtmd's image embeddings: <mmproj> <text model> <image.ppm>.
         cmd = [os.path.join(work, "mtmd_embd")] + args
+    elif kind == "mtmd_decode":
+        # A greedy decode through an image:
+        # <mmproj> <text model> <image.ppm> <prompt holding <__media__>>.
+        cmd = [os.path.join(work, "mtmd_decode")] + args
     else:
         raise SystemExit(f"{MANIFEST}: unknown dumper kind {kind!r}")
     out = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -123,10 +127,14 @@ def rewrite_rust(path, text, m, fresh):
 
 
 def parse_decode(text):
-    tokens, logits = None, []
+    """The decoded tokens, with the prompt and an image decode's batch
+    size, chunk layout and position in front of them, and every logit."""
+    tokens, logits, layout = None, [], []
     for line in text.splitlines():
-        if line.startswith("tokens"):
-            tokens = line.split()[1:]
+        if line.startswith(("prompt", "n_batch", "chunk", "n_past")):
+            layout.append(line)
+        elif line.startswith("tokens"):
+            tokens = layout + line.split()[1:]
         elif line.startswith("logits"):
             logits.extend(float(v) for v in line.split()[1:])
     return tokens, logits
@@ -175,7 +183,7 @@ def check(work, words, tol):
                 f.write(header + out)
             return target, "REWRITTEN", delta, "tokens differ" if t0 != t1 else ""
         return target, "SAME", delta, ""
-    if kind == "decode":
+    if kind in ("decode", "mtmd_decode"):
         path = os.path.join(TESTS, target)
         with open(path) as f:
             old = f.read()
