@@ -280,7 +280,7 @@ fn each_short_verdict_cites_the_source_its_argument_reads() {
 // --- Landed upstream AFTER the 2026-10-28 pin, read on 2026-12-02
 // when the pin moved from `604cc430` to `ee467158` (985 commits, 23
 // new graph files, 20 new names). See
-// docs/plans/parity-audit-2026-12-02.md section 1. Line numbers are
+// docs/plans/parity-audit-2026-12-02.md (at `e5b5b25e`) section 1. Line numbers are
 // at `ee467158`.
 //
 // From NEOX_ROPE_TRIAGED:

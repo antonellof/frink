@@ -51,27 +51,15 @@ fn an_array_valued_sliding_window_pattern_is_honoured_where_llama_cpp_honours_it
     assert_eq!(config.layer_sliding_window(1), None);
 }
 
-/// EXAONE-4 is ONE architecture string over TWO graphs, and
-/// llama.cpp picks between them off the LAYER COUNT with no GGUF key
-/// involved. It used to be refused for it; both sizes run now, and
-/// this is the test that says they run DIFFERENTLY.
-///
-/// `exaone4.cpp:4-9` wraps the entire SWA setup in
-/// `if (hparams.n_layer() == 64)`, and :116 then gates rotation on
-/// it -- `use_rope = is_swa(il) || swa_type == NONE`. So:
-///
-/// * 64 layers: a window, `set_swa_pattern(4)` last-dense, and the
-///   FULL-ATTENTION layer of every period gets no rotation at all.
-/// * 30 layers: no window whatever the file declares, and every
-///   layer rotates.
-///
-/// Both halves are here because the gate is a layer-count EQUALITY.
-/// A one-sided version would pass while windowing the 1.2B off a key
-/// llama.cpp never reaches, which is the divergence
-/// `capability::swa_disabled_by_arch` was extended to stop -- and it
-/// would then rope three layers in four of the 1.2B not at all.
+/// EXAONE-4 was ONE architecture string over TWO graphs picked by the
+/// LAYER COUNT (`exaone4.cpp:4-9` wrapped the SWA setup in
+/// `if (hparams.n_layer() == 64)` until llama.cpp `752103e9`). Since,
+/// the window is the file's at every size (`:4-18`): a declared window
+/// slides three layers in four and rotates only those, on the 1.2B
+/// shape as on the 32B. Both sizes are here so a leftover layer-count
+/// gate on either side fails.
 #[test]
-fn the_two_exaone4_sizes_get_different_windows_and_different_rotation() {
+fn both_exaone4_sizes_honour_a_declared_window() {
     // `Kv` is not `Clone`, so the shared header is a builder rather
     // than a value; both sizes must read from one list or the test
     // compares two transcriptions.
@@ -85,38 +73,38 @@ fn the_two_exaone4_sizes_get_different_windows_and_different_rotation() {
             ("exaone4.attention.key_length", Kv::U32(8)),
             ("exaone4.attention.value_length", Kv::U32(8)),
             ("exaone4.rope.freq_base", Kv::F32(10_000.0)),
-            // The SAME declared window for both sizes: that is the
-            // whole point. Only the layer count may change the
-            // answer.
+            // `exaone4.cpp:16` reads it, and `:79-87` hand every
+            // layer the model's base anyway: dead metadata.
+            ("exaone4.rope.freq_base_swa", Kv::F32(50.0)),
+            // The SAME declared window for both sizes: since
+            // `752103e9` the layer count no longer changes the answer.
             ("exaone4.attention.sliding_window", Kv::U32(4096)),
         ]
     };
 
-    let file = open_metadata_gguf("exaone4_32b", &base(64));
-    let cfg = ModelConfig::from_gguf(&file).expect("EXAONE-4 32B loads");
-    assert_eq!(cfg.sliding_window, Some(4096));
-    assert_eq!(
-        cfg.swa_layers,
-        crate::swa_layers::SwaLayers::period(4, false),
-        "exaone4.cpp:7-9, and set_swa_pattern's default phase"
-    );
-    for il in 0..64 {
+    for (name, n_layers) in [("exaone4_32b", 64u32), ("exaone4_1_2b", 30)] {
+        let file = open_metadata_gguf(name, &base(n_layers));
+        let cfg = ModelConfig::from_gguf(&file).expect("EXAONE-4 loads");
+        assert_eq!(cfg.sliding_window, Some(4096), "{name}");
         assert_eq!(
-            cfg.layer_rotates(il),
-            il % 4 != 3,
-            "layer {il} of EXAONE-4 32B: only the sliding layers rotate"
+            cfg.swa_layers,
+            crate::swa_layers::SwaLayers::period(4, false),
+            "{name}: exaone4.cpp:6, and set_swa_pattern's default phase"
         );
-    }
-
-    let file = open_metadata_gguf("exaone4_1_2b", &base(30));
-    let cfg = ModelConfig::from_gguf(&file).expect("EXAONE-4 1.2B loads");
-    assert_eq!(
-        cfg.sliding_window, None,
-        "exaone4.cpp:4 never reaches set_swa_pattern below 64 layers, \
-         so the declared window is dead metadata"
-    );
-    for il in 0..30 {
-        assert!(cfg.layer_rotates(il), "layer {il} of EXAONE-4 1.2B");
+        for il in 0..n_layers as usize {
+            assert_eq!(
+                cfg.layer_rotates(il),
+                il % 4 != 3,
+                "layer {il} of {name}: only the sliding layers rotate"
+            );
+            if cfg.layer_rotates(il) {
+                assert_eq!(
+                    cfg.layer_rope_theta(il),
+                    Some(10_000.0),
+                    "layer {il} of {name}: the model's base (exaone4.cpp:79-87)"
+                );
+            }
+        }
     }
 }
 
@@ -129,10 +117,9 @@ fn the_two_exaone4_sizes_get_different_windows_and_different_rotation() {
 /// graph whose loader does NOT create them stays refused
 /// (`mtp_blocks::tests`).
 ///
-/// The second half pins what `exaone4.cpp:4` sees: the common loader
-/// has read the key before it (`llama-model.cpp:1411,1571`), so a
-/// 64-trunk file with one MTP block appended is the 32B, and 65 blocks
-/// with no MTP block is not (#441).
+/// The second half pins the trunk `exaone4` loads: the common loader
+/// has read the key before `load_arch_hparams` (`llama-model.cpp:1411,
+/// 1571`), so 64 trunk layers plus one MTP block load as 64 (#441).
 #[test]
 fn nextn_predict_layers_subtracts_the_trunk_for_a_reader_and_zero_is_the_whole_file() {
     let base = |nextn: u32| -> Vec<(&str, Kv)> {
@@ -159,8 +146,9 @@ fn nextn_predict_layers_subtracts_the_trunk_for_a_reader_and_zero_is_the_whole_f
         .expect("zero is the whole file");
     assert_eq!((cfg.n_layers, cfg.n_mtp_blocks), (5, 0));
 
-    // `exaone4.cpp:4` tests the trunk: 64 layers plus one MTP block IS
-    // the 32B to llama.cpp, and 65 layers is not.
+    // The trunk is what loads: 64 layers plus one MTP block. Since
+    // `752103e9` no layer count gates the window, so a 65-layer trunk
+    // slides too (it did not while `exaone4.cpp:4` tested `== 64`).
     let exaone4 = |block_count: u32, nextn: u32| -> Vec<(&str, Kv)> {
         vec![
             ("general.architecture", Kv::Str("exaone4")),
@@ -181,23 +169,23 @@ fn nextn_predict_layers_subtracts_the_trunk_for_a_reader_and_zero_is_the_whole_f
     assert_eq!(
         with_mtp.sliding_window,
         Some(128),
-        "exaone4.cpp:4 sees n_layer() = 64, the trunk, and slides"
+        "the trunk slides at the declared window"
     );
     let deeper =
         ModelConfig::from_gguf(&open_metadata_gguf("exaone4_65_trunk", &exaone4(65, 0))).unwrap();
     assert_eq!(
-        deeper.sliding_window, None,
-        "a 65-layer trunk is not the 32B"
+        deeper.sliding_window,
+        Some(128),
+        "no layer count drops the window"
     );
 }
 
-/// EXAONE-4 32B with NO window key slides at 4096 (#440):
-/// `exaone4.cpp:6` seeds `n_swa = 4096` before `:14` reads the key as
-/// OPTIONAL. A declared ZERO overwrites the seed with a window that
-/// masks every key, and is refused. Below 64 layers the absent key is
-/// still no window.
+/// EXAONE-4 with NO window key attends densely and rotates every layer
+/// at any size (`exaone4.cpp:4-18` at `752103e9`), and so does a
+/// declared ZERO (`:5` tests `n_swa > 0`). Before, the 64-layer file
+/// slid at a seeded 4096 and a declared zero was refused (#440).
 #[test]
-fn exaone4_32b_without_its_window_key_slides_at_the_seeded_4096() {
+fn exaone4_without_a_window_is_dense_and_rotates_every_layer() {
     let base = |n_layers: u32, window: Option<u32>| -> Vec<(&str, Kv)> {
         let mut v = vec![
             ("general.architecture", Kv::Str("exaone4")),
@@ -214,26 +202,17 @@ fn exaone4_32b_without_its_window_key_slides_at_the_seeded_4096() {
         }
         v
     };
-    let cfg = ModelConfig::from_gguf(&open_metadata_gguf("exaone4_64_nowin", &base(64, None)))
-        .expect("loads");
-    assert_eq!(cfg.sliding_window, Some(4096));
-    assert_eq!(
-        cfg.swa_layers,
-        crate::swa_layers::SwaLayers::period(4, false)
-    );
-    assert!(
-        !cfg.layer_rotates(3),
-        "the full-attention layers rotate nothing"
-    );
-    let cfg = ModelConfig::from_gguf(&open_metadata_gguf("exaone4_30_nowin", &base(30, None)))
-        .expect("loads");
-    assert_eq!(cfg.sliding_window, None);
-    match ModelConfig::from_gguf(&open_metadata_gguf("exaone4_64_zero", &base(64, Some(0)))) {
-        Err(crate::loader::LoadError::UnsupportedFeature(a, m)) => {
-            assert_eq!(a, "exaone4");
-            assert!(m.contains("sliding_window` is 0"), "{m}");
+    for (name, n_layers, window) in [
+        ("exaone4_64_nowin", 64, None),
+        ("exaone4_30_nowin", 30, None),
+        ("exaone4_64_zero", 64, Some(0)),
+    ] {
+        let cfg = ModelConfig::from_gguf(&open_metadata_gguf(name, &base(n_layers, window)))
+            .expect("loads");
+        assert_eq!(cfg.sliding_window, None, "{name}");
+        for il in 0..n_layers as usize {
+            assert!(cfg.layer_rotates(il), "{name} layer {il}");
         }
-        other => panic!("a declared zero window must be refused, got {other:?}"),
     }
 }
 

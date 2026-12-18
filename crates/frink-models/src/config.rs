@@ -668,6 +668,11 @@ pub enum FfnActivation {
     SwigluFused,
     /// Gemma GeGLU: `gelu(gate) * up`.
     Gelu,
+    /// The erf GeGLU, `gelu_erf(gate) * up`: llama.cpp's
+    /// `LLM_FFN_GELU_ERF` under `LLM_FFN_PAR` (`spark2-5.cpp:122` since
+    /// `752103e9`). Maps to `frink_moe::GluAct::GegluErf`; no fused
+    /// device kernel spells it.
+    GeluErf,
     /// UNGATED ReLU-squared: `down(relu(up(x))^2)`, two matrices in
     /// sequence and no `ffn_gate` at all -- llama.cpp's
     /// `LLM_FFN_RELU_SQR` under `LLM_FFN_SEQ` with a null gate

@@ -14,12 +14,12 @@
 //! `attention.sliding_window` PRESENT AND ZERO (`:5-11`). The file's
 //! nonzero value is never read. The zero branch is what the converter
 //! writes for a model whose every layer is full attention
-//! (`conversion/llama.py:391-394`), and libllama ABORTS on it
-//! (`llama-graph.cpp:159`, `GGML_ASSERT(f_attn_temp_scale != 0.0f)`:
-//! the branch leaves the temperature scale at zero and the graph still
-//! builds the temperature input; measured on
-//! `scripts/make_llama4_fixture.py --noswa`), so frink refuses it by
-//! name rather than answer where its reference cannot.
+//! (`conversion/llama.py:391-394`). Until llama.cpp `752103e9` libllama
+//! ABORTED on it (`llama-graph.cpp:159`, `GGML_ASSERT(f_attn_temp_scale
+//! != 0.0f)`). Since `e3473aa5` the branch rotates every layer and
+//! builds no temperature input (`llama4.cpp:8-11,126-134`); frink
+//! still refuses it by name until it serves that branch with a golden
+//! (#842).
 //!
 //! # How it is served
 //!
@@ -39,8 +39,8 @@ use crate::loader::LoadError;
 
 /// The chunk `arch` attends within, given what the file declares for
 /// `attention.sliding_window`, or `None` for every sliding-window
-/// architecture. A declared zero is refused: llama.cpp's own graph
-/// aborts on that branch (module doc).
+/// architecture. A declared zero is refused until frink serves that
+/// branch (module doc, #842).
 ///
 /// The chunk is a row of the architecture's `crate::models` definition
 /// (`llama4`, `llama4.cpp:5-21`, is the one graph with one).
@@ -67,11 +67,9 @@ pub fn chunked_window_for(
             arch.to_string(),
             format!(
                 "`{arch}.attention.sliding_window` is 0: {lines} take the no-window branch, \
-                 which leaves `f_attn_temp_scale` at 0 while the graph still builds the \
-                 attention-temperature input, and libllama aborts on it \
-                 (llama-graph.cpp:159, `GGML_ASSERT(f_attn_temp_scale != 0.0f)`; measured on \
-                 scripts/make_llama4_fixture.py --noswa). frink refuses the file rather than \
-                 answer where its reference cannot"
+                 which rotates every layer and builds no attention-temperature input \
+                 (llama4.cpp:8-11,126-134 at 752103e9). frink has no golden for that branch \
+                 and does not serve it yet (#842)"
             ),
         ));
     }

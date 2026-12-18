@@ -16,7 +16,7 @@
 //! | `command_r` | the served shape with `logit_scale = 0.0625`, as every real export declares |
 //! | `command_r_noscale` | the same weights with no `logit_scale` key: libllama's logits are the scaled file's divided by 0.0625 (measured, ratio 0.0625 to 1e-9), so absent means no scale and not a refusal |
 //! | `command_r_plus` | 64 layers with `attn_q_norm` `{8, 2}` / `attn_k_norm` `{8, 1}`; libllama runs it; refused by name |
-//! | `command_r_decoy_output` | `command_r` plus an `output.weight` the graph never creates (`:21` duplicates `token_embd`): libllama refuses it (`done_getting_tensors: wrong number of tensors; expected 27, got 26`, measured) and so does frink, which used to read the decoy as the head (#670) |
+//! | `command_r_decoy_output` | `command_r` plus its own `output.weight`: the head since llama.cpp `752103e9` made it NOT_REQUIRED (`:20-24`); before, libllama refused the file for its tensor count and so did frink (#670) |
 //!
 //! # Where the numbers come from
 //!
@@ -41,8 +41,7 @@
 mod common;
 use common::{
     assert_all_three_paths_match, assert_decoder_matches_on_all_three_paths, graph_caches,
-    graph_fixture_path, kl_vs_golden, load_graph_fixture, try_load_graph_fixture, worst_vs,
-    GRAPH_PROMPT, GRAPH_TOL,
+    graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::{ModelConfig, RopeLayout};
@@ -54,6 +53,7 @@ use frink_models::Decoder;
 const COMMAND_R: &str = "command_r";
 const NOSCALE: &str = "command_r_noscale";
 const PLUS: &str = "command_r_plus";
+const DECOY: &str = "command_r_decoy_output";
 
 const COMMAND_R_GOLDEN: [f32; 48] = [
     0.07120129,
@@ -306,16 +306,66 @@ fn each_seam_is_visible_in_the_logits() {
     assert_decoder_matches_on_all_three_paths(&d, &COMMAND_R_GOLDEN, GRAPH_TOL, "restored");
 }
 
-/// `command-r.cpp:21` never creates `output.weight`: the head is the
-/// embedding, DUPLICATED. libllama refuses a file carrying one for its
-/// tensor count; frink used to read it as the head (#670).
+/// `command-r.cpp:20-24` creates `output.weight` NOT_REQUIRED since
+/// llama.cpp `752103e9` and falls back to the embedding without it.
+/// Before, the graph never created it, libllama refused the file for
+/// its tensor count and so did frink (#670). Now both read the file's
+/// head: the logits are libllama's, and they are not the tied model's.
 #[test]
-fn an_output_weight_the_graph_never_creates_is_refused_by_name() {
-    let Err(err) = try_load_graph_fixture("command_r_decoy_output") else {
-        panic!("command_r_decoy_output loaded with a head the graph never creates");
-    };
-    assert!(
-        err.contains("output.weight is present") && err.contains("command-r.cpp:21"),
-        "{err}"
-    );
+fn an_output_weight_in_the_file_is_the_head() {
+    assert_all_three_paths_match(DECOY, &COMMAND_R_DECOY_OUTPUT_GOLDEN);
+    let worst = worst_vs(&decode(&load_graph_fixture(DECOY)), &COMMAND_R_GOLDEN);
+    assert!(worst > 1e-2, "the file's head not read: {worst}");
 }
+
+/// libllama's answer on `command_r_decoy_output` (`tools/oracle/goldens.tsv`).
+const COMMAND_R_DECOY_OUTPUT_GOLDEN: [f32; 48] = [
+    -0.045922976,
+    0.06184872,
+    -0.025921136,
+    -0.03874493,
+    0.005505407,
+    -0.157173,
+    0.16134393,
+    -0.079699196,
+    0.0071707144,
+    0.100347795,
+    0.040818814,
+    0.0132507235,
+    -0.022567425,
+    -0.014318716,
+    0.14329036,
+    -0.059991665,
+    -0.100578524,
+    0.121538065,
+    0.20812464,
+    -0.0061928323,
+    -0.10742286,
+    0.041520428,
+    0.14745602,
+    0.08483109,
+    0.08827213,
+    -0.021385528,
+    -0.10330717,
+    -0.15571536,
+    -0.06191186,
+    0.0073206197,
+    0.037069593,
+    -0.03219379,
+    0.005536601,
+    0.093966775,
+    -0.06909119,
+    -0.027538221,
+    -0.12577407,
+    -0.09532974,
+    -0.060525466,
+    0.19138002,
+    0.04654037,
+    0.035982326,
+    0.0056769326,
+    0.18235546,
+    -0.1419441,
+    -0.05584533,
+    0.0839009,
+    -0.13116767,
+];

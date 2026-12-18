@@ -35,10 +35,10 @@ Shapes:
     depth. Command-R+. REFUSED by name from a file libllama runs.
   * `--no-logit-scale`: the default shape without the key, to pin that
     absent means no scale (`:137` `if (f_logit_scale)`).
-  * `--decoy-output`: the default shape plus an `output.weight` the
-    graph never creates (`:21` duplicates `token_embd`). libllama
-    refuses it for its tensor count, and so does frink (#670); frink
-    used to read the decoy as the head.
+  * `--decoy-output`: the default shape plus its own `output.weight`.
+    llama.cpp `752103e9` reads it as the head (`command-r.cpp:20-24`,
+    NOT_REQUIRED); before, the graph never created it and libllama
+    refused the file for its tensor count (#670).
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\

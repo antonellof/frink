@@ -223,6 +223,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 // No legacy table: only a definition states it.
                 length_counts_gate_and_up: def.is_some_and(|f| f.ffn.length_counts_gate_and_up),
                 geglu: cap::uses_geglu(name),
+                // No legacy table: only a definition states it.
+                geglu_erf: def.is_some_and(|f| f.ffn.geglu_erf),
                 // Explicit legacy rows outside `crate::models` so
                 // `uses_relu_sqr` (which routes through `ArchFacts::of`)
                 // is not compared with itself.

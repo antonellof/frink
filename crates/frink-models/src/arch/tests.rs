@@ -315,7 +315,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          `604cc430` to `ee467158` (985 commits, 169 graphs to 192, 20 new names): \
          six are generic-path candidates and triaged here -- `minicpm5_moe` ONE MATCH \
          ARM, `ergo`, `limite`, `domynedge`, `ricursive` and `clover_moe` NEW CODE \
-         (docs/plans/parity-audit-2026-12-02.md). And 14 on 2026-12-04, when `flint` \
+         (docs/plans/parity-audit-2026-12-02.md at e5b5b25e). And 14 on 2026-12-04, when `flint` \
          closed on the five rows its verdict named (`crate::models::flint`, \
          tests/flint_graphs.rs). And 13 the same day, when `beam` closed on its depth-scaled \
          residual, power-form temperature and biased gate (`crate::models::beam`, \

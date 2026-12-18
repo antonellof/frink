@@ -17,7 +17,7 @@
 //!
 //! | arch | llama.cpp | line |
 //! |---|---|---|
-//! | `exaone4` | `is_swa(il) \|\| swa_type == NONE` | `exaone4.cpp:116` |
+//! | `exaone4` | `rope_pattern = is_swa_impl` when any layer slides, else all | `exaone4.cpp:9-18` |
 //! | `exaone-moe` | `is_swa(il)` | `exaone-moe.cpp:136,155` |
 //! | `cohere2` | `is_swa(il)` | `cohere2.cpp:72,91` |
 //! | `cohere2moe` | `is_swa(il) \|\| il < n_layer_dense_lead` | `cohere2moe.cpp:177-179,192` |
@@ -30,10 +30,10 @@
 //! alike.** `exaone-moe.cpp:4` sets `swa_type = LLAMA_SWA_TYPE_STANDARD`
 //! unconditionally, so its `is_swa(il)` is exactly `exaone4`'s
 //! `is_swa(il) || swa_type == NONE` with the second disjunct nailed to
-//! false. Read side by side the two `if` bodies are the same two
-//! `ggml_rope_ext` calls guarded by the same predicate; the only
-//! difference is that `exaone4.cpp:4` reaches that predicate solely when
-//! `n_layer() == 64`.
+//! false. Since llama.cpp `752103e9` both spell it as
+//! `rope_pattern = is_swa_impl`; the only difference is that
+//! `exaone4.cpp:4-9` takes that branch only when the file declares a
+//! positive window under which some layer slides.
 //!
 //! `smallthinker` collapses onto the same shape ONLY BY COINCIDENCE and
 //! is deliberately NOT written that way here. With a window it takes
@@ -103,9 +103,12 @@ pub enum RopeLayers {
     ///
     /// Note what this means when a model's SWA pattern windows nothing
     /// (llama.cpp's degenerate `set_swa_pattern(1)`): NO layer rotates.
-    /// That is upstream's answer too -- `is_swa(il)` is false everywhere
-    /// while `swa_type` is still `STANDARD` -- and it is why this is not
-    /// written as "sliding layers, or everything if nothing slides".
+    /// That is `exaone-moe`'s answer upstream -- `is_swa(il)` is false
+    /// everywhere while `swa_type` is still `STANDARD` -- and it is why
+    /// this is not written as "sliding layers, or everything if nothing
+    /// slides". `exaone4` since `752103e9` takes the NONE branch there
+    /// instead and ropes every layer; its loader refuses that file
+    /// (`crate::models::exaone4::load_checks`).
     SlidingOnly,
     /// The sliding layers AND the leading dense layers rotate:
     /// `cohere2moe.cpp:177-179,192`, `is_swa(il) || il <
@@ -248,7 +251,7 @@ pub fn rope_layers(
     )
 }
 
-/// `exaone4.cpp:111`'s `use_rope = is_swa(il) || swa_type == NONE`:
+/// `exaone4.cpp:9-18`'s `rope_pattern = is_swa_impl` under a window:
 /// with a window only the sliding layers rotate, without one all do.
 /// Shared by `exaone4` (`crate::models::exaone4`) and `exaone-moe`.
 pub fn sliding_layers_rotate(has_sliding_window: bool) -> RopeLayers {
@@ -298,7 +301,7 @@ pub fn rope_layers_from_table(
 /// [`RopeLayers::All`] for each, under the conditions named. A name
 /// added here with no arm, or an arm added with no name, fails.
 pub const PER_LAYER_ROPE_GATES: &[(&str, &str)] = &[
-    ("exaone4", "src/models/exaone4.cpp:116"),
+    ("exaone4", "src/models/exaone4.cpp:9-18"),
     ("exaone-moe", "src/models/exaone-moe.cpp:136,155"),
     ("cohere2", "src/models/cohere2.cpp:72,91"),
     ("cohere2moe", "src/models/cohere2moe.cpp:177-179,192"),
@@ -313,7 +316,7 @@ mod tests {
     use super::*;
 
     /// The claim the whole module rests on: `exaone-moe`'s
-    /// `is_swa(il)` and `exaone4`'s `is_swa(il) || swa_type == NONE` are
+    /// `is_swa(il)` and `exaone4`'s `rope_pattern = is_swa_impl` are
     /// ONE rule, because `exaone-moe.cpp:4` pins `swa_type` to
     /// `STANDARD`. If they ever needed different answers for the same
     /// `(layer, slides)` pair they would need different implementations.

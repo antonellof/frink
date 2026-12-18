@@ -239,7 +239,7 @@ pub fn pattern_key_read(arch: &str) -> PatternKeyRead {
 /// [`pattern_key_read`] from the two tables alone, for
 /// `ArchFacts::from_tables` (the `crate::models` architectures state
 /// theirs: `cohere2`, `cohere2moe`, `exaone4`, `gpt-oss`, `llama4` and
-/// `olmo2` call `load_swa_pattern`, `kolibri1` reads the array).
+/// `olmo2` call `load_swa_pattern`, `bienenelfe1` reads the array).
 pub(crate) fn pattern_key_read_from_table(arch: &str) -> PatternKeyRead {
     if PER_LAYER_ARRAY_READERS.iter().any(|(a, _)| *a == arch) {
         PatternKeyRead::PerLayerBool

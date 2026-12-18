@@ -22,7 +22,9 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `qwen2` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `qwen2moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `qwen3` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
+| `aion` | TextGeneration | Qwen3Family | KvIswa | generic-gqa |
 | `qwen3moe` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
+| `bienenelfe1` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `kolibri1` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `flint` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `beam` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
@@ -155,6 +157,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `metis16` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `raon1` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `xing4_0` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `nemochonk` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `zaya1` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `rwkv6` | TextGeneration | Recurrent | Recurrent | dedicated |
 | `rwkv6qwen2` | TextGeneration | Recurrent | Recurrent | dedicated |
@@ -177,6 +180,8 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `vllm-decision2` | DeferredEncoderEmbedding | StandardGqa | None | deferred |
 | `sensenova_u1` | DeferredMultimodal | StandardGqa | None | deferred |
 | `clef-omni` | DeferredEncoderEmbedding | StandardGqa | None | deferred |
+| `clef2` | DeferredEncoderEmbedding | StandardGqa | None | deferred |
+| `cohere_asr_v2` | DeferredAudio | StandardGqa | None | deferred |
 | `kokoro` | DeferredAudio | StandardGqa | None | deferred |
 | `tiny-voca` | DeferredAudio | StandardGqa | None | deferred |
 | `zonos3` | DeferredAudio | StandardGqa | None | deferred |

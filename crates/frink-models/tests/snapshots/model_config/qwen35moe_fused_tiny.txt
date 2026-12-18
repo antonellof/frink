@@ -142,4 +142,59 @@ cfg.layer[3].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, f
 cfg.layer[3].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
 cfg.layer[3].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[3].cache_geometry: (2, 8, 8)
-decoder: REFUSED: architecture 'blk.0.attn_qkv_gate.weight' requires unimplemented feature: `qwen35moe`'s graph creates only the separate projections at the llama.cpp pin (the fused form is `qwen35.cpp:85,93`'s); the file does not load upstream
+decoder: LOADED
+dec.embedding: 48x32 F32 None
+dec.final_norm: Rms(len=32 sum=32.48536562919617 fnv=c06ed1b176e45e5b)
+dec.output_head: 48x32 F32 None
+dec.lora_adapters: 0
+dec.layers: 4
+dec.layer[0].attn.q_proj: 0x32 F32 None
+dec.layer[0].attn.k_proj: 0x32 F32 None
+dec.layer[0].attn.v_proj: 0x32 F32 None
+dec.layer[0].attn.o_proj: 0x0 F32 None
+dec.layer[0].attn.norm_weight: Rms(len=32 sum=29.67959976196289 fnv=6300230676f5f731)
+dec.layer[0].attn.ssm: Gdn
+dec.layer[0].moe.router: 4x32 F32 None
+dec.layer[0].moe.experts: Resident(n=4 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
+dec.layer[0].moe.shared_experts[0]: gate 12x32 F32 None up 12x32 F32 None down 32x12 F32 None
+dec.layer[0].moe.shared_expert_gate: len=32 sum=-6.035234276205301 fnv=928ad507b44d7c55
+dec.layer[0].moe.norm_weight: Rms(len=32 sum=31.410624146461487 fnv=90cf34f433dff608)
+dec.layer[0].moe.activation_counts: len=4
+dec.layer[1].attn.q_proj: 0x32 F32 None
+dec.layer[1].attn.k_proj: 0x32 F32 None
+dec.layer[1].attn.v_proj: 0x32 F32 None
+dec.layer[1].attn.o_proj: 0x0 F32 None
+dec.layer[1].attn.norm_weight: Rms(len=32 sum=32.57073271274567 fnv=278f3101231e185f)
+dec.layer[1].attn.ssm: Gdn
+dec.layer[1].moe.router: 4x32 F32 None
+dec.layer[1].moe.experts: Resident(n=4 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
+dec.layer[1].moe.shared_experts[0]: gate 12x32 F32 None up 12x32 F32 None down 32x12 F32 None
+dec.layer[1].moe.shared_expert_gate: len=32 sum=0.471625087026041 fnv=d61181975c60a18c
+dec.layer[1].moe.norm_weight: Rms(len=32 sum=31.741563320159912 fnv=1682d748b990049c)
+dec.layer[1].moe.activation_counts: len=4
+dec.layer[2].attn.q_proj: 0x32 F32 None
+dec.layer[2].attn.k_proj: 0x32 F32 None
+dec.layer[2].attn.v_proj: 0x32 F32 None
+dec.layer[2].attn.o_proj: 0x0 F32 None
+dec.layer[2].attn.norm_weight: Rms(len=32 sum=33.16591531038284 fnv=8c87d0c58d587d0c)
+dec.layer[2].attn.ssm: Gdn
+dec.layer[2].moe.router: 4x32 F32 None
+dec.layer[2].moe.experts: Resident(n=4 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
+dec.layer[2].moe.shared_experts[0]: gate 12x32 F32 None up 12x32 F32 None down 32x12 F32 None
+dec.layer[2].moe.shared_expert_gate: len=32 sum=-0.5432257000356913 fnv=abfd9d677c760f86
+dec.layer[2].moe.norm_weight: Rms(len=32 sum=32.337811172008514 fnv=813e27ab530a0aa8)
+dec.layer[2].moe.activation_counts: len=4
+dec.layer[3].attn.q_proj: 64x32 F32 None
+dec.layer[3].attn.k_proj: 16x32 F32 None
+dec.layer[3].attn.v_proj: 16x32 F32 None
+dec.layer[3].attn.o_proj: 32x32 F32 None
+dec.layer[3].attn.norm_weight: Rms(len=32 sum=32.889330089092255 fnv=93400370040ea8e3)
+dec.layer[3].attn.q_norm: len=8 sum=8.327388226985931 fnv=610f49559be8da4b
+dec.layer[3].attn.k_norm: len=8 sum=7.370362043380737 fnv=f158c56f07d0fe9e
+dec.layer[3].attn.q_gate_interleaved: true
+dec.layer[3].moe.router: 4x32 F32 None
+dec.layer[3].moe.experts: Resident(n=4 [gate 16x32 F32 None up 16x32 F32 None down 32x16 F32 None])
+dec.layer[3].moe.shared_experts[0]: gate 12x32 F32 None up 12x32 F32 None down 32x12 F32 None
+dec.layer[3].moe.shared_expert_gate: len=32 sum=-3.2026653548236936 fnv=a9e4fca55d4b5c84
+dec.layer[3].moe.norm_weight: Rms(len=32 sum=32.15460795164108 fnv=db621e0230f5f814)
+dec.layer[3].moe.activation_counts: len=4

@@ -162,6 +162,8 @@ fn the_registry_pattern_readers_are_pinned() {
         let want = if callers.contains(&name) {
             PatternKeyRead::ArrayThenScalar
         } else if [
+            "aion",
+            "bienenelfe1",
             "kolibri1",
             "maple",
             "spark2_5",
@@ -176,7 +178,7 @@ fn the_registry_pattern_readers_are_pinned() {
         ]
         .contains(&name)
         {
-            // `get_arr` with no scalar attempt: kolibri1.cpp:17,
+            // `get_arr` with no scalar attempt: aion.cpp:12, bienenelfe1.cpp:17,
             // maple.cpp:10, spark2-5.cpp:8, granite-swa.cpp:17,
             // step35.cpp:26, mimo2.cpp:12, lfm3.cpp:13, flint.cpp:13,
             // beam.cpp:23,27, maion-coder.cpp:15,19, muse-spark.cpp:17.
@@ -276,8 +278,8 @@ fn the_registry_parallel_dense_and_router_input_rows_are_pinned() {
 }
 
 /// The two MoE flags whose legacy tables emptied into the registry in
-/// #403 step 9e: `bailingmoe` (`bailingmoe.cpp:5,39-54`) and `kolibri1`
-/// (`kolibri1.cpp:52-61`) ignore `leading_dense_block_count`, as
+/// #403 step 9e: `bailingmoe` (`bailingmoe.cpp:5,39-54`) and `bienenelfe1`
+/// (`bienenelfe1.cpp:52-61`, also as `kolibri1`) ignore `leading_dense_block_count`, as
 /// `maion-coder` and `muse-spark` do (their loaders never read it), and `ernie4_5-moe`
 /// requires `interleave_moe_layer_step` (`ernie4-5.cpp:11`).
 #[test]
@@ -288,7 +290,7 @@ fn the_registry_leading_dense_inert_and_interleave_required_rows_are_pinned() {
             facts.moe.leading_dense_key_is_inert,
             matches!(
                 name,
-                "bailingmoe" | "kolibri1" | "maion-coder" | "muse-spark"
+                "bailingmoe" | "bienenelfe1" | "kolibri1" | "maion-coder" | "muse-spark"
             ),
             "{name}"
         );

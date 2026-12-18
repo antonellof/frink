@@ -1,7 +1,7 @@
 # llama.cpp command-line flags, pinned.
 #
-# Source: common/arg.cpp and tools/llama-bench/llama-bench.cpp at ee4671584cbb7da8a281e7ee846c61083fb63f58
-# (the pin docs/plans/parity-audit-2026-12-02.md records).
+# Source: common/arg.cpp and tools/llama-bench/llama-bench.cpp at 752103e9522e2b61f4b71d76f96d0487a1cadb87
+# (the pin docs/plans/parity-audit-2026-12-18.md records).
 # Regenerate with scripts/llama_cpp_flags.py; the command is in its docstring.
 #
 # Committed rather than derived at test time because CI has no llama.cpp
@@ -11,7 +11,7 @@
 # Columns: tools (cli = llama-cli, server = llama-server, bench = llama-bench),
 # spellings, negated spellings, env var. `-` is empty.
 #
-# Count: cli 209, server 268, bench 46
+# Count: cli 210, server 274, bench 46
 cli,server	-h,--help,--usage	-	-
 cli,server	--version	-	-
 cli,server	-cl,--cache-list	-	-
@@ -44,6 +44,9 @@ cli,server	--swa-full	-	LLAMA_ARG_SWA_FULL
 cli,server	-ctxcp,--ctx-checkpoints,--swa-checkpoints	-	LLAMA_ARG_CTX_CHECKPOINTS
 server	-cms,--checkpoint-min-step	-	LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT
 cli,server	-cram,--cache-ram	-	LLAMA_ARG_CACHE_RAM
+server	-cdisk,--cache-disk	-	LLAMA_ARG_CACHE_DISK
+server	--cache-disk-max-size	-	LLAMA_ARG_CACHE_DISK_MAX_SIZE
+server	--cache-disk-min-tokens	-	LLAMA_ARG_CACHE_DISK_MIN_TOKENS
 server	-kvu,--kv-unified	-no-kvu,--no-kv-unified	LLAMA_ARG_KV_UNIFIED
 server	--cache-idle-slots	--no-cache-idle-slots	LLAMA_ARG_CACHE_IDLE_SLOTS
 cli,server	--context-shift	--no-context-shift	LLAMA_ARG_CONTEXT_SHIFT
@@ -136,6 +139,7 @@ cli,server	-cmoe,--cpu-moe	-	LLAMA_ARG_CPU_MOE
 cli,server	-ncmoe,--n-cpu-moe	-	LLAMA_ARG_N_CPU_MOE
 cli,server	--moe-cache-mib	-	LLAMA_ARG_MOE_CACHE_MIB
 cli,server	--moe-cache-cpu-share	-	LLAMA_ARG_MOE_CACHE_CPU_SHARE
+cli,server	--moe-cache-fit	-	LLAMA_ARG_MOE_CACHE_FIT
 cli,server	-ncffn,--n-cpu-ffn	-	LLAMA_ARG_N_CPU_FFN
 cli,server	-ngl,--gpu-layers,--n-gpu-layers	-	LLAMA_ARG_N_GPU_LAYERS
 cli,server	-sm,--split-mode	-	LLAMA_ARG_SPLIT_MODE
@@ -208,6 +212,7 @@ server	--models-dir	-	LLAMA_ARG_MODELS_DIR
 server	--models-preset	-	LLAMA_ARG_MODELS_PRESET
 server	--models-max	-	LLAMA_ARG_MODELS_MAX
 server	--models-memory-margin	-	LLAMA_ARG_MODELS_MEMORY_MARGIN
+server	--service-sock	-	LLAMA_ARG_SERVICE_SOCK
 server	--models-autoload	--no-models-autoload	LLAMA_ARG_MODELS_AUTOLOAD
 cli,server	--jinja	--no-jinja	LLAMA_ARG_JINJA
 cli,server	--reasoning-format	-	LLAMA_ARG_THINK
@@ -220,6 +225,7 @@ cli,server	--chat-template	-	LLAMA_ARG_CHAT_TEMPLATE
 cli,server	--chat-template-file	-	LLAMA_ARG_CHAT_TEMPLATE_FILE
 cli,server	--skip-chat-parsing	--no-skip-chat-parsing	LLAMA_ARG_SKIP_CHAT_PARSING
 server	--prefill-assistant	--no-prefill-assistant	LLAMA_ARG_PREFILL_ASSISTANT
+server	--chat-input-special	--no-chat-input-special	LLAMA_ARG_CHAT_INPUT_SPECIAL
 server	-sps,--slot-prompt-similarity	-	-
 server	--lora-init-without-apply	-	-
 server	--sleep-idle-seconds	-	-

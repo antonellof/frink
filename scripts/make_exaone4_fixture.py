@@ -37,43 +37,37 @@ What differs from `olmo2`, and why this row needs its own fixture:
   * NEOX RoPE (`LLM_ARCH_EXAONE4` is in `llama_model_rope_type`'s NEOX
     group, llama-model.cpp).
 
-**THE LAYER COUNT IS THE ARGUMENT**, because llama.cpp switches the
-whole SWA machinery on off it with no GGUF key involved: `:4-14` is
-`if (hparams.n_layer() == 64)` around `swa_type =
-LLAMA_SWA_TYPE_STANDARD`, `n_swa`, `set_swa_pattern(4)` and both SWA
-RoPE fields, and `:116` then makes RoPE conditional --
-`use_rope = hparams.is_swa(il) || swa_type == NONE`. So a 64-layer
-EXAONE-4 (the 32B) gives its FULL-ATTENTION layers **no rotation at
-all**, and a 30-layer one (the 1.2B) rotates everything and ignores any
-window its file declares.
+**THE WINDOW KEY IS THE ARGUMENT.** At llama.cpp `752103e9`, `:4-18`
+read `{arch}.attention.sliding_window` as OPTIONAL; a positive value
+loads the period-4 pattern, and when any layer then slides the type is
+STANDARD and `rope_pattern = is_swa_impl`, so the FULL-ATTENTION
+layers get **no rotation at all**. Without the key every layer is
+dense and rotates. (Before `752103e9` the same setup hung on
+`n_layer() == 64` instead, which is why the 32B fixture is 64 layers
+and the only one that carries a window; the files are unchanged so the
+goldens stay comparable across the move.)
 
-That is TWO GRAPHS behind one architecture string, so this script emits
-both from ONE body rather than growing a copy per size: `--layers 30`
-is the 1.2B and `--layers 64` the 32B, and the 32B also gets
-`{arch}.attention.sliding_window` -- which the 30-layer file
-deliberately does NOT carry, so the pair separates "llama.cpp ignores
-the key below 64 layers" from "the key was absent". The 32B's window is
-deliberately NARROWER than the six-token prompt, so the mask is
-exercised too rather than being a no-op at this size.
+`--layers 30` is the 1.2B shape and `--layers 64` the 32B; only the
+32B gets `{arch}.attention.sliding_window`. Its window is deliberately
+NARROWER than the six-token prompt, so the mask is exercised too
+rather than being a no-op at this size.
 
 The rule itself is `frink-models/src/rope_layers.rs`, shared with
 `exaone-moe`, `smollm3`, `smallthinker`, `afmoe` and `llama4`.
 
 Two variants of the 64-layer file, both against libllama at the pin:
 
-  * `--no-window` drops `attention.sliding_window`. `:6` pins `n_swa =
-    4096` BEFORE `:14` reads the key as OPTIONAL, so the file still
-    slides, at 4096, and its full-attention layers still rotate nothing
-    (#440). Over this prompt a 4096 window masks nothing; what the
-    variant tells apart is the rotation, which is the visible half.
+  * `--no-window` drops `attention.sliding_window`: no layer slides
+    and every layer rotates. Before `752103e9`, `:6` seeded 4096 and the
+    full-attention layers rotated nothing (#440).
   * `--mtp` appends ONE NextN/MTP block (`blk.64`, with the `nextn.*`
     head) and writes `nextn_predict_layers = 1`, so `block_count` is
     65. The common loader reads that key BEFORE `load_arch_hparams`
-    (`llama-model.cpp:1411`), so `:4`'s `n_layer()` is the TRUNK, 64,
-    and the file is the 32B graph; the tensor loader creates the block
-    with `TENSOR_SKIP` (`:38-68`), so libllama's logits are the plain
-    64-layer file's (#441). The block's weights are drawn after every
-    other tensor so the trunk is byte-identical to `--layers 64`.
+    (`llama-model.cpp:1411`), so the trunk is 64 layers; the tensor
+    loader creates the block with `TENSOR_SKIP`, so libllama's logits
+    are the plain 64-layer file's (#441). The block's weights are drawn
+    after every other tensor so the trunk is byte-identical to
+    `--layers 64`.
 
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
@@ -94,16 +88,12 @@ import gguf
 
 ARCH = "exaone4"
 
-# The 1.2B's layer count, and the default. 64 is EXAONE-4 32B, where
-# llama.cpp switches SWA on and stops rotating the full-attention
-# layers; see the module docstring.
+# The default. 64 is EXAONE-4 32B, the shape that carries a window and
+# stops rotating its full-attention layers; see the module docstring.
 DEFAULT_N_LAYER = 2
-# exaone4.cpp:4 -- equality, not a threshold.
+# The 32B's layer count; only its fixture carries a window.
 SWA_N_LAYER = 64
-# exaone4.cpp:6 hardcodes 4096; this fixture declares a window narrower
-# than GRAPH_PROMPT so the mask is not a no-op over six tokens. The key
-# is read at :16, but only a 64-layer file ever reaches
-# `set_swa_pattern`, so only the 64-layer fixture carries it.
+# Narrower than GRAPH_PROMPT so the mask is not a no-op over six tokens.
 SWA_WINDOW = 3
 CTX = 64
 ROPE_BASE = 10000.0

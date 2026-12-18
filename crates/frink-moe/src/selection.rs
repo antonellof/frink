@@ -7,7 +7,8 @@
 //!   `selection_probs = probs + exp_probs_b` (`src/llama-graph.cpp:2276-2280`,
 //!   the add at `:2279`), DeepSeek-V3's aux-loss-free rule. Every graph
 //!   that hands `build_moe_ffn` its bias takes it.
-//! - `src/models/kolibri1.cpp:135-141` adds it to the RAW logits,
+//! - `src/models/bienenelfe1.cpp:135-141` (`kolibri1.cpp` before
+//!   llama.cpp `752103e9`) adds it to the RAW logits,
 //!   `selection = logits + exp_probs_b`, ranks that with
 //!   `ggml_argsort_top_k`, and hands the ids to `build_moe_ffn` as
 //!   `selected_experts_in` with `exp_probs_b = nullptr` (`:149,155`).
@@ -28,7 +29,7 @@ pub enum SelectionRule {
     /// `top_k(gating(logits) + bias)`: `llama-graph.cpp:2279`, the rule
     /// `build_moe_ffn` applies when it is handed `exp_probs_b`.
     BiasAfterGating,
-    /// `top_k(logits + bias)`: `kolibri1.cpp:138`. The group filter is
+    /// `top_k(logits + bias)`: `bienenelfe1.cpp:138`. The group filter is
     /// not applied, because the ids bypass `build_moe_ffn`'s selection.
     BiasBeforeGating,
 }
@@ -108,7 +109,7 @@ mod tests {
         assert_eq!(before.weights, vec![sigmoid(LOGITS[0])]);
     }
 
-    /// k = 2 with renormalisation, the shape `kolibri1` runs: the sets
+    /// k = 2 with renormalisation, the shape `bienenelfe1` runs: the sets
     /// differ, and each set's weights sum to one over its own members.
     #[test]
     fn the_rules_disagree_on_a_top_two_and_both_renormalise() {
@@ -175,7 +176,7 @@ mod tests {
         }
     }
 
-    /// `kolibri1`'s ids bypass the group block, so two groups of two
+    /// `bienenelfe1`'s ids bypass the group block, so two groups of two
     /// with one group kept must not confine a `BiasBeforeGating` pick.
     #[test]
     fn bias_before_gating_ignores_the_group_filter() {

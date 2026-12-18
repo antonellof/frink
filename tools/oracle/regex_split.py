@@ -62,9 +62,14 @@ def c_strings(line):
 
 def regex_lists(src):
     """`LLAMA_VOCAB_PRE_TYPE_*` (or "DEFAULT") -> regex_exprs, from the
-    `llm_tokenizer_bpe` constructor's switch."""
-    start = src.index("llm_tokenizer_bpe(const llama_vocab & vocab) {")
-    end = src.index("std::vector<std::string> regex_exprs;", start)
+    switch in `llm_tokenizer_bpe::get_pre` (the constructor's own switch
+    before `752103e9`)."""
+    if "static llama_vocab_bpe_pre get_pre(" in src:
+        start = src.index("static llama_vocab_bpe_pre get_pre(")
+        end = src.index("return res;", start)
+    else:
+        start = src.index("llm_tokenizer_bpe(const llama_vocab & vocab) {")
+        end = src.index("std::vector<std::string> regex_exprs;", start)
     lists, labels, collecting, current = {}, [], False, []
     for line in src[start:end].splitlines():
         s = line.strip()

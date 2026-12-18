@@ -1,30 +1,32 @@
 //! The two fused projections a `qwen35` delta-net layer may carry in
 //! place of its pairs (#705).
 //!
-//! The converter at llama.cpp `ee467158` merges two pairs of
+//! The converter at llama.cpp `752103e9` merges two pairs of
 //! projections that read the same input (`conversion/qwen.py`,
 //! `_SHARED_INPUT_MERGES`), by default and on the linear-attention
 //! layers only:
 //!
 //! - `blk.N.attn_qkv_gate.weight`, `[attn_qkv | attn_gate]` by row,
-//!   `{n_embd, 2 key_dim + 2 value_dim}` (`qwen35.cpp:85`);
+//!   `{n_embd, 2 key_dim + 2 value_dim}` (`qwen35.cpp:93`);
 //! - `blk.N.ssm_beta_alpha.weight`, `[ssm_beta | ssm_alpha]` by row,
-//!   `{n_embd, 2 n_v_heads}` (`qwen35.cpp:93`).
+//!   `{n_embd, 2 n_v_heads}` (`qwen35.cpp:101`).
 //!
 //! `qwen35.cpp` creates each fused tensor first and falls back to its
-//! pair when the file has none (`:85-97`); the two choices are
+//! pair when the file has none (`:93-105`); the two choices are
 //! independent. The graph runs ONE matmul over the fused weight and
-//! takes the halves as views of its output (`build_qkvz`, `:252-265`;
-//! `:385-391`). A row of a projection is its own dot product, so the
+//! takes the halves as views of its output (`build_qkvz`, `:258-277`;
+//! `:403-410`). A row of a projection is its own dot product, so the
 //! views are exactly the products of the row ranges: the loader cuts
 //! the fused weight by row into the matrices [`crate::gdn::Gdn`]
 //! already holds, and every body (host, Metal decode, Metal prefill)
 //! runs the pair it always ran. A quantized weight is cut without a
 //! copy (`slice_quantized_rows`, a sub-range of the same mapping).
 //!
-//! Only `qwen35` reads them. `qwen35moe.cpp:83-89` and `qwen3next.cpp`
-//! create the pairs alone, so a file of either carrying a fused tensor
-//! does not load upstream, and is refused here by name.
+//! `qwen35` and, since `752103e9`, `qwen35moe` read them, in the same
+//! layout (`qwen35moe.cpp:92-105`, `build_qkvz` `:265-285`,
+//! `:405-424`). `qwen3next.cpp` creates the pairs alone, so a file of
+//! it carrying a fused tensor does not load upstream, and is refused
+//! here by name.
 
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
@@ -34,8 +36,8 @@ use crate::loader::{load_weight_matrix, slice_quantized_rows, LoadError};
 
 /// Architectures whose graph creates the fused tensors
 /// (`grep -l LLM_TENSOR_ATTN_QKV_GATE src/models/*.cpp` over the
-/// delta-net graphs at `ee467158`).
-pub const FUSED_ARCHITECTURES: &[&str] = &["qwen35"];
+/// delta-net graphs at `752103e9`).
+pub const FUSED_ARCHITECTURES: &[&str] = &["qwen35", "qwen35moe"];
 
 /// `blk.N.attn_qkv_gate.weight`'s suffix.
 pub const QKV_GATE: &str = "attn_qkv_gate.weight";
@@ -53,7 +55,7 @@ pub struct FusedProjections {
 
 impl FusedProjections {
     /// Reads layer `layer`'s fused tensors, if any, checking each
-    /// against `qwen35.cpp:85,93`'s shape. Refuses one on an
+    /// against `qwen35.cpp:93,101`'s shape. Refuses one on an
     /// architecture whose graph never creates it.
     pub fn load(
         file: &impl TensorSource,
@@ -70,7 +72,7 @@ impl FusedProjections {
                     name(t),
                     format!(
                         "`{arch}`'s graph creates only the separate projections at the \
-                         llama.cpp pin (the fused form is `qwen35.cpp:85,93`'s); the file \
+                         llama.cpp pin (the fused form is `qwen35.cpp:93,101`'s); the file \
                          does not load upstream"
                     ),
                 ));
@@ -90,7 +92,7 @@ impl FusedProjections {
                 return Err(LoadError::UnsupportedFeature(
                     name(t),
                     format!(
-                        "{}x{}; qwen35.cpp:85-93 sizes it {rows}x{hidden_dim}",
+                        "{}x{}; qwen35.cpp:93-101 sizes it {rows}x{hidden_dim}",
                         m.rows(),
                         m.cols()
                     ),
@@ -137,7 +139,7 @@ mod tests {
     }
 
     /// The cut halves compute exactly the fused product's two views
-    /// (`qwen35.cpp:252-265`): the first `n0` outputs, then the rest.
+    /// (`qwen35.cpp:258-277`): the first `n0` outputs, then the rest.
     #[test]
     fn the_halves_are_the_fused_product_s_views() {
         let (n0, n1, cols) = (5, 3, 4);

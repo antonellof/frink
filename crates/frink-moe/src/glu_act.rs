@@ -128,6 +128,12 @@ pub enum GluAct {
     },
     /// `gelu(gate) * up`.
     Geglu,
+    /// `gelu_erf(gate) * up`: llama.cpp's `LLM_FFN_GELU_ERF` under
+    /// `LLM_FFN_PAR`, `ggml_geglu_erf_split` (`spark2_5` since
+    /// `752103e9`, `spark2-5.cpp:122`). The exact GELU over `erff`
+    /// (`frink_core::erf`), not [`Self::Geglu`]'s tanh form; no fused
+    /// device kernel spells it.
+    GegluErf,
     /// `relu(gate) * up`, on a real gate.
     Reglu,
     /// `relu(up)^2`; `gate` is an alias of `up` and is not read.
@@ -218,6 +224,11 @@ impl GluAct {
             GluAct::Swiglu => swiglu(gate, up),
             GluAct::Geglu => geglu(gate, up),
             GluAct::Reglu => frink_core::matmul::reglu(gate, up),
+            GluAct::GegluErf => gate
+                .iter()
+                .zip(up)
+                .map(|(&g, &u)| self.combine(g, u))
+                .collect(),
             GluAct::ReluSqr => relu_sqr(up),
             GluAct::GeluUngated => up.iter().map(|&x| frink_core::matmul::gelu(x)).collect(),
             GluAct::SwigluClamped { .. } | GluAct::Xielu(_) => gate
@@ -249,6 +260,7 @@ impl GluAct {
                 g * up.clamp(-limit, limit)
             }
             GluAct::Geglu => frink_core::matmul::gelu(gate) * up,
+            GluAct::GegluErf => frink_core::erf::gelu_erf(gate) * up,
             GluAct::Reglu => frink_core::matmul::relu(gate) * up,
             GluAct::ReluSqr => {
                 let r = frink_core::matmul::relu(up);
@@ -279,7 +291,8 @@ impl GluAct {
         match self {
             GluAct::Swiglu => Some(false),
             GluAct::Geglu => Some(true),
-            GluAct::Reglu
+            GluAct::GegluErf
+            | GluAct::Reglu
             | GluAct::ReluSqr
             | GluAct::GeluUngated
             | GluAct::SwigluClamped { .. }
@@ -302,7 +315,11 @@ impl GluAct {
     /// unspellable.
     pub fn ungated(self) -> Option<Ungated> {
         match self {
-            GluAct::Swiglu | GluAct::SwigluClamped { .. } | GluAct::Geglu | GluAct::Reglu => None,
+            GluAct::Swiglu
+            | GluAct::SwigluClamped { .. }
+            | GluAct::Geglu
+            | GluAct::GegluErf
+            | GluAct::Reglu => None,
             GluAct::ReluSqr => Some(Ungated::ReluSqr),
             GluAct::GeluUngated => Some(Ungated::Gelu),
             GluAct::Xielu(p) => Some(Ungated::Xielu(p)),
@@ -471,6 +488,7 @@ mod tests {
                 form: ClampForm::AfterSilu,
             },
             GluAct::Geglu,
+            GluAct::GegluErf,
             GluAct::Reglu,
             GluAct::ReluSqr,
             GluAct::Xielu(XieluParams::from_gguf(0.8, 0.8, 0.5, -1e-6)),
@@ -485,5 +503,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The erf GeGLU is ggml's `geglu_erf` (`ggml-cpu/vec.h:1635-1640`)
+    /// and not the tanh one: on a gate near 2 the two part by ~1e-4,
+    /// which is what moved `spark2_5` against libllama at `752103e9`.
+    /// No fused kernel or ungated shortcut may claim it.
+    #[test]
+    fn geglu_erf_is_ggml_s_erf_form_and_not_the_tanh_one() {
+        let gate = [-2.5f32, -0.3, 0.0, 1.0, 2.0];
+        let up = [0.7f32, 1.1, -0.4, 1.0, 1.0];
+        let want: Vec<f32> = gate
+            .iter()
+            .zip(up.iter())
+            .map(|(&g, &u)| {
+                0.5 * g * (1.0 + frink_core::erf::erff(g * std::f32::consts::FRAC_1_SQRT_2)) * u
+            })
+            .collect();
+        assert_eq!(GluAct::GegluErf.apply(&gate, &up), want);
+        let tanh = GluAct::Geglu.combine(2.0, 1.0);
+        assert!((GluAct::GegluErf.combine(2.0, 1.0) - tanh).abs() > 5e-5);
+        assert_eq!(GluAct::GegluErf.fused_kernel_gelu_flag(), None);
+        assert!(GluAct::GegluErf.ungated().is_none());
+        assert!(!GluAct::GegluErf.is_swiglu());
     }
 }

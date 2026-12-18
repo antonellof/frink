@@ -533,14 +533,14 @@ fn gdn_of(d: &Decoder, il: usize) -> &frink_models::gdn::Gdn {
     d.layers[il].attn.ssm.as_ref().unwrap().gdn().unwrap()
 }
 
-/// `qwen35moe.cpp:83-89` creates only the pairs, so a `qwen35moe` file
-/// with the fused tensors does not load upstream (`check_tensor_dims:
-/// tensor 'blk.0.ssm_beta.weight' not found` at `ee467158`); it is
-/// refused here by name, not run without its projections.
+/// `qwen35moe` reads the fused tensors too since llama.cpp `752103e9`
+/// (`qwen35moe.cpp:92-105`, the same row layout as `qwen35`'s); it was
+/// refused by name while the graph created only the pairs. The fused
+/// MoE fixture holds the split one's values, so it is the split model,
+/// held to libllama's golden on every path.
 #[test]
-fn a_fused_qwen35moe_is_refused_by_name() {
-    let err = common::try_load_graph_fixture(Q35MOE_FUSED)
-        .err()
-        .expect("refused");
-    assert!(err.contains("attn_qkv_gate"), "{err}");
+fn a_fused_qwen35moe_is_the_split_model() {
+    assert_all_three_paths_match_within(Q35MOE_FUSED, &Q35MOE_GOLDEN, Q35MOE_TOL);
+    let (f, s) = (load_graph_fixture(Q35MOE_FUSED), load_graph_fixture(Q35MOE));
+    assert_eq!(decode(&f), decode(&s), "the split file's logits");
 }

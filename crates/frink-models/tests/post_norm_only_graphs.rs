@@ -36,22 +36,22 @@
 //! frink cannot express, and in both cases llama.cpp switches it on
 //! with NO GGUF key:
 //!
-//! * `exaone4.cpp:4-9` turns SWA on inside `if (n_layer() == 64)`, and
-//!   :116 then ropes ONLY the sliding layers -- so EXAONE-4 32B gives
-//!   its full-attention layers no rotation at all. Refused by name on
-//!   `block_count == 64` in `loader.rs`, the `baichuan` precedent.
+//! * `exaone4.cpp:4-18` (at `752103e9`; on `n_layer() == 64` before)
+//!   turns SWA on from the window key and then ropes ONLY the sliding
+//!   layers -- so EXAONE-4 32B gives its full-attention layers no
+//!   rotation at all. Served since through `crate::rope_layers`
+//!   (`tests/no_rope_layer_graphs.rs`).
 //! * `olmo2.cpp:120-134` ropes the sliding layers with the model's
 //!   scaling switched off while :136-146 ropes the full ones with it on.
 //!   Refused by name when a file carries BOTH a window and a
 //!   `rope.scaling.type`.
 //!
-//! Both refusals have their own reachability tests in `loader.rs`
-//! (`exaone4_32b_is_refused_because_its_full_attention_layers_get_no_rope`,
-//! `olmo2_is_refused_only_when_it_has_a_window_and_a_rope_scaling_together`),
-//! each with the negative half that proves the gate discriminates rather
-//! than refusing the architecture outright. These two fixtures sit on
-//! the other side of both lines, which is what makes them evidence about
-//! the topology instead of evidence about a gate.
+//! The `olmo2` refusal has its own reachability test in `loader.rs`
+//! (`olmo2_is_refused_only_when_it_has_a_window_and_a_rope_scaling_together`),
+//! with the negative half that proves the gate discriminates rather
+//! than refusing the architecture outright. These two fixtures declare
+//! no window, which is what makes them evidence about the topology
+//! instead of evidence about a gate.
 //!
 //! `olmo` (OLMo-1) is a THIRD shape and is not in this suite: it norms
 //! before both sublayers, so it is pre-norm like llama, and what it

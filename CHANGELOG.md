@@ -15,6 +15,37 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Added
+
+- **The llama.cpp pin moves to `752103e9`** (#841,
+  `docs/plans/parity-audit-2026-12-18.md`). `aion` is served: Qwen3's
+  graph under a per-layer sliding window, with a libllama golden, a
+  32-step greedy decode and its chat markers' `RSTRIP`. `kolibri1` is
+  `bienenelfe1` upstream now. frink follows the new name and still
+  loads a `kolibri1` file. `nemochonk` is refused by name, and
+  `clef2` and `cohere_asr_v2` are deferred. The `bilge` and `qwen4`
+  pre-tokenizers are served.
+
+### Changed
+
+- **EXAONE-4 reads its window from the file at every size** (#841).
+  This follows llama.cpp `752103e9`. A 64-layer file with no window
+  key used to slide at a seeded 4096 and is dense now. A 30-layer
+  file that declares one now slides. With a window, only the sliding
+  layers rotate, at the model's base and scale (`exaone4.cpp:79-87`);
+  a `rope.freq_base_swa` key is dead metadata.
+- **Spark-2.5's FFN is the exact (erf) GELU** (#841). llama.cpp
+  `752103e9` switched it from the tanh form. `frink_core::erf` ports
+  musl's `erff`, so the CPU matches ggml's. Device kernels refuse the
+  erf form by name.
+- **Command-R and Cohere2 read `output.weight` when the file has one**
+  (#841). They no longer refuse it. The embedding is still the
+  fallback.
+- **A fused `qwen35moe` file loads** (#841), as `qwen35`'s did.
+- **A `llama4` file whose `attention.rope_pattern` is not the default
+  is refused by name** (#842). Upstream honours the key now, and frink
+  does not yet.
+
 ### Fixed
 
 - **Pure Q4_K, Q5_K, Q6_K and Q4_1 match libllama bit for bit on ARM**

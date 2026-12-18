@@ -22,7 +22,7 @@
 //! Every `pre` string the chain knows is either an arm here or refused
 //! by name in [`UNSERVED_PRE`]; a string it does not know is refused
 //! too, because upstream throws `unknown pre-tokenizer type` for it
-//! (`llama-vocab.cpp:2760`). There is no fallback arm: serving an
+//! (`llama-vocab.cpp:2824`). There is no fallback arm: serving an
 //! unknown `pre` with the GPT-2 pattern would tokenize fluently and
 //! wrongly. A file with no `pre` at all gets upstream's `DEFAULT` list,
 //! which is not the GPT-2 pattern either.
@@ -40,7 +40,7 @@ use super::regex_split::{PreTokenizer, Step};
 
 /// One `LLAMA_VOCAB_PRE_TYPE_*` as upstream's load selects it: the
 /// `pre` strings that reach it with the same flags, its regex list, and
-/// whether `ignore_merges` is set (`llama-vocab.cpp:2452-2761`).
+/// whether `ignore_merges` is set (`llama-vocab.cpp:2490-2825`).
 struct Arm {
     pres: &'static [&'static str],
     regexes: &'static [&'static str],
@@ -64,7 +64,7 @@ const fn arm(
 /// `CHATGLM4`, but only the second sets `ignore_merges`).
 #[rustfmt::skip]
 const ARMS: &[Arm] = &[
-    // `""` is the missing key (`llama-vocab.cpp:2456-2464`).
+    // `""` is the missing key (`llama-vocab.cpp:2491-2499`).
     arm(&["", "default"], DEFAULT, false),
     arm(&["flint"], FLINT, false),
     arm(&["minicpm5"], MINICPM5, true),
@@ -86,6 +86,10 @@ const ARMS: &[Arm] = &[
     ], &[GPT2], false),
     arm(&["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "megrez", "stablelm2", "hunyuan", "solar-open", "grok-2"], &[QWEN2], false),
     arm(&["qwen35"], &[QWEN35], false),
+    // `qwen4` is QWEN35 with `ignore_merges` (llama-vocab.cpp:2622-2626
+    // at `752103e9`).
+    arm(&["qwen4"], &[QWEN35], true),
+    arm(&["bilge"], &[BILGE], false),
     arm(&["poro-chat", "bloom", "gpt3-finnish"], PORO, false),
     arm(&["viking"], VIKING, false),
     arm(&["tekken", "pixtral"], TEKKEN, true),
@@ -116,7 +120,7 @@ const ARMS: &[Arm] = &[
 /// engines in [`super::regex_split`].
 fn custom_splitter(pattern: &str) -> Option<Step> {
     match pattern {
-        GPT2 | LLAMA3 | QWEN2 | QWEN35 | NEWLINES => Some(Step::native(pattern)),
+        GPT2 | LLAMA3 | BILGE | QWEN2 | QWEN35 | NEWLINES => Some(Step::native(pattern)),
         TINY_AYA_DIGITS => Some(Step::digit_groups()),
         p if p == AFMOE[0] => Some(Step::digit_groups()),
         p if p == KIMI_K2[0] => Some(Step::kimi_k2()),
@@ -154,7 +158,7 @@ pub(super) fn pre_split(pre: &str) -> Result<PreSplit, &'static str> {
 
 /// The refusal for a `pre` upstream's chain does not know.
 const UNKNOWN_PRE: &str = "llama.cpp does not know this value either and refuses the file \
-     (`unknown pre-tokenizer type`, llama-vocab.cpp:2760)";
+     (`unknown pre-tokenizer type`, llama-vocab.cpp:2824)";
 
 /// `tokenizer.ggml.pre` values upstream serves that frink refuses, with
 /// the line that says why. None is a regex list alone.
@@ -197,7 +201,7 @@ pub(super) const UNSERVED_PRE: &[(&str, &str)] = &[
         "`LLAMA_VOCAB_PRE_TYPE_SARVAM_MOE` (llama-vocab.cpp:2547-2550, `:547-555`): SPM-style \
          BPE over raw UTF-8 with `escape_whitespaces`, not the GPT-2 byte map",
     ),
-    // New at the `ee467158` pin (docs/plans/parity-audit-2026-12-02.md
+    // New at the `ee467158` pin (docs/plans/parity-audit-2026-12-02.md at `e5b5b25e`,
     // section 2.3). `domyn-edge` joined the QWEN2 arm and `inkling2`
     // the GPT4O one; both are served.
     (
@@ -448,7 +452,7 @@ mod tests {
     }
 
     /// Every `pre` string upstream's chain knows, in the order of
-    /// `llama-vocab.cpp:2456-2761` (`""` is the missing key). Each one is
+    /// `llama-vocab.cpp:2491-2825` (`""` is the missing key). Each one is
     /// an arm or refused by name, exactly once; anything else is refused
     /// as upstream refuses it. `tools/oracle/regex_split.py` checks the
     /// served ones against libllama.
@@ -460,7 +464,7 @@ mod tests {
         "jina-es", "jina-de", "gigachat", "jina-v2-es", "jina-v2-de", "a.x-4.0", "mellum",
         "modern-bert", "jais-2", "gemma4", "granite-embed-multi-311m", "mmbert", "sarvam-moe",
         "jina-v1-en", "jina-v2-code", "roberta-bpe", "whitespace", "refact", "command-r",
-        "qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "raon", "qwen35", "stablelm2", "olmo", "dbrx",
+        "qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "raon", "bilge", "qwen35", "qwen4", "stablelm2", "olmo", "dbrx",
         "smaug-bpe", "poro-chat", "chatglm-bpe", "glm4", "glm5", "viking", "jais", "tekken",
         "pixtral", "tekken-num3", "smollm", "codeshell", "bloom", "gpt3-finnish", "exaone", "exaone4",
         "exaone-moe", "chameleon", "minerva-7b", "domyn-small", "megrez", "gpt-4o", "llama4",
@@ -505,14 +509,14 @@ mod tests {
     }
 
     /// The vocabularies upstream sets `ignore_merges` for
-    /// (`llama-vocab.cpp:2452-2761`), and no others.
+    /// (`llama-vocab.cpp:2490-2825`), and no others.
     #[test]
     fn ignore_merges_is_set_where_upstream_sets_it() {
         #[rustfmt::skip]
         const SET: &[&str] = &[
             "minicpm5", "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0",
             "jina-v5-nano", "lfm2", "youtu", "glm4", "glm5", "tekken", "pixtral",
-            "granite-embed-multi-97m", "inkling2",
+            "granite-embed-multi-97m", "inkling2", "qwen4",
         ];
         for pre in UPSTREAM_PRES {
             if let Ok(arm) = pre_split(pre) {

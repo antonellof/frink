@@ -10,8 +10,9 @@
 //!   rotates its sliding layers at the model's base (#470).
 //! - **A per-head sigmoid gate on the attention output**, REQUIRED
 //!   (`:41,97-105`, [`crate::attn_gate::SPARK2_5`]).
-//! - **GeGLU**: `LLM_FFN_GELU` gated (`:124`), where the family rule
-//!   would give SwiGLU.
+//! - **erf GeGLU**: `LLM_FFN_GELU_ERF` gated (`:122` at `752103e9`;
+//!   the tanh `LLM_FFN_GELU` before), where the family rule would give
+//!   SwiGLU.
 //! - **Per-layer head counts** (`:33-37,76-77`).
 //!
 //! Evidence: `tests/gated_attention_graphs.rs`, against libllama.
@@ -36,7 +37,9 @@ use crate::swa_layers::PatternKeyRead;
 
 pub const FACTS: ArchFacts = ArchFacts {
     ffn: FfnFacts {
-        geglu: true,
+        // `LLM_FFN_GELU_ERF` since llama.cpp `752103e9`
+        // (`spark2-5.cpp:122`, commit `c67eecf6`); the tanh GELU before.
+        geglu_erf: true,
         ..ArchFacts::DEFAULT.ffn
     },
     swa: SwaFacts {

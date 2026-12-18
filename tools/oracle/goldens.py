@@ -141,6 +141,15 @@ def parse_dflash(text):
     return ids, scores
 
 
+def diff(a, b):
+    """|a - b|, and 0 for two spellings of one f32: a golden padded with
+    -FLT_MAX (`apertus` past `vocab_size_out`) prints as `-3.4028235e38`,
+    which parses to an f64 3e30 away from libllama's `-3.40282347e38`."""
+    import numpy as np
+
+    return 0.0 if np.float32(a) == np.float32(b) else abs(a - b)
+
+
 def check(work, words, tol):
     """Returns (label, verdict, max_delta, note)."""
     target, kind = words[0], words[1]
@@ -156,7 +165,7 @@ def check(work, words, tol):
         header = "".join(line + "\n" for line in old.splitlines() if line.startswith("#"))
         t0, s0 = parse_dflash(old)
         t1, s1 = parse_dflash(out)
-        delta = max(abs(a - b) for a, b in zip(s0, s1)) if len(s0) == len(s1) else float("inf")
+        delta = max(diff(a, b) for a, b in zip(s0, s1)) if len(s0) == len(s1) else float("inf")
         if t0 != t1 or delta > tol:
             with open(path, "w") as f:
                 f.write(header + out)
@@ -168,7 +177,7 @@ def check(work, words, tol):
             old = f.read()
         t0, l0 = parse_decode(old)
         t1, l1 = parse_decode(out)
-        delta = max(abs(a - b) for a, b in zip(l0, l1)) if len(l0) == len(l1) else float("inf")
+        delta = max(diff(a, b) for a, b in zip(l0, l1)) if len(l0) == len(l1) else float("inf")
         if t0 != t1 or delta > tol:
             with open(path, "w") as f:
                 f.write(out)
@@ -183,7 +192,7 @@ def check(work, words, tol):
         fresh = fresh[: len(old)]
     if len(fresh) != len(old):
         return target, "FAIL", None, f"dumper printed {len(fresh)} values, golden has {len(old)}"
-    delta = max(abs(a - b) for a, b in zip(old, fresh))
+    delta = max(diff(a, b) for a, b in zip(old, fresh))
     if delta > tol:
         rewrite_rust(path, text, m, fresh)
         return target, "REWRITTEN", delta, ""

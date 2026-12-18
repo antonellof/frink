@@ -8,6 +8,7 @@
 //! not moved yet. One file per llama.cpp `src/models/<arch>.cpp`.
 
 pub mod afmoe;
+pub mod aion;
 pub mod apertus;
 pub mod arcee;
 pub mod arctic;
@@ -15,6 +16,7 @@ pub mod baichuan;
 pub mod bailingmoe;
 pub mod bailingmoe2;
 pub mod beam;
+pub mod bienenelfe1;
 pub mod bitnet;
 pub mod bloom;
 pub mod chatglm;
@@ -59,7 +61,6 @@ pub mod jais;
 pub mod jais2;
 pub mod jamba;
 pub mod k2_horizon;
-pub mod kolibri1;
 pub mod laguna;
 pub mod lfm2;
 pub mod lfm2moe;
@@ -163,8 +164,9 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen2::DEF,
     qwen2moe::DEF,
     qwen3::DEF,
+    aion::DEF,
     qwen3moe::DEF,
-    kolibri1::DEF,
+    bienenelfe1::DEF,
     flint::DEF,
     beam::DEF,
     maion_coder::DEF,

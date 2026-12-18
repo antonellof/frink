@@ -1,7 +1,8 @@
 # llama.cpp LLM_ARCH_NAMES, pinned.
 #
-# Source: src/llama-arch.cpp at ee467158 (the pin docs/plans/parity-audit-2026-12-02.md records;
-# moved from 604cc430 on 2026-12-02: +20 names, none removed).
+# Source: src/llama-arch.cpp at 752103e9 (the pin docs/plans/parity-audit-2026-12-18.md records;
+# moved from ee467158 on 2026-12-18: +5 names, none removed; `kolibri1` is
+# kept upstream as the old name of `bienenelfe1`).
 # Regenerate with the #[ignore]d test in tests/arch_coverage.rs, which
 # re-derives this from a checkout and diffs it against this file.
 #
@@ -9,9 +10,10 @@
 # llama.cpp checkout: a coverage claim that only holds on the one
 # machine with the source beside it is a claim nothing enforces.
 #
-# Count: 186
+# Count: 191
 (unknown)
 afmoe
+aion
 apertus
 arcee
 arctic
@@ -22,18 +24,21 @@ bailingmoe2
 bailingmoe3
 beam
 bert
+bienenelfe1
 bitnet
 bloom
 chameleon
 chatglm
 clef
 clef-omni
+clef2
 clip
 clover_moe
 codeshell
 cogvlm
 cohere2
 cohere2moe
+cohere_asr_v2
 command-r
 dbrx
 deci
@@ -136,6 +141,7 @@ mpt
 muse-glimmer
 muse-spark
 nanbeige
+nemochonk
 nemotron
 nemotron_h
 nemotron_h_moe

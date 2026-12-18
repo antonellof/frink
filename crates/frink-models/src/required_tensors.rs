@@ -196,6 +196,8 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     ),
     ("moshi", OutputHead::Required("moshi.cpp:33")),
     ("raon1", OutputHead::Required("raon1-mini.cpp:85")),
+    // New at the `752103e9` pin (dedicated or deferred).
+    ("nemochonk", OutputHead::Required("nemochonk.cpp:90")),
     // `bitnet`, `gemma` and `internlm2` state theirs in `crate::models`
     // (#403 step 9h).
     (
@@ -208,6 +210,10 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     ("kokoro", OutputHead::TiedOnly("kokoro.cpp:33")),
     ("tiny-voca", OutputHead::TiedOnly("tiny-voca.cpp:26")),
     ("zonos3", OutputHead::TiedOnly("zonos3.cpp:48")),
+    (
+        "cohere_asr_v2",
+        OutputHead::TiedOnly("cohere-asr-v2.cpp:25"),
+    ),
 ];
 
 /// The legacy table's answer for `arch` (`ArchFacts::from_tables`).

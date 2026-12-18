@@ -88,7 +88,7 @@ pub struct MoeFacts {
     /// `deepseek`, `jamba` and `llama4` state it.
     pub no_topk_renormalize: bool,
     /// The graph ignores `leading_dense_block_count` (`bailingmoe`,
-    /// `kolibri1`, stated in `crate::models`).
+    /// `bienenelfe1`, stated in `crate::models`).
     pub leading_dense_key_is_inert: bool,
     /// `routed_weight_site::weight_before_ffn`.
     pub routed_weight_before_ffn: bool,
@@ -162,6 +162,9 @@ pub struct FfnFacts {
     pub length_counts_gate_and_up: bool,
     /// `capability::uses_geglu`.
     pub geglu: bool,
+    /// The gated GELU is the erf form, `LLM_FFN_GELU_ERF`
+    /// (`capability::uses_geglu_erf`).
+    pub geglu_erf: bool,
     /// `capability::uses_relu_sqr`.
     pub relu_sqr: bool,
     /// `capability::uses_gelu_ungated`.
@@ -542,6 +545,7 @@ impl ArchFacts {
         ffn: FfnFacts {
             length_counts_gate_and_up: false,
             geglu: false,
+            geglu_erf: false,
             relu_sqr: false,
             gelu_ungated: false,
             reglu: false,
@@ -635,7 +639,7 @@ impl ArchFacts {
                 reads_expert_weights_scale: false,
                 // No table: every row is in `crate::models` (#403 step 10).
                 no_topk_renormalize: false,
-                // No table: `bailingmoe` and `kolibri1` are in `crate::models`.
+                // No table: `bailingmoe` and `bienenelfe1` are in `crate::models`.
                 leading_dense_key_is_inert: false,
                 // No table: `llama4` was the only row.
                 routed_weight_before_ffn: false,
@@ -679,6 +683,8 @@ impl ArchFacts {
                 // No table: `qwen` was the only row (`crate::models::qwen`).
                 length_counts_gate_and_up: false,
                 geglu: crate::capability::uses_geglu_from_table(arch),
+                // No table: `spark2_5` is the only row.
+                geglu_erf: false,
                 relu_sqr: crate::capability::uses_relu_sqr_from_table(arch),
                 // No table: every ungated GELU graph is in `crate::models`.
                 gelu_ungated: false,

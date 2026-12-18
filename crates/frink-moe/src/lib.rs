@@ -85,7 +85,7 @@ pub struct MoeLayerConfig {
     /// Where a layer's `exp_probs_b` enters expert SELECTION
     /// ([`SelectionRule`]): after the gating function (DeepSeek-V3, what
     /// `build_moe_ffn` does when it is handed the bias) or on the raw
-    /// logits (`kolibri1`). Inert for a layer without the bias.
+    /// logits (`bienenelfe1`). Inert for a layer without the bias.
     pub selection: SelectionRule,
     /// llama.cpp's `expert_weights_scale` hparam (GGUF
     /// `{arch}.expert_weights_scale`, `LLM_KV_EXPERT_WEIGHTS_SCALE`): a

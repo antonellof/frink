@@ -40,6 +40,7 @@ pub mod expert_cache;
 // slot-copy path a compiler cannot check and a GPU-less host can, so it
 // is compiled and tested by the ordinary `cargo test` run. Everything
 // touching cudarc inside it carries its own `cuda` gate.
+pub mod erf;
 pub mod expert_pool;
 pub mod expert_slab;
 pub mod expert_slots;

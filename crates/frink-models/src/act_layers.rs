@@ -369,6 +369,7 @@ impl ModelConfig {
                 LayerFfnActs::same(GluAct::Swiglu)
             }
             FfnActivation::Gelu => LayerFfnActs::same(GluAct::Geglu),
+            FfnActivation::GeluErf => LayerFfnActs::same(GluAct::GegluErf),
             // Ungated on disk: the loader aliases gate to up and the
             // body reads `up` alone. See `FfnActivation::ReluSqr`.
             FfnActivation::ReluSqr => LayerFfnActs::same(GluAct::ReluSqr),
@@ -400,6 +401,7 @@ impl ModelConfig {
             FfnActivation::Swiglu
             | FfnActivation::SwigluFused
             | FfnActivation::Gelu
+            | FfnActivation::GeluErf
             | FfnActivation::ReluSqr
             | FfnActivation::GeluUngated
             | FfnActivation::Reglu => Some(self.layer_ffn_acts(0).dense),
@@ -419,6 +421,7 @@ impl ModelConfig {
             | FfnActivation::SwigluFused
             | FfnActivation::SwigluClamped(_)
             | FfnActivation::Gelu
+            | FfnActivation::GeluErf
             | FfnActivation::Reglu => false,
         }
     }
@@ -501,6 +504,7 @@ mod tests {
             (FfnActivation::Swiglu, GluAct::Swiglu, false),
             (FfnActivation::SwigluFused, GluAct::Swiglu, false),
             (FfnActivation::Gelu, GluAct::Geglu, false),
+            (FfnActivation::GeluErf, GluAct::GegluErf, false),
             (FfnActivation::ReluSqr, GluAct::ReluSqr, true),
             (FfnActivation::GeluUngated, GluAct::GeluUngated, true),
             // NOT aliased: the gate is a real tensor, and the body is

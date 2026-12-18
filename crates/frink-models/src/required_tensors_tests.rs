@@ -121,8 +121,6 @@ fn a_tied_only_graph_refuses_a_present_head_and_reads_the_embedding() {
     let no_head = StubSource::with_tensors(&["token_embd.weight"]);
     let decoy = StubSource::with_tensors(&["token_embd.weight", "output.weight"]);
     for (arch, line) in [
-        ("command-r", "command-r.cpp:21"),
-        ("cohere2", "cohere2.cpp:29"),
         ("gemma", "gemma.cpp:20"),
         ("gemma2", "gemma2.cpp:37"),
         ("openelm", "openelm.cpp:23"),
@@ -157,6 +155,9 @@ fn a_tied_fallback_graph_prefers_the_head_and_falls_back_to_the_embedding() {
         "deepseek2",
         "glm-dsa",
         "gemma4",
+        // Tied only until `752103e9` made the head optional.
+        "command-r",
+        "cohere2",
     ] {
         let rule = output_head(arch);
         assert_eq!(rule, OutputHead::TiedFallback, "{arch}");

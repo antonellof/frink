@@ -9,17 +9,15 @@
 //! * `smollm3` an OUTRIGHT refusal, in the "No RoPE at all" group beside
 //!   the ALiBi architectures (`smollm3.cpp:5,69`);
 //! * EXAONE-4 32B a refusal BY NAME in `loader.rs`, on
-//!   `block_count == 64` (`exaone4.cpp:4-9,116`).
+//!   `block_count == 64` (`exaone4.cpp:4-9,116` before llama.cpp
+//!   `752103e9`; the window is the file's key since, `:4-18`).
 //!
 //! **`exaone-moe` and `exaone4` are one rule, not two that look alike.**
-//! `exaone4.cpp:116` is `use_rope = is_swa(il) || swa_type == NONE`;
-//! `exaone-moe.cpp:136` is `is_local_layer = is_swa(il)`, and
-//! `exaone-moe.cpp:4` sets `swa_type = LLAMA_SWA_TYPE_STANDARD`
-//! unconditionally, which nails `exaone4`'s second disjunct to false.
-//! Read side by side, :155-161 and :132-138 are the same two
-//! `ggml_rope_ext` calls under the same predicate; the only thing that
-//! differs is that `exaone4` reaches that predicate solely at 64
-//! layers. So `RopeLayers::SlidingOnly` is one variant and both rows
+//! Both set `rope_pattern = is_swa_impl` (`exaone4.cpp:12`,
+//! `exaone-moe.cpp:7`); the only thing that differs is that `exaone4`
+//! takes that branch only when its file declares a positive window
+//! under which some layer slides, and otherwise attends densely and
+//! ropes every layer. So `RopeLayers::SlidingOnly` is one variant and both rows
 //! take it, and this suite is what proves the shared body is right for
 //! both rather than right for one and plausible for the other.
 //!
@@ -35,7 +33,8 @@
 //! Every fixture is at least FOUR layers, because every rule here has a
 //! period of 4 and a shorter file would rotate every layer and be
 //! evidence about nothing. The 32B fixture is exactly 64, because
-//! `exaone4.cpp:4` tests EQUALITY. Each carries a sliding window
+//! `exaone4.cpp:4` tested EQUALITY before `752103e9`. Each carries a
+//! sliding window
 //! NARROWER than the six-token prompt where the graph has one, so the
 //! mask is exercised rather than being a no-op.
 //!
@@ -144,48 +143,49 @@ const EXAONE4_32B_GOLDEN: [f32; 32] = [
 ];
 
 /// `exaone4_32b_nowindow_tiny.gguf`: the 64-layer file without
-/// `attention.sliding_window`. libllama slides it at the seeded 4096
-/// (`exaone4.cpp:6`), so the full-attention layers rotate nothing
+/// `attention.sliding_window`. Since llama.cpp `752103e9` no layer
+/// slides and every layer rotates (`exaone4.cpp:4-18`); before, it slid
+/// at a seeded 4096 and the full-attention layers rotated nothing
 /// (#440).
 const EXAONE4_32B_NOWINDOW_GOLDEN: [f32; 32] = [
-    -0.34208846,
-    -0.3947661,
-    -0.10962723,
-    -0.042137608,
-    0.0108428,
-    -0.6239327,
-    -0.13453189,
-    0.10313081,
-    -0.050256614,
-    -0.12259874,
-    0.19557089,
-    -0.3169595,
-    -0.037645638,
-    0.28570563,
-    0.13868013,
-    0.36613095,
-    0.21560583,
-    -0.03157097,
-    -0.17200866,
-    0.0040836334,
-    0.21910283,
-    0.039009623,
-    0.34845865,
-    0.07631612,
-    0.16707954,
-    0.13410087,
-    0.2729799,
-    -0.2380636,
-    -0.23302345,
-    -0.14149782,
-    -0.029318288,
-    -0.029059485,
+    -0.25107154,
+    -0.2128175,
+    -0.17574042,
+    -0.030951083,
+    0.023403686,
+    -0.27967885,
+    -0.12660515,
+    -0.018173628,
+    -0.07870506,
+    -0.29081428,
+    0.13327959,
+    -0.30368996,
+    -0.02759935,
+    0.3073653,
+    0.25269547,
+    0.35136074,
+    0.07404384,
+    -0.093750075,
+    -0.06510038,
+    -0.0047335327,
+    0.32935947,
+    -0.013732396,
+    0.16614506,
+    0.016544417,
+    0.26356113,
+    0.1085553,
+    0.018760055,
+    -0.16286862,
+    -0.32039008,
+    -0.107245654,
+    -0.013302609,
+    -0.034832515,
 ];
 
 /// `exaone4_32b_mtp_tiny.gguf`: the 64-layer file with one MTP block
 /// appended (`block_count` 65, `nextn_predict_layers` 1). libllama's
-/// answer is the 64-layer file's, bit for bit: `exaone4.cpp:4` tests
-/// the trunk and the block is `TENSOR_SKIP` (#441).
+/// answer is the 64-layer file's, bit for bit: the block is
+/// `TENSOR_SKIP` (#441).
 const EXAONE4_32B_MTP_GOLDEN: [f32; 32] = [
     -0.31675017,
     -0.52429783,
@@ -624,13 +624,12 @@ fn the_two_exaone_rows_share_one_variant_and_smollm3_has_its_own() {
     );
 }
 
-/// EXAONE-4 32B's SWA is switched on by its layer count alone, and the
-/// window is the file's: `exaone4.cpp:16` reads it after :4-9 has
-/// already decided the pattern.
+/// EXAONE-4 32B's window is the file's (`exaone4.cpp:4-5`), over the
+/// default period-4 pattern.
 #[test]
-fn exaone4_32b_gets_a_window_from_its_layer_count() {
+fn exaone4_32b_gets_its_window_from_the_file() {
     let d = load_graph_fixture("exaone4_32b");
-    assert_eq!(d.config.n_layers, 64, "exaone4.cpp:4 tests equality");
+    assert_eq!(d.config.n_layers, 64);
     assert_eq!(d.config.sliding_window, Some(3));
     assert_eq!(
         d.config.swa_layers,
@@ -638,29 +637,30 @@ fn exaone4_32b_gets_a_window_from_its_layer_count() {
     );
 }
 
-/// Without the key the 32B still slides, at `exaone4.cpp:6`'s 4096,
-/// and its full-attention layers still rotate nothing (#440).
-///
-/// Over this prompt a 4096 window masks nothing, so what the golden
-/// sees is the rotation: no window would rotate every layer, which the
-/// second assertion shows llama.cpp does not do.
+/// Without the key the 32B attends densely and rotates every layer, as
+/// libllama at `752103e9` does (`exaone4.cpp:4-18`). It used to slide
+/// at a seeded 4096 with its full-attention layers unrotated (#440);
+/// the second assertion shows that answer is no longer libllama's.
 #[test]
 fn exaone4_32b_without_its_window_key_matches_llama_cpp() {
     assert_all_three_paths_match("exaone4_32b_nowindow", &EXAONE4_32B_NOWINDOW_GOLDEN);
     let d = load_graph_fixture("exaone4_32b_nowindow");
-    assert_eq!(d.config.sliding_window, Some(4096));
-    let mut every = load_graph_fixture("exaone4_32b_nowindow");
-    every.config.rope_layers = RopeLayers::All;
-    let mut kv = graph_caches(&every);
+    assert_eq!(d.config.sliding_window, None);
+    assert_eq!(d.config.rope_layers, RopeLayers::All);
+    let mut sliding = load_graph_fixture("exaone4_32b_nowindow");
+    sliding.config.rope_layers = RopeLayers::SlidingOnly;
+    sliding.config.sliding_window = Some(4096);
+    sliding.config.swa_layers = frink_models::swa_layers::SwaLayers::period(4, false);
+    let mut kv = graph_caches(&sliding);
     let worst = worst_vs(
-        &every.forward_batch_last(&GRAPH_PROMPT, 0, &mut kv),
+        &sliding.forward_batch_last(&GRAPH_PROMPT, 0, &mut kv),
         &EXAONE4_32B_NOWINDOW_GOLDEN,
     );
-    assert!(worst > 1e-2, "rotating every layer moved only {worst}");
+    assert!(worst > 1e-2, "the old seeded window moved only {worst}");
 }
 
-/// One MTP block appended is still the 32B: `exaone4.cpp:4` sees the
-/// trunk, and libllama's answer is the 64-layer file's (#441).
+/// One MTP block appended is still the 32B: libllama's answer is the
+/// 64-layer file's (#441).
 #[test]
 fn exaone4_32b_with_an_mtp_block_matches_llama_cpp() {
     assert_eq!(EXAONE4_32B_MTP_GOLDEN, EXAONE4_32B_GOLDEN);
