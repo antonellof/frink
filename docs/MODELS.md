@@ -51,6 +51,7 @@ can do is [`FEATURES.md`](FEATURES.md).
 | Clover MoE (`clover_moe`) | `qwen35moe`'s gated-delta-net hybrid with each layer's experts as wide as its own `expert_feed_forward_length` entry (`crate::expert_widths`). The recurrent layers come from `attention.recurrent_layers`, else from `full_attention_interval`, which is required then. The shared expert is optional, and the l2 norm on Q and K takes a literal `1e-6` (`crate::gdn_l2_eps`); the device delta-net bodies take the model's epsilon, so they decline such a layer. No fused device stack takes an expert width per layer, so `-ngl` keeps a file whose widths differ off the fused stacks; a per-layer launch reads its own layer's matrices. A file with neither layout key, a layout with no full or no recurrent layer, unequal key and value widths, an expert tensor at another width than its layer's entry, or a recurrent layer without its four split projections, is refused by name |
 | Ergo (`ergo`) | Every branch rejoins the stream as `branch + x * scale`, one learned vector per site (`crate::residual_form`). Each routed expert's output is normed and then multiplied by its own row of `ffn_post_exp_norm` before its router weight, and the shared expert's output by `ffn_post_shexp_norm` (`crate::expert_norms`). The FFN is ungated ReLU-squared everywhere, the expert width is per layer, routing is sigmoid when the file names no gating function, with `exp_probs_b`, and the full layers are NoPE. Exactly one shared expert runs on every routed layer whatever `expert_shared_count` says, as upstream. No fused device kernel has the scaled stream or the expert norms, so `-ngl` keeps it on the host bodies. A file without the window, `leading_dense_block_count` or any other key `ergo.cpp:4-20` reads as required, with a dense lead longer than the model, or without a routed layer's `exp_probs_b`, shared expert or either expert norm, is refused by name |
 | Limite (`limite`) | On a layer `mudd.tap_indices` taps, the attention input and the residual are each a per-token mix of earlier layers' inputs, weighted by a small GELU MLP of the layer's own input (`crate::mudd`; `ggml_dsv4_hc_pre` for four taps, `ggml_mul` and `ggml_sum_rows` otherwise). A second token table, `value_embd`, adds its row to V on a layer with `attn_ve_gate`, each KV head's slice scaled by its own sigmoid gate (`crate::value_embd`). On a layer with `attn_xsa_alpha`, each head's output loses `alpha` times its projection on the token's own normalised V (`crate::xsa`). The logits are capped as `a * sigmoid((x + b) / c)` from `final_logit_sigmoid_capping` (`crate::logit_cap`). Every norm is weightless RMS, the embedding's and the per-head QK norm before RoPE included; both residual adds scale the stream by a learned `{1}` tensor; the optional per-head sigmoid gate multiplies the attention output before `wo`; RoPE runs on the sliding layers only. No fused device stack keeps the earlier layers' inputs or spells the cap, so `-ngl` keeps it on the host bodies. A file without the window, `attention.scale` or the RMS epsilon, with a zero window or `attention.scale`, a negative `attention.xsa_epsilon`, unequal key and value widths, a tap past its own layer, more taps than the 512-entry table, a malformed cap array, or a tapped layer without its MUDD tensors, is refused by name |
+| Domyn Edge 4B (`domynedge`) | The sliding layers run their own head width, `attention.key_length_swa`, while the full layers run `attention.key_length` (`crate::swa_head_dims`): the Q/K/V and `wo` shapes, the K norm, RoPE's head, `1/sqrt(head)` and each layer's KV cache rows are the layer's own, and `head_count_kv` may differ by layer. Q is normed per head with no weight and K with its `attn_k_norm`, both before RoPE; the post-attention and post-FFN norms sit before each residual add. RoPE (NEOX) runs on the layers `attention.rope_pattern` marks, `rope.dimension_count_swa` wide on a sliding layer and `rope.dimension_count` on a full one, every layer at the model's base. Every fused device stack, the CUDA resident KV and the slot file hold one head width, so `-ngl` keeps a file whose widths differ on the host bodies, and `--fit` prices every layer at the widest layer's width. A file without the window, `rope.dimension_count_swa`, the RMS epsilon or either pattern array, with a pattern that is not an array, a zero window, a sliding rotary wider than the sliding head, a rotating full layer whose rotary is wider than its head, unequal key and value widths on either kind of layer, a `head_count` or `feed_forward_length` that differs by layer, a zero `head_count_kv` entry, an `attn_q_norm` tensor, or without a layer's `attn_k_norm` or post norms, is refused by name |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
 | BERT (`bert`), nomic-bert (`nomic-bert`), jina-bert-v2 (`jina-bert-v2`), jina-bert-v3 (`jina-bert-v3`), NeoBERT (`neo-bert`), EuroBERT (`eurobert`) | Encoders, for `/v1/embeddings`. A cross-encoder with a rank head answers `/v1/rerank`; `/v1/score` takes either |
 
@@ -71,7 +72,7 @@ counted separately. `frink archs` is the authoritative list.
 | Kimi K3, DeepSeek V4 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
-| `domynedge`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
+| `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
 | `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
 | `kokoro`, `tiny-voca`, `zonos3`, `moshi`, `cohere_asr_v2` | Speech models; deferred with the audio scope |
 | `nemochonk` | Three hyper-connection residual streams, delta-product recurrent layers, MQA under a sparse indexer and a latent MoE: each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
@@ -424,8 +425,8 @@ row for row, and fails on a catalog name without a row.
 
 ## The unaudited architectures
 
-None of the 4 is a fixture away or a single match arm away; each
-needs code or a reading nobody has done. All 4 have now been read on
+None of the 3 is a fixture away or a single match arm away; each
+needs code or a reading nobody has done. All 3 have now been read on
 both sides. Each
 refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
 line that decides it, so trust `frink -m <file>` over this table.
@@ -434,7 +435,7 @@ line that decides it, so trust `frink -m <file>` over this table.
 |---|---|
 | fixture-away | 0 |
 | one match arm | 0 |
-| new code | 3 |
+| new code | 2 |
 | unknown | 1 |
 
 Upstream keeps adding architectures, so this count rises whenever the
@@ -444,7 +445,6 @@ is the last move's audit).
 
 | Architecture | What is missing |
 |---|---|
-| `domynedge` | A second head width. `domyn-edge.cpp:42,87-89` read `n_embd_head_k(il)`, which is `attention.key_length_swa` on a sliding layer (`llama-hparams.cpp:140-146`), and `conversion/domynedge.py:36-53` writes the sliding layers' width apart from the full layers'. Every KV cache, attention body and kernel here carries one head width, and `swa_geometry` refuses the key by name. The per-layer head counts are a served seam; the second width is not |
 | `qwen4exp` | A gated delta-net over a hybrid memory INDEX (`src/models/qwen4exp.cpp`, `llama-memory-hybrid-idx.h`): a memory class frink does not have, which -- by a block-sparse QSA indexer and a pooled-KV score, the PLE n-gram hash with one constant set per layer -- selects which KV cells each layer reads, so no decoder body can serve it |
 | `grovemoe` | A second expert bank, and llama.cpp's graph and the reference model disagree about it. There is no single graph to match |
 | `phi4` | Not in llama.cpp's `LLM_ARCH_NAMES`, so there is no reference graph to diff against. Frink would admit it as `phi3`'s graph on the assumption that a file spelling it means the same thing, and refuses until a real file settles that |

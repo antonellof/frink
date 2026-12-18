@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/domynedge_norotswa_tiny.gguf
+config: REFUSED: architecture 'domynedge' requires unimplemented feature: `domynedge.rope.dimension_count_swa` is absent; domyn-edge.cpp:6-7 reads it as a REQUIRED key

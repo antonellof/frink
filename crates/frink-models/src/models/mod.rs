@@ -28,6 +28,7 @@ pub mod command_r;
 pub mod dbrx;
 pub mod deci;
 pub mod deepseek;
+pub mod domynedge;
 pub mod dots1;
 pub mod ergo;
 pub mod ernie4_5;
@@ -180,6 +181,7 @@ pub const REGISTRY: &[ModelDef] = &[
     minicpm5_moe::DEF,
     ricursive::DEF,
     limite::DEF,
+    domynedge::DEF,
     ergo::DEF,
     granite_switch::DEF,
     olmoe::DEF,

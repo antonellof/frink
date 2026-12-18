@@ -151,6 +151,7 @@ pub mod speculative;
 pub mod ssm_block;
 pub mod sub_norms;
 pub mod swa_geometry;
+pub mod swa_head_dims;
 pub mod swa_layers;
 pub mod t5_engine;
 pub mod template_flags;

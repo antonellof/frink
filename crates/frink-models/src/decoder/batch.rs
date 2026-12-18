@@ -139,14 +139,14 @@ impl Decoder {
         let slots = slots.as_deref();
 
         let hidden_dim = self.config.hidden_dim;
-        let head_dim = self.config.head_dim;
-        let v_head_dim = self.config.v_head_dim();
         // The Metal KV plane holds ONE geometry, and `use_metal_attn`
-        // below is false for a per-layer-shape model
-        // (`metal_can_serve_model`), so the widest layer's count is
-        // every layer's wherever this is read.
+        // below is false for a per-layer-shape or per-layer-width model
+        // (`metal_can_serve_model`), so the widest layer's count and the
+        // model's width are every layer's wherever these are read.
         #[cfg(feature = "metal")]
         let n_kv_heads = self.config.n_kv_heads;
+        #[cfg(feature = "metal")]
+        let head_dim = self.config.head_dim;
 
         // [batch, hidden], flattened row-major.
         let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| start_pos + b);
@@ -253,6 +253,11 @@ impl Decoder {
             // the config's.
             let shape = self.config.layer_shape(l);
             let (n_heads, n_kv_heads) = (shape.attention.n_heads(), shape.attention.n_kv_heads());
+            // ...and THIS layer's head widths (`crate::swa_head_dims`).
+            let crate::swa_head_dims::HeadDims {
+                k: head_dim,
+                v: v_head_dim,
+            } = self.config.layer_head_dims(l);
             let q_width = n_heads * head_dim;
             let kv_width = n_kv_heads * head_dim;
             let v_width = n_kv_heads * v_head_dim;
@@ -590,7 +595,14 @@ impl Decoder {
                     }
                 }
 
-                self.apply_qk_norms_pre_rope(layer, &mut q_batch, &mut k_batch, q_width, kv_width);
+                self.apply_qk_norms_pre_rope(
+                    layer,
+                    l,
+                    &mut q_batch,
+                    &mut k_batch,
+                    q_width,
+                    kv_width,
+                );
                 // Host-side `mscale`, applied before either backend ropes.
                 // The Metal branch below therefore hands its kernels
                 // `attn_factor_applied_by_caller()` — folding it into cos/sin
@@ -762,7 +774,7 @@ impl Decoder {
                 // `launch_prefill_dense_stack` for it to be scaled. The
                 // refusal that keeps those arms out of reach when
                 // `attention_scale` is set is in `layer_supports_metal_attn`.
-                self.apply_attention_scale(&mut q_batch);
+                self.apply_attention_scale(&mut q_batch, l);
                 // Same placement and same fence, per row: row `b` of this
                 // batch is position `start_pos + b`, which is what the
                 // RoPE loop above used for it.
@@ -914,6 +926,7 @@ impl Decoder {
                 }
 
                 let branch = self.attn_branch_rows(
+                    l,
                     layer,
                     &normed_batch,
                     &mut attn_out_batch,

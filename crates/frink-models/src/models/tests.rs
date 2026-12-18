@@ -178,13 +178,15 @@ fn the_registry_pattern_readers_are_pinned() {
             "beam",
             "maion-coder",
             "muse-spark",
+            "domynedge",
         ]
         .contains(&name)
         {
             // `get_arr` with no scalar attempt: aion.cpp:12, bienenelfe1.cpp:17,
             // maple.cpp:10, spark2-5.cpp:8, granite-swa.cpp:17,
             // step35.cpp:26, mimo2.cpp:12, lfm3.cpp:13, flint.cpp:13,
-            // beam.cpp:23,27, maion-coder.cpp:15,19, muse-spark.cpp:17.
+            // beam.cpp:23,27, maion-coder.cpp:15,19, muse-spark.cpp:17,
+            // domyn-edge.cpp:15.
             PatternKeyRead::PerLayerBool
         } else {
             PatternKeyRead::Unread

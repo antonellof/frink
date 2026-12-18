@@ -104,11 +104,13 @@ impl FusedQkvRows {
         let shape = config.layer_shape(layer).attention;
         // K at the K width, V at the V width: `mimo2.cpp:132-140` views
         // the fused tensor exactly so, and for every other architecture
-        // the two widths are one (`crate::kv_head_dims`).
+        // the two widths are one (`crate::kv_head_dims`). Both THIS
+        // layer's (`crate::swa_head_dims`).
+        let dims = config.layer_head_dims(layer);
         Self {
-            q: shape.n_heads() * config.head_dim,
-            k: shape.n_kv_heads() * config.head_dim,
-            v: shape.n_kv_heads() * config.v_head_dim(),
+            q: shape.n_heads() * dims.k,
+            k: shape.n_kv_heads() * dims.k,
+            v: shape.n_kv_heads() * dims.v,
         }
     }
 

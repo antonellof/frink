@@ -156,7 +156,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
         }
     }
     assert!(
-        seen == 4,
+        seen == 3,
         "every unaudited generic architecture is triaged; found {seen}. \
          It was 47 until the triage found `minicpm3` was an MLA model on the \
          generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -339,7 +339,10 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          `crate::expert_norms`, `crate::models::ergo`, tests/ergo_graphs.rs), and 4 when \
          `limite` closed on its dense cross-layer connections, value embedding, exclusive \
          self-attention and sigmoid logit cap (`crate::mudd`, `crate::value_embd`, \
-         `crate::xsa`, `crate::logit_cap`, `crate::models::limite`, tests/limite_graphs.rs)"
+         `crate::xsa`, `crate::logit_cap`, `crate::models::limite`, tests/limite_graphs.rs), and 3 \
+         when `domynedge` closed on its second head width, the sliding layers' heads sized \
+         by `attention.key_length_swa` (`crate::swa_head_dims`, `crate::models::domynedge`, \
+         tests/domynedge_graphs.rs)"
     );
 }
 

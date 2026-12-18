@@ -12,6 +12,7 @@ config: ModelConfig {
     n_kv_heads: 8,
     head_dim: 128,
     v_head_dim: None,
+    head_dims_swa: None,
     vocab_size: 128256,
     rope_theta: 500000.0,
     rms_norm_eps: 1e-5,

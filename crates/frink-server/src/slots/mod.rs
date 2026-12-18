@@ -213,17 +213,19 @@ fn serving_identity(active: &ActiveModel) -> Result<(SlotIdentity, Arc<Decoder>)
             "unsupported_feature",
         ));
     };
-    // The slot file header carries ONE `n_kv_heads` for every layer
-    // (`file::encode` writes the first layer's), so a model whose layers
-    // cache different widths (`frink_models::layer_shapes`, deci /
-    // openelm) has no faithful encoding in this format. Refuse rather
-    // than write a header that describes only layer 0.
-    if !decoder.config.layer_shapes.is_uniform() {
+    // The slot file header carries ONE `n_kv_heads` and ONE `head_dim`
+    // for every layer (`file::encode` writes the first layer's), so a
+    // model whose layers cache different widths
+    // (`frink_models::layer_shapes`, deci / openelm; or
+    // `frink_models::swa_head_dims`, domynedge's sliding layers) has no
+    // faithful encoding in this format. Refuse rather than write a
+    // header that describes only layer 0.
+    if !decoder.config.cache_geometry_uniform() {
         return Err(error(
             StatusCode::NOT_IMPLEMENTED,
             "slots are implemented for models whose layers all cache the same KV width; this \
-             model's layers differ (per-layer head counts), and the slot file header holds one \
-             geometry"
+             model's layers differ (per-layer head counts or head widths), and the slot file \
+             header holds one geometry"
                 .to_string(),
             "unsupported_feature",
         ));

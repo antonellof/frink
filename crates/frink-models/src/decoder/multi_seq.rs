@@ -155,8 +155,6 @@ impl Decoder {
         let slots = slots.as_deref();
 
         let hidden_dim = self.config.hidden_dim;
-        let head_dim = self.config.head_dim;
-        let v_head_dim = self.config.v_head_dim();
 
         // [batch, hidden], flattened row-major.
         let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| positions[b]);
@@ -171,9 +169,13 @@ impl Decoder {
             taps.capture(l, &hidden_batch);
             self.hrm_stack_input(hrm.as_ref(), l, &mut hidden_batch);
             let layer = self.layer_for(l);
-            // THIS layer's head counts; see the prefill body.
+            // THIS layer's head counts and widths; see the prefill body.
             let shape = self.config.layer_shape(l);
             let (n_heads, n_kv_heads) = (shape.attention.n_heads(), shape.attention.n_kv_heads());
+            let crate::swa_head_dims::HeadDims {
+                k: head_dim,
+                v: v_head_dim,
+            } = self.config.layer_head_dims(l);
             // --- attention block ---
             let inputs = self.branch_inputs(layer, &hidden_batch, batch_size);
             let normed_batch: Vec<f32> =
@@ -315,7 +317,14 @@ impl Decoder {
                     vin.view().table,
                 );
 
-                self.apply_qk_norms_pre_rope(layer, &mut q_batch, &mut k_batch, q_width, kv_width);
+                self.apply_qk_norms_pre_rope(
+                    layer,
+                    l,
+                    &mut q_batch,
+                    &mut k_batch,
+                    q_width,
+                    kv_width,
+                );
                 self.apply_rope_attn_factor(&mut q_batch, &mut k_batch, l);
 
                 for b in 0..batch_size {
@@ -351,7 +360,7 @@ impl Decoder {
                 // `forward_token`'s CPU arm and `forward_token_paged`, so a
                 // checkpoint carrying one answered at one temperature when
                 // decoded alone and another when batched with its neighbours.
-                self.apply_attention_scale(&mut q_batch);
+                self.apply_attention_scale(&mut q_batch, l);
                 self.apply_attn_temperature(l, &mut q_batch, q_width, |b| positions[b]);
 
                 let mut attn_out_batch = vec![0f32; batch_size * out_width];
@@ -369,6 +378,7 @@ impl Decoder {
                 }
 
                 let mut projected_batch = self.attn_out_to_residual_rows(
+                    l,
                     layer,
                     &normed_batch,
                     &mut attn_out_batch,

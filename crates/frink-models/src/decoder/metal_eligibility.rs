@@ -94,7 +94,7 @@ impl Decoder {
     /// layer from its own shape (`vulkan_stack`).
     #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
     pub(super) fn metal_can_serve_model(config: &ModelConfig, lora_attached: bool) -> bool {
-        Self::metal_can_serve_layers(config, lora_attached) && config.layer_shapes.is_uniform()
+        Self::metal_can_serve_layers(config, lora_attached) && config.cache_geometry_uniform()
     }
 
     /// [`Self::metal_can_serve_model`] without the one fact that is
@@ -209,6 +209,11 @@ impl Decoder {
             // KV buffers, the attention tile, the `wo` fold); MiMo-V2's
             // split widths stay on the host (`crate::kv_head_dims`).
             && !config.kv_head_dims_split()
+            // ...and ONE head width for every layer: `domyn-edge.cpp:42,
+            // 87` sizes its sliding layers' heads by
+            // `attention.key_length_swa`, which only the host bodies
+            // read per layer (`crate::swa_head_dims`).
+            && !config.head_dims_vary_by_layer()
             // No fused kernel scales the branch after its `wo` fold
             // (`crate::attn_value_scale`).
             && config.attn_value_scale.is_none()
@@ -654,6 +659,10 @@ mod tests {
             rope_orig_ctx: _,
             rope_dim: _,
             rope_dim_swa: _,
+            // Refused in `fused_can_serve_scaled_layers` when two layers'
+            // widths differ: every fused launch holds one head width
+            // (`crate::swa_head_dims`).
+            head_dims_swa: _,
             rope_attn_factor: _,
             rope_layout: _,
             qk_norm_style: _,
@@ -723,5 +732,33 @@ mod tests {
             crate::Decoder::metal_can_serve_model(&config, false),
             "tanh cap"
         );
+    }
+
+    /// `domynedge`'s sliding layers run narrower heads than its full
+    /// ones (`crate::swa_head_dims`), and every fused stack, the Metal
+    /// KV plane and the per-layer device attention hold ONE width, so a
+    /// model whose widths vary must stay on the host bodies; a second
+    /// pair on a model none of whose layers slides is no variation.
+    #[cfg(feature = "metal")]
+    #[test]
+    fn a_second_head_width_keeps_a_model_off_the_fused_stacks() {
+        use crate::swa_head_dims::HeadDims;
+        let mut config = crate::config::test_dense_fixture();
+        config.head_dims_swa = Some(HeadDims {
+            k: config.head_dim / 2,
+            v: config.head_dim / 2,
+        });
+        assert!(
+            crate::Decoder::metal_can_serve_model(&config, false),
+            "no layer slides, so no layer takes the second pair"
+        );
+        config.sliding_window = Some(3);
+        config.swa_layers = crate::swa_layers::SwaLayers::Period {
+            period: std::num::NonZeroUsize::new(2).expect("nonzero"),
+            dense_first: false,
+        };
+        assert!(config.head_dims_vary_by_layer());
+        assert!(!crate::Decoder::metal_can_serve_layers(&config, false));
+        assert!(!crate::Decoder::metal_can_serve_model(&config, false));
     }
 }

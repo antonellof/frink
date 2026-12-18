@@ -269,17 +269,66 @@ pub(super) fn check_distinct_k_norm(
     k_norm: Option<&[f32]>,
     n_kv_heads: usize,
 ) -> Result<(), LoadError> {
+    let head_dim = config.layer_head_dims(l).k;
     match k_norm {
-        Some(w) if w.len() != n_kv_heads * config.head_dim => Err(LoadError::UnsupportedFeature(
+        Some(w) if w.len() != n_kv_heads * head_dim => Err(LoadError::UnsupportedFeature(
             config.name.to_string(),
             format!(
                 "blk.{l}.attn_k_norm.weight length {} is not one row per KV head \
-                     (n_kv_heads={n_kv_heads} x head_dim={}; the graph creates it {{head_dim, \
-                     n_head_kv}})",
+                     (n_kv_heads={n_kv_heads} x head_dim={head_dim}; the graph creates it \
+                     {{head_dim, n_head_kv}})",
                 w.len(),
-                config.head_dim
             ),
         )),
         _ => Ok(()),
+    }
+}
+
+/// A weighted K norm sized for this layer: one `head_dim`-long row
+/// applied per head, or one weight over the whole `n_kv_heads *
+/// head_dim` projection, `head_dim` the layer's own
+/// (`crate::swa_head_dims`). llama.cpp's `create_tensor` refuses any
+/// other length; here the row body would norm the wrong span.
+pub(super) fn check_k_norm_width(
+    config: &ModelConfig,
+    l: usize,
+    w: &[f32],
+    head_dim: usize,
+    n_kv_heads: usize,
+) -> Result<(), LoadError> {
+    if w.len() == head_dim || w.len() == n_kv_heads * head_dim {
+        return Ok(());
+    }
+    Err(LoadError::UnsupportedFeature(
+        config.name.to_string(),
+        format!(
+            "blk.{l}.attn_k_norm.weight length {} matches neither this layer's head_dim={head_dim} \
+             nor n_kv_heads*head_dim={}",
+            w.len(),
+            n_kv_heads * head_dim
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sliding layer's K norm is `{8}` and a full layer's `{16}` on
+    /// `domynedge`; a weight sized for the other kind of layer is
+    /// refused naming the layer and both lengths it could have been.
+    #[test]
+    fn a_k_norm_sized_for_the_other_kind_of_layer_is_refused() {
+        let c = crate::config::test_dense_fixture();
+        assert!(check_k_norm_width(&c, 0, &[1.0; 8], 8, 2).is_ok());
+        assert!(
+            check_k_norm_width(&c, 0, &[1.0; 16], 8, 2).is_ok(),
+            "the whole projection"
+        );
+        let err = check_k_norm_width(&c, 3, &[1.0; 12], 8, 1)
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains("blk.3.attn_k_norm.weight length 12"), "{err}");
+        assert!(err.contains("head_dim=8"), "{err}");
     }
 }

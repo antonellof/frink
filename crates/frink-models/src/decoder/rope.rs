@@ -139,7 +139,7 @@ impl Decoder {
         // 17-model sweep: Phi-4-mini rotates 96 of 128 dims with
         // attn_factor 1.1902, so 32 dims per head were scaled that
         // llama.cpp leaves alone.
-        let head_dim = self.config.head_dim;
+        let head_dim = self.config.layer_head_dims(layer_idx).k;
         let rot = rope.rot_dim.unwrap_or(head_dim).min(head_dim);
         for buf in [q, k] {
             for head in buf.chunks_mut(head_dim) {
@@ -164,13 +164,15 @@ impl Decoder {
     /// `forward_hidden_batch_inner` and `forward_multi_seq_kv` computed a
     /// plausible distribution at the wrong temperature and nothing
     /// failed. Elementwise, so a `[batch, n_heads*head_dim]` Q batch is
-    /// the same call as one row's.
+    /// the same call as one row's. The kernels' `1/sqrt` is of layer
+    /// `layer_idx`'s head width (`crate::swa_head_dims`), so the
+    /// compensation is too.
     #[inline]
-    pub(crate) fn apply_attention_scale(&self, q: &mut [f32]) {
+    pub(crate) fn apply_attention_scale(&self, q: &mut [f32], layer_idx: usize) {
         let Some(scale) = self.config.attention_scale else {
             return;
         };
-        let compensate = scale * (self.config.head_dim as f32).sqrt();
+        let compensate = scale * (self.config.layer_head_dims(layer_idx).k as f32).sqrt();
         for v in q.iter_mut() {
             *v *= compensate;
         }

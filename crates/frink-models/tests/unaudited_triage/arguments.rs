@@ -49,22 +49,6 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
          `crate::router_input`'s census",
     ),
     (
-        "domynedge",
-        "a SECOND head width. `src/models/domyn-edge.cpp:42,87-89` read \
-         `n_embd_head_k(il)`, which `src/llama-hparams.cpp:140-146` answers with \
-         `attention.key_length_swa` on a sliding layer, and the converter writes the \
-         sliding layers' width apart from the full layers' (`conversion/domynedge.py:\
-         36-53`, with `rope.dimension_count_swa` equal to it, REQUIRED at `:7-11`). The \
-         per-layer head COUNTS are a served seam (`crate::layer_shapes`); the second width \
-         is not: every KV cache, attention body and kernel here carries one head width, \
-         and `swa_geometry::swa_geometry_refusal` refuses the key by name. Serving it is \
-         a head width per layer through the caches and kernels, not a table row. RoPE \
-         runs on the sliding layers only with \
-         the GLOBAL base (`:16,65-73`); the Q norm has no weight while the K norm has \
-         one (`:101,105`); sandwich norms (`:121,145`). Its `domyn-edge` pre-tokenizer \
-         is QWEN2's arm and is served",
-    ),
-    (
         "phi4",
         "there is no llama.cpp graph to diff against. `phi4` is NOT in LLM_ARCH_NAMES \
          -- src/llama-arch.cpp:44 lists \"phi3\" and there is no phi4 entry -- so this \

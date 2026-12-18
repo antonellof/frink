@@ -1095,11 +1095,14 @@ impl ModelConfig {
         // (`llama-model.cpp:1215-1223`). The rotary one is honoured --
         // `crate::swa_geometry` resolves the key and step35's halving
         // into the two widths `ModelConfig::layer_rope` hands out -- and
-        // the head ones are refused, since frink carries one head width
-        // in every cache. Only a model with a sliding layer reads the
-        // keys; on one that has none they are dead metadata, as they
-        // are upstream (`n_rot(il)` never takes the `_swa` branch). The
-        // halving is not a key and applies regardless.
+        // so are the head ones on a graph that reads them per layer
+        // (`crate::swa_head_dims`, `SwaFacts::second_head_width`); every
+        // other graph reads layer 0's and a file whose `_swa` head
+        // widths differ is refused. Only a model with a sliding layer
+        // reads the keys; on one that has none they are dead metadata,
+        // as they are upstream (`n_rot(il)` and `n_embd_head_k(il)`
+        // never take the `_swa` branch). The halving is not a key and
+        // applies regardless.
         let geometry = crate::swa_geometry::SwaGeometry {
             rope_dim_swa: metadata_u64_any(file, &[key("rope.dimension_count_swa")]),
             key_length_swa: metadata_u64_any(file, &[key("attention.key_length_swa")]),
@@ -1107,10 +1110,18 @@ impl ModelConfig {
             rope_dim_full: rope_dim_seeded as u64,
             head_dim: head_dim as u64,
         };
+        let mut head_dims_swa = None;
         let widths = if sliding_window.is_some() || facts.swa.full_layers_rotate_half.is_some() {
-            if let Some(reason) = crate::swa_geometry::swa_geometry_refusal(&arch, geometry) {
-                return Err(LoadError::UnsupportedFeature(arch.clone(), reason));
-            }
+            head_dims_swa = crate::swa_head_dims::resolve_swa_head_dims(
+                &arch,
+                facts.swa.second_head_width,
+                geometry,
+                crate::swa_head_dims::HeadDims {
+                    k: head_dim,
+                    v: v_head_dim.unwrap_or(head_dim),
+                },
+            )
+            .map_err(|reason| LoadError::UnsupportedFeature(arch.clone(), reason))?;
             crate::swa_geometry::rotary_widths(&arch, geometry)
         } else {
             crate::swa_geometry::RotaryWidths {
@@ -1435,6 +1446,7 @@ impl ModelConfig {
             n_kv_heads,
             head_dim,
             v_head_dim,
+            head_dims_swa,
             vocab_size,
             rope_theta,
             rms_norm_eps,

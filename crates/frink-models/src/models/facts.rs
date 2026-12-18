@@ -170,6 +170,13 @@ pub struct SwaFacts {
     /// `swa_layers::pattern_key_read`: how the graph reads
     /// `attention.sliding_window_pattern`.
     pub pattern_key_read: crate::swa_layers::PatternKeyRead,
+    /// The lines where the graph sizes and views each layer's heads by
+    /// `n_embd_head_k(il)` / `n_embd_head_v(il)`, so a sliding layer
+    /// runs at `attention.key_length_swa` / `value_length_swa`
+    /// (`crate::swa_head_dims`, `domyn-edge.cpp:42,87`). `None`: the
+    /// graph reads layer 0's width, and a file whose `_swa` widths
+    /// differ is refused (`swa_geometry::swa_geometry_refusal`).
+    pub second_head_width: Option<&'static str>,
 }
 
 /// FFN rows, in the order the loader tests them.
@@ -604,6 +611,7 @@ impl ArchFacts {
             rope_base_key_unread: None,
             chunked: None,
             pattern_key_read: crate::swa_layers::PatternKeyRead::Unread,
+            second_head_width: None,
         },
         ffn: FfnFacts {
             length_counts_gate_and_up: false,
@@ -751,6 +759,8 @@ impl ArchFacts {
                 // No table: `llama4` was the only row.
                 chunked: None,
                 pattern_key_read: crate::swa_layers::pattern_key_read_from_table(arch),
+                // No table: `domynedge` is in `crate::models`.
+                second_head_width: None,
             },
             ffn: FfnFacts {
                 // No table: `qwen` was the only row (`crate::models::qwen`).

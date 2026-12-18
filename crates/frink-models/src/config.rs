@@ -208,6 +208,14 @@ pub struct ModelConfig {
     /// [`crate::kv_head_dims`] for which architectures may declare them
     /// apart and which fused paths refuse when they are.
     pub v_head_dim: Option<usize>,
+    /// The SLIDING layers' K and V head widths WHEN THEY DIFFER from
+    /// the full layers' ([`Self::head_dim`], [`Self::v_head_dim`]):
+    /// llama.cpp's `n_embd_head_k_swa` / `n_embd_head_v_swa`, read from
+    /// `attention.key_length_swa` / `value_length_swa` on the graphs
+    /// that size each layer by `n_embd_head_k(il)`
+    /// ([`crate::swa_head_dims`], `domynedge`). `None` on every other
+    /// model. Read it through [`Self::layer_head_dims`], never here.
+    pub head_dims_swa: Option<crate::swa_head_dims::HeadDims>,
     pub vocab_size: usize,
     pub rope_theta: f32,
     pub rms_norm_eps: f32,
@@ -946,8 +954,9 @@ impl ModelConfig {
             _ => self.rope_dim,
         }
         // The whole head is spelled `None`, whichever key said so, so
-        // nothing downstream special-cases "narrower by zero".
-        .filter(|w| *w < self.head_dim);
+        // nothing downstream special-cases "narrower by zero". THIS
+        // layer's head (`crate::swa_head_dims`).
+        .filter(|w| *w < self.layer_head_dims(layer_idx).k);
         Some(LayerRopeParams {
             theta,
             freq_factors: self.rope_freqs.as_ref().map(|f| f.for_layer(sliding)),
@@ -1115,6 +1124,7 @@ pub fn glm_5_2() -> ModelConfig {
         rope_attn_factor: 1.0,
         rope_dim: None,
         rope_dim_swa: None,
+        head_dims_swa: None,
         rope_freqs_long: None,
         rope_freqs_short: None,
         rope_orig_ctx: None,
@@ -1228,6 +1238,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         rope_attn_factor: 1.0,
         rope_dim: None,
         rope_dim_swa: None,
+        head_dims_swa: None,
         rope_freqs_long: None,
         rope_freqs_short: None,
         rope_orig_ctx: None,
@@ -1371,6 +1382,7 @@ pub fn kimi_k3() -> ModelConfig {
         rope_attn_factor: 1.0,
         rope_dim: None,
         rope_dim_swa: None,
+        head_dims_swa: None,
         rope_freqs_long: None,
         rope_freqs_short: None,
         rope_orig_ctx: None,
@@ -1462,6 +1474,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         rope_attn_factor: 1.0,
         rope_dim: None,
         rope_dim_swa: None,
+        head_dims_swa: None,
         rope_freqs_long: None,
         rope_freqs_short: None,
         rope_orig_ctx: None,
@@ -1548,6 +1561,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         rope_attn_factor: 1.0,
         rope_dim: None,
         rope_dim_swa: None,
+        head_dims_swa: None,
         rope_freqs_long: None,
         rope_freqs_short: None,
         rope_orig_ctx: None,
@@ -1636,6 +1650,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         rope_attn_factor: 1.0,
         rope_dim: None,
         rope_dim_swa: None,
+        head_dims_swa: None,
         rope_freqs_long: None,
         rope_freqs_short: None,
         rope_orig_ctx: None,

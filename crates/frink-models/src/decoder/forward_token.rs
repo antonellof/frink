@@ -113,9 +113,7 @@ impl Decoder {
             self.embed_token(token_id, pos)
         };
         #[cfg(any(feature = "cuda", feature = "rocm"))]
-        if cuda_gqa_enabled()
-            && self.config.layer_shapes.is_uniform()
-            && self.alibi_slopes.is_none()
+        if cuda_gqa_enabled() && self.config.cache_geometry_uniform() && self.alibi_slopes.is_none()
         {
             // Fixed capacity so ensure_layer_kv does not recreate (and
             // wipe) mid-sequence as pos grows. ONE geometry for every
