@@ -1636,7 +1636,7 @@ impl ChatCompletionRequest {
         for msg in &self.messages {
             if msg.content.as_ref().is_some_and(MessageContent::has_image) {
                 return Err(unsupported_feature(
-                    "image_url content parts are not implemented (multimodal/VL deferred, see docs/API.md)",
+                    "image_url content parts are not implemented (image input is issue #407; the plan is docs/plans/multimodal.md)",
                 ));
             }
         }

@@ -649,12 +649,21 @@ fn claim_instance(cli: &Cli) -> anyhow::Result<Option<frink_core::instance::Inst
 fn main() -> anyhow::Result<()> {
     init_rayon_threads();
     tracing_subscriber::fmt::init();
-    let argv = argv::rewrite_llama_style_argv(std::env::args().collect()).unwrap_or_else(|e| {
-        argv::built_cli()
-            .error(clap::error::ErrorKind::UnknownArgument, e)
-            .exit()
+    let raw: Vec<String> = std::env::args().collect();
+    // A refused multimodal flag (`--image`, `--mmproj`, ...) says why
+    // and where the plan is, after clap's own error.
+    let fail = |e: clap::Error| -> ! {
+        if let Some(note) = argv::multimodal_note(&raw) {
+            let _ = e.print();
+            eprintln!("\n{note}");
+            std::process::exit(e.exit_code());
+        }
+        e.exit()
+    };
+    let argv = argv::rewrite_llama_style_argv(raw.clone()).unwrap_or_else(|e| {
+        fail(argv::built_cli().error(clap::error::ErrorKind::UnknownArgument, e))
     });
-    let mut cli = argv::parse(argv).unwrap_or_else(|e| e.exit());
+    let mut cli = argv::parse(argv).unwrap_or_else(|e| fail(e));
 
     // BEFORE `claim_instance`, and that ordering is the whole point.
     //

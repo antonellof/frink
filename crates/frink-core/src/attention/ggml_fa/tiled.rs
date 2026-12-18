@@ -118,13 +118,80 @@ pub fn causal_gqa_attention_prefill_tiled(
     window: Option<usize>,
     alibi: Option<&[f32]>,
 ) -> Vec<f32> {
+    tiled(
+        q,
+        k_cache,
+        v_cache,
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        v_head_dim,
+        n_q,
+        Visible::Causal { kv_prefix, window },
+        attn_softcap,
+        alibi,
+    )
+}
+
+/// Which keys a query row sees: the causal prefix (and its window), or
+/// every key with no mask at all (a vision encoder's attention,
+/// `ggml_flash_attn_ext` with a null mask, [`super::bidirectional`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Visible {
+    /// Query `b` sits at row `kv_prefix + b` and sees the rows up to it,
+    /// the last `window` of them when windowed.
+    Causal {
+        kv_prefix: usize,
+        window: Option<usize>,
+    },
+    /// Every query sees all `n_kv` rows.
+    All { n_kv: usize },
+}
+
+impl Visible {
+    /// The rows the store must hold.
+    fn kv_len(self, n_q: usize) -> usize {
+        match self {
+            Self::Causal { kv_prefix, .. } => kv_prefix + n_q,
+            Self::All { n_kv } => n_kv,
+        }
+    }
+
+    /// Query `b`'s visible rows, `[lo, hi)`.
+    fn range(self, b: usize) -> (usize, usize) {
+        match self {
+            Self::Causal { kv_prefix, window } => {
+                let hi = kv_prefix + b + 1;
+                (window.map_or(0, |w| hi.saturating_sub(w)), hi)
+            }
+            Self::All { n_kv } => (0, n_kv),
+        }
+    }
+}
+
+/// The tiled kernel over the rows [`Visible`] names. One body for the
+/// causal decoder prefill and the bidirectional vision encoder.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tiled(
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    v_head_dim: usize,
+    n_q: usize,
+    visible_rows: Visible,
+    attn_softcap: Option<f32>,
+    alibi: Option<&[f32]>,
+) -> Vec<f32> {
     const TQ: usize = super::GGML_FA_TILE_Q;
     const TK: usize = GGML_FA_TILE_KV;
     let (hd, vd) = (head_dim, v_head_dim);
     let q_stride = n_heads * hd;
     let (kv_stride, v_stride) = (n_kv_heads * hd, n_kv_heads * vd);
     assert_eq!(q.len(), n_q * q_stride);
-    let kv_len = kv_prefix + n_q;
+    let kv_len = visible_rows.kv_len(n_q);
     assert!(k_cache.len() >= kv_len * kv_stride);
     assert!(v_cache.len() >= kv_len * v_stride);
     if let Some(slopes) = alibi {
@@ -145,16 +212,14 @@ pub fn causal_gqa_attention_prefill_tiled(
             let b0 = tile * TQ;
             let rows = TQ.min(n_q - b0);
             // The row's visible keys: `[lo, hi)`.
-            let visible = |r: usize| {
-                let hi = kv_prefix + b0 + r + 1;
-                (window.map_or(0, |w| hi.saturating_sub(w)), hi)
-            };
+            let visible = |r: usize| visible_rows.range(b0 + r);
             let slope = alibi.map_or(1.0, |s| s[h]);
             let mut m = [f32::NEG_INFINITY; TQ];
             let mut s = [0f32; TQ];
             let mut vkq = vec![0f32; rows * vd];
             let mut kq = vec![[0f32; TK]; rows];
-            let tile_end = kv_prefix + b0 + rows;
+            // One past the last row any query of the tile sees.
+            let tile_end = visible(rows - 1).1;
             for ic in (0..tile_end).step_by(TK) {
                 let kv_tile = TK.min(tile_end - ic);
                 if (0..rows).all(|r| {

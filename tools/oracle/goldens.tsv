@@ -252,3 +252,6 @@ yarn_keys_graphs.rs:QWEN3_YARN_EXT_GOLDEN logits $F/qwen3_yarn_ext_tiny.gguf @GR
 yarn_keys_graphs.rs:QWEN3_YARN_EXT0_GOLDEN logits $F/qwen3_yarn_ext0_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:OLMO2_YARN_GOLDEN logits $F/olmo2_yarn_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:OLMO2_YARN_LEGACY_GOLDEN logits $F/olmo2_yarn_legacy_tiny.gguf @GRAPH
+common/mmproj_qwen2vl_goldens.rs:QWEN2VL_SMALL_GOLDEN mtmd $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/small.ppm
+common/mmproj_qwen2vl_goldens.rs:QWEN2VL_LARGE_GOLDEN mtmd $F/qwen2vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/large.ppm
+common/mmproj_qwen2vl_goldens.rs:QWEN2VL_F16_GOLDEN mtmd $F/qwen2vl_mmproj_f16_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/small.ppm

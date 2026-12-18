@@ -317,6 +317,10 @@ plamo3_tiny                              match                        make_plamo
 plamo_tiny                               match                        make_plamo_fixture.py OUT
 plm_decoy_output_tiny                    both-fail                    make_plm_fixture.py OUT --decoy-output  # refusal evidence
 plm_tiny                                 match                        make_plm_fixture.py OUT
+qwen25vl_mmproj_refused_tiny             both-fail                    make_qwen2vl_mmproj_fixture.py OUT --projector qwen2.5vl_merger  # an mmproj, not a text model (libllama cannot load `clip`); frink's refusal of the projector is tests/mmproj_qwen2vl_graphs.rs
+qwen2vl_mmproj_f16_tiny                  both-fail                    make_qwen2vl_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+qwen2vl_mmproj_tiny                      both-fail                    make_qwen2vl_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+qwen2vl_text_tiny                        refused                      make_qwen2vl_mmproj_fixture.py OUT --text  # the text half mtmd_embd pairs with the mmproj; frink defers `qwen2vl` until the decode-with-image step (docs/plans/multimodal.md)
 qwen35_array_tiny                        match                        make_qwen35_fixture.py OUT --array
 qwen35_fused_q8_tiny                     match                        make_qwen35_fixture.py OUT --fused --q8
 qwen35_fused_tiny                        match                        make_qwen35_fixture.py OUT --fused

@@ -1,0 +1,211 @@
+//! Which `clip.projector_type` this build encodes, and the refusal for
+//! every other one.
+//!
+//! The strings are `PROJECTOR_TYPE_NAMES` in `tools/mtmd/mtmd-impl.h`
+//! at the pin, in its order. `mtmd-model.cpp`'s `load_hparams` reads
+//! `clip.projector_type`, falling back to `clip.vision.projector_type`
+//! for a file with mixed modalities, and throws on a string not in the
+//! table; `qwen2.5o` is renamed to `qwen2.5vl_merger` for the vision
+//! tower. One of them is served ([`SERVED`]); docs/plans/multimodal.md
+//! says in which order the others are meant to follow. Until then each
+//! is refused with its own string, so a user reads which projector this
+//! build lacks rather than a generic failure.
+
+/// Every projector type the pin's libmtmd names
+/// (`PROJECTOR_TYPE_NAMES`, `tools/mtmd/mtmd-impl.h`).
+pub const UPSTREAM_PROJECTOR_TYPES: &[&str] = &[
+    "mlp",
+    "ldp",
+    "ldpv2",
+    "resampler",
+    "adapter",
+    "qwen2vl_merger",
+    "qwen2.5vl_merger",
+    "qwen3vl_merger",
+    "ling3vl",
+    "step3vl",
+    "gemma3",
+    "gemma3nv",
+    "gemma3na",
+    "gemma4v",
+    "gemma4a",
+    "gemma4uv",
+    "gemma4ua",
+    "phi4",
+    "idefics3",
+    "pixtral",
+    "ultravox",
+    "internvl",
+    "llama4",
+    "qwen2a",
+    "qwen3a",
+    "fish_rt_a",
+    "glma",
+    "higgs_audio",
+    "vibevoice_asr",
+    "qwen2.5o",
+    "voxtral",
+    "voxtral_rt",
+    "meralion",
+    "musicflamingo",
+    "lfm2",
+    "lfm3vl",
+    "d1omni_v",
+    "kimivl",
+    "paddleocr",
+    "lightonocr",
+    "cogvlm",
+    "janus_pro",
+    "dots_ocr",
+    "dots3note_v",
+    "dots3note_a",
+    "deepseekocr",
+    "deepseekocr2",
+    "deepseek4v",
+    "deepseek41v",
+    "lfm2a",
+    "d1omni_a",
+    "lfm3a",
+    "glm4v",
+    "glm5v",
+    "youtuvl",
+    "yasa2",
+    "kimik25",
+    "kimik31",
+    "nemotron_v2_vl",
+    "nemotron_omni",
+    "exaone4_5",
+    "hunyuanvl",
+    "hy_v4_flash",
+    "minicpmv4_6",
+    "minicpmv4_7",
+    "minicpm_ocr_1_0",
+    "granite_speech",
+    "nemotron_transcribe",
+    "cohere_asr_v2",
+    "mimovl",
+    "magevl",
+    "minimax_m3",
+    "granite4_vision",
+    "mimo_audio",
+    "parakeet",
+    "qwen3tts_spkenc",
+    "qwen3tts_gen",
+    "pockettts_spkenc",
+    "pockettts_gen",
+    "moshi",
+    "moshi_gen",
+    "soprano",
+    "kokoro",
+    "tiny_voca",
+    "lfm3a_gen",
+    "drama3_gen",
+    "zonos3_gen",
+    "zonos3_spkenc",
+    "yue2_gen",
+    "voxcpm2_gen",
+    "voxcpm2_spkenc",
+    "reverb_gen",
+    "reverb_spkenc",
+    "minimax_music3_gen",
+    "fish_s2_gen",
+    "fish_s2_spkenc",
+    "muse-glimmer",
+    "sensenova_u1",
+    "cohere2v",
+    "muse-spark-audio",
+    "chatterbox",
+    "chatterbox_spkenc",
+    "inkling2v",
+];
+
+/// The projector types this build encodes. One, by the plan's choice
+/// (docs/plans/multimodal.md, "Which projector first").
+pub const SERVED: &[&str] = &[QWEN2VL_MERGER];
+
+/// Qwen2-VL's merger (`PROJECTOR_TYPE_QWEN2VL`, `models/qwen2vl.cpp`).
+pub const QWEN2VL_MERGER: &str = "qwen2vl_merger";
+
+/// The projector a served string selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Projector {
+    /// `qwen2vl_merger`: [`crate::mmproj::qwen2vl`].
+    Qwen2Vl,
+}
+
+/// What a `clip.projector_type` string means to this build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectorVerdict {
+    Served(Projector),
+    /// A type libmtmd at the pin encodes and this build does not. The
+    /// string, so the refusal names it.
+    Refused(String),
+    /// A string libmtmd does not know either: it throws "unknown
+    /// projector type" on it.
+    Unknown(String),
+}
+
+/// The one place a projector string is classified.
+pub fn classify(projector_type: &str) -> ProjectorVerdict {
+    match projector_type {
+        QWEN2VL_MERGER => ProjectorVerdict::Served(Projector::Qwen2Vl),
+        other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
+            ProjectorVerdict::Refused(other.to_string())
+        }
+        other => ProjectorVerdict::Unknown(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each served string is one upstream names, and classifies as
+    /// served: a served entry with a typo would be a projector nobody
+    /// can select.
+    #[test]
+    fn every_served_type_is_an_upstream_name_and_classifies_as_served() {
+        for s in SERVED {
+            assert!(
+                UPSTREAM_PROJECTOR_TYPES.contains(s),
+                "{s} is not upstream's"
+            );
+            assert!(matches!(classify(s), ProjectorVerdict::Served(_)), "{s}");
+        }
+    }
+
+    /// Every other upstream string is refused BY ITS NAME. The
+    /// Qwen-family siblings are the ones most likely to be mistaken for
+    /// the served type, so they are spelled out.
+    #[test]
+    fn every_other_upstream_type_is_refused_with_its_own_string() {
+        for name in UPSTREAM_PROJECTOR_TYPES {
+            if SERVED.contains(name) {
+                continue;
+            }
+            assert_eq!(
+                classify(name),
+                ProjectorVerdict::Refused(name.to_string()),
+                "{name}"
+            );
+        }
+        for sibling in ["qwen2.5vl_merger", "qwen3vl_merger", "qwen2.5o", "ling3vl"] {
+            assert_eq!(
+                classify(sibling),
+                ProjectorVerdict::Refused(sibling.to_string())
+            );
+        }
+        assert_eq!(
+            classify("qwen9vl_merger"),
+            ProjectorVerdict::Unknown("qwen9vl_merger".to_string())
+        );
+    }
+
+    #[test]
+    fn the_upstream_table_has_no_duplicate() {
+        let mut seen = std::collections::BTreeSet::new();
+        for n in UPSTREAM_PROJECTOR_TYPES {
+            assert!(seen.insert(n), "{n} twice");
+        }
+    }
+}

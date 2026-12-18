@@ -3,9 +3,10 @@
 
     tools/oracle/goldens.py <work-dir> [--tol T] [--summary FILE]
 
-<work-dir> is what `tools/oracle/llama_build.sh` built (its `ref_logits`
-and `llama_logits`). `tools/oracle/goldens.tsv` says which dumper
-invocation answers each golden. A golden whose fresh answer differs
+<work-dir> is what `tools/oracle/llama_build.sh` built (its
+`ref_logits`, `llama_logits`, `dflash_ref` and `mtmd_embd`).
+`tools/oracle/goldens.tsv` says which dumper invocation answers each
+golden. A golden whose fresh answer differs
 from the checked-in one by more than `--tol` (max abs) is REWRITTEN,
 so `git diff` afterwards is the list of goldens that are not libllama's
 current answer. Exit status is 1 only when a dumper could not answer
@@ -76,6 +77,9 @@ def run(work, words):
         cmd = [os.path.join(work, "dflash_ref")] + args
     elif kind == "embed":
         cmd = [os.path.join(work, "llama_logits"), "--embed"] + args
+    elif kind == "mtmd":
+        # libmtmd's image embeddings: <mmproj> <text model> <image.ppm>.
+        cmd = [os.path.join(work, "mtmd_embd")] + args
     else:
         raise SystemExit(f"{MANIFEST}: unknown dumper kind {kind!r}")
     out = subprocess.run(cmd, env=env, capture_output=True, text=True)

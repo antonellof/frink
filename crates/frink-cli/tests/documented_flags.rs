@@ -133,6 +133,12 @@ const NAMED_AS_ABSENT: &[&str] = &[
     // the server section lists the flags as not accepted.
     "adaptive-target",
     "adaptive-decay",
+    // llama.cpp's media flags, named to say they do not parse until
+    // image input lands (#407, docs/plans/multimodal.md).
+    "mmproj",
+    "image",
+    "audio",
+    "video",
 ];
 
 /// **Every flag `docs/CLI.md` spells has to be one the CLI accepts.**
