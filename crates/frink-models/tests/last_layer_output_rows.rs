@@ -15,9 +15,12 @@
 //! `streaming_int_dot.rs`): this file must hold exactly ONE test.
 //!
 //! Sabotage: make `OutputRowTrim::new` (`decoder/output_rows.rs`)
-//! answer `Self(false)`. The 4-token arm goes red on aarch64; the
+//! answer `Self(false)`. The 4-token arm goes red on an i8mm host; the
 //! 5-token arm stays green, which is the half that says the trim
-//! changes nothing else.
+//! changes nothing else. On an aarch64 host without i8mm (an M1) the
+//! batch takes the portable GEMM, which runs the GEMV once per
+//! activation, so trimmed and untrimmed agree there and the 4-token arm
+//! does not apply.
 
 use frink_core::cache::KvCache;
 use frink_core::weight_matrix::{cpu_int_dot_enabled, pin_host_backend};
@@ -115,9 +118,12 @@ fn only_the_last_row_reaches_the_last_layers_ffn_when_only_its_logits_are_wanted
     }
 
     // Four tokens: in the whole batch the last row is in a GEMM quad,
-    // whose Q4_K block close on ARM is not the GEMV's. Only a trimmed
-    // last layer gives it the GEMV, as libllama does.
-    if cfg!(target_arch = "aarch64") {
+    // whose Q4_K block close under i8mm is not the GEMV's. Only a
+    // trimmed last layer gives it the GEMV, as libllama does. Without
+    // i8mm the portable GEMM is the GEMV per activation (`AccelX4`).
+    if cfg!(target_arch = "aarch64")
+        && frink_quant::AccelX4::detect() == frink_quant::AccelX4::NeonI8mm
+    {
         let (every, last) = last_two_ways(&[1, 4, 7, 2]);
         assert!(
             every
