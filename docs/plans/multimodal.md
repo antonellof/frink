@@ -539,7 +539,9 @@ On the M5 Max, against libllama and libmtmd built there at the pin:
 
 Across hosts: the same decodes fed CI's x86 libmtmd embeddings (the
 step 1 to 3 goldens) in place of frink's arm64 ones move the logits by
-at most 1.0e-3, inside the line. Each rule is load-bearing: with `y`
+at most 1.0e-3, inside the line; against the committed goldens (CI's
+x86 libllama and libmtmd) frink on the M5 Max is within 1.03e-3 (KL
+9e-8) with every token matching. Each rule is load-bearing: with `y`
 and `x` swapped, the text resumed `nx * ny` on, image rows at text
 positions, the deepstack add dropped or shifted a layer, or the IMROPE
 `h` and `w` arms swapped, the suite goes red (a swapped or flat
