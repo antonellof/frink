@@ -15,6 +15,7 @@
 
 mod backend;
 pub mod iq_encode;
+pub mod mmproj;
 pub mod quant_encode;
 pub mod synthetic_gptoss;
 pub mod synthetic_llama;

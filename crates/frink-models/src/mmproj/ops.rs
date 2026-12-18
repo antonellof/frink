@@ -466,9 +466,90 @@ impl VisionRope {
     }
 }
 
+/// `ggml_interpolate(x, w_out, h_out, c, 1, GGML_SCALE_MODE_BILINEAR |
+/// GGML_SCALE_FLAG_ALIGN_CORNERS)` on the CPU
+/// (`ggml_compute_forward_upscale_f32` at the pin), for `c` channels of
+/// a `w_in` by `h_in` grid held as `src[(y * w_in + x) * c + ch]`, the
+/// layout `resize_position_embeddings` permutes from and back to.
+/// Returns the same layout at `w_out` by `h_out`.
+///
+/// With aligned corners the step is `(out - 1) / (in - 1)` in f32 (the
+/// plain ratio `out / in` when either side is 1), the source coordinate
+/// `i / step` with no half-pixel offset, its floor and the next sample
+/// clamped to the grid, the weight clamped to `[0, 1]`. The four taps
+/// are summed as clang contracts `a*(1-dx)*(1-dy) + b*dx*(1-dy) +
+/// c*(1-dx)*dy + d*dx*dy` (`-ffp-contract=on`: each `+` fuses the
+/// product on its left when there is one, else the one on its right).
+pub fn interpolate_bilinear_align_corners(
+    src: &[f32],
+    (w_in, h_in): (usize, usize),
+    (w_out, h_out): (usize, usize),
+    c: usize,
+) -> Vec<f32> {
+    assert_eq!(src.len(), w_in * h_in * c, "interpolate: source shape");
+    let step = |out: usize, inp: usize| {
+        if out > 1 && inp > 1 {
+            (out - 1) as f32 / (inp - 1) as f32
+        } else {
+            out as f32 / inp as f32
+        }
+    };
+    let (sf0, sf1) = (step(w_out, w_in), step(h_out, h_in));
+    // `floorf`, the neighbour, both clamped to the grid, and the weight.
+    let taps = |i: usize, sf: f32, n: usize| {
+        let s = i as f32 / sf;
+        let lo = s.floor() as i64;
+        let clamp = |v: i64| v.clamp(0, n as i64 - 1) as usize;
+        let (i0, i1) = (clamp(lo), clamp(lo + 1));
+        (i0, i1, (s - i0 as f32).clamp(0.0, 1.0))
+    };
+    let mut out = vec![0f32; w_out * h_out * c];
+    for oy in 0..h_out {
+        let (y0, y1, dy) = taps(oy, sf1, h_in);
+        for ox in 0..w_out {
+            let (x0, x1, dx) = taps(ox, sf0, w_in);
+            let at = |y: usize, x: usize| (y * w_in + x) * c;
+            let (pa, pb, pc, pd) = (at(y0, x0), at(y0, x1), at(y1, x0), at(y1, x1));
+            let dst = (oy * w_out + ox) * c;
+            for ch in 0..c {
+                let (a, b, cc, d) = (src[pa + ch], src[pb + ch], src[pc + ch], src[pd + ch]);
+                let s = (a * (1.0 - dx)).mul_add(1.0 - dy, b * dx * (1.0 - dy));
+                let s = (cc * (1.0 - dx)).mul_add(dy, s);
+                out[dst + ch] = (d * dx).mul_add(dy, s);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Aligned corners map the corners onto the corners and step evenly
+    /// between them: a 2x2 grid of one channel stretched to 3x5 puts its
+    /// four values at the four corners and their means half way; the
+    /// identity size returns the source exactly.
+    #[test]
+    fn bilinear_with_aligned_corners_keeps_the_corners_and_steps_evenly() {
+        let src = [0.0f32, 4.0, 8.0, 12.0]; // (x, y): (0,0)=0 (1,0)=4 (0,1)=8 (1,1)=12
+        let out = interpolate_bilinear_align_corners(&src, (2, 2), (3, 5), 1);
+        let row = |y: usize| &out[y * 3..y * 3 + 3];
+        assert_eq!(row(0), &[0.0, 2.0, 4.0]);
+        assert_eq!(row(2), &[4.0, 6.0, 8.0]);
+        assert_eq!(row(4), &[8.0, 10.0, 12.0]);
+        assert_eq!(row(1), &[2.0, 4.0, 6.0]);
+        // Shrinking a 5-wide ramp to 3 samples its ends and its middle.
+        let ramp: Vec<f32> = (0..5).map(|v| v as f32).collect();
+        let small = interpolate_bilinear_align_corners(&ramp, (5, 1), (3, 1), 1);
+        assert_eq!(small, [0.0, 2.0, 4.0]);
+        // Channels interleave and stay apart.
+        let two = [1.0f32, -1.0, 3.0, -3.0];
+        let wide = interpolate_bilinear_align_corners(&two, (2, 1), (3, 1), 2);
+        assert_eq!(wide, [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
+        let same = interpolate_bilinear_align_corners(&src, (2, 2), (2, 2), 1);
+        assert_eq!(same, src);
+    }
 
     /// The table GELU is the tanh GELU at f16 resolution, with ggml's two
     /// clamps: a value just inside them is looked up, not passed through.

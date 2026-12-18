@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Generate the tiny synthetic Qwen-VL vision fixtures: a Qwen2-VL
 mmproj (`clip.projector_type = qwen2vl_merger`), a Qwen2.5-VL one
-(`qwen2.5vl_merger`), the text model mtmd pairs both with, and the test
-images.
+(`qwen2.5vl_merger`), a Qwen3-VL one (`qwen3vl_merger`), the text
+models mtmd pairs them with, and the test images.
 
     PYTHONPATH=/path/to/llama.cpp/gguf-py python3 scripts/make_qwen2vl_mmproj_fixture.py OUT.gguf [--f16]
     ... OUT.gguf --qwen25vl                        # the Qwen2.5-VL mmproj
-    ... OUT.gguf --projector qwen3vl_merger        # the refused negative fixture
-    ... OUT.gguf --text                            # the companion text model
+    ... OUT.gguf --qwen3vl                         # the Qwen3-VL mmproj
+    ... OUT.gguf --projector qwen2.5o              # the refused negative fixture
+    ... OUT.gguf --text                            # the qwen2vl text model
+    ... OUT.gguf --text-qwen3vl                    # the qwen3vl text model
     ... --images DIR                               # small, large, wide and grid .ppm
 
 What the mmproj has, read off `tools/mtmd/models/qwen2vl.cpp`,
@@ -62,6 +64,26 @@ bias). What makes its features bind:
     ungated SiLU) or swapping it with `up` is seen;
   * RMS weights away from 1 and inputs with a non-zero mean, so a
     LayerNorm in place of RMS norm moves every row.
+
+The Qwen3-VL mmproj (`--qwen3vl`, `write_qwen3vl`) is what
+`conversion/qwen3vl.py` writes, read by `tools/mtmd/models/qwen3vl.cpp`:
+`clip.use_gelu` (an ungated tanh-GELU block FFN), a fused
+`attn_qkv` with its bias, `v.patch_embd.bias`, a learned
+`v.position_embd.weight` of `N_POS_SIDE`^2 rows, the merger's norm as
+`v.post_ln`, and `v.deepstack.<il>.{norm,fc1,fc2}` for each layer in
+`deepstack_visual_indexes`. What makes its features bind:
+
+  * the position table is 10x10 and the images' patch grids are 8x6
+    (small.ppm) and 14x10 (large.ppm): the bilinear resize shrinks both
+    axes of one and stretches one axis of the other, so neither the
+    identity nor the other corner convention gives the same rows, and
+    the grids are not square;
+  * a patch bias drawn as wide as the weights;
+  * three layers with deepstack on 0 and 2, not adjacent, so a feature
+    taken one layer off (or before the layer instead of after) moves
+    the answer, and so does dropping either merger;
+  * the deepstack norms and the final merger read different widths
+    (4 * n_embd against n_embd), so swapping them does not even load.
 
 The text model is `qwen2vl` (the arch whose `rope.dimension_sections`
 make mtmd use M-RoPE positions) with `n_embd = projection width`, a
@@ -242,6 +264,151 @@ def write_qwen25vl(out_path):
     finish(w, out_path)
 
 
+# Qwen3-VL: the Qwen2-VL fixture's patch (108-long im2col rows) and
+# widths, a 10x10 position table, deepstack on layers 0 and 2 of 3.
+N_LAYER_3 = 3
+N_POS_SIDE = 10
+DEEPSTACK = [0, 2]
+MERGER_SCALE = 0.1
+
+
+def write_qwen3vl(out_path):
+    rnd = rng_for(0x53C3)
+    w = gguf.GGUFWriter(out_path, "clip")
+    w.add_type(gguf.GGUFType.MMPROJ)
+    w.add_name("frink-qwen3vl-mmproj-fixture")
+    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    w.add_clip_has_vision_encoder(True)
+    w.add_clip_projector_type("qwen3vl_merger")
+    w.add_vision_projection_dim(N_EMBD_TEXT)
+    # What the converter computes: sqrt(num_position_embeddings) * patch.
+    w.add_vision_image_size(N_POS_SIDE * PATCH)
+    w.add_vision_patch_size(PATCH)
+    w.add_vision_embedding_length(N_EMBD)
+    w.add_vision_feed_forward_length(N_FF)
+    w.add_vision_block_count(N_LAYER_3)
+    w.add_vision_head_count(N_HEAD)
+    w.add_vision_attention_layernorm_eps(EPS)
+    w.add_vision_image_mean([0.5, 0.45, 0.4])
+    w.add_vision_image_std([0.5, 0.55, 0.6])
+    w.add_vision_max_pixels(MAX_PIXELS)
+    # What conversion/qwen3vl.py writes.
+    w.add_vision_use_gelu(True)
+    w.add_vision_spatial_merge_size(MERGE)
+    w.add_vision_is_deepstack_layers([il in DEEPSTACK for il in range(N_LAYER_3)])
+
+    def norm_w(n):
+        return (1.0 + rnd(n, scale=0.4)).astype(np.float32)
+
+    w.add_tensor("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
+    w.add_tensor("v.patch_embd.weight.1", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
+    w.add_tensor("v.patch_embd.bias", rnd(N_EMBD, scale=1.0))
+    w.add_tensor("v.position_embd.weight", rnd(N_POS_SIDE * N_POS_SIDE, N_EMBD, scale=1.0))
+    for il in range(N_LAYER_3):
+        p = f"v.blk.{il}."
+        w.add_tensor(p + "ln1.weight", norm_w(N_EMBD))
+        w.add_tensor(p + "ln1.bias", rnd(N_EMBD))
+        # Q and K rows wide, V as the others: [q; k; v] rows.
+        qkv = np.concatenate([rnd(N_EMBD, N_EMBD, scale=0.8), rnd(N_EMBD, N_EMBD, scale=0.8),
+                              rnd(N_EMBD, N_EMBD)])
+        w.add_tensor(p + "attn_qkv.weight", qkv)
+        w.add_tensor(p + "attn_qkv.bias", rnd(3 * N_EMBD))
+        w.add_tensor(p + "attn_out.weight", rnd(N_EMBD, N_EMBD))
+        w.add_tensor(p + "attn_out.bias", rnd(N_EMBD))
+        w.add_tensor(p + "ln2.weight", norm_w(N_EMBD))
+        w.add_tensor(p + "ln2.bias", rnd(N_EMBD))
+        w.add_tensor(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
+        w.add_tensor(p + "ffn_up.bias", rnd(N_FF))
+        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
+        w.add_tensor(p + "ffn_down.bias", rnd(N_EMBD))
+    w.add_tensor("v.post_ln.weight", norm_w(N_EMBD))
+    w.add_tensor("v.post_ln.bias", rnd(N_EMBD))
+    hidden = N_EMBD * MERGE * MERGE
+    # The mergers' weights at 0.1, a gain near 1 over their 128 inputs.
+    # ggml's GELU rounds its input to f16 on every ISA, so a last-bit
+    # split between ggml's arm64 and x86 builds (each of which frink
+    # follows) can flip a GELU input by one f16 step. At rnd's 0.25 each
+    # merger layer gained about 2.8, and those flips moved large.ppm's
+    # embeddings by 1.04e-2 between the two builds' libmtmd
+    # (docs/plans/multimodal.md, step 3).
+    w.add_tensor("mm.0.weight", rnd(hidden, hidden, scale=MERGER_SCALE))
+    w.add_tensor("mm.0.bias", rnd(hidden))
+    w.add_tensor("mm.2.weight", rnd(N_EMBD_TEXT, hidden, scale=MERGER_SCALE))
+    w.add_tensor("mm.2.bias", rnd(N_EMBD_TEXT))
+    for il in DEEPSTACK:
+        p = f"v.deepstack.{il}."
+        w.add_tensor(p + "norm.weight", norm_w(hidden))
+        w.add_tensor(p + "norm.bias", rnd(hidden))
+        w.add_tensor(p + "fc1.weight", rnd(hidden, hidden, scale=MERGER_SCALE))
+        w.add_tensor(p + "fc1.bias", rnd(hidden))
+        w.add_tensor(p + "fc2.weight", rnd(N_EMBD_TEXT, hidden, scale=MERGER_SCALE))
+        w.add_tensor(p + "fc2.bias", rnd(N_EMBD_TEXT))
+    finish(w, out_path)
+
+
+def write_qwen3vl_text(out_path):
+    """`qwen3vl`: `n_deepstack_layers` makes `llama_model_n_embd_inp`
+    `n_embd * (1 + 2)`, the width mtmd checks the mmproj's rows
+    against (the main merger's 24 and one 24 per deepstack layer).
+
+    Three layers, one more than the deepstack layers: the graph adds
+    deepstack slice `il + 1` after layer `il`, and after the last layer
+    the rows are already reduced to the output ids, so libllama asserts
+    `ggml_can_repeat` in `llm_build_qwen3vl` when every layer, the last
+    included, takes a deepstack add."""
+    rnd = rng_for(0x7E53)
+    n_head = 2
+    head_dim = N_EMBD_TEXT // n_head
+    n_ff = 40
+    w = gguf.GGUFWriter(out_path, "qwen3vl")
+    w.add_name("frink-qwen3vl-text-fixture")
+    n_layer = len(DEEPSTACK) + 1
+    w.add_block_count(n_layer)
+    w.add_context_length(256)
+    w.add_embedding_length(N_EMBD_TEXT)
+    w.add_feed_forward_length(n_ff)
+    w.add_head_count(n_head)
+    w.add_head_count_kv(n_head)
+    w.add_layer_norm_rms_eps(1e-6)
+    w.add_rope_freq_base(10000.0)
+    w.add_rope_dimension_sections([2, 2, 2, 0])
+    w.add_uint32("qwen3vl.n_deepstack_layers", len(DEEPSTACK))
+    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    add_vocab(w)
+
+    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
+    for il in range(n_layer):
+        p = f"blk.{il}."
+        w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
+        for m in ("q", "k", "v"):
+            w.add_tensor(p + f"attn_{m}.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT))
+        w.add_tensor(p + "attn_q_norm.weight", (1.0 + rnd(head_dim)).astype(np.float32))
+        w.add_tensor(p + "attn_k_norm.weight", (1.0 + rnd(head_dim)).astype(np.float32))
+        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT))
+        w.add_tensor(p + "ffn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
+        w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, N_EMBD_TEXT))
+        w.add_tensor(p + "ffn_up.weight", rnd(n_ff, N_EMBD_TEXT))
+        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD_TEXT, n_ff))
+    w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
+    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD_TEXT))
+    finish(w, out_path)
+
+
+def add_vocab(w):
+    tokens = TEXT_VOCAB + [f"tok{i}" for i in range(len(TEXT_VOCAB), N_VOCAB)]
+    w.add_tokenizer_model("llama")
+    w.add_token_list(tokens)
+    w.add_token_scores([0.0] * N_VOCAB)
+    types = [gguf.TokenType.CONTROL if i < len(TEXT_VOCAB) else gguf.TokenType.NORMAL
+             for i in range(N_VOCAB)]
+    w.add_token_types([int(t) for t in types])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_unk_token_id(0)
+    w.add_add_bos_token(False)
+    w.add_add_eos_token(False)
+
+
 def write_text(out_path):
     rnd = rng_for(0x7E47)
     n_head = 2
@@ -260,19 +427,7 @@ def write_text(out_path):
     # M-RoPE sections over head_dim / 2 = 6 bands (t, h, w).
     w.add_rope_dimension_sections([2, 2, 2, 0])
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
-
-    tokens = TEXT_VOCAB + [f"tok{i}" for i in range(len(TEXT_VOCAB), N_VOCAB)]
-    w.add_tokenizer_model("llama")
-    w.add_token_list(tokens)
-    w.add_token_scores([0.0] * N_VOCAB)
-    types = [gguf.TokenType.CONTROL if i < len(TEXT_VOCAB) else gguf.TokenType.NORMAL
-             for i in range(N_VOCAB)]
-    w.add_token_types([int(t) for t in types])
-    w.add_bos_token_id(1)
-    w.add_eos_token_id(2)
-    w.add_unk_token_id(0)
-    w.add_add_bos_token(False)
-    w.add_add_eos_token(False)
+    add_vocab(w)
 
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
     for il in range(2):
@@ -342,8 +497,14 @@ def main(argv):
     if "--text" in argv:
         write_text(out)
         return
+    if "--text-qwen3vl" in argv:
+        write_qwen3vl_text(out)
+        return
     if "--qwen25vl" in argv:
         write_qwen25vl(out)
+        return
+    if "--qwen3vl" in argv:
+        write_qwen3vl(out)
         return
     projector = "qwen2vl_merger"
     if "--projector" in argv:
