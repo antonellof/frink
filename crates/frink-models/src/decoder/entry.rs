@@ -289,9 +289,14 @@ impl Decoder {
     /// next token. Runs `output_head` on **one** row instead of all
     /// `batch_size` of them.
     ///
-    /// The KV cache and every hidden state are identical either way —
-    /// only the vocabulary projection is skipped, and only for rows
-    /// whose logits the caller was going to drop. That projection is not
+    /// The KV cache is identical either way. The vocabulary projection
+    /// is skipped for rows whose logits the caller was going to drop,
+    /// and, as llama.cpp's `inp_out_ids` gather does, the last layer's
+    /// FFN runs on the last row alone (#838). That FFN then takes the
+    /// one-row kernels, so where a batch kernel closes a block in
+    /// another order (a Q4_K row in a full GEMM quad on ARM) the row can
+    /// differ from [`Self::forward_batch`]'s last one in the last bit,
+    /// matching libllama's prompt logits instead. That projection is not
     /// a rounding error: it is `[batch x hidden] x [hidden x vocab]`,
     /// which for a large-vocabulary model with a small body is a large
     /// share of prefill. `V*H / (V*H + L*P_layer)` comes to 30% on

@@ -60,6 +60,12 @@ impl LayerTaps {
         }
     }
 
+    /// Whether layer `l` (or `n_layers`, the stream after the stack) is
+    /// one of the taps.
+    pub(super) fn takes(&self, l: usize) -> bool {
+        self.layers.contains(&l)
+    }
+
     /// How many layers from `l` a fused multi-layer run may cover
     /// without stepping over a tap it would have to stop at. A tap AT
     /// `l` is already captured when this is asked, so it does not cut

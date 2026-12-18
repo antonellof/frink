@@ -393,6 +393,21 @@ pub fn cpu_int_dot_kind_supported(kind: QuantKind, cols: usize) -> bool {
     }
 }
 
+/// Whether `n` activations, fewer than a full quad, run the GEMV once
+/// each rather than the `×4` GEMM at width `n`. ggml's
+/// `forward_mul_mat_one_chunk` gives the GEMM only whole quads and the
+/// rest of a batch to the GEMV, and on ARM the two close a super-block
+/// in different f32 orders: the GEMM folds `d * isum` into the
+/// accumulator once a super-block, the GEMV once a sub-block (Q4_K,
+/// Q5_K), or rounds the product before adding it (Q6_K). Where frink's
+/// matvec IS the `×4` GEMM at width one ([`frink_quant::x4_gemm_serves_matvec`],
+/// x86 AVX2, whose GEMV and GEMM share one order) the partial quad stays
+/// on the GEMM, so a decode row keeps the bits of its prefill twin
+/// either way (#838).
+pub(crate) fn partial_quad_takes_gemv(n: usize, interleave: usize) -> bool {
+    n < frink_quant::Q8K_ACTS_X4_NC && !frink_quant::x4_gemm_serves_matvec(interleave)
+}
+
 /// [`q8k_row_dot`] for the 32-element block kinds, over Q8_0-style
 /// activations: llama.cpp's `ggml_vec_dot_{q4_1,q5_1}_q8_1` and
 /// `ggml_vec_dot_{q5_0,iq4_nl,mxfp4}_q8_0` (`frink_quant::legacy_q8`). Q8_0 and
@@ -408,6 +423,18 @@ pub(crate) fn q8_row_dot(kind: QuantKind) -> Option<Q8RowDot> {
         QuantKind::Mxfp4Gguf => Some(frink_quant::dot_mxfp4_q8),
         QuantKind::Ptq1_0 => Some(frink_quant::ternary::dot_ptq1_0_q8),
         _ => None,
+    }
+}
+
+/// [`q8_row_dot`] for a `rows x cols` matrix against `batch`
+/// activations at once. The same dot, except Q4_1, whose ggml `vec_dot`
+/// is two rows wide on an i8mm build and closes each block in another
+/// f32 order when the matmul is even in both rows and batch
+/// ([`frink_quant::q4_1_q8_1_batch_dot`], #838).
+pub(crate) fn q8_batch_row_dot(kind: QuantKind, rows: usize, batch: usize) -> Option<Q8RowDot> {
+    match kind {
+        QuantKind::Q4_1 => Some(frink_quant::q4_1_q8_1_batch_dot(rows, batch)),
+        k => q8_row_dot(k),
     }
 }
 
@@ -1742,6 +1769,46 @@ impl WeightMatrix {
         });
     }
 
+    /// One row-group of a Kx8 matrix against each activation of a
+    /// partial quad, by the GEMV a decode token takes: what ggml's
+    /// `forward_mul_mat_one_chunk` runs for the rows of a batch past its
+    /// last full quad. `out` is `[row][act]`, as the GEMM writes it.
+    fn kx8_gemv_each(
+        kind: QuantKind,
+        packed: &[u8],
+        group: usize,
+        acts: &[frink_quant::Q8KActivations],
+        cols: usize,
+        interleave: usize,
+        out: &mut [f32],
+    ) {
+        const NROWS: usize = frink_quant::Q4_KX8_NROWS;
+        const _: () = assert!(
+            NROWS == frink_quant::Q5_KX8_NROWS && NROWS == frink_quant::Q6_KX8_NROWS,
+            "the Kx8 kinds pack the same row-group height"
+        );
+        let n = acts.len();
+        debug_assert_eq!(out.len(), NROWS * n);
+        let mut one = [0f32; NROWS];
+        for (j, act) in acts.iter().enumerate() {
+            match kind {
+                QuantKind::Q4K => {
+                    frink_quant::gemv_q4_kx8_group(packed, group, act, cols, interleave, &mut one)
+                }
+                QuantKind::Q5K => {
+                    frink_quant::gemv_q5_kx8_group(packed, group, act, cols, interleave, &mut one)
+                }
+                QuantKind::Q6K => {
+                    frink_quant::gemv_q6_kx8_group(packed, group, act, cols, interleave, &mut one)
+                }
+                _ => unreachable!("kx8_gemv_each is the Q4_K, Q5_K and Q6_K arm"),
+            }
+            for (r, v) in one.iter().enumerate() {
+                out[r * n + j] = *v;
+            }
+        }
+    }
+
     /// `ggml_mul_mat` (or `_id`) of a BF16 weight on the CPU: the
     /// `[batch, cols]` activations rounded to bf16, then every cell
     /// through `tinyBLAS` when `sgemm`, else `ggml_vec_dot_bf16`
@@ -2782,7 +2849,17 @@ impl WeightMatrix {
                                                 &acts[t * nc..((t + 1) * nc).min(batch_size)];
                                             let n = chunk.len();
                                             let tile = &mut tile[..frink_quant::Q4_KX8_NROWS * n];
-                                            if act_tiles.is_empty() {
+                                            if partial_quad_takes_gemv(n, interleave) {
+                                                Self::kx8_gemv_each(
+                                                    QuantKind::Q4K,
+                                                    &packed,
+                                                    g,
+                                                    chunk,
+                                                    cols,
+                                                    interleave,
+                                                    tile,
+                                                );
+                                            } else if act_tiles.is_empty() {
                                                 frink_quant::gemm_q4_kx8_group(
                                                     &packed, g, chunk, cols, interleave, tile,
                                                 );
@@ -2899,7 +2976,17 @@ impl WeightMatrix {
                                                 &acts[t * nc..((t + 1) * nc).min(batch_size)];
                                             let n = chunk.len();
                                             let tile = &mut tile[..frink_quant::Q5_KX8_NROWS * n];
-                                            if act_tiles.is_empty() {
+                                            if partial_quad_takes_gemv(n, interleave) {
+                                                Self::kx8_gemv_each(
+                                                    QuantKind::Q5K,
+                                                    &packed,
+                                                    g,
+                                                    chunk,
+                                                    cols,
+                                                    interleave,
+                                                    tile,
+                                                );
+                                            } else if act_tiles.is_empty() {
                                                 frink_quant::gemm_q5_kx8_group(
                                                     &packed, g, chunk, cols, interleave, tile,
                                                 );
@@ -3006,15 +3093,27 @@ impl WeightMatrix {
                                                 &acts[t * nc..((t + 1) * nc).min(batch_size)];
                                             let n = chunk.len();
                                             let tile = &mut tile[..frink_quant::Q6_KX8_NROWS * n];
-                                            frink_quant::gemm_q6_kx8_group_x4_on(
-                                                &packed,
-                                                g,
-                                                &act_tiles[t],
-                                                cols,
-                                                interleave,
-                                                accel,
-                                                tile,
-                                            );
+                                            if partial_quad_takes_gemv(n, interleave) {
+                                                Self::kx8_gemv_each(
+                                                    QuantKind::Q6K,
+                                                    &packed,
+                                                    g,
+                                                    chunk,
+                                                    cols,
+                                                    interleave,
+                                                    tile,
+                                                );
+                                            } else {
+                                                frink_quant::gemm_q6_kx8_group_x4_on(
+                                                    &packed,
+                                                    g,
+                                                    &act_tiles[t],
+                                                    cols,
+                                                    interleave,
+                                                    accel,
+                                                    tile,
+                                                );
+                                            }
                                             for j in 0..n {
                                                 let col = (t * nc + j) * rows
                                                     + g * frink_quant::Q6_KX8_NROWS;
@@ -3089,7 +3188,7 @@ impl WeightMatrix {
                         // Q4_1, Q5_0, Q5_1 and IQ4_NL ([`q8_row_dot`]),
                         // the same shape over Q8_0-style activations.
                         k if cols.is_multiple_of(32) && q8_row_dot(k).is_some() => {
-                            let Some(dot) = q8_row_dot(k) else {
+                            let Some(dot) = q8_batch_row_dot(k, *rows, batch_size) else {
                                 unreachable!("guarded above")
                             };
                             let mut acts_owned = Vec::new();

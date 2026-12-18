@@ -58,6 +58,7 @@ mod metal_moe;
 mod metal_prefill;
 mod moe_host;
 mod multi_seq;
+mod output_rows;
 mod paged;
 mod pre_norm;
 mod qk_norm;

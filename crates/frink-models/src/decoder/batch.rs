@@ -228,6 +228,10 @@ impl Decoder {
         // `frink parity --dump-tensors`: read once, not per layer.
         let dump = crate::tensor_dump::active();
         let mut hrm = self.hrm_streams(&hidden_batch);
+        let trim = super::output_rows::OutputRowTrim::new(
+            last_logits.is_some() && dump.is_none() && hrm.is_none(),
+            skip_rows.is_none() && slots.is_none() && !taps.takes(n_layers),
+        );
         let mut l = 0usize;
         // Labelled for the Metal arm inside the `'attention` block below,
         // whose `continue` must name the loop it leaves.
@@ -944,6 +948,7 @@ impl Decoder {
                         .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
                 );
             } // 'attention
+            let batch_size = trim.apply(l, n_layers, &inputs, &mut hidden_batch, batch_size);
             if let Some(d) = dump {
                 d.write("ffn_inp", Some(l), 1, hidden_dim, &hidden_batch);
             }
@@ -979,7 +984,7 @@ impl Decoder {
                 return Vec::new();
             }
             if dump.is_none() {
-                let last = &hidden_batch[(batch_size - 1) * hidden_dim..];
+                let last = &hidden_batch[hidden_batch.len() - hidden_dim..];
                 return vec![self.final_norm.apply(last, self.config.rms_norm_eps)];
             }
         }
