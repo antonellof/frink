@@ -416,8 +416,7 @@ def write_text(out_path):
     n_ff = 40
     w = gguf.GGUFWriter(out_path, "qwen2vl")
     w.add_name("frink-qwen2vl-text-fixture")
-    n_layer = len(DEEPSTACK) + 1
-    w.add_block_count(n_layer)
+    w.add_block_count(2)
     w.add_context_length(256)
     w.add_embedding_length(N_EMBD_TEXT)
     w.add_feed_forward_length(n_ff)
@@ -431,7 +430,7 @@ def write_text(out_path):
     add_vocab(w)
 
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
-    for il in range(n_layer):
+    for il in range(2):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
         for m in ("q", "k", "v"):

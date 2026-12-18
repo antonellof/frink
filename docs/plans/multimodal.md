@@ -363,9 +363,10 @@ on the 0.25 fixture:
 The same last-bit change, 250 times larger through the f16 table. No
 frink form can remove it: frink must take each host's ggml form, and
 the jump is ggml's. With the merger weights at 0.1 (a gain near 1),
-that same LayerNorm change moves the embeddings by 3.5e-4 and 7.7e-4,
-and CI's x86 rewrite of the 0.1 fixture is held to the arm64 run by
-the same 5e-3 as every other mtmd golden.
+that same LayerNorm change moves the embeddings by 3.5e-4 and 7.7e-4.
+The two libmtmd builds now differ by 4.3e-4 (small) and 1.7e-3
+(large): arm64 frink against CI's x86 goldens, held by the same 5e-3
+as every other mtmd golden.
 
 If a fixture or a real checkpoint (step 4's logits) needs a gain that
 puts the hosts' split past the tolerance, the next step is per-host
