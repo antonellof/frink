@@ -1,12 +1,13 @@
-//! The fused Metal prefill stack for runs of dense (and resident-MoE)
-//! layers: which layers a run may cover, and the launch that encodes
-//! it.
+//! The fused Metal prefill stack for runs of dense and MoE layers
+//! (resident, or streamed through the expert store's slot slab): which
+//! layers a run may cover, and the launch that encodes it.
 
 use frink_core::cache::KvCache;
 use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
 
+use super::metal_moe_slab::{LayerPins, StackSlab};
 use super::{Decoder, ExpertBacking, LayerWeights};
 
 impl Decoder {
@@ -48,6 +49,10 @@ impl Decoder {
     /// Routed-expert FFN for the fused prefill stack, or `None` when this
     /// layer must keep the host-routed path (`launch_moe_prefill_q4_0`).
     ///
+    /// A streamed layer's planes are its store's slot slab, and `slab`
+    /// says where in it each expert is pinned (`super::metal_moe_slab`);
+    /// without one a streamed layer has nothing to launch over.
+    ///
     /// Note: routing happens on the GPU here, so prefill no longer feeds
     /// `record_activations`. Expert hotness for `inspect-plan` comes from
     /// decode, which still routes on the host.
@@ -58,6 +63,7 @@ impl Decoder {
         layer: &'a LayerWeights,
         config: &ModelConfig,
         lora_attached: bool,
+        slab: Option<&StackSlab<'a>>,
     ) -> Option<frink_metal::gpu::PrefillMoeMetal<'a>> {
         if !Self::metal_can_serve_model(config, lora_attached)
             || Self::is_dense_layer(layer)
@@ -70,7 +76,14 @@ impl Decoder {
             return None;
         }
         let router = layer.moe.router.f32_rows()?;
-        let packed = Self::moe_packed_q4(&layer.moe)?;
+        let (packed, expert_slots) = match (&layer.moe.experts, slab) {
+            (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, None),
+            (ExpertBacking::Stored { .. }, Some(slab)) => {
+                let (packed, map) = Self::stack_planes(layer, slab)?;
+                (packed, Some(map))
+            }
+            (ExpertBacking::Stored { .. }, None) => return None,
+        };
         // gpt-oss's router bias, expert biases and clamped SwiGLU, or no
         // stack for a gpt-oss layer that has no side-table row.
         let oai = self.metal_moe_oai(l);
@@ -83,6 +96,7 @@ impl Decoder {
             renormalize: config.moe.norm_topk_prob,
             packed,
             oai,
+            expert_slots,
         };
         moe.is_supported().then_some(moe)
     }
@@ -96,8 +110,9 @@ impl Decoder {
         layer: &'a LayerWeights,
         config: &ModelConfig,
         lora_attached: bool,
+        slab: Option<&StackSlab<'a>>,
     ) -> Option<frink_metal::attn::PrefillFfnMetal<'a>> {
-        if let Some(moe) = self.metal_prefill_moe(l, layer, config, lora_attached) {
+        if let Some(moe) = self.metal_prefill_moe(l, layer, config, lora_attached, slab) {
             return Some(frink_metal::attn::PrefillFfnMetal::Moe(moe));
         }
         if !Self::is_dense_layer(layer) {
@@ -145,14 +160,23 @@ impl Decoder {
                 && layer.attn.k_proj.mul_mm_sg_launch().is_some()
                 && layer.attn.v_proj.mul_mm_sg_launch().is_some()
                 && layer.attn.o_proj.mul_mm_sg_launch().is_some()
-                && self
-                    .metal_prefill_ffn(li, layer, &self.config, self.lora_attached())
-                    .is_some();
+                && match &layer.moe.experts {
+                    ExpertBacking::Stored { .. } if !Self::is_dense_layer(layer) => {
+                        self.stack_can_stream(li, layer)
+                    }
+                    _ => self
+                        .metal_prefill_ffn(li, layer, &self.config, self.lora_attached(), None)
+                        .is_some(),
+                };
             if !ok {
                 break;
             }
             run += 1;
         }
+        // Every streamed layer of a run stays pinned whole until the one
+        // command buffer completes, so the run ends where the slab cannot
+        // hold the next one too.
+        let run = self.stack_run_fitting_slab(start, run);
         (run >= 2).then_some(run)
     }
 
@@ -179,10 +203,79 @@ impl Decoder {
             .config
             .model_ffn_act()
             .and_then(GluAct::fused_kernel_gelu_flag)?;
+        // Every expert of each streamed layer in the run, pinned before
+        // anything is encoded and held until the command buffer has
+        // completed: the GPU routes inside it, so which experts it reads
+        // is unknown until then.
+        let pins = self.pin_stack_run(start, run_len)?;
+        let mut launch = |view: Option<&frink_core::expert_store::SlabView<'_>>| {
+            self.launch_prefill_stack(
+                start,
+                run_len,
+                hidden_batch,
+                start_pos,
+                batch_size,
+                n_heads,
+                metal_kvs,
+                gelu,
+                view,
+                &pins,
+            )
+        };
+        let h_out = match self.expert_store() {
+            // Under the slab lend: no slot is written while it runs.
+            Some(store) if pins.iter().any(Option::is_some) => {
+                store.with_slab(|view| launch(Some(&view)))??
+            }
+            _ => launch(None)?,
+        };
+        self.note_stack_streamed(&pins);
+        let kvs = &mut metal_kvs[start..start + run_len];
+        for (mkv, cache) in kvs.iter_mut().zip(&mut kv_caches[start..start + run_len]) {
+            Self::advance_host_kv_after_metal_prefill(
+                mkv,
+                cache,
+                batch_size,
+                host_kv_authoritative,
+            );
+        }
+        Some(h_out)
+    }
+
+    /// The encode-and-wait half of [`Self::try_metal_prefill_dense_stack`],
+    /// with streamed layers read through `view` at the slots `pins` hold.
+    #[cfg(feature = "metal")]
+    #[allow(clippy::too_many_arguments)]
+    fn launch_prefill_stack(
+        &self,
+        start: usize,
+        run_len: usize,
+        hidden_batch: &[f32],
+        start_pos: usize,
+        batch_size: usize,
+        n_heads: usize,
+        metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
+        gelu: bool,
+        view: Option<&frink_core::expert_store::SlabView<'_>>,
+        pins: &[Option<LayerPins>],
+    ) -> Option<Vec<f32>> {
+        let slabs: Vec<Option<StackSlab<'_>>> = pins
+            .iter()
+            .map(|p| match (p, view) {
+                (Some((_, map)), Some(view)) => Some(StackSlab { view, slot_of: map }),
+                _ => None,
+            })
+            .collect();
         let mut prefill_layers = Vec::with_capacity(run_len);
         for li in start..start + run_len {
             let layer = &self.layers[li];
-            let ffn = self.metal_prefill_ffn(li, layer, &self.config, self.lora_attached())?;
+            let ffn = self.metal_prefill_ffn(
+                li,
+                layer,
+                &self.config,
+                self.lora_attached(),
+                slabs[li - start].as_ref(),
+            )?;
             if matches!(ffn, frink_metal::attn::PrefillFfnMetal::Dense { .. }) {
                 layer.moe.record_activations(&[0]);
             }
@@ -222,7 +315,7 @@ impl Decoder {
             });
         }
         let kvs = &mut metal_kvs[start..start + run_len];
-        let h_out = frink_metal::attn::launch_prefill_dense_stack(
+        frink_metal::attn::launch_prefill_dense_stack(
             hidden_batch,
             &prefill_layers,
             kvs,
@@ -235,15 +328,6 @@ impl Decoder {
             self.config.attn_logit_softcap,
             None,
         )
-        .ok()?;
-        for (mkv, cache) in kvs.iter_mut().zip(&mut kv_caches[start..start + run_len]) {
-            Self::advance_host_kv_after_metal_prefill(
-                mkv,
-                cache,
-                batch_size,
-                host_kv_authoritative,
-            );
-        }
-        Some(h_out)
+        .ok()
     }
 }

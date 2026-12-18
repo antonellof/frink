@@ -43,6 +43,20 @@ impl SlotPool {
     pub(super) fn slots(&self) -> usize {
         self.slot_addrs.len()
     }
+
+    /// `(first byte, length)` of the whole pool when its slots are back
+    /// to back, slot `s` at `s * slot_bytes`; `None` otherwise. Checked
+    /// against the slot addresses themselves rather than assumed of the
+    /// device, so a pool that is not one range cannot be lent as one.
+    pub(super) fn span(&self) -> Option<(NonNull<u8>, usize)> {
+        let first = *self.slot_addrs.first()?;
+        let tiled = self.slot_addrs.iter().enumerate().all(|(s, p)| {
+            (p.as_ptr() as usize).checked_sub(first.as_ptr() as usize)
+                == s.checked_mul(self.slot_bytes)
+        });
+        let len = self.slots().checked_mul(self.slot_bytes)?;
+        tiled.then_some((first, len))
+    }
 }
 
 /// One expert's bytes, wherever they live. Dereferences to the exact

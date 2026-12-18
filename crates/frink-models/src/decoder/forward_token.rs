@@ -253,6 +253,13 @@ impl Decoder {
                         let mut moe_layers = Vec::with_capacity(self.layers.len());
                         let mut ok = true;
                         for (li, layer) in self.layers.iter().enumerate() {
+                            // A streamed layer cannot ride this stack: it
+                            // routes on the GPU inside one command buffer,
+                            // and a pin must name its experts before the
+                            // buffer is encoded. Pinning all of them for
+                            // every layer is the resident model. Streamed
+                            // layers take the per-layer arm below, routed
+                            // on the host (`decoder::metal_moe_slab`).
                             let ExpertBacking::Resident(_) = &layer.moe.experts else {
                                 ok = false;
                                 break;
@@ -978,7 +985,11 @@ impl Decoder {
                                                             false
                                                         }
                                                     }
-                                                    _ => false,
+                                                    // Streamed: the GPU top-k would pick
+                                                    // experts nobody pinned. Routed on the
+                                                    // host below, then pinned and run over
+                                                    // the slot slab.
+                                                    ExpertBacking::Stored { .. } => false,
                                                 };
 
                                                 if !fused_ok {

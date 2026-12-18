@@ -201,6 +201,11 @@ mod moe_ids;
 #[cfg(feature = "metal")]
 pub mod moe_oai;
 
+/// Routed-expert ids rewritten to the slab slots of a streamed layer,
+/// so the packed MoE kernels read a store's slot slab as their plane.
+#[cfg(feature = "metal")]
+pub mod moe_slot_map;
+
 /// Inkling 2's decode step whole on the device: its K/V and conv state
 /// resident, one command buffer and one wait a token (#746).
 #[cfg(feature = "metal")]

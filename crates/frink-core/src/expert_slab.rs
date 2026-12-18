@@ -35,8 +35,11 @@ use crate::expert_slots::{SlotDevice, SlotGeometry};
 ///
 /// # Safety
 ///
-/// `base()` must be valid and writable for `len()` bytes for as long as
-/// the region lives, and never move. `SlotSlab` reads and writes through
+/// `base()` must be valid, writable and initialised (zero-filled at
+/// allocation is enough) for `len()` bytes for as long as the region
+/// lives, and never move. Initialised because
+/// `ExpertStore::with_slab` lends the whole region as one `&[u8]`,
+/// slots never written included. `SlotSlab` reads and writes through
 /// it -- `write_slot`, `copy_slot` and `slot_ptr` all add a slot offset
 /// to it and copy `slot_bytes` bytes without checking either number --
 /// so an implementation that reports a longer `len()` than it allocated
@@ -65,8 +68,8 @@ pub unsafe trait SlabRegion: Send + Sync {
 ///
 /// # Safety
 ///
-/// `slot_ptr(slot)` must be valid for `geometry().row_bytes[0]` bytes
-/// for as long as the value lives, and `geometry()` must be the geometry
+/// `slot_ptr(slot)` must be valid and initialised for
+/// `geometry().row_bytes[0]` bytes for as long as the value lives, and `geometry()` must be the geometry
 /// those bytes really hold. `SlotPool::new` caches one pointer per slot
 /// and `ExpertBytes::as_slice` builds a `&[u8]` of the source's length
 /// from that pointer, so an implementation returning a pointer into a

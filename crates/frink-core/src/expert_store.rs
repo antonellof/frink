@@ -129,6 +129,33 @@ impl ExpertLease {
     }
 }
 
+/// Whether a miss may be served uncached because the policy ranks it
+/// colder than everything it could evict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// The hotness policy decides (see the module docs): a miss colder
+    /// than every evictable entry is served without admission.
+    Ranked,
+    /// Admit whenever an unpinned entry can be evicted, however hot it
+    /// is. For a caller that can only use bytes that are IN a slot: a
+    /// GPU launch that reads a whole slab through one binding has no
+    /// way to reach a pass-through's heap copy. A pinned entry is still
+    /// never evicted, so with every slot pinned the miss is served
+    /// uncached exactly as under `Ranked`, and the caller must check
+    /// [`ExpertLease::slot`].
+    Required,
+}
+
+/// A whole slot pool as one byte range: slot `s` is
+/// `bytes[s * slot_bytes .. (s + 1) * slot_bytes]`. Lent by
+/// [`ExpertStore::with_slab`] while no slot can be written.
+pub struct SlabView<'a> {
+    pub bytes: &'a [u8],
+    pub slot_bytes: usize,
+    /// [`ExpertStore::slot_memory_kind`] of the pool.
+    pub kind: &'static str,
+}
+
 /// Monotonic counters, readable at any time without taking the store
 /// lock. `resident_bytes` is a gauge (current cache footprint) and
 /// `peak_resident_bytes` its high-water mark.
@@ -315,6 +342,42 @@ impl<S: ExpertSource> ExpertStore<S> {
         }
     }
 
+    /// Runs `f` over the whole slot pool as one byte range, or returns
+    /// `None` in heap mode (or for a pool whose slots are not back to
+    /// back, which no [`crate::expert_slab::SlotSlab`] is).
+    ///
+    /// This is how a GPU launch reads many streamed experts through ONE
+    /// binding: the packed MoE kernels index `plane + id * stride`, and
+    /// with the slab as the plane and the slot size as the stride, a
+    /// slot index is an expert index. The caller pins what it reads
+    /// first ([`Self::acquire_many_with`]); this lends the bytes.
+    ///
+    /// No slot is written while `f` runs: every write takes the pool's
+    /// device lock, and this holds it. That is what makes a `&[u8]`
+    /// over slots this caller has NOT pinned sound. It is also why `f`
+    /// must not acquire from this store: a miss would wait on the lock
+    /// this call holds, on the same thread.
+    pub fn with_slab<R>(&self, f: impl FnOnce(SlabView<'_>) -> R) -> Option<R> {
+        let Storage::Slots(pool) = &self.storage else {
+            return None;
+        };
+        let (base, len) = pool.span()?;
+        let _no_writes = pool.device.lock().unwrap_or_else(|p| p.into_inner());
+        // SAFETY: `span` checked that the slots tile `[base, base + len)`
+        // back to back, and each slot is valid and initialised for
+        // `slot_bytes` while the pool lives (`SlotMemory`'s contract);
+        // this borrow of `self` keeps the pool alive past `f`. Every slot
+        // write goes through `pool.device` under its mutex, held here
+        // until `f` returns, so nothing mutates the range while the
+        // slice exists.
+        let bytes = unsafe { std::slice::from_raw_parts(base.as_ptr(), len) };
+        Some(f(SlabView {
+            bytes,
+            slot_bytes: pool.slot_bytes,
+            kind: pool.kind,
+        }))
+    }
+
     /// True when `key` is cached right now. For tests and reports.
     pub fn is_resident(&self, key: ExpertKey) -> bool {
         self.inner
@@ -352,6 +415,15 @@ impl<S: ExpertSource> ExpertStore<S> {
     /// later miss can never evict an earlier key of the same batch. A
     /// key repeated in `keys` is read once and shares one lease.
     pub fn acquire_many(&self, keys: &[ExpertKey]) -> io::Result<Vec<ExpertLease>> {
+        self.acquire_many_with(keys, Admission::Ranked)
+    }
+
+    /// [`Self::acquire_many`] under an explicit [`Admission`].
+    pub fn acquire_many_with(
+        &self,
+        keys: &[ExpertKey],
+        admission: Admission,
+    ) -> io::Result<Vec<ExpertLease>> {
         let mut out: Vec<Option<ExpertLease>> = vec![None; keys.len()];
         // Indices of the first occurrence of each missed key.
         let mut missed: Vec<usize> = Vec::new();
@@ -388,7 +460,7 @@ impl<S: ExpertSource> ExpertStore<S> {
         if !read.is_empty() {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             for (i, data) in read {
-                let lease = match self.place(&mut inner, keys[i], data) {
+                let lease = match self.place(&mut inner, keys[i], data, admission) {
                     Placement::Cached(data) => ExpertLease { data },
                     Placement::PassThrough(data) => {
                         self.pass_throughs.fetch_add(1, Ordering::Relaxed);
@@ -421,9 +493,15 @@ impl<S: ExpertSource> ExpertStore<S> {
     }
 
     /// The entry the policy would evict to admit `candidate`, or `None`
-    /// when nothing may go: every entry is pinned, or every evictable
-    /// entry is hotter than `candidate` (counted as a refusal).
-    fn victim(&self, inner: &Inner, candidate: ExpertKey) -> Option<ExpertKey> {
+    /// when nothing may go: every entry is pinned, or (under
+    /// [`Admission::Ranked`]) every evictable entry is hotter than
+    /// `candidate` (counted as a refusal).
+    fn victim(
+        &self,
+        inner: &Inner,
+        candidate: ExpertKey,
+        admission: Admission,
+    ) -> Option<ExpertKey> {
         let (key, hot) = inner
             .entries
             .iter()
@@ -431,7 +509,7 @@ impl<S: ExpertSource> ExpertStore<S> {
             .map(|(k, e)| (*k, (self.selections(*k), e.last_used)))
             .min_by_key(|(_, rank)| *rank)
             .map(|(k, (hot, _))| (k, hot))?;
-        if hot > self.selections(candidate) {
+        if admission == Admission::Ranked && hot > self.selections(candidate) {
             self.refused_admissions.fetch_add(1, Ordering::Relaxed);
             return None;
         }
@@ -450,7 +528,13 @@ impl<S: ExpertSource> ExpertStore<S> {
     }
 
     /// Admits `key` under the lock, or says why not.
-    fn place(&self, inner: &mut Inner, key: ExpertKey, mut data: Vec<u8>) -> Placement {
+    fn place(
+        &self,
+        inner: &mut Inner,
+        key: ExpertKey,
+        mut data: Vec<u8>,
+        admission: Admission,
+    ) -> Placement {
         // Someone else may have inserted this key while we read: use
         // theirs (exactly one cached copy); our read is the rare-race
         // duplicate the module docs describe. Already counted as a
@@ -465,7 +549,7 @@ impl<S: ExpertSource> ExpertStore<S> {
                     return Placement::PassThrough(data);
                 }
                 while inner.resident_bytes + size > self.budget_bytes {
-                    match self.victim(inner, key) {
+                    match self.victim(inner, key, admission) {
                         Some(v) => self.evict(inner, v),
                         None => return Placement::PassThrough(data),
                     }
@@ -477,7 +561,7 @@ impl<S: ExpertSource> ExpertStore<S> {
                     return Placement::PassThrough(data);
                 }
                 if inner.free_slots.is_empty() {
-                    match self.victim(inner, key) {
+                    match self.victim(inner, key, admission) {
                         Some(v) => self.evict(inner, v),
                         None => return Placement::PassThrough(data),
                     }

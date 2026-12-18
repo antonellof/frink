@@ -526,8 +526,8 @@ impl Decoder {
 
     /// MoE layer eligible for resident Metal decode (attn+router+experts
     /// without host residual ping-pong). Requires SwiGLU, no shared
-    /// experts, Resident expert backing, Metal router/QKV/O, and a
-    /// routing decision the GPU router reproduces exactly.
+    /// experts, resident or streamed expert backing, Metal router/QKV/O,
+    /// and a routing decision the GPU router reproduces exactly.
     #[cfg(feature = "metal")]
     pub(super) fn layer_supports_metal_moe_resident(
         layer: &LayerWeights,
@@ -539,10 +539,11 @@ impl Decoder {
             && layer.moe.shared_experts.is_empty()
             && Self::gpu_router_matches_host_routing(layer, config)
             && config.model_ffn_act().is_some_and(GluAct::is_swiglu)
-            // Streamed experts are eligible too. They were excluded
-            // while the fused launch could not hold all of top-k at
-            // once; it can now, by materialising each expert into an
-            // owned view that carries its own pin on the store entry.
+            // Streamed experts are eligible too: the per-layer decode
+            // arm routes them on the host, pins the top-k, and runs it
+            // over the store's slot slab (`decoder::metal_moe_slab`).
+            // Only the GPU-routed launches (the whole-model stack, the
+            // fused layer) still keep to resident experts.
             && matches!(
                 layer.moe.experts,
                 ExpertBacking::Resident(_) | ExpertBacking::Stored { .. }

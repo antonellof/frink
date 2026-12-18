@@ -205,3 +205,62 @@ fn concurrent_slot_acquires_under_eviction_pressure_never_yield_wrong_bytes() {
     assert!(st.evictions > 0);
     assert!(st.peak_resident_bytes <= 3 * 64);
 }
+
+/// A launch that reads the slab needs its experts IN it: under
+/// `Admission::Required` the miss the ranked policy refuses is admitted
+/// (evicting the hotter, unpinned resident), while a pinned resident is
+/// still never the victim.
+///
+/// Sabotage: drop the `admission == Admission::Ranked &&` guard in
+/// `victim` and the first `slot().is_some()` goes red.
+#[test]
+fn a_required_admission_evicts_a_hotter_unpinned_expert_but_never_a_pinned_one() {
+    let counts = Counts::new();
+    let s = slot_store(32, 1, 32).with_hotness(counts.clone());
+    let (hot, cold) = (key(0, 0), key(1, 1));
+    for _ in 0..5 {
+        counts.select(hot);
+    }
+    s.acquire(hot).unwrap();
+    let ranked = s.acquire(cold).unwrap();
+    assert!(ranked.slot().is_none(), "the ranked policy refuses it");
+    drop(ranked);
+    let required = s.acquire_many_with(&[cold], Admission::Required).unwrap();
+    assert!(required[0].slot().is_some(), "a required miss is admitted");
+    assert_eq!(required[0].bytes(), expected_bytes(cold, 32));
+    assert!(!s.is_resident(hot));
+    // `cold` is pinned now: a required miss cannot take its slot.
+    let again = s.acquire_many_with(&[hot], Admission::Required).unwrap();
+    assert!(again[0].slot().is_none(), "a pinned slot is never a victim");
+    assert_eq!(required[0].bytes(), expected_bytes(cold, 32));
+}
+
+/// The slab lent as one range puts every admitted lease at
+/// `slot * slot_bytes`, holding that lease's own bytes: the address a
+/// packed kernel computes as `plane + slot * stride` is the expert the
+/// lease names. A heap-mode store has no slab to lend.
+///
+/// Sabotage: return `first + slot_bytes` as the span's base in
+/// `SlotPool::span` and the test goes red.
+#[test]
+fn the_slab_view_finds_each_lease_at_its_slot() {
+    let s = slot_store(40, 4, 48);
+    let keys = [key(2, 5), key(0, 1), key(7, 7)];
+    let leases = s.acquire_many_with(&keys, Admission::Required).unwrap();
+    s.with_slab(|view| {
+        assert_eq!(view.slot_bytes, 48);
+        assert_eq!(view.bytes.len(), 4 * 48);
+        assert_eq!(view.kind, "host");
+        for (k, l) in keys.iter().zip(&leases) {
+            let at = l.slot().expect("admitted") as usize * view.slot_bytes;
+            assert_eq!(
+                &view.bytes[at..at + 40],
+                &expected_bytes(*k, 40)[..],
+                "{k:?}"
+            );
+        }
+    })
+    .expect("a slot store lends its slab");
+    let heap = ExpertStore::new(PatternSource { len: 8 }, 64);
+    assert!(heap.with_slab(|_| ()).is_none());
+}

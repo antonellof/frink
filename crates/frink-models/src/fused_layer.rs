@@ -481,6 +481,8 @@ impl<'a> LayerFfnParts<'a> {
                     renormalize: r.routing.renormalize,
                     packed: frink_metal::gpu::MoePackedQ4 { ..r.packed },
                     oai: None,
+                    // The hybrid layers' experts are resident.
+                    expert_slots: None,
                 };
                 if !moe.is_supported() {
                     return None;
@@ -711,6 +713,7 @@ mod tests {
             ffn_rows: c.ffn,
             hidden_rows: c.hidden,
             gate_row_bytes: p[0].len() / c.n_exp / c.ffn,
+            up_row_bytes: p[1].len() / c.n_exp / c.ffn,
             down_row_bytes: p[2].len() / c.n_exp / c.hidden,
             gate_kind: "Q8_0",
             up_kind: "Q8_0",

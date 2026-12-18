@@ -3647,6 +3647,9 @@ pub fn launch_moe_decode_experts(experts: &[MoeExpertLaunch<'_>]) -> Result<(), 
     })
 }
 
+mod moe_decode_id;
+pub use moe_decode_id::launch_moe_decode_experts_id;
+
 /// One MoE layer's launches for [`launch_moe_decode_stack`].
 ///
 /// The attention half carries what [`DenseLayerMetal`]'s does for the
@@ -4117,6 +4120,7 @@ pub fn launch_moe_decode_layer_fused(
             ffn_rows: packed.ffn_rows,
             hidden_rows: packed.hidden_rows,
             gate_row_bytes: packed.gate_row_bytes,
+            up_row_bytes: packed.up_row_bytes,
             down_row_bytes: packed.down_row_bytes,
             gate_kind: packed.gate_kind,
             up_kind: packed.up_kind,
