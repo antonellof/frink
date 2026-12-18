@@ -15,6 +15,7 @@ can do is [`FEATURES.md`](FEATURES.md).
 | Llama 3.x, TinyLlama, Mistral, Mixtral, Yi, SmolLM2, MiroThinker (`llama`); Ministral 3 (`mistral3`) | |
 | Llama 4 Scout, Llama 4 Maverick (`llama4`) | CPU only: its window is chunked, and the fused Metal launches take one window per layer |
 | Qwen-1 (`qwen`), Qwen2.5 (`qwen2`), Qwen3 (`qwen3`), Qwen1.5-MoE / Qwen2-MoE (`qwen2moe`), Qwen3-MoE (`qwen3moe`) | |
+| Qwen2-VL and Qwen2.5-VL text (`qwen2vl`), Qwen3-VL text (`qwen3vl`) | Text prompts only: the vision towers exist (below) but nothing feeds an image yet. M-RoPE on text positions is NEOX with the bands llama.cpp gives the fourth position stream left unrotated, as libllama does (Qwen3-VL's bands 61 and 62 of 64), and Qwen3-VL's deepstack adds are zero for a token. A file without `rope.dimension_sections`, with sections ggml asserts on, rotating less than the whole head, with `n_deepstack_layers` at least the layer count, or with an `output.weight` whose rows are not the vocabulary, is refused by name |
 | Qwen3.5 and Qwen3.8 dense, Qwen3.5 MoE (`qwen35`, `qwen35moe`), Qwen3-Next (`qwen3next`) | Recurrent: no prefix-cache reuse; speculates on the private loop only |
 | Gemma-1, Gemma-2, Gemma-3 (`gemma`, `gemma2`, `gemma3`) | |
 | Gemma-4-E2B | Dedicated engine, `gemma4` BPE tokenizer. Three fixtures hold it to libllama past its sliding window, one with a layer that reads K as V and one rotating a RoPE width narrower than its heads (`rope.dimension_count`) |
@@ -79,7 +80,7 @@ counted separately. `frink archs` is the authoritative list.
 | `clef2` | A decision head that scores, not a language model; deferred with the encoder and embedding scope |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
 | `dflash` | A speculative draft, not a model: load it with `-md` beside its target |
-| Vision | Frink finds an mmproj file and warns. An `image_url` in a request is an error, and so are `--image` and `--mmproj`. The Qwen2-VL, Qwen2.5-VL and Qwen3-VL vision towers (`qwen2vl_merger`, `qwen2.5vl_merger`, `qwen3vl_merger`, deepstack rows included) are implemented and held to libmtmd's embeddings, but nothing feeds an image to a model yet; every other projector is refused by name ([`plans/multimodal.md`](plans/multimodal.md), #407) |
+| Vision | Frink finds an mmproj file and warns. An `image_url` in a request is an error, and so are `--image` and `--mmproj`. The Qwen2-VL, Qwen2.5-VL and Qwen3-VL vision towers (`qwen2vl_merger`, `qwen2.5vl_merger`, `qwen3vl_merger`, deepstack rows included) are implemented and held to libmtmd's embeddings, and their text towers run text prompts (above), but nothing feeds an image to a model yet; every other projector is refused by name ([`plans/multimodal.md`](plans/multimodal.md), #407) |
 | MTP draft heads | `--mtp` errors until a multi-token-prediction drafter exists. Speculation uses prompt lookup or a draft GGUF (`-md`: an autoregressive model or a DFlash draft) |
 
 ## Hugging Face directories

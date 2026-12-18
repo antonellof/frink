@@ -170,6 +170,16 @@ const GOLDENS: &[(&str, f32)] = &[
     // rotating full layers from the file's mask, a window of 3 and
     // sandwich norms (`crate::models::domynedge`).
     ("domynedge", GRAPH_TOL),
+    // `752103e9`: Qwen2's layers under M-RoPE on text positions, with no
+    // band on the fourth stream and with band 4 there, unrotated
+    // (`crate::mrope`, `crate::models::qwen2vl`).
+    ("qwen2vl_text", GRAPH_TOL),
+    ("qwen2vl_sections", GRAPH_TOL),
+    // `752103e9`: Qwen3's layers under interleaved M-RoPE, two deepstack
+    // layers deep with zero slices for a text prompt, with no band on
+    // the fourth stream and with band 4 there (`crate::models::qwen3vl`).
+    ("qwen3vl_text", GRAPH_TOL),
+    ("qwen3vl_sections", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode

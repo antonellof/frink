@@ -74,10 +74,12 @@ model's layers; it is its own tower here, built from the same blocks
    its inverse).
 3. **Qwen3-VL's merger** (landed, below): patch bias, the resized
    learned position embedding, deepstack.
-4. **Decode with an image**: M-RoPE positions for embedding rows, the
-   marker tokens, batching, the `qwen2vl` / `qwen25vl` / `qwen3vl`
-   text architectures served with `frink parity` evidence through an
-   image (the oracle feeds the same image through `mtmd_helper_eval_chunks`).
+4. **Decode with an image**: the `qwen2vl` and `qwen3vl` text
+   architectures served as text models first (4a, landed, below;
+   Qwen2.5-VL's text tower is `qwen2vl`), then M-RoPE positions for
+   embedding rows, the marker tokens and batching, with `frink parity`
+   evidence through an image (the oracle feeds the same image through
+   `mtmd_helper_eval_chunks`).
 5. **Image decoding and the front ends**: a PNG and JPEG decoder (a
    pure-Rust crate, `png` plus `zune-jpeg` or `image` with only those
    features, chosen then and checked against wuffs's RGB on the same
@@ -186,9 +188,9 @@ maximum branch (140 patches: the tiled attention kernel). The patch is
 is not; at a multiple of 8 an F16 patch kernel takes ARM's FP16
 `tinyBLAS`, which accumulates in f16, while x86 takes the f32 one, and
 the goldens would be one ISA's answer only. The text model is listed in
-`tools/oracle/fixtures.tsv` as `refused` (frink defers `qwen2vl` until
-step 4); the mmproj files as `both-fail`, since libllama does not load
-a `clip` file.
+`tools/oracle/fixtures.tsv` as `match` since step 4a served `qwen2vl`
+(it was `refused` until then); the mmproj files as `both-fail`, since
+libllama does not load a `clip` file.
 
 ### Golden match
 
@@ -400,21 +402,90 @@ over 250 times the tolerance:
 centres, and the variant test with the Qwen3-VL window refusal or the
 deepstack completeness check removed.
 
+## Step 4a as landed
+
+`qwen2vl` (Qwen2-VL and Qwen2.5-VL: `conversion/qwenvl.py:14-22`
+writes both text towers as this one architecture, so there is no
+`qwen25vl` text architecture upstream and no fixture for one) and
+`qwen3vl` are served as text models on the generic path
+(`frink_models::models::qwen2vl`, `frink_models::models::qwen3vl`),
+each with libllama goldens and a 32-step greedy decode. No image
+input, no embedding rows, no new flags. Read off `src/models/qwen2vl.cpp`,
+`src/models/qwen3vl.cpp`, `llama-batch.cpp`, `llama-graph.cpp`
+(`build_inp_embd`, `build_rope_impl`, `llm_graph_input_pos`) and
+ggml's `ggml_mrope_cache_init` at the pin:
+
+| upstream | frink |
+|---|---|
+| `qwen2vl`: MROPE, `qwen3vl`: IMROPE, whatever the file says (`llama-model.cpp:4070-4082`); `rope.dimension_sections` REQUIRED, read by `get_key_or_arr(..., 4, true)` | `crate::mrope::MROPE_READERS` rows; `read_sections` reads the array of four or the repeated scalar and refuses every throw; a file without the key is refused |
+| a token's position streams are `[p, p, p, 0]` (`llama-batch.cpp:205-216`); `rope_section_order` only permutes embedding rows (`llama-graph.cpp:270-302`) | text positions only |
+| `ggml_mrope_cache_init`: band `k` takes stream `t`, `h`, `w` or `e` by `k % (s0 + s1 + s2 + s3)` (contiguous for MROPE, interleaved for IMROPE), each stream's angle the same running product as NEOX's | `band_on_fourth_stream`: a band on `t`, `h` or `w` is NEOX's band at `p`; a band on `e` is at position 0, unrotated, spelled as a per-band divisor of `+inf` folded into `ModelConfig::rope_freqs` (`text_rope_divisors`), `angle / inf = 0` on every body |
+| `GGML_ASSERT` that one of the first three sections is nonzero and that they sum to at most the head; `GGML_ASSERT(n_embd_head == n_rot)` in both graphs | refused by name |
+| `qwen3vl`: per-head Q and K RMS norms before RoPE, both REQUIRED | `QkNormStyle::PerHead`, as `qwen3` |
+| `qwen3vl` deepstack: the input row is the embedding padded with zeros to `n_embd * (1 + n_deepstack_layers)` (`ggml_pad`, `llama-graph.cpp:2955-2957`), slice `il + 1` added after layer `il` (`qwen3vl.cpp:150-154`) | no add for a token: `x + 0.0` is `x` |
+| `qwen3vl`: `n_deepstack_layers` at least the layer count aborts on a multi-token prompt; an `output.weight` narrower than the vocabulary gets `-inf` logits PREPENDED (the TTS and aligner heads), a wider one throws | refused by name |
+| `qwen2vl`: `output.bias` created and never added (`qwen2vl.cpp:16,125`) | no converter writes one; a file carrying it is refused as an unread tensor |
+
+Whether a band lands on `e` depends on the sections. Qwen2-VL's and
+Qwen2.5-VL's `[16, 24, 24, 0]` put none there, and neither do
+Qwen3.5's `[11, 11, 10, 0]` over 32 bands, so for them the rotation is
+NEOX bit for bit. Qwen3-VL's `[24, 20, 20, 0]` under the interleave
+puts bands 61 and 62 of 64 there: their sectors are past `3 * 20` in
+the `h` and `w` slots. Hugging Face rotates them on `t`; libllama
+leaves them unrotated on a text prompt, and frink follows libllama. At
+Qwen3-VL's base of 5e6 those two bands turn by `p * 5e6^(-61/64)`, about
+4e-7 rad per position, so the two forms are close on short prompts
+and drift apart with length.
+
+### Proof
+
+On the M5 Max, against libllama built there at the pin:
+
+- **M-RoPE with no band on `e` is NEOX bit for bit.**
+  `qwen2vl_text_tiny`'s `[2, 2, 2, 0]` and the same file with `[6, 0,
+  0, 0]` (every band on `t`) give byte-identical first-token logits.
+- **A band on `e` is unrotated.** Two new fixtures put one there in a
+  band that turns (a base of 100 over 6 bands):
+  `qwen2vl_sections_tiny` (`[1, 2, 1, 1]`, MROPE: sectors `t h h w e`,
+  band 4) and `qwen3vl_sections_tiny` (`[3, 1, 1, 0]`, IMROPE: sectors
+  `t h w t e`, band 4, the shape of the real Qwen3-VL case). frink
+  matches both (KL 1e-14 on the first token, a 32-step decode MATCH).
+  With that band rotated (plain NEOX), or with the other mode's rule
+  (the IMROPE rule leaves band 3 of `[1, 2, 1, 1]` at 0, the MROPE
+  rule none of `[3, 1, 1, 0]`), the decode goes WRONG within the 32
+  steps, and the logits move by 0.12 to 0.61.
+- **The deepstack adds of a text prompt are a bitwise no-op in
+  libllama.** `qwen3vl_text_tiny` (`n_deepstack_layers = 2`) and the
+  same file without the key give byte-identical first-token logits and
+  32-step decodes.
+
+| fixture | KL(llama \|\| frink), first token | max \|delta\| | 32-step decode |
+|---|---|---|---|
+| `qwen2vl_text` | 7.8e-14 | 1.1e-6 | MATCH |
+| `qwen2vl_sections` | 7.1e-14 | 9.5e-7 | MATCH |
+| `qwen3vl_text` | 3.2e-13 | 2.1e-6 | MATCH |
+| `qwen3vl_sections` | 1.3e-13 | 1.3e-6 | MATCH |
+
+The committed goldens are CI's (ADR 0011).
+
+The divisor is a text-only device. An image row's `t`, `h` and `w`
+differ, so the next step needs a rotation that takes each band's own
+stream, on every body; the band rule (`band_on_fourth_stream`, its
+`t`/`h`/`w` arms) is the table it starts from.
+
 ## What remains
 
-Steps 4 to 7. Step 4 (decoding with an image) needs:
+Step 4's second half and steps 5 to 7. Decoding with an image needs:
 
 - **An oracle.** A second dumper that runs `mtmd_tokenize` and
   `mtmd_helper_eval_chunks` on a prompt holding the media marker, then
   prints the next-token logits and a greedy decode, so `frink parity`
   holds an image prompt the way it holds text; goldens of a new kind
   from it, over the fixtures here and their text models
-  (`qwen2vl_text_tiny`, `qwen3vl_text_tiny`, a `qwen25vl` one).
-- **The text architectures.** `qwen2vl`, `qwen25vl` and `qwen3vl` are
-  deferred (`DeferredMultimodal`): each served as a text model first,
-  with its M-RoPE (`rope.dimension_sections`; Qwen3-VL's is the
-  interleaved `LLAMA_ROPE_TYPE_IMROPE`, and its attention has Q and K
-  norms).
+  (`qwen2vl_text_tiny`, `qwen3vl_text_tiny`).
+- **A per-stream M-RoPE rotation** on every body, in place of step
+  4a's text-only divisor, and `rope.section_order` read as upstream
+  reads it (it permutes the streams of an embedding row).
 - **Embedding rows as input.** `llama_decode` with `batch.embd` in
   place of token ids, in batches of `n_batch`, between the marker
   tokens (`<|vision_start|>`, `<|vision_end|>`).
@@ -427,7 +498,8 @@ Steps 4 to 7. Step 4 (decoding with an image) needs:
   token's embedding, and slice `j + 1` is added to the hidden state
   after text layer `j` for `j < n_deepstack_layers`
   (`src/models/qwen3vl.cpp`, `deepstack_out`). A text token's row is
-  zero past its embedding (`ggml_pad`), so its deepstack add is zero.
+  zero past its embedding (`ggml_pad`), so its deepstack add is zero
+  and frink runs none (step 4a); an image row's slices are real.
 
 The CLI and server keep refusing images until step 5.
 

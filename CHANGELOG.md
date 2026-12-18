@@ -70,6 +70,21 @@ are the ones worth reading twice.
   slot file, and the memory budget prices it at its widest layer. Every
   throw in its loader is a refusal by name.
 
+- **The Qwen-VL text towers are served as text models** (#407,
+  multimodal step 4a): `qwen2vl` (Qwen2-VL and Qwen2.5-VL) and
+  `qwen3vl` (Qwen3-VL), each with libllama goldens and a 32-step greedy
+  decode, text prompts only. On a text prompt llama.cpp's M-RoPE is
+  NEOX except for the bands it gives the fourth position stream, which
+  stay at position 0 (`crate::mrope`): none for Qwen2-VL, bands 61 and
+  62 of 64 for Qwen3-VL's interleaved sections. frink folds those as an
+  infinite per-band divisor. A `qwen35` / `qwen35moe` / `glm4moe` file
+  whose sections put a band there is now rotated the same way, where it
+  used to be rotated as plain NEOX; no real checkpoint's sections do.
+  Qwen3-VL's deepstack adds are zero for a token and are not run. Every
+  throw and assert upstream reaches in either loader is a refusal by
+  name, and so is a `qwen35` file without `rope.dimension_sections`,
+  which libllama reads as required.
+
 ### Changed
 
 - **EXAONE-4 reads its window from the file at every size** (#841).

@@ -105,11 +105,13 @@ pub mod plamo3;
 pub mod qwen;
 pub mod qwen2;
 pub mod qwen2moe;
+pub mod qwen2vl;
 pub mod qwen3;
 pub mod qwen35;
 pub mod qwen35moe;
 pub mod qwen3moe;
 pub mod qwen3next;
+pub mod qwen3vl;
 pub mod qwen4exp;
 pub mod refact;
 mod refused_keys;
@@ -169,7 +171,9 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen::DEF,
     qwen2::DEF,
     qwen2moe::DEF,
+    qwen2vl::DEF,
     qwen3::DEF,
+    qwen3vl::DEF,
     aion::DEF,
     qwen3moe::DEF,
     bienenelfe1::DEF,
