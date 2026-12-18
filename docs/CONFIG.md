@@ -24,6 +24,8 @@ are declared on; see [CLI.md](CLI.md#server-flags).
 | `FRINK_MODEL_PATH` | GGUF path, a Hugging Face directory of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, or a Kimi dir; same as `-m`. An encoder-only checkpoint (WordPiece / `bert`) serves `/v1/embeddings`, and the generating routes answer 501 naming the model |
 | `FRINK_EMBEDDING_MODEL_PATH` | An encoder served alongside a generative model in one process. Wins over an active encoder |
 | `FRINK_MODEL_DIR` | Extra directory `GET /admin/models` scans and `POST /admin/download` writes into. Default: the directory holding `FRINK_MODEL_PATH`; with neither, downloads are refused (`412`) |
+| `FRINK_MMPROJ_PATH` | The multimodal projector for the model, what `-mm` / `--mmproj` sets. Checked against the startup model at startup and refused by name where it cannot serve ([API.md](API.md#image-input)) |
+| `FRINK_MEDIA_PATH` | The directory a `file://` image URL is read from, what `--media-path` sets. Unset, `file://` is refused |
 | `FRINK_MODEL_NAME` | The model name in `/v1/models` and every response's `model` field. Same as `--alias` |
 | `FRINK_ADDR` | Bind address, e.g. `127.0.0.1:8383`. `--host` / `--port` win over it |
 | `FRINK_LORA` | Comma-separated `path:scale` LoRA specs, what `--lora` / `--lora-scaled` set. Applied at every model load, hot-swaps included, or the checkpoint is refused by name |

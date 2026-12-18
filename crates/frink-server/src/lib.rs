@@ -69,6 +69,7 @@ mod logit_bias;
 mod logprobs;
 mod lora;
 mod mcp;
+mod media;
 mod metrics;
 mod model;
 mod openai_extra;
@@ -173,6 +174,9 @@ pub(crate) struct GgufModel {
     /// `--model-draft`, checked against this model when it was
     /// activated (`server_draft::ServerDraft::check`).
     draft: Option<server_draft::ServerDraft>,
+    /// `--mmproj`, when this is the model it was checked against at
+    /// startup (`media::projector_for`). `None` refuses an image.
+    mmproj: Option<Arc<frink_models::mmproj::config::VisionTower>>,
 }
 
 pub(crate) struct KimiModel {
@@ -232,6 +236,12 @@ impl Model {
             Model::Glm52(m) => ModelView::Engine(m.view()),
             Model::Inkling2(m) => ModelView::Engine(m.view()),
         }
+    }
+
+    /// Whether an image reaches this model: a projector `--mmproj`
+    /// loaded for it (`/props`' `modalities.vision`).
+    pub(crate) fn has_vision(&self) -> bool {
+        matches!(self, Model::Gguf(m) if m.mmproj.is_some())
     }
 
     pub(crate) fn chat_template(&self) -> chat_template::PromptTemplate {
@@ -847,8 +857,8 @@ pub(crate) enum MessageContent {
     Parts(Vec<ContentPart>),
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct ContentPart {
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct ContentPart {
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -868,13 +878,30 @@ impl MessageContent {
                 .join(""),
         }
     }
+}
 
-    fn has_image(&self) -> bool {
-        match self {
-            Self::Text(_) => false,
-            Self::Parts(parts) => parts
-                .iter()
-                .any(|p| p.kind == "image_url" || p.image_url.is_some()),
+impl ContentPart {
+    pub(crate) fn text(text: String) -> Self {
+        ContentPart {
+            kind: "text".to_string(),
+            text: Some(text),
+            image_url: None,
+        }
+    }
+
+    /// `{"type": "image_url", "image_url": {"url": url}}`, the part
+    /// Responses' `input_image` and Messages' `image` blocks become
+    /// (`server-chat.cpp:105`, `:461`).
+    /// `None` makes a part with no URL, which `crate::media` refuses
+    /// by name, as upstream refuses an `input_image` without one.
+    pub(crate) fn image_url(url: Option<String>) -> Self {
+        ContentPart {
+            kind: "image_url".to_string(),
+            text: None,
+            image_url: Some(match url {
+                Some(url) => serde_json::json!({ "url": url }),
+                None => serde_json::json!({}),
+            }),
         }
     }
 }
@@ -1632,13 +1659,6 @@ impl ChatCompletionRequest {
                 "invalid type for \"enable_thinking\" (expected boolean, got string)",
                 "chat_template_kwargs.enable_thinking",
             ));
-        }
-        for msg in &self.messages {
-            if msg.content.as_ref().is_some_and(MessageContent::has_image) {
-                return Err(unsupported_feature(
-                    "image_url content parts are not implemented (image input is issue #407; the plan is docs/plans/multimodal.md)",
-                ));
-            }
         }
         // Served (`crate::logprobs::render_chat`); what is refused is
         // a `top_logprobs` above upstream's cap, which is a 400 on the
@@ -2420,6 +2440,16 @@ fn run_generation_emit(
                 .to_string(),
         ));
     }
+    // A chat prompt holding an image becomes its chunks here, the one
+    // seam every route's decode passes through, so the projector and
+    // the refusals around it are asked in one place (`crate::media`).
+    let image_chunks = media::prompt_chunks(model, continuous_batcher.is_some(), prompt)?;
+    let prompt = match (&image_chunks, prompt) {
+        (Some(chunks), prompt_input::Prompt::Chat(rendered)) => {
+            prompt_input::Prompt::Media { rendered, chunks }
+        }
+        _ => prompt,
+    };
     // Held for the whole generation: a `POST /lora-adapters`, or a
     // request whose `lora` field overrides the scales, waits for this
     // one to finish rather than changing the weights under it. See
@@ -3014,8 +3044,9 @@ async fn chat_completions_full(
         req.generation_params_for_template(&template, active.name(), active.sampler_model())?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
     let fixed_seed = active.sampler_model().request.fixed_seed(req.seed);
-    let key = req
-        .is_cacheable(&params, fixed_seed)
+    // A prompt holding an image is keyed by nothing: its text carries a
+    // marker drawn for this request, and the image is not in the text.
+    let key = (req.is_cacheable(&params, fixed_seed) && prompt.media().is_none())
         .then(|| req.cache_key(prompt.text(), &params, fixed_seed));
 
     // Per choice, alongside `completion`: a cache HIT carries none,
@@ -3963,6 +3994,7 @@ pub(crate) fn activate_loaded_model(
                     is_synthetic: g.is_synthetic,
                     chat_template: g.chat_template,
                     draft: draft.cloned(),
+                    mmproj: media::projector_for(path),
                 }))),
                 batcher,
                 Some(ceiling),
@@ -4998,6 +5030,17 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
     // Loaded and checked against the startup model before the port is
     // bound: a drafter that cannot serve is a refusal, not a warning.
     let draft = server_draft::from_env(&loaded, paged_kv.is_some(), prefix_cache.is_some())?;
+    // `--mmproj`, under the same rule: checked against the startup
+    // model and everything it cannot run beside, before the port.
+    media::install(
+        &loaded,
+        media::Conflicts {
+            continuous_batching: enable_cb,
+            kv_pool: kv_pool.is_some(),
+            paged_kv: paged_kv.is_some(),
+            draft: draft.is_some(),
+        },
+    )?;
 
     let state = Arc::new(build_app_state(
         StartupModels {
@@ -5218,6 +5261,7 @@ pub(crate) mod tests {
             is_synthetic: true,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
+            mmproj: None,
         })
     }
 
@@ -5283,6 +5327,7 @@ pub(crate) mod tests {
             is_synthetic: synthetic,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
+            mmproj: None,
         })
     }
 
@@ -5460,6 +5505,7 @@ pub(crate) mod tests {
             is_synthetic: true,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
+            mmproj: None,
         })
     }
 
@@ -5486,6 +5532,7 @@ pub(crate) mod tests {
                 None,
             ),
             draft: None,
+            mmproj: None,
         })
     }
 
@@ -5954,6 +6001,7 @@ pub(crate) mod tests {
             is_synthetic: false,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
+            mmproj: None,
         });
         let state = test_state(model, ResponseCache::new(1000, Duration::from_secs(3600)));
         if let Some(active) = state.active.write().expect("unpoisoned").as_mut() {
@@ -7437,6 +7485,7 @@ pub(crate) mod tests {
             is_synthetic: true,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
+            mmproj: None,
         });
         let app = test_app_with_state(Arc::new(test_state(
             model,
@@ -8639,6 +8688,7 @@ pub(crate) mod tests {
             is_synthetic: false,
             chat_template: chat_template::PromptTemplate::plain(),
             draft: None,
+            mmproj: None,
         });
         let state = Arc::new(test_state(
             model,

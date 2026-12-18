@@ -30,7 +30,9 @@ mod common;
 
 use common::mmproj::{fixture, read_ppm};
 use frink_models::mmproj::config::VisionTower;
-use frink_models::mmproj::decode::{eval_chunks, tokenize, Chunk, ImageRows, PromptText};
+use frink_models::mmproj::decode::{
+    eval_chunks, tokenize, Chunk, ImageRows, PromptText, DEFAULT_MEDIA_MARKER,
+};
 use frink_models::tokenizer::{GgufSpmTokenizer, SpecialTokens};
 use frink_models::{Decoder, ModelConfig};
 
@@ -130,6 +132,7 @@ fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit) -> Run {
         .map(|v| v as usize);
     let prompt = PromptText {
         text: &g.prompt,
+        marker: DEFAULT_MEDIA_MARKER,
         specials: SpecialTokens::Parse,
         first: bos.filter(|_| frink_models::tokenizer::should_add_bos_token(&file)),
         last: None,

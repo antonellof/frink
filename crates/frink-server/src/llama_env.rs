@@ -32,6 +32,7 @@ pub const LLAMA_ENV_FLAGS: &[(&str, &str)] = &[
     ("LLAMA_API_KEY", "api-key"),
     ("LLAMA_ARG_API_KEY_FILE", "api-key-file"),
     ("LLAMA_ARG_ALIAS", "alias"),
+    ("LLAMA_ARG_MMPROJ", "mmproj"),
     ("LLAMA_ARG_CHAT_TEMPLATE", "chat-template"),
     ("LLAMA_ARG_CHAT_TEMPLATE_FILE", "chat-template-file"),
     ("LLAMA_ARG_CHAT_TEMPLATE_KWARGS", "chat-template-kwargs"),

@@ -120,6 +120,11 @@ pub enum Chunk {
 /// How a prompt's text is tokenized, as `mtmd_input_text` says.
 pub struct PromptText<'a> {
     pub text: &'a str,
+    /// What stands for an image in `text` (`mtmd_context_params::
+    /// media_marker`): [`DEFAULT_MEDIA_MARKER`] for `llama-mtmd-cli`,
+    /// a marker drawn per request on the server, so no text a client
+    /// sends can spell it.
+    pub marker: &'a str,
     /// `parse_special`, for the prompt's own text. The image markers are
     /// always parsed.
     pub specials: SpecialTokens,
@@ -129,8 +134,8 @@ pub struct PromptText<'a> {
     pub last: Option<usize>,
 }
 
-/// `mtmd_tokenize` with the default marker: the prompt split into text
-/// and image chunks, one image per marker, in order. `encode` is the
+/// `mtmd_tokenize`: the prompt split at `prompt.marker` into text and
+/// image chunks, one image per marker, in order. `encode` is the
 /// text model's tokenizer with `add_special = false`.
 pub fn tokenize(
     prompt: &PromptText<'_>,
@@ -138,7 +143,10 @@ pub fn tokenize(
     markers: (&str, &str),
     encode: &dyn Fn(&str, SpecialTokens) -> Vec<usize>,
 ) -> Result<Vec<Chunk>, String> {
-    let n_markers = prompt.text.matches(DEFAULT_MEDIA_MARKER).count();
+    if prompt.marker.is_empty() {
+        return Err("the media marker is empty".into());
+    }
+    let n_markers = prompt.text.matches(prompt.marker).count();
     if n_markers != images.len() {
         return Err(format!(
             "number of media markers in text ({n_markers}) does not match number of bitmaps ({})",
@@ -156,7 +164,7 @@ pub fn tokenize(
         }
     };
     let mut images = images.into_iter();
-    for (i, piece) in prompt.text.split(DEFAULT_MEDIA_MARKER).enumerate() {
+    for (i, piece) in prompt.text.split(prompt.marker).enumerate() {
         if i > 0 {
             let image = images.next().expect("counted above");
             add_text(&mut chunks, encode(markers.0, SpecialTokens::Parse));
@@ -302,6 +310,7 @@ mod tests {
         };
         let text = |text| PromptText {
             text,
+            marker: DEFAULT_MEDIA_MARKER,
             specials: SpecialTokens::Parse,
             first: Some(1),
             last: None,
@@ -343,5 +352,32 @@ mod tests {
             &encode,
         );
         assert!(err.is_err_and(|e| e.contains("(0) does not match")));
+    }
+
+    /// The marker is the caller's (`mtmd_context_params::media_marker`):
+    /// the server draws one per request, and the default marker in such a
+    /// prompt is text like any other.
+    ///
+    /// Sabotage: split at `DEFAULT_MEDIA_MARKER` again; the image moves
+    /// to the front.
+    #[test]
+    fn the_prompt_is_split_at_the_callers_marker_only() {
+        let encode =
+            |t: &str, _: SpecialTokens| -> Vec<usize> { t.bytes().map(usize::from).collect() };
+        let prompt = PromptText {
+            text: "<__media__>x<M>",
+            marker: "<M>",
+            specials: SpecialTokens::Parse,
+            first: None,
+            last: None,
+        };
+        let got = tokenize(&prompt, vec![image(1, 1)], ("", ""), &encode).unwrap();
+        let text = "<__media__>x".bytes().map(usize::from).collect();
+        assert_eq!(got, [Chunk::Text(text), Chunk::Image(image(1, 1))]);
+        let empty = PromptText {
+            marker: "",
+            ..prompt
+        };
+        assert!(tokenize(&empty, vec![], ("", ""), &encode).is_err());
     }
 }

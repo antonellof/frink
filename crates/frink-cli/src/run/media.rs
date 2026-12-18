@@ -173,6 +173,7 @@ pub(super) fn tokenize_prompt(
     let token = |key: &str| file.metadata_u64(key).map(|v| v as usize);
     let text = PromptText {
         text: prompt,
+        marker: DEFAULT_MEDIA_MARKER,
         specials: SpecialTokens::Parse,
         // `mtmd_tokenize`'s `add_special`: BOS where the vocabulary adds
         // one, EOS where it adds one (`mtmd.cpp:1939`, `:1961`).

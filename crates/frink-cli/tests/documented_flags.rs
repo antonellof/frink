@@ -141,6 +141,10 @@ const NAMED_AS_ABSENT: &[&str] = &[
     "image-min-tokens",
     "audio",
     "video",
+    // llama-server fetches remote image URLs and this widens that to
+    // private addresses; frink-server fetches none, so the page names it
+    // as not parsing (docs/API.md, image input).
+    "media-allow-private-urls",
 ];
 
 /// **Every flag `docs/CLI.md` spells has to be one the CLI accepts.**

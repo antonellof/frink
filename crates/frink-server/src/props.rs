@@ -92,7 +92,7 @@ fn props(active: &ActiveModel, is_sleeping: bool) -> Value {
             out.insert("model_ftype".into(), json!(name));
         }
         insert_path(&mut out, active);
-        insert_server_flags(&mut out);
+        insert_server_flags(&mut out, model.has_vision());
         let template = model.chat_template();
         if let Some(source) = template.source() {
             out.insert("chat_template".into(), json!(source));
@@ -108,7 +108,7 @@ fn props(active: &ActiveModel, is_sleeping: bool) -> Value {
         // report, and the rest stands.
         out.insert("model_alias".into(), json!(active.name()));
         insert_path(&mut out, active);
-        insert_server_flags(&mut out);
+        insert_server_flags(&mut out, false);
     }
     out.insert("build_info".into(), json!(BUILD_INFO));
     out.insert("is_sleeping".into(), json!(is_sleeping));
@@ -123,11 +123,12 @@ fn insert_path(out: &mut Map<String, Value>, active: &ActiveModel) {
 }
 
 /// The fields that describe the server rather than the model.
-fn insert_server_flags(out: &mut Map<String, Value>) {
-    // No image, video or audio input reaches any model here.
+fn insert_server_flags(out: &mut Map<String, Value>, vision: bool) {
+    // An image reaches the model through `--mmproj`; video and audio
+    // reach none.
     out.insert(
         "modalities".into(),
-        json!({"vision": false, "video": false, "audio": false}),
+        json!({"vision": vision, "video": false, "audio": false}),
     );
     out.insert(
         "endpoint_slots".into(),

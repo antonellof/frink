@@ -84,7 +84,7 @@ model's layers; it is its own tower here, built from the same blocks
 5. **Image decoding and the front ends**: a PNG and JPEG decoder held
    to Wuffs' bytes and `--mmproj` and `--image` on the CLI (5a, landed,
    below), then `image_url` on chat completions, Responses and Messages
-   with upstream's URL rules (5b).
+   with upstream's URL rules (5b, landed, below).
 6. **GPU encoders** (Metal, CUDA), each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them.
 
@@ -645,18 +645,97 @@ greedy, 32 tokens, at the CLI's batch of 2048 where the goldens took 16.
 Each prints the golden's 32 tokens. With the decode resumed at the
 cache's row count instead of the position, all three cases go red.
 
+## Step 5b as landed
+
+An image reaches the model through the server: `frink-server -m
+qwen2-vl.gguf --mmproj mmproj.gguf`, then an `image_url` part on
+`/v1/chat/completions`, an `input_image` on `/v1/responses` or an
+`image` block on `/v1/messages`. Read off `tools/server/server-common.cpp`,
+`server-chat.cpp`, `common/chat.cpp`, `common/common.cpp` and
+`common/arg.cpp` at the pin. The code is `frink-server/src/media.rs`.
+
+| upstream | frink |
+|---|---|
+| `-mm, --mmproj FILE`, `LLAMA_ARG_MMPROJ` (`common/arg.cpp:2599`) | the same flag and variable; sets `FRINK_MMPROJ_PATH` |
+| `--media-path DIR`: refused if not a directory (`arg.cpp:3753`) | the same; sets `FRINK_MEDIA_PATH` |
+| `oaicompat_content_load_media` (`server-common.cpp:1462`): every `image_url` part loaded through `handle_media` and replaced by a marker part; `input_audio`, `input_video` and `video_url` the other media parts; any other type but `text` "unsupported content[].type" | the same, in a message that holds a media part (`media::take_images`); a text-only message is rendered as before |
+| no projector: "image input is not supported - hint: ... you may need to provide the mmproj" (a 500) | a 501 naming `--mmproj` |
+| a marker drawn per request, `<__media_` + random + `__>` (`get_media_marker(false)`, `:199`, `:1617`), so client text cannot spell one | `media::new_marker`, drawn from the standard library's randomly keyed hasher |
+| a message holding media is one string: parts joined with `"\n"`, none before or after a marker (`common/chat.cpp:170`, `concat_content_parts` at `:584`) | `media::join_parts` |
+| Responses: `input_text` a `text` part, `input_image` an `image_url` part whose URL is its `image_url` (`server-chat.cpp:97-117`) | the same for a message holding an `input_image` (`responses::input_parts`); other messages as before |
+| Messages: an `image` block an `image_url` part, base64 as `data:<media_type>;base64,<data>` with `image/jpeg` when no type is named, a `url` source as it is, any other source nothing (`server-chat.cpp:461-485`) | the same (`anthropic::image_part`) |
+| `handle_media` (`server-common.cpp:1387`): a URL starting `http` downloaded | refused (below) |
+| `file://` only under `--media-path`, after `fs_validate_filename(name, true)` (`common/common.cpp:824`), read from `media_path + name` | the same checks and messages |
+| `data:` split at `,` into exactly two parts, the head `data:image/`, `data:video/` or `data:audio/` and ending `base64`; the declared type is not checked against the bytes | the same; the decoder reads what the bytes are |
+| anything else raw base64, empty a failure | the same |
+| `base64_decode` (`:377`): standard alphabet, stops at the first `=` or other character, a final group of `k` characters gives `k - 1` bytes | `media::base64_decode`, the same |
+| `tokenize_chat_prompt` (`:1152`): with `chat_input_special` (default on, `common/common.h:713`) the whole render is one part, split at the marker, special tokens parsed, BOS and EOS as `mtmd_tokenize_from_parts` adds them | `mmproj::decode::tokenize` with the request's marker, `SpecialTokens::Parse` and the model's BOS. No EOS, as the server's text prompts get none; the Qwen-VL vocabularies add none |
+| chunks evaluated at the context's `n_batch` | `eval_chunks` at `-b` (`FRINK_LOGICAL_BATCH`, default 2048) |
+| `/props` `modalities.vision` true with a projector | the same |
+
+Status codes follow upstream's split: what upstream throws as
+`invalid_argument` (a malformed `data:` URI, a refused `file://` name,
+an unknown part type) is a 400. Where upstream throws a runtime error,
+a 500, frink answers by whose fault it is: raw base64 that decodes to
+nothing and bytes that are not an image are the client's (400); an
+image format frink does not decode, a second image, audio and video
+are frink's gaps (501).
+
+Refused by name, and why:
+
+- **A remote URL** (`http...`) is a 501. llama-server downloads it
+  (10 MB, 10 s, public addresses only unless
+  `--media-allow-private-urls`). A server that fetches what a request
+  names can be pointed at hosts its client cannot reach; upstream's
+  guard resolves the host and checks the answer, and a second lookup
+  then connects, which a short-lived DNS record can change in between.
+  frink does not fetch, so there is nothing to configure (and
+  `--media-allow-private-urls` does not parse); the client sends the
+  bytes as a `data:` URI, or names a file under `--media-path`.
+- **More than one media part** in a request (501), until the oracle
+  holds more than one image.
+- **Audio and video** parts (501; audio is #855).
+- **No projector for the model** (501): a projector is checked against
+  the model the server starts with and serves that model only; one
+  `/admin/models/load` swaps in gets none.
+- **At startup**: `--mmproj` on a build with a GPU backend (step 6), on
+  a dedicated engine, an encoder or the synthetic demo, beside
+  continuous batching, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS`
+  or a draft model (an image prompt is prefilled into a contiguous
+  cache of its own, its positions running behind its rows), and a
+  projector whose rows are not the text model's width.
+- **Per request**: `truncate_prompt_tokens` and `prompt_logprobs` with
+  an image, and `count_tokens` with one (counting an image's rows means
+  encoding it).
+
+An image prompt skips the prefix cache and the response cache (its
+text carries a marker drawn for the request) and does not draft (a
+rejected draft is rolled back to a position, and after an image the
+positions run behind the rows), none of which changes its tokens. An
+image inside a Messages `tool_result` is still dropped with the rest of
+the result's non-text blocks.
+
+### Proof
+
+`frink-server/src/media/tests.rs` serves the `qwen3vl_text` fixture
+with the Qwen3-VL projector and a template that renders each message's
+content and nothing else, and sends the `qwen3vl_large` golden's image
+(`large.png`) as a `data:` URI between the golden's two pieces of text,
+through the HTTP layer of `/v1/chat/completions`, `/v1/messages` and
+`/v1/responses`. Each answers with the golden's 32 tokens and reports
+its 40 cache rows as the prompt. The URL rules, `base64_decode`,
+`fs_validate_filename`, the part joining and the startup refusals have
+their own tests.
+
 ## What remains
 
-- **5b, the server**: `image_url` on chat completions, Responses
-  (`input_image`) and Messages (`image` blocks), as
-  `oaicompat_content_load_media` and `handle_media` take them: `data:`
-  URIs and raw base64, `file://` only under `--media-path`, and
-  `http(s)://` fetched by upstream (10 MB, 10 s, public addresses
-  unless `--media-allow-private-urls`). The `--mmproj` flag and config
-  key, and OpenAI-style errors for every refusal. Until then an
-  `image_url` part is a 501 that names this file.
 - **More than one image** per prompt: the oracle (`mtmd_decode.cpp`)
-  takes one, so the CLI refuses two.
+  takes one, so the CLI and the server refuse two.
+- **The rest of the server's media surface**: `prompt.multimodal_data`
+  on `/completion` and `/v1/completions`, images in a Messages
+  `tool_result`, `count_tokens` with an image, and an image prompt on
+  the batch scheduler, the KV pool or the paged store. A remote fetch
+  is not planned (step 5b says why).
 - **Steps 6 and 7.** Step 6 owns embedding rows on the device bodies
   (Metal, CUDA, ROCm, Vulkan): those rotate row `b` at `start_pos + b`
   and in places take the position from the cache's row count, so a GPU
