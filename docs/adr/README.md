@@ -21,6 +21,7 @@ Status is one of `Accepted`, `Proposed` or `Superseded by NNNN`.
 | [0009](0009-numerics-follow-ggml.md) | Numerics follow ggml unless a deviation is written down | Accepted |
 | [0010](0010-coverage-before-speed.md) | Coverage before speed: every kind has a kernel, or says it has none | Accepted |
 | [0011](0011-the-oracle-runs-in-ci.md) | The oracle runs in CI, and the pin moves on a schedule | Accepted |
+| [0012](0012-generation-outside-llama-cpp.md) | Generation llama.cpp does not do (images) has no oracle and is refused | Proposed |
 
 ## Template
 

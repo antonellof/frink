@@ -122,6 +122,14 @@ without a rental.
     Qwen2.5-VL vision towers held to libmtmd's embeddings) are in; image
     input is not.
 
+10b. **Audio** (#855): speech input and text-to-speech, both through
+    `libmtmd` as llama.cpp serves them (`llama-tts`, `/tts`,
+    `/v1/audio/speech`). It comes after item 10 and reuses its mmproj
+    loader, oracle dumper and media path. Audio input first, on one
+    projector held to libmtmd's embeddings. Then Qwen3-TTS, whose
+    audio must match `llama-tts` at the pin. Every other audio model
+    stays refused by name until its own step.
+
 ### E. CUDA and other GPUs (one batched rental)
 
 11. **CUDA to parity**: decode (#133), prefill (#259), and the kinds
@@ -174,7 +182,10 @@ DFlash drafts with it (#606, #608).
     of a fork-join per operation, and the quiet-host receipt.
 20. ~~**Container images** for CPU and CUDA (#544)~~ **DONE**: CPU and CUDA server images ship, tagged on upstream releases.
 
-**Not now:** tensor, pipeline and multi-node parallelism,
+**Not now:** image generation (Qwen-Image, FLUX, Stable Diffusion):
+llama.cpp has none, so there is no oracle, and taking it on needs a
+second one ([ADR 0012](../adr/0012-generation-outside-llama-cpp.md)).
+Tensor, pipeline and multi-node parallelism,
 prefill/decode disaggregation, MCP tool invocation, an embedded chat
 page or desktop shell, and the 2023 architecture tail beyond what the
 generic path covers. Each comes back when the items above are done, or
