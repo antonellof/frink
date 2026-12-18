@@ -249,7 +249,11 @@ fn the_loaded_decoder_is_the_graph() {
     assert!(!c.moe.norm_topk_prob, "muse-spark.cpp:13");
     assert_eq!(c.moe.expert_weights_scale, 2.5, "muse-spark.cpp:11");
     assert_eq!(c.logit_multiplier, Some(0.7), "muse-spark.cpp:9");
-    assert_eq!(c.final_logit_softcap, Some(3.0), "muse-spark.cpp:8");
+    assert_eq!(
+        c.final_logit_softcap,
+        Some(frink_models::logit_cap::LogitCap::Tanh(3.0)),
+        "muse-spark.cpp:8"
+    );
     assert_eq!(c.moe_latent, Some(16), "muse-spark.cpp:10");
     for (il, layer) in d.layers.iter().enumerate() {
         assert!(!c.layer_is_dense(il), "blk.{il}: every layer routes");

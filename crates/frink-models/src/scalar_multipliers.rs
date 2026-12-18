@@ -513,6 +513,19 @@ impl MultiplierSupport {
         defaults: MultiplierDefaults::FromFileOnly,
     };
 
+    /// `limite`. `{arch}.attention.scale` REQUIRED (`limite.cpp:9`) and
+    /// handed to `build_attn` as `kq_scale` (`:185-187`); none of the
+    /// other three keys is read. Zero is not a sentinel there, so the
+    /// architecture refuses it (`crate::models::limite`) rather than
+    /// this table reading it as "no override".
+    pub const LIMITE: Self = Self {
+        embedding: false,
+        residual: ResidualScaleUse::NotRead,
+        logit: LogitScaleUse::NotApplied,
+        attention: AttentionScaleKey::Scale,
+        defaults: MultiplierDefaults::FromFileOnly,
+    };
+
     pub const COHERE2: Self = Self {
         embedding: false,
         residual: ResidualScaleUse::NotRead,

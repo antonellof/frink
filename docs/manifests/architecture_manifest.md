@@ -122,7 +122,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `qwen3next` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `qwen4exp` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `ergo` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
-| `limite` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `limite` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `minicpm5_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `domynedge` | TextGeneration | StandardGqa | KvGqa | generic-gqa |

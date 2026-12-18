@@ -258,6 +258,19 @@ pub const RICURSIVE: AttnGateSpec = AttnGateSpec {
     lines: "src/models/ricursive.cpp:86,99-102,184-190",
 };
 
+/// `limite`'s gate, stated by `crate::models::limite`: created
+/// `TENSOR_NOT_REQUIRED` at `{n_embd, n_head}` (`:58`), projected from
+/// the attention input, and its sigmoid multiplied into each head's
+/// output after the exclusive self-attention and before `wo`
+/// (`:208-212`, `crate::xsa`).
+pub const LIMITE: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Sigmoid,
+    widths: &[GateWidth::PerHead],
+    presence: GatePresence::Optional,
+    bias: GateBias::Absent,
+    lines: "src/models/limite.cpp:58,208-212",
+};
+
 /// `lfm3`'s gate, stated by its `crate::models` file (#403 step 9c).
 pub const LFM3: AttnGateSpec = AttnGateSpec {
     act: GateAct::Sigmoid,
@@ -658,7 +671,8 @@ mod tests {
     /// two are `afmoe`'s. `lfm3` made seven on 2026-10-28, `spark2_5`'s
     /// corner again. `minicpm5_moe` and `ricursive` (the `ee467158` pin)
     /// are per-element sigmoid gates on the attention input, the first
-    /// required and the second all-or-none.
+    /// required and the second all-or-none. `limite` (the `752103e9`
+    /// pin) is a per-head sigmoid gate, optional per layer.
     #[test]
     fn the_table_covers_the_softmax_gates_and_excludes_the_gdn_z_gates() {
         // Every row is a `crate::models` definition's gate.
@@ -677,6 +691,7 @@ mod tests {
                 "k2-horizon",
                 "laguna",
                 "lfm3",
+                "limite",
                 "minicpm5_moe",
                 "muse-glimmer",
                 "muse-spark",

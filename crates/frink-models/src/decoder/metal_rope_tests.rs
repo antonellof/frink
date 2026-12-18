@@ -325,7 +325,7 @@ fn a_chunked_window_and_the_weightless_qk_norm_each_keep_the_model_on_the_host()
     chunked.swa_chunked = true;
     assert!(!Decoder::metal_can_serve_model(&chunked, false));
     let mut normed = plain;
-    normed.weightless_qk_norm = true;
+    normed.weightless_qk_norm = crate::weightless_qk_norm::WeightlessQkNorm::AfterRopeOnRotating;
     assert!(!Decoder::metal_can_serve_model(&normed, false));
 }
 

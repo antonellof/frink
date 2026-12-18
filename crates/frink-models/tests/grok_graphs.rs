@@ -258,7 +258,10 @@ fn a_grok_file_declaring_its_keys_overrides_every_default() {
     assert_eq!(d.config.embedding_scale, Some(40.0));
     assert_eq!(d.config.attention_scale, Some(0.2));
     assert_eq!(d.config.attn_logit_softcap, Some(10.0));
-    assert_eq!(d.config.final_logit_softcap, Some(5.0));
+    assert_eq!(
+        d.config.final_logit_softcap,
+        Some(frink_models::logit_cap::LogitCap::Tanh(5.0))
+    );
 
     // The two keys llama.cpp reads and never applies are in the file
     // and the file loaded: neither applied, neither refused.

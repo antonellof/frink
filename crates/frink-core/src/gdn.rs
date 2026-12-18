@@ -65,10 +65,11 @@ impl DeltaDims {
     }
 }
 
-/// `x / max(||x||, eps)`, ggml's `ggml_l2_norm` (ops.cpp:4185-4210): the
-/// sum of squares in double, the divisor clamped by `eps` from below.
+/// `x / max(||x||, eps)`, ggml's `ggml_l2_norm` (ops.cpp:4683-4725): each
+/// square rounded to f32 (`(ggml_float)(xi * xi)`), summed in double, the
+/// divisor clamped by `eps` from below.
 pub fn l2_normalize(x: &mut [f32], eps: f32) {
-    let sum: f64 = x.iter().map(|v| (*v as f64) * (*v as f64)).sum();
+    let sum: f64 = x.iter().map(|v| f64::from(v * v)).sum();
     let scale = 1.0 / (sum as f32).sqrt().max(eps);
     for v in x.iter_mut() {
         *v *= scale;
@@ -396,6 +397,24 @@ mod tests {
         let mut z = [0.0f32, 0.0];
         l2_normalize(&mut z, 1e-6);
         assert_eq!(z, [0.0, 0.0]);
+    }
+
+    /// `ops.cpp:4710` adds `(ggml_float)(xi * xi)`: each square rounded
+    /// to f32 before the double sum. Squaring in double instead moves
+    /// this vector's normalised entries by one ulp, which `limite`'s
+    /// exclusive self-attention (`limite.cpp:195`) carries into every
+    /// head it touches.
+    #[test]
+    fn l2_normalize_rounds_each_square_to_f32_as_ggml_does() {
+        let mut v = [
+            f32::from_bits(0x3eb0_f069),
+            f32::from_bits(0x3f52_5591),
+            f32::from_bits(0x3ea9_2f0c),
+        ];
+        l2_normalize(&mut v, 0.0);
+        // Worked in numpy f32, squares rounded; the double-squared form
+        // gives [0.363_536_54, 0.864_299_4, 0.347_602_55].
+        assert_eq!(v, [0.363_536_57, 0.864_299_54, 0.347_602_6]);
     }
 
     /// One head, `S = 1`: the scalar recurrence by hand.

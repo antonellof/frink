@@ -48,6 +48,17 @@
 //! vector, so [`ResidualGates`] carries the branch side as an `Option`
 //! and the add skips its multiply rather than multiplying by ones.
 //!
+//! ```text
+//!   // src/models/limite.cpp:224,240
+//!   ffn_inp = resid   * attn_resid_scale + attn_branch
+//!   l_out   = ffn_inp * ffn_resid_scale  + ffn_branch
+//! ```
+//!
+//! The same add with a `{1}` scale per site (`:62-63`), which `ggml_mul`
+//! broadcasts over the row: [`ScaleWidth::Scalar`], loaded as the one
+//! value repeated over the row so the add is the per-channel one
+//! ([`ResidualGates`]), element for element the same product.
+//!
 //! # Where it is applied
 //!
 //! At the one residual add, [`crate::scalar_multipliers::residual_add`],
@@ -79,10 +90,19 @@ pub enum ResidualForm {
     /// learned `{n_embd}` vectors for the add ([`ResidualGates`],
     /// `muse-spark.cpp:54-60,153-155,195-197`).
     PerChannel,
-    /// `h = x * scale + branch`, `scale` the layer's learned `{n_embd}`
-    /// vector for the add ([`ResidualGates`] with no branch vectors,
-    /// `ergo.cpp:45,55,133,180`).
-    StreamScaled,
+    /// `h = x * scale + branch`, `scale` the layer's learned vector for
+    /// the add ([`ResidualGates`] with no branch vectors): `{n_embd}`
+    /// (`ergo.cpp:45,55,133,180`) or `{1}` (`limite.cpp:62-63,224,240`).
+    StreamScaled(ScaleWidth),
+}
+
+/// How wide a [`ResidualForm::StreamScaled`] scale is on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleWidth {
+    /// `{n_embd}`, one per channel (`ergo.cpp:45,55`).
+    Channel,
+    /// `{1}`, broadcast over the row (`limite.cpp:62-63`).
+    Scalar,
 }
 
 /// The per-channel vectors of one [`ResidualForm::PerChannel`] or
@@ -111,9 +131,10 @@ impl ResidualGates {
         l: usize,
         hidden_dim: usize,
     ) -> Result<Option<Self>, crate::loader::LoadError> {
-        let source = match form {
-            ResidualForm::PerChannel => "muse-spark.cpp:54-60",
-            ResidualForm::StreamScaled => "ergo.cpp:45,55",
+        let (source, scalar) = match form {
+            ResidualForm::PerChannel => ("muse-spark.cpp:54-60", false),
+            ResidualForm::StreamScaled(ScaleWidth::Channel) => ("ergo.cpp:45,55", false),
+            ResidualForm::StreamScaled(ScaleWidth::Scalar) => ("limite.cpp:62-63", true),
             ResidualForm::Sum | ResidualForm::DepthScaled => return Ok(None),
         };
         let refuse =
@@ -126,6 +147,16 @@ impl ResidualGates {
                 )));
             }
             let v = crate::loader::load_f32_vec(file, &name)?;
+            if scalar {
+                // `{1}`, which `ggml_mul` broadcasts over the row.
+                return match v[..] {
+                    [s] => Ok(vec![s; hidden_dim]),
+                    _ => Err(refuse(format!(
+                        "`{name}` has {} entries; {source} creates it as {{1}}",
+                        v.len()
+                    ))),
+                };
+            }
             if v.len() != hidden_dim {
                 return Err(refuse(format!(
                     "`{name}` has {} entries; the residual gate is one per channel ({hidden_dim})",
@@ -134,7 +165,7 @@ impl ResidualGates {
             }
             Ok(v)
         };
-        Ok(Some(if form == ResidualForm::StreamScaled {
+        Ok(Some(if matches!(form, ResidualForm::StreamScaled(_)) {
             Self {
                 attn_alpha: load("attn_resid_scale")?,
                 attn_beta: None,
@@ -215,7 +246,7 @@ impl ResidualForm {
     ) -> ResidualAdd<'_> {
         match self {
             ResidualForm::Sum => ResidualAdd::scaled(residual_scale),
-            ResidualForm::PerChannel | ResidualForm::StreamScaled => {
+            ResidualForm::PerChannel | ResidualForm::StreamScaled(_) => {
                 debug_assert!(
                     residual_scale.is_none(),
                     "no per-channel row has residual_scale"
@@ -267,10 +298,10 @@ impl ResidualForm {
                  stream and the branch by a learned vector each, and every fused device launch \
                  adds the branch to an unscaled stream; the host bodies serve it",
             ),
-            ResidualForm::StreamScaled => Some(
-                "the stream-scaled residual (ergo.cpp:133,180) multiplies the stream by a \
-                 learned vector, and every fused device launch adds the branch to an unscaled \
-                 stream; the host bodies serve it",
+            ResidualForm::StreamScaled(_) => Some(
+                "the stream-scaled residual (ergo.cpp:133,180, limite.cpp:224,240) multiplies \
+                 the stream by a learned scale, and every fused device launch adds the branch \
+                 to an unscaled stream; the host bodies serve it",
             ),
         }
     }
@@ -334,7 +365,7 @@ mod tests {
         assert!(ResidualForm::PerChannel
             .device_refusal()
             .is_some_and(|r| r.contains("muse-spark.cpp")));
-        assert!(ResidualForm::StreamScaled
+        assert!(ResidualForm::StreamScaled(ScaleWidth::Channel)
             .device_refusal()
             .is_some_and(|r| r.contains("ergo.cpp")));
     }
@@ -409,6 +440,36 @@ mod tests {
         );
     }
 
+    /// `limite.cpp:62-63,224,240`: the `{1}` scale of each site,
+    /// broadcast over the row, and a per-channel tensor refused where the
+    /// graph creates `{1}`.
+    #[test]
+    fn the_scalar_stream_scale_broadcasts_one_value_per_site() {
+        use crate::test_source::StubSource;
+        let s = StubSource::default()
+            .with_f32_tensor("blk.1.attn_resid_scale.weight", &[1], &[0.5])
+            .with_f32_tensor("blk.1.ffn_resid_scale.weight", &[1], &[-2.0]);
+        let f = ResidualForm::StreamScaled(ScaleWidth::Scalar);
+        let g = ResidualGates::load(f, &s, "limite", 1, 3)
+            .expect("loads")
+            .expect("read");
+        let mut h = vec![1.0f32, 2.0, -4.0];
+        residual_add(
+            &mut h,
+            &[10.0, 20.0, 30.0],
+            f.add(None, 1, Sublayer::Attention, Some(&g)),
+        );
+        assert_eq!(h, vec![0.5 + 10.0, 1.0 + 20.0, -2.0 + 30.0]);
+        let mut h = vec![1.0f32, 2.0, -4.0];
+        residual_add(&mut h, &[0.0; 3], f.add(None, 1, Sublayer::Ffn, Some(&g)));
+        assert_eq!(h, vec![-2.0, -4.0, 8.0]);
+        let wide = StubSource::default()
+            .with_f32_tensor("blk.0.attn_resid_scale.weight", &[3], &[1.0; 3])
+            .with_f32_tensor("blk.0.ffn_resid_scale.weight", &[1], &[1.0]);
+        let err = ResidualGates::load(f, &wide, "limite", 0, 3).expect_err("refused");
+        assert!(format!("{err}").contains("creates it as {1}"), "{err}");
+    }
+
     /// `ergo.cpp:133,180`: `branch + x * scale`, the stream's vector of
     /// the add's own site and the branch added as it is; loaded from the
     /// two `_resid_scale` tensors, with the `alpha`/`beta` names unread.
@@ -418,7 +479,7 @@ mod tests {
         let mut s = StubSource::default();
         s = s.with_f32_tensor("blk.0.attn_resid_scale.weight", &[2], &[0.5, 2.0]);
         s = s.with_f32_tensor("blk.0.ffn_resid_scale.weight", &[2], &[-1.0, 0.25]);
-        let f = ResidualForm::StreamScaled;
+        let f = ResidualForm::StreamScaled(ScaleWidth::Channel);
         let g = ResidualGates::load(f, &s, "ergo", 0, 2)
             .expect("loads")
             .expect("read");

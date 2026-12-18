@@ -238,7 +238,10 @@ fn the_loaded_decoder_is_the_graph() {
     assert_eq!(temp.offset, 1.0);
     assert_eq!(temp.form, TemperatureForm::Power);
     assert!(temp.unrotated_layers_only);
-    assert_eq!(c.final_logit_softcap, Some(3.0));
+    assert_eq!(
+        c.final_logit_softcap,
+        Some(frink_models::logit_cap::LogitCap::Tanh(3.0))
+    );
     assert_eq!(c.n_dense_leading_layers, 1);
     assert_eq!(c.moe.gating, GatingFunction::Sigmoid);
     assert!(c.moe.norm_topk_prob);

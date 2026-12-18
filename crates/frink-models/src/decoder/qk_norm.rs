@@ -25,6 +25,7 @@
 use frink_core::matmul::{rms_norm, rms_norm_per_head};
 
 use super::{Decoder, LayerWeights};
+use crate::weightless_qk_norm::WeightlessQkNorm;
 
 impl Decoder {
     /// Applies Q/K RMSNorm to one vector according to
@@ -115,7 +116,8 @@ impl Decoder {
     }
 
     /// The QK norms that run BEFORE RoPE on this architecture -- i.e. all
-    /// of them unless [`Decoder::qk_norm_after_rope`] is set.
+    /// of them unless [`Decoder::qk_norm_after_rope`] is set -- and
+    /// `limite`'s weightless pair (`crate::weightless_qk_norm`).
     pub(crate) fn apply_qk_norms_pre_rope(
         &self,
         layer: &LayerWeights,
@@ -126,6 +128,34 @@ impl Decoder {
     ) {
         if !self.qk_norm_after_rope {
             self.apply_qk_norms_batch(layer, q_batch, k_batch, q_width, kv_width);
+        }
+        if self.config.weightless_qk_norm == WeightlessQkNorm::BeforeRope {
+            // `limite.cpp:174-175`: no tensor, both projections, each
+            // head on its own, on every layer.
+            self.weightless_qk_norm_heads(q_batch, k_batch, q_width, kv_width);
+        }
+    }
+
+    /// The weightless per-head RMS over every head of Q and K
+    /// (`crate::weightless_qk_norm`), wherever the architecture puts it.
+    fn weightless_qk_norm_heads(
+        &self,
+        q_batch: &mut [f32],
+        k_batch: &mut [f32],
+        q_width: usize,
+        kv_width: usize,
+    ) {
+        for row in q_batch
+            .chunks_mut(q_width)
+            .chain(k_batch.chunks_mut(kv_width))
+        {
+            let normed = Self::rms_norm_per_head_scalar_gain(
+                row,
+                None,
+                self.config.head_dim,
+                self.config.rms_norm_eps,
+            );
+            row.copy_from_slice(&normed);
         }
     }
 
@@ -144,21 +174,12 @@ impl Decoder {
         if self.qk_norm_after_rope {
             self.apply_qk_norms_batch(layer, q_batch, k_batch, q_width, kv_width);
         }
-        if self.config.weightless_qk_norm && self.config.layer_spec(layer_idx).rotates() {
+        if self.config.weightless_qk_norm == WeightlessQkNorm::AfterRopeOnRotating
+            && self.config.layer_spec(layer_idx).rotates()
+        {
             // `llama4.cpp:182-185`: no tensor, both projections, each
             // head on its own.
-            for row in q_batch
-                .chunks_mut(q_width)
-                .chain(k_batch.chunks_mut(kv_width))
-            {
-                let normed = Self::rms_norm_per_head_scalar_gain(
-                    row,
-                    None,
-                    self.config.head_dim,
-                    self.config.rms_norm_eps,
-                );
-                row.copy_from_slice(&normed);
-            }
+            self.weightless_qk_norm_heads(q_batch, k_batch, q_width, kv_width);
         }
     }
 }
@@ -181,7 +202,7 @@ mod tests {
         cfg.moe.hidden_dim = 16;
         cfg.moe.expert_ffn_dim = 8;
         cfg.n_layers = 4;
-        cfg.weightless_qk_norm = true;
+        cfg.weightless_qk_norm = crate::weightless_qk_norm::WeightlessQkNorm::AfterRopeOnRotating;
         // Layer 3 does not rotate (`crate::rope_layers`, llama4's rule).
         cfg.sliding_window = Some(8);
         cfg.rope_layers = crate::rope_layers::rope_layers("llama4", 4, true, 0);
@@ -208,6 +229,49 @@ mod tests {
         decoder.apply_qk_norms_post_rope(layer, 3, &mut q, &mut k, q_width, kv_width);
         assert_eq!(q, q0);
         assert_eq!(k, k0);
+    }
+
+    /// `limite`'s form (`limite.cpp:174-175`): the PRE-RoPE hook norms
+    /// every head of Q and K on every layer, rotating or not, and the
+    /// post-RoPE hook leaves them alone. Llama 4's form in the same
+    /// config would norm nothing before RoPE.
+    #[test]
+    fn the_pre_rope_weightless_norm_runs_on_every_layer_before_rope() {
+        use crate::weightless_qk_norm::WeightlessQkNorm;
+        let mut cfg = glm_5_2();
+        cfg.hidden_dim = 16;
+        cfg.n_heads = 4;
+        cfg.n_kv_heads = 2;
+        cfg.head_dim = 4;
+        cfg.moe.hidden_dim = 16;
+        cfg.moe.expert_ffn_dim = 8;
+        cfg.n_layers = 4;
+        cfg.weightless_qk_norm = WeightlessQkNorm::BeforeRope;
+        cfg.sliding_window = Some(8);
+        cfg.rope_layers = crate::rope_layers::rope_layers("llama4", 4, true, 0);
+        let decoder = Decoder::new_random_small(cfg, 4, 8);
+        let (q_width, kv_width) = (16, 8);
+        let q0: Vec<f32> = (0..q_width).map(|i| 0.5 + i as f32 * 0.25).collect();
+        let k0: Vec<f32> = (0..kv_width).map(|i| 1.0 - i as f32 * 0.1).collect();
+        let eps = decoder.config.rms_norm_eps;
+        for l in [0, 3] {
+            let layer = &decoder.layers[l];
+            let (mut q, mut k) = (q0.clone(), k0.clone());
+            decoder.apply_qk_norms_post_rope(layer, l, &mut q, &mut k, q_width, kv_width);
+            assert_eq!((&q, &k), (&q0, &k0), "layer {l}: the post-RoPE hook ran");
+            decoder.apply_qk_norms_pre_rope(layer, &mut q, &mut k, q_width, kv_width);
+            for (got, head) in q
+                .chunks(4)
+                .chain(k.chunks(4))
+                .zip(q0.chunks(4).chain(k0.chunks(4)))
+            {
+                assert_eq!(
+                    got,
+                    &crate::norm::rms_norm_no_params(head, eps)[..],
+                    "layer {l}"
+                );
+            }
+        }
     }
 
     /// Exactly one of the two hooks fires, whichever way the flag is

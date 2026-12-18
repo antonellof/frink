@@ -161,7 +161,8 @@ impl Decoder {
         // [batch, hidden], flattened row-major.
         let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| positions[b]);
         let skip_rows = self.config.skip_stream.then(|| hidden_batch.clone());
-        let vres_rows = self.value_residual_rows(&hidden_batch);
+        let vin = self.value_inputs(&hidden_batch, tokens);
+        let mut mudd_hist = self.mudd_history();
         let mut hrm = self.hrm_streams(&hidden_batch);
 
         let residency = self.gpu_vram_budget_bytes.map(|b| self.residency_plan(b));
@@ -176,7 +177,7 @@ impl Decoder {
             // --- attention block ---
             let inputs = self.branch_inputs(layer, &hidden_batch, batch_size);
             let normed_batch: Vec<f32> =
-                self.pre_norm_residual(&layer.attn.norm_weight, &mut hidden_batch, batch_size);
+                self.attn_pre_norm(l, layer, &mut hidden_batch, batch_size, &mut mudd_hist);
             let oai = self
                 .gpt_oss
                 .as_ref()
@@ -284,7 +285,7 @@ impl Decoder {
                     &normed_batch,
                     batch_size,
                     qkv_acts.as_ref(),
-                    vres_rows.as_deref(),
+                    vin.view().x0,
                 );
                 drop(qkv_acts);
                 // `granite-switch.cpp:355-357` (`crate::adapter_switch`).
@@ -309,9 +310,9 @@ impl Decoder {
                     &mut q_batch,
                     &mut k_batch,
                     &mut v_batch,
-                    q_width,
-                    kv_width,
-                    v_width,
+                    (q_width, kv_width, v_width),
+                    &normed_batch,
+                    vin.view().table,
                 );
 
                 self.apply_qk_norms_pre_rope(layer, &mut q_batch, &mut k_batch, q_width, kv_width);
@@ -373,6 +374,7 @@ impl Decoder {
                     &mut attn_out_batch,
                     batch_size,
                     q_gate.as_deref(),
+                    &v_batch,
                     slots,
                 );
                 Self::add_parallel_ssm(&mut projected_batch, parallel_ssm);

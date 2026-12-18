@@ -67,6 +67,7 @@ pub mod laguna;
 pub mod lfm2;
 pub mod lfm2moe;
 pub mod lfm3;
+pub mod limite;
 pub mod llama;
 pub mod llama4;
 pub mod maincoder;
@@ -178,6 +179,7 @@ pub const REGISTRY: &[ModelDef] = &[
     k2_horizon::DEF,
     minicpm5_moe::DEF,
     ricursive::DEF,
+    limite::DEF,
     ergo::DEF,
     granite_switch::DEF,
     olmoe::DEF,

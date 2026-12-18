@@ -951,6 +951,7 @@ mod tests {
             expert_ffn_per_layer: None,
             block_norms: crate::post_norm::BlockNorms::SANDWICH,
             value_experts: None,
+            mudd: None,
             adapter_switch: None,
             norm_function: crate::norm::NormFunction::Rms,
             attention: crate::config::AttentionKind::KimiHybrid(
@@ -1005,7 +1006,7 @@ mod tests {
             skip_stream: false,
             parallel_ssm: false,
             swa_chunked: false,
-            weightless_qk_norm: false,
+            weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
             logit_multiplier: None,
             attention_scale: None,
             rope_theta_swa: None,

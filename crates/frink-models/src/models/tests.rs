@@ -159,6 +159,7 @@ fn the_registry_pattern_readers_are_pinned() {
         "muse-glimmer", // muse-glimmer.cpp:13
         "ricursive",    // ricursive.cpp:24-33, the array then load_swa_pattern(ml, 5)
         "ergo",         // ergo.cpp:22
+        "limite",       // limite.cpp:15
     ];
     for name in registry_names() {
         let want = if callers.contains(&name) {
@@ -226,8 +227,8 @@ fn only_hunyuan_dense_rescales_the_rope_base_in_the_registry() {
 /// `talkie` is the one graph with the embedding skip stream, the
 /// per-head scalar Q gain among the registry rows, one of the two with
 /// the weightless RMSNorm at every site
-/// (`talkie.cpp:26,50-52,68,90,110,123-126,137`; `hrm_text` is the
-/// other), and its REQUIRED `logit_scale` is multiplied onto the logits
+/// (`talkie.cpp:26,50-52,68,90,110,123-126,137`; `hrm_text` and
+/// `limite` are the others), and its REQUIRED `logit_scale` is multiplied onto the logits
 /// (`:5,141`).
 #[test]
 fn the_talkie_rows_are_pinned() {
@@ -238,10 +239,11 @@ fn the_talkie_rows_are_pinned() {
         let is_talkie = name == "talkie";
         assert_eq!(facts.topology.skip_stream, is_talkie, "{name}");
         assert_eq!(facts.tensors.per_head_scalar_qk_gain, is_talkie, "{name}");
-        // `hrm_text` shares the weightless norms (#403 step 9h).
+        // `hrm_text` shares the weightless norms (#403 step 9h), and so
+        // does `limite` (`limite.cpp:108,130,159,229,248`).
         assert_eq!(
             facts.tensors.norm_sites.function == NormFunction::RmsNoParams,
-            is_talkie || name == "hrm_text",
+            is_talkie || name == "hrm_text" || name == "limite",
             "{name}"
         );
     }

@@ -161,6 +161,10 @@ const GOLDENS: &[(&str, f32)] = &[
     // own row, NoPE full layers under a window of 3
     // (`crate::models::ergo`).
     ("ergo", GRAPH_TOL),
+    // `752103e9`: the attention input and residual mixed from earlier
+    // layers' inputs, gated value-embedding rows in V, exclusive
+    // self-attention and the sigmoid logit cap (`crate::models::limite`).
+    ("limite", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode

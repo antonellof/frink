@@ -153,6 +153,9 @@ impl Decoder {
                 q_gate_interleaved: false,
                 value_experts: None,
                 value_residual: None,
+                value_embd_gate: None,
+                xsa: None,
+                mudd: None,
             };
 
             // Leading dense layers (see ModelConfig::layer_is_dense's
@@ -228,6 +231,7 @@ impl Decoder {
             config,
             embedding,
             position_embd: None,
+            value_embd: None,
             embedding_norm: NormOp::None,
             hrm_z_l_init: None,
             layers,

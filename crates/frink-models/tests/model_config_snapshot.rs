@@ -221,6 +221,9 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         q_gate_interleaved,
         value_experts,
         value_residual,
+        value_embd_gate,
+        xsa,
+        mudd,
     } = a;
     let _ = writeln!(out, "{p}.q_proj: {}", wm(q_proj));
     let _ = writeln!(out, "{p}.k_proj: {}", wm(k_proj));
@@ -277,6 +280,25 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
     };
     let _ = writeln!(out, "{p}.value_experts: {ve}");
     let _ = writeln!(out, "{p}.value_residual: {value_residual:?}");
+    let _ = writeln!(
+        out,
+        "{p}.value_embd_gate: {}",
+        value_embd_gate
+            .as_ref()
+            .map(wm)
+            .unwrap_or_else(|| "None".into())
+    );
+    let _ = writeln!(out, "{p}.xsa: {xsa:?}");
+    let md = match mudd {
+        Some(m) => format!(
+            "Some(down {} up {} bias {})",
+            wm(&m.down),
+            wm(&m.up),
+            vec_digest(&m.up_bias)
+        ),
+        None => "None".into(),
+    };
+    let _ = writeln!(out, "{p}.mudd: {md}");
 }
 
 fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
@@ -388,6 +410,14 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
         out,
         "dec.position_embd: {}",
         d.position_embd
+            .as_ref()
+            .map(wm)
+            .unwrap_or_else(|| "None".into())
+    );
+    let _ = writeln!(
+        out,
+        "dec.value_embd: {}",
+        d.value_embd
             .as_ref()
             .map(wm)
             .unwrap_or_else(|| "None".into())

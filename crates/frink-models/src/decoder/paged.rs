@@ -67,7 +67,8 @@ impl Decoder {
 
         let mut hidden = self.embed_token(token_id, pos);
         let skip_rows = self.config.skip_stream.then(|| hidden.clone());
-        let vres_rows = self.value_residual_rows(&hidden);
+        let vin = self.value_inputs(&hidden, &[token_id]);
+        let mut mudd_hist = self.mudd_history();
         let mut hrm = self.hrm_streams(&hidden);
         let residency = self.gpu_vram_budget_bytes.map(|b| self.residency_plan(b));
 
@@ -76,7 +77,7 @@ impl Decoder {
             let layer = self.layer_for(l);
             // --- attention block ---
             let inputs = self.branch_inputs(layer, &hidden, 1);
-            let normed = self.pre_norm_residual(&layer.attn.norm_weight, &mut hidden, 1);
+            let normed = self.attn_pre_norm(l, layer, &mut hidden, 1, &mut mudd_hist);
 
             // The same body the contiguous path runs, with the paged
             // backing as its one parameter. It used to be a copy, and
@@ -98,7 +99,7 @@ impl Decoder {
                     stores,
                 },
                 slots,
-                vres_rows.as_deref(),
+                vin.view(),
             ) {
                 residual_add(
                     &mut hidden,

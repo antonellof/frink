@@ -232,6 +232,10 @@ fixtures/decode_steps/clover_moe.txt decode REF_DECODE_STEPS=32 $F/clover_moe_ti
 ergo_graphs.rs:ERGO_GOLDEN logits $F/ergo_tiny.gguf @GRAPH
 ergo_graphs.rs:ERGO_PERIOD_GOLDEN logits $F/ergo_period_tiny.gguf @GRAPH
 fixtures/decode_steps/ergo.txt decode REF_DECODE_STEPS=32 $F/ergo_tiny.gguf @GRAPH
+limite_graphs.rs:LIMITE_GOLDEN logits $F/limite_tiny.gguf @GRAPH
+limite_graphs.rs:LIMITE_PLAIN_GOLDEN logits $F/limite_plain_tiny.gguf @GRAPH
+limite_graphs.rs:LIMITE_TAPS3_GOLDEN logits $F/limite_taps3_tiny.gguf @GRAPH
+fixtures/decode_steps/limite.txt decode REF_DECODE_STEPS=32 $F/limite_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SWITCH_GOLDEN logits $F/granite_switch_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SOFT_GOLDEN logits $F/granite_switch_soft_tiny.gguf @GRAPH
 fixtures/decode_steps/granite_switch.txt decode REF_DECODE_STEPS=32 $F/granite_switch_tiny.gguf @GRAPH

@@ -46,6 +46,18 @@ are the ones worth reading twice.
   ungated dense lead layer is now held to `feed_forward_length`, not to
   the experts' width. `domynedge` stays refused: it needs a second head
   width on its sliding layers, and its refusal now says so.
+- **`limite` is served** (#538), with libllama goldens and a 32-step
+  greedy decode. A tapped layer mixes earlier layers' inputs into its
+  attention input and its residual (`crate::mudd`), gated rows of a
+  value-embedding table are added to V (`crate::value_embd`), each head
+  loses its projection on its own normalised V (`crate::xsa`), and the
+  logits are capped by a scaled sigmoid (`crate::logit_cap`). Q and K
+  can now be normed without a weight before RoPE
+  (`WeightlessQkNorm::BeforeRope`), and the stream-scaled residual takes
+  a `{1}` scale (`ScaleWidth::Scalar`). Every fused device stack refuses
+  the model by name, so it runs on the host bodies. `ggml_l2_norm`'s
+  squares are now rounded to f32 before the double sum, as ggml rounds
+  them.
 
 ### Changed
 

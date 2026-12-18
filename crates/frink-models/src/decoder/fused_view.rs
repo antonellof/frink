@@ -182,6 +182,9 @@ impl Decoder {
             q_gate_interleaved,
             value_experts,
             value_residual,
+            value_embd_gate,
+            xsa,
+            mudd,
         } = attn;
         // No fused attention kernel gates, routes V, norms between the V
         // sum and `wo`, scales after it, or runs a convolution or a state
@@ -193,6 +196,13 @@ impl Decoder {
             || value_experts.is_some()
             // V reads the embedding rows too (`crate::value_residual`).
             || value_residual.is_some()
+            // V adds a gated row of the value embedding, the output loses
+            // its projection on its own V, and the input is mixed from
+            // earlier layers' (`crate::value_embd`, `crate::xsa`,
+            // `crate::mudd`; `limite.cpp:117-157,166-204`).
+            || value_embd_gate.is_some()
+            || xsa.is_some()
+            || mudd.is_some()
             || (sinks.is_some() && !caps.sinks)
             || attn_sub_norm.is_some()
             || o_scale.is_some()
@@ -395,6 +405,9 @@ mod tests {
             q_gate_interleaved: false,
             value_experts: None,
             value_residual: None,
+            value_embd_gate: None,
+            xsa: None,
+            mudd: None,
         }
     }
 

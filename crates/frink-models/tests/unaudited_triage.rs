@@ -67,7 +67,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 5,
+        n, 4,
         "the unaudited count moved. It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
@@ -214,7 +214,10 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          and 7 to 6 the same day when `clover_moe` closed on its per-layer expert width \
          (`frink_models::models::clover_moe`, tests/clover_moe_graphs.rs), and 6 to 5 the \
          same day when `ergo` closed on its stream-scaled residual and the norm on each \
-         expert's output (`frink_models::models::ergo`, tests/ergo_graphs.rs)"
+         expert's output (`frink_models::models::ergo`, tests/ergo_graphs.rs), and 5 to 4 the \
+         same day when `limite` closed on its dense cross-layer connections, value \
+         embedding, exclusive self-attention and sigmoid logit cap \
+         (`frink_models::models::limite`, tests/limite_graphs.rs)"
     );
 }
 
@@ -483,8 +486,8 @@ fn the_remaining_work_is_counted() {
     // closed the same day, and less `graniteswitch` from the 2026-09-19
     // move, which closed the same day too. Less `minicpm5_moe` and
     // `ricursive` from the 2026-12-02 move, which closed on 2026-12-18,
-    // and `clover_moe` and `ergo`, which closed the same day.
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 5);
+    // and `clover_moe`, `ergo` and `limite`, which closed the same day.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 4);
 }
 
 /// `minicpm3` is refused as an MLA model, not as an unaudited one.
@@ -1256,10 +1259,12 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 0, 4, 1),
+        (0, 0, 3, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 0, 4, 1) since 2026-12-18, \
-         when `clover_moe` closed on its per-layer expert width \
+         update this and docs/MODELS.md together. It is (0, 0, 3, 1) since 2026-12-18, \
+         when `limite` closed on its dense cross-layer connections, value embedding, \
+         exclusive self-attention and sigmoid logit cap (`frink_models::models::limite`, \
+         tests/limite_graphs.rs). It was (0, 0, 4, 1) for part of that day, after `clover_moe` closed on its per-layer expert width \
          (`frink_models::models::clover_moe`, tests/clover_moe_graphs.rs) and `ergo` on its \
          stream-scaled residual and per-expert norms (`frink_models::models::ergo`, \
          tests/ergo_graphs.rs). It was \
@@ -1394,7 +1399,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 5);
+    assert_eq!(fixture + arm + new_code + unknown, 4);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

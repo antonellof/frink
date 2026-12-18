@@ -47,6 +47,7 @@ config: ModelConfig {
         attn_out_heads: false,
     },
     value_experts: None,
+    mudd: None,
     adapter_switch: None,
     rope_freqs: None,
     rope_freqs_long: None,
@@ -96,7 +97,7 @@ config: ModelConfig {
     skip_stream: false,
     parallel_ssm: false,
     swa_chunked: true,
-    weightless_qk_norm: true,
+    weightless_qk_norm: AfterRopeOnRotating,
     rope_theta_swa: Some(
         10000.0,
     ),

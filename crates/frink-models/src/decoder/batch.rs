@@ -151,7 +151,8 @@ impl Decoder {
         // [batch, hidden], flattened row-major.
         let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| start_pos + b);
         let skip_rows = self.config.skip_stream.then(|| hidden_batch.clone());
-        let vres_rows = self.value_residual_rows(&hidden_batch);
+        let vin = self.value_inputs(&hidden_batch, tokens);
+        let mut mudd_hist = self.mudd_history();
 
         #[cfg(feature = "metal")]
         let use_metal_attn = crate::decoder::metal_eligibility::metal_attn_switched_on()
@@ -439,7 +440,7 @@ impl Decoder {
             // --- attention block ---
             let inputs = self.branch_inputs(layer, &hidden_batch, batch_size);
             let normed_batch: Vec<f32> =
-                self.pre_norm_residual(&layer.attn.norm_weight, &mut hidden_batch, batch_size);
+                self.attn_pre_norm(l, layer, &mut hidden_batch, batch_size, &mut mudd_hist);
             if let Some(d) = dump {
                 d.write("attn_norm", Some(l), 1, hidden_dim, &normed_batch);
             }
@@ -542,7 +543,7 @@ impl Decoder {
                     &normed_batch,
                     batch_size,
                     qkv_acts.as_ref(),
-                    vres_rows.as_deref(),
+                    vin.view().x0,
                 );
                 drop(qkv_acts);
                 // `granite-switch.cpp:355-357`: each row's slot's deltas on
@@ -568,9 +569,9 @@ impl Decoder {
                     &mut q_batch,
                     &mut k_batch,
                     &mut v_batch,
-                    q_width,
-                    kv_width,
-                    v_width,
+                    (q_width, kv_width, v_width),
+                    &normed_batch,
+                    vin.view().table,
                 );
                 // `build_qkv` names the biased projection `Qcur` again
                 // (llama-graph.cpp), so where there is a bias the roped
@@ -918,6 +919,7 @@ impl Decoder {
                     &mut attn_out_batch,
                     batch_size,
                     q_gate.as_deref(),
+                    &v_batch,
                 );
                 // `wo`, the residual and the FFN on the device, with the
                 // recurrent layers after it in the same submission

@@ -53,6 +53,7 @@ config: ModelConfig {
         attn_out_heads: false,
     },
     value_experts: None,
+    mudd: None,
     adapter_switch: None,
     rope_freqs: None,
     rope_freqs_long: None,
@@ -81,7 +82,9 @@ config: ModelConfig {
     embedding_scale: None,
     residual_scale: None,
     normed_residual_scale: None,
-    residual_form: StreamScaled,
+    residual_form: StreamScaled(
+        Channel,
+    ),
     logit_multiplier: None,
     attention_scale: None,
     clamp_kqv: None,
@@ -96,7 +99,7 @@ config: ModelConfig {
     skip_stream: false,
     parallel_ssm: false,
     swa_chunked: false,
-    weightless_qk_norm: false,
+    weightless_qk_norm: Off,
     rope_theta_swa: Some(
         50.0,
     ),

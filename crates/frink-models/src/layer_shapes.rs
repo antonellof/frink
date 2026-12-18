@@ -902,6 +902,9 @@ pub(crate) fn load_non_gqa_attention(
         q_gate_interleaved: false,
         value_experts: None,
         value_residual: None,
+        value_embd_gate: None,
+        xsa: None,
+        mudd: None,
     })
 }
 
@@ -1448,6 +1451,9 @@ mod tests {
             q_gate_interleaved: false,
             value_experts: None,
             value_residual: None,
+            value_embd_gate: None,
+            xsa: None,
+            mudd: None,
         };
         assert!(
             check_gqa_projection_widths(0, shape, head_dim, head_dim, hidden, &build(24, 12))

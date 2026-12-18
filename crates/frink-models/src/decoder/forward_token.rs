@@ -671,7 +671,8 @@ impl Decoder {
         // `hidden` empty on purpose -- and a skip-stream model never
         // reaches them (`metal_can_serve_model`).
         let skip_rows = self.config.skip_stream.then(|| hidden.clone());
-        let vres_rows = self.value_residual_rows(&hidden);
+        let vin = self.value_inputs(&hidden, &[token_id]);
+        let mut mudd_hist = self.mudd_history();
         let mut hrm = self.hrm_streams(&hidden);
         if run_cpu_layers {
             // Indexed rather than iterated, because a RUN of consecutive
@@ -792,10 +793,10 @@ impl Decoder {
                     // Residual is on-device; host rms_norm would use stale hidden.
                     Vec::new()
                 } else {
-                    self.pre_norm_residual(&layer.attn.norm_weight, &mut hidden, 1)
+                    self.attn_pre_norm(l, layer, &mut hidden, 1, &mut mudd_hist)
                 };
                 #[cfg(not(feature = "metal"))]
-                let normed = self.pre_norm_residual(&layer.attn.norm_weight, &mut hidden, 1);
+                let normed = self.attn_pre_norm(l, layer, &mut hidden, 1, &mut mudd_hist);
 
                 #[cfg(feature = "metal")]
                 {
@@ -1235,7 +1236,7 @@ impl Decoder {
                     tail,
                     precomputed,
                     slots,
-                    vres_rows.as_deref(),
+                    vin.view(),
                 );
                 // The attention layer's inputs came back instead of its
                 // output: run the whole layer on the device, at the head

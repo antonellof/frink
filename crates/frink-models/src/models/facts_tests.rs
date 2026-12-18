@@ -273,6 +273,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 multipliers: crate::scalar_multipliers::multiplier_support(name),
                 // No legacy table: only a definition states it.
                 logit_softcap: def.is_some_and(|f| f.scaling.logit_softcap),
+                // No legacy table: only a definition states it.
+                logit_sigmoid_cap: def.and_then(|f| f.scaling.logit_sigmoid_cap),
                 // The family's half from the catalog; a definition
                 // states its own (`afmoe`, the Gemma rows).
                 embeddings_scaled_by_sqrt_n_embd: def.map_or(
@@ -333,6 +335,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 }),
                 // No legacy table: only a definition states it.
                 adapter_switch: def.and_then(|f| f.topology.adapter_switch),
+                // No legacy table: only a definition states it.
+                mudd: def.and_then(|f| f.topology.mudd),
             },
             tensors: TensorFacts {
                 gpt_oss_layers: name == "gpt-oss",
@@ -378,6 +382,9 @@ fn the_facts_agree_with_every_public_lookup() {
                 vocab_size_out: def.and_then(|f| f.tensors.vocab_size_out),
                 // No legacy table: only a definition states it.
                 value_residual: def.and_then(|f| f.tensors.value_residual),
+                // No legacy table: only a definition states them.
+                value_embd: def.and_then(|f| f.tensors.value_embd),
+                xsa: def.and_then(|f| f.tensors.xsa),
             },
             rules: HparamRules {
                 swa_window_override: cap::swa_window_override,

@@ -172,7 +172,10 @@ fn llama4_matches_llama_cpp_on_all_three_paths() {
 fn llama4_128e_matches_llama_cpp_on_all_three_paths() {
     assert_all_three_paths_match(L4_128E, &L4_128E_GOLDEN);
     let d = load_graph_fixture(L4_128E);
-    assert!(!d.config.weightless_qk_norm);
+    assert_eq!(
+        d.config.weightless_qk_norm,
+        frink_models::weightless_qk_norm::WeightlessQkNorm::Off
+    );
     assert_eq!(d.config.moe.n_experts, 128);
 }
 
@@ -216,7 +219,11 @@ fn the_loaded_decoder_is_the_graph() {
     let t = c.attn_temperature.expect("llama4.cpp:15-17");
     assert_eq!((t.scale, t.floor_scale.get(), t.offset), (0.1, 8192, 1.0));
     assert!(t.unrotated_layers_only);
-    assert!(c.weightless_qk_norm, "16 experts: use_kq_norm");
+    assert_eq!(
+        c.weightless_qk_norm,
+        frink_models::weightless_qk_norm::WeightlessQkNorm::AfterRopeOnRotating,
+        "16 experts: use_kq_norm"
+    );
     assert!(d.layers.iter().all(|l| l.attn.q_norm.is_none()));
     // `:64`: step 2 makes layers 1 and 3 MoE and 0 and 2 dense.
     assert_eq!(c.moe_interleave_step, Some(2));
@@ -250,10 +257,11 @@ fn every_llama4_seam_is_visible_in_the_logits() {
     let mut d = load_graph_fixture(L4);
     assert_decoder_matches_on_all_three_paths(&d, &L4_GOLDEN, GRAPH_TOL, "baseline");
 
-    d.config.weightless_qk_norm = false;
+    d.config.weightless_qk_norm = frink_models::weightless_qk_norm::WeightlessQkNorm::Off;
     let worst = worst_vs(&decode(&d), &L4_GOLDEN);
     assert!(worst > 1e-2, "the QK norm not seen: {worst}");
-    d.config.weightless_qk_norm = true;
+    d.config.weightless_qk_norm =
+        frink_models::weightless_qk_norm::WeightlessQkNorm::AfterRopeOnRotating;
 
     // The temperature on EVERY layer, as the key-driven readers apply
     // it: the golden is below the floor, so make the floor small.

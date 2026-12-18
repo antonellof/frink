@@ -34,6 +34,12 @@ impl Decoder {
     ///
     /// Elementwise on the clamp and per-row on the bias, so a single
     /// row is the batch of one and both call shapes are the same body.
+    ///
+    /// Then, on a layer with a value-embedding gate, V's gated add of the
+    /// rows' value-embedding rows `table` (`crate::value_embd`,
+    /// `limite.cpp:166-172`), projected from `normed`, the attention
+    /// input: the next thing the graph does to V after `build_qkv`, so
+    /// in the one place every body passes V through.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_qkv_bias_and_clamp(
         &self,
@@ -41,9 +47,9 @@ impl Decoder {
         q: &mut [f32],
         k: &mut [f32],
         v: &mut [f32],
-        q_width: usize,
-        kv_width: usize,
-        v_width: usize,
+        (q_width, kv_width, v_width): (usize, usize, usize),
+        normed: &[f32],
+        table: Option<&[f32]>,
     ) {
         let add_bias = |x: &mut [f32], bias: Option<&std::sync::Arc<[f32]>>, width: usize| {
             if let Some(bias) = bias {
@@ -66,6 +72,22 @@ impl Decoder {
             clamp_in_place(q, c);
             clamp_in_place(k, c);
             clamp_in_place(v, c);
+        }
+
+        if let Some(gate) = &layer.attn.value_embd_gate {
+            let table = table.expect(
+                "a value-embedding gate without the step's value-embedding rows \
+                 (`Decoder::value_inputs`)",
+            );
+            let rows = v.len() / v_width;
+            crate::value_embd::add_gated_rows(
+                gate,
+                normed,
+                v,
+                table,
+                rows,
+                self.config.v_head_dim(),
+            );
         }
     }
 }
@@ -96,7 +118,15 @@ mod tests {
         let mut k = vec![-7.5f32; kv_width];
         let mut v = vec![100.0f32; kv_width];
         let layer = &d.layers[0];
-        d.apply_qkv_bias_and_clamp(layer, &mut q, &mut k, &mut v, q_width, kv_width, kv_width);
+        d.apply_qkv_bias_and_clamp(
+            layer,
+            &mut q,
+            &mut k,
+            &mut v,
+            (q_width, kv_width, kv_width),
+            &[],
+            None,
+        );
         assert!(q.iter().all(|&x| x == 8.0), "{q:?}");
         assert!(k.iter().all(|&x| x == -8.0), "{k:?}");
         assert!(
@@ -119,7 +149,15 @@ mod tests {
         let mut k = vec![-100.0f32; 2 * kv_width];
         let mut v = vec![100.0f32; 2 * kv_width];
         let layer = &d.layers[0];
-        d.apply_qkv_bias_and_clamp(layer, &mut q, &mut k, &mut v, q_width, kv_width, kv_width);
+        d.apply_qkv_bias_and_clamp(
+            layer,
+            &mut q,
+            &mut k,
+            &mut v,
+            (q_width, kv_width, kv_width),
+            &[],
+            None,
+        );
         assert!(q.iter().all(|&x| x == 100.0));
         assert!(k.iter().all(|&x| x == -100.0));
         assert!(v.iter().all(|&x| x == 100.5), "{v:?}");

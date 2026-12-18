@@ -73,8 +73,15 @@ pub fn rope_layers(_arch: &str, _n_layers: usize, has_window: bool, _dense: usiz
 }
 
 /// `llama4.cpp:43`: every Llama 4 but Maverick (128 experts).
-pub fn weightless_qk_norm(_arch: &str, n_experts: usize) -> bool {
-    n_experts != 128
+pub fn weightless_qk_norm(
+    _arch: &str,
+    n_experts: usize,
+) -> crate::weightless_qk_norm::WeightlessQkNorm {
+    if n_experts != 128 {
+        crate::weightless_qk_norm::WeightlessQkNorm::AfterRopeOnRotating
+    } else {
+        crate::weightless_qk_norm::WeightlessQkNorm::Off
+    }
 }
 
 /// `llama4.cpp:30` at `752103e9` reads `attention.rope_pattern` with

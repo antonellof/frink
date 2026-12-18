@@ -126,6 +126,10 @@ pub struct Decoder {
     /// else. `None` for every architecture that encodes position by
     /// rotation or not at all.
     pub position_embd: Option<WeightMatrix>,
+    /// The value-embedding table, `[n_vocab, n_embd_v_gqa]`, whose rows
+    /// gated layers add to V (`crate::value_embd`; `limite`). Read by
+    /// `Decoder::value_inputs` and nothing else.
+    pub value_embd: Option<WeightMatrix>,
     /// The norm on the token embeddings before layer 0
     /// (`norm_sites::EMBEDDING_NORM_ARCHITECTURES`: `bloom`'s
     /// `token_embd_norm`, a biased LayerNorm), or [`NormOp::None`] for

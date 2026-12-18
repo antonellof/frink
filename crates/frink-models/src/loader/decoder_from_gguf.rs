@@ -142,6 +142,15 @@ impl Decoder {
             config.hidden_dim,
             metadata_u64_any(&file, &[format!("{arch}.context_length")]).map(|v| v as usize),
         )?;
+        // The value-embedding table (`crate::value_embd`), for the graph
+        // that adds its rows to V.
+        let value_embd = crate::value_embd::load_table(
+            &file,
+            &arch,
+            facts.tensors.value_embd,
+            config.n_kv_heads * config.v_head_dim(),
+            config.vocab_size,
+        )?;
 
         // PHYSICAL layers: the blocks the file holds tensors for. A
         // looped model (`crate::layer_loops`) has more logical layers
@@ -369,6 +378,16 @@ impl Decoder {
                             facts.tensors.value_residual,
                             l,
                         )?,
+                        value_embd_gate: crate::value_embd::load_gate(
+                            &file,
+                            &arch,
+                            facts.tensors.value_embd,
+                            l,
+                            shape.attention.n_kv_heads(),
+                            config.hidden_dim,
+                        )?,
+                        xsa: crate::xsa::Xsa::load(&file, &arch, facts.tensors.xsa, l, n_heads)?,
+                        mudd: crate::mudd::MuddLayer::load(&file, &arch, &config, l)?,
                     };
                     crate::layer_shapes::check_gqa_projection_widths(
                         l,
@@ -949,6 +968,7 @@ impl Decoder {
             config,
             embedding,
             position_embd,
+            value_embd,
             embedding_norm,
             // `hrm-text.cpp:46` creates it REQUIRED, and only that
             // graph does (`crate::hrm`); the loader reads it for the
