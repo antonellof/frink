@@ -25,9 +25,12 @@
 //!
 //! So a block contributes `y.d * (d * sum(w * q8) + m * sum(q8))`. The
 //! `m` term is what ggml's `Q8_1` carries precomputed as `s`; here it is
-//! the block's int8 sum times the f32 scale, which is the same number
-//! before ggml rounds `s` to f16. Only the decoder differs per kind
-//! ([`Block`]); the dot and the min term are written once (ADR 0004).
+//! the block's int8 sum times the f16-rounded `d`, which is not quite
+//! ggml's number: `s` is the f32 scale times the sum, rounded to f16.
+//! Q4_1 on aarch64 reads `s` itself, in ggml's order
+//! ([`crate::q4_1_q8_1`], #838); Q5_1 and the x86 arms keep this form,
+//! listed in ADR 0009. Only the decoder differs per kind ([`Block`]);
+//! the dot and the min term are written once (ADR 0004).
 //!
 //! The scalar body is the twin every SIMD arm is checked against, and
 //! the f32 kernels are a second reference.
@@ -216,7 +219,9 @@ macro_rules! kind_fns {
     };
 }
 
-kind_fns!(Q4_1, dot_q4_1_q8, dot_q4_1_q8_scalar, "Q4_1");
+// Q4_1 on aarch64 is `crate::q4_1_q8_1`, ggml's ARM body; this is
+// the Q4_1 dot everywhere else.
+kind_fns!(Q4_1, dot_q4_1_q8_legacy, dot_q4_1_q8_legacy_scalar, "Q4_1");
 kind_fns!(Q5_0, dot_q5_0_q8, dot_q5_0_q8_scalar, "Q5_0");
 kind_fns!(Q5_1, dot_q5_1_q8, dot_q5_1_q8_scalar, "Q5_1");
 kind_fns!(Iq4Nl, dot_iq4_nl_q8, dot_iq4_nl_q8_scalar, "IQ4_NL");

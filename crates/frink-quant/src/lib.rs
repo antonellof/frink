@@ -39,8 +39,12 @@ pub mod ggml_x86_q8_0;
 pub use ggml_x86_q8_0::dot_q8_0_q8_avx2_order;
 pub mod legacy_q8;
 pub use legacy_q8::{
-    dot_iq4_nl_q8, dot_iq4_nl_q8_scalar, dot_mxfp4_q8, dot_mxfp4_q8_scalar, dot_q4_1_q8,
-    dot_q4_1_q8_scalar, dot_q5_0_q8, dot_q5_0_q8_scalar, dot_q5_1_q8, dot_q5_1_q8_scalar,
+    dot_iq4_nl_q8, dot_iq4_nl_q8_scalar, dot_mxfp4_q8, dot_mxfp4_q8_scalar, dot_q5_0_q8,
+    dot_q5_0_q8_scalar, dot_q5_1_q8, dot_q5_1_q8_scalar,
+};
+pub mod q4_1_q8_1;
+pub use q4_1_q8_1::{
+    dot_q4_1_q8, dot_q4_1_q8_1_pair_form, dot_q4_1_q8_1_scalar, q4_1_q8_1_batch_dot,
 };
 pub mod q2_q3_k_q8;
 pub use q2_q3_k_q8::{dot_q2_k_q8_k, dot_q2_k_q8_k_scalar, dot_q3_k_q8_k, dot_q3_k_q8_k_scalar};

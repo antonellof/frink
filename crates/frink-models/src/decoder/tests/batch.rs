@@ -121,7 +121,10 @@ fn forward_batch_matches_sequential_forward_token_to_one_ulp() {
 /// `forward_batch_last` exists to skip the vocabulary projection for
 /// every position but the last, so the one thing that must hold is
 /// that the row it *does* produce is the same row `forward_batch`
-/// would have produced. It must also leave the KV cache in the same
+/// would have produced. Bit for bit on these f32 weights, whose batch
+/// and one-row kernels agree; on a quantized FFN the trimmed last
+/// layer may differ in the last bit, as libllama's does
+/// (`tests/last_layer_output_rows.rs`). It must also leave the KV cache in the same
 /// state -- prefill's whole purpose -- which is checked by decoding
 /// one more token from each cache and comparing.
 #[test]

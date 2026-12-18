@@ -15,6 +15,18 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pure Q4_K, Q5_K, Q6_K and Q4_1 match libllama bit for bit on ARM**
+  (#838). They read DRIFT under `frink parity` on Llama-3.2-1B (decode
+  KL 1.2e-3 to 4.1e-3) and now read KL 0, first token and decode. The
+  Kx8 NEON kernels fuse their scale multiply-adds where clang fuses
+  ggml's `vmlaq_f32`; a partial quad of a prefill batch takes the GEMV
+  as ggml's chunking gives it; Q8_1 activations carry ggml's `s`; Q4_1
+  runs ggml's one-row and two-row ARM bodies where ggml does; and a
+  prompt whose last logits alone are wanted runs the last layer's FFN
+  on that row only, as llama.cpp's `inp_out_ids` gather does.
+
 ## [0.79.0] - 2026-12-12
 
 ### Added

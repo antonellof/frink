@@ -336,7 +336,7 @@ pub unsafe fn gemm_q6_kx8_q8_k_neon_i8mm(
                 let q8_d = vdupq_n_f32(*tile.d.as_ptr().add(b * Q8_K_BLOCKLEN + i));
                 let scale = vmulq_f32(vld1q_f32(d_arr.as_ptr().add(j * 4)), q8_d);
                 let idx = 2 * i + j;
-                acc_f32[idx] = vmlaq_f32(acc_f32[idx], vcvtq_f32_s32(reorder_acc[idx]), scale);
+                acc_f32[idx] = vfmaq_f32(acc_f32[idx], vcvtq_f32_s32(reorder_acc[idx]), scale);
             }
         }
     }

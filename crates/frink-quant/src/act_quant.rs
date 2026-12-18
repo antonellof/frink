@@ -26,6 +26,12 @@ pub struct Q8Activations {
     /// always an f16 value: `block_q8_0` stores `d` as f16 and every ggml
     /// dot reads it back from there.
     pub d: Vec<f32>,
+    /// Per-block `d * sum(q)` as `block_q8_1.s` holds it: the f32 scale
+    /// before its own f16 rounding, times the block's integer sum, then
+    /// rounded to f16 (`quantize_row_q8_1`). `n_blocks` long. Only the
+    /// `Q8_1` dots read it (Q4_1, #838); `d` rounded to f16 first is a
+    /// different number on most blocks.
+    pub s: Vec<f32>,
 }
 
 impl Q8Activations {
@@ -159,6 +165,7 @@ fn quantize_q8_0_as(x: &[f32], form: Q8_0Form) -> Q8Activations {
     let n_blocks = x.len() / Q8_0_BLOCK_ELEMS;
     let mut q = vec![0i8; n_blocks * Q8_0_BLOCK_ELEMS];
     let mut d = vec![0f32; n_blocks];
+    let mut s = vec![0f32; n_blocks];
     // Serial on purpose: see `quantize_activations_q8_k`. The parallel
     // split this replaces was also 32-byte `q` chunks (two per cache
     // line) with adjacent `d` writes: false sharing on every store.
@@ -184,8 +191,13 @@ fn quantize_q8_0_as(x: &[f32], form: Q8_0Form) -> Q8Activations {
             // Never binds (see `quantize_activations_q8_k`).
             *slot = r.clamp(-127.0, 127.0) as i8;
         }
+        let sum: i32 = q[b * Q8_0_BLOCK_ELEMS..(b + 1) * Q8_0_BLOCK_ELEMS]
+            .iter()
+            .map(|&v| v as i32)
+            .sum();
+        s[b] = f16::from_f32(scale * sum as f32).to_f32();
     }
-    Q8Activations { q, d }
+    Q8Activations { q, d, s }
 }
 
 #[cfg(test)]

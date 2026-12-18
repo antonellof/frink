@@ -142,8 +142,8 @@ pub unsafe fn gemv_q5_kx8_q8_k_neon_sdot(
                 bias_acc[1] = vmlal_s16(bias_acc[1], bsums_vec_hi, vget_high_s16(q5sb_mins[1]));
             }
 
-            acc_f32[0] = vmlsq_f32(acc_f32[0], vcvtq_f32_s32(bias_acc[0]), sb_min_0123);
-            acc_f32[1] = vmlsq_f32(acc_f32[1], vcvtq_f32_s32(bias_acc[1]), sb_min_4567);
+            acc_f32[0] = vfmsq_f32(acc_f32[0], vcvtq_f32_s32(bias_acc[0]), sb_min_0123);
+            acc_f32[1] = vfmsq_f32(acc_f32[1], vcvtq_f32_s32(bias_acc[1]), sb_min_4567);
         }
 
         let base = x * Q5_KX8_NROWS;
@@ -292,7 +292,7 @@ pub unsafe fn gemv_q5_kx8_q8_k_neon_8x8(
 
                     let mut bias = vmull_s16(bsums_vec_lo, mins_lo);
                     bias = vmlal_s16(bias, bsums_vec_hi, mins_hi);
-                    acc_f32[i] = vmlsq_f32(acc_f32[i], sb_min[i], vcvtq_f32_s32(bias));
+                    acc_f32[i] = vfmsq_f32(acc_f32[i], sb_min[i], vcvtq_f32_s32(bias));
                 }
             }
         }
@@ -445,7 +445,7 @@ pub unsafe fn gemm_q5_kx8_q8_k_neon_sdot(
         for a in 0..na {
             for c in 0..2 {
                 acc_f32[a][c] =
-                    vmlsq_f32(acc_f32[a][c], vcvtq_f32_s32(bias_acc[a][c]), sb_min[a][c]);
+                    vfmsq_f32(acc_f32[a][c], vcvtq_f32_s32(bias_acc[a][c]), sb_min[a][c]);
                 bias_acc[a][c] = vdupq_n_s32(0);
             }
         }
@@ -623,8 +623,8 @@ pub unsafe fn gemm_q5_kx8_q8_k_neon_i8mm(
                 let dmins = vmulq_f32(vld1q_f32(dmin_arr.as_ptr().add(j * 4)), q8_d);
                 let scale = vmulq_f32(vld1q_f32(d_arr.as_ptr().add(j * 4)), q8_d);
                 let idx = 2 * i + j;
-                acc_f32[idx] = vmlsq_f32(acc_f32[idx], vcvtq_f32_s32(bias_acc[idx]), dmins);
-                acc_f32[idx] = vmlaq_f32(acc_f32[idx], vcvtq_f32_s32(reorder_acc[idx]), scale);
+                acc_f32[idx] = vfmsq_f32(acc_f32[idx], vcvtq_f32_s32(bias_acc[idx]), dmins);
+                acc_f32[idx] = vfmaq_f32(acc_f32[idx], vcvtq_f32_s32(reorder_acc[idx]), scale);
             }
         }
     }

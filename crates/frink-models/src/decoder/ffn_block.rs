@@ -100,6 +100,24 @@ pub(crate) struct BranchInputs {
     pub(crate) ffn: FfnInput,
 }
 
+impl BranchInputs {
+    /// Whether the FFN reads nothing but the post-attention residual,
+    /// so dropping rows from that residual drops them from the FFN too.
+    /// Exhaustive on purpose: a new operand must say whether it holds
+    /// per-row state.
+    pub(crate) fn reads_only_the_residual(&self) -> bool {
+        let router = match self.router {
+            RouterOperand::FfnInput => true,
+            RouterOperand::Precomputed(_) | RouterOperand::BranchInput(_) => false,
+        };
+        let ffn = match self.ffn {
+            FfnInput::PostAttnResidual => true,
+            FfnInput::LayerInput(_) => false,
+        };
+        router && ffn
+    }
+}
+
 /// Whether the batched FFN body may take its batched kernels
 /// (`dense_ffn_batch`, `moe_ffn_batch`, the Metal MoE prefill) or must
 /// run every row through the per-position bodies.

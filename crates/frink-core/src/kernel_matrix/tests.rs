@@ -294,7 +294,9 @@ fn varied(kind: QuantKind, rows: usize, cols: usize) -> WeightMatrix {
 ///
 /// 19 rows leave a tail past the interleaved row groups, 512 columns
 /// give every kind at least two blocks to accumulate, and a batch of 5
-/// fills one activation quad and starts a second.
+/// fills one activation quad and starts a second. The batch is odd so
+/// Q4_1 stays on ggml's one-row `vec_dot`, which its two-row form
+/// (an even batch on an i8mm host) does not match.
 #[test]
 fn a_decode_matvec_equals_its_prefill_gemm_row_bit_for_bit() {
     if crate::weight_matrix::active_backend() != Backend::Cpu {
@@ -307,23 +309,25 @@ fn a_decode_matvec_equals_its_prefill_gemm_row_bit_for_bit() {
         if !cpu_int_dot_kind_supported(kind, cols) {
             continue;
         }
-        // ggml's ARM GEMV and GEMM close Q4_K and Q5_K blocks in
+        // ggml's ARM GEMV and GEMM close Q4_K, Q5_K and Q6_K blocks in
         // different orders, so decode and prefill differ in libllama
-        // too there, and the NEON GEMVs here follow its GEMV
-        // (`frink_quant::x4_gemm_serves_matvec`). Their row groups are
-        // exempt on aarch64; the rows past the last group are not.
-        let first_checked =
-            if cfg!(target_arch = "aarch64") && matches!(kind, QuantKind::Q4K | QuantKind::Q5K) {
-                rows - rows % 8
-            } else {
-                0
-            };
+        // too there, and frink follows both (#838). Only a token in a
+        // full quad of a row group takes the GEMM: the tokens past the
+        // last full quad run the GEMV, as ggml's
+        // `forward_mul_mat_one_chunk` gives them to it, and the rows past
+        // the last group run the row dot. Those are still checked.
+        let gemm_cells = |b: usize, r: usize| {
+            cfg!(target_arch = "aarch64")
+                && matches!(kind, QuantKind::Q4K | QuantKind::Q5K | QuantKind::Q6K)
+                && b < batch - batch % 4
+                && r < rows - rows % 8
+        };
         let w = varied(kind, rows, cols);
         let xb = lossy_acts(batch * cols, 23);
         let batched = w.apply_batch(&xb, batch);
         for b in 0..batch {
             let decoded = w.apply(&xb[b * cols..(b + 1) * cols]);
-            for r in first_checked..rows {
+            for r in (0..rows).filter(|&r| !gemm_cells(b, r)) {
                 let (d, p) = (decoded[r], batched[b * rows + r]);
                 assert!(
                     d.is_finite(),

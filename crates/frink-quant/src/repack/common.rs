@@ -124,10 +124,13 @@ pub fn interleaved_gemm_is_accelerated(interleave: usize) -> bool {
 /// `crate::ggml_x86_q8_0`). Four of the five kinds have no AVX2 GEMV at all, so the GEMV
 /// is the scalar loop that measured 4x to 8.8x slower than the f32 dot.
 ///
-/// False on aarch64: ggml's ARM GEMV closes each Q4_K and Q5_K sub-block
-/// with an f32 multiply-add while its GEMM sums the block in i32 first,
-/// so decode and prefill differ there in ggml as well, and the NEON GEMVs
-/// here follow ggml's GEMV. False on a host with no SIMD `×4` GEMM, whose
+/// False on aarch64: ggml's i8mm GEMV closes each Q4_K and Q5_K
+/// sub-block with an f32 multiply-add while its GEMM sums the block in
+/// i32 first, and its Q6_K GEMV rounds the product its GEMM fuses, so
+/// decode and prefill differ there in ggml as well. The NEON GEMVs here
+/// follow ggml's GEMV, the GEMMs its GEMM, and a batch's tokens past its
+/// last full quad take the GEMV, as ggml's chunking gives them to it
+/// (#838). False on a host with no SIMD `×4` GEMM, whose
 /// portable batch GEMM already runs the GEMV once per activation.
 #[inline]
 pub fn x4_gemm_serves_matvec(interleave: usize) -> bool {
