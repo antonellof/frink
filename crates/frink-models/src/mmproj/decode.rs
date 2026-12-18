@@ -1,8 +1,9 @@
 //! A prompt that holds an image, decoded through the text model: the
 //! library half of `mtmd_tokenize` and `mtmd_helper_eval_chunks`
 //! (`tools/mtmd/mtmd.cpp`, `mtmd-helper.cpp` and `mtmd-helper-common.h`
-//! at `752103e9`), docs/plans/multimodal.md step 4. No flag reaches it
-//! yet (step 5).
+//! at `752103e9`), docs/plans/multimodal.md step 4. The CLI's
+//! `--image` and the server's media parts reach it (step 5); the host and
+//! Metal bodies decode it (steps 4b and 6a).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -189,22 +190,37 @@ pub fn tokenize(
 
 /// Why this build does not decode an image, or `None` when it does.
 ///
-/// A build with a GPU backend compiled in refuses: a device body
-/// rotates a token at the cache's row count in places, and after an
-/// image the rows run ahead of the positions. Those bodies are not held
-/// to libmtmd yet (docs/plans/multimodal.md, step 6). The one predicate
-/// [`eval_chunks`] and every front end ask, so they cannot disagree.
-pub fn gpu_build_refusal() -> Option<&'static str> {
-    cfg!(any(
-        feature = "metal",
-        feature = "cuda",
-        feature = "rocm",
-        feature = "vulkan"
-    ))
-    .then_some(
-        "decoding an image is CPU-only until the GPU step of docs/plans/multimodal.md \
-         (step 6); this build has a GPU backend compiled in",
-    )
+/// Per backend. The host bodies and the Metal bodies rotate a row at the
+/// positions it is given and land it after the cache's rows
+/// (docs/plans/multimodal.md, steps 4b and 6a), so a CPU-only build and
+/// a Metal build decode an image, the Metal one with any layer it does
+/// not serve on the host. The CUDA, ROCm and Vulkan bodies still rotate
+/// row `b` at `start_pos + b` and in places read the position off the
+/// cache's row count, which an image's rows run ahead of; a build with
+/// one compiled in refuses, naming it, until its own part of step 6.
+/// The one predicate [`eval_chunks`] and every front end ask, so they
+/// cannot disagree.
+pub fn image_backend_refusal() -> Option<&'static str> {
+    macro_rules! refused_on {
+        ($backend:literal) => {
+            concat!(
+                "decoding an image is held to libmtmd on the CPU and on Metal only; this build \
+                 has the ",
+                $backend,
+                " backend compiled in, whose bodies do not take an image's positions yet \
+                 (docs/plans/multimodal.md, step 6)"
+            )
+        };
+    }
+    if cfg!(feature = "cuda") {
+        Some(refused_on!("CUDA"))
+    } else if cfg!(feature = "rocm") {
+        Some(refused_on!("ROCm"))
+    } else if cfg!(feature = "vulkan") {
+        Some(refused_on!("Vulkan"))
+    } else {
+        None
+    }
 }
 
 /// What [`eval_chunks`] leaves: the last token's logits and the position
@@ -216,11 +232,14 @@ pub struct Evaluated {
 }
 
 /// `mtmd_helper_eval_chunks(..., n_past, seq_id 0, n_batch, logits_last
-/// = true, ...)` on the host CPU: every chunk decoded into `kv_caches`
-/// in order, from position `n_past`.
+/// = true, ...)`: every chunk decoded into `kv_caches` in order, from
+/// position `n_past`, on whichever of the host and Metal bodies serve
+/// each layer. After an image the caches are told where the text
+/// resumes ([`KvCache::resume_at`]): a device mirror checks a token's
+/// position against its rows with that lag.
 ///
-/// Refused on a build with a GPU backend compiled in
-/// ([`gpu_build_refusal`]).
+/// Refused on a build with the CUDA, ROCm or Vulkan backend compiled in
+/// ([`image_backend_refusal`]).
 pub fn eval_chunks(
     decoder: &Decoder,
     chunks: &[Chunk],
@@ -228,7 +247,7 @@ pub fn eval_chunks(
     n_batch: usize,
     kv_caches: &mut [KvCache],
 ) -> Result<Evaluated, String> {
-    if let Some(why) = gpu_build_refusal() {
+    if let Some(why) = image_backend_refusal() {
         return Err(why.into());
     }
     if n_batch == 0 {
@@ -258,6 +277,9 @@ pub fn eval_chunks(
                     decoder.forward_embd_batch(rows, pos, kv_caches)?;
                 }
                 n_past += image.n_pos();
+                for cache in kv_caches.iter_mut() {
+                    cache.resume_at(n_past);
+                }
                 logits = None;
             }
         }

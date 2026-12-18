@@ -121,6 +121,11 @@ pub mod kv_wire;
 #[cfg(feature = "metal")]
 pub mod rope;
 
+/// A batch's RoPE positions apart from its KV rows: a text run, or an
+/// image's four M-RoPE streams per row (docs/plans/multimodal.md, step 6).
+#[cfg(feature = "metal")]
+pub mod rope_positions;
+
 #[cfg(feature = "metal")]
 mod fa_vec_decode;
 

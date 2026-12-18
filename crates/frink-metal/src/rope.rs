@@ -11,6 +11,7 @@
 use crate::attn::upload_f32;
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, shared_metal, MetalError};
+pub(crate) use crate::rope_positions::EncodedPositions;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
@@ -169,6 +170,9 @@ kernel void rope_pairs(
     device float* vecs2 [[buffer(9)]],
     constant uint& n_heads2 [[buffer(10)]],
     constant uint& n_tokens [[buffer(11)]],
+    device const uint4* streams [[buffer(12)]],
+    device const uint* band_stream [[buffer(13)]],
+    constant uint& use_streams [[buffer(14)]],
     uint3 gid [[thread_position_in_grid]]
 ) {
     const uint i = gid.x;
@@ -184,7 +188,11 @@ kernel void rope_pairs(
     const uint head = second ? (h - n_heads) : h;
     const uint heads_here = second ? n_heads2 : n_heads;
     device float* vec = base + (t * heads_here + head) * head_dim;
-    const uint pos = base_pos + t;
+    // A text row is at `base_pos + t` on every band. An embedding row
+    // (`use_streams`, `crate::rope_positions`) has four position streams
+    // `[t, h, w, e]`, and band `i` turns by the one `band_stream[i]`
+    // names (ggml `rope_multi`'s sector rule, `ggml_mrope_cache_init`).
+    const uint pos = use_streams != 0u ? streams[t][band_stream[i]] : base_pos + t;
     float freq = 1.0f / pow(theta, (2.0f * float(i)) / float(rot));
     float angle = float(pos) * freq;
     if (use_freq_factors != 0u) {
@@ -203,11 +211,13 @@ kernel void rope_pairs(
 template [[host_name("rope_norm_pairs")]] kernel void rope_pairs<false>(
     device float*, constant uint&, constant uint&, constant float&, constant uint&,
     device const float*, constant uint&, constant uint&, constant float&, device float*,
-    constant uint&, constant uint&, uint3);
+    constant uint&, constant uint&, device const uint4*, device const uint*,
+    constant uint&, uint3);
 template [[host_name("rope_neox_pairs")]] kernel void rope_pairs<true>(
     device float*, constant uint&, constant uint&, constant float&, constant uint&,
     device const float*, constant uint&, constant uint&, constant float&, device float*,
-    constant uint&, constant uint&, uint3);
+    constant uint&, constant uint&, device const uint4*, device const uint*,
+    constant uint&, uint3);
 "#;
 
 /// The kernel (source, entry point) for a pairing convention. One
@@ -277,15 +287,16 @@ pub(crate) fn encode_rope(
         second,
         head_dim,
         theta,
-        pos,
+        EncodedPositions::Run(pos),
         1,
         freq_factors,
     )
 }
 
-/// RoPE `n_tokens` consecutive positions from `base_pos` in one
-/// dispatch: `vecs` is `[n_tokens, n_heads, head_dim]`. The prefill
-/// shape of [`encode_rope`], on the same kernel.
+/// RoPE `n_tokens` rows in one dispatch, each at the position
+/// `positions` gives it (`crate::rope_positions`): `vecs` is
+/// `[n_tokens, n_heads, head_dim]`. The prefill shape of
+/// [`encode_rope`], on the same kernel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_rope_batch(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
@@ -295,7 +306,7 @@ pub(crate) fn encode_rope_batch(
     n_heads: u32,
     head_dim: u32,
     theta: f32,
-    base_pos: u32,
+    positions: EncodedPositions<'_>,
     n_tokens: u32,
     freq_factors: Option<&ProtocolObject<dyn MTLBuffer>>,
 ) -> Result<(), MetalError> {
@@ -310,7 +321,7 @@ pub(crate) fn encode_rope_batch(
         None,
         head_dim,
         theta,
-        base_pos,
+        positions,
         n_tokens,
         freq_factors,
     )
@@ -327,7 +338,7 @@ fn encode_rope_grid(
     second: Option<RopeTarget<'_>>,
     head_dim: u32,
     theta: f32,
-    base_pos: u32,
+    positions: EncodedPositions<'_>,
     n_tokens: u32,
     freq_factors: Option<&ProtocolObject<dyn MTLBuffer>>,
 ) -> Result<(), MetalError> {
@@ -363,7 +374,10 @@ fn encode_rope_grid(
             4,
             3,
         );
-        let mut pos_u = base_pos;
+        let mut pos_u = match positions {
+            EncodedPositions::Run(start) => start,
+            EncodedPositions::Streams { .. } => 0,
+        };
         encoder.setBytes_length_atIndex(
             NonNull::new(&mut pos_u as *mut u32 as *mut _).unwrap(),
             4,
@@ -416,6 +430,31 @@ fn encode_rope_grid(
             NonNull::new(&mut n_tokens_u as *mut u32 as *mut _).unwrap(),
             4,
             11,
+        );
+        let mut use_streams = match positions {
+            EncodedPositions::Run(_) => {
+                // Unread with `use_streams = 0`: two 16-byte scratches so
+                // slots 12 and 13 are valid bindings.
+                let mut scratch = [0u8; 16];
+                for index in [12, 13] {
+                    encoder.setBytes_length_atIndex(
+                        NonNull::new(scratch.as_mut_ptr() as *mut _).unwrap(),
+                        16,
+                        index,
+                    );
+                }
+                0u32
+            }
+            EncodedPositions::Streams { pos, band_stream } => {
+                encoder.setBuffer_offset_atIndex(Some(pos), 0, 12);
+                encoder.setBuffer_offset_atIndex(Some(band_stream), 0, 13);
+                1u32
+            }
+        };
+        encoder.setBytes_length_atIndex(
+            NonNull::new(&mut use_streams as *mut u32 as *mut _).unwrap(),
+            4,
+            14,
         );
     }
     // The pair axis is sized from the HEAD width, an upper bound on the
@@ -527,7 +566,7 @@ pub fn launch_rope_heads_batch_host(
         n_heads as u32,
         head_dim as u32,
         theta,
-        base_pos as u32,
+        EncodedPositions::Run(base_pos as u32),
         n_tokens as u32,
         ff_buf.as_deref(),
     )?;

@@ -348,6 +348,7 @@ pub fn launch_decode_dense_stack(
     // Head width and KV head count are the SLOT's, per layer: Gemma-4's
     // sliding and full layers differ in both widths.
     // A conv layer owns no KV slot: the slots are the attention layers'.
+    let row = kvs.first().map_or(0, |kv| kv.seq_len);
     let owned = check_layer_kv(
         layers
             .iter()
@@ -357,7 +358,9 @@ pub fn launch_decode_dense_stack(
     );
     for (kv, owned) in kvs.iter().zip(&owned) {
         assert!(*owned, "a KV slot no layer of this stack writes");
-        assert_eq!(pos, kv.seq_len);
+        // `pos` is the token's RoPE position; it lands at row `row` of
+        // every slot, past `pos` after an image (`crate::rope_positions`).
+        assert_eq!(kv.seq_len, row, "every slot holds the same rows");
         if kv.seq_len >= kv.capacity {
             return Err(MetalError::CommandFailed);
         }
@@ -820,7 +823,7 @@ pub fn launch_decode_dense_stack(
 
                 if own_kv.is_some() {
                     let token_elems = (n_kv_heads * head_dim) as u32;
-                    let offset = (pos * n_kv_heads * head_dim) as u32;
+                    let offset = (row * n_kv_heads * head_dim) as u32;
                     spans.span(&cmd_buf, &mut encoder, "kv_append")?;
                     mrs.begin_op(&encoder, &[k_buf, v_buf], &[kv_k, kv_v]);
                     // K and V in one dispatch: same offset, same length, disjoint
@@ -837,11 +840,13 @@ pub fn launch_decode_dense_stack(
                     mrs.end_op(&[k_buf, v_buf], &[kv_k, kv_v]);
                 }
 
-                let new_seq = (pos + 1) as u32;
-                // Sliding window: only the last `window` positions (incl. current)
-                // are visible, matching `causal_gqa_attention_windowed`.
+                let new_seq = (row + 1) as u32;
+                // Sliding window: only the last `window` rows (incl. current)
+                // are visible, matching `causal_gqa_attention_windowed`. A
+                // windowed layer's rows are its positions: no image
+                // reaches one.
                 let kv_start = match attn.window {
-                    Some(w) => (pos + 1).saturating_sub(w) as u32,
+                    Some(w) => (row + 1).saturating_sub(w) as u32,
                     None => 0,
                 };
                 spans.span(&cmd_buf, &mut encoder, "gqa")?;
@@ -1123,7 +1128,7 @@ pub fn launch_decode_dense_stack(
     spans.finish(&cmd_buf, "dense-decode/tok", 32);
 
     for kv in kvs.iter_mut() {
-        kv.seq_len = pos + 1;
+        kv.seq_len = row + 1;
     }
     drop(ple_guard);
 

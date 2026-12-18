@@ -46,6 +46,16 @@ impl Decoder {
         }
     }
 
+    /// The device row a token at RoPE position `pos` takes in `cache`'s
+    /// sequence: its slot, `pos` plus the lag an image left
+    /// ([`KvCache::position_lag`]; 0 for a text-only sequence). What every
+    /// decode check compares a mirror's `seq_len` with, so the token's
+    /// row and its position cannot be read off one another.
+    #[cfg(feature = "metal")]
+    pub(super) fn device_row(pos: usize, cache: &KvCache) -> usize {
+        pos + cache.position_lag()
+    }
+
     /// Make the host [`KvCache`] hold, as real values, every row Metal
     /// holds: replace the placeholder rows a Metal prefill advanced it
     /// by ([`Self::advance_host_kv_after_metal_prefill`]) and append the

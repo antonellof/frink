@@ -275,7 +275,7 @@ pub(crate) fn encode_attn_layer(
                 heads as u32,
                 hd as u32,
                 r.theta,
-                start_pos as u32,
+                crate::rope::EncodedPositions::Run(start_pos as u32),
                 rows as u32,
                 ff,
             )?;

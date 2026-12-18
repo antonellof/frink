@@ -15,8 +15,11 @@
 //! `tokN`, so the printed text names each token; `<unk>` and `</s>`
 //! print nothing, and a wrong one there shows in the tokens after it.
 //!
-//! CPU builds only: a GPU build refuses an image (step 6), and
-//! `a_gpu_build_refuses_an_image_by_name` holds that.
+//! On the host in every build that decodes an image, and on a Metal
+//! build again with `-dev metal -ngl all` (docs/plans/multimodal.md, step
+//! 6a), against the same tokens. A CUDA, ROCm or Vulkan build refuses an
+//! image, and `a_cuda_rocm_or_vulkan_build_refuses_an_image_by_name`
+//! holds that.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -25,29 +28,55 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../frink-models/tests/fixtures")
 }
 
+/// Where a run computes.
+#[derive(Clone, Copy, Debug)]
+enum Engine {
+    Host,
+    /// `-dev metal -ngl all`, on a Metal build.
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
+    Metal,
+}
+
+/// The engines this build decodes an image on.
+#[cfg_attr(
+    any(feature = "cuda", feature = "rocm", feature = "vulkan"),
+    allow(dead_code)
+)]
+fn engines() -> &'static [Engine] {
+    if cfg!(feature = "metal") {
+        &[Engine::Host, Engine::Metal]
+    } else {
+        &[Engine::Host]
+    }
+}
+
 fn frink(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_frink"))
-        .arg("--allow-multiple-instances")
-        .args(args)
-        .env("FRINK_METAL", "0")
+    frink_on(Engine::Host, args)
+}
+
+fn frink_on(engine: Engine, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_frink"));
+    cmd.arg("--allow-multiple-instances")
         .env("FRINK_CUDA", "0")
         .env("FRINK_VULKAN", "0")
-        .env("FRINK_QUIET", "1")
-        .output()
-        .expect("running frink")
+        .env("FRINK_QUIET", "1");
+    match engine {
+        Engine::Host => {
+            cmd.env("FRINK_METAL", "0");
+        }
+        Engine::Metal => {
+            cmd.args(["-dev", "metal", "-ngl", "all"]);
+        }
+    }
+    cmd.args(args).output().expect("running frink")
 }
 
 fn path(name: &str) -> String {
     fixtures().join(name).to_str().unwrap().to_string()
 }
 
-#[cfg(not(any(
-    feature = "metal",
-    feature = "cuda",
-    feature = "rocm",
-    feature = "vulkan"
-)))]
-mod cpu {
+#[cfg(not(any(feature = "cuda", feature = "rocm", feature = "vulkan")))]
+mod decodes {
     use super::*;
     use frink_models::tokenizer::GgufSpmTokenizer;
 
@@ -68,38 +97,51 @@ mod cpu {
         (field("prompt "), tokens)
     }
 
-    /// `frink run` on one golden's fixtures, against the golden's tokens.
+    /// `frink run` on one golden's fixtures, against the golden's tokens,
+    /// on every engine this build decodes an image on.
     fn check(golden_name: &str, mmproj: &str, text: &str, image: &str) {
+        for &engine in engines() {
+            check_on(engine, golden_name, mmproj, text, image);
+        }
+    }
+
+    fn check_on(engine: Engine, golden_name: &str, mmproj: &str, text: &str, image: &str) {
         let (prompt, tokens) = golden(golden_name);
         let text_model = path(&format!("{text}_tiny.gguf"));
-        let out = frink(&[
-            "-m",
-            &text_model,
-            "--mmproj",
-            &path(&format!("{mmproj}_tiny.gguf")),
-            "--image",
-            &path(&format!("images/{image}.png")),
-            "-p",
-            &prompt,
-            "--no-cnv",
-            "--temp",
-            "0",
-            "--repeat-penalty",
-            "1.0",
-            "--ignore-eos",
-            "-n",
-            &tokens.len().to_string(),
-        ]);
+        let out = frink_on(
+            engine,
+            &[
+                "-m",
+                &text_model,
+                "--mmproj",
+                &path(&format!("{mmproj}_tiny.gguf")),
+                "--image",
+                &path(&format!("images/{image}.png")),
+                "-p",
+                &prompt,
+                "--no-cnv",
+                "--temp",
+                "0",
+                "--repeat-penalty",
+                "1.0",
+                "--ignore-eos",
+                "-n",
+                &tokens.len().to_string(),
+            ],
+        );
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{golden_name}: {stderr}");
+        assert!(
+            out.status.success(),
+            "{golden_name} on {engine:?}: {stderr}"
+        );
         let file = frink_gguf::GgufFile::open(&text_model).unwrap();
         let tok = GgufSpmTokenizer::from_gguf(&file).unwrap();
         let want: String = tokens.iter().map(|&t| tok.decode(&[t])).collect();
         assert_eq!(
             stdout.trim_end_matches('\n'),
             want,
-            "{golden_name}: frink run's tokens are not libmtmd's\n{stderr}"
+            "{golden_name} on {engine:?}: frink run's tokens are not libmtmd's\n{stderr}"
         );
     }
 
@@ -197,16 +239,12 @@ mod cpu {
     }
 }
 
-/// A build with a GPU backend refuses `--image` by name (step 6 of the
-/// plan), and never decodes on the host instead.
-#[cfg(any(
-    feature = "metal",
-    feature = "cuda",
-    feature = "rocm",
-    feature = "vulkan"
-))]
+/// A CUDA, ROCm or Vulkan build refuses `--image` by name (their part of
+/// step 6 of the plan is still to come), and never decodes on the host
+/// instead.
+#[cfg(any(feature = "cuda", feature = "rocm", feature = "vulkan"))]
 #[test]
-fn a_gpu_build_refuses_an_image_by_name() {
+fn a_cuda_rocm_or_vulkan_build_refuses_an_image_by_name() {
     let out = frink(&[
         "-m",
         &path("qwen3vl_text_tiny.gguf"),
@@ -221,7 +259,7 @@ fn a_gpu_build_refuses_an_image_by_name() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && stderr.contains("CPU-only"),
+        !out.status.success() && stderr.contains("CPU and on Metal only"),
         "{stderr}"
     );
 }

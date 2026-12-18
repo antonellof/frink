@@ -27,7 +27,8 @@ use std::path::Path;
 use frink_gguf::TensorSource;
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, gpu_build_refusal, tokenize, Chunk, Evaluated, PromptText, DEFAULT_MEDIA_MARKER,
+    eval_chunks, image_backend_refusal, tokenize, Chunk, Evaluated, PromptText,
+    DEFAULT_MEDIA_MARKER,
 };
 use frink_models::mmproj::image::decode_image;
 use frink_models::mmproj::preprocess::RgbImage;
@@ -106,7 +107,7 @@ pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
         );
     };
     if !paths.is_empty() {
-        if let Some(why) = gpu_build_refusal() {
+        if let Some(why) = image_backend_refusal() {
             anyhow::bail!("--image: {why}");
         }
     }

@@ -46,7 +46,7 @@ implement it), with a message that names the field or the problem.
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
-| Images | One image per request on `/v1/chat/completions` (`image_url`), `/v1/responses` (`input_image`) and `/v1/messages` (`image`), with `--mmproj` on a CPU build (see [Image input](#image-input)) |
+| Images | One image per request on `/v1/chat/completions` (`image_url`), `/v1/responses` (`input_image`) and `/v1/messages` (`image`), with `--mmproj` on a CPU or Metal build (see [Image input](#image-input)) |
 | Audio | Not supported. An `input_audio` part is a 501 that names #855 |
 
 That is the complete list. Every public path is one constant in the
@@ -1220,8 +1220,8 @@ video parts (501), an image when the model has no projector (501,
 naming `--mmproj`; a projector serves the model the server started
 with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
 or `prompt_logprobs` with an image, and `/v1/messages/count_tokens`
-with an image (501). At startup `--mmproj` is refused on a build with a
-GPU backend, on a dedicated engine, beside continuous batching,
+with an image (501). At startup `--mmproj` is refused on a CUDA, ROCm
+or Vulkan build, on a dedicated engine, beside continuous batching,
 `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` or a draft model, and
 when the projector's rows are not the model's width. An image prompt
 skips the prefix and response caches and does not draft, which leaves

@@ -205,6 +205,11 @@ pub struct KvCache {
     /// right to read the store rather than keep a copy; both would be
     /// wrong the day the store evicts.
     positions: usize,
+    /// Slots this cache holds past the RoPE position its next row takes:
+    /// an image's `nx * ny` rows advance the position by `max(nx, ny)`
+    /// (docs/plans/multimodal.md). Zero for every sequence without
+    /// embedding rows. See `cache/position_lag.rs`.
+    position_lag: usize,
     /// The capacity (in positions) this cache was pre-allocated for,
     /// if any. `None` for caches built with `new` or `with_pool`.
     planned_capacity: Option<usize>,
@@ -266,6 +271,8 @@ impl Clone for KvCache {
             k: self.k.clone(),
             v: self.v.clone(),
             positions: self.positions,
+            // Carried: the clone's rows are the same sequence's.
+            position_lag: self.position_lag,
             planned_capacity: self.planned_capacity,
             pool_state: None,
             // Carried, not reset: a clone of a cache that has already
@@ -307,8 +314,10 @@ impl KvCache {
     /// resume point means, and what a truncate target is measured in.
     ///
     /// Monotonic except through [`Self::truncate`] and [`Self::clear`].
-    /// Equal to [`Self::rows`] today, and deliberately a different
-    /// method so it stops being equal safely (#61).
+    /// Equal to [`Self::rows`] until a windowed layer evicts, and
+    /// deliberately a different method so it stops being equal safely
+    /// (#61). One slot per row pushed: after an image, the RoPE position
+    /// the next row takes is [`Self::position_lag`] behind this.
     #[inline]
     pub fn positions(&self) -> usize {
         self.positions
@@ -409,6 +418,7 @@ impl KvCache {
             k: KvBuf::new(KvDtype::F32),
             v: KvBuf::new(KvDtype::F32),
             positions: 0,
+            position_lag: 0,
             planned_capacity: None,
             pool_state: None,
             window: None,
@@ -445,6 +455,7 @@ impl KvCache {
             k: KvBuf::with_capacity(KvDtype::F32, max_seq_len * n_kv_heads * head_dim),
             v: KvBuf::with_capacity(KvDtype::F32, max_seq_len * n_kv_heads * v_head_dim),
             positions: 0,
+            position_lag: 0,
             planned_capacity: Some(max_seq_len),
             pool_state: None,
             window: None,
@@ -517,6 +528,7 @@ impl KvCache {
                 blocks_needed * block_size * n_kv_heads * v_head_dim,
             ),
             positions: 0,
+            position_lag: 0,
             planned_capacity: None,
             pool_state: Some(PooledState {
                 pool,
@@ -703,6 +715,7 @@ impl KvCache {
         self.k.clear();
         self.v.clear();
         self.positions = 0;
+        self.position_lag = 0;
         self.recurrent = None;
     }
 
@@ -953,6 +966,7 @@ impl KvCache {
 }
 
 mod checkpoint;
+mod position_lag;
 pub use checkpoint::KvCheckpoint;
 
 mod paged;

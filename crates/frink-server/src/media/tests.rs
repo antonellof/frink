@@ -238,9 +238,9 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
             .map(|e| e.to_string())
             .unwrap_or_default()
     };
-    if gpu_build_refusal().is_some() {
+    if image_backend_refusal().is_some() {
         let msg = refusal(Some(&text), &mmproj, none());
-        assert!(msg.contains("CPU-only"), "{msg}");
+        assert!(msg.contains("CPU and on Metal only"), "{msg}");
         return;
     }
     assert!(check(&loaded, Some(&text), &mmproj, none()).is_ok());
@@ -316,8 +316,8 @@ async fn an_image_without_a_projector_is_a_501_naming_mmproj() {
         let (status, body) = crate::tests::post_json_uri(&app, uri, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}: {body}");
         let msg = body["error"]["message"].as_str().unwrap_or_default();
-        let named = if gpu_build_refusal().is_some() {
-            "CPU-only"
+        let named = if image_backend_refusal().is_some() {
+            "CPU and on Metal only"
         } else {
             "--mmproj"
         };
@@ -325,12 +325,10 @@ async fn an_image_without_a_projector_is_a_501_naming_mmproj() {
     }
 }
 
-#[cfg(not(any(
-    feature = "metal",
-    feature = "cuda",
-    feature = "rocm",
-    feature = "vulkan"
-)))]
+/// On the host, and in a Metal build on a Mac on the Metal decode
+/// (`FRINK_METAL` unset picks the device; docs/plans/multimodal.md, step
+/// 6a): the same tokens either way.
+#[cfg(not(any(feature = "cuda", feature = "rocm", feature = "vulkan")))]
 mod served {
     use std::sync::Arc;
     use std::time::Duration;
@@ -417,6 +415,43 @@ mod served {
     /// `generate::generate`); the tokens go wrong.
     #[tokio::test]
     async fn an_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens().await;
+    }
+
+    /// The same three routes with the Metal decode switched on as `-ngl`
+    /// switches it on (`FRINK_METAL`, `FRINK_METAL_ATTN`), which a plain
+    /// test process leaves off, and a check that the GPU did the work:
+    /// the image's rows through the device arms and the text after them
+    /// at the positions the image left.
+    ///
+    /// Sabotage: drop the cache's position lag from the device row
+    /// (`Decoder::device_row`); the tokens go wrong.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_an_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        if frink_metal::gpu::probe().is_none() {
+            eprintln!("skip: no Metal GPU detected");
+            return;
+        }
+        for (k, v) in [("FRINK_METAL", "1"), ("FRINK_METAL_ATTN", "1")] {
+            if std::env::var(k).is_err() {
+                std::env::set_var(k, v);
+            }
+        }
+        assert!(
+            frink_core::metal_dense_enabled(),
+            "Metal is off in this process; this run would test the CPU"
+        );
+        let before = frink_metal::metal_encode_stats().dispatches;
+        every_chat_route_answers_libmtmds_tokens().await;
+        assert!(
+            frink_metal::metal_encode_stats().dispatches > before,
+            "no Metal dispatch was encoded, so this run proves nothing about Metal"
+        );
+    }
+
+    async fn every_chat_route_answers_libmtmds_tokens() {
         let (app, want) = app();
         let (before, after) = split_prompt();
         let image = png_data_uri("large");
