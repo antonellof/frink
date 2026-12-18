@@ -125,13 +125,17 @@ impl Decoder {
     ///
     /// A layer with switched LoRA banks adds its row's slot's deltas to
     /// all three (`crate::adapter_switch`).
+    ///
+    /// `x0` is the row's embedding, which a value-residual layer mixes
+    /// into V's input (`crate::value_residual`).
     fn project_qkv(
         layer: &LayerWeights,
         moe: &frink_moe::MoeLayerConfig,
         normed: &[f32],
         slots: AdapterSlots<'_>,
+        x0: Option<&[f32]>,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let (mut q, mut k, mut v) = Self::project_qkv_base(layer, moe, normed);
+        let (mut q, mut k, mut v) = Self::project_qkv_base(layer, moe, normed, x0);
         Self::add_switched_qkv(layer, normed, slots, 1, &mut q, &mut k, &mut v);
         (q, k, v)
     }
@@ -140,12 +144,13 @@ impl Decoder {
         layer: &LayerWeights,
         moe: &frink_moe::MoeLayerConfig,
         normed: &[f32],
+        x0: Option<&[f32]>,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        if layer.attn.value_experts.is_some() {
+        if layer.attn.value_experts.is_some() || layer.attn.value_residual.is_some() {
             return (
                 layer.attn.q_proj.apply(normed),
                 layer.attn.k_proj.apply(normed),
-                crate::value_experts::project_v_rows(&layer.attn, moe, normed, 1, None),
+                crate::value_experts::project_v_rows(&layer.attn, moe, normed, 1, None, x0),
             );
         }
         #[cfg(any(any(feature = "cuda", feature = "rocm"), feature = "metal"))]
@@ -200,7 +205,10 @@ impl Decoder {
     /// body with everyone else's.
     ///
     /// `slots` is this row's adapter slot (`crate::adapter_switch`), or
-    /// `None` on a model without a switch.
+    /// `None` on a model without a switch. `x0` is the row's embedding
+    /// for a value-residual model (`Decoder::value_residual_rows`), or
+    /// `None`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn attn_block(
         &self,
         layer_idx: usize,
@@ -209,6 +217,7 @@ impl Decoder {
         pos: usize,
         kv: KvStep<'_>,
         slots: AdapterSlots<'_>,
+        x0: Option<&[f32]>,
     ) -> Option<Vec<f32>> {
         self.attn_block_tail(
             layer_idx,
@@ -219,6 +228,7 @@ impl Decoder {
             AttnTail::apply(),
             None,
             slots,
+            x0,
         )
     }
 
@@ -242,6 +252,7 @@ impl Decoder {
         >,
         precomputed: Option<(Vec<f32>, Vec<f32>, Vec<f32>)>,
         slots: AdapterSlots<'_>,
+        x0: Option<&[f32]>,
     ) -> Option<Vec<f32>> {
         let head_dim = self.config.head_dim;
         let (n_heads, n_kv_heads) = match self.config.layer_shape(layer_idx).attention {
@@ -267,9 +278,12 @@ impl Decoder {
         let (mut q, mut k, mut v) = match precomputed {
             // Already projected, at the end of the recurrent run that
             // wrote the residual this layer norms
-            // (`GdnRun::attn_head`): one wait covered both.
-            Some(qkv) => qkv,
-            None => Self::project_qkv(layer, &self.config.moe, normed, slots),
+            // (`GdnRun::attn_head`): one wait covered both. Not for a
+            // value-residual layer, whose V that run could not mix
+            // (`crate::value_residual`); the fused view refuses one, so
+            // this arm is the belt to that brace.
+            Some(qkv) if layer.attn.value_residual.is_none() => qkv,
+            _ => Self::project_qkv(layer, &self.config.moe, normed, slots, x0),
         };
         // qwen35.cpp:191-199: the gate rides in `wq`; split it off
         // before anything reads a Q width.

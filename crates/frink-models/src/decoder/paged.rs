@@ -67,6 +67,7 @@ impl Decoder {
 
         let mut hidden = self.embed_token(token_id, pos);
         let skip_rows = self.config.skip_stream.then(|| hidden.clone());
+        let vres_rows = self.value_residual_rows(&hidden);
         let mut hrm = self.hrm_streams(&hidden);
         let residency = self.gpu_vram_budget_bytes.map(|b| self.residency_plan(b));
 
@@ -97,6 +98,7 @@ impl Decoder {
                     stores,
                 },
                 slots,
+                vres_rows.as_deref(),
             ) {
                 residual_add(
                     &mut hidden,

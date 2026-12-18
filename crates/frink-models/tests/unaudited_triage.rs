@@ -67,7 +67,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
         assert!(detail.len() > 100, "`{}` renders {detail:?}", p.gguf_name);
     }
     assert_eq!(
-        n, 9,
+        n, 7,
         "the unaudited count moved. It was 47 until the triage itself found `minicpm3` was \
          an MLA model sitting on the generic-GQA row and it was reclassified to \
          DedicatedOnly, 46 until `deepseek`, `bailingmoe`, `seed_oss`, `maincoder` and \
@@ -207,7 +207,10 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          same day when `k2-horizon` closed on its grouped RMS norm, base-2 softplus gate and \
          value experts (`frink_models::models::k2_horizon`, tests/k2_horizon_graphs.rs), and \
          10 to 9 the same day when `graniteswitch` closed on its per-token adapter selection \
-         (`frink_models::models::granite_switch`, tests/granite_switch_graphs.rs)"
+         (`frink_models::models::granite_switch`, tests/granite_switch_graphs.rs), and 9 to 7 \
+         on 2026-12-18 when `minicpm5_moe` closed on its gate row \
+         (`frink_models::models::minicpm5_moe`, tests/minicpm5_moe_graphs.rs) and `ricursive` \
+         on its value residual (`frink_models::models::ricursive`, tests/ricursive_graphs.rs)"
     );
 }
 
@@ -474,8 +477,9 @@ fn the_remaining_work_is_counted() {
     // `flint`, `beam` and `maion-coder`, which closed on 2026-12-04, and
     // less `muse-spark` and `k2-horizon` from the 2026-10-28 move, which
     // closed the same day, and less `graniteswitch` from the 2026-09-19
-    // move, which closed the same day too.
-    assert_eq!(triaged + TRIAGE_PENDING.len(), 9);
+    // move, which closed the same day too. Less `minicpm5_moe` and
+    // `ricursive` from the 2026-12-02 move, which closed on 2026-12-18.
+    assert_eq!(triaged + TRIAGE_PENDING.len(), 7);
 }
 
 /// `minicpm3` is refused as an MLA model, not as an unaudited one.
@@ -1247,9 +1251,13 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
     }
     assert_eq!(
         (fixture, arm, new_code, unknown),
-        (0, 1, 7, 1),
+        (0, 0, 6, 1),
         "the triage distribution moved; if a verdict changed on evidence that is correct, \
-         update this and docs/MODELS.md together. It is (0, 1, 7, 1) since 2026-12-04, \
+         update this and docs/MODELS.md together. It is (0, 0, 6, 1) since 2026-12-18, \
+         when `minicpm5_moe` (the one match arm row) closed on its gate row \
+         (`frink_models::models::minicpm5_moe`, tests/minicpm5_moe_graphs.rs) and \
+         `ricursive` on its value residual (`frink_models::models::ricursive`, \
+         tests/ricursive_graphs.rs). It was (0, 1, 7, 1) from 2026-12-04, \
          when `graniteswitch` closed on its per-token adapter selection \
          (`frink_models::models::granite_switch`, tests/granite_switch_graphs.rs). It was \
          (0, 1, 8, 1) for part of that day, after `k2-horizon` closed on its grouped RMS \
@@ -1377,7 +1385,7 @@ fn every_unaudited_row_is_triaged_and_the_distribution_is_pinned() {
          single UNKNOWN left is `phi4`; `mistral`, `mixtral` and `yi` were the other \
          three and turned out not to be architectures at all"
     );
-    assert_eq!(fixture + arm + new_code + unknown, 9);
+    assert_eq!(fixture + arm + new_code + unknown, 7);
 }
 
 /// The per-layer activation-parameter seam closed two rows whose

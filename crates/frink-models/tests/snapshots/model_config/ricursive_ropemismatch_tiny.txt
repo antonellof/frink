@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/ricursive_ropemismatch_tiny.gguf
+config: REFUSED: architecture 'ricursive' requires unimplemented feature: attention.rope_pattern rotates layer 1, which does not slide; ricursive.cpp:42-47 throws unless exactly the sliding layers rotate

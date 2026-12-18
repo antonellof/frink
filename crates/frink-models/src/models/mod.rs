@@ -75,6 +75,7 @@ pub mod maple;
 pub mod mellum;
 pub mod mimo2;
 pub mod minicpm;
+pub mod minicpm5_moe;
 pub mod minimax_01;
 pub mod minimax_m2;
 pub mod mistral3;
@@ -108,6 +109,7 @@ pub mod qwen3next;
 pub mod qwen4exp;
 pub mod refact;
 mod refused_keys;
+pub mod ricursive;
 pub mod seed_oss;
 pub mod smallthinker;
 pub mod smollm3;
@@ -172,6 +174,8 @@ pub const REGISTRY: &[ModelDef] = &[
     maion_coder::DEF,
     muse_spark::DEF,
     k2_horizon::DEF,
+    minicpm5_moe::DEF,
+    ricursive::DEF,
     granite_switch::DEF,
     olmoe::DEF,
     dots1::DEF,

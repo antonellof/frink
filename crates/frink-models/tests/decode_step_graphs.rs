@@ -145,6 +145,14 @@ const GOLDENS: &[(&str, f32)] = &[
     // cache past the last block and the seven switched LoRA deltas
     // (`crate::models::granite_switch`).
     ("granite_switch", GRAPH_TOL),
+    // `752103e9`: the per-element sigmoid attention gate, a leading dense
+    // layer, `exp_probs_b` and a shared expert under sigmoid routing from
+    // no gating key (`crate::models::minicpm5_moe`).
+    ("minicpm5_moe", GRAPH_TOL),
+    // `752103e9`: the value residual on every layer, a per-layer clamped
+    // SwiGLU, the per-element gate and NoPE full layers under a window of
+    // 3 (`crate::models::ricursive`).
+    ("ricursive", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode

@@ -131,6 +131,13 @@ pub struct AttnWeights {
     /// `crate::value_experts::project_v_rows`; the fused views refuse
     /// the layer.
     pub value_experts: Option<crate::value_experts::ValueExperts>,
+    /// The raw `attn_vres_lambda` of a layer whose V is projected from
+    /// `x0 + (normed - x0) * sigmoid(lambda)`, `x0` the embedding rows
+    /// (`crate::value_residual`, `ricursive.cpp:87,148-155`). `None`
+    /// everywhere else. Every host body takes V through
+    /// `crate::value_experts::project_v_rows`; the fused views refuse the
+    /// layer.
+    pub value_residual: Option<f32>,
 }
 
 /// How a layer's routed experts are held. `Resident` is the original

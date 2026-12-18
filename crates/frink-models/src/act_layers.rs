@@ -308,6 +308,51 @@ pub fn read_swiglu_clamps(
     )))
 }
 
+/// The dense FFN's clamp array for a file whose graph reads
+/// `{arch}.swiglu_clamp` (`FfnFacts::dense_swiglu_clamp`, `lines`), read
+/// as `ricursive.cpp:7-12` reads it: `get_key_or_arr` at `n_layer_all`
+/// length, OPTIONAL (absent is no clamp anywhere), every entry finite and
+/// non-negative or the load throws. The graph clamps the gate BEFORE the
+/// SiLU where the entry is above zero (`:207-209`), which is
+/// [`SwigluClamps`]' `dense` site with no routed one.
+///
+/// The one gap from upstream is refused by name rather than run: the
+/// clamp bodies switch on above `1e-6` (`llama-graph.cpp:1753`'s `eps`,
+/// [`CLAMP_EPS`]) and this graph on above `0`, so an entry in
+/// `(0, 1e-6]` would clamp there and not here.
+pub fn read_dense_swiglu_clamp(
+    file: &impl TensorSource,
+    arch: &str,
+    trunk: &crate::mtp_blocks::TrunkLayers,
+    lines: &str,
+) -> Result<Option<SwigluClamps>, LoadError> {
+    let key = format!("{arch}.swiglu_clamp");
+    if file.metadata(&key).is_none() {
+        return Ok(None);
+    }
+    let mut dense = read_f32_per_layer(file, &key, trunk.block_count)?;
+    for (il, &limit) in dense.iter().enumerate() {
+        let why = if !limit.is_finite() || limit < 0.0 {
+            "must be finite and non-negative"
+        } else if limit > 0.0 && limit <= CLAMP_EPS {
+            "is in (0, 1e-6], where this graph clamps and frink's clamp bodies do not \
+             (llama-graph.cpp:1753)"
+        } else {
+            continue;
+        };
+        return Err(LoadError::UnsupportedFeature(
+            key,
+            format!("layer {il}'s clamp {limit} {why} ({lines})"),
+        ));
+    }
+    dense.truncate(trunk.n_layers);
+    Ok(Some(SwigluClamps::new(
+        vec![0.0; dense.len()],
+        dense,
+        clamp_form(arch),
+    )))
+}
+
 /// Does this architecture's FFN run xIELU?
 ///
 /// Stated by `crate::models::apertus` (`apertus.cpp` alone calls

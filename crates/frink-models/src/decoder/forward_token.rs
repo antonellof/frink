@@ -671,6 +671,7 @@ impl Decoder {
         // `hidden` empty on purpose -- and a skip-stream model never
         // reaches them (`metal_can_serve_model`).
         let skip_rows = self.config.skip_stream.then(|| hidden.clone());
+        let vres_rows = self.value_residual_rows(&hidden);
         let mut hrm = self.hrm_streams(&hidden);
         if run_cpu_layers {
             // Indexed rather than iterated, because a RUN of consecutive
@@ -1234,6 +1235,7 @@ impl Decoder {
                     tail,
                     precomputed,
                     slots,
+                    vres_rows.as_deref(),
                 );
                 // The attention layer's inputs came back instead of its
                 // output: run the whole layer on the device, at the head

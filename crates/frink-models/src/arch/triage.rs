@@ -217,25 +217,11 @@ pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
          match; refused until upstream settles it",
     ),
     (
-        "minicpm5_moe",
-        TriageClass::OneMatchArm,
-        "no new op, only table rows: a per-element sigmoid attention gate \
-         (`src/models/minicpm5-moe.cpp:50,119,133-140`), leading dense layers, a shared \
-         expert, SIGMOID routing (`:8-18`) and a REQUIRED `exp_probs_b` (`:58`)",
-    ),
-    (
         "domynedge",
         TriageClass::NewCode,
         "PER-LAYER head geometry: `src/models/domyn-edge.cpp:42,87-89` read \
          `n_head(il)` and `n_embd_head_k(il)` per layer and `:7-11` a REQUIRED \
          sliding-layer rotary width, which the decoder's one head shape does not have",
-    ),
-    (
-        "ricursive",
-        TriageClass::NewCode,
-        "a VALUE residual: `src/models/ricursive.cpp:87,148-155` mix the scaled token \
-         embeddings into every layer's V through `lerp(x0, attn_norm(x), \
-         sigmoid(lambda))`, which no attention block here has",
     ),
     (
         "clover_moe",

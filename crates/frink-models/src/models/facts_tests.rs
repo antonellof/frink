@@ -68,6 +68,7 @@ fn assert_rules_agree(name: &str, a: HparamRules, b: HparamRules) {
         load_checks: ca,
         weightless_qk_norm: qa,
         required_keys: ka,
+        config_checks: xa,
     } = a;
     let HparamRules {
         swa_window_override: wb,
@@ -76,6 +77,7 @@ fn assert_rules_agree(name: &str, a: HparamRules, b: HparamRules) {
         load_checks: cb,
         weightless_qk_norm: qb,
         required_keys: kb,
+        config_checks: xb,
     } = b;
     assert_eq!(ka, kb, "{name}: required_keys");
     for n_experts in [0, 1, 16, 128] {
@@ -87,6 +89,12 @@ fn assert_rules_agree(name: &str, a: HparamRules, b: HparamRules) {
     }
     // An empty file: every check that reads a key or a tensor answers.
     let empty = crate::test_source::StubSource::with_tensors(&[]);
+    let config = crate::config::test_dense_fixture();
+    assert_eq!(
+        xa(&empty, &config),
+        xb(&empty, &config),
+        "{name}: config_checks"
+    );
     for n_layers in [0, 1, 4] {
         assert_eq!(
             ca(&empty, name, n_layers),
@@ -238,6 +246,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 // No legacy table: `apertus` is in `crate::models`.
                 xielu: def.is_some_and(|f| f.ffn.xielu),
                 reads_swiglu_clamps: crate::act_layers::reads_swiglu_clamps(name),
+                // No legacy table: only a definition states it.
+                dense_swiglu_clamp: def.and_then(|f| f.ffn.dense_swiglu_clamp),
                 clamp_before_silu: crate::act_layers::clamp_form(name)
                     == frink_moe::ClampForm::BeforeSilu,
             },
@@ -363,6 +373,8 @@ fn the_facts_agree_with_every_public_lookup() {
                     }),
                 // No legacy table: only a definition states it.
                 vocab_size_out: def.and_then(|f| f.tensors.vocab_size_out),
+                // No legacy table: only a definition states it.
+                value_residual: def.and_then(|f| f.tensors.value_residual),
             },
             rules: HparamRules {
                 swa_window_override: cap::swa_window_override,
@@ -371,6 +383,7 @@ fn the_facts_agree_with_every_public_lookup() {
                 load_checks: def.map_or(super::no_load_checks, |f| f.rules.load_checks),
                 weightless_qk_norm: crate::weightless_qk_norm::weightless_qk_norm,
                 required_keys: def.map_or(&[], |f| f.rules.required_keys),
+                config_checks: def.map_or(super::no_config_checks, |f| f.rules.config_checks),
             },
         };
         assert_same(name, ArchFacts::of(name), want);

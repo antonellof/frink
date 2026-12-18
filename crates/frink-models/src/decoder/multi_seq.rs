@@ -161,6 +161,7 @@ impl Decoder {
         // [batch, hidden], flattened row-major.
         let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| positions[b]);
         let skip_rows = self.config.skip_stream.then(|| hidden_batch.clone());
+        let vres_rows = self.value_residual_rows(&hidden_batch);
         let mut hrm = self.hrm_streams(&hidden_batch);
 
         let residency = self.gpu_vram_budget_bytes.map(|b| self.residency_plan(b));
@@ -283,6 +284,7 @@ impl Decoder {
                     &normed_batch,
                     batch_size,
                     qkv_acts.as_ref(),
+                    vres_rows.as_deref(),
                 );
                 drop(qkv_acts);
                 // `granite-switch.cpp:355-357` (`crate::adapter_switch`).

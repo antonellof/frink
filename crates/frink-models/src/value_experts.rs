@@ -229,13 +229,32 @@ impl ValueExperts {
 ///
 /// `acts` is the activation-quant pass the batched bodies share across
 /// Q, K and V; a bank projects each row on its own and does not use it.
+///
+/// `x0` is the embedding rows the body captured before layer 0
+/// (`Decoder::value_residual_rows`), `None` for a model without a value
+/// residual. A layer that carries a lambda projects V from the mix of
+/// the two (`crate::value_residual`), quantized on its own: `acts` is
+/// `normed`'s.
 pub(crate) fn project_v_rows(
     attn: &crate::decoder::AttnWeights,
     moe: &MoeLayerConfig,
     normed: &[f32],
     rows: usize,
     acts: Option<&frink_core::weight_matrix::BatchActs>,
+    x0: Option<&[f32]>,
 ) -> Vec<f32> {
+    let mixed;
+    let (normed, acts) = match attn.value_residual {
+        Some(lambda) => {
+            let x0 = x0.expect(
+                "a value-residual layer's body passes the embedding rows it captured \
+                 (`Decoder::value_residual_rows`)",
+            );
+            mixed = crate::value_residual::mix_rows(normed, x0, lambda);
+            (&mixed[..], None)
+        }
+        None => (normed, acts),
+    };
     match &attn.value_experts {
         Some(bank) => {
             let hidden = normed.len() / rows.max(1);
