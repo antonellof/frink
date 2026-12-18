@@ -1,20 +1,24 @@
 //! Multimodal projectors (`mmproj-*.gguf`), issue #407: the plan is
 //! docs/plans/multimodal.md.
 //!
-//! What exists (steps 1 and 2): the Qwen2-VL vision tower
-//! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters) loaded
-//! ([`config`]), its image preprocessing ([`preprocess`]) and its
-//! encoder on the host CPU ([`qwen2vl`]), held to libmtmd's image
-//! embeddings. Every other projector type is refused by name
+//! What exists (steps 1 to 3): the Qwen2-VL vision tower
+//! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters) and the
+//! Qwen3-VL one (`qwen3vl_merger`) loaded ([`config`]), their image
+//! preprocessing ([`preprocess`]) and their encoders on the host CPU
+//! ([`qwen2vl`], [`qwen3vl`], built from the shared blocks of
+//! [`graph`]), held to libmtmd's image embeddings. Every other
+//! projector type is refused by name
 //! ([`projector`]). Nothing feeds the embeddings to a text model yet,
 //! so the CLI and server still refuse images, and a companion mmproj
 //! found beside a model is only reported ([`warn_mmproj_if_present`]).
 
 pub mod config;
+pub mod graph;
 pub mod ops;
 pub mod preprocess;
 pub mod projector;
 pub mod qwen2vl;
+pub mod qwen3vl;
 
 use std::path::{Path, PathBuf};
 

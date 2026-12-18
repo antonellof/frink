@@ -29,49 +29,19 @@
 
 mod common;
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
-use frink_gguf::{GgufFile, GgufValue, GgufWriter, TensorPlan};
+use common::mmproj::{fixture, read_ppm, refusal, variant, worst, TOL};
+use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{MmprojError, VisionTower, WindowAttention};
 use frink_models::mmproj::ops::NormKind;
-use frink_models::mmproj::preprocess::{preprocess, RgbImage};
+use frink_models::mmproj::preprocess::preprocess;
 use frink_models::mmproj::projector::Projector;
 
 include!("common/mmproj_qwen2vl_goldens.rs");
 
-/// Max |frink - libmtmd| over every embedding value, values of order 10.
-const TOL: f32 = 5e-3;
-
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
-/// A binary PPM (P6, maxval 255), the oracle's image format.
-fn read_ppm(name: &str) -> RgbImage {
-    let bytes = std::fs::read(fixture(&format!("mmproj_images/{name}"))).unwrap();
-    let mut fields = Vec::new();
-    let mut i = 0;
-    while fields.len() < 4 {
-        while bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let start = i;
-        while !bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        fields.push(String::from_utf8(bytes[start..i].to_vec()).unwrap());
-    }
-    assert_eq!((fields[0].as_str(), fields[3].as_str()), ("P6", "255"));
-    let (w, h) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
-    RgbImage::new(w, h, bytes[i + 1..].to_vec()).unwrap()
-}
-
 fn qwen2vl(mmproj: &str) -> frink_models::mmproj::config::Qwen2VlVision {
     match VisionTower::open(fixture(mmproj)).unwrap() {
         VisionTower::Qwen2Vl(v) => v,
+        other => panic!("{mmproj} is not a Qwen2-VL tower: {other:?}"),
     }
 }
 
@@ -81,14 +51,6 @@ fn encode(mmproj: &str, image: &str) -> (Vec<f32>, (usize, usize)) {
     let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
     let size = (img.width, img.height);
     (tower.encode(&img).unwrap(), size)
-}
-
-fn worst(got: &[f32], want: &[f32]) -> f32 {
-    assert_eq!(got.len(), want.len(), "embedding count");
-    got.iter()
-        .zip(want)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max)
 }
 
 /// The image below the minimum pixel count: upsampled to 48x36, twelve
@@ -129,15 +91,15 @@ fn the_embedding_width_is_the_text_models() {
     assert_eq!(qwen2vl("qwen2vl_mmproj_tiny.gguf").n_embd_out(), n_embd);
 }
 
-/// Qwen3-VL's merger is step 3 of the plan: its file is refused with
-/// its projector string and the plan named, before any of its weights
-/// are read.
+/// Qwen2.5-Omni's projector (`qwen2.5o`, whose file also carries an
+/// audio tower) is not served: its file is refused with its projector
+/// string and the plan named, before any of its weights are read.
 #[test]
-fn a_qwen3vl_mmproj_is_refused_by_its_projector_name() {
-    let err = VisionTower::open(fixture("qwen3vl_mmproj_refused_tiny.gguf")).unwrap_err();
+fn a_qwen25o_mmproj_is_refused_by_its_projector_name() {
+    let err = VisionTower::open(fixture("qwen25o_mmproj_refused_tiny.gguf")).unwrap_err();
     assert!(matches!(err, MmprojError::Refused(_)), "{err}");
     let msg = err.to_string();
-    assert!(msg.contains("'qwen3vl_merger'"), "{msg}");
+    assert!(msg.contains("'qwen2.5o'"), "{msg}");
     assert!(msg.contains("docs/plans/multimodal.md"), "{msg}");
 }
 
@@ -187,69 +149,6 @@ fn the_qwen25vl_mmproj_loads_its_variant_as_parameters() {
         (hp2.projector, hp2.norm, hp2.window),
         (Projector::Qwen2Vl, NormKind::Layer, None)
     );
-}
-
-/// `src` rewritten: `meta` edits the metadata (`None` removes a key),
-/// `drop` removes tensors and `extra` adds a copy of the first tensor
-/// under another name.
-fn variant(
-    src: &str,
-    tag: &str,
-    meta: &[(&str, Option<GgufValue>)],
-    drop: &[&str],
-    extra: Option<&str>,
-) -> PathBuf {
-    let file = GgufFile::open(fixture(src)).unwrap();
-    let mut md: BTreeMap<String, GgufValue> = file
-        .metadata
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    for (k, v) in meta {
-        match v {
-            Some(v) => md.insert(k.to_string(), v.clone()),
-            None => md.remove(*k),
-        };
-    }
-    let mut tensors: Vec<(String, Vec<u64>, frink_gguf::GgmlType, Vec<u8>)> = file
-        .tensors
-        .iter()
-        .filter(|t| !drop.contains(&t.name.as_str()))
-        .map(|t| {
-            let bytes = file.tensor_bytes(&t.name).unwrap().to_vec();
-            (t.name.clone(), t.shape.clone(), t.dtype, bytes)
-        })
-        .collect();
-    if let Some(name) = extra {
-        let mut copy = tensors[0].clone();
-        copy.0 = name.to_string();
-        tensors.push(copy);
-    }
-    let plan = tensors
-        .iter()
-        .map(|(name, shape, dtype, bytes)| TensorPlan {
-            name: name.clone(),
-            shape: shape.clone(),
-            dtype: *dtype,
-            byte_len: bytes.len(),
-        })
-        .collect();
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("mmproj_{tag}-{}.gguf", std::process::id()));
-    let out = std::fs::File::create(&path).unwrap();
-    let mut w = GgufWriter::create(out, &md, plan).unwrap();
-    for (name, _, _, bytes) in &tensors {
-        w.write_tensor(name, bytes).unwrap();
-    }
-    w.finish().unwrap();
-    path
-}
-
-fn refusal(path: PathBuf) -> String {
-    let err = VisionTower::open(&path).unwrap_err();
-    let _ = std::fs::remove_file(&path);
-    assert!(matches!(err, MmprojError::Refused(_)), "{err}");
-    err.to_string()
 }
 
 /// Every Qwen2.5-VL variant the graph would build differently, and this
@@ -329,7 +228,9 @@ fn a_qwen25vl_window_pattern_is_required_and_zero_means_full_attention() {
 
     let wa = [("clip.vision.n_wa_pattern", Some(GgufValue::U32(0)))];
     let path = variant(QWEN25VL, "wa0", &wa, &[], None);
-    let VisionTower::Qwen2Vl(tower) = VisionTower::open(&path).unwrap();
+    let VisionTower::Qwen2Vl(tower) = VisionTower::open(&path).unwrap() else {
+        panic!("a Qwen2.5-VL file loads the Qwen2-VL tower");
+    };
     let _ = std::fs::remove_file(&path);
     assert_eq!(tower.hparams.window, None);
 }

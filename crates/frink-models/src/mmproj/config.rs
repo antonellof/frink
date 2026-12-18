@@ -2,10 +2,16 @@
 //! `mtmd-model.cpp`'s `load_hparams` reads for the projector, and the
 //! `v.*` / `mm.*` tensors its `load_tensors` takes, at the pin.
 //!
-//! Two projectors load, into one tower (`models/qwen2vl.cpp` builds
+//! Two projectors load into one tower (`models/qwen2vl.cpp` builds
 //! both upstream): `qwen2vl_merger` and `qwen2.5vl_merger`, whose
 //! differences are parameters of [`VisionHparams`] (the norm kind, the
 //! block FFN, window attention) and of [`VisionLayer`] (the gate).
+//! `qwen3vl_merger` has its own graph upstream (`models/qwen3vl.cpp`)
+//! and its own tower here ([`Qwen3VlVision`]), read by the same loader
+//! (`load_tower`): its blocks are [`VisionLayer`]s with a fused QKV
+//! ([`Qkv::Fused`]) and an ungated GELU ([`BlockFfn::Gelu`]), and what
+//! only it has (the patch bias, the learned position table, the
+//! deepstack mergers) are its own fields.
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
@@ -59,6 +65,9 @@ fn invalid(what: impl Into<String>) -> MmprojError {
 pub enum FfnOp {
     /// Neither key: `FFN_GELU_QUICK`, Qwen2-VL's `quick_gelu`, ungated.
     GeluQuick,
+    /// `clip.use_gelu`: `FFN_GELU` without a gate, Qwen3-VL's
+    /// `gelu_pytorch_tanh` (`ggml_gelu`).
+    Gelu,
     /// `clip.use_silu`: `FFN_SILU` with `ffn_gate`, Qwen2.5-VL's
     /// SwiGLU (`ggml_swiglu_split(gate, up)`).
     Silu,
@@ -94,8 +103,8 @@ pub const DEFAULT_ATTN_WINDOW_SIZE: usize = 112;
 pub struct VisionHparams {
     /// Which served projector the file names.
     pub projector: Projector,
-    /// `NORM_TYPE_RMS` for Qwen2.5-VL, `NORM_TYPE_NORMAL` for Qwen2-VL:
-    /// the graph picks it by projector, not by a key.
+    /// `NORM_TYPE_RMS` for Qwen2.5-VL, `NORM_TYPE_NORMAL` for Qwen2-VL
+    /// and Qwen3-VL: the graph picks it by projector, not by a key.
     pub norm: NormKind,
     /// `Some` when the file's `n_wa_pattern` is above 0 (Qwen2.5-VL).
     pub window: Option<WindowAttention>,
@@ -129,17 +138,45 @@ impl VisionHparams {
 pub enum BlockFfn {
     /// `gelu_quick(up(x))`.
     GeluQuick,
+    /// `gelu(up(x))` (`ggml_gelu`, the f16 table).
+    Gelu,
     /// `silu(gate(x)) * up(x)`.
     SwiGlu { gate: Linear },
+}
+
+/// How a block projects Q, K and V: three products (Qwen2-VL and 2.5,
+/// whose converter splits HF's `qkv`), or one whose rows are Q, then K,
+/// then V (Qwen3-VL's `attn_qkv`, which `models/qwen3vl.cpp` views at
+/// offsets 0, `n_embd` and `2 * n_embd`).
+#[derive(Debug, Clone)]
+pub enum Qkv {
+    Split { q: Linear, k: Linear, v: Linear },
+    Fused(Linear),
+}
+
+impl Qkv {
+    /// Q, K and V for `n` tokens, each `n` contiguous rows of `width`.
+    pub fn forward(&self, x: &[f32], n: usize, width: usize) -> [Vec<f32>; 3] {
+        match self {
+            Self::Split { q, k, v } => [q.forward(x, n), k.forward(x, n), v.forward(x, n)],
+            Self::Fused(qkv) => {
+                let y = qkv.forward(x, n);
+                std::array::from_fn(|part| {
+                    y.chunks_exact(3 * width)
+                        .flat_map(|row| &row[part * width..(part + 1) * width])
+                        .copied()
+                        .collect()
+                })
+            }
+        }
+    }
 }
 
 /// One ViT block's tensors.
 #[derive(Debug, Clone)]
 pub struct VisionLayer {
     pub ln1: Norm,
-    pub q: Linear,
-    pub k: Linear,
-    pub v: Linear,
+    pub qkv: Qkv,
     pub o: Linear,
     pub ln2: Norm,
     pub up: Linear,
@@ -158,14 +195,74 @@ pub struct Qwen2VlVision {
     pub pre_ln: Option<Norm>,
     pub layers: Vec<VisionLayer>,
     pub post_ln: Option<Norm>,
-    pub mm0: Linear,
-    pub mm2: Linear,
+    /// `mm.0`, GELU, `mm.2`.
+    pub merger: MergerMlp,
 }
 
 impl Qwen2VlVision {
     /// The width of one image embedding: the text model's `n_embd`.
     pub fn n_embd_out(&self) -> usize {
-        self.mm2.w.rows()
+        self.merger.fc2.w.rows()
+    }
+}
+
+/// A merger MLP: `build_ffn(x, fc1, fc1_b, NULL, NULL, fc2, fc2_b,
+/// FFN_GELU)`, Qwen's `mm.0` and `mm.2` and each deepstack merger.
+#[derive(Debug, Clone)]
+pub struct MergerMlp {
+    pub fc1: Linear,
+    pub fc2: Linear,
+}
+
+/// One Qwen3-VL deepstack merger (`v.deepstack.<il>.*`): a LayerNorm
+/// over the 2x2-merged features of block `il`'s output, then its own
+/// GELU MLP into the text model's width.
+#[derive(Debug, Clone)]
+pub struct Deepstack {
+    /// The block whose output (`layer_out-<il>`) it reads.
+    pub layer: usize,
+    /// `norm`, over `4 * n_embd`.
+    pub norm: Norm,
+    pub mlp: MergerMlp,
+}
+
+/// Qwen3-VL's learned absolute position table (`v.position_embd.weight`):
+/// `side * side` rows of `n_embd`, row `y * side + x`, resized per image
+/// (`resize_position_embeddings`).
+#[derive(Debug, Clone)]
+pub struct PositionTable {
+    pub side: usize,
+    pub data: Vec<f32>,
+}
+
+/// A loaded `qwen3vl_merger` mmproj (`models/qwen3vl.cpp`).
+#[derive(Debug, Clone)]
+pub struct Qwen3VlVision {
+    pub hparams: VisionHparams,
+    pub patch: [Matrix; 2],
+    /// `v.patch_embd.bias`: the graph asserts it is present.
+    pub patch_bias: Vec<f32>,
+    pub pos_embd: PositionTable,
+    pub pre_ln: Option<Norm>,
+    pub layers: Vec<VisionLayer>,
+    /// The merger's norm (`merger.norm` in HF), over `n_embd`.
+    pub post_ln: Option<Norm>,
+    pub merger: MergerMlp,
+    /// In block order, as upstream concatenates them.
+    pub deepstack: Vec<Deepstack>,
+}
+
+impl Qwen3VlVision {
+    /// The width of the main merger's rows: the text model's `n_embd`.
+    pub fn n_embd_text(&self) -> usize {
+        self.merger.fc2.w.rows()
+    }
+
+    /// The width of one image embedding row (`n_mmproj_embd`): the main
+    /// merger's output and each deepstack merger's, side by side. The
+    /// text model's `n_embd_inp` (`n_embd * (1 + n_deepstack_layers)`).
+    pub fn n_embd_out(&self) -> usize {
+        self.n_embd_text() * (1 + self.deepstack.len())
     }
 }
 
@@ -175,6 +272,8 @@ pub enum VisionTower {
     /// `qwen2vl_merger` and `qwen2.5vl_merger`
     /// ([`VisionHparams::projector`] says which).
     Qwen2Vl(Qwen2VlVision),
+    /// `qwen3vl_merger`.
+    Qwen3Vl(Qwen3VlVision),
 }
 
 impl VisionTower {
@@ -188,6 +287,7 @@ impl VisionTower {
             p @ (Projector::Qwen2Vl | Projector::Qwen25Vl) => {
                 Ok(Self::Qwen2Vl(load_qwen2vl(file, p)?))
             }
+            Projector::Qwen3Vl => Ok(Self::Qwen3Vl(load_qwen3vl(file)?)),
         }
     }
 }
@@ -239,8 +339,8 @@ fn f32_array(file: &impl TensorSource, key: &str) -> Result<Vec<f32>, MmprojErro
     }
 }
 
-/// `load_hparams` for `PROJECTOR_TYPE_QWEN2VL` and
-/// `PROJECTOR_TYPE_QWEN25VL`.
+/// `load_hparams` for `PROJECTOR_TYPE_QWEN2VL`, `_QWEN25VL` and
+/// `_QWEN3VL` (one arm upstream).
 fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHparams, MmprojError> {
     let name = projector.name();
     let n_embd = required_u32(file, "clip.vision.embedding_length")?;
@@ -272,6 +372,15 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
             "vision head width {d_head}: the M-RoPE sections are d_head / 4"
         )));
     }
+    // Qwen3-VL views the fused QKV at offsets `n_embd` and `2 * n_embd`
+    // with heads of `d_head`: another head width would read across Q,
+    // K and V.
+    if projector == Projector::Qwen3Vl && n_head * d_head != n_embd {
+        return Err(refused(format!(
+            "{name} with {n_head} heads of {d_head} for a width of {n_embd} \
+             (the fused QKV is viewed at multiples of the width)"
+        )));
+    }
 
     // Dead for this projector, validated for all as upstream does.
     if let Some(GgufValue::Array(p)) = file.metadata("clip.vision.image_grid_pinpoints") {
@@ -298,6 +407,15 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
         (_, true, true) => return Err(invalid("both use_gelu and use_silu are set to true")),
         (Projector::Qwen2Vl, false, false) => FfnOp::GeluQuick,
         (Projector::Qwen25Vl, false, true) => FfnOp::Silu,
+        (Projector::Qwen3Vl, true, false) => FfnOp::Gelu,
+        (Projector::Qwen3Vl, false, false) => {
+            return Err(refused(format!(
+                "{name} without clip.use_gelu (an FFN_GELU_QUICK block FFN)"
+            )))
+        }
+        (Projector::Qwen3Vl, false, true) => {
+            return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)")))
+        }
         (_, true, false) => return Err(refused(format!("{name} with clip.use_gelu (FFN_GELU)"))),
         (Projector::Qwen2Vl, false, true) => {
             return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)")))
@@ -328,13 +446,15 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
     // 2.5 requires it. Qwen2-VL's input setter writes no window index,
     // so upstream's Qwen2-VL graph with windows reads unset inputs.
     let wa = u32_key(file, "clip.vision.n_wa_pattern")?;
+    // Neither Qwen2-VL's nor Qwen3-VL's graph has window code: a
+    // pattern above 0 is a model upstream would run without its windows.
     let window = match (projector, wa) {
-        (Projector::Qwen2Vl, Some(wa)) if wa > 0 => {
+        (Projector::Qwen2Vl | Projector::Qwen3Vl, Some(wa)) if wa > 0 => {
             return Err(refused(format!(
                 "{name} with window attention (clip.vision.n_wa_pattern = {wa})"
             )));
         }
-        (Projector::Qwen2Vl, _) => None,
+        (Projector::Qwen2Vl | Projector::Qwen3Vl, _) => None,
         (Projector::Qwen25Vl, None) => {
             return Err(invalid("missing key clip.vision.n_wa_pattern"));
         }
@@ -373,7 +493,7 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
     Ok(VisionHparams {
         projector,
         norm: match projector {
-            Projector::Qwen2Vl => NormKind::Layer,
+            Projector::Qwen2Vl | Projector::Qwen3Vl => NormKind::Layer,
             Projector::Qwen25Vl => NormKind::Rms,
         },
         window,
@@ -507,25 +627,87 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// `load_tensors` for `PROJECTOR_TYPE_QWEN2VL` and `_QWEN25VL`, with
-/// the graph's own requirements (`models/qwen2vl.cpp`) made load-time
-/// errors.
-fn load_qwen2vl(file: &GgufFile, projector: Projector) -> Result<Qwen2VlVision, MmprojError> {
-    let hp = hparams(file, projector)?;
-    let name = projector.name();
-    let mut r = Reader {
-        file,
-        taken: Default::default(),
-    };
+/// The tensors every Qwen-VL tower reads (`load_tensors` and the
+/// graphs at the pin): the two patch kernels, `pre_ln` and `post_ln`,
+/// the blocks, and the merger's `mm.0` / `mm.2`.
+struct TowerParts {
+    patch: [Matrix; 2],
+    pre_ln: Option<Norm>,
+    layers: Vec<VisionLayer>,
+    post_ln: Option<Norm>,
+    merger: MergerMlp,
+}
+
+impl Reader<'_> {
+    /// `name` with an optional bias of `rows`, required when `bias_required`
+    /// (`ggml_add(build_mm(w, cur), b)` with no null check).
+    fn linear(
+        &mut self,
+        name: &str,
+        rows: usize,
+        cols: usize,
+        bias_required: bool,
+    ) -> Result<Linear, MmprojError> {
+        let w = self.required_matrix(&format!("{name}.weight"), rows, cols)?;
+        let bias = format!("{name}.bias");
+        let b = if bias_required {
+            Some(self.required_vector(&bias, rows)?)
+        } else {
+            self.vector(&bias, rows)?
+        };
+        Ok(Linear { w, b })
+    }
+
+    /// A tensor's `ne[dim]`, for a width the file decides.
+    fn dim(&self, name: &str, dim: usize) -> Result<usize, MmprojError> {
+        self.file
+            .find_tensor(name)
+            .and_then(|t| t.shape.get(dim).copied())
+            .map(|d| d as usize)
+            .ok_or_else(|| invalid(format!("missing tensor {name}")))
+    }
+
+    /// A GELU merger MLP (`build_ffn(.., FFN_GELU)` with both biases)
+    /// from `in_w` wide to whatever `fc2` writes.
+    fn merger(&mut self, fc1: &str, fc2: &str, in_w: usize) -> Result<MergerMlp, MmprojError> {
+        let hidden = self.dim(&format!("{fc1}.weight"), 1)?;
+        let out = self.dim(&format!("{fc2}.weight"), 1)?;
+        Ok(MergerMlp {
+            fc1: self.linear(fc1, hidden, in_w, true)?,
+            fc2: self.linear(fc2, out, hidden, true)?,
+        })
+    }
+
+    /// Every tensor nobody read is a weight this graph would not place:
+    /// refused by name. Upstream ignores most of them; a weight we
+    /// cannot place is a model we do not know.
+    fn refuse_unread(&self, name: &str) -> Result<(), MmprojError> {
+        match self
+            .file
+            .tensors
+            .iter()
+            .map(|t| t.name.as_str())
+            .find(|n| !self.taken.contains(*n))
+        {
+            Some(extra) => Err(refused(format!("{name} with tensor {extra}"))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `load_tensors` for the Qwen-VL towers, with the graphs' own
+/// requirements (`models/qwen2vl.cpp`, `models/qwen3vl.cpp`) made
+/// load-time errors. What differs by projector: Qwen3-VL's QKV is fused
+/// and its FFN is never swapped (upstream's legacy swap of `ffn_up` and
+/// `ffn_down` lists Qwen2-VL and 2.5 only).
+fn load_tower(r: &mut Reader, hp: &VisionHparams) -> Result<TowerParts, MmprojError> {
+    let name = hp.projector.name();
     let (e, p) = (hp.n_embd, hp.patch_size);
     let attn = hp.n_head * hp.d_head;
+    let fused = hp.projector == Projector::Qwen3Vl;
 
-    // The graph asserts these are absent; a class token or a patch bias
-    // would be another model.
-    for t in ["v.patch_embd.bias", "v.class_embd"] {
-        if r.has(t) {
-            return Err(refused(format!("{name} with {t}")));
-        }
+    if r.has("v.class_embd") {
+        return Err(refused(format!("{name} with v.class_embd")));
     }
     let patch = [
         r.required_matrix("v.patch_embd.weight", e, 3 * p * p)?,
@@ -545,14 +727,21 @@ fn load_qwen2vl(file: &GgufFile, projector: Projector) -> Result<Qwen2VlVision, 
     let mut layers = Vec::with_capacity(hp.n_layer);
     for il in 0..hp.n_layer {
         let b = format!("v.blk.{il}");
-        if r.has(&format!("{b}.attn_qkv.weight")) {
-            return Err(refused(format!(
-                "{name} with a fused QKV projection ({b}.attn_qkv.weight)"
-            )));
+        let fused_name = format!("{b}.attn_qkv.weight");
+        match (fused, r.has(&fused_name)) {
+            (false, true) => {
+                return Err(refused(format!(
+                    "{name} with a fused QKV projection ({fused_name})"
+                )));
+            }
+            (true, false) => {
+                return Err(invalid(format!("missing tensor {fused_name}")));
+            }
+            (false, false) | (true, true) => {}
         }
         let gate_name = format!("{b}.ffn_gate.weight");
         match (hp.ffn_op, r.has(&gate_name)) {
-            (FfnOp::GeluQuick, true) => {
+            (FfnOp::GeluQuick | FfnOp::Gelu, true) => {
                 return Err(refused(format!("{name} with a gated FFN ({gate_name})")));
             }
             (FfnOp::Silu, false) => {
@@ -560,50 +749,45 @@ fn load_qwen2vl(file: &GgufFile, projector: Projector) -> Result<Qwen2VlVision, 
                     "{name} without {gate_name} (an ungated FFN_SILU)"
                 )));
             }
-            (FfnOp::GeluQuick, false) | (FfnOp::Silu, true) => {}
+            (FfnOp::GeluQuick | FfnOp::Gelu, false) | (FfnOp::Silu, true) => {}
         }
-        let lin = |r: &mut Reader, name: &str, rows, cols, bias_required: bool| {
-            let w = r.required_matrix(&format!("{b}.{name}.weight"), rows, cols)?;
-            let bias = format!("{b}.{name}.bias");
-            let b = if bias_required {
-                Some(r.required_vector(&bias, rows)?)
-            } else {
-                r.vector(&bias, rows)?
-            };
-            Ok::<_, MmprojError>(Linear { w, b })
-        };
         let ln1 = r.norm(&format!("{b}.ln1"), e)?;
-        // `ggml_add(build_mm(q_w, cur), q_b)`: the bias is not optional.
-        let q = lin(&mut r, "attn_q", attn, e, true)?;
-        let k = lin(&mut r, "attn_k", attn, e, true)?;
-        let v = lin(&mut r, "attn_v", attn, e, true)?;
-        let o = lin(&mut r, "attn_out", e, attn, false)?;
+        // `ggml_add(build_mm(q_w, cur), q_b)`: the bias is not optional
+        // (nor `qkv_b` in Qwen3-VL's graph).
+        let qkv = if fused {
+            Qkv::Fused(r.linear(&format!("{b}.attn_qkv"), 3 * attn, e, true)?)
+        } else {
+            Qkv::Split {
+                q: r.linear(&format!("{b}.attn_q"), attn, e, true)?,
+                k: r.linear(&format!("{b}.attn_k"), attn, e, true)?,
+                v: r.linear(&format!("{b}.attn_v"), attn, e, true)?,
+            }
+        };
+        let o = r.linear(&format!("{b}.attn_out"), e, attn, false)?;
         let ln2 = r.norm(&format!("{b}.ln2"), e)?;
         // The legacy naming swap: upstream swaps up and down (and their
-        // biases) when `ffn_down`'s `ne[0]` is `n_embd`.
-        let down_ne0 = file
-            .find_tensor(&format!("{b}.ffn_down.weight"))
-            .and_then(|t| t.shape.first().copied())
-            .map(|d| d as usize);
-        let swapped = down_ne0 == Some(e) && r.has(&format!("{b}.ffn_up.weight"));
+        // biases) when `ffn_down`'s `ne[0]` is `n_embd`, for Qwen2-VL
+        // and 2.5 only.
+        let swapped = !fused
+            && r.dim(&format!("{b}.ffn_down.weight"), 0).ok() == Some(e)
+            && r.has(&format!("{b}.ffn_up.weight"));
         let (up_name, down_name) = if swapped {
             ("ffn_down", "ffn_up")
         } else {
             ("ffn_up", "ffn_down")
         };
-        let up = lin(&mut r, up_name, hp.n_ff, e, false)?;
-        let down = lin(&mut r, down_name, e, hp.n_ff, false)?;
+        let up = r.linear(&format!("{b}.{up_name}"), hp.n_ff, e, false)?;
+        let down = r.linear(&format!("{b}.{down_name}"), e, hp.n_ff, false)?;
         let ffn = match hp.ffn_op {
             FfnOp::GeluQuick => BlockFfn::GeluQuick,
+            FfnOp::Gelu => BlockFfn::Gelu,
             FfnOp::Silu => BlockFfn::SwiGlu {
-                gate: lin(&mut r, "ffn_gate", hp.n_ff, e, false)?,
+                gate: r.linear(&format!("{b}.ffn_gate"), hp.n_ff, e, false)?,
             },
         };
         layers.push(VisionLayer {
             ln1,
-            q,
-            k,
-            v,
+            qkv,
             o,
             ln2,
             up,
@@ -614,42 +798,137 @@ fn load_qwen2vl(file: &GgufFile, projector: Projector) -> Result<Qwen2VlVision, 
 
     // The merger MLP: `mm.0` reads 2x2 merged patches (`4 * n_embd`),
     // `mm.2` writes the text model's width; both widths are the files'.
-    let rows_of = |name: &str| {
-        file.find_tensor(name)
-            .and_then(|t| t.shape.get(1).copied())
-            .map(|d| d as usize)
-            .ok_or_else(|| invalid(format!("missing tensor {name}")))
-    };
-    let hidden = rows_of("mm.0.weight")?;
-    let mm0 = Linear {
-        w: r.required_matrix("mm.0.weight", hidden, 4 * e)?,
-        b: Some(r.required_vector("mm.0.bias", hidden)?),
-    };
-    let out_rows = rows_of("mm.2.weight")?;
-    let mm2 = Linear {
-        w: r.required_matrix("mm.2.weight", out_rows, hidden)?,
-        b: Some(r.required_vector("mm.2.bias", out_rows)?),
-    };
+    let merger = r.merger("mm.0", "mm.2", 4 * e)?;
+    Ok(TowerParts {
+        patch,
+        pre_ln,
+        layers,
+        post_ln,
+        merger,
+    })
+}
 
-    // Anything else is a tensor this graph does not read. Upstream
-    // ignores most of them; a weight we cannot place is a model we do
-    // not know, so it stops here by name.
-    if let Some(extra) = file
-        .tensors
-        .iter()
-        .map(|t| t.name.as_str())
-        .find(|n| !r.taken.contains(*n))
-    {
-        return Err(refused(format!("{name} with tensor {extra}")));
+fn load_qwen2vl(file: &GgufFile, projector: Projector) -> Result<Qwen2VlVision, MmprojError> {
+    let hp = hparams(file, projector)?;
+    let mut r = Reader {
+        file,
+        taken: Default::default(),
+    };
+    // The graph asserts it is absent: a patch bias is another model.
+    if r.has("v.patch_embd.bias") {
+        return Err(refused(format!(
+            "{} with v.patch_embd.bias",
+            projector.name()
+        )));
     }
-
+    let TowerParts {
+        patch,
+        pre_ln,
+        layers,
+        post_ln,
+        merger,
+    } = load_tower(&mut r, &hp)?;
+    r.refuse_unread(projector.name())?;
     Ok(Qwen2VlVision {
         hparams: hp,
         patch,
         pre_ln,
         layers,
         post_ln,
-        mm0,
-        mm2,
+        merger,
+    })
+}
+
+/// The deepstack tensors of block `il` (`TN_DEEPSTACK_*`, no `v.blk`
+/// prefix): upstream counts a block as deepstack when its `fc1` weight
+/// is there, and builds a norm or projection it lacks as no norm or no
+/// projection. The converter writes all six; a partial set is a graph
+/// this build does not run.
+const DEEPSTACK_PARTS: [&str; 6] = [
+    "norm.weight",
+    "norm.bias",
+    "fc1.weight",
+    "fc1.bias",
+    "fc2.weight",
+    "fc2.bias",
+];
+
+fn load_qwen3vl(file: &GgufFile) -> Result<Qwen3VlVision, MmprojError> {
+    let projector = Projector::Qwen3Vl;
+    let name = projector.name();
+    let hp = hparams(file, projector)?;
+    let e = hp.n_embd;
+    let mut r = Reader {
+        file,
+        taken: Default::default(),
+    };
+    let TowerParts {
+        patch,
+        pre_ln,
+        layers,
+        post_ln,
+        merger,
+    } = load_tower(&mut r, &hp)?;
+    // `GGML_ASSERT(model.patch_bias != nullptr)`.
+    let patch_bias = r.required_vector("v.patch_embd.bias", e)?;
+
+    // `GGML_ASSERT(model.position_embeddings != nullptr)`, reshaped to a
+    // square of `(int) sqrt(ne[1])` a side; `ggml_interpolate` takes F32
+    // only, which `vector` enforces.
+    let pos_name = "v.position_embd.weight";
+    let n_pos = r.dim(pos_name, 1)?;
+    let side = n_pos.isqrt();
+    if side * side != n_pos || side == 0 {
+        return Err(invalid(format!(
+            "{pos_name} has {n_pos} rows, not a square grid"
+        )));
+    }
+    let pos_embd = PositionTable {
+        side,
+        data: r.required_vector(pos_name, n_pos * e)?,
+    };
+
+    let out = merger.fc2.w.rows();
+    let mut deepstack = Vec::new();
+    for il in 0..hp.n_layer {
+        let part = |p: &str| format!("v.deepstack.{il}.{p}");
+        if !r.has(&part("fc1.weight")) {
+            continue;
+        }
+        if let Some(missing) = DEEPSTACK_PARTS.iter().find(|p| !r.has(&part(p))) {
+            return Err(refused(format!(
+                "{name} deepstack layer {il} without {}",
+                part(missing)
+            )));
+        }
+        let norm = r.norm(&part("norm"), 4 * e)?;
+        let mlp = r.merger(&part("fc1"), &part("fc2"), 4 * e)?;
+        // `n_mmproj_embd` is `mm_1_b->ne[0] * (1 + n_deepstack_layers)`:
+        // a deepstack row of another width would be read at the wrong
+        // offsets.
+        if mlp.fc2.w.rows() != out {
+            return Err(invalid(format!(
+                "{} writes {} values, the merger {out}",
+                part("fc2.weight"),
+                mlp.fc2.w.rows()
+            )));
+        }
+        deepstack.push(Deepstack {
+            layer: il,
+            norm,
+            mlp,
+        });
+    }
+    r.refuse_unread(name)?;
+    Ok(Qwen3VlVision {
+        hparams: hp,
+        patch,
+        patch_bias,
+        pos_embd,
+        pre_ln,
+        layers,
+        post_ln,
+        merger,
+        deepstack,
     })
 }

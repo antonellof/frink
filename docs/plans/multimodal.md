@@ -60,7 +60,8 @@ its own token permutation, each a parameter of the one tower here
 (ADR 0004; step 2, landed). `qwen3vl_merger` has its own upstream graph
 (`models/qwen3vl.cpp`): a fused QKV, a patch bias, a learned position
 embedding resized per image, and deepstack features fed into the text
-model's layers; it is step 3.
+model's layers; it is its own tower here, built from the same blocks
+(step 3, landed).
 
 ## Steps
 
@@ -71,8 +72,8 @@ model's layers; it is step 3.
 2. **Qwen2.5-VL's merger** (landed, below): RMS norm, the SiLU-gated
    MLP, window attention (`n_wa_pattern`, the window permutation and
    its inverse).
-3. **Qwen3-VL's merger**: patch bias, the resized learned position
-   embedding, deepstack.
+3. **Qwen3-VL's merger** (landed, below): patch bias, the resized
+   learned position embedding, deepstack.
 4. **Decode with an image**: M-RoPE positions for embedding rows, the
    marker tokens, batching, the `qwen2vl` / `qwen25vl` / `qwen3vl`
    text architectures served with `frink parity` evidence through an
@@ -88,15 +89,15 @@ model's layers; it is step 3.
 
 ## What is refused
 
-Every projector string the pin names, other than `qwen2vl_merger` and
-`qwen2.5vl_merger`, is refused with that string and this file named
+Every projector string the pin names, other than `qwen2vl_merger`,
+`qwen2.5vl_merger` and `qwen3vl_merger`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
 Omni file also carries the audio tower, and it stays refused by its own
 string. A string the pin does not name is refused as unknown.
 
-`mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `qwen3vl_merger`, `ling3vl`, `step3vl`, `gemma3`, `gemma3nv`,
+`mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
 `idefics3`, `pixtral`, `ultravox`, `internvl`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
@@ -133,6 +134,20 @@ that are dead upstream stay dead: for Qwen2.5-VL that includes
 `clip.vision.window_size` and `clip.vision.wa_layer_indexes`, which its
 loader never reads (the window is always upstream's 112 pixels).
 
+Within a `qwen3vl_merger` file: the block FFN must be the ungated GELU
+the converter writes (`clip.use_gelu`; neither key, `use_silu`, or an
+`ffn_gate` are refused by name), the QKV must be fused (a split
+`attn_q` is an unread tensor, a missing `attn_qkv` invalid), the heads
+must tile the width (the graph views the fused QKV at multiples of
+`n_embd`), `clip.vision.n_wa_pattern` above 0 is refused (the graph has
+no window code), a deepstack block must carry all six of its tensors,
+and a deepstack tensor for a block without `fc1`, or past the last
+block, is an unread tensor. The patch bias and the position table are
+required (the graph asserts both), the table F32 (`ggml_interpolate`
+takes nothing else) and square. `clip.vision.is_deepstack_layers` is
+dead upstream (libmtmd finds deepstack blocks by their tensors) and
+stays dead.
+
 ## Step 1 as landed
 
 - `crates/frink-models/src/mmproj/`: `projector.rs` (the 103 names),
@@ -163,7 +178,8 @@ rest.
 
 The fixtures come from `scripts/make_qwen2vl_mmproj_fixture.py`:
 an F32 mmproj, the same in F16, a refused mmproj (Qwen2.5-VL at
-step 1, Qwen3-VL since step 2), the `qwen2vl` text model mtmd needs
+step 1, Qwen3-VL at step 2, Qwen2.5-Omni's `qwen2.5o` since step 3),
+the `qwen2vl` text model mtmd needs
 beside it, and two PPM images, one through `smart_resize`'s minimum branch and one through its
 maximum branch (140 patches: the tiled attention kernel). The patch is
 6 so the im2col row (108) is not a multiple of 8, as Qwen2-VL's (588)
@@ -263,21 +279,115 @@ patch fail the goldens too; the window order's own unit tests fail on a
 window read column by column, and the kernel's on a query that sees past
 its window's start or a one-chunk query that sees every key.
 
+## Step 3 as landed
+
+Qwen3-VL is its own tower (`frink_models::mmproj::qwen3vl`,
+`Qwen3VlVision`), as upstream builds it in its own graph, from blocks it
+shares with Qwen2-VL (`frink_models::mmproj::graph`, the blocks of
+`mtmd-graph.cpp`): the temporal-merge patch embedding and its 2x2 merge
+order, one ViT block (`VisionLayer::forward`, its QKV a `Qkv::Split`
+or `Qkv::Fused`, its FFN a `BlockFfn`), the GELU merger MLP and
+`resize_position_embeddings`. The loader is the Qwen2-VL one
+(`load_tower`), parameterised by projector. Read off
+`models/qwen3vl.cpp`, `mtmd-graph.cpp`, `mtmd-model.cpp`,
+`mtmd-subcontext.cpp`, ggml's `ggml_compute_forward_upscale_f32` and
+`conversion/qwen3vl.py` at the pin:
+
+| upstream | frink |
+|---|---|
+| `build_inp_temporal_merge` (both halves of the Conv3D), the 2x2 merge permutation, then `+ patch_bias` | `temporal_merge_patches`, then the bias per channel |
+| `resize_position_embeddings(BILINEAR \| ALIGN_CORNERS)`: the `(int) sqrt(ne[1])`-sided table as is when the patch grid is its square, else `ggml_interpolate` to `nx` by `ny` patches; F32 only | `graph::resize_position_embeddings`, `ops::interpolate_bilinear_align_corners`: step `(out-1)/(in-1)` in f32 (`out/in` when a side is 1), source `i / step` with no half-pixel offset, floor and neighbour clamped, weight clamped to [0, 1], the four taps contracted as clang does |
+| the resized table put in the merge order (`cont_4d`, `reshape_4d`, `permute(0, 2, 1, 3)`) and added after the bias | `PatchGrid::to_merge_order`, then added |
+| the vision M-RoPE still applied (`ggml_rope_multi`, `GGML_ROPE_TYPE_VISION`, sections of `d_head / 4`), positions written by the same input setter case as Qwen2-VL | the same `VisionRope` and `rope_caches`: the learned table is added once at the input, the rotation runs in every block |
+| `attn_qkv` + `qkv_b`, Q, K, V viewed at offsets 0, `n_embd`, `2 * n_embd` | `Qkv::Fused`, split per row; a file whose heads do not tile `n_embd` refused |
+| LayerNorm everywhere (`NORM_TYPE_NORMAL`), no `pre_ln` in the converter's output | `NormKind::Layer` |
+| `build_ffn(up, up_b, NULL, NULL, down, down_b, hparams.ffn_op)` with `FFN_GELU` from `clip.use_gelu`; Qwen3-VL is not in the legacy up/down swap | `BlockFfn::Gelu` (`ggml_gelu`, the f16 table); no swap |
+| deepstack: block `il` with `v.deepstack.il.fc1.weight`; its output (before any final norm) viewed as rows of `4 * n_embd`, LayerNorm with its own weight and bias, `fc1`, GELU, `fc2`; concatenated in block order | `Deepstack { layer, norm, mlp }`, run right after its block |
+| `post_ln` (HF's `merger.norm`), `mm.0`, GELU, `mm.2`, then `ggml_concat(embeddings, deepstack_features, 0)` | the shared merger; each row the main merger's values, then each deepstack block's |
+| `n_mmproj_embd = mm_1_b->ne[0] * (1 + n_deepstack_layers)`, checked against the text model's `llama_model_n_embd_inp` (`n_embd * (1 + n_deepstack_layers)`) | `Qwen3VlVision::n_embd_out`; a deepstack `fc2` of another width is invalid |
+
+The image preprocessing is Qwen2-VL's (`mtmd_image_preprocessor_qwen3vl`
+inherits `dyn_size` for still images; only video frames differ).
+
+The fixture (`--qwen3vl`) keeps the Qwen2-VL fixture's patch of 6 and
+widths, with three blocks, deepstack on blocks 0 and 2 (not adjacent,
+so a feature taken one block off is seen), a 10x10 position table and
+a patch bias as wide as the weights. Its text model (`--text-qwen3vl`)
+is a `qwen3vl` with `n_deepstack_layers = 2`, so libmtmd accepts rows of
+72. The images are step 1's: `small.ppm` goes to 8x6 patches (the table
+shrunk on both axes, by different factors) and `large.ppm` to 14x10
+(stretched across, resized down to its own height: the resize runs
+unless both sides match).
+
+### Golden match
+
+On the M5 Max, against libmtmd built there at the pin, both goldens
+match bit for bit (max |delta| 0 over values up to about 30). The
+committed goldens are that arm64 build's; CI's oracle (x86-64 AVX2
+Linux, gcc) will rewrite them, and the rewritten values are the ones to
+keep (ADR 0011). Steps 1 and 2's goldens come back from this arm64
+build 1.1e-3 to 2.8e-3 from their committed x86 values, inside the
+tolerance, and are unchanged. Two sources of x86 spread were measured
+here by running frink with the x86 form on the M5 Max:
+
+| x86 form | small | large |
+|---|---|---|
+| LayerNorm with the portable variance order (no Accelerate) | 4.9e-4 | 3.8e-3 |
+| the bilinear taps summed with no fused multiply-add | 1.9e-3 | 0 |
+| both | 1.9e-3 | 3.8e-3 |
+
+frink follows the first per ISA; the second it does not know (gcc may
+contract the expression otherwise, ADR 0009). The deepstack norms over
+`4 * n_embd` and a third block make this fixture more sensitive to the
+variance order than step 1's (3.8e-3 against 2.2e-3). The test
+tolerance stays 5e-3, the existing one, with the worst measured spread
+under it; if CI's rewrite moves a macOS run past it, that is this
+section's number to revisit, not the tolerance to loosen silently. Each
+sabotage moves the answer by 5.3 or more:
+
+| sabotage | small | large |
+|---|---|---|
+| the table not resized (rows clamped to the grid) | 11.3 | 15.0 |
+| half-pixel centres (aligned corners off) | 5.4 | 7.4 |
+| deepstack rows left zero | 23.8 | 29.4 |
+| deepstack from the block's input (one block early) | 13.4 | 13.7 |
+| deepstack from the next block's output (one block late) | 11.0 | 10.4 |
+| deepstack norm over `n_embd` rows instead of merged rows | 12.8 | 13.9 |
+| the patch bias dropped | 10.1 | 18.1 |
+| a gated FFN (`gelu(up) * up`) | 16.9 | 14.9 |
+
+`interpolate_bilinear_align_corners`'s unit test fails with half-pixel
+centres, and the variant test with the Qwen3-VL window refusal or the
+deepstack completeness check removed.
+
 ## What remains
 
-Steps 3 to 7. Step 3 (`qwen3vl_merger`) is its own upstream graph
-(`models/qwen3vl.cpp`), so per ADR 0003 its own file here, sharing
-`ops.rs`, the patch embedding, the merge order and the attention entry
-point with this tower: a fused QKV (`attn_qkv` viewed as Q, K, V), a
-patch bias, the learned position embedding resized to the patch grid
-(`resize_position_embeddings`, bilinear with aligned corners) and
-added in merge order, LayerNorm and an ungated GELU FFN (`clip.use_gelu`),
-and the deepstack layers (`ln`, `fc1`, GELU, `fc2` over merged tokens)
-whose outputs upstream concatenates to the embeddings, which step 4
-then splits back out for the text model's layers. It needs a fixture
-and mtmd goldens the same way.
+Steps 4 to 7. Step 4 (decoding with an image) needs:
 
-For step 4, the oracle needs a second dumper that runs
-`mtmd_helper_eval_chunks` on a prompt with an image and prints the
-next-token logits, so `frink parity` can hold the decode the way it
-holds text.
+- **An oracle.** A second dumper that runs `mtmd_tokenize` and
+  `mtmd_helper_eval_chunks` on a prompt holding the media marker, then
+  prints the next-token logits and a greedy decode, so `frink parity`
+  holds an image prompt the way it holds text; goldens of a new kind
+  from it, over the fixtures here and their text models
+  (`qwen2vl_text_tiny`, `qwen3vl_text_tiny`, a `qwen25vl` one).
+- **The text architectures.** `qwen2vl`, `qwen25vl` and `qwen3vl` are
+  deferred (`DeferredMultimodal`): each served as a text model first,
+  with its M-RoPE (`rope.dimension_sections`; Qwen3-VL's is the
+  interleaved `LLAMA_ROPE_TYPE_IMROPE`, and its attention has Q and K
+  norms).
+- **Embedding rows as input.** `llama_decode` with `batch.embd` in
+  place of token ids, in batches of `n_batch`, between the marker
+  tokens (`<|vision_start|>`, `<|vision_end|>`).
+- **M-RoPE positions for image rows.** Token `i` of an `nx` by `ny`
+  grid at `p0` sits at `t = p0`, `x = p0 + i % nx`, `y = p0 + i / nx`,
+  and the image advances the text position by `max(nx, ny)`
+  (`MTMD_POS_TYPE_MROPE`).
+- **Deepstack (Qwen3-VL).** The input rows are `n_embd * (1 +
+  n_deepstack_layers)` wide (`n_embd_inp`): the first `n_embd` is the
+  token's embedding, and slice `j + 1` is added to the hidden state
+  after text layer `j` for `j < n_deepstack_layers`
+  (`src/models/qwen3vl.cpp`, `deepstack_out`). A text token's row is
+  zero past its embedding (`ggml_pad`), so its deepstack add is zero.
+
+The CLI and server keep refusing images until step 5.
+

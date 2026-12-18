@@ -118,9 +118,9 @@ without a rental.
     image input on chat completions, Responses and Messages), every
     other projector type refused by name. The largest group of models
     llama.cpp serves and frink does not. Plan:
-    [`multimodal.md`](multimodal.md). Steps 1 and 2 (the Qwen2-VL and
-    Qwen2.5-VL vision towers held to libmtmd's embeddings) are in; image
-    input is not.
+    [`multimodal.md`](multimodal.md). Steps 1 to 3 (the Qwen2-VL,
+    Qwen2.5-VL and Qwen3-VL vision towers held to libmtmd's embeddings)
+    are in; image input is not. Step 4 (decoding with an image) is next.
 
 10b. **Audio** (#855): speech input and text-to-speech, both through
     `libmtmd` as llama.cpp serves them (`llama-tts`, `/tts`,

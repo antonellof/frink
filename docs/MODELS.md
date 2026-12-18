@@ -79,7 +79,7 @@ counted separately. `frink archs` is the authoritative list.
 | `clef2` | A decision head that scores, not a language model; deferred with the encoder and embedding scope |
 | MiniCPM3, DeepSeek-3.2, Gemma-3n, RWKV-6/7, T5 | Each needs its own engine and is refused by name |
 | `dflash` | A speculative draft, not a model: load it with `-md` beside its target |
-| Vision | Frink finds an mmproj file and warns. An `image_url` in a request is an error, and so are `--image` and `--mmproj`. The Qwen2-VL and Qwen2.5-VL vision towers (`qwen2vl_merger`, `qwen2.5vl_merger`) are implemented and held to libmtmd's embeddings, but nothing feeds an image to a model yet; every other projector is refused by name ([`plans/multimodal.md`](plans/multimodal.md), #407) |
+| Vision | Frink finds an mmproj file and warns. An `image_url` in a request is an error, and so are `--image` and `--mmproj`. The Qwen2-VL, Qwen2.5-VL and Qwen3-VL vision towers (`qwen2vl_merger`, `qwen2.5vl_merger`, `qwen3vl_merger`, deepstack rows included) are implemented and held to libmtmd's embeddings, but nothing feeds an image to a model yet; every other projector is refused by name ([`plans/multimodal.md`](plans/multimodal.md), #407) |
 | MTP draft heads | `--mtp` errors until a multi-token-prediction drafter exists. Speculation uses prompt lookup or a draft GGUF (`-md`: an autoregressive model or a DFlash draft) |
 
 ## Hugging Face directories

@@ -6,8 +6,9 @@
 //! `clip.projector_type`, falling back to `clip.vision.projector_type`
 //! for a file with mixed modalities, and throws on a string not in the
 //! table; `qwen2.5o` is renamed to `qwen2.5vl_merger` for the vision
-//! tower. Two of them are served ([`SERVED`]), both by one tower
-//! (`models/qwen2vl.cpp` builds both upstream); docs/plans/multimodal.md
+//! tower. Three of them are served ([`SERVED`]): two by one tower
+//! (`models/qwen2vl.cpp` builds both upstream) and Qwen3-VL by its own
+//! (`models/qwen3vl.cpp`); docs/plans/multimodal.md
 //! says in which order the others are meant to follow. `qwen2.5o`
 //! (Qwen2.5-Omni, whose file also carries an audio tower) stays refused
 //! by its own string. Until then each
@@ -124,7 +125,7 @@ pub const UPSTREAM_PROJECTOR_TYPES: &[&str] = &[
 
 /// The projector types this build encodes, by the plan's order
 /// (docs/plans/multimodal.md, "Which projector first").
-pub const SERVED: &[&str] = &[QWEN2VL_MERGER, QWEN25VL_MERGER];
+pub const SERVED: &[&str] = &[QWEN2VL_MERGER, QWEN25VL_MERGER, QWEN3VL_MERGER];
 
 /// Qwen2-VL's merger (`PROJECTOR_TYPE_QWEN2VL`, `models/qwen2vl.cpp`).
 pub const QWEN2VL_MERGER: &str = "qwen2vl_merger";
@@ -132,6 +133,9 @@ pub const QWEN2VL_MERGER: &str = "qwen2vl_merger";
 /// Qwen2.5-VL's merger (`PROJECTOR_TYPE_QWEN25VL`), built by the same
 /// upstream graph with RMS norms, a SiLU-gated FFN and window attention.
 pub const QWEN25VL_MERGER: &str = "qwen2.5vl_merger";
+
+/// Qwen3-VL's merger (`PROJECTOR_TYPE_QWEN3VL`, `models/qwen3vl.cpp`).
+pub const QWEN3VL_MERGER: &str = "qwen3vl_merger";
 
 /// The projector a served string selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +145,8 @@ pub enum Projector {
     /// `qwen2.5vl_merger`: the same tower, other parameters
     /// ([`crate::mmproj::config::VisionHparams`]).
     Qwen25Vl,
+    /// `qwen3vl_merger`: [`crate::mmproj::qwen3vl`].
+    Qwen3Vl,
 }
 
 impl Projector {
@@ -149,6 +155,7 @@ impl Projector {
         match self {
             Self::Qwen2Vl => QWEN2VL_MERGER,
             Self::Qwen25Vl => QWEN25VL_MERGER,
+            Self::Qwen3Vl => QWEN3VL_MERGER,
         }
     }
 }
@@ -170,6 +177,7 @@ pub fn classify(projector_type: &str) -> ProjectorVerdict {
     match projector_type {
         QWEN2VL_MERGER => ProjectorVerdict::Served(Projector::Qwen2Vl),
         QWEN25VL_MERGER => ProjectorVerdict::Served(Projector::Qwen25Vl),
+        QWEN3VL_MERGER => ProjectorVerdict::Served(Projector::Qwen3Vl),
         other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
             ProjectorVerdict::Refused(other.to_string())
         }
@@ -215,13 +223,7 @@ mod tests {
                 "{name}"
             );
         }
-        for sibling in [
-            "qwen3vl_merger",
-            "qwen2.5o",
-            "ling3vl",
-            "exaone4_5",
-            "youtuvl",
-        ] {
+        for sibling in ["qwen2.5o", "ling3vl", "exaone4_5", "youtuvl"] {
             assert_eq!(
                 classify(sibling),
                 ProjectorVerdict::Refused(sibling.to_string())
