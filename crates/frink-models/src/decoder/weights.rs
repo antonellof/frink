@@ -241,6 +241,13 @@ pub struct MoeWeights {
     /// `None` everywhere else. Read by the two host MoE bodies; every
     /// fused launch refuses a layer that has it.
     pub latent: Option<crate::moe_latent::LatentProj>,
+    /// The norms on each routed expert's output, a weight row per
+    /// expert, and on the shared expert's (`crate::expert_norms`):
+    /// `Some` on a routed layer of a model whose row states them
+    /// (`ergo`), `None` everywhere else. Read by the two host MoE
+    /// bodies; [`Self::experts_need_host`] keeps every device launch off
+    /// such a layer.
+    pub expert_norms: Option<crate::expert_norms::ExpertNorms>,
     /// The factor on `ffn_out + moe_out` for a layer whose dense FFN is
     /// summed with its experts (`crate::parallel_dense_ffn`): `Some`
     /// only when the loader filled `shared_experts` from the dense
@@ -367,6 +374,16 @@ impl MoePackedQ4Planes {
 }
 
 impl MoeWeights {
+    /// Whether this layer's experts must run on the host bodies: a
+    /// latent layer's read and write another width (`crate::moe_latent`),
+    /// and a layer with expert norms norms each output before its router
+    /// weight (`crate::expert_norms`). Every device launch that runs the
+    /// routed experts sums their outputs in the kernel with neither, so
+    /// each asks this one predicate.
+    pub fn experts_need_host(&self) -> bool {
+        self.latent.is_some() || self.expert_norms.is_some()
+    }
+
     pub fn n_experts(&self) -> usize {
         self.experts.n_experts()
     }

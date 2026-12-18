@@ -156,7 +156,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
         }
     }
     assert!(
-        seen == 7,
+        seen == 5,
         "every unaudited generic architecture is triaged; found {seen}. \
          It was 47 until the triage found `minicpm3` was an MLA model on the \
          generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -332,7 +332,11 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          tests/minicpm5_moe_graphs.rs), and 7 when `ricursive` closed on its value \
          residual, each layer's V projected from a lerp of its normed input toward the \
          scaled embeddings (`crate::value_residual`, `crate::models::ricursive`, \
-         tests/ricursive_graphs.rs)"
+         tests/ricursive_graphs.rs), and 6 when `clover_moe` closed on its per-layer \
+         expert width (`crate::expert_widths`, `crate::models::clover_moe`, \
+         tests/clover_moe_graphs.rs), and 5 when `ergo` closed on its stream-scaled \
+         residual and the norm on each expert's output (`crate::residual_form`, \
+         `crate::expert_norms`, `crate::models::ergo`, tests/ergo_graphs.rs)"
     );
 }
 

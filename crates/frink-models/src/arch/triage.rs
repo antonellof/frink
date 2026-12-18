@@ -145,24 +145,14 @@ pub fn unaudited_refusal_detail(arch: &str) -> String {
 /// `catalog_has_unique_names` and
 /// `every_unaudited_generic_architecture_is_triaged_or_listed_as_pending`
 /// between them enforce.
-pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
-    (
-        "ergo",
-        TriageClass::NewCode,
-        "a SCALED residual (`src/models/ergo.cpp:133,180`, learned per-channel \
-         `attn_resid_scale` / `ffn_resid_scale`), ungated ReLU-squared experts \
-         (`:140-169`) and a per-expert post norm (`:68,161`), none of which the decoder \
-         has",
-    ),
-    (
-        "limite",
-        TriageClass::NewCode,
-        "a cross-layer MUDD residual (`src/models/limite.cpp:18-29,117-154`), a \
+pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[(
+    "limite",
+    TriageClass::NewCode,
+    "a cross-layer MUDD residual (`src/models/limite.cpp:18-29,117-154`), a \
          sigmoid-gated value embedding (`:41,104-106,166-172`), exclusive \
          self-attention (`:190-204`) and a sigmoid logit cap (`:255-261`), none of \
          which the decoder has",
-    ),
-];
+)];
 
 /// Shared by the three frink-only alias rows `mistral`, `mixtral` and
 /// `yi`: the reason none of them is an architecture at all.
@@ -219,15 +209,10 @@ pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
     (
         "domynedge",
         TriageClass::NewCode,
-        "PER-LAYER head geometry: `src/models/domyn-edge.cpp:42,87-89` read \
-         `n_head(il)` and `n_embd_head_k(il)` per layer and `:7-11` a REQUIRED \
-         sliding-layer rotary width, which the decoder's one head shape does not have",
-    ),
-    (
-        "clover_moe",
-        TriageClass::NewCode,
-        "`qwen35moe`'s gated-delta-net hybrid (`src/models/clover-moe.cpp`, a relative \
-         of `qwen35moe.cpp`) with a PER-LAYER expert width (`:9,70`), which frink's \
-         MoE, one `expert_feed_forward_length` for every layer, does not have",
+        "a SECOND head width: `src/models/domyn-edge.cpp:42,87-89` read \
+         `n_embd_head_k(il)`, which is `attention.key_length_swa` on a sliding layer \
+         (`src/llama-hparams.cpp:140-146`) and which `conversion/domynedge.py:44-53` writes \
+         apart from `key_length`; every cache and kernel here carries one head width \
+         (`swa_geometry::swa_geometry_refusal`)",
     ),
 ];

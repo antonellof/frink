@@ -295,7 +295,10 @@ fn each_seam_is_visible_in_the_logits() {
     let mut d = load_graph_fixture(SPARK);
     for layer in d.layers.iter_mut() {
         let g = layer.residual_gates.as_mut().expect("gates");
-        std::mem::swap(&mut g.attn_alpha, &mut g.attn_beta);
+        std::mem::swap(
+            &mut g.attn_alpha,
+            g.attn_beta.as_mut().expect("muse-spark carries beta"),
+        );
     }
     diverges(&d, "alpha and beta swapped");
 

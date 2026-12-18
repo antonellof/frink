@@ -46,6 +46,11 @@ bitnet_tiny                              match                        make_bitne
 bloom_tiny                               match                        make_alibi_fixture.py OUT --arch bloom
 bpe-unused-test-vocab                    both-fail                    -  # a vocab-only tokenizer fixture with UNUSED- and UNDEFINED-typed entries, held by the detokenize unit tests (#743)
 chatglm_tiny                             match                        make_chatglm_fixture.py OUT
+clover_moe_array_tiny                    match                        make_clover_moe_fixture.py OUT --array
+clover_moe_badwidth_tiny                 both-fail                    make_clover_moe_fixture.py OUT --bad-width  # refusal evidence: clover-moe.cpp:102-104 create each layer's experts at its own expert_feed_forward_length entry, and create_tensor refuses a tensor at another width
+clover_moe_nointerval_tiny               both-fail                    make_clover_moe_fixture.py OUT --no-interval  # refusal evidence: clover-moe.cpp:22-24 read full_attention_interval as REQUIRED when attention.recurrent_layers is absent
+clover_moe_noshared_tiny                 match                        make_clover_moe_fixture.py OUT --no-shared
+clover_moe_tiny                          match                        make_clover_moe_fixture.py OUT
 codeshell_nooutput_tiny                  both-fail                    make_proj_bias_fixture.py codeshell OUT --no-output  # refusal evidence: codeshell.cpp:25 creates output.weight REQUIRED; frink tied the head to the embedding (#667)
 codeshell_notokenembd_tiny               match                        make_proj_bias_fixture.py codeshell OUT --no-token-embd
 codeshell_tiny                           match                        make_proj_bias_fixture.py codeshell OUT
@@ -84,6 +89,11 @@ dflash2_draft_tiny                       both-fail                    make_dflas
 dflash2_swa_draft_tiny                   both-fail                    make_dflash_fixture.py OUT --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash_target_tiny                       match                        make_dflash_fixture.py OUT --target
 dots1_tiny                               match                        make_dots1_fixture.py OUT
+ergo_denseoverflow_tiny                  both-fail                    make_ergo_fixture.py OUT --dense-overflow  # refusal evidence: ergo.cpp:16-18 throws when leading_dense_block_count exceeds the layer count
+ergo_noexpnorm_tiny                      both-fail                    make_ergo_fixture.py OUT --no-exp-norm  # refusal evidence: ergo.cpp:68 creates ffn_post_exp_norm with flag 0 on every routed layer
+ergo_period_tiny                         match                        make_ergo_fixture.py OUT --period
+ergo_sharedcount0_tiny                   match                        make_ergo_fixture.py OUT --shared-count-0
+ergo_tiny                                match                        make_ergo_fixture.py OUT
 ernie4_5_bias_tiny                       match                        make_ernie4_5_fixture.py OUT --attn-out-bias
 ernie4_5_moe_bias_tiny                   match                        make_ernie4_5_moe_fixture.py OUT --attn-out-bias
 ernie4_5_moe_step2_tiny                  both-fail                    make_ernie4_5_moe_fixture.py OUT --step 2  # refusal evidence: interleave step 2

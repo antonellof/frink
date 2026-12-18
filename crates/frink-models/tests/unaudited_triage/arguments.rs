@@ -11,18 +11,6 @@ use frink_models::capability::unaudited_triage;
 /// the same llama.cpp source file the argument does.
 const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
     (
-        "ergo",
-        "a SCALED residual, ungated ReLU-squared experts and a per-expert post norm. \
-         `src/models/ergo.cpp:133,180` multiply the residual by learned per-channel \
-         `attn_resid_scale` / `ffn_resid_scale` (`:45,55`), which no decoder body here \
-         has; the dense lead layers, the routed experts and the shared expert are all \
-         ReLU-squared with no gate (`:140-145,155,164-169`); `:68,161` pass a `{n_embd, \
-         n_expert}` `ffn_post_exp_norm` into `build_moe_ffn`, a norm on each expert's \
-         output before its router weight (`muse-spark`'s `post_exp_norm`). The rest is \
-         table rows: a window period of 4 with NoPE full layers (`:20-25`), QK norm, \
-         sandwich norms, sigmoid routing with `exp_probs_b`",
-    ),
-    (
         "limite",
         "a cross-layer residual and three attention ops the decoder does not have. \
          `src/models/limite.cpp:18-29,117-154` mix the history of earlier layer inputs \
@@ -73,23 +61,19 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
     ),
     (
         "domynedge",
-        "PER-LAYER head geometry. `src/models/domyn-edge.cpp:42,87-89` read \
-         `n_head(il)` and `n_embd_head_k(il)` per layer, and `:7-11` a REQUIRED \
-         separate rotary width for the sliding layers (`n_rot_swa`), neither of which \
-         the decoder's one head shape has. RoPE runs on the sliding layers only with \
+        "a SECOND head width. `src/models/domyn-edge.cpp:42,87-89` read \
+         `n_embd_head_k(il)`, which `src/llama-hparams.cpp:140-146` answers with \
+         `attention.key_length_swa` on a sliding layer, and the converter writes the \
+         sliding layers' width apart from the full layers' (`conversion/domynedge.py:\
+         36-53`, with `rope.dimension_count_swa` equal to it, REQUIRED at `:7-11`). The \
+         per-layer head COUNTS are a served seam (`crate::layer_shapes`); the second width \
+         is not: every KV cache, attention body and kernel here carries one head width, \
+         and `swa_geometry::swa_geometry_refusal` refuses the key by name. Serving it is \
+         a head width per layer through the caches and kernels, not a table row. RoPE \
+         runs on the sliding layers only with \
          the GLOBAL base (`:16,65-73`); the Q norm has no weight while the K norm has \
          one (`:101,105`); sandwich norms (`:121,145`). Its `domyn-edge` pre-tokenizer \
          is QWEN2's arm and is served",
-    ),
-    (
-        "clover_moe",
-        "`qwen35moe`'s gated-delta-net hybrid (`src/models/clover-moe.cpp`, a \
-         line-for-line relative of `qwen35moe.cpp`) with three differences: the expert \
-         width is PER LAYER (`:9,70`), the recurrent layers come from \
-         `recurrent_layers` or `full_attention_interval` (`:22-47`), and there is no \
-         M-RoPE and no MTP. The per-layer expert width is what frink's MoE, one \
-         `expert_feed_forward_length` for every layer, does not have; the rest is the \
-         served Qwen3.5 seam",
     ),
     (
         "phi4",

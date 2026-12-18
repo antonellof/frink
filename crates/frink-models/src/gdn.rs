@@ -89,6 +89,8 @@ pub struct GdnHparams {
     /// `ssm.time_step_rank`.
     pub n_v_heads: usize,
     pub map: HeadMap,
+    /// The q / k l2 norm's epsilon (`crate::gdn_l2_eps`).
+    pub l2_eps: crate::gdn_l2_eps::L2Eps,
 }
 
 impl GdnHparams {
@@ -105,6 +107,7 @@ impl GdnHparams {
             n_k_heads: read("group_count")?,
             n_v_heads: read("time_step_rank")?,
             map: head_map(arch),
+            l2_eps: crate::gdn_l2_eps::L2Eps::of(arch),
         };
         let d_inner = read("inner_size")?;
         if h.d_conv < 2
@@ -472,10 +475,12 @@ impl Gdn {
             }
             let (q, rest) = conv_out.split_at_mut(key_dim);
             let (k, v) = rest.split_at_mut(key_dim);
-            // :296-297: l2 per head, with the RMS epsilon.
+            // :296-297: l2 per head, with the RMS epsilon (a literal
+            // in `clover-moe.cpp:369-370`, `crate::gdn_l2_eps`).
+            let l2_eps = h.l2_eps.value(rms_eps);
             for hd in 0..n_k {
-                l2_normalize(&mut q[hd * s..(hd + 1) * s], rms_eps);
-                l2_normalize(&mut k[hd * s..(hd + 1) * s], rms_eps);
+                l2_normalize(&mut q[hd * s..(hd + 1) * s], l2_eps);
+                l2_normalize(&mut k[hd * s..(hd + 1) * s], l2_eps);
             }
             // The recurrence stays on the HOST, and that is THREE
             // measurements rather than an omission. Running it, the
@@ -583,7 +588,10 @@ impl Gdn {
         ffn: Option<&crate::fused_layer::LayerFfnParts<'_>>,
         f: impl FnOnce(&frink_metal::gdn_branch::BranchWeights<'_>) -> R,
     ) -> Option<R> {
-        if !frink_core::weight_matrix::metal_dense_enabled() {
+        // One epsilon for the norms and the l2 norms (`crate::gdn_l2_eps`).
+        if !frink_core::weight_matrix::metal_dense_enabled()
+            || !self.h.l2_eps.device_agrees(rms_eps)
+        {
             return None;
         }
         let h = self.h;
@@ -679,7 +687,10 @@ impl Gdn {
         rest: Option<(&crate::fused_layer::LayerFfnParts<'_>, &[f32])>,
         host_proj: Option<(&[f32], &[f32], &[f32], &[f32])>,
     ) -> Option<Vec<f32>> {
-        if !frink_core::weight_matrix::metal_dense_enabled() {
+        // One epsilon for the norms and the l2 norms (`crate::gdn_l2_eps`).
+        if !frink_core::weight_matrix::metal_dense_enabled()
+            || !self.h.l2_eps.device_agrees(rms_eps)
+        {
             return None;
         }
         let h = self.h;
@@ -809,9 +820,10 @@ impl Gdn {
             }
             let (q, rest) = conv_out.split_at_mut(key_dim);
             let (k, v) = rest.split_at_mut(key_dim);
+            let l2_eps = h.l2_eps.value(rms_eps);
             for hd in 0..n_k {
-                l2_normalize(&mut q[hd * s..(hd + 1) * s], rms_eps);
-                l2_normalize(&mut k[hd * s..(hd + 1) * s], rms_eps);
+                l2_normalize(&mut q[hd * s..(hd + 1) * s], l2_eps);
+                l2_normalize(&mut k[hd * s..(hd + 1) * s], l2_eps);
             }
             q_all[r * key_dim..(r + 1) * key_dim].copy_from_slice(q);
             k_all[r * key_dim..(r + 1) * key_dim].copy_from_slice(k);
@@ -841,15 +853,22 @@ fn sigmoid(x: f32) -> f32 {
 /// and runs lightning attention where Qwen3.5 runs the gated delta net
 /// (`crate::lightning`). Carried here rather than looked up beside the
 /// mask so the two cannot be resolved from different tables.
-pub const INTERVAL_RECURRENT_ARCHITECTURES: &[(&str, usize, AttnShape)] = &[
-    ("qwen35", 4, AttnShape::Gdn),
-    ("qwen35moe", 4, AttnShape::Gdn),
-    ("qwen3next", 4, AttnShape::Gdn),
+///
+/// The second column is the interval's DEFAULT, `None` where the graph
+/// reads `full_attention_interval` as REQUIRED when the array is absent
+/// (`clover-moe.cpp:23-24`).
+pub const INTERVAL_RECURRENT_ARCHITECTURES: &[(&str, Option<usize>, AttnShape)] = &[
+    ("qwen35", Some(4), AttnShape::Gdn),
+    ("qwen35moe", Some(4), AttnShape::Gdn),
+    ("qwen3next", Some(4), AttnShape::Gdn),
+    // `clover-moe.cpp:22-31`: the same rule over every layer (there is
+    // no MTP block), the interval REQUIRED and refused at 0.
+    ("clover_moe", None, AttnShape::Gdn),
     // `minimax-01.cpp:13` seeds 8 where `qwen35.cpp:21` seeds 4. The
     // RULE is the same line in both -- layer `i` is recurrent unless
     // `(i + 1) % interval == 0` -- so this is a default per
     // architecture and not a second reader.
-    ("minimax-01", 8, AttnShape::Lightning),
+    ("minimax-01", Some(8), AttnShape::Lightning),
 ];
 
 /// Which layers are recurrent AND what block they run.
@@ -875,7 +894,7 @@ pub struct RecurrentMask {
 /// `interval` from `{arch}.full_attention_interval`. Only the DEFAULT
 /// differs between them, which is why the table carries it.
 pub fn recurrent_layers(
-    file: &impl TensorSource,
+    file: &(impl TensorSource + ?Sized),
     arch: &str,
     block_count: usize,
     n_layers: usize,
@@ -909,9 +928,20 @@ pub fn recurrent_layers(
             block: *block,
         }));
     }
-    let interval = file
-        .metadata_u64(&format!("{arch}.full_attention_interval"))
-        .unwrap_or(*default_interval as u64) as usize;
+    let interval_key = format!("{arch}.full_attention_interval");
+    let interval = match (file.metadata_u64(&interval_key), default_interval) {
+        (Some(v), _) => v as usize,
+        (None, Some(d)) => *d,
+        (None, None) => {
+            return Err(LoadError::UnsupportedFeature(
+                interval_key,
+                format!(
+                    "absent, with no `{arch}.attention.recurrent_layers` either; the graph \
+                     reads it as REQUIRED then (clover-moe.cpp:22-24)"
+                ),
+            ))
+        }
+    };
     if interval == 0 {
         return Err(LoadError::UnsupportedFeature(
             format!("{arch}.full_attention_interval"),
@@ -938,6 +968,7 @@ mod tests {
             n_k_heads: 1,
             n_v_heads: 2,
             map: HeadMap::Tiled,
+            l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
         }
     }
 
@@ -970,6 +1001,7 @@ mod tests {
                 n_k_heads: 4,
                 n_v_heads: 48,
                 map: HeadMap::Tiled,
+                l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
             },
             GdnHparams {
                 d_conv: 2,
@@ -977,6 +1009,7 @@ mod tests {
                 n_k_heads: 1,
                 n_v_heads: 2,
                 map: HeadMap::Grouped,
+                l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
             },
         ] {
             let n_embd = 8;
@@ -1094,6 +1127,7 @@ mod tests {
                 n_k_heads: 4,
                 n_v_heads: 48,
                 map: HeadMap::Tiled,
+                l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
             },
             GdnHparams {
                 d_conv: 2,
@@ -1101,6 +1135,7 @@ mod tests {
                 n_k_heads: 2,
                 n_v_heads: 4,
                 map: HeadMap::Grouped,
+                l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
             },
         ] {
             let n_embd = 16;
@@ -1250,6 +1285,7 @@ mod tests {
             n_k_heads: 4,
             n_v_heads: 48,
             map: HeadMap::Tiled,
+            l2_eps: crate::gdn_l2_eps::L2Eps::ModelRms,
         };
         let (n_embd, ffn_dim) = (64usize, 96usize);
         let mut seed = 31_337u32;

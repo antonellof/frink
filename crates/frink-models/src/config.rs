@@ -260,6 +260,16 @@ pub struct ModelConfig {
     /// everywhere else; every other architecture refuses the key by name
     /// (`ArchFacts::unsupported_feature_keys`).
     pub moe_latent: Option<usize>,
+    /// Each trunk layer's routed-expert width, where the graph sizes its
+    /// experts by `n_ff_exp(il)` (`MoeFacts::per_layer_expert_width`:
+    /// `clover_moe`, `ergo`) AND the file's `expert_feed_forward_length`
+    /// array varies; [`MoeLayerConfig::expert_ffn_dim`] is then the
+    /// widest entry, for budgets. `None` when every layer shares one
+    /// width. The loader holds each routed layer's expert tensors to
+    /// its own entry; every fused device launch takes one expert
+    /// geometry, so such a model stays on the host bodies
+    /// (`Decoder::metal_can_serve_scaled_layers`).
+    pub expert_ffn_per_layer: Option<std::sync::Arc<[usize]>>,
     /// The norms around each branch beyond its pre-norm: the form of the
     /// two post-norm sites, and a weightless norm over the attention
     /// heads before `wo` (`crate::post_norm`, `NormFacts::block_norms`).
@@ -1088,6 +1098,7 @@ pub fn glm_5_2() -> ModelConfig {
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
         moe_latent: None,
+        expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
         adapter_switch: None,
@@ -1199,6 +1210,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         n_dense_leading_layers: 3,
         moe_interleave_step: None,
         moe_latent: None,
+        expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
         adapter_switch: None,
@@ -1302,6 +1314,7 @@ pub fn kimi_k3() -> ModelConfig {
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
         moe_latent: None,
+        expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
         adapter_switch: None,
@@ -1429,6 +1442,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
         moe_latent: None,
+        expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
         adapter_switch: None,
@@ -1513,6 +1527,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         n_dense_leading_layers: 0,
         moe_interleave_step: None,
         moe_latent: None,
+        expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
         adapter_switch: None,
@@ -1599,6 +1614,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         n_dense_leading_layers: 1,
         moe_interleave_step: None,
         moe_latent: None,
+        expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
         adapter_switch: None,

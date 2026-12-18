@@ -119,6 +119,24 @@ pub struct MoeFacts {
     /// routes each routed layer's V through that bank (`k2-horizon`).
     /// `None`: the keys are dead, as upstream.
     pub value_experts: Option<&'static str>,
+    /// The lines where BOTH the tensor loader and the graph read the
+    /// expert width per layer (`hparams.n_ff_exp(il)`, `clover-moe.cpp:
+    /// 70`, `ergo.cpp:61`), so an `expert_feed_forward_length` ARRAY
+    /// whose entries differ sizes each layer's experts by its own entry
+    /// (`ModelConfig::expert_ffn_per_layer`). `None`: the graph reads
+    /// layer 0's (`n_ff_exp()`), and a varying array is refused.
+    pub per_layer_expert_width: Option<&'static str>,
+    /// The lines where the graph norms each routed expert's output with
+    /// a weight row PER EXPERT, and the shared expert's output with its
+    /// own weight (`crate::expert_norms`, `ergo.cpp:68,72,161,170`):
+    /// both tensors are then REQUIRED on a routed layer. `None`: neither
+    /// is created.
+    pub expert_norms: Option<&'static str>,
+    /// The shared-expert count the graph creates on every routed layer
+    /// without reading `expert_shared_count` (`ergo.cpp:70-72` creates
+    /// one, and nothing reads the key, so it is dead here too). `None`:
+    /// the key, else the tensor probe.
+    pub shared_expert_count_literal: Option<(usize, &'static str)>,
 }
 
 /// Sliding-window rows (`capability`, `swa_geometry`).
@@ -549,6 +567,9 @@ impl ArchFacts {
             latent: None,
             latent_norms: None,
             value_experts: None,
+            per_layer_expert_width: None,
+            expert_norms: None,
+            shared_expert_count_literal: None,
         },
         swa: SwaFacts {
             default_layout: None,
@@ -679,6 +700,10 @@ impl ArchFacts {
                 latent_norms: None,
                 // No table: `k2-horizon` is in `crate::models`.
                 value_experts: None,
+                // No table: `clover_moe` and `ergo` are in `crate::models`.
+                per_layer_expert_width: None,
+                expert_norms: None,
+                shared_expert_count_literal: None,
             },
             swa: SwaFacts {
                 default_layout: crate::capability::default_swa_layout_from_table(arch),

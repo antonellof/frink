@@ -73,6 +73,11 @@ impl Decoder {
                 let activated = act.apply(&gate, &up);
                 shex.down.apply_batch(&activated, batch_size)
             });
+            // `ffn_post_shexp_norm`, as in the row body.
+            let mut down = down;
+            if let Some(n) = &layer.moe.expert_norms {
+                n.shared(&mut down);
+            }
             if let Some(gate_w) = &layer.moe.shared_expert_gate {
                 for b in 0..batch_size {
                     let x = &normed2_batch[b * hidden_dim..(b + 1) * hidden_dim];
@@ -136,6 +141,13 @@ impl Decoder {
         // is architecture-agnostic and knows nothing about this gate)
         // keeps the gate a decoder-level detail, not a frink-moe API
         // change.
+        // `ffn_post_shexp_norm` on the shared expert's output
+        // (`crate::expert_norms`); a no-op on a layer without it.
+        if let Some(n) = &layer.moe.expert_norms {
+            for out in shared_outputs.iter_mut() {
+                n.shared(out);
+            }
+        }
         if let Some(gate) = &layer.moe.shared_expert_gate {
             let gate_logit: f32 = gate.iter().zip(normed2.iter()).map(|(g, x)| g * x).sum();
             let gate_value = 1.0 / (1.0 + (-gate_logit).exp());
@@ -167,7 +179,7 @@ impl Decoder {
         if frink_core::metal_dense_enabled()
             && act.is_swiglu()
             && layer.moe.shared_experts.is_empty()
-            && layer.moe.latent.is_none()
+            && !layer.moe.experts_need_host()
         {
             if let Some(fused) = Self::try_metal_moe_topk(layer, routed_input, &decision) {
                 return fused;
@@ -181,7 +193,8 @@ impl Decoder {
         // A routed weight applied before the FFN keeps it too: the
         // device combine weights the output, not the input.
         #[cfg(any(feature = "cuda", feature = "rocm"))]
-        let cuda_routed = if !config.moe.routed_weight_before_ffn && layer.moe.latent.is_none() {
+        let cuda_routed = if !config.moe.routed_weight_before_ffn && !layer.moe.experts_need_host()
+        {
             Self::try_cuda_moe_routed(
                 layer,
                 routed_input,
@@ -241,6 +254,16 @@ impl Decoder {
         if let Some(latent) = &layer.moe.latent {
             for (out, _) in routed_outputs.iter_mut() {
                 latent.expert_out(out);
+            }
+        }
+        // ...or the expert's own `ffn_post_exp_norm` row
+        // (`crate::expert_norms`). Slot `i` is `decision.expert_ids[i]`:
+        // the host paths above return one output per slot, in order, and
+        // the device paths that would not are fenced off such a layer.
+        if let Some(n) = &layer.moe.expert_norms {
+            debug_assert_eq!(routed_outputs.len(), decision.expert_ids.len());
+            for ((out, _), &eid) in routed_outputs.iter_mut().zip(&decision.expert_ids) {
+                n.routed(eid, out);
             }
         }
         match &layer.moe.latent {
@@ -465,7 +488,8 @@ impl Decoder {
         // grouped GEMMs. Fenced as the row body's device path is: no
         // latent layer, no per-slot input weighting.
         #[cfg(any(feature = "cuda", feature = "rocm"))]
-        let cuda_routed = if !config.moe.routed_weight_before_ffn && layer.moe.latent.is_none() {
+        let cuda_routed = if !config.moe.routed_weight_before_ffn && !layer.moe.experts_need_host()
+        {
             Self::try_cuda_moe_routed(
                 layer,
                 routed_batch,
@@ -525,6 +549,9 @@ impl Decoder {
                     for out in down.chunks_mut(width) {
                         latent.expert_out(out);
                     }
+                }
+                if let Some(norms) = &layer.moe.expert_norms {
+                    norms.routed(eid, &mut down);
                 }
                 for (i, (&(tok, _), &w)) in toks.iter().zip(out_weights.iter()).enumerate() {
                     let out = &down[i * width..(i + 1) * width];

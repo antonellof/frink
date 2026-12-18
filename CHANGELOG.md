@@ -33,6 +33,19 @@ are the ones worth reading twice.
   and the scaled token embeddings (`crate::value_residual`), rotates
   only its sliding layers and clamps its SwiGLU per layer. Every throw
   in either loader is a refusal by name.
+- **`clover_moe` and `ergo` are served** (#538), each with libllama
+  goldens and a 32-step greedy decode. `clover_moe` is `qwen35moe`'s
+  hybrid with each layer's experts as wide as its own
+  `expert_feed_forward_length` entry (`crate::expert_widths`), the
+  recurrent layout from a required interval or the array, and a
+  literal `1e-6` on the delta net's l2 norm (`crate::gdn_l2_eps`).
+  `ergo` scales the residual stream per channel
+  (`ResidualForm::StreamScaled`) and norms each routed expert's output
+  with its own weight row before the router weight, and the shared
+  expert's with its own norm (`crate::expert_norms`). A routed model's
+  ungated dense lead layer is now held to `feed_forward_length`, not to
+  the experts' width. `domynedge` stays refused: it needs a second head
+  width on its sliding layers, and its refusal now says so.
 
 ### Changed
 
