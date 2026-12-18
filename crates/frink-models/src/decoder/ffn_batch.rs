@@ -113,9 +113,38 @@ impl Decoder {
         let acts = config.layer_ffn_acts(layer_idx);
         let act = acts.routed;
         layer.moe.record_activations(&decision.expert_ids);
-        // No prefetch here: the two consumers of a stored layer's top-k
-        // (`try_metal_moe_topk` and `MoeWeights::with_experts`) each ask
-        // for the whole batch before reading any of it.
+        // A stored layer's top-k starts reading now, on the store's
+        // readers; the shared experts and the latent projection below
+        // run meanwhile, and whichever consumer lends the top-k
+        // (`try_metal_moe_topk`, `MoeWeights::with_experts`) takes the
+        // reads over. Placement is the acquire's, so the answer is the
+        // one a load at the acquire gives.
+        let _reads = layer.moe.prefetch_experts(&decision.expert_ids);
+
+        // Shared experts fire on every token regardless of routing (and
+        // run before the routed ones so they overlap the reads above), so
+        // there's no offload decision to make for them the way there
+        // is for routed experts -- always CPU, matching `run_expert`.
+        let mut shared_outputs: Vec<Vec<f32>> = layer
+            .moe
+            .shared_experts
+            .iter()
+            .map(|e| run_expert(normed2, e, acts.dense))
+            .collect();
+        // Qwen2-MoE-specific: see `MoeWeights::shared_expert_gate`'s doc
+        // comment. Scaling here (before `combine_expert_outputs`, which
+        // is architecture-agnostic and knows nothing about this gate)
+        // keeps the gate a decoder-level detail, not a frink-moe API
+        // change.
+        if let Some(gate) = &layer.moe.shared_expert_gate {
+            let gate_logit: f32 = gate.iter().zip(normed2.iter()).map(|(g, x)| g * x).sum();
+            let gate_value = 1.0 / (1.0 + (-gate_logit).exp());
+            for out in shared_outputs.iter_mut() {
+                for x in out.iter_mut() {
+                    *x *= gate_value;
+                }
+            }
+        }
 
         // A latent layer's experts read `ffn_latent_down` of the routed
         // operand (normed, where the layer has `ffn_pre_exp_norm`) and
@@ -127,8 +156,9 @@ impl Decoder {
         let routed_dim = routed_input.len();
 
         // Metal: fuse all top-k experts into one CB (one wait) when every
-        // routed expert has Metal matvec launches. Shared experts (rare
-        // for OLMoE) still run on the host after.
+        // routed expert has Metal matvec launches. A layer with shared
+        // experts (rare for OLMoE; they ran on the host above) keeps the
+        // host path.
         // `launch_moe_topk_swiglu` is SwiGLU-only, so a GeGLU MoE layer
         // keeps the host path rather than taking a kernel that computes
         // a different activation. A latent layer keeps it too: the
@@ -213,30 +243,6 @@ impl Decoder {
                 latent.expert_out(out);
             }
         }
-        // Shared experts fire on every token regardless of routing, so
-        // there's no offload decision to make for them the way there
-        // is for routed experts -- always CPU, matching `run_expert`.
-        let mut shared_outputs: Vec<Vec<f32>> = layer
-            .moe
-            .shared_experts
-            .iter()
-            .map(|e| run_expert(normed2, e, acts.dense))
-            .collect();
-        // Qwen2-MoE-specific: see `MoeWeights::shared_expert_gate`'s doc
-        // comment. Scaling here (before `combine_expert_outputs`, which
-        // is architecture-agnostic and knows nothing about this gate)
-        // keeps the gate a decoder-level detail, not a frink-moe API
-        // change.
-        if let Some(gate) = &layer.moe.shared_expert_gate {
-            let gate_logit: f32 = gate.iter().zip(normed2.iter()).map(|(g, x)| g * x).sum();
-            let gate_value = 1.0 / (1.0 + (-gate_logit).exp());
-            for out in shared_outputs.iter_mut() {
-                for x in out.iter_mut() {
-                    *x *= gate_value;
-                }
-            }
-        }
-
         match &layer.moe.latent {
             None => combine_expert_outputs(&routed_outputs, &shared_outputs, hidden_dim),
             // The weighted sum in the latent width, then `ffn_latent_up`
@@ -478,10 +484,19 @@ impl Decoder {
             out
         } else {
             let mut acc = vec![0f32; batch_size * width];
-            for (eid, toks) in buckets.iter().enumerate() {
-                if toks.is_empty() {
-                    continue;
-                }
+            // A stored layer reads one bucket's expert ahead: the next
+            // expert's read starts before this one's GEMMs, and its
+            // `with_expert` takes the read over. One expert in flight
+            // beyond the one computing, so the extra memory is bounded
+            // by one expert, and placement stays in bucket order.
+            let used: Vec<usize> = (0..n_experts).filter(|&e| !buckets[e].is_empty()).collect();
+            let mut ahead = used.first().and_then(|&e| layer.moe.prefetch_experts(&[e]));
+            for (u, &eid) in used.iter().enumerate() {
+                let next = used
+                    .get(u + 1)
+                    .and_then(|&e| layer.moe.prefetch_experts(&[e]));
+                let _this = std::mem::replace(&mut ahead, next);
+                let toks = &buckets[eid];
                 let n = toks.len();
                 let mut gathered = vec![0f32; n * width];
                 // Each gathered row is one (token, slot): the slot's input

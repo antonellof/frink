@@ -52,27 +52,50 @@
 //!   succeeds: the bytes are read and returned as an *uncached*
 //!   pass-through lease. Capacity pressure degrades to more I/O, never
 //!   to a wrong answer or a deadlock.
-//! - Reads happen outside the store lock, so concurrent misses on
-//!   different experts overlap their I/O. Two concurrent misses on the
-//!   *same* expert may both read it; the first to insert wins and the
+//! - Every read runs on the store's reader pool (`readers.rs`,
+//!   `FRINK_EXPERT_READERS` threads, started on the first miss), with
+//!   positional reads and outside the store lock. An acquire submits
+//!   all of its misses before it waits on any, so the misses of one
+//!   top-k are read at once rather than one after another. A reader
+//!   only fills a heap buffer; the acquiring thread then places the
+//!   reads in key order under the store lock, exactly as a synchronous
+//!   load did, so which entry is admitted or evicted does not depend
+//!   on which read finished first. A read error is that acquire's
+//!   `io::Error`, and nothing is admitted for it.
+//! - [`ExpertStore::prefetch`] starts the reads for keys the caller is
+//!   about to acquire (right after the router), and returns a
+//!   [`Prefetch`]. An acquire of an in-flight key takes the read over
+//!   instead of starting a second one; dropping the handle forgets the
+//!   reads nobody took. An in-flight read holds no slot, so there is
+//!   nothing of it to evict or hand out twice: a slot is claimed and
+//!   written only at placement, under the store lock and the pool's
+//!   device lock, the lock [`ExpertStore::with_slab`] holds while a GPU
+//!   launch reads. In-flight prefetch bytes are capped at the budget.
+//! - Two concurrent misses on the *same* expert that no prefetch
+//!   started may both read it; the first to insert wins and the
 //!   loser's buffer becomes that caller's private pass-through copy:
 //!   duplicated work under a rare race, never wrong bytes.
 //!
 //! Bounded work per token: a decode step acquires each layer's top-k
 //! once, so it reads at most `top_k` experts per routed layer and
-//! admits (and so evicts) at most that many. Nothing here prefetches a
-//! layer ahead or speculatively.
+//! admits (and so evicts) at most that many. A prefetch names keys the
+//! router already chose; nothing here guesses a layer ahead.
 
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expert_slab::SlotMemory;
 
 mod bytes;
 pub use bytes::ExpertBytes;
 use bytes::SlotPool;
+mod readers;
+pub use readers::{expert_readers_from_env, DEFAULT_EXPERT_READERS, MAX_EXPERT_READERS};
+use readers::{PendingRead, ReadPool};
+mod prefetch;
+pub use prefetch::Prefetch;
 
 /// Stable identity of one routed expert within a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -82,8 +105,11 @@ pub struct ExpertKey {
 }
 
 /// Where expert bytes come from. Implementations must be cheap to call
-/// concurrently (positional reads, not a shared seek cursor).
-pub trait ExpertSource: Send + Sync {
+/// concurrently (positional reads, not a shared seek cursor): the
+/// store's reader threads call [`Self::read_expert`] for different keys
+/// at once, which is also why a source must own what it reads from
+/// (`'static`).
+pub trait ExpertSource: Send + Sync + 'static {
     /// The exact byte length of this expert, or `None` if the key does
     /// not exist. Used for budget accounting *before* reading.
     fn expert_len(&self, key: ExpertKey) -> Option<usize>;
@@ -172,9 +198,18 @@ pub struct ExpertStoreStats {
     /// Misses the policy declined to admit because every evictable
     /// entry was hotter.
     pub refused_admissions: u64,
+    /// Bytes of the reads acquires used, counted when an acquire takes
+    /// them. A discarded prefetch's reads are not in it.
     pub bytes_read: u64,
     pub resident_bytes: u64,
     pub peak_resident_bytes: u64,
+    /// Reads a [`ExpertStore::prefetch`] started.
+    pub prefetched: u64,
+    /// Of those, reads an acquire took over (a miss that did not wait
+    /// for the whole read).
+    pub prefetch_used: u64,
+    /// Of those, reads dropped with their [`Prefetch`] untaken.
+    pub prefetch_discarded: u64,
 }
 
 struct Entry {
@@ -197,6 +232,12 @@ struct Inner {
     clock: u64,
     /// Slot mode only: slots no entry occupies.
     free_slots: Vec<u32>,
+    /// Reads a [`Prefetch`] started that no acquire has taken yet, with
+    /// each one's length. A key is here or in `entries`, never both at
+    /// the start of a read, and an acquire that takes it removes it.
+    in_flight: HashMap<ExpertKey, (Arc<PendingRead>, usize)>,
+    /// Sum of the lengths in `in_flight`, capped at the budget.
+    in_flight_bytes: usize,
 }
 
 /// Where admitted entries live.
@@ -227,17 +268,24 @@ pub fn committed_expert_bytes() -> u64 {
 
 /// The bounded cache. See the module docs for the design contract.
 pub struct ExpertStore<S: ExpertSource> {
-    source: S,
+    source: Arc<S>,
     budget_bytes: usize,
     storage: Storage,
     hotness: Option<Arc<dyn ExpertHotness>>,
     inner: Mutex<Inner>,
+    /// Reader threads to start, and the pool once the first read
+    /// started it. A store that never misses starts none.
+    readers: usize,
+    pool: OnceLock<ReadPool>,
     hits: AtomicU64,
     misses: AtomicU64,
     evictions: AtomicU64,
     pass_throughs: AtomicU64,
     refused_admissions: AtomicU64,
     bytes_read: AtomicU64,
+    prefetched: AtomicU64,
+    prefetch_used: AtomicU64,
+    prefetch_discarded: AtomicU64,
 }
 
 impl<S: ExpertSource> Drop for ExpertStore<S> {
@@ -274,7 +322,7 @@ impl<S: ExpertSource> ExpertStore<S> {
     fn build(source: S, budget_bytes: usize, storage: Storage, free_slots: Vec<u32>) -> Self {
         COMMITTED_EXPERT_BYTES.fetch_add(budget_bytes as u64, Ordering::Relaxed);
         ExpertStore {
-            source,
+            source: Arc::new(source),
             budget_bytes,
             storage,
             hotness: None,
@@ -284,14 +332,47 @@ impl<S: ExpertSource> ExpertStore<S> {
                 peak_resident_bytes: 0,
                 clock: 0,
                 free_slots,
+                in_flight: HashMap::new(),
+                in_flight_bytes: 0,
             }),
+            readers: DEFAULT_EXPERT_READERS,
+            pool: OnceLock::new(),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             evictions: AtomicU64::new(0),
             pass_throughs: AtomicU64::new(0),
             refused_admissions: AtomicU64::new(0),
             bytes_read: AtomicU64::new(0),
+            prefetched: AtomicU64::new(0),
+            prefetch_used: AtomicU64::new(0),
+            prefetch_discarded: AtomicU64::new(0),
         }
+    }
+
+    /// Reads at most `readers` misses at once (at least one), in place
+    /// of [`DEFAULT_EXPERT_READERS`]. The pool starts on the first read,
+    /// so this is free before it.
+    pub fn with_readers(mut self, readers: usize) -> Self {
+        self.readers = readers.max(1);
+        self.pool = OnceLock::new();
+        self
+    }
+
+    /// Reader threads running: 0 before the first miss.
+    pub fn readers_running(&self) -> usize {
+        self.pool.get().map_or(0, ReadPool::readers)
+    }
+
+    fn pool(&self) -> &ReadPool {
+        self.pool.get_or_init(|| ReadPool::spawn(self.readers))
+    }
+
+    /// Starts reading `key` on the pool into `read`: the one way any
+    /// read starts, for an acquire and a prefetch alike.
+    fn start_read(&self, key: ExpertKey, read: &Arc<PendingRead>) {
+        let source = Arc::clone(&self.source);
+        self.pool()
+            .submit(read.job(move || source.read_expert(key)));
     }
 
     /// Ranks eviction by `hotness` (see the module docs). Without it
@@ -339,6 +420,9 @@ impl<S: ExpertSource> ExpertStore<S> {
             bytes_read: self.bytes_read.load(Ordering::Relaxed),
             resident_bytes: resident,
             peak_resident_bytes: peak,
+            prefetched: self.prefetched.load(Ordering::Relaxed),
+            prefetch_used: self.prefetch_used.load(Ordering::Relaxed),
+            prefetch_discarded: self.prefetch_discarded.load(Ordering::Relaxed),
         }
     }
 
@@ -387,17 +471,48 @@ impl<S: ExpertSource> ExpertStore<S> {
             .contains_key(&key)
     }
 
-    /// Best-effort warm of `keys` into the cache (ds4-style SSD
-    /// streaming prefetch): acquires each key and drops the lease so
-    /// the entry stays resident under the budget until eviction.
-    /// Concurrent acquires on the same key may duplicate I/O; never
-    /// returns wrong bytes. Failures on individual keys are skipped.
-    /// No caller yet: it is the applicator for a shipped hotlist
-    /// (`docs/plans/out-of-core-moe.md`, `shipped-profile-and-runtime-
-    /// learning`).
-    pub fn prefetch(&self, keys: &[ExpertKey]) {
-        for &key in keys {
-            let _ = self.acquire(key);
+    /// Starts reading every key of `keys` that is neither resident nor
+    /// already in flight, and returns at once. An acquire of one of them
+    /// while the returned [`Prefetch`] lives waits only for what is left
+    /// of that read; see the module docs.
+    ///
+    /// The decoder calls this right after the router, so the rest of
+    /// the layer overlaps the reads. In-flight prefetch bytes never pass
+    /// the budget: a key past it, or one the source does not know, is
+    /// left to the acquire, which reads it (or reports it) as it would
+    /// without a prefetch. Placement still happens at the acquire, in
+    /// its key order, so a prefetch changes when bytes are read and
+    /// nothing about which experts end up resident.
+    pub fn prefetch(&self, keys: &[ExpertKey]) -> Prefetch<'_, S> {
+        let mut started: Vec<(ExpertKey, Arc<PendingRead>)> = Vec::new();
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            for &key in keys {
+                if inner.entries.contains_key(&key) || inner.in_flight.contains_key(&key) {
+                    continue;
+                }
+                let Some(len) = self.source.expert_len(key) else {
+                    continue;
+                };
+                if inner.in_flight_bytes.saturating_add(len) > self.budget_bytes {
+                    continue;
+                }
+                let read = PendingRead::new();
+                inner.in_flight.insert(key, (Arc::clone(&read), len));
+                inner.in_flight_bytes += len;
+                started.push((key, read));
+            }
+        }
+        // Submitted after the lock drops: a reader never waits on it,
+        // and an acquire that claims one of these first simply waits.
+        for (key, read) in &started {
+            self.start_read(*key, read);
+        }
+        self.prefetched
+            .fetch_add(started.len() as u64, Ordering::Relaxed);
+        Prefetch {
+            store: self,
+            started,
         }
     }
 
@@ -425,8 +540,10 @@ impl<S: ExpertSource> ExpertStore<S> {
         admission: Admission,
     ) -> io::Result<Vec<ExpertLease>> {
         let mut out: Vec<Option<ExpertLease>> = vec![None; keys.len()];
-        // Indices of the first occurrence of each missed key.
+        // Indices of the first occurrence of each missed key, and the
+        // reads a prefetch already started for some of them.
         let mut missed: Vec<usize> = Vec::new();
+        let mut reads: Vec<(usize, Arc<PendingRead>)> = Vec::new();
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             for (i, key) in keys.iter().enumerate() {
@@ -441,17 +558,31 @@ impl<S: ExpertSource> ExpertStore<S> {
                     out[i] = Some(ExpertLease {
                         data: Arc::clone(&entry.data),
                     });
+                } else if let Some((pending, len)) = inner.in_flight.remove(key) {
+                    inner.in_flight_bytes -= len;
+                    self.prefetch_used.fetch_add(1, Ordering::Relaxed);
+                    reads.push((i, pending));
                 } else {
                     missed.push(i);
                 }
             }
         }
 
-        // Read outside the lock so concurrent misses overlap I/O.
-        let mut read: Vec<(usize, Vec<u8>)> = Vec::with_capacity(missed.len());
-        for &i in &missed {
-            self.misses.fetch_add(1, Ordering::Relaxed);
-            let data = self.source.read_expert(keys[i])?;
+        // Every miss is submitted before any is waited on, so a top-k's
+        // reads run at once on the pool, outside the lock. They are then
+        // taken in key order, which keeps the first error, and the
+        // placement below, what a one-at-a-time load gave.
+        self.misses
+            .fetch_add((reads.len() + missed.len()) as u64, Ordering::Relaxed);
+        reads.extend(missed.iter().map(|&i| {
+            let read = PendingRead::new();
+            self.start_read(keys[i], &read);
+            (i, read)
+        }));
+        reads.sort_unstable_by_key(|&(i, _)| i);
+        let mut read: Vec<(usize, Vec<u8>)> = Vec::with_capacity(reads.len());
+        for (i, pending) in reads {
+            let data = pending.wait()?;
             self.bytes_read
                 .fetch_add(data.len() as u64, Ordering::Relaxed);
             read.push((i, data));
@@ -608,6 +739,9 @@ pub use file_source::FileRangeSource;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod async_tests;
 
 #[cfg(test)]
 mod policy_tests;

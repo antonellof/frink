@@ -1,0 +1,363 @@
+//! The reader pool and prefetch: reads that run at once, errors that
+//! surface, pins that hold while reads are in flight, slot writes that
+//! never overlap a lent slab, and a prefetched expert read once.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::expert_slab::HostSlotSlab;
+use crate::expert_slots::{SlotDevice, SlotGeometry};
+
+fn key(layer: u32, expert: u32) -> ExpertKey {
+    ExpertKey { layer, expert }
+}
+
+fn expected_bytes(key: ExpertKey, len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| (key.layer as usize * 31 + key.expert as usize * 7 + i * 13) as u8)
+        .collect()
+}
+
+/// A source whose reads can be held, failed, made to meet, and counted.
+#[derive(Default)]
+struct Scripted {
+    len: usize,
+    /// Reads per key.
+    reads: Mutex<HashMap<ExpertKey, usize>>,
+    /// Keys whose read fails with `ErrorKind::UnexpectedEof`.
+    fail: HashSet<ExpertKey>,
+    /// Keys whose read waits until `open` is called.
+    held: HashSet<ExpertKey>,
+    opened: Mutex<bool>,
+    open_cv: Condvar,
+    /// Reads currently inside `read_expert`, and the most seen at once.
+    inside: AtomicUsize,
+    peak: AtomicUsize,
+    /// When set, each read waits (up to a timeout) until this many reads
+    /// are inside at once, so serial reads fail to meet.
+    meet: usize,
+    met: AtomicUsize,
+}
+
+impl Scripted {
+    fn new(len: usize) -> Self {
+        Scripted {
+            len,
+            ..Default::default()
+        }
+    }
+
+    fn open(&self) {
+        *self.opened.lock().unwrap() = true;
+        self.open_cv.notify_all();
+    }
+
+    fn reads_of(&self, k: ExpertKey) -> usize {
+        self.reads.lock().unwrap().get(&k).copied().unwrap_or(0)
+    }
+
+    /// Spins until `n` reads are inside the source.
+    fn wait_inside(&self, n: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.inside.load(Ordering::SeqCst) < n {
+            assert!(Instant::now() < deadline, "reads never started");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl ExpertSource for Scripted {
+    fn expert_len(&self, k: ExpertKey) -> Option<usize> {
+        (k.layer < 8 && k.expert < 8).then_some(self.len)
+    }
+
+    fn read_expert(&self, k: ExpertKey) -> io::Result<Vec<u8>> {
+        *self.reads.lock().unwrap().entry(k).or_default() += 1;
+        let now = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        if self.meet > 0 {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            // `peak` only rises, so a read that leaves first cannot
+            // make the others miss the meeting.
+            while self.peak.load(Ordering::SeqCst) < self.meet && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if self.peak.load(Ordering::SeqCst) >= self.meet {
+                self.met.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        if self.held.contains(&k) {
+            let mut open = self.opened.lock().unwrap();
+            while !*open {
+                open = self.open_cv.wait(open).unwrap();
+            }
+        }
+        let out = if self.fail.contains(&k) {
+            Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short read"))
+        } else {
+            Ok(expected_bytes(k, self.len))
+        };
+        self.inside.fetch_sub(1, Ordering::SeqCst);
+        out
+    }
+}
+
+/// The misses of one top-k are read at once. Before the pool, the
+/// acquire read them one after another on its own thread, so a top-8
+/// with eight misses paid eight seeks in series. Each read here waits
+/// for all four to be inside the source together; read serially, none
+/// of them meets and the test goes red.
+#[test]
+fn the_misses_of_one_top_k_are_read_at_once() {
+    let src = Scripted {
+        meet: 4,
+        ..Scripted::new(64)
+    };
+    let s = ExpertStore::new(src, 1 << 20).with_readers(4);
+    let keys: Vec<ExpertKey> = (0..4).map(|e| key(0, e)).collect();
+    let leases = s.acquire_many(&keys).unwrap();
+    for (k, l) in keys.iter().zip(&leases) {
+        assert_eq!(l.bytes(), expected_bytes(*k, 64), "{k:?}");
+    }
+    assert_eq!(
+        s.source.met.load(Ordering::SeqCst),
+        4,
+        "reads did not overlap"
+    );
+    assert_eq!(s.source.peak.load(Ordering::SeqCst), 4);
+    assert_eq!(s.readers_running(), 4);
+    let st = s.stats();
+    assert_eq!((st.misses, st.bytes_read), (4, 4 * 64));
+}
+
+/// A failing read is the acquire's error, the same `io::Error` the
+/// one-thread load returned, and admits nothing: the reader must never
+/// turn a failed read into a slot of zeros. A prefetched failing read
+/// surfaces at the acquire the same way.
+#[test]
+fn a_failing_read_surfaces_as_the_error_and_admits_nothing() {
+    let bad = key(0, 2);
+    let src = Scripted {
+        fail: [bad].into_iter().collect(),
+        ..Scripted::new(64)
+    };
+    let s = ExpertStore::with_slots(src, Box::new(HostSlotSlab::host(8, 4, 64).unwrap()));
+    let err = s
+        .acquire_many(&[key(0, 1), bad, key(0, 3)])
+        .err()
+        .expect("a failed read must fail the acquire");
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    assert!(!s.is_resident(bad), "a failed read was admitted");
+
+    let reads = s.prefetch(&[bad]);
+    assert_eq!(reads.started(), 1);
+    let err = s.acquire(bad).err().expect("a failed prefetch must fail");
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    assert!(!s.is_resident(bad));
+    drop(reads);
+    // The store is still usable, and serves good keys exactly.
+    assert_eq!(
+        s.acquire(key(0, 1)).unwrap().bytes(),
+        expected_bytes(key(0, 1), 64)
+    );
+}
+
+/// While an acquire waits on its reads (outside the store lock), the
+/// hits it already pinned stay pinned: another thread's misses must
+/// evict around them. Without the pin, the hit's slot would be reused
+/// under the waiting batch and the lease it returns would read another
+/// expert's bytes.
+#[test]
+fn a_batch_waiting_on_its_reads_keeps_its_hits_pinned() {
+    let slow = key(0, 1);
+    let src = Scripted {
+        held: [slow].into_iter().collect(),
+        ..Scripted::new(64)
+    };
+    let s = ExpertStore::with_slots(src, Box::new(HostSlotSlab::host(8, 2, 64).unwrap()));
+    let hit = key(0, 0);
+    drop(s.acquire(hit).unwrap());
+    std::thread::scope(|t| {
+        let waiting = t.spawn(|| s.acquire_many(&[hit, slow]).unwrap());
+        s.source.wait_inside(1);
+        // Churn the two slots: every one of these misses wants a slot.
+        for e in 0..8 {
+            let k = key(1, e);
+            assert_eq!(s.acquire(k).unwrap().bytes(), expected_bytes(k, 64));
+        }
+        // Opened before asserting, so a red run fails rather than hangs
+        // joining a reader that waits on the gate.
+        let still_resident = s.is_resident(hit);
+        s.source.open();
+        assert!(still_resident, "a pinned hit was evicted mid-read");
+        let leases = waiting.join().unwrap();
+        assert_eq!(leases[0].bytes(), expected_bytes(hit, 64));
+        assert_eq!(leases[1].bytes(), expected_bytes(slow, 64));
+    });
+    assert!(s.stats().evictions > 0, "the churn must have evicted");
+}
+
+/// An in-flight prefetch holds no slot, and the slots churned while it
+/// reads are never handed out twice: every lease taken during and after
+/// it reads its own expert's bytes.
+#[test]
+fn an_in_flight_prefetch_is_not_evicted_or_doubled() {
+    let slow = key(2, 5);
+    let src = Scripted {
+        held: [slow].into_iter().collect(),
+        ..Scripted::new(64)
+    };
+    let s = ExpertStore::with_slots(src, Box::new(HostSlotSlab::host(8, 2, 64).unwrap()));
+    let reads = s.prefetch(&[slow]);
+    s.source.wait_inside(1);
+    let mut live = Vec::new();
+    for e in 0..8 {
+        let k = key(3, e);
+        live.push((k, s.acquire(k).unwrap()));
+    }
+    s.source.open();
+    let got = s.acquire(slow).unwrap();
+    drop(reads);
+    assert_eq!(got.bytes(), expected_bytes(slow, 64));
+    for (k, l) in &live {
+        assert_eq!(l.bytes(), expected_bytes(*k, 64), "{k:?}");
+    }
+    assert_eq!(
+        s.source.reads_of(slow),
+        1,
+        "the in-flight read was repeated"
+    );
+}
+
+/// A prefetch followed by the acquire reads each expert once: the
+/// acquire takes the reads over. A dropped prefetch forgets its untaken
+/// reads, so the next acquire reads again rather than waiting on a cell
+/// nobody will fill or finding a stale buffer.
+#[test]
+fn prefetch_then_acquire_reads_each_expert_once() {
+    let s = ExpertStore::new(Scripted::new(64), 1 << 20).with_readers(3);
+    let keys = [key(4, 0), key(4, 1), key(4, 2)];
+    let reads = s.prefetch(&keys);
+    assert_eq!(reads.started(), 3);
+    // A second prefetch of the same keys starts nothing.
+    assert_eq!(s.prefetch(&keys).started(), 0);
+    let leases = s.acquire_many(&keys).unwrap();
+    drop(reads);
+    for (k, l) in keys.iter().zip(&leases) {
+        assert_eq!(l.bytes(), expected_bytes(*k, 64));
+        assert_eq!(s.source.reads_of(*k), 1, "{k:?} read twice");
+    }
+    let st = s.stats();
+    assert_eq!((st.prefetched, st.prefetch_used), (3, 3));
+    assert_eq!(st.prefetch_discarded, 0);
+    // Resident now: a prefetch is a no-op.
+    assert_eq!(s.prefetch(&keys).started(), 0);
+
+    let stale = key(5, 0);
+    drop(s.prefetch(&[stale]));
+    assert_eq!(s.stats().prefetch_discarded, 1);
+    assert_eq!(s.acquire(stale).unwrap().bytes(), expected_bytes(stale, 64));
+    assert!(s.inner.lock().unwrap().in_flight.is_empty());
+    assert_eq!(s.inner.lock().unwrap().in_flight_bytes, 0);
+}
+
+/// Prefetch bytes in flight never pass the budget: a prefetch of more
+/// than the store can hold starts what fits and leaves the rest to the
+/// acquire, which still serves every key.
+#[test]
+fn a_prefetch_holds_no_more_than_the_budget_in_flight() {
+    let s = ExpertStore::new(Scripted::new(100), 250);
+    let keys: Vec<ExpertKey> = (0..5).map(|e| key(6, e)).collect();
+    let reads = s.prefetch(&keys);
+    assert_eq!(reads.started(), 2);
+    assert!(s.inner.lock().unwrap().in_flight_bytes <= 250);
+    for (k, l) in keys.iter().zip(s.acquire_many(&keys).unwrap()) {
+        assert_eq!(l.bytes(), expected_bytes(*k, 100));
+    }
+}
+
+/// Host slots that record a write landing while the slab is lent.
+struct WatchedSlots {
+    inner: HostSlotSlab,
+    lent: Arc<AtomicBool>,
+    overlaps: Arc<AtomicUsize>,
+    writes: Arc<AtomicUsize>,
+}
+
+impl SlotDevice for WatchedSlots {
+    fn write_slot(&mut self, bank: usize, dst_slot: u32, src: &[u8]) -> Result<(), String> {
+        if self.lent.load(Ordering::SeqCst) {
+            self.overlaps.fetch_add(1, Ordering::SeqCst);
+        }
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.inner.write_slot(bank, dst_slot, src)
+    }
+
+    fn copy_slot(&mut self, bank: usize, dst_slot: u32, src_slot: u32) -> Result<(), String> {
+        self.inner.copy_slot(bank, dst_slot, src_slot)
+    }
+}
+
+// SAFETY: every method forwards to `inner`, a `HostSlotSlab`, which
+// holds `SlotMemory`'s promise itself; the geometry and pointers are
+// its own.
+unsafe impl SlotMemory for WatchedSlots {
+    fn geometry(&self) -> &SlotGeometry {
+        self.inner.geometry()
+    }
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+    fn slot_ptr(&self, slot: u32) -> std::ptr::NonNull<u8> {
+        self.inner.slot_ptr(slot)
+    }
+}
+
+/// No slot is written while `with_slab` lends the pool, however many
+/// reads finish meanwhile: a GPU launch reading the slab must never see
+/// a slot change under it. Reads land in heap buffers and wait; the
+/// slot writes come after the lend ends.
+#[test]
+fn no_slot_is_written_while_the_slab_is_lent() {
+    let lent = Arc::new(AtomicBool::new(false));
+    let overlaps = Arc::new(AtomicUsize::new(0));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let slots = WatchedSlots {
+        inner: HostSlotSlab::host(8, 4, 64).unwrap(),
+        lent: Arc::clone(&lent),
+        overlaps: Arc::clone(&overlaps),
+        writes: Arc::clone(&writes),
+    };
+    let s = ExpertStore::with_slots(Scripted::new(64), Box::new(slots)).with_readers(4);
+    let keys: Vec<ExpertKey> = (0..4).map(|e| key(7, e)).collect();
+    std::thread::scope(|t| {
+        let (in_lend, lend_started) = std::sync::mpsc::channel();
+        let (s, lent, writes) = (&s, &lent, &writes);
+        let lender = t.spawn(move || {
+            s.with_slab(|_view| {
+                lent.store(true, Ordering::SeqCst);
+                in_lend.send(()).unwrap();
+                // Long enough for every read below to finish and try
+                // to place.
+                std::thread::sleep(Duration::from_millis(200));
+                let during = writes.load(Ordering::SeqCst);
+                lent.store(false, Ordering::SeqCst);
+                during
+            })
+            .expect("slot mode lends a slab")
+        });
+        lend_started.recv().unwrap();
+        let leases = s.acquire_many(&keys).unwrap();
+        let during = lender.join().unwrap();
+        assert_eq!(during, 0, "a slot was written during the lend");
+        for (k, l) in keys.iter().zip(&leases) {
+            assert_eq!(l.bytes(), expected_bytes(*k, 64));
+            assert!(l.slot().is_some());
+        }
+    });
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+    assert_eq!(writes.load(Ordering::SeqCst), 4);
+}

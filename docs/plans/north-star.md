@@ -104,8 +104,9 @@ without a rental.
 7. **MoE larger than memory** (#406,
    [`out-of-core-moe.md`](out-of-core-moe.md)): streamed layers run the
    packed `mul_mv_id` decode and both Metal prefill MoE paths over the
-   expert store's slot slab; asynchronous reads and a run that really
-   exceeds memory remain.
+   expert store's slot slab, and misses are read asynchronously on a
+   reader pool, prefetched after the router on the host bodies; a run
+   that really exceeds memory remains.
 
 ### D. Architectures
 

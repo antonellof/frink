@@ -15,7 +15,9 @@
 //!   comparison while testing no reuse at all);
 //! - its resident bytes never passed the budget, at the high-water mark,
 //!   not just at the end;
-//! - a decode token read at most `top_k` experts per routed layer.
+//! - a decode token read at most `top_k` experts per routed layer;
+//! - on the host, every read the router-time prefetch started was
+//!   taken by the acquire that followed, none discarded.
 //!
 //! CPU: `cargo test -p frink-models --test out_of_core_moe`.
 //! Metal: `cargo test -p frink-models --features metal --test
@@ -407,6 +409,12 @@ fn assert_budget_matches_on(
 /// this very top-k is reading) can be evicted and its slot rewritten
 /// by the next miss. The logits go wrong at step 0 of the one-slot
 /// budget (checked: `fraction 0.03125: logits differ at step 0`).
+///
+/// The host body starts each top-k's reads right after the router
+/// (`MoeWeights::prefetch_experts`), so on a host build every miss is
+/// a read the prefetch started and the acquire took over, none wasted.
+/// Sabotage: drop the `prefetch_experts` call in
+/// `combine_ffn_outputs_for_position` and `prefetch_used` stays 0.
 #[test]
 fn a_quarter_of_the_expert_bytes_decodes_the_resident_tokens_on_the_host() {
     let path = write_fixture("cpu");
@@ -425,7 +433,65 @@ fn a_quarter_of_the_expert_bytes_decodes_the_resident_tokens_on_the_host() {
         Logits::Exact
     };
     for fraction in FRACTIONS {
-        assert_budget_matches(&path, &want, fraction, logits);
+        let run = assert_budget_matches(&path, &want, fraction, logits);
+        if !cfg!(feature = "metal") {
+            let st = run.d.expert_store_stats().unwrap();
+            assert!(
+                st.prefetch_used > 0,
+                "fraction {fraction}: no read was prefetched: {st:?}"
+            );
+            assert_eq!(
+                (st.prefetch_used, st.prefetch_discarded),
+                (st.prefetched, 0),
+                "fraction {fraction}: a prefetched read went unused: {st:?}"
+            );
+        }
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+/// A host prefill of 32 tokens or more runs one bucket per expert
+/// (`moe_ffn_batch`), and a streamed layer reads the next bucket's
+/// expert while this one's GEMMs run. That read-ahead must change when
+/// bytes are read and nothing else: the prompt's last logits equal the
+/// resident model's bit for bit, and every read it started is used.
+///
+/// Sabotage: drop the read-ahead in `moe_ffn_batch` (`next` always
+/// `None`) and `prefetch_used` after the prefill falls to one per layer.
+#[test]
+fn a_streamed_host_prefill_reads_the_next_expert_ahead_and_answers_the_same() {
+    let path = write_fixture("cpu-prefill");
+    let prompt: Vec<usize> = (0..40).map(|i| (i * 29 + 7) % N_VOCAB).collect();
+    let resident = Decoder::from_gguf(&path, config(&path)).expect("resident load");
+    let mut caches: Vec<KvCache> = resident.config.new_kv_caches();
+    let want = resident
+        .forward_batch(&prompt, 0, &mut caches)
+        .pop()
+        .unwrap();
+    let budget = (expert_bytes(&resident) / 4) as u64;
+    let d = Decoder::from_gguf_with_expert_cache(&path, config(&path), Some(budget))
+        .expect("streamed load");
+    let mut caches: Vec<KvCache> = d.config.new_kv_caches();
+    let got = d.forward_batch(&prompt, 0, &mut caches).pop().unwrap();
+    if cfg!(feature = "metal") {
+        // A Metal build prefills streamed layers on the slab paths;
+        // the Metal test below holds those.
+        assert_eq!(argmax(&got), argmax(&want));
+    } else {
+        assert_eq!(got, want, "the read-ahead changed the prefill's logits");
+        let st = d.expert_store_stats().unwrap();
+        // More than one per layer: the first bucket's read is started
+        // just before it is used, so only the read-ahead passes this.
+        assert!(
+            st.prefetch_used > N_LAYER as u64,
+            "experts were not read ahead: {st:?}"
+        );
+        assert_eq!(
+            (st.prefetch_used, st.prefetch_discarded),
+            (st.prefetched, 0),
+            "a read-ahead went unused: {st:?}"
+        );
+        assert!(st.evictions > 0, "a quarter budget must evict: {st:?}");
     }
     std::fs::remove_file(&path).ok();
 }

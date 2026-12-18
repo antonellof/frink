@@ -63,7 +63,8 @@ fn slot_memory(
     Ok(Box::new(HostSlotSlab::host(num_layers, slots, slot_bytes)?))
 }
 
-/// Builds the store: slot mode sized from `budget`, ranked by `hotness`.
+/// Builds the store: slot mode sized from `budget`, ranked by `hotness`,
+/// reading misses on `readers` threads (`FRINK_EXPERT_READERS`).
 ///
 /// One slot size for every layer, the largest expert's, so any expert
 /// fits any slot; a mixed-quant checkpoint wastes the difference on its
@@ -76,6 +77,7 @@ pub(crate) fn build_expert_store(
     num_layers: usize,
     budget: usize,
     hotness: LayerActivationCounts,
+    readers: usize,
 ) -> ExpertStore<GgufExpertSource> {
     let slot_bytes = layouts
         .iter()
@@ -88,7 +90,9 @@ pub(crate) fn build_expert_store(
     let slots = slots_for_budget(budget, slot_bytes).min(total);
     let hotness: Arc<dyn ExpertHotness> = Arc::new(hotness);
     if slots == 0 {
-        return ExpertStore::new(source, budget).with_hotness(hotness);
+        return ExpertStore::new(source, budget)
+            .with_hotness(hotness)
+            .with_readers(readers);
     }
     match slot_memory(num_layers, slots, slot_bytes) {
         Ok(memory) => {
@@ -97,11 +101,15 @@ pub(crate) fn build_expert_store(
                  ({slots} slots x {slot_bytes} bytes, {} memory)",
                 memory.kind()
             );
-            ExpertStore::with_slots(source, memory).with_hotness(hotness)
+            ExpertStore::with_slots(source, memory)
+                .with_hotness(hotness)
+                .with_readers(readers)
         }
         Err(e) => {
             eprintln!("frink: expert slot pool unavailable ({e}); using per-expert buffers");
-            ExpertStore::new(source, budget).with_hotness(hotness)
+            ExpertStore::new(source, budget)
+                .with_hotness(hotness)
+                .with_readers(readers)
         }
     }
 }
