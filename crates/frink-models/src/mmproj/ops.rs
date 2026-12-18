@@ -82,6 +82,8 @@ enum F16Product {
     /// `tinyBLAS<8, float16x8_t, ...>` (ARM with FP16 vector arithmetic,
     /// an F16 `src1` only): eight f16 lanes accumulated by `vfmaq_f16`,
     /// rounded to f16 at every step, then widened and summed.
+    // Only `f16_product`'s aarch64 arm builds it.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     HalfTinyBlas,
     /// `ggml_vec_dot_f16_f32`: `src1` widened to the F16 type's
     /// `vec_dot_type` (F32) and dotted per cell.
