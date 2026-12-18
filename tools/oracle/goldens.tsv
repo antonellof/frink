@@ -275,3 +275,24 @@ fixtures/mtmd_decode/qwen3vl_small.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BA
 fixtures/mtmd_decode/qwen3vl_large.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
 fixtures/mtmd_decode/qwen3vl_large_b5.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=5 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
 fixtures/mtmd_decode/qwen3vl_sections.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_sections_tiny.gguf $F/mmproj_images/large.ppm '<|image_pad|><__media__><|image_pad|><|image_pad|>'
+fixtures/images/wuffs/baseline_420.jpg.ppm rgb $F/images/baseline_420.jpg
+fixtures/images/wuffs/baseline_422.jpg.ppm rgb $F/images/baseline_422.jpg
+fixtures/images/wuffs/baseline_444.jpg.ppm rgb $F/images/baseline_444.jpg
+fixtures/images/wuffs/grey.jpg.ppm rgb $F/images/grey.jpg
+fixtures/images/wuffs/grey.png.ppm rgb $F/images/grey.png
+fixtures/images/wuffs/grey16.png.ppm rgb $F/images/grey16.png
+fixtures/images/wuffs/grey_alpha.png.ppm rgb $F/images/grey_alpha.png
+fixtures/images/wuffs/grey_trns.png.ppm rgb $F/images/grey_trns.png
+fixtures/images/wuffs/large.png.ppm rgb $F/images/large.png
+fixtures/images/wuffs/palette.png.ppm rgb $F/images/palette.png
+fixtures/images/wuffs/palette4.png.ppm rgb $F/images/palette4.png
+fixtures/images/wuffs/progressive_420.jpg.ppm rgb $F/images/progressive_420.jpg
+fixtures/images/wuffs/progressive_422.jpg.ppm rgb $F/images/progressive_422.jpg
+fixtures/images/wuffs/restart_420.jpg.ppm rgb $F/images/restart_420.jpg
+fixtures/images/wuffs/rgb.png.ppm rgb $F/images/rgb.png
+fixtures/images/wuffs/rgb_adam7.png.ppm rgb $F/images/rgb_adam7.png
+fixtures/images/wuffs/rgb_trns16.png.ppm rgb $F/images/rgb_trns16.png
+fixtures/images/wuffs/rgba16.png.ppm rgb $F/images/rgba16.png
+fixtures/images/wuffs/rgba_alpha0.png.ppm rgb $F/images/rgba_alpha0.png
+fixtures/images/wuffs/small.png.ppm rgb $F/images/small.png
+fixtures/images/wuffs/wide.png.ppm rgb $F/images/wide.png

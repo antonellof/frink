@@ -21,10 +21,11 @@ Two rules hold for every flag:
   a cluster of short options.
 - A flag frink accepts and cannot honour is an error, never ignored.
 
-llama.cpp's media flags (`--mmproj`, `--image`, `--audio`, `--video` and
-the rest of the `mtmd` group) do not parse: the CLI has no image input yet
-(#407), and the error names
-[`plans/multimodal.md`](plans/multimodal.md).
+Of llama.cpp's media flags, `frink run` takes `-mm`/`--mmproj` and
+`--image` ([Image input](#image-input)). The rest of the `mtmd` group
+(`--audio`, `--video`, `--mmproj-url`, `--mmproj-offload`,
+`--image-min-tokens`, ...) does not parse, and the error names
+[`plans/multimodal.md`](plans/multimodal.md) (#407; audio is #855).
 
 ```bash
 cargo build --release -p frink-cli --features metal   # macOS Metal + CPU
@@ -43,6 +44,7 @@ flag of its tool.
 
 | Tool | Flag | frink | Why |
 |---|---|---|---|
+| cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; one image per prompt; refused on a build with a GPU backend; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
 | cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
@@ -402,6 +404,39 @@ plus every vocabulary entry on llama.cpp's literal EOG list
 `tokenizer.ggml.eos_token_id` alone (a Llama-3 checkpoint's is
 `<|end_of_text|>` while its turns end with `<|eot_id|>`).
 `--ignore-eos` disables all of it. `frink-server` uses the same set.
+
+### Image input
+
+```bash
+./target/release/frink -m Qwen2-VL-2B-Instruct-Q8_0.gguf \
+  --mmproj mmproj-Qwen2-VL-2B-Instruct-f16.gguf --image cat.jpg \
+  -p "What is in this picture?" -n 64 --temp 0
+```
+
+`--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
+`qwen2.5vl_merger` and `qwen3vl_merger` are served, every other
+projector is refused by name. `--image FILE` is repeatable and each
+value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
+keeps its comma). As in `llama-mtmd-cli`, a prompt without
+`<__media__>` gets one in front per image; a prompt that holds the
+marker places the image there. The prompt then goes through the chat
+template (or is taken raw under `--no-cnv`), is split at the markers,
+and its text is tokenized with special tokens parsed and BOS added as
+`mtmd_tokenize` adds it: in front, even when the template printed one,
+as llama.cpp does. An image's rows fill the cache but advance the
+position by its longer side (M-RoPE), and the timing line's prompt
+count is cache rows.
+
+Images are PNG or JPEG, decoded to the bytes llama.cpp's decoder
+(Wuffs) gives. Refused by name: GIF, BMP, Netpbm, TGA, WebP, video,
+audio, CMYK JPEGs, an image over 8192 x 8192 pixels, more than one
+image, `--image` without `--mmproj`, an image with a draft model or on
+a dedicated engine, a projector whose rows are not the model's width,
+and any image on a build with a GPU backend (`--features metal`,
+`cuda`, `rocm` or `vulkan`) until the GPU step of
+[`plans/multimodal.md`](plans/multimodal.md). Given no `--mmproj`,
+an mmproj file beside the model is named on stderr, and the run is
+text only.
 
 ## Matching llama.cpp's launcher
 

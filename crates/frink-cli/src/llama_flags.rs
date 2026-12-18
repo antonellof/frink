@@ -43,8 +43,10 @@ const TABLE: &str = include_str!("../tests/llama_cpp_flags.txt");
 /// server-only ones (`-cdisk`/`--cache-disk`, `--cache-disk-max-size`,
 /// `--cache-disk-min-tokens`, `--service-sock`,
 /// `--chat-input-special`), none of which frink parses: 128 to 129 and
-/// 188 to 194.
-const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 129), ("server", 194), ("bench", 20)];
+/// 188 to 194. Multimodal step 5 accepted `-mm`/`--mmproj` and listed
+/// `--image` as different (its row also spells `--audio` and `--video`,
+/// which stay refused): 129 to 127.
+const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 127), ("server", 194), ("bench", 20)];
 
 /// `LLAMA_ARG_*` variables on llama-server flags that frink-server does
 /// not read. Same ratchet.

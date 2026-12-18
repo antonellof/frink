@@ -133,10 +133,12 @@ const NAMED_AS_ABSENT: &[&str] = &[
     // the server section lists the flags as not accepted.
     "adaptive-target",
     "adaptive-decay",
-    // llama.cpp's media flags, named to say they do not parse until
-    // image input lands (#407, docs/plans/multimodal.md).
-    "mmproj",
-    "image",
+    // llama.cpp's media flags other than `--mmproj` and `--image`,
+    // named to say they do not parse (#407, #855,
+    // docs/plans/multimodal.md).
+    "mmproj-url",
+    "mmproj-offload",
+    "image-min-tokens",
     "audio",
     "video",
 ];

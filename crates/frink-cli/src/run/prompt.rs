@@ -156,6 +156,32 @@ pub(super) fn final_prompt(args: &InferArgs, file: &ShardedGguf) -> anyhow::Resu
     Ok(prompt)
 }
 
+/// The prompt's tokens, and its chunks when it holds images.
+///
+/// A prompt holding images is split at its markers and tokenized as
+/// `mtmd_tokenize` does ([`super::media::tokenize_prompt`]; the tokens
+/// returned are its text tokens); any other as llama.cpp's text path.
+pub(super) fn prompt_tokens(
+    media: Option<&super::media::Media>,
+    prompt: &str,
+    tokenizer: &CliTokenizer,
+    file: &ShardedGguf,
+    bos_id: Option<usize>,
+) -> anyhow::Result<(Vec<usize>, Option<super::media::Tokenized>)> {
+    if let Some(m) = media.filter(|m| !m.images.is_empty()) {
+        let chunks = super::media::tokenize_prompt(m, prompt, tokenizer, file)?;
+        return Ok((chunks.text_tokens.clone(), Some(chunks)));
+    }
+    let mut tokens = tokenizer.encode(prompt, SpecialTokens::Parse);
+    // Match llama.cpp vocab add_bos (qwen2/BPE default false). Blindly
+    // prepending bos_token_id poisons Qwen2-MoE (`<|endoftext|>`).
+    frink_models::tokenizer::prepend_bos(
+        &mut tokens,
+        bos_id.filter(|_| frink_models::tokenizer::should_add_bos_token(file)),
+    );
+    Ok((tokens, None))
+}
+
 pub(super) fn resolve_prompt(args: &InferArgs) -> anyhow::Result<String> {
     let mut prompt = if let Some(path) = &args.file {
         let mut buf = String::new();
@@ -168,7 +194,10 @@ pub(super) fn resolve_prompt(args: &InferArgs) -> anyhow::Result<String> {
     if args.escape && !args.no_escape {
         prompt = apply_escapes(&prompt);
     }
-    Ok(prompt)
+    Ok(super::media::with_markers(
+        prompt,
+        super::media::image_paths(args).len(),
+    ))
 }
 
 #[cfg(test)]

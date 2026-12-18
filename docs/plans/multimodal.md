@@ -24,7 +24,8 @@ An image reaches the text model in four stages, each a step below.
    `http(s)://` fetched with a 10 MB and 10 s limit to public
    addresses unless `--media-allow-private-urls`, or `file://` only
    under `--media-path`). `mtmd_helper_bitmap_init_from_buf` decodes
-   them with wuffs (`wuffs_image_load_rgb_from_memory`) to 8-bit RGB.
+   them with Wuffs (`wuffs_image_load_rgb_from_memory`, Wuffs' drop-in
+   for `stbi_load_from_memory`; step 5 below) to 8-bit RGB.
    `mtmd_tokenize` then preprocesses per projector: for Qwen,
    `smart_resize` to a multiple of `patch_size * n_merge` within
    `clip.vision.image_{min,max}_pixels`, Pillow-compatible bicubic
@@ -80,12 +81,10 @@ model's layers; it is its own tower here, built from the same blocks
    embedding rows, the marker tokens and batching, held to libmtmd +
    libllama through an image (4b, landed, below; the oracle feeds the
    same image through `mtmd_helper_eval_chunks`).
-5. **Image decoding and the front ends**: a PNG and JPEG decoder (a
-   pure-Rust crate, `png` plus `zune-jpeg` or `image` with only those
-   features, chosen then and checked against wuffs's RGB on the same
-   files), `--mmproj` and `--image` on the CLI, `image_url` on chat
-   completions, Responses and Messages with upstream's URL rules. Only
-   here do the flags start to parse (ADR 0005).
+5. **Image decoding and the front ends**: a PNG and JPEG decoder held
+   to Wuffs' bytes and `--mmproj` and `--image` on the CLI (5a, landed,
+   below), then `image_url` on chat completions, Responses and Messages
+   with upstream's URL rules (5b).
 6. **GPU encoders** (Metal, CUDA), each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them.
 
@@ -163,8 +162,8 @@ stays dead.
   attention with no mask (K and V cast to f16, the one-chunk kernel
   below 64 query rows and the tiled one from 64), sharing the causal
   kernels' code through a `Visible` parameter.
-- `--image`, `--mmproj` and the rest of llama.cpp's media flags do not
-  parse; the error names this file. An `image_url` part is a 501 that
+- `--image`, `--mmproj` and the rest of llama.cpp's media flags did not
+  parse (until step 5a); the error names this file. An `image_url` part is a 501 that
   names it. The text-only load of a model whose directory holds an
   mmproj warns and names it.
 
@@ -477,8 +476,8 @@ A prompt holding `<__media__>` and one image is decoded through the
 `qwen2vl` or `qwen3vl` text tower from the library
 (`frink_models::mmproj::decode`: `VisionTower::encode_image`,
 `tokenize`, `eval_chunks`; `Decoder::forward_embd_batch` under them),
-on the host CPU, and held to libmtmd + libllama. No flag reaches it:
-the CLI and server refuse images until step 5. Read off `mtmd.cpp`,
+on the host CPU, and held to libmtmd + libllama. No flag reached it at
+this step (the CLI's `--image` came with step 5a). Read off `mtmd.cpp`,
 `mtmd-helper.cpp`, `mtmd-helper-common.h`, `llama-batch.cpp`,
 `llama-graph.cpp`, `llama-kv-cache.cpp`, `llama-model.cpp` and ggml's
 `ggml_mrope_cache_init` at the pin:
@@ -548,11 +547,118 @@ positions, the deepstack add dropped or shifted a layer, or the IMROPE
 position moves the first logits by 0.04 to 1.1). The committed goldens
 are CI's (ADR 0011).
 
+## Step 5a as landed
+
+An image reaches the text model from the command line:
+`frink -m qwen2-vl.gguf --mmproj mmproj.gguf --image cat.jpg -p "What is
+this?"`. Read off `tools/mtmd/mtmd-helper.cpp`, `vendor/wuffs/`,
+`common/arg.cpp`, `tools/mtmd/mtmd-cli.cpp` and `tools/cli/cli-context.cpp`
+at the pin.
+
+### The decoder
+
+Upstream does not decode with stb_image any more: at the pin
+`mtmd-helper.cpp` includes `wuffs/wuffs-image.h`, and
+`vendor/wuffs/wuffs-image.c` calls Wuffs' drop-in for
+`stbi_load_from_memory` with four channels (non-premultiplied RGBA,
+`WUFFS_BASE__QUIRK_IGNORE_CHECKSUM`, the first frame) and drops the
+alpha byte. The config compiles in BMP, GIF, JPEG, Netpbm, PNG and TGA.
+WebP and video go to ffmpeg after Wuffs fails; audio is tried first.
+
+`frink_models::mmproj::image` decodes PNG with `png` and JPEG with
+`zune-jpeg` (both pure Rust; MIT or Apache-2.0, `zune-jpeg` also Zlib,
+and every crate they bring is MIT, Apache-2.0, Zlib or 0BSD). They were
+chosen by measurement over `image`, which is a wrapper over the same
+two crates plus colour management frink does not want, and over
+`jpeg-decoder`, which is off Wuffs by up to 2 in 227 of 3219 bytes on a
+4:2:0 baseline file (stb_image's IDCT and upsampler). `zune-jpeg`'s
+IDCT, chroma upsampling (h2v1, h1v2, h2v2 and the rest) and YCbCr
+conversion are libjpeg-turbo's, as Wuffs' are, so its bytes are Wuffs'
+on every file tried: the 21 committed fixtures and 60 more (ADR 0009,
+the image decoding row). Upstream's one image call is followed where a
+plain decode differs from it:
+
+| upstream (Wuffs drop-in) | frink |
+|---|---|
+| 16-bit samples to 8: the high byte | `STRIP_16` |
+| RGBA non-premultiplied, alpha dropped | an alpha channel or a palette's tRNS dropped, the colour kept |
+| a grey or RGB tRNS colour key: alpha 0 through a premultiplied form, so the keyed pixels come out black | the same, after `EXPAND` (`a_colour_keyed_pixel_is_black_...`; 87 and 522 pixels of two fixtures) |
+| checksums ignored | `ignore_checksums(true)` |
+| JPEG: 16-bit quantisation tables, lossless, hierarchical and arithmetic coding, a precision other than 8, two components, sampling mixing 3 with 2 or 4, a height of 0 refused | the same refusals, by Wuffs' reasons, before `zune-jpeg` sees the file (it decodes several of them: every `cjpeg -quality 5` file has 16-bit tables) |
+| a side above `0xFFFFFF` refused | the same |
+
+`tools/oracle/image_rgb.c` (built by `tools/oracle/llama_build.sh` from
+the pin's own `vendor/wuffs`) prints Wuffs' bytes as a PPM; the
+`goldens.tsv` rows of kind `rgb` keep `fixtures/images/wuffs/*.ppm` its
+answer, compared byte for byte (`tests/image_decode.rs`). The fixtures
+come from `scripts/make_image_fixtures.py`: PNGs written with the
+standard library in every colour type and depth, Adam7, 4- and 8-bit
+palettes with tRNS, tRNS keys; JPEGs from libjpeg-turbo's `cjpeg` on an
+odd-sized (37 by 29) picture of gradients, hard edges and noise,
+baseline 4:4:4, 4:2:2 and 4:2:0, progressive 4:2:0 and 4:2:2,
+greyscale and restart markers; and `small.png`, `large.png` and
+`wide.png`, the step 1 to 4 PPMs stored losslessly.
+
+Refused by name: GIF, BMP, Netpbm and TGA (Wuffs decodes them; frink
+decodes PNG and JPEG only), WebP and video (upstream's ffmpeg
+fallback), audio (item 10b, #855), four-component JPEGs (CMYK and
+YCCK, whose conversion is not held to Wuffs here), and an image past
+2^26 pixels (8192 by 8192): a header can declare far more pixels than
+its file holds, and the decoded image is held whole. A PNG whose rows
+need more data than deflate can produce from the file (1032 bytes per
+byte) is invalid before anything is allocated. Where frink parts from
+Wuffs on a corrupt JPEG it is listed in ADR 0009.
+
+### The CLI
+
+| upstream | frink |
+|---|---|
+| `-mm, --mmproj FILE` (`common/arg.cpp:2599`) | `--mmproj`, `-mm`; the projector is loaded and checked whenever given |
+| `--image, --audio, --video FILE`, one option: each occurrence's value split by `parse_csv_row` (quotes, `""`), appended (`:2650-2657`) | `--image`, the same split (`media::parse_csv_row`); `--audio` and `--video` do not parse |
+| `llama-mtmd-cli` without `--mmproj`: "Missing --mmproj argument" (`mtmd-cli.cpp:576`) | `--image` without `--mmproj` refused, naming that message |
+| single turn, a prompt with no `<__media__>`: one prepended per image (`mtmd-cli.cpp:644-649`); `llama-cli` puts the media parts before the text, which for a string-content template renders the same | `media::with_markers`, before the chat template (and with `--no-cnv`, where frink takes the prompt raw) |
+| the user message rendered by the template, split at the markers, text tokenized with special tokens parsed, BOS (and EOS) as the vocabulary adds them (`eval_message`, `mtmd_tokenize`) | `mmproj::decode::tokenize` with `SpecialTokens::Parse`, BOS by `should_add_bos_token`, EOS where `add_eos_token` is set |
+| chunks evaluated at the context's `n_batch`, 2048 by default (`mtmd_helper_eval_chunk_single`) | `eval_chunks` at 2048; `frink run` has no `-b` |
+| the banner's `modalities : text, vision` | the same when `--mmproj` is given |
+
+`frink run` is `llama-cli`, which at the pin sends the image through
+llama-server's chat path; its single-turn rule is `llama-mtmd-cli`'s,
+and that is the one followed. The context check counts cache rows (an
+image's rows) where the position counts `max(nx, ny)` per image, and
+decoding resumes at the position (`forward_token` at `n_past`). The
+repetition penalty's window is the prompt's text tokens.
+
+Refused by name: more than one image (the oracle decodes one), an
+image on a build with a GPU backend (`mmproj::decode::gpu_build_refusal`,
+the one predicate `eval_chunks` asks too; step 6), an image with a
+draft model, `--mmproj` or `--image` on the dedicated engines (MLA,
+Gemma 4, Inkling 2, GLM-5.2), a projector whose rows are not the text
+model's width, and a marker count that is not the image count
+(`mtmd_tokenize`'s own error).
+
+### Proof
+
+`frink-cli`'s `tests/image_cli.rs` runs the binary on four step 4
+goldens (`qwen2vl_sections`, `qwen25vl_wide`, `qwen3vl_small`,
+`qwen3vl_sections`): the golden's prompt raw, its image as the PNG,
+greedy, 32 tokens, at the CLI's batch of 2048 where the goldens took 16.
+Each prints the golden's 32 tokens. With the decode resumed at the
+cache's row count instead of the position, all three cases go red.
+
 ## What remains
 
-Steps 5 to 7. The CLI and server keep refusing images until step 5.
-Beyond the front ends, step 6 owns embedding rows on the device
-bodies (Metal, CUDA, ROCm, Vulkan): those rotate row `b` at
-`start_pos + b` and in places take the position from the cache's row
-count, so a GPU build refuses to decode an image today.
+- **5b, the server**: `image_url` on chat completions, Responses
+  (`input_image`) and Messages (`image` blocks), as
+  `oaicompat_content_load_media` and `handle_media` take them: `data:`
+  URIs and raw base64, `file://` only under `--media-path`, and
+  `http(s)://` fetched by upstream (10 MB, 10 s, public addresses
+  unless `--media-allow-private-urls`). The `--mmproj` flag and config
+  key, and OpenAI-style errors for every refusal. Until then an
+  `image_url` part is a 501 that names this file.
+- **More than one image** per prompt: the oracle (`mtmd_decode.cpp`)
+  takes one, so the CLI refuses two.
+- **Steps 6 and 7.** Step 6 owns embedding rows on the device bodies
+  (Metal, CUDA, ROCm, Vulkan): those rotate row `b` at `start_pos + b`
+  and in places take the position from the cache's row count, so a GPU
+  build refuses to decode an image today.
 

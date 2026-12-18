@@ -10,13 +10,15 @@
 //! projector type is refused by name
 //! ([`projector`]). [`decode`] tokenizes a prompt around an image and
 //! decodes it through the `qwen2vl` or `qwen3vl` text tower on the host
-//! CPU, held to libmtmd + libllama. No flag reaches it yet (step 5), so
-//! the CLI and server still refuse images, and a companion mmproj found
-//! beside a model is only reported ([`warn_mmproj_if_present`]).
+//! CPU, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
+//! libmtmd's bytes (step 5), and `frink run --mmproj --image` reaches
+//! all of it; the server still refuses images, and a companion mmproj
+//! found beside a model is only reported ([`warn_mmproj_if_present`]).
 
 pub mod config;
 pub mod decode;
 pub mod graph;
+pub mod image;
 pub mod ops;
 pub mod preprocess;
 pub mod projector;
@@ -84,18 +86,21 @@ pub fn warn_mmproj_if_present(main_gguf: &Path, arch: Option<&str>) {
     }
 }
 
-/// CLI-facing stderr variant of [`warn_mmproj_if_present`].
+/// CLI-facing stderr variant of [`warn_mmproj_if_present`], for a run
+/// given no `--mmproj`: llama-cli does not load a companion by itself
+/// from `-m` either, so the note says how to.
 pub fn eprint_mmproj_if_present(main_gguf: &Path, arch: Option<&str>) {
     let Some(mmproj) = find_mmproj_beside(main_gguf) else {
         return;
     };
     let arch_note = arch.map(|a| format!(" (arch={a})")).unwrap_or_default();
     eprintln!(
-        "frink: warning: mmproj companion {} found beside {}{} — image input is not \
-         implemented; text-only load continues (see {})",
+        "frink: note: mmproj companion {} found beside {}{}; text-only load continues. \
+         Pass --mmproj {} with --image to give the model an image (see {})",
         mmproj.display(),
         main_gguf.display(),
         arch_note,
+        mmproj.display(),
         config::PLAN_DOC
     );
 }

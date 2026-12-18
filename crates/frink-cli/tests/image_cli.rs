@@ -1,0 +1,233 @@
+//! `frink run --mmproj --image` held to libmtmd + libllama
+//! (docs/plans/multimodal.md, step 5).
+//!
+//! Each case runs the binary on a step 4 golden's fixtures
+//! (`frink-models/tests/fixtures/mtmd_decode/*.txt`, written by
+//! `tools/oracle/mtmd_decode.cpp`) with the image as a PNG (byte for byte
+//! the golden's PPM, `frink-models/tests/image_decode.rs`), the golden's
+//! prompt taken raw, greedy, 32 tokens, and must print the golden's 32
+//! tokens. So the flags, the PNG decode, the marker split, the image's
+//! positions and the decode after it are the library's
+//! (`tests/mtmd_decode_graphs.rs`) through the command line, against
+//! libmtmd's tokens.
+//!
+//! Every token of the fixture vocabulary but the control ones prints as
+//! `tokN`, so the printed text names each token; `<unk>` and `</s>`
+//! print nothing, and a wrong one there shows in the tokens after it.
+//!
+//! CPU builds only: a GPU build refuses an image (step 6), and
+//! `a_gpu_build_refuses_an_image_by_name` holds that.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use frink_models::tokenizer::GgufSpmTokenizer;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../frink-models/tests/fixtures")
+}
+
+fn frink(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_frink"))
+        .arg("--allow-multiple-instances")
+        .args(args)
+        .env("FRINK_METAL", "0")
+        .env("FRINK_CUDA", "0")
+        .env("FRINK_VULKAN", "0")
+        .env("FRINK_QUIET", "1")
+        .output()
+        .expect("running frink")
+}
+
+fn path(name: &str) -> String {
+    fixtures().join(name).to_str().unwrap().to_string()
+}
+
+/// The golden's prompt and tokens.
+fn golden(name: &str) -> (String, Vec<u32>) {
+    let text = std::fs::read_to_string(fixtures().join(format!("mtmd_decode/{name}.txt"))).unwrap();
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .unwrap_or_else(|| panic!("{name}: no {key:?}"))
+            .to_string()
+    };
+    let tokens = field("tokens ")
+        .split(' ')
+        .map(|t| t.parse().unwrap())
+        .collect();
+    (field("prompt "), tokens)
+}
+
+/// `frink run` on one golden's fixtures, against the golden's tokens.
+#[cfg(not(any(
+    feature = "metal",
+    feature = "cuda",
+    feature = "rocm",
+    feature = "vulkan"
+)))]
+fn check(golden_name: &str, mmproj: &str, text: &str, image: &str) {
+    let (prompt, tokens) = golden(golden_name);
+    let text_model = path(&format!("{text}_tiny.gguf"));
+    let out = frink(&[
+        "-m",
+        &text_model,
+        "--mmproj",
+        &path(&format!("{mmproj}_tiny.gguf")),
+        "--image",
+        &path(&format!("images/{image}.png")),
+        "-p",
+        &prompt,
+        "--no-cnv",
+        "--temp",
+        "0",
+        "--repeat-penalty",
+        "1.0",
+        "--ignore-eos",
+        "-n",
+        &tokens.len().to_string(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{golden_name}: {stderr}");
+    let file = frink_gguf::GgufFile::open(&text_model).unwrap();
+    let tok = GgufSpmTokenizer::from_gguf(&file).unwrap();
+    let want: String = tokens.iter().map(|&t| tok.decode(&[t])).collect();
+    assert_eq!(
+        stdout.trim_end_matches('\n'),
+        want,
+        "{golden_name}: frink run's tokens are not libmtmd's\n{stderr}"
+    );
+}
+
+#[cfg(not(any(
+    feature = "metal",
+    feature = "cuda",
+    feature = "rocm",
+    feature = "vulkan"
+)))]
+mod cpu {
+    use super::*;
+
+    #[test]
+    fn qwen2vl_merger_through_the_cli() {
+        check(
+            "qwen2vl_sections",
+            "qwen2vl_mmproj",
+            "qwen2vl_sections",
+            "large",
+        );
+    }
+
+    #[test]
+    fn qwen25vl_merger_through_the_cli() {
+        check("qwen25vl_wide", "qwen25vl_mmproj", "qwen2vl_text", "wide");
+    }
+
+    #[test]
+    fn qwen3vl_merger_through_the_cli() {
+        check("qwen3vl_small", "qwen3vl_mmproj", "qwen3vl_text", "small");
+        check(
+            "qwen3vl_sections",
+            "qwen3vl_mmproj",
+            "qwen3vl_sections",
+            "large",
+        );
+    }
+
+    /// What `frink run` does not serve with an image is refused by name,
+    /// before anything is generated.
+    #[test]
+    fn what_the_cli_does_not_serve_is_refused_by_name() {
+        let model = path("qwen3vl_text_tiny.gguf");
+        let mmproj = path("qwen3vl_mmproj_tiny.gguf");
+        let small = path("images/small.png");
+        let refusal = |args: &[&str], needle: &str| {
+            let out = frink(args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && stderr.contains(needle),
+                "{args:?}: wanted {needle:?} in\n{stderr}"
+            );
+        };
+        refusal(
+            &["-m", &model, "--image", &small, "-p", "x", "-n", "1"],
+            "--image needs --mmproj",
+        );
+        let two = format!("{small},{small}");
+        refusal(
+            &[
+                "-m", &model, "--mmproj", &mmproj, "--image", &two, "-p", "x", "-n", "1",
+            ],
+            "2 images given",
+        );
+        let ppm = path("mmproj_images/small.ppm");
+        refusal(
+            &[
+                "-m", &model, "--mmproj", &mmproj, "--image", &ppm, "-p", "x", "-n", "1",
+            ],
+            "Netpbm",
+        );
+        refusal(
+            &[
+                "-m", &model, "--mmproj", &model, "--image", &small, "-p", "x", "-n", "1",
+            ],
+            "--mmproj",
+        );
+        // The Qwen2-VL projector's rows (24 wide) into the Qwen3-VL text
+        // tower, which takes 72 (two deepstack layers).
+        let qwen2 = path("qwen2vl_mmproj_tiny.gguf");
+        refusal(
+            &[
+                "-m", &model, "--mmproj", &qwen2, "--image", &small, "-p", "x", "-n", "1",
+            ],
+            "the mmproj is not this model's",
+        );
+        // A marker count that is not the image count.
+        refusal(
+            &[
+                "-m",
+                &model,
+                "--mmproj",
+                &mmproj,
+                "--image",
+                &small,
+                "-p",
+                "<__media__><__media__>",
+                "--no-cnv",
+                "-n",
+                "1",
+            ],
+            "does not match number of bitmaps",
+        );
+    }
+}
+
+/// A build with a GPU backend refuses `--image` by name (step 6 of the
+/// plan), and never decodes on the host instead.
+#[cfg(any(
+    feature = "metal",
+    feature = "cuda",
+    feature = "rocm",
+    feature = "vulkan"
+))]
+#[test]
+fn a_gpu_build_refuses_an_image_by_name() {
+    let out = frink(&[
+        "-m",
+        &path("qwen3vl_text_tiny.gguf"),
+        "--mmproj",
+        &path("qwen3vl_mmproj_tiny.gguf"),
+        "--image",
+        &path("images/small.png"),
+        "-p",
+        "x",
+        "-n",
+        "1",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("CPU-only"),
+        "{stderr}"
+    );
+}

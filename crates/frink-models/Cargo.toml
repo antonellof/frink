@@ -48,6 +48,12 @@ rayon = { workspace = true }
 # it.
 ureq = { workspace = true, optional = true }
 half = { workspace = true }
+# Image decoding for `mmproj::image` (multimodal step 5): PNG and JPEG,
+# whose bytes match libmtmd's Wuffs decoder exactly on every fixture
+# (docs/plans/multimodal.md). Pure Rust; zune-jpeg's SIMD paths are the
+# x86 and NEON features, held to the same bytes as its scalar one.
+png = "0.18"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
 # `localtime_r`, for the local time llama.cpp stamps dates in
 # (chat_template/llama_defaults.rs).
 libc = { workspace = true }

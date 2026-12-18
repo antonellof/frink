@@ -4,7 +4,8 @@
     tools/oracle/goldens.py <work-dir> [--tol T] [--summary FILE]
 
 <work-dir> is what `tools/oracle/llama_build.sh` built (its
-`ref_logits`, `llama_logits`, `dflash_ref`, `mtmd_embd` and `mtmd_decode`).
+`ref_logits`, `llama_logits`, `dflash_ref`, `mtmd_embd`, `mtmd_decode` and
+`image_rgb`).
 `tools/oracle/goldens.tsv` says which dumper invocation answers each
 golden. A golden whose fresh answer differs
 from the checked-in one by more than `--tol` (max abs) is REWRITTEN,
@@ -84,11 +85,15 @@ def run(work, words):
         # A greedy decode through an image:
         # <mmproj> <text model> <image.ppm> <prompt holding <__media__>>.
         cmd = [os.path.join(work, "mtmd_decode")] + args
+    elif kind == "rgb":
+        # libmtmd's decoded RGB for one image file (Wuffs), as a binary PPM.
+        cmd = [os.path.join(work, "image_rgb")] + args
     else:
         raise SystemExit(f"{MANIFEST}: unknown dumper kind {kind!r}")
-    out = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    out = subprocess.run(cmd, env=env, capture_output=True, text=kind != "rgb")
     if out.returncode != 0:
-        return None, out.stderr.strip().splitlines()[-1:] or ["exit %d" % out.returncode]
+        err = out.stderr if isinstance(out.stderr, str) else out.stderr.decode(errors="replace")
+        return None, err.strip().splitlines()[-1:] or ["exit %d" % out.returncode]
     return out.stdout, None
 
 
@@ -170,6 +175,15 @@ def check(work, words, tol):
     out, err = run(work, words[1:])
     if out is None:
         return target, "FAIL", None, "dumper: " + " ".join(err)
+    if kind == "rgb":
+        # Bytes, compared exactly: a decoded image has no tolerance.
+        path = os.path.join(TESTS, target)
+        old = open(path, "rb").read() if os.path.exists(path) else b""
+        if old != out:
+            with open(path, "wb") as f:
+                f.write(out)
+            return target, "REWRITTEN", None, "decoded bytes differ"
+        return target, "SAME", 0.0, ""
     if kind == "dflash":
         path = os.path.join(TESTS, target)
         with open(path) as f:
