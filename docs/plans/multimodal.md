@@ -56,11 +56,11 @@ the smallest that still has every piece the Qwen family shares:
 
 The same upstream file serves `qwen2.5vl_merger` (Qwen2.5-VL, the most
 used): it adds RMS norm, a SiLU-gated MLP and windowed attention with
-its own token permutation. `qwen3vl_merger` adds a patch bias, a
-learned position embedding resized per image, and deepstack features
-fed into the text model's layers. Each of those is a parameter of one
-tower (ADR 0004), so the first must be right before they are added;
-2.5 and 3 are steps 2 and 3 below.
+its own token permutation, each a parameter of the one tower here
+(ADR 0004; step 2, landed). `qwen3vl_merger` has its own upstream graph
+(`models/qwen3vl.cpp`): a fused QKV, a patch bias, a learned position
+embedding resized per image, and deepstack features fed into the text
+model's layers; it is step 3.
 
 ## Steps
 
@@ -68,8 +68,9 @@ tower (ADR 0004), so the first must be right before they are added;
    The mmproj loader, preprocessing on an already decoded RGB buffer,
    and the encoder on the host CPU, with mtmd goldens. No image input
    anywhere yet: the CLI and server refuse it and name this file.
-2. **Qwen2.5-VL's merger**: RMS norm, the SiLU-gated MLP, window
-   attention (`n_wa_pattern`, the window permutation and its inverse).
+2. **Qwen2.5-VL's merger** (landed, below): RMS norm, the SiLU-gated
+   MLP, window attention (`n_wa_pattern`, the window permutation and
+   its inverse).
 3. **Qwen3-VL's merger**: patch bias, the resized learned position
    embedding, deepstack.
 4. **Decode with an image**: M-RoPE positions for embedding rows, the
@@ -87,15 +88,15 @@ tower (ADR 0004), so the first must be right before they are added;
 
 ## What is refused
 
-Every projector string the pin names, other than `qwen2vl_merger`, is
-refused with that string and this file named
+Every projector string the pin names, other than `qwen2vl_merger` and
+`qwen2.5vl_merger`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
-upstream renames it to `qwen2.5vl_merger` for the tower, and either is
-refused. A string the pin does not name is refused as unknown.
+upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
+Omni file also carries the audio tower, and it stays refused by its own
+string. A string the pin does not name is refused as unknown.
 
-`mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `qwen2.5vl_merger`,
-`qwen3vl_merger`, `ling3vl`, `step3vl`, `gemma3`, `gemma3nv`,
+`mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `qwen3vl_merger`, `ling3vl`, `step3vl`, `gemma3`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
 `idefics3`, `pixtral`, `ultravox`, `internvl`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
@@ -117,13 +118,20 @@ refused. A string the pin does not name is refused as unknown.
 `muse-spark-audio`, `chatterbox`, `chatterbox_spkenc`, `inkling2v`.
 
 Within a `qwen2vl_merger` file, what upstream's Qwen2-VL graph never
-reads, or reads for a variant this step does not build, is refused by
-name rather than ignored: `clip.vision.n_wa_pattern` above 0,
-`use_gelu` or `use_silu` (the MLP is quick-GELU), grouped K/V heads,
-a head width not divisible by 4, a patch bias, a class embedding, a
-fused QKV, a gated MLP, a weight type other than F32 or F16, and any
-tensor the tower does not consume. Keys that are dead upstream stay
-dead.
+reads, or reads for a variant not built, is refused by name rather
+than ignored: `clip.vision.n_wa_pattern` above 0 (upstream's input
+setter writes no window index for Qwen2-VL), `use_gelu` or `use_silu`
+(the MLP is quick-GELU), grouped K/V heads, a head width not divisible
+by 4, a patch bias, a class embedding, a fused QKV, a gated MLP, a
+weight type other than F32 or F16, and any tensor the tower does not
+consume. Within a `qwen2.5vl_merger` file the same, except that the
+FFN must be what the converter writes: `clip.use_silu` with an
+`ffn_gate` in every block (`use_gelu`, neither key, or a block without
+its gate are graphs not built and refused by name), and
+`clip.vision.n_wa_pattern` is required, as upstream requires it. Keys
+that are dead upstream stay dead: for Qwen2.5-VL that includes
+`clip.vision.window_size` and `clip.vision.wa_layer_indexes`, which its
+loader never reads (the window is always upstream's 112 pixels).
 
 ## Step 1 as landed
 
@@ -154,9 +162,9 @@ then encode). `tools/oracle/goldens.tsv` rows of kind `mtmd` make
 rest.
 
 The fixtures come from `scripts/make_qwen2vl_mmproj_fixture.py`:
-an F32 mmproj, the same in F16, a Qwen2.5-VL mmproj (the refusal
-fixture), the `qwen2vl` text model mtmd needs beside it, and two PPM
-images, one through `smart_resize`'s minimum branch and one through its
+an F32 mmproj, the same in F16, a refused mmproj (Qwen2.5-VL at
+step 1, Qwen3-VL since step 2), the `qwen2vl` text model mtmd needs
+beside it, and two PPM images, one through `smart_resize`'s minimum branch and one through its
 maximum branch (140 patches: the tiled attention kernel). The patch is
 6 so the im2col row (108) is not a multiple of 8, as Qwen2-VL's (588)
 is not; at a multiple of 8 an F16 patch kernel takes ARM's FP16
@@ -204,9 +212,72 @@ arithmetic ggml multiplies F16 by F16 with `vec_dot`, where frink
 takes the FP16 `tinyBLAS` on every aarch64 host; and `gelu_quick` runs
 in 16 lanes on AVX-512 where frink uses 8.
 
+## Step 2 as landed
+
+Qwen2.5-VL is the Qwen2-VL tower with parameters
+(`frink_models::mmproj::config`), read off `models/qwen2vl.cpp`,
+`mtmd-model.cpp` and `mtmd-subcontext.cpp` at the pin:
+
+| upstream | frink |
+|---|---|
+| `norm_t = NORM_TYPE_RMS` for `PROJECTOR_TYPE_QWEN25VL`, every norm (ln1, ln2, the merger's `ln_q`) | `VisionHparams::norm`, `NormKind::Rms`: `ggml_rms_norm`'s in-order f64 sum of squares (`frink_core::matmul::rms_scale`, the text path's), then weight and bias |
+| `build_ffn` with `ffn_gate` and `FFN_SILU` (`clip.use_silu`): `ggml_swiglu_split(gate, up)` | `BlockFfn::SwiGlu { gate }` in each `VisionLayer`, so a gate and the op cannot disagree; `frink_core::matmul::swiglu` |
+| `n_wa_pattern > 0`: layer `il` attends fully when `(il + 1) % n_wa_pattern == 0`, through a window mask otherwise | `VisionHparams::window` (`WindowAttention::is_full`) |
+| the window: `attn_window_size` (never read for 2.5, so 112) `/ patch_size / 2` merged tokens a side, windows from the top left in raster order, the edge ones clipped, each window's tokens in raster order (`window_idx`, `inv_window_idx`) | `WindowOrder` in `mmproj/qwen2vl.rs`, its unit test a transcription of upstream's loop and position table |
+| after `pre_ln`, `ggml_get_rows(inpL as rows of 4 * n_embd, inv_window_idx)`; the positions written at the gathered index | `WindowOrder::gather`; each token's M-RoPE position is the patch it came from |
+| the mask: f16, `0` inside the token's window and `-inf` (f32 lowest) elsewhere, into `ggml_flash_attn_ext` | `bidirectional_attention(..., Some(window_ends))`: `Visible::Blocks` in the same two kernels, chosen by the total row count as ggml chooses; the one-chunk kernel folds only the window's keys (ggml skips a `-inf` key), the tiled one masks per key with its 64-key tiles still aligned to row 0 |
+| after the merger, `ggml_get_rows(embeddings, window_idx)` | `WindowOrder::scatter`, the rows back in raster order |
+
+The fixture (`--qwen25vl`) has a patch of 14 (Qwen2.5-VL's), so a
+window is 4 merged tokens a side; three layers with `n_wa_pattern = 2`
+(0 and 2 windowed, 1 full); RMS weights away from 1; and an
+independent gate. Two images: `wide.ppm` (to 168x56: 48 rows, the
+one-chunk kernel, two windows) and `grid.ppm` (to 168x140: 120 rows, the
+tiled kernel, four windows clipped on both edges).
+
+### Golden match
+
+On the M5 Max, against libmtmd built there at the pin, both goldens
+match bit for bit (max |delta| 0 over values up to 18.5). The committed
+goldens were written from that arm64 build; CI's oracle (x86-64 AVX2
+Linux) will rewrite them, as it did step 1's, by up to about 2e-3 (its
+tolerance rewrites anything over 3e-5), and the rewritten values are
+the ones to keep (ADR 0011). The x86 spread should be smaller than step
+1's: no LayerNorm (the variance order was most of step 1's spread), and
+the RMS sum is scalar f64 on every build. What remains per ISA is the
+F32 products, the tiled softmax's exponential sum (ADR 0009's x86
+attention row) and SwiGLU's lanes (its SwiGLU row; the fixture's FFN of
+48 has no tail). The test tolerance stays 5e-3. Each sabotage moves the
+answer by 4.6 or more:
+
+| sabotage | wide | grid |
+|---|---|---|
+| windows not gathered (positions and mask as before) | 21.0 | 17.9 |
+| the inverse reorder skipped (rows left in window order) | 19.4 | 18.0 |
+| the full-attention layer windowed too | 4.6 | 8.0 |
+| the gate dropped (`silu(up)`) | 14.6 | 16.7 |
+| LayerNorm in place of RMS norm | 12.9 | 16.1 |
+
+Positions taken in the gathered order instead of from their source
+patch fail the goldens too; the window order's own unit tests fail on a
+window read column by column, and the kernel's on a query that sees past
+its window's start or a one-chunk query that sees every key.
+
 ## What remains
 
-Steps 2 to 7. For step 4, the oracle needs a second dumper that runs
+Steps 3 to 7. Step 3 (`qwen3vl_merger`) is its own upstream graph
+(`models/qwen3vl.cpp`), so per ADR 0003 its own file here, sharing
+`ops.rs`, the patch embedding, the merge order and the attention entry
+point with this tower: a fused QKV (`attn_qkv` viewed as Q, K, V), a
+patch bias, the learned position embedding resized to the patch grid
+(`resize_position_embeddings`, bilinear with aligned corners) and
+added in merge order, LayerNorm and an ungated GELU FFN (`clip.use_gelu`),
+and the deepstack layers (`ln`, `fc1`, GELU, `fc2` over merged tokens)
+whose outputs upstream concatenates to the embeddings, which step 4
+then splits back out for the text model's layers. It needs a fixture
+and mtmd goldens the same way.
+
+For step 4, the oracle needs a second dumper that runs
 `mtmd_helper_eval_chunks` on a prompt with an image and prints the
 next-token logits, so `frink parity` can hold the decode the way it
 holds text.

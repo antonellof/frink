@@ -133,11 +133,13 @@ pub fn causal_gqa_attention_prefill_tiled(
     )
 }
 
-/// Which keys a query row sees: the causal prefix (and its window), or
+/// Which keys a query row sees: the causal prefix (and its window),
 /// every key with no mask at all (a vision encoder's attention,
-/// `ggml_flash_attn_ext` with a null mask, [`super::bidirectional`]).
+/// `ggml_flash_attn_ext` with a null mask, [`super::bidirectional`]),
+/// or the block of consecutive rows the query is in (a mask of 0 on its
+/// block and `-inf` elsewhere: Qwen2.5-VL's window attention).
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Visible {
+pub(crate) enum Visible<'a> {
     /// Query `b` sits at row `kv_prefix + b` and sees the rows up to it,
     /// the last `window` of them when windowed.
     Causal {
@@ -146,25 +148,34 @@ pub(crate) enum Visible {
     },
     /// Every query sees all `n_kv` rows.
     All { n_kv: usize },
+    /// Query `b` sees the rows of its block: blocks end at `ends`
+    /// (strictly increasing, the last one the row count), and query `b`
+    /// is in the first block that ends after it.
+    Blocks { ends: &'a [usize] },
 }
 
-impl Visible {
+impl Visible<'_> {
     /// The rows the store must hold.
     fn kv_len(self, n_q: usize) -> usize {
         match self {
             Self::Causal { kv_prefix, .. } => kv_prefix + n_q,
             Self::All { n_kv } => n_kv,
+            Self::Blocks { ends } => ends.last().copied().unwrap_or(0),
         }
     }
 
     /// Query `b`'s visible rows, `[lo, hi)`.
-    fn range(self, b: usize) -> (usize, usize) {
+    pub(crate) fn range(self, b: usize) -> (usize, usize) {
         match self {
             Self::Causal { kv_prefix, window } => {
                 let hi = kv_prefix + b + 1;
                 (window.map_or(0, |w| hi.saturating_sub(w)), hi)
             }
             Self::All { n_kv } => (0, n_kv),
+            Self::Blocks { ends } => {
+                let i = ends.partition_point(|&e| e <= b);
+                (if i == 0 { 0 } else { ends[i - 1] }, ends[i])
+            }
         }
     }
 }
@@ -181,7 +192,7 @@ pub(crate) fn tiled(
     head_dim: usize,
     v_head_dim: usize,
     n_q: usize,
-    visible_rows: Visible,
+    visible_rows: Visible<'_>,
     attn_softcap: Option<f32>,
     alibi: Option<&[f32]>,
 ) -> Vec<f32> {
@@ -219,7 +230,7 @@ pub(crate) fn tiled(
             let mut vkq = vec![0f32; rows * vd];
             let mut kq = vec![[0f32; TK]; rows];
             // One past the last row any query of the tile sees.
-            let tile_end = visible(rows - 1).1;
+            let tile_end = (0..rows).map(|r| visible(r).1).max().unwrap_or(0);
             for ic in (0..tile_end).step_by(TK) {
                 let kv_tile = TK.min(tile_end - ic);
                 if (0..rows).all(|r| {
