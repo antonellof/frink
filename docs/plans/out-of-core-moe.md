@@ -24,10 +24,13 @@ todos:
     content: "Metal's hotness signal is all zeros: `attn.rs` skips the expert-id download, and `scratch.ids` holds only the last layer's selection. Widen it to `top_k * n_layers` or replace it with an atomic histogram the kernel increments, read off the encode thread."
     status: pending
   - id: async-expert-reads
-    content: "`ExpertStore::prefetch` reads one expert at a time on the calling thread, three preads each. Add a pread worker pool that starts after the router and joins before the expert GEMMs (discarding a stale batch, falling back to synchronous reads), plus `F_RDADVISE` readahead and `POSIX_MADV_DONTNEED` on eviction."
+    content: "Every expert read runs on the store's reader pool (`expert_store/readers.rs`, `FRINK_EXPERT_READERS` threads, positional reads): an acquire submits all its misses before waiting on any, and `ExpertStore::prefetch` starts a top-k's reads right after the router (`MoeWeights::prefetch_experts`), taken over by the acquire, discarded with the handle when stale. Placement stays at the acquire, in key order, so tokens and logits are those of the one-thread load."
+    status: completed
+  - id: read-advice
+    content: "`F_RDADVISE` readahead before each pread and `POSIX_MADV_DONTNEED` on eviction, so the page cache stops competing with the slab for the same RAM."
     status: pending
   - id: prefill-is-a-different-problem-with-an-easier-answer
-    content: "Decode prefetch is intra-layer: start reads right after the router and overlap the rest of the layer, with no next-layer guessing. Prefill streams whole layers sequentially, double-buffered, through the existing unwired `ExpertCache::prefetch_prefill_layer`."
+    content: "Decode prefetch is intra-layer: start reads right after the router and overlap the rest of the layer, with no next-layer guessing (done on the host bodies). The host's bucketed prefill reads one expert ahead of the bucket computing. Whole layers streamed double-buffered, through the existing unwired `ExpertCache::prefetch_prefill_layer`, remain."
     status: pending
   - id: simulate-a-smaller-machine
     content: "Add a `--simulate-used-memory N` that mmaps, touches and `mlock`s N GiB in 256 MiB chunks before load, so the oversubscription ratio is testable on the dev machine. Extend `gguf_roundtrip.rs`'s bit-identical store test to Metal and to a 2x, 3x and 5x curve on a model that fits."
@@ -117,7 +120,36 @@ already ships this, kept under `.scratch/ds4`.
   the full and half budgets agree bit for bit, the quarter and one-slot
   budgets give the resident tokens within 4e-3 of its logits, and a
   24-token prompt against three slots prefills in chunks.
-- **Not done:** async reads, a decay window on hotness, a shipped
+- **Asynchronous reads (2026-12).** A miss is read on the store's
+  reader pool (`crates/frink-core/src/expert_store/readers.rs`,
+  `FRINK_EXPERT_READERS` threads, default 8), never on the calling
+  thread: an acquire submits every miss of its top-k, then waits, so
+  the misses are read at once. The synchronous load is that same
+  submit-and-wait; there is no second loader. `ExpertStore::prefetch`
+  starts a top-k's reads earlier and returns a `Prefetch` handle; an
+  acquire of an in-flight key takes its read over, and dropping the
+  handle forgets reads nobody took. A reader only fills a heap buffer.
+  The acquiring thread places the reads in key order under the store
+  lock and writes slots under the device lock `with_slab` holds, as
+  before, so admission and eviction do not depend on which read
+  finished first, and an in-flight read holds no slot to evict or hand
+  out twice. A failed read is that acquire's `io::Error` and admits
+  nothing. Prefetch bytes in flight are capped at the budget. Wired:
+  the host body (`combine_ffn_outputs_for_position`) prefetches right
+  after the router and runs the shared experts and the latent
+  projection before lending the top-k; the host's bucketed prefill
+  (`moe_ffn_batch`) reads the next bucket's expert while this one's
+  GEMMs run. The Metal launches pin straight after routing, so there
+  they gain the parallel misses and no overlap. Evidence:
+  `expert_store/async_tests.rs` (parallel misses, a failed read, pins
+  held while reads wait, an in-flight prefetch, no slot write under a
+  lent slab, prefetch-then-acquire reads once), each sabotaged red, and
+  `out_of_core_moe.rs`, whose host runs assert every prefetched read
+  was used. Tokens and logits were compared before and after at full,
+  half, quarter and one-slot budgets on three prompts, host and Metal:
+  identical bit for bit. Not measured (ADR 0006).
+- **Not done:** `F_RDADVISE` and `POSIX_MADV_DONTNEED`, overlap on the
+  Metal launches, a decay window on hotness, a shipped
   hotlist, `--simulate-used-memory`, a run on Qwen1.5-MoE (shared
   experts), a measurement of what step 2 bought (for a person, ADR
   0006), and a run on a model that really exceeds RAM.
@@ -129,7 +161,7 @@ already ships this, kept under `.scratch/ds4`.
 | **Layout** | Stock GGUF, read positionally at raw offsets (`loader/expert_source.rs`), as the reference engine does. A repack would turn 3 seeks per expert into 1; only worth it if seeks prove binding. |
 | **Budget** | Bytes in, expert slot count out. `expert_budget::plan_cache_budget` (`pool.rs:170`) already computes it with two layers of prefill headroom. Nothing calls it. |
 | **Policy** | Both: a shipped profile seeds the cold start, runtime counts take over, through one counter. |
-| **Prefetch** | Within a layer: start the load after the router, overlap the rest of the layer. Prefill streams whole layers, double-buffered. |
+| **Prefetch** | Within a layer: start the load after the router, overlap the rest of the layer (done on the host bodies, `MoeWeights::prefetch_experts`). Prefill streams whole layers, double-buffered (the host's bucketed prefill reads one expert ahead; whole layers remain). |
 | **Cost** | ~4.8 tok/s decode and ~3-5 tok/s prefill at 1.47x oversubscription on a 128 GB M5 Max (reference engine's README). |
 | **Verification** | Small MoE, tiny budget (`gguf_roundtrip.rs:446`, `out_of_core_moe.rs`), plus a harness that locks RAM away so the ratio is testable on hardware we own. |
 | **Order** | Measure, unblock Metal, shrink the machine. |
@@ -155,8 +187,8 @@ only the last layer. `placement_plan` has been feeding zeros into
 A shipped profile owns the cold start, which on a 4x-oversubscribed
 model is every first token. Runtime learning owns the rest, since a
 profile is per checkpoint and per workload. `routing_histogram`
-(`expert_cache.rs`) is the profiler and `ExpertStore::prefetch` the seed
-applicator; ship the profile as data keyed to the checkpoint hash, and
+(`expert_cache.rs`) is the profiler and `ExpertStore::acquire_many` the
+seed applicator; ship the profile as data keyed to the checkpoint hash, and
 ignore a mismatched one with a line saying so.
 
 ## mmap
@@ -199,7 +231,8 @@ Qwen1.5-MoE, `test_moe_fixture`) and track the loader separately.
 3  shrink the machine           --simulate-used-memory; makes the ratio testable
 
 then  metal routing readback    cheap, wrong independent of this plan
-      async expert reads        a pread pool instead of one thread
+      async expert reads        done: a pread pool instead of one thread
+      read advice               F_RDADVISE, POSIX_MADV_DONTNEED on eviction
       byte budget to slot count
       prefill double buffer     already built in frink-core, unwired
       shipped profile + runtime

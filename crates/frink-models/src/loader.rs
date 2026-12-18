@@ -105,6 +105,11 @@ pub enum LoadError {
     /// backend it claims. See [`frink_core::kernel_registry`].
     #[error("{0}")]
     StrictKernels(String),
+    /// An environment setting the load reads holds a value it cannot
+    /// honour (`FRINK_EXPERT_READERS=0`). Refused rather than replaced
+    /// by the default, which would read as honouring it.
+    #[error("{0}")]
+    InvalidSetting(String),
 }
 
 // Where each norm slot is stored is a `crate::models` row

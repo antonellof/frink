@@ -876,6 +876,8 @@ impl Decoder {
             let files: Result<Vec<std::fs::File>, std::io::Error> =
                 file.shard_paths().iter().map(std::fs::File::open).collect();
             let files = files.map_err(GgufError::from)?;
+            let readers = frink_core::expert_store::expert_readers_from_env()
+                .map_err(LoadError::InvalidSetting)?;
             // The policy ranks by the counters these layers' routing
             // bumps, so it reads the same `Arc`s rather than a copy.
             let hotness = super::expert_store_build::LayerActivationCounts::new(
@@ -901,6 +903,7 @@ impl Decoder {
                 layers.len(),
                 budget,
                 hotness,
+                readers,
             ));
             for (l, layer) in layers.iter_mut().enumerate() {
                 if let Some(layouts) = stored_layouts.get_mut(l).and_then(Option::take) {

@@ -443,14 +443,23 @@ impl MoeWeights {
         let ExpertBacking::Stored { store, layer, .. } = &self.experts else {
             panic!("stored_leases called on a resident layer");
         };
-        let keys: Vec<_> = eids
-            .iter()
-            .map(|&e| frink_core::expert_store::ExpertKey {
-                layer: *layer,
-                expert: e as u32,
-            })
-            .collect();
-        store.acquire_many_with(&keys, admission)
+        store.acquire_many_with(&stored_keys(*layer, eids), admission)
+    }
+
+    /// Starts reading `eids` from a stored layer's store, so the work
+    /// between the router and the experts' launch overlaps the reads;
+    /// `None` on a resident layer, which reads nothing. The acquire that
+    /// follows ([`Self::stored_leases`], [`Self::with_experts`]) takes
+    /// the reads over while the returned handle lives, and places them
+    /// exactly as it would have without it.
+    pub(crate) fn prefetch_experts(
+        &self,
+        eids: &[usize],
+    ) -> Option<frink_core::expert_store::Prefetch<'_, crate::loader::GgufExpertSource>> {
+        let ExpertBacking::Stored { store, layer, .. } = &self.experts else {
+            return None;
+        };
+        Some(store.prefetch(&stored_keys(*layer, eids)))
     }
 
     /// Owned views of `eids` over `leases` (from [`Self::stored_leases`]
@@ -567,4 +576,16 @@ pub struct GptOssLayer {
 /// gpt-oss side table: one entry per layer, in layer order.
 pub struct GptOssWeights {
     pub layers: Vec<GptOssLayer>,
+}
+
+/// The store keys of `eids` in `layer`, `out[i]` for `eids[i]`: the one
+/// spelling the acquire and the prefetch share, so they name the same
+/// entries.
+fn stored_keys(layer: u32, eids: &[usize]) -> Vec<frink_core::expert_store::ExpertKey> {
+    eids.iter()
+        .map(|&e| frink_core::expert_store::ExpertKey {
+            layer,
+            expert: e as u32,
+        })
+        .collect()
 }

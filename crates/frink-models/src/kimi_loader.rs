@@ -787,10 +787,12 @@ pub fn load_kimi_checkpoint_with_expert_cache(
     if moe_layers.is_empty() {
         return Ok(weights);
     }
-    let store = std::sync::Arc::new(ExpertStore::new(
-        KimiExpertSource { files, segments },
-        budget as usize,
-    ));
+    let readers =
+        frink_core::expert_store::expert_readers_from_env().map_err(KimiLoadError::Other)?;
+    let store = std::sync::Arc::new(
+        ExpertStore::new(KimiExpertSource { files, segments }, budget as usize)
+            .with_readers(readers),
+    );
     for (layer_idx, n_experts) in moe_layers {
         if let crate::kimi_decoder::KimiLayerFfn::Moe(moe) = &mut weights.layers[layer_idx].ffn {
             moe.experts = KimiExpertBacking::Stored {

@@ -123,6 +123,7 @@ default.
 | `FRINK_PREFIX_CACHE_ENTRIES` | Prefix-cache capacity for the private decode loop: whole KV snapshots in an LRU, reported under `GET /cache/stats`. Each entry is a full copy (Qwen3-8B: about 1 GiB per 7k tokens), so a single agent client wants 1 or 2. A follow-up turn reuses the last one, greedy Metal requests included. Keeps the private loop and is refused beside paged KV. On a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, Inkling 2), which builds its own state per request, it and `FRINK_KV_POOL_BLOCKS` are refused at startup |
 | `FRINK_EXPERT_CACHE_BYTES` | MoE expert-streaming cache budget; see [Expert streaming](#expert-streaming) |
 | `FRINK_SSD_STREAMING` | `1`, stream MoE experts from disk; `0`, never. Unset decides at load; see [Expert streaming](#expert-streaming) |
+| `FRINK_EXPERT_READERS` | Threads that read streamed MoE experts from disk, 1 to 64 (default `8`). Any other value stops the load. See [Expert streaming](#expert-streaming) |
 | `FRINK_REPACK_CACHE_BYTES` | Bytes the interleaved-weight (`repack`) cache may retain, evicting least-recently-used. `0` disables it (every CPU matvec repacks per call). Unset: a quarter of available memory less the fit headroom and `FRINK_EXPERT_CACHE_BYTES` |
 | `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal). Refused at startup on Inkling 2, which places its own matvecs (`-ngl all` on Metal) and reads no budget |
 | `FRINK_DEVICE_BUDGET_BYTES` | Override the probed memory budget the pre-load KV check plans against (Metal `recommendedMaxWorkingSetSize` / free VRAM / host RAM minus a reserve). For container limits and shared GPUs |
@@ -158,6 +159,13 @@ through the fused prefill stack while the slab can hold every expert of
 the run's streamed layers at once, through the host-routed batch launch,
 in chunks of tokens whose experts fit, when it cannot, and on the host
 when one token's top-k alone needs more slots than there are.
+
+Missed experts are read on `FRINK_EXPERT_READERS` threads, so the misses
+of one token's top-k are read at once. On the host, a layer's top-k
+starts reading as soon as the router has chosen it, and the shared
+experts run while it reads; a host prefill reads the next expert ahead
+of the one computing. The reads change when bytes arrive, never which
+experts are resident or what is computed.
 
 ### Sharing pages between prompts
 
