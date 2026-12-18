@@ -166,17 +166,13 @@ impl ModelConfig {
         // count with no key (`baichuan.cpp:11-14`). It is served now
         // through `crate::alibi` (the bias) and `crate::rope_layers`
         // (no rotation), both keyed on the same layer count.
-        // EXAONE-4 32B used to be refused HERE, on the same shape:
-        // `exaone4.cpp:4-14` switches the whole SWA machinery on inside
-        // `if (hparams.n_layer() == 64)` and :116 then ropes only the
-        // sliding layers, so its full-attention layers get no rotation
-        // at all and no GGUF key says so. That is now IMPLEMENTED rather
-        // than refused -- `capability::swa_disabled_by_arch` carries the
-        // layer-count gate and `crate::rope_layers` the per-layer
-        // rotation rule it feeds -- so the two EXAONE-4 sizes are one
-        // code path with two answers instead of one running and one
-        // stopping. `tests/no_rope_layer_graphs.rs` has a 64-layer
-        // fixture against libllama's own logits.
+        // EXAONE-4 32B used to be refused HERE, on the same shape: its
+        // SWA (and with it which layers rotate) hung on `n_layer() ==
+        // 64`. Since llama.cpp `752103e9` the window is the file's key
+        // (`exaone4.cpp:4-18`), and `crate::rope_layers` ropes the
+        // sliding layers only when there is one;
+        // `tests/no_rope_layer_graphs.rs` has a 64-layer fixture
+        // against libllama's own logits.
         let hidden_dim = file
             .metadata_u64(&key("embedding_length"))
             .ok_or_else(|| LoadError::MissingHparam(key("embedding_length")))?
@@ -617,15 +613,15 @@ impl ModelConfig {
         //
         // `smallthinker` declares a window that llama.cpp REPLACES:
         // `smallthinker.cpp:8` assigns `n_swa = 4096` on the branch the
-        // file's nonzero value selected. `exaone4`'s 64-layer graph SEEDS
-        // 4096 and lets the key override it (`exaone4.cpp:6,14`). One
-        // table decides every answer (`capability::swa_window_override`),
-        // so a row cannot be dropped by one reader and pinned by another.
+        // file's nonzero value selected. `gemma2` SEEDS 4096 and lets
+        // the key override it. One table decides every answer
+        // (`capability::swa_window_override`), so a row cannot be
+        // dropped by one reader and pinned by another.
         //
         // `n_layers`, the TRUNK: llama.cpp reads `nextn_predict_layers`
         // in the common loader before any `load_arch_hparams`
-        // (`llama-model.cpp:1411,1571`), so `exaone4.cpp:4`'s
-        // `n_layer() == 64` already excludes an appended MTP block.
+        // (`llama-model.cpp:1411,1571`), so a rule keyed on the layer
+        // count already excludes an appended MTP block.
         let window_override = (facts.rules.swa_window_override)(&arch, trunk.n_layers);
         let sliding_window = match (declared_window, window_override) {
             (Some(0), crate::capability::SwaWindowOverride::Seed(_)) => {
@@ -916,6 +912,7 @@ impl ModelConfig {
             // architecture and the family partition does not match it:
             // `grok` is StandardGqa and passes `LLM_FFN_GELU`.
             _ if facts.ffn.geglu => crate::config::FfnActivation::Gelu,
+            _ if facts.ffn.geglu_erf => crate::config::FfnActivation::GeluErf,
             _ if facts.ffn.relu_sqr => crate::config::FfnActivation::ReluSqr,
             _ if facts.ffn.gelu_ungated => crate::config::FfnActivation::GeluUngated,
             // The GATED ReLU (`ggml_reglu_split`), a real gate tensor:
@@ -1413,9 +1410,9 @@ impl ModelConfig {
             sliding_window,
             swa_layers,
             // llama.cpp's per-layer `use_rope`. Fed the POST-gate window
-            // answer (`sliding_window`, not the raw key), because
-            // `exaone4` decides both off the same layer count and the
-            // two must not be able to disagree.
+            // answer (`sliding_window`, not the raw key), so a window
+            // an architecture drops or pins cannot rope differently
+            // from the window it attends with.
             rope_layers: if rope_switched_off {
                 crate::rope_layers::RopeLayers::Never
             } else if let Some(mask) = rope_pattern.clone() {

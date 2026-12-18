@@ -39,13 +39,19 @@ const TABLE: &str = include_str!("../tests/llama_cpp_flags.txt");
 /// (`--ui-mcp-proxy-allow-private-urls`, `--allow-unauthenticated-tools`,
 /// `--ui-agent`, `--media-allow-private-urls`, `--tts-lang`,
 /// `--tts-voice`), none of which frink parses: 143 to 144 and 215 to 222.
-const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 128), ("server", 188), ("bench", 20)];
+/// `752103e9` added one cli,server flag (`--moe-cache-fit`) and five
+/// server-only ones (`-cdisk`/`--cache-disk`, `--cache-disk-max-size`,
+/// `--cache-disk-min-tokens`, `--service-sock`,
+/// `--chat-input-special`), none of which frink parses: 128 to 129 and
+/// 188 to 194.
+const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 129), ("server", 194), ("bench", 20)];
 
 /// `LLAMA_ARG_*` variables on llama-server flags that frink-server does
 /// not read. Same ratchet.
 #[cfg(feature = "serve")]
-/// 116 until the `ee467158` pin brought five new server variables.
-const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 113;
+/// 116 until the `ee467158` pin brought five new server variables;
+/// 113 until `752103e9` brought the six above.
+const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 119;
 
 #[derive(Debug)]
 struct Row {

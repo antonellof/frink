@@ -47,9 +47,9 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {
-        // Never creates `output.weight`; the head is `token_embd`
-        // DUPLICATED, and a file carrying one is refused (#670).
-        output_head: crate::required_tensors::OutputHead::TiedOnly("command-r.cpp:21"),
+        // `output.weight` NOT_REQUIRED, then `token_embd` DUPLICATED
+        // (command-r.cpp:20-24 at `752103e9`; tied only before, #670).
+        output_head: crate::required_tensors::OutputHead::TiedFallback,
         norm_sites: NormSites {
             function: NormFunction::LayerNorm,
             ..NormSites::GENERIC

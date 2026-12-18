@@ -262,25 +262,10 @@ pub struct SwaPattern {
 /// transcribed period: llama.cpp is not choosing a different window
 /// here, it is declining to use the one in the file.
 ///
-/// # The second cause, and why it shares this predicate
-///
-/// `src/models/exaone4.cpp:4-14` wraps the ENTIRE SWA setup --
-/// `swa_type`, `n_swa`, `set_swa_pattern`, both SWA RoPE fields -- in
-/// `if (hparams.n_layer() == 64)` (the TRUNK: the common loader has
-/// already subtracted `nextn_predict_layers`, `llama-model.cpp:1411`),
-/// and only then reads `LLM_KV_ATTENTION_SLIDING_WINDOW` at :14 into an
-/// `hparams.n_swa` no layer consults. So EXAONE-4 1.2B (30 layers)
-/// attends over the whole context on every layer no matter what its
-/// file declares, and EXAONE-4 32B (64) slides, at 4096 when the file
-/// declares no window (`:6`, [`SwaWindowOverride::Seed`]).
-///
-/// It is the same QUESTION as `phi3`'s -- "does this file get a window
-/// at all" -- so it is the same predicate rather than a second one
-/// beside it. `crate::rope_layers::rope_layers` takes this function's
-/// answer, not the raw presence of the key, and getting that wrong
-/// would rope the 1.2B as if it were the 32B: `exaone4.cpp:111` gates
-/// rotation on `is_swa(il)`, so a spurious window would silently stop
-/// three layers in four from rotating.
+/// `phimoe` is the other row: `phimoe.cpp` never reads the key.
+/// `exaone4` used to be a third, by layer count (`exaone4.cpp:4-14`
+/// before llama.cpp `752103e9` set up SWA only on a 64-layer trunk);
+/// it honours the file's window now.
 pub fn swa_disabled_by_arch(arch: &str, n_layers: usize) -> bool {
     matches!(swa_window_override(arch, n_layers), SwaWindowOverride::Drop)
 }
@@ -290,7 +275,7 @@ pub fn swa_disabled_by_arch(arch: &str, n_layers: usize) -> bool {
 /// not simply honour it.
 ///
 /// Four answers, one table: HONOUR (every architecture not named),
-/// DROP (the two [`swa_disabled_by_arch`] rows -- no layer slides),
+/// DROP (the [`swa_disabled_by_arch`] rows -- no layer slides),
 /// PIN (the window is replaced by a literal, and the layers still
 /// slide), and SEED (a literal when the file declares none). [`swa_disabled_by_arch`] is DERIVED from this so the two
 /// cannot disagree about which rows decline the file's value.
@@ -304,8 +289,8 @@ pub enum SwaWindowOverride {
     Pin(usize),
     /// This window when the file declares none, else the file's: the
     /// graph seeds `n_swa` and then reads the key as OPTIONAL
-    /// (`exaone4.cpp:6,14`). A declared ZERO overwrites the seed with a
-    /// window that masks every key, which the loader refuses.
+    /// (`gemma2`). A declared ZERO overwrites the seed with a window
+    /// that masks every key, which the loader refuses.
     Seed(usize),
 }
 
@@ -335,8 +320,8 @@ pub fn swa_window_override(arch: &str, n_layers: usize) -> SwaWindowOverride {
 }
 
 /// [`swa_window_override`] for `HparamRules::LEGACY`: the file's
-/// window. Every override is a `crate::models` rule now (`exaone4`'s
-/// layer-count gate, `phi3`'s drop, the seeds and the pin).
+/// window. Every override is a `crate::models` rule now (`phi3`'s and
+/// `phimoe`'s drop, the seed and the pin).
 pub fn swa_window_override_from_table(_arch: &str, _n_layers: usize) -> SwaWindowOverride {
     SwaWindowOverride::Honour
 }
@@ -367,8 +352,16 @@ pub fn uses_geglu(arch: &str) -> bool {
     crate::models::ArchFacts::of(arch).ffn.geglu
 }
 
-/// [`uses_geglu`] from the legacy tables: none left (`grok` and
-/// `spark2_5` are in `crate::models`).
+/// True when the gated GELU is llama.cpp's erf form,
+/// `LLM_FFN_GELU_ERF` (`ggml_geglu_erf_split`): `spark2_5`, whose
+/// graph switched from `LLM_FFN_GELU` at `752103e9` (commit `c67eecf6`,
+/// `spark2-5.cpp:122`). Answers through the registry.
+pub fn uses_geglu_erf(arch: &str) -> bool {
+    crate::models::ArchFacts::of(arch).ffn.geglu_erf
+}
+
+/// [`uses_geglu`] from the legacy tables: none left (`grok` is in
+/// `crate::models`).
 pub(crate) fn uses_geglu_from_table(_arch: &str) -> bool {
     false
 }

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/aion_short_pattern_tiny.gguf
+config: REFUSED: architecture 'aion' requires unimplemented feature: `aion.attention.sliding_window_pattern` has 2 entries for 3 layers: aion.cpp:7-11 throws ("Aion requires a positive sliding window and one attention flag per layer")

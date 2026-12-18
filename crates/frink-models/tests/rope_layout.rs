@@ -61,7 +61,12 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     // `inkling2_loop`, `kimi-k31`, `kokoro`, `metis16` and `raon1`
     // answer NONE, `clef-omni` IMROPE, and `hy_v4_flash` is a
     // per-checkpoint arm (IMROPE with sections, else NORM) and `dedicated`.
+    // Added 2026-12-18 with the pin move to `752103e9`: `aion`,
+    // `bienenelfe1` (with `kolibri1` kept beside it) and `cohere_asr_v2`
+    // are in the NEOX group; `clef2` answers IMROPE and `nemochonk`
+    // NONE.
     ("afmoe", RopeLayout::Neox),
+    ("aion", RopeLayout::Neox),
     ("apertus", RopeLayout::Neox),
     ("arcee", RopeLayout::Norm),
     ("arctic", RopeLayout::Norm),
@@ -69,6 +74,7 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("bailingmoe", RopeLayout::Norm),
     ("bailingmoe2", RopeLayout::Neox),
     ("beam", RopeLayout::Neox),
+    ("bienenelfe1", RopeLayout::Neox),
     ("bert", RopeLayout::Neox),
     ("bitnet", RopeLayout::Neox),
     ("chameleon", RopeLayout::Norm),

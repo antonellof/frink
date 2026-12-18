@@ -313,13 +313,14 @@ fn the_chunked_window_is_the_query_s_own_chunk() {
     );
 }
 
-/// The two files libllama cannot run are refused by name: the
-/// converter's `sliding_window 0` (llama-graph.cpp:159 aborts) and a
-/// zero expert count (llama4.cpp:49-51 throws).
+/// Two shapes are refused by name: the converter's `sliding_window 0`,
+/// which libllama aborted on until `752103e9` and runs since (frink
+/// does not yet, #842; this fixture still aborts libllama on a 16-byte
+/// Q row assert), and a zero expert count (llama4.cpp:49-51 throws).
 #[test]
-fn the_two_shapes_llama_cpp_cannot_run_are_refused_by_name() {
+fn the_two_unserved_shapes_are_refused_by_name() {
     for (name, needle) in [
-        ("llama4_noswa", "llama-graph.cpp:159"),
+        ("llama4_noswa", "#842"),
         ("llama4_dense", "cannot have zero"),
     ] {
         let file = frink_gguf::GgufFile::open(graph_fixture_path(name)).expect("opens");

@@ -93,6 +93,21 @@ IQ3_XXS through an independent Python reference, and for IQ2_XS/IQ2_S/
 IQ3_S/IQ1_M by linking `ggml-quants.c` and asserting bit-exact equality
 with its own output (`crates/frink-quant/src/iq_tier_goldens.rs`).
 
+## `erff` (exact GELU)
+
+`crates/frink-core/src/erf.rs` is a transcription of musl's `erff`
+(`src/math/erff.c`, MIT-licensed musl), itself FreeBSD's `s_erff.c`
+converted to float by Ian Lance Taylor, Cygnus Support. ggml's exact
+GELU calls the C library's `erff` and Rust's standard library has
+none. The original notice, which the file repeats:
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+  Developed at SunPro, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.
+
 ## Speculative decoding design
 
 `frink-models::speculative`'s prompt-lookup speculative decoding

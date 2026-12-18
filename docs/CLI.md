@@ -846,7 +846,7 @@ frink quantize model-f16.gguf model-q4_k.gguf   --type q4_k_m --pure   # no per-
 An existing output file is not overwritten without `--force`.
 
 Which tensors are quantized follows llama.cpp's
-`tensor_allows_quantization` at the pin (`ee467158`): everything 2-D
+`tensor_allows_quantization` at the pin (`752103e9`, unchanged since `ee467158`): everything 2-D
 ending in `weight`, except norms, router gates, position and
 token-type embeddings, SSM, shortconv and depthwise conv kernels, the
 Engram gate, RWKV time-mix, T5 position bias, multimodal patch tables,

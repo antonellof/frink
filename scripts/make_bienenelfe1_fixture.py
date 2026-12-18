@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the tiny synthetic `kolibri1` GGUF for tests/kolibri1_graphs.rs.
+"""Generate the tiny synthetic `bienenelfe1` GGUF for tests/bienenelfe1_graphs.rs.
 
-`src/models/kolibri1.cpp` (llama.cpp 604cc430) ranks its experts by
+`src/models/bienenelfe1.cpp` (llama.cpp 752103e9; `kolibri1.cpp` at
+604cc430, renamed with only the names changed) ranks its experts by
 `logits + exp_probs_b` BEFORE the sigmoid (:138) and weighs them by the
 unbiased sigmoid, where every other biased router ranks
 `sigmoid(logits) + exp_probs_b` (llama-graph.cpp:2279). The fixture is
@@ -12,7 +13,7 @@ shaped so the two rules pick different experts:
     gated scores almost entirely and the raw logits only partly;
   * `exp_probs_b` is drawn uniform in [-1.5, 1.5] per expert and layer.
 
-tests/kolibri1_graphs.rs measures that flipping the rule moves the
+tests/bienenelfe1_graphs.rs measures that flipping the rule moves the
 logits by more than 1e-2; this script only writes the file.
 
 The rest of the graph, each carried rather than assumed:
@@ -35,10 +36,14 @@ The rest of the graph, each carried rather than assumed:
 `--softmax` writes softmax gating with `expert_weights_norm = false`,
 the other branch of both keys. `--no-bias` drops `exp_probs_b`, which
 :54 creates as REQUIRED: libllama refuses that file, and so does frink.
+`--old-name` writes the same file under `kolibri1`, the name llama.cpp
+kept "to load old GGUFs" (`llama-arch.cpp:195`): its keys are read under
+that prefix, and its logits are the new name's.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \
-        python3 scripts/make_kolibri1_fixture.py OUT.gguf [--softmax | --no-bias]
+        python3 scripts/make_bienenelfe1_fixture.py OUT.gguf [--softmax | --no-bias]
+        [--old-name]
 """
 
 import sys
@@ -47,7 +52,8 @@ import numpy as np
 
 import gguf
 
-ARCH = "kolibri1"
+ARCH = "bienenelfe1"
+OLD_ARCH = "kolibri1"
 
 N_EMBD = 32
 N_HEAD = 4
@@ -67,15 +73,15 @@ FF_SHEXP = 12
 IS_SWA = [True, True, False, True]
 
 
-def main(out_path: str, softmax: bool, no_bias: bool) -> None:
+def main(out_path: str, softmax: bool, no_bias: bool, arch: str = ARCH) -> None:
     n_layer = len(IS_SWA)
     rng = np.random.default_rng(0x0414)
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
         return (rng.standard_normal(shape) * scale).astype(np.float32)
 
-    w = gguf.GGUFWriter(out_path, ARCH)
-    w.add_name("frink-kolibri1-fixture")
+    w = gguf.GGUFWriter(out_path, arch)
+    w.add_name(f"frink-{arch}-fixture")
     w.add_block_count(n_layer)
     w.add_context_length(CTX)
     w.add_embedding_length(N_EMBD)
@@ -157,7 +163,8 @@ def main(out_path: str, softmax: bool, no_bias: bool) -> None:
 
 if __name__ == "__main__":
     main(
-        sys.argv[1] if len(sys.argv) > 1 else "kolibri1-fixture.gguf",
+        sys.argv[1] if len(sys.argv) > 1 else "bienenelfe1-fixture.gguf",
         "--softmax" in sys.argv[2:],
         "--no-bias" in sys.argv[2:],
+        OLD_ARCH if "--old-name" in sys.argv[2:] else ARCH,
     )

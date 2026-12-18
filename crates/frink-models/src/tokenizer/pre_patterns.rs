@@ -12,6 +12,16 @@
 //! by comparing the string (see [`super::regex_split`]). The
 //! single-pattern constants are raw strings with the same value as
 //! upstream's literal. Do not tidy the lists into raw strings.
+//!
+//! At `752103e9` upstream moved the digit alternative of thirteen lists
+//! (`\p{N}`, `\p{N}{1,3}`, `\p{N}+`) out of the big alternation into an
+//! entry of its own, run by a hand-written splitter
+//! (`unicode_regex_split_custom_digits` and its two siblings,
+//! `unicode.cpp:1177-1300`). The lists here keep the single-alternation
+//! form. The two cut alike because no other alternative of those lists
+//! can match a digit; `tools/oracle/regex_split.py` at `752103e9` finds
+//! 0 differing chunks on every served `pre`
+//! (`docs/plans/parity-audit-2026-12-18.md`).
 
 // The strings upstream has a hand-written splitter for
 // (`unicode_regex_split_custom`). Frink stands in for each with the
@@ -21,6 +31,13 @@
 /// `CHATGLM4`, `DBRX` and `SMAUG`). Digits group in threes; contractions fold case; a
 /// punctuation run may swallow the newlines after it.
 pub(super) const LLAMA3: &str = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// `LLAMA_VOCAB_PRE_TYPE_BILGE` (`llama-vocab.cpp:413-418` at
+/// `752103e9`): [`LLAMA3`] without the English contractions. Upstream
+/// runs it by `unicode_regex_split_custom_llama3` with `contractions =
+/// false` (`unicode.cpp:1830-1833`), so it is a native step here too.
+pub(super) const BILGE: &str =
+    r"[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 /// Qwen2 and the arms that share its regex (`QWEN2`, `STABLELM2`,
 /// `HUNYUAN`, `SOLAR_OPEN`, `GROK_2`, and the second step of `LAGUNA`). Identical to [`LLAMA3`] except that digits

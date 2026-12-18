@@ -288,8 +288,8 @@ fn an_audited_architecture_still_loads() {
 /// A NAMED problem must outrank "unaudited".
 ///
 /// `grovemoe` is unaudited AND names its second expert bank; a
-/// `llama4` file declaring a window of zero names the branch
-/// libllama aborts on (`crate::chunked_swa`), and that is what its
+/// `llama4` file declaring a window of zero names the branch frink
+/// does not serve yet (`crate::chunked_swa`, #842), and that is what its
 /// refusal should say. Reporting "unaudited" instead would be true
 /// and far less useful, and it is the ordering the loader's own
 /// comment claims. Nothing checked that claim. (`gpt2`, `bloom` and
@@ -317,7 +317,7 @@ fn a_named_refusal_outranks_the_unaudited_one() {
         !matches!(err, LoadError::UnauditedArchitecture(..)),
         "llama4 should report its own reason, not that nobody audited it: {err:?}"
     );
-    assert!(err.to_string().contains("llama-graph.cpp:159"), "{err}");
+    assert!(err.to_string().contains("#842"), "{err}");
 }
 
 #[test]

@@ -1,3 +1,5 @@
+aion_graphs.rs:AION_GOLDEN logits $F/aion_tiny.gguf @GRAPH
+fixtures/decode_steps/aion.txt decode REF_DECODE_STEPS=32 $F/aion_tiny.gguf @GRAPH
 alibi_graphs.rs:REFACT_GOLDEN logits $F/refact_tiny.gguf @GRAPH
 alibi_graphs.rs:BLOOM_GOLDEN logits $F/bloom_tiny.gguf @GRAPH
 alibi_graphs.rs:MPT_GOLDEN logits $F/mpt_tiny.gguf @GRAPH
@@ -26,6 +28,7 @@ cohere2moe_graphs.rs:C2M_RMS_GOLDEN logits $F/cohere2moe_rms_tiny.gguf @GRAPH
 cohere2moe_graphs.rs:C2M_NORMW_GOLDEN logits $F/cohere2moe_normw_tiny.gguf @GRAPH
 command_r_graphs.rs:COMMAND_R_GOLDEN logits $F/command_r_tiny.gguf @GRAPH
 command_r_graphs.rs:COMMAND_R_NOSCALE_GOLDEN logits $F/command_r_noscale_tiny.gguf @GRAPH
+command_r_graphs.rs:COMMAND_R_DECOY_OUTPUT_GOLDEN logits $F/command_r_decoy_output_tiny.gguf @GRAPH
 common/mod.rs:EXAONE_MOE_GOLDEN logits $F/exaone_moe_tiny.gguf @GRAPH
 dbrx_graphs.rs:DBRX_GOLDEN logits $F/dbrx_tiny.gguf @GRAPH
 deepseek2_graphs.rs:DEEPSEEK2_GOLDEN logits $F/deepseek2_tiny.gguf @GRAPH
@@ -197,9 +200,10 @@ fixtures/decode_steps/smallthinker_swa2.txt decode REF_DECODE_STEPS=32 $F/smallt
 lfm3_graphs.rs:LFM3_GOLDEN logits $F/lfm3_tiny.gguf @GRAPH
 lfm3_graphs.rs:LFM3_NO_POST_NORM_GOLDEN logits $F/lfm3_no_post_norm_tiny.gguf @GRAPH
 fixtures/decode_steps/lfm3.txt decode REF_DECODE_STEPS=32 $F/lfm3_tiny.gguf @GRAPH
-kolibri1_graphs.rs:KOLIBRI1_GOLDEN logits $F/kolibri1_tiny.gguf @GRAPH
-kolibri1_graphs.rs:KOLIBRI1_SOFTMAX_GOLDEN logits $F/kolibri1_softmax_tiny.gguf @GRAPH
-fixtures/decode_steps/kolibri1.txt decode REF_DECODE_STEPS=32 $F/kolibri1_tiny.gguf @GRAPH
+bienenelfe1_graphs.rs:BIENENELFE1_GOLDEN logits $F/bienenelfe1_tiny.gguf @GRAPH
+bienenelfe1_graphs.rs:BIENENELFE1_SOFTMAX_GOLDEN logits $F/bienenelfe1_softmax_tiny.gguf @GRAPH
+bienenelfe1_graphs.rs:KOLIBRI1_GOLDEN logits $F/kolibri1_tiny.gguf @GRAPH
+fixtures/decode_steps/bienenelfe1.txt decode REF_DECODE_STEPS=32 $F/bienenelfe1_tiny.gguf @GRAPH
 flint_graphs.rs:FLINT_GOLDEN logits $F/flint_tiny.gguf @GRAPH
 flint_graphs.rs:FLINT_SOFTMAX_GOLDEN logits $F/flint_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/flint.txt decode REF_DECODE_STEPS=32 $F/flint_tiny.gguf @GRAPH

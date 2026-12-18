@@ -195,7 +195,7 @@ fn every_unaudited_architecture_renders_a_detail_line() {
          tests/kolibri1_graphs.rs), and 9 to 15 on 2026-12-02 when the pin moved to \
          `ee467158` (985 commits, 169 graphs to 192): six of its twenty new names are \
          generic-path candidates -- `minicpm5_moe`, `ergo`, `limite`, `domynedge`, \
-         `ricursive`, `clover_moe` (docs/plans/parity-audit-2026-12-02.md), and 15 to 14 \
+         `ricursive`, `clover_moe` (docs/plans/parity-audit-2026-12-02.md at e5b5b25e), and 15 to 14 \
          on 2026-12-04 when `flint` closed on the five table rows its verdict named \
          (`frink_models::models::flint`, tests/flint_graphs.rs), and 14 to 13 the same day \
          when `beam` closed on its depth-scaled residual, power-form temperature and biased \

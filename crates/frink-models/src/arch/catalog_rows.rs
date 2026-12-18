@@ -334,6 +334,17 @@ pub(super) const ROWS: &[ArchProfile] = &[
          `deepseek4`'s mHC without its compressed attention), averaged before the head \
          (`:797`). Every decoder here carries ONE residual stream",
     ),
+    // Landed upstream after the 2026-12-02 pin, read on 2026-12-18
+    // (`752103e9`).
+    ArchProfile::dedicated(
+        "nemochonk",
+        "three hyper-connection residual streams (src/models/nemochonk.cpp:17,87-114), \
+         Householder gated-delta-product recurrent layers (`:25,121`, `build_gdp` at \
+         `:236`), MQA under a sparse indexer mask (`:292`), a latent MoE with a \
+         `relu_clamp` of 16 and a router bias in score or logit space (`:26-33,299-300`), \
+         and an MTP head, over a hybrid memory with no RoPE. Every decoder here carries ONE \
+         residual stream, and no recurrent body here is a delta product",
+    ),
     // `zaya1` is in llama.cpp's NEOX group (`llama_model_rope_type`).
     ArchProfile {
         rope: RopeLayout::Neox,
@@ -560,6 +571,24 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "decision model (src/models/clef-omni.cpp:4-9,93): Qwen3-VL-MoE's layers under \
              `clef`'s joint decision head, one score per span and no LM head, with no \
              memory; deferred with `clef`",
+    ),
+    // Landed upstream after the 2026-12-02 pin, read on 2026-12-18
+    // (`752103e9`). `clef2` is `clef`'s decision head on `qwen4exp`'s
+    // trunk; `cohere_asr_v2` is a speech decoder whose encoder is in
+    // the mmproj.
+    ArchProfile::deferred(
+        "clef2",
+        DeferredEncoderEmbedding,
+        "decision model (src/models/clef2.cpp:3-18,90; `has_lm_head()` false, \
+             models.h:3334): `qwen4exp`'s trunk without its memory module under `clef`'s \
+             decision head, one score per token and no LM head; deferred with `clef`",
+    ),
+    ArchProfile::deferred(
+        "cohere_asr_v2",
+        DeferredAudio,
+        "speech-to-text decoder (src/models/cohere-asr-v2.cpp:3-4,59-66): every layer \
+             cross-attends to audio embeddings that mtmd's encoder hands `llama_encode`; \
+             deferred with the audio scope",
     ),
     ArchProfile::deferred(
         "kokoro",

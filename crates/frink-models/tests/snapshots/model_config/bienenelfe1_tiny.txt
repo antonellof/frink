@@ -1,6 +1,6 @@
-fixture: crates/frink-models/tests/fixtures/kolibri1_softmax_tiny.gguf
+fixture: crates/frink-models/tests/fixtures/bienenelfe1_tiny.gguf
 config: ModelConfig {
-    name: "frink-kolibri1-fixture",
+    name: "frink-bienenelfe1-fixture",
     kv_types: KvTypes {
         k: F32,
         v: F32,
@@ -23,8 +23,8 @@ config: ModelConfig {
         n_shared_experts: 1,
         hidden_dim: 32,
         expert_ffn_dim: 16,
-        gating: Softmax,
-        norm_topk_prob: false,
+        gating: Sigmoid,
+        norm_topk_prob: true,
         expert_group_count: None,
         expert_group_used_count: None,
         selection: BiasBeforeGating,

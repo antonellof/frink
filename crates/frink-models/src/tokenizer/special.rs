@@ -44,10 +44,16 @@
 //! table keeps those ids, and every decoder but PLaMo-2's skips them
 //! through [`SpecialTokenTable::rendered_ids`] (#743).
 //!
-//! Not ported: the `LSTRIP`/`RSTRIP` attributes llama.cpp sets by model
-//! name for jina-v2, phi-3 and modern-bert (`:3020-3047`), which strip
-//! whitespace next to a special. No local checkpoint carries them, so
-//! there is no fixture to hold an implementation to.
+//! **Which specials eat the whitespace after them?** llama.cpp sets
+//! `LSTRIP`/`RSTRIP` by name at load (`llama-vocab.cpp:3544-3575` at
+//! `752103e9`), and `tokenizer_st_partition` then drops the ASCII
+//! whitespace (`isspace`) before an `LSTRIP` special or after an
+//! `RSTRIP` one (`:3748-3777`). Ported: the `aion` row, `RSTRIP` on its
+//! ten chat markers (`:3562-3567`), because `aion` is served and its
+//! chat template puts a newline after each. Not ported: the jina-v2,
+//! mmbert, phi-3 and modern-bert rows, whose architectures are not on a
+//! path that tokenizes chat here or whose checkpoints no fixture
+//! carries.
 
 use super::EOG_TOKEN_TEXTS;
 
@@ -135,6 +141,50 @@ pub(crate) struct SpecialToken {
     pub text: String,
     pub id: u32,
     pub kind: SpecialKind,
+    /// `LLAMA_TOKEN_ATTR_RSTRIP`: [`SpecialTokenTable::split`] drops the
+    /// ASCII whitespace that follows this special.
+    pub rstrip: bool,
+}
+
+/// `aion`'s `RSTRIP` specials (`llama-vocab.cpp:3562-3567` at
+/// `752103e9`), set when `general.architecture` is `aion` and the
+/// earlier arms of that `else if` chain did not fire.
+const AION_RSTRIP: &[&str] = &[
+    "<|assistant|>",
+    "<|end|>",
+    "<|user|>",
+    "<|system|>",
+    "<|tool|>",
+    "<|/tool|>",
+    "<|tool_call|>",
+    "<|/tool_call|>",
+    "<|tool_response|>",
+    "<|tag|>",
+];
+
+/// The texts `llama-vocab.cpp:3544-3575` marks `RSTRIP` for this file,
+/// among the arms ported here. The chain is `else if`: a `pre` naming
+/// a jina-v2 or mmbert tokenizer, or a `general.name` naming phi-3,
+/// takes an earlier arm and `aion`'s is never reached.
+fn rstrip_texts(file: &impl frink_gguf::TensorSource) -> &'static [&'static str] {
+    let pre = file.metadata_str("tokenizer.ggml.pre").unwrap_or("");
+    let name = file
+        .metadata_str("general.name")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let arch = file.metadata_str("general.architecture").unwrap_or("");
+    let earlier = ["jina-v2-de", "jina-v2-es", "jina-v2-code", "mmbert"]
+        .iter()
+        .any(|p| pre.contains(p))
+        || ["nomic-bert-moe", "jina-bert-v3"]
+            .iter()
+            .any(|a| arch.contains(a))
+        || ["phi-3", "phi3"].iter().any(|n| name.contains(n));
+    if !earlier && arch == "aion" {
+        AION_RSTRIP
+    } else {
+        &[]
+    }
 }
 
 /// One chunk of [`SpecialTokenTable::split`]'s output: either a raw
@@ -228,6 +278,10 @@ impl SpecialTokenTable {
                 .enumerate()
                 .filter_map(|(id, kind)| Some((id_to_token[id].as_str(), id as u32, (*kind)?))),
         );
+        let rstrip = rstrip_texts(file);
+        for e in table.entries.iter_mut() {
+            e.rstrip = rstrip.contains(&e.text.as_str());
+        }
         // A special keeps its text whatever else its type said: upstream
         // ORs CONTROL into an UNUSED end-of-generation entry, and
         // `token_to_piece` tests the special bits first.
@@ -253,6 +307,7 @@ impl SpecialTokenTable {
                 text: text.to_string(),
                 id,
                 kind,
+                rstrip: false,
             })
             .collect();
         // Stable, so equal lengths keep id order.
@@ -325,6 +380,13 @@ impl SpecialTokenTable {
                             }
                             next.push(TextOrSpecial::Special(special.id));
                             rest = &rest[at + special.text.len()..];
+                            if special.rstrip {
+                                // `isspace` in the C locale: the six
+                                // ASCII whitespace bytes (`:3773-3777`).
+                                rest = rest.trim_start_matches(|c: char| {
+                                    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+                                });
+                            }
                         }
                         if !rest.is_empty() {
                             next.push(TextOrSpecial::Text(rest));
@@ -493,7 +555,8 @@ mod tests {
             vec![SpecialToken {
                 text: "<|im_end|>".to_string(),
                 id: 1,
-                kind: SpecialKind::Control
+                kind: SpecialKind::Control,
+                rstrip: false,
             }]
         );
     }
@@ -585,5 +648,34 @@ mod tests {
             .collect();
         let t = SpecialTokenTable::from_gguf(&file, &ids);
         assert_eq!(t.entries.iter().map(|e| e.id).collect::<Vec<_>>(), vec![1]);
+    }
+
+    /// `aion`'s chat markers are `RSTRIP` (`llama-vocab.cpp:3562-3567` at
+    /// `752103e9`): the newline its template writes after `<|user|>` is
+    /// dropped by the partition, and only after the ten listed markers,
+    /// and only in an `aion` file whose `general.name` does not send
+    /// the chain to the phi-3 arm first.
+    #[test]
+    fn aion_markers_strip_the_whitespace_after_them_and_nothing_else_does() {
+        let tokens = [("<|user|>", 3), ("<|im_end|>", 3), ("hi", 1)];
+        let text = "<|user|>\n \thi<|im_end|>\nok";
+        let runs = |arch: &str, name: &str| {
+            let (mut file, ids) = vocab(&tokens);
+            file.0.insert(
+                "general.architecture".into(),
+                GgufValue::String(arch.into()),
+            );
+            file.0
+                .insert("general.name".into(), GgufValue::String(name.into()));
+            let t = SpecialTokenTable::from_gguf(&file, &ids);
+            t.split(text, SpecialTokens::Parse)
+                .iter()
+                .filter_map(text_of)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(runs("aion", "Aion 8B"), vec!["hi", "\nok"]);
+        assert_eq!(runs("qwen3", "Aion 8B"), vec!["\n \thi", "\nok"]);
+        assert_eq!(runs("aion", "Phi3-aion"), vec!["\n \thi", "\nok"]);
     }
 }

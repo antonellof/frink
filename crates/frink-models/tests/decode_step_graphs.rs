@@ -36,7 +36,7 @@
 //! ```
 //!
 //! Generated against `libllama.0.4.1` built from `.scratch/llama.cpp` at
-//! `5b59b83`, except `lfm3` and `kolibri1`, whose graphs landed after
+//! `5b59b83`, except `lfm3` and `bienenelfe1` (then `kolibri1`), whose graphs landed after
 //! that pin and were generated against a `libllama` built at `604cc430`
 //! (and are CI's answer since, `tools/oracle/goldens.tsv`), and
 //! `qwen35_fused`, whose fused tensors only `ee467158` reads; for every fixture
@@ -47,7 +47,7 @@
 //!
 //! Nine fixtures, chosen for where decode can part from prefill: two
 //! plain dense GQA graphs (`mistral3`, `glm4`), three sliding windows of 3
-//! (`cohere2` dense, `smallthinker_swa2` and `kolibri1` MoE) so 32 steps cross the
+//! (`cohere2` dense, `smallthinker_swa2` and `bienenelfe1` MoE) so 32 steps cross the
 //! window ten times over, two hybrids whose recurrent state is a
 //! reduction over the whole prefix (`qwen35`'s gated delta net,
 //! `granitehybrid`'s Mamba-2), and one whose state is a window of its
@@ -119,8 +119,9 @@ const GOLDENS: &[(&str, f32)] = &[
     ("lfm3", GRAPH_TOL),
     // `604cc430` too. A sliding window of 3 on three of four layers and
     // the router that ranks `logits + exp_probs_b` before the sigmoid
-    // (`kolibri1.cpp:138`), so every step routes on the rule.
-    ("kolibri1", GRAPH_TOL),
+    // (`bienenelfe1.cpp:138`, `kolibri1.cpp` until `752103e9` renamed
+    // it), so every step routes on the rule.
+    ("bienenelfe1", GRAPH_TOL),
     // `ee467158`: the window array with a file-given RoPE mask, sinks,
     // a leading dense layer and a shared expert (`crate::models::flint`).
     ("flint", GRAPH_TOL),
@@ -137,6 +138,9 @@ const GOLDENS: &[(&str, f32)] = &[
     // `ee467158`: the grouped RMS norm, the base-2 softplus gate and the
     // value experts (`crate::models::k2_horizon`).
     ("k2_horizon", GRAPH_TOL),
+    // `752103e9`: `qwen3`'s graph under a per-layer window of 3, the
+    // sliding layers at their own RoPE base (`crate::models::aion`).
+    ("aion", GRAPH_TOL),
     // `ee467158`: the per-token adapter switch, its router layer's own
     // cache past the last block and the seven switched LoRA deltas
     // (`crate::models::granite_switch`).

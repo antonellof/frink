@@ -11,6 +11,8 @@
 # not a pass. tests/oracle_manifest.rs fails if a fixture has no row.
 afmoe_noshared_tiny                      both-fail                    make_afmoe_fixture.py OUT --no-shared-count  # refusal evidence: afmoe.cpp:7 reads expert_shared_count REQUIRED (#620)
 afmoe_tiny                               match                        make_afmoe_fixture.py OUT
+aion_short_pattern_tiny                  both-fail                    make_aion_fixture.py OUT --short-pattern  # refusal evidence: aion.cpp:7-11 throws unless the pattern has one flag per layer
+aion_tiny                                match                        make_aion_fixture.py OUT
 apertus_noknorm_tiny                     both-fail                    make_apertus_fixture.py OUT --no-k-norm  # refusal evidence: apertus.cpp:51 creates attn_k_norm.weight REQUIRED; frink ran without the K norm (#667)
 apertus_nooutput_tiny                    both-fail                    make_apertus_fixture.py OUT --no-output  # refusal evidence: apertus.cpp:24 creates output.weight REQUIRED; frink tied the head to the embedding (#667)
 apertus_noqnorm_tiny                     both-fail                    make_apertus_fixture.py OUT --no-q-norm  # refusal evidence: apertus.cpp:49 creates attn_q_norm.weight REQUIRED; frink ran without the Q norm (#667)
@@ -36,6 +38,9 @@ beam_defaults_tiny                       match                        make_beam_
 beam_nogatebias_tiny                     both-fail                    make_beam_fixture.py OUT --no-gate-bias  # refusal evidence: beam.cpp:83 creates attn_gate.bias REQUIRED
 beam_tiny                                match                        make_beam_fixture.py OUT
 beam_zerotempscale_tiny                  both-fail                    make_beam_fixture.py OUT --zero-temp-scale  # refusal evidence: beam.cpp:43-45 throws on attention.temperature_scale = 0
+bienenelfe1_no_bias_tiny                 both-fail                    make_bienenelfe1_fixture.py OUT --no-bias  # refusal evidence: exp_probs_b is REQUIRED upstream (bienenelfe1.cpp:54)
+bienenelfe1_softmax_tiny                 match                        make_bienenelfe1_fixture.py OUT --softmax
+bienenelfe1_tiny                         match                        make_bienenelfe1_fixture.py OUT
 bitnet_scales_tiny                       refused                      make_bitnet_fixture.py OUT --with-scales
 bitnet_tiny                              match                        make_bitnet_fixture.py OUT
 bloom_tiny                               match                        make_alibi_fixture.py OUT --arch bloom
@@ -54,7 +59,7 @@ cohere2moe_noeps_tiny                    both-fail                    make_coher
 cohere2moe_normw_tiny                    match                        make_cohere2moe_fixture.py OUT --norm-w
 cohere2moe_rms_tiny                      match                        make_cohere2moe_fixture.py OUT --rms
 cohere2moe_tiny                          match                        make_cohere2moe_fixture.py OUT
-command_r_decoy_output_tiny              both-fail                    make_command_r_fixture.py OUT --decoy-output  # refusal evidence: command-r.cpp:21 never creates output.weight; libllama fails its tensor count, frink read the decoy as the head (#670)
+command_r_decoy_output_tiny              match                        make_command_r_fixture.py OUT --decoy-output
 command_r_noscale_tiny                   match                        make_command_r_fixture.py OUT --no-logit-scale
 command_r_plus_tiny                      refused                      make_command_r_fixture.py OUT --plus
 command_r_tiny                           match                        make_command_r_fixture.py OUT
@@ -181,9 +186,7 @@ k2_horizon_groups3_tiny                  both-fail                    make_k2_ho
 k2_horizon_novexps_tiny                  both-fail                    make_k2_horizon_fixture.py OUT --no-v-exps  # refusal evidence: k2-horizon.cpp:79 creates attn_v_exps.weight REQUIRED on a routed layer
 k2_horizon_softmax_tiny                  match                        make_k2_horizon_fixture.py OUT --softmax
 k2_horizon_tiny                          match                        make_k2_horizon_fixture.py OUT
-kolibri1_no_bias_tiny                    both-fail                    make_kolibri1_fixture.py OUT --no-bias  # refusal evidence: exp_probs_b is REQUIRED upstream (kolibri1.cpp:54)
-kolibri1_softmax_tiny                    match                        make_kolibri1_fixture.py OUT --softmax
-kolibri1_tiny                            match                        make_kolibri1_fixture.py OUT
+kolibri1_tiny                            match                        make_bienenelfe1_fixture.py OUT --old-name
 laguna_nodense_tiny                      both-fail                    make_laguna_fixture.py OUT --no-dense-lead  # refusal evidence: laguna.cpp:14 reads leading_dense_block_count REQUIRED (#620)
 laguna_swa_rot_tiny                      match                        make_laguna_fixture.py OUT --swa-rot
 laguna_swa_tiny                          match                        make_laguna_fixture.py OUT --swa
@@ -200,7 +203,7 @@ lfm3_norope_freqs_tiny                   both-fail                    make_lfm3_
 lfm3_tiny                                match                        make_lfm3_fixture.py OUT
 llama4_128e_tiny                         match                        make_llama4_fixture.py OUT --128e --output
 llama4_dense_tiny                        both-fail                    make_llama4_fixture.py OUT --dense  # refusal evidence: llama.cpp throws on zero experts
-llama4_noswa_tiny                        both-fail                    make_llama4_fixture.py OUT --noswa  # refusal evidence: llama.cpp asserts on a zero window
+llama4_noswa_tiny                        both-fail                    make_llama4_fixture.py OUT --noswa  # refusal evidence: frink refuses a zero window (#842); libllama at 752103e9 runs that branch but aborts on this fixture's 16-byte Q row assert (ggml.c:5570)
 llama4_tiny                              match                        make_llama4_fixture.py OUT
 llama_biases_tiny                        match                        make_proj_bias_fixture.py llama OUT
 llama_embed_tiny                         refused                      make_proj_bias_fixture.py llama OUT --spelled llama-embed  # #421: libllama builds no output head for llama-embed (llama.cpp:238 skips it), so frink refuses it by name
@@ -299,7 +302,7 @@ qwen35_fused_tiny                        match                        make_qwen3
 qwen35_output_tiny                       match                        make_qwen35_fixture.py OUT --output
 qwen35_q8_tiny                           match                        make_qwen35_fixture.py OUT --q8
 qwen35_tiny                              match                        make_qwen35_fixture.py OUT
-qwen35moe_fused_tiny                     both-fail                    make_qwen35_fixture.py OUT --moe --fused  # refusal evidence: qwen35moe.cpp:83-89 creates only the separate projections; the fused ones are qwen35.cpp:85,93's (#705)
+qwen35moe_fused_tiny                     match                        make_qwen35_fixture.py OUT --moe --fused
 qwen35moe_tiny                           match                        make_qwen35_fixture.py OUT --moe
 qwen3_kv_q8_tiny                         skip                         make_kv_q8_fixture.py OUT  # a q8_0-cache fixture (#535): this sweep runs an f32 cache, where llama.cpp casts K and V to f16 for flash attention and frink keeps f32 (ADR 0009), which its 128-wide heads show as DRIFT; held at q8_0 bit for bit by tests/q8_0_host_kv_exact.rs
 qwen3_yarn_betas_tiny                    match                        make_qwen3_yarn_fixture.py OUT --yarn-betas
