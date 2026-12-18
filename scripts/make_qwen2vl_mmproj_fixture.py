@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Generate the tiny synthetic Qwen2-VL vision fixtures: an mmproj
-(`clip.projector_type = qwen2vl_merger`), the text model mtmd pairs it
-with, and the two test images.
+"""Generate the tiny synthetic Qwen-VL vision fixtures: a Qwen2-VL
+mmproj (`clip.projector_type = qwen2vl_merger`), a Qwen2.5-VL one
+(`qwen2.5vl_merger`), the text model mtmd pairs both with, and the test
+images.
 
     PYTHONPATH=/path/to/llama.cpp/gguf-py python3 scripts/make_qwen2vl_mmproj_fixture.py OUT.gguf [--f16]
-    ... OUT.gguf --projector qwen2.5vl_merger      # the refused negative fixture
+    ... OUT.gguf --qwen25vl                        # the Qwen2.5-VL mmproj
+    ... OUT.gguf --projector qwen3vl_merger        # the refused negative fixture
     ... OUT.gguf --text                            # the companion text model
-    ... --images DIR                               # small.ppm and large.ppm
+    ... --images DIR                               # small, large, wide and grid .ppm
 
 What the mmproj has, read off `tools/mtmd/models/qwen2vl.cpp`,
 `mtmd-model.cpp` (`load_hparams`, `load_tensors`) and
@@ -42,6 +44,24 @@ What makes the candidate forms differ:
     smart_resize's min branch, Pillow bicubic upsampling), the large
     one above `clip.vision.image_max_pixels` (the max branch,
     Pillow's widened downsampling filter).
+
+The Qwen2.5-VL mmproj (`--qwen25vl`, `write_qwen25vl`) is the same
+tower with what `conversion/qwenvl.py` writes for `qwen2_5_vl`:
+`clip.use_silu` and `clip.vision.n_wa_pattern`, RMS norms (weights, no
+biases), and a gated FFN (`ffn_gate`, `ffn_up`, `ffn_down`, each with a
+bias). What makes its features bind:
+
+  * a patch of 14, Qwen2.5-VL's own, so upstream's window (112 pixels,
+    `attn_window_size` is never read for 2.5) is 4 merged tokens a side,
+    smaller than both images' merged grids: the window permutation is
+    not the identity, and windows clipped by the edge are uneven;
+  * three layers with `n_wa_pattern = 2`: layers 0 and 2 windowed,
+    layer 1 full, so a full layer read as windowed (or the reverse)
+    moves the answer;
+  * a gate as wide as `up`, drawn independently, so dropping it (an
+    ungated SiLU) or swapping it with `up` is seen;
+  * RMS weights away from 1 and inputs with a non-zero mean, so a
+    LayerNorm in place of RMS norm moves every row.
 
 The text model is `qwen2vl` (the arch whose `rope.dimension_sections`
 make mtmd use M-RoPE positions) with `n_embd = projection width`, a
@@ -118,11 +138,6 @@ def write_mmproj(out_path, projector, f16):
     w.add_vision_image_mean(IMAGE_MEAN)
     w.add_vision_image_std(IMAGE_STD)
     w.add_vision_max_pixels(MAX_PIXELS)
-    if projector == "qwen2.5vl_merger":
-        # What the converter writes for 2.5 (conversion/qwenvl.py); the
-        # file is refused by name before any of it is read.
-        w.add_vision_use_silu(True)
-        w.add_vision_n_wa_pattern(2)
 
     # The converter keeps 1-D tensors F32 and writes 2-D ones (and the
     # patch kernels, `tensor_force_quant`) as F16 under --outtype f16.
@@ -162,6 +177,68 @@ def write_mmproj(out_path, projector, f16):
     vec("mm.0.bias", rnd(hidden))
     mat("mm.2.weight", rnd(N_EMBD_TEXT, hidden))
     vec("mm.2.bias", rnd(N_EMBD_TEXT))
+    finish(w, out_path)
+
+
+# Qwen2.5-VL: the real patch, so the default 112-pixel window is
+# 112 / 14 / 2 = 4 merged tokens a side. 3 * 14 * 14 = 588, not a
+# multiple of 8, like the Qwen2-VL fixture's 108 (see PATCH).
+PATCH_25 = 14
+N_LAYER_25 = 3
+N_WA_PATTERN = 2
+
+
+def write_qwen25vl(out_path):
+    rnd = rng_for(0x525C)
+    w = gguf.GGUFWriter(out_path, "clip")
+    w.add_type(gguf.GGUFType.MMPROJ)
+    w.add_name("frink-qwen25vl-mmproj-fixture")
+    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    w.add_clip_has_vision_encoder(True)
+    w.add_clip_projector_type("qwen2.5vl_merger")
+    w.add_vision_projection_dim(N_EMBD_TEXT)
+    w.add_vision_image_size(PATCH_25 * 8)
+    w.add_vision_patch_size(PATCH_25)
+    w.add_vision_embedding_length(N_EMBD)
+    w.add_vision_feed_forward_length(N_FF)
+    w.add_vision_block_count(N_LAYER_25)
+    w.add_vision_head_count(N_HEAD)
+    w.add_vision_attention_layernorm_eps(EPS)
+    w.add_vision_image_mean(IMAGE_MEAN)
+    w.add_vision_image_std(IMAGE_STD)
+    # What conversion/qwenvl.py writes for qwen2_5_vl.
+    w.add_vision_use_silu(True)
+    w.add_vision_n_wa_pattern(N_WA_PATTERN)
+
+    def norm_w(n):
+        return (1.0 + rnd(n, scale=0.4)).astype(np.float32)
+
+    w.add_tensor("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH_25, PATCH_25, scale=0.2))
+    w.add_tensor("v.patch_embd.weight.1", rnd(N_EMBD, 3, PATCH_25, PATCH_25, scale=0.2))
+    for il in range(N_LAYER_25):
+        p = f"v.blk.{il}."
+        w.add_tensor(p + "ln1.weight", norm_w(N_EMBD))
+        w.add_tensor(p + "attn_q.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
+        w.add_tensor(p + "attn_q.bias", rnd(N_EMBD))
+        w.add_tensor(p + "attn_k.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
+        w.add_tensor(p + "attn_k.bias", rnd(N_EMBD))
+        w.add_tensor(p + "attn_v.weight", rnd(N_EMBD, N_EMBD))
+        w.add_tensor(p + "attn_v.bias", rnd(N_EMBD))
+        w.add_tensor(p + "attn_out.weight", rnd(N_EMBD, N_EMBD))
+        w.add_tensor(p + "attn_out.bias", rnd(N_EMBD))
+        w.add_tensor(p + "ln2.weight", norm_w(N_EMBD))
+        w.add_tensor(p + "ffn_gate.weight", rnd(N_FF, N_EMBD, scale=0.5))
+        w.add_tensor(p + "ffn_gate.bias", rnd(N_FF))
+        w.add_tensor(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
+        w.add_tensor(p + "ffn_up.bias", rnd(N_FF))
+        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
+        w.add_tensor(p + "ffn_down.bias", rnd(N_EMBD))
+    w.add_tensor("v.post_ln.weight", norm_w(N_EMBD))
+    hidden = N_EMBD * MERGE * MERGE
+    w.add_tensor("mm.0.weight", rnd(hidden, hidden))
+    w.add_tensor("mm.0.bias", rnd(hidden))
+    w.add_tensor("mm.2.weight", rnd(N_EMBD_TEXT, hidden))
+    w.add_tensor("mm.2.bias", rnd(N_EMBD_TEXT))
     finish(w, out_path)
 
 
@@ -251,10 +328,22 @@ def main(argv):
         write_ppm(os.path.join(out, "small.ppm"), image(31, 19, 0x1111))
         # 105x68: above MAX_PIXELS, scaled DOWN to 84x60 (14x10 patches).
         write_ppm(os.path.join(out, "large.ppm"), image(105, 68, 0x2222))
+        # For the Qwen2.5-VL mmproj (28-pixel alignment, 4-token
+        # windows). 170x60 rounds to 168x56: 12x4 patches, 48 tokens
+        # (ggml's one-chunk attention kernel), merged 6x2, two windows
+        # (4x2 and the clipped 2x2).
+        write_ppm(os.path.join(out, "wide.ppm"), image(170, 60, 0x3333))
+        # 165x143 rounds to 168x140: 12x10 patches, 120 tokens (the
+        # tiled kernel), merged 6x5, four windows clipped on both edges
+        # (4x4, 2x4, 4x1, 2x1).
+        write_ppm(os.path.join(out, "grid.ppm"), image(165, 143, 0x4444))
         return
     out = argv[0]
     if "--text" in argv:
         write_text(out)
+        return
+    if "--qwen25vl" in argv:
+        write_qwen25vl(out)
         return
     projector = "qwen2vl_merger"
     if "--projector" in argv:

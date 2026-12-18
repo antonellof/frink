@@ -1,5 +1,5 @@
 //! The ggml CPU operations a Qwen-VL vision tower runs, in ggml's
-//! arithmetic (ADR 0009): what `ggml_norm`, `ggml_gelu`,
+//! arithmetic (ADR 0009): what `ggml_norm`, `ggml_rms_norm`, `ggml_gelu`,
 //! `ggml_gelu_quick`, `ggml_rope_multi` (vision mode) and
 //! `ggml_mul_mat` compute at the pin, one function each.
 //!
@@ -185,20 +185,41 @@ impl Linear {
     }
 }
 
-/// `build_norm(x, w, b, NORM_TYPE_NORMAL, eps)`: `ggml_norm`, then
-/// `ggml_mul` by the weight and `ggml_add` of the bias, each skipped
-/// when absent.
+/// `build_norm`'s `norm_type`: which normalisation runs before the
+/// weight and bias. One tower, one per projector (Qwen2-VL's LayerNorm,
+/// Qwen2.5-VL's RMS norm), every norm of the tower the same kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormKind {
+    /// `NORM_TYPE_NORMAL`: `ggml_norm` ([`ggml_norm`]).
+    Layer,
+    /// `NORM_TYPE_RMS`: `ggml_rms_norm`, `x * (1.0f/sqrtf(mean(x^2) +
+    /// eps))` with the squares summed in order in f64
+    /// ([`frink_core::matmul::rms_scale`], the one RMS scale the text
+    /// path uses too).
+    Rms,
+}
+
+/// `build_norm(x, w, b, kind, eps)`: the normalisation, then `ggml_mul`
+/// by the weight and `ggml_add` of the bias, each skipped when absent.
 #[derive(Debug, Clone)]
-pub struct LayerNorm {
+pub struct Norm {
     pub w: Option<Vec<f32>>,
     pub b: Option<Vec<f32>>,
 }
 
-impl LayerNorm {
-    pub fn forward(&self, x: &[f32], width: usize, eps: f32) -> Vec<f32> {
+impl Norm {
+    pub fn forward(&self, x: &[f32], width: usize, eps: f32, kind: NormKind) -> Vec<f32> {
         let mut out = Vec::with_capacity(x.len());
         for row in x.chunks_exact(width) {
-            let mut y = ggml_norm(row, eps);
+            let mut y = match kind {
+                NormKind::Layer => ggml_norm(row, eps),
+                NormKind::Rms => {
+                    // `memcpy` then `ggml_vec_scale_f32`: one product per
+                    // element, as the fused `x * scale * w` rounds it.
+                    let scale = frink_core::matmul::rms_scale(row, eps);
+                    row.iter().map(|v| v * scale).collect()
+                }
+            };
             if let Some(w) = &self.w {
                 for (v, ww) in y.iter_mut().zip(w) {
                     *v *= ww;
@@ -525,14 +546,36 @@ mod tests {
         let mean: f32 = y.iter().sum::<f32>() / 5.0;
         let var: f32 = y.iter().map(|v| v * v).sum::<f32>() / 5.0;
         assert!(mean.abs() < 1e-6 && (var - 1.0).abs() < 1e-5);
-        let ln = LayerNorm {
+        let ln = Norm {
             w: Some(vec![2.0; 5]),
             b: Some(vec![1.0; 5]),
         };
-        let z = ln.forward(&x, 5, 0.0);
+        let z = ln.forward(&x, 5, 0.0, NormKind::Layer);
         for (a, b) in z.iter().zip(&y) {
             assert_eq!(*a, b * 2.0 + 1.0);
         }
+    }
+
+    /// RMS norm does not centre: the row keeps its mean, and its mean
+    /// square becomes 1. A LayerNorm in its place moves the mean to 0,
+    /// which this row (mean 4) cannot hide.
+    #[test]
+    fn rms_norm_scales_without_centring_then_applies_weight_and_bias() {
+        let x = [1.0f32, 2.0, 3.0, 4.0, 10.0];
+        let ln = Norm {
+            w: Some(vec![2.0; 5]),
+            b: Some(vec![1.0; 5]),
+        };
+        let z = ln.forward(&x, 5, 0.0, NormKind::Rms);
+        let ms: f32 = x.iter().map(|v| v * v).sum::<f32>() / 5.0;
+        let scale = 1.0 / ms.sqrt();
+        for (a, v) in z.iter().zip(&x) {
+            assert_eq!(*a, v * scale * 2.0 + 1.0);
+        }
+        let plain = Norm { w: None, b: None }.forward(&x, 5, 0.0, NormKind::Rms);
+        let mean_sq: f32 = plain.iter().map(|v| v * v).sum::<f32>() / 5.0;
+        assert!((mean_sq - 1.0).abs() < 1e-6);
+        assert!(plain.iter().sum::<f32>() > 1.0, "RMS norm does not centre");
     }
 
     /// The vision RoPE turns bands `0..d/4` by the row and `d/4..d/2` by

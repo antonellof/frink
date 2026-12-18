@@ -6,8 +6,11 @@
 //! `clip.projector_type`, falling back to `clip.vision.projector_type`
 //! for a file with mixed modalities, and throws on a string not in the
 //! table; `qwen2.5o` is renamed to `qwen2.5vl_merger` for the vision
-//! tower. One of them is served ([`SERVED`]); docs/plans/multimodal.md
-//! says in which order the others are meant to follow. Until then each
+//! tower. Two of them are served ([`SERVED`]), both by one tower
+//! (`models/qwen2vl.cpp` builds both upstream); docs/plans/multimodal.md
+//! says in which order the others are meant to follow. `qwen2.5o`
+//! (Qwen2.5-Omni, whose file also carries an audio tower) stays refused
+//! by its own string. Until then each
 //! is refused with its own string, so a user reads which projector this
 //! build lacks rather than a generic failure.
 
@@ -119,18 +122,35 @@ pub const UPSTREAM_PROJECTOR_TYPES: &[&str] = &[
     "inkling2v",
 ];
 
-/// The projector types this build encodes. One, by the plan's choice
+/// The projector types this build encodes, by the plan's order
 /// (docs/plans/multimodal.md, "Which projector first").
-pub const SERVED: &[&str] = &[QWEN2VL_MERGER];
+pub const SERVED: &[&str] = &[QWEN2VL_MERGER, QWEN25VL_MERGER];
 
 /// Qwen2-VL's merger (`PROJECTOR_TYPE_QWEN2VL`, `models/qwen2vl.cpp`).
 pub const QWEN2VL_MERGER: &str = "qwen2vl_merger";
+
+/// Qwen2.5-VL's merger (`PROJECTOR_TYPE_QWEN25VL`), built by the same
+/// upstream graph with RMS norms, a SiLU-gated FFN and window attention.
+pub const QWEN25VL_MERGER: &str = "qwen2.5vl_merger";
 
 /// The projector a served string selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Projector {
     /// `qwen2vl_merger`: [`crate::mmproj::qwen2vl`].
     Qwen2Vl,
+    /// `qwen2.5vl_merger`: the same tower, other parameters
+    /// ([`crate::mmproj::config::VisionHparams`]).
+    Qwen25Vl,
+}
+
+impl Projector {
+    /// The `clip.projector_type` string that selects it, for refusals.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Qwen2Vl => QWEN2VL_MERGER,
+            Self::Qwen25Vl => QWEN25VL_MERGER,
+        }
+    }
 }
 
 /// What a `clip.projector_type` string means to this build.
@@ -149,6 +169,7 @@ pub enum ProjectorVerdict {
 pub fn classify(projector_type: &str) -> ProjectorVerdict {
     match projector_type {
         QWEN2VL_MERGER => ProjectorVerdict::Served(Projector::Qwen2Vl),
+        QWEN25VL_MERGER => ProjectorVerdict::Served(Projector::Qwen25Vl),
         other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
             ProjectorVerdict::Refused(other.to_string())
         }
@@ -170,13 +191,18 @@ mod tests {
                 UPSTREAM_PROJECTOR_TYPES.contains(s),
                 "{s} is not upstream's"
             );
-            assert!(matches!(classify(s), ProjectorVerdict::Served(_)), "{s}");
+            match classify(s) {
+                ProjectorVerdict::Served(p) => assert_eq!(p.name(), *s),
+                other => panic!("{s}: {other:?}"),
+            }
         }
     }
 
     /// Every other upstream string is refused BY ITS NAME. The
-    /// Qwen-family siblings are the ones most likely to be mistaken for
-    /// the served type, so they are spelled out.
+    /// Qwen-family siblings, and the projectors upstream serves through
+    /// Qwen2.5-VL's window code (`exaone4_5`, `youtuvl`), are the ones
+    /// most likely to be mistaken for a served type, so they are
+    /// spelled out.
     #[test]
     fn every_other_upstream_type_is_refused_with_its_own_string() {
         for name in UPSTREAM_PROJECTOR_TYPES {
@@ -189,7 +215,13 @@ mod tests {
                 "{name}"
             );
         }
-        for sibling in ["qwen2.5vl_merger", "qwen3vl_merger", "qwen2.5o", "ling3vl"] {
+        for sibling in [
+            "qwen3vl_merger",
+            "qwen2.5o",
+            "ling3vl",
+            "exaone4_5",
+            "youtuvl",
+        ] {
             assert_eq!(
                 classify(sibling),
                 ProjectorVerdict::Refused(sibling.to_string())

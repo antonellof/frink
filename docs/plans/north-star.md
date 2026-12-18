@@ -118,8 +118,9 @@ without a rental.
     image input on chat completions, Responses and Messages), every
     other projector type refused by name. The largest group of models
     llama.cpp serves and frink does not. Plan:
-    [`multimodal.md`](multimodal.md). Step 1 (the Qwen2-VL vision tower
-    held to libmtmd's embeddings) is in; image input is not.
+    [`multimodal.md`](multimodal.md). Steps 1 and 2 (the Qwen2-VL and
+    Qwen2.5-VL vision towers held to libmtmd's embeddings) are in; image
+    input is not.
 
 ### E. CUDA and other GPUs (one batched rental)
 

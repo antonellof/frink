@@ -1,19 +1,31 @@
-//! The Qwen2-VL vision encoder (`qwen2vl_merger`) on the host CPU,
-//! mirroring libmtmd's `tools/mtmd/models/qwen2vl.cpp` at the pin for a
-//! still image (docs/plans/multimodal.md).
+//! The Qwen2-VL and Qwen2.5-VL vision encoder (`qwen2vl_merger`,
+//! `qwen2.5vl_merger`) on the host CPU, mirroring libmtmd's
+//! `tools/mtmd/models/qwen2vl.cpp` at the pin for a still image
+//! (docs/plans/multimodal.md). One graph upstream, one here: what 2.5
+//! changes is a parameter ([`crate::mmproj::config::VisionHparams`]).
 //!
 //! ```text
 //! inp   = conv2d(patch_embd.weight, img) + conv2d(patch_embd.weight.1, img)
 //! inp   = patches reordered so each 2x2 block is four consecutive tokens
 //! inpL  = pre_ln(inp)                                      (when present)
+//! inpL  = 2x2 blocks gathered window by window         (2.5 with windows)
 //! per block:
-//!   cur  = ln1(inpL)
+//!   cur  = ln1(inpL)                          (LayerNorm; 2.5: RMS norm)
 //!   Q,K,V = W cur + b, heads of d_head, Q and K turned by the vision M-RoPE
-//!   cur  = attn_out(softmax(Q K^T / sqrt(d_head)) V) + inpL  (no mask)
+//!   cur  = attn_out(softmax(Q K^T / sqrt(d_head) + mask) V) + inpL
+//!          (no mask; 2.5's windowed layers: the token's window only)
 //!   inpL = cur + ffn_down(gelu_quick(ffn_up(ln2(cur))))
+//!          (2.5: ffn_down(silu(ffn_gate(x)) * ffn_up(x)))
 //! inpL  = post_ln(inpL)                                    (the merger's ln_q)
 //! out   = mm.2(gelu(mm.0(four consecutive tokens concatenated)))
+//! out   = rows put back in raster order                (2.5 with windows)
 //! ```
+//!
+//! The window order is `mtmd-subcontext.cpp`'s: the merged grid
+//! (`nx/2` by `ny/2`) is cut into windows of `grid_window` merged tokens
+//! a side from the top left, the last row and column of windows clipped
+//! by the edge, and the windows taken in raster order, each one's
+//! tokens in raster order inside it ([`WindowOrder`]).
 //!
 //! What ggml rounds, this rounds: the image is cast to f16 by
 //! `ggml_conv_2d`'s `im2col`, K and V by `build_attn` before flash
@@ -24,7 +36,7 @@ use half::f16;
 
 use frink_core::attention::ggml_fa::bidirectional::bidirectional_attention;
 
-use super::config::{FfnOp, MmprojError, Qwen2VlVision};
+use super::config::{BlockFfn, MmprojError, Qwen2VlVision};
 use super::ops::{gelu, gelu_quick_row, mul_mat_f16, Cols, Matrix, VisionRope};
 use super::preprocess::NormalizedImage;
 
@@ -55,6 +67,69 @@ impl PatchGrid {
     /// Embeddings the merger emits: one per 2x2 block, `nx/2` across.
     pub fn n_tokens(&self) -> usize {
         self.n_patches() / 4
+    }
+}
+
+/// Qwen2.5-VL's window permutation of the merged (2x2) tokens:
+/// `window_idx` and `inv_window_idx` as `mtmd-subcontext.cpp` fills
+/// them, and where each window ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowOrder {
+    /// `inv_window_idx`: the raster index of the merged token at window
+    /// position `dst`.
+    pub inv: Vec<usize>,
+    /// Where each window ends, in window positions (merged tokens).
+    pub ends: Vec<usize>,
+}
+
+impl WindowOrder {
+    /// The order for `grid`'s merged tokens in windows of `grid_window`
+    /// a side.
+    pub fn new(grid: &PatchGrid, grid_window: usize) -> Self {
+        assert!(grid_window > 0, "a window of no tokens");
+        let (pw, ph) = (grid.nx / 2, grid.ny / 2);
+        let mut inv = Vec::with_capacity(pw * ph);
+        let mut ends = Vec::new();
+        for y in (0..ph).step_by(grid_window) {
+            for x in (0..pw).step_by(grid_window) {
+                let (win_h, win_w) = (grid_window.min(ph - y), grid_window.min(pw - x));
+                for dy in 0..win_h {
+                    for dx in 0..win_w {
+                        inv.push((y + dy) * pw + (x + dx));
+                    }
+                }
+                ends.push(inv.len());
+            }
+        }
+        Self { inv, ends }
+    }
+
+    /// The window ends in patch tokens (four per merged token): the
+    /// attention mask's blocks.
+    pub fn token_ends(&self) -> Vec<usize> {
+        self.ends.iter().map(|e| e * 4).collect()
+    }
+
+    /// `ggml_get_rows(x viewed as rows of 4 * width, inv_window_idx)`:
+    /// the encoder's input gathered window by window.
+    pub fn gather(&self, x: &[f32], width: usize) -> Vec<f32> {
+        let block = 4 * width;
+        let mut out = Vec::with_capacity(x.len());
+        for &src in &self.inv {
+            out.extend_from_slice(&x[src * block..(src + 1) * block]);
+        }
+        out
+    }
+
+    /// `ggml_get_rows(emb, window_idx)`: the merger's rows put back in
+    /// raster order, the inverse of [`Self::gather`].
+    pub fn scatter(&self, emb: &[f32], width: usize) -> Vec<f32> {
+        let mut out = vec![0f32; emb.len()];
+        for (dst, &src) in self.inv.iter().enumerate() {
+            out[src * width..(src + 1) * width]
+                .copy_from_slice(&emb[dst * width..(dst + 1) * width]);
+        }
+        out
     }
 }
 
@@ -104,20 +179,31 @@ impl Qwen2VlVision {
 
         let mut inp_l = self.patch_embed(img, &grid);
         if let Some(ln) = &self.pre_ln {
-            inp_l = ln.forward(&inp_l, e, hp.eps);
+            inp_l = ln.forward(&inp_l, e, hp.eps, hp.norm);
         }
+        let windows = hp.window.map(|w| WindowOrder::new(&grid, w.grid_window));
+        if let Some(order) = &windows {
+            inp_l = order.gather(&inp_l, e);
+        }
+        // Token `t` (in encoder order) was token `source(t)` of the
+        // merge order: its position is that patch's.
+        let source = |t: usize| match &windows {
+            Some(order) => order.inv[t / 4] * 4 + t % 4,
+            None => t,
+        };
+        let token_ends = windows.as_ref().map(WindowOrder::token_ends);
 
         let rope = VisionRope::new(hp.d_head);
         let caches: Vec<_> = (0..n)
             .map(|t| {
-                let (y, x) = grid.patch_of(t);
+                let (y, x) = grid.patch_of(source(t));
                 rope.cache(y, x)
             })
             .collect();
         let attn_w = hp.n_head * hp.d_head;
 
         for (il, layer) in self.layers.iter().enumerate() {
-            let cur = layer.ln1.forward(&inp_l, e, hp.eps);
+            let cur = layer.ln1.forward(&inp_l, e, hp.eps, hp.norm);
             tap(&format!("ln1-{il}"), &cur);
             let mut q = layer.q.forward(&cur, n);
             let mut k = layer.k.forward(&cur, n);
@@ -131,7 +217,13 @@ impl Qwen2VlVision {
             }
             tap(&format!("Qcur_rope-{il}"), &q);
             tap(&format!("Kcur_rope-{il}"), &k);
-            let kqv = bidirectional_attention(&q, &k, &v, hp.n_head, hp.d_head, n, hp.kq_scale());
+            // `full_attn ? nullptr : window_mask`.
+            let mask = match (&hp.window, &token_ends) {
+                (Some(w), Some(ends)) if !w.is_full(il) => Some(ends.as_slice()),
+                _ => None,
+            };
+            let kqv =
+                bidirectional_attention(&q, &k, &v, hp.n_head, hp.d_head, n, hp.kq_scale(), mask);
             tap(&format!("kqv_out-{il}"), &kqv);
             let mut cur = layer.o.forward(&kqv, n);
             for (c, r) in cur.iter_mut().zip(&inp_l) {
@@ -140,13 +232,18 @@ impl Qwen2VlVision {
             inp_l = cur;
             tap(&format!("ffn_inp-{il}"), &inp_l);
 
-            let normed = layer.ln2.forward(&inp_l, e, hp.eps);
+            let normed = layer.ln2.forward(&inp_l, e, hp.eps, hp.norm);
             let mut ff = layer.up.forward(&normed, n);
-            match hp.ffn_op {
-                FfnOp::GeluQuick => {
+            match &layer.ffn {
+                BlockFfn::GeluQuick => {
                     for row in ff.chunks_exact_mut(layer.up.w.rows()) {
                         gelu_quick_row(row);
                     }
+                }
+                // `ggml_swiglu_split(gate, up)`: `silu(gate) * up` with
+                // ggml's vector `ggml_v_silu` per ISA.
+                BlockFfn::SwiGlu { gate } => {
+                    ff = frink_core::matmul::swiglu(&gate.forward(&normed, n), &ff);
                 }
             }
             let ff = layer.down.forward(&ff, n);
@@ -157,7 +254,7 @@ impl Qwen2VlVision {
         }
 
         if let Some(ln) = &self.post_ln {
-            inp_l = ln.forward(&inp_l, e, hp.eps);
+            inp_l = ln.forward(&inp_l, e, hp.eps, hp.norm);
         }
 
         // Four consecutive tokens are one 2x2 block: `ggml_reshape_3d(
@@ -167,7 +264,11 @@ impl Qwen2VlVision {
         for v in &mut hidden {
             *v = gelu(*v);
         }
-        Ok(self.mm2.forward(&hidden, m))
+        let out = self.mm2.forward(&hidden, m);
+        Ok(match &windows {
+            Some(order) => order.scatter(&out, self.n_embd_out()),
+            None => out,
+        })
     }
 
     /// `build_inp_temporal_merge` for a still image, then the merge
@@ -246,5 +347,91 @@ mod tests {
         seen.dedup();
         assert_eq!(seen.len(), 24);
         assert_eq!(g.n_tokens(), 6);
+    }
+
+    /// `mtmd-subcontext.cpp`'s Qwen2.5-VL loop, transcribed: `idx[src] =
+    /// dst` over windows of `grid_window` merged tokens, and the four
+    /// positions of each merged token written at `idx[ptr / 4] * 4 +
+    /// ptr % 4`. Returns `idx` and the patch `(y, x)` at each encoder
+    /// token.
+    fn upstream(grid: &PatchGrid, gw: usize) -> (Vec<usize>, Vec<(usize, usize)>) {
+        let (pw, ph) = (grid.nx / 2, grid.ny / 2);
+        let mut idx = vec![0; pw * ph];
+        let mut dst = 0;
+        let mut y = 0;
+        while y < ph {
+            let mut x = 0;
+            while x < pw {
+                for dy in 0..gw.min(ph - y) {
+                    for dx in 0..gw.min(pw - x) {
+                        idx[(y + dy) * pw + (x + dx)] = dst;
+                        dst += 1;
+                    }
+                }
+                x += gw;
+            }
+            y += gw;
+        }
+        let mut pos = vec![(0, 0); grid.n_patches()];
+        let mut ptr = 0;
+        for ty in 0..ph {
+            for tx in 0..pw {
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        pos[idx[ptr / 4] * 4 + ptr % 4] = (ty * 2 + dy, tx * 2 + dx);
+                        ptr += 1;
+                    }
+                }
+            }
+        }
+        (idx, pos)
+    }
+
+    /// The window order on a 12x10 patch grid (6x5 merged) with windows
+    /// of 4: four windows of 16, 8, 4 and 2 merged tokens, clipped on
+    /// both edges; the second window starts at merged column 4 of row
+    /// 0, and the first holds four rows of four. Each encoder token's
+    /// patch is the one upstream's position table puts there, and the
+    /// scatter undoes the gather.
+    #[test]
+    fn windows_gather_as_upstream_orders_them_and_scatter_undoes_it() {
+        let g = PatchGrid { nx: 12, ny: 10 };
+        let order = WindowOrder::new(&g, 4);
+        assert_eq!(order.ends, vec![16, 24, 28, 30]);
+        assert_eq!(order.token_ends(), vec![64, 96, 112, 120]);
+        assert_eq!(&order.inv[..6], &[0, 1, 2, 3, 6, 7]);
+        assert_eq!(&order.inv[16..18], &[4, 5]);
+        assert_eq!(&order.inv[24..], &[24, 25, 26, 27, 28, 29]);
+
+        let (idx, pos) = upstream(&g, 4);
+        for (dst, &src) in order.inv.iter().enumerate() {
+            assert_eq!(idx[src], dst, "inv_window_idx is window_idx inverted");
+        }
+        for (t, want) in pos.iter().enumerate() {
+            let src = order.inv[t / 4] * 4 + t % 4;
+            assert_eq!(g.patch_of(src), *want, "token {t}");
+        }
+
+        // Tokens of width 1 numbered by merge order: the gather puts
+        // block `inv[d]` at `d`, the scatter of the blocks' first values
+        // puts them back.
+        let x: Vec<f32> = (0..g.n_patches()).map(|i| i as f32).collect();
+        let gathered = order.gather(&x, 1);
+        assert_eq!(&gathered[4..8], &[4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(&gathered[16..20], &[24.0, 25.0, 26.0, 27.0]);
+        let firsts: Vec<f32> = gathered.chunks(4).map(|c| c[0] / 4.0).collect();
+        let back = order.scatter(&firsts, 1);
+        let raster: Vec<f32> = (0..g.n_tokens()).map(|i| i as f32).collect();
+        assert_eq!(back, raster);
+    }
+
+    /// A window as large as the grid is the identity: one window, no
+    /// reordering (the Qwen2.5-VL order on a small image).
+    #[test]
+    fn a_window_covering_the_grid_is_the_identity() {
+        let g = PatchGrid { nx: 6, ny: 4 };
+        let order = WindowOrder::new(&g, 4);
+        assert_eq!(order.inv, (0..6).collect::<Vec<_>>());
+        assert_eq!(order.ends, vec![6]);
     }
 }
