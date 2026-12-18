@@ -416,6 +416,14 @@ impl F16Head {
     }
 }
 
+/// `ggml_vec_dot_f16_f32` as the host's ggml computes it: an f16 row
+/// against an f32 one. The CPU product of an F16 weight (whose
+/// `vec_dot_type` is F32 at the pin) when `llamafile_sgemm` declines it,
+/// and of `ggml_conv_2d`'s f16 `im2col` rows.
+pub fn dot_f16_f32(x: &[f16], y: &[f32]) -> f32 {
+    F16Ops::host().dot(x, y)
+}
+
 /// One query head as the one-chunk kernel reads it against a q8_0 K
 /// store: rotated by the store's `n_rot_k` (llama.cpp's graph rotates Q
 /// by the matrix it rotates K by, `crate::kv_q8`), then `q_to_vec_dot`,
@@ -443,6 +451,7 @@ pub(crate) fn alibi_mask(slope: f32, key_minus_query: f32) -> f32 {
     slope * f16::from_f32(key_minus_query).to_f32()
 }
 
+pub mod bidirectional;
 pub mod tiled;
 
 #[cfg(test)]

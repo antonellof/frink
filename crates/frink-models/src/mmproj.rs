@@ -1,8 +1,19 @@
-//! Detect `mmproj-*.gguf` vision towers next to a main GGUF (P7).
+//! Multimodal projectors (`mmproj-*.gguf`), issue #407: the plan is
+//! docs/plans/multimodal.md.
 //!
-//! Frink does not yet run VL e2e — this helper only discovers companion
-//! projector files the way OpenAI-style multimodal loaders expect, so
-//! serve/CLI can fail closed with a clear path once `vl_engine` lands.
+//! What exists (step 1): the Qwen2-VL vision tower (`qwen2vl_merger`)
+//! loaded ([`config`]), its image preprocessing ([`preprocess`]) and
+//! its encoder on the host CPU ([`qwen2vl`]), held to libmtmd's image
+//! embeddings. Every other projector type is refused by name
+//! ([`projector`]). Nothing feeds the embeddings to a text model yet,
+//! so the CLI and server still refuse images, and a companion mmproj
+//! found beside a model is only reported ([`warn_mmproj_if_present`]).
+
+pub mod config;
+pub mod ops;
+pub mod preprocess;
+pub mod projector;
+pub mod qwen2vl;
 
 use std::path::{Path, PathBuf};
 
@@ -46,19 +57,21 @@ pub fn warn_mmproj_if_present(main_gguf: &Path, arch: Option<&str>) {
     let arch_note = arch.map(|a| format!(" (arch={a})")).unwrap_or_default();
     if vl_arch {
         eprintln!(
-            "frink: warning: mmproj {} beside {}{} — VL architecture but multimodal \
-             generation not implemented (see docs/MODELS.md P7)",
+            "frink: warning: mmproj {} beside {}{} — VL architecture but image input \
+             is not implemented; text-only load continues (see {})",
             mmproj.display(),
             main_gguf.display(),
-            arch_note
+            arch_note,
+            config::PLAN_DOC
         );
     } else {
         eprintln!(
-            "frink: warning: mmproj companion {} found beside {}{} — vision projector not \
-             loaded; text-only path continues (see docs/MODELS.md P7)",
+            "frink: warning: mmproj companion {} found beside {}{} — image input is not \
+             implemented; text-only load continues (see {})",
             mmproj.display(),
             main_gguf.display(),
-            arch_note
+            arch_note,
+            config::PLAN_DOC
         );
     }
 }
@@ -70,11 +83,12 @@ pub fn eprint_mmproj_if_present(main_gguf: &Path, arch: Option<&str>) {
     };
     let arch_note = arch.map(|a| format!(" (arch={a})")).unwrap_or_default();
     eprintln!(
-        "frink: warning: mmproj companion {} found beside {}{} — VL/projector not \
-         implemented; text-only load continues (see docs/MODELS.md)",
+        "frink: warning: mmproj companion {} found beside {}{} — image input is not \
+         implemented; text-only load continues (see {})",
         mmproj.display(),
         main_gguf.display(),
-        arch_note
+        arch_note,
+        config::PLAN_DOC
     );
 }
 

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/qwen2vl_text_tiny.gguf
+config: REFUSED: architecture 'qwen2vl' requires unimplemented feature: architecture deferred from Frink text-generation scope: vision-language; deferred

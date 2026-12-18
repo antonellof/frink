@@ -7,7 +7,8 @@
 //! Expected pairing (P7): main text GGUF + companion `mmproj*.gguf` beside
 //! it — discovered via [`crate::mmproj::find_mmproj_beside`]. A future
 //! [`VlProjectorPair`] will hold both paths; generation stays fail-closed
-//! until projector weights + image tokenization land.
+//! until image input lands (docs/plans/multimodal.md, #407). The
+//! Qwen2-VL vision tower itself is [`crate::mmproj::qwen2vl`].
 
 use std::path::{Path, PathBuf};
 

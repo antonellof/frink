@@ -1,0 +1,590 @@
+//! The ggml CPU operations a Qwen-VL vision tower runs, in ggml's
+//! arithmetic (ADR 0009): what `ggml_norm`, `ggml_gelu`,
+//! `ggml_gelu_quick`, `ggml_rope_multi` (vision mode) and
+//! `ggml_mul_mat` compute at the pin, one function each.
+//!
+//! Each names the upstream routine it follows, per ISA where ggml's
+//! order is per ISA. On the arm64 macOS libmtmd at the pin, the F32
+//! fixture's encoder matches bit for bit at every tapped tensor
+//! (`tests/mmproj_qwen2vl_graphs.rs`).
+
+use half::f16;
+
+use frink_core::attention::ggml_fa::dot_f16_f32;
+use frink_core::attention::{ggml_sin_cos, rope_rotate};
+use frink_core::ggml_f32::{mul_mat_col, sgemm_dot, takes_sgemm, v_expf};
+
+/// A weight matrix as the file stores it, `rows x cols` row-major
+/// (ggml's `ne = [cols, rows]`).
+#[derive(Debug, Clone)]
+pub enum Matrix {
+    F32 {
+        rows: usize,
+        cols: usize,
+        data: Vec<f32>,
+    },
+    F16 {
+        rows: usize,
+        cols: usize,
+        data: Vec<f16>,
+    },
+}
+
+impl Matrix {
+    pub fn rows(&self) -> usize {
+        match self {
+            Self::F32 { rows, .. } | Self::F16 { rows, .. } => *rows,
+        }
+    }
+
+    pub fn cols(&self) -> usize {
+        match self {
+            Self::F32 { cols, .. } | Self::F16 { cols, .. } => *cols,
+        }
+    }
+
+    /// `ggml_mul_mat(self, x)` for `n` columns of `x` (each `cols`
+    /// long, contiguous): returns `n` rows of `rows`. An F32 weight
+    /// takes `tinyBLAS` or the F32 `vec_dot` by ggml's rule
+    /// ([`mul_mat_col`]); an F16 one [`mul_mat_f16`].
+    pub fn mul(&self, x: &[f32], n: usize) -> Vec<f32> {
+        let k = self.cols();
+        assert_eq!(x.len(), n * k, "mul_mat: input is not n columns of k");
+        match self {
+            Self::F32 { data, .. } => {
+                let mut out = Vec::with_capacity(n * self.rows());
+                for col in x.chunks_exact(k) {
+                    out.extend(mul_mat_col(data, k, col, n));
+                }
+                out
+            }
+            Self::F16 { data, .. } => mul_mat_f16(data, k, Cols::F32(x), n),
+        }
+    }
+}
+
+/// The right-hand side of a product with an F16 left-hand side: `n`
+/// contiguous columns of `k`.
+#[derive(Debug, Clone, Copy)]
+pub enum Cols<'a> {
+    F32(&'a [f32]),
+    F16(&'a [f16]),
+}
+
+/// How ggml's CPU multiplies an F16 `src0` (`ggml_compute_forward_mul_mat`
+/// with `llamafile_sgemm` at the pin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum F16Product {
+    /// `tinyBLAS<8, __m256, ...>` (x86 with AVX and F16C, either `src1`
+    /// type): both sides widened to f32, eight fused lanes, `hsum`.
+    /// [`sgemm_dot`] on the widened rows.
+    WideTinyBlas,
+    /// `tinyBLAS<8, float16x8_t, ...>` (ARM with FP16 vector arithmetic,
+    /// an F16 `src1` only): eight f16 lanes accumulated by `vfmaq_f16`,
+    /// rounded to f16 at every step, then widened and summed.
+    HalfTinyBlas,
+    /// `ggml_vec_dot_f16_f32`: `src1` widened to the F16 type's
+    /// `vec_dot_type` (F32) and dotted per cell.
+    VecDot,
+}
+
+fn f16_product(m: usize, n: usize, k: usize, rhs_f16: bool) -> F16Product {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let avx = std::is_x86_feature_detected!("avx") && std::is_x86_feature_detected!("f16c");
+        if avx && takes_sgemm(m, n, k) {
+            return F16Product::WideTinyBlas;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // `n < 8` declines, and `tinyBLAS::matmul` wants whole steps of
+        // 8 and rows in fours. An F32 `src1` has no arm here: it falls
+        // back to the dot, and so does the retry after the conversion.
+        if rhs_f16 && n >= 8 && k.is_multiple_of(8) && m.is_multiple_of(4) {
+            return F16Product::HalfTinyBlas;
+        }
+    }
+    let _ = (m, n, k, rhs_f16, takes_sgemm);
+    F16Product::VecDot
+}
+
+/// `vfmaq_f16(c, b, a)` in one lane: `a * b + c` rounded once to f16.
+/// The product of two f16 values is exact in f64 and so is its sum with
+/// a third whenever their exponents are within 53 bits of each other.
+fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
+    f16::from_f64(f64::from(a.to_f32()) * f64::from(b.to_f32()) + f64::from(c.to_f32()))
+}
+
+/// [`F16Product::HalfTinyBlas`]'s cell.
+fn half_tinyblas_dot(a: &[f16], b: &[f16]) -> f32 {
+    let mut acc = [f16::ZERO; 8];
+    for (xs, ys) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        for ((c, x), y) in acc.iter_mut().zip(xs).zip(ys) {
+            *c = fma_f16(*x, *y, *c);
+        }
+    }
+    // `hsum(float16x8_t)`: low half plus high half in f32, `vaddvq_f32`.
+    let t: [f32; 4] = std::array::from_fn(|l| acc[l].to_f32() + acc[l + 4].to_f32());
+    (t[0] + t[1]) + (t[2] + t[3])
+}
+
+/// `ggml_mul_mat(a, b)` for an F16 `a` of `m` rows of `k` and `n`
+/// columns of `b`: column `j`'s `m` results, then column `j + 1`'s.
+pub fn mul_mat_f16(a: &[f16], k: usize, b: Cols<'_>, n: usize) -> Vec<f32> {
+    let m = a.len() / k;
+    let path = f16_product(m, n, k, matches!(b, Cols::F16(_)));
+    let wide = |x: &[f16]| x.iter().map(|v| v.to_f32()).collect::<Vec<f32>>();
+    let b32: Vec<f32> = match b {
+        Cols::F32(x) => x.to_vec(),
+        Cols::F16(x) => wide(x),
+    };
+    assert_eq!(b32.len(), n * k, "mul_mat_f16: rhs is not n columns of k");
+    let a32 = (path == F16Product::WideTinyBlas).then(|| wide(a));
+    let mut out = Vec::with_capacity(n * m);
+    for j in 0..n {
+        let col = &b32[j * k..(j + 1) * k];
+        for i in 0..m {
+            let row = &a[i * k..(i + 1) * k];
+            out.push(match path {
+                F16Product::WideTinyBlas => {
+                    sgemm_dot(&a32.as_ref().expect("widened")[i * k..(i + 1) * k], col)
+                }
+                F16Product::HalfTinyBlas => match b {
+                    Cols::F16(x) => half_tinyblas_dot(row, &x[j * k..(j + 1) * k]),
+                    Cols::F32(_) => unreachable!("HalfTinyBlas takes an F16 rhs only"),
+                },
+                F16Product::VecDot => dot_f16_f32(row, col),
+            });
+        }
+    }
+    out
+}
+
+/// `ggml_add(ggml_mul_mat(w, x), b)` per column, the bias optional
+/// (`build_ffn` and `build_attn` skip a null one).
+#[derive(Debug, Clone)]
+pub struct Linear {
+    pub w: Matrix,
+    pub b: Option<Vec<f32>>,
+}
+
+impl Linear {
+    pub fn forward(&self, x: &[f32], n: usize) -> Vec<f32> {
+        let mut y = self.w.mul(x, n);
+        if let Some(b) = &self.b {
+            for row in y.chunks_exact_mut(b.len()) {
+                for (v, bb) in row.iter_mut().zip(b) {
+                    *v += bb;
+                }
+            }
+        }
+        y
+    }
+}
+
+/// `build_norm(x, w, b, NORM_TYPE_NORMAL, eps)`: `ggml_norm`, then
+/// `ggml_mul` by the weight and `ggml_add` of the bias, each skipped
+/// when absent.
+#[derive(Debug, Clone)]
+pub struct LayerNorm {
+    pub w: Option<Vec<f32>>,
+    pub b: Option<Vec<f32>>,
+}
+
+impl LayerNorm {
+    pub fn forward(&self, x: &[f32], width: usize, eps: f32) -> Vec<f32> {
+        let mut out = Vec::with_capacity(x.len());
+        for row in x.chunks_exact(width) {
+            let mut y = ggml_norm(row, eps);
+            if let Some(w) = &self.w {
+                for (v, ww) in y.iter_mut().zip(w) {
+                    *v *= ww;
+                }
+            }
+            if let Some(b) = &self.b {
+                for (v, bb) in y.iter_mut().zip(b) {
+                    *v += bb;
+                }
+            }
+            out.extend(y);
+        }
+        out
+    }
+}
+
+/// `ggml_compute_forward_norm_f32` over one row: the mean
+/// (`ggml_vec_sum_f32`), the deviations `x - mean`, their mean square,
+/// `scale = 1.0f / sqrtf(var + eps)`, each deviation times `scale`.
+///
+/// ggml takes two forms. Built with Accelerate (every macOS build: the
+/// default `GGML_ACCELERATE`) the sum is `vDSP_sve`, the deviations
+/// `vDSP_vsadd` of `-mean` and the variance `vDSP_measqv`, whose
+/// summation order Apple does not publish; frink calls the same three
+/// routines there ([`accelerate_norm`]). Elsewhere the sum is in f64 and
+/// the variance is `ggml_vec_cvar_f32` ([`portable_norm`]).
+pub fn ggml_norm(x: &[f32], eps: f32) -> Vec<f32> {
+    #[cfg(target_os = "macos")]
+    {
+        accelerate_norm(x, eps)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        portable_norm(x, eps)
+    }
+}
+
+/// The tail shared by both forms: `1/sqrtf(var + eps)` times each
+/// deviation (`ggml_vec_scale_f32`, one product per element).
+fn scaled(y: Vec<f32>, variance: f32, eps: f32) -> Vec<f32> {
+    let scale = 1.0 / (variance + eps).sqrt();
+    y.into_iter().map(|v| v * scale).collect()
+}
+
+/// ggml's `ggml_norm` with Accelerate: `vDSP_sve`, `vDSP_vsadd`,
+/// `vDSP_measqv`, called by name. The scalar twin is [`portable_norm`]
+/// (`accelerate_norm_is_the_portable_norm_up_to_summation_order`).
+#[cfg(target_os = "macos")]
+pub fn accelerate_norm(x: &[f32], eps: f32) -> Vec<f32> {
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        fn vDSP_sve(a: *const f32, ia: isize, c: *mut f32, n: usize);
+        fn vDSP_vsadd(a: *const f32, ia: isize, b: *const f32, c: *mut f32, ic: isize, n: usize);
+        fn vDSP_measqv(a: *const f32, ia: isize, c: *mut f32, n: usize);
+    }
+    let n = x.len();
+    let mut sum = 0f32;
+    // SAFETY: `x` holds `n` floats at stride 1 and `sum` is one float;
+    // vDSP_sve reads the first and writes the second only.
+    unsafe { vDSP_sve(x.as_ptr(), 1, &mut sum, n) };
+    let neg_mean = -(sum / n as f32);
+    let mut y = vec![0f32; n];
+    // SAFETY: `x` and `y` each hold `n` floats at stride 1, `neg_mean`
+    // is one float; vDSP_vsadd writes `y` only.
+    unsafe { vDSP_vsadd(x.as_ptr(), 1, &neg_mean, y.as_mut_ptr(), 1, n) };
+    let mut variance = 0f32;
+    // SAFETY: `y` holds `n` floats at stride 1, `variance` is one float.
+    unsafe { vDSP_measqv(y.as_ptr(), 1, &mut variance, n) };
+    scaled(y, variance, eps)
+}
+
+/// ggml's `ggml_norm` without Accelerate: the mean from an f64 sum, the
+/// variance through `ggml_vec_cvar_f32`'s form for this ISA: eight
+/// lanes closed by `hsum` on AVX2 with FMA, four on NEON
+/// (`vaddvq_f32`) and on SSE2 (`movehl`, `movehdup`), each group's sum
+/// added into an f64, the rest one by one in f64, divided by `n` in f64.
+pub fn portable_norm(x: &[f32], eps: f32) -> Vec<f32> {
+    let n = x.len();
+    let sum = x.iter().map(|&v| f64::from(v)).sum::<f64>() as f32;
+    let mean = sum / n as f32;
+    let y: Vec<f32> = x.iter().map(|v| v - mean).collect();
+    let sq = |v: &f32| v * v;
+    let mut acc = 0f64;
+    let mut i = 0;
+    let lanes = cvar_lanes();
+    while n - i >= lanes {
+        let g: Vec<f32> = y[i..i + lanes].iter().map(sq).collect();
+        let s = match lanes {
+            8 => {
+                // `_mm256_extractf128_ps(val, 1) + low`, `movehl`, `movehdup`.
+                let t = [g[4] + g[0], g[5] + g[1], g[6] + g[2], g[7] + g[3]];
+                (t[0] + t[2]) + (t[1] + t[3])
+            }
+            // SSE2 under AVX: `movehl`, then `movehdup`.
+            _ if x86_avx() => (g[0] + g[2]) + (g[1] + g[3]),
+            // NEON's `vaddvq_f32`, and plain SSE2's shuffle form.
+            _ => (g[0] + g[1]) + (g[2] + g[3]),
+        };
+        acc += f64::from(s);
+        i += lanes;
+    }
+    for v in &y[i..] {
+        acc += f64::from(v * v);
+    }
+    scaled(y, (acc / n as f64) as f32, eps)
+}
+
+fn x86_avx() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// The lanes `ggml_vec_cvar_f32` groups: 8 with AVX2 and FMA, 4 with
+/// NEON or SSE2, none elsewhere (`n` would mean "all scalar").
+fn cvar_lanes() -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            return 8;
+        }
+        4
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        4
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        usize::MAX
+    }
+}
+
+/// `ggml_gelu_f32` as clang compiles it: `GELU_COEF_A*x*x + 1` is one
+/// fused multiply-add, the rest plain f32 with libm's `tanhf`.
+fn gelu_f32(x: f32) -> f32 {
+    const GELU_COEF_A: f32 = 0.044715;
+    const SQRT_2_OVER_PI: f32 = 0.797_884_6;
+    let inner = (GELU_COEF_A * x).mul_add(x, 1.0);
+    0.5 * x * (1.0 + (SQRT_2_OVER_PI * x * inner).tanh())
+}
+
+/// `ggml_vec_gelu_f32` under `GGML_GELU_FP16` (always defined at the
+/// pin): 0 at or below -10, the identity at or above 10, else `x`
+/// rounded to f16 and looked up in the table ggml fills with
+/// `f16(gelu_f32(f))`. The table is computed per value here.
+pub fn gelu(x: f32) -> f32 {
+    if x <= -10.0 {
+        0.0
+    } else if x >= 10.0 {
+        x
+    } else {
+        let h = f16::from_f32(x).to_f32();
+        f16::from_f32(gelu_f32(h)).to_f32()
+    }
+}
+
+/// How many lanes ggml's `ggml_vec_gelu_quick_f32` takes together: four
+/// on NEON and SSE2, eight on AVX2 with FMA. The rest go through the
+/// scalar `ggml_gelu_quick_f32`.
+fn gelu_quick_lanes() -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            return 8;
+        }
+    }
+    4
+}
+
+/// `ggml_vec_gelu_quick_f32` over one row (no `GGML_GELU_QUICK_FP16` at
+/// the pin): whole groups of lanes as `x / (1 + ggml_v_expf(x * -1.702))`,
+/// the leftovers as `x * (1 / (1 + expf(-1.702 * x)))` with libm.
+pub fn gelu_quick_row(row: &mut [f32]) {
+    const COEF: f32 = -1.702;
+    let lanes = gelu_quick_lanes();
+    let body = row.len() / lanes * lanes;
+    let (vec, tail) = row.split_at_mut(body);
+    for v in vec {
+        *v /= 1.0 + v_expf(*v * COEF);
+    }
+    for v in tail {
+        *v *= 1.0 / (1.0 + (COEF * *v).exp());
+    }
+}
+
+/// `ggml_rope_multi(x, pos, NULL, d/2, {d/4; 4}, GGML_ROPE_TYPE_VISION,
+/// base 10000, freq_scale 1, ext 0, attn_factor 1)` for one head of
+/// width `d` at position `(y, x)`: the CPU's `ggml_mrope_cache_init`
+/// with independent sections, then `rotate_pairs(d, d/2)`.
+///
+/// Bands `0..d/4` turn by `y`, bands `d/4..d/2` by `x`, each section's
+/// angle starting again at its position and multiplied by
+/// `10000^(-2/(d/2))` (computed in f32, `powf`) once per band. Band `i`
+/// rotates the pair `(v[i], v[i + d/2])`.
+#[derive(Debug, Clone)]
+pub struct VisionRope {
+    d: usize,
+    theta_scale: f32,
+}
+
+impl VisionRope {
+    pub fn new(d_head: usize) -> Self {
+        let n_dims = d_head / 2;
+        Self {
+            d: d_head,
+            theta_scale: 10000f32.powf(-2.0 / n_dims as f32),
+        }
+    }
+
+    /// The `(cos, sin)` per band for position `(y, x)`.
+    pub fn cache(&self, y: usize, x: usize) -> Vec<(f32, f32)> {
+        let quarter = self.d / 4;
+        let (mut theta_t, mut theta_h) = (0f32, 0f32);
+        let mut out = Vec::with_capacity(self.d / 2);
+        for band in 0..self.d / 2 {
+            if band == 0 {
+                theta_t = y as f32;
+            } else if band == quarter {
+                theta_h = x as f32;
+            }
+            let theta = if band < quarter { theta_t } else { theta_h };
+            let (sin, cos) = ggml_sin_cos(theta);
+            out.push((cos, sin));
+            theta_t *= self.theta_scale;
+            theta_h *= self.theta_scale;
+        }
+        out
+    }
+
+    /// Rotates one head in place with a [`Self::cache`].
+    pub fn rotate(&self, head: &mut [f32], cache: &[(f32, f32)]) {
+        let half = self.d / 2;
+        for (i, &(cos, sin)) in cache.iter().enumerate() {
+            let (a, b) = rope_rotate(head[i], head[i + half], cos, sin);
+            head[i] = a;
+            head[i + half] = b;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table GELU is the tanh GELU at f16 resolution, with ggml's two
+    /// clamps: a value just inside them is looked up, not passed through.
+    #[test]
+    fn gelu_follows_the_f16_table_and_its_clamps() {
+        assert_eq!(gelu(-10.0), 0.0);
+        assert_eq!(gelu(10.0), 10.0);
+        assert_eq!(gelu(12.5), 12.5);
+        let x = 1.2345f32;
+        let exact = 0.5 * x * (1.0 + (0.797_884_6 * x * (1.0 + 0.044715 * x * x)).tanh());
+        assert!((gelu(x) - exact).abs() < 2e-3);
+        // f16 resolution: two inputs one f32 ulp apart land on one entry.
+        assert_eq!(gelu(x), gelu(f32::from_bits(x.to_bits() + 1)));
+        // 9.99 is below the clamp, so it is the table's f16 value.
+        assert_eq!(gelu(9.99), f16::from_f32(9.99).to_f32());
+    }
+
+    /// Quick GELU is `x * sigmoid(1.702 x)` in both its vector body and
+    /// its scalar tail.
+    #[test]
+    fn gelu_quick_is_x_times_sigmoid_1702x_in_body_and_tail() {
+        let mut row: Vec<f32> = (0..11).map(|i| i as f32 * 0.7 - 3.0).collect();
+        let want: Vec<f64> = row
+            .iter()
+            .map(|&x| f64::from(x) / (1.0 + (-1.702 * f64::from(x)).exp()))
+            .collect();
+        gelu_quick_row(&mut row);
+        for (g, w) in row.iter().zip(&want) {
+            assert!((f64::from(*g) - w).abs() < 1e-5, "{g} vs {w}");
+        }
+    }
+
+    /// The Accelerate norm and its scalar twin compute the same
+    /// function: they may differ only in summation order, so by a few
+    /// f32 ulps of the normalised values.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn accelerate_norm_is_the_portable_norm_up_to_summation_order() {
+        for n in [1usize, 3, 4, 7, 32, 33, 1280] {
+            let x: Vec<f32> = (0..n)
+                .map(|i| (i as f32 * 0.913).sin() * 7.0 + 3.0)
+                .collect();
+            let a = accelerate_norm(&x, 1e-6);
+            let p = portable_norm(&x, 1e-6);
+            for (u, v) in a.iter().zip(&p) {
+                assert!(
+                    (u - v).abs() <= 4.0 * f32::EPSILON * v.abs().max(1.0),
+                    "n={n}: {u} {v}"
+                );
+            }
+        }
+    }
+
+    /// `vfmaq_f16` rounds once per step in f16, so a long f16 product
+    /// loses what an f32 accumulator keeps: 2048 + 1 + 1 stays 2048 in
+    /// f16 lanes, and the widened dot sees 2050.
+    #[test]
+    fn the_half_tinyblas_cell_accumulates_in_f16() {
+        let one = f16::ONE;
+        let mut a = vec![f16::ZERO; 24];
+        let b = vec![one; 24];
+        a[0] = f16::from_f32(2048.0);
+        a[8] = one;
+        a[16] = one;
+        assert_eq!(half_tinyblas_dot(&a, &b), 2048.0);
+        let wide: Vec<f32> = b.iter().map(|v| v.to_f32()).collect();
+        assert_eq!(dot_f16_f32(&a, &wide), 2050.0);
+    }
+
+    /// LayerNorm: zero mean, unit variance, then weight and bias.
+    #[test]
+    fn layer_norm_centres_scales_then_applies_weight_and_bias() {
+        let x = [1.0f32, 2.0, 3.0, 4.0, 10.0];
+        let y = ggml_norm(&x, 0.0);
+        let mean: f32 = y.iter().sum::<f32>() / 5.0;
+        let var: f32 = y.iter().map(|v| v * v).sum::<f32>() / 5.0;
+        assert!(mean.abs() < 1e-6 && (var - 1.0).abs() < 1e-5);
+        let ln = LayerNorm {
+            w: Some(vec![2.0; 5]),
+            b: Some(vec![1.0; 5]),
+        };
+        let z = ln.forward(&x, 5, 0.0);
+        for (a, b) in z.iter().zip(&y) {
+            assert_eq!(*a, b * 2.0 + 1.0);
+        }
+    }
+
+    /// The vision RoPE turns bands `0..d/4` by the row and `d/4..d/2` by
+    /// the column, each section from its own position, and pairs `i`
+    /// with `i + d/2`. A rotation on the wrong axis (or a NEOX/NORM pair
+    /// layout) moves these values.
+    #[test]
+    fn vision_rope_turns_the_first_quarter_by_row_and_the_second_by_column() {
+        let rope = VisionRope::new(16);
+        let c = rope.cache(3, 5);
+        assert_eq!(c.len(), 8);
+        let scale = 10000f32.powf(-2.0 / 8.0);
+        assert_eq!(c[0], (3f32.cos(), 3f32.sin()));
+        assert_eq!(c[4], (5f32.cos(), 5f32.sin()));
+        let t1 = 3.0 * scale;
+        assert!((c[1].0 - t1.cos()).abs() < 1e-7);
+        let h1 = 5.0 * scale;
+        assert!((c[5].1 - h1.sin()).abs() < 1e-7);
+
+        // Only the pair (0, 8) is non-zero: band 0, turned by y = 3.
+        let mut head = vec![0f32; 16];
+        head[0] = 1.0;
+        rope.rotate(&mut head, &c);
+        assert!((head[0] - 3f32.cos()).abs() < 1e-7);
+        assert!((head[8] - 3f32.sin()).abs() < 1e-7);
+        assert!(head
+            .iter()
+            .enumerate()
+            .all(|(i, v)| i == 0 || i == 8 || *v == 0.0));
+    }
+
+    /// An F16 matrix multiplies as its exact f32 widening does, up to the
+    /// dot's order.
+    #[test]
+    fn an_f16_matrix_multiplies_like_its_widening() {
+        let (rows, cols) = (5, 12);
+        let w32: Vec<f32> = (0..rows * cols).map(|i| (i as f32 * 0.37).sin()).collect();
+        let w16: Vec<f16> = w32.iter().map(|&v| f16::from_f32(v)).collect();
+        let wide: Vec<f32> = w16.iter().map(|v| v.to_f32()).collect();
+        let x: Vec<f32> = (0..2 * cols).map(|i| (i as f32 * 0.11).cos()).collect();
+        let a = Matrix::F16 {
+            rows,
+            cols,
+            data: w16,
+        }
+        .mul(&x, 2);
+        let b = Matrix::F32 {
+            rows,
+            cols,
+            data: wide,
+        }
+        .mul(&x, 2);
+        for (p, q) in a.iter().zip(&b) {
+            assert!((p - q).abs() < 1e-5);
+        }
+    }
+}

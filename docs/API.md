@@ -46,7 +46,7 @@ implement it), with a message that names the field or the problem.
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
-| Audio / images | Not supported. An `image_url` content part is a 501 |
+| Audio / images | Not supported. An `image_url` content part is a 501 that names [`plans/multimodal.md`](plans/multimodal.md) (#407) |
 
 That is the complete list. Every public path is one constant in the
 `frink-api` crate, except the `/v1/conversations` routes, which are the

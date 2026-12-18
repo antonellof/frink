@@ -23,6 +23,8 @@ become ADRs and the plan is deleted; git history is the archive
   weights exceed RAM (#406).
 - **[`amd.md`](amd.md)**, ROCm on RDNA and CDNA, the Ryzen AI NPU spike,
   and Vulkan for every Radeon (#494).
+- **[`multimodal.md`](multimodal.md)**, image input through an mmproj
+  (#407): the projector order, the steps, and the mtmd oracle.
 
 ## Audits
 

@@ -69,7 +69,7 @@ pub(crate) fn rope_cache(
 /// optimizer. Elsewhere it is the two calls: glibc's `sincosf` shares
 /// `sinf`'s and `cosf`'s code.
 #[inline]
-pub(crate) fn ggml_sin_cos(x: f32) -> (f32, f32) {
+pub fn ggml_sin_cos(x: f32) -> (f32, f32) {
     #[cfg(target_vendor = "apple")]
     {
         #[repr(C)]
@@ -97,7 +97,7 @@ pub(crate) fn ggml_sin_cos(x: f32) -> (f32, f32) {
 /// contracted into a fused multiply-add on its first product. The
 /// unfused form differs in the last bit of about one value in ten.
 #[inline]
-pub(crate) fn rope_rotate(x0: f32, x1: f32, cos: f32, sin: f32) -> (f32, f32) {
+pub fn rope_rotate(x0: f32, x1: f32, cos: f32, sin: f32) -> (f32, f32) {
     (x0.mul_add(cos, -(x1 * sin)), x0.mul_add(sin, x1 * cos))
 }
 

@@ -107,3 +107,96 @@ pub(crate) fn rewrite_llama_style_argv(args: Vec<String>) -> Result<Vec<String>,
     out.extend(tail);
     Ok(out)
 }
+
+/// llama.cpp's multimodal flags (`common/arg.cpp`: the `mtmd` group and
+/// `llama-mtmd-cli`'s inputs). frink accepts none of them (ADR 0005: a
+/// flag accepted but not honoured is an error) until image input lands
+/// (issue #407); a command line using one is refused by clap as an
+/// unknown argument, and [`multimodal_note`] says why and where the plan
+/// is. `multimodal_flags_are_the_censuss_mtmd_rows` holds this list to
+/// `tests/llama_cpp_flags.txt`.
+pub(crate) const MULTIMODAL_FLAGS: &[&str] = &[
+    "-mm",
+    "--mmproj",
+    "-mmu",
+    "--mmproj-url",
+    "--mmproj-auto",
+    "--no-mmproj",
+    "--no-mmproj-auto",
+    "--mmproj-offload",
+    "--no-mmproj-offload",
+    "-mmdev",
+    "--mmproj-device",
+    "--image",
+    "--audio",
+    "--video",
+    "--video-fps",
+    "--video-timestamp-interval",
+    "--video-ffmpeg-dir",
+    "--image-min-tokens",
+    "--image-max-tokens",
+];
+
+/// The note appended to a command-line error when `args` uses one of
+/// [`MULTIMODAL_FLAGS`].
+pub(crate) fn multimodal_note(args: &[String]) -> Option<String> {
+    let flag = args.iter().skip(1).find_map(|a| {
+        let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+        MULTIMODAL_FLAGS.contains(&name).then_some(name)
+    })?;
+    Some(format!(
+        "note: `{flag}` is llama.cpp's multimodal input, which frink does not accept yet: \
+         image input is not implemented (issue #407; the plan is docs/plans/multimodal.md)"
+    ))
+}
+
+#[cfg(test)]
+mod multimodal_tests {
+    use super::*;
+
+    /// Every llama.cpp spelling of an `mmproj` / media flag is in the
+    /// list, and nothing else is: the list and the census cannot drift.
+    #[test]
+    fn multimodal_flags_are_the_censuss_mtmd_rows() {
+        let table = include_str!("../tests/llama_cpp_flags.txt");
+        let mut census: Vec<&str> = table
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let cols: Vec<&str> = l.split('\t').collect();
+                let spellings = cols.get(1)?;
+                let media = ["mmproj", "--image", "--audio", "--video"];
+                media.iter().any(|m| spellings.contains(m)).then_some(cols)
+            })
+            .flat_map(|cols| {
+                [cols[1], cols[2]]
+                    .into_iter()
+                    .filter(|s| *s != "-")
+                    .flat_map(|s| s.split(','))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        census.sort_unstable();
+        let mut ours = MULTIMODAL_FLAGS.to_vec();
+        ours.sort_unstable();
+        assert_eq!(ours, census);
+    }
+
+    /// The refusal of `--image` names the plan; a command line without a
+    /// media flag gets no note.
+    #[test]
+    fn an_image_flag_is_refused_with_the_plan_named() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let note = multimodal_note(&argv(&["frink", "-m", "x.gguf", "--image=a.png"])).unwrap();
+        assert!(note.contains("`--image`") && note.contains("docs/plans/multimodal.md"));
+        assert!(multimodal_note(&argv(&["frink", "-mm", "p.gguf"])).is_some());
+        assert!(multimodal_note(&argv(&["frink", "-m", "x.gguf", "-p", "--image"])).is_some());
+        assert!(multimodal_note(&argv(&["frink", "-m", "x.gguf", "-p", "hi"])).is_none());
+        // Neither spelling parses.
+        assert!(parse(argv(&["frink", "run", "-m", "x.gguf", "--image", "a.png"])).is_err());
+        assert!(parse(argv(&[
+            "frink", "run", "-m", "x.gguf", "--mmproj", "p.gguf"
+        ]))
+        .is_err());
+    }
+}

@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Generate the tiny synthetic Qwen2-VL vision fixtures: an mmproj
+(`clip.projector_type = qwen2vl_merger`), the text model mtmd pairs it
+with, and the two test images.
+
+    PYTHONPATH=/path/to/llama.cpp/gguf-py python3 scripts/make_qwen2vl_mmproj_fixture.py OUT.gguf [--f16]
+    ... OUT.gguf --projector qwen2.5vl_merger      # the refused negative fixture
+    ... OUT.gguf --text                            # the companion text model
+    ... --images DIR                               # small.ppm and large.ppm
+
+What the mmproj has, read off `tools/mtmd/models/qwen2vl.cpp`,
+`mtmd-model.cpp` (`load_hparams`, `load_tensors`) and
+`conversion/qwenvl.py` at the pin (docs/plans/multimodal.md):
+
+  * `v.patch_embd.weight` and `v.patch_embd.weight.1`: the converter
+    splits Qwen2-VL's Conv3D (temporal kernel 2) into two Conv2Ds, and
+    a still image goes through BOTH (`build_inp_temporal_merge`, one
+    frame: conv0(img) + conv1(img)). Two independent kernels, so a
+    frink that ran only one is wrong.
+  * no `v.patch_embd.bias` (the graph asserts it is absent), no
+    `v.pre_ln`, a `v.post_ln` (the merger's `ln_q`), LayerNorm (not
+    RMS: that is Qwen2.5-VL) with weights and biases everywhere.
+  * split Q/K/V with biases (the converter splits `qkv`), `attn_out`
+    with bias, and `ffn_up` / `ffn_down` (fc1 / fc2) with biases; no
+    `clip.use_gelu` / `clip.use_silu`, so the block FFN is
+    `FFN_GELU_QUICK` (Qwen2-VL's `quick_gelu`).
+  * `mm.0` and `mm.2`: the merger MLP over 2x2 merged patches, GELU
+    between them.
+
+What makes the candidate forms differ:
+
+  * mean and std are CLIP's (what Qwen2-VL ships), three different
+    values per channel each, so swapping mean and std, or channels,
+    moves every pixel;
+  * the patch grid is not square (8x6 and 14x10 patches), so the 2x2
+    merge's permutation is not a transpose of itself and rotating on
+    the wrong axis moves the answer;
+  * Q and K are drawn wide so the attention is far from uniform, and
+    `d_head = 16` gives the vision M-RoPE two sections of two bands:
+    y on bands 0-1, x on bands 2-3 (rotating half against half);
+  * the small image is below the minimum pixel count (scaled up by
+    smart_resize's min branch, Pillow bicubic upsampling), the large
+    one above `clip.vision.image_max_pixels` (the max branch,
+    Pillow's widened downsampling filter).
+
+The text model is `qwen2vl` (the arch whose `rope.dimension_sections`
+make mtmd use M-RoPE positions) with `n_embd = projection width`, a
+vocabulary holding Qwen's vision marker tokens, and random weights.
+The image oracle (`tools/oracle/mtmd_embd.cpp`) needs it to tokenize
+the markers and to check the width; the decode-with-image step will
+run it.
+
+Weights are pseudo-random from fixed seeds so every file is
+byte-stable. The goldens are libmtmd's answer
+(tools/oracle/mtmd_embd.cpp via tools/oracle/goldens.tsv), never this
+script's.
+"""
+
+import os
+import sys
+
+import numpy as np
+
+import gguf
+
+# Vision tower. A patch of 6 makes the im2col row 3*6*6 = 108 long, not
+# a multiple of 8, as Qwen2-VL's 14 (588) is not: ggml then multiplies
+# an F16 patch kernel by `ggml_vec_dot_f16_f32` on ARM and by the f32
+# `tinyBLAS` on x86, which agree to f32 rounding. With 4 (48), ARM's
+# FP16 `tinyBLAS` would accumulate in f16, and a golden from one ISA
+# would not be an answer for the other (docs/plans/multimodal.md).
+PATCH = 6
+N_EMBD = 32
+N_HEAD = 2  # d_head 16: four M-RoPE sections of 4 dims (2 bands) each
+N_FF = 48
+N_LAYER = 2
+EPS = 1e-6
+MERGE = 2
+# The text model's width: mm.2's output.
+N_EMBD_TEXT = 24
+# Above this many pixels smart_resize scales down (KEY_IMAGE_MAX_PIXELS);
+# 40 merged tokens of (6*2)^2 pixels.
+MAX_PIXELS = 40 * (PATCH * MERGE) ** 2
+
+# CLIP's mean and std (Qwen2-VL's preprocessor_config.json).
+IMAGE_MEAN = [0.48145466, 0.4578275, 0.40821073]
+IMAGE_STD = [0.26862954, 0.26130258, 0.27577711]
+
+TEXT_VOCAB = ["<unk>", "<s>", "</s>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>"]
+N_VOCAB = 48
+
+
+def rng_for(seed):
+    rng = np.random.default_rng(seed)
+
+    def rnd(*shape, scale=0.25):
+        return (rng.standard_normal(shape) * scale).astype(np.float32)
+
+    return rnd
+
+
+def write_mmproj(out_path, projector, f16):
+    rnd = rng_for(0x51C0)
+    w = gguf.GGUFWriter(out_path, "clip")
+    w.add_type(gguf.GGUFType.MMPROJ)
+    w.add_name("frink-qwen2vl-mmproj-fixture")
+    w.add_file_type(gguf.LlamaFileType.MOSTLY_F16 if f16 else gguf.LlamaFileType.ALL_F32)
+    w.add_clip_has_vision_encoder(True)
+    w.add_clip_projector_type(projector)
+    w.add_vision_projection_dim(N_EMBD_TEXT)
+    w.add_vision_image_size(PATCH * 8)
+    w.add_vision_patch_size(PATCH)
+    w.add_vision_embedding_length(N_EMBD)
+    w.add_vision_feed_forward_length(N_FF)
+    w.add_vision_block_count(N_LAYER)
+    w.add_vision_head_count(N_HEAD)
+    w.add_vision_attention_layernorm_eps(EPS)
+    w.add_vision_image_mean(IMAGE_MEAN)
+    w.add_vision_image_std(IMAGE_STD)
+    w.add_vision_max_pixels(MAX_PIXELS)
+    if projector == "qwen2.5vl_merger":
+        # What the converter writes for 2.5 (conversion/qwenvl.py); the
+        # file is refused by name before any of it is read.
+        w.add_vision_use_silu(True)
+        w.add_vision_n_wa_pattern(2)
+
+    # The converter keeps 1-D tensors F32 and writes 2-D ones (and the
+    # patch kernels, `tensor_force_quant`) as F16 under --outtype f16.
+    def mat(name, data):
+        w.add_tensor(name, data.astype(np.float16) if f16 else data)
+
+    def vec(name, data):
+        w.add_tensor(name, data)
+
+    # [c_out, c_in, kh, kw]: ggml's conv kernel ne = [kw, kh, c_in, c_out].
+    mat("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
+    mat("v.patch_embd.weight.1", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
+    for il in range(N_LAYER):
+        p = f"v.blk.{il}."
+        vec(p + "ln1.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+        vec(p + "ln1.bias", rnd(N_EMBD))
+        # Q and K wide: an attention that is nearly uniform cannot see
+        # a rotation on the wrong axis.
+        mat(p + "attn_q.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
+        vec(p + "attn_q.bias", rnd(N_EMBD))
+        mat(p + "attn_k.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
+        vec(p + "attn_k.bias", rnd(N_EMBD))
+        mat(p + "attn_v.weight", rnd(N_EMBD, N_EMBD))
+        vec(p + "attn_v.bias", rnd(N_EMBD))
+        mat(p + "attn_out.weight", rnd(N_EMBD, N_EMBD))
+        vec(p + "attn_out.bias", rnd(N_EMBD))
+        vec(p + "ln2.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+        vec(p + "ln2.bias", rnd(N_EMBD))
+        mat(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
+        vec(p + "ffn_up.bias", rnd(N_FF))
+        mat(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
+        vec(p + "ffn_down.bias", rnd(N_EMBD))
+    vec("v.post_ln.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
+    vec("v.post_ln.bias", rnd(N_EMBD))
+    hidden = N_EMBD * MERGE * MERGE
+    mat("mm.0.weight", rnd(hidden, hidden))
+    vec("mm.0.bias", rnd(hidden))
+    mat("mm.2.weight", rnd(N_EMBD_TEXT, hidden))
+    vec("mm.2.bias", rnd(N_EMBD_TEXT))
+    finish(w, out_path)
+
+
+def write_text(out_path):
+    rnd = rng_for(0x7E47)
+    n_head = 2
+    head_dim = N_EMBD_TEXT // n_head
+    n_ff = 40
+    w = gguf.GGUFWriter(out_path, "qwen2vl")
+    w.add_name("frink-qwen2vl-text-fixture")
+    w.add_block_count(2)
+    w.add_context_length(256)
+    w.add_embedding_length(N_EMBD_TEXT)
+    w.add_feed_forward_length(n_ff)
+    w.add_head_count(n_head)
+    w.add_head_count_kv(n_head)
+    w.add_layer_norm_rms_eps(1e-6)
+    w.add_rope_freq_base(10000.0)
+    # M-RoPE sections over head_dim / 2 = 6 bands (t, h, w).
+    w.add_rope_dimension_sections([2, 2, 2, 0])
+    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+
+    tokens = TEXT_VOCAB + [f"tok{i}" for i in range(len(TEXT_VOCAB), N_VOCAB)]
+    w.add_tokenizer_model("llama")
+    w.add_token_list(tokens)
+    w.add_token_scores([0.0] * N_VOCAB)
+    types = [gguf.TokenType.CONTROL if i < len(TEXT_VOCAB) else gguf.TokenType.NORMAL
+             for i in range(N_VOCAB)]
+    w.add_token_types([int(t) for t in types])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_unk_token_id(0)
+    w.add_add_bos_token(False)
+    w.add_add_eos_token(False)
+
+    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
+    for il in range(2):
+        p = f"blk.{il}."
+        w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
+        for m in ("q", "k", "v"):
+            w.add_tensor(p + f"attn_{m}.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT))
+            w.add_tensor(p + f"attn_{m}.bias", rnd(N_EMBD_TEXT))
+        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT))
+        w.add_tensor(p + "ffn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
+        w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, N_EMBD_TEXT))
+        w.add_tensor(p + "ffn_up.weight", rnd(n_ff, N_EMBD_TEXT))
+        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD_TEXT, n_ff))
+    w.add_tensor("output_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
+    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD_TEXT))
+    finish(w, out_path)
+
+
+def finish(w, out_path):
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    print(f"wrote {out_path}")
+
+
+def image(width, height, seed):
+    """Smooth gradients plus a fixed pattern: an image whose resize is
+    not the identity on any channel, with each channel different."""
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:height, 0:width].astype(np.float64)
+    r = 128 + 100 * np.sin(x / 3.1 + y / 5.3)
+    g = 255 * x / max(1, width - 1)
+    b = 255 * ((x * 7 + y * 13) % 17) / 16
+    rgb = np.stack([r, g, b], axis=-1) + rng.integers(-20, 21, size=(height, width, 3))
+    return np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+
+
+def write_ppm(path, rgb):
+    h, w, _ = rgb.shape
+    with open(path, "wb") as f:
+        f.write(f"P6\n{w} {h}\n255\n".encode())
+        f.write(rgb.tobytes())
+    print(f"wrote {path}")
+
+
+def main(argv):
+    if argv[:1] == ["--images"]:
+        out = argv[1]
+        os.makedirs(out, exist_ok=True)
+        # 31x19: below the minimum pixels (8 merged tokens), scaled UP to
+        # 48x36 (8x6 patches).
+        write_ppm(os.path.join(out, "small.ppm"), image(31, 19, 0x1111))
+        # 105x68: above MAX_PIXELS, scaled DOWN to 84x60 (14x10 patches).
+        write_ppm(os.path.join(out, "large.ppm"), image(105, 68, 0x2222))
+        return
+    out = argv[0]
+    if "--text" in argv:
+        write_text(out)
+        return
+    projector = "qwen2vl_merger"
+    if "--projector" in argv:
+        projector = argv[argv.index("--projector") + 1]
+    write_mmproj(out, projector, "--f16" in argv)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

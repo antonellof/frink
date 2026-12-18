@@ -117,7 +117,9 @@ without a rental.
 10. **Multimodal** (#407): the Qwen-family projector first (`--mmproj`,
     image input on chat completions, Responses and Messages), every
     other projector type refused by name. The largest group of models
-    llama.cpp serves and frink does not.
+    llama.cpp serves and frink does not. Plan:
+    [`multimodal.md`](multimodal.md). Step 1 (the Qwen2-VL vision tower
+    held to libmtmd's embeddings) is in; image input is not.
 
 ### E. CUDA and other GPUs (one batched rental)
 

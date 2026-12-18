@@ -301,6 +301,28 @@ mod tests {
         serde_json::from_value(value).expect("request")
     }
 
+    /// An `image_url` part is refused with a 501 that names the plan
+    /// (docs/plans/multimodal.md, issue #407), whatever the URL holds:
+    /// until the decode-with-image step lands, accepting it would mean
+    /// answering about an image nobody looked at (ADR 0005).
+    #[test]
+    fn an_image_url_part_is_a_501_that_names_the_plan() {
+        let req = chat_request(serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "what is this?"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            ]}],
+        }));
+        let (status, body) = req.validate_supported_fields().expect_err("refused");
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        let msg = body.0["error"]["message"].as_str().unwrap().to_string();
+        assert!(
+            msg.contains("image_url") && msg.contains("docs/plans/multimodal.md"),
+            "{msg}"
+        );
+    }
+
     /// The reasoning split is resolved from the SERVED model, and it is
     /// what decides whether `usage.completion_tokens_details` exists at
     /// all. Resolved from the request's `model` field instead, a client

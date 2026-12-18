@@ -11,6 +11,8 @@
 #   ref_logits    scripts/gptoss_reference_logits.cpp, what writes the goldens
 #   chat_render   tools/oracle/chat_render.cpp, llama-server's prompt for
 #                 one request, against libllama-common
+#   mtmd_embd     tools/oracle/mtmd_embd.cpp, libmtmd's image embeddings for
+#                 one mmproj and one image (the multimodal oracle)
 #
 # Source, in order: an existing <work-dir>/src at <sha>; a clone of
 # $LLAMA_CPP_LOCAL (default .scratch/llama.cpp, read only: --shared
@@ -86,18 +88,24 @@ if [[ "$(uname -m)" == x86_64 ]]; then
     -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF
     -DGGML_AMX_TILE=OFF -DGGML_AMX_INT8=OFF -DGGML_AMX_BF16=OFF)
 fi
-# A build made with other flags (an older native one) is rebuilt.
+# Tools ON for one target only: libmtmd (tools/mtmd), the reference for
+# image embeddings (tools/oracle/mtmd_embd.cpp, docs/plans/multimodal.md).
+# Video off: it needs a subprocess helper and ffmpeg, and no fixture
+# here is a video.
+cfg=(-DLLAMA_BUILD_TOOLS=ON -DMTMD_VIDEO=OFF "${isa[@]}")
+# A build made with other flags (an older native one, or one without
+# libmtmd) is rebuilt.
 STAMP="$BUILD/oracle-cmake-flags"
-if [[ "$(cat "$STAMP" 2>/dev/null || true)" != "${isa[*]}" ]] ||
-  ! ls "$BUILD"/bin/libllama.* "$BUILD"/bin/libllama-common.* >/dev/null 2>&1; then
+if [[ "$(cat "$STAMP" 2>/dev/null || true)" != "${cfg[*]}" ]] ||
+  ! ls "$BUILD"/bin/libllama.* "$BUILD"/bin/libllama-common.* "$BUILD"/bin/libmtmd.* >/dev/null 2>&1; then
   rm -rf "$BUILD"
   cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
-    -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF \
-    -DGGML_METAL=OFF -DGGML_BLAS=OFF "${isa[@]}" >/dev/null
-  cmake --build "$BUILD" --target llama llama-common -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null
-  printf '%s\n' "${isa[*]}" > "$STAMP"
+    -DLLAMA_BUILD_SERVER=OFF \
+    -DGGML_METAL=OFF -DGGML_BLAS=OFF "${cfg[@]}" >/dev/null
+  cmake --build "$BUILD" --target llama llama-common mtmd -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null
+  printf '%s\n' "${cfg[*]}" > "$STAMP"
 fi
 
 LLAMA_CPP_PREFIX="$BUILD" LLAMA_CPP_SOURCE="$SRC" LLAMA_LOGITS_OUT="$WORK/llama_logits" \
@@ -113,4 +121,9 @@ c++ -std=c++17 -O2 "$ROOT/tools/oracle/chat_render.cpp" \
 c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \
   -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/src" \
   -L"$BUILD/bin" -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/dflash_ref"
+# Image embeddings (`tools/oracle/goldens.tsv`, kind `mtmd`): libmtmd's
+# public encode path for one image, the multimodal oracle.
+c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_embd.cpp" \
+  -I"$SRC/tools/mtmd" -I"$SRC/include" -I"$SRC/ggml/include" \
+  -L"$BUILD/bin" -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/mtmd_embd"
 echo "llama.cpp $SHA built under $WORK"
