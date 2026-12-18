@@ -174,6 +174,7 @@ impl Pack {
             ffn_rows: self.ffn,
             hidden_rows: self.hidden,
             gate_row_bytes,
+            up_row_bytes: gate_row_bytes,
             down_row_bytes,
             gate_kind: name,
             up_kind: name,

@@ -6,8 +6,8 @@ todos:
     content: "Run OLMoE-1B-7B Q4_0 and Qwen1.5-MoE resident and under `FRINK_EXPERT_CACHE_BYTES` at several budgets, on CPU and Metal, recording tok/s, `ExpertStoreStats` and RSS. Done means a published table of what streaming costs today."
     status: pending
   - id: stored-experts-disable-metal
-    content: "Decode half landed in `42468f5`: `ExpertBacking::Stored` passes `layer_supports_metal_moe_resident` and `try_metal_moe_topk` pins each top-k expert. Still resident-only: the packed `mul_mv_id` path, `try_metal_moe_experts_resident`, `metal_prefill_moe` and `try_metal_moe_prefill_batch`."
-    status: pending
+    content: "Streamed layers run the packed Metal MoE kernels over the store's slot slab (`decoder/metal_moe_slab.rs`): host-routed decode through `mul_mv_id` (per expert when a pin lands outside the slab), the host-routed prefill in chunks the slab holds, and the fused prefill stack with whole layers pinned and the GPU top-k's ids rewritten to slots. The GPU-routed decode launches stay resident-only by design."
+    status: completed
   - id: one-budget-not-two
     content: "One device-side slab holds streamed experts, read straight from the file, with no host byte tier beneath it, so unified memory holds one copy of each hot expert."
     status: completed
@@ -79,21 +79,48 @@ already ships this, kept under `.scratch/ds4`.
   100%, 27.5 at 50%, 15.2 at 25%; CPU 40.0, 17.7, 6.9, 4.6. The 100%
   rows are the path's cost, not misses': a streamed layer takes the
   per-layer top-k launch with host routing, and on the CPU its views are
-  never repack-cached.
+  never repack-cached. Measured before step 2 put streamed layers on the
+  packed kernels; not re-measured since.
 - **CPU streaming is correct and pinned.** The OLMoE garbage of August
   came from the int-dot repack cache keying by buffer address while the
   store reused buffers (fixed 2026-08-28). `tests/streaming_int_dot.rs`
   now runs with int-dot on, and one `MoeWeights::with_experts` hands
   either backing to the same body. Slot views are `WeightBytes::Shared`,
   which `WeightBytes::map_id` refuses to key.
-- **Metal guard.** `ExpertBacking::Stored` passes
-  `layer_supports_metal_moe_resident` (`decoder/metal_eligibility.rs`)
-  since `42468f5`; the packed `mul_mv_id` path, the resident phase-2
-  helper and both Metal prefill MoE paths still decline it.
-- **Not done:** async reads, a decay window on hotness, the packed and
-  prefill paths for streamed layers, a shipped hotlist,
-  `--simulate-used-memory`, a run on Qwen1.5-MoE (shared experts), and a
-  run on a model that really exceeds RAM.
+- **Metal, step 2 (2026-12).** The slot slab is a packed plane: gate,
+  up and down at their offsets in a slot, the slot size as the stride,
+  and the slot as the expert id. The packed kernels read it through one
+  binding, the same kernels a resident layer runs
+  (`decoder/metal_moe_slab.rs`, `frink_metal::moe_slot_map`). Each
+  launch pins what it reads first (`ExpertStore::acquire_many_with`)
+  and reads under `ExpertStore::with_slab`, which holds off every slot
+  write while the plane is lent:
+  - decode routes on the host (`launch_moe_decode_pre`), pins the
+    top-k under the ranked policy, and runs `mul_mv_id` over the slab
+    (`launch_moe_decode_experts_id`); a miss the policy refused lives
+    outside the slab, so that layer runs one matvec launch per expert
+    over the same leases;
+  - the host-routed prefill pins under `Admission::Required` and cuts
+    the batch into token chunks whose experts the slab holds, one launch
+    each; a token whose own top-k exceeds the slab sends the layer to
+    the host;
+  - the fused prefill stack routes inside its command buffer, so every
+    expert of each streamed layer in the run is pinned, the run ends
+    where the slab cannot hold one more layer, and the GPU top-k's ids
+    are rewritten to slots on the device.
+  The GPU-routed decode launches (the whole-model stack, the fused
+  layer) keep to resident experts: a pin must name its experts before
+  the command buffer is encoded, and pinning all of them every token is
+  the resident model. `out_of_core_moe.rs` checks each budget for the
+  answer and for the launches taken (`Decoder::streamed_metal_receipts`):
+  the stack over the slab prefills bit for bit like the resident model,
+  the full and half budgets agree bit for bit, the quarter and one-slot
+  budgets give the resident tokens within 4e-3 of its logits, and a
+  24-token prompt against three slots prefills in chunks.
+- **Not done:** async reads, a decay window on hotness, a shipped
+  hotlist, `--simulate-used-memory`, a run on Qwen1.5-MoE (shared
+  experts), a measurement of what step 2 bought (for a person, ADR
+  0006), and a run on a model that really exceeds RAM.
 
 ## The questions
 

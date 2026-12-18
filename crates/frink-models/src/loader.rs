@@ -34,6 +34,8 @@ mod tensor_audit;
 mod tensors;
 
 pub use expert_source::{GgufExpertSource, StoredExpertLayout, StoredMatrixSpec};
+#[cfg(feature = "metal")]
+pub(crate) use moe_planes::metal_packed_kind;
 #[cfg_attr(not(feature = "metal"), allow(unused_imports))]
 pub(crate) use moe_planes::{contiguous_plane, ExpertPlane};
 pub(crate) use rope_scaling::yarn_scaling_from_gguf;

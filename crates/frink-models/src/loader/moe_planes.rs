@@ -76,6 +76,40 @@ pub(crate) fn contiguous_plane<'a>(
     })
 }
 
+/// The Metal packed-expert name of `kind`, or `None` when no simdgroup
+/// GEMM serves it. The ONE table both packed planes take: the resident
+/// planes below and a streamed layer's slab planes
+/// (`decoder::metal_moe_slab`).
+#[cfg(feature = "metal")]
+pub(crate) fn metal_packed_kind(kind: QuantKind) -> Option<&'static str> {
+    let kind_str = match kind {
+        QuantKind::Q4_0 => "Q4_0",
+        QuantKind::Q5_0 => "Q5_0",
+        QuantKind::Q4K => "Q4_K",
+        QuantKind::Q5K => "Q5_K",
+        QuantKind::Q6K => "Q6_K",
+        QuantKind::Q8_0 => "Q8_0",
+        QuantKind::IQ4XS => "IQ4_XS",
+        QuantKind::Q2K => "Q2_K",
+        QuantKind::Q3K => "Q3_K",
+        QuantKind::IQ4NL => "IQ4_NL",
+        QuantKind::Mxfp4Gguf => "MXFP4",
+        QuantKind::IQ2XXS => "IQ2_XXS",
+        QuantKind::IQ2XS => "IQ2_XS",
+        QuantKind::IQ2S => "IQ2_S",
+        QuantKind::IQ3XXS => "IQ3_XXS",
+        QuantKind::IQ3S => "IQ3_S",
+        QuantKind::IQ1S => "IQ1_S",
+        QuantKind::IQ1M => "IQ1_M",
+        QuantKind::Q4_1 => "Q4_1",
+        QuantKind::Q5_1 => "Q5_1",
+        QuantKind::Tq1_0 => "TQ1_0",
+        _ => return None,
+    };
+    frink_metal::gpu::mul_mm_sg_meta(kind_str)?;
+    Some(kind_str)
+}
+
 /// When every routed expert is mmap-backed with a Metal simdgroup-GEMM
 /// kind and back-to-back slices, record the combined gate/up/down planes
 /// for Metal packed MoE. Gate/up/down may differ in kind (e.g. Q4_K /
@@ -84,35 +118,7 @@ pub(crate) fn contiguous_plane<'a>(
 pub(super) fn try_build_moe_packed_q4_planes(
     experts: &[ExpertWeights],
 ) -> Option<MoePackedQ4Planes> {
-    fn sg_kind(kind: QuantKind) -> Option<&'static str> {
-        let kind_str = match kind {
-            QuantKind::Q4_0 => "Q4_0",
-            QuantKind::Q5_0 => "Q5_0",
-            QuantKind::Q4K => "Q4_K",
-            QuantKind::Q5K => "Q5_K",
-            QuantKind::Q6K => "Q6_K",
-            QuantKind::Q8_0 => "Q8_0",
-            QuantKind::IQ4XS => "IQ4_XS",
-            QuantKind::Q2K => "Q2_K",
-            QuantKind::Q3K => "Q3_K",
-            QuantKind::IQ4NL => "IQ4_NL",
-            QuantKind::Mxfp4Gguf => "MXFP4",
-            QuantKind::IQ2XXS => "IQ2_XXS",
-            QuantKind::IQ2XS => "IQ2_XS",
-            QuantKind::IQ2S => "IQ2_S",
-            QuantKind::IQ3XXS => "IQ3_XXS",
-            QuantKind::IQ3S => "IQ3_S",
-            QuantKind::IQ1S => "IQ1_S",
-            QuantKind::IQ1M => "IQ1_M",
-            QuantKind::Q4_1 => "Q4_1",
-            QuantKind::Q5_1 => "Q5_1",
-            QuantKind::Tq1_0 => "TQ1_0",
-            _ => return None,
-        };
-        frink_metal::gpu::mul_mm_sg_meta(kind_str)?;
-        Some(kind_str)
-    }
-
+    let sg_kind = metal_packed_kind;
     let gate = contiguous_plane(experts.iter().map(|e| &e.gate))?;
     let up = contiguous_plane(experts.iter().map(|e| &e.up))?;
     let down = contiguous_plane(experts.iter().map(|e| &e.down))?;

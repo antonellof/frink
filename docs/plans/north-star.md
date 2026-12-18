@@ -102,10 +102,10 @@ without a rental.
 6. **Re-measure the stale Metal rows** (#542), on a quiet host, by a
    person (ADR 0006).
 7. **MoE larger than memory** (#406,
-   [`out-of-core-moe.md`](out-of-core-moe.md)): the decode top-k path
-   serves a stored expert; the packed `mul_mv_id` path and the Metal
-   prefill MoE paths are still resident-only, then asynchronous reads
-   and a run that really exceeds memory.
+   [`out-of-core-moe.md`](out-of-core-moe.md)): streamed layers run the
+   packed `mul_mv_id` decode and both Metal prefill MoE paths over the
+   expert store's slot slab; asynchronous reads and a run that really
+   exceeds memory remain.
 
 ### D. Architectures
 

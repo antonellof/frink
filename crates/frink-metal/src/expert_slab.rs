@@ -68,6 +68,13 @@ unsafe impl Sync for MetalSlab {}
 impl MetalSlab {
     /// Allocates `len` bytes of Shared storage. Refuses zero, which
     /// Metal would refuse too, with a less useful error.
+    ///
+    /// The contents start zeroed: `newBufferWithLength:options:` clears
+    /// the buffer it creates (Apple's documentation of
+    /// `makeBuffer(length:options:)`). Nothing here writes them first,
+    /// which would commit every page of a slab sized for gigabytes at
+    /// load; `frink_core::expert_slab::SlabRegion` relies on the
+    /// promise.
     pub fn new(len: usize) -> Result<Self, MetalError> {
         if len == 0 {
             return Err(MetalError::BufferAllocFailed);

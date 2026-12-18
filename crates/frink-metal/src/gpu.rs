@@ -4242,6 +4242,10 @@ pub(crate) fn encode_moe_prefill_ffn(
 ) -> Result<(), MetalError> {
     let packed = &moe.packed;
     let top_k = moe.top_k;
+    // The router chooses among `n_router` experts; the id GEMMs index a
+    // plane of `n_experts` entries. The same number for a resident
+    // layer; the slot count of the store's slab for a streamed one.
+    let n_router = moe.n_router_experts();
     let n_experts = packed.n_experts;
     let hidden = packed.hidden_rows;
     let ffn = packed.ffn_rows;
@@ -4253,12 +4257,31 @@ pub(crate) fn encode_moe_prefill_ffn(
         mul_mm_id_f16_meta(packed.up_kind).ok_or(MetalError::CommandFailed)?;
     let (down_fn, down_bb, down_be) =
         mul_mm_id_f16_meta(packed.down_kind).ok_or(MetalError::CommandFailed)?;
-    let up_row_bytes = packed.up_stride / ffn;
+    let up_row_bytes = packed.up_row_bytes;
     let gate_cols = ((packed.gate_row_bytes / gate_bb) * gate_be) as u32;
     let up_cols = ((up_row_bytes / up_bb) * up_be) as u32;
     let down_cols = ((packed.down_row_bytes / down_bb) * down_be) as u32;
 
-    moe_prefill_scratch_ex(device, n_tokens, n_slots, ffn, hidden, n_experts, top_k)?;
+    moe_prefill_scratch_ex(
+        device,
+        n_tokens,
+        n_slots,
+        ffn,
+        hidden,
+        n_experts.max(n_router),
+        top_k,
+    )?;
+    // A streamed layer's map and the rewritten ids it produces. Held to
+    // the end of this function; the command buffer retains them past it.
+    let slot_map = match moe.expert_slots {
+        Some(map) => Some((
+            crate::moe_slot_map::upload_u32(device, map)?,
+            device
+                .newBufferWithLength_options(n_slots * 4, MTLResourceOptions::StorageModeShared)
+                .ok_or(MetalError::BufferAllocFailed)?,
+        )),
+        None => None,
+    };
 
     TL_MOE_PREFILL.with(|cell| {
         let scratch = cell.borrow();
@@ -4283,7 +4306,7 @@ pub(crate) fn encode_moe_prefill_ffn(
             x_f32,
             logits,
             hidden as u32,
-            n_experts as u32,
+            n_router as u32,
             n_tokens as u32,
         )?;
         mrs.end_op(&[x_f32], &[logits]);
@@ -4296,7 +4319,7 @@ pub(crate) fn encode_moe_prefill_ffn(
             logits,
             IdsBinding::whole(route_ids),
             route_w,
-            n_experts as u32,
+            n_router as u32,
             top_k as u32,
             // gpt-oss's gating is a softmax over the winners alone
             // (`gpt_oss_route`), whatever the file's flag says.
@@ -4306,20 +4329,35 @@ pub(crate) fn encode_moe_prefill_ffn(
             oai.map(|o| &*o.router_bias.buffer),
         )?;
         mrs.end_op(&[logits], &[route_ids, route_w]);
+        // The ids the id GEMMs bucket by: the router's own, or (streamed)
+        // the slots those experts sit in. `route_ids` keeps the experts.
+        let plane_ids: &ProtocolObject<dyn MTLBuffer> = match &slot_map {
+            None => route_ids,
+            Some((map, slots)) => {
+                spans.span(cmd_buf, encoder, "moe_ids_to_slots")?;
+                let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
+                mrs.begin_op(enc, &[route_ids], &[slots]);
+                crate::moe_slot_map::encode_ids_to_slots(
+                    enc, device, route_ids, map, slots, n_slots,
+                )?;
+                mrs.end_op(&[route_ids], &[slots]);
+                slots
+            }
+        };
         spans.span(cmd_buf, encoder, "moe_id_map")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
-        mrs.begin_op(enc, &[route_ids], &[tpe, mm_ids]);
+        mrs.begin_op(enc, &[plane_ids], &[tpe, mm_ids]);
         encode_moe_mm_id_map0(
             enc,
             device,
-            route_ids,
+            plane_ids,
             tpe,
             mm_ids,
             n_experts as u32,
             n_tokens as u32,
             top_k,
         )?;
-        mrs.end_op(&[route_ids], &[tpe, mm_ids]);
+        mrs.end_op(&[plane_ids], &[tpe, mm_ids]);
 
         spans.span(cmd_buf, encoder, "moe_gate_up")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
@@ -6243,6 +6281,10 @@ pub struct MoePackedQ4<'a> {
     pub ffn_rows: usize,
     pub hidden_rows: usize,
     pub gate_row_bytes: usize,
+    /// One `up` row's bytes. Not `up_stride / ffn_rows`: a plane whose
+    /// stride is a slab slot (gate, up and down of one expert) is wider
+    /// than one matrix.
+    pub up_row_bytes: usize,
     pub down_row_bytes: usize,
     pub gate_kind: &'static str,
     pub up_kind: &'static str,
@@ -6262,21 +6304,46 @@ pub struct PrefillMoeMetal<'a> {
     /// gpt-oss's router bias, expert biases and clamped SwiGLU; `None`
     /// is the plain SwiGLU MoE.
     pub oai: Option<crate::moe_oai::MoeOaiMetal<'a>>,
+    /// Where each expert sits in `packed` when that is not at its own
+    /// index: `expert_slots[e]` is the plane index of expert `e`, one
+    /// entry per router row. `Some` for a streamed layer, whose plane is
+    /// the expert store's slot slab (`crate::moe_slot_map`); every
+    /// entry must name a slot the caller holds pinned until the command
+    /// buffer completes. `None` is the identity, a resident layer.
+    pub expert_slots: Option<&'a [u32]>,
 }
 
 impl PrefillMoeMetal<'_> {
+    /// Router rows: the experts the GPU top-k chooses among. The plane's
+    /// own count when the ids index it directly.
+    pub fn n_router_experts(&self) -> usize {
+        self.expert_slots
+            .map_or(self.packed.n_experts, <[u32]>::len)
+    }
+
     /// `true` when every piece this layer needs has a Metal kernel and
     /// the shapes are inside the routing kernels' limits.
     pub fn is_supported(&self) -> bool {
         self.top_k > 0
             && moe_mm_id_map0_fn(self.top_k).is_some()
-            // One map0 thread an expert, in one threadgroup
-            // (llama.cpp asserts the same: `ne02 <= max threads`).
+            // One map0 thread a plane entry, in one threadgroup
+            // (llama.cpp asserts the same: `ne02 <= max threads`). For
+            // a slab plane that is the slot count, so a slab of more
+            // than 1024 slots keeps the stack off.
             && self.packed.n_experts <= 1024
-            && self.router_w.len() == self.packed.n_experts * self.packed.hidden_rows
+            && self.router_w.len() == self.n_router_experts() * self.packed.hidden_rows
             && mul_mm_id_f16_meta(self.packed.gate_kind).is_some()
             && mul_mm_id_f16_meta(self.packed.up_kind).is_some()
             && mul_mm_id_f16_meta(self.packed.down_kind).is_some()
+            && match self.expert_slots {
+                None => true,
+                // gpt-oss's expert biases are indexed by the ids the
+                // kernels see, which here are slots, not experts.
+                Some(map) => {
+                    self.oai.is_none()
+                        && map.iter().all(|&s| (s as usize) < self.packed.n_experts)
+                }
+            }
     }
 }
 
@@ -6794,7 +6861,7 @@ pub(crate) fn encode_q4_0_moe_gate_up_id(
     let bound = moe_packed_resident(device, packed)?;
     let x_stride = moe_x_stride(packed.gate_row_bytes, packed.gate_kind)?;
     let gate_blocks = moe_row_blocks(packed.gate_row_bytes, packed.gate_kind)?;
-    let up_row_bytes = packed.up_stride / packed.ffn_rows;
+    let up_row_bytes = packed.up_row_bytes;
     let up_blocks = moe_row_blocks(up_row_bytes, packed.up_kind)?;
     let n_slots = (n_tokens as usize) * (top_k as usize);
     encode_moe_matvec_id(
@@ -7247,7 +7314,7 @@ pub fn launch_moe_prefill_q4_0(
             let n_tokens_u = n_tokens as u32;
             let n_experts_u = packed.n_experts as u32;
             let gate_cols = ((packed.gate_row_bytes / gate_bb) * gate_be) as u32;
-            let up_row_bytes = packed.up_stride / ffn;
+            let up_row_bytes = packed.up_row_bytes;
             let up_cols = ((up_row_bytes / up_bb) * up_be) as u32;
             let down_cols = ((packed.down_row_bytes / down_bb) * down_be) as u32;
 
@@ -8648,6 +8715,7 @@ mod tests {
             ffn_rows: ffn,
             hidden_rows: hidden,
             gate_row_bytes: gu_row_bytes,
+            up_row_bytes: gu_row_bytes,
             down_row_bytes,
             gate_kind: "Q4_0",
             up_kind: "Q4_0",
@@ -8752,6 +8820,7 @@ mod tests {
             ffn_rows: ffn,
             hidden_rows: hidden,
             gate_row_bytes: gu_row_bytes,
+            up_row_bytes: gu_row_bytes,
             down_row_bytes,
             gate_kind: "Q4_K",
             up_kind: "Q4_K",
@@ -8858,6 +8927,7 @@ mod tests {
             ffn_rows: ffn,
             hidden_rows: hidden,
             gate_row_bytes: gu_row_bytes,
+            up_row_bytes: gu_row_bytes,
             down_row_bytes,
             gate_kind: "Q4_K",
             up_kind: "Q4_K",
@@ -9141,6 +9211,7 @@ mod tests {
             ffn_rows: ffn,
             hidden_rows: hidden,
             gate_row_bytes: gu_row_bytes,
+            up_row_bytes: gu_row_bytes,
             down_row_bytes,
             gate_kind: "Q4_0",
             up_kind: "Q4_0",
@@ -9163,6 +9234,7 @@ mod tests {
             renormalize: false,
             packed,
             oai: None,
+            expert_slots: None,
         };
         assert!(moe.is_supported());
 

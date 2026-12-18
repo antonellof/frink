@@ -284,6 +284,7 @@ pub struct MoePackedQ4Planes {
     pub(super) ffn_rows: usize,
     pub(super) hidden_rows: usize,
     pub(super) gate_row_bytes: usize,
+    pub(super) up_row_bytes: usize,
     pub(super) down_row_bytes: usize,
     pub(super) gate_kind: &'static str,
     pub(super) up_kind: &'static str,
@@ -318,6 +319,7 @@ impl MoePackedQ4Planes {
             ffn_rows,
             hidden_rows,
             gate_row_bytes: gate_stride / ffn_rows,
+            up_row_bytes: up_stride / ffn_rows,
             down_row_bytes: down_stride / hidden_rows,
             gate_kind,
             up_kind,
@@ -348,6 +350,7 @@ impl MoePackedQ4Planes {
             ffn_rows: self.ffn_rows,
             hidden_rows: self.hidden_rows,
             gate_row_bytes: self.gate_row_bytes,
+            up_row_bytes: self.up_row_bytes,
             down_row_bytes: self.down_row_bytes,
             gate_kind: self.gate_kind,
             up_kind: self.up_kind,
@@ -424,13 +427,21 @@ impl MoeWeights {
     /// ([`Self::with_experts`]) and the Metal top-k alike. Panics on a
     /// resident layer, which has nothing to acquire.
     pub(crate) fn stored_experts(&self, eids: &[usize]) -> std::io::Result<Vec<ExpertWeights>> {
-        let ExpertBacking::Stored {
-            store,
-            layouts,
-            layer,
-        } = &self.experts
-        else {
-            panic!("stored_experts called on a resident layer");
+        let leases = self.stored_leases(eids, frink_core::expert_store::Admission::Ranked)?;
+        Ok(self.materialize_leases(eids, &leases))
+    }
+
+    /// The pins behind [`Self::stored_experts`], `out[i]` for `eids[i]`,
+    /// all taken in one `acquire_many_with` under `admission`. A Metal
+    /// launch that reads the slot slab in place takes these and asks
+    /// each lease for its slot. Panics on a resident layer.
+    pub(crate) fn stored_leases(
+        &self,
+        eids: &[usize],
+        admission: frink_core::expert_store::Admission,
+    ) -> std::io::Result<Vec<frink_core::expert_store::ExpertLease>> {
+        let ExpertBacking::Stored { store, layer, .. } = &self.experts else {
+            panic!("stored_leases called on a resident layer");
         };
         let keys: Vec<_> = eids
             .iter()
@@ -439,12 +450,23 @@ impl MoeWeights {
                 expert: e as u32,
             })
             .collect();
-        let leases = store.acquire_many(&keys)?;
-        Ok(eids
-            .iter()
-            .zip(&leases)
+        store.acquire_many_with(&keys, admission)
+    }
+
+    /// Owned views of `eids` over `leases` (from [`Self::stored_leases`]
+    /// for the same ids), each carrying its lease's pin.
+    pub(crate) fn materialize_leases(
+        &self,
+        eids: &[usize],
+        leases: &[frink_core::expert_store::ExpertLease],
+    ) -> Vec<ExpertWeights> {
+        let ExpertBacking::Stored { layouts, .. } = &self.experts else {
+            panic!("materialize_leases called on a resident layer");
+        };
+        eids.iter()
+            .zip(leases)
             .map(|(&e, lease)| layouts[e].materialize(lease))
-            .collect())
+            .collect()
     }
 
     /// The one expert a DENSE layer runs, recorded as the host body

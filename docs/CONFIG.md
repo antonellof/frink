@@ -151,8 +151,13 @@ line says how many (`frink: expert store: N of M routed experts
 resident`). The most-picked experts stay resident, and a miss colder
 than every resident expert is read uncached. On Metal the slots are one
 Shared buffer, not counted again by `FRINK_METAL_WEIGHT_CACHE_BYTES`,
-and a streamed layer takes the per-layer top-k launch instead of the
-packed whole-stack decode.
+and the packed MoE kernels read it in place. A streamed layer decodes
+through the per-layer launch with host routing (the whole-model decode
+stack routes on the GPU, before anything could be pinned) and prefills
+through the fused prefill stack while the slab can hold every expert of
+the run's streamed layers at once, through the host-routed batch launch,
+in chunks of tokens whose experts fit, when it cannot, and on the host
+when one token's top-k alone needs more slots than there are.
 
 ### Sharing pages between prompts
 

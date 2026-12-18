@@ -1,5 +1,6 @@
 //! The Metal MoE launches: the on-device top-k decode, the batched
-//! prefill experts, and the resident-expert decode.
+//! prefill experts, and the host-routed decode's expert phase. Streamed
+//! layers reach the packed ones through `super::metal_moe_slab`.
 
 use frink_moe::{route_top_k, ExpertWeights};
 
@@ -49,15 +50,7 @@ impl Decoder {
                 streamed.iter().collect()
             }
         };
-        let mut launches = Vec::with_capacity(experts.len());
-        for (ex, &weight) in experts.iter().zip(decision.weights.iter()) {
-            launches.push(frink_metal::gpu::MoeExpertLaunch {
-                gate: Self::metal_matvec_launch(&ex.gate)?,
-                up: Self::metal_matvec_launch(&ex.up)?,
-                down: Self::metal_matvec_launch(&ex.down)?,
-                weight,
-            });
-        }
+        let launches = Self::expert_launches(experts.iter().copied(), &decision.weights)?;
 
         match frink_metal::gpu::launch_moe_topk_swiglu(normed2, &launches) {
             Ok(out) => Some(out),
@@ -68,8 +61,31 @@ impl Decoder {
         }
     }
 
-    /// Prefill MoE FFN on Metal: host route over T, then one packed-id CB
-    /// (`launch_moe_prefill_q4_0`). Shared experts (if any) run as dense
+    /// One Metal matvec triple per routed expert, `weights[i]` on the
+    /// i-th, or `None` when any expert has no launch. The one builder
+    /// the per-expert launches take, whichever backing lent the experts.
+    #[cfg(feature = "metal")]
+    pub(super) fn expert_launches<'a>(
+        experts: impl Iterator<Item = &'a ExpertWeights>,
+        weights: &[f32],
+    ) -> Option<Vec<frink_metal::gpu::MoeExpertLaunch<'a>>> {
+        experts
+            .zip(weights)
+            .map(|(ex, &weight)| {
+                Some(frink_metal::gpu::MoeExpertLaunch {
+                    gate: Self::metal_matvec_launch(&ex.gate)?,
+                    up: Self::metal_matvec_launch(&ex.up)?,
+                    down: Self::metal_matvec_launch(&ex.down)?,
+                    weight,
+                })
+            })
+            .collect()
+    }
+
+    /// Prefill MoE FFN on Metal: host route over T, then the packed-id
+    /// launch (`launch_moe_prefill_q4_0`) over the layer's planes, which
+    /// for a streamed layer are its store's slot slab
+    /// ([`Self::with_packed_plane`]). Shared experts (if any) run as dense
     /// batch FFN on the host/GPU path afterwards — not through `mul_mm_id`.
     /// Returns FFN outs `[T, H]` or `None`.
     #[cfg(feature = "metal")]
@@ -93,12 +109,15 @@ impl Decoder {
         {
             return None;
         }
-        let ExpertBacking::Resident(_) = &layer.moe.experts else {
-            return None;
-        };
-        let packed = Self::moe_packed_id(&layer.moe)?;
         let top_k = config.moe.n_experts_active;
-        if top_k == 0 || top_k > 8 || packed.hidden_rows != hidden_dim {
+        // A resident layer without id planes declines before routing,
+        // as it always has; a streamed layer's planes are the slab, whose
+        // fence is asked per launch.
+        let resident_rows = match &layer.moe.experts {
+            ExpertBacking::Resident(_) => Some(Self::moe_packed_id(&layer.moe)?.hidden_rows),
+            ExpertBacking::Stored { .. } => None,
+        };
+        if top_k == 0 || top_k > 8 || resident_rows.is_some_and(|h| h != hidden_dim) {
             return None;
         }
         let n_experts = layer.moe.n_experts().max(1);
@@ -116,20 +135,8 @@ impl Decoder {
                 route.push(w);
             }
         }
-        let mut out = match frink_metal::gpu::launch_moe_prefill_q4_0(
-            normed2_batch,
-            batch_size,
-            &packed,
-            &ids,
-            &route,
-            top_k,
-        ) {
-            Ok(out) => out,
-            Err(e) => {
-                eprintln!("frink: Metal MoE prefill failed, CPU fallback: {e}");
-                return None;
-            }
-        };
+        let mut out =
+            Self::with_packed_plane(layer, normed2_batch, batch_size, &ids, &route, top_k)?;
         Self::accumulate_shared_experts_batch(
             layer,
             normed2_batch,
@@ -143,7 +150,10 @@ impl Decoder {
         Some(out)
     }
 
-    /// Phase-2 of resident MoE decode: experts on GPU `x2`, add into GPU `h`.
+    /// Phase 2 of the host-routed MoE decode: the routed experts on the
+    /// GPU's `x2`, added into its `h`. A streamed layer pins its top-k
+    /// and reads the slot slab (`Self::try_metal_moe_experts_streamed`);
+    /// a resident one runs one matvec launch per expert.
     #[cfg(feature = "metal")]
     pub(super) fn try_metal_moe_experts_resident(
         layer: &LayerWeights,
@@ -152,42 +162,13 @@ impl Decoder {
         if decision.expert_ids.is_empty() {
             return Some(());
         }
-        let pending: Vec<(usize, f32)> = decision
-            .expert_ids
-            .iter()
-            .zip(decision.weights.iter())
-            .map(|(&eid, &w)| (eid, w))
-            .collect();
-        // Bail on the backing BEFORE validating the experts. The
-        // validation loop below calls `with_expert`, which for
-        // `Stored` backing acquires a lease and so can read from the
-        // checkpoint file. Refusing afterwards meant a streamed layer
-        // paid one read per top-k expert and then threw all of them
-        // away, before `try_metal_moe_topk` read the same experts
-        // again. This path stays resident-only for now, but it must
-        // decline for free.
         let ExpertBacking::Resident(experts) = &layer.moe.experts else {
-            return None;
+            return Self::try_metal_moe_experts_streamed(layer, decision);
         };
-        for &(eid, _) in &pending {
-            let ex = &experts[eid];
-            if Self::metal_matvec_launch(&ex.gate).is_none()
-                || Self::metal_matvec_launch(&ex.up).is_none()
-                || Self::metal_matvec_launch(&ex.down).is_none()
-            {
-                return None;
-            }
-        }
-        let mut launches = Vec::with_capacity(pending.len());
-        for &(eid, weight) in &pending {
-            let ex = &experts[eid];
-            launches.push(frink_metal::gpu::MoeExpertLaunch {
-                gate: Self::metal_matvec_launch(&ex.gate)?,
-                up: Self::metal_matvec_launch(&ex.up)?,
-                down: Self::metal_matvec_launch(&ex.down)?,
-                weight,
-            });
-        }
+        let launches = Self::expert_launches(
+            decision.expert_ids.iter().map(|&eid| &experts[eid]),
+            &decision.weights,
+        )?;
         match frink_metal::attn::launch_moe_decode_experts(&launches) {
             Ok(()) => Some(()),
             Err(e) => {

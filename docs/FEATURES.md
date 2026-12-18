@@ -308,8 +308,9 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 Frink also runs on Apple Metal, where it is fastest. The largest gap is
 out-of-core: with `FRINK_EXPERT_CACHE_BYTES` below the expert bytes the
 residency policy runs and has been checked on models that fit, but no
-model that really exceeds RAM has run, and streamed layers decode
-several times slower than resident ones even with every expert cached
+model that really exceeds RAM has run, and streamed layers decoded
+several times slower than resident ones even with every expert cached,
+measured before they ran on the packed kernels and not since
 ([`plans/out-of-core-moe.md`](plans/out-of-core-moe.md)).
 
 ## Serving policy

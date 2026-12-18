@@ -55,6 +55,10 @@ mod metal_kv;
 #[cfg(feature = "metal")]
 mod metal_moe;
 #[cfg(feature = "metal")]
+mod metal_moe_slab;
+#[cfg(feature = "metal")]
+pub use metal_moe_slab::StreamedMetalReceipts;
+#[cfg(feature = "metal")]
 mod metal_prefill;
 mod moe_host;
 mod multi_seq;
