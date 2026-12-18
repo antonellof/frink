@@ -364,6 +364,11 @@ impl Decoder {
                             config.hidden_dim,
                             shape.attention.n_kv_heads() * config.v_head_dim(),
                         )?,
+                        value_residual: crate::value_residual::load_lambda(
+                            &file,
+                            facts.tensors.value_residual,
+                            l,
+                        )?,
                     };
                     crate::layer_shapes::check_gqa_projection_widths(
                         l,

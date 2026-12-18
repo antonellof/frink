@@ -25,6 +25,14 @@ are the ones worth reading twice.
   loads a `kolibri1` file. `nemochonk` is refused by name, and
   `clef2` and `cohere_asr_v2` are deferred. The `bilge` and `qwen4`
   pre-tokenizers are served.
+- **`minicpm5_moe` and `ricursive` are served** (#538), each with
+  libllama goldens and a 32-step greedy decode. `minicpm5_moe` gates
+  the attention output with a per-element sigmoid and routes by
+  sigmoid with `exp_probs_b` when the file names no gating function.
+  `ricursive` projects each layer's V from a mix of its normed input
+  and the scaled token embeddings (`crate::value_residual`), rotates
+  only its sliding layers and clamps its SwiGLU per layer. Every throw
+  in either loader is a refusal by name.
 
 ### Changed
 

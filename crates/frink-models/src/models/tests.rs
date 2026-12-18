@@ -157,6 +157,7 @@ fn the_registry_pattern_readers_are_pinned() {
         "laguna",       // laguna.cpp:42
         "smallthinker", // smallthinker.cpp:9
         "muse-glimmer", // muse-glimmer.cpp:13
+        "ricursive",    // ricursive.cpp:24-33, the array then load_swa_pattern(ml, 5)
     ];
     for name in registry_names() {
         let want = if callers.contains(&name) {

@@ -13,6 +13,8 @@
 //! | `step35` | `attn_norm(x)` | sigmoid | per head (`n_head`) | **optional** | `step35.cpp:96,268-284` |
 //! | `beam` | `attn_norm(x)` | sigmoid | per element, plus a REQUIRED per-head bias on the logits ([`GateBias`]) | required | `beam.cpp:82-83,174-182` |
 //! | `k2-horizon` | `attn_norm(x)` | **base-2 softplus** (`log2(1 + 2^x)`) | per element | **optional** | `k2-horizon.cpp:85,244,270-290` |
+//! | `minicpm5_moe` | `attn_norm(x)` | sigmoid | per element | required | `minicpm5-moe.cpp:50,119,133-140` |
+//! | `ricursive` | `attn_norm(x)` | sigmoid | per element | **optional**, every layer or none | `ricursive.cpp:86,99-102,184-190` |
 //!
 //! What is IDENTICAL: the gate is projected from the same normed input
 //! the Q/K/V projections read (`attn_inp` at `afmoe.cpp:148`,
@@ -228,6 +230,32 @@ pub const K2_HORIZON: AttnGateSpec = AttnGateSpec {
     presence: GatePresence::Optional,
     bias: GateBias::Absent,
     lines: "src/models/k2-horizon.cpp:85,270-290",
+};
+
+/// `minicpm5_moe`'s gate, stated by `crate::models::minicpm5_moe`:
+/// created REQUIRED at `{n_embd, n_embd_head_k * n_head}` (`:50`),
+/// projected from the attention input (`:119`), its sigmoid multiplied
+/// into the attention output before `wo` (`:133-140`). [`AFMOE`]'s
+/// corner, with its own lines.
+pub const MINICPM5_MOE: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Sigmoid,
+    widths: &[GateWidth::PerElement],
+    presence: GatePresence::Required,
+    bias: GateBias::Absent,
+    lines: "src/models/minicpm5-moe.cpp:50,119,133-140",
+};
+
+/// `ricursive`'s gate, stated by `crate::models::ricursive`: created
+/// `TENSOR_NOT_REQUIRED` at `{n_embd, n_embd_head_k * n_head}` (`:86`),
+/// present in every layer or in none (`:99-102`), projected from the
+/// attention input and its sigmoid multiplied in before `wo`
+/// (`:184-190`).
+pub const RICURSIVE: AttnGateSpec = AttnGateSpec {
+    act: GateAct::Sigmoid,
+    widths: &[GateWidth::PerElement],
+    presence: GatePresence::Optional,
+    bias: GateBias::Absent,
+    lines: "src/models/ricursive.cpp:86,99-102,184-190",
 };
 
 /// `lfm3`'s gate, stated by its `crate::models` file (#403 step 9c).
@@ -628,7 +656,9 @@ mod tests {
     /// `hrm_text` all landed upstream after the 2026-08-04 pin -- the
     /// first is `step35`'s pair with the tensor required and the other
     /// two are `afmoe`'s. `lfm3` made seven on 2026-10-28, `spark2_5`'s
-    /// corner again.
+    /// corner again. `minicpm5_moe` and `ricursive` (the `ee467158` pin)
+    /// are per-element sigmoid gates on the attention input, the first
+    /// required and the second all-or-none.
     #[test]
     fn the_table_covers_the_softmax_gates_and_excludes_the_gdn_z_gates() {
         // Every row is a `crate::models` definition's gate.
@@ -647,8 +677,10 @@ mod tests {
                 "k2-horizon",
                 "laguna",
                 "lfm3",
+                "minicpm5_moe",
                 "muse-glimmer",
                 "muse-spark",
+                "ricursive",
                 "spark2_5",
                 "step35"
             ]

@@ -72,19 +72,6 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
          `crate::router_input`'s census",
     ),
     (
-        "minicpm5_moe",
-        "no new op, only table rows (MiniCPM5 MoE). \
-         `src/models/minicpm5-moe.cpp:50,119,133-140` gate the attention output per \
-         ELEMENT by `sigmoid(attn_gate(x))` before `wo`, from a separate `attn_gate` \
-         tensor on the layer input (`crate::attn_gate`'s per-element width, one row); \
-         `:8-18` read leading dense layers, a shared expert, `expert_weights_scale` / \
-         `_norm` and the gating function with SIGMOID as the seed, and `:58` makes \
-         `exp_probs_b` REQUIRED (the DeepSeek-V3 selection bias). \
-         `expert_feed_forward_length` may be a per-layer ARRAY (`:10`, \
-         `get_key_or_arr`), which stays refused until a file needs it. Its `minicpm5` \
-         pre-tokenizer is served",
-    ),
-    (
         "domynedge",
         "PER-LAYER head geometry. `src/models/domyn-edge.cpp:42,87-89` read \
          `n_head(il)` and `n_embd_head_k(il)` per layer, and `:7-11` a REQUIRED \
@@ -93,16 +80,6 @@ const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
          the GLOBAL base (`:16,65-73`); the Q norm has no weight while the K norm has \
          one (`:101,105`); sandwich norms (`:121,145`). Its `domyn-edge` pre-tokenizer \
          is QWEN2's arm and is served",
-    ),
-    (
-        "ricursive",
-        "a VALUE residual. `src/models/ricursive.cpp:87,148-155` feed V from `lerp(x0, \
-         attn_norm(x), sigmoid(lambda))` where `x0` is the scaled token embeddings \
-         (`:121`), the same tensor mixed into every layer's value, which no attention \
-         block here has. The rest is table rows: RoPE on the sliding layers only with \
-         its own base (`:39-52`), QK norm, an optional per-element sigmoid gate \
-         (`:176-182`), sandwich norms, and a per-layer SwiGLU clamp array that clamps \
-         the gate before the SiLU (`:7-12,204-206`)",
     ),
     (
         "clover_moe",

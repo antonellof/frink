@@ -77,6 +77,7 @@ const LLAMA_SWA_DEFAULTS: &[(&str, usize, bool, &str)] = &[
         "src/models/gemma-embedding2.cpp:5",
     ),
     ("muse-glimmer", 4, false, "src/models/muse-glimmer.cpp:13"),
+    ("ricursive", 5, false, "src/models/ricursive.cpp:33"),
 ];
 
 /// llama.cpp's `llama_hparams::set_swa_pattern` (`src/llama-hparams.cpp:8-22`).

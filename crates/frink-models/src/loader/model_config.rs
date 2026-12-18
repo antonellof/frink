@@ -923,6 +923,15 @@ impl ModelConfig {
             _ if facts.ffn.xielu => crate::config::FfnActivation::Xielu(
                 crate::act_layers::read_xielu_layers(file, trunk.n_layers)?,
             ),
+            // The dense FFN's one clamp array, read as `ricursive.cpp:7-12`
+            // reads it (optional; a file without it is plain SwiGLU).
+            _ if facts.ffn.dense_swiglu_clamp.is_some() => {
+                let lines = facts.ffn.dense_swiglu_clamp.unwrap_or_default();
+                match crate::act_layers::read_dense_swiglu_clamp(file, &arch, &trunk, lines)? {
+                    Some(clamps) => crate::config::FfnActivation::SwigluClamped(clamps),
+                    None => crate::config::FfnActivation::Swiglu,
+                }
+            }
             // The two clamp arrays, read as `step35.cpp:28-29` read them
             // (optional; a file with neither is plain SwiGLU).
             _ if facts.ffn.reads_swiglu_clamps => {
@@ -1373,7 +1382,7 @@ impl ModelConfig {
             ));
         }
 
-        Ok(ModelConfig {
+        let config = ModelConfig {
             kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),
             name,
             n_layers,
@@ -1490,6 +1499,12 @@ impl ModelConfig {
             rope_theta_swa,
             ffn_activation,
             best_effort_fields: Box::leak(best_effort_fields.into_boxed_slice()),
-        })
+        };
+        // The throws that hold a key to what the loader resolved
+        // (`HparamRules::config_checks`).
+        if let Some(reason) = (facts.rules.config_checks)(file, &config) {
+            return Err(LoadError::UnsupportedFeature(arch, reason));
+        }
+        Ok(config)
     }
 }

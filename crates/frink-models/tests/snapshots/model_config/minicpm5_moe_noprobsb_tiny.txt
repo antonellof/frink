@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/minicpm5_moe_noprobsb_tiny.gguf
+config: REFUSED: architecture 'minicpm5_moe' requires unimplemented feature: `blk.1.exp_probs_b.bias` is absent; minicpm5-moe.cpp:58,65-70 create it as REQUIRED on a routed layer

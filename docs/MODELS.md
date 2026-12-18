@@ -46,6 +46,8 @@ can do is [`FEATURES.md`](FEATURES.md).
 | Muse-Spark (`muse-spark`) | Every branch rejoins the stream as `x * alpha + branch * beta`, two learned vectors per site (`crate::residual_form`). Each attention head is normed with no weight before the sigmoid gate, the attention branch is normed with no weight after `wo`, and the FFN branch is multiplied by `post_ffw_norm` before its norm (`crate::post_norm`), those two at the file's `post_norm_epsilon`. Every layer routes through a latent MoE (`crate::moe_latent`) whose operand is normed by `ffn_pre_exp_norm` and whose every expert output is multiplied by `ffn_post_exp_norm` and normed before its router weight. No fused kernel has any of these, so `-ngl` keeps it on the host bodies. A file without one of the keys `muse-spark.cpp:4-17` reads with `get_key`, the QK norms, the gate, `post_ffw_norm`, `exp_probs_b`, the residual vectors or the expert norms, with a `post_attention_norm` tensor, with gating other than softmax or sigmoid, or with an attention softcap, is refused by name |
 | K2 Horizon (`k2-horizon`) | Every norm, the final one too, divides the row into `attention.group_norm_groups` slices, each normed by its own RMS (`crate::norm`). The optional attention gate is a base-2 softplus, `log2(1 + 2^x)` (`crate::attn_gate`). On the routed layers of a file that declares `attention.value_expert_count`, V is a routed sum of value experts, `silu(attn_v_exps[e] · x)` weighted by a router that shares the FFN experts' gating, renormalisation and scale (`crate::value_experts`). No fused kernel has any of these, so `-ngl` keeps a model that groups its norms or routes V on the host bodies. A file whose group count does not divide `n_embd`, whose value expert counts fail llama.cpp's asserts, without a routed layer's value experts or expert width, with gating other than softmax or sigmoid, or with a per-layer expert width that differs between routed layers, is refused by name |
 | Granite Switch (`graniteswitch`) | An adapter activation token is embedded as its substitute. A router attention layer past the last block, with its own KV cache, picks each token's adapter slot, and every one of the seven projections adds that slot's LoRA delta `B[slot] (A[slot] x)` (`crate::adapter_switch`). The router's cache is one more per-layer cache, one head wide, in every KV store; slot save and restore refuse the model, since the slot file holds one geometry. No fused kernel routes a token, so `-ngl` keeps the model on the host bodies. A file whose adapter token arrays miss an adapter, whose substitutes fall outside the vocabulary, whose head, value and rotary widths differ, or without one of its LoRA tensors, is refused by name |
+| MiniCPM5 MoE (`minicpm5_moe`) | A per-element sigmoid gate, projected from the normed attention input by its own `attn_gate` tensor, multiplies the attention output before `wo`. Routing is sigmoid when the file has no `expert_gating_func` (the converter writes none), with `exp_probs_b`, `expert_weights_norm` and `expert_weights_scale`, after `leading_dense_block_count` dense layers and with a shared expert. A file without one of the keys `minicpm5-moe.cpp:8-13` reads with `get_key`, without the gate, or without a routed layer's `exp_probs_b` or shared expert, or whose key and value widths differ, is refused by name |
+| Ricursive (`ricursive`) | Each layer's V is projected from `x0 + (attn_norm(h) - x0) * sigmoid(lambda)`, `x0` the scaled token embeddings and `lambda` the layer's `attn_vres_lambda` (`crate::value_residual`); Q, K and the optional sigmoid gate read the normed input. RoPE runs on the sliding layers only, at `rope.freq_base_swa` when the file has it; the full layers are NoPE. The per-layer `swiglu_clamp` clamps the gate before the SiLU where it is above zero. No fused kernel reads the embeddings into V, so `-ngl` keeps a file with the lambdas on the host bodies. A file without the window or with a zero one, without the QK or sandwich norms, with a window array of the wrong length or no sliding layer, a `rope_pattern` that is not the sliding layers, a gate or lambda on some layers only, a negative, non-finite or positive but at most `1e-6` clamp, or unequal key and value widths, is refused by name |
 | Ternary-Bonsai-2-27B (PrismML) | Verified on the real checkpoint on CPU and Metal. `PTQ1_0` has kernels on every backend ([`KERNELS.md`](KERNELS.md)); `PQ2_0` is recognised, not executed |
 | BERT (`bert`), nomic-bert (`nomic-bert`), jina-bert-v2 (`jina-bert-v2`), jina-bert-v3 (`jina-bert-v3`), NeoBERT (`neo-bert`), EuroBERT (`eurobert`) | Encoders, for `/v1/embeddings`. A cross-encoder with a rank head answers `/v1/rerank`; `/v1/score` takes either |
 
@@ -66,7 +68,7 @@ counted separately. `frink archs` is the authoritative list.
 | Kimi K3, DeepSeek V4 | Loaders and primitives only; nothing has run end to end on a real checkpoint |
 | GLM-5.2 (`glm-dsa`) | Dedicated engine with the lightning indexer. It reads the keys llama.cpp's converter writes and matches libllama on converter-shaped synthetic files (first token and a 32-step decode, `tests/glm_dsa_graphs.rs`), the indexer's top-k binding on one of them. Nothing has run on a real checkpoint (744B). A file without the `_mla` head widths, with YaRN, or whose first layer is a shared indexer layer is refused by name |
 | `bailingmoe3`, `dots3note`, `hy_v4`, `deepseek41` (DeepSeek-V4.1-Flash), `glm5-next` (GLM-5.3-Flash) | Each needs an attention or residual layout this engine does not have, and is refused by name |
-| `minicpm5_moe`, `ergo`, `limite`, `domynedge`, `ricursive`, `clover_moe`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
+| `ergo`, `limite`, `domynedge`, `clover_moe`, `qwen4exp`, `grovemoe`, `phi4` | Unaudited; see below |
 | `hy_v4_flash`, `kimi-k31`, `mistral-large4`, `metis16`, `raon1`, `xing4_0`, `zaya1` | Each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
 | `kokoro`, `tiny-voca`, `zonos3`, `moshi`, `cohere_asr_v2` | Speech models; deferred with the audio scope |
 | `nemochonk` | Three hyper-connection residual streams, delta-product recurrent layers, MQA under a sparse indexer and a latent MoE: each needs an attention, residual or recurrence layout this engine does not have, and is refused by name |
@@ -419,18 +421,17 @@ row for row, and fails on a catalog name without a row.
 
 ## The unaudited architectures
 
-None of the 9 is a fixture away. One, `minicpm5_moe`, is a single
-match arm away (table rows on served seams); each of the others needs
-code or a reading nobody has done. All 9 have now been read on both
-sides. Each
+None of the 7 is a fixture away or a single match arm away; each
+needs code or a reading nobody has done. All 7 have now been read on
+both sides. Each
 refusal prints its own blocker with the `llama.cpp/src/models/*.cpp`
 line that decides it, so trust `frink -m <file>` over this table.
 
 | Class | Count |
 |---|---|
 | fixture-away | 0 |
-| one match arm | 1 |
-| new code | 7 |
+| one match arm | 0 |
+| new code | 6 |
 | unknown | 1 |
 
 Upstream keeps adding architectures, so this count rises whenever the
@@ -440,11 +441,9 @@ is the last move's audit).
 
 | Architecture | What is missing |
 |---|---|
-| `minicpm5_moe` | Table rows only: a per-element attention output gate from its own `attn_gate` tensor, sigmoid routing with `exp_probs_b`, leading dense layers and a shared expert |
 | `ergo` | Learned per-channel residual scales, ungated ReLU-squared experts, and a per-expert post norm |
 | `limite` | Dense cross-layer connections (MUDD), a gated value embedding, exclusive self-attention, and a sigmoid logit cap |
 | `domynedge` | Per-layer head counts and head widths, and a separate rotary width for the sliding layers |
-| `ricursive` | A value residual: every layer's V mixes in the token embeddings |
 | `clover_moe` | `qwen35moe`'s hybrid with a per-layer expert width |
 | `qwen4exp` | A gated delta-net over a hybrid memory INDEX (`src/models/qwen4exp.cpp`, `llama-memory-hybrid-idx.h`): a memory class frink does not have, which -- by a block-sparse QSA indexer and a pooled-KV score, the PLE n-gram hash with one constant set per layer -- selects which KV cells each layer reads, so no decoder body can serve it |
 | `grovemoe` | A second expert bank, and llama.cpp's graph and the reference model disagree about it. There is no single graph to match |

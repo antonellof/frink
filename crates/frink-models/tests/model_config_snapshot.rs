@@ -220,6 +220,7 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         ssm,
         q_gate_interleaved,
         value_experts,
+        value_residual,
     } = a;
     let _ = writeln!(out, "{p}.q_proj: {}", wm(q_proj));
     let _ = writeln!(out, "{p}.k_proj: {}", wm(k_proj));
@@ -275,6 +276,7 @@ fn attn_digest(p: &str, a: &AttnWeights, out: &mut String) {
         None => "None".into(),
     };
     let _ = writeln!(out, "{p}.value_experts: {ve}");
+    let _ = writeln!(out, "{p}.value_residual: {value_residual:?}");
 }
 
 fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {

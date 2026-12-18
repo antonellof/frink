@@ -901,6 +901,7 @@ pub(crate) fn load_non_gqa_attention(
         ssm,
         q_gate_interleaved: false,
         value_experts: None,
+        value_residual: None,
     })
 }
 
@@ -1446,6 +1447,7 @@ mod tests {
             ssm: None,
             q_gate_interleaved: false,
             value_experts: None,
+            value_residual: None,
         };
         assert!(
             check_gqa_projection_widths(0, shape, head_dim, head_dim, hidden, &build(24, 12))

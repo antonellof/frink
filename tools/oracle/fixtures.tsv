@@ -236,6 +236,9 @@ mellum_tiny                              match                        make_mellu
 mimo2_novscale_tiny                      match                        make_mimo2_fixture.py OUT --no-value-scale
 mimo2_split_tiny                         match                        make_mimo2_fixture.py OUT --split
 mimo2_tiny                               match                        make_mimo2_fixture.py OUT
+minicpm5_moe_noprobsb_tiny               both-fail                    make_minicpm5_moe_fixture.py OUT --no-probs-b  # refusal evidence: minicpm5-moe.cpp:58 creates exp_probs_b.bias REQUIRED on a routed layer
+minicpm5_moe_softmax_tiny                match                        make_minicpm5_moe_fixture.py OUT --softmax
+minicpm5_moe_tiny                        match                        make_minicpm5_moe_fixture.py OUT
 minicpm_attention_scale_tiny             both-fail                    make_minicpm_fixture.py OUT --attention-scale  # libllama ee467158 aborts creating its context (the fused-op probe in llama_context::sched_reserve builds a flash-attention graph even with flash attention off): ggml.c:5531 asserts Q row strides are multiples of 16 bytes, which this fixture's head width is not; frink still refuses it by name
 minicpm_declared_tiny                    match                        make_minicpm_fixture.py OUT --declared
 minicpm_tiny                             match                        make_minicpm_fixture.py OUT
@@ -315,6 +318,10 @@ qwen3next_tiny                           match                        make_qwen3
 qwen_nobias_tiny                         both-fail                    make_qwen_fixture.py OUT --no-qkv-bias  # refusal evidence: qwen.cpp:28 creates attn_qkv.bias REQUIRED (#447)
 qwen_tiny                                match                        make_qwen_fixture.py OUT
 refact_tiny                              match                        make_alibi_fixture.py OUT --arch refact
+ricursive_mixedvres_tiny                 both-fail                    make_ricursive_fixture.py OUT --mixed-vres  # refusal evidence: ricursive.cpp:103-105 throws unless attn_vres_lambda is in every layer or in none
+ricursive_plain_tiny                     match                        make_ricursive_fixture.py OUT --plain
+ricursive_ropemismatch_tiny              both-fail                    make_ricursive_fixture.py OUT --rope-mismatch  # refusal evidence: ricursive.cpp:42-47 throws unless rope_pattern rotates exactly the sliding layers
+ricursive_tiny                           match                        make_ricursive_fixture.py OUT
 seed_oss_tiny                            match                        make_seed_oss_fixture.py OUT
 smallthinker_nowindow_tiny               match                        make_smallthinker_fixture.py OUT --no-window
 smallthinker_swa2_tiny                   match                        make_smallthinker_fixture.py OUT --swa-period 2

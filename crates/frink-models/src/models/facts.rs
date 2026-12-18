@@ -178,6 +178,11 @@ pub struct FfnFacts {
     /// `act_layers::CLAMP_BEFORE_SILU`: the clamped SwiGLU clamps the gate
     /// BEFORE the SiLU (`ggml_swiglu_clamp`).
     pub clamp_before_silu: bool,
+    /// The lines where the graph reads `{arch}.swiglu_clamp`
+    /// (`LLM_KV_SWIGLU_CLAMP`) for its DENSE FFN, clamping where the
+    /// entry is above zero (`ricursive.cpp:7-12,207-209`,
+    /// `act_layers::read_dense_swiglu_clamp`). `None`: the key is dead.
+    pub dense_swiglu_clamp: Option<&'static str>,
 }
 
 /// Norm rows (`norm`, `sub_norms`).
@@ -344,6 +349,11 @@ pub struct TensorFacts {
     /// the key is dead, as `llama-model.cpp:1609` reads it for every
     /// architecture and only `apertus.cpp` uses it.
     pub vocab_size_out: Option<&'static str>,
+    /// `value_residual`: the lines where the graph creates
+    /// `attn_vres_lambda` and projects V from a mix of the normed input
+    /// and the token embeddings (`ricursive.cpp:87,148-155`). `None`: the
+    /// tensor is not read, and a file carrying it is refused as unread.
+    pub value_residual: Option<&'static str>,
 }
 
 /// The decisions that are code rather than rows: each takes a
@@ -373,6 +383,16 @@ pub struct HparamRules {
     /// `weightless_qk_norm(arch, n_experts)`: Q and K normed with no
     /// weight (`llama4.cpp:43`).
     pub weightless_qk_norm: fn(&str, usize) -> bool,
+    /// The throws upstream that need the RESOLVED configuration, not the
+    /// raw file: a key the graph holds to the sliding-layer pattern it
+    /// resolved (`ricursive.cpp:30-47`). Run last in
+    /// `ModelConfig::from_gguf`, on the config it built; `None` loads.
+    pub config_checks: fn(&dyn TensorSource, &crate::ModelConfig) -> Option<String>,
+}
+
+/// [`HparamRules::config_checks`] for an architecture with none.
+pub fn no_config_checks(_: &dyn TensorSource, _: &crate::ModelConfig) -> Option<String> {
+    None
 }
 
 /// [`HparamRules::load_checks`] for an architecture with none.
@@ -493,6 +513,7 @@ impl HparamRules {
         load_checks: no_load_checks,
         weightless_qk_norm: crate::weightless_qk_norm::no_weightless_qk_norm,
         required_keys: &[],
+        config_checks: no_config_checks,
     };
 
     /// Why the architecture's own `load_arch_hparams` /
@@ -552,6 +573,7 @@ impl ArchFacts {
             xielu: false,
             reads_swiglu_clamps: false,
             clamp_before_silu: false,
+            dense_swiglu_clamp: None,
         },
         norm: NormFacts {
             norm_by_rms_eps_key: false,
@@ -610,6 +632,7 @@ impl ArchFacts {
             unread_layer_tensors: &[],
             output_head: crate::required_tensors::OutputHead::TiedFallback,
             vocab_size_out: None,
+            value_residual: None,
         },
         rules: HparamRules::LEGACY,
     };
@@ -695,6 +718,8 @@ impl ArchFacts {
                 // No table: `maple` and `step35` are in `crate::models`.
                 reads_swiglu_clamps: false,
                 clamp_before_silu: crate::act_layers::clamp_before_silu_from_table(arch),
+                // No table: `ricursive` is in `crate::models`.
+                dense_swiglu_clamp: None,
             },
             norm: NormFacts {
                 // No table: `cohere2moe` was the only row.
@@ -803,6 +828,8 @@ impl ArchFacts {
                 output_head: crate::required_tensors::output_head_from_table(arch),
                 // No table: `apertus` is in `crate::models`.
                 vocab_size_out: None,
+                // No table: `ricursive` is in `crate::models`.
+                value_residual: None,
             },
             rules: HparamRules::LEGACY,
         }

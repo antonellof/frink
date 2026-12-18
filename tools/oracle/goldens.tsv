@@ -219,6 +219,12 @@ fixtures/decode_steps/muse_spark.txt decode REF_DECODE_STEPS=32 $F/muse_spark_ti
 k2_horizon_graphs.rs:K2_GOLDEN logits $F/k2_horizon_tiny.gguf @GRAPH
 k2_horizon_graphs.rs:K2_SOFTMAX_GOLDEN logits $F/k2_horizon_softmax_tiny.gguf @GRAPH
 fixtures/decode_steps/k2_horizon.txt decode REF_DECODE_STEPS=32 $F/k2_horizon_tiny.gguf @GRAPH
+minicpm5_moe_graphs.rs:MINICPM5_GOLDEN logits $F/minicpm5_moe_tiny.gguf @GRAPH
+minicpm5_moe_graphs.rs:MINICPM5_SOFTMAX_GOLDEN logits $F/minicpm5_moe_softmax_tiny.gguf @GRAPH
+fixtures/decode_steps/minicpm5_moe.txt decode REF_DECODE_STEPS=32 $F/minicpm5_moe_tiny.gguf @GRAPH
+ricursive_graphs.rs:RICURSIVE_GOLDEN logits $F/ricursive_tiny.gguf @GRAPH
+ricursive_graphs.rs:RICURSIVE_PLAIN_GOLDEN logits $F/ricursive_plain_tiny.gguf @GRAPH
+fixtures/decode_steps/ricursive.txt decode REF_DECODE_STEPS=32 $F/ricursive_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SWITCH_GOLDEN logits $F/granite_switch_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SOFT_GOLDEN logits $F/granite_switch_soft_tiny.gguf @GRAPH
 fixtures/decode_steps/granite_switch.txt decode REF_DECODE_STEPS=32 $F/granite_switch_tiny.gguf @GRAPH

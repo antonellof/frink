@@ -152,6 +152,7 @@ impl Decoder {
                 ssm: None,
                 q_gate_interleaved: false,
                 value_experts: None,
+                value_residual: None,
             };
 
             // Leading dense layers (see ModelConfig::layer_is_dense's

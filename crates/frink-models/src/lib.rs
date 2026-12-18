@@ -156,6 +156,7 @@ pub(crate) mod test_source;
 pub mod tokenizer;
 pub mod unread_tensors;
 pub mod value_experts;
+pub mod value_residual;
 pub mod vision;
 pub mod vl_engine;
 pub mod weight_scales;

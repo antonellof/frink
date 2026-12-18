@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/ricursive_mixedvres_tiny.gguf
+config: REFUSED: architecture 'ricursive' requires unimplemented feature: `attn_vres_lambda.weight` is in layer 0 and not in layer 1; ricursive.cpp:99-105 require it in every layer or in none

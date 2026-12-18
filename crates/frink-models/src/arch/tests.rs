@@ -156,7 +156,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
         }
     }
     assert!(
-        seen == 9,
+        seen == 7,
         "every unaudited generic architecture is triaged; found {seen}. \
          It was 47 until the triage found `minicpm3` was an MLA model on the \
          generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -326,7 +326,13 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          closed on its grouped RMS norm, base-2 softplus gate and value experts \
          (`crate::models::k2_horizon`, tests/k2_horizon_graphs.rs), and 9 when \
          `graniteswitch` closed on its per-token adapter selection \
-         (`crate::models::granite_switch`, tests/granite_switch_graphs.rs)"
+         (`crate::models::granite_switch`, tests/granite_switch_graphs.rs), and 8 when \
+         `minicpm5_moe` closed on the one match arm its verdict named, a required sigmoid \
+         gate on the normed input (`crate::models::minicpm5_moe`, \
+         tests/minicpm5_moe_graphs.rs), and 7 when `ricursive` closed on its value \
+         residual, each layer's V projected from a lerp of its normed input toward the \
+         scaled embeddings (`crate::value_residual`, `crate::models::ricursive`, \
+         tests/ricursive_graphs.rs)"
     );
 }
 

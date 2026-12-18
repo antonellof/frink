@@ -151,6 +151,7 @@ impl Decoder {
         // [batch, hidden], flattened row-major.
         let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| start_pos + b);
         let skip_rows = self.config.skip_stream.then(|| hidden_batch.clone());
+        let vres_rows = self.value_residual_rows(&hidden_batch);
 
         #[cfg(feature = "metal")]
         let use_metal_attn = crate::decoder::metal_eligibility::metal_attn_switched_on()
@@ -541,6 +542,7 @@ impl Decoder {
                     &normed_batch,
                     batch_size,
                     qkv_acts.as_ref(),
+                    vres_rows.as_deref(),
                 );
                 drop(qkv_acts);
                 // `granite-switch.cpp:355-357`: each row's slot's deltas on
