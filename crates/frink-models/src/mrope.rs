@@ -39,13 +39,27 @@
 //! - Qwen3-VL (`[24, 20, 20, 0]` over 64): bands 61 and 62, whose
 //!   sectors are past `3 * 20` in the `h` and `w` slots, stay at 0.
 //!
-//! frink spells a band at position 0 as a per-band divisor of `+inf`
-//! ([`text_rope_divisors`]), folded into `ModelConfig::rope_freqs`: every
-//! RoPE body divides the band's angle by it, `angle / inf = 0` exactly,
-//! and a divisor of 1 on every other band leaves NEOX's angle as it was.
-//! That is text positions only: an image row's three streams differ,
-//! which the decode-with-image step needs a real per-stream rotation for
-//! (docs/plans/multimodal.md).
+//! Which stream each band reads is ONE table, [`band_stream`], and both
+//! rotations frink runs are derived from it:
+//!
+//! - a TOKEN's rotation: frink spells a band at position 0 as a per-band
+//!   divisor of `+inf` ([`MropeRotation::text_divisors`]), folded into
+//!   `ModelConfig::rope_freqs`: every RoPE body divides the band's angle
+//!   by it, `angle / inf = 0` exactly, and a divisor of 1 on every other
+//!   band leaves NEOX's angle as it was;
+//! - an EMBEDDING ROW's rotation (an image's, `MTMD_POS_TYPE_MROPE`):
+//!   its streams are `[t, y, x, 0]`, which differ, so each band is
+//!   turned by its own stream's running angle
+//!   (`frink_core::attention::apply_mrope`, `ggml_mrope_cache_init`'s
+//!   four running products) over [`MropeRotation::band_stream`]. The
+//!   `+inf` divisors stay folded: the fourth stream of every Qwen-VL row
+//!   is 0 (`mtmd_image_tokens_get_decoder_pos`, `pos.z = 0`), and `0 /
+//!   inf` is the `0` ggml computes. A section order that would put
+//!   another stream there is refused ([`section_order_refusal`]).
+//!
+//! On `[p, p, p, 0]` the two are the same rotation bit for bit
+//! (`frink_core::attention::rope`'s tests, and
+//! `token_and_row_rotations_agree_on_text_positions` below).
 //!
 //! Measured on libllama at `752103e9`: `qwen2vl_text_tiny`'s `[2, 2, 2,
 //! 0]` and the same file with `[6, 0, 0, 0]` give byte-identical logits
@@ -94,7 +108,7 @@ pub enum MultiRope {
 pub enum MropeOnText {
     /// The architecture's text layout is NEOX, and on text positions
     /// this mode is NEOX with the bands on the fourth stream at
-    /// position 0 ([`text_rope_divisors`]): served, pinned against
+    /// position 0 ([`MropeRotation::text_divisors`]): served, pinned against
     /// libllama.
     Neox(MultiRope),
     /// The architecture's text layout is NORM and the converter
@@ -114,12 +128,27 @@ pub enum SectionsRead {
     WhenDeclared,
 }
 
+/// Whether a graph decodes embedding rows (an image's, through
+/// `mtmd_helper_eval_chunks`) in frink, and what their width is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingRowsRule {
+    /// Not held to libmtmd here: embedding rows are refused by name.
+    Refused,
+    /// Rows of `n_embd` (`qwen2vl`).
+    Plain,
+    /// Rows of `n_embd * (1 + n_deepstack_layers)` (`qwen3vl`,
+    /// `llama-hparams.cpp:118-130`): slice `il + 1` of a row is added to
+    /// the hidden state after layer `il` (`qwen3vl.cpp:150-154`).
+    Deepstack,
+}
+
 /// One generic-path graph that reads `rope.dimension_sections`.
 #[derive(Debug, Clone, Copy)]
 pub struct MropeReader {
     pub arch: &'static str,
     pub on_text: MropeOnText,
     pub sections: SectionsRead,
+    pub embedding_rows: EmbeddingRowsRule,
     pub lines: &'static str,
 }
 
@@ -129,12 +158,14 @@ pub const MROPE_READERS: &[MropeReader] = &[
         arch: "glm4moe",
         on_text: MropeOnText::Neox(MultiRope::Mrope),
         sections: SectionsRead::WhenDeclared,
+        embedding_rows: EmbeddingRowsRule::Refused,
         lines: "src/models/glm4-moe.cpp:6,145,188; llama-model.cpp:4086-4087",
     },
     MropeReader {
         arch: "glm4",
         on_text: MropeOnText::RefusedNormBase,
         sections: SectionsRead::WhenDeclared,
+        embedding_rows: EmbeddingRowsRule::Refused,
         lines: "src/models/glm4.cpp:5,112-119; llama-model.cpp:4084-4085; conversion/glm.py:53-85",
     },
     // `qwen35.cpp:6` reads the sections as REQUIRED and its full
@@ -145,12 +176,14 @@ pub const MROPE_READERS: &[MropeReader] = &[
         arch: "qwen35",
         on_text: MropeOnText::Neox(MultiRope::Imrope),
         sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Refused,
         lines: "src/models/qwen35.cpp:6,346-347; llama-model.cpp:4073-4082",
     },
     MropeReader {
         arch: "qwen35moe",
         on_text: MropeOnText::Neox(MultiRope::Imrope),
         sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Refused,
         lines: "src/models/qwen35moe.cpp:9; llama-model.cpp:4073-4082",
     },
     // Qwen2-VL and Qwen2.5-VL: one text graph (`conversion/qwenvl.py:
@@ -159,12 +192,14 @@ pub const MROPE_READERS: &[MropeReader] = &[
         arch: "qwen2vl",
         on_text: MropeOnText::Neox(MultiRope::Mrope),
         sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Plain,
         lines: "src/models/qwen2vl.cpp:5,75-76; llama-model.cpp:4070-4072",
     },
     MropeReader {
         arch: "qwen3vl",
         on_text: MropeOnText::Neox(MultiRope::Imrope),
         sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Deepstack,
         lines: "src/models/qwen3vl.cpp:5,107,112; llama-model.cpp:4073-4082",
     },
 ];
@@ -224,22 +259,46 @@ pub fn read_sections(file: &impl TensorSource, arch: &str) -> Result<Option<[u32
     }
 }
 
-/// Whether band `band` (of `n_rot / 2`) takes its angle from the fourth
-/// position stream, `e`, under `mode` and `sections`: the last arm of
-/// `ggml_mrope_cache_init`'s stream choice (`ggml-cpu/ops.cpp:
-/// 6417-6437`). `sections` must not sum to zero.
-pub fn band_on_fourth_stream(mode: MultiRope, sections: [u32; 4], band: usize) -> bool {
+/// The position stream band `band` (of `n_rot / 2`) takes its angle
+/// from under `mode` and `sections`: 0 `t`, 1 `h` (an image row's `y`),
+/// 2 `w` (its `x`), 3 `e`. `ggml_mrope_cache_init`'s choice
+/// (`ggml-cpu/ops.cpp:6406-6437` at `752103e9`), the one table both
+/// rotations are derived from (module docs). `sections` must not sum to
+/// zero.
+pub fn band_stream(mode: MultiRope, sections: [u32; 4], band: usize) -> u8 {
     let [s0, s1, s2, s3] = sections.map(|s| s as usize);
     let sector = band % (s0 + s1 + s2 + s3);
     match mode {
-        MultiRope::Mrope => sector >= s0 + s1 + s2,
+        MultiRope::Mrope => {
+            if sector < s0 {
+                0
+            } else if sector < s0 + s1 {
+                1
+            } else if sector < s0 + s1 + s2 {
+                2
+            } else {
+                3
+            }
+        }
+        // The order of upstream's `if` chain: `h`, then `w`, then `t`.
         MultiRope::Imrope => {
-            let h = sector % 3 == 1 && sector < 3 * s1;
-            let w = sector % 3 == 2 && sector < 3 * s2;
-            let t = sector.is_multiple_of(3) && sector < 3 * s0;
-            !(h || w || t)
+            if sector % 3 == 1 && sector < 3 * s1 {
+                1
+            } else if sector % 3 == 2 && sector < 3 * s2 {
+                2
+            } else if sector.is_multiple_of(3) && sector < 3 * s0 {
+                0
+            } else {
+                3
+            }
         }
     }
+}
+
+/// Whether band `band` takes its angle from the fourth position stream,
+/// `e`: [`band_stream`] is 3.
+pub fn band_on_fourth_stream(mode: MultiRope, sections: [u32; 4], band: usize) -> bool {
+    band_stream(mode, sections, band) == 3
 }
 
 /// The per-band divisors that make NEOX rotation equal `mode` on text
@@ -248,31 +307,67 @@ pub fn band_on_fourth_stream(mode: MultiRope, sections: [u32; 4], band: usize) -
 /// `0 * scale^k`), 1 on every other. `None` when no band does, so the
 /// rotation is NEOX unchanged.
 pub fn text_band_divisors(mode: MultiRope, sections: [u32; 4], n_bands: usize) -> Option<Vec<f32>> {
-    let on_e: Vec<bool> = (0..n_bands)
-        .map(|k| band_on_fourth_stream(mode, sections, k))
-        .collect();
-    on_e.contains(&true).then(|| {
-        on_e.into_iter()
-            .map(|e| if e { f32::INFINITY } else { 1.0 })
+    divisors_of(&streams(mode, sections, n_bands))
+}
+
+fn streams(mode: MultiRope, sections: [u32; 4], n_bands: usize) -> Vec<u8> {
+    (0..n_bands)
+        .map(|k| band_stream(mode, sections, k))
+        .collect()
+}
+
+fn divisors_of(band_stream: &[u8]) -> Option<Vec<f32>> {
+    band_stream.contains(&3).then(|| {
+        band_stream
+            .iter()
+            .map(|&s| if s == 3 { f32::INFINITY } else { 1.0 })
             .collect()
     })
 }
 
-/// What a generic-path file's sections do to its text rotation: the
-/// divisors of [`text_band_divisors`] to fold into the per-band factors,
-/// `None` when the rotation is plain NEOX, `Err` for what upstream does
-/// not load or aborts on.
+/// What `n_embd_inp` an embedding row of this graph has, and whether the
+/// graph decodes such rows here at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddingRows {
+    /// `n_deepstack_layers`: 0 for a [`EmbeddingRowsRule::Plain`] graph.
+    pub n_deepstack_layers: usize,
+}
+
+/// A generic-path file's M-RoPE, as its graph rotates it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MropeRotation {
+    pub mode: MultiRope,
+    pub sections: [u32; 4],
+    /// [`band_stream`] for each of the `n_rot / 2` bands.
+    pub band_stream: std::sync::Arc<[u8]>,
+    /// `Some` when embedding rows are decoded through this graph
+    /// ([`EmbeddingRowsRule`]), `None` when they are refused.
+    pub embedding_rows: Option<EmbeddingRows>,
+}
+
+impl MropeRotation {
+    /// A token's rotation as divisors to fold into the per-band factors
+    /// ([`text_band_divisors`]), `None` when it is plain NEOX.
+    pub fn text_divisors(&self) -> Option<Vec<f32>> {
+        divisors_of(&self.band_stream)
+    }
+}
+
+/// What a generic-path file's sections do to its rotation: `None` when
+/// the rotation is plain NEOX (no reader, or a `WhenDeclared` reader
+/// whose file does not declare M-RoPE), `Err` for what upstream does not
+/// load or aborts on.
 ///
 /// `head_dim` is ggml's `ne0` and `n_rot` the rotated width. Upstream's
 /// aborts: `ggml_rope_multi` asserts one of the first three sections is
 /// nonzero (`ggml-cpu/ops.cpp:6542-6544`) and the sections' sum at most
 /// `ne0` (`:6393`).
-pub fn text_rope_divisors(
+pub fn read_rotation(
     file: &impl TensorSource,
     arch: &str,
     head_dim: usize,
     n_rot: usize,
-) -> Result<Option<Vec<f32>>, String> {
+) -> Result<Option<MropeRotation>, String> {
     let Some(reader) = reader(arch) else {
         return Ok(None);
     };
@@ -311,7 +406,63 @@ pub fn text_rope_divisors(
              ggml_mrope_cache_init asserts the sections fit it (ggml-cpu/ops.cpp:6393)"
         ));
     }
-    Ok(text_band_divisors(mode, sections, n_rot / 2))
+    let embedding_rows = match reader.embedding_rows {
+        EmbeddingRowsRule::Refused => None,
+        EmbeddingRowsRule::Plain => Some(EmbeddingRows {
+            n_deepstack_layers: 0,
+        }),
+        // `qwen3vl.cpp:4`: optional, 0 when absent.
+        EmbeddingRowsRule::Deepstack => Some(EmbeddingRows {
+            n_deepstack_layers: file
+                .metadata_u64(&format!("{arch}.n_deepstack_layers"))
+                .unwrap_or(0) as usize,
+        }),
+    };
+    Ok(Some(MropeRotation {
+        mode,
+        sections,
+        band_stream: streams(mode, sections, n_rot / 2).into(),
+        embedding_rows,
+    }))
+}
+
+/// `{arch}.rope.section_order` as `llama_model::load_hparams` reads it
+/// (`llama-model.cpp:1752-1757,1847-1849` at `752103e9`), for every
+/// architecture: `None` when the file may be run.
+///
+/// The key is optional, `"tyxz"` by default. `"zyxt"` swaps an
+/// embedding row's first and fourth streams before the rotation
+/// (`llm_graph_input_pos::set_input`, `llama-graph.cpp:270-302`); a
+/// token's streams are never permuted. Only `conversion/minicpm.py:267`
+/// writes it, for MiniCPM-V 4.7, which frink does not serve, and frink
+/// builds only `"tyxz"`: under `"zyxt"` an image row's fourth stream
+/// would hold its `t`, which the `+inf` divisors of
+/// [`MropeRotation::text_divisors`] would zero. Any other value is an
+/// unknown order upstream throws on, and `"zyxt"` on a graph without
+/// M-RoPE throws too.
+pub fn section_order_refusal(file: &impl TensorSource, arch: &str) -> Option<String> {
+    let key = format!("{arch}.rope.section_order");
+    let value = file.metadata(&key)?;
+    let order = match value.as_str() {
+        Some(o) => o,
+        None => {
+            return Some(format!(
+                "`{key}` is {value:?}, not a string (llama-model.cpp:1753 reads a string)"
+            ))
+        }
+    };
+    match order {
+        "tyxz" => None,
+        "zyxt" => Some(format!(
+            "`{key}` is \"zyxt\": it permutes an embedding row's position streams \
+             (llama-graph.cpp:270-302), and frink builds only \"tyxz\"; on a graph without \
+             M-RoPE llama-model.cpp:1847-1849 throws"
+        )),
+        other => Some(format!(
+            "`{key}` is {other:?}: llama-model.cpp:1755-1757 throws (\"unknown rope section \
+             order\")"
+        )),
+    }
 }
 
 /// `llama_hparams::use_mrope()` for a file.
@@ -470,6 +621,15 @@ mod tests {
     /// A REQUIRED reader refuses a file without the key, and ggml's two
     /// asserts refuse sections it would abort on; a `WhenDeclared`
     /// reader without the key is plain NEOX.
+    fn text_rope_divisors(
+        file: &StubSource,
+        arch: &str,
+        head_dim: usize,
+        n_rot: usize,
+    ) -> Result<Option<Vec<f32>>, String> {
+        read_rotation(file, arch, head_dim, n_rot).map(|r| r.and_then(|r| r.text_divisors()))
+    }
+
     #[test]
     fn upstream_throws_and_aborts_on_the_sections_are_refused() {
         let absent = StubSource::with_tensors(&[]);
@@ -488,5 +648,123 @@ mod tests {
         );
         // Not a reader: untouched whatever the key says.
         assert_eq!(text_rope_divisors(&absent, "llama", 12, 12), Ok(None));
+    }
+
+    /// Qwen2-VL's contiguous sections and Qwen3-VL's interleave, band by
+    /// band as `ggml_mrope_cache_init` picks them: rows on `h`, columns
+    /// on `w`, so an image row's `y` and `x` turn different bands.
+    #[test]
+    fn each_band_reads_the_stream_ggml_gives_it() {
+        let q2 = streams(MultiRope::Mrope, [16, 24, 24, 0], 64);
+        assert!(q2[..16].iter().all(|&s| s == 0));
+        assert!(q2[16..40].iter().all(|&s| s == 1));
+        assert!(q2[40..].iter().all(|&s| s == 2));
+        let q3 = streams(MultiRope::Imrope, [24, 20, 20, 0], 64);
+        assert_eq!(&q3[..6], [0, 1, 2, 0, 1, 2]);
+        assert_eq!(&q3[57..], [0, 1, 2, 0, 3, 3, 0]);
+        // The fixtures': t h h w e | t, and t h w t e | t.
+        assert_eq!(
+            streams(MultiRope::Mrope, [1, 2, 1, 1], 6),
+            [0, 1, 1, 2, 3, 0]
+        );
+        assert_eq!(
+            streams(MultiRope::Imrope, [3, 1, 1, 0], 6),
+            [0, 1, 2, 0, 3, 0]
+        );
+        assert_eq!(
+            streams(MultiRope::Mrope, [2, 2, 2, 0], 6),
+            [0, 0, 1, 1, 2, 2]
+        );
+    }
+
+    /// A token's rotation (NEOX over the `+inf` divisors) and an
+    /// embedding row's (each band at its own stream) are derived from
+    /// one table, and on a token's streams `[p, p, p, 0]` they are the
+    /// same rotation bit for bit, so text decoded beside an image is
+    /// rotated as step 4a rotated it.
+    #[test]
+    fn token_and_row_rotations_agree_on_text_positions() {
+        use frink_core::attention::{apply_mrope, apply_rope_with_freq_factors};
+        for (mode, sections) in [
+            (MultiRope::Mrope, [1, 2, 1, 1]),
+            (MultiRope::Imrope, [3, 1, 1, 0]),
+            (MultiRope::Imrope, [24, 20, 20, 0]),
+            (MultiRope::Mrope, [2, 2, 2, 0]),
+        ] {
+            let n_bands = sections.iter().sum::<u32>().max(6) as usize;
+            let bands = streams(mode, sections, n_bands);
+            let ff = text_band_divisors(mode, sections, n_bands).unwrap_or(vec![1.0; n_bands]);
+            for p in [0usize, 1, 5, 97] {
+                let x: Vec<f32> = (0..2 * n_bands).map(|i| (i as f32 * 0.37).sin()).collect();
+                let (mut token, mut row) = (x.clone(), x);
+                apply_rope_with_freq_factors(&mut token, p, 100.0, &ff);
+                apply_mrope(&mut row, [p, p, p, 0], &bands, 100.0, Some(&ff));
+                assert_eq!(
+                    token.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "{mode:?} {sections:?} at {p}"
+                );
+            }
+        }
+    }
+
+    /// The embedding-row rule rides the reader's row: a Qwen-VL text
+    /// tower decodes rows, `qwen3vl`'s as wide as its deepstack, and
+    /// every other reader refuses them.
+    #[test]
+    fn only_the_qwen_vl_towers_take_embedding_rows() {
+        let file = |arch: &str| {
+            StubSource::with_tensors(&[])
+                .with_key(
+                    &format!("{arch}.rope.dimension_sections"),
+                    arr(&[2, 2, 2, 0]),
+                )
+                .with_key(&format!("{arch}.n_deepstack_layers"), GgufValue::U32(2))
+        };
+        let rows = |arch: &str| {
+            read_rotation(&file(arch), arch, 12, 12)
+                .unwrap()
+                .expect("M-RoPE")
+                .embedding_rows
+        };
+        assert_eq!(
+            rows("qwen2vl"),
+            Some(EmbeddingRows {
+                n_deepstack_layers: 0
+            })
+        );
+        assert_eq!(
+            rows("qwen3vl"),
+            Some(EmbeddingRows {
+                n_deepstack_layers: 2
+            })
+        );
+        assert_eq!(rows("qwen35"), None);
+        assert_eq!(rows("glm4moe"), None);
+    }
+
+    /// `rope.section_order` loads only as upstream's default; `zyxt` is
+    /// the order frink does not build, anything else upstream's throw.
+    #[test]
+    fn a_section_order_other_than_tyxz_is_refused() {
+        let file =
+            |v: GgufValue| StubSource::with_tensors(&[]).with_key("qwen2vl.rope.section_order", v);
+        let absent = StubSource::with_tensors(&[]);
+        assert_eq!(section_order_refusal(&absent, "qwen2vl"), None);
+        assert_eq!(
+            section_order_refusal(&file(GgufValue::String("tyxz".into())), "qwen2vl"),
+            None
+        );
+        for (v, want) in [
+            (GgufValue::String("zyxt".into()), "frink builds only"),
+            (GgufValue::String("xyzt".into()), "unknown rope section"),
+            (GgufValue::U32(1), "not a string"),
+        ] {
+            let got = section_order_refusal(&file(v), "qwen2vl");
+            assert!(
+                got.as_deref().is_some_and(|r| r.contains(want)),
+                "{got:?} should name {want:?}"
+            );
+        }
     }
 }

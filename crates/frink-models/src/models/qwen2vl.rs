@@ -14,17 +14,19 @@
 //!   position stream but the fourth is the token's position, so the
 //!   rotation is NEOX with any band ggml gives the fourth stream left
 //!   at position 0 (`crate::mrope`); for the real `[16, 24, 24, 0]`
-//!   there is none. The graph asserts `n_rot == n_embd_head`
+//!   there is none. An image row turns each band by its own stream
+//!   (`crate::decoder::embd_rows`). The graph asserts `n_rot == n_embd_head`
 //!   (`:46`), refused here ([`load_checks`]).
 //! - **No `output.bias` add.** `:16` creates it `TENSOR_NOT_REQUIRED`
 //!   and the graph never reads it (`:125`, unlike `qwen2.cpp`). No
 //!   converter writes one; a file carrying it is refused as an unread
 //!   tensor rather than served with it ignored.
 //!
-//! The image path (embedding rows, image positions) is step 4 of
-//! docs/plans/multimodal.md; a text prompt is all this serves.
+//! Image rows reach it through `crate::mmproj::decode` (step 4 of
+//! docs/plans/multimodal.md), on the host CPU and from the library only.
 //!
-//! Evidence: `tests/qwen2vl_graphs.rs`, against libllama.
+//! Evidence: `tests/qwen2vl_graphs.rs`, against libllama, and
+//! `tests/mtmd_decode_graphs.rs` through an image, against libmtmd.
 
 use frink_gguf::TensorSource;
 

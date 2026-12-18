@@ -29,10 +29,11 @@
 //!   host bodies cannot disagree about which position a row is at.
 
 use frink_core::attention::{
-    apply_rope, apply_rope_interleaved, apply_rope_interleaved_with_freq_factors,
+    apply_mrope, apply_rope, apply_rope_interleaved, apply_rope_interleaved_with_freq_factors,
     apply_rope_with_freq_factors,
 };
 
+use super::embd_rows::RowPos;
 use super::Decoder;
 
 impl Decoder {
@@ -98,6 +99,45 @@ impl Decoder {
             return;
         };
         self.apply_rope_head_theta(slice, pos, theta, freq_factors.map(|f| &f[..]), rot_dim)
+    }
+
+    /// [`Self::apply_rope_head_layer`] for a row of a batch: a token at
+    /// its position, or an embedding row at its four position streams,
+    /// each band turned by the stream [`crate::mrope::band_stream`] gives
+    /// it (`ggml_rope_multi`). The layer's base, divisors and width are
+    /// the same `ModelConfig::layer_rope` answer either way; the divisors
+    /// carry the token rotation's `+inf` bands, which an embedding row's
+    /// fourth stream (always 0 here, `crate::mrope`) turns by `0 / inf`,
+    /// as ggml turns it by 0.
+    pub(crate) fn apply_rope_head_row(&self, slice: &mut [f32], pos: RowPos, layer_idx: usize) {
+        let streams = match pos {
+            RowPos::Token(p) => return self.apply_rope_head_layer(slice, p, layer_idx),
+            RowPos::Streams(streams) => streams,
+        };
+        let Some(crate::config::LayerRopeParams {
+            theta,
+            freq_factors,
+            rot_dim,
+        }) = self.config.layer_spec(layer_idx).rope
+        else {
+            return;
+        };
+        let mrope = self
+            .config
+            .mrope
+            .as_ref()
+            .expect("embedding rows are admitted only with M-RoPE (`Decoder::embd_rows`)");
+        let slice = match rot_dim {
+            Some(rot) if rot < slice.len() => &mut slice[..rot],
+            _ => slice,
+        };
+        apply_mrope(
+            slice,
+            streams,
+            &mrope.band_stream,
+            theta,
+            freq_factors.map(|f| &f[..]),
+        );
     }
 
     /// llama.cpp's RoPE `mscale` (ggml `rope_yarn`), applied where the

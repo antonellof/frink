@@ -1,18 +1,21 @@
 //! Multimodal projectors (`mmproj-*.gguf`), issue #407: the plan is
 //! docs/plans/multimodal.md.
 //!
-//! What exists (steps 1 to 3): the Qwen2-VL vision tower
+//! What exists (steps 1 to 4): the Qwen2-VL vision tower
 //! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters) and the
 //! Qwen3-VL one (`qwen3vl_merger`) loaded ([`config`]), their image
 //! preprocessing ([`preprocess`]) and their encoders on the host CPU
 //! ([`qwen2vl`], [`qwen3vl`], built from the shared blocks of
 //! [`graph`]), held to libmtmd's image embeddings. Every other
 //! projector type is refused by name
-//! ([`projector`]). Nothing feeds the embeddings to a text model yet,
-//! so the CLI and server still refuse images, and a companion mmproj
-//! found beside a model is only reported ([`warn_mmproj_if_present`]).
+//! ([`projector`]). [`decode`] tokenizes a prompt around an image and
+//! decodes it through the `qwen2vl` or `qwen3vl` text tower on the host
+//! CPU, held to libmtmd + libllama. No flag reaches it yet (step 5), so
+//! the CLI and server still refuse images, and a companion mmproj found
+//! beside a model is only reported ([`warn_mmproj_if_present`]).
 
 pub mod config;
+pub mod decode;
 pub mod graph;
 pub mod ops;
 pub mod preprocess;

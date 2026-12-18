@@ -22,7 +22,7 @@ Two rules hold for every flag:
 - A flag frink accepts and cannot honour is an error, never ignored.
 
 llama.cpp's media flags (`--mmproj`, `--image`, `--audio`, `--video` and
-the rest of the `mtmd` group) do not parse: frink has no image input yet
+the rest of the `mtmd` group) do not parse: the CLI has no image input yet
 (#407), and the error names
 [`plans/multimodal.md`](plans/multimodal.md).
 

@@ -1,0 +1,336 @@
+//! A prompt that holds an image, decoded through the text model: the
+//! library half of `mtmd_tokenize` and `mtmd_helper_eval_chunks`
+//! (`tools/mtmd/mtmd.cpp`, `mtmd-helper.cpp` and `mtmd-helper-common.h`
+//! at `752103e9`), docs/plans/multimodal.md step 4. No flag reaches it
+//! yet (step 5).
+//!
+//! What upstream does, and what this mirrors:
+//!
+//! - **Chunks.** The prompt is split at the media marker
+//!   (`split_text`, empty pieces dropped). Each text piece is tokenized
+//!   on its own (`add_special = false`); an image becomes the
+//!   projector's begin marker (tokenized with special tokens parsed),
+//!   the image chunk, and its end marker, the markers joining the
+//!   neighbouring text chunks. BOS goes in front of the first chunk
+//!   (`add_special` and the vocabulary's `add_bos`), EOS at the end.
+//! - **Positions.** A text token takes the next position. An image of
+//!   an `nx` by `ny` grid at `p0` has row `i` at `t = p0`, `y = p0 + i /
+//!   nx`, `x = p0 + i % nx`, `z = 0` (`mtmd_image_tokens_get_decoder_pos`,
+//!   `MTMD_POS_TYPE_MROPE`), streams written `[t, y, x, z]`
+//!   (`set_position_mrope_2d`), and the position after it is `p0 +
+//!   max(nx, ny)` (`mtmd_image_tokens_get_n_pos`), not `p0 + nx * ny`.
+//! - **Batches.** Text in batches of at most `n_batch` tokens, image
+//!   rows in batches of at most `n_batch` rows
+//!   (`mtmd_helper_decode_image_chunk`), causal (Qwen-VL is not in
+//!   `mtmd_decode_use_non_causal`). Only the last text chunk's last
+//!   token has logits.
+
+use super::config::{MmprojError, VisionHparams, VisionTower};
+use super::preprocess::{preprocess, RgbImage};
+use crate::tokenizer::SpecialTokens;
+use crate::Decoder;
+use frink_core::cache::KvCache;
+
+/// `mtmd_default_marker()`.
+pub const DEFAULT_MEDIA_MARKER: &str = "<__media__>";
+
+/// One image's rows, as `mtmd_encode_chunk` leaves them: `nx * ny`
+/// rows of `width`, in raster order of the merged grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageRows {
+    pub data: Vec<f32>,
+    pub width: usize,
+    /// Merged tokens across (`n_output_tokens_x`: patches across / 2).
+    pub nx: usize,
+    /// Merged tokens down.
+    pub ny: usize,
+}
+
+impl ImageRows {
+    pub fn n_tokens(&self) -> usize {
+        self.nx * self.ny
+    }
+
+    /// The positions the image advances the text by
+    /// (`mtmd_image_tokens_get_n_pos`, `MTMD_POS_TYPE_MROPE`).
+    pub fn n_pos(&self) -> usize {
+        self.nx.max(self.ny)
+    }
+
+    /// Each row's `[t, y, x, z]` for an image at `p0`
+    /// (`mtmd_image_tokens_get_decoder_pos`, `MTMD_POS_TYPE_MROPE`).
+    pub fn positions(&self, p0: usize) -> Vec<[usize; 4]> {
+        (0..self.n_tokens())
+            .map(|i| [p0, p0 + i / self.nx, p0 + i % self.nx, 0])
+            .collect()
+    }
+}
+
+impl VisionTower {
+    pub fn hparams(&self) -> &VisionHparams {
+        match self {
+            Self::Qwen2Vl(v) => &v.hparams,
+            Self::Qwen3Vl(v) => &v.hparams,
+        }
+    }
+
+    /// The text around an image (`img_beg`, `img_end`,
+    /// `mtmd.cpp:1120-1136`): `<|vision_start|>` and `<|vision_end|>` for
+    /// all three Qwen-VL mergers.
+    pub fn image_markers(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => ("<|vision_start|>", "<|vision_end|>"),
+        }
+    }
+
+    /// The width of one row (`n_mmproj_embd`): the text model's
+    /// `n_embd_inp`.
+    pub fn n_embd_out(&self) -> usize {
+        match self {
+            Self::Qwen2Vl(v) => v.n_embd_out(),
+            Self::Qwen3Vl(v) => v.n_embd_out(),
+        }
+    }
+
+    /// One decoded RGB image to its rows: the projector's preprocessing
+    /// (`smart_resize`, Pillow's bicubic, mean and std), then the tower.
+    pub fn encode_image(&self, img: &RgbImage) -> Result<ImageRows, MmprojError> {
+        let hp = self.hparams();
+        let img = preprocess(img, hp.resize, hp.image_mean, hp.image_std);
+        let (grid, data) = match self {
+            Self::Qwen2Vl(v) => (v.grid(&img)?, v.encode(&img)?),
+            Self::Qwen3Vl(v) => (v.grid(&img)?, v.encode(&img)?),
+        };
+        Ok(ImageRows {
+            data,
+            width: self.n_embd_out(),
+            nx: grid.nx / 2,
+            ny: grid.ny / 2,
+        })
+    }
+}
+
+/// One chunk of a prompt (`mtmd_input_chunk`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Chunk {
+    Text(Vec<usize>),
+    Image(ImageRows),
+}
+
+/// How a prompt's text is tokenized, as `mtmd_input_text` says.
+pub struct PromptText<'a> {
+    pub text: &'a str,
+    /// `parse_special`, for the prompt's own text. The image markers are
+    /// always parsed.
+    pub specials: SpecialTokens,
+    /// The token `add_special` puts first (BOS where the vocabulary adds
+    /// one), and the one it puts last (EOS where it adds one).
+    pub first: Option<usize>,
+    pub last: Option<usize>,
+}
+
+/// `mtmd_tokenize` with the default marker: the prompt split into text
+/// and image chunks, one image per marker, in order. `encode` is the
+/// text model's tokenizer with `add_special = false`.
+pub fn tokenize(
+    prompt: &PromptText<'_>,
+    images: Vec<ImageRows>,
+    markers: (&str, &str),
+    encode: &dyn Fn(&str, SpecialTokens) -> Vec<usize>,
+) -> Result<Vec<Chunk>, String> {
+    let n_markers = prompt.text.matches(DEFAULT_MEDIA_MARKER).count();
+    if n_markers != images.len() {
+        return Err(format!(
+            "number of media markers in text ({n_markers}) does not match number of bitmaps ({})",
+            images.len()
+        ));
+    }
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let add_text = |chunks: &mut Vec<Chunk>, ids: Vec<usize>| {
+        if ids.is_empty() {
+            return;
+        }
+        match chunks.last_mut() {
+            Some(Chunk::Text(t)) => t.extend(ids),
+            _ => chunks.push(Chunk::Text(ids)),
+        }
+    };
+    let mut images = images.into_iter();
+    for (i, piece) in prompt.text.split(DEFAULT_MEDIA_MARKER).enumerate() {
+        if i > 0 {
+            let image = images.next().expect("counted above");
+            add_text(&mut chunks, encode(markers.0, SpecialTokens::Parse));
+            chunks.push(Chunk::Image(image));
+            add_text(&mut chunks, encode(markers.1, SpecialTokens::Parse));
+        }
+        if !piece.is_empty() {
+            add_text(&mut chunks, encode(piece, prompt.specials));
+        }
+    }
+    if let Some(first) = prompt.first {
+        match chunks.first_mut() {
+            Some(Chunk::Text(t)) => t.insert(0, first),
+            _ => chunks.insert(0, Chunk::Text(vec![first])),
+        }
+    }
+    if let Some(last) = prompt.last {
+        add_text(&mut chunks, vec![last]);
+    }
+    Ok(chunks)
+}
+
+/// What [`eval_chunks`] leaves: the last token's logits and the position
+/// the next token goes at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Evaluated {
+    pub logits: Vec<f32>,
+    pub n_past: usize,
+}
+
+/// `mtmd_helper_eval_chunks(..., n_past, seq_id 0, n_batch, logits_last
+/// = true, ...)` on the host CPU: every chunk decoded into `kv_caches`
+/// in order, from position `n_past`.
+///
+/// Refused on a build with a GPU backend compiled in: a device body
+/// rotates a token at the cache's row count in places, and after an
+/// image the rows run ahead of the positions. Those bodies are not held
+/// to libmtmd yet (docs/plans/multimodal.md, step 6).
+pub fn eval_chunks(
+    decoder: &Decoder,
+    chunks: &[Chunk],
+    mut n_past: usize,
+    n_batch: usize,
+    kv_caches: &mut [KvCache],
+) -> Result<Evaluated, String> {
+    if cfg!(any(
+        feature = "metal",
+        feature = "cuda",
+        feature = "rocm",
+        feature = "vulkan"
+    )) {
+        return Err("decoding an image is CPU-only until the GPU step of \
+                    docs/plans/multimodal.md; this build has a GPU backend"
+            .into());
+    }
+    if n_batch == 0 {
+        return Err("n_batch must be positive".into());
+    }
+    let mut logits = None;
+    for chunk in chunks {
+        match chunk {
+            Chunk::Text(ids) => {
+                for batch in ids.chunks(n_batch) {
+                    logits = Some(decoder.forward_batch_last(batch, n_past, kv_caches));
+                    n_past += batch.len();
+                }
+            }
+            Chunk::Image(image) => {
+                let width = decoder.embedding_row_width()?;
+                if image.width != width || image.data.len() != image.n_tokens() * width {
+                    return Err(format!(
+                        "image rows of {} floats each ({} in all) for a text model whose \
+                         embedding rows are {width} wide: the mmproj is not this model's",
+                        image.width,
+                        image.data.len()
+                    ));
+                }
+                let pos = image.positions(n_past);
+                for (rows, pos) in image.data.chunks(n_batch * width).zip(pos.chunks(n_batch)) {
+                    decoder.forward_embd_batch(rows, pos, kv_caches)?;
+                }
+                n_past += image.n_pos();
+                logits = None;
+            }
+        }
+    }
+    let logits = logits.ok_or("the prompt ends with an image: no token to take logits from")?;
+    Ok(Evaluated { logits, n_past })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(nx: usize, ny: usize) -> ImageRows {
+        ImageRows {
+            data: vec![0.0; nx * ny],
+            width: 1,
+            nx,
+            ny,
+        }
+    }
+
+    /// `mtmd_image_tokens_get_decoder_pos` for a 4 by 3 grid at 7: `t`
+    /// stays, `y` steps once per row of `nx`, `x` cycles, `z` is 0, and
+    /// the text resumes `max(nx, ny)` later. A transposed grid or a
+    /// position count of `nx * ny` would move every later token.
+    #[test]
+    fn image_rows_sit_on_the_grid_and_advance_the_text_by_its_longer_side() {
+        let img = image(4, 3);
+        let pos = img.positions(7);
+        assert_eq!(pos.len(), 12);
+        assert_eq!(pos[0], [7, 7, 7, 0]);
+        assert_eq!(pos[3], [7, 7, 10, 0]);
+        assert_eq!(pos[4], [7, 8, 7, 0]);
+        assert_eq!(pos[11], [7, 9, 10, 0]);
+        assert_eq!(img.n_pos(), 4);
+        assert_eq!(image(2, 5).n_pos(), 5);
+    }
+
+    /// mtmd's chunking: markers joined to their neighbours, empty pieces
+    /// dropped, BOS in front, and an image at the very start still gets
+    /// its begin marker in a text chunk of its own.
+    #[test]
+    fn the_prompt_is_chunked_as_mtmd_tokenize_chunks_it() {
+        let encode = |t: &str, s: SpecialTokens| -> Vec<usize> {
+            match (t, s) {
+                ("<b>", SpecialTokens::Parse) => vec![100],
+                ("<e>", SpecialTokens::Parse) => vec![101],
+                (t, _) => t.bytes().map(usize::from).collect(),
+            }
+        };
+        let text = |text| PromptText {
+            text,
+            specials: SpecialTokens::Parse,
+            first: Some(1),
+            last: None,
+        };
+        let got = tokenize(
+            &text("ab<__media__>c"),
+            vec![image(2, 1)],
+            ("<b>", "<e>"),
+            &encode,
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            [
+                Chunk::Text(vec![1, 97, 98, 100]),
+                Chunk::Image(image(2, 1)),
+                Chunk::Text(vec![101, 99]),
+            ]
+        );
+        let got = tokenize(
+            &text("<__media__>"),
+            vec![image(1, 1)],
+            ("<b>", "<e>"),
+            &encode,
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            [
+                Chunk::Text(vec![1, 100]),
+                Chunk::Image(image(1, 1)),
+                Chunk::Text(vec![101]),
+            ]
+        );
+        let err = tokenize(
+            &text("no marker"),
+            vec![image(1, 1)],
+            ("<b>", "<e>"),
+            &encode,
+        );
+        assert!(err.is_err_and(|e| e.contains("(0) does not match")));
+    }
+}

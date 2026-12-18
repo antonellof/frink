@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use crate::residual_form::Sublayer;
 use crate::scalar_multipliers::residual_add;
 
+use super::embd_rows::BatchRows;
 use super::ffn_block;
 use super::layer_taps::LayerTaps;
 use super::{Decoder, KvStep};
@@ -38,8 +39,10 @@ impl Decoder {
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             let _t = frink_cuda::phases::phase("layers+norm");
             self.forward_hidden_batch_tapped(
-                tokens,
-                start_pos,
+                BatchRows::Tokens {
+                    ids: tokens,
+                    start_pos,
+                },
                 kv_caches,
                 host_kv_authoritative,
                 &mut LayerTaps::new(&[]),
@@ -87,8 +90,10 @@ impl Decoder {
     ) -> Vec<Vec<f32>> {
         let mut no_taps = LayerTaps::new(&[]);
         self.forward_hidden_batch_tapped(
-            tokens,
-            start_pos,
+            BatchRows::Tokens {
+                ids: tokens,
+                start_pos,
+            },
             kv_caches,
             host_kv_authoritative,
             &mut no_taps,
@@ -105,10 +110,13 @@ impl Decoder {
     /// and when a Metal prefill run ends the stack it computes the
     /// logits in the run's own command buffer, fills the slot and
     /// returns no rows at all.
+    ///
+    /// `rows` is token ids or embedding rows (`super::embd_rows`); a
+    /// batch of embedding rows takes no device arm, since each of them
+    /// rotates row `b` at `start_pos + b`.
     pub(super) fn forward_hidden_batch_tapped(
         &self,
-        tokens: &[usize],
-        start_pos: usize,
+        rows: BatchRows<'_>,
         kv_caches: &mut [KvCache],
         host_kv_authoritative: bool,
         taps: &mut LayerTaps,
@@ -122,7 +130,13 @@ impl Decoder {
         #[cfg(feature = "metal")]
         let mut last_logits = last_logits;
         assert_eq!(kv_caches.len(), self.config.kv_layer_count());
-        let batch_size = tokens.len();
+        let batch_size = rows.len();
+        let tokens = rows.ids();
+        let start_pos = rows.start_pos();
+        // Read only by the device arms below, none of which a CPU-only
+        // build compiles.
+        let host_only = rows.host_only();
+        let _ = host_only;
         if batch_size == 0 {
             return Vec::new();
         }
@@ -149,13 +163,17 @@ impl Decoder {
         let head_dim = self.config.head_dim;
 
         // [batch, hidden], flattened row-major.
-        let mut hidden_batch: Vec<f32> = self.embed_tokens(tokens, |b| start_pos + b);
+        let mut hidden_batch: Vec<f32> = match &rows {
+            BatchRows::Tokens { ids, start_pos } => self.embed_tokens(ids, |b| start_pos + b),
+            BatchRows::Embd(e) => e.leading(hidden_dim),
+        };
         let skip_rows = self.config.skip_stream.then(|| hidden_batch.clone());
         let vin = self.value_inputs(&hidden_batch, tokens);
         let mut mudd_hist = self.mudd_history();
 
         #[cfg(feature = "metal")]
-        let use_metal_attn = crate::decoder::metal_eligibility::metal_attn_switched_on()
+        let use_metal_attn = !rows.host_only()
+            && crate::decoder::metal_eligibility::metal_attn_switched_on()
             && self
                 .layers
                 .iter()
@@ -239,6 +257,11 @@ impl Decoder {
         // whose `continue` must name the loop it leaves.
         #[allow(unused_labels)]
         'layers: while l < n_layers {
+            // `qwen3vl.cpp:150-154`: the end of layer `l - 1`, whichever
+            // arm ran it.
+            if let BatchRows::Embd(e) = &rows {
+                e.add_deepstack(l, &mut hidden_batch, hidden_dim);
+            }
             self.hrm_stack_input(hrm.as_ref(), l, &mut hidden_batch);
             taps.capture(l, &hidden_batch);
             // A fused multi-layer run below may not step over the next
@@ -304,15 +327,20 @@ impl Decoder {
             // layer (#259). Declines before touching any cache; the
             // host body below then runs the layer.
             #[cfg(any(feature = "cuda", feature = "rocm"))]
-            if let Some((h_out, run_len)) = self.try_cuda_dense_stack(
-                l,
-                frink_cuda::prefill::StackInput::Hidden(&hidden_batch),
-                start_pos,
-                batch_size,
-                // The run walks the slice it is given, so a shorter one
-                // ends it at the next tap.
-                &mut kv_caches[..run_end],
-            ) {
+            if let Some((h_out, run_len)) = (!host_only)
+                .then(|| {
+                    self.try_cuda_dense_stack(
+                        l,
+                        frink_cuda::prefill::StackInput::Hidden(&hidden_batch),
+                        start_pos,
+                        batch_size,
+                        // The run walks the slice it is given, so a shorter
+                        // one ends it at the next tap.
+                        &mut kv_caches[..run_end],
+                    )
+                })
+                .flatten()
+            {
                 hidden_batch = h_out;
                 l += run_len;
                 continue;
@@ -322,13 +350,18 @@ impl Decoder {
             // batch in one submission (#409). It declines before touching
             // any cache.
             #[cfg(feature = "vulkan")]
-            if let Some((h_out, run_len)) = self.try_vulkan_dense_stack(
-                l,
-                super::vulkan_stack::StackInput::Hidden(&hidden_batch),
-                start_pos,
-                batch_size,
-                kv_caches,
-            ) {
+            if let Some((h_out, run_len)) = (!host_only)
+                .then(|| {
+                    self.try_vulkan_dense_stack(
+                        l,
+                        super::vulkan_stack::StackInput::Hidden(&hidden_batch),
+                        start_pos,
+                        batch_size,
+                        kv_caches,
+                    )
+                })
+                .flatten()
+            {
                 hidden_batch = h_out;
                 l += run_len;
                 continue;
@@ -340,7 +373,7 @@ impl Decoder {
             // wants every layer's intermediates on the host, nor with
             // HRM streams, which re-enter the stack between layers.
             #[cfg(feature = "metal")]
-            if dump.is_none() && hrm.is_none() {
+            if dump.is_none() && hrm.is_none() && !host_only {
                 if let Some(end) = self.metal_prefill_run_from(
                     l,
                     run_end,
@@ -730,16 +763,16 @@ impl Decoder {
                     .zip(k_batch.par_chunks_mut(kv_width))
                     .enumerate()
                     .for_each(|(b, (q_row, k_row))| {
-                        let pos = start_pos + b;
+                        let pos = rows.rope_pos(b);
                         for h in 0..n_heads {
-                            self.apply_rope_head_layer(
+                            self.apply_rope_head_row(
                                 &mut q_row[h * head_dim..(h + 1) * head_dim],
                                 pos,
                                 l,
                             );
                         }
                         for h in 0..n_kv_heads {
-                            self.apply_rope_head_layer(
+                            self.apply_rope_head_row(
                                 &mut k_row[h * head_dim..(h + 1) * head_dim],
                                 pos,
                                 l,
@@ -938,7 +971,7 @@ impl Decoder {
                 // recurrent layers after it in the same submission
                 // (#540), under the same fences as the recurrent run.
                 #[cfg(feature = "metal")]
-                if dump.is_none() && hrm.is_none() && parallel_ssm.is_none() {
+                if dump.is_none() && hrm.is_none() && parallel_ssm.is_none() && !host_only {
                     if let Some(end) = self.metal_attn_tail_prefill_run(
                         l,
                         layer,

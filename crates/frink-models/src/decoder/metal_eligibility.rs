@@ -682,6 +682,10 @@ mod tests {
             attention_scale: _,
             clamp_kqv: _,
             attn_temperature: _,
+            // A token's rotation is folded into `rope_freqs`; the band
+            // table is read only by embedding rows, whose batch body never
+            // takes a device arm (`Decoder::forward_embd_batch`).
+            mrope: _,
             router_input: _,
             block_sub_norms: _,
             parallel_residual: _,

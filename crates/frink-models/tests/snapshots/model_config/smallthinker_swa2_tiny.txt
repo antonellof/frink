@@ -78,6 +78,7 @@ config: ModelConfig {
     attention_scale: None,
     clamp_kqv: None,
     attn_temperature: None,
+    mrope: None,
     router_input: RawLayerInput,
     block_sub_norms: false,
     parallel_residual: false,

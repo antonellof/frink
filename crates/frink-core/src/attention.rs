@@ -14,140 +14,14 @@ use crate::kv_store::{KvDtype, KvRows, KvTypes};
 
 pub mod ggml_fa;
 pub mod ggml_kq;
+mod rope;
 
-/// RoPE's `(cos, sin)` for each of the `dim / 2` bands at `pos`, the way
-/// `ggml_rope_cache_init` builds them (`ggml-cpu/ops.cpp`) with
-/// `freq_scale` 1, `ext_factor` 0 and `mscale` 1: the angle starts at
-/// `pos` and is multiplied by `theta_scale = powf(base, -2/dim)` once per
-/// band, each band's angle divided by its `freq_factors` entry (Llama
-/// 3's `rope_freqs`), then `cosf` and `sinf`.
-///
-/// The running product is the point (#584). frink used to take each
-/// band's frequency as `1 / base^(2i/dim)` and multiply it by `pos`,
-/// which is the same number in exact arithmetic and a different f32:
-/// 2-5e-7 relative on bit-identical Q and K, the first difference on a
-/// pure Q2_K Llama-3.2-1B once its projections matched ggml's. With
-/// this cache and [`rope_rotate`], llama.cpp's `Qcur-0` and `Kcur-0`
-/// after RoPE are reproduced bit for bit.
-#[inline]
-pub(crate) fn rope_cache(
-    pos: usize,
-    theta: f32,
-    dim: usize,
-    freq_factors: Option<&[f32]>,
-    mut band: impl FnMut(usize, f32, f32),
-) {
-    let half = dim / 2;
-    if let Some(ff) = freq_factors {
-        assert_eq!(
-            ff.len(),
-            half,
-            "freq_factors must have one entry per rotation band (dim/2)"
-        );
-    }
-    let theta_scale = theta.powf(-2.0 / dim as f32);
-    let mut angle = pos as f32;
-    for i in 0..half {
-        let a = match freq_factors {
-            Some(ff) => angle / ff[i],
-            None => angle,
-        };
-        let (sin, cos) = ggml_sin_cos(a);
-        band(i, cos, sin);
-        angle *= theta_scale;
-    }
-}
-
-/// `(sinf(x), cosf(x))` as ggml's compiled `rope_yarn` gets them.
-///
-/// `rope_yarn` calls `cosf(theta)` and `sinf(theta)` on one angle, and
-/// clang folds the pair into one `sincosf` call; on Apple platforms that
-/// is `__sincosf_stret`, which differs from `sinf`/`cosf` in the last bit
-/// for about one angle in twelve (`libggml-cpu.dylib` imports it). LLVM
-/// folds Rust's `sin` and `cos` the same way only when it happens to see
-/// both, so this asks for it by name instead of depending on the
-/// optimizer. Elsewhere it is the two calls: glibc's `sincosf` shares
-/// `sinf`'s and `cosf`'s code.
-#[inline]
-pub fn ggml_sin_cos(x: f32) -> (f32, f32) {
-    #[cfg(target_vendor = "apple")]
-    {
-        #[repr(C)]
-        struct SinCos {
-            sin: f32,
-            cos: f32,
-        }
-        unsafe extern "C" {
-            fn __sincosf_stret(x: f32) -> SinCos;
-        }
-        // SAFETY: a pure libSystem function of one float, returning both
-        // results by value; its scalar twin (`x.sin()`, `x.cos()`) is
-        // held to it in `ggml_sin_cos_is_sin_and_cos`.
-        let r = unsafe { __sincosf_stret(x) };
-        (r.sin, r.cos)
-    }
-    #[cfg(not(target_vendor = "apple"))]
-    {
-        (x.sin(), x.cos())
-    }
-}
-
-/// One RoPE pair rotated as ggml's `rotate_pairs` computes it, as
-/// clang compiles it: `x0*cos - x1*sin` and `x0*sin + x1*cos`, each
-/// contracted into a fused multiply-add on its first product. The
-/// unfused form differs in the last bit of about one value in ten.
-#[inline]
-pub fn rope_rotate(x0: f32, x1: f32, cos: f32, sin: f32) -> (f32, f32) {
-    (x0.mul_add(cos, -(x1 * sin)), x0.mul_add(sin, x1 * cos))
-}
-
-/// Rotates every pair `(first(i), second(i))` of `vec` by band `i` at
-/// `pos`; `sin_sign` -1 is ggml's backward rotation.
-#[inline]
-fn rope_pairs(
-    vec: &mut [f32],
-    pos: usize,
-    theta: f32,
-    freq_factors: Option<&[f32]>,
-    neox: bool,
-    sin_sign: f32,
-) {
-    let dim = vec.len();
-    let half = dim / 2;
-    rope_cache(pos, theta, dim, freq_factors, |i, cos, sin| {
-        let (a, b) = if neox {
-            (i, i + half)
-        } else {
-            (2 * i, 2 * i + 1)
-        };
-        let (x0, x1) = rope_rotate(vec[a], vec[b], cos, sin * sin_sign);
-        vec[a] = x0;
-        vec[b] = x1;
-    });
-}
-
-/// Applies rotary position embedding in place to a single head's vector,
-/// split-half (GPT-NeoX / `LLAMA_ROPE_TYPE_NEOX`) style: each pair
-/// `(i, i+half)` is rotated together, for position `pos` with base
-/// `theta`. This is what llama.cpp calls NEOX-style RoPE (used by e.g.
-/// DeepSeek-V3.2's lightning indexer); see [`apply_rope_interleaved`]
-/// for the other real convention.
-pub fn apply_rope(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, true, 1.0);
-}
-
-/// Inverse of [`apply_rope`] (split-half / NeoX): rotates each pair by
-/// `-angle`. DeepSeek V4 applies this ("derope" / `ggml_rope_ext_back`)
-/// to the rope slice of attention output before the grouped `wo_a`
-/// projection — see `.scratch/NOTES_DS4_INFERENCE.md`.
-pub fn apply_rope_back(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, true, -1.0);
-}
-
-/// Inverse of [`apply_rope_interleaved`] (adjacent-pair / Norm RoPE).
-pub fn apply_rope_interleaved_back(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, false, -1.0);
-}
+pub(crate) use rope::rope_cache;
+pub use rope::{
+    apply_mrope, apply_rope, apply_rope_back, apply_rope_interleaved, apply_rope_interleaved_back,
+    apply_rope_interleaved_with_freq_factors, apply_rope_with_freq_factors, ggml_sin_cos,
+    rope_rotate,
+};
 
 /// SIMD `q·k` for one attention head. NEON (`vfmaq_f32`) / AVX2+FMA
 /// (`_mm256_fmadd_ps`) 4-/8-wide accumulation with a scalar tail, falling
@@ -546,61 +420,6 @@ unsafe fn scale_inplace_avx2(x: &mut [f32], s: f32) {
         x[i] *= s;
         i += 1;
     }
-}
-
-/// Same split-half rotation as [`apply_rope`], but each frequency band
-/// `i` has its angle divided by `freq_factors[i]` before the rotation --
-/// Llama 3/3.1/3.2's real per-band RoPE frequency correction (the
-/// `rope_freqs.weight` GGUF tensor, `n_rot/2` elements, `TENSOR_NOT_REQUIRED`
-/// so most non-Llama-3 checkpoints don't carry it). Confirmed against
-/// real llama.cpp source, not guessed: `ggml_rope_cache_init`
-/// (`ggml/src/ggml-cpu/ops.cpp`) computes `theta/freq_factors[i0/2]`
-/// per band before `rope_yarn`. `freq_factors` all-`1.0` is
-/// mathematically identical to plain `apply_rope` (pinned by
-/// `rope_with_all_ones_freq_factors_matches_plain_rope`).
-///
-/// Found via a real end-to-end run: serving a real
-/// Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf checkpoint (this tensor
-/// present and non-trivial) produced short answers correctly but
-/// degenerated into a spurious early EOS a few dozen tokens into a
-/// longer generation -- a real, independent llama.cpp oracle run
-/// against the exact same file continued correctly with no early stop.
-/// Root cause: every RoPE angle was computed without this per-band
-/// correction, an error that compounds with position and eventually
-/// produces wrong logits.
-pub fn apply_rope_with_freq_factors(vec: &mut [f32], pos: usize, theta: f32, freq_factors: &[f32]) {
-    rope_pairs(vec, pos, theta, Some(freq_factors), true, 1.0);
-}
-
-/// Applies rotary position embedding in place, interleaved (GPT-J /
-/// llama.cpp's `LLAMA_ROPE_TYPE_NORM`) style: adjacent pairs
-/// `(2*i, 2*i+1)` are rotated together, rather than `apply_rope`'s
-/// split-half pairing. GLM-5.2 uses this convention for both its main
-/// attention (`rope_interleave: true`) and its lightning indexer
-/// (`indexer_rope_interleave: true`) per its real `config.json`
-/// (`huggingface.co/zai-org/GLM-5.2`) — confirmed against llama.cpp PR
-/// #25407, which rotates the indexer with `LLAMA_ROPE_TYPE_NORM` where
-/// DeepSeek-V3.2's PR #23346 uses `LLAMA_ROPE_TYPE_NEOX`.
-pub fn apply_rope_interleaved(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, false, 1.0);
-}
-
-/// Interleaved (GPT-J / `LLAMA_ROPE_TYPE_NORM`) RoPE with Llama 3/3.1/3.2's
-/// per-band frequency correction -- the combination real llama.cpp uses
-/// for `general.architecture = "llama"` checkpoints that carry
-/// `rope_freqs.weight`. Pairing is adjacent `(2*i, 2*i+1)` as in
-/// [`apply_rope_interleaved`]; each band's angle is divided by
-/// `freq_factors[i]` as in [`apply_rope_with_freq_factors`].
-/// `freq_factors` all-`1.0` is mathematically identical to plain
-/// `apply_rope_interleaved` (pinned by
-/// `rope_interleaved_with_all_ones_freq_factors_matches_plain_interleaved`).
-pub fn apply_rope_interleaved_with_freq_factors(
-    vec: &mut [f32],
-    pos: usize,
-    theta: f32,
-    freq_factors: &[f32],
-) {
-    rope_pairs(vec, pos, theta, Some(freq_factors), false, 1.0);
 }
 
 /// YaRN RoPE scaling exactly as a checkpoint declares it, in the shape

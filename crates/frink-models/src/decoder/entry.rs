@@ -53,6 +53,7 @@
 use frink_core::cache::{KvCache, PagedKvCache, PagedStoreExhausted, SharedPagedKv};
 use frink_core::par;
 
+use super::embd_rows::BatchRows;
 use super::layer_taps::{LayerTapError, TappedBatch};
 use super::multi_seq::LaneRows;
 use super::{Decoder, MultiSeqKv};
@@ -238,8 +239,11 @@ impl Decoder {
         self.check_layer_taps(layers)?;
         Ok(par::on_workers(move || {
             let mut taps = super::layer_taps::LayerTaps::new(layers);
-            let hidden = self
-                .forward_hidden_batch_tapped(tokens, start_pos, kv_caches, false, &mut taps, None);
+            let rows = BatchRows::Tokens {
+                ids: tokens,
+                start_pos,
+            };
+            let hidden = self.forward_hidden_batch_tapped(rows, kv_caches, false, &mut taps, None);
             if hidden.is_empty() {
                 return TappedBatch {
                     logits: Vec::new(),
@@ -273,9 +277,12 @@ impl Decoder {
         self.check_layer_taps(layers)?;
         Ok(par::on_workers(move || {
             let mut taps = super::layer_taps::LayerTaps::new(layers);
-            let hidden = self.forward_hidden_batch_tapped(
-                tokens, start_pos, kv_caches, host_kv, &mut taps, None,
-            );
+            let rows = BatchRows::Tokens {
+                ids: tokens,
+                start_pos,
+            };
+            let hidden =
+                self.forward_hidden_batch_tapped(rows, kv_caches, host_kv, &mut taps, None);
             let Some(last) = hidden.last() else {
                 return (Vec::new(), Vec::new());
             };
@@ -421,6 +428,49 @@ impl Decoder {
         par::on_workers(move || {
             self.forward_batch_paged_on_worker(tokens, start_pos, kv_caches, stores, true)
         })
+    }
+
+    /// Decodes one batch of embedding rows (an image's, from an mmproj)
+    /// in place of token ids, as `llama_decode` decodes a batch of
+    /// `embd`: `rows` holds `pos.len()` rows of
+    /// [`Self::embedding_row_width`] floats, and row `b` is at the four
+    /// position streams `pos[b]` (`[t, h, w, e]`, `MTMD_POS_TYPE_MROPE`).
+    /// Each row is pushed to `kv_caches` after the ones already there,
+    /// and attends causally over them (`super::embd_rows`). No logits:
+    /// `mtmd_helper_decode_image_chunk` asks for none.
+    ///
+    /// The rows' RoPE positions are not their cache rows: an image of
+    /// `nx * ny` rows advances the text position by `max(nx, ny)`. The
+    /// caller tracks the position (`crate::mmproj::decode`); every other
+    /// entry point here rotates a token at the `pos` or `start_pos` it
+    /// is given and attends over the cache's rows, which is what a token
+    /// after an image needs, on the host. A device body is not held to
+    /// libmtmd yet (docs/plans/multimodal.md, step 6), and this batch
+    /// takes none.
+    ///
+    /// Refused, with the reason, for a model that decodes no embedding
+    /// rows or a `rows` / `pos` of the wrong shape.
+    ///
+    /// Enters the CPU worker pool once for the whole call; see the
+    /// module docs for what that is worth.
+    pub fn forward_embd_batch(
+        &self,
+        rows: &[f32],
+        pos: &[[usize; 4]],
+        kv_caches: &mut [KvCache],
+    ) -> Result<(), String> {
+        let rows = self.embd_rows(rows, pos)?;
+        par::on_workers(move || {
+            let mut no_taps = super::layer_taps::LayerTaps::new(&[]);
+            self.forward_hidden_batch_tapped(
+                BatchRows::Embd(rows),
+                kv_caches,
+                false,
+                &mut no_taps,
+                None,
+            );
+        });
+        Ok(())
     }
 
     /// Like [`Self::forward_batch`], but returns final RMS-normed hidden

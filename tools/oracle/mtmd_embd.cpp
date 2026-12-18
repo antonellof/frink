@@ -20,9 +20,8 @@
 // inside the attention, `build_attn`). Four threads; no op this graph
 // runs on the CPU splits a reduction by thread.
 //
-// The image is a binary PPM (P6, maxval 255) so this needs no decoder:
-// decoding PNG/JPEG is a later step of the plan, and stb_image is what
-// llama-server would use for it.
+// The image is a binary PPM (P6, maxval 255, `ppm.h`) so this needs no
+// decoder: decoding PNG/JPEG is step 5 of the plan.
 //
 // The text model is required by `mtmd_tokenize` (the image markers are
 // text) and by mtmd's check that the projector's width is the text
@@ -31,34 +30,13 @@
 #include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
+#include "ppm.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
-
-static bool read_ppm(const char * path, uint32_t & nx, uint32_t & ny, std::vector<unsigned char> & rgb) {
-    FILE * f = std::fopen(path, "rb");
-    if (!f) {
-        return false;
-    }
-    char magic[3] = {};
-    unsigned w = 0, h = 0, maxval = 0;
-    const bool ok = std::fscanf(f, "%2s %u %u %u", magic, &w, &h, &maxval) == 4 &&
-                    std::strcmp(magic, "P6") == 0 && maxval == 255 && w > 0 && h > 0 &&
-                    std::fgetc(f) != EOF; // the one whitespace byte after maxval
-    if (!ok) {
-        std::fclose(f);
-        return false;
-    }
-    rgb.resize((size_t) w * h * 3);
-    const size_t got = std::fread(rgb.data(), 1, rgb.size(), f);
-    std::fclose(f);
-    nx = w;
-    ny = h;
-    return got == rgb.size();
-}
 
 // MTMD_EMBD_TENSOR=<name> (a graph node's name, e.g. `kqv_out-0`): its
 // value in the image's encode is printed after the embeddings, on

@@ -1992,6 +1992,7 @@ mod tests {
             residual_form: crate::residual_form::ResidualForm::Sum,
             clamp_kqv: None,
             attn_temperature: None,
+            mrope: None,
             router_input: crate::router_input::RouterInput::NormedFfnInput,
             block_sub_norms: false,
             parallel_residual: false,

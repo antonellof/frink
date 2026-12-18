@@ -77,9 +77,9 @@ model's layers; it is its own tower here, built from the same blocks
 4. **Decode with an image**: the `qwen2vl` and `qwen3vl` text
    architectures served as text models first (4a, landed, below;
    Qwen2.5-VL's text tower is `qwen2vl`), then M-RoPE positions for
-   embedding rows, the marker tokens and batching, with `frink parity`
-   evidence through an image (the oracle feeds the same image through
-   `mtmd_helper_eval_chunks`).
+   embedding rows, the marker tokens and batching, held to libmtmd +
+   libllama through an image (4b, landed, below; the oracle feeds the
+   same image through `mtmd_helper_eval_chunks`).
 5. **Image decoding and the front ends**: a PNG and JPEG decoder (a
    pure-Rust crate, `png` plus `zune-jpeg` or `image` with only those
    features, chosen then and checked against wuffs's RGB on the same
@@ -419,7 +419,7 @@ ggml's `ggml_mrope_cache_init` at the pin:
 |---|---|
 | `qwen2vl`: MROPE, `qwen3vl`: IMROPE, whatever the file says (`llama-model.cpp:4070-4082`); `rope.dimension_sections` REQUIRED, read by `get_key_or_arr(..., 4, true)` | `crate::mrope::MROPE_READERS` rows; `read_sections` reads the array of four or the repeated scalar and refuses every throw; a file without the key is refused |
 | a token's position streams are `[p, p, p, 0]` (`llama-batch.cpp:205-216`); `rope_section_order` only permutes embedding rows (`llama-graph.cpp:270-302`) | text positions only |
-| `ggml_mrope_cache_init`: band `k` takes stream `t`, `h`, `w` or `e` by `k % (s0 + s1 + s2 + s3)` (contiguous for MROPE, interleaved for IMROPE), each stream's angle the same running product as NEOX's | `band_on_fourth_stream`: a band on `t`, `h` or `w` is NEOX's band at `p`; a band on `e` is at position 0, unrotated, spelled as a per-band divisor of `+inf` folded into `ModelConfig::rope_freqs` (`text_rope_divisors`), `angle / inf = 0` on every body |
+| `ggml_mrope_cache_init`: band `k` takes stream `t`, `h`, `w` or `e` by `k % (s0 + s1 + s2 + s3)` (contiguous for MROPE, interleaved for IMROPE), each stream's angle the same running product as NEOX's | `crate::mrope::band_stream` (the one table, step 4b): a band on `t`, `h` or `w` is NEOX's band at `p`; a band on `e` is at position 0, unrotated, spelled as a per-band divisor of `+inf` folded into `ModelConfig::rope_freqs` (`MropeRotation::text_divisors`), `angle / inf = 0` on every body |
 | `GGML_ASSERT` that one of the first three sections is nonzero and that they sum to at most the head; `GGML_ASSERT(n_embd_head == n_rot)` in both graphs | refused by name |
 | `qwen3vl`: per-head Q and K RMS norms before RoPE, both REQUIRED | `QkNormStyle::PerHead`, as `qwen3` |
 | `qwen3vl` deepstack: the input row is the embedding padded with zeros to `n_embd * (1 + n_deepstack_layers)` (`ggml_pad`, `llama-graph.cpp:2955-2957`), slice `il + 1` added after layer `il` (`qwen3vl.cpp:150-154`) | no add for a token: `x + 0.0` is `x` |
@@ -468,38 +468,91 @@ On the M5 Max, against libllama built there at the pin:
 
 The committed goldens are CI's (ADR 0011).
 
-The divisor is a text-only device. An image row's `t`, `h` and `w`
-differ, so the next step needs a rotation that takes each band's own
-stream, on every body; the band rule (`band_on_fourth_stream`, its
-`t`/`h`/`w` arms) is the table it starts from.
+The divisor is a text-only device: an image row's `t`, `h` and `w`
+differ. Step 4b rotates those rows per stream from the same table.
+
+## Step 4b as landed
+
+A prompt holding `<__media__>` and one image is decoded through the
+`qwen2vl` or `qwen3vl` text tower from the library
+(`frink_models::mmproj::decode`: `VisionTower::encode_image`,
+`tokenize`, `eval_chunks`; `Decoder::forward_embd_batch` under them),
+on the host CPU, and held to libmtmd + libllama. No flag reaches it:
+the CLI and server refuse images until step 5. Read off `mtmd.cpp`,
+`mtmd-helper.cpp`, `mtmd-helper-common.h`, `llama-batch.cpp`,
+`llama-graph.cpp`, `llama-kv-cache.cpp`, `llama-model.cpp` and ggml's
+`ggml_mrope_cache_init` at the pin:
+
+| upstream | frink |
+|---|---|
+| `mtmd_tokenize`: the prompt split at the marker, empty pieces dropped, each text piece tokenized on its own (`add_special` off); the image wrapped in `img_beg` / `img_end` (`<|vision_start|>`, `<|vision_end|>` for all three Qwen mergers, `mtmd.cpp:1120-1136`), tokenized with specials parsed and joined to the neighbouring text chunks; BOS in front where the vocabulary adds one | `mmproj::decode::tokenize`, the chunks compared line for line with the dumper's |
+| `mtmd_image_tokens_get_decoder_pos` (`MTMD_POS_TYPE_MROPE`): row `i` of an `nx` by `ny` merged grid at `p0` is `t = p0`, `y = p0 + i / nx`, `x = p0 + i % nx`, `z = 0`; `set_position_mrope_2d` writes the streams `[t, y, x, z]`; the text resumes at `p0 + max(nx, ny)` (`mtmd_image_tokens_get_n_pos`) | `ImageRows::positions`, `ImageRows::n_pos` |
+| a token's streams are `[p, p, p, 0]`; an embedding row's are taken as given (`llama-batch.cpp:205-216`) | a token keeps step 4a's folded divisors; an image row turns band `k` by the stream `band_stream` gives it (`frink_core::attention::apply_mrope`: four running angles, each multiplied by `theta_scale` every band, as `ggml_mrope_cache_init` keeps them), so the two agree on a token bit for bit (`mrope::tests`) |
+| `rope.section_order` (`{arch}.rope.section_order`, `llama-model.cpp:1752-1757`): `tyxz` (the default) passes the streams through, `zyxt` reverses an embedding row's (`llama-graph.cpp:270-302`), anything else throws, and a non-default order on a graph without M-RoPE throws (`:1847-1849`) | `tyxz` or absent is served; `zyxt` is refused by name (only `conversion/minicpm.py` writes it, for a projector not built), and the throws are refused |
+| the KV mask (`llama-kv-cache.cpp:1840-1853`): a cell is hidden if its `t` is later, or, at the same `t`, if its `(y, x)` is later; Qwen is causal (`mtmd_decode_use_non_causal`) | the cache's row order: an image's rows are raster order and every earlier token has a smaller `t`, so frink's causal attention over the rows is the same mask |
+| `mtmd_helper_eval_chunks`: text in batches of `n_batch` with logits only on the last token, image rows in batches of `n_batch` (`mtmd_helper_decode_image_chunk`), no logits | `eval_chunks`; `Decoder::forward_embd_batch` runs the prefill body (`forward_hidden_batch_tapped`) with `BatchRows::Embd` in place of token ids |
+| `build_inp_embd`: an embedding row is layer 0's input as it is, its first `n_embd` floats | `EmbdRows::leading`; a model whose token path scales, norms or adds to the embedding is refused for rows (none is a Qwen-VL tower) |
+| `qwen3vl.cpp:150-154`: slice `il + 1` of the input row added after layer `il` for `il < n_deepstack_layers` | `EmbdRows::add_deepstack`, at the top of layer `il + 1` |
+
+Positions and cache rows part after an image: 35 rows advance the
+position by 7. `KvCache` already keeps the two apart (`positions()`
+for RoPE, `rows()` for attention); the caller passes the position
+(`n_past`) and the host bodies attend over the rows. The device bodies
+assume the two are equal in places, so an embedding batch takes no
+device arm and `eval_chunks` refuses on a build with a GPU backend
+(step 6).
+
+### Proof
+
+`tools/oracle/mtmd_decode.cpp` (built by `tools/oracle/llama_build.sh`,
+run by `goldens.py` as the new `mtmd_decode` kind) prints the prompt,
+the batch size, `mtmd_tokenize`'s chunks, the position after
+`mtmd_helper_eval_chunks`, then 32 greedy tokens and the logits before
+each, with F32 KV and flash attention off.
+`tests/mtmd_decode_graphs.rs` runs the same prompt and image through
+`mmproj::decode` and checks the chunks, the position and the tokens
+exactly and the logits within 5e-3 (the mmproj's own line: the rows
+carry the encoder's spread into the text model). The test helper and
+not `frink parity`, because `frink parity` drives the CLI's prompt
+path and no image flag parses before step 5 (ADR 0005).
+
+The prompt is `<|image_pad|><__media__><|image_pad|><|image_pad|>`: the
+fixtures' vocabulary has no byte tokens, so `mtmd_tokenize` throws on
+ordinary text. The grids are not square: 4 by 3 (`small`), 7 by 5
+(`large`, 35 rows: three batches of 16, and seven of 5 in one row),
+6 by 2 (Qwen2.5-VL's `wide`). The mmproj fixtures' output width is
+already the text towers' `n_embd_inp` (24, and 72 for `qwen3vl_text`'s
+two deepstack layers), so no fixture was regenerated.
+
+On the M5 Max, against libllama and libmtmd built there at the pin:
+
+| golden | max \|delta\| over 32 steps | max KL | tokens |
+|---|---|---|---|
+| `qwen2vl_small` | 2.1e-6 | 5.2e-13 | MATCH |
+| `qwen2vl_large` | 2.4e-6 | 8.9e-13 | MATCH |
+| `qwen2vl_sections` | 3.0e-6 | 5.0e-13 | MATCH |
+| `qwen25vl_wide` | 4.6e-6 | 2.7e-12 | MATCH |
+| `qwen3vl_small` | 3.0e-6 | 9.7e-13 | MATCH |
+| `qwen3vl_large` | 2.6e-6 | 8.1e-13 | MATCH |
+| `qwen3vl_large_b5` | 4.5e-6 | 1.2e-12 | MATCH |
+| `qwen3vl_sections` | 3.1e-6 | 7.1e-13 | MATCH |
+
+Across hosts: the same decodes fed CI's x86 libmtmd embeddings (the
+step 1 to 3 goldens) in place of frink's arm64 ones move the logits by
+at most 1.0e-3, inside the line; against the committed goldens (CI's
+x86 libllama and libmtmd) frink on the M5 Max is within 1.03e-3 (KL
+9e-8) with every token matching. Each rule is load-bearing: with `y`
+and `x` swapped, the text resumed `nx * ny` on, image rows at text
+positions, the deepstack add dropped or shifted a layer, or the IMROPE
+`h` and `w` arms swapped, the suite goes red (a swapped or flat
+position moves the first logits by 0.04 to 1.1). The committed goldens
+are CI's (ADR 0011).
 
 ## What remains
 
-Step 4's second half and steps 5 to 7. Decoding with an image needs:
-
-- **An oracle.** A second dumper that runs `mtmd_tokenize` and
-  `mtmd_helper_eval_chunks` on a prompt holding the media marker, then
-  prints the next-token logits and a greedy decode, so `frink parity`
-  holds an image prompt the way it holds text; goldens of a new kind
-  from it, over the fixtures here and their text models
-  (`qwen2vl_text_tiny`, `qwen3vl_text_tiny`).
-- **A per-stream M-RoPE rotation** on every body, in place of step
-  4a's text-only divisor, and `rope.section_order` read as upstream
-  reads it (it permutes the streams of an embedding row).
-- **Embedding rows as input.** `llama_decode` with `batch.embd` in
-  place of token ids, in batches of `n_batch`, between the marker
-  tokens (`<|vision_start|>`, `<|vision_end|>`).
-- **M-RoPE positions for image rows.** Token `i` of an `nx` by `ny`
-  grid at `p0` sits at `t = p0`, `x = p0 + i % nx`, `y = p0 + i / nx`,
-  and the image advances the text position by `max(nx, ny)`
-  (`MTMD_POS_TYPE_MROPE`).
-- **Deepstack (Qwen3-VL).** The input rows are `n_embd * (1 +
-  n_deepstack_layers)` wide (`n_embd_inp`): the first `n_embd` is the
-  token's embedding, and slice `j + 1` is added to the hidden state
-  after text layer `j` for `j < n_deepstack_layers`
-  (`src/models/qwen3vl.cpp`, `deepstack_out`). A text token's row is
-  zero past its embedding (`ggml_pad`), so its deepstack add is zero
-  and frink runs none (step 4a); an image row's slices are real.
-
-The CLI and server keep refusing images until step 5.
+Steps 5 to 7. The CLI and server keep refusing images until step 5.
+Beyond the front ends, step 6 owns embedding rows on the device
+bodies (Metal, CUDA, ROCm, Vulkan): those rotate row `b` at
+`start_pos + b` and in places take the position from the cache's row
+count, so a GPU build refuses to decode an image today.
 
