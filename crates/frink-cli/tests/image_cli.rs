@@ -21,8 +21,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use frink_models::tokenizer::GgufSpmTokenizer;
-
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../frink-models/tests/fixtures")
 }
@@ -43,63 +41,6 @@ fn path(name: &str) -> String {
     fixtures().join(name).to_str().unwrap().to_string()
 }
 
-/// The golden's prompt and tokens.
-fn golden(name: &str) -> (String, Vec<u32>) {
-    let text = std::fs::read_to_string(fixtures().join(format!("mtmd_decode/{name}.txt"))).unwrap();
-    let field = |key: &str| {
-        text.lines()
-            .find_map(|l| l.strip_prefix(key))
-            .unwrap_or_else(|| panic!("{name}: no {key:?}"))
-            .to_string()
-    };
-    let tokens = field("tokens ")
-        .split(' ')
-        .map(|t| t.parse().unwrap())
-        .collect();
-    (field("prompt "), tokens)
-}
-
-/// `frink run` on one golden's fixtures, against the golden's tokens.
-#[cfg(not(any(
-    feature = "metal",
-    feature = "cuda",
-    feature = "rocm",
-    feature = "vulkan"
-)))]
-fn check(golden_name: &str, mmproj: &str, text: &str, image: &str) {
-    let (prompt, tokens) = golden(golden_name);
-    let text_model = path(&format!("{text}_tiny.gguf"));
-    let out = frink(&[
-        "-m",
-        &text_model,
-        "--mmproj",
-        &path(&format!("{mmproj}_tiny.gguf")),
-        "--image",
-        &path(&format!("images/{image}.png")),
-        "-p",
-        &prompt,
-        "--no-cnv",
-        "--temp",
-        "0",
-        "--repeat-penalty",
-        "1.0",
-        "--ignore-eos",
-        "-n",
-        &tokens.len().to_string(),
-    ]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{golden_name}: {stderr}");
-    let file = frink_gguf::GgufFile::open(&text_model).unwrap();
-    let tok = GgufSpmTokenizer::from_gguf(&file).unwrap();
-    let want: String = tokens.iter().map(|&t| tok.decode(&[t])).collect();
-    assert_eq!(
-        stdout.trim_end_matches('\n'),
-        want,
-        "{golden_name}: frink run's tokens are not libmtmd's\n{stderr}"
-    );
-}
-
 #[cfg(not(any(
     feature = "metal",
     feature = "cuda",
@@ -108,6 +49,59 @@ fn check(golden_name: &str, mmproj: &str, text: &str, image: &str) {
 )))]
 mod cpu {
     use super::*;
+    use frink_models::tokenizer::GgufSpmTokenizer;
+
+    /// The golden's prompt and tokens.
+    fn golden(name: &str) -> (String, Vec<u32>) {
+        let text =
+            std::fs::read_to_string(fixtures().join(format!("mtmd_decode/{name}.txt"))).unwrap();
+        let field = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key))
+                .unwrap_or_else(|| panic!("{name}: no {key:?}"))
+                .to_string()
+        };
+        let tokens = field("tokens ")
+            .split(' ')
+            .map(|t| t.parse().unwrap())
+            .collect();
+        (field("prompt "), tokens)
+    }
+
+    /// `frink run` on one golden's fixtures, against the golden's tokens.
+    fn check(golden_name: &str, mmproj: &str, text: &str, image: &str) {
+        let (prompt, tokens) = golden(golden_name);
+        let text_model = path(&format!("{text}_tiny.gguf"));
+        let out = frink(&[
+            "-m",
+            &text_model,
+            "--mmproj",
+            &path(&format!("{mmproj}_tiny.gguf")),
+            "--image",
+            &path(&format!("images/{image}.png")),
+            "-p",
+            &prompt,
+            "--no-cnv",
+            "--temp",
+            "0",
+            "--repeat-penalty",
+            "1.0",
+            "--ignore-eos",
+            "-n",
+            &tokens.len().to_string(),
+        ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{golden_name}: {stderr}");
+        let file = frink_gguf::GgufFile::open(&text_model).unwrap();
+        let tok = GgufSpmTokenizer::from_gguf(&file).unwrap();
+        let want: String = tokens.iter().map(|&t| tok.decode(&[t])).collect();
+        assert_eq!(
+            stdout.trim_end_matches('\n'),
+            want,
+            "{golden_name}: frink run's tokens are not libmtmd's\n{stderr}"
+        );
+    }
 
     #[test]
     fn qwen2vl_merger_through_the_cli() {
