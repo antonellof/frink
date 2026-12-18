@@ -135,7 +135,7 @@ mod tests {
         encode_ids_to_slots(&enc, device, &ids_buf, &map_buf, &out_buf, ids.len()).unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         // SAFETY: a Shared buffer of `ids.len()` i32s the completed
         // command buffer wrote.
         let got = unsafe {
@@ -183,7 +183,7 @@ mod tests {
         .unwrap();
         enc.endEncoding();
         cmd.commit();
-        cmd.waitUntilCompleted();
+        crate::dispatch::wait_counted(&cmd);
         crate::elem::tests::read_f32(&out_buf, n_tokens * hidden)
     }
 
