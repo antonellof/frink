@@ -38,7 +38,7 @@ own. Checked 2026-11-13, at 0.63.0.
 | Point | Decided by | State |
 |---|---|---|
 | 1. Loads | `frink archs`, `tests/arch_coverage.rs`, the triage in [`MODELS.md`](../MODELS.md) | Every text-generation architecture llama.cpp names runs or refuses by name. A few refuse as unaudited and need new code (#538). |
-| 2. Same tokens | `frink parity` and CI's oracle job (`scripts/oracle.sh`); the render census for prompts | Every served architecture matches on its fixtures on the CPU. The Metal decode agrees with the CPU within rounding on every graph fixture; `hrm_text` amplifies that rounding past the line and is listed (`KNOWN_METAL_DIVERGENCES`). Some pre-tokenizer arms still fall back to GPT-2's (#629). The chat-prompt differences left are listed deviations |
+| 2. Same tokens | `frink parity` and CI's oracle job (`scripts/oracle.sh`); the render census for prompts | Every served architecture matches on its fixtures on the CPU. The Metal decode agrees with the CPU within rounding on every graph fixture; `hrm_text` amplifies that rounding past the line and is listed (`KNOWN_METAL_DIVERGENCES`). Every `tokenizer.ggml.pre` splits as libllama does or is refused by name (#629). The chat-prompt differences left are listed deviations |
 | 3. Backend | [`KERNELS.md`](../KERNELS.md), generated and drift-tested | Every kind has a kernel on CPU, Metal and CUDA. Some CUDA kinds have never run on a GPU (#405). Vulkan serves a decode and prefill stack for its kinds, opt-in (#651) |
 | 4. Not slower | `frink bench --render`, [`RESULTS.md`](../../benchmarks/RESULTS.md) | On an M5 Max, Metal is level with or ahead of llama.cpp on prefill and decode for every family measured (dense 135M to 12B, Gemma-2/3/4, gpt-oss, OLMoE, Qwen3-30B-A3B), in best-of interleaved runs on a shared host (#631). The recurrent families (Mamba-1.4B, FalconMamba-7B, Granite-4.0-H, Falcon-H1, LFM2) are ahead on decode and on prefill except LFM2, whose prefill is at 98%: its GEMMs run at llama.cpp's rate, and most of the rest is the host copying the conv history (every row, 40 MB for 512 tokens) into the layers' caches; a quiet-host run by a person is still owed (ADR 0006). CPU is close on decode and behind on some prefill. CUDA is behind on both (#133, #259). Many published rows predate the current code (#542) |
 | 5. Same command | `crates/frink-cli/src/llama_flags.rs`, which pins the gap | The common flags work. A tail of `llama-cli` / `llama-server` flags and `LLAMA_ARG_*` variables is still unaccepted (#404) |
@@ -57,13 +57,14 @@ batched, and a rental is asked for before it is booked.
 A wrong token is the one failure the goal cannot tolerate, and the
 oracle makes each of these cheap to verify.
 
-1. **Pre-tokenizer arms still missing** (#629): `falcon`, `jais-2`,
-   `chameleon`, `kimi-k2`, `spark2_5`, `youtu` fall back to GPT-2's
-   split; the GPT4O lookahead and `ignore_merges` differ.
+1. ~~**Pre-tokenizer arms still missing** (#629)~~ **DONE**: every
+   `tokenizer.ggml.pre` splits as libllama does or is refused by name
+   (#636).
 2. **The listed numeric deviations** ([ADR 0009](../adr/0009-numerics-follow-ggml.md)),
    largest first: the dot products that do not reduce in ggml's order
    yet. Pure Q4_K, Q5_K, Q6_K and Q4_1 Llama-3.2-1B read DRIFT on the
-   CPU where pure Q2_K, Q3_K and Q8_0 match libllama bit for bit (#584).
+   CPU where pure Q2_K, Q3_K and Q8_0 match libllama bit for bit (#838;
+   #584 closed Q2_K and Q3_K).
 
 ### B. The reference
 
@@ -181,7 +182,7 @@ each is a claim that can be measured:
 - **Serving under load.** Continuous batching, paged KV, a prefix
   cache, preemption and speculation inside the batch give higher
   aggregate tok/s at 16 concurrent requests than `llama-server` on the
-  same host (items 17 to 19).
+  same host (items 15 to 17).
 - **Models larger than memory.** A MoE whose weights exceed RAM decodes
   at a stated tok/s on a 32 GB machine (item 7).
 - **Never silently wrong.** An unaudited model refuses where llama.cpp
