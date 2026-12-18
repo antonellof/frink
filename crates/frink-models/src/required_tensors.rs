@@ -185,7 +185,6 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // New at the `ee467158` pin (refused, triaged or dedicated); the
     // lines are at that pin. `inkling2_loop` creates its head through
     // `inkling2`'s loader (`inkling2-loop.cpp:44`).
-    ("ergo", OutputHead::Required("ergo.cpp:36")),
     ("hy_v4_flash", OutputHead::Required("hy-v4-flash.cpp:221")),
     ("inkling2", OutputHead::Required("inkling2.cpp:99")),
     ("inkling2_loop", OutputHead::Required("inkling2.cpp:99")),

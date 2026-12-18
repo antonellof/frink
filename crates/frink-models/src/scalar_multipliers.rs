@@ -771,13 +771,26 @@ pub fn residual_add(
     // `ggml_add(ggml_mul(x, alpha), ggml_mul(branch, beta))`
     // (`muse-spark.cpp:153-155`): each product rounded to f32 before the
     // sum, one row of vectors repeated over every row.
+    // `ergo.cpp:133,180`: `ggml_add(branch, ggml_mul(x, scale))`, no
+    // branch vector, so the branch is added unmultiplied.
     if let Some((alpha, beta)) = add.channels {
         let width = alpha.len();
-        debug_assert_eq!(beta.len(), width);
         debug_assert_eq!(hidden.len() % width, 0);
-        for (h_row, b_row) in hidden.chunks_mut(width).zip(branch.chunks(width)) {
-            for (((h, b), a), w) in h_row.iter_mut().zip(b_row).zip(alpha).zip(beta) {
-                *h = *h * a + *b * w;
+        match beta {
+            Some(beta) => {
+                debug_assert_eq!(beta.len(), width);
+                for (h_row, b_row) in hidden.chunks_mut(width).zip(branch.chunks(width)) {
+                    for (((h, b), a), w) in h_row.iter_mut().zip(b_row).zip(alpha).zip(beta) {
+                        *h = *h * a + *b * w;
+                    }
+                }
+            }
+            None => {
+                for (h_row, b_row) in hidden.chunks_mut(width).zip(branch.chunks(width)) {
+                    for ((h, b), a) in h_row.iter_mut().zip(b_row).zip(alpha) {
+                        *h = *b + *h * a;
+                    }
+                }
             }
         }
         return;

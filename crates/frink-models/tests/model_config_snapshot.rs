@@ -292,6 +292,7 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
         dense_bias,
         exps_norm,
         latent,
+        expert_norms,
         parallel_sum_scale,
         parallel,
         activation_counts,
@@ -361,6 +362,17 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
         None => "None".into(),
     };
     let _ = writeln!(out, "{p}.latent: {latent}");
+    // Only where a layer has them, so the other snapshots keep their
+    // lines.
+    if let Some(n) = expert_norms {
+        let _ = writeln!(
+            out,
+            "{p}.expert_norms: per_expert {} shared {} @{}",
+            vec_digest(&n.per_expert),
+            vec_digest(&n.shared),
+            n.eps
+        );
+    }
     let _ = writeln!(out, "{p}.parallel_sum_scale: {parallel_sum_scale:?}");
     let _ = writeln!(out, "{p}.parallel: {parallel:?}");
     let _ = writeln!(
@@ -439,9 +451,9 @@ fn decoder_digest(d: &Decoder, out: &mut String) {
                 out,
                 "dec.layer[{l}].residual_gates: attn {} {} ffn {} {}",
                 vec_digest(&g.attn_alpha),
-                vec_digest(&g.attn_beta),
+                g.attn_beta.as_deref().map_or("none".into(), vec_digest),
                 vec_digest(&g.ffn_alpha),
-                vec_digest(&g.ffn_beta)
+                g.ffn_beta.as_deref().map_or("none".into(), vec_digest)
             );
         }
         if let Some(sw) = switch {

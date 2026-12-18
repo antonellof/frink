@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/clover_moe_nointerval_tiny.gguf
+config: REFUSED: architecture 'clover_moe.full_attention_interval' requires unimplemented feature: absent, with no `clover_moe.attention.recurrent_layers` either; the graph reads it as REQUIRED then (clover-moe.cpp:22-24)

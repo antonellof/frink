@@ -200,6 +200,9 @@ fn the_facts_agree_with_every_public_lookup() {
                 latent: def.and_then(|f| f.moe.latent),
                 latent_norms: def.and_then(|f| f.moe.latent_norms),
                 value_experts: def.and_then(|f| f.moe.value_experts),
+                per_layer_expert_width: def.and_then(|f| f.moe.per_layer_expert_width),
+                expert_norms: def.and_then(|f| f.moe.expert_norms),
+                shared_expert_count_literal: def.and_then(|f| f.moe.shared_expert_count_literal),
                 // No legacy table: only a definition states it.
                 reads_expert_weights_norm: def.is_some_and(|f| f.moe.reads_expert_weights_norm),
                 reads_expert_weights_scale: def.is_some_and(|f| f.moe.reads_expert_weights_scale),

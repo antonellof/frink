@@ -20,6 +20,7 @@ pub mod bienenelfe1;
 pub mod bitnet;
 pub mod bloom;
 pub mod chatglm;
+pub mod clover_moe;
 pub mod codeshell;
 pub mod cohere2;
 pub mod cohere2moe;
@@ -28,6 +29,7 @@ pub mod dbrx;
 pub mod deci;
 pub mod deepseek;
 pub mod dots1;
+pub mod ergo;
 pub mod ernie4_5;
 pub mod ernie4_5_moe;
 pub mod exaone;
@@ -176,6 +178,7 @@ pub const REGISTRY: &[ModelDef] = &[
     k2_horizon::DEF,
     minicpm5_moe::DEF,
     ricursive::DEF,
+    ergo::DEF,
     granite_switch::DEF,
     olmoe::DEF,
     dots1::DEF,
@@ -265,6 +268,7 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen35::DEF,
     qwen35moe::DEF,
     qwen3next::DEF,
+    clover_moe::DEF,
     qwen4exp::DEF,
 ];
 

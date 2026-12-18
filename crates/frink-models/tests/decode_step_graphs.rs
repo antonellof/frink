@@ -153,6 +153,14 @@ const GOLDENS: &[(&str, f32)] = &[
     // SwiGLU, the per-element gate and NoPE full layers under a window of
     // 3 (`crate::models::ricursive`).
     ("ricursive", GRAPH_TOL),
+    // `752103e9`: `qwen35moe`'s hybrid with a per-layer expert width, the
+    // layout from a REQUIRED interval and a shared expert
+    // (`crate::models::clover_moe`).
+    ("clover_moe", RECURRENT_DECODE_TOL),
+    // `752103e9`: the stream scaled per channel, each expert normed by its
+    // own row, NoPE full layers under a window of 3
+    // (`crate::models::ergo`).
+    ("ergo", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode

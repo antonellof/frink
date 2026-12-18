@@ -42,6 +42,7 @@ config: ModelConfig {
     moe_latent: Some(
         16,
     ),
+    expert_ffn_per_layer: None,
     block_norms: BlockNorms {
         post_attn: NormThenWeight,
         post_ffn: NormThenWeight,

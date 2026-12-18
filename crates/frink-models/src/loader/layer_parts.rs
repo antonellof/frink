@@ -139,6 +139,17 @@ pub(super) fn load_attn_sinks(
     Ok(Some(sinks.into()))
 }
 
+/// Layer `layer`'s `{arch}.feed_forward_length`, a scalar or one entry
+/// of a per-layer array (`get_key_or_arr`).
+fn dense_lead_width(file: &impl TensorSource, layer: usize) -> Option<usize> {
+    let arch = file.metadata_str("general.architecture")?;
+    let v = match file.metadata(&format!("{arch}.feed_forward_length"))? {
+        frink_gguf::GgufValue::Array(items) => items.get(layer)?.as_u64(),
+        v => v.as_u64(),
+    };
+    v.map(|v| v as usize)
+}
+
 /// Dense-layer FFN tensors: standard gate/up/down, Phi-3 fused
 /// `ffn_up` with `2 * ffn_dim` rows and no separate gate, the UNGATED
 /// two-matrix FFN (`FfnActivation::ReluSqr`), or nothing at all for an
@@ -175,6 +186,14 @@ pub(super) fn load_dense_expert(
             ));
         }
         let up = load_weight_matrix(file, &up_name)?;
+        // A routed model's dense lead layer is `feed_forward_length`
+        // wide (`ergo.cpp:58-59`), where a `LayerShapes::Uniform` shape
+        // answers the experts' width for every layer.
+        let ffn_dim = if config.moe.n_experts > 1 {
+            dense_lead_width(file, layer).unwrap_or(ffn_dim)
+        } else {
+            ffn_dim
+        };
         if up.rows() != ffn_dim {
             return Err(LoadError::UnsupportedFeature(
                 config.name.to_string(),

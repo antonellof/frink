@@ -158,6 +158,7 @@ fn the_registry_pattern_readers_are_pinned() {
         "smallthinker", // smallthinker.cpp:9
         "muse-glimmer", // muse-glimmer.cpp:13
         "ricursive",    // ricursive.cpp:24-33, the array then load_swa_pattern(ml, 5)
+        "ergo",         // ergo.cpp:22
     ];
     for name in registry_names() {
         let want = if callers.contains(&name) {
@@ -529,7 +530,15 @@ fn the_registry_step_9f_tables_are_pinned() {
         "starcoder2",
     ];
     // `nemotron_h` and `nemotron_h_moe` joined in step 9j.
-    let relu_sqr = ["arcee", "jais2", "nemotron", "nemotron_h", "nemotron_h_moe"];
+    // `ergo` (`ergo.cpp:140-169`) at the `752103e9` pin.
+    let relu_sqr = [
+        "arcee",
+        "jais2",
+        "nemotron",
+        "nemotron_h",
+        "nemotron_h_moe",
+        "ergo",
+    ];
 
     for name in registry_names() {
         let facts = ArchFacts::of(name);
@@ -878,7 +887,9 @@ fn the_step_9i_rows_are_pinned() {
 /// seam and its trunk norm sites (`qwen4exp.cpp:268,290`), and its
 /// reads-nextn block, so it sits in the `qwen35` group for the rows
 /// this test pins; its own seams (hyper-connections, the QSA indexer,
-/// the PLE hash) are not among these tables.
+/// the PLE hash) are not among these tables. `clover_moe` is
+/// `qwen35moe`'s layers (`clover-moe.cpp`) with no MTP block, so it
+/// holds every row of the group but `reads_nextn`.
 /// turns this red.
 #[test]
 fn the_step_9j_rows_are_pinned() {
@@ -889,7 +900,7 @@ fn the_step_9j_rows_are_pinned() {
     use crate::scalar_multipliers::MultiplierSupport;
     use frink_moe::GatingFunction;
 
-    let qwen35 = ["qwen35", "qwen35moe", "qwen3next", "qwen4exp"];
+    let qwen35 = ["qwen35", "qwen35moe", "qwen3next", "qwen4exp", "clover_moe"];
     let lfm = ["lfm2", "lfm2moe", "lfm3"];
     let nemotron_h = ["nemotron_h", "nemotron_h_moe"];
     for name in registry_names() {
@@ -929,7 +940,8 @@ fn the_step_9j_rows_are_pinned() {
     }
     for arch in qwen35 {
         let f = ArchFacts::of(arch);
-        assert!(f.topology.reads_nextn, "{arch}");
+        // `clover-moe.cpp:67` walks the trunk alone.
+        assert_eq!(f.topology.reads_nextn, arch != "clover_moe", "{arch}");
         assert_eq!(
             f.tensors.norm_sites.ffn,
             Some(StoredNorm::required(&["post_attention_norm"])),

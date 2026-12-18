@@ -225,6 +225,13 @@ fixtures/decode_steps/minicpm5_moe.txt decode REF_DECODE_STEPS=32 $F/minicpm5_mo
 ricursive_graphs.rs:RICURSIVE_GOLDEN logits $F/ricursive_tiny.gguf @GRAPH
 ricursive_graphs.rs:RICURSIVE_PLAIN_GOLDEN logits $F/ricursive_plain_tiny.gguf @GRAPH
 fixtures/decode_steps/ricursive.txt decode REF_DECODE_STEPS=32 $F/ricursive_tiny.gguf @GRAPH
+clover_moe_graphs.rs:CLOVER_GOLDEN logits $F/clover_moe_tiny.gguf @GRAPH
+clover_moe_graphs.rs:CLOVER_ARRAY_GOLDEN logits $F/clover_moe_array_tiny.gguf @GRAPH
+clover_moe_graphs.rs:CLOVER_NOSHARED_GOLDEN logits $F/clover_moe_noshared_tiny.gguf @GRAPH
+fixtures/decode_steps/clover_moe.txt decode REF_DECODE_STEPS=32 $F/clover_moe_tiny.gguf @GRAPH
+ergo_graphs.rs:ERGO_GOLDEN logits $F/ergo_tiny.gguf @GRAPH
+ergo_graphs.rs:ERGO_PERIOD_GOLDEN logits $F/ergo_period_tiny.gguf @GRAPH
+fixtures/decode_steps/ergo.txt decode REF_DECODE_STEPS=32 $F/ergo_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SWITCH_GOLDEN logits $F/granite_switch_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SOFT_GOLDEN logits $F/granite_switch_soft_tiny.gguf @GRAPH
 fixtures/decode_steps/granite_switch.txt decode REF_DECODE_STEPS=32 $F/granite_switch_tiny.gguf @GRAPH

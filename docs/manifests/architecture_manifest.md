@@ -121,13 +121,13 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `qwen35moe` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `qwen3next` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `qwen4exp` | TextGeneration | Hybrid | Hybrid | generic-gqa |
-| `ergo` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `ergo` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
 | `limite` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `minicpm5_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `domynedge` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `ricursive` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
-| `clover_moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `clover_moe` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `gemma4` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `gemma4-assistant` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `phi4` | TextGeneration | PhiFamily | KvGqa | generic-gqa |

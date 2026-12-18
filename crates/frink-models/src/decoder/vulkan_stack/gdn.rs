@@ -179,7 +179,8 @@ impl<'a> GdnMixer<'a> {
         ops.gdn_gates(b.dt, b.a, b.logits, n_v, b.alpha_off);
         // :266-273.
         ops.gdn_conv(b.taps, b.qkv, b.conv, b.conv_off, h.conv_dim(), h.d_conv);
-        // :296-308, the l2 norms at the RMS epsilon.
+        // :296-308, the l2 norms at the RMS epsilon (a literal in
+        // `clover-moe.cpp:369-370`, `crate::gdn_l2_eps`).
         ops.gdn_delta(
             b.logits,
             b.alpha_off,
@@ -187,7 +188,7 @@ impl<'a> GdnMixer<'a> {
             b.ssm,
             b.o_off,
             self.shape(),
-            eps,
+            h.l2_eps.value(eps),
         );
         // :311-313: rms_norm(o, ssm_norm) per head, times silu(z), which
         // the combine computes as silu(z) * normed, the same product.

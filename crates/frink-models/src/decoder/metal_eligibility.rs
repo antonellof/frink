@@ -159,6 +159,10 @@ impl Decoder {
             // their sum back up (`crate::moe_latent`, `maion-coder.cpp:
             // 118-130`).
             && config.moe_latent.is_none()
+            // Every fused MoE launch takes one expert geometry for the
+            // model; `clover-moe.cpp:70` and `ergo.cpp:61` size each
+            // layer's experts by its own `n_ff_exp(il)`.
+            && config.expert_ffn_per_layer.is_none()
             // No fused launch routes V through value experts
             // (`crate::value_experts`, `k2-horizon.cpp:136-207`).
             && config.value_experts.is_none()
@@ -520,8 +524,9 @@ impl Decoder {
             && config.moe.expert_weights_scale == 1.0
             // Not routing, but every caller runs the experts on `normed2`
             // right after: a latent layer's read `ffn_latent_down` of it
-            // (`crate::moe_latent`).
-            && layer.moe.latent.is_none()
+            // (`crate::moe_latent`), and a layer with expert norms norms
+            // each output before the combine (`crate::expert_norms`).
+            && !layer.moe.experts_need_host()
     }
 
     /// MoE layer eligible for resident Metal decode (attn+router+experts
@@ -622,6 +627,9 @@ mod tests {
             n_dense_leading_layers: _,
             moe_interleave_step: _,
             moe_latent: _,
+            // Refused in `metal_can_serve_scaled_layers`: every fused
+            // launch takes one expert width (`clover-moe.cpp:70`).
+            expert_ffn_per_layer: _,
             // Refused in `metal_can_serve_scaled_layers`: no fused launch
             // routes V through value experts (`crate::value_experts`).
             value_experts: _,

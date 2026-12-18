@@ -1943,6 +1943,7 @@ mod tests {
             n_dense_leading_layers: 1,
             moe_interleave_step: None,
             moe_latent: None,
+            expert_ffn_per_layer: None,
             block_norms: crate::post_norm::BlockNorms::SANDWICH,
             value_experts: None,
             adapter_switch: None,

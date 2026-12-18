@@ -388,16 +388,23 @@ impl ModelConfig {
             .find(|&il| !moe_interleave_step.is_some_and(|step| !(il + 1).is_multiple_of(step)))
             .unwrap_or(n_layers.saturating_sub(1));
         let shexp_probe = format!("blk.{first_moe_layer}.ffn_gate_shexp.weight");
-        let n_shared_experts = match metadata_u64_any(file, &[key("expert_shared_count")]) {
-            Some(n) => n as usize,
-            None if is_moe && file.find_tensor(&shexp_probe).is_some() => {
+        let n_shared_experts = match (
+            facts.moe.shared_expert_count_literal,
+            metadata_u64_any(file, &[key("expert_shared_count")]),
+        ) {
+            // The graph's own count, the key unread (`MoeFacts::
+            // shared_expert_count_literal`).
+            (Some((n, _)), _) if is_moe => n,
+            (Some(_), _) => 0,
+            (None, Some(n)) => n as usize,
+            (None, None) if is_moe && file.find_tensor(&shexp_probe).is_some() => {
                 best_effort_fields.push(
                     "moe.n_shared_experts (no expert_shared_count; inferred 1 from the first \
                      MoE layer's ffn_gate_shexp.weight)",
                 );
                 1
             }
-            None => 0,
+            (None, None) => 0,
         };
         // MoE GGUFs often only set `feed_forward_length` (OLMoE=1024,
         // Qwen2-MoE=5632 for the shared expert). `expert_feed_forward_length`
@@ -430,22 +437,38 @@ impl ModelConfig {
             &key("expert_feed_forward_length"),
             block_count,
         )?;
+        // A varying array is served where the graph sizes each layer's
+        // experts by its own entry (`MoeFacts::per_layer_expert_width`),
+        // and refused where it reads layer 0's for every layer.
+        let mut expert_ffn_varying: Option<std::sync::Arc<[usize]>> = None;
         if let Some(per_layer) = expert_ffn_per_layer.as_ref() {
             let first = per_layer[0];
             if per_layer.iter().any(|v| *v != first) {
-                return Err(LoadError::UnsupportedFeature(
-                    key("expert_feed_forward_length"),
-                    format!(
-                        "a PER-LAYER expert FFN width ({per_layer:?}). llama.cpp sizes the \
-                         expert tensors from layer 0's entry and `LayerShapes` carries one \
-                         expert width for the model, so frink would build every layer at \
-                         {first} and read the others' weights at the wrong stride"
-                    ),
-                ));
+                if facts.moe.per_layer_expert_width.is_none() {
+                    return Err(LoadError::UnsupportedFeature(
+                        key("expert_feed_forward_length"),
+                        format!(
+                            "a PER-LAYER expert FFN width ({per_layer:?}). llama.cpp sizes this \
+                             graph's expert tensors from layer 0's entry, so frink would build \
+                             every layer at {first} and read the others' weights at the wrong \
+                             stride"
+                        ),
+                    ));
+                }
+                // One entry per TRUNK layer, as the loader walks them.
+                expert_ffn_varying = Some(
+                    per_layer
+                        .iter()
+                        .take(trunk.n_layers)
+                        .map(|&v| v as usize)
+                        .collect(),
+                );
             }
         }
+        // The widest layer's when the widths vary, for budgets
+        // (`ModelConfig::expert_ffn_per_layer`); layer 0's otherwise.
         let expert_ffn_dim = expert_ffn_per_layer
-            .map(|v| v[0])
+            .map(|v| v.iter().copied().max().unwrap_or(v[0]))
             .or_else(|| {
                 feed_forward_length.map(|ff| {
                     if is_moe && n_experts_active > 0 {
@@ -1473,6 +1496,7 @@ impl ModelConfig {
             n_dense_leading_layers,
             moe_interleave_step,
             moe_latent,
+            expert_ffn_per_layer: expert_ffn_varying,
             block_norms: facts.norm.block_norms,
             value_experts,
             adapter_switch,

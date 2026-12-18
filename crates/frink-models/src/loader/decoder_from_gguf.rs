@@ -455,6 +455,9 @@ impl Decoder {
                     ),
                 ));
             }
+            if let (Some(widths), false) = (config.expert_ffn_per_layer.as_ref(), is_dense_layer) {
+                crate::expert_widths::check_layer(&file, &arch, l, widths[l])?;
+            }
             let n_experts = if is_dense_layer {
                 1
             } else {
@@ -723,6 +726,18 @@ impl Decoder {
                 exp_probs_bias,
                 exps_norm,
                 latent,
+                // `crate::expert_norms`, on a routed layer of a row that states them.
+                expert_norms: match facts.moe.expert_norms {
+                    Some(_) if !is_dense_layer => Some(crate::expert_norms::ExpertNorms::load(
+                        &file,
+                        &arch,
+                        l,
+                        config.hidden_dim,
+                        config.moe.n_experts,
+                        config.rms_norm_eps,
+                    )?),
+                    _ => None,
+                },
                 parallel_sum_scale,
                 // The dense FFN's biases (`crate::proj_bias`), on a dense
                 // layer; a routed layer's experts carry none on the
