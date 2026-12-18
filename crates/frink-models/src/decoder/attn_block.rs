@@ -255,7 +255,8 @@ impl Decoder {
         slots: AdapterSlots<'_>,
         vin: ValueInputs<'_>,
     ) -> Option<Vec<f32>> {
-        let head_dim = self.config.head_dim;
+        // THIS layer's head width (`crate::swa_head_dims`).
+        let head_dim = self.config.layer_head_dims(layer_idx).k;
         let (n_heads, n_kv_heads) = match self.config.layer_shape(layer_idx).attention {
             AttnShape::Gqa {
                 n_heads,
@@ -305,7 +306,7 @@ impl Decoder {
             normed,
             vin.table,
         );
-        self.apply_qk_norms_pre_rope(layer, &mut q, &mut k, q_width, kv_width);
+        self.apply_qk_norms_pre_rope(layer, layer_idx, &mut q, &mut k, q_width, kv_width);
         self.apply_rope_attn_factor(&mut q, &mut k, layer_idx);
 
         for h in 0..n_heads {
@@ -315,7 +316,7 @@ impl Decoder {
             self.apply_rope_head_layer(&mut k[h * head_dim..(h + 1) * head_dim], pos, layer_idx);
         }
         self.apply_qk_norms_post_rope(layer, layer_idx, &mut q, &mut k, q_width, kv_width);
-        self.apply_attention_scale(&mut q);
+        self.apply_attention_scale(&mut q, layer_idx);
         self.apply_attn_temperature(layer_idx, &mut q, q_width, |_| pos);
 
         // falcon-h1.cpp:156-160: the parallel Mamba-2 block on the same
@@ -350,7 +351,15 @@ impl Decoder {
             return None;
         }
         let mut attn_out = self.push_and_attend_row(kv, layer_idx, layer, &k, &v, &q);
-        let branch = self.attn_branch_rows(layer, normed, &mut attn_out, 1, q_gate.as_deref(), &v);
+        let branch = self.attn_branch_rows(
+            layer_idx,
+            layer,
+            normed,
+            &mut attn_out,
+            1,
+            q_gate.as_deref(),
+            &v,
+        );
         #[cfg(feature = "metal")]
         if let AttnTail::Defer { branch: slot, .. } = tail {
             // `wo` and everything after it is the caller's, because it
@@ -388,6 +397,7 @@ impl Decoder {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn attn_out_to_residual_rows(
         &self,
+        layer_idx: usize,
         layer: &LayerWeights,
         normed: &[f32],
         attn_out: &mut [f32],
@@ -396,7 +406,7 @@ impl Decoder {
         v: &[f32],
         slots: AdapterSlots<'_>,
     ) -> Vec<f32> {
-        let branch = self.attn_branch_rows(layer, normed, attn_out, rows, q_gate, v);
+        let branch = self.attn_branch_rows(layer_idx, layer, normed, attn_out, rows, q_gate, v);
         self.project_attn_rows(layer, &branch, rows, slots)
     }
 
@@ -414,8 +424,12 @@ impl Decoder {
     /// the exclusive self-attention removes each head's projection on
     /// its own V here, before any gate (`crate::xsa`,
     /// `limite.cpp:190-212`).
+    ///
+    /// The head widths are layer `layer_idx`'s (`crate::swa_head_dims`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn attn_branch_rows(
         &self,
+        layer_idx: usize,
         layer: &LayerWeights,
         normed: &[f32],
         attn_out: &mut [f32],
@@ -423,24 +437,21 @@ impl Decoder {
         q_gate: Option<&[f32]>,
         v: &[f32],
     ) -> Vec<f32> {
+        let dims = self.config.layer_head_dims(layer_idx);
         // muse-spark.cpp:129-133: each head normed, no weight, BEFORE
         // the gate (`crate::post_norm`). No graph has it beside the
         // interleaved Q gate.
         if self.config.block_norms.attn_out_heads {
-            crate::post_norm::norm_heads(
-                attn_out,
-                self.config.v_head_dim(),
-                self.config.rms_norm_eps,
-            );
+            crate::post_norm::norm_heads(attn_out, dims.v, self.config.rms_norm_eps);
         }
         if let Some(xsa) = &layer.attn.xsa {
-            xsa.apply(attn_out, v, rows, self.config.head_dim);
+            xsa.apply(attn_out, v, rows, dims.k);
         }
         if let Some(gate) = q_gate {
             crate::attn_gate::apply_interleaved_gate(attn_out, gate);
         }
         if let Some(gate) = &layer.attn.output_gate {
-            gate.apply_rows(normed, attn_out, rows, self.config.head_dim);
+            gate.apply_rows(normed, attn_out, rows, dims.k);
         }
         // bitnet.cpp:101-106: RMS over the concatenated heads, BEFORE
         // `wo`. After the gate only by convention -- no graph has both
@@ -540,8 +551,10 @@ impl Decoder {
             matches!(shape, AttnShape::Gqa { .. }),
             "layer {layer_idx} has no KV to push ({shape:?})"
         );
-        let head_dim = self.config.head_dim;
-        let v_head_dim = self.config.v_head_dim();
+        let crate::swa_head_dims::HeadDims {
+            k: head_dim,
+            v: v_head_dim,
+        } = self.config.layer_head_dims(layer_idx);
         // The query's own position, BEFORE the push: a chunked layer's
         // window is a function of it (`crate::chunked_swa`).
         let query_pos = match &kv {

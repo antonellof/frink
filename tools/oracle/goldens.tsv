@@ -236,6 +236,8 @@ limite_graphs.rs:LIMITE_GOLDEN logits $F/limite_tiny.gguf @GRAPH
 limite_graphs.rs:LIMITE_PLAIN_GOLDEN logits $F/limite_plain_tiny.gguf @GRAPH
 limite_graphs.rs:LIMITE_TAPS3_GOLDEN logits $F/limite_taps3_tiny.gguf @GRAPH
 fixtures/decode_steps/limite.txt decode REF_DECODE_STEPS=32 $F/limite_tiny.gguf @GRAPH
+domynedge_graphs.rs:DOMYNEDGE_GOLDEN logits $F/domynedge_tiny.gguf @GRAPH
+fixtures/decode_steps/domynedge.txt decode REF_DECODE_STEPS=32 $F/domynedge_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SWITCH_GOLDEN logits $F/granite_switch_tiny.gguf @GRAPH
 granite_switch_graphs.rs:SOFT_GOLDEN logits $F/granite_switch_soft_tiny.gguf @GRAPH
 fixtures/decode_steps/granite_switch.txt decode REF_DECODE_STEPS=32 $F/granite_switch_tiny.gguf @GRAPH

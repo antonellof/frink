@@ -1,7 +1,9 @@
 //! The ways a sliding-window layer can differ from a full-attention
 //! layer in llama.cpp beyond its mask and its RoPE base: a second ROTARY
 //! WIDTH, which frink now honours; a second HEAD WIDTH, which it
-//! refuses by name; and YaRN switched off, which it refuses by name.
+//! honours for the one generic-path graph that reads it per layer and
+//! refuses by name for every other; and YaRN switched off, which it
+//! refuses by name.
 //!
 //! 1. **A second rotary width.** The base loader seeds `n_rot_swa` from
 //!    `n_rot_full` and lets `rope.dimension_count_swa` override it
@@ -29,11 +31,14 @@
 //!
 //! 2. **A second head width.** `attention.key_length_swa` and
 //!    `attention.value_length_swa` (`llama-model.cpp:1216-1219`) give
-//!    the sliding layers their own K and V widths. frink carries ONE
-//!    `head_dim` in every cache geometry and attention kernel, so a
-//!    file whose sliding layers differ is refused naming the key
-//!    ([`swa_geometry_refusal`]). Gemma-4 writes these; it is on its own
-//!    engine.
+//!    the sliding layers their own K and V widths. `domyn-edge.cpp:42,
+//!    87` sizes and views every head by `n_embd_head_k(il)`, so for
+//!    `domynedge` the widths are honoured per layer on the host bodies
+//!    (`crate::swa_head_dims`, `SwaFacts::second_head_width`). Every
+//!    other generic-path graph reads layer 0's width through
+//!    `LLAMA_LOAD_LOCALS`, so a file whose sliding layers differ is
+//!    refused naming the key ([`swa_geometry_refusal`]). Gemma-4 writes
+//!    these too; it is on its own engine.
 //!
 //! 3. **YaRN switched off on the sliding layers.** Three graphs on the
 //!    generic path rope their sliding layers with `freq_scale = 1`,
@@ -169,13 +174,18 @@ pub fn rotary_widths(arch: &str, g: SwaGeometry) -> RotaryWidths {
     } else {
         seeded
     };
-    // The whole head is `None`, whichever number said so.
-    let narrow = |w: usize| (w > 0 && w < head_dim).then_some(w);
-    let full = narrow(full_raw);
+    // The whole head is `None`, whichever number said so -- each
+    // layer's OWN head: a sliding layer's is `key_length_swa` where the
+    // graph reads one (`crate::swa_head_dims`; any other file declaring
+    // a different one was refused before this), so "the whole sliding
+    // head" and "the whole full head" are the same answer.
+    let narrow = |w: usize, head: usize| (w > 0 && w < head).then_some(w);
+    let full = narrow(full_raw, head_dim);
+    let swa_head = g.key_length_swa.map_or(head_dim, |w| w as usize);
     // The sliding width is a SECOND width only when it really differs;
     // a restatement of the full one is `None` so the two-width fences
     // do not fire on it.
-    let swa = (narrow(swa_raw) != full).then_some(swa_raw);
+    let swa = (narrow(swa_raw, swa_head) != full).then_some(swa_raw);
     RotaryWidths { full, swa }
 }
 

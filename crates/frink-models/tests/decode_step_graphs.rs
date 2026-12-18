@@ -165,6 +165,11 @@ const GOLDENS: &[(&str, f32)] = &[
     // layers' inputs, gated value-embedding rows in V, exclusive
     // self-attention and the sigmoid logit cap (`crate::models::limite`).
     ("limite", GRAPH_TOL),
+    // `752103e9`: sliding layers at a second, narrower head width with
+    // per-layer KV head counts, a partial sliding rotary, NoPE and
+    // rotating full layers from the file's mask, a window of 3 and
+    // sandwich norms (`crate::models::domynedge`).
+    ("domynedge", GRAPH_TOL),
     // `ee467158` (#705): `qwen35` with the fused `attn_qkv_gate` and
     // `ssm_beta_alpha` the converter writes from that pin on. libllama
     // answers it with `qwen35`'s bytes; this row holds frink's decode

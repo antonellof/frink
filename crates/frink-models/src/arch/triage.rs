@@ -190,22 +190,11 @@ pub(super) const NO_UPSTREAM_ARCH: &str =
 
 /// Triaged rows of the generic **NEOX**-RoPE group. Same rules as
 /// [`NORM_ROPE_TRIAGED`].
-pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[
-    (
-        "grovemoe",
-        TriageClass::NewCode,
-        "a SECOND bank of experts (`src/models/grovemoe.cpp:57-59,137,153`), and \
+pub(super) const NEOX_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[(
+    "grovemoe",
+    TriageClass::NewCode,
+    "a SECOND bank of experts (`src/models/grovemoe.cpp:57-59,137,153`), and \
          llama.cpp's graph for it diverges from the reference model in two places \
          (`:148-152`, `llama-graph.cpp:2035-2039`), so there is no single graph to \
          match; refused until upstream settles it",
-    ),
-    (
-        "domynedge",
-        TriageClass::NewCode,
-        "a SECOND head width: `src/models/domyn-edge.cpp:42,87-89` read \
-         `n_embd_head_k(il)`, which is `attention.key_length_swa` on a sliding layer \
-         (`src/llama-hparams.cpp:140-146`) and which `conversion/domynedge.py:44-53` writes \
-         apart from `key_length`; every cache and kernel here carries one head width \
-         (`swa_geometry::swa_geometry_refusal`)",
-    ),
-];
+)];

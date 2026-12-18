@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/domynedge_widerotswa_tiny.gguf
+config: REFUSED: architecture 'domynedge' requires unimplemented feature: invalid n_rot_swa: 10, max 8 (domyn-edge.cpp:9-11 throws)

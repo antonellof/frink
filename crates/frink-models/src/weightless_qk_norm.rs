@@ -36,8 +36,9 @@
 //! weightless K; this is weightless on BOTH, and per layer.
 
 /// Where, if anywhere, a graph norms Q and K per head with no weight.
-/// Two graphs at the pin, at two sites, so one value with two named
-/// forms rather than a flag per site that could both be set.
+/// Three graphs at the pin, at two sites and on one or both
+/// projections, so one value with named forms rather than a flag per
+/// site that could both be set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WeightlessQkNorm {
     /// No weightless QK norm (every graph but the two below).
@@ -49,13 +50,19 @@ pub enum WeightlessQkNorm {
     /// (`limite.cpp:174-175`, `ggml_rms_norm` on the
     /// `{head_dim, n_head, n_tokens}` Q and K).
     BeforeRope,
+    /// Q ALONE, BEFORE RoPE, on every layer (`domyn-edge.cpp:100-101`,
+    /// `build_norm(Qcur, NULL, ...)` on the `{n_embd_head, n_head,
+    /// n_tokens}` Q): no `attn_q_norm` is created (`:53-54`), while K
+    /// takes its weighted per-head norm (`:104-105`).
+    QBeforeRope,
 }
 
 /// Where `arch` with `n_experts` routed experts norms Q and K this
 /// way (`llama4.cpp:43`: every Llama 4 but the 128-expert one).
 ///
-/// The rules are `crate::models::llama4::weightless_qk_norm` and
-/// `crate::models::limite`'s; every other architecture has none
+/// The rules are `crate::models::llama4::weightless_qk_norm`,
+/// `crate::models::limite`'s and `crate::models::domynedge`'s; every
+/// other architecture has none
 /// ([`no_weightless_qk_norm`]).
 pub fn weightless_qk_norm(arch: &str, n_experts: usize) -> WeightlessQkNorm {
     (crate::models::ArchFacts::of(arch).rules.weightless_qk_norm)(arch, n_experts)
@@ -79,5 +86,6 @@ mod tests {
         assert_eq!(weightless_qk_norm("llama4", 128), Off);
         assert_eq!(weightless_qk_norm("llama", 16), Off);
         assert_eq!(weightless_qk_norm("limite", 0), BeforeRope);
+        assert_eq!(weightless_qk_norm("domynedge", 0), QBeforeRope);
     }
 }

@@ -58,6 +58,17 @@ are the ones worth reading twice.
   the model by name, so it runs on the host bodies. `ggml_l2_norm`'s
   squares are now rounded to f32 before the double sum, as ggml rounds
   them.
+- **`domynedge` (Domyn Edge 4B) is served** (#538), with libllama
+  goldens and a 32-step greedy decode. Its sliding layers run their own
+  head width, `attention.key_length_swa` (`crate::swa_head_dims`): every
+  host body, the KV caches and the loader's shape checks now read a
+  layer's widths from `ModelConfig::layer_head_dims`, which is the
+  model's on every other architecture. Q can now be normed without a
+  weight before RoPE while K keeps its weighted norm
+  (`WeightlessQkNorm::QBeforeRope`). A model whose head widths differ by
+  layer stays off every fused device stack, the CUDA resident KV and the
+  slot file, and the memory budget prices it at its widest layer. Every
+  throw in its loader is a refusal by name.
 
 ### Changed
 

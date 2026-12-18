@@ -187,6 +187,7 @@ impl Decoder {
             && layer.attn.sinks.is_none()
             && self.alibi_slopes.is_none()
             && self.config.v_head_dim() == self.config.head_dim
+            && !self.config.head_dims_vary_by_layer()
             && layer.attn.output_gate.is_none()
             && layer.attn.attn_sub_norm.is_none()
     }

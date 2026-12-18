@@ -88,6 +88,9 @@ dflash1_draft_tiny                       both-fail                    make_dflas
 dflash2_draft_tiny                       both-fail                    make_dflash_fixture.py OUT  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash2_swa_draft_tiny                   both-fail                    make_dflash_fixture.py OUT --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash_target_tiny                       match                        make_dflash_fixture.py OUT --target
+domynedge_norotswa_tiny                  both-fail                    make_domynedge_fixture.py OUT --no-rot-swa  # refusal evidence: domyn-edge.cpp:7 reads rope.dimension_count_swa with get_key (required) and throws
+domynedge_tiny                           match                        make_domynedge_fixture.py OUT
+domynedge_widerotswa_tiny                both-fail                    make_domynedge_fixture.py OUT --wide-rot-swa  # refusal evidence: domyn-edge.cpp:9-11 throws invalid n_rot_swa when the sliding rotary is wider than the sliding head
 dots1_tiny                               match                        make_dots1_fixture.py OUT
 ergo_denseoverflow_tiny                  both-fail                    make_ergo_fixture.py OUT --dense-overflow  # refusal evidence: ergo.cpp:16-18 throws when leading_dense_block_count exceeds the layer count
 ergo_noexpnorm_tiny                      both-fail                    make_ergo_fixture.py OUT --no-exp-norm  # refusal evidence: ergo.cpp:68 creates ffn_post_exp_norm with flag 0 on every routed layer

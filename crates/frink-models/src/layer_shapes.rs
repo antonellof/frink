@@ -39,6 +39,13 @@
 //!   deci's `wo`-only "linear attention" cannot be spelled as
 //!   `n_heads = 0` and fall through a `0..n_heads` loop doing nothing.
 //!
+//! The head WIDTH is the other half of a layer's geometry and has its
+//! own seam: `domynedge` sizes its sliding layers' heads by
+//! `attention.key_length_swa` (`crate::swa_head_dims`), and
+//! [`ModelConfig::layer_cache_geometry`] reads both. A fused stack or
+//! store that holds one geometry asks
+//! [`ModelConfig::cache_geometry_uniform`], which is both questions.
+//!
 //! What it does NOT close, and says so: `nanbeige` rewrites the arrays
 //! to walk its physical layers more than once (`nanbeige.cpp:13-31`);
 //! `mimo2` and `step35` read per-layer heads AND something else (both closed since, on
@@ -1012,18 +1019,26 @@ impl ModelConfig {
         self.adapter_switch.is_some() && il == self.n_layers
     }
 
-    /// Layer `il`'s cache geometry (`AttnShape::cache_geometry` at this
-    /// model's widths). The router layer is one head at the K width
-    /// (`granite-switch.cpp:69-70`; K and V widths are equal there).
+    /// Layer `il`'s cache geometry (`AttnShape::cache_geometry` at THIS
+    /// layer's widths, `crate::swa_head_dims`). The router layer is one
+    /// head at the K width (`granite-switch.cpp:69-70`; K and V widths
+    /// are equal there).
     pub fn layer_cache_geometry(&self, il: usize) -> (usize, usize, usize) {
         if self.is_router_cache(il) {
             return (1, self.head_dim, self.head_dim);
         }
-        self.layer_shape(il).attention.cache_geometry(
-            self.head_dim,
-            self.v_head_dim(),
-            self.hidden_dim,
-        )
+        let dims = self.layer_head_dims(il);
+        self.layer_shape(il)
+            .attention
+            .cache_geometry(dims.k, dims.v, self.hidden_dim)
+    }
+
+    /// True when every layer caches the same geometry: the same head
+    /// counts ([`LayerShapes::is_uniform`]) AND the same head widths
+    /// (`crate::swa_head_dims`). The one question the CUDA resident KV
+    /// and the slot file, which each hold ONE geometry, ask.
+    pub fn cache_geometry_uniform(&self) -> bool {
+        self.layer_shapes.is_uniform() && !self.head_dims_vary_by_layer()
     }
 
     /// Layer `il`'s shape. THE accessor: every layer body reads its head
@@ -1495,6 +1510,7 @@ mod tests {
             "nemotron_h",
             "granitehybrid",
             "granite-hybrid",
+            "domynedge",
         ];
         want.sort_unstable();
         assert_eq!(generic, want);

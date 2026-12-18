@@ -229,6 +229,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 // No legacy table: only a definition states it.
                 chunked: def.and_then(|f| f.swa.chunked),
                 pattern_key_read: crate::swa_layers::pattern_key_read(name),
+                // No legacy table: only a definition states it.
+                second_head_width: def.and_then(|f| f.swa.second_head_width),
             },
             ffn: FfnFacts {
                 // No legacy table: only a definition states it.

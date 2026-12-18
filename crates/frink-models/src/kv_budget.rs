@@ -502,13 +502,22 @@ impl KvShape {
             "a windowed hybrid would need a per-layer mask here, not a count; \
              no architecture produces that pair today"
         );
+        // One layout for every layer, so a model whose sliding layers
+        // cache a different head width (`crate::swa_head_dims`) is
+        // priced at its WIDEST layer's pair, as one whose layers cache
+        // different head counts is priced at `n_kv_heads`, the widest
+        // count: an over-charge, never an approval of a context that
+        // does not fit. The caches themselves are sized per layer
+        // (`ModelConfig::layer_cache_geometry`). A uniform model's pair
+        // is `(head_dim, v_head_dim())`, as before.
+        let widest = config.max_layer_head_dims();
         KvShape {
             n_layers: config.n_layers,
             kv_layers,
             layout: KvLayout::Gqa {
                 n_kv_heads: config.n_kv_heads,
-                head_dim: config.head_dim,
-                v_head_dim: config.v_head_dim(),
+                head_dim: widest.k,
+                v_head_dim: widest.v,
             },
             elem,
         }

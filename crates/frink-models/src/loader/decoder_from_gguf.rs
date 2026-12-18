@@ -18,7 +18,8 @@ use crate::norm::NormOp;
 
 use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLayout};
 use super::layer_parts::{
-    check_distinct_k_norm, load_attn_sinks, load_dense_expert, load_gpt_oss_layer,
+    check_distinct_k_norm, check_k_norm_width, load_attn_sinks, load_dense_expert,
+    load_gpt_oss_layer,
 };
 use super::model_config::metadata_u64_any;
 #[cfg(feature = "metal")]
@@ -194,6 +195,12 @@ impl Decoder {
             // of a model that declares a bank projects V through them and
             // carries no `attn_v` (`k2-horizon.cpp:66,76-81`).
             let value_bank = config.value_experts.filter(|_| !config.layer_is_dense(l));
+            // THIS layer's head widths (`crate::swa_head_dims`): the
+            // sliding layers' second pair where the graph reads one.
+            let crate::swa_head_dims::HeadDims {
+                k: head_dim,
+                v: v_head_dim,
+            } = config.layer_head_dims(l);
             let attn = match shape.attention {
                 crate::layer_shapes::AttnShape::Gqa { n_heads, .. } => {
                     // Q/K/V and their biases come out of ONE decision about
@@ -255,7 +262,7 @@ impl Decoder {
                             // row per head, RMS per head. The same length as
                             // a whole-vector weight, so the architecture
                             // decides (`capability::uses_per_head_distinct_qk_norm`).
-                            if w.len() != n_heads * config.head_dim {
+                            if w.len() != n_heads * head_dim {
                                 return Err(LoadError::UnsupportedFeature(
                                     config.name.to_string(),
                                     format!(
@@ -263,14 +270,14 @@ impl Decoder {
                                          head (n_heads={n_heads} x head_dim={}; plamo2.cpp:92 \
                                          creates it {{head_dim, n_head}})",
                                         w.len(),
-                                        config.head_dim
+                                        head_dim
                                     ),
                                 ));
                             }
                             refined_qk_norm = crate::capability::QkNormStyle::PerHeadDistinct;
-                        } else if w.len() == config.head_dim {
+                        } else if w.len() == head_dim {
                             refined_qk_norm = crate::capability::QkNormStyle::PerHead;
-                        } else if w.len() == n_heads * config.head_dim {
+                        } else if w.len() == n_heads * head_dim {
                             refined_qk_norm = crate::capability::QkNormStyle::WholeVector;
                         } else {
                             return Err(LoadError::UnsupportedFeature(
@@ -279,8 +286,8 @@ impl Decoder {
                                     "blk.{l}.attn_q_norm.weight length {} matches neither \
                                      head_dim={} nor n_heads*head_dim={}",
                                     w.len(),
-                                    config.head_dim,
-                                    n_heads * config.head_dim
+                                    head_dim,
+                                    n_heads * head_dim
                                 ),
                             ));
                         }
@@ -293,6 +300,16 @@ impl Decoder {
                             shape.attention.n_kv_heads(),
                         )?;
                         refined_qk_norm = crate::capability::QkNormStyle::PerHeadDistinct;
+                    } else if let (Some(w), true) =
+                        (k_norm.as_deref(), config.head_dims_vary_by_layer())
+                    {
+                        // K's weight at THIS layer's width where the widths
+                        // differ by layer: `create_tensor` checks
+                        // `{n_embd_head_k(il)}` (`domyn-edge.cpp:54`) and
+                        // refuses any other length, and the row body would
+                        // norm the wrong span with a weight sized for the
+                        // other kind of layer.
+                        check_k_norm_width(&config, l, w, head_dim, shape.attention.n_kv_heads())?;
                     }
                     let attn = AttnWeights {
                         q_proj,
@@ -330,7 +347,7 @@ impl Decoder {
                             &arch,
                             l,
                             n_heads,
-                            config.head_dim,
+                            head_dim,
                             config.hidden_dim,
                         )?,
                         // The TENSOR decides. Four llama.cpp graphs pass it
@@ -371,7 +388,7 @@ impl Decoder {
                             l,
                             value_bank,
                             config.hidden_dim,
-                            shape.attention.n_kv_heads() * config.v_head_dim(),
+                            shape.attention.n_kv_heads() * v_head_dim,
                         )?,
                         value_residual: crate::value_residual::load_lambda(
                             &file,
@@ -392,8 +409,8 @@ impl Decoder {
                     crate::layer_shapes::check_gqa_projection_widths(
                         l,
                         shape.attention,
-                        config.head_dim,
-                        config.v_head_dim(),
+                        head_dim,
+                        v_head_dim,
                         config.hidden_dim,
                         &attn,
                     )?;
