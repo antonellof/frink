@@ -444,6 +444,8 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         frequency_penalty: _,
         prompt: _,
         file: _,
+        mmproj,
+        image,
         n_predict: _,
         ctx_size: _,
         strict_budget: _,
@@ -524,6 +526,13 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         ctv: _,
         rope,
     } = args;
+    if mmproj.is_some() || !image.is_empty() {
+        anyhow::bail!(
+            "--mmproj / --image: the {arch} engine has no multimodal projector (image input is \
+             served for the Qwen-VL text towers on the generic decoder, \
+             docs/plans/multimodal.md); refusing rather than dropping the image"
+        );
+    }
     let rope = rope.overrides()?;
     if !rope.is_empty() {
         anyhow::bail!(

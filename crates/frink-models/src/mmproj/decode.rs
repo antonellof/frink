@@ -179,6 +179,26 @@ pub fn tokenize(
     Ok(chunks)
 }
 
+/// Why this build does not decode an image, or `None` when it does.
+///
+/// A build with a GPU backend compiled in refuses: a device body
+/// rotates a token at the cache's row count in places, and after an
+/// image the rows run ahead of the positions. Those bodies are not held
+/// to libmtmd yet (docs/plans/multimodal.md, step 6). The one predicate
+/// [`eval_chunks`] and every front end ask, so they cannot disagree.
+pub fn gpu_build_refusal() -> Option<&'static str> {
+    cfg!(any(
+        feature = "metal",
+        feature = "cuda",
+        feature = "rocm",
+        feature = "vulkan"
+    ))
+    .then_some(
+        "decoding an image is CPU-only until the GPU step of docs/plans/multimodal.md \
+         (step 6); this build has a GPU backend compiled in",
+    )
+}
+
 /// What [`eval_chunks`] leaves: the last token's logits and the position
 /// the next token goes at.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,10 +211,8 @@ pub struct Evaluated {
 /// = true, ...)` on the host CPU: every chunk decoded into `kv_caches`
 /// in order, from position `n_past`.
 ///
-/// Refused on a build with a GPU backend compiled in: a device body
-/// rotates a token at the cache's row count in places, and after an
-/// image the rows run ahead of the positions. Those bodies are not held
-/// to libmtmd yet (docs/plans/multimodal.md, step 6).
+/// Refused on a build with a GPU backend compiled in
+/// ([`gpu_build_refusal`]).
 pub fn eval_chunks(
     decoder: &Decoder,
     chunks: &[Chunk],
@@ -202,15 +220,8 @@ pub fn eval_chunks(
     n_batch: usize,
     kv_caches: &mut [KvCache],
 ) -> Result<Evaluated, String> {
-    if cfg!(any(
-        feature = "metal",
-        feature = "cuda",
-        feature = "rocm",
-        feature = "vulkan"
-    )) {
-        return Err("decoding an image is CPU-only until the GPU step of \
-                    docs/plans/multimodal.md; this build has a GPU backend"
-            .into());
+    if let Some(why) = gpu_build_refusal() {
+        return Err(why.into());
     }
     if n_batch == 0 {
         return Err("n_batch must be positive".into());

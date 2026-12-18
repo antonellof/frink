@@ -1,0 +1,246 @@
+//! `--mmproj` and `--image` on `frink run` (docs/plans/multimodal.md,
+//! step 5): the projector loaded, the images decoded, and a prompt
+//! holding them tokenized and evaluated through
+//! `frink_models::mmproj::decode`.
+//!
+//! Upstream at `752103e9`:
+//!
+//! - `-mm, --mmproj FILE` sets the projector (`common/arg.cpp:2599`).
+//! - `--image FILE` (one option with `--audio` and `--video`) appends
+//!   every comma-separated value of each occurrence, `parse_csv_row`'s
+//!   quoting included (`common/arg.cpp:1341`, `:2650`).
+//! - `llama-mtmd-cli` refuses to start without `--mmproj`
+//!   (`tools/mtmd/mtmd-cli.cpp:576`), and a single-turn prompt with no
+//!   `<__media__>` gets one in front per image (`:644-649`); the user
+//!   message is that string, rendered by the chat template, split at the
+//!   markers and tokenized with special tokens parsed and BOS added
+//!   (`eval_message`, `mtmd_tokenize_from_parts`), then evaluated with
+//!   `mtmd_helper_eval_chunk_single` at the context's `n_batch`.
+//!
+//! What frink does not serve is refused by name: more than one image
+//! (the oracle holds one), an image on a build with a GPU backend
+//! (step 6), an image without `--mmproj`, a projector whose rows are
+//! not the text model's width, audio and video.
+
+use std::path::Path;
+
+use frink_gguf::TensorSource;
+use frink_models::mmproj::config::VisionTower;
+use frink_models::mmproj::decode::{
+    eval_chunks, gpu_build_refusal, tokenize, Chunk, Evaluated, PromptText, DEFAULT_MEDIA_MARKER,
+};
+use frink_models::mmproj::image::decode_image;
+use frink_models::mmproj::preprocess::RgbImage;
+use frink_models::tokenizer::SpecialTokens;
+
+use super::*;
+
+/// llama.cpp's default `-b` (`common_params::n_batch`), which
+/// `llama-mtmd-cli` evaluates its chunks in. `frink run` has no `-b`.
+pub(super) const N_BATCH: usize = 2048;
+
+/// `parse_csv_row`: commas split fields, a field that starts with `"`
+/// is quoted (commas inside it kept, `""` an escaped quote), and a `"`
+/// inside an unquoted field is a literal.
+pub(super) fn parse_csv_row(input: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if !in_quotes => {
+                if field.is_empty() {
+                    in_quotes = true;
+                } else {
+                    field.push('"');
+                }
+            }
+            '"' => {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+            ',' if !in_quotes => fields.push(std::mem::take(&mut field)),
+            c => field.push(c),
+        }
+    }
+    fields.push(field);
+    fields
+}
+
+/// Every `--image` value, in order, split as upstream splits them.
+pub(super) fn image_paths(args: &InferArgs) -> Vec<String> {
+    args.image.iter().flat_map(|v| parse_csv_row(v)).collect()
+}
+
+/// The prompt with `llama-mtmd-cli`'s single-turn rule applied: one
+/// `<__media__>` in front per image when the prompt holds none.
+pub(super) fn with_markers(prompt: String, n_images: usize) -> String {
+    if n_images == 0 || prompt.contains(DEFAULT_MEDIA_MARKER) {
+        return prompt;
+    }
+    DEFAULT_MEDIA_MARKER.repeat(n_images) + &prompt
+}
+
+/// The projector and the decoded images of one run.
+pub(super) struct Media {
+    pub tower: VisionTower,
+    pub images: Vec<RgbImage>,
+}
+
+/// `--mmproj` and `--image` read and checked, before the text model is
+/// loaded. `None` when neither was given.
+pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
+    let paths = image_paths(args);
+    let Some(mmproj) = args.mmproj.as_deref() else {
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        anyhow::bail!(
+            "--image needs --mmproj: the image is encoded by a multimodal projector file \
+             (llama-mtmd-cli: \"Missing --mmproj argument\")"
+        );
+    };
+    if !paths.is_empty() {
+        if let Some(why) = gpu_build_refusal() {
+            anyhow::bail!("--image: {why}");
+        }
+    }
+    if paths.len() > 1 {
+        anyhow::bail!(
+            "--image: {} images given; frink decodes one image per prompt until the oracle \
+             holds more (docs/plans/multimodal.md, step 5)",
+            paths.len()
+        );
+    }
+    let tower = VisionTower::open(mmproj)
+        .map_err(|e| anyhow::anyhow!("--mmproj {}: {e}", Path::new(mmproj).display()))?;
+    let images = paths
+        .iter()
+        .map(|p| read_image(Path::new(p)))
+        .collect::<anyhow::Result<_>>()?;
+    Ok(Some(Media { tower, images }))
+}
+
+fn read_image(path: &Path) -> anyhow::Result<RgbImage> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        anyhow::anyhow!(
+            "--image {}: file does not exist or cannot be opened: {e}",
+            path.display()
+        )
+    })?;
+    decode_image(&bytes).map_err(|e| anyhow::anyhow!("--image {}: {e}", path.display()))
+}
+
+/// A prompt holding images, after `eval_chunks`.
+pub(super) struct Prefilled {
+    pub logits: Vec<f32>,
+    /// The position the next token goes at (`n_past`): an image
+    /// advances it by its longer side, not by its rows.
+    pub n_past: usize,
+    /// Cache rows written: every text token and every image row.
+    pub rows: usize,
+    /// The prompt's text tokens, for the repetition penalty's window.
+    pub text_tokens: Vec<usize>,
+}
+
+/// The rows a prompt will write and its text tokens, before anything
+/// runs, so the context check comes first.
+pub(super) struct Tokenized {
+    pub chunks: Vec<Chunk>,
+    pub rows: usize,
+    pub text_tokens: Vec<usize>,
+}
+
+/// The prompt split at its markers and tokenized as `mtmd_tokenize`
+/// does, each image encoded by the projector.
+pub(super) fn tokenize_prompt(
+    media: &Media,
+    prompt: &str,
+    tokenizer: &CliTokenizer,
+    file: &ShardedGguf,
+) -> anyhow::Result<Tokenized> {
+    let rows = media
+        .images
+        .iter()
+        .map(|img| media.tower.encode_image(img))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| anyhow::anyhow!("--mmproj: {e}"))?;
+    let token = |key: &str| file.metadata_u64(key).map(|v| v as usize);
+    let text = PromptText {
+        text: prompt,
+        specials: SpecialTokens::Parse,
+        // `mtmd_tokenize`'s `add_special`: BOS where the vocabulary adds
+        // one, EOS where it adds one (`mtmd.cpp:1939`, `:1961`).
+        first: token("tokenizer.ggml.bos_token_id")
+            .filter(|_| frink_models::tokenizer::should_add_bos_token(file)),
+        last: token("tokenizer.ggml.eos_token_id")
+            .filter(|_| file.metadata_bool("tokenizer.ggml.add_eos_token") == Some(true)),
+    };
+    let encode = |t: &str, s: SpecialTokens| tokenizer.encode(t, s);
+    let chunks = tokenize(&text, rows, media.tower.image_markers(), &encode)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut n_rows = 0;
+    let mut text_tokens = Vec::new();
+    for chunk in &chunks {
+        match chunk {
+            Chunk::Text(ids) => {
+                n_rows += ids.len();
+                text_tokens.extend_from_slice(ids);
+            }
+            Chunk::Image(img) => n_rows += img.n_tokens(),
+        }
+    }
+    Ok(Tokenized {
+        chunks,
+        rows: n_rows,
+        text_tokens,
+    })
+}
+
+/// `mtmd_helper_eval_chunks` from position 0 into `caches`.
+pub(super) fn prefill(
+    decoder: &Decoder,
+    prompt: Tokenized,
+    caches: &mut [KvCache],
+) -> anyhow::Result<Prefilled> {
+    let Evaluated { logits, n_past } = eval_chunks(decoder, &prompt.chunks, 0, N_BATCH, caches)
+        .map_err(|e| anyhow::anyhow!("--image: {e}"))?;
+    Ok(Prefilled {
+        logits,
+        n_past,
+        rows: prompt.rows,
+        text_tokens: prompt.text_tokens,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `parse_csv_row` as `common/arg.cpp` writes it: a quoted field
+    /// keeps its commas and unescapes `""`; a quote inside an unquoted
+    /// field is a literal; an empty field stays.
+    #[test]
+    fn image_values_split_as_llama_cpp_splits_them() {
+        assert_eq!(parse_csv_row("a.png,b.jpg"), ["a.png", "b.jpg"]);
+        assert_eq!(parse_csv_row(r#""x,y.png",z.png"#), ["x,y.png", "z.png"]);
+        assert_eq!(parse_csv_row(r#""say ""hi"".png""#), [r#"say "hi".png"#]);
+        assert_eq!(parse_csv_row(r#"a"b.png"#), [r#"a"b.png"#]);
+        assert_eq!(parse_csv_row("a.png,"), ["a.png", ""]);
+    }
+
+    /// `llama-mtmd-cli`: a marker per image in front of a prompt without
+    /// one; a prompt that places its own marker is left as it is.
+    #[test]
+    fn a_marker_goes_in_front_only_when_the_prompt_has_none() {
+        assert_eq!(with_markers("hi".into(), 1), "<__media__>hi");
+        assert_eq!(with_markers("hi".into(), 2), "<__media__><__media__>hi");
+        assert_eq!(with_markers("a<__media__>b".into(), 1), "a<__media__>b");
+        assert_eq!(with_markers("hi".into(), 0), "hi");
+    }
+}

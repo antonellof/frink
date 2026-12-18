@@ -106,11 +106,11 @@ fn golden_consts() -> BTreeSet<String> {
     out
 }
 
-/// The text goldens: `decode_steps/` (greedy decodes), `dflash/`
-/// (DFlash drafting rounds) and `mtmd_decode/` (greedy decodes through
-/// an image), one file each.
+/// The file goldens: `decode_steps/` (greedy decodes), `dflash/`
+/// (DFlash drafting rounds), `mtmd_decode/` (greedy decodes through
+/// an image) and `images/wuffs/` (libmtmd's decoded RGB), one file each.
 fn decode_goldens() -> BTreeSet<String> {
-    ["decode_steps", "dflash", "mtmd_decode"]
+    ["decode_steps", "dflash", "mtmd_decode", "images/wuffs"]
         .into_iter()
         .flat_map(|dir| {
             std::fs::read_dir(tests_dir().join("fixtures").join(dir))

@@ -17,6 +17,18 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Image input on the CLI** (#407, multimodal step 5a):
+  `frink run --mmproj FILE --image FILE` decodes one PNG or JPEG image
+  through the Qwen2-VL, Qwen2.5-VL and Qwen3-VL projectors and their
+  text towers on the host CPU, with llama.cpp's flag meanings
+  (`-mm`, comma-separated `--image`, `<__media__>` put in front when the
+  prompt has none). The decoder (`png` and `zune-jpeg`) gives the bytes
+  of libmtmd's own (Wuffs) on every fixture, held by new `rgb` goldens
+  from `tools/oracle/image_rgb.c`; the CLI gives libmtmd's tokens on
+  four step 4 goldens. `--audio`, `--video`, other image formats, more
+  than one image and GPU builds are refused by name, and the server
+  still answers `image_url` with a 501.
+
 - **The llama.cpp pin moves to `752103e9`** (#841,
   `docs/plans/parity-audit-2026-12-18.md`). `aion` is served: Qwen3's
   graph under a per-layer sliding window, with a libllama golden, a

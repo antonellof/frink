@@ -17,6 +17,7 @@ use frink_models::{
 
 mod args;
 mod engines;
+mod media;
 use frink_models::sampling::logit_bias_arg as logit_bias;
 mod prompt;
 mod rope_args;
@@ -585,7 +586,9 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         .metadata_str("general.architecture")
         .unwrap_or("unknown")
         .to_string();
-    frink_models::mmproj::eprint_mmproj_if_present(path, Some(arch_early.as_str()));
+    if args.mmproj.is_none() {
+        frink_models::mmproj::eprint_mmproj_if_present(path, Some(arch_early.as_str()));
+    }
     // Parsed for every path, so a malformed spec is refused by name
     // whichever engine the checkpoint selects.
     let lora_specs = frink_models::lora_attach::LoraSpec::from_flags(&args.lora, &args.lora_scaled)
@@ -654,6 +657,15 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         );
     }
 
+    // `--mmproj` and `--image`, read and checked before the model loads.
+    let media = media::load(&args)?;
+    if media.as_ref().is_some_and(|m| !m.images.is_empty()) && speculation_draft(&args)?.is_some() {
+        anyhow::bail!(
+            "--image with a draft model: speculative decoding through an image is not \
+             implemented (docs/plans/multimodal.md); drop one of the two"
+        );
+    }
+
     let tokenizer = cli_tokenizer_from_gguf(&file)?;
     // Not just `eos_token_id`: Llama-3 ends a turn with `<|eot_id|>` and
     // gemma-4 with `<turn|>`, neither of which is the metadata EOS.
@@ -694,7 +706,11 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     crate::cli_output::Banner {
         model_path: &model,
         ftype: &crate::cli_output::ftype_name(file.metadata_u64("general.file_type")),
-        modalities: "text",
+        modalities: if media.is_some() {
+            "text, vision"
+        } else {
+            "text"
+        },
     }
     .print(&mut io::stderr())?;
     if std::env::var_os("FRINK_QUIET").is_none() {
@@ -706,25 +722,21 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     }
     crate::cli_output::print_prompt_echo(&mut io::stderr(), &args.prompt)?;
 
-    let mut tokens = tokenizer.encode(&prompt, SpecialTokens::Parse);
-    // Match llama.cpp vocab add_bos (qwen2/BPE default false). Blindly
-    // prepending bos_token_id poisons Qwen2-MoE (`<|endoftext|>`).
-    frink_models::tokenizer::prepend_bos(
-        &mut tokens,
-        bos_id.filter(|_| frink_models::tokenizer::should_add_bos_token(&file)),
-    );
+    let (tokens, with_images) = prompt_tokens(media.as_ref(), &prompt, &tokenizer, &file, bos_id)?;
+    // Cache rows the prompt writes: an image's rows count, though they
+    // advance the position by less.
+    let prompt_rows = with_images.as_ref().map_or(tokens.len(), |t| t.rows);
     let vocab_size = decoder.config.vocab_size;
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         anyhow::bail!("prompt token {bad} outside vocab_size {vocab_size}");
     }
-    if tokens.len() >= ctx_size {
+    if prompt_rows >= ctx_size {
         anyhow::bail!(
-            "prompt length {} >= context size {ctx_size}; raise -c or shorten prompt",
-            tokens.len()
+            "prompt length {prompt_rows} >= context size {ctx_size}; raise -c or shorten prompt"
         );
     }
 
-    let room = ctx_size - tokens.len();
+    let room = ctx_size - prompt_rows;
     let max_new = if args.n_predict < 0 {
         room
     } else {
@@ -797,7 +809,13 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
 
     let prefill_t = Instant::now();
     let mut pos;
-    let mut logits = if tokens.is_empty() {
+    let mut logits = if let Some(prompt) = with_images {
+        let done = media::prefill(&decoder, prompt, &mut caches)?;
+        debug_assert_eq!(done.rows, prompt_rows);
+        debug_assert_eq!(done.text_tokens, tokens);
+        pos = done.n_past;
+        done.logits
+    } else if tokens.is_empty() {
         let l = decoder.forward_token(0, 0, &mut caches);
         pos = 1;
         l
@@ -831,7 +849,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;
 
-    let prompt_n = tokens.len();
+    let prompt_n = prompt_rows;
     let gen_n = generated.len();
     crate::cli_output::Timings {
         prompt_tokens: prompt_n,

@@ -15,6 +15,8 @@
 #                 one mmproj and one image (the multimodal oracle)
 #   mtmd_decode   tools/oracle/mtmd_decode.cpp, libmtmd + libllama's greedy
 #                 decode of a prompt holding one image
+#   image_rgb     tools/oracle/image_rgb.c, the RGB bytes libmtmd's image
+#                 decoder (Wuffs, vendor/wuffs at <sha>) gives one file
 #
 # Source, in order: an existing <work-dir>/src at <sha>; a clone of
 # $LLAMA_CPP_LOCAL (default .scratch/llama.cpp, read only: --shared
@@ -133,4 +135,10 @@ c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_embd.cpp" \
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_decode.cpp" \
   -I"$SRC/tools/mtmd" -I"$SRC/include" -I"$SRC/ggml/include" \
   -L"$BUILD/bin" -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/mtmd_decode"
+# Decoded image bytes (kind `rgb`): `wuffs_image_load_rgb_from_memory`,
+# built from the pin's own vendor/wuffs sources and config, as libmtmd
+# links it. Its warnings are off for the vendored C, as upstream's CMake
+# turns them off.
+cc -std=c11 -O2 -I"$SRC/vendor" "$ROOT/tools/oracle/image_rgb.c" \
+  "$SRC/vendor/wuffs/wuffs-image.c" -w "$SRC/vendor/wuffs/wuffs-v0.4-impl.c" -o "$WORK/image_rgb"
 echo "llama.cpp $SHA built under $WORK"

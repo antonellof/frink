@@ -109,15 +109,14 @@ pub(crate) fn rewrite_llama_style_argv(args: Vec<String>) -> Result<Vec<String>,
 }
 
 /// llama.cpp's multimodal flags (`common/arg.cpp`: the `mtmd` group and
-/// `llama-mtmd-cli`'s inputs). frink accepts none of them (ADR 0005: a
-/// flag accepted but not honoured is an error) until image input lands
-/// (issue #407); a command line using one is refused by clap as an
-/// unknown argument, and [`multimodal_note`] says why and where the plan
-/// is. `multimodal_flags_are_the_censuss_mtmd_rows` holds this list to
-/// `tests/llama_cpp_flags.txt`.
+/// `llama-mtmd-cli`'s inputs) other than the ones `frink run` accepts
+/// (`-mm`/`--mmproj` and `--image`, docs/plans/multimodal.md, step 5),
+/// which frink does not accept (ADR 0005: a flag
+/// accepted but not honoured is an error): a command line using one is
+/// refused by clap as an unknown argument, and [`multimodal_note`] says
+/// why and where the plan is. `multimodal_flags_are_the_censuss_mtmd_rows`
+/// holds the two lists to `tests/llama_cpp_flags.txt`.
 pub(crate) const MULTIMODAL_FLAGS: &[&str] = &[
-    "-mm",
-    "--mmproj",
     "-mmu",
     "--mmproj-url",
     "--mmproj-auto",
@@ -127,7 +126,6 @@ pub(crate) const MULTIMODAL_FLAGS: &[&str] = &[
     "--no-mmproj-offload",
     "-mmdev",
     "--mmproj-device",
-    "--image",
     "--audio",
     "--video",
     "--video-fps",
@@ -146,13 +144,17 @@ pub(crate) fn multimodal_note(args: &[String]) -> Option<String> {
     })?;
     Some(format!(
         "note: `{flag}` is llama.cpp's multimodal input, which frink does not accept yet: \
-         image input is not implemented (issue #407; the plan is docs/plans/multimodal.md)"
+         frink takes `--mmproj` and `--image` only (audio is issue #855, the rest of the \
+         image plan is issue #407, docs/plans/multimodal.md)"
     ))
 }
 
 #[cfg(test)]
 mod multimodal_tests {
     use super::*;
+
+    /// The media flags `frink run` accepts; the test below parses each.
+    const ACCEPTED_MULTIMODAL_FLAGS: &[&str] = &["-mm", "--mmproj", "--image"];
 
     /// Every llama.cpp spelling of an `mmproj` / media flag is in the
     /// list, and nothing else is: the list and the census cannot drift.
@@ -178,25 +180,47 @@ mod multimodal_tests {
             .collect();
         census.sort_unstable();
         let mut ours = MULTIMODAL_FLAGS.to_vec();
+        ours.extend(ACCEPTED_MULTIMODAL_FLAGS);
         ours.sort_unstable();
         assert_eq!(ours, census);
     }
 
-    /// The refusal of `--image` names the plan; a command line without a
-    /// media flag gets no note.
+    /// The refusal of `--audio` names the plans; a command line without a
+    /// refused media flag gets no note, and the accepted ones parse,
+    /// every spelling, repeated.
     #[test]
-    fn an_image_flag_is_refused_with_the_plan_named() {
+    fn an_audio_flag_is_refused_with_the_plan_named_and_image_parses() {
         let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let note = multimodal_note(&argv(&["frink", "-m", "x.gguf", "--image=a.png"])).unwrap();
-        assert!(note.contains("`--image`") && note.contains("docs/plans/multimodal.md"));
-        assert!(multimodal_note(&argv(&["frink", "-mm", "p.gguf"])).is_some());
-        assert!(multimodal_note(&argv(&["frink", "-m", "x.gguf", "-p", "--image"])).is_some());
-        assert!(multimodal_note(&argv(&["frink", "-m", "x.gguf", "-p", "hi"])).is_none());
-        // Neither spelling parses.
-        assert!(parse(argv(&["frink", "run", "-m", "x.gguf", "--image", "a.png"])).is_err());
-        assert!(parse(argv(&[
-            "frink", "run", "-m", "x.gguf", "--mmproj", "p.gguf"
-        ]))
-        .is_err());
+        let note = multimodal_note(&argv(&["frink", "-m", "x.gguf", "--audio=a.wav"])).unwrap();
+        assert!(note.contains("`--audio`") && note.contains("#855"));
+        assert!(multimodal_note(&argv(&["frink", "-mmu", "http://x"])).is_some());
+        assert!(multimodal_note(&argv(&["frink", "-m", "x.gguf", "-p", "--video"])).is_some());
+        assert!(multimodal_note(&argv(&["frink", "-m", "x.gguf", "--image", "a.png"])).is_none());
+        assert!(parse(argv(&["frink", "run", "-m", "x.gguf", "--audio", "a.wav"])).is_err());
+        assert!(parse(argv(&["frink", "run", "-m", "x.gguf", "--video", "a.mp4"])).is_err());
+        let cli = parse(
+            rewrite_llama_style_argv(argv(&[
+                "frink",
+                "-m",
+                "x.gguf",
+                "-mm",
+                "p.gguf",
+                "--image",
+                "a.png,b.png",
+                "--image=c.png",
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let crate::Commands::Run(run) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(run.mmproj.as_deref(), Some("p.gguf"));
+        assert_eq!(run.image, ["a.png,b.png", "c.png"]);
+        let cli = parse(argv(&["frink", "run", "-m", "x.gguf", "--mmproj=p.gguf"])).unwrap();
+        let crate::Commands::Run(run) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(run.mmproj.as_deref(), Some("p.gguf"));
     }
 }

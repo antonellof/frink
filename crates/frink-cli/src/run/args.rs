@@ -79,6 +79,24 @@ pub struct InferArgs {
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     pub file: Option<String>,
 
+    /// Multimodal projector file, llama.cpp's `-mm` / `--mmproj`
+    /// (`common/arg.cpp:2599`): the mmproj GGUF that encodes `--image`
+    /// for the text model. Loaded and checked whenever given; served for
+    /// the Qwen-VL projectors (docs/plans/multimodal.md), every other
+    /// projector refused by name.
+    #[arg(long = "mmproj", visible_alias = "mm", value_name = "FILE")]
+    pub mmproj: Option<String>,
+
+    /// An image for the prompt, llama.cpp's `--image` (`common/arg.cpp:2650`):
+    /// repeatable, each value comma-separated as `parse_csv_row` splits
+    /// it. A prompt without `<__media__>` gets one in front per image, as
+    /// `llama-mtmd-cli` does. PNG and JPEG, decoded to libmtmd's bytes;
+    /// one image per prompt, CPU builds only, until the later steps of
+    /// docs/plans/multimodal.md. llama.cpp's `--audio` and `--video`
+    /// (the same option upstream) are refused.
+    #[arg(long = "image", value_name = "FILE", action = clap::ArgAction::Append)]
+    pub image: Vec<String>,
+
     /// Number of tokens to predict (`-1` = fill remaining context).
     #[arg(
         short = 'n',
