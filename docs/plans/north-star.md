@@ -91,12 +91,14 @@ oracle makes each of these cheap to verify.
 The backend at parity. Everything here can be checked on our own Mac,
 without a rental.
 
-5. **Verify what landed untested on Metal.** `frink-metal`'s ignored
-   tests and `frink-models`' Metal graph suites pass on an M5 Max, and
-   CI runs both. Then `frink-server` with a draft model and with a DFlash draft, once on
-   the private loop and once with `--cont-batching`: several
-   temperature-0 requests return the same text as without the draft,
-   and `usage` reports accepted draft tokens (#600, #533).
+5. ~~**Verify what landed untested on Metal**~~ **DONE**: `frink-metal`'s
+   ignored tests and `frink-models`' Metal graph suites pass on an M5
+   Max, and CI runs both. `frink-server` with a DFlash draft on Metal,
+   on the private loop and with `--cont-batching`, returns the same
+   temperature-0 text as without the draft and reports accepted draft
+   tokens. An autoregressive draft is refused on Metal (its KV would
+   live on the device) and was verified the same way with `--device cpu`
+   (#600, #533). The CUDA checks are item 12.
 6. **Re-measure the stale Metal rows** (#542), on a quiet host, by a
    person (ADR 0006).
 7. **MoE larger than memory** (#406,
