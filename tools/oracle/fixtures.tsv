@@ -211,6 +211,11 @@ lfm3_no_post_norm_tiny                   match                        make_lfm3_
 lfm3_non_causal_tiny                     refused                      make_lfm3_fixture.py OUT --non-causal
 lfm3_norope_freqs_tiny                   both-fail                    make_lfm3_fixture.py OUT --no-rope-freqs  # refusal evidence: lfm3.cpp:43,79-82 create rope_freqs.weight REQUIRED on the first full-attention layer; frink rotated without it (#712)
 lfm3_tiny                                match                        make_lfm3_fixture.py OUT
+limite_badtap_tiny                       both-fail                    make_limite_fixture.py OUT --bad-tap  # refusal evidence: limite.cpp:137 asserts every tap of a mixing layer is in [0, il] and aborts
+limite_nomudddown_tiny                   both-fail                    make_limite_fixture.py OUT --no-mudd-down  # refusal evidence: limite.cpp:71 creates mudd_down with flag 0 on every layer whose first tap is not negative
+limite_plain_tiny                        match                        make_limite_fixture.py OUT --plain
+limite_taps3_tiny                        match                        make_limite_fixture.py OUT --taps3
+limite_tiny                              match                        make_limite_fixture.py OUT
 llama4_128e_tiny                         match                        make_llama4_fixture.py OUT --128e --output
 llama4_dense_tiny                        both-fail                    make_llama4_fixture.py OUT --dense  # refusal evidence: llama.cpp throws on zero experts
 llama4_noswa_tiny                        both-fail                    make_llama4_fixture.py OUT --noswa  # refusal evidence: frink refuses a zero window (#842); libllama at 752103e9 runs that branch but aborts on this fixture's 16-byte Q row assert (ggml.c:5570)

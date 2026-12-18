@@ -35,19 +35,36 @@
 //! is talkie's per-head RMS with a learned scalar gain on Q and a
 //! weightless K; this is weightless on BOTH, and per layer.
 
-/// True when `arch` with `n_experts` routed experts norms Q and K this
+/// Where, if anywhere, a graph norms Q and K per head with no weight.
+/// Two graphs at the pin, at two sites, so one value with two named
+/// forms rather than a flag per site that could both be set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WeightlessQkNorm {
+    /// No weightless QK norm (every graph but the two below).
+    #[default]
+    Off,
+    /// AFTER RoPE, on the layers that rotate (`llama4.cpp:182-188`).
+    AfterRopeOnRotating,
+    /// BEFORE RoPE, on every layer, after V has its value embedding
+    /// (`limite.cpp:174-175`, `ggml_rms_norm` on the
+    /// `{head_dim, n_head, n_tokens}` Q and K).
+    BeforeRope,
+}
+
+/// Where `arch` with `n_experts` routed experts norms Q and K this
 /// way (`llama4.cpp:43`: every Llama 4 but the 128-expert one).
 ///
-/// The rule is `crate::models::llama4::weightless_qk_norm`; every other
-/// architecture has none ([`no_weightless_qk_norm`]).
-pub fn weightless_qk_norm(arch: &str, n_experts: usize) -> bool {
+/// The rules are `crate::models::llama4::weightless_qk_norm` and
+/// `crate::models::limite`'s; every other architecture has none
+/// ([`no_weightless_qk_norm`]).
+pub fn weightless_qk_norm(arch: &str, n_experts: usize) -> WeightlessQkNorm {
     (crate::models::ArchFacts::of(arch).rules.weightless_qk_norm)(arch, n_experts)
 }
 
 /// `HparamRules::LEGACY`'s: no graph outside `crate::models` norms Q and
 /// K this way.
-pub fn no_weightless_qk_norm(_arch: &str, _n_experts: usize) -> bool {
-    false
+pub fn no_weightless_qk_norm(_arch: &str, _n_experts: usize) -> WeightlessQkNorm {
+    WeightlessQkNorm::Off
 }
 
 #[cfg(test)]
@@ -56,9 +73,11 @@ mod tests {
 
     #[test]
     fn maverick_is_the_one_shape_without_it() {
-        assert!(weightless_qk_norm("llama4", 16));
-        assert!(weightless_qk_norm("llama4", 64));
-        assert!(!weightless_qk_norm("llama4", 128));
-        assert!(!weightless_qk_norm("llama", 16));
+        use WeightlessQkNorm::*;
+        assert_eq!(weightless_qk_norm("llama4", 16), AfterRopeOnRotating);
+        assert_eq!(weightless_qk_norm("llama4", 64), AfterRopeOnRotating);
+        assert_eq!(weightless_qk_norm("llama4", 128), Off);
+        assert_eq!(weightless_qk_norm("llama", 16), Off);
+        assert_eq!(weightless_qk_norm("limite", 0), BeforeRope);
     }
 }

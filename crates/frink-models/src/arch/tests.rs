@@ -156,7 +156,7 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
         }
     }
     assert!(
-        seen == 5,
+        seen == 4,
         "every unaudited generic architecture is triaged; found {seen}. \
          It was 47 until the triage found `minicpm3` was an MLA model on the \
          generic-GQA row and it moved to DedicatedOnly, 46 until five ONE MATCH ARM \
@@ -336,7 +336,10 @@ fn every_triage_verdict_cites_the_llama_cpp_line_that_decides_it() {
          expert width (`crate::expert_widths`, `crate::models::clover_moe`, \
          tests/clover_moe_graphs.rs), and 5 when `ergo` closed on its stream-scaled \
          residual and the norm on each expert's output (`crate::residual_form`, \
-         `crate::expert_norms`, `crate::models::ergo`, tests/ergo_graphs.rs)"
+         `crate::expert_norms`, `crate::models::ergo`, tests/ergo_graphs.rs), and 4 when \
+         `limite` closed on its dense cross-layer connections, value embedding, exclusive \
+         self-attention and sigmoid logit cap (`crate::mudd`, `crate::value_embd`, \
+         `crate::xsa`, `crate::logit_cap`, `crate::models::limite`, tests/limite_graphs.rs)"
     );
 }
 

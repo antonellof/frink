@@ -166,6 +166,15 @@ impl Decoder {
             // No fused launch routes V through value experts
             // (`crate::value_experts`, `k2-horizon.cpp:136-207`).
             && config.value_experts.is_none()
+            // No fused stack keeps every layer's input to mix the next
+            // ones from (`crate::mudd`, `limite.cpp:117-157`).
+            && config.mudd.is_none()
+            // No fused head launch spells the sigmoid logit cap
+            // (`crate::logit_cap`, `limite.cpp:255-261`), and a folded
+            // argmax id must not be capped by one that could reorder.
+            && config
+                .final_logit_softcap
+                .is_none_or(|cap| cap.tanh().is_some())
             // No fused launch routes a token to an adapter slot or adds a
             // per-row LoRA delta, and the stacks keep one KV plane per
             // layer with no router layer past them
@@ -186,7 +195,7 @@ impl Decoder {
             && !config.learned_positions
             // No fused kernel norms Q and K without a weight after
             // RoPE (`crate::weightless_qk_norm`).
-            && !config.weightless_qk_norm
+            && config.weightless_qk_norm == crate::weightless_qk_norm::WeightlessQkNorm::Off
             // No fused kernel adds a per-key bias (`crate::alibi`).
             && config.alibi_max_bias.is_none()
             // Every fused launch takes ONE epsilon for the whole layer;
@@ -633,6 +642,9 @@ mod tests {
             // Refused in `metal_can_serve_scaled_layers`: no fused launch
             // routes V through value experts (`crate::value_experts`).
             value_experts: _,
+            // Refused in `fused_can_serve_scaled_layers`: no fused stack
+            // keeps the earlier layers' inputs (`crate::mudd`).
+            mudd: _,
             // Refused in `metal_can_serve_scaled_layers`: no fused launch
             // routes a token to an adapter slot (`crate::adapter_switch`).
             adapter_switch: _,
@@ -649,6 +661,9 @@ mod tests {
             rope_layers: _,
             layer_shapes: _,
             attn_logit_softcap: _,
+            // Refused in `fused_can_serve_scaled_layers` when sigmoid
+            // (`crate::logit_cap`); the tanh cap is folded or applied by
+            // `Logits` on every stack.
             final_logit_softcap: _,
             embedding_scale: _,
             residual_scale: _,
@@ -672,5 +687,41 @@ mod tests {
             ffn_activation: _,
             best_effort_fields: _,
         } = crate::config::test_dense_fixture();
+    }
+
+    /// `limite` keeps every layer's input to mix the later ones from
+    /// and caps its logits with a sigmoid; no fused stack does either,
+    /// so each alone must keep the model off them (`-ngl` then runs the
+    /// host bodies, which match libllama, `tests/limite_graphs.rs`).
+    #[cfg(feature = "metal")]
+    #[test]
+    fn the_cross_layer_mix_and_the_sigmoid_cap_each_keep_a_model_off_the_fused_stacks() {
+        use crate::logit_cap::LogitCap;
+        let mut config = crate::config::test_dense_fixture();
+        assert!(crate::Decoder::metal_can_serve_model(&config, false));
+        config.mudd = Some(crate::mudd::MuddTaps {
+            n_taps: 1,
+            n_ff: 1,
+            layers: vec![None; config.n_layers],
+        });
+        assert!(
+            !crate::Decoder::metal_can_serve_model(&config, false),
+            "MUDD"
+        );
+        config.mudd = None;
+        config.final_logit_softcap = Some(LogitCap::Sigmoid {
+            scale: 10.0,
+            shift: 0.0,
+            temperature: 1.0,
+        });
+        assert!(
+            !crate::Decoder::metal_can_serve_model(&config, false),
+            "sigmoid cap"
+        );
+        config.final_logit_softcap = Some(LogitCap::Tanh(30.0));
+        assert!(
+            crate::Decoder::metal_can_serve_model(&config, false),
+            "tanh cap"
+        );
     }
 }

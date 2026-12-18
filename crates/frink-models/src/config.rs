@@ -283,6 +283,12 @@ pub struct ModelConfig {
     /// else. No fused launch routes V, so a model with a bank stays on
     /// the host bodies (`Decoder::metal_can_serve_scaled_layers`).
     pub value_experts: Option<crate::value_experts::ValueExpertCounts>,
+    /// `{arch}.mudd.*`: the layers whose attention input and residual
+    /// are mixed from earlier layers' inputs (`crate::mudd`, `limite`).
+    /// `None` everywhere else. No fused stack keeps the history, so a
+    /// model with taps stays on the host bodies
+    /// (`Decoder::fused_can_serve_scaled_layers`).
+    pub mudd: Option<crate::mudd::MuddTaps>,
     /// `{arch}.adapters.*` where the graph selects a LoRA adapter per
     /// token through a router attention layer (`crate::adapter_switch`,
     /// `TopologyFacts::adapter_switch`): `graniteswitch`. `None`
@@ -401,8 +407,9 @@ pub struct ModelConfig {
     /// Attention logit soft-capping (Gemma 2+). Applied as
     /// `softcap * tanh(score / softcap)` before softmax.
     pub attn_logit_softcap: Option<f32>,
-    /// Final logit soft-capping (Gemma 2+). Applied to lm_head output.
-    pub final_logit_softcap: Option<f32>,
+    /// The final logit cap (`crate::logit_cap`): Gemma 2+'s tanh
+    /// softcap, or `limite`'s sigmoid. Applied to the lm_head output.
+    pub final_logit_softcap: Option<crate::logit_cap::LogitCap>,
     /// Input embedding scale (Gemma: `sqrt(hidden_dim)`; Granite:
     /// `{arch}.embedding_scale`).
     pub embedding_scale: Option<f32>,
@@ -564,7 +571,7 @@ pub struct ModelConfig {
     /// layers that rotate (`crate::weightless_qk_norm`, Llama 4's
     /// `Llama4TextL2Norm`). Applied at the post-RoPE QK-norm hook;
     /// the fused Metal launches refuse the model.
-    pub weightless_qk_norm: bool,
+    pub weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm,
     /// RoPE base used on SWA layers (Gemma 3: defaults to `10000` when
     /// the GGUF omits `rope.freq_base_swa`; full-attn layers keep
     /// [`Self::rope_theta`]).
@@ -1101,6 +1108,7 @@ pub fn glm_5_2() -> ModelConfig {
         expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        mudd: None,
         adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
@@ -1135,7 +1143,7 @@ pub fn glm_5_2() -> ModelConfig {
         skip_stream: false,
         parallel_ssm: false,
         swa_chunked: false,
-        weightless_qk_norm: false,
+        weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
         rope_theta_swa: None,
@@ -1213,6 +1221,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        mudd: None,
         adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
@@ -1246,7 +1255,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         skip_stream: false,
         parallel_ssm: false,
         swa_chunked: false,
-        weightless_qk_norm: false,
+        weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
         rope_theta_swa: None,
@@ -1317,6 +1326,7 @@ pub fn kimi_k3() -> ModelConfig {
         expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        mudd: None,
         adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         // Kimi K3's real, published attention topology (verified
@@ -1389,7 +1399,7 @@ pub fn kimi_k3() -> ModelConfig {
         skip_stream: false,
         parallel_ssm: false,
         swa_chunked: false,
-        weightless_qk_norm: false,
+        weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
         rope_theta_swa: None,
@@ -1445,6 +1455,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        mudd: None,
         adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
@@ -1478,7 +1489,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         skip_stream: false,
         parallel_ssm: false,
         swa_chunked: false,
-        weightless_qk_norm: false,
+        weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
         rope_theta_swa: None,
@@ -1530,6 +1541,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        mudd: None,
         adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
@@ -1562,7 +1574,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         skip_stream: false,
         parallel_ssm: false,
         swa_chunked: false,
-        weightless_qk_norm: false,
+        weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
         rope_theta_swa: None,
@@ -1617,6 +1629,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         expert_ffn_per_layer: None,
         block_norms: crate::post_norm::BlockNorms::SANDWICH,
         value_experts: None,
+        mudd: None,
         adapter_switch: None,
         norm_function: crate::norm::NormFunction::Rms,
         rope_freqs: None,
@@ -1649,7 +1662,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         skip_stream: false,
         parallel_ssm: false,
         swa_chunked: false,
-        weightless_qk_norm: false,
+        weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
         logit_multiplier: None,
         attention_scale: None,
         rope_theta_swa: None,

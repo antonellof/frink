@@ -23,6 +23,7 @@ use frink_core::recurrent_state::RecurrentState;
 use super::{Decoder, LayerWeights};
 use crate::adapter_switch::AdapterSlots;
 use crate::layer_shapes::AttnShape;
+use crate::value_embd::ValueInputs;
 
 /// Where one row's K/V is written, and what that implies for the kernel
 /// that reads it back.
@@ -205,9 +206,9 @@ impl Decoder {
     /// body with everyone else's.
     ///
     /// `slots` is this row's adapter slot (`crate::adapter_switch`), or
-    /// `None` on a model without a switch. `x0` is the row's embedding
-    /// for a value-residual model (`Decoder::value_residual_rows`), or
-    /// `None`.
+    /// `None` on a model without a switch. `vin` is what V reads besides
+    /// `normed` (`Decoder::value_inputs`): the row's embedding for a
+    /// value-residual model, its value-embedding row for a gated one.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn attn_block(
         &self,
@@ -217,7 +218,7 @@ impl Decoder {
         pos: usize,
         kv: KvStep<'_>,
         slots: AdapterSlots<'_>,
-        x0: Option<&[f32]>,
+        vin: ValueInputs<'_>,
     ) -> Option<Vec<f32>> {
         self.attn_block_tail(
             layer_idx,
@@ -228,7 +229,7 @@ impl Decoder {
             AttnTail::apply(),
             None,
             slots,
-            x0,
+            vin,
         )
     }
 
@@ -252,7 +253,7 @@ impl Decoder {
         >,
         precomputed: Option<(Vec<f32>, Vec<f32>, Vec<f32>)>,
         slots: AdapterSlots<'_>,
-        x0: Option<&[f32]>,
+        vin: ValueInputs<'_>,
     ) -> Option<Vec<f32>> {
         let head_dim = self.config.head_dim;
         let (n_heads, n_kv_heads) = match self.config.layer_shape(layer_idx).attention {
@@ -283,7 +284,7 @@ impl Decoder {
             // (`crate::value_residual`); the fused view refuses one, so
             // this arm is the belt to that brace.
             Some(qkv) if layer.attn.value_residual.is_none() => qkv,
-            _ => Self::project_qkv(layer, &self.config.moe, normed, slots, x0),
+            _ => Self::project_qkv(layer, &self.config.moe, normed, slots, vin.x0),
         };
         // qwen35.cpp:191-199: the gate rides in `wq`; split it off
         // before anything reads a Q width.
@@ -295,7 +296,15 @@ impl Decoder {
         // Whole rows here: one token's Q and K. See
         // `Decoder::qk_norm_after_rope` for why the norm has two homes.
         let (q_width, kv_width, v_width) = (q.len(), k.len(), v.len());
-        self.apply_qkv_bias_and_clamp(layer, &mut q, &mut k, &mut v, q_width, kv_width, v_width);
+        self.apply_qkv_bias_and_clamp(
+            layer,
+            &mut q,
+            &mut k,
+            &mut v,
+            (q_width, kv_width, v_width),
+            normed,
+            vin.table,
+        );
         self.apply_qk_norms_pre_rope(layer, &mut q, &mut k, q_width, kv_width);
         self.apply_rope_attn_factor(&mut q, &mut k, layer_idx);
 
@@ -341,7 +350,7 @@ impl Decoder {
             return None;
         }
         let mut attn_out = self.push_and_attend_row(kv, layer_idx, layer, &k, &v, &q);
-        let branch = self.attn_branch_rows(layer, normed, &mut attn_out, 1, q_gate.as_deref());
+        let branch = self.attn_branch_rows(layer, normed, &mut attn_out, 1, q_gate.as_deref(), &v);
         #[cfg(feature = "metal")]
         if let AttnTail::Defer { branch: slot, .. } = tail {
             // `wo` and everything after it is the caller's, because it
@@ -374,7 +383,9 @@ impl Decoder {
     /// `q_gate` is the gate the three bodies split off a double-width
     /// `wq` (`AttnWeights::q_gate_interleaved`), `rows * n_heads *
     /// head_dim` wide, or `None`; `qwen35.cpp:229-230` multiplies its
-    /// sigmoid in here, before `wo`.
+    /// sigmoid in here, before `wo`. `v` is the layer's V rows, which
+    /// the exclusive self-attention reads (`crate::xsa`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn attn_out_to_residual_rows(
         &self,
         layer: &LayerWeights,
@@ -382,9 +393,10 @@ impl Decoder {
         attn_out: &mut [f32],
         rows: usize,
         q_gate: Option<&[f32]>,
+        v: &[f32],
         slots: AdapterSlots<'_>,
     ) -> Vec<f32> {
-        let branch = self.attn_branch_rows(layer, normed, attn_out, rows, q_gate);
+        let branch = self.attn_branch_rows(layer, normed, attn_out, rows, q_gate, v);
         self.project_attn_rows(layer, &branch, rows, slots)
     }
 
@@ -397,6 +409,11 @@ impl Decoder {
     /// (`crate::decoder::fused_attention`). Two halves of one function
     /// rather than two functions that must agree: the composition above
     /// is the only other caller.
+    ///
+    /// `v` is the layer's V rows as they were pushed, `[rows][kv_width]`:
+    /// the exclusive self-attention removes each head's projection on
+    /// its own V here, before any gate (`crate::xsa`,
+    /// `limite.cpp:190-212`).
     pub(crate) fn attn_branch_rows(
         &self,
         layer: &LayerWeights,
@@ -404,6 +421,7 @@ impl Decoder {
         attn_out: &mut [f32],
         rows: usize,
         q_gate: Option<&[f32]>,
+        v: &[f32],
     ) -> Vec<f32> {
         // muse-spark.cpp:129-133: each head normed, no weight, BEFORE
         // the gate (`crate::post_norm`). No graph has it beside the
@@ -414,6 +432,9 @@ impl Decoder {
                 self.config.v_head_dim(),
                 self.config.rms_norm_eps,
             );
+        }
+        if let Some(xsa) = &layer.attn.xsa {
+            xsa.apply(attn_out, v, rows, self.config.head_dim);
         }
         if let Some(gate) = q_gate {
             crate::attn_gate::apply_interleaved_gate(attn_out, gate);

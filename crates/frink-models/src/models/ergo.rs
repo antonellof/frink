@@ -97,7 +97,9 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.swa
     },
     topology: TopologyFacts {
-        residual_form: crate::residual_form::ResidualForm::StreamScaled,
+        residual_form: crate::residual_form::ResidualForm::StreamScaled(
+            crate::residual_form::ScaleWidth::Channel,
+        ),
         ..ArchFacts::DEFAULT.topology
     },
     tensors: TensorFacts {

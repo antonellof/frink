@@ -43,6 +43,7 @@ config: ModelConfig {
         attn_out_heads: false,
     },
     value_experts: None,
+    mudd: None,
     adapter_switch: None,
     rope_freqs: None,
     rope_freqs_long: None,
@@ -62,7 +63,9 @@ config: ModelConfig {
         10.0,
     ),
     final_logit_softcap: Some(
-        5.0,
+        Tanh(
+            5.0,
+        ),
     ),
     embedding_scale: Some(
         40.0,
@@ -88,7 +91,7 @@ config: ModelConfig {
     skip_stream: false,
     parallel_ssm: false,
     swa_chunked: false,
-    weightless_qk_norm: false,
+    weightless_qk_norm: Off,
     rope_theta_swa: None,
     ffn_activation: Gelu,
     best_effort_fields: [

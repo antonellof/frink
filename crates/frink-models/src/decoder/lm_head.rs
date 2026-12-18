@@ -27,7 +27,7 @@
 //! interpreted by [`FoldedLmHead::interpret`], which softcaps anything
 //! vocabulary-shaped on the way out.
 
-use frink_core::matmul::softcap_inplace;
+use crate::logit_cap::LogitCap;
 use frink_core::weight_matrix::WeightMatrix;
 
 use crate::required_tensors::VocabPad;
@@ -70,7 +70,7 @@ impl Logits {
     pub(crate) fn from_output_head(
         mut raw: Vec<f32>,
         bias: Option<&[f32]>,
-        softcap: Option<f32>,
+        softcap: Option<LogitCap>,
         multiplier: Option<f32>,
         pad: Option<VocabPad>,
     ) -> Self {
@@ -87,8 +87,8 @@ impl Logits {
                 *v *= m;
             }
         }
-        if let Some(sc) = softcap {
-            softcap_inplace(&mut raw, sc);
+        if let Some(cap) = softcap {
+            cap.apply(&mut raw);
         }
         Logits(match pad {
             Some(p) => p.apply(raw),
@@ -108,14 +108,16 @@ impl Logits {
         head: &WeightMatrix,
         x: &[f32],
         bias: Option<&[f32]>,
-        softcap: Option<f32>,
+        softcap: Option<LogitCap>,
         multiplier: Option<f32>,
         pad: Option<VocabPad>,
     ) -> Self {
         match (bias, softcap, multiplier, pad) {
             // The fused cap runs on the raw projection, so a bias, which
             // goes BEFORE the cap, keeps the head on the plain path.
-            (None, Some(cap), None, None) => Logits(head.apply_softcapped(x, cap)),
+            // Only the tanh cap has a fused form; the sigmoid cap
+            // (`crate::logit_cap`) takes the plain path.
+            (None, Some(LogitCap::Tanh(cap)), None, None) => Logits(head.apply_softcapped(x, cap)),
             _ => Self::from_output_head(head.apply(x), bias, softcap, multiplier, pad),
         }
     }
@@ -223,10 +225,14 @@ impl<L> FoldedLmHead<L> {
         &self,
         out: Vec<f32>,
         vocab_size: usize,
-        softcap: Option<f32>,
+        softcap: Option<LogitCap>,
         multiplier: Option<f32>,
         pad: Option<VocabPad>,
     ) -> Vec<f32> {
+        debug_assert!(
+            softcap.is_none_or(LogitCap::is_increasing),
+            "a cap that reorders the vocabulary could not pass a folded argmax id through"
+        );
         debug_assert!(
             multiplier.is_none_or(|m| m > 0.0),
             "a non-positive logit multiplier would reorder the vocabulary, so a folded \
@@ -254,8 +260,14 @@ mod tests {
 
     #[test]
     fn logits_cannot_be_built_without_the_cap_being_applied() {
-        let out = Logits::from_output_head(vec![100.0, -100.0, 0.5], None, Some(30.0), None, None)
-            .into_vec();
+        let out = Logits::from_output_head(
+            vec![100.0, -100.0, 0.5],
+            None,
+            Some(LogitCap::Tanh(30.0)),
+            None,
+            None,
+        )
+        .into_vec();
         for (got, &raw) in out.iter().zip([100.0f32, -100.0, 0.5].iter()) {
             assert!(
                 (got - capped(raw, 30.0)).abs() < 1e-5,
@@ -285,9 +297,11 @@ mod tests {
             .collect();
         let head = WeightMatrix::F32(Tensor::new(data, vec![rows, cols]));
         let x = [1.0f32, -2.0, 0.5, 3.0];
-        let via_project = Logits::project(&head, &x, None, Some(30.0), None, None).into_vec();
+        let via_project =
+            Logits::project(&head, &x, None, Some(LogitCap::Tanh(30.0)), None, None).into_vec();
         let via_raw =
-            Logits::from_output_head(head.apply(&x), None, Some(30.0), None, None).into_vec();
+            Logits::from_output_head(head.apply(&x), None, Some(LogitCap::Tanh(30.0)), None, None)
+                .into_vec();
         assert_eq!(via_project, via_raw);
         for v in &via_project {
             assert!(v.abs() < 30.0, "a capped logit is inside (-cap, cap): {v}");
@@ -319,8 +333,14 @@ mod tests {
         // cap of 3.0, `cap(0.25 * 100)` is 3.0 * tanh(25/3) and
         // `0.25 * cap(100)` would be 0.75 -- far enough apart that a
         // swapped order cannot pass.
-        let got =
-            Logits::from_output_head(vec![100.0], None, Some(3.0), Some(0.25), None).into_vec();
+        let got = Logits::from_output_head(
+            vec![100.0],
+            None,
+            Some(LogitCap::Tanh(3.0)),
+            Some(0.25),
+            None,
+        )
+        .into_vec();
         assert!(
             (got[0] - capped(25.0, 3.0)).abs() < 1e-5,
             "got {got:?}, want cap applied to the SCALED logit"
@@ -366,7 +386,7 @@ mod tests {
         let folded = FoldedLmHead::permit(true, &rms(), None, Some(())).unwrap();
         let vocab = 4;
         let raw = vec![100.0f32, -100.0, 31.0, 0.25];
-        let got = folded.interpret(raw.clone(), vocab, Some(30.0), None, None);
+        let got = folded.interpret(raw.clone(), vocab, Some(LogitCap::Tanh(30.0)), None, None);
         for (i, (g, r)) in got.iter().zip(raw.iter()).enumerate() {
             assert!(
                 (g - capped(*r, 30.0)).abs() < 1e-4,
@@ -389,7 +409,7 @@ mod tests {
     fn a_folded_stack_returning_an_argmax_id_is_passed_through_untouched() {
         let folded = FoldedLmHead::permit(true, &rms(), None, Some(())).unwrap();
         assert_eq!(
-            folded.interpret(vec![100.0], 32_000, Some(30.0), None, None),
+            folded.interpret(vec![100.0], 32_000, Some(LogitCap::Tanh(30.0)), None, None),
             vec![100.0],
             "a 1-element argmax id must not be softcapped"
         );
@@ -448,8 +468,13 @@ mod tests {
                 }
             }
         };
-        let out =
-            Logits::from_output_head(vec![1.0, 2.0, 3.0, 4.0], None, Some(30.0), None, Some(pad));
+        let out = Logits::from_output_head(
+            vec![1.0, 2.0, 3.0, 4.0],
+            None,
+            Some(LogitCap::Tanh(30.0)),
+            None,
+            Some(pad),
+        );
         let want: Vec<f32> = [1.0, 2.0, m, 3.0, 4.0, m]
             .iter()
             .map(|&v| if v == m { m } else { capped(v, 30.0) })
@@ -469,7 +494,8 @@ mod tests {
         let x = [1.0f32];
         let head = WeightMatrix::F32(frink_core::tensor::Tensor::new(vec![5.0, 6.0], vec![2, 1]));
         check(
-            &Logits::project(&head, &x, None, Some(30.0), None, Some(pad)).into_vec(),
+            &Logits::project(&head, &x, None, Some(LogitCap::Tanh(30.0)), None, Some(pad))
+                .into_vec(),
             &[capped(5.0, 30.0), capped(6.0, 30.0), m],
         );
     }

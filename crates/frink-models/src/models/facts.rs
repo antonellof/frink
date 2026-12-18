@@ -234,6 +234,11 @@ pub struct ScalingFacts {
     /// Both logit softcaps outside the Gemma family (`grok`,
     /// `muse-glimmer`).
     pub logit_softcap: bool,
+    /// The lines where the graph reads `{arch}.final_logit_sigmoid_capping`
+    /// and caps the logits as `a * sigmoid((x + b) / c)` in place of the
+    /// tanh softcap (`crate::logit_cap`, `limite.cpp:11,255-261`). `None`:
+    /// the key is dead.
+    pub logit_sigmoid_cap: Option<&'static str>,
     /// `capability::embeddings_scaled_by_sqrt_n_embd` for the row's own
     /// family.
     pub embeddings_scaled_by_sqrt_n_embd: bool,
@@ -299,6 +304,12 @@ pub struct TopologyFacts {
     /// the last block and adds each token's adapter slot's LoRA delta to
     /// every projection (`graniteswitch`). `None`: the keys are dead.
     pub adapter_switch: Option<&'static str>,
+    /// `mudd`: the lines where the graph reads `{arch}.mudd.*` and mixes
+    /// earlier layers' inputs into each tapped layer's attention input and
+    /// residual (`limite.cpp:18-29,69-74,117-157`). `None`: the keys and
+    /// the tensors are dead, and a file carrying the tensors is refused as
+    /// unread.
+    pub mudd: Option<&'static str>,
 }
 
 /// Decoder tensor-table rows (`Decoder::from_gguf`, canonical name).
@@ -372,6 +383,16 @@ pub struct TensorFacts {
     /// and the token embeddings (`ricursive.cpp:87,148-155`). `None`: the
     /// tensor is not read, and a file carrying it is refused as unread.
     pub value_residual: Option<&'static str>,
+    /// `value_embd`: the lines where the graph creates `value_embd`
+    /// (REQUIRED) and the optional per-layer `attn_ve_gate`, adding the
+    /// token's row, gated per KV head, into V (`limite.cpp:41,59,104-106,
+    /// 166-172`). `None`: neither tensor is read.
+    pub value_embd: Option<&'static str>,
+    /// `xsa`: the lines where the graph reads `attention.xsa_epsilon` and
+    /// the optional per-layer `attn_xsa_alpha`, removing from each head's
+    /// output its projection on the token's own normalised V
+    /// (`limite.cpp:10,60,190-204`). `None`: neither is read.
+    pub xsa: Option<&'static str>,
 }
 
 /// The decisions that are code rather than rows: each takes a
@@ -400,7 +421,7 @@ pub struct HparamRules {
     pub required_keys: &'static [(&'static str, &'static str)],
     /// `weightless_qk_norm(arch, n_experts)`: Q and K normed with no
     /// weight (`llama4.cpp:43`).
-    pub weightless_qk_norm: fn(&str, usize) -> bool,
+    pub weightless_qk_norm: fn(&str, usize) -> crate::weightless_qk_norm::WeightlessQkNorm,
     /// The throws upstream that need the RESOLVED configuration, not the
     /// raw file: a key the graph holds to the sliding-layer pattern it
     /// resolved (`ricursive.cpp:30-47`). Run last in
@@ -607,6 +628,7 @@ impl ArchFacts {
         scaling: ScalingFacts {
             multipliers: MultiplierSupport::NONE,
             logit_softcap: false,
+            logit_sigmoid_cap: None,
             embeddings_scaled_by_sqrt_n_embd: false,
             clamp_kqv: None,
             attn_temperature_literal: None,
@@ -629,6 +651,7 @@ impl ArchFacts {
             shortconv: false,
             residual_form: crate::residual_form::ResidualForm::Sum,
             adapter_switch: None,
+            mudd: None,
         },
         tensors: TensorFacts {
             gpt_oss_layers: false,
@@ -654,6 +677,8 @@ impl ArchFacts {
             output_head: crate::required_tensors::OutputHead::TiedFallback,
             vocab_size_out: None,
             value_residual: None,
+            value_embd: None,
+            xsa: None,
         },
         rules: HparamRules::LEGACY,
     };
@@ -764,6 +789,8 @@ impl ArchFacts {
                 multipliers: crate::scalar_multipliers::MultiplierSupport::NONE,
                 // No table: `grok` and `muse-glimmer` are in `crate::models`.
                 logit_softcap: false,
+                // No table: `limite` is in `crate::models`.
+                logit_sigmoid_cap: None,
                 // Only read once the profile resolved; an unknown name
                 // has no family and is refused before this is read.
                 embeddings_scaled_by_sqrt_n_embd: profile.is_some_and(|p| {
@@ -805,6 +832,8 @@ impl ArchFacts {
                 residual_form: crate::residual_form::ResidualForm::Sum,
                 // No table: `graniteswitch` is in `crate::models`.
                 adapter_switch: None,
+                // No table: `limite` is in `crate::models`.
+                mudd: None,
             },
             tensors: TensorFacts {
                 // No table: `gpt-oss` states it in `crate::models::gpt_oss`.
@@ -855,6 +884,9 @@ impl ArchFacts {
                 vocab_size_out: None,
                 // No table: `ricursive` is in `crate::models`.
                 value_residual: None,
+                // No table: `limite` is in `crate::models`.
+                value_embd: None,
+                xsa: None,
             },
             rules: HparamRules::LEGACY,
         }

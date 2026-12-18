@@ -50,6 +50,7 @@ config: ModelConfig {
             used: 2,
         },
     ),
+    mudd: None,
     adapter_switch: None,
     rope_freqs: None,
     rope_freqs_long: None,
@@ -85,7 +86,7 @@ config: ModelConfig {
     skip_stream: false,
     parallel_ssm: false,
     swa_chunked: false,
-    weightless_qk_norm: false,
+    weightless_qk_norm: Off,
     rope_theta_swa: None,
     ffn_activation: Swiglu,
     best_effort_fields: [

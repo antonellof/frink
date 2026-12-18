@@ -12,7 +12,9 @@
 //!
 //! So [`Decoder::pre_norm_residual`] returns the normed rows AND
 //! updates the stream, and `no_host_body_norms_the_stream_by_hand`
-//! pins that nothing else calls a pre-norm on `hidden` directly.
+//! pins that nothing else calls a pre-norm on `hidden` directly. The
+//! attention pre-norm goes one step further out, through
+//! `Decoder::attn_pre_norm` (`crate::mudd`), and the same test pins it.
 
 use rayon::prelude::*;
 
@@ -103,6 +105,15 @@ mod tests {
                 "{name} norms the residual stream by hand; call `Decoder::pre_norm_residual` \
                  so the architectures whose residual IS that norm's output \
                  (`crate::normed_residual`) are served there too"
+            );
+            // The ATTENTION pre-norm is `Decoder::attn_pre_norm`'s, which
+            // records the layer's input and mixes earlier layers' into a
+            // MUDD layer's (`crate::mudd`); a body that called the plain
+            // seam would read the unmixed stream with no error.
+            assert!(
+                !flat.contains("pre_norm_residual(&layer.attn.norm_weight"),
+                "{name} norms the attention input without `Decoder::attn_pre_norm`, \
+                 which a MUDD layer's mix needs (`crate::mudd`)"
             );
         }
     }

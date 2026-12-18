@@ -220,7 +220,10 @@ fn the_loaded_decoder_is_the_graph() {
     ));
     let d = load_graph_fixture(ERGO);
     let c = &d.config;
-    assert_eq!(c.residual_form, ResidualForm::StreamScaled);
+    assert_eq!(
+        c.residual_form,
+        ResidualForm::StreamScaled(frink_models::residual_form::ScaleWidth::Channel)
+    );
     assert_eq!(c.n_dense_leading_layers, 1, "ergo.cpp:5");
     assert_eq!(c.expert_ffn_per_layer.as_deref(), Some(&WIDTHS[..]));
     assert_eq!(c.moe.gating, GatingFunction::Sigmoid, "ergo.cpp:8,12-14");

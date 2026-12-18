@@ -145,14 +145,7 @@ pub fn unaudited_refusal_detail(arch: &str) -> String {
 /// `catalog_has_unique_names` and
 /// `every_unaudited_generic_architecture_is_triaged_or_listed_as_pending`
 /// between them enforce.
-pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[(
-    "limite",
-    TriageClass::NewCode,
-    "a cross-layer MUDD residual (`src/models/limite.cpp:18-29,117-154`), a \
-         sigmoid-gated value embedding (`:41,104-106,166-172`), exclusive \
-         self-attention (`:190-204`) and a sigmoid logit cap (`:255-261`), none of \
-         which the decoder has",
-)];
+pub(super) const NORM_ROPE_TRIAGED: &[(&str, TriageClass, &str)] = &[];
 
 /// Shared by the three frink-only alias rows `mistral`, `mixtral` and
 /// `yi`: the reason none of them is an architecture at all.

@@ -1,0 +1,252 @@
+fixture: crates/frink-models/tests/fixtures/limite_tiny.gguf
+config: ModelConfig {
+    name: "frink-limite-fixture",
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
+    n_layers: 5,
+    n_mtp_blocks: 0,
+    hidden_dim: 32,
+    n_heads: 4,
+    n_kv_heads: 2,
+    head_dim: 8,
+    v_head_dim: None,
+    vocab_size: 48,
+    rope_theta: 10000.0,
+    rms_norm_eps: 1e-6,
+    post_norm_eps: 1e-6,
+    norm_function: RmsNoParams,
+    moe: MoeLayerConfig {
+        n_experts: 1,
+        n_experts_active: 1,
+        n_shared_experts: 0,
+        hidden_dim: 32,
+        expert_ffn_dim: 48,
+        gating: Softmax,
+        norm_topk_prob: true,
+        expert_group_count: None,
+        expert_group_used_count: None,
+        selection: BiasAfterGating,
+        expert_weights_scale: 1.0,
+        routed_weight_before_ffn: false,
+    },
+    attention: Gqa,
+    sliding_window: Some(
+        3,
+    ),
+    n_dense_leading_layers: 0,
+    moe_interleave_step: None,
+    moe_latent: None,
+    expert_ffn_per_layer: None,
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
+    value_experts: None,
+    mudd: Some(
+        MuddTaps {
+            n_taps: 4,
+            n_ff: 8,
+            layers: [
+                None,
+                Some(
+                    [
+                        0,
+                        1,
+                        1,
+                        0,
+                    ],
+                ),
+                None,
+                Some(
+                    [
+                        0,
+                        1,
+                        2,
+                        3,
+                    ],
+                ),
+                Some(
+                    [
+                        1,
+                        2,
+                        3,
+                        4,
+                    ],
+                ),
+            ],
+        },
+    ),
+    adapter_switch: None,
+    rope_freqs: None,
+    rope_freqs_long: None,
+    rope_freqs_short: None,
+    rope_orig_ctx: Some(
+        64,
+    ),
+    rope_dim: Some(
+        6,
+    ),
+    rope_dim_swa: None,
+    rope_attn_factor: 1.0,
+    rope_layout: Norm,
+    qk_norm_style: WholeVector,
+    swa_layers: PerLayer(
+        [
+            true,
+            true,
+            false,
+            true,
+            false,
+        ],
+    ),
+    rope_layers: SlidingOnly,
+    layer_shapes: Uniform,
+    attn_logit_softcap: None,
+    final_logit_softcap: Some(
+        Sigmoid {
+            scale: 10.0,
+            shift: -0.5,
+            temperature: 2.5,
+        },
+    ),
+    embedding_scale: None,
+    residual_scale: None,
+    normed_residual_scale: None,
+    residual_form: StreamScaled(
+        Scalar,
+    ),
+    logit_multiplier: None,
+    attention_scale: Some(
+        0.3,
+    ),
+    clamp_kqv: None,
+    attn_temperature: None,
+    router_input: NormedFfnInput,
+    block_sub_norms: false,
+    parallel_residual: false,
+    learned_positions: false,
+    attn_value_scale: None,
+    alibi_max_bias: None,
+    layer_loops: None,
+    skip_stream: false,
+    parallel_ssm: false,
+    swa_chunked: false,
+    weightless_qk_norm: BeforeRope,
+    rope_theta_swa: Some(
+        10000.0,
+    ),
+    ffn_activation: Swiglu,
+    best_effort_fields: [
+        "none -- every field above was read directly from this file's own GGUF metadata",
+    ],
+}
+cfg.layer[0].sliding_window: Some(3)
+cfg.layer[0].rope: Some(theta=10000.0 rot_dim=Some(6) freq_factors=None)
+cfg.layer[0].rotates: true
+cfg.layer[0].rope_theta: Some(10000.0)
+cfg.layer[0].attention_kind: Gqa
+cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
+cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[0].cache_geometry: (2, 8, 8)
+cfg.layer[1].sliding_window: Some(3)
+cfg.layer[1].rope: Some(theta=10000.0 rot_dim=Some(6) freq_factors=None)
+cfg.layer[1].rotates: true
+cfg.layer[1].rope_theta: Some(10000.0)
+cfg.layer[1].attention_kind: Gqa
+cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
+cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[1].cache_geometry: (2, 8, 8)
+cfg.layer[2].attention_kind: Gqa
+cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
+cfg.layer[2].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[2].cache_geometry: (2, 8, 8)
+cfg.layer[3].sliding_window: Some(3)
+cfg.layer[3].rope: Some(theta=10000.0 rot_dim=Some(6) freq_factors=None)
+cfg.layer[3].rotates: true
+cfg.layer[3].rope_theta: Some(10000.0)
+cfg.layer[3].attention_kind: Gqa
+cfg.layer[3].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
+cfg.layer[3].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[3].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[3].cache_geometry: (2, 8, 8)
+cfg.layer[4].attention_kind: Gqa
+cfg.layer[4].shape: LayerShape { attention: Gqa { n_heads: 4, n_kv_heads: 2 }, ffn_dim: 48 }
+cfg.layer[4].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[4].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[4].cache_geometry: (2, 8, 8)
+decoder: LOADED
+dec.embedding: 48x32 F32 None
+dec.value_embd: 48x16 F32 None
+dec.embedding_norm: RmsNoParams
+dec.final_norm: RmsNoParams
+dec.output_head: 48x32 F32 None
+dec.lora_adapters: 0
+dec.layers: 5
+dec.layer[0].attn.q_proj: 32x32 F32 None
+dec.layer[0].attn.k_proj: 16x32 F32 None
+dec.layer[0].attn.v_proj: 16x32 F32 None
+dec.layer[0].attn.o_proj: 32x32 F32 None
+dec.layer[0].attn.norm_weight: RmsNoParams
+dec.layer[0].attn.value_embd_gate: 2x32 F32 None
+dec.layer[0].attn.xsa: Some(Xsa { alpha: [0.7, -0.5, 0.35, 0.9], eps: 1e-6 })
+dec.layer[0].moe.router: 1x32 F32 None
+dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[0].moe.norm_weight: RmsNoParams
+dec.layer[0].moe.activation_counts: len=1
+dec.layer[0].residual_gates: attn len=32 sum=28.799999237060547 fnv=5c8038834016b6a5 none ffn len=32 sum=35.20000076293945 fnv=44c1081a5ed77825 none
+dec.layer[1].attn.q_proj: 32x32 F32 None
+dec.layer[1].attn.k_proj: 16x32 F32 None
+dec.layer[1].attn.v_proj: 16x32 F32 None
+dec.layer[1].attn.o_proj: 32x32 F32 None
+dec.layer[1].attn.norm_weight: RmsNoParams
+dec.layer[1].attn.output_gate: Some(AttnGate { proj: 4x32, act: Sigmoid, width: PerHead, bias: None })
+dec.layer[1].attn.xsa: Some(Xsa { alpha: [-0.8, 0.6, 0.45, -0.3], eps: 1e-6 })
+dec.layer[1].attn.mudd: Some(down 8x32 F32 None up 8x8 F32 None bias len=8 sum=4.400000020861626 fnv=191707bf5efd38e1)
+dec.layer[1].moe.router: 1x32 F32 None
+dec.layer[1].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[1].moe.norm_weight: RmsNoParams
+dec.layer[1].moe.activation_counts: len=1
+dec.layer[1].residual_gates: attn len=32 sum=35.20000076293945 fnv=44c1081a5ed77825 none ffn len=32 sum=27.200000762939453 fnv=6dcba150ab2e3be5 none
+dec.layer[2].attn.q_proj: 32x32 F32 None
+dec.layer[2].attn.k_proj: 16x32 F32 None
+dec.layer[2].attn.v_proj: 16x32 F32 None
+dec.layer[2].attn.o_proj: 32x32 F32 None
+dec.layer[2].attn.norm_weight: RmsNoParams
+dec.layer[2].attn.output_gate: Some(AttnGate { proj: 4x32, act: Sigmoid, width: PerHead, bias: None })
+dec.layer[2].attn.value_embd_gate: 2x32 F32 None
+dec.layer[2].moe.router: 1x32 F32 None
+dec.layer[2].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[2].moe.norm_weight: RmsNoParams
+dec.layer[2].moe.activation_counts: len=1
+dec.layer[2].residual_gates: attn len=32 sum=25.600000381469727 fnv=5d0bbcb5a737f825 none ffn len=32 sum=36.79999923706055 fnv=5859167de17bf325 none
+dec.layer[3].attn.q_proj: 32x32 F32 None
+dec.layer[3].attn.k_proj: 16x32 F32 None
+dec.layer[3].attn.v_proj: 16x32 F32 None
+dec.layer[3].attn.o_proj: 32x32 F32 None
+dec.layer[3].attn.norm_weight: RmsNoParams
+dec.layer[3].attn.value_embd_gate: 2x32 F32 None
+dec.layer[3].attn.xsa: Some(Xsa { alpha: [0.95, 0.2, -0.65, 0.5], eps: 1e-6 })
+dec.layer[3].attn.mudd: Some(down 8x32 F32 None up 8x8 F32 None bias len=8 sum=4.400000020861626 fnv=191707bf5efd38e1)
+dec.layer[3].moe.router: 1x32 F32 None
+dec.layer[3].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[3].moe.norm_weight: RmsNoParams
+dec.layer[3].moe.activation_counts: len=1
+dec.layer[3].residual_gates: attn len=32 sum=38.400001525878906 fnv=34844a003f9e8d65 none ffn len=32 sum=30.399999618530273 fnv=8b945bd9a8b37f25 none
+dec.layer[4].attn.q_proj: 32x32 F32 None
+dec.layer[4].attn.k_proj: 16x32 F32 None
+dec.layer[4].attn.v_proj: 16x32 F32 None
+dec.layer[4].attn.o_proj: 32x32 F32 None
+dec.layer[4].attn.norm_weight: RmsNoParams
+dec.layer[4].attn.output_gate: Some(AttnGate { proj: 4x32, act: Sigmoid, width: PerHead, bias: None })
+dec.layer[4].attn.mudd: Some(down 8x32 F32 None up 8x8 F32 None bias len=8 sum=4.400000020861626 fnv=191707bf5efd38e1)
+dec.layer[4].moe.router: 1x32 F32 None
+dec.layer[4].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
+dec.layer[4].moe.norm_weight: RmsNoParams
+dec.layer[4].moe.activation_counts: len=1
+dec.layer[4].residual_gates: attn len=32 sum=33.599998474121094 fnv=8be9a7a08129b4a5 none ffn len=32 sum=32.0 fnv=dfcb3795c607c825 none

@@ -137,12 +137,12 @@ fn the_paged_path_scales_embeddings_and_softcaps_logits_like_the_contiguous_one(
         // Small enough that `sc * tanh(x / sc)` really compresses at
         // this model's logit magnitudes, on the same reasoning as
         // the attention softcap above.
-        cfg.final_logit_softcap = Some(0.05);
+        cfg.final_logit_softcap = Some(crate::logit_cap::LogitCap::Tanh(0.05));
         cfg
     };
     let both = || {
         let mut cfg = scaled();
-        cfg.final_logit_softcap = Some(0.05);
+        cfg.final_logit_softcap = Some(crate::logit_cap::LogitCap::Tanh(0.05));
         cfg
     };
 
@@ -241,7 +241,7 @@ fn paged_prefill_is_bit_identical_across_every_arm() {
     let scaled_and_capped = || {
         let mut cfg = tiny_test_config();
         cfg.embedding_scale = Some(7.5);
-        cfg.final_logit_softcap = Some(0.05);
+        cfg.final_logit_softcap = Some(crate::logit_cap::LogitCap::Tanh(0.05));
         cfg.attn_logit_softcap = Some(0.05);
         cfg
     };

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/limite_badtap_tiny.gguf
+config: REFUSED: architecture 'limite' requires unimplemented feature: layer 3 taps layer 4; limite.cpp:137 asserts every tap of a mixing layer is in [0, 3] and aborts

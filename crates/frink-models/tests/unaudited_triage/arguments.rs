@@ -11,17 +11,6 @@ use frink_models::capability::unaudited_triage;
 /// the same llama.cpp source file the argument does.
 const VERDICT_ARGUMENTS: &[(&str, &str)] = &[
     (
-        "limite",
-        "a cross-layer residual and three attention ops the decoder does not have. \
-         `src/models/limite.cpp:18-29,117-154` mix the history of earlier layer inputs \
-         through a GELU MLP (MUDD dense connections, `ggml_dsv4_hc_pre` for four taps); \
-         `:41,104-106,166-172` add a sigmoid-gated VALUE embedding into V; `:190-204` \
-         subtract each head output's projection on its own normalised V (exclusive \
-         self-attention); `:255-261` cap the logits as `scale * sigmoid((x + shift) / \
-         temp)`. Every norm is weightless RMS (`:108,159,174-175,229,248`) and the \
-         residual carries scalar learned scales (`:62-63,224,240`)",
-    ),
-    (
         "qwen4exp",
         "the largest graph upstream has (`src/models/qwen4exp.cpp`, 1297 lines). A \
          gated delta-net (`:1`, `build_layer_attn_linear`, the fourth caller of the \

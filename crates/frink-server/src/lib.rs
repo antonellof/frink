@@ -11137,6 +11137,7 @@ pub(crate) mod tests {
             expert_ffn_per_layer: None,
             block_norms: frink_models::post_norm::BlockNorms::SANDWICH,
             value_experts: None,
+            mudd: None,
             adapter_switch: None,
             norm_function: frink_models::norm::NormFunction::Rms,
             attention: AttentionKind::KimiHybrid(KimiHybridAttention {
@@ -11188,7 +11189,7 @@ pub(crate) mod tests {
             skip_stream: false,
             parallel_ssm: false,
             swa_chunked: false,
-            weightless_qk_norm: false,
+            weightless_qk_norm: frink_models::weightless_qk_norm::WeightlessQkNorm::Off,
             logit_multiplier: None,
             attention_scale: None,
             rope_theta_swa: None,

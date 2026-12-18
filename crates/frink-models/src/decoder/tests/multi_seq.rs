@@ -32,7 +32,7 @@ fn a_paged_multi_seq_step_is_bit_identical_to_the_contiguous_one() {
         {
             let mut c = tiny_test_config();
             c.embedding_scale = Some(7.5);
-            c.final_logit_softcap = Some(0.05);
+            c.final_logit_softcap = Some(crate::logit_cap::LogitCap::Tanh(0.05));
             c.attn_logit_softcap = Some(0.05);
             c
         },

@@ -138,6 +138,24 @@ pub struct AttnWeights {
     /// `crate::value_experts::project_v_rows`; the fused views refuse the
     /// layer.
     pub value_residual: Option<f32>,
+    /// `attn_ve_gate`, `{n_embd, n_head_kv}`: the layer adds the token's
+    /// value-embedding row to V, each KV head's slice scaled by the
+    /// sigmoid of its gate logit (`crate::value_embd`,
+    /// `limite.cpp:59,166-172`). Applied in
+    /// `Decoder::apply_qkv_bias_and_clamp`; the fused views refuse the
+    /// layer.
+    pub value_embd_gate: Option<WeightMatrix>,
+    /// `attn_xsa_alpha`, `{n_head}`: the exclusive self-attention that
+    /// removes from each head's output its projection on the token's own
+    /// normalised V (`crate::xsa`, `limite.cpp:60,190-204`). Applied in
+    /// `Decoder::attn_branch_rows`; the fused views refuse the layer.
+    pub xsa: Option<crate::xsa::Xsa>,
+    /// The dense cross-layer connection's weights (`crate::mudd`,
+    /// `limite.cpp:69-74,117-157`): the attention input and the residual
+    /// mixed from earlier layers' inputs. Applied in
+    /// `Decoder::attn_pre_norm`; the fused views refuse the layer, and
+    /// `ModelConfig::mudd` the model.
+    pub mudd: Option<crate::mudd::MuddLayer>,
 }
 
 /// How a layer's routed experts are held. `Resident` is the original

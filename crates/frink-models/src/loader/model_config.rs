@@ -375,6 +375,13 @@ impl ModelConfig {
             .filter(|_| is_moe),
             None => None,
         };
+        // The dense cross-layer taps (`crate::mudd`), where the row says
+        // the graph reads them.
+        let mudd = match facts.topology.mudd {
+            Some(lines) => crate::mudd::read_taps(file, &arch, n_layers, lines)
+                .map_err(|reason| LoadError::UnsupportedFeature(arch.clone(), reason))?,
+            None => None,
+        };
         // The per-token adapter switch (`crate::adapter_switch`), read and
         // checked where the row says the graph reads it.
         let adapter_switch = match facts.topology.adapter_switch {
@@ -816,8 +823,16 @@ impl ModelConfig {
         )
         .or(multiplier_support.defaults.attn_logit_softcap())
         .filter(|&v| v > 0.0);
-        let final_logit_softcap =
-            metadata_f32_any(file, &[key("final_logit_softcapping")]).filter(|&v| v > 0.0);
+        // The final cap in the form the graph spells (`crate::logit_cap`):
+        // `limite.cpp:11,255-261`'s sigmoid where the row reads it, else
+        // the tanh `final_logit_softcapping`, positive.
+        let final_logit_softcap = match facts.scaling.logit_sigmoid_cap {
+            Some(lines) => crate::logit_cap::read_sigmoid_cap(file, &arch, lines)
+                .map_err(|why| LoadError::UnsupportedFeature(arch.clone(), why))?,
+            None => metadata_f32_any(file, &[key("final_logit_softcapping")])
+                .filter(|&v| v > 0.0)
+                .map(crate::logit_cap::LogitCap::Tanh),
+        };
 
         let declared = crate::scalar_multipliers::DeclaredMultipliers {
             logit: metadata_f32_any(file, &[key("logit_scale")]),
@@ -1499,6 +1514,7 @@ impl ModelConfig {
             expert_ffn_per_layer: expert_ffn_varying,
             block_norms: facts.norm.block_norms,
             value_experts,
+            mudd,
             adapter_switch,
             norm_function,
             rope_freqs,
