@@ -269,6 +269,7 @@ def write_qwen25vl(out_path):
 N_LAYER_3 = 3
 N_POS_SIDE = 10
 DEEPSTACK = [0, 2]
+MERGER_SCALE = 0.1
 
 
 def write_qwen3vl(out_path):
@@ -323,17 +324,24 @@ def write_qwen3vl(out_path):
     w.add_tensor("v.post_ln.weight", norm_w(N_EMBD))
     w.add_tensor("v.post_ln.bias", rnd(N_EMBD))
     hidden = N_EMBD * MERGE * MERGE
-    w.add_tensor("mm.0.weight", rnd(hidden, hidden))
+    # The mergers' weights at 0.1, a gain near 1 over their 128 inputs.
+    # ggml's GELU rounds its input to f16 on every ISA, so a last-bit
+    # split between ggml's arm64 and x86 builds (each of which frink
+    # follows) can flip a GELU input by one f16 step. At rnd's 0.25 each
+    # merger layer gained about 2.8, and those flips moved large.ppm's
+    # embeddings by 1.04e-2 between the two builds' libmtmd
+    # (docs/plans/multimodal.md, step 3).
+    w.add_tensor("mm.0.weight", rnd(hidden, hidden, scale=MERGER_SCALE))
     w.add_tensor("mm.0.bias", rnd(hidden))
-    w.add_tensor("mm.2.weight", rnd(N_EMBD_TEXT, hidden))
+    w.add_tensor("mm.2.weight", rnd(N_EMBD_TEXT, hidden, scale=MERGER_SCALE))
     w.add_tensor("mm.2.bias", rnd(N_EMBD_TEXT))
     for il in DEEPSTACK:
         p = f"v.deepstack.{il}."
         w.add_tensor(p + "norm.weight", norm_w(hidden))
         w.add_tensor(p + "norm.bias", rnd(hidden))
-        w.add_tensor(p + "fc1.weight", rnd(hidden, hidden))
+        w.add_tensor(p + "fc1.weight", rnd(hidden, hidden, scale=MERGER_SCALE))
         w.add_tensor(p + "fc1.bias", rnd(hidden))
-        w.add_tensor(p + "fc2.weight", rnd(N_EMBD_TEXT, hidden))
+        w.add_tensor(p + "fc2.weight", rnd(N_EMBD_TEXT, hidden, scale=MERGER_SCALE))
         w.add_tensor(p + "fc2.bias", rnd(N_EMBD_TEXT))
     finish(w, out_path)
 
@@ -341,14 +349,21 @@ def write_qwen3vl(out_path):
 def write_qwen3vl_text(out_path):
     """`qwen3vl`: `n_deepstack_layers` makes `llama_model_n_embd_inp`
     `n_embd * (1 + 2)`, the width mtmd checks the mmproj's rows
-    against (the main merger's 24 and one 24 per deepstack layer)."""
+    against (the main merger's 24 and one 24 per deepstack layer).
+
+    Three layers, one more than the deepstack layers: the graph adds
+    deepstack slice `il + 1` after layer `il`, and after the last layer
+    the rows are already reduced to the output ids, so libllama asserts
+    `ggml_can_repeat` in `llm_build_qwen3vl` when every layer, the last
+    included, takes a deepstack add."""
     rnd = rng_for(0x7E53)
     n_head = 2
     head_dim = N_EMBD_TEXT // n_head
     n_ff = 40
     w = gguf.GGUFWriter(out_path, "qwen3vl")
     w.add_name("frink-qwen3vl-text-fixture")
-    w.add_block_count(2)
+    n_layer = len(DEEPSTACK) + 1
+    w.add_block_count(n_layer)
     w.add_context_length(256)
     w.add_embedding_length(N_EMBD_TEXT)
     w.add_feed_forward_length(n_ff)
@@ -362,7 +377,7 @@ def write_qwen3vl_text(out_path):
     add_vocab(w)
 
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
-    for il in range(2):
+    for il in range(n_layer):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
         for m in ("q", "k", "v"):
@@ -401,7 +416,8 @@ def write_text(out_path):
     n_ff = 40
     w = gguf.GGUFWriter(out_path, "qwen2vl")
     w.add_name("frink-qwen2vl-text-fixture")
-    w.add_block_count(2)
+    n_layer = len(DEEPSTACK) + 1
+    w.add_block_count(n_layer)
     w.add_context_length(256)
     w.add_embedding_length(N_EMBD_TEXT)
     w.add_feed_forward_length(n_ff)
@@ -415,7 +431,7 @@ def write_text(out_path):
     add_vocab(w)
 
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
-    for il in range(2):
+    for il in range(n_layer):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", (1.0 + rnd(N_EMBD_TEXT)).astype(np.float32))
         for m in ("q", "k", "v"):

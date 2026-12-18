@@ -386,6 +386,38 @@ const SOFT_MAX_LANES: usize = if cfg!(target_arch = "aarch64") {
     0
 };
 
+/// `ggml_vec_soft_max_f32(n, x, x, max)` (`vec.cpp`): each element
+/// becomes `exp(x - max)` in place and the sum is returned. Whole groups
+/// of [`SOFT_MAX_LANES`] go through [`v_expf`], each group closed as its
+/// ISA closes a register (`vaddvq_f32` on NEON, [`hsum8`] on AVX2) and
+/// added to an f64; the rest through libm `expf`, one by one. Both the
+/// row softmax and the tiled flash-attention kernel's tile softmax are
+/// this one routine upstream, and here.
+pub fn vec_soft_max(x: &mut [f32], max: f32) -> f64 {
+    let mut sum = 0f64;
+    let mut i = 0;
+    if SOFT_MAX_LANES > 0 {
+        while i + SOFT_MAX_LANES <= x.len() {
+            let group = &mut x[i..i + SOFT_MAX_LANES];
+            for v in group.iter_mut() {
+                *v = v_expf(*v - max);
+            }
+            let s = if SOFT_MAX_LANES == 4 {
+                vaddvq([group[0], group[1], group[2], group[3]])
+            } else {
+                hsum8(std::array::from_fn(|l| group[l]))
+            };
+            sum += f64::from(s);
+            i += SOFT_MAX_LANES;
+        }
+    }
+    for v in &mut x[i..] {
+        *v = (*v - max).exp();
+        sum += f64::from(*v);
+    }
+    sum
+}
+
 /// `ggml_soft_max_ext(x, NULL, scale, 0)` over one row: [`soft_max_ext`]
 /// with no mask and no sink.
 pub fn soft_max(x: &mut [f32], scale: f32) {
@@ -414,27 +446,7 @@ pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<&[f32]>, sink: Optio
     if let Some(s) = sink {
         max = if max > s { max } else { s };
     }
-    let mut sum = 0f64;
-    let mut i = 0;
-    if SOFT_MAX_LANES > 0 {
-        while i + SOFT_MAX_LANES <= x.len() {
-            let group = &mut x[i..i + SOFT_MAX_LANES];
-            for v in group.iter_mut() {
-                *v = v_expf(*v - max);
-            }
-            let s = if SOFT_MAX_LANES == 4 {
-                vaddvq([group[0], group[1], group[2], group[3]])
-            } else {
-                hsum8(std::array::from_fn(|l| group[l]))
-            };
-            sum += f64::from(s);
-            i += SOFT_MAX_LANES;
-        }
-    }
-    for v in &mut x[i..] {
-        *v = (*v - max).exp();
-        sum += f64::from(*v);
-    }
+    let mut sum = vec_soft_max(x, max);
     if let Some(s) = sink {
         sum += f64::from((s - max).exp());
     }

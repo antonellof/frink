@@ -339,7 +339,7 @@ qwen3_yarn_tiny                          match                        make_qwen3
 qwen3moe_tiny                            match                        make_qwen3moe_fixture.py OUT
 qwen3next_tiny                           match                        make_qwen35_fixture.py OUT --next
 qwen3vl_mmproj_tiny                      both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen3vl  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
-qwen3vl_text_tiny                        refused                      make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vl  # the text half mtmd_embd pairs with the Qwen3-VL mmproj (n_embd_inp = 24 * (1 + 2 deepstack layers)); frink defers `qwen3vl` until the decode-with-image step (docs/plans/multimodal.md)
+qwen3vl_text_tiny                        refused                      make_qwen2vl_mmproj_fixture.py OUT --text-qwen3vl  # the text half mtmd_embd pairs with the Qwen3-VL mmproj (n_embd_inp = 24 * (1 + 2 deepstack layers)), with three layers because libllama asserts ggml_can_repeat when the last layer takes a deepstack add; frink defers `qwen3vl` until the decode-with-image step (docs/plans/multimodal.md)
 qwen_nobias_tiny                         both-fail                    make_qwen_fixture.py OUT --no-qkv-bias  # refusal evidence: qwen.cpp:28 creates attn_qkv.bias REQUIRED (#447)
 qwen_tiny                                match                        make_qwen_fixture.py OUT
 refact_tiny                              match                        make_alibi_fixture.py OUT --arch refact

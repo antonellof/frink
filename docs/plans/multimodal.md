@@ -311,10 +311,17 @@ inherits `dyn_size` for still images; only video frames differ).
 
 The fixture (`--qwen3vl`) keeps the Qwen2-VL fixture's patch of 6 and
 widths, with three blocks, deepstack on blocks 0 and 2 (not adjacent,
-so a feature taken one block off is seen), a 10x10 position table and
-a patch bias as wide as the weights. Its text model (`--text-qwen3vl`)
-is a `qwen3vl` with `n_deepstack_layers = 2`, so libmtmd accepts rows of
-72. The images are step 1's: `small.ppm` goes to 8x6 patches (the table
+so a feature taken one block off is seen), a 10x10 position table, a
+patch bias as wide as the weights, and merger weights (main and
+deepstack) at 0.1 for the reason below. Its text model
+(`--text-qwen3vl`) is a `qwen3vl` with `n_deepstack_layers = 2`, so
+libmtmd accepts rows of 72, and three layers. It needs more layers than
+deepstack layers. The graph adds deepstack slice `il + 1` after layer
+`il`, and after the last layer the rows are already reduced to the
+output ids, so with two layers libllama aborts in
+`llm_build_qwen3vl` (`GGML_ASSERT(ggml_can_repeat(b, a))`,
+`ggml.c:2145`). Step 4's text side has to keep that shape in mind.
+The images are step 1's: `small.ppm` goes to 8x6 patches (the table
 shrunk on both axes, by different factors) and `large.ppm` to 14x10
 (stretched across, resized down to its own height: the resize runs
 unless both sides match).
@@ -322,39 +329,71 @@ unless both sides match).
 ### Golden match
 
 On the M5 Max, against libmtmd built there at the pin, both goldens
-match bit for bit (max |delta| 0 over values up to about 30). The
-committed goldens are that arm64 build's; CI's oracle (x86-64 AVX2
-Linux, gcc) will rewrite them, and the rewritten values are the ones to
-keep (ADR 0011). Steps 1 and 2's goldens come back from this arm64
-build 1.1e-3 to 2.8e-3 from their committed x86 values, inside the
-tolerance, and are unchanged. Two sources of x86 spread were measured
-here by running frink with the x86 form on the M5 Max:
+match bit for bit (max |delta| 0). The committed goldens are CI's (x86-64
+AVX2 Linux, gcc), as ADR 0011 requires.
 
-| x86 form | small | large |
-|---|---|---|
-| LayerNorm with the portable variance order (no Accelerate) | 4.9e-4 | 3.8e-3 |
-| the bilinear taps summed with no fused multiply-add | 1.9e-3 | 0 |
-| both | 1.9e-3 | 3.8e-3 |
+The first fixture had its merger weights at the generator's default
+0.25, and there the two libmtmd builds disagreed with each other by
+1.78e-3 on `small.ppm` and 1.04e-2 on `large.ppm`. x86 frink tracked
+x86 libmtmd through that split. CI's x86 test compared it with the arm64
+goldens then committed and reported max |delta| 1.0411739e-2 at value
+443. The x86 oracle's rewrite moved that same value by the same
+1.0411739e-2. So frink was not following the wrong ggml path on either
+host. The arm64 and x86 builds of ggml are each followed (the
+LayerNorm variance order, the softmax lanes, the tinyBLAS forms, ADR
+0009), and the split comes from how this graph amplifies their last
+bits:
 
-frink follows the first per ISA; the second it does not know (gcc may
-contract the expression otherwise, ADR 0009). The deepstack norms over
-`4 * n_embd` and a third block make this fixture more sensitive to the
-variance order than step 1's (3.8e-3 against 2.2e-3). The test
-tolerance stays 5e-3, the existing one, with the worst measured spread
-under it; if CI's rewrite moves a macOS run past it, that is this
-section's number to revisit, not the tolerance to loosen silently. Each
-sabotage moves the answer by 5.3 or more:
+- `ggml_gelu` rounds its input to f16 and reads a table, on every ISA
+  (`GGML_GELU_FP16`).
+- A last-bit difference that crosses an f16 rounding boundary moves
+  that GELU output by a whole f16 step, 2^-8 for an input between 2
+  and 4.
+- At 0.25, each merger layer then multiplied the jump by about 2.8.
+
+Measured on the M5 Max by running frink with one of the real x86
+forms, the portable LayerNorm variance order in place of Accelerate's,
+on the 0.25 fixture:
+
+| GELU | main merger | deepstack 0 | deepstack 2 |
+|---|---|---|---|
+| `ggml_gelu`, the f16 table | 3.8e-3 | 9.9e-4 | 2.6e-3 |
+| the same expression in f32, input not rounded | 1.5e-5 | 5.2e-6 | 2.8e-5 |
+
+The same last-bit change, 250 times larger through the f16 table. No
+frink form can remove it: frink must take each host's ggml form, and
+the jump is ggml's. With the merger weights at 0.1 (a gain near 1),
+that same LayerNorm change moves the embeddings by 3.5e-4 and 7.7e-4,
+and CI's x86 rewrite of the 0.1 fixture is held to the arm64 run by
+the same 5e-3 as every other mtmd golden.
+
+If a fixture or a real checkpoint (step 4's logits) needs a gain that
+puts the hosts' split past the tolerance, the next step is per-host
+goldens, not a looser tolerance:
+
+- `goldens.tsv` would grow a host column.
+- The test would pick the golden for its `target_arch`.
+- An arm64 oracle job would keep the arm64 rows honest.
+
+That is a CI change, outside this step.
+
+The bilinear taps' contraction is the one form frink does not follow
+per host. gcc may contract the expression otherwise (ADR 0009). Summed
+with no fused multiply-add, the taps move the 0.25 fixture's small-image
+embeddings by 1.9e-3; the large image's resize keeps its height, so
+there it moves nothing. Each sabotage moves the answer by 1.26 or more,
+over 250 times the tolerance:
 
 | sabotage | small | large |
 |---|---|---|
-| the table not resized (rows clamped to the grid) | 11.3 | 15.0 |
-| half-pixel centres (aligned corners off) | 5.4 | 7.4 |
-| deepstack rows left zero | 23.8 | 29.4 |
-| deepstack from the block's input (one block early) | 13.4 | 13.7 |
-| deepstack from the next block's output (one block late) | 11.0 | 10.4 |
-| deepstack norm over `n_embd` rows instead of merged rows | 12.8 | 13.9 |
-| the patch bias dropped | 10.1 | 18.1 |
-| a gated FFN (`gelu(up) * up`) | 16.9 | 14.9 |
+| the table not resized (its first rows read as is) | 1.75 | panics: 100 rows for 140 patches |
+| half-pixel centres (aligned corners off) | 1.26 | 1.48 |
+| deepstack rows left zero | 4.38 | 4.75 |
+| deepstack from the block's input (one block early) | 2.18 | 2.23 |
+| deepstack from the next block's output (one block late) | 1.74 | 1.56 |
+| deepstack norm over `n_embd` rows instead of merged rows | 1.94 | 2.29 |
+| the patch bias dropped | 1.59 | 3.05 |
+| a gated FFN (`gelu(up) * up`) | 2.76 | 2.29 |
 
 `interpolate_bilinear_align_corners`'s unit test fails with half-pixel
 centres, and the variant test with the Qwen3-VL window refusal or the

@@ -21,75 +21,30 @@
 //! KQ    *= scale;  softcap: KQ = softcap * tanhf(KQ)
 //! KQ    += slope * f16(mask)           -inf outside the row's window
 //! Mnew   = max(M, max(KQ));  if Mnew > M { VKQ *= expf(M - Mnew); S *= that }
-//! P      = ggml_v_expf(KQ - Mnew);  S = f32(f64(S) + sum P)  (four lanes at a time)
+//! P      = ggml_v_expf(KQ - Mnew);  S = f32(f64(S) + sum P)  (per ISA's lanes)
 //! VKQ[d] = VKQ[d] + sum_t P[t] * V[t][d]   one fused chain in t (simd_gemm)
 //! ```
 //!
 //! then `VKQ / S`. Every output element is one chain of fused
 //! multiply-adds in a fixed order, so the result does not depend on how
 //! the rows are grouped into tiles or tasks, and neither does ggml's.
-//! The exponential is ggml's NEON `ggml_v_expf`, computed lane by lane.
+//! The tile's softmax is `ggml_vec_soft_max_f32`
+//! ([`crate::ggml_f32::vec_soft_max`]): `ggml_v_expf` lane by lane, the
+//! sum closed four lanes at a time on NEON and eight on AVX2, as each
+//! build of ggml closes it (until #407 the NEON form ran on x86 too).
 //!
 //! # What it does not follow
 //!
-//! An x86 host's ggml sums the exponentials eight lanes at a time with
-//! its AVX2 `ggml_v_expf`; this keeps the NEON form everywhere, which
-//! differs there in the last bit of `S` (ADR 0009). Attention sinks take
-//! the per-query kernel, as they did before.
+//! Attention sinks take the per-query kernel, as they did before.
 
 use std::sync::OnceLock;
 
 use half::f16;
 
+use crate::ggml_f32::vec_soft_max;
+
 /// `GGML_FA_TILE_KV` (`ggml-cpu/common.h`).
 pub const GGML_FA_TILE_KV: usize = 64;
-
-/// `ggml_v_expf`'s NEON body (`ggml-cpu/vec.h`) for one lane: ARM
-/// optimized-routines' `expf`, with its slow path for `|n| > 126`, so
-/// that `-inf` (a masked key) is exactly 0 as in the reference. Each
-/// NEON instruction is one f32 operation here: `vfmaq_f32(a, b, c)` is
-/// `b.mul_add(c, a)`, `vfmsq_f32(a, b, c)` is `(-b).mul_add(c, a)`.
-pub(crate) fn v_expf(x: f32) -> f32 {
-    use crate::vexp::*;
-    let r = EXP_SHIFT;
-    let z = x.mul_add(EXP_LOG2E, r);
-    let n = z - r;
-    let b = (-n).mul_add(EXP_LN2_LO, (-n).mul_add(EXP_LN2_HI, x));
-    let e = z.to_bits() << 23;
-    let k = f32::from_bits(e.wrapping_add(1f32.to_bits()));
-    let slow = n.abs() > 126.0;
-    let u = b * b;
-    // `vfmaq(C0*b, vfmaq(vfmaq(C1, C2, b), vfmaq(C3, C4, b), u), u)`.
-    let mid = EXP_C4
-        .mul_add(b, EXP_C3)
-        .mul_add(u, EXP_C2.mul_add(b, EXP_C1));
-    let j = mid.mul_add(u, EXP_C0 * b);
-    if !slow {
-        return j.mul_add(k, k);
-    }
-    let d: u32 = if n <= 0.0 { 0x8200_0000 } else { 0 };
-    let s1 = f32::from_bits(d.wrapping_add(0x7f00_0000));
-    let s2 = f32::from_bits(e.wrapping_sub(d));
-    if n.abs() > 192.0 {
-        s1 * s1
-    } else {
-        s2.mul_add(j, s2) * s1
-    }
-}
-
-/// `ggml_vec_soft_max_f32` over one tile row on NEON: each element
-/// becomes `ggml_v_expf(x - max)`, and the sum is taken four lanes at a
-/// time (`vaddvq_f32`, `(p0 + p1) + (p2 + p3)`) into an f64.
-fn soft_max_row(row: &mut [f32; GGML_FA_TILE_KV], max: f32) -> f64 {
-    let mut sum = 0f64;
-    for lanes in row.as_chunks_mut::<4>().0 {
-        for p in lanes.iter_mut() {
-            *p = v_expf(*p - max);
-        }
-        sum += ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) as f64;
-    }
-    sum
-}
 
 /// Whether ggml takes this kernel for a batch: `GGML_FA_TILE_Q` rows or
 /// more, and a V width its f32 lanes divide (`DV % GGML_F32_EPR`, 4).
@@ -294,7 +249,7 @@ pub(crate) fn tiled(
                         s[r] *= ms;
                     }
                     m[r] = m_new;
-                    s[r] = (s[r] as f64 + soft_max_row(kq_r, m_new)) as f32;
+                    s[r] = (s[r] as f64 + vec_soft_max(kq_r, m_new)) as f32;
                     for (t, &p) in kq_r.iter().enumerate() {
                         let vt = &v_t[t * vd..(t + 1) * vd];
                         for (o, &v) in out.iter_mut().zip(vt) {
@@ -328,6 +283,7 @@ pub(crate) fn tiled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ggml_f32::v_expf;
 
     /// One head of libllama's layer 0 over an 80-token prompt, cached
     /// from the oracle like `llama32_1b_q2k_layer0_head11.f32` (the pin's
