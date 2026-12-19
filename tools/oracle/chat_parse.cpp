@@ -15,6 +15,15 @@
 // a stream whose finished parse has fewer calls than it already sent
 // throws there.
 //
+//   chat_parse --grammars <template> <bos> <eos> < requests.json > grammars.json
+//
+// requests.json is {"tools": [...], "requests": [{"name", and optionally
+// "tools": [...], "parallel_tool_calls"}]}. Each request, under
+// tool_choice "auto", gives the grammar llama-server would sample with:
+// `lazy`, its `triggers` and its GBNF text, or the `error` the request
+// is refused with. An absent "parallel_tool_calls" takes the template's
+// own default, as tools/server/server-common.cpp does.
+//
 // llama.cpp logs to stdout, so stdout is pointed at stderr until the
 // answer is written.
 #include "chat.h"
@@ -56,9 +65,53 @@ static size_t char_len(unsigned char lead) {
     return lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
 }
 
+static common_chat_templates_inputs one_turn() {
+    common_json user     = common_json::object();
+    user["role"]         = "user";
+    user["content"]      = "Hi";
+    common_json messages = common_json::array();
+    messages.push_back(user);
+    common_chat_templates_inputs inputs;
+    inputs.messages              = common_chat_msgs_parse_oaicompat(messages);
+    inputs.add_generation_prompt = true;
+    inputs.enable_thinking       = true;
+    return inputs;
+}
+
+static common_json grammar_of(const common_chat_templates * tmpls, const common_json & spec, const common_json & request) {
+    common_json out = common_json::object();
+    try {
+        auto inputs                = one_turn();
+        inputs.tools               = common_chat_tools_parse_oaicompat(request.value("tools", spec.at("tools")));
+        inputs.tool_choice         = COMMON_CHAT_TOOL_CHOICE_AUTO;
+        inputs.reasoning_format    = COMMON_REASONING_FORMAT_AUTO;
+        inputs.parallel_tool_calls = request.value("parallel_tool_calls",
+            common_chat_templates_get_caps(tmpls).at("supports_parallel_tool_calls").get<bool>());
+        const auto  params         = common_chat_templates_apply(tmpls, inputs);
+        common_json triggers       = common_json::array();
+        for (const auto & trigger : params.grammar_triggers) {
+            common_json one = common_json::object();
+            one["type"]     = trigger.type == COMMON_GRAMMAR_TRIGGER_TYPE_WORD ? "word" : "pattern";
+            one["value"]    = trigger.value;
+            triggers.push_back(one);
+        }
+        out["lazy"]     = params.grammar_lazy;
+        out["triggers"] = triggers;
+        out["grammar"]  = params.grammar;
+    } catch (const std::exception & e) {
+        out = failure(e);
+    }
+    return out;
+}
+
 int main(int argc, char ** argv) {
+    const bool grammars = argc > 1 && std::string(argv[1]) == "--grammars";
+    if (grammars) {
+        argv++;
+        argc--;
+    }
     if (argc != 4) {
-        fprintf(stderr, "usage: %s <template> <bos> <eos> < cases.json\n", argv[0]);
+        fprintf(stderr, "usage: chat_parse [--grammars] <template> <bos> <eos> < spec.json\n");
         return 2;
     }
     const int answer = dup(STDOUT_FILENO);
@@ -76,22 +129,20 @@ int main(int argc, char ** argv) {
         auto              tmpls = common_chat_templates_init(/* model= */ nullptr, source, argv[2], argv[3]);
 
         common_json replies = common_json::object();
+        if (grammars) {
+            for (const auto & request : spec.at("requests")) {
+                replies[request.at("name").get<std::string>()] = grammar_of(tmpls.get(), spec, request);
+            }
+            spec["cases"] = common_json::array();
+        }
         for (const auto & test : spec.at("cases")) {
-            common_chat_templates_inputs inputs;
-            common_json                  user = common_json::object();
-            user["role"]                      = "user";
-            user["content"]                   = "Hi";
-            common_json messages              = common_json::array();
-            messages.push_back(user);
-            inputs.messages = common_chat_msgs_parse_oaicompat(messages);
+            auto inputs = one_turn();
             if (test.value("tools", true)) {
                 inputs.tools = common_chat_tools_parse_oaicompat(spec.at("tools"));
             }
             inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(
                 test.value("tool_choice", common_json("auto")), inputs.tools);
-            inputs.parallel_tool_calls   = test.value("parallel_tool_calls", true);
-            inputs.add_generation_prompt = true;
-            inputs.enable_thinking       = true;
+            inputs.parallel_tool_calls = test.value("parallel_tool_calls", true);
             inputs.reasoning_format =
                 common_reasoning_format_from_name(test.value("reasoning_format", std::string("auto")));
 

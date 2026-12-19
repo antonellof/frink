@@ -1339,16 +1339,14 @@ impl ToolCallParser {
                 // complete call is that call; anything else (a block
                 // truncated mid-JSON) stays text, as before.
                 let body = text[body_start..].trim();
-                match self.call_from_json(body, calls.len()) {
-                    Some(call) => calls.push(call),
-                    None => normal.push_str(&text[start..]),
+                match self.calls_from_list(body, calls.len()) {
+                    found if found.is_empty() => normal.push_str(&text[start..]),
+                    found => calls.extend(found),
                 }
                 cursor = text.len();
                 break;
             };
-            if let Some(call) = self.call_from_json(text[body_start..end].trim(), calls.len()) {
-                calls.push(call);
-            }
+            calls.extend(self.calls_from_list(text[body_start..end].trim(), calls.len()));
             cursor = end + close.len();
         }
         normal.push_str(&text[cursor..]);
@@ -1575,6 +1573,20 @@ impl ToolCallParser {
     fn call_from_json(&self, text: &str, index: usize) -> Option<ToolCall> {
         let value: Value = serde_json::from_str(text).ok()?;
         self.call_from_value(&value, index)
+    }
+
+    /// The calls of one block: an object, or several with commas between
+    /// them, which llama.cpp's grammar for these templates allows. A body
+    /// that is anything else holds none.
+    fn calls_from_list(&self, body: &str, first: usize) -> Vec<ToolCall> {
+        let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&format!("[{body}]")) else {
+            return Vec::new();
+        };
+        let mut calls = Vec::new();
+        for item in &items {
+            calls.extend(self.call_from_value(item, first + calls.len()));
+        }
+        calls
     }
 
     fn call_from_value(&self, value: &Value, index: usize) -> Option<ToolCall> {

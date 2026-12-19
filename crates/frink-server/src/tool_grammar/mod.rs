@@ -1,5 +1,5 @@
 //! The grammar behind `tool_choice: "required"` and a named
-//! `tool_choice`.
+//! `tool_choice`. `auto`'s, which a turn may ignore, is [`auto`].
 //!
 //! Both used to be a 501 naming this file's absence: without a grammar,
 //! "the model MUST call a tool" can only be asked for in the prompt, and
@@ -87,6 +87,7 @@
 //! `<function=` instead would fire only after the name it introduces had
 //! already been sampled unconstrained.
 
+pub(crate) mod auto;
 pub(super) mod exclude;
 mod wire;
 
@@ -127,12 +128,20 @@ pub(crate) fn build(
     format: ToolCallFormat,
 ) -> Result<Arc<Grammar>, ApiError> {
     let chosen = select(forced, tools)?;
-    for tool in &chosen {
+    compile(&chosen, format, wire::Turn::Forced)
+}
+
+/// The lazy grammar over `tools`, in the rule `turn` asks of `format`.
+fn compile(
+    tools: &[ToolSpec<'_>],
+    format: ToolCallFormat,
+    turn: wire::Turn,
+) -> Result<Arc<Grammar>, ApiError> {
+    for tool in tools {
         check_name(tool.name)?;
     }
-
     let mut builder = GrammarBuilder::new();
-    let (root, triggers) = wire::build_root(&mut builder, format, &chosen)?;
+    let (root, triggers) = wire::build_root(&mut builder, format, tools, turn)?;
     builder.add_rule("root", &root);
 
     let text = builder.finish().map_err(|e| {
@@ -190,11 +199,14 @@ fn check_name(name: &str) -> Result<(), ApiError> {
     ))
 }
 
-/// GBNF literal escaping, for the fixed markers above. They contain no
-/// quotes or backslashes today; this is here so that adding one that
-/// does cannot quietly emit a grammar that does not parse.
+/// GBNF literal escaping, for the fixed markers above. One holds a
+/// newline; none holds a quote or a backslash today, and one that does
+/// cannot quietly emit a grammar that does not parse.
 fn escape(literal: &str) -> String {
-    literal.replace('\\', r"\\").replace('"', "\\\"")
+    literal
+        .replace('\\', r"\\")
+        .replace('"', "\\\"")
+        .replace('\n', r"\n")
 }
 
 fn schema_refused(tool: &str, err: &frink_models::grammar::SchemaError) -> ApiError {

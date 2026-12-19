@@ -91,7 +91,7 @@ carries no keys decodes greedily.
 | `samplers` | Supported. The chain order, as a list of names or a `;`-separated string. Defaults to llama.cpp's default chain |
 | `presence_penalty`, `frequency_penalty` | Supported |
 | `stream` | Supported (SSE). `usage` rides the final chunk, so `stream_options` needs nothing more |
-| `tools` / `tool_choice: none\|auto` | Supported, parsed in the checkpoint's own wire format (see [Tool-call formats](#tool-call-formats)) |
+| `tools` / `tool_choice: none\|auto` | Supported, parsed in the checkpoint's own wire format (see [Tool-call formats](#tool-call-formats)). On Hermes/Qwen and Ministral 3 templates an `auto` call is held to its tool's schema, as in llama-server (see [Tool calls under `auto`](#tool-calls-under-auto)) |
 | `parallel_tool_calls` | Supported. `false` returns only the first call, in the whole answer and on the stream. Absent or `true` returns every call. Also on `/v1/responses`, and on `/v1/messages` as `tool_choice.disable_parallel_tool_use: true` |
 | `tool_choice: required` / named function | Supported by a lazy grammar; `muse_glimmer` is a 501 (see [Grammar-constrained decoding](#grammar-constrained-decoding)) |
 | `logprobs` | On `/v1/completions` (parallel arrays plus `text_offset`) and on chat as `logprobs: true` + `top_logprobs` (OpenAI's `content[]` shape). Taken over the distribution the sampler drew from, so penalties and a grammar mask are in it; a candidate the chain removed is omitted, not `null`. Cap 5 on completions, 20 on chat; above is a 400. Such a request always misses the response cache |
@@ -323,8 +323,9 @@ sampler draw, so speculation never changes the answer.
 The four speculation fields are present when a request drafted at least
 one token, absent otherwise. A request does not draft when:
 
-- it has a `grammar`, a `json_schema` or `json_object` format, or a
-  forced `tool_choice`;
+- it has a `grammar`, a `json_schema` or `json_object` format, a forced
+  `tool_choice`, or tools on a template whose `auto` calls are
+  constrained (see [Tool calls under `auto`](#tool-calls-under-auto));
 - its target is recurrent and it runs in the continuous batch or on the
   paged store (on the private loop's contiguous store it drafts);
 - it holds a paged lease under a sliding window;
@@ -1575,6 +1576,7 @@ as llama.cpp's do:
 |---|---|---|
 | `response_format` (`json_schema`, `json_object`) | not applied; the turn may not end there | whitespace, then the schema |
 | forced `tool_choice` | not applied; the turn may not end there | applied (a `<tool_call>` written while thinking does not fire it) |
+| `tool_choice: auto` | not applied | applied from the call's marker on |
 | the caller's own `grammar` | applied | applied |
 
 A `response_format` follows llama.cpp's
@@ -1585,11 +1587,59 @@ template), and starts after it when the prompt closed it (thinking
 off). The caller's own GBNF is applied from the first token, as
 llama.cpp applies a user grammar; write the thought into it to allow
 one. When a family's tool-call opener also ends the thought, that
-opener is replayed into the forced grammar and fires it. A channel
+opener is replayed into the tool-call grammar and fires it. A channel
 family (`gpt_oss`, `muse_glimmer`) has no marker pair to track, so its
 constraints apply from the first token, and so does `inkling`'s forced
 call (its `response_format` is a 501). JSON mode validates the answer
 after the reasoning split, not the thought.
+
+### Tool calls under `auto`
+
+With `tools` and no `tool_choice` (or `"auto"`), llama-server samples
+freely until the family's call marker and under a grammar from there: the
+name is one that was offered, and the arguments are complete and match the
+tool's `parameters`. frink does the same on two families, with
+llama.cpp's own rule:
+
+| Templates | The grammar starts at | Then |
+|---|---|---|
+| Hermes / Qwen (Qwen2.5, Qwen3, QwQ, Hermes, Granite 4, MiMo, Reka, Bielik) | `<tool_call>` and a newline | `{"name": …, "arguments": …}` and `</tool_call>`; more blocks may follow, and with `parallel_tool_calls` several objects in one block |
+| Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
+
+- A turn without a call ends as before, and its text is unconstrained.
+- After a call only whitespace or another call may follow.
+- A marker that is one token of the vocabulary starts the grammar as that
+  token, not when the same characters are spelled out.
+- An absent `parallel_tool_calls` is what the template supports, as in
+  llama-server. With `false` a Hermes turn stops after its first block;
+  llama-server's grammar lets it write another and returns both.
+- A `parameters` schema with an unknown `type`, or a `$ref` to another
+  document or to nothing, is a 400, as in llama-server. A keyword only
+  frink's converter refuses (a numeric range, `allOf`, `not`, a `pattern`
+  without anchors, `format: email`) leaves the calls of that request
+  unconstrained, with a warning in the log.
+- A request with its own `grammar` or JSON `response_format` runs under
+  that one. llama-server refuses a `grammar` beside `tools`.
+- Such a request does not draft, even when it never calls a tool
+  ([#904](https://github.com/antonellof/frink/issues/904)); llama-server does.
+
+Every other family samples its calls freely under `auto`, where
+llama-server constrains them:
+
+- Gemma 4, gpt-oss, Inkling, Muse Glimmer, Olala, and the Qwen3-Coder
+  format (also Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3): llama.cpp runs a
+  grammar from the first token, with the free text written into it.
+- GLM, Ling 3, Laguna, Spark 2.5, MiniMax, DeepSeek, Hy3, Mistral Nemo
+  and Mistral Small 3.2:
+  llama.cpp's rule holds whitespace, argument order or ids that frink's
+  description of the format does not.
+- Llama 3: llama.cpp starts at a bare `{"name":` anywhere in the turn;
+  frink reads a bare call only at its start.
+- Templates whose calls frink does not read, such as Kimi, LFM2, Command R
+  and Apertus.
+
+CI compares both rules with libllama's grammar for every template
+llama.cpp bundles, and fails when a template moves between these lists.
 
 ### Forced tool calls
 
