@@ -144,7 +144,7 @@ use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::{SpecialTokens, StopTokens};
 use frink_models::{
     Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, NemochonkEngine,
-    PrefixCache,
+    PrefixCache, Scope,
 };
 #[cfg(test)]
 use generate::FinishReason;
@@ -755,7 +755,16 @@ impl AppState {
     /// lock would block every reader for exactly as long.
     pub(crate) fn swap_active(&self, next: Option<Arc<ActiveModel>>) -> Option<Arc<ActiveModel>> {
         let mut guard = self.active.write().unwrap_or_else(|p| p.into_inner());
-        std::mem::replace(&mut *guard, next)
+        let previous = std::mem::replace(&mut *guard, next);
+        drop(guard);
+        // Nothing can use the old model's prefixes (`Scope` names the
+        // model), so they would only hold memory. A request still running
+        // on it stores one more when it ends: matched by nothing, it goes
+        // when the cache needs the room or at the next swap.
+        if let Some(pc) = &self.prefix_cache {
+            pc.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
+        previous
     }
 
     /// Stamps "a request just finished" for `/health`'s liveness
@@ -2474,34 +2483,54 @@ fn run_generation_emit(
                 .to_string(),
         ));
     }
+    // The scales an image prompt looks its prefix up under are the ones
+    // it runs under, though it takes the lease only once it is encoded.
+    let image_lora = match (&params.lora, prefix_cache) {
+        (None, Some(_)) if prompt.holds_images() => lora::applied(model),
+        _ => params.lora.clone(),
+    };
     // A chat prompt holding an image becomes its chunks here, the one
     // seam every route's decode passes through, so the projector and
     // the refusals around it are asked in one place (`crate::media`).
-    let image_chunks = media::prompt_chunks(
+    let image_prompt = media::prompt_chunks(
         model,
         prompt,
         params.cancel.as_ref(),
         // Before its images are encoded: a place in the batch's queue, or
         // the private loop's one refusal by size. `generate::generate`
         // asks the ceiling again and clamps `max_tokens` by the answer.
-        |rows| match (continuous_batcher, ceiling) {
-            (Some(batcher), _) => batcher.reserve(rows, params.max_tokens).map(Some),
-            (None, Some(ceiling)) => ceiling.fit(rows.0, params.max_tokens).map(|_| None),
-            (None, None) => Ok(None),
+        |key| {
+            let rows = key.rows();
+            if let Some(batcher) = continuous_batcher {
+                let seat = batcher.reserve(rows, params.max_tokens)?;
+                return Ok((Some(seat), None));
+            }
+            if let Some(ceiling) = ceiling {
+                ceiling.fit(rows.0, params.max_tokens)?;
+            }
+            // The lock is let go here, before anything is encoded.
+            let held = prefix_cache.and_then(|pc| {
+                let decoder = model.gguf_decoder()?;
+                let scope = Scope::of(decoder, image_lora.as_deref(), params.cache_salt);
+                pc.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .hold_longest_prefix(key, &scope)
+            });
+            Ok((None, held))
         },
     )?;
-    let (image_chunks, mut seat) = match image_chunks {
+    let (image_prompt, mut seat) = match image_prompt {
         media::ImagePrompt::None => (None, None),
-        media::ImagePrompt::Chunks(chunks, seat) => (Some(chunks), seat),
+        media::ImagePrompt::Ready(prompt, seat) => (Some(prompt), seat),
         // Nothing was prefilled or generated for it, and its place in the
         // queue is free again.
         media::ImagePrompt::Cancelled { rows } => {
             return Ok(generate::Generated::cancelled(rows, params.n))
         }
     };
-    let prompt = match (&image_chunks, prompt) {
-        (Some(chunks), prompt_input::Prompt::Chat(rendered)) => {
-            prompt_input::Prompt::Media { rendered, chunks }
+    let prompt = match (&image_prompt, prompt) {
+        (Some(media), prompt_input::Prompt::Chat(rendered)) => {
+            prompt_input::Prompt::Media { rendered, media }
         }
         _ => prompt,
     };
@@ -2509,7 +2538,7 @@ fn run_generation_emit(
     // request whose `lora` field overrides the scales, waits for this
     // one to finish rather than changing the weights under it. See
     // `crate::lora`.
-    let _lora_lease = lora::lease(model, params.lora.as_deref());
+    let _lora_lease = lora::lease(model, image_lora.as_deref());
     let mut chunks: Vec<Vec<String>> = vec![Vec::new(); params.n.max(1)];
     // Layer 1 of the stop machinery is resolved exactly here, because
     // this is the one place that has both the request's stop strings
@@ -2561,6 +2590,7 @@ fn run_generation_emit(
             )
             .map_err(|detail| generate::DecodeError::ReasoningBudget { detail })?;
         resolved.serving = serving.cloned();
+        resolved.lora = image_lora;
         resolved
     };
     // Admitted here, the one seam every decode path passes through, so
@@ -2595,8 +2625,8 @@ fn run_generation_emit(
     let (finishes, prompt_rows, prompt_ids, truncated_prompt, usage) = match model {
         Model::Gguf(m) => {
             if let Some(batcher) = continuous_batcher {
-                let batched: serving::batch::BatchPrompt = match &image_chunks {
-                    Some(chunks) => Arc::clone(chunks).into(),
+                let batched: serving::batch::BatchPrompt = match &image_prompt {
+                    Some(media) => Arc::clone(&media.chunks).into(),
                     None => prompt.tokens(m.tokenizer.as_ref(), m.bos_id).into(),
                 };
                 // An image prompt took its place before the encode.
@@ -5846,6 +5876,24 @@ pub(crate) mod tests {
         assert!(Arc::strong_count(&weights) >= 2);
         drop(in_flight);
         assert_eq!(Arc::strong_count(&weights), 1);
+    }
+
+    /// A swapped-out model's prefixes can match nothing again, and each
+    /// is a whole copy of a KV.
+    ///
+    /// Sabotage: leave the cache alone in `swap_active`; red.
+    #[test]
+    fn a_model_swap_empties_the_prefix_cache() {
+        let mut state = test_state(
+            named_test_model("model-a", 256),
+            ResponseCache::new(4, Duration::from_secs(60)),
+        );
+        let cache = Arc::new(Mutex::new(PrefixCache::new(2)));
+        state.prefix_cache = Some(Arc::clone(&cache));
+        cache.lock().unwrap().store(vec![1, 2], vec![], vec![0.5]);
+        assert_eq!(cache.lock().unwrap().stats().entries, 1);
+        state.swap_active(None);
+        assert_eq!(cache.lock().unwrap().stats().entries, 0);
     }
 
     /// Unload is not "keep serving the last thing loaded". A request

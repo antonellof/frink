@@ -816,9 +816,9 @@ Refused by name, and why:
 - **Per request**: `truncate_prompt_tokens` and `prompt_logprobs` with
   an image.
 
-An image prompt skips the prefix cache and the response cache (its
-text carries a marker drawn for the request) and does not draft (a
-rejected draft is rolled back to a position, and after an image the
+An image prompt skips the response cache (its text carries a marker
+drawn for the request; the prefix cache knows its images by their files,
+see "Images in the prefix cache") and does not draft (a rejected draft is rolled back to a position, and after an image the
 positions run behind the rows), none of which changes its tokens.
 
 ### Proof
@@ -1732,9 +1732,9 @@ any other, at the running position.
   anything else, and an image's tiles together may hold no more pixels
   than the largest image frink decodes (2^26). Upstream has no such
   second bound. Both are refused by name, before any allocation.
-- **The server's caches.** An image prompt goes through neither the
-  prefix cache nor the response cache, as before, so tiles of two images
-  cannot meet there.
+- **The server's caches.** An image prompt skips the response cache. In
+  the prefix cache a tile is known by its image's file, its index and its
+  grid, so tiles of two images cannot meet there.
 - **A marker the vocabulary does not hold is refused by its text.**
   `lookup_token` returns -1 for it and upstream goes on with that id.
 
@@ -2398,12 +2398,53 @@ prefill budgets of 3, 7 and 512 rows, on the host and on Metal
 private loop, alone, beside a text row and beside the same text with
 another image (`serving/batch/tests/images.rs`).
 
+### Images in the prefix cache
+
+With `FRINK_PREFIX_CACHE_ENTRIES` set, a follow-up turn on the private
+loop neither encodes nor prefills the images an entry already holds.
+**Without it an image chat encodes every image again each turn**: the
+cache is off by default, where llama-server reuses a slot's last prompt
+by default (#940).
+
+- **The key.** An entry is found by its tokens and its image parts
+  (`prefix_cache/key.rs`). A part is the SHA-256 of the image file's
+  bytes, which is what llama-server hashes, with the part's index and its
+  grid. A part is shared whole or not at all. The same picture saved as
+  another file is another image.
+- **What else would change the rows** is in the entry's `Scope`: the
+  loaded model, whose projector and resize limits are fixed while it is
+  loaded, and the LoRA scales, which upstream compares too
+  (`are_lora_equal`). The scope holds for text entries as well: before,
+  an entry outlived a model swap and ignored a request's `lora`, and could
+  answer from another model's KV. A swap now also empties the cache.
+- **The position.** It is worked out from the key (`cursor_at`): under
+  M-RoPE an image's rows outnumber its positions, so the row count is not
+  where the next token goes. `KvCache` keeps the lag of each image, and
+  `truncate` undoes the lag of every image it cuts off; before, a cache
+  cut back to before an image kept it, and a Metal mirror, which compares
+  its rows with that position, read the wrong one.
+- **The lookup** comes before the encoder. It takes a reference to the
+  entry and lets the lock go, so others use the cache while the request
+  waits its turn and encodes; the KV is copied only when the decode
+  starts. A prompt with no image left to encode does not wait for a turn.
+- **Refused as for text**: a sliding window that has moved past the match
+  (Gemma 3 on the host store; counted as `refused_windowed`), and a
+  recurrent state.
+- **Slot files** hold text tokens only, so `/slots` refuses a prompt with
+  `multimodal_data` by name. Upstream writes its media chunks to the file
+  (`server_tokens::serialize`).
+
+Proof (`media/tests/served/prefix.rs`, on the host and on Metal): every
+server golden, then a follow-up turn and the same prompt again, held to
+the tokens of a server with nothing stored and run while another holder
+has the encoder; a prompt cut back to before its second image under
+M-RoPE; another image of the same size, alone and as the second image.
+
 ## What remains
 
-- **The rest of the server's media surface**, in this order: image
-  identity in the private loop's prefix cache, so a follow-up turn does
-  not encode and prefill its image again; an image prompt on the KV
-  pool; the paged store, with the same identity keys. And images in a
+- **The rest of the server's media surface**, in this order: an image
+  prompt on the KV pool; the paged store, with the prefix cache's
+  identity keys. And images in a
   list of `/completion` prompts (a list is refused whatever it holds).
   A remote fetch is not planned (step 5b says why).
 - **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate

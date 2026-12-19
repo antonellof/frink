@@ -165,25 +165,24 @@ fn an_encode_that_ends_early_gives_the_queue_slot_back() {
     let turns = &s.encoder.turns;
 
     let token = crate::cancel::CancelToken::new();
-    let ended = in_turn(turns, seat(), 5, Some(&token), |stopped| {
+    let ended = in_turn(turns, seat(), Some(&token), |stopped| {
         assert_eq!(depth(), 1, "held through the encode");
         assert!(!stopped());
         token.cancel();
         assert!(stopped());
         Err(MmprojError::Stopped)
     });
-    let cancelled = matches!(ended, Ok(crate::media::ImagePrompt::Cancelled { rows: 5 }));
-    assert!(cancelled);
+    assert!(matches!(ended, Ok(None)));
     assert_eq!(depth(), 0, "after a cancel");
 
-    let ended = in_turn(turns, seat(), 5, None, |_| {
+    let ended = in_turn(turns, seat(), None, |_| {
         Err(MmprojError::Device("gone".into()))
     });
     assert!(matches!(ended, Err(DecodeError::Unsupported(_))));
     assert_eq!(depth(), 0, "after an error");
 
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        in_turn(turns, seat(), 5, None, |_| panic!("the encoder"))
+        in_turn(turns, seat(), None, |_| panic!("the encoder"))
     }));
     assert!(ended.is_err());
     assert_eq!(depth(), 0, "after a panic");
@@ -244,16 +243,17 @@ fn a_cancelled_requests_image_is_not_encoded() {
     let model = Arc::clone(active.generative().unwrap());
     let (prompt, _, rows) = golden(ONE);
     let png = std::fs::read(fixture("images/large.png")).unwrap();
-    let rendered = RenderedPrompt::new(prompt, 0).with_media(Some(RequestMedia {
-        marker: "<__media__>".into(),
-        images: vec![decode_image(&png).unwrap()],
-    }));
+    let media = RequestMedia::new(
+        "<__media__>".into(),
+        vec![LoadedImage::decode(&png).unwrap()],
+    );
+    let rendered = RenderedPrompt::new(prompt, 0).with_media(Some(media));
     let token = crate::cancel::CancelToken::new();
     let ask = || {
         let prompt = Prompt::Chat(&rendered);
-        crate::media::prompt_chunks(&model, prompt, Some(&token), |_| Ok(())).unwrap()
+        crate::media::prompt_chunks(&model, prompt, Some(&token), |_| Ok(((), None))).unwrap()
     };
-    assert!(matches!(ask(), crate::media::ImagePrompt::Chunks(..)));
+    assert!(matches!(ask(), crate::media::ImagePrompt::Ready(..)));
     token.cancel();
     match ask() {
         crate::media::ImagePrompt::Cancelled { rows: told } => assert_eq!(told, rows),

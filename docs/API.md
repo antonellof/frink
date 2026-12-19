@@ -944,6 +944,16 @@ Differences from llama.cpp:
   integer) and echoed.
 - `save` takes a `prompt` to prefill (tokenized with BOS as a completion
   would be), instead of saving what the slot last served.
+- A prompt with images (`multimodal_data`) is a `400`: a slot file holds
+  text tokens only. llama-server writes its media chunks to the file.
+- The file names the LoRA adapters it was computed under, in order, by
+  file contents and scale, and a restore under any others is refused as
+  `slot_model_mismatch`. llama-server records none, and takes a restored
+  slot as computed under the scales of the last request it ran. Both
+  actions use the scales in force on the server and wait for a request
+  that runs under its own `lora`.
+- A file written before adapters were recorded (format version 1) is
+  refused as `invalid_slot_file`: save it again.
 
 `action=erase` answers llama.cpp's `{"id_slot": 0, "n_erased": 83}`
 (`0` if the slot held nothing) and drops the prefix cache entry for the
@@ -1315,6 +1325,11 @@ Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM), InternVL or MiniCPM-V projecto
 - `usage.prompt_tokens` counts every image's rows in the cache, every
   tile's included. `/v1/messages/count_tokens` gives the same number
   without encoding the image. `/props` reports `modalities.vision: true`.
+- With `FRINK_PREFIX_CACHE_ENTRIES` set, a follow-up turn does not encode
+  the images of the turn before it again, and `cached_tokens` counts their
+  rows. An image is known by its file's bytes. Without it every turn
+  encodes every image of the chat, which llama-server does not do by
+  default (#940).
 - One request's images are encoded at a time, in order of arrival, with
   or without `--parallel`. A request whose client leaves stops waiting.
 - Under `--parallel` / `-cb` an image request shares the batch like any
@@ -1349,8 +1364,8 @@ that is neither text nor an image beside an image (400). At startup
 or Vulkan build, on a dedicated engine, beside
 `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` or a draft model, and
 when the projector's rows are not the model's width. An image prompt
-skips the prefix and response caches and does not draft, which leaves
-its tokens unchanged.
+skips the response cache and does not draft, which leaves its tokens
+unchanged.
 
 The request body cap (2 MiB, [Authentication](#authentication)) holds
 for an image too, base64 included.

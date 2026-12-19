@@ -67,8 +67,9 @@ use axum::Json;
 use serde::Deserialize;
 
 use frink_core::cache::KvCache;
-use frink_models::{Decoder, PrefixCache};
+use frink_models::{Decoder, PrefixCache, Scope};
 
+use crate::lora::{self, LoraLease};
 use crate::{ActiveModel, ApiError, AppState};
 
 use file::SlotPayload;
@@ -194,8 +195,12 @@ fn validate_filename(name: &str) -> Result<(), String> {
 }
 
 /// What this server is serving, as a slot identity, or a refusal
-/// naming what is missing.
-fn serving_identity(active: &ActiveModel) -> Result<(SlotIdentity, Arc<Decoder>), ApiError> {
+/// naming what is missing. Asked under the lease the KV is computed or
+/// stored under, so its adapters are the ones that KV belongs to.
+fn serving_identity(
+    active: &ActiveModel,
+    lease: &LoraLease,
+) -> Result<(SlotIdentity, Arc<Decoder>), ApiError> {
     let model = active.generative()?;
     let Some(decoder) = model.gguf_decoder() else {
         return Err(error(
@@ -284,13 +289,15 @@ fn serving_identity(active: &ActiveModel) -> Result<(SlotIdentity, Arc<Decoder>)
             ));
         }
     };
-    let fingerprint = identity::fingerprint_gguf(path).map_err(|e| {
+    let unreadable = |e: identity::FingerprintError| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
             e.to_string(),
             "checkpoint_unreadable",
         )
-    })?;
+    };
+    let fingerprint = identity::fingerprint_gguf(path).map_err(unreadable)?;
+    let adapters = identity::adapters(decoder, lease).map_err(unreadable)?;
     let config = &decoder.config;
     Ok((
         SlotIdentity {
@@ -300,6 +307,7 @@ fn serving_identity(active: &ActiveModel) -> Result<(SlotIdentity, Arc<Decoder>)
             head_dim: config.head_dim,
             dtype,
             fingerprint,
+            adapters,
         },
         Arc::clone(decoder),
     ))
@@ -329,7 +337,17 @@ pub(crate) async fn post_slot(
             "invalid_request_error",
         ));
     };
-    match query.action.as_str() {
+    act(state, dir, id_slot, &query.action, body).await
+}
+
+async fn act(
+    state: Arc<AppState>,
+    dir: PathBuf,
+    id_slot: u32,
+    action: &str,
+    body: String,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    match action {
         "save" => save(state, dir, id_slot, body).await,
         "restore" => restore(state, dir, id_slot, body).await,
         "erase" => erase(&state, id_slot),
@@ -353,13 +371,18 @@ fn erase(state: &AppState, id_slot: u32) -> Result<Json<serde_json::Value>, ApiE
 }
 
 fn parse_body(body: &str) -> Result<SlotBody, ApiError> {
-    serde_json::from_str::<SlotBody>(body).map_err(|e| {
-        error(
-            StatusCode::BAD_REQUEST,
-            format!("slot request body is not JSON: {e}"),
-            "invalid_request_error",
-        )
-    })
+    let invalid = |why| error(StatusCode::BAD_REQUEST, why, "invalid_request_error");
+    let not_json = |e| invalid(format!("slot request body is not JSON: {e}"));
+    let body: serde_json::Value = serde_json::from_str(body).map_err(not_json)?;
+    if body["prompt"].get("multimodal_data").is_some() {
+        return Err(invalid(
+            "`prompt.multimodal_data`: a slot file holds text tokens only, so a prompt with \
+             images cannot be saved or restored (llama-server writes its media chunks to the \
+             file)"
+                .to_string(),
+        ));
+    }
+    serde_json::from_value(body).map_err(not_json)
 }
 
 fn slot_path(dir: &std::path::Path, body: &SlotBody) -> Result<PathBuf, ApiError> {
@@ -416,7 +439,6 @@ async fn save(
     };
     let active = state.require_active()?;
     let cache = require_prefix_cache(&state)?;
-    let (identity, decoder) = serving_identity(&active)?;
     let mut tokens = active.encode_any(prompt, frink_models::tokenizer::SpecialTokens::Parse);
     frink_models::tokenizer::prepend_bos(
         &mut tokens,
@@ -432,41 +454,62 @@ async fn save(
 
     let n_tokens = tokens.len();
     let recorded = tokens.clone();
-    let write = tokio::task::spawn_blocking(move || {
+    let n_written = blocking("save", "slot_write_failed", move || {
+        // Held from the first row to the store: the scales may not change
+        // under the prefill, nor between it and what it is labelled with.
+        let lease = lora::lease(active.generative()?, None);
+        let (identity, decoder) = serving_identity(&active, &lease)?;
         let payload = prefill_slot(&decoder, tokens);
-        let bytes = file::encode(&identity, &payload);
-        let written = publish(&path, &bytes)?;
-        cache.lock().unwrap_or_else(|p| p.into_inner()).store(
-            payload.tokens,
-            payload.layers,
-            payload.pending_logits,
-        );
-        Ok::<u64, std::io::Error>(written)
+        let written = publish(&path, &file::encode(&identity, &payload)).map_err(|e| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("writing the slot file: {e}"),
+                "slot_write_failed",
+            )
+        })?;
+        store(&cache, &decoder, payload, &lease);
+        Ok(written)
     })
-    .await;
-    if matches!(write, Ok(Ok(_))) {
-        state.slot_records.record(id_slot, recorded);
-    }
+    .await?;
+    state.slot_records.record(id_slot, recorded);
+    Ok(Json(serde_json::json!({
+        "id_slot": id_slot,
+        "filename": body.filename,
+        "n_saved": n_tokens,
+        "n_written": n_written,
+        "timings": {"save_ms": started.elapsed().as_secs_f64() * 1000.0},
+    })))
+}
 
-    match write {
-        Ok(Ok(n_written)) => Ok(Json(serde_json::json!({
-            "id_slot": id_slot,
-            "filename": body.filename,
-            "n_saved": n_tokens,
-            "n_written": n_written,
-            "timings": {"save_ms": started.elapsed().as_secs_f64() * 1000.0},
-        }))),
-        Ok(Err(e)) => Err(error(
+/// Runs `work` off the async threads: it reads or writes a whole KV, and
+/// waits for a request that runs under LoRA scales of its own.
+async fn blocking<T: Send + 'static>(
+    what: &str,
+    failed: &str,
+    work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
+        Err(error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("writing the slot file: {e}"),
-            "slot_write_failed",
-        )),
-        Err(e) => Err(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the slot save task did not finish: {e}"),
-            "slot_write_failed",
-        )),
-    }
+            format!("the slot {what} task did not finish: {e}"),
+            failed,
+        ))
+    })
+}
+
+/// Into the prefix cache, for requests under the scales in force, which
+/// `_lease` keeps at what `payload` was computed or verified under.
+fn store(cache: &Mutex<PrefixCache>, decoder: &Decoder, payload: SlotPayload, _lease: &LoraLease) {
+    let scope = Scope::of(decoder, None, None);
+    cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .store_scoped(
+            payload.tokens.into(),
+            payload.layers,
+            Some(payload.pending_logits),
+            scope,
+        );
 }
 
 async fn restore(
@@ -480,10 +523,36 @@ async fn restore(
     let path = slot_path(&dir, &body)?;
     let active = state.require_active()?;
     let cache = require_prefix_cache(&state)?;
-    let (identity, _decoder) = serving_identity(&active)?;
+    let (tokens, n_read) = blocking("restore", "slot_read_failed", move || {
+        read_into(&cache, &active, &path)
+    })
+    .await?;
+    let n_restored = tokens.len();
+    state.slot_records.record(id_slot, tokens);
+
+    Ok(Json(serde_json::json!({
+        "id_slot": id_slot,
+        "filename": body.filename,
+        "n_restored": n_restored,
+        "n_read": n_read,
+        "timings": {"restore_ms": started.elapsed().as_secs_f64() * 1000.0},
+    })))
+}
+
+/// Reads the slot file at `path` into `cache`, if it is one of `active`
+/// under the LoRA scales in force. Returns its tokens and its size.
+fn read_into(
+    cache: &Mutex<PrefixCache>,
+    active: &ActiveModel,
+    path: &std::path::Path,
+) -> Result<(Vec<usize>, usize), ApiError> {
+    // Held until the store, so the scales compared are the scales the
+    // entry is labelled with.
+    let lease = lora::lease(active.generative()?, None);
+    let (identity, decoder) = serving_identity(active, &lease)?;
     let vocab = active.generative_opt().and_then(|m| m.vocab_size());
 
-    let bytes = match std::fs::read(&path) {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(error(
@@ -549,22 +618,9 @@ async fn restore(
         }
     }
 
-    let n_restored = payload.tokens.len();
-    let recorded = payload.tokens.clone();
-    cache.lock().unwrap_or_else(|p| p.into_inner()).store(
-        payload.tokens,
-        payload.layers,
-        payload.pending_logits,
-    );
-    state.slot_records.record(id_slot, recorded);
-
-    Ok(Json(serde_json::json!({
-        "id_slot": id_slot,
-        "filename": body.filename,
-        "n_restored": n_restored,
-        "n_read": n_read,
-        "timings": {"restore_ms": started.elapsed().as_secs_f64() * 1000.0},
-    })))
+    let tokens = payload.tokens.clone();
+    store(cache, &decoder, payload, &lease);
+    Ok((tokens, n_read))
 }
 
 /// Runs the prompt through the decoder and returns exactly what the
@@ -620,6 +676,127 @@ fn publish(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotage: drop the `multimodal_data` check; the refusal names a
+    /// type instead.
+    #[test]
+    fn a_slot_prompt_with_images_is_refused_by_name() {
+        let body = r#"{"filename":"a","prompt":{"prompt_string":"x","multimodal_data":["AA"]}}"#;
+        let (status, refusal) = parse_body(body).err().unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let message = refusal.0["error"]["message"].as_str().unwrap();
+        assert!(message.contains("prompt.multimodal_data"), "{message}");
+        let plain = parse_body(r#"{"filename":"a","prompt":"x"}"#).ok().unwrap();
+        assert_eq!(plain.prompt.as_deref(), Some("x"));
+    }
+
+    /// A model with one adapter in its KV at scale 1, its
+    /// checkpoint and its adapter real files, and an empty slot directory.
+    fn served(name: &str) -> (Arc<AppState>, Arc<Decoder>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("frink-slot-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            let name = frink_gguf::GgufValue::String(name.into());
+            let metadata = [("general.name".to_string(), name)].into();
+            let out = std::fs::File::create(&path).unwrap();
+            let out = frink_gguf::writer::GgufWriter::create(out, &metadata, vec![]).unwrap();
+            out.finish().unwrap();
+            path
+        };
+        let model = crate::lora::http_tests::model_with_values(40.0, Some(&file("values.gguf")));
+        let decoder = Arc::clone(model.gguf_decoder().unwrap());
+        let mut state = crate::tests::test_state_at(
+            model,
+            crate::response_cache::ResponseCache::new(16, std::time::Duration::from_secs(60)),
+            Some(file("model.gguf")),
+        );
+        state.prefix_cache = Some(Arc::new(Mutex::new(PrefixCache::new(4))));
+        (Arc::new(state), decoder, dir)
+    }
+
+    const PROMPT: &str = "the quick brown fox";
+
+    async fn slot(
+        state: &Arc<AppState>,
+        dir: &std::path::Path,
+        action: &str,
+    ) -> Result<serde_json::Value, (StatusCode, String)> {
+        let body = serde_json::json!({"filename": "a.fslot", "prompt": PROMPT}).to_string();
+        match act(Arc::clone(state), dir.into(), 0, action, body).await {
+            Ok(Json(body)) => Ok(body),
+            Err((status, Json(body))) => Err((status, body.to_string())),
+        }
+    }
+
+    /// Rows computed under one set of scales are refused under another,
+    /// and by the model without the adapter.
+    ///
+    /// Sabotage: leave the adapters out of `identity::adapters`; red.
+    #[tokio::test]
+    async fn a_slot_saved_under_other_lora_scales_is_refused_by_name() {
+        let (state, decoder, dir) = served("scales");
+        let n = PROMPT.len();
+        assert_eq!(slot(&state, &dir, "save").await.unwrap()["n_saved"], n);
+        assert_eq!(
+            slot(&state, &dir, "restore").await.unwrap()["n_restored"],
+            n
+        );
+
+        let cache = state.prefix_cache.as_ref().unwrap();
+        cache.lock().unwrap().clear();
+        for scale in [0.5, 0.0] {
+            decoder.set_lora_scales(&[(0, scale)]).unwrap();
+            let (status, why) = slot(&state, &dir, "restore").await.unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+            assert!(why.contains("slot_model_mismatch"), "{why}");
+            assert!(
+                why.contains("LoRA adapters") && why.contains("@1 "),
+                "{why}"
+            );
+            assert_eq!(cache.lock().unwrap().stats().entries, 0);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A save waits for a request that runs under scales of its own, and a
+    /// restore too: neither may read them as the server's.
+    ///
+    /// Sabotage: prefill before taking the lease in `save`; red. A restore
+    /// has no such way round: `serving_identity` asks for the lease.
+    #[tokio::test]
+    async fn a_slot_never_takes_the_scales_of_a_request_running_beside_it() {
+        let (state, decoder, dir) = served("beside");
+        for action in ["save", "restore"] {
+            let active = state.require_active().unwrap();
+            let request = lora::lease(active.generative().unwrap(), Some(&[0.5]));
+            assert_eq!(decoder.lora_scales(), [0.5]);
+            let beside = tokio::spawn({
+                let (state, dir) = (Arc::clone(&state), dir.clone());
+                async move { slot(&state, &dir, action).await }
+            });
+            let early = {
+                let deadline = Instant::now() + std::time::Duration::from_millis(300);
+                while !beside.is_finished() && Instant::now() < deadline {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                beside.is_finished()
+            };
+            drop(request);
+            let done = beside.await.unwrap();
+            assert!(!early, "{action} did not wait: {done:?}");
+            done.unwrap();
+        }
+        // What was saved is the server's scales' rows, under their label.
+        let fresh = prefill_slot(&decoder, PROMPT.bytes().map(usize::from).collect());
+        let bytes = std::fs::read(dir.join("a.fslot")).unwrap();
+        let saved = file::decode(&bytes).unwrap();
+        assert!(saved.identity().adapters.ends_with("@1"));
+        let identity = saved.identity().clone();
+        let saved = saved.verify(&identity).ok().unwrap();
+        assert_eq!(saved.pending_logits, fresh.pending_logits);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// The whitelist has to reject every way of naming a parent
     /// directory, including the ones a blacklist of "/" and ".." would

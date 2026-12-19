@@ -172,7 +172,7 @@ fn an_image_part_becomes_a_marker_and_a_decoded_image() {
         ])),
     ];
     let (out, media) = take_images(&history, None).unwrap().unwrap();
-    assert_eq!(media.images.len(), 1);
+    assert_eq!(media.images().len(), 1);
     assert!(media.marker.starts_with("<__media_") && media.marker.ends_with("__>"));
     assert_ne!(media.marker, new_marker(), "a marker per request");
     let text = |m: &ChatMessage| m.content.as_ref().unwrap().as_text();
@@ -197,7 +197,7 @@ fn several_image_parts_share_the_requests_marker_in_order() {
         message(json!([image("small"), image("large"), {"type": "text", "text": "b"}])),
     ];
     let (out, media) = take_images(&history, None).unwrap().unwrap();
-    let sizes: Vec<(usize, usize)> = media.images.iter().map(|i| (i.width, i.height)).collect();
+    let sizes: Vec<(usize, usize)> = media.images().iter().map(|i| (i.width, i.height)).collect();
     assert_eq!(
         sizes,
         [(40, 95), (31, 19), (105, 68)],
@@ -222,7 +222,7 @@ fn what_an_image_request_cannot_hold_is_refused_by_name() {
     let image = json!({"type": "image_url", "image_url": {"url": png_data_uri("small")}});
 
     let two = take_images(&[message(json!([image.clone(), image.clone()]))], None);
-    assert_eq!(two.unwrap().unwrap().1.images.len(), 2);
+    assert_eq!(two.unwrap().unwrap().1.images().len(), 2);
 
     let (status, msg) = refused(json!([{"type": "input_audio", "input_audio": {"data": "aGk="}}]));
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
@@ -361,6 +361,7 @@ mod served {
 
     mod batched;
     mod other_routes;
+    mod prefix;
 
     /// A libmtmd golden (`frink-models/tests/fixtures/mtmd_decode/`,
     /// `tools/oracle/mtmd_decode.cpp`): its text model and projector
@@ -684,24 +685,21 @@ mod served {
         let (prompt, _, rows) = golden(IDEFICS3);
         let images = IDEFICS3.images.iter().map(|name| {
             let png = std::fs::read(fixture(&format!("images/{name}.png"))).unwrap();
-            decode_image(&png).unwrap()
+            LoadedImage::decode(&png).unwrap()
         });
-        let media = RequestMedia {
-            marker: "<__media__>".into(),
-            images: images.collect(),
-        };
+        let media = RequestMedia::new("<__media__>".into(), images.collect());
         let rendered = RenderedPrompt::new(prompt, 0);
         let shape = frink_models::KvShape::host(&g.decoder.config);
         let ask = |limit: usize| {
             let ceiling = crate::budget::ContextCeiling::new(Some(limit), shape);
-            let admit = |rows: CacheRows| ceiling.fit(rows.0, 8);
-            let (vocab, bos) = (&g.tokenizer, g.bos_id);
-            crate::media::chunks(&encoder, vocab, bos, &rendered, &media, None, admit).map(
-                |prompt| match prompt {
-                    crate::media::ImagePrompt::Chunks(chunks, _) => chunks,
+            let admit = |key: &PromptKey| Ok((ceiling.fit(key.rows().0, 8)?, None));
+            let text = TextSide::of(&g.decoder, &g.tokenizer, g.bos_id).unwrap();
+            crate::media::chunks(&encoder, &text, &rendered, &media, None, admit).map(|prompt| {
+                match prompt {
+                    crate::media::ImagePrompt::Ready(prompt, _) => prompt.chunks,
                     _ => panic!("an image prompt gives chunks"),
-                },
-            )
+                }
+            })
         };
         match ask(rows) {
             Err(DecodeError::KvBudgetExceeded {

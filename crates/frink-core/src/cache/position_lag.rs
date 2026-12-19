@@ -14,12 +14,37 @@
 
 use super::KvCache;
 
+/// The lag after each image, with the slots held when it was set: what a
+/// cut back past an image must return to. Empty for a text-only sequence,
+/// so it costs a token nothing.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Lag(Vec<Mark>);
+
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    /// Slots held when the image ended.
+    slots: usize,
+    lag: usize,
+}
+
+impl Lag {
+    fn now(&self) -> usize {
+        self.0.last().map_or(0, |m| m.lag)
+    }
+
+    /// Forgets every image that ended past `slots`.
+    pub(super) fn cut_to(&mut self, slots: usize) {
+        let kept = self.0.partition_point(|m| m.slots <= slots);
+        self.0.truncate(kept);
+    }
+}
+
 impl KvCache {
     /// Slots this cache holds past the RoPE position its next row takes:
     /// zero for a sequence without embedding rows.
     #[inline]
     pub fn position_lag(&self) -> usize {
-        self.position_lag
+        self.lag.now()
     }
 
     /// Records that the next row this cache takes is at RoPE position
@@ -27,11 +52,10 @@ impl KvCache {
     /// after an image, which the cache cannot work out from the rows it
     /// was given.
     ///
-    /// Kept by [`Self::truncate`] (which is how a Metal prefill's
-    /// placeholder rows are replaced by the real ones, a cut and a push
-    /// back of the same count) and reset by [`Self::clear`]. No caller
-    /// rolls a cache back into an image: drafting and prefix caching
-    /// are refused beside one.
+    /// [`Self::truncate`] undoes it for every image it cuts into or off,
+    /// and [`Self::clear`] for all of them. A cut inside an image leaves
+    /// the lag from before that image: no token can follow there, because
+    /// an image's rows are one unit.
     ///
     /// Panics if `next` is past the slots held: a position ahead of
     /// every row would leave a gap the next token attends across.
@@ -41,7 +65,30 @@ impl KvCache {
             "resume at position {next}, but the cache holds {} slots",
             self.positions
         );
-        self.position_lag = self.positions - next;
+        self.lag.cut_to(self.positions);
+        self.lag.0.push(Mark {
+            slots: self.positions,
+            lag: self.positions - next,
+        });
+    }
+
+    /// Replaces every row from position `from` on with the ones `push`
+    /// appends: the same sequence, with its real values. What a Metal
+    /// catch-up does to placeholder rows, and the one cut that keeps the
+    /// lag of an image it goes back past, because the image's rows come
+    /// back.
+    ///
+    /// Panics if `push` leaves fewer positions than there were.
+    pub fn rewrite_from(&mut self, from: usize, push: impl FnOnce(&mut Self)) {
+        let (positions, lag) = (self.positions, self.lag.clone());
+        self.truncate(from);
+        push(self);
+        assert!(
+            self.positions >= positions,
+            "{positions} positions were rewritten with {}",
+            self.positions
+        );
+        self.lag = lag;
     }
 }
 
@@ -111,18 +158,51 @@ mod tests {
         assert_eq!((c.positions(), c.position_lag()), (60, 8 + 16 + 5 + 5));
     }
 
-    /// A truncate keeps the lag: the Metal catch-up cuts a placeholder
-    /// suffix and pushes the real rows back (`catch_up_host_kv_from_
-    /// metal`), and the sequence after it is the one before it.
+    /// The Metal catch-up cuts a placeholder suffix and pushes the real
+    /// rows back (`catch_up_host_kv_from_metal`), and the sequence after
+    /// it is the one before it, its image included.
+    ///
+    /// Sabotage: do not restore `lag` in `rewrite_from`; it reads 0.
     #[test]
-    fn a_truncate_and_push_back_keeps_the_lag() {
+    fn a_rewrite_past_an_image_keeps_the_lag() {
         let mut c = pushed(15);
         c.resume_at(7);
-        c.truncate(3);
-        for _ in 0..12 {
-            c.push(&[1.0; 2], &[1.0; 2]).unwrap();
+        c.rewrite_from(3, |c| {
+            for _ in 0..13 {
+                c.push(&[1.0; 2], &[1.0; 2]).unwrap();
+            }
+        });
+        assert_eq!((c.positions(), c.position_lag()), (16, 8));
+    }
+
+    /// A cut back past an image takes its lag with it, so what is pushed
+    /// next lands where the shorter sequence says: text, A, text, B cut
+    /// back to before B has A's lag, and cut back to before A has none.
+    ///
+    /// Sabotage: drop `lag.cut_to` from `truncate`; the first cut still
+    /// reads 24.
+    #[test]
+    fn a_truncate_undoes_the_lag_of_each_image_it_cuts_off() {
+        // 3 tokens, 12 rows over 4 positions, 2 tokens, 24 over 8, 1.
+        let mut c = pushed(15);
+        c.resume_at(7);
+        for _ in 0..26 {
+            c.push(&[0.0; 2], &[0.0; 2]).unwrap();
         }
-        assert_eq!((c.positions(), c.position_lag()), (15, 8));
+        c.resume_at(7 + 2 + 8);
+        c.push(&[0.0; 2], &[0.0; 2]).unwrap();
+        let lag_at = |len: usize| {
+            let mut cut = c.clone();
+            cut.truncate(len);
+            cut.position_lag()
+        };
+        assert_eq!(lag_at(42), 24);
+        assert_eq!(lag_at(41), 24, "right after B");
+        assert_eq!(lag_at(40), 8, "inside B");
+        assert_eq!(lag_at(17), 8, "right before B");
+        assert_eq!(lag_at(15), 8, "right after A");
+        assert_eq!(lag_at(3), 0, "right before A");
+        assert_eq!(lag_at(0), 0);
     }
 
     #[test]

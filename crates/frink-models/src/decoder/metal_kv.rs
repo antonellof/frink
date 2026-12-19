@@ -213,13 +213,13 @@ impl Decoder {
             return;
         }
         // ROWS, then the POSITION the first placeholder row is:
-        // `truncate` takes a position, and a cache that evicted holds
-        // fewer rows than it has positions.
-        if rows > real {
-            cache.truncate(cache.positions() - (rows - real));
-        }
+        // `rewrite_from` takes a position, and a cache that evicted holds
+        // fewer rows than it has positions. `real <= rows`, so this cuts
+        // the placeholders, and nothing when there are none.
         let n = mkv.seq_len - real;
-        Self::push_rows_from_metal(mkv, cache, real, n);
+        cache.rewrite_from(cache.positions() - (rows - real), |cache| {
+            Self::push_rows_from_metal(mkv, cache, real, n);
+        });
         mkv.host_rows_real = mkv.seq_len;
     }
 

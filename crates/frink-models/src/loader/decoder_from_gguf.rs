@@ -900,6 +900,7 @@ impl Decoder {
             metal_hybrid: std::sync::Mutex::new(None),
             kv_window: crate::decoder::KvWindowPolicy::from_env(),
             lora_adapters: Vec::new(),
+            instance: Default::default(),
         };
         // Resolve every kernel the model will need while we still have a
         // load-time error path to report it on, then seal: from here a

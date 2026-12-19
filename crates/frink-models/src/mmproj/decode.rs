@@ -54,6 +54,7 @@ pub use super::placement::EncoderDevice;
 use super::preprocess::{normalize, NormalizedImage, RgbImage};
 pub use super::tiles::ImageParts;
 use crate::decoder::{RowAttention, RowLayout};
+use crate::prefix_cache::{ImageId, ImageKey, PromptKey};
 use crate::tokenizer::SpecialTokens;
 use crate::Decoder;
 use frink_core::cache::KvCache;
@@ -77,15 +78,20 @@ pub struct ImageRows {
     pub attention: RowAttention,
 }
 
+/// [`ImageRows::n_pos`] of an `nx` by `ny` image, encoded or not.
+pub fn grid_positions(nx: usize, ny: usize, layout: RowLayout) -> usize {
+    match layout {
+        RowLayout::Mrope => nx.max(ny),
+        RowLayout::Text => nx * ny,
+    }
+}
+
 impl ImageRows {
     /// The positions the image advances the text by
     /// (`mtmd_image_tokens_get_n_pos`): its longer side under M-RoPE,
     /// its rows otherwise.
     pub fn n_pos(&self, layout: RowLayout) -> usize {
-        match layout {
-            RowLayout::Mrope => self.nx.max(self.ny),
-            RowLayout::Text => self.n_tokens(),
-        }
+        grid_positions(self.nx, self.ny, layout)
     }
 
     /// Each row's `[t, y, x, z]` for an image at `p0`
@@ -353,6 +359,47 @@ pub fn prompt_rows<T: ChunkRows>(chunks: &[Chunk<T>]) -> usize {
             Chunk::Image(img) => img.n_tokens(),
         })
         .sum()
+}
+
+/// What a stored prefix of this prompt is found by: its tokens, and each
+/// image part by its file (`files`, one id per image, in order).
+pub fn prompt_key(chunks: &[Chunk<PlannedPart>], files: &[ImageId]) -> PromptKey {
+    let mut key = PromptKey::default();
+    for chunk in chunks {
+        match chunk {
+            Chunk::Text(ids) => key.push_tokens(ids.clone()),
+            Chunk::Image(p) => key.push_image(ImageKey {
+                id: files[p.image],
+                part: p.part,
+                nx: p.nx,
+                ny: p.ny,
+            }),
+        }
+    }
+    key
+}
+
+/// `chunks` without their first `rows` rows, which must not end inside
+/// an image.
+pub fn after_rows<T: ChunkRows>(chunks: Vec<Chunk<T>>, rows: CacheRows) -> Vec<Chunk<T>> {
+    let mut left = rows.0;
+    let mut out = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        match chunk {
+            Chunk::Text(ids) if left < ids.len() => {
+                out.push(Chunk::Text(ids[left..].to_vec()));
+                left = 0;
+            }
+            Chunk::Text(ids) => left -= ids.len(),
+            Chunk::Image(image) if left == 0 => out.push(Chunk::Image(image)),
+            Chunk::Image(image) => {
+                left = left
+                    .checked_sub(image.n_tokens())
+                    .expect("a prefix that ends inside an image");
+            }
+        }
+    }
+    out
 }
 
 /// A prompt's text tokens, in order: what the repetition penalties read.
