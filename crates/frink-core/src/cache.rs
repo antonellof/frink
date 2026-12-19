@@ -171,6 +171,20 @@ pub struct KvCache {
     /// exchange for not having to find every such place.
     #[cfg(feature = "metal")]
     pub metal_attn: Option<frink_metal::attn::MetalKvBuffers>,
+    /// The whole sequence's KV on the Metal device for the fused stacks,
+    /// one buffer per layer, held by the FIRST layer's cache
+    /// (`frink_models::decoder::metal_kv`).
+    ///
+    /// The opposite contract to `metal_attn`: here the DEVICE may be the
+    /// only holder of a row, because a fused prefill leaves the host
+    /// placeholders and a fused decode step pushes nothing to it
+    /// (`MetalKvBuffers::host_rows_real`). That is why it has to travel
+    /// with the sequence: it was once one arena on the shared `Decoder`,
+    /// and a second sequence taking it destroyed the first one's rows
+    /// (#875). A clone starts without it, so whoever clones brings the
+    /// host up to date first (`Decoder::sync_metal_attn_kv_to_host`).
+    #[cfg(feature = "metal")]
+    pub metal_arena: Option<Vec<frink_metal::attn::MetalKvBuffers>>,
     /// This sequence's KV on the CUDA device, for the resident decode
     /// stack (`frink_cuda::prefill::kv_mirror`). The same contract as
     /// `metal_attn` above: per sequence, a mirror and never the
@@ -287,6 +301,8 @@ impl Clone for KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
+            #[cfg(feature = "metal")]
+            metal_arena: None,
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]
@@ -355,13 +371,14 @@ impl KvCache {
     /// or cloned in this process, and kept through a push, a truncate
     /// or a restore, which change its rows and not whose they are.
     ///
-    /// For a device mirror held OUTSIDE the cache (the Metal arena on
-    /// `frink_models::Decoder`). A row count cannot say whose rows a
-    /// mirror holds: two sequences with the same number of rows pass a
-    /// length check for each other, and the model attends over the
-    /// other's keys. Under continuous batching that is two prompts
-    /// whose chunked prefills interleave at the same length, or a
-    /// paged prefix of the same length as the last prompt's.
+    /// For a device mirror held OUTSIDE the cache it mirrors (the Metal
+    /// arena, `metal_arena`, which one layer's cache holds for all
+    /// of them, and the hybrid stack's on `frink_models::Decoder`). A row
+    /// count cannot say whose rows a mirror holds: two sequences with the
+    /// same number of rows pass a length check for each other, and the
+    /// model attends over the other's keys. Under continuous batching
+    /// that was two prompts whose chunked prefills interleave at the same
+    /// length, or a paged prefix of the same length as the last prompt's.
     pub fn identity(&self) -> u64 {
         self.identity
     }
@@ -425,6 +442,8 @@ impl KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
+            #[cfg(feature = "metal")]
+            metal_arena: None,
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]
@@ -462,6 +481,8 @@ impl KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
+            #[cfg(feature = "metal")]
+            metal_arena: None,
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]
@@ -539,6 +560,8 @@ impl KvCache {
             eviction_forbidden: false,
             #[cfg(feature = "metal")]
             metal_attn: None,
+            #[cfg(feature = "metal")]
+            metal_arena: None,
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             cuda_attn: None,
             #[cfg(feature = "vulkan")]

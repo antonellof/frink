@@ -29,7 +29,7 @@ fn assert_close(what: &str, a: &[f32], b: &[f32]) {
 
 /// A prompt prefilled into host rows, as the continuous batcher
 /// prefills (`host_kv`): on Metal a plain prefill keeps K/V in the
-/// decoder's one device arena and leaves the host rows as placeholders,
+/// sequence's device arena and leaves the host rows as placeholders,
 /// and the multi-sequence body attends over host rows.
 fn prefilled(target: &Decoder, prompt: &[usize]) -> Vec<KvCache> {
     let mut caches = graph_caches(target);

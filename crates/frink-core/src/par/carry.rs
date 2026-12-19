@@ -32,13 +32,13 @@
 //! # Settings, not caches
 //!
 //! Only state a CALLER configured belongs here. `frink-metal`'s other
-//! thread-locals -- `TL_PIPELINE_CACHE`, `TL_WEIGHT_CACHE`,
-//! `TL_F32_CACHE`, `TL_MOE_PACKED`, `TL_MOE_LAYER_RESIDENT` -- are
-//! per-thread mirrors of process-wide `Mutex` caches holding `Arc`s of
-//! the same GPU buffers, and `TL_MOE_PREFILL` / `MOE_SCRATCH` are
-//! per-thread scratch. A fresh thread rebuilds a mirror or allocates
-//! scratch; neither changes a value, and the mirrors clone `Arc`s
-//! rather than GPU memory, so a worker does not duplicate weights. The
+//! thread-locals are per-thread mirrors of process-wide `Mutex` caches
+//! holding `Arc`s of the same GPU buffers, and `TL_MOE_PREFILL`, scratch
+//! that one launch fills and reads before it returns. (Every one, with
+//! its verdict: `crates/frink-metal/tests/thread_locals.rs`.) A fresh
+//! thread rebuilds a mirror or allocates scratch; neither changes a
+//! value, and the mirrors clone `Arc`s rather than GPU memory, so a
+//! worker does not duplicate weights. The
 //! one hand-off that used to carry a value across a step, the resident
 //! activation, no longer lives on a thread at all: it is a host address
 //! recorded inside `DecodeScratch`, under the process mutex that owns
@@ -48,6 +48,19 @@
 //! submitting thread is held on the host
 //! (`crate::weight_matrix::HostScope`), which an engine without a device
 //! path takes for the length of its step.
+//!
+//! # A thread is not a step's own
+//!
+//! Scratch on a thread is only safe within ONE launch. A step stays on
+//! its worker, but the worker does not stay on the step: waiting in a
+//! nested parallel region it takes whatever the pool has, and that may be
+//! another decode's whole step, run to the end before the wait returns.
+//! The MoE decode's residual sat in a thread-local from a layer's router
+//! to its experts, gate-ahead put a region between the two, and one
+//! sequence went on from another's residual (#875). What must outlive a
+//! launch is a value the step owns (`frink_metal::attn::MoeDecodeStep`)
+//! or the sequence does (`KvCache::metal_arena`). A lock held across such
+//! a wait is the same mistake: the step that is run may want it.
 //!
 //! # What losing the setting costs TODAY, which is not what it cost then
 //!
@@ -155,8 +168,8 @@ pub(crate) struct Adopted {
 /// - **`Cpu`** -- nothing thread-affine. Token-identical under the move
 ///   at 135M, 3B and 8B (issue #167).
 /// - **`Metal`** -- the one setting is carried by [`Carry`], and the
-///   remaining `frink-metal` thread-locals are caches, mirrors and
-///   scratch (this module's header lists them). Verified bit-identical
+///   remaining `frink-metal` thread-locals are mirrors and one launch's
+///   scratch (this module's header). Verified bit-identical
 ///   before and after with `frink verify` and `frink parity` on a
 ///   dense Llama, a sandwich-norm Gemma-2 and an OLMoE MoE. On a build
 ///   without the `metal` feature `active_backend` cannot return this,
