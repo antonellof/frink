@@ -128,8 +128,17 @@ pub(crate) fn plain_float_matrix(dtype: GgmlType, t: Tensor) -> WeightMatrix {
 
 pub(crate) fn load_f32_vec(file: &impl TensorSource, name: &str) -> Result<Vec<f32>, LoadError> {
     let info = find_info(file, name)?;
-    let raw = file.tensor_bytes(name)?;
-    match info.dtype {
+    dequant_bytes(info.dtype, file.tensor_bytes(name)?, name)
+}
+
+/// `raw`, whole blocks of `dtype`, as f32. `name` is the tensor they came
+/// from, for the error.
+pub(crate) fn dequant_bytes(
+    dtype: GgmlType,
+    raw: &[u8],
+    name: &str,
+) -> Result<Vec<f32>, LoadError> {
+    match dtype {
         // MXFP4 rides with the plain floats because `widen_plain_float`
         // is where its arm already lives -- routing it here rather than
         // giving this table its own `dequant_mxfp4_gguf` call keeps ONE
@@ -142,7 +151,7 @@ pub(crate) fn load_f32_vec(file: &impl TensorSource, name: &str) -> Result<Vec<f
         // `UnsupportedDtype` while its far larger tensors of the exact
         // same dtype loaded fine.
         GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 | GgmlType::MXFP4 => {
-            widen_plain_float(info.dtype, raw, name)
+            widen_plain_float(dtype, raw, name)
         }
         GgmlType::Q8_0 => frink_quant::dequant_q8_0(raw)
             .map_err(|_| LoadError::UnsupportedDtype(name.to_string(), GgmlType::Q8_0)),

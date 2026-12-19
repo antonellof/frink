@@ -13,13 +13,14 @@ use frink_core::host_memory::{available_bytes, FIT_HEADROOM_BYTES};
 use frink_gguf::ShardedGguf;
 
 use crate::loader::is_streamable_expert;
+use crate::models::deepseek41::is_read_by_row;
 
 /// The cache under `FRINK_SSD_STREAMING=1` with no size given, and the
 /// least the automatic choice takes: one too small to hold a decode
 /// step's experts reads every one of them again at each use.
 const DEFAULT_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// What a checkpoint weighs.
+/// What a checkpoint weighs in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Weights {
     pub total: u64,
@@ -28,13 +29,18 @@ pub struct Weights {
 }
 
 impl Weights {
-    /// Every shard of `file`.
+    /// Every shard of `file`, less what is never loaded: `deepseek41`'s
+    /// Engram table, hundreds of gigabytes read from disk by the row.
     pub fn of(file: &ShardedGguf) -> Self {
         let mut w = Weights {
             total: 0,
             experts: 0,
         };
+        let arch = file.metadata_str("general.architecture").unwrap_or("");
         for (_, t) in file.tensors() {
+            if is_read_by_row(arch, &t.name) {
+                continue;
+            }
             let bytes = t.byte_len().unwrap_or(0) as u64;
             w.total = w.total.saturating_add(bytes);
             if is_streamable_expert(t) {
@@ -239,6 +245,29 @@ mod tests {
         }
         assert!(setting(Some("16GB"), None).is_err());
         assert!(setting(None, Some("maybe")).is_err());
+    }
+
+    /// The Engram table is on disk and not in memory: counted, a machine
+    /// that holds the rest of the model would stream its experts for
+    /// nothing, and every other one would be given too small a cache.
+    #[test]
+    fn a_table_read_by_the_row_does_not_have_to_fit() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/deepseek41_q8_tiny.gguf"
+        );
+        let file = ShardedGguf::open(path).unwrap();
+        let bytes = |t: &frink_gguf::TensorInfo| t.byte_len().unwrap() as u64;
+        let all: u64 = file.tensors().map(|(_, t)| bytes(t)).sum();
+        let table = bytes(file.find_tensor("per_layer_token_embd.weight").unwrap());
+        let w = Weights::of(&file);
+        assert!(table > 0 && w.experts > 0);
+        assert_eq!(w.total, all - table);
+        // Room for the model and its headroom, not for the table too.
+        let available = Some(2 * w.total);
+        assert_eq!(automatic(w, available).cache_bytes, None);
+        let counted = moe(all + w.total, w.experts);
+        assert!(automatic(counted, available).cache_bytes.is_some());
     }
 
     /// The split read from a file: a MoE's quantized experts count, a

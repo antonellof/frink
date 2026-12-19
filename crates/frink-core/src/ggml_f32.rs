@@ -301,30 +301,29 @@ pub fn contracted(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-/// `y[i] += x[i]*v`, each element one [`contracted`]: the per-element
-/// sums of ggml's hyper-connection ops (`ggml_dsv4_hc_pre`/`_post`),
-/// a term at a time.
+/// `sum + a*b` as one step of a running sum (`sum += a*b` in a loop) of
+/// ggml's CPU backend: `ggml_dsv4_hc_pre`/`_post` over the streams,
+/// `ggml_lightning_indexer` over the heads.
+///
+/// The reference's compilers build that loop differently: Apple clang
+/// fuses each step on arm64, GCC 13 on x86 (CI's oracle) rounds the
+/// product and adds it, with FMA enabled. So this is not [`contracted`],
+/// which GCC does apply to a single `a*b + c`, as in
+/// `ggml_dsv4_hc_comb`.
+#[inline]
+pub fn running_sum(sum: f32, a: f32, b: f32) -> f32 {
+    if cfg!(target_arch = "aarch64") {
+        a.mul_add(b, sum)
+    } else {
+        sum + a * b
+    }
+}
+
+/// `y[i] += x[i]*v`, each element one step of its own [`running_sum`].
 pub fn add_scaled(y: &mut [f32], x: &[f32], v: f32) {
     assert_eq!(y.len(), x.len(), "add_scaled: rows differ in width");
-    #[cfg(target_arch = "x86_64")]
-    {
-        // Without the target feature every `mul_add` is a libm call.
-        #[target_feature(enable = "fma,avx")]
-        fn fused(y: &mut [f32], x: &[f32], v: f32) {
-            for (y, &x) in y.iter_mut().zip(x) {
-                *y = x.mul_add(v, *y);
-            }
-        }
-        if std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx") {
-            // SAFETY: both features were just detected, the one
-            // requirement `fused` has; its scalar twin is `contracted`
-            // (`add_scaled_is_contracted_element_by_element`).
-            unsafe { fused(y, x, v) };
-            return;
-        }
-    }
     for (y, &x) in y.iter_mut().zip(x) {
-        *y = contracted(x, v, *y);
+        *y = running_sum(*y, x, v);
     }
 }
 
@@ -774,15 +773,26 @@ mod tests {
         }
     }
 
+    /// Fused on arm64, rounded twice on x86, on a row where the two
+    /// differ. It fused on both: libllama's hyper-connection streams were
+    /// a last bit away on CI's x86, and the int8 experts of
+    /// `deepseek41_mxfp4_tiny` turned that into a WRONG decode.
     #[test]
-    fn add_scaled_is_contracted_element_by_element() {
+    fn add_scaled_fuses_only_where_the_reference_does() {
         let x: Vec<f32> = (0..37).map(|i| (i as f32 * 0.37).sin()).collect();
         let y0: Vec<f32> = (0..37).map(|i| (i as f32 * 0.91).cos()).collect();
         let mut y = y0.clone();
         add_scaled(&mut y, &x, 0.333);
-        for i in 0..37 {
-            assert_eq!(y[i].to_bits(), contracted(x[i], 0.333, y0[i]).to_bits());
-        }
+        let terms = || x.iter().zip(&y0);
+        let fused: Vec<f32> = terms().map(|(x, y)| x.mul_add(0.333, *y)).collect();
+        let rounded: Vec<f32> = terms().map(|(x, y)| y + x * 0.333).collect();
+        assert_ne!(fused, rounded, "the row tells the two apart");
+        let want = if cfg!(target_arch = "aarch64") {
+            fused
+        } else {
+            rounded
+        };
+        assert_eq!(y, want);
     }
 
     /// `soft_max_ext` with a mask and a sink: the mask cell added after

@@ -199,6 +199,9 @@ inkling2_chat_tiny                       match                        make_inkli
 inkling2_loop_tiny                       match                        make_inkling2_fixture.py OUT --loop
 inkling2_q8_tiny                         match                        make_inkling2_fixture.py OUT --q8
 inkling2_tiny                            match                        make_inkling2_fixture.py OUT
+deepseek41_mxfp4_tiny                    match                        make_deepseek41_fixture.py OUT --mxfp4
+deepseek41_q8_tiny                       match                        make_deepseek41_fixture.py OUT --q8
+deepseek41_tiny                          match                        make_deepseek41_fixture.py OUT
 deepseek4_mtp_tiny                       match                        make_deepseek4_fixture.py OUT --mtp
 deepseek4_mxfp4_tiny                     match                        make_deepseek4_fixture.py OUT --mxfp4
 deepseek4_q8_tiny                        match                        make_deepseek4_fixture.py OUT --q8

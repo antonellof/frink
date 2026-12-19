@@ -99,10 +99,29 @@ pub fn assert_matches_llama(
     expert_cache_bytes: Option<u64>,
     tol: f32,
 ) {
+    assert_batches_match_llama(
+        name,
+        fixture,
+        prompt,
+        &[prompt.len()],
+        expert_cache_bytes,
+        tol,
+    );
+}
+
+/// [`assert_matches_llama`] with the prompt in `batches`, as the golden's.
+pub fn assert_batches_match_llama(
+    name: &str,
+    fixture: &str,
+    prompt: &[usize],
+    batches: &[usize],
+    expert_cache_bytes: Option<u64>,
+    tol: f32,
+) {
     let golden = read_golden(name);
     assert_eq!(golden.prompt, prompt, "{name}: prompt");
     let engine = load(fixture, expert_cache_bytes);
-    let rows = greedy(&engine, prompt, &[prompt.len()], STEPS);
+    let rows = greedy(&engine, prompt, batches, STEPS);
     let worst = worst_rows(&rows, &golden.logits);
     eprintln!("{name}: worst |delta logit| over {STEPS} steps {worst:e}");
     assert!(worst < tolerance(tol), "{name}: {worst:e} against libllama");
