@@ -291,8 +291,8 @@ mod tests {
 
     /// A batch that completes six blocks stores the keys of six batches of
     /// one. As one product of six columns they took ggml's `sgemm` cell,
-    /// which upstream's shape never reaches. F32 has an `sgemm` on every
-    /// ISA, so it shows here too.
+    /// which upstream's shape never reaches. F32 shows it too, on the
+    /// hosts whose ggml build has an F32 `sgemm`.
     #[test]
     fn a_blocks_index_key_does_not_depend_on_its_neighbours() {
         let (cols, rows, n) = (256, 8, 6);
@@ -318,7 +318,11 @@ mod tests {
             let singly: Vec<f32> = blocks.iter().flat_map(|b| mul_mat(&k, &b.1, 1)).collect();
             cells_apart |= mul_mat(&k, &latent, n) != singly;
         }
-        assert!(cells_apart, "the two products tell apart");
+        assert_eq!(
+            cells_apart,
+            frink_core::ggml_f32::takes_sgemm(rows, n, cols),
+            "the two products tell apart where ggml has two"
+        );
     }
 
     #[test]
