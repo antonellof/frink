@@ -70,6 +70,16 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **InternVL images** (#407, multimodal step 7): the `internvl` mmproj
+  (InternVL 2.5 and 3) is served on the CPU and on Metal, from
+  `frink run --mmproj --image`, the server's chat routes and the library,
+  through the `qwen2` text tower, which now decodes image rows. It used to
+  be refused. An image is cut into the grid of tiles that fits it best,
+  with an overview after them, or taken whole when it is no larger than a
+  tile. Six embedding and four decode goldens from libmtmd, on synthetic
+  fixtures: no real InternVL file has been run. The sizes over InternLM
+  text models refuse an image by name.
+
 - **SmolVLM images** (#407, multimodal step 7): the `idefics3` mmproj
   (SmolVLM, SmolVLM2) is served on the CPU and on Metal, from
   `frink run --mmproj --image`, the server's chat routes and the library,
