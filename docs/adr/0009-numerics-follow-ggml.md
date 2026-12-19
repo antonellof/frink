@@ -129,9 +129,10 @@ frink uses.
   above are all bit-exact against a native libllama. Before, the
   product was one register for every shape and the softmax an f32 sum
   of libm `expf`s.
-  Every fixture with F32 weights takes the same product: with the default
-  cache and flash attention, 124 fixtures are bit-exact against that
-  libllama at 6 tokens and 138 at one, against 13 and 19 before.
+  Every fixture with F32 weights takes the same product: with it and the
+  LayerNorm below, under the default cache and flash attention, 131
+  fixtures are bit-exact against that libllama at 6 tokens and 146 at
+  one, against 13 and 19 before.
 - On x86 with AVX but no FMA (Sandy and Ivy Bridge) the eight-lane F32
   and BF16 kernels round each product before adding it, as the pin's
   `madd` and `GGML_F32x8_FMA` do without `__FMA__`. No libggml answer
