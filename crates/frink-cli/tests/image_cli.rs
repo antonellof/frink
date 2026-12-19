@@ -230,6 +230,24 @@ mod decodes {
         check("gemma3_tall", "gemma3_mmproj", "gemma3_text", "tall");
     }
 
+    /// Pixtral (step 7): the image's merged rows with an `[IMG_BREAK]`
+    /// after each row of them, `[IMG_END]` after the image and nothing
+    /// before it, at text positions, causal, through Mistral Small 3.1's
+    /// `mistral3` text tower and Pixtral 12B's `llama` one, on both
+    /// engines.
+    ///
+    /// Sabotage: Pixtral's end marker dropped (`image_markers`); red.
+    #[test]
+    fn pixtral_through_the_cli() {
+        check("pixtral_tall", "pixtral_mmproj", "pixtral_text", "tall");
+        check(
+            "pixtral12b_small",
+            "pixtral12b_mmproj",
+            "pixtral12b_text",
+            "small",
+        );
+    }
+
     /// Several images, `--image` repeated and comma-separated at once
     /// (`common/arg.cpp:2650` appends every value of every occurrence):
     /// two with text between them, the tall one first; three, the prompt

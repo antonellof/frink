@@ -74,7 +74,7 @@ impl Gemma3Vision {
     pub fn side(&self) -> usize {
         match self.hparams.resize {
             super::preprocess::Resize::Letterbox { side } => side / self.hparams.patch_size,
-            super::preprocess::Resize::Smart(_) => 0,
+            super::preprocess::Resize::Smart(_) | super::preprocess::Resize::SmartLetterbox(_) => 0,
         }
     }
 
@@ -213,7 +213,7 @@ pub(super) fn load_gemma3(file: &GgufFile) -> Result<Gemma3Vision, MmprojError> 
     let patch_bias = r.vector("v.patch_embd.bias", e)?;
     let side = match hp.resize {
         super::preprocess::Resize::Letterbox { side } => side / p,
-        super::preprocess::Resize::Smart(_) => 0,
+        super::preprocess::Resize::Smart(_) | super::preprocess::Resize::SmartLetterbox(_) => 0,
     };
     // `ggml_add(inp, learned_pos_embd)`: one row per patch of the square
     // (siglip.cpp resizes it only for LFM2, D1Omni and Phi-4).

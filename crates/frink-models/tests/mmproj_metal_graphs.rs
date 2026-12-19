@@ -22,6 +22,7 @@ use frink_models::mmproj::preprocess::preprocess;
 include!("common/mmproj_qwen2vl_goldens.rs");
 include!("common/mmproj_qwen3vl_goldens.rs");
 include!("common/mmproj_gemma3_goldens.rs");
+include!("common/mmproj_pixtral_goldens.rs");
 
 /// The worst |Metal - libmtmd| any embedding value may show (values
 /// up to about 27).
@@ -95,10 +96,11 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
     (sum / got.len() as f64) as f32
 }
 
-/// The seven step 1 to 3 goldens, the two BF16 ones and step 7's four
-/// Gemma 3 ones: name, mmproj, image, libmtmd's rows. The Q8_0 tower is
+/// The seven step 1 to 3 goldens, the two BF16 ones, step 7's four
+/// Gemma 3 ones and its five Pixtral ones: name, mmproj, image,
+/// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 13] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 18] {
     [
         (
             "qwen2vl_small",
@@ -178,6 +180,36 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 13]
             "large.ppm",
             &GEMMA3_F16_GOLDEN,
         ),
+        (
+            "pixtral_small",
+            "pixtral_mmproj_tiny.gguf",
+            "small.ppm",
+            &PIXTRAL_SMALL_GOLDEN,
+        ),
+        (
+            "pixtral_large",
+            "pixtral_mmproj_tiny.gguf",
+            "large.ppm",
+            &PIXTRAL_LARGE_GOLDEN,
+        ),
+        (
+            "pixtral_tall",
+            "pixtral_mmproj_tiny.gguf",
+            "tall.ppm",
+            &PIXTRAL_TALL_GOLDEN,
+        ),
+        (
+            "pixtral_f16",
+            "pixtral_mmproj_f16_tiny.gguf",
+            "large.ppm",
+            &PIXTRAL_F16_GOLDEN,
+        ),
+        (
+            "pixtral12b_small",
+            "pixtral12b_mmproj_tiny.gguf",
+            "small.ppm",
+            &PIXTRAL12B_SMALL_GOLDEN,
+        ),
     ]
 }
 
@@ -194,6 +226,7 @@ fn encode_file<B: VisionOps>(b: &mut B, mmproj: &std::path::Path, image: &str) -
         VisionTower::Qwen2Vl(v) => v.encode_with(b, &img, &mut Tap::none()),
         VisionTower::Qwen3Vl(v) => v.encode_with(b, &img, &mut Tap::none()),
         VisionTower::Gemma3(v) => v.encode_with(b, &img, &mut Tap::none()),
+        VisionTower::Pixtral(v) => v.encode_with(b, &img, &mut Tap::none()),
     }
     .unwrap()
 }

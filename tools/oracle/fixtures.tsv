@@ -314,6 +314,11 @@ phi2_tiny                                match                        make_phi2_
 phimoe_plain_tiny                        match                        make_phimoe_fixture.py OUT --no-longrope
 phimoe_rope_freqs_tiny                   both-fail                    make_phimoe_fixture.py OUT --rope-freqs  # refusal evidence: phimoe.cpp:43-44 create only the LongRoPE pair; libllama fails its tensor count, frink rotated by rope_freqs (#669)
 phimoe_tiny                              match                        make_phimoe_fixture.py OUT
+pixtral12b_mmproj_tiny                   both-fail                    make_pixtral_mmproj_fixture.py OUT --no-merger  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+pixtral12b_text_tiny                     match                        make_pixtral_mmproj_fixture.py OUT --text-llama
+pixtral_mmproj_f16_tiny                  both-fail                    make_pixtral_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+pixtral_mmproj_tiny                      both-fail                    make_pixtral_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+pixtral_text_tiny                        match                        make_pixtral_mmproj_fixture.py OUT --text
 plamo2_scalar_heads_tiny                 match                        make_plamo2_fixture.py OUT --scalar-heads
 plamo2_tiny                              ref-fails                    make_plamo2_fixture.py OUT  # libllama ee467158 aborts at ggml-backend.cpp:535 (tensor buffer not set) on the converter's head_count array (n_rot 0), where 604cc430 spun in ggml_compute_forward_rope_flt; the golden is plamo2_scalar_heads
 plamo3_tiny                              match                        make_plamo3_fixture.py OUT

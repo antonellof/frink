@@ -14,7 +14,8 @@
 //! deepstack mergers) are its own fields. `gemma3` (SigLIP,
 //! `models/siglip.cpp`) has its own tower and loader in
 //! [`super::gemma3`], over the same hyperparameters ([`hparams`]'s
-//! Gemma 3 arm) and tensor reader ([`super::reader`]).
+//! Gemma 3 arm) and tensor reader ([`super::reader`]); `pixtral`
+//! (`models/pixtral.cpp`) likewise in [`super::pixtral`].
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
@@ -110,9 +111,9 @@ pub const DEFAULT_ATTN_WINDOW_SIZE: usize = 112;
 pub struct VisionHparams {
     /// Which served projector the file names.
     pub projector: Projector,
-    /// `NORM_TYPE_RMS` for Qwen2.5-VL, `NORM_TYPE_NORMAL` for Qwen2-VL,
-    /// Qwen3-VL and Gemma 3: the graph picks it by projector, not by a
-    /// key.
+    /// `NORM_TYPE_RMS` for Qwen2.5-VL and Pixtral, `NORM_TYPE_NORMAL`
+    /// for Qwen2-VL, Qwen3-VL and Gemma 3: the graph picks it by
+    /// projector, not by a key.
     pub norm: NormKind,
     /// `Some` when the file's `n_wa_pattern` is above 0 (Qwen2.5-VL).
     pub window: Option<WindowAttention>,
@@ -124,15 +125,18 @@ pub struct VisionHparams {
     pub n_layer: usize,
     pub eps: f32,
     pub patch_size: usize,
-    /// Qwen-VL's 2x2 merge (2), or Gemma 3's pool side.
+    /// Qwen-VL's 2x2 merge (2), Gemma 3's pool side, or Pixtral's
+    /// `spatial_merge_size` (1 when absent: no patch merger).
     pub n_merge: usize,
     pub image_mean: [f32; 3],
     pub image_std: [f32; 3],
     pub ffn_op: FfnOp,
     /// The preprocessor's sizing: for Qwen-VL `smart_resize`'s bounds
     /// after `set_limit_image_tokens(8, 4096)`, the file's optional pixel
-    /// keys and `set_default_max_tokens(46*46)`; for Gemma 3 the image
-    /// letterboxed into `clip.vision.image_size`.
+    /// keys and `set_default_max_tokens(46*46)`; for Pixtral the same box
+    /// after `set_limit_image_tokens(8, 1024)`, the image letterboxed
+    /// into it; for Gemma 3 the image letterboxed into
+    /// `clip.vision.image_size`.
     pub resize: Resize,
 }
 
@@ -287,6 +291,8 @@ pub enum VisionTower {
     Qwen3Vl(Qwen3VlVision),
     /// `gemma3` ([`super::gemma3`]).
     Gemma3(super::gemma3::Gemma3Vision),
+    /// `pixtral` ([`super::pixtral`]).
+    Pixtral(super::pixtral::PixtralVision),
 }
 
 impl VisionTower {
@@ -302,6 +308,7 @@ impl VisionTower {
             }
             Projector::Qwen3Vl => Ok(Self::Qwen3Vl(load_qwen3vl(file)?)),
             Projector::Gemma3 => Ok(Self::Gemma3(super::gemma3::load_gemma3(file)?)),
+            Projector::Pixtral => Ok(Self::Pixtral(super::pixtral::load_pixtral(file)?)),
         }
     }
 }
@@ -385,7 +392,7 @@ pub(super) fn hparams(
     let ffn_op = match (projector, use_gelu, use_silu) {
         (_, true, true) => return Err(invalid("both use_gelu and use_silu are set to true")),
         (Projector::Qwen2Vl, false, false) => FfnOp::GeluQuick,
-        (Projector::Qwen25Vl, false, true) => FfnOp::Silu,
+        (Projector::Qwen25Vl | Projector::Pixtral, false, true) => FfnOp::Silu,
         (Projector::Qwen3Vl | Projector::Gemma3, true, false) => FfnOp::Gelu,
         (Projector::Qwen3Vl | Projector::Gemma3, false, false) => {
             return Err(refused(format!(
@@ -395,10 +402,10 @@ pub(super) fn hparams(
         (Projector::Qwen3Vl | Projector::Gemma3 | Projector::Qwen2Vl, false, true) => {
             return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)")))
         }
-        (Projector::Qwen2Vl | Projector::Qwen25Vl, true, false) => {
+        (Projector::Qwen2Vl | Projector::Qwen25Vl | Projector::Pixtral, true, false) => {
             return Err(refused(format!("{name} with clip.use_gelu (FFN_GELU)")))
         }
-        (Projector::Qwen25Vl, false, false) => {
+        (Projector::Qwen25Vl | Projector::Pixtral, false, false) => {
             return Err(refused(format!(
                 "{name} without clip.use_silu (an FFN_GELU_QUICK block FFN)"
             )))
@@ -420,6 +427,7 @@ pub(super) fn hparams(
             qwen_arm(file, projector, n_embd, n_head, d_head, patch_size)?
         }
         Projector::Gemma3 => gemma3_arm(file, image_size, patch_size)?,
+        Projector::Pixtral => super::pixtral::arm(file, patch_size, d_head)?,
     };
 
     Ok(VisionHparams {
@@ -442,11 +450,11 @@ pub(super) fn hparams(
 }
 
 /// What a projector's own arm of `load_hparams` decides.
-struct Arm {
-    norm: NormKind,
-    window: Option<WindowAttention>,
-    n_merge: usize,
-    resize: Resize,
+pub(super) struct Arm {
+    pub(super) norm: NormKind,
+    pub(super) window: Option<WindowAttention>,
+    pub(super) n_merge: usize,
+    pub(super) resize: Resize,
 }
 
 /// The Qwen-VL arm: the M-RoPE head split, the 2x2 merge, Qwen2.5-VL's
@@ -536,6 +544,9 @@ fn qwen_arm(
             align: patch_size * n_merge,
             min_pixels,
             max_pixels,
+            // `image_round_half_even = true`: smart_resize uses Python's
+            // `round()` (`mtmd-model.cpp:688-696`).
+            round_half_even: true,
         }),
     })
 }

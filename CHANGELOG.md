@@ -17,6 +17,24 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Pixtral images** (#407, multimodal step 7): the `pixtral` mmproj
+  (Mistral Small 3.1 and 3.2, Pixtral 12B) is served on the CPU and on
+  Metal, from `frink run --mmproj --image`, the server's chat routes
+  and the library, through the `mistral3` and `llama` text towers. The
+  tower (`mmproj/pixtral.rs`: the patch convolution, RMS blocks with
+  the SiLU-gated FFN, the 2D RoPE with interleaved frequencies, Mistral
+  Small's patch merger when the file has one, the GELU projector and an
+  `[IMG_BREAK]` row after each row of the image) matches libmtmd's
+  embeddings bit for bit on this Mac, after the preprocessing libmtmd
+  does (the aspect kept, each side a multiple of the merged patch by
+  `std::round`, the image letterboxed into that box, bicubic). The
+  decode needed no new rule: the rows at text positions, unscaled,
+  causal, `[IMG_END]` after. `pixtral` used to be refused; Ministral 3
+  (`mistral3` with an attention temperature) still refuses an image by
+  name. Five embedding goldens and five decode goldens from libmtmd +
+  libllama, one at `n_batch` 5, one with two images, one without the
+  merger.
+
 - **Gemma 3 images** (#407, multimodal step 7): the `gemma3` mmproj is
   served on the CPU and on Metal, from `frink run --mmproj --image`,
   the server's chat routes and the library. The SigLIP tower

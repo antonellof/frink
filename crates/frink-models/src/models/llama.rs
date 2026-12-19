@@ -19,7 +19,7 @@
 //! Bench rows in benchmarks/suite.json, measured against llama.cpp
 //! on the same host and file.
 
-use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
+use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
@@ -36,6 +36,16 @@ pub const FACTS: ArchFacts = ArchFacts {
             "llama.cpp:61-67,140-153",
         ),
         ..ArchFacts::DEFAULT.scaling
+    },
+    topology: TopologyFacts {
+        // A Pixtral 12B image (`mtmd.cpp:917-933`: a NORM rope is
+        // `MTMD_POS_TYPE_NORMAL`). `build_inp_embd(model.tok_embd)`
+        // (`llama.cpp:108`) scales nothing; an embedding row enters as
+        // it is.
+        text_position_embedding_rows: Some(
+            "src/models/llama.cpp:108; llama-graph.cpp:3021-3045; tools/mtmd/mtmd.cpp:917-933",
+        ),
+        ..ArchFacts::DEFAULT.topology
     },
     ..ArchFacts::DEFAULT
 };

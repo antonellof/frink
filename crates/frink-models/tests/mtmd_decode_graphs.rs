@@ -145,6 +145,9 @@ enum Edit {
     /// The image's rows scaled by `sqrt(n_embd)`, as Gemma's token
     /// lookup scales a token's row (`gemma3.cpp:88`).
     ScaledRows,
+    /// The image's batches decoded non-causally, as a projector inside
+    /// `mtmd_decode_use_non_causal` would have them.
+    NonCausal,
 }
 
 /// How the 32 greedy tokens after the prompt are decoded.
@@ -267,6 +270,7 @@ fn eval_by_hand(
                 let layout = decoder.embedding_rows().unwrap().layout;
                 let attention = match edit {
                     Edit::Causal => RowAttention::Causal,
+                    Edit::NonCausal => RowAttention::NonCausal,
                     _ => img.attention,
                 };
                 let scale = (img.width as f32).sqrt();
@@ -364,7 +368,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 17] = [
+const GOLDENS: [GoldenRow; 22] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -446,6 +450,31 @@ const GOLDENS: [GoldenRow; 17] = [
         "gemma3_mmproj",
         "gemma3_text",
         &["tall", "small"],
+    ),
+    (
+        "pixtral_small",
+        "pixtral_mmproj",
+        "pixtral_text",
+        &["small"],
+    ),
+    ("pixtral_tall", "pixtral_mmproj", "pixtral_text", &["tall"]),
+    (
+        "pixtral_large_b5",
+        "pixtral_mmproj",
+        "pixtral_text",
+        &["large"],
+    ),
+    (
+        "pixtral_two_b5",
+        "pixtral_mmproj",
+        "pixtral_text",
+        &["tall", "small"],
+    ),
+    (
+        "pixtral12b_small",
+        "pixtral12b_mmproj",
+        "pixtral12b_text",
+        &["small"],
     ),
 ];
 
@@ -599,6 +628,62 @@ fn gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
         let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
         let g = golden(name);
         for edit in [Edit::Causal, Edit::ScaledRows, Edit::AdvanceByNx] {
+            let got = run(mmproj, text, images, &g, edit, HOST);
+            let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+            eprintln!("{name}: sabotage misses by {w}");
+            assert!(w > 4.0 * TOL, "{name}: a sabotaged rule misses by only {w}");
+        }
+    }
+}
+
+/// Pixtral (docs/plans/multimodal.md, step 7) through Mistral Small
+/// 3.1's `mistral3` text tower: no marker before the image, its 9 rows
+/// (4 by 2 merged tokens and one `[IMG_BREAK]`) at text positions 2 to
+/// 10, `[IMG_END]` after (`mtmd.cpp:1210-1219`), decoded causally.
+#[test]
+fn pixtral_decodes_through_an_image_at_text_positions() {
+    check_named("pixtral_small");
+}
+
+/// The image taller than wide: 5 by 12 merged tokens, eleven breaks.
+#[test]
+fn pixtral_decodes_through_a_tall_image() {
+    check_named("pixtral_tall");
+}
+
+/// The large image's 125 rows in batches of five, each causal.
+#[test]
+fn pixtral_decodes_an_image_in_batches_of_five() {
+    check_named("pixtral_large_b5");
+}
+
+/// Two images, `[IMG]` between: the second starts as many positions past
+/// the first as the first has rows.
+#[test]
+fn pixtral_decodes_through_two_images_in_batches_of_five() {
+    check_named("pixtral_two_b5");
+}
+
+/// Pixtral 12B through its `llama` text tower: no merger, 8 by 5
+/// patches and four breaks.
+#[test]
+fn pixtral12b_decodes_through_an_image_on_the_llama_tower() {
+    check_named("pixtral12b_small");
+}
+
+/// The rules Pixtral's decode keeps matter on these fixtures: the image
+/// decoded non-causally (Gemma 3's rule), or its rows scaled as Gemma's
+/// token lookup scales a token's, each miss libmtmd by far more than
+/// [`TOL`].
+///
+/// Sabotage: `VisionTower::decode_attention` answering `NonCausal` for
+/// Pixtral turns every `pixtral*` golden red at step 0.
+#[test]
+fn pixtral_rows_are_causal_and_unscaled() {
+    for name in ["pixtral_small", "pixtral_two_b5", "pixtral12b_small"] {
+        let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+        let g = golden(name);
+        for edit in [Edit::NonCausal, Edit::ScaledRows] {
             let got = run(mmproj, text, images, &g, edit, HOST);
             let w = common::worst_vs(&got.logits[0], &g.logits[0]);
             eprintln!("{name}: sabotage misses by {w}");

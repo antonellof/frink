@@ -45,7 +45,7 @@ fn half(v: f32) -> f64 {
 #[test]
 fn the_rope_divisors_restart_each_sections_exponent() {
     for d in [16usize, 64, 72, 80] {
-        let ff = vision_rope_divisors(d);
+        let ff = vision_rope_divisors(d, VisionRopeLayout::Mrope);
         assert_eq!(ff.len(), d / 2);
         for (i, f) in ff.iter().enumerate() {
             let neox = 10000f64.powf(-2.0 * i as f64 / d as f64);
@@ -57,6 +57,33 @@ fn the_rope_divisors_restart_each_sections_exponent() {
             );
         }
         assert_eq!(ff[0], 1.0, "the first band turns at the base rate");
+    }
+}
+
+/// Pixtral's 2D RoPE on the NORM kernel (pair `(2i, 2i + 1)` at `pos /
+/// 10000^(2i/d)`): the row's bands take the even exponents `4i / d`, the
+/// column's the odd `(4 (i - d/4) + 2) / d`, so between them every
+/// frequency of a `d`-wide rope is used once. The Qwen divisors here
+/// would turn the column at the row's rates.
+#[test]
+fn the_two_d_rope_divisors_interleave_the_frequencies() {
+    for d in [16usize, 64, 72, 80] {
+        let ff = vision_rope_divisors(d, VisionRopeLayout::TwoD);
+        let q = d / 4;
+        let mut exponents = Vec::new();
+        for (i, f) in ff.iter().enumerate() {
+            let norm = 10000f64.powf(-2.0 * i as f64 / d as f64);
+            let e = if i < q { 4 * i } else { 4 * (i - q) + 2 };
+            exponents.push(e);
+            let want = 10000f64.powf(-(e as f64) / d as f64);
+            let got = norm / f64::from(*f);
+            assert!(
+                (got - want).abs() <= 1e-6 * want,
+                "d {d} band {i}: {got} for {want}"
+            );
+        }
+        exponents.sort();
+        assert_eq!(exponents, (0..d / 2).map(|i| 2 * i).collect::<Vec<_>>());
     }
 }
 
@@ -269,8 +296,9 @@ fn gelu_and_quick_gelu_are_ggml_metals_formulas() {
 
 /// The vision M-RoPE: in a head of `d`, band `i < d/4` turns by the
 /// patch row and the rest by the column, each section's exponent from
-/// 0, pairs `(i, i + d/2)`. Positions with row != column, so a swap of
-/// the two shows.
+/// 0, pairs `(i, i + d/2)`; and Pixtral's 2D RoPE, the same split over
+/// pairs `(2i, 2i + 1)` with interleaved exponents. Positions with row
+/// != column, so a swap of the two shows.
 #[test]
 #[ignore = "needs a real Metal GPU"]
 fn the_vision_rope_turns_rows_then_columns() {
@@ -281,26 +309,34 @@ fn the_vision_rope_turns_rows_then_columns() {
         let n_head = 3;
         let pos = [(0usize, 0usize), (1, 4), (5, 2), (7, 9), (12, 3)];
         let x = values(pos.len() * n_head * d, d as u32, 2.0);
-        let table = s.rope_table(&pos, d).unwrap();
-        let xb = s.upload(&x).unwrap();
-        s.rope(&xb, n_head, &table).unwrap();
-        let got = s.read(&xb).unwrap();
-        let (half_d, q) = (d / 2, d / 4);
-        let mut want: Vec<f64> = x.iter().map(|v| f64::from(*v)).collect();
-        for (t, &(y, xx)) in pos.iter().enumerate() {
-            for h in 0..n_head {
-                let at = (t * n_head + h) * d;
-                for i in 0..half_d {
-                    let p = if i < q { y } else { xx } as f64;
-                    let a = p * 10000f64.powf(-4.0 * (i % q) as f64 / d as f64);
-                    let (x0, x1) = (want[at + i], want[at + i + half_d]);
-                    want[at + i] = x0 * a.cos() - x1 * a.sin();
-                    want[at + i + half_d] = x0 * a.sin() + x1 * a.cos();
+        for layout in [VisionRopeLayout::Mrope, VisionRopeLayout::TwoD] {
+            let table = s.rope_table(&pos, d, layout).unwrap();
+            let xb = s.upload(&x).unwrap();
+            s.rope(&xb, n_head, &table).unwrap();
+            let got = s.read(&xb).unwrap();
+            let (half_d, q) = (d / 2, d / 4);
+            let mut want: Vec<f64> = x.iter().map(|v| f64::from(*v)).collect();
+            for (t, &(y, xx)) in pos.iter().enumerate() {
+                for h in 0..n_head {
+                    let at = (t * n_head + h) * d;
+                    for i in 0..half_d {
+                        let p = if i < q { y } else { xx } as f64;
+                        let (e, ia, ib) = match layout {
+                            VisionRopeLayout::Mrope => (4 * (i % q), i, i + half_d),
+                            VisionRopeLayout::TwoD => {
+                                (4 * (i % q) + 2 * usize::from(i >= q), 2 * i, 2 * i + 1)
+                            }
+                        };
+                        let a = p * 10000f64.powf(-(e as f64) / d as f64);
+                        let (x0, x1) = (want[at + ia], want[at + ib]);
+                        want[at + ia] = x0 * a.cos() - x1 * a.sin();
+                        want[at + ib] = x0 * a.sin() + x1 * a.cos();
+                    }
                 }
             }
+            let diff = max_diff(&got, &want);
+            assert!(diff <= 1e-4, "d {d} {layout:?}: max diff {diff}");
         }
-        let diff = max_diff(&got, &want);
-        assert!(diff <= 1e-4, "d {d}: max diff {diff}");
     }
 }
 
