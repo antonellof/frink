@@ -96,7 +96,6 @@ pub use crate::rope::{
 };
 use crate::rope_positions::rope_bands;
 pub use crate::rope_positions::{launch_rope_heads_at_host, RopePositions};
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
@@ -3214,177 +3213,16 @@ pub fn launch_decode_attn_block(
     Ok(out)
 }
 
-/// Retained Metal buffers for MoE decode so residual stays on GPU across
-/// layers. With packed-id MoE, host never sees activations mid-layer.
-struct MoeDecodeScratch {
-    h: Retained<ProtocolObject<dyn MTLBuffer>>,
-    x_attn: Retained<ProtocolObject<dyn MTLBuffer>>,
-    x2: Retained<ProtocolObject<dyn MTLBuffer>>,
-    q: Retained<ProtocolObject<dyn MTLBuffer>>,
-    k: Retained<ProtocolObject<dyn MTLBuffer>>,
-    v: Retained<ProtocolObject<dyn MTLBuffer>>,
-    attn: Retained<ProtocolObject<dyn MTLBuffer>>,
-    o: Retained<ProtocolObject<dyn MTLBuffer>>,
-    router: Retained<ProtocolObject<dyn MTLBuffer>>,
-    /// One routed-expert id slot per stack layer, so every layer's
-    /// selection survives the single-command-buffer fold instead of being
-    /// overwritten by the next layer (see [`crate::moe_ids`]).
-    ids: MoeIdsLog,
-    route: Retained<ProtocolObject<dyn MTLBuffer>>,
-    /// Pre-SiLU gate projection (unfused MoE matvec_id).
-    gate: Retained<ProtocolObject<dyn MTLBuffer>>,
-    /// Pre-SiLU up projection (unfused MoE matvec_id).
-    up: Retained<ProtocolObject<dyn MTLBuffer>>,
-    act: Retained<ProtocolObject<dyn MTLBuffer>>,
-    expert_out: Retained<ProtocolObject<dyn MTLBuffer>>,
-    moe_out: Retained<ProtocolObject<dyn MTLBuffer>>,
-    logits: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
-    argmax_idx: Retained<ProtocolObject<dyn MTLBuffer>>,
-    hidden_dim: usize,
-    q_rows: usize,
-    k_rows: usize,
-    ffn_rows: usize,
-    top_k_cap: usize,
-    n_router: usize,
-    logits_cap: usize,
-}
-
-thread_local! {
-    static MOE_SCRATCH: RefCell<Option<MoeDecodeScratch>> = const { RefCell::new(None) };
-}
-
-/// Ensure MoE decode scratch exists for `hidden_dim` (no host upload).
-pub fn moe_decode_ensure(hidden_dim: usize) -> Result<(), MetalError> {
-    let shared = shared_metal()?;
-    let device = &shared.device;
-    MOE_SCRATCH.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let need_new = match slot.as_ref() {
-            None => true,
-            Some(s) => s.hidden_dim != hidden_dim,
-        };
-        if need_new {
-            // Caps match OLMoE-class decode (top-k≤8, ffn≤8×hidden, ≤256 experts).
-            // Grown on demand in phase-1/2 if a layer exceeds them.
-            let q_rows = hidden_dim * 2;
-            let k_rows = hidden_dim;
-            let ffn_rows = hidden_dim * 8;
-            let top_k_cap = 8;
-            let n_router = 256;
-            *slot = Some(MoeDecodeScratch {
-                h: alloc_f32_buffer(device, hidden_dim)?,
-                x_attn: alloc_f32_buffer(device, hidden_dim)?,
-                x2: alloc_f32_buffer(device, hidden_dim)?,
-                q: alloc_f32_buffer(device, q_rows)?,
-                k: alloc_f32_buffer(device, k_rows)?,
-                v: alloc_f32_buffer(device, k_rows)?,
-                attn: alloc_f32_buffer(device, q_rows)?,
-                o: alloc_f32_buffer(device, hidden_dim)?,
-                router: alloc_f32_buffer(device, n_router)?,
-                ids: MoeIdsLog::new(device, top_k_cap, 1)?,
-                route: alloc_f32_buffer(device, top_k_cap)?,
-                gate: alloc_f32_buffer(device, top_k_cap * ffn_rows)?,
-                up: alloc_f32_buffer(device, top_k_cap * ffn_rows)?,
-                act: alloc_f32_buffer(device, top_k_cap * ffn_rows)?,
-                expert_out: alloc_f32_buffer(device, top_k_cap * hidden_dim)?,
-                moe_out: alloc_f32_buffer(device, hidden_dim)?,
-                logits: None,
-                argmax_idx: alloc_u32_buffer(device, 1)?,
-                hidden_dim,
-                q_rows,
-                k_rows,
-                ffn_rows,
-                top_k_cap,
-                n_router,
-                logits_cap: 0,
-            });
-        }
-        Ok(())
-    })
-}
-
-/// Seed residual `h` from host hidden (call once before the MoE layer loop).
-pub fn moe_decode_seed(hidden: &[f32]) -> Result<(), MetalError> {
-    moe_decode_ensure(hidden.len())?;
-    MOE_SCRATCH.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let scratch = slot.as_mut().ok_or(MetalError::CommandFailed)?;
-        let hidden_dim = scratch.hidden_dim;
-        let dst = scratch.h.contents();
-        unsafe {
-            std::ptr::copy_nonoverlapping(hidden.as_ptr(), dst.as_ptr() as *mut f32, hidden_dim);
-        }
-        Ok(())
-    })
-}
-
-/// Download residual hidden. Keeps scratch buffers for the next token
-/// (`moe_decode_seed` overwrites `h`). `None` if never seeded.
-pub fn moe_decode_take_hidden() -> Option<Vec<f32>> {
-    MOE_SCRATCH.with(|cell| {
-        let slot = cell.borrow();
-        let scratch = slot.as_ref()?;
-        let ptr = scratch.h.contents();
-        Some(unsafe {
-            std::slice::from_raw_parts(ptr.as_ptr() as *const f32, scratch.hidden_dim).to_vec()
-        })
-    })
-}
-
-fn moe_scratch_ensure_caps(
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    scratch: &mut MoeDecodeScratch,
-    q_rows: usize,
-    k_rows: usize,
-    ffn_rows: usize,
-    top_k: usize,
-    n_router: usize,
-) -> Result<(), MetalError> {
-    if q_rows > scratch.q_rows {
-        scratch.q = alloc_f32_buffer(device, q_rows)?;
-        scratch.attn = alloc_f32_buffer(device, q_rows)?;
-        scratch.q_rows = q_rows;
-    }
-    if k_rows > scratch.k_rows {
-        scratch.k = alloc_f32_buffer(device, k_rows)?;
-        scratch.v = alloc_f32_buffer(device, k_rows)?;
-        scratch.k_rows = k_rows;
-    }
-    if n_router > scratch.n_router {
-        scratch.router = alloc_f32_buffer(device, n_router)?;
-        scratch.n_router = n_router;
-    }
-    if ffn_rows > scratch.ffn_rows || top_k > scratch.top_k_cap {
-        let fk = ffn_rows.max(scratch.ffn_rows);
-        let tk = top_k.max(scratch.top_k_cap);
-        scratch.gate = alloc_f32_buffer(device, tk * fk)?;
-        scratch.up = alloc_f32_buffer(device, tk * fk)?;
-        scratch.act = alloc_f32_buffer(device, tk * fk)?;
-        scratch.expert_out = alloc_f32_buffer(device, tk * scratch.hidden_dim)?;
-        scratch.route = alloc_f32_buffer(device, tk)?;
-        scratch.ffn_rows = fk;
-        scratch.top_k_cap = tk;
-    }
-    Ok(())
-}
-
-fn moe_scratch_ensure_logits(
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    scratch: &mut MoeDecodeScratch,
-    vocab: usize,
-) -> Result<(), MetalError> {
-    if vocab > scratch.logits_cap {
-        scratch.logits = Some(alloc_f32_buffer(device, vocab)?);
-        scratch.logits_cap = vocab;
-    }
-    Ok(())
-}
+mod moe_decode_step;
+pub use moe_decode_step::MoeDecodeStep;
+use moe_decode_step::{moe_scratch_ensure_caps, moe_scratch_ensure_logits, MoeDecodeScratch};
 
 /// Phase 1 (llama mul_mat_id graph style): on-device
 /// `rms_attn → QKV→RoPE→KV→GQA→O → h+=o → rms_ffn → router`.
 /// Downloads **only** router logits. Residual + FFN-normed stay resident.
 #[allow(clippy::too_many_arguments)]
 pub fn launch_moe_decode_pre(
+    step: &mut MoeDecodeStep,
     attn_norm_w: &Arc<[f32]>,
     q_launch: &MatvecLaunch<'_>,
     k_launch: &MatvecLaunch<'_>,
@@ -3430,12 +3268,7 @@ pub fn launch_moe_decode_pre(
     let device = &shared.device;
     let queue = &shared.queue;
 
-    MOE_SCRATCH.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let scratch = slot.as_mut().ok_or(MetalError::CommandFailed)?;
-        if scratch.hidden_dim != hidden_dim {
-            return Err(MetalError::CommandFailed);
-        }
+    step.launch(hidden_dim, |scratch| {
         moe_scratch_ensure_caps(
             device,
             scratch,
@@ -3591,7 +3424,10 @@ pub fn launch_moe_decode_pre(
 /// Phase 2: batched MoE SwiGLU on resident FFN-normed `x2`, then `h += moe`.
 /// Prefers the Q4_0 top-k kernels (≤8 experts); otherwise falls back to
 /// host [`crate::gpu::launch_moe_topk_swiglu`] + upload/add (slower).
-pub fn launch_moe_decode_experts(experts: &[MoeExpertLaunch<'_>]) -> Result<(), MetalError> {
+pub fn launch_moe_decode_experts(
+    step: &mut MoeDecodeStep,
+    experts: &[MoeExpertLaunch<'_>],
+) -> Result<(), MetalError> {
     if experts.is_empty() {
         return Ok(());
     }
@@ -3611,13 +3447,7 @@ pub fn launch_moe_decode_experts(experts: &[MoeExpertLaunch<'_>]) -> Result<(), 
     let device = &shared.device;
     let queue = &shared.queue;
 
-    MOE_SCRATCH.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let scratch = slot.as_mut().ok_or(MetalError::CommandFailed)?;
-        if scratch.hidden_dim != hidden {
-            return Err(MetalError::CommandFailed);
-        }
-
+    step.launch(hidden, |scratch| {
         if q4_0_batched {
             moe_scratch_ensure_caps(
                 device,
@@ -3659,22 +3489,17 @@ pub fn launch_moe_decode_experts(experts: &[MoeExpertLaunch<'_>]) -> Result<(), 
             std::slice::from_raw_parts(scratch.x2.contents().as_ptr() as *const f32, hidden)
                 .to_vec()
         };
-        drop(slot);
         let moe = crate::gpu::launch_moe_topk_swiglu(&x2, experts)?;
-        MOE_SCRATCH.with(|cell| {
-            let slot = cell.borrow();
-            let scratch = slot.as_ref().ok_or(MetalError::CommandFailed)?;
-            let moe_buf = upload_f32(device, &moe)?;
-            let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
-            let encoder = cmd_buf
-                .computeCommandEncoder()
-                .ok_or(MetalError::CommandFailed)?;
-            encode_vec_add(&encoder, device, &scratch.h, &moe_buf, hidden as u32)?;
-            encoder.endEncoding();
-            cmd_buf.commit();
-            crate::dispatch::wait_counted(&cmd_buf);
-            Ok(())
-        })
+        let moe_buf = upload_f32(device, &moe)?;
+        let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
+        let encoder = cmd_buf
+            .computeCommandEncoder()
+            .ok_or(MetalError::CommandFailed)?;
+        encode_vec_add(&encoder, device, &scratch.h, &moe_buf, hidden as u32)?;
+        encoder.endEncoding();
+        cmd_buf.commit();
+        crate::dispatch::wait_counted(&cmd_buf);
+        Ok(())
     })
 }
 
@@ -4067,6 +3892,7 @@ fn encode_moe_layer_fused(
 /// Returns selected expert ids (for hotness accounting). Updates `kv.seq_len`.
 #[allow(clippy::too_many_arguments)]
 pub fn launch_moe_decode_layer_fused(
+    step: &mut MoeDecodeStep,
     attn_norm_w: &Arc<[f32]>,
     q_launch: &MatvecLaunch<'_>,
     k_launch: &MatvecLaunch<'_>,
@@ -4176,7 +4002,7 @@ pub fn launch_moe_decode_layer_fused(
         oai: None,
     };
     let out = launch_moe_decode_stack(
-        &[], // seeded externally
+        step,
         std::slice::from_ref(&layer),
         std::slice::from_mut(kv),
         top_k,
@@ -4188,7 +4014,6 @@ pub fn launch_moe_decode_layer_fused(
         None,
         None,
         false,
-        true, // reuse existing scratch.h
         None,
     )?;
     Ok(out.1.into_iter().next().unwrap_or_default())
@@ -4196,15 +4021,14 @@ pub fn launch_moe_decode_layer_fused(
 
 /// All MoE layers in **one** command buffer (one wait) — dense-stack
 /// equivalent for OLMoE. Returns `(hidden_or_logits_or_argmax, per_layer_expert_ids)`.
-/// When `reuse_scratch_h` is true, `hidden` is ignored and scratch `h`
-/// from a prior [`moe_decode_seed`] is used. When `embd` is `Some`,
-/// gathers the token row into `h` on-GPU (no host seed upload).
+/// The residual is `step`'s ([`MoeDecodeStep::seeded`]). When `embd` is
+/// `Some`, gathers the token row into it on-GPU (no host seed upload).
 ///
 /// With `final_norm_w` + `output`, folds lm_head on-GPU. `argmax_only`
 /// downloads a 1-element `vec![token_id as f32]` (same contract as dense).
 #[allow(clippy::too_many_arguments)]
 pub fn launch_moe_decode_stack(
-    hidden: &[f32],
+    step: &mut MoeDecodeStep,
     layers: &[MoeLayerMetal<'_>],
     kvs: &mut [MetalKvBuffers],
     top_k: usize,
@@ -4216,7 +4040,6 @@ pub fn launch_moe_decode_stack(
     final_norm_w: Option<&Arc<[f32]>>,
     output: Option<&MatvecLaunch<'_>>,
     argmax_only: bool,
-    reuse_scratch_h: bool,
     embd: Option<&EmbdGatherMetal<'_>>,
 ) -> Result<(Vec<f32>, Vec<Vec<usize>>), MetalError> {
     assert!(!layers.is_empty());
@@ -4250,11 +4073,6 @@ pub fn launch_moe_decode_stack(
     if let Some(e) = embd {
         assert_eq!(e.n_cols, hidden_dim);
         assert!(e.token_id < e.rows);
-        moe_decode_ensure(hidden_dim)?;
-    } else if !reuse_scratch_h {
-        moe_decode_seed(hidden)?;
-    } else {
-        moe_decode_ensure(hidden_dim)?;
     }
 
     for layer in layers {
@@ -4279,12 +4097,7 @@ pub fn launch_moe_decode_stack(
         })
         .collect::<Result<Vec<_>, MetalError>>()?;
 
-    MOE_SCRATCH.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let scratch = slot.as_mut().ok_or(MetalError::CommandFailed)?;
-        if scratch.hidden_dim != hidden_dim {
-            return Err(MetalError::CommandFailed);
-        }
+    step.launch(hidden_dim, |scratch| {
         let max_q = layers.iter().map(|l| l.q.rows).max().unwrap();
         let max_k = layers.iter().map(|l| l.k.rows).max().unwrap();
         let max_ffn = layers.iter().map(|l| l.packed.ffn_rows).max().unwrap();
@@ -4387,7 +4200,7 @@ pub fn launch_moe_decode_stack(
             }
             if let Some(out_l) = output {
                 let logits = scratch.logits.as_ref().ok_or(MetalError::CommandFailed)?;
-                assert_eq!(out_l.rows, scratch.logits_cap);
+                assert!(out_l.rows <= scratch.logits_cap);
                 let out_w = resident_weight_buffer(device, out_l.weights)?;
                 spans.span(&cmd_buf, &mut encoder, "lm_head")?;
                 {

@@ -7,6 +7,8 @@
 use crate::skip_stream::SkipStream;
 use frink_core::cache::KvCache;
 #[cfg(feature = "metal")]
+use frink_metal::attn::MoeDecodeStep;
+#[cfg(feature = "metal")]
 use frink_moe::GluAct;
 
 #[cfg(feature = "metal")]
@@ -20,6 +22,9 @@ use super::cuda_gqa_enabled;
 #[cfg(feature = "metal")]
 use super::lm_head::FoldedLmHead;
 #[cfg(feature = "metal")]
+use super::metal_kv::ArenaNeed;
+use super::metal_kv::MetalArena;
+#[cfg(feature = "metal")]
 use super::ExpertBacking;
 use super::{Decoder, KvStep};
 
@@ -32,8 +37,19 @@ impl Decoder {
         pos: usize,
         kv_caches: &mut [KvCache],
     ) -> Vec<f32> {
-        // Clear stale dense-stack activation TLS. MoE scratch buffers are
-        // reused across tokens (re-seeded); cleared after lm_head below.
+        Self::with_metal_arena(kv_caches, |kv_caches, arena| {
+            self.forward_token_with_arena(token_id, pos, kv_caches, arena)
+        })
+    }
+
+    fn forward_token_with_arena(
+        &self,
+        token_id: usize,
+        pos: usize,
+        kv_caches: &mut [KvCache],
+        #[cfg_attr(not(feature = "metal"), allow(unused_variables))] arena: &mut MetalArena,
+    ) -> Vec<f32> {
+        // Clear a stale dense-stack activation.
         #[cfg(feature = "metal")]
         frink_metal::gpu::clear_resident_activation();
 
@@ -146,92 +162,25 @@ impl Decoder {
 
         let residency = self.expert_residency_plan(use_metal_attn);
 
+        // `None` when no fused launch may serve this model, whatever the
+        // sequence holds.
         #[cfg(feature = "metal")]
-        let mut metal_kv_guard: Option<
-            std::sync::MutexGuard<'_, Option<Vec<frink_metal::attn::MetalKvBuffers>>>,
-        > = if use_metal_attn {
-            Some(Self::lock_metal_attn_kv(&self.metal_attn_kv))
-        } else {
-            None
-        };
+        let mut metal_kv: Option<&mut MetalArena> = use_metal_attn.then_some(arena);
 
         #[cfg(feature = "metal")]
-        if let Some(guard) = metal_kv_guard.as_mut() {
-            let need = self.layers.len();
-            let cap = kv_caches
-                .iter()
-                // SLOTS: the token lands at `device_row`, which runs past
-                // `pos` after an image.
-                .map(|c| {
-                    c.positions()
-                        .max(Self::device_row(pos, c) + 1)
-                        .saturating_add(256)
-                })
-                .max()
-                .unwrap_or(512)
-                .max(512)
-                .max(pos + 1);
-            let reset = match guard.as_mut() {
-                None => true,
-                Some(v) => {
-                    if v.len() != need
-                        || v.iter()
-                            .zip(kv_caches.iter())
-                            .any(|(m, c)| m.capacity() < Self::device_row(pos, c) + 1)
-                    {
-                        // Growing / reshaping: preserve Metal-ahead tokens on host first.
-                        if v.len() == need {
-                            for (m, c) in v.iter_mut().zip(kv_caches.iter_mut()) {
-                                // Only into the sequence they belong to.
-                                if Self::arena_mirrors(m, c) {
-                                    Self::catch_up_host_kv_from_metal(m, c);
-                                }
-                            }
-                        }
-                        true
-                    } else {
-                        // A layer whose Metal KV already holds the rows
-                        // before this token's keeps it: the host may lag after a
-                        // dense-stack decode, or hold placeholders after
-                        // a Metal prefill. Any other layer (a new
-                        // request, a prefix restore, a layer the last
-                        // pass served on the host) is rebuilt from the
-                        // host, which is the authority for it.
-                        Self::resync_stale_metal_layers(v, kv_caches, |m, c| {
-                            m.seq_len != Self::device_row(pos, c)
-                        })
-                        .is_err()
-                    }
-                }
+        if let Some(arena) = metal_kv.as_mut() {
+            // SLOTS: the token lands at `device_row`, which runs past
+            // `pos` after an image.
+            let rows = kv_caches.iter().map(|c| Self::device_row(pos, c) + 1);
+            let need = ArenaNeed {
+                layers: self.layers.len(),
+                n_kv_heads,
+                head_dim,
+                rows: rows.max().unwrap_or(pos + 1),
             };
-            if reset {
-                let mut bufs = Vec::with_capacity(need);
-                for _ in 0..need {
-                    match frink_metal::attn::MetalKvBuffers::with_capacity(
-                        n_kv_heads, head_dim, cap,
-                    ) {
-                        Ok(b) => bufs.push(b),
-                        Err(_) => {
-                            **guard = None;
-                            break;
-                        }
-                    }
-                }
-                if bufs.len() == need {
-                    // Sync from host after CPU prefill / prefix restore / capacity grow.
-                    let ok = bufs
-                        .iter_mut()
-                        .zip(kv_caches.iter())
-                        .all(|(m, c)| Self::upload_arena_layer(m, c).is_ok());
-                    if ok {
-                        **guard = Some(bufs);
-                    } else {
-                        **guard = None;
-                    }
-                } else {
-                    **guard = None;
-                }
-            }
+            Self::ensure_metal_arena(arena, kv_caches, need, |m, c| {
+                m.seq_len != Self::device_row(pos, c)
+            });
         }
 
         #[cfg(feature = "metal")]
@@ -256,8 +205,8 @@ impl Decoder {
             })
             && !self.layers.iter().all(Self::layer_supports_metal_dense_ffn)
         {
-            if let Some(guard) = metal_kv_guard.as_mut() {
-                if let Some(metal_kvs) = guard.as_mut() {
+            if let Some(arena) = metal_kv.as_mut() {
+                if let Some(metal_kvs) = arena.as_mut() {
                     if metal_kvs
                         .iter()
                         .zip(kv_caches.iter())
@@ -361,18 +310,16 @@ impl Decoder {
                                     }
                                 }
                             }
-                            let seed = if embd_gather.is_some() {
-                                frink_metal::attn::moe_decode_ensure(hidden_dim)
+                            let step = if embd_gather.is_some() {
+                                MoeDecodeStep::unseeded(hidden_dim)
                             } else {
-                                frink_metal::attn::moe_decode_seed(&hidden)
+                                MoeDecodeStep::seeded(&hidden)
                             };
-                            let hidden_ref: &[f32] =
-                                if embd_gather.is_some() { &[] } else { &hidden };
-                            match seed.and_then(|_| {
+                            match step.and_then(|mut step| {
                                 // Each layer carries its own rotation
                                 // and window (`MoeLayerMetal::rope`).
                                 frink_metal::attn::launch_moe_decode_stack(
-                                    hidden_ref,
+                                    &mut step,
                                     &moe_layers,
                                     metal_kvs,
                                     self.config.moe.n_experts_active,
@@ -384,7 +331,6 @@ impl Decoder {
                                     final_norm_w,
                                     folded.as_ref().map(FoldedLmHead::launch),
                                     folded.as_ref().is_some_and(FoldedLmHead::argmax_only),
-                                    true,
                                     embd_gather.as_ref(),
                                 )
                             }) {
@@ -436,9 +382,9 @@ impl Decoder {
             && use_metal_attn
             && self.layers.iter().all(Self::layer_supports_metal_dense_ffn)
         {
-            if let Some(guard) = metal_kv_guard.as_mut() {
+            if let Some(arena) = metal_kv.as_mut() {
                 let mut clear_metal_after_stack = false;
-                if let Some(metal_kvs) = guard.as_mut() {
+                if let Some(metal_kvs) = arena.as_mut() {
                     let seq_ok = metal_kvs
                         .iter()
                         .zip(kv_caches.iter())
@@ -635,7 +581,7 @@ impl Decoder {
                     }
                 }
                 if clear_metal_after_stack {
-                    **guard = None;
+                    **arena = None;
                 }
             }
         }
@@ -644,9 +590,9 @@ impl Decoder {
         // stack, the conv layers as a second token mixer
         // (`decoder::metal_hybrid`). Such a model never reaches the arms
         // above, whose eligibility is "every layer attends", so it holds
-        // no arena guard here and its row was embedded on the host.
+        // no arena here and its row was embedded on the host.
         #[cfg(feature = "metal")]
-        if !metal_stack_done && metal_kv_guard.is_none() && !hidden.is_empty() {
+        if !metal_stack_done && metal_kv.is_none() && !hidden.is_empty() {
             match self.try_metal_hybrid_token(&hidden, pos, kv_caches) {
                 Some(super::metal_hybrid::HybridOut::Logits(logits)) => {
                     frink_metal::gpu::clear_resident_activation();
@@ -670,12 +616,15 @@ impl Decoder {
         #[cfg(not(feature = "metal"))]
         let run_cpu_layers = true;
 
-        // When true, residual lives in Metal MoE scratch — host `hidden` is stale.
+        // While `Some`, the residual is on the device in it and the host's
+        // `hidden` is stale. This step's own value, not a thread's: the
+        // layers below wait in parallel regions, where this worker may
+        // run another sequence's step.
         #[cfg(feature = "metal")]
-        let mut metal_moe_resident = false;
+        let mut moe_step: Option<MoeDecodeStep> = None;
 
         #[cfg(feature = "metal")]
-        if run_cpu_layers && hidden.is_empty() && !metal_moe_resident {
+        if run_cpu_layers && hidden.is_empty() {
             // GPU embedding gather or a skipped Metal dense stack can leave
             // `hidden` empty; CPU fallback must not call rms_norm on it.
             hidden = self.embed_token(token_id, pos);
@@ -786,17 +735,16 @@ impl Decoder {
                 let layer = self.layer_for(l);
                 // --- attention block ---
                 #[cfg(feature = "metal")]
-                if metal_moe_resident
+                if moe_step.is_some()
                     && (!Self::layer_supports_metal_moe_resident(
                         layer,
                         &self.config,
                         self.lora_attached(),
                     ) || self.layer_needs_metal_stack(layer, l))
                 {
-                    if let Some(h) = frink_metal::attn::moe_decode_take_hidden() {
-                        hidden = h;
+                    if let Some(step) = moe_step.take() {
+                        hidden = step.hidden();
                     }
-                    metal_moe_resident = false;
                 }
 
                 // The router's operand, captured where llama.cpp reads it:
@@ -806,7 +754,7 @@ impl Decoder {
                 // stale for the one architecture that reads it here.
                 let inputs = self.branch_inputs(layer, &hidden, 1);
                 #[cfg(feature = "metal")]
-                let normed = if metal_moe_resident {
+                let normed = if moe_step.is_some() {
                     // Residual is on-device; host rms_norm would use stale hidden.
                     Vec::new()
                 } else {
@@ -821,8 +769,8 @@ impl Decoder {
                     let mut did_metal_dense = false;
                     let mut did_metal_moe = false;
                     let mut clear_metal_kv = false;
-                    if let Some(guard) = metal_kv_guard.as_mut() {
-                        if let Some(metal_kvs) = guard.as_mut() {
+                    if let Some(arena) = metal_kv.as_mut() {
+                        if let Some(metal_kvs) = arena.as_mut() {
                             // Metal-authoritative: host may lag after dense-stack skip.
                             // Stack-only features (SWA / sandwich norms / GeGLU /
                             // per-layer theta / sinks / `wo` bias / gpt-oss's
@@ -938,23 +886,15 @@ impl Decoder {
                                         if let Some(router_l) =
                                             Self::metal_matvec_launch(&layer.moe.router)
                                         {
-                                            let seed_ok = if metal_moe_resident {
-                                                true
-                                            } else {
-                                                match frink_metal::attn::moe_decode_seed(&hidden) {
-                                                    Ok(()) => {
-                                                        metal_moe_resident = true;
-                                                        true
-                                                    }
-                                                    Err(e) => {
-                                                        eprintln!(
-                                                            "frink: Metal MoE seed failed: {e}"
-                                                        );
-                                                        false
-                                                    }
+                                            if moe_step.is_none() {
+                                                match MoeDecodeStep::seeded(&hidden) {
+                                                    Ok(step) => moe_step = Some(step),
+                                                    Err(e) => eprintln!(
+                                                        "frink: Metal MoE seed failed: {e}"
+                                                    ),
                                                 }
-                                            };
-                                            if seed_ok {
+                                            }
+                                            if let Some(step) = moe_step.as_mut() {
                                                 // Prefer one-CB fused path (GPU top-k + packed experts).
                                                 // See
                                                 // `layer_supports_metal_moe_resident`:
@@ -969,6 +909,7 @@ impl Decoder {
                                                             Self::moe_packed_id(&layer.moe)
                                                         {
                                                             match frink_metal::attn::launch_moe_decode_layer_fused(
+                                                                step,
                                                                 attn_norm_w,
                                                                 &q_l,
                                                                 &k_l,
@@ -1013,6 +954,7 @@ impl Decoder {
 
                                                 if !fused_ok {
                                                     match frink_metal::attn::launch_moe_decode_pre(
+                                                        step,
                                                         attn_norm_w,
                                                         &q_l,
                                                         &k_l,
@@ -1043,30 +985,30 @@ impl Decoder {
                                                             );
                                                             let _reads = self
                                                                 .overlap_streamed_reads(
+                                                                    step,
                                                                     l,
                                                                     layer,
                                                                     &decision.expert_ids,
                                                                     &mut ahead,
                                                                 );
-                                                            if let Some(()) = Self::try_metal_moe_experts_resident(
-                                                            layer,
-                                                            &decision,
-                                                        ) {
-                                                            did_metal_moe = true;
-                                                            did_metal_attn = true;
-                                                        } else if let Some(h) =
-                                                            frink_metal::attn::moe_decode_take_hidden()
-                                                        {
-                                                            hidden = h;
-                                                            metal_moe_resident = false;
-                                                            // KV already advanced; finish FFN on host.
-                                                            let normed2 = self
-                                                                .pre_norm_residual(
-                                                                &layer.moe.norm_weight,
-                                                                &mut hidden,
-                                                                1,
-                                                            );
-                                                            let ffn_out = Self::combine_ffn_outputs_for_position(
+                                                            if let Some(()) =
+                                                                Self::try_metal_moe_experts_resident(
+                                                                    step, layer, &decision,
+                                                                )
+                                                            {
+                                                                did_metal_moe = true;
+                                                                did_metal_attn = true;
+                                                            } else {
+                                                                hidden = step.hidden();
+                                                                moe_step = None;
+                                                                // KV already advanced; finish FFN on host.
+                                                                let normed2 = self
+                                                                    .pre_norm_residual(
+                                                                        &layer.moe.norm_weight,
+                                                                        &mut hidden,
+                                                                        1,
+                                                                    );
+                                                                let ffn_out = Self::combine_ffn_outputs_for_position(
                                                                 l,
                                                                 layer,
                                                                 &normed2,
@@ -1077,25 +1019,28 @@ impl Decoder {
                                                                 residency.as_ref().map(|p| p.layer_plan(self.physical_index(l))),
                                                                 &mut || {},
                                                             );
-                                                            residual_add(
-                                                                &mut hidden,
-                                                                &ffn_out,
-                                                                self.config.residual_add(l, Sublayer::Ffn, layer.residual_gates.as_ref()),
-                                                            );
-                                                            did_metal_attn = true;
-                                                            did_metal_moe = true; // skip second FFN
-                                                        }
+                                                                residual_add(
+                                                                    &mut hidden,
+                                                                    &ffn_out,
+                                                                    self.config.residual_add(
+                                                                        l,
+                                                                        Sublayer::Ffn,
+                                                                        layer
+                                                                            .residual_gates
+                                                                            .as_ref(),
+                                                                    ),
+                                                                );
+                                                                did_metal_attn = true;
+                                                                did_metal_moe = true;
+                                                                // skip second FFN
+                                                            }
                                                         }
                                                         Err(e) => {
                                                             eprintln!(
                                                             "frink: Metal MoE pre failed, fallback: {e}"
                                                         );
-                                                            if let Some(h) =
-                                                            frink_metal::attn::moe_decode_take_hidden()
-                                                        {
-                                                            hidden = h;
-                                                        }
-                                                            metal_moe_resident = false;
+                                                            hidden = step.hidden();
+                                                            moe_step = None;
                                                             if metal_kvs[l].seq_len != cache.rows()
                                                             {
                                                                 Self::catch_up_host_kv_from_metal(
@@ -1169,7 +1114,7 @@ impl Decoder {
                             }
                         }
                         if clear_metal_kv {
-                            **guard = None;
+                            **arena = None;
                         }
                     }
                     if did_metal_attn {
@@ -1409,10 +1354,8 @@ impl Decoder {
         } // run_cpu_layers
 
         #[cfg(feature = "metal")]
-        if metal_moe_resident {
-            if let Some(h) = frink_metal::attn::moe_decode_take_hidden() {
-                hidden = h;
-            }
+        if let Some(step) = moe_step.take() {
+            hidden = step.hidden();
         }
 
         // The head rode the last run: the same projection the host would
@@ -1453,9 +1396,7 @@ impl Decoder {
             frink_cuda::counters::step_end(frink_cuda::counters::StepKind::Decode);
             frink_cuda::phases::step_end(frink_cuda::counters::StepKind::Decode);
         }
-        // Clear dense-stack activation TLS after lm_head (may have consumed it).
-        // Keep MoE scratch buffers alive across tokens — `moe_decode_seed`
-        // overwrites `h` each token; clearing here forced full realloc.
+        // Clear the dense-stack activation after lm_head (may have consumed it).
         #[cfg(feature = "metal")]
         frink_metal::gpu::clear_resident_activation();
         logits

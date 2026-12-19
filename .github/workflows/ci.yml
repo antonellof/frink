@@ -208,15 +208,19 @@ jobs:
       # Both halves: the default set must stay green on a GPU too, and
       # the `--ignored` set is the one that has never run here.
       - run: cargo test -p frink-metal --features metal --verbose
-      - run: cargo test -p frink-metal --features metal -- --ignored --test-threads=1
+      - run: cargo test -p frink-metal --features metal -- --ignored
       # The model-level Metal suites: a Metal decode that parts from the
       # CPU (KNOWN_METAL_DIVERGENCES) and the dispatch-path checks. These
       # were never run here, which is how #630 grew to 25 rows.
       - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack --test mmproj_metal_graphs -- --ignored
       # A streamed MoE on Metal (#406): its answers and launches, and by
-      # mincore that the streamed experts stay out of core. One test at a
-      # time, since they switch process-wide settings.
-      - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages -- --ignored --test-threads=1
+      # mincore that the streamed experts stay out of core. Side by side,
+      # like the next step: one thread hid #875 here.
+      - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages -- --ignored
+      # Sequences decoding at once, in the library and through the routes,
+      # answer what each answers alone (#875).
+      - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences -- --ignored
+      - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`
       # above): the CLI on `-dev metal -ngl all` against libmtmd's tokens,
