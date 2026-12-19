@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use frink_models::grammar::Grammar;
 use frink_models::grammar_sampler::GrammarSampler;
+use frink_models::sampling::constrained::Constraint;
 use frink_models::sampling::reasoning_budget::BudgetState;
 use frink_models::tokenizer::StopTokens;
 
@@ -462,4 +463,46 @@ fn without_a_tracker_every_constraint_binds_from_the_first_token() {
     let mut run = Run::new(object_grammar(params(0.0), GrammarType::OutputFormat));
     assert_eq!(run.draw(&[OPEN, WORD, LBRACE]), LBRACE);
     assert_eq!(run.block(), None);
+}
+
+/// The gate answers for one token what its mask leaves of it, wherever
+/// the thought is: inside it, in front of the constrained text, and past
+/// it, under a schema and under a forced call.
+#[test]
+fn one_token_is_admitted_exactly_when_the_gated_mask_keeps_it() {
+    let grammars = [
+        object_grammar(params(0.0), GrammarType::OutputFormat),
+        forced_call_grammar(params(0.0)),
+    ];
+    for p in grammars {
+        let grammar = GrammarSampler::new(
+            p.grammar.as_ref().unwrap().as_ref().clone(),
+            GATE_VOCAB,
+            |id| gate_vocab(id).into_bytes(),
+            |id| id == EOG,
+        );
+        let extras = [GAP, OPEN];
+        for (gate, lead_extras) in [
+            (Gate::Apply, &[][..]),
+            (Gate::Held, &[][..]),
+            (
+                Gate::Lead {
+                    opener_next: vec![OPEN],
+                },
+                &extras[..],
+            ),
+        ] {
+            let gated = Gated {
+                grammar: &grammar,
+                gate: &gate,
+                lead_extras,
+            };
+            let mut scores = vec![0.0; GATE_VOCAB];
+            gated.mask(&mut scores).unwrap();
+            for (id, score) in scores.iter().enumerate() {
+                let kept = *score != f32::NEG_INFINITY;
+                assert_eq!(gated.admits(id).unwrap(), kept, "{gate:?}, token {id}");
+            }
+        }
+    }
 }
