@@ -185,8 +185,15 @@ already ships this, kept under `.scratch/ds4`.
   Qwen1.5-MoE (shared experts), a measurement of what step 2 and
   gate-ahead bought (for a person, ADR 0006), and a run on a model that
   really exceeds RAM. The mapping no longer stands in its way on
-  Metal; nobody has tried it. It needs `FRINK_EXPERT_CACHE_BYTES` set:
-  without it `frink -m` refuses a file larger than free memory.
+  Metal; nobody has tried it.
+- **It turns itself on (2026-12-19).** `frink_models::expert_fit`
+  decides for `frink` and `frink-server`: experts stream when the weights
+  do not fit, through what the resident tensors leave free, at least
+  2 GiB. Both had refused to, over the OLMoE garbage fixed in August. On
+  that model (OLMoE-1B-7B Q4_0, M5 Max) 64 greedy tokens from a short and
+  a 45-token prompt are the resident run's at 2 GiB, 512 MiB, and 512 MiB
+  with gate-ahead, under `-dev none` and under `-ngl 99`. The trigger
+  itself is held by unit tests; no host short of memory has run it.
 
 ## What Magnitude does, and what frink takes from it
 
