@@ -5,7 +5,8 @@
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_dflash_fixture.py OUT.gguf --target
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_dflash_fixture.py OUT.gguf [--dflash1] [--window N]
+        python3 scripts/make_dflash_fixture.py OUT.gguf [--dflash1] [--window N] \\
+            [--biased | --gated] [--softcap-after CAP]
 
 The draft is what `src/models/dflash.cpp` loads (llama.cpp#27342 for the
 DFlash2 parts). What it is built to tell apart:
@@ -29,6 +30,15 @@ DFlash2 parts). What it is built to tell apart:
 `--dflash1` writes a draft without convolutions or selector (plain
 DFlash, an argmax read-out). `--window N` gives every draft layer an N-
 token sliding window, which masks the oldest context rows.
+Three more shapes (#843):
+
+  * `--dflash1 --biased`: a bias on Q, K, V and the output (K's reaches
+    the shared V of layer 1 too), no QK norm, `fc_norm`, and `gelu`,
+    which is the exact (erf) form.
+  * `--dflash1 --gated`: a sigmoid gate per head read from the normed
+    input, `gelu_pytorch_tanh`, and `rope_pattern [1, 0]`.
+  * `--softcap-after CAP`: DFlash2 with the softcap on the selector's
+    scores instead of on the logits.
 
 Weights are pseudo-random from fixed seeds, so the files are byte-stable.
 The goldens come from libllama (`scripts/dflash_reference.cpp`), never
@@ -95,20 +105,29 @@ def common(w, n_layer, n_ff):
     vocab(w)
 
 
-def attn_ffn(w, rnd, il, n_ff, with_v=True):
+def attn_ffn(w, rnd, il, n_ff, with_v=True, biased=False, gated=False):
     p = f"blk.{il}."
     w.add_tensor(p + "attn_norm.weight", (rnd(N_EMBD) + 1.0).astype(np.float32))
     w.add_tensor(p + "attn_q.weight", rnd(N_HEAD * HEAD_DIM, N_EMBD))
     w.add_tensor(p + "attn_k.weight", rnd(N_HEAD_KV * HEAD_DIM, N_EMBD))
     if with_v:
         w.add_tensor(p + "attn_v.weight", rnd(N_HEAD_KV * HEAD_DIM, N_EMBD))
-    w.add_tensor(p + "attn_q_norm.weight", (rnd(HEAD_DIM) + 1.0).astype(np.float32))
-    w.add_tensor(p + "attn_k_norm.weight", (rnd(HEAD_DIM) + 1.0).astype(np.float32))
+    if not biased:
+        w.add_tensor(p + "attn_q_norm.weight", (rnd(HEAD_DIM) + 1.0).astype(np.float32))
+        w.add_tensor(p + "attn_k_norm.weight", (rnd(HEAD_DIM) + 1.0).astype(np.float32))
     w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * HEAD_DIM))
     w.add_tensor(p + "ffn_norm.weight", (rnd(N_EMBD) + 1.0).astype(np.float32))
     w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, N_EMBD))
     w.add_tensor(p + "ffn_up.weight", rnd(n_ff, N_EMBD))
     w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, n_ff))
+    if biased:
+        w.add_tensor(p + "attn_q.bias", rnd(N_HEAD * HEAD_DIM))
+        w.add_tensor(p + "attn_k.bias", rnd(N_HEAD_KV * HEAD_DIM))
+        if with_v:
+            w.add_tensor(p + "attn_v.bias", rnd(N_HEAD_KV * HEAD_DIM))
+        w.add_tensor(p + "attn_output.bias", rnd(N_EMBD))
+    if gated:
+        w.add_tensor(p + "attn_gate.weight", rnd(N_HEAD, N_EMBD))
 
 
 def write(w):
@@ -135,8 +154,9 @@ def target(out):
     write(w)
 
 
-def draft(out, dflash1, window):
-    rng = np.random.default_rng(0xDF2 if not dflash1 else 0xDF1)
+def draft(out, dflash1, window, biased, gated, softcap_after):
+    seed = 0xDFB if biased else 0xDF6 if gated else 0xDF1 if dflash1 else 0xDF2
+    rng = np.random.default_rng(seed)
 
     def rnd(*shape):
         return (rng.standard_normal(shape) * 0.3).astype(np.float32)
@@ -150,6 +170,14 @@ def draft(out, dflash1, window):
     if window:
         w.add_sliding_window(window)
         w.add_sliding_window_pattern([True] * DRAFT_LAYERS)
+    if biased:
+        w.add_string("dflash.hidden_activation", "gelu")
+    if gated:
+        w.add_string("dflash.hidden_activation", "gelu_pytorch_tanh")
+        w.add_rope_pattern([True, False])
+    if softcap_after:
+        w.add_final_logit_softcapping(softcap_after)
+        w.add_bool("dflash.selector_softcap_after_correction", True)
     if not dflash1:
         w.add_conv_kernel_size(CONV_KERNEL)
         w.add_conv_group_size(CONV_GROUP)
@@ -159,7 +187,7 @@ def draft(out, dflash1, window):
     groups = N_EMBD // CONV_GROUP
     for il in range(DRAFT_LAYERS):
         # Layer 1 shares K as V; layer 0 has its own V.
-        attn_ffn(w, rnd, il, DRAFT_FF, with_v=(il == 0))
+        attn_ffn(w, rnd, il, DRAFT_FF, with_v=(il == 0), biased=biased, gated=gated)
         if not dflash1:
             p = f"blk.{il}."
             # ne = {n_embd, kernel, 2} -> numpy [2, kernel, n_embd].
@@ -171,6 +199,8 @@ def draft(out, dflash1, window):
     # ne = {n_embd_inp, n_embd}: the two target layers side by side,
     # with different weights on each half.
     w.add_tensor("fc.weight", rnd(N_EMBD, len(EXTRACT) * N_EMBD))
+    if biased:
+        w.add_tensor("fc_norm.weight", (rnd(len(EXTRACT), N_EMBD) + 1.0).astype(np.float32))
     w.add_tensor("enc.output_norm.weight", (rnd(N_EMBD) + 1.0).astype(np.float32))
     w.add_tensor("output_norm.weight", (rnd(N_EMBD) + 1.0).astype(np.float32))
     if not dflash1:
@@ -187,11 +217,14 @@ def main():
     ap.add_argument("--target", action="store_true")
     ap.add_argument("--dflash1", action="store_true")
     ap.add_argument("--window", type=int, default=0)
+    ap.add_argument("--biased", action="store_true")
+    ap.add_argument("--gated", action="store_true")
+    ap.add_argument("--softcap-after", type=float, default=0.0)
     a = ap.parse_args()
     if a.target:
         target(a.out)
     else:
-        draft(a.out, a.dflash1, a.window)
+        draft(a.out, a.dflash1, a.window, a.biased, a.gated, a.softcap_after)
     print(f"wrote {a.out}")
 
 
