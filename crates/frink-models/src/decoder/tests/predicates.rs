@@ -158,6 +158,22 @@ fn the_gpu_router_predicate_admits_only_routing_it_reproduces() {
         "the bias must actually change the routing, or the check above is vacuous"
     );
 
+    // The routing weight on the expert's input: the same decision, put
+    // where no launch puts it (`crate::routed_weight_site`).
+    let mut before = base.clone();
+    before.moe.routed_weight_before_ffn = true;
+    assert!(
+        !Decoder::gpu_router_matches_host_routing(plain_layer, &before),
+        "an input-side routing weight must keep the layer off the GPU router's launches"
+    );
+    let mut no_shared = host_decoder(base.clone(), 2, 8);
+    no_shared.layers[0].moe.shared_experts.clear();
+    let topk = |cfg| {
+        Decoder::topk_launch_matches_host(&no_shared.layers[0], cfg, frink_moe::GluAct::Swiglu)
+    };
+    assert!(topk(&base), "the plain layer must stay eligible");
+    assert!(!topk(&before), "and off the per-token top-k launch");
+
     // `expert_weights_scale`.
     let mut scaled = base.clone();
     scaled.moe.expert_weights_scale = 2.5;

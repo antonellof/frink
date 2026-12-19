@@ -90,6 +90,10 @@ lfm2_graphs.rs:LFM2MOE_GOLDEN logits $F/lfm2moe_tiny.gguf @GRAPH
 llama4_graphs.rs:L4_GOLDEN logits $F/llama4_tiny.gguf @GRAPH
 llama4_graphs.rs:L4_128E_GOLDEN logits $F/llama4_128e_tiny.gguf @GRAPH
 llama4_graphs.rs:L4_LONG_GOLDEN logits REF_N_CTX=8256 $F/llama4_tiny.gguf @LLAMA4_LONG
+llama4_graphs.rs:L4_PATTERN_GOLDEN logits $F/llama4_pattern_tiny.gguf @GRAPH
+llama4_graphs.rs:L4_PATTERN_LONG_GOLDEN logits REF_N_CTX=8256 $F/llama4_pattern_tiny.gguf @LLAMA4_LONG
+llama4_graphs.rs:L4_NOSWA_GOLDEN logits $F/llama4_noswa_tiny.gguf @GRAPH
+llama4_graphs.rs:L4_NOSWA_128E_GOLDEN logits $F/llama4_noswa_128e_tiny.gguf @GRAPH
 lora_graphs.rs:BASE_GOLDEN logits $F/lora_base_tiny.gguf @GRAPH
 lora_graphs.rs:A_GOLDEN logits --lora $F/lora_a_tiny.gguf $F/lora_base_tiny.gguf @GRAPH
 lora_graphs.rs:A_HALF_GOLDEN logits --lora $F/lora_a_tiny.gguf:0.5 $F/lora_base_tiny.gguf @GRAPH

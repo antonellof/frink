@@ -302,9 +302,10 @@ are the ones worth reading twice.
   (#841). They no longer refuse it. The embedding is still the
   fallback.
 - **A fused `qwen35moe` file loads** (#841), as `qwen35`'s did.
-- **A `llama4` file whose `attention.rope_pattern` is not the default
-  is refused by name** (#842). Upstream honours the key now, and frink
-  does not yet.
+- **`llama4` honours `attention.rope_pattern`, and a window of zero
+  loads** (#842), as upstream does now. The attention temperature and
+  the Q/K norm follow the layers the file names. A declared zero is full
+  attention on every layer, with no temperature. Both were refused.
 
 ### Fixed
 

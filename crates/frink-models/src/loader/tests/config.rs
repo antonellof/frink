@@ -288,8 +288,8 @@ fn an_audited_architecture_still_loads() {
 /// A NAMED problem must outrank "unaudited".
 ///
 /// `grovemoe` is unaudited AND names its second expert bank; a
-/// `llama4` file declaring a window of zero names the branch frink
-/// does not serve yet (`crate::chunked_swa`, #842), and that is what its
+/// `llama4` file with no experts names the throw llama.cpp answers it
+/// with (`llama4.cpp:49-51`), and that is what its
 /// refusal should say. Reporting "unaudited" instead would be true
 /// and far less useful, and it is the ordering the loader's own
 /// comment claims. Nothing checked that claim. (`gpt2`, `bloom` and
@@ -304,20 +304,19 @@ fn a_named_refusal_outranks_the_unaudited_one() {
         ("llama4.attention.head_count_kv", Kv::U32(1)),
         ("llama4.attention.key_length", Kv::U32(64)),
         ("llama4.rope.freq_base", Kv::F32(10_000.0)),
-        ("llama4.expert_count", Kv::U32(16)),
-        // Without it the file is refused for routing to no expert
-        // (`crate::expert_counts`, #655) before the window is read.
-        ("llama4.expert_used_count", Kv::U32(1)),
+        ("llama4.expert_count", Kv::U32(0)),
         ("llama4.interleave_moe_layer_step", Kv::U32(1)),
-        ("llama4.attention.sliding_window", Kv::U32(0)),
     ];
     let err = ModelConfig::from_gguf(&open_metadata_gguf("llama4", &kvs))
-        .expect_err("a zero window must refuse");
+        .expect_err("zero experts must refuse");
     assert!(
         !matches!(err, LoadError::UnauditedArchitecture(..)),
         "llama4 should report its own reason, not that nobody audited it: {err:?}"
     );
-    assert!(err.to_string().contains("#842"), "{err}");
+    assert!(
+        err.to_string().contains("cannot have zero experts"),
+        "{err}"
+    );
 }
 
 #[test]

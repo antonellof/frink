@@ -536,10 +536,31 @@ impl Decoder {
             && config.moe.expert_group_count.is_none()
             && layer.moe.exp_probs_bias.is_none()
             && config.moe.expert_weights_scale == 1.0
+            // Where the weight lands: these launches put it on the
+            // expert's output (`crate::routed_weight_site`).
+            && !config.moe.routed_weight_before_ffn
             // Not routing, but every caller runs the experts on `normed2`
             // right after: a latent layer's read `ffn_latent_down` of it
             // (`crate::moe_latent`), and a layer with expert norms norms
             // each output before the combine (`crate::expert_norms`).
+            && !layer.moe.experts_need_host()
+    }
+
+    /// Whether `launch_moe_topk_swiglu` computes what the host does for a
+    /// layer's routed experts: SwiGLU, each output times its routing
+    /// weight, summed at `hidden_dim`. So not a GeGLU layer, not a model
+    /// that weights an expert's INPUT (`crate::routed_weight_site`), and
+    /// not a latent layer or one with expert norms. A layer with shared
+    /// experts keeps the host path, where they already ran.
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
+    pub(super) fn topk_launch_matches_host(
+        layer: &LayerWeights,
+        config: &ModelConfig,
+        act: frink_moe::GluAct,
+    ) -> bool {
+        act.is_swiglu()
+            && !config.moe.routed_weight_before_ffn
+            && layer.moe.shared_experts.is_empty()
             && !layer.moe.experts_need_host()
     }
 

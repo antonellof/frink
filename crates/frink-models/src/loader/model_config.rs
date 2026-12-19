@@ -496,35 +496,16 @@ impl ModelConfig {
                 );
                 (hidden_dim * 4) as u64
             }) as usize;
-        // `{arch}.attention.rope_pattern`: one entry per layer, nonzero
-        // meaning "this layer rotates" (`llama-hparams.cpp:333-343`).
-        // Read only where llama.cpp reads it, because
-        // `llama-model.cpp:1677` seeds the array with 1 for every
-        // architecture and only `granite-swa.cpp:43` and `flint.cpp:14`
-        // read it back -- so honouring it elsewhere would answer
-        // differently from upstream on a file that carries it as dead
-        // metadata. Both read it with `get_arr`, so it is read as
-        // `get_arr` reads it (`crate::swa_layers::get_arr_layer_flags`):
-        // a bool or integer ARRAY of any length up to `LLAMA_MAX_LAYERS`,
-        // the layers past its end keeping the seed of 1. A scalar is not
-        // an array, which leaves the whole seed: `granite-swa.cpp:43`
-        // passes `required = false`, and `flint.cpp:14` throws, which
-        // `crate::models::flint` refuses.
-        let rope_pattern: Option<std::sync::Arc<[bool]>> = if facts.topology.reads_rope_pattern {
-            let rope_key = key("attention.rope_pattern");
-            match file.metadata(&rope_key) {
-                Some(GgufValue::Array(items)) => Some(crate::swa_layers::get_arr_layer_flags(
-                    &arch,
-                    &rope_key,
-                    items,
-                    block_count,
-                    true,
-                )?),
-                _ => None,
-            }
-        } else {
-            None
-        };
+        // Which layers rotate, where the graph lets the FILE say
+        // (`crate::rope_layers::RopePatternRead`).
+        let rope_pattern = crate::rope_layers::read_rope_mask(
+            file,
+            &arch,
+            &key("attention.rope_pattern"),
+            facts.topology.rope_pattern_read,
+            block_count,
+            n_layers,
+        )?;
 
         // Qwen3.5's recurrent layers come from two keys, not from the
         // head counts (`crate::gdn::recurrent_layers`).
@@ -683,10 +664,10 @@ impl ModelConfig {
 
         // A CHUNKED window (`crate::chunked_swa`): the literal chunk on
         // the branch the file takes, whatever nonzero value it declares
-        // and whether it declares one at all; a declared ZERO is the
-        // branch libllama aborts on, refused there by name.
+        // and whether it declares one at all. A declared ZERO is the
+        // other branch: no window.
         let swa_chunked =
-            crate::chunked_swa::chunked_window_for(&arch, facts.swa.chunked, declared_window)?;
+            crate::chunked_swa::chunked_window_for(facts.swa.chunked, declared_window);
         let sliding_window = swa_chunked.or(sliding_window);
         let swa_chunked = swa_chunked.is_some();
 
@@ -1039,7 +1020,13 @@ impl ModelConfig {
         // architecture whose graph applies it.
         let attn_temperature = crate::attn_temperature::resolve_attn_temperature_for(
             &arch,
-            facts.scaling.attn_temperature_literal,
+            // `llama4.cpp:8-17` seeds its literals on the chunked branch
+            // only; `f_attn_temp_scale` stays 0 on the other, which
+            // builds no temperature (`:126-134`).
+            facts
+                .scaling
+                .attn_temperature_literal
+                .filter(|_| facts.swa.chunked.is_none() || swa_chunked),
             facts.scaling.attn_temperature_keyed,
             crate::attn_temperature::DeclaredTemperature {
                 scale: metadata_f32_any(file, &[key("attention.temperature_scale")]),
@@ -1496,8 +1483,7 @@ impl ModelConfig {
             rope_layers: if rope_switched_off {
                 crate::rope_layers::RopeLayers::Never
             } else if let Some(mask) = rope_pattern.clone() {
-                // The FILE's answer, for the one architecture that
-                // reads the key (`rope_layers::ROPE_PATTERN_READERS`).
+                // The FILE's answer, for a graph that reads the key.
                 crate::rope_layers::RopeLayers::FileMask(mask)
             } else {
                 (facts.rules.rope_layers)(

@@ -275,8 +275,8 @@ pub struct ScalingFacts {
 pub struct TopologyFacts {
     /// `layer_shapes::pure_recurrent_block`.
     pub pure_recurrent_block: Option<ZeroKvLayer>,
-    /// `rope_layers::reads_rope_pattern`.
-    pub reads_rope_pattern: bool,
+    /// `rope_layers::rope_pattern_read`.
+    pub rope_pattern_read: crate::rope_layers::RopePatternRead,
     /// `skip_stream::has_skip_stream`: the normed embedding is added
     /// into every layer's output (`talkie.cpp:50-52,123-126`).
     pub skip_stream: bool,
@@ -654,7 +654,7 @@ impl ArchFacts {
         },
         topology: TopologyFacts {
             pure_recurrent_block: None,
-            reads_rope_pattern: false,
+            rope_pattern_read: crate::rope_layers::RopePatternRead::Unread,
             skip_stream: false,
             parallel_ssm: false,
             alibi: None,
@@ -827,8 +827,8 @@ impl ArchFacts {
             topology: TopologyFacts {
                 // No table: `mamba` and `mamba2` were the only rows.
                 pure_recurrent_block: None,
-                // No table: `granite_swa` was the only row.
-                reads_rope_pattern: false,
+                // No table: only a definition states it.
+                rope_pattern_read: crate::rope_layers::RopePatternRead::Unread,
                 // No table: `talkie` was the only row.
                 skip_stream: false,
                 // No table: `falcon-h1` was the only row.
