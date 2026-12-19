@@ -363,6 +363,12 @@ are the ones worth reading twice.
   AVX2, in fours on NEON) closes its blocks as that kernel does. Softplus
   is `log1pf(expf(x))`, and normalised expert weights are summed as
   `ggml_sum_rows` does.
+- **GGUF files that current llama.cpp writes load** (#891). Its C++
+  writer, and so `llama-quantize`, stores every tensor with four
+  dimensions, the missing ones as 1. frink took the count literally and
+  refused such a file at its first matrix ("expected 2D"). Trailing 1s
+  are now dropped as ggml reads them, and more than four dimensions are
+  refused by name.
 - **DeepSeek-V4 prompts of 64 tokens and more follow llama.cpp's kernels**
   (#538): the tiled flash attention, with its sinks, and the generic matrix
   product for the grouped output projection, which ggml does not repack.

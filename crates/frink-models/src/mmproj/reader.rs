@@ -132,7 +132,8 @@ impl<'a> Reader<'a> {
             return Ok(None);
         };
         let n: usize = shape.iter().product();
-        if n != rows * cols || shape.last() != Some(&rows) {
+        // One row may come without its dimension of 1.
+        if n != rows * cols || (rows != 1 && shape.last() != Some(&rows)) {
             return Err(invalid(format!(
                 "{name} has shape {shape:?}, expected {rows} rows of {cols}"
             )));

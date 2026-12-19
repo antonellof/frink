@@ -302,11 +302,10 @@ pub fn write(
     }
 }
 
-/// ggml trims trailing unit dimensions when it writes a tensor header
-/// (`gguf_add_tensor` uses `ggml_n_dims`), so a dense weight's
-/// `in_sum2` is written 1-D and its `counts` as `[1]`, while an expert
-/// stack's are 2-D. Reproducing that keeps a frink file's headers
-/// identical to llama.cpp's, not merely equivalent.
+/// The shape without trailing 1s: a dense weight's `in_sum2` is 1-D and
+/// its `counts` `[1]`, while an expert stack's are 2-D. ggml's writer
+/// spells out four dimensions at the pin (`write_tensor_meta`); to every
+/// reader it is the same shape.
 fn ggml_shape(ne0: usize, ne1: usize) -> Vec<u64> {
     if ne1 == 1 {
         vec![ne0 as u64]
