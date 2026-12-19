@@ -67,6 +67,15 @@ impl Scripted {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+
+    /// Spins until `k` is being read, or has been.
+    fn wait_reading(&self, k: ExpertKey) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.reads_of(k) == 0 {
+            assert!(Instant::now() < deadline, "{k:?} was never read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 impl ExpertSource for Scripted {
@@ -369,9 +378,12 @@ fn guesses_have_their_own_byte_bound_and_a_dropped_one_counts_until_it_ends() {
     let s = ExpertStore::new(src, 800);
     let keys: Vec<ExpertKey> = (0..8).map(|e| key(2, e)).collect();
     let guesses = s.prefetch_predicted(&keys);
+    // The held guess is reading before any chosen read can be the one
+    // counted inside: dropped while still queued it would be cancelled,
+    // and hold no buffer to count.
+    s.source.wait_reading(keys[0]);
     let layer3: Vec<ExpertKey> = (0..8).map(|e| key(3, e)).collect();
     let chosen = s.prefetch(&layer3);
-    s.source.wait_inside(1);
     let started = (guesses.started(), chosen.started());
     drop(guesses);
     let still_held = s.predicted_bytes.load(Ordering::Relaxed);
