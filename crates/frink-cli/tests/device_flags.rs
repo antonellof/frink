@@ -27,8 +27,6 @@ fn frink(args: &[&str]) -> Output {
     }
     cmd.arg("--allow-multiple-instances")
         .env("FRINK_QUIET", "1")
-        // The fit check's headroom is more than CI's Mac has free (#863).
-        .env("FRINK_SSD_STREAMING", "0")
         .args(args)
         .output()
         .expect("running frink")
