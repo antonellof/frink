@@ -252,3 +252,176 @@ fn a_dflash_draft_in_the_batch_answers_as_each_request_alone() {
         "no request both accepted and rejected a DFlash draft, so this proves nothing"
     );
 }
+
+/// The id the grammar tests end a turn on.
+const EOS: usize = 31;
+
+/// A request whose grammar binds from the first token, or from the
+/// first `C` on: the two ways a grammar's state moves inside a block.
+fn with_grammar(mut p: GenerationParams, src: &str, trigger: Option<&str>) -> GenerationParams {
+    use frink_models::grammar::{Grammar, LazyTriggers};
+    let mut g = Grammar::from_str_with_root(src, "root").expect("parses");
+    if let Some(word) = trigger {
+        let triggers = LazyTriggers::new().with_word(word).expect("compiles");
+        g = g.into_lazy(triggers).expect("has a trigger");
+        p.grammar_type = crate::grammar_request::GrammarType::ToolCalls;
+    }
+    p.grammar = Some(Arc::new(g));
+    p
+}
+
+/// One request decoded a token at a time, with no drafter and no batch.
+fn undrafted(
+    decoder: &Decoder,
+    prompt: &[usize],
+    params: &GenerationParams,
+) -> (FinishReason, Vec<usize>, String) {
+    let mut caches = decoder.config.new_kv_caches();
+    let mut logits = Vec::new();
+    for (pos, &t) in prompt.iter().enumerate() {
+        logits = decoder.forward_token(t, pos, &mut caches);
+    }
+    let mut text = String::new();
+    let (finish, ids, _, _) = crate::sampling_loop::sample_until_stop(
+        logits,
+        prompt.len(),
+        prompt,
+        &StopTokens::from_eos(Some(EOS)),
+        params,
+        |ids| identity_decode()(ids),
+        &mut |t: usize, pos: usize| decoder.forward_token(t, pos, &mut caches),
+        |s| text.push_str(s),
+        &|id| identity_decode_text(&[id]),
+        0,
+    )
+    .expect("these grammars can always go on");
+    (finish, ids, text)
+}
+
+/// A verify block's rows have the bits of single steps on this decoder,
+/// on this host. Without that a drafted answer may differ from an
+/// undrafted one with no fault in the drafting (ADR 0009, #905), so the
+/// comparison below would prove nothing.
+fn assert_blocks_have_the_bits_of_steps(decoder: &Decoder) {
+    use frink_models::MultiSeqKv;
+    let tokens = [3usize, 17, 4, 30, 8, 8, 21, 2, 12];
+    let mut steps = decoder.config.new_kv_caches();
+    let want: Vec<Vec<f32>> = tokens
+        .iter()
+        .enumerate()
+        .map(|(pos, &t)| decoder.forward_token(t, pos, &mut steps))
+        .collect();
+    for n in 1..=tokens.len() {
+        let mut caches = vec![decoder.config.new_kv_caches()];
+        let positions: Vec<usize> = (0..n).collect();
+        let got = decoder
+            .forward_multi_seq_lanes(
+                &tokens[..n],
+                &positions,
+                &vec![0; n],
+                &mut MultiSeqKv::Contiguous(&mut caches),
+                &[],
+            )
+            .expect("no taps")
+            .logits;
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                g.iter().zip(w).all(|(a, b)| a.to_bits() == b.to_bits()),
+                "row {i} of a block of {n} differs from a single step"
+            );
+        }
+    }
+}
+
+/// A row with a grammar drafts, and answers as it does alone and
+/// undrafted: an eager grammar and a lazy one, greedy and seeded, with
+/// a draft model and with prompt lookup, on contiguous and paged KV,
+/// beside a row with no grammar.
+#[test]
+fn a_grammar_row_drafts_and_answers_as_it_does_undrafted() {
+    let decoder = tiny_decoder();
+    assert_blocks_have_the_bits_of_steps(&decoder);
+    let eager = r#"root ::= [A-PR-Z]+"#;
+    let lazy = r#"root ::= "C" [A-M] [A-PR-Z]*"#;
+    let jobs: Vec<(Vec<usize>, GenerationParams)> = (0..8u64)
+        .flat_map(|seed| {
+            let prompt = vec![1 + seed as usize, 2, 3, 1 + seed as usize, 2, 3];
+            [
+                (
+                    prompt.clone(),
+                    with_grammar(greedy_params(40, seed), eager, None),
+                ),
+                (
+                    prompt.clone(),
+                    with_grammar(greedy_params(40, seed), lazy, Some("C")),
+                ),
+                (
+                    prompt.clone(),
+                    with_grammar(sampled_params(40, seed), lazy, Some("C")),
+                ),
+                (prompt, sampled_params(40, seed)),
+            ]
+        })
+        .collect();
+    let reference: Vec<_> = jobs
+        .iter()
+        .map(|(p, par)| undrafted(&decoder, p, par))
+        .collect();
+    let bound = jobs
+        .iter()
+        .zip(&reference)
+        .filter(|((_, p), (_, _, text))| p.grammar.is_some() && text.contains('C'))
+        .count();
+    assert!(bound > 8, "only {bound} answers reached the trigger");
+
+    for paged in [false, true] {
+        for draft in [Some(partial_draft()), None] {
+            let label = format!("paged: {paged}, model: {}", draft.is_some());
+            let config = BatcherConfig {
+                prefill_chunk: 1,
+                ..BatcherConfig::default()
+            };
+            let ceiling = Arc::new(ContextCeiling::new(
+                config.max_context,
+                frink_models::KvShape::host(&decoder.config),
+            ));
+            let batcher = ContinuousBatcher::spawn_with_ceiling(
+                Arc::clone(&decoder),
+                identity_decode(),
+                config,
+                ceiling,
+                paged.then(|| paged_store(&decoder)),
+                draft,
+            );
+            let (mut accepted, mut rejected) = (0, 0);
+            for (batch, want) in jobs.chunks(4).zip(reference.chunks(4)) {
+                let threads: Vec<_> = batch
+                    .iter()
+                    .cloned()
+                    .map(|(prompt, par)| {
+                        let batcher = batcher.clone();
+                        thread::spawn(move || {
+                            batcher
+                                .generate(prompt, par, StopTokens::from_eos(Some(EOS)))
+                                .expect("batch generate")
+                        })
+                    })
+                    .collect();
+                for ((t, want), (_, par)) in threads.into_iter().zip(want).zip(batch) {
+                    let (finish, ids, text, usage) = t.join().unwrap();
+                    assert_eq!(&(finish, ids, text), want, "{label}");
+                    if par.grammar.is_some() {
+                        let a = usage.accepted_draft_tokens.unwrap_or(0);
+                        accepted += a;
+                        rejected += usage.draft_tokens.unwrap_or(0) - a;
+                    }
+                }
+            }
+            println!("{label}: accepted {accepted}, rejected {rejected}");
+            assert!(
+                accepted > 0 && rejected > 0,
+                "{label}: no grammar row both accepted and rejected a draft"
+            );
+        }
+    }
+}

@@ -622,6 +622,20 @@ fn metal_decode_matches_cpu_and_llama_cpp() {
     metal::run();
 }
 
+/// Prompts of 2 to 17 tokens as one Metal batch against the same tokens
+/// one at a time, on every quantized `llama` fixture (#902).
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn metal_short_prompts_match_the_row_body() {
+    if cpu_child() {
+        return;
+    }
+    #[cfg(not(feature = "metal"))]
+    eprintln!("skip: built without --features metal");
+    #[cfg(feature = "metal")]
+    metal::short_prompts();
+}
+
 /// The CPU child of a device gate: when this process was spawned for
 /// one fixture, print that fixture's host rows and answer `true`.
 fn cpu_child() -> bool {
@@ -727,9 +741,6 @@ mod metal {
     /// measured one differ in EITHER direction, so a fix has to remove
     /// its row and a new divergence cannot hide among the old ones.
     ///
-    /// [`KNOWN_METAL_TENSOR_DIVERGENCES`] adds the rows that hold only
-    /// where the tensor GEMM runs.
-    ///
     /// `hrm_text` is the row here, and it is not a Metal fault. Its decode
     /// runs on the host (8 dispatches, all in the prefill GEMMs), and the
     /// model amplifies rounding: the CPU alone, with an f16 KV cache
@@ -759,35 +770,27 @@ mod metal {
     /// `lfm3_no_post_norm`) and the loop norm (`nanbeige`).
     pub const KNOWN_METAL_DIVERGENCES: &[&str] = &["hrm_text"];
 
-    /// The rows that diverge only where the prefill runs the tensor GEMM
-    /// (`frink_metal::has_tensor`), and must agree where it runs the
-    /// simdgroup one.
-    ///
-    /// `llama_q3k` is a Metal gap on both (#902), and only the tensor
-    /// kernels take it past the tolerance: 3.04e-1 with them (M5 Max),
-    /// 1.70e-1 with the simdgroup ones (the same M5 Max under
-    /// `FRINK_METAL_TENSOR=0`, and CI's Mac; measured 2026-12-19). The
-    /// prompt is 6 tokens, and from 4 the prefill takes the half-staged
-    /// GEMM, where ggml-metal runs its few-row kernels up to 16 and is
-    /// exact to f32 on Q3_K: layer 0's Q projection is 5.1e-4 off the
-    /// exact product with the tensor GEMM, 3.0e-4 with the simdgroup
-    /// one and 1.5e-7 there. With the prompt fed a token at a time, all
-    /// 32 steps are within 5.8e-5 of the CPU at the same f16 KV; the f16
-    /// KV itself moves step 3 by 6.2e-2.
-    pub const KNOWN_METAL_TENSOR_DIVERGENCES: &[&str] = &["llama_q3k"];
+    /// The Metal tests read process-wide counters (dispatches, resident
+    /// plane uploads), so one runs at a time.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// The rows this process's GPU must show, no more and no fewer.
-    fn known_divergences() -> std::collections::BTreeSet<&'static str> {
-        let tensor: &[&str] = if frink_metal::has_tensor() {
-            KNOWN_METAL_TENSOR_DIVERGENCES
-        } else {
-            &[]
-        };
-        KNOWN_METAL_DIVERGENCES
-            .iter()
-            .chain(tensor)
-            .copied()
-            .collect()
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How far a short batch's logits may be from the row body's. All but
+    /// Q4_1's are within 3.4e-5 on an M5 Max, and Q4_1's reach 1.1e-3;
+    /// the half-staged GEMM is 3.9e-3 to 3.4e-2 out at 17 tokens.
+    ///
+    /// Q4_K has its own bound, for a difference ggml-metal has too: its
+    /// batched dequant rounds the high nibbles' `d / 16` to half and its
+    /// matvec does not, which on this fixture's small scales is 1.5e-2.
+    /// The kernel itself is held to 1e-6 in `frink_metal::few_row`.
+    fn short_prompt_tol(name: &str) -> f32 {
+        match name {
+            "llama_q4k" => 2e-2,
+            _ => 2e-3,
+        }
     }
 
     /// [`prefill_then_row`], with the resident f32 cache's `(hits,
@@ -823,7 +826,52 @@ mod metal {
             .map(|(i, (_, up))| format!("decode token {} uploaded {up} f32 planes", i + 1))
     }
 
+    /// Every prompt length on both sides of each edge of ggml-metal's
+    /// few-row rule (#902), as one batch against the same tokens fed one
+    /// at a time. Both sides keep the same f16 KV, so what is left is the
+    /// matmul: the few-row kernels and the matvec are f32, and the GEMM,
+    /// from 17 rows, rounds both operands to half.
+    pub fn short_prompts() {
+        let _alone = alone();
+        if frink_metal::gpu::probe().is_none() {
+            eprintln!("skip: no Metal GPU detected");
+            return;
+        }
+        common::pin_backend(common::Backend::Metal);
+        frink_models::set_metal_greedy_argmax(false);
+        let mut bad = Vec::new();
+        for name in common::graph_fixture_names()
+            .into_iter()
+            .filter(|n| n.starts_with("llama_q"))
+        {
+            let d = common::load_graph_fixture(&name);
+            for n in [2, 3, 4, 5, 8, 9, 15, 16, 17] {
+                let prompt: Vec<usize> = (0..n).map(|i| 3 + (i * 7919 + 13) % 41).collect();
+                let mut kv = d.config.new_kv_caches();
+                let before = frink_metal::metal_encode_stats().dispatches;
+                let batch = d.forward_batch_last(&prompt, 0, &mut kv);
+                assert!(frink_metal::metal_encode_stats().dispatches > before);
+                let mut kv = d.config.new_kv_caches();
+                let mut row = Vec::new();
+                for (pos, &tok) in prompt.iter().enumerate() {
+                    row = d.forward_token(tok, pos, &mut kv);
+                }
+                let worst = batch
+                    .iter()
+                    .zip(&row)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0f32, f32::max);
+                eprintln!("metal-short {name:>12} {n:>2} tokens: {worst:.2e}");
+                if n <= frink_metal::few_row::ROWS_MAX && worst > short_prompt_tol(&name) {
+                    bad.push(format!("{name} at {n} tokens: {worst:.2e}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
     pub fn run() {
+        let _alone = alone();
         if frink_metal::gpu::probe().is_none() {
             eprintln!("skip: no Metal GPU detected");
             return;
@@ -968,16 +1016,15 @@ mod metal {
             on_host.len(),
             on_host
         );
-        let known = known_divergences();
+        let known: std::collections::BTreeSet<&str> =
+            KNOWN_METAL_DIVERGENCES.iter().copied().collect();
         let new: Vec<_> = diverged.difference(&known).collect();
         let fixed: Vec<_> = known.difference(&diverged).collect();
         assert!(
             new.is_empty() && fixed.is_empty(),
-            "Metal decode against the CPU's (tensor GEMM: {}): NEW divergences {new:?} (see \
-             the `metal-decode diverges` lines), and listed ones that now agree {fixed:?} \
-             (delete their rows from KNOWN_METAL_DIVERGENCES or \
-             KNOWN_METAL_TENSOR_DIVERGENCES)",
-            frink_metal::has_tensor()
+            "Metal decode against the CPU's: NEW divergences {new:?} (see the \
+             `metal-decode diverges` lines), and listed ones that now agree {fixed:?} \
+             (delete their rows from KNOWN_METAL_DIVERGENCES)"
         );
     }
 }

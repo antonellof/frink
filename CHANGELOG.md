@@ -382,6 +382,10 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **A request with a grammar drafts** (#904): `grammar`, `json_schema`,
+  `json_object`, a forced `tool_choice`, and the calls of `auto` tools, on
+  the private loop and in the continuous batch, as in llama.cpp.
+  `-md` with a grammar stays refused in `frink`.
 - **EXAONE-4 reads its window from the file at every size** (#841).
   This follows llama.cpp `752103e9`. A 64-layer file with no window
   key used to slide at a seeded 4096 and is dense now. A 30-layer
@@ -403,6 +407,21 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A drafted answer reports all its logprobs, and caches the right
+  prediction** (#904). On the private loop a speculative round left out
+  the logprobs of every token it committed. And when a round ended the
+  answer, the prefix cache stored the logits from before the round as the
+  ones after it, so a request that repeated that text exactly could start
+  from the wrong token.
+- **Short Metal prefills use ggml-metal's few-row kernels** (#902). A
+  batch of 4 to 16 tokens ran the GEMM that rounds weights and
+  activations to half, 1.7e-4 to 5.5e-4 off the exact product, where
+  llama.cpp multiplies in f32. Every kind with a few-row kernel in ggml
+  is now within 3.2e-7, under ggml's rule and per-kind minimum rows, and
+  a batch of 2 or 3 tokens reaches the fused stacks too. Q4_0, Q4_1 and
+  Q4_K batches round the high nibbles' `d / 16` to half, as ggml's
+  dequant does. Routed experts and the vision tower keep their present
+  GEMM (ADR 0009). The speed of short prefills is not measured yet.
 - **Several calls in one Hermes block were all dropped.** `<tool_call>`
   with `{…}, {…}` inside, which llama.cpp's grammar allows, is now read
   as that many calls.

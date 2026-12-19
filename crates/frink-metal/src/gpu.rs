@@ -3,8 +3,9 @@
 //! CUDA-toolkit-style SDK needed -- the framework ships with macOS).
 //!
 //! Five matvec kernels are implemented: `Q8_0`/`Q4_0`/`Q4_K`/`Q5_K`/
-//! `Q6_K`, plus simdgroup-matrix `mul_mm` kernels for prefill
-//! (`batch >= 4`) that reuse each weight-block load across the batch.
+//! `Q6_K`, plus simdgroup-matrix `mul_mm` kernels for prefill that
+//! reuse each weight-block load across the batch (`crate::few_row` has
+//! the rule for which batches take them).
 //!
 //! **Verified directly on real hardware** (unlike `frink-cuda`, which
 //! needed a rented GPU): this crate is developed on an Apple M2 Pro, so
@@ -2458,20 +2459,10 @@ kernel void q4_k_mul_mm(
 /// `ensure_pipeline` keys its cache on a `&'static str`.
 pub static K_QUANT_MUL_MM_SG_KERNEL_SRC: std::sync::LazyLock<&'static str> =
     std::sync::LazyLock::new(|| {
-        let src = K_QUANT_MUL_MM_SG_KERNEL_BODY
-            .replacen(
-                "// @FRINK_TERNARY_FUNCTOR@",
-                crate::ternary::PTQ1_0_DEQUANT_MSL,
-                1,
-            )
+        let body = K_QUANT_MUL_MM_SG_KERNEL_BODY
             .replacen(
                 "// @FRINK_TERNARY_ENTRIES@",
                 crate::ternary::PTQ1_0_GEMM_ENTRIES_MSL,
-                1,
-            )
-            .replacen(
-                "// @FRINK_LOW_K_FUNCTORS@",
-                &[crate::q2_k::Q2_K_DEQUANT_MSL, crate::q3_k::Q3_K_DEQUANT_MSL].concat(),
                 1,
             )
             .replacen(
@@ -2484,17 +2475,10 @@ pub static K_QUANT_MUL_MM_SG_KERNEL_SRC: std::sync::LazyLock<&'static str> =
                 1,
             )
             .replacen(
-                "// @FRINK_CODEBOOK4_FUNCTORS@",
-                crate::codebook4::CODEBOOK4_DEQUANT_MSL,
-                1,
-            )
-            .replacen(
                 "// @FRINK_CODEBOOK4_ENTRIES@",
                 crate::codebook4::CODEBOOK4_GEMM_ENTRIES_MSL,
                 1,
             )
-            .replacen("// @FRINK_IQ_FUNCTORS@", crate::iq::gemm_functors_msl(), 1)
-            .replacen("// @FRINK_DQ_FUNCTORS@", crate::dq_mv::DQ_FUNCTORS_MSL, 1)
             .replacen(
                 "// @FRINK_GEN_ENTRIES@",
                 &crate::gen_kinds::gemm_entries_msl(),
@@ -2506,11 +2490,35 @@ pub static K_QUANT_MUL_MM_SG_KERNEL_SRC: std::sync::LazyLock<&'static str> =
                 crate::tensor_mm::TENSOR_IMPL_MSL,
                 1,
             );
-        let src = crate::tensor_mm::gemm_prelude() + &src;
+        let src = crate::tensor_mm::gemm_prelude() + &gemm_functors_msl() + &body;
         Box::leak(src.into_boxed_str())
     });
 
-const K_QUANT_MUL_MM_SG_KERNEL_BODY: &str = r#"
+/// Every kind's dequant functor, as the head of a Metal translation
+/// unit: the GEMM's and the few-row kernels' (`crate::few_row`).
+pub(crate) fn gemm_functors_msl() -> String {
+    GEMM_FUNCTORS_BODY
+        .replacen(
+            "// @FRINK_TERNARY_FUNCTOR@",
+            crate::ternary::PTQ1_0_DEQUANT_MSL,
+            1,
+        )
+        .replacen(
+            "// @FRINK_LOW_K_FUNCTORS@",
+            &[crate::q2_k::Q2_K_DEQUANT_MSL, crate::q3_k::Q3_K_DEQUANT_MSL].concat(),
+            1,
+        )
+        .replacen(
+            "// @FRINK_CODEBOOK4_FUNCTORS@",
+            crate::codebook4::CODEBOOK4_DEQUANT_MSL,
+            1,
+        )
+        .replacen("// @FRINK_IQ_FUNCTORS@", crate::iq::gemm_functors_msl(), 1)
+        .replacen("// @FRINK_DQ_FUNCTORS@", crate::dq_mv::DQ_FUNCTORS_MSL, 1)
+}
+
+/// The dequant functors, one a kind: what [`gemm_functors_msl`] completes.
+const GEMM_FUNCTORS_BODY: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
 
@@ -2534,8 +2542,11 @@ static inline uchar2 q4k_scale_min_just2(int j, int k, device const uchar* q) {
 // llama `dequantize_q4_K`: 16 consecutive values of sub-block `il` of a
 // 256-element Q4_K super-block. Byte layout is the GGUF one: d, dmin,
 // 12 scale bytes, 128 nibble-packed quants.
+//
+// The high nibbles' `d / 16` is a division in half, as ggml writes it
+// (`xb->d / 16.h`): below d = 2^-10 the quotient is subnormal and rounds.
 static inline void q4k_dequant_16(device const uchar* xb, short il, thread float4x4& reg) {
-    const float d_all = float(*(device const half*)(xb));
+    const half d_all = *(device const half*)(xb);
     const float min   = float(*(device const half*)(xb + 2));
     device const uchar* scales = xb + 4;
     device const uchar* q = xb + 16;
@@ -2544,7 +2555,7 @@ static inline void q4k_dequant_16(device const uchar* xb, short il, thread float
     q = q + (il / 4) * 32 + 16 * (il & 1);
     il = il & 3;
     const uchar2 sc = q4k_scale_min_just2(is, il / 2, scales);
-    const float d  = il < 2 ? d_all : d_all / 16.0f;
+    const float d  = il < 2 ? float(d_all) : float(d_all / 16.0h);
     const float dl = d * float(sc[0]);
     const float ml = min * float(sc[1]);
     const ushort mask = il < 2 ? 0x0F : 0xF0;
@@ -2639,11 +2650,12 @@ struct Q4_0Dequant {
     static constexpr constant short NL = 2;
     static constexpr constant short BLOCK_BYTES = 18;
     static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
-        const float d = float(*(device const half*)(xb));
+        // `d / 16` in half, as ggml: see `q4k_dequant_16`.
+        const half d = *(device const half*)(xb);
         device const uchar* qs = xb + 2;
-        const float d1 = il ? d / 16.0f : d;
+        const float d1 = il ? float(d / 16.0h) : float(d);
         const float d2 = d1 / 256.0f;
-        const float md = -8.0f * d;
+        const float md = -8.0f * float(d);
         const ushort mask0 = il ? 0x00F0 : 0x000F;
         const ushort mask1 = mask0 << 8;
         for (short i = 0; i < 8; ++i) {
@@ -2788,6 +2800,10 @@ struct Q6KDequant {
     }
 };
 
+"#;
+
+/// The rest of the GEMM unit: the tile bodies and their entry points.
+const K_QUANT_MUL_MM_SG_KERNEL_BODY: &str = r#"
 // The work tile `tile` of a `mul_mm_id` grid, from the descriptors
 // `moe_mm_id_map0` (or `mm_id_tiles` on the host) wrote: `tpe[0]` tiles,
 // then per tile (expert, first entry in the expert's id slice, entries).
@@ -3568,6 +3584,7 @@ MUL_MM_SG_F16_ENTRY(q8_0_mul_mm_sg_f16, Q8_0Dequant)
 MUL_MM_SG_F16_ENTRY(q4_0_mul_mm_sg_f16, Q4_0Dequant)
 MUL_MM_SG_F16_ENTRY(q5_0_mul_mm_sg_f16, Q5_0Dequant)
 MUL_MM_SG_F16_ENTRY(iq4_xs_mul_mm_sg_f16, IQ4XSDequant)
+MUL_MM_SG_ENTRY(f32_mul_mm_sg, F32Dequant)
 MUL_MM_SG_F16_ENTRY(f32_mul_mm_sg_f16, F32Dequant)
 MUL_MM_SG_F16_ENTRY(f16_mul_mm_sg_f16, F16Dequant)
 MUL_MM_SG_F16_ENTRY(bf16_mul_mm_sg_f16, BF16Dequant)
@@ -3851,7 +3868,7 @@ pub struct MulMmSgLaunch<'a> {
 }
 
 impl MulMmSgLaunch<'_> {
-    fn cols(&self) -> usize {
+    pub(crate) fn cols(&self) -> usize {
         (self.row_bytes / self.block_bytes) * self.block_elems
     }
 }
@@ -4652,6 +4669,7 @@ pub(crate) fn mul_mm_sg_aligned_fn(fn_name: &str) -> Option<&'static str> {
         "q6_k_mul_mm_sg_f16" => "q6_k_mul_mm_sg_f16_a",
         "q8_0_mul_mm_sg_f16" => "q8_0_mul_mm_sg_f16_a",
         "q4_0_mul_mm_sg_f16" => "q4_0_mul_mm_sg_f16_a",
+        "f32_mul_mm_sg" => "f32_mul_mm_sg_a",
         "f32_mul_mm_sg_f16" => "f32_mul_mm_sg_f16_a",
         "f16_mul_mm_sg_f16" => "f16_mul_mm_sg_f16_a",
         "bf16_mul_mm_sg_f16" => "bf16_mul_mm_sg_f16_a",
@@ -4725,6 +4743,8 @@ fn mul_mm_sg_variant_for(
     (fn_name, MUL_MM_SG_SMEM_BC)
 }
 
+/// Encodes `out = x · Wᵀ` for `batch_size` f32 activation rows, through
+/// the kernel [`crate::few_row::mat_path`] names.
 pub(crate) fn encode_mul_mm_sg(
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
@@ -4734,7 +4754,10 @@ pub(crate) fn encode_mul_mm_sg(
     out_buf: &ProtocolObject<dyn MTLBuffer>,
     batch_size: usize,
 ) -> Result<(), MetalError> {
-    encode_mul_mm_sg_offset(enc, device, l, w, 0, x_buf, out_buf, batch_size)
+    if crate::few_row::encode_unless_gemm(enc, device, l, w, x_buf, out_buf, batch_size)? {
+        return Ok(());
+    }
+    encode_gemm_tiles(enc, device, l, w, x_buf, out_buf, batch_size)
 }
 
 /// Like [`encode_mul_mm_sg`] but `x_buf` holds half activations (llama
@@ -4786,51 +4809,23 @@ pub(crate) fn encode_mul_mm_sg_f16(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_mul_mm_sg_offset(
+/// The half-staged GEMM over f32 activations, whatever the batch.
+pub(crate) fn encode_gemm_tiles(
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     l: &MulMmSgLaunch<'_>,
     w: &ResidentWeightBuffer,
-    weight_byte_offset: usize,
     x_buf: &ProtocolObject<dyn MTLBuffer>,
     out_buf: &ProtocolObject<dyn MTLBuffer>,
-    batch_size: usize,
-) -> Result<(), MetalError> {
-    encode_mul_mm_sg_offset_ex(
-        enc,
-        device,
-        l,
-        w,
-        weight_byte_offset,
-        x_buf,
-        0,
-        out_buf,
-        0,
-        batch_size,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_mul_mm_sg_offset_ex(
-    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
-    device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    l: &MulMmSgLaunch<'_>,
-    w: &ResidentWeightBuffer,
-    weight_byte_offset: usize,
-    x_buf: &ProtocolObject<dyn MTLBuffer>,
-    x_byte_offset: usize,
-    out_buf: &ProtocolObject<dyn MTLBuffer>,
-    out_byte_offset: usize,
     batch_size: usize,
 ) -> Result<(), MetalError> {
     let (fn_pick, smem) = mul_mm_sg_variant(l.fn_name, l.rows, batch_size);
     let pipeline = ensure_pipeline(device, *K_QUANT_MUL_MM_SG_KERNEL_SRC, fn_pick)?;
     unsafe {
         enc.setComputePipelineState(&pipeline.0);
-        enc.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset + weight_byte_offset, 0);
-        enc.setBuffer_offset_atIndex(Some(x_buf), x_byte_offset, 1);
-        enc.setBuffer_offset_atIndex(Some(out_buf), out_byte_offset, 2);
+        enc.setBuffer_offset_atIndex(Some(&w.buffer), w.weight_offset, 0);
+        enc.setBuffer_offset_atIndex(Some(x_buf), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(out_buf), 0, 2);
         for (idx, mut v) in [
             (3usize, l.rows as u32),
             (4, l.cols() as u32),
@@ -5012,8 +5007,14 @@ fn launch_k_quant_mul_mm_sg(
     let out_scratch = borrow_scratch(device, out_elems * 4, MTLResourceOptions::StorageModeShared)?;
     let out_buf = out_scratch.get();
 
-    let (fn_pick, smem) = mul_mm_sg_variant(fn_name, rows, batch_size);
-    let pipeline = ensure_pipeline(device, *K_QUANT_MUL_MM_SG_KERNEL_SRC, fn_pick)?;
+    let launch = MulMmSgLaunch {
+        weights,
+        rows,
+        row_bytes,
+        fn_name,
+        block_bytes,
+        block_elems,
+    };
     let setup_us = t_setup.elapsed().as_micros();
 
     let clock = crate::timing::SubmitClock::start();
@@ -5049,41 +5050,15 @@ fn launch_k_quant_mul_mm_sg(
         )?;
     }
 
-    unsafe {
-        enc.setComputePipelineState(&pipeline.0);
-        enc.setBuffer_offset_atIndex(Some(&weights_buf.buffer), weights_buf.weight_offset, 0);
-        enc.setBuffer_offset_atIndex(Some(&x_buf), 0, 1);
-        enc.setBuffer_offset_atIndex(Some(out_buf), 0, 2);
-        for (idx, mut v) in [
-            (3usize, rows as u32),
-            (4, cols as u32),
-            (5, batch_size as u32),
-            (6, row_bytes as u32),
-        ] {
-            enc.setBytes_length_atIndex(
-                NonNull::new(&mut v as *mut u32 as *mut _).unwrap(),
-                4,
-                idx,
-            );
-        }
-        // 4096 B for the dequantized A tile + 2048 B for B; the
-        // partial-tile store path reuses the same allocation as a
-        // 64x32 f32 staging buffer, which needs 8192. `mul_mm_sg_variant`
-        // picks the exact-tile pipeline (no staging arm) when it can.
-        enc.setThreadgroupMemoryLength_atIndex(smem, 0);
-
-        let grid = MTLSize {
-            width: batch_size.div_ceil(crate::tensor_mm::mm_tile().0),
-            height: rows.div_ceil(64),
-            depth: 1,
-        };
-        let tg = MTLSize {
-            width: 128,
-            height: 1,
-            depth: 1,
-        };
-        dispatch_counted(&enc, grid, tg);
-    }
+    encode_mul_mm_sg(
+        &enc,
+        device,
+        &launch,
+        &weights_buf,
+        &x_buf,
+        out_buf,
+        batch_size,
+    )?;
     enc.endEncoding();
     let t_gpu = std::time::Instant::now();
     // Timed like every other submission: the prefill GEMM is where a
@@ -8045,9 +8020,9 @@ pub(crate) fn encode_matvec_with_offsets(
 /// multi-`x`: `x_batch` is layout `[batch, cols]`, returned `y` is
 /// `[batch, rows]`.
 ///
-/// For a kind with a simdgroup `mul_mm` kernel, prefer that at
-/// `batch_size >= 4` (real multi-x kernel with weight reuse). This path
-/// encodes N matvecs.
+/// For a kind with a simdgroup `mul_mm` kernel, prefer
+/// [`launch_mul_mm_sg`], which reuses the weights where ggml does. This
+/// path encodes N matvecs.
 pub fn launch_matvec_batch(
     launch: &MatvecLaunch<'_>,
     x_batch: &[f32],

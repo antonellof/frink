@@ -2236,10 +2236,8 @@ impl WeightMatrix {
     /// same weights into one.
     ///
     /// With Metal dense enabled, dispatches a single batched Metal
-    /// command buffer — Q4_0/Q4_K/Q6_K/Q8_0 reuse the weights through a
-    /// simdgroup `mul_mm` at `batch_size >= 4`; every other kind, and
-    /// every smaller batch, uses
-    /// [`frink_metal::gpu::launch_matvec_batch`]. Falls back to
+    /// command buffer, through the kernel ggml-metal's rule names for the
+    /// kind and the row count (`frink_metal::few_row`). Falls back to
     /// per-row [`Self::apply`] if the batch launch fails.
     pub fn apply_batch(&self, x_batch: &[f32], batch_size: usize) -> Vec<f32> {
         self.apply_batch_with_acts(x_batch, batch_size, None)
@@ -3790,8 +3788,8 @@ impl WeightMatrix {
     /// Returns `None` if Metal dense is off, the kind lacks a Metal
     /// kernel, or the launch fails.
     ///
-    /// `batch_size >= 4` takes the weight-reuse `mul_mm` path where the
-    /// kind has one; everything else falls through to
+    /// A batch takes the kernel `frink_metal::few_row`'s rule names where
+    /// the kind has a GEMM; everything else falls through to
     /// [`frink_metal::gpu::launch_matvec_batch`].
     #[cfg(feature = "metal")]
     pub fn apply_gpu_batch(&self, x_batch: &[f32], batch_size: usize) -> Option<Vec<f32>> {
@@ -3838,13 +3836,12 @@ impl WeightMatrix {
         let (src, fn_name, block_bytes, block_elems, rows_per_tg) =
             frink_metal::gpu::matvec_launch_meta(kind_name)?;
         let row_bytes = self.block_bytes_per_row(*kind, *cols);
-        // Weight-reuse simdgroup GEMM for prefill batch >= 4: each 64x32
-        // output tile reads its weight slice once into threadgroup
-        // memory instead of once per token. The batched matvec below is
-        // the fallback it replaces -- correct, but it re-reads the whole
+        // The batch's matmul, weights read once for many rows: the GEMM,
+        // or on a short batch ggml's few-row kernel. The launch asks
+        // `frink_metal::few_row` which. The batched matvec below is the
+        // fallback it replaces -- correct, but it re-reads the whole
         // matrix for every token, which is why Metal `pp512` was 14-99x
-        // behind llama.cpp. Threshold 4 (was 8) covers shorter prompts
-        // without changing the decode path (batch_size == 1 is matvec).
+        // behind llama.cpp.
         //
         // ONE launcher keyed by the kind's name, read off the same table
         // `gemm_supported` is derived from. This was a seven-arm match
@@ -3852,7 +3849,7 @@ impl WeightMatrix {
         // Q5_0 and PTQ1_0 had a GEMM the table admitted and the match
         // did not reach, so their prefill ran N matvecs while the kernel
         // registry recorded a GEMM hit.
-        if batch_size >= 4 {
+        if frink_metal::few_row::takes_batch(batch_size) {
             if !metal_mul_mm_kind_supported(*kind) {
                 // Observation only: a kind with a matvec kernel but no
                 // simdgroup GEMM still runs on Metal, as `batch`

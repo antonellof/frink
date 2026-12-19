@@ -189,10 +189,13 @@ mod dispatch;
 #[cfg(feature = "metal")]
 mod tensor_mm;
 
-/// The probe every kernel choice asks, for a test whose expected numbers
-/// depend on which GEMM ran.
+/// ggml-metal's few-row matmul and the rule for which matmul kernel a
+/// batch of rows takes.
 #[cfg(feature = "metal")]
-pub use tensor_mm::has_tensor;
+pub mod few_row;
+
+#[cfg(feature = "metal")]
+mod act_plane;
 
 /// Prefill flash attention through the Metal 4 tensor API (M5).
 #[cfg(feature = "metal")]

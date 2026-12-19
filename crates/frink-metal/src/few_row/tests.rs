@@ -1,0 +1,400 @@
+//! The rule against ggml's table (no device), and every kernel it names
+//! against `frink_quant`'s dequant dotted in f64 (`--ignored`).
+
+use super::*;
+use crate::gpu::{mul_mm_sg_meta, resident_weight_buffer, shared_metal};
+use crate::k_quant_check::pseudo_bytes;
+use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
+
+type Dequant = fn(&[u8]) -> Result<Vec<f32>, frink_quant::QuantError>;
+
+fn f32_rows(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    Ok(b.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect())
+}
+fn tq1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    frink_quant::ternary::dequant_trits(b, frink_quant::ternary::TQ1_0)
+}
+fn ptq1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    frink_quant::ternary::dequant_trits(b, frink_quant::ternary::PTQ1_0)
+}
+
+/// ggml-metal's `dequantize_q4_K`, which every batched kernel reads the
+/// weights through: the high nibbles' `d / 16` is rounded to half. The
+/// CPU's dequant and the decode matvec keep it exact.
+fn q4_k_half_quotient(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    let mut w = frink_quant::dequant_q4_k(b)?;
+    let blocks = b.as_chunks::<144>().0;
+    for (block, w) in blocks.iter().zip(w.as_chunks_mut::<256>().0) {
+        let half_at = |at: usize| half::f16::from_le_bytes([block[at], block[at + 1]]);
+        let (d, dmin) = (half_at(0).to_f32(), half_at(2).to_f32());
+        let d16 = half::f16::from_f32(d / 16.0).to_f32();
+        let s = &block[4..16];
+        for (i, v) in w.iter_mut().enumerate().filter(|(i, _)| i % 64 >= 32) {
+            let j = i / 32;
+            let (scale, min) = if j < 4 {
+                (s[j] & 63, s[j + 4] & 63)
+            } else {
+                (
+                    (s[j + 4] & 15) | ((s[j - 4] >> 6) << 4),
+                    (s[j + 4] >> 4) | ((s[j] >> 6) << 4),
+                )
+            };
+            let q = block[16 + 32 * (i / 64) + i % 32] & 0xF0;
+            *v = d16 * f32::from(scale) * f32::from(q) - dmin * f32::from(min);
+        }
+    }
+    Ok(w)
+}
+
+/// The same quotient in ggml-metal's `dequantize_q4_1`.
+fn q4_1_half_quotient(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    let mut w = frink_quant::dequant_q4_1(b)?;
+    let blocks = b.as_chunks::<20>().0;
+    for (block, w) in blocks.iter().zip(w.as_chunks_mut::<32>().0) {
+        let half_at = |at: usize| half::f16::from_le_bytes([block[at], block[at + 1]]);
+        let d16 = half::f16::from_f32(half_at(0).to_f32() / 16.0).to_f32();
+        for (v, q) in w[16..].iter_mut().zip(&block[4..]) {
+            *v = d16 * f32::from(q & 0xF0) + half_at(2).to_f32();
+        }
+    }
+    Ok(w)
+}
+
+/// Every kind with a GEMM, and F32.
+const ALL: [(&str, Dequant); 23] = [
+    ("F32", f32_rows),
+    ("Q4_0", frink_quant::dequant_q4_0),
+    ("Q4_1", q4_1_half_quotient),
+    ("Q5_0", frink_quant::dequant_q5_0),
+    ("Q5_1", frink_quant::dequant_q5_1),
+    ("Q8_0", frink_quant::dequant_q8_0),
+    ("Q2_K", frink_quant::dequant_q2_k),
+    ("Q3_K", frink_quant::dequant_q3_k),
+    ("Q4_K", q4_k_half_quotient),
+    ("Q5_K", frink_quant::dequant_q5_k),
+    ("Q6_K", frink_quant::dequant_q6_k),
+    ("IQ1_S", frink_quant::dequant_iq1_s),
+    ("IQ1_M", frink_quant::dequant_iq1_m),
+    ("IQ2_XXS", frink_quant::dequant_iq2_xxs),
+    ("IQ2_XS", frink_quant::dequant_iq2_xs),
+    ("IQ2_S", frink_quant::dequant_iq2_s),
+    ("IQ3_XXS", frink_quant::dequant_iq3_xxs),
+    ("IQ3_S", frink_quant::dequant_iq3_s),
+    ("IQ4_NL", frink_quant::dequant_iq4_nl),
+    ("IQ4_XS", frink_quant::dequant_iq4_xs),
+    ("MXFP4", frink_quant::dequant_mxfp4_gguf),
+    ("TQ1_0", tq1_0),
+    ("PTQ1_0", ptq1_0),
+];
+
+fn geometry(name: &str) -> (&'static str, usize, usize) {
+    match name {
+        "F32" => ("f32_mul_mm_sg", 128, 32),
+        _ => mul_mm_sg_meta(name).expect("a GEMM row"),
+    }
+}
+
+/// `n` blocks of random codes under scales a quantizer writes.
+fn blocks(name: &str, seed: u32, n: usize) -> Vec<u8> {
+    if crate::gen_kinds::by_name(name).is_some() {
+        let mut w = crate::gen_kinds::test_blocks(name, seed, n);
+        if name == "Q4_1" {
+            // Astride 2^-10, as Q4_K's below.
+            for (b, block) in w.as_chunks_mut::<20>().0.iter_mut().enumerate() {
+                let d = half::f16::from_f32(0.0002 + 0.0003 * (b % 7) as f32);
+                block[..2].copy_from_slice(&d.to_le_bytes());
+            }
+        }
+        return w;
+    }
+    let (_, bb, _) = geometry(name);
+    let mut w = pseudo_bytes(seed, n * bb);
+    // Byte offsets of the block's half scales.
+    let halves: &[usize] = match name {
+        "Q4_0" | "Q5_0" | "Q8_0" | "IQ4_NL" | "IQ4_XS" => &[0],
+        "Q4_K" | "Q5_K" => &[0, 2],
+        "Q2_K" => &[80, 82],
+        "Q3_K" => &[108],
+        "Q6_K" => &[208],
+        "PTQ1_0" => &[26],
+        "F32" | "MXFP4" => &[],
+        other => panic!("{other}"),
+    };
+    for (b, block) in w.chunks_exact_mut(bb).enumerate() {
+        // Q4_K's straddles 2^-10, where its `d / 16` leaves half's normals.
+        let d = match name {
+            "Q4_K" => 0.0002 + 0.0003 * (b % 7) as f32,
+            _ => 0.001 + 0.0003 * (b % 7) as f32,
+        };
+        for &at in halves {
+            block[at..at + 2].copy_from_slice(&half::f16::from_f32(d).to_le_bytes());
+        }
+        match name {
+            "MXFP4" => block[0] = 118 + (b % 6) as u8,
+            "F32" => {
+                for v in block.as_chunks_mut::<4>().0 {
+                    let x = f32::from(i16::from_le_bytes([v[0], v[1]])) / 65536.0;
+                    *v = x.to_le_bytes();
+                }
+            }
+            _ => {}
+        }
+    }
+    w
+}
+
+/// Runs one batch through `path`, whichever the rule would pick.
+fn run(
+    l: &MulMmSgLaunch<'_>,
+    x: &[f32],
+    rows: usize,
+    path: MatPath,
+) -> Result<Vec<f32>, MetalError> {
+    let shared = shared_metal()?;
+    let device = &shared.device;
+    let w = resident_weight_buffer(device, l.weights)?;
+    let x = crate::attn::upload_f32(device, x)?;
+    // Poisoned, so a cell no lane stores cannot pass as a zero.
+    let out = crate::attn::upload_f32(device, &vec![f32::NAN; rows * l.rows])?;
+    let cmd = shared
+        .queue
+        .commandBuffer()
+        .ok_or(MetalError::CommandFailed)?;
+    let enc = cmd
+        .computeCommandEncoder()
+        .ok_or(MetalError::CommandFailed)?;
+    match path {
+        MatPath::Gemm => crate::gpu::encode_gemm_tiles(&enc, device, l, &w, &x, &out, rows)?,
+        MatPath::FewRow { rt } => encode_few_row(&enc, device, l, &w, &x, &out, rows, rt)?,
+        MatPath::PerRow => encode_per_row(&enc, device, l, &w, &x, &out, rows)?,
+    }
+    enc.endEncoding();
+    cmd.commit();
+    crate::dispatch::wait_counted(&cmd);
+    Ok(crate::elem::tests::read_f32(&out, rows * l.rows))
+}
+
+fn activations(seed: u32, n: usize) -> Vec<f32> {
+    pseudo_bytes(seed, n * 4)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| (i32::from_le_bytes(*c) as f64 / f64::from(1u32 << 30)) as f32)
+        .collect()
+}
+
+/// The worst cell error as a fraction of its `sum |w x|`, and the L2
+/// error relative to the exact product's norm.
+fn errors(got: &[f32], w: &[f32], x: &[f32], cols: usize) -> (f64, f64) {
+    let (mut worst, mut e2, mut n2) = (0f64, 0f64, 0f64);
+    let mut cells = got.iter();
+    for x in x.chunks_exact(cols) {
+        for row in w.chunks_exact(cols) {
+            let (s, m) = row.iter().zip(x).fold((0f64, 0f64), |(s, m), (&a, &b)| {
+                let p = f64::from(a) * f64::from(b);
+                (s + p, m + p.abs())
+            });
+            let g = f64::from(*cells.next().unwrap());
+            assert!(g.is_finite(), "a cell was not written");
+            worst = worst.max((g - s).abs() / m.max(f64::MIN_POSITIVE));
+            e2 += (g - s).powi(2);
+            n2 += s * s;
+        }
+    }
+    (worst, (e2 / n2).sqrt())
+}
+
+/// ggml's `ggml_metal_mul_mv_mma_rows_min` at the pin, and both ends of
+/// the range for every kind.
+#[test]
+fn the_rule_is_ggmls_at_both_edges_for_every_kind() {
+    for (name, _) in ALL {
+        let min = match name {
+            "F32" => 6,
+            "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" => 3,
+            "TQ1_0" | "PTQ1_0" => usize::MAX,
+            _ => 2,
+        };
+        for rows in 1..=40 {
+            let want = match rows {
+                r if r >= min && r <= 8 => MatPath::FewRow { rt: 1 },
+                r if r >= min && r <= 16 => MatPath::FewRow { rt: 2 },
+                r if r > 8 => MatPath::Gemm,
+                _ => MatPath::PerRow,
+            };
+            assert_eq!(path_for(name, 512, rows, true), want, "{name} at {rows}");
+        }
+    }
+}
+
+/// A row that is not a whole number of K steps falls through to the
+/// kernels below and above, and so do weights on an odd byte.
+#[test]
+fn a_shape_the_few_row_kernels_cannot_walk_falls_through() {
+    // 96 = 3 blocks of 32 and 1.5 chunks of 64.
+    assert_eq!(path_for("Q4_0", 96, 16, true), MatPath::FewRow { rt: 2 });
+    assert_eq!(path_for("Q8_0", 96, 8, true), MatPath::FewRow { rt: 1 });
+    assert_eq!(path_for("Q8_0", 96, 9, true), MatPath::Gemm);
+    assert_eq!(path_for("Q4_1", 96, 8, true), MatPath::PerRow);
+    assert_eq!(path_for("Q4_1", 96, 9, true), MatPath::Gemm);
+    assert_eq!(path_for("Q3_K", 512, 8, false), MatPath::PerRow);
+    assert_eq!(path_for("Q3_K", 512, 9, false), MatPath::Gemm);
+}
+
+/// Half staging starts exactly where the GEMM is the only answer, so a
+/// half batch never reaches a kernel that wants f32.
+#[test]
+fn a_half_batch_only_ever_meets_the_gemm() {
+    for rows in 1..=64 {
+        let only_gemm = [32, 64, 96, 512].iter().all(|&cols| {
+            ALL.iter()
+                .all(|(name, _)| path_for(name, cols, rows, true) == MatPath::Gemm)
+        });
+        if stages_half(rows) {
+            assert!(only_gemm, "{rows} rows are staged half");
+        }
+    }
+    assert!(!stages_half(ROWS_MAX) && stages_half(ROWS_MAX + 1));
+}
+
+/// Every kind the GEMM table has is in the rule's, with a matvec to fall
+/// to: a missing row would keep the GEMM at two rows.
+#[test]
+fn every_gemm_kind_is_in_the_rule() {
+    for (name, _) in ALL {
+        let (gemm, _, _) = geometry(name);
+        let k = by_gemm(gemm).unwrap_or_else(|| panic!("{name} is not in the rule"));
+        assert_eq!(k.name, name);
+        assert!(matvec_launch_meta(name).is_some(), "{name} has no matvec");
+    }
+    for k in &crate::gen_kinds::KINDS {
+        assert!(ALL.iter().any(|(n, _)| *n == k.name), "{}", k.name);
+    }
+}
+
+/// `ggml_metal_op_mul_mat_mma_tiling` on both sides of each threshold.
+#[test]
+fn the_tiling_is_ggmls() {
+    for (rows, steps, rt, want) in [
+        (64, 64, 1, (32, 1)),
+        (65, 64, 1, (16, 1)),
+        (2047, 64, 1, (16, 1)),
+        (2048, 64, 1, (16, 2)),
+        (4096, 64, 1, (16, 4)),
+        (4096, 64, 2, (16, 2)),
+        (6145, 64, 1, (8, 4)),
+        (6145, 64, 2, (8, 4)),
+        (64, 4, 2, (4, 1)),
+        (4096, 1, 2, (1, 4)),
+    ] {
+        assert_eq!(tiling(rows, steps, rt), want, "{rows} {steps} {rt}");
+        let (nsg, nt) = want;
+        assert!(smem(nsg, nt, rt) <= 16384);
+    }
+}
+
+/// Every kind at 2 to 17 rows, through the kernel the rule names, within
+/// f32 accumulation error of the exact product; from 17 rows the GEMM
+/// within its half staging. `-- --nocapture` prints what each kernel
+/// loses, forced to run where the rule would not pick it.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn every_kind_matches_the_exact_product_at_2_to_17_rows() {
+    // Not whole tiles of weight rows, so the clamp and the store's edge run.
+    let (n_rows, cols) = (77, 768);
+    let mut bad = Vec::new();
+    for (i, (name, dequant)) in ALL.into_iter().enumerate() {
+        let (fn_name, block_bytes, block_elems) = geometry(name);
+        let seed = 11 + i as u32;
+        let weights = blocks(name, seed, n_rows * cols / block_elems);
+        let w = dequant(&weights).expect("whole blocks");
+        let l = MulMmSgLaunch {
+            weights: &weights,
+            rows: n_rows,
+            row_bytes: cols / block_elems * block_bytes,
+            fn_name,
+            block_bytes,
+            block_elems,
+        };
+        let mut lines = Vec::new();
+        for rows in 2..=17 {
+            let x = activations(seed + 100 * rows as u32, rows * cols);
+            let path = mat_path(&l, 0, rows);
+            // The matvec's own dequant, where it is not the batch's.
+            let exact;
+            let w = if name == "Q4_K" && path == MatPath::PerRow {
+                exact = frink_quant::dequant_q4_k(&weights).unwrap();
+                &exact
+            } else {
+                &w
+            };
+            let (worst, l2) = errors(&run(&l, &x, rows, path).unwrap(), w, &x, cols);
+            let bound = if path == MatPath::Gemm {
+                1.0e-3
+            } else {
+                1.0e-6
+            };
+            if worst > bound {
+                bad.push(format!("{name} at {rows} rows ({path:?}): {worst:.2e}"));
+            }
+            // What the batch lost before the rule: the GEMM from 4 rows.
+            let before = if rows >= 4 {
+                MatPath::Gemm
+            } else {
+                MatPath::PerRow
+            };
+            let was = if name == "F32" {
+                f64::NAN // it had no batch launch over f32 activations
+            } else {
+                errors(&run(&l, &x, rows, before).unwrap(), w, &x, cols).1
+            };
+            lines.push((rows, path, was, l2));
+        }
+        for (rows, path, was, l2) in lines {
+            eprintln!("few-row {name:>8} {rows:>2} {path:<16?} before {was:.1e} now {l2:.1e}");
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The tilings the shape above does not reach: 1, 2 and 4 weight tiles
+/// and each simdgroup count, for the three bodies and both `rt`.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn every_tiling_matches_the_exact_product() {
+    let mut bad = Vec::new();
+    for (name, dequant) in ALL
+        .into_iter()
+        .filter(|(n, _)| ["Q4_0", "Q8_0", "Q5_K", "Q3_K"].contains(n))
+    {
+        let (fn_name, block_bytes, block_elems) = geometry(name);
+        for n_rows in [1, 64, 2051, 4099, 6151] {
+            for cols in [256, 2048] {
+                let weights = blocks(name, n_rows as u32, n_rows * cols / block_elems);
+                let w = dequant(&weights).unwrap();
+                let l = MulMmSgLaunch {
+                    weights: &weights,
+                    rows: n_rows,
+                    row_bytes: cols / block_elems * block_bytes,
+                    fn_name,
+                    block_bytes,
+                    block_elems,
+                };
+                for rows in [3, 13] {
+                    let x = activations((n_rows + rows) as u32, rows * cols);
+                    let path = mat_path(&l, 0, rows);
+                    assert!(matches!(path, MatPath::FewRow { .. }));
+                    let (worst, _) = errors(&run(&l, &x, rows, path).unwrap(), &w, &x, cols);
+                    if worst > 1.0e-6 {
+                        bad.push(format!("{name} {n_rows}x{cols} at {rows}: {worst:.2e}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
