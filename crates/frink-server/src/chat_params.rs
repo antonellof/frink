@@ -281,27 +281,26 @@ impl ChatCompletionRequest {
         Ok(params)
     }
 
-    /// Whether `</tool_call>` ends the turn, which is this server's own
-    /// stop: llama.cpp has none. It stays where a turn makes one call and
-    /// nothing is lost with the tag. GLM has no other mark of a whole
-    /// call, MiniMax-M3's closer ends in it, and where a turn may make
-    /// several calls it would cut all but the first.
+    /// Whether `</tool_call>` ends the turn. It is this server's own stop:
+    /// llama.cpp has none. It stays where a turn makes one Hermes call,
+    /// and where the template shows no tools, so that the prompt is this
+    /// server's and asks for one. Anywhere else it would cut a turn at
+    /// its first call, take the only mark of a whole GLM call, or end one
+    /// inside an argument that holds the text.
     fn stops_at_a_call(
         &self,
         template: &chat_template::PromptTemplate,
         served_model: &str,
     ) -> bool {
-        use policy::parser::ToolCallFormat as F;
-        match template.tool_call_format(served_model) {
-            F::Glm47 | F::MiniMaxM3 => false,
-            // Without tools in the template, the prompt is this server's,
-            // and asks for one call.
-            F::Qwen25 | F::Qwen3Coder if template.handles_tools() => !match template.auto_calls() {
-                Some(layout) => layout.parallel(self.parallel_tool_calls),
-                None => self.parallel_tool_calls != Some(false),
-            },
-            _ => true,
+        if !template.handles_tools() {
+            return true;
         }
+        let parallel = match template.auto_calls() {
+            Some(layout) => layout.parallel(self.parallel_tool_calls),
+            None => self.parallel_tool_calls != Some(false),
+        };
+        !parallel
+            && template.tool_call_format(served_model) == policy::parser::ToolCallFormat::Qwen25
     }
 
     /// The stop strings of a turn whose grammar ends its calls: without

@@ -24,7 +24,7 @@ const TEMPLATES: [(&str, &str, &str); 2] = [
 
 /// What this server makes of a reply that llama.cpp's reads otherwise:
 /// the text and the arguments of the one call. Only a call sampled
-/// without the grammar is any of them, but the cut one.
+/// without the grammar is any of them.
 const DIFFER: &[(&str, &str, &str)] = &[
     // No newline on both sides of a closing tag, and none with both
     // after it: the first bare tag ends the value (docs/adr/0009).
@@ -34,7 +34,7 @@ const DIFFER: &[(&str, &str, &str)] = &[
         "",
         r#"{"path":"a.txt"}"#,
     ),
-    ("value ends at the reply's end", "", r#"{"path":"a"}"#),
+    ("value ends at the reply's end", "", r#"{"path":"a""#),
     ("two inline values", "", r#"{"path":"a.txt","text":"b"}"#),
     (
         "newline argument, then an inline closer",
@@ -74,23 +74,27 @@ const DIFFER: &[(&str, &str, &str)] = &[
     ),
     // llama.cpp drops the text.
     ("text after the call", "Done.", r#"{"path":"a"}"#),
-    // A call cut off is closed with the arguments it has; llama.cpp
-    // leaves its JSON open.
-    (
-        "cut inside a value",
-        "<parameter=text>\nhalf",
-        r#"{"path":"a.txt"}"#,
-    ),
 ];
 
-/// The arguments as JSON, where they are: llama.cpp hands a nested value
-/// on as it was written.
+/// The arguments without whitespace between their tokens: llama.cpp hands
+/// a nested value on as it was written. They need not be whole JSON.
 fn same_spelling(arguments: &str) -> String {
-    serde_json::from_str::<Value>(arguments)
-        .map_or_else(|_| arguments.to_string(), |value| value.to_string())
+    if let Ok(value) = serde_json::from_str::<Value>(arguments) {
+        return value.to_string();
+    }
+    let (mut string, mut escaped) = (false, false);
+    arguments
+        .chars()
+        .filter(|&c| {
+            let keep = string || !c.is_whitespace();
+            string ^= c == '"' && !escaped;
+            escaped = string && c == '\\' && !escaped;
+            keep
+        })
+        .collect()
 }
 
-fn trimmed(mut reply: Reply) -> Reply {
+pub(super) fn trimmed(mut reply: Reply) -> Reply {
     reply.reasoning = reply.reasoning.trim().to_string();
     reply.content = reply.content.trim().to_string();
     reply.error = None;
@@ -166,10 +170,13 @@ fn a_value_is_held_until_its_end_is_certain() {
     let (source, _, prompt) = TEMPLATES[0];
     let (posture, tools) = posture_of(source, "served", prompt, &spec, &spec.cases[0]);
     let head = "<tool_call>\n<function=write_file>\n<parameter=path>\na.xml</parameter>";
-    for (tail, path) in [
-        ("", "a.xml"),
-        ("\n</function>\n</tool_call>", "a.xml"),
-        ("b\n</parameter>\n</function>\n", "a.xml</parameter>b"),
+    for (tail, want) in [
+        ("", r#"{"path":"a.xml""#),
+        ("\n</function>\n</tool_call>", r#"{"path":"a.xml"}"#),
+        (
+            "b\n</parameter>\n</function>\n",
+            r#"{"path":"a.xml</parameter>b"}"#,
+        ),
     ] {
         let mut emitter = ChoiceEmitter::new(
             posture.reasoning_parser(),
@@ -187,10 +194,6 @@ fn a_value_is_held_until_its_end_is_certain() {
         };
         assert_eq!(sent(emitter.push(head)), "", "before {tail:?}");
         let arguments = sent(emitter.push(tail)) + &sent(emitter.flush());
-        assert_eq!(
-            arguments,
-            json!({"path": path}).to_string(),
-            "after {tail:?}"
-        );
+        assert_eq!(arguments, want, "after {tail:?}");
     }
 }

@@ -114,6 +114,14 @@ for template in Qwen3-Coder Qwen3.5-4B; do
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
+# Every cut of one call in each format.
+for path in "$REPLIES"/cuts/*.json; do
+  template="$(basename "$path" .json)"
+  "$WORK/chat_parse" --cuts "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+    < "$REPLIES/cuts.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
+    cp "$WORK/replies.json" "$path" ||
+    { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
+done
 # The grammar llama-server samples a turn with tools with: every bundled
 # template's for the census, four of them checked in.
 GRAMMARS=crates/frink-server/tests/llama_grammars

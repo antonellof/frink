@@ -1226,9 +1226,16 @@ implies, resolved the same way on `/v1/chat/completions`,
   `args` object as the model wrote it (`{}` when it is not an object),
   as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
-- For Qwen3-Coder, GLM, MiniMax-M2 and DeepSeek-V3.2, a reply cut off
-  before the call names its tool has no call. The stream sends no opener;
-  the non-streamed answer still has it in `content` (#924).
+- A reply cut off inside a call, in any format: nothing from the call's
+  opener on is in `content`. Cut before the tool is named, there is no
+  call. Cut after, the call is there with the arguments that had arrived
+  and their JSON left open (`{"city":"Ro`), as in llama.cpp, so check
+  for `length` before you parse them. On a whole `/v1/messages` answer,
+  whose `input` is an object, they are `{}`.
+- A turn may hold several calls. `parallel_tool_calls: false` returns the
+  first. The turn ends at the model's own end token; only a Hermes turn of
+  one call, and a template that shows no tools, also stop at
+  `</tool_call>`.
 - A call naming a tool the request did not offer is dropped; a
   namespaced name (`skills:read`) is forwarded. Inkling forwards every
   name, as llama.cpp's Inkling parser does.

@@ -282,6 +282,21 @@ mod tests {
             let one = json!({"tool_choice": choice, "parallel_tool_calls": false});
             assert!(!stops(CODER, one).contains(&marker), "{choice}");
         }
+        // It is all that closes a GLM call, MiniMax-M3's closer ends in
+        // it, and no other format writes it.
+        for wire in [
+            "<tool_call>f<arg_key>a</arg_key>",
+            "]<]minimax[>[<tool_call>",
+            "<minimax:tool_call>",
+            "[TOOL_CALLS]",
+        ] {
+            let source = format!("{{% if tools %}}{wire}{{% endif %}}");
+            for extra in [json!({}), json!({"parallel_tool_calls": false})] {
+                assert!(!stops(&source, extra).contains(&marker), "{wire}");
+            }
+        }
+        // Without tools in the template the prompt asks for one call.
+        assert!(stops("{{ messages }}", json!({})).contains(&marker));
     }
 
     /// Qwen3-Coder's rule: free text until `<tool_call>`, or, without a
@@ -342,8 +357,8 @@ mod tests {
         assert_eq!(json_mode.grammar_type, GrammarType::OutputFormat);
     }
 
-    /// A schema only this server cannot convert leaves the call free, and
-    /// the stop string with it; one llama-server refuses is a 400.
+    /// A schema only this server cannot convert leaves the call free; one
+    /// llama-server refuses is a 400.
     #[test]
     fn a_schema_is_refused_only_where_llama_server_refuses_it() {
         let with = |schema: Value| {
@@ -355,7 +370,7 @@ mod tests {
         };
         let free = with(json!({"allOf": [{"type": "object"}]})).unwrap();
         assert!(free.grammar.is_none());
-        assert!(free.stop.contains(&"</tool_call>".to_string()));
+        assert!(!free.stop.contains(&"</tool_call>".to_string()));
         let (status, axum::Json(body)) = with(json!({"type": "banana"})).err().unwrap();
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "tools");

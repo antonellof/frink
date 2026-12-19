@@ -117,6 +117,7 @@ fn gemma_prefix(mut rest: &str) -> String {
             out += &Value::from(text).to_string();
             rest = after;
         } else if gemma::QUOTE.starts_with(rest) {
+            out.push('"');
             break;
         } else {
             out.push(c);
@@ -136,6 +137,17 @@ fn gemma_prefix(mut rest: &str) -> String {
         }
     }
     out
+}
+
+/// Gemma 4's arguments from past their `{`, of a call that closed. Text
+/// that is no such object (a value without its quotes) is read pair by
+/// pair.
+pub(super) fn gemma_whole(args: &str) -> String {
+    let json = gemma_prefix(&format!("{args}{}", gemma::ARGS_CLOSE));
+    match serde_json::from_str::<Value>(&json) {
+        Ok(value) => value.to_string(),
+        Err(_) => gemma_arguments(args),
+    }
 }
 
 /// MiniMax-M3: the members of an element that has not closed, each after
@@ -163,16 +175,21 @@ fn m3_members(text: &str, schema: Option<&Value>, array: bool) -> String {
         } else {
             props.and_then(|p| p.get(&name))
         };
-        if !out.is_empty() {
+        let mut member = match array {
+            true => String::new(),
+            false => format!("{}:", Value::String(name)),
+        };
+        member += &match next {
+            Some(_) => m3_nested_value(&inner, schema).to_string(),
+            None => m3_open_value(&inner, schema),
+        };
+        if !out.is_empty() && !member.is_empty() {
             out.push(',');
         }
-        if !array {
-            out += &format!("{}:", Value::String(name));
-        }
+        out += &member;
         let Some(next) = next else {
-            return out + &m3_open_value(&inner, schema);
+            break;
         };
-        out += &m3_nested_value(&inner, schema).to_string();
         pos = next;
     }
     out
@@ -221,7 +238,7 @@ impl ToolCallParser {
     fn cut_value(&self, tool: &str, key: &str, raw: &str, wire_says_string: bool) -> String {
         let raw = match self.markers.trim_newlines {
             TrimStyle::One => raw.strip_prefix('\n').unwrap_or(raw),
-            TrimStyle::None | TrimStyle::All => raw,
+            TrimStyle::None => raw,
         };
         let schema = self.tools.get(tool);
         let property = schema.and_then(|t| {
@@ -259,11 +276,12 @@ impl ToolCallParser {
     /// The calls of `body`, a list of JSON objects with commas or
     /// nothing between them, whose end has not arrived.
     pub(super) fn cut_list(&self, body: &str, calls: &mut Vec<ToolCall>) -> Tail {
+        let first = calls.len();
         let mut rest = body;
         loop {
             rest = rest.trim_start_matches(|c: char| c.is_whitespace() || ";,".contains(c));
             if rest.is_empty() {
-                return if calls.is_empty() {
+                return if calls.len() == first {
                     Tail::Unnamed
                 } else {
                     Tail::Read
@@ -278,6 +296,8 @@ impl ToolCallParser {
                 continue;
             }
             return match json_call(rest) {
+                // After a call, what the list ends with.
+                Err(()) if calls.len() > first => Tail::Read,
                 Err(()) => Tail::Text,
                 Ok(None) => Tail::Unnamed,
                 Ok(Some((name, arguments))) => {
@@ -292,6 +312,44 @@ impl ToolCallParser {
                 }
             };
         }
+    }
+
+    /// Whether `body` ends before the name of its first call.
+    fn unnamed_list(&self, body: &str) -> bool {
+        let mut calls = Vec::new();
+        self.cut_list(body, &mut calls) == Tail::Unnamed && calls.is_empty()
+    }
+
+    /// Whether `text`, which ends a reply after a call, is the start of
+    /// the block's closer or of the next opener.
+    pub(super) fn begins_marker(&self, text: &str) -> bool {
+        let text = text.trim();
+        let markers = [self.markers.open, self.markers.close];
+        !text.is_empty() && markers.iter().any(|marker| marker.starts_with(text))
+    }
+
+    /// End a muse-glimmer tool channel that the reply stopped in before
+    /// its invoke: the header has named the tool.
+    pub(super) fn end_cut_channel(&mut self, events: &mut Vec<ToolCallEvent>) {
+        let Some(name) = self.recipient.take().map(|name| self.canonical_name(name)) else {
+            return;
+        };
+        if !self.known(&name) {
+            return;
+        }
+        let index = self.emitted;
+        events.push(ToolCallEvent::CallStart {
+            index,
+            name: name.clone(),
+        });
+        self.buffer.clear();
+        let open = OpenCall {
+            index,
+            name,
+            ledger: String::new(),
+            started: false,
+        };
+        self.end_cut_call(open, events);
     }
 
     /// Gemma 4's one call from past its block opener, which nothing
@@ -325,26 +383,23 @@ impl ToolCallParser {
         let open = self.markers.open;
         if self.format == ToolCallFormat::Llama3 && !text.contains(open) {
             let at = text.len() - text.trim_start().len();
-            let unnamed = text[at..].starts_with('{')
-                && self.cut_list(&text[at..], &mut Vec::new()) == Tail::Unnamed;
+            let unnamed = text[at..].starts_with('{') && self.unnamed_list(&text[at..]);
             return unnamed.then_some(0);
         }
+        // The first one: a later one may be quoted inside a value.
         let first = match self.markers.invoke {
-            Some(invoke) => text.rfind(open).or_else(|| text.rfind(invoke.open))?,
-            None if self.format.streams_arguments() => text.rfind(open)?,
+            Some(invoke) => text.find(open).or_else(|| text.find(invoke.open))?,
             None => text.find(open)?,
         };
         let body = text[first..].strip_prefix(open).unwrap_or(&text[first..]);
         let body = body.trim_start();
         let unnamed = match self.format {
-            ToolCallFormat::Qwen25 | ToolCallFormat::Llama3 => {
-                self.cut_list(body, &mut Vec::new()) == Tail::Unnamed
-            }
+            ToolCallFormat::Qwen25 | ToolCallFormat::Llama3 => self.unnamed_list(body),
             ToolCallFormat::Mistral => {
                 body.is_empty()
                     || body
                         .strip_prefix('[')
-                        .is_some_and(|list| self.cut_list(list, &mut Vec::new()) == Tail::Unnamed)
+                        .is_some_and(|list| self.unnamed_list(list))
             }
             ToolCallFormat::Gemma4 => self.cut_gemma(body) == Ok(None),
             ToolCallFormat::Glm47 => {

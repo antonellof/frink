@@ -558,6 +558,20 @@ pub fn find_atem_switch(text: &str) -> Option<AtemSwitch> {
 }
 
 /// The recipient a header names, if it names one.
+/// Whether `header`, the text after a `<|start|>` that no
+/// `<|message|>` follows, is a header cut off rather than text. Where
+/// the prompt wrote the marker (`synthetic`) it wrote the role too, so
+/// the role alone is an answer.
+pub(super) fn atem_header_begins(header: &str, synthetic: bool) -> bool {
+    const ROLE: &str = "assistant";
+    const RECIPIENT: &str = " to=";
+    if ROLE.starts_with(header) {
+        return !synthetic;
+    }
+    let header = header.strip_prefix(ROLE).unwrap_or(header);
+    RECIPIENT.starts_with(header) || header.starts_with(RECIPIENT)
+}
+
 pub fn atem_recipient(header: &str) -> Option<String> {
     let index = header.find("to=")? + "to=".len();
     let run: String = header[index..]
@@ -1104,9 +1118,12 @@ impl ReasoningParser {
                 if at_end {
                     // At end of stream a candidate that never received
                     // its `<|message|>` is not a header: deliver the
-                    // tail, drop only the marker.
+                    // tail, drop only the marker. One cut off names
+                    // nobody yet and goes whole.
                     let tail = self.atem.buffer[ATEM_START.len()..].to_string();
-                    push_seek_text(&mut out.content, &tail);
+                    if !atem_header_begins(&tail, synthetic) {
+                        push_seek_text(&mut out.content, &tail);
+                    }
                     self.atem.synthetic_open = false;
                     self.atem.buffer.clear();
                 }

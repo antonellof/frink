@@ -12,6 +12,7 @@
 //! chat stream's [`ChoiceEmitter`] in pieces.
 
 mod coder;
+mod cuts;
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};

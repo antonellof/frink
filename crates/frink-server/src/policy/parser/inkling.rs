@@ -273,18 +273,23 @@ pub(crate) struct Call {
     /// The `name` member's string content as written, escapes and all:
     /// upstream captures the bytes between the quotes.
     pub(crate) name: String,
-    /// The `args` member as written when it is an object, else `{}`.
+    /// The `args` member as written when it is an object, else `{}`. Of
+    /// a call cut off, as far as it was written.
     pub(crate) arguments: String,
     /// Bytes of the body read, from `{` through `<|end_message|>` (or
     /// as far as the output went, at its end).
     consumed: usize,
+    /// Whether the reply ended inside the call.
+    cut: bool,
 }
 
 impl Call {
     /// The block [`Blocks`] forwards and [`Calls`] reads.
     fn canonical(&self) -> String {
+        let close = if self.cut { "" } else { "}" };
+        let end = if self.cut { "" } else { END };
         format!(
-            "{HEADER}{TOOL_JSON}{{\"name\":\"{}\",\"args\":{}}}{END}",
+            "{HEADER}{TOOL_JSON}{{\"name\":\"{}\",\"args\":{}{close}{end}",
             self.name, self.arguments
         )
     }
@@ -378,6 +383,7 @@ fn parse_call(text: &str, at_end: bool) -> CallParse {
                 "{".to_string()
             },
             consumed: text.len(),
+            cut: true,
         })
     };
     for lit in [",", "\"args\"", ":"] {
@@ -414,6 +420,7 @@ fn parse_call(text: &str, at_end: bool) -> CallParse {
                 "{}".to_string()
             },
             consumed,
+            cut: false,
         })
     };
     at = skip_space(text, at);
@@ -423,6 +430,9 @@ fn parse_call(text: &str, at_end: bool) -> CallParse {
     literal!("}");
     if at_end && at == text.len() {
         return complete(at);
+    }
+    if at_end && END.starts_with(&text[at..]) {
+        return complete(text.len());
     }
     literal!(END);
     complete(at)
@@ -769,7 +779,7 @@ mod tests {
                 "{bad}"
             );
         }
-        // Cut off by the token limit: complete args stand, cut ones go.
+        // Cut off by the token limit: args are what was written of them.
         assert_eq!(
             served(
                 with_tools(),
@@ -784,7 +794,7 @@ mod tests {
                 "<|message_model|>w<|content_invoke_tool_json|>{\"name\":\"z\",\"args\":{\"a\":1"
             )
             .2,
-            vec![]
+            vec![("z".to_string(), r#"{"a":1"#.to_string())]
         );
     }
 

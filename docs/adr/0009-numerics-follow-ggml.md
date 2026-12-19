@@ -70,6 +70,12 @@ frink uses.
   tool does not declare, text that is not of the declared type, or
   whitespace around a value that cannot be a string. Nothing of a value
   is streamed before its end is certain.
+- A reply cut off inside a tool call reads as in llama.cpp at every
+  character (#924), but for three cuts: where llama.cpp's tag ends with
+  the newline after it, frink's has ended without it; a MiniMax-M2 key is
+  sent once its tag is whole, not once its name is; and a first
+  `<|channel|>` of gpt-oss that is cut in two, which is one token, stays
+  text.
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's

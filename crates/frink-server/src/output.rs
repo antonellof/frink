@@ -328,7 +328,12 @@ fn extract_tool_calls(
     // bare `{"name": …, "parameters": {…}}`. Gating on markers alone
     // returned every such call to the client as prose.
     let bare_llama_call = native == ToolCallFormat::Llama3 && text.trim_start().starts_with('{');
-    if tools.is_empty() || !(bare_llama_call || ToolCallParser::text_may_contain_call(text)) {
+    // muse-glimmer names the tool in a channel's header, before any
+    // marker, and its reader decides what is text.
+    let channels = native == ToolCallFormat::MuseGlimmer;
+    if tools.is_empty()
+        || !(bare_llama_call || channels || ToolCallParser::text_may_contain_call(text))
+    {
         return (text.to_string(), Vec::new());
     }
     let schemas = tool_schemas(tools);
@@ -363,6 +368,11 @@ fn extract_tool_calls(
                     .collect(),
             );
         }
+    }
+    if channels {
+        let (content, calls) = parsers[0].parse_complete(text);
+        debug_assert!(calls.is_empty());
+        return (content.trim().to_string(), Vec::new());
     }
     // Cut off before the tool was named: no call, and its opener is not
     // the answer.

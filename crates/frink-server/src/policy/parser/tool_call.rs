@@ -76,8 +76,8 @@ use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::ministral3;
 use crate::policy::parser::reasoning::{
-    atem_boundary, atem_hold_len, atem_marker_inside, atem_recipient, AtemBoundary,
-    ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
+    atem_boundary, atem_header_begins, atem_hold_len, atem_marker_inside, atem_recipient,
+    AtemBoundary, ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
 };
 use crate::policy::parser::value_types::Types;
 
@@ -518,7 +518,7 @@ impl ToolCallFormat {
                     close: "</parameter>",
                 }),
                 value_close: None,
-                trim_newlines: TrimStyle::All,
+                trim_newlines: TrimStyle::None,
                 undeclared: Undeclared::Loose,
             },
             ToolCallFormat::DeepSeekV32 => Markers {
@@ -551,7 +551,7 @@ impl ToolCallFormat {
                     close: "</arg_value>",
                 }),
                 value_close: None,
-                trim_newlines: TrimStyle::All,
+                trim_newlines: TrimStyle::None,
                 undeclared: Undeclared::Loose,
             },
         }
@@ -603,8 +603,6 @@ pub(crate) enum TrimStyle {
     /// Strip at most one leading and one trailing newline -- the ones
     /// the template's own layout inserts.
     One,
-    /// Strip all surrounding whitespace.
-    All,
 }
 
 /// What a parameter the request's schema never mentioned is worth.
@@ -712,6 +710,9 @@ pub struct ToolCallParser {
     one_call: bool,
     /// [`Self::finish`] was called: nothing more arrives.
     ended: bool,
+    /// muse-glimmer: who the open channel is for, until a call in it has
+    /// opened.
+    recipient: Option<String>,
 }
 
 #[derive(Debug)]
@@ -772,6 +773,7 @@ impl ToolCallParser {
             ministral3: ministral3::Calls::default(),
             one_call: false,
             ended: false,
+            recipient: None,
         }
     }
 
@@ -940,6 +942,9 @@ impl ToolCallParser {
         }
         let mut rest = std::mem::take(&mut self.buffer);
         if rest.is_empty() {
+            return events;
+        }
+        if self.emitted > 0 && self.begins_marker(&rest) {
             return events;
         }
         let cut = self.cut_opener(&rest);
@@ -1350,7 +1355,6 @@ impl ToolCallParser {
                 .unwrap_or(raw)
                 .strip_suffix('\n')
                 .unwrap_or_else(|| raw.strip_prefix('\n').unwrap_or(raw)),
-            TrimStyle::All => raw.trim(),
         };
         if wire_says_string {
             return Value::String(trimmed.to_string());
@@ -1399,7 +1403,9 @@ impl ToolCallParser {
             calls.extend(self.calls_from_list(text[body_start..end].trim(), calls.len()));
             cursor = end + close.len();
         }
-        normal.push_str(&text[cursor..]);
+        if calls.is_empty() || !self.begins_marker(&text[cursor..]) {
+            normal.push_str(&text[cursor..]);
+        }
         (normal, calls)
     }
 
@@ -1552,7 +1558,7 @@ impl ToolCallParser {
                         calls.push(ToolCall {
                             index: calls.len(),
                             name: name.to_string(),
-                            arguments: gemma_arguments(args),
+                            arguments: cut::gemma_whole(args),
                         });
                     }
                 }
@@ -2067,6 +2073,9 @@ impl ToolCallParser {
         }
         let consumed = self.buffer.len() != before;
         self.buffer.push_str(&remainder);
+        if !scratch.is_empty() {
+            self.recipient = None;
+        }
         events.extend(
             scratch
                 .into_iter()
@@ -2109,6 +2118,8 @@ impl ToolCallParser {
         if let Some(open) = self.open.take() {
             self.end_cut_call(open, events);
             self.truncated_channel = true;
+        } else if self.channel == Channel::Tool {
+            self.end_cut_channel(events);
         }
         let mut residual = std::mem::take(&mut self.buffer);
         let channel = self.channel;
@@ -2128,14 +2139,15 @@ impl ToolCallParser {
             // the client.
             return;
         }
+        if let Some(at) = residual.rfind(ATEM_START) {
+            if atem_header_begins(&residual[at + ATEM_START.len()..], synthetic) {
+                residual.truncate(at);
+            }
+        }
         if synthetic {
             if let Some(rest) = residual.strip_prefix(ATEM_START) {
                 residual = rest.to_string();
             }
-        }
-        // A header cut off before its `<|message|>` names nobody yet.
-        if let Some(at) = atem_cut_header(&residual, synthetic) {
-            residual.truncate(at);
         }
         // Any other `<|start|>` without a `<|message|>` is not a header:
         // deliver the text, drop only the markers.
@@ -2153,6 +2165,7 @@ impl ToolCallParser {
 
     /// Enter the channel a header just named.
     fn enter_recipient(&mut self, recipient: &str) {
+        self.recipient = Some(recipient.to_string());
         self.channel = match recipient {
             "self" => Channel::Skip,
             "user" => Channel::Text,
@@ -2616,23 +2629,6 @@ fn atem_residue_end(text: &str) -> (usize, bool) {
     (at, false)
 }
 
-/// Where a header starts that `text` ends in before its `<|message|>`.
-/// With `synthetic`, the prompt wrote its start.
-fn atem_cut_header(text: &str, synthetic: bool) -> Option<usize> {
-    const ROLE: &str = "assistant";
-    const RECIPIENT: &str = " to=";
-    let (at, header) = match text.rfind(ATEM_START) {
-        Some(at) => (at, &text[at + ATEM_START.len()..]),
-        None if synthetic => (0, text),
-        None => return None,
-    };
-    let header = header.strip_prefix(ROLE).unwrap_or(header);
-    let cut = RECIPIENT.starts_with(header)
-        || header.starts_with(RECIPIENT)
-        || (!header.is_empty() && ROLE.starts_with(header));
-    cut.then_some(at)
-}
-
 fn close_ledger(open: &OpenCall) -> String {
     if open.started {
         format!("{}}}", open.ledger)
@@ -3037,15 +3033,22 @@ mod tests {
         }
     }
 
-    /// An unclosed block that is not a whole call -- generation cut
-    /// mid-JSON -- stays text rather than becoming a guessed call.
+    /// An unclosed block that is no call -- an answer that mentions the
+    /// tag -- stays text rather than becoming a guessed call.
     #[test]
-    fn a_truncated_hermes_block_stays_text() {
-        let text = "<tool_call>\n{\"name\": \"get_weather\", \"argum";
-        let qwen = parser(ToolCallFormat::Qwen25);
-        let (rest, calls) = qwen.parse_complete(text);
-        assert!(calls.is_empty());
-        assert_eq!(rest, text);
+    fn an_unclosed_tag_in_prose_stays_text() {
+        for text in [
+            "Write <tool_call> before a call.",
+            "Write <tool_call>\n{\"answer\": 4",
+        ] {
+            let qwen = parser(ToolCallFormat::Qwen25);
+            assert_eq!(qwen.cut_opener(text), None);
+            let (rest, calls) = qwen.parse_complete(text);
+            assert!(calls.is_empty());
+            assert_eq!(rest, text);
+            let events = stream(&mut parser(ToolCallFormat::Qwen25), text, 1);
+            assert_eq!(text_of(&events), text);
+        }
     }
 
     #[test]
@@ -3329,10 +3332,10 @@ mod tests {
         assert_eq!(text_of(&events), "compare a <tool b");
     }
 
-    /// A generation truncated mid-call still leaves the client with
-    /// parseable JSON.
+    /// A generation truncated mid-call leaves the client with what had
+    /// arrived, its JSON open, so it is not taken for a finished call.
     #[test]
-    fn a_truncated_call_is_closed_with_what_it_has() {
+    fn a_truncated_call_keeps_what_it_has_and_stays_open() {
         let mut parser = parser(ToolCallFormat::MiniMax);
         let events = stream(
             &mut parser,
@@ -3342,7 +3345,7 @@ mod tests {
         );
         let calls = calls_of(&events);
         assert_eq!(calls.len(), 1);
-        serde_json::from_str::<Value>(&calls[0].2).expect("valid JSON despite truncation");
+        assert_eq!(calls[0].2, r#"{"city":"Rome""#);
     }
 
     /// A reply may end at any character of a call. Before the tool is

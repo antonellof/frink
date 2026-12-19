@@ -26,6 +26,15 @@
 // common/sampling.cpp feeds it before the first draw. An absent "parallel_tool_calls" takes the template's
 // own default, as tools/server/server-common.cpp does.
 //
+//   chat_parse --cuts <template> <bos> <eos> < cuts.json > rows.json
+//
+// cuts.json's cases name their "template". Those of this one are read as
+// if the reply had ended after each of its characters, one row a cut:
+// [bytes, reasoning, content, name, arguments, name, ...], or [bytes]
+// where the server would answer with an error. It is the streamed
+// reading; a cut the finished parse reads otherwise has a second row,
+// which starts with "whole".
+//
 // llama.cpp logs to stdout, so stdout is pointed at stderr until the
 // answer is written.
 #include "chat.h"
@@ -53,6 +62,22 @@ static common_json message(const common_chat_msg & msg) {
     }
     out["calls"] = calls;
     return out;
+}
+
+// One reply as a row: where it was cut, the thought, the text, and each
+// call's name and arguments; the cut alone where it is refused.
+static common_json row_of(size_t at, const common_chat_msg * msg) {
+    common_json row = common_json::array();
+    row.push_back(at);
+    if (msg != nullptr) {
+        row.push_back(msg->reasoning_content);
+        row.push_back(msg->content);
+        for (const auto & call : msg->tool_calls) {
+            row.push_back(call.name);
+            row.push_back(call.arguments);
+        }
+    }
+    return row;
 }
 
 // The first line of what was thrown: the rest quotes the message.
@@ -112,12 +137,13 @@ static common_json grammar_of(const common_chat_templates * tmpls, const common_
 
 int main(int argc, char ** argv) {
     const bool grammars = argc > 1 && std::string(argv[1]) == "--grammars";
-    if (grammars) {
+    const bool cuts     = argc > 1 && std::string(argv[1]) == "--cuts";
+    if (grammars || cuts) {
         argv++;
         argc--;
     }
     if (argc != 4) {
-        fprintf(stderr, "usage: chat_parse [--grammars] <template> <bos> <eos> < spec.json\n");
+        fprintf(stderr, "usage: chat_parse [--grammars | --cuts] <template> <bos> <eos> < spec.json\n");
         return 2;
     }
     const int answer = dup(STDOUT_FILENO);
@@ -141,7 +167,12 @@ int main(int argc, char ** argv) {
             }
             spec["cases"] = common_json::array();
         }
+        std::string rows;
         for (const auto & test : spec.at("cases")) {
+            if (cuts && std::string(argv[1]).find("/" + test.at("template").get<std::string>() + ".jinja") ==
+                            std::string::npos) {
+                continue;
+            }
             auto inputs = one_turn();
             if (test.value("tools", true)) {
                 inputs.tools = common_chat_tools_parse_oaicompat(spec.at("tools"));
@@ -153,6 +184,34 @@ int main(int argc, char ** argv) {
                 common_reasoning_format_from_name(test.value("reasoning_format", std::string("auto")));
 
             const std::string output = test.at("output").get<std::string>();
+            if (cuts) {
+                rows += rows.empty() ? "" : ",\n";
+                rows += common_json(test.at("name")).dump() + ": [\n";
+                for (size_t at = 0; at < output.size();) {
+                    at += char_len((unsigned char) output[at]);
+                    std::string read[2];
+                    for (const bool streamed : { true, false }) {
+                        common_chat_session session(tmpls.get(), nullptr, inputs, common_chat_session_params());
+                        try {
+                            for (size_t from = 0; streamed && from < at;) {
+                                const size_t len = char_len((unsigned char) output[from]);
+                                session.feed(common_chat_input(output.substr(from, len)));
+                                from += len;
+                            }
+                            const auto msg = session.finish(common_chat_input(streamed ? "" : output.substr(0, at)));
+                            read[streamed] = row_of(at, &msg).dump();
+                        } catch (const std::exception &) {
+                            read[streamed] = row_of(at, nullptr).dump();
+                        }
+                    }
+                    rows += read[1];
+                    if (read[0] != read[1]) {
+                        rows += ",\n[\"whole\"," + read[0].substr(1);
+                    }
+                    rows += at < output.size() ? ",\n" : "\n]";
+                }
+                continue;
+            }
             common_json       reply  = common_json::object();
             {
                 common_chat_session session(tmpls.get(), nullptr, inputs, common_chat_session_params());
@@ -194,7 +253,7 @@ int main(int argc, char ** argv) {
             }
             replies[test.at("name").get<std::string>()] = reply;
         }
-        const std::string out = replies.dump(2) + "\n";
+        const std::string out = cuts ? "{\n" + rows + "\n}\n" : replies.dump(2) + "\n";
         FILE *            f   = fdopen(answer, "wb");
         if (f == nullptr || fwrite(out.data(), 1, out.size(), f) != out.size() || fclose(f) != 0) {
             fprintf(stderr, "chat_parse: cannot write the answer\n");

@@ -377,6 +377,17 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **A tool call cut off by `max_tokens` is sent as far as it got** (#924),
+  as in llama.cpp, in every call format. Its arguments end where the reply
+  did, with their JSON open (`{"city":"Ro`); before, they were closed
+  without the value being written, or the call was lost. Nothing of the
+  call is in `content` any more. Check `finish_reason` for `length` before
+  you parse them.
+- **A GLM or MiniMax-M3 turn may hold several calls** (#924). frink ended
+  every turn with tools at `</tool_call>`, which llama.cpp does not, so
+  these kept the first call only. `parallel_tool_calls: false` still gives
+  one. An argument that holds the text `</tool_call>` is no longer cut
+  there in the other formats either.
 - **A forced Qwen3-Coder call no longer enforces a string's `enum`**
   (#898), as in llama.cpp: `tool_choice: "required"` or a named tool uses
   the grammar of `auto`, where an argument that may be a string takes any
@@ -427,12 +438,15 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **GLM and MiniMax-M2 string arguments keep the whitespace at their
+  edges** (#924), as in llama.cpp. A file's last newline was lost.
+- **A nested object or list in a Gemma 4 call is one** (#924). It came back
+  as a string with Gemma's own quote marks in it.
 - **A reply cut off before a tool call names its tool no longer aborts
   the server** (#930). With Qwen3-Coder, GLM-4.6/4.7, MiniMax-M2 and
   DeepSeek-V3.2 calls, a reply that ended between the call's opener and
   the end of the tool's name (`max_tokens` is enough) overflowed the
-  stack. It is now no call, as in llama.cpp. The stream sends no opener;
-  the non-streamed answer still has it in `content` (#924).
+  stack. It is now no call, as in llama.cpp.
 - **Routed experts on Metal follow ggml's rule for a short prefill**
   (#909). A prefill of fewer than 32 tokens, or over weight rows under
   64 wide, ran the GEMM that rounds weights and activations to half,
