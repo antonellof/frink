@@ -1,6 +1,7 @@
 //! The blocks the vision graphs share, as `mtmd-graph.cpp` builds them
-//! for `models/qwen2vl.cpp`, `models/qwen3vl.cpp` and
-//! `models/siglip.cpp` at the pin: the patch embedding
+//! for `models/qwen2vl.cpp`, `models/qwen3vl.cpp`,
+//! `models/siglip.cpp`, `models/pixtral.cpp` and `models/llava.cpp` at
+//! the pin: the patch embedding
 //! (`build_inp_temporal_merge`'s two kernels and 2x2 merge order, or
 //! `build_inp`'s one kernel in raster order), one ViT block
 //! (`build_norm`, `build_attn`, `build_ffn`), the merger MLP, and

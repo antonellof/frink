@@ -368,7 +368,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 22] = [
+const GOLDENS: [GoldenRow; 26] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -473,6 +473,25 @@ const GOLDENS: [GoldenRow; 22] = [
     (
         "pixtral12b_small",
         "pixtral12b_mmproj",
+        "pixtral12b_text",
+        &["small"],
+    ),
+    ("llava_small", "llava_mmproj", "pixtral12b_text", &["small"]),
+    (
+        "llava_large_b5",
+        "llava_mmproj",
+        "pixtral12b_text",
+        &["large"],
+    ),
+    (
+        "llava_two_b5",
+        "llava_mmproj",
+        "pixtral12b_text",
+        &["tall", "small"],
+    ),
+    (
+        "llava_norm_small",
+        "llava_norm_mmproj",
         "pixtral12b_text",
         &["small"],
     ),
@@ -681,6 +700,52 @@ fn pixtral12b_decodes_through_an_image_on_the_llama_tower() {
 #[test]
 fn pixtral_rows_are_causal_and_unscaled() {
     for name in ["pixtral_small", "pixtral_two_b5", "pixtral12b_small"] {
+        let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+        let g = golden(name);
+        for edit in [Edit::NonCausal, Edit::ScaledRows] {
+            let got = run(mmproj, text, images, &g, edit, HOST);
+            let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+            eprintln!("{name}: sabotage misses by {w}");
+            assert!(w > 4.0 * TOL, "{name}: a sabotaged rule misses by only {w}");
+        }
+    }
+}
+
+/// LLaVA 1.5 (docs/plans/multimodal.md, step 7) through a plain `llama`
+/// text tower: the image's 64 rows at text positions with no marker on
+/// either side (`mtmd.cpp:1053-1067` sets neither), decoded causally.
+#[test]
+fn llava_decodes_through_an_image_with_no_markers() {
+    check_named("llava_small");
+}
+
+/// In batches of five, each causal.
+#[test]
+fn llava_decodes_an_image_in_batches_of_five() {
+    check_named("llava_large_b5");
+}
+
+/// Two images with nothing between them, the prompt opening on the
+/// first: with no marker, not one text token separates the two chunks.
+#[test]
+fn llava_decodes_through_two_adjacent_images_in_batches_of_five() {
+    check_named("llava_two_b5");
+}
+
+/// Yi-VL's normed projector, 36 rows.
+#[test]
+fn llava_with_a_normed_projector_decodes_through_an_image() {
+    check_named("llava_norm_small");
+}
+
+/// The rules LLaVA's decode keeps matter on these fixtures, as
+/// [`pixtral_rows_are_causal_and_unscaled`] has it for Pixtral's.
+///
+/// Sabotage: `VisionTower::decode_attention` answering `NonCausal` for
+/// LLaVA turns every `llava*` golden red at step 0.
+#[test]
+fn llava_rows_are_causal_and_unscaled() {
+    for name in ["llava_small", "llava_two_b5", "llava_norm_small"] {
         let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
         let g = golden(name);
         for edit in [Edit::NonCausal, Edit::ScaledRows] {

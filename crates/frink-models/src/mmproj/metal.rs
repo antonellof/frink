@@ -3,7 +3,8 @@
 //! run on the device as written ([`super::backend`]). The whole tower
 //! is one command buffer; the host reads back the window order's
 //! permutation (Qwen2.5-VL), the deepstack rows (Qwen3-VL), the grid
-//! Gemma 3 pools, the grid Pixtral's merger unfolds, and the answer.
+//! Gemma 3 pools, the grid Pixtral's merger unfolds, the rows LLaVA's
+//! class token joins and leaves, and the answer.
 //!
 //! The arithmetic is ggml-metal's, not ggml CPU's: the GEMM stages both
 //! sides as half (`kernel_mul_mm`), GELU is the tanh form in f32 rather

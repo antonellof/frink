@@ -244,6 +244,33 @@ mod decodes {
         );
     }
 
+    /// LLaVA (step 7): the image's rows with no marker on either side,
+    /// at text positions, causal, through a `llama` text tower, on both
+    /// engines: LLaVA 1.5's shape, two images with nothing between them,
+    /// and Yi-VL's normed projector.
+    ///
+    /// Sabotage: Pixtral's end marker given to LLaVA (`image_markers`);
+    /// red.
+    #[test]
+    fn llava_through_the_cli() {
+        check("llava_small", "llava_mmproj", "pixtral12b_text", "small");
+        // The one whose tokens an extra marker changes.
+        check("llava_large_b5", "llava_mmproj", "pixtral12b_text", "large");
+        check_images(
+            "llava_two_b5",
+            "llava_mmproj",
+            "pixtral12b_text",
+            &["tall", "small"],
+            None,
+        );
+        check(
+            "llava_norm_small",
+            "llava_norm_mmproj",
+            "pixtral12b_text",
+            "small",
+        );
+    }
+
     /// Several images, `--image` repeated and comma-separated at once
     /// (`common/arg.cpp:2650` appends every value of every occurrence):
     /// two with text between them, the tall one first; three, the prompt

@@ -66,6 +66,21 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **LLaVA 1.5 images** (#407, multimodal step 7): the `mlp` mmproj is
+  served on the CPU and on Metal, from `frink run --mmproj --image`, the
+  server's chat routes and the library, through the `llama` text tower.
+  The tower (`mmproj/llava.rs`: CLIP with its class token, or a
+  SigLIP-like one without, the blocks below the file's feature layer,
+  the activation it names, the two-layer GELU projector, and Yi-VL's
+  normed one when the file has `mm.3`) matches libmtmd's embeddings on
+  the CPU (bit for bit on arm64, within 2.6e-3 of CI's x86 goldens), after the preprocessing libmtmd does (the image letterboxed
+  into the square on CLIP's mean colour, bicubic). `mlp` used to be
+  refused. LLaVA 1.6 (`clip.vision.image_grid_pinpoints`) and several
+  stacked feature layers still are, by name. libmtmd puts the class token
+  after the patches and drops the first patch, unlike the Hugging Face
+  model; frink follows libmtmd. Six embedding goldens and four decode
+  goldens, on synthetic fixtures: no real LLaVA file has been run.
+
 - **Pixtral images** (#407, multimodal step 7): the `pixtral` mmproj
   (Mistral Small 3.1 and 3.2, Pixtral 12B) is served on the CPU and on
   Metal, from `frink run --mmproj --image`, the server's chat routes
@@ -298,6 +313,15 @@ are the ones worth reading twice.
   llama.cpp's default configuration.
 - **`frink parity` honours `FRINK_CTK` and `FRINK_CTV` on DeepSeek-V4**; it
   compared an f16 cache with whatever the reference was told to use.
+- **`-dev none` and `-ngl 0` run on the CPU in `frink run`** (#872). On a
+  build with a GPU backend the process recorded its device before it read
+  the flags, and the answer is kept for the life of the process: Q, K and
+  V were projected on Metal and the attention ran on the host. Any timing
+  of `frink -m ... -ngl 0` on a Metal build was not a CPU timing. `frink
+  bench` had the same fault until #126 and is not affected, nor is `frink
+  serve`. `quant-sensitivity`, which is CPU-only, had it too. A device
+  flag that arrives after the backend was settled on another device is
+  now refused by name instead of ignored.
 - **`sqrtsoftplus` and hash routing normalise as ggml does**: the
   selected weights are divided by their sum clamped at 6.1e-5, for one
   expert too; they were divided by `sum + 1e-20`, and left alone with one.
