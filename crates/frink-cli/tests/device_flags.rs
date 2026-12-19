@@ -14,6 +14,11 @@ const MODEL: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../frink-models/tests/fixtures/qwen2vl_text_tiny.gguf"
 );
+/// One with a tensor `quant-sensitivity` can round-trip.
+const QUANTIZABLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../frink-models/tests/fixtures/llama_biases_tiny.gguf"
+);
 
 fn frink(args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_frink"));
@@ -52,7 +57,7 @@ fn quant_sensitivity_settles_on_the_host() {
     runs(&[
         "quant-sensitivity",
         "-m",
-        MODEL,
+        QUANTIZABLE,
         "-p",
         "a",
         "--layers",
