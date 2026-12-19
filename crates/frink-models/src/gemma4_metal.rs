@@ -597,7 +597,7 @@ impl Gemma4Engine {
             hp.n_heads,
             chunk.len(),
             rope,
-            pos,
+            frink_metal::attn::RopePositions::Run(pos),
             hp.rms_norm_eps,
             true,
             None,

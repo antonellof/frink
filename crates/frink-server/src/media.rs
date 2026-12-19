@@ -49,7 +49,7 @@ use std::sync::{Arc, OnceLock};
 use frink_core::cache::KvCache;
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, gpu_build_refusal, tokenize, Chunk, Evaluated, PromptText,
+    eval_chunks, image_backend_refusal, tokenize, Chunk, Evaluated, PromptText,
 };
 use frink_models::mmproj::image::{decode_image, ImageError};
 use frink_models::tokenizer::SpecialTokens;
@@ -125,7 +125,7 @@ fn check(
     path: &str,
     conflicts: Conflicts,
 ) -> anyhow::Result<VisionTower> {
-    if let Some(why) = gpu_build_refusal() {
+    if let Some(why) = image_backend_refusal() {
         anyhow::bail!("--mmproj: {why}");
     }
     let decoder = match loaded {
@@ -500,7 +500,7 @@ pub(crate) fn prompt_chunks(
         ));
     };
     let Some(tower) = m.mmproj.as_deref() else {
-        return Err(DecodeError::Unsupported(match gpu_build_refusal() {
+        return Err(DecodeError::Unsupported(match image_backend_refusal() {
             Some(why) => format!("image input is not supported: {why}"),
             None => "image input is not supported: no multimodal projector is loaded for \
                      this model. Start frink-server with --mmproj FILE beside -m (a projector \

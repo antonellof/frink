@@ -160,8 +160,13 @@ impl Decoder {
             let need = self.layers.len();
             let cap = kv_caches
                 .iter()
-                // POSITIONS: sized against `pos`, which is a position.
-                .map(|c| c.positions().max(pos + 1).saturating_add(256))
+                // SLOTS: the token lands at `device_row`, which runs past
+                // `pos` after an image.
+                .map(|c| {
+                    c.positions()
+                        .max(Self::device_row(pos, c) + 1)
+                        .saturating_add(256)
+                })
                 .max()
                 .unwrap_or(512)
                 .max(512)
@@ -169,7 +174,11 @@ impl Decoder {
             let reset = match guard.as_mut() {
                 None => true,
                 Some(v) => {
-                    if v.len() != need || v.iter().any(|m| m.capacity() < pos + 1) {
+                    if v.len() != need
+                        || v.iter()
+                            .zip(kv_caches.iter())
+                            .any(|(m, c)| m.capacity() < Self::device_row(pos, c) + 1)
+                    {
                         // Growing / reshaping: preserve Metal-ahead tokens on host first.
                         if v.len() == need {
                             for (m, c) in v.iter_mut().zip(kv_caches.iter_mut()) {
@@ -181,15 +190,17 @@ impl Decoder {
                         }
                         true
                     } else {
-                        // A layer whose Metal KV already holds tokens
-                        // [0, pos) keeps it: the host may lag after a
+                        // A layer whose Metal KV already holds the rows
+                        // before this token's keeps it: the host may lag after a
                         // dense-stack decode, or hold placeholders after
                         // a Metal prefill. Any other layer (a new
                         // request, a prefix restore, a layer the last
                         // pass served on the host) is rebuilt from the
                         // host, which is the authority for it.
-                        Self::resync_stale_metal_layers(v, kv_caches, |m, _| m.seq_len != pos)
-                            .is_err()
+                        Self::resync_stale_metal_layers(v, kv_caches, |m, c| {
+                            m.seq_len != Self::device_row(pos, c)
+                        })
+                        .is_err()
                     }
                 }
             };
@@ -247,7 +258,11 @@ impl Decoder {
         {
             if let Some(guard) = metal_kv_guard.as_mut() {
                 if let Some(metal_kvs) = guard.as_mut() {
-                    if metal_kvs.iter().all(|m| m.seq_len == pos) {
+                    if metal_kvs
+                        .iter()
+                        .zip(kv_caches.iter())
+                        .all(|(m, c)| m.seq_len == Self::device_row(pos, c))
+                    {
                         let mut moe_layers = Vec::with_capacity(self.layers.len());
                         let mut ok = true;
                         for (li, layer) in self.layers.iter().enumerate() {
@@ -424,7 +439,10 @@ impl Decoder {
             if let Some(guard) = metal_kv_guard.as_mut() {
                 let mut clear_metal_after_stack = false;
                 if let Some(metal_kvs) = guard.as_mut() {
-                    let seq_ok = metal_kvs.iter().all(|m| m.seq_len == pos);
+                    let seq_ok = metal_kvs
+                        .iter()
+                        .zip(kv_caches.iter())
+                        .all(|(m, c)| m.seq_len == Self::device_row(pos, c));
                     if seq_ok {
                         // Build launches only for resident dense experts (Llama path).
                         let mut dense_layers = Vec::with_capacity(self.layers.len());
@@ -809,7 +827,7 @@ impl Decoder {
                             // per-layer theta / sinks / `wo` bias / gpt-oss's
                             // FFN) are NOT encoded by the per-layer launches —
                             // those layers must go to CPU here.
-                            if metal_kvs[l].seq_len == pos
+                            if metal_kvs[l].seq_len == Self::device_row(pos, cache)
                                 && !self.layer_needs_metal_stack(layer, l)
                             {
                                 // The two pre-norm weights join the four

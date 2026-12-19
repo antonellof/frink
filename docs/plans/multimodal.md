@@ -85,7 +85,10 @@ model's layers; it is its own tower here, built from the same blocks
    to Wuffs' bytes and `--mmproj` and `--image` on the CLI (5a, landed,
    below), then `image_url` on chat completions, Responses and Messages
    with upstream's URL rules (5b, landed, below).
-6. **GPU encoders** (Metal, CUDA), each against the CPU encoder.
+6. **The GPU backends**: decoding through an image on the device
+   bodies, Metal first (6a, landed, below), then CUDA, ROCm and Vulkan;
+   then the vision encoder on the GPU (Metal, CUDA), each against the
+   CPU encoder.
 7. **The other projectors**, ranked by the models that use them.
 
 ## What is refused
@@ -497,9 +500,8 @@ Positions and cache rows part after an image: 35 rows advance the
 position by 7. `KvCache` already keeps the two apart (`positions()`
 for RoPE, `rows()` for attention); the caller passes the position
 (`n_past`) and the host bodies attend over the rows. The device bodies
-assume the two are equal in places, so an embedding batch takes no
-device arm and `eval_chunks` refuses on a build with a GPU backend
-(step 6).
+assumed the two equal in places; step 6a parts them on Metal, and
+`eval_chunks` still refuses on a CUDA, ROCm or Vulkan build.
 
 ### Proof
 
@@ -629,8 +631,9 @@ decoding resumes at the position (`forward_token` at `n_past`). The
 repetition penalty's window is the prompt's text tokens.
 
 Refused by name: more than one image (the oracle decodes one), an
-image on a build with a GPU backend (`mmproj::decode::gpu_build_refusal`,
-the one predicate `eval_chunks` asks too; step 6), an image with a
+image on a CUDA, ROCm or Vulkan build
+(`mmproj::decode::image_backend_refusal`, the one predicate
+`eval_chunks` asks too; step 6), an image with a
 draft model, `--mmproj` or `--image` on the dedicated engines (MLA,
 Gemma 4, Inkling 2, GLM-5.2), a projector whose rows are not the text
 model's width, and a marker count that is not the image count
@@ -698,7 +701,7 @@ Refused by name, and why:
 - **No projector for the model** (501): a projector is checked against
   the model the server starts with and serves that model only; one
   `/admin/models/load` swaps in gets none.
-- **At startup**: `--mmproj` on a build with a GPU backend (step 6), on
+- **At startup**: `--mmproj` on a CUDA, ROCm or Vulkan build (step 6), on
   a dedicated engine, an encoder or the synthetic demo, beside
   continuous batching, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS`
   or a draft model (an image prompt is prefilled into a contiguous
@@ -727,6 +730,86 @@ its 40 cache rows as the prompt. The URL rules, `base64_decode`,
 `fs_validate_filename`, the part joining and the startup refusals have
 their own tests.
 
+## Step 6a as landed
+
+An image decodes on a Metal build, on the device: `frink -m
+qwen3-vl.gguf --mmproj mmproj.gguf --image cat.png -ngl all`, and the
+server's chat routes the same. With `-ngl 0`, `-dev none` or layers
+left on the host, the host bodies of step 4b run, as on a CPU build.
+The vision encoder stays on the CPU (step 6 owns moving it); its rows
+are uploaded as the batch's input like a token's embedding.
+
+The position and row model. After an image the cache holds `nx * ny`
+rows where the position advanced by `max(nx, ny)`, so the rows run
+ahead of the positions from then on, by the same amount for every later
+token. The Metal bodies take the two apart:
+
+| what | where it comes from |
+|---|---|
+| the KV row a token or image row lands at, and the attention prefix | the device store's own row count (`MetalKvBuffers::seq_len`), as the host bodies take the cache's rows |
+| a token's RoPE angle | the position the caller passes (`RopePositions::Run(start)`: row `b` at `start + b`, the kernel's old form) |
+| an image row's RoPE angle | its four streams and the band table (`RopePositions::Streams`): band `i` turns by stream `band_stream[i]`, as `frink_core::attention::apply_mrope` turns it on the host. The `rope_pairs` kernel reads both from buffers; for a token run it binds none and computes `start + b` as before |
+| how far the rows ran ahead | `KvCache::position_lag`, set by `KvCache::resume_at(n_past)` after each image in `eval_chunks` and kept through `truncate` |
+
+A device arm checks that its store holds the rows the host expects
+(`seq_len == KvCache::positions()`, which counts slots) and that the
+caller's position is the one those rows continue to: for a token
+`start_pos + lag == positions()` (`BatchRows::continues`) on the
+prefill arms, `seq_len == pos + lag` (`Decoder::device_row`) on the
+decode arms. An image batch continues by construction (its streams are
+given). A check that fails declines the device, and the host body runs
+after the host cache is caught up, as before. Windowed and hybrid
+layers carry no lag (an image is refused for those towers, step 4b),
+and the Gated DeltaNet bodies still check `seq_len == pos` themselves.
+
+Qwen3-VL's deepstack adds stay on the host between layers: a fused run
+of device layers (the dense stack, the one-command-buffer layer) ends
+before each layer that takes an add (`BatchRows::run_end`), so the add
+lands on the host hidden state and the next run uploads it.
+
+Refused by name: an image on a CUDA, ROCm or Vulkan build
+(`mmproj::decode::image_backend_refusal`; their bodies still rotate row
+`b` at `start_pos + b`), and everything steps 4b and 5 refuse.
+
+### Proof
+
+Against libmtmd + libllama, on the M5 Max (2026-12-19), with no
+deviation beyond the f16 KV store and the GEMM's `half` staging that
+ADR 0009 already lists:
+
+- `tests/mtmd_decode_graphs.rs`'s
+  `metal::metal_decodes_through_an_image_as_libmtmd_does` (`#[ignore]`,
+  in CI's Metal job) runs all eight step 4b goldens through the Metal
+  decode, the prompt at the golden's batch and the 32 steps through the
+  single-token body: every token is libmtmd's, the worst logit 4.2e-3
+  (p50 1.9e-3, `METAL_TOL` 1e-2), and every layer's host K rows for
+  the image are the Metal prefill's placeholders, so the device served
+  them. With `resume_at` dropped the device declines the text after the
+  image and the placeholder check goes red; with every band read from
+  stream 0 the goldens go red. `metal_image_positions_are_not_interchangeable`
+  holds that the goldens tell the image's `h` and `w` streams apart on
+  Metal (0.04 to 1.1 past them with the two swapped or flattened).
+- The goldens are 24-wide F32 towers, which the Metal GEMMs do not
+  take, so their image rows reach the per-layer attention arm only.
+  `tests/metal_image_stack.rs` writes a 64-wide Qwen3-VL tower with
+  Q8_0 projections, two deepstack layers and interleaved sections, and
+  runs one image prompt through the fused dense stack (batches of 16)
+  and the per-layer arm (batches of 3) against the host in a child
+  process: 3.2e-4 and 2.1e-4. A fused run that steps over the deepstack
+  adds misses by 0.52, the fused arms with every image row at its `t`
+  by 0.27, and the lag dropped by 0.79.
+- `frink-metal`'s `rope_positions` tests hold the kernel: streams that
+  agree are the token run bit for bit, and each band is the token
+  kernel's rotation at its own stream's position.
+- `frink-cli`'s `tests/image_cli.rs` runs each golden again with `-dev
+  metal -ngl all` on a Metal build: the same 32 tokens.
+  `frink-server`'s `on_metal_an_image_reaches_libmtmds_tokens_through_every_chat_route`
+  (`#[ignore]`) switches the device on as `-ngl` does, sends the image
+  through the three chat routes and checks that Metal encoded the work.
+  With the lag dropped both go red.
+- The text suites (CI's Metal list, `decode_step_graphs` and the rest,
+  and `frink-metal`'s own) print the same deltas as before the change.
+
 ## What remains
 
 - **More than one image** per prompt: the oracle (`mtmd_decode.cpp`)
@@ -736,8 +819,10 @@ their own tests.
   `tool_result`, `count_tokens` with an image, and an image prompt on
   the batch scheduler, the KV pool or the paged store. A remote fetch
   is not planned (step 5b says why).
-- **Steps 6 and 7.** Step 6 owns embedding rows on the device bodies
-  (Metal, CUDA, ROCm, Vulkan): those rotate row `b` at `start_pos + b`
-  and in places take the position from the cache's row count, so a GPU
-  build refuses to decode an image today.
-
+- **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate
+  row `b` at `start_pos + b` and take the KV row from the position, so
+  those builds refuse to decode an image. Each needs step 6a's
+  positions and rows and a run on its hardware. The vision encoder
+  runs on the CPU on every build; a GPU encoder is to be held to the
+  CPU encoder.
+- **Step 7**, the other projectors.

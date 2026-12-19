@@ -111,9 +111,10 @@ impl Decoder {
     /// logits in the run's own command buffer, fills the slot and
     /// returns no rows at all.
     ///
-    /// `rows` is token ids or embedding rows (`super::embd_rows`); a
-    /// batch of embedding rows takes no device arm, since each of them
-    /// rotates row `b` at `start_pos + b`.
+    /// `rows` is token ids or embedding rows (`super::embd_rows`). Either
+    /// lands after the cache's rows and rotates at its own positions; the
+    /// Metal arms take both, the CUDA, ROCm and Vulkan arms and the Metal
+    /// hybrid runs token ids only (`BatchRows::carries_streams`).
     pub(super) fn forward_hidden_batch_tapped(
         &self,
         rows: BatchRows<'_>,
@@ -135,8 +136,8 @@ impl Decoder {
         let start_pos = rows.start_pos();
         // Read only by the device arms below, none of which a CPU-only
         // build compiles.
-        let host_only = rows.host_only();
-        let _ = host_only;
+        let carries_streams = rows.carries_streams();
+        let _ = carries_streams;
         if batch_size == 0 {
             return Vec::new();
         }
@@ -172,8 +173,7 @@ impl Decoder {
         let mut mudd_hist = self.mudd_history();
 
         #[cfg(feature = "metal")]
-        let use_metal_attn = !rows.host_only()
-            && crate::decoder::metal_eligibility::metal_attn_switched_on()
+        let use_metal_attn = crate::decoder::metal_eligibility::metal_attn_switched_on()
             && self
                 .layers
                 .iter()
@@ -196,7 +196,11 @@ impl Decoder {
         #[cfg(feature = "metal")]
         if let Some(guard) = metal_kv_guard.as_mut() {
             let need = self.layers.len();
+            // SLOTS: the batch lands after the cache's rows, which run
+            // past `start_pos` after an image.
+            let slots = kv_caches.iter().map(KvCache::positions).max().unwrap_or(0);
             let need_cap = start_pos
+                .max(slots)
                 .saturating_add(batch_size)
                 .saturating_add(256)
                 .max(512);
@@ -266,7 +270,10 @@ impl Decoder {
             taps.capture(l, &hidden_batch);
             // A fused multi-layer run below may not step over the next
             // tap: the stream entering it has to exist on the host.
-            #[cfg(any(feature = "metal", any(feature = "cuda", feature = "rocm")))]
+            // Nor over the next deepstack add (`BatchRows::run_end`).
+            #[cfg(feature = "metal")]
+            let run_end = rows.run_end(l, taps.run_end(l, n_layers));
+            #[cfg(all(not(feature = "metal"), any(feature = "cuda", feature = "rocm")))]
             let run_end = taps.run_end(l, n_layers);
             let layer = self.layer_for(l);
             // THIS layer's head counts. Zero for the two attention-less
@@ -294,7 +301,7 @@ impl Decoder {
                         if let Some(run_len) = self
                             .metal_prefill_dense_stack_run_len(
                                 l,
-                                start_pos,
+                                &rows,
                                 batch_size,
                                 kv_caches,
                                 Some(metal_kvs.as_slice()),
@@ -306,7 +313,7 @@ impl Decoder {
                                 l,
                                 run_len,
                                 &hidden_batch,
-                                start_pos,
+                                &rows,
                                 batch_size,
                                 n_heads,
                                 metal_kvs,
@@ -327,7 +334,7 @@ impl Decoder {
             // layer (#259). Declines before touching any cache; the
             // host body below then runs the layer.
             #[cfg(any(feature = "cuda", feature = "rocm"))]
-            if let Some((h_out, run_len)) = (!host_only)
+            if let Some((h_out, run_len)) = (!carries_streams)
                 .then(|| {
                     self.try_cuda_dense_stack(
                         l,
@@ -350,7 +357,7 @@ impl Decoder {
             // batch in one submission (#409). It declines before touching
             // any cache.
             #[cfg(feature = "vulkan")]
-            if let Some((h_out, run_len)) = (!host_only)
+            if let Some((h_out, run_len)) = (!carries_streams)
                 .then(|| {
                     self.try_vulkan_dense_stack(
                         l,
@@ -373,7 +380,7 @@ impl Decoder {
             // wants every layer's intermediates on the host, nor with
             // HRM streams, which re-enter the stack between layers.
             #[cfg(feature = "metal")]
-            if dump.is_none() && hrm.is_none() && !host_only {
+            if dump.is_none() && hrm.is_none() && !carries_streams {
                 if let Some(end) = self.metal_prefill_run_from(
                     l,
                     run_end,
@@ -404,10 +411,9 @@ impl Decoder {
                 if let Some(window) = self.metal_prefill_window(l, start_pos, batch_size) {
                     if let Some(guard) = metal_kv_guard.as_mut() {
                         if let Some(metal_kvs) = guard.as_mut() {
-                            // POSITIONS: compared against `start_pos`.
-                            if metal_kvs[l].seq_len == cache.positions()
-                                && start_pos == cache.positions()
-                            {
+                            // SLOTS: Metal holds this cache's, and the
+                            // batch continues them (`BatchRows::continues`).
+                            if metal_kvs[l].seq_len == cache.positions() && rows.continues(cache) {
                                 layer.moe.record_activations(&[0]);
                                 let fused = layer.moe.with_expert(0, |ex| {
                                     let (q, k, v, o) = (
@@ -451,7 +457,7 @@ impl Decoder {
                                         n_heads,
                                         batch_size,
                                         self.metal_rope(),
-                                        start_pos,
+                                        rows.metal_positions(),
                                         self.config.rms_norm_eps,
                                         gelu,
                                         self.config.attn_logit_softcap,
@@ -652,7 +658,8 @@ impl Decoder {
                     // Metal prefill applies attn softcap in FA-vec / legacy GQA.
                     if let Some(guard) = metal_kv_guard.as_mut() {
                         if let Some(metal_kvs) = guard.as_mut() {
-                            // POSITIONS: compared against `start_pos`.
+                            // SLOTS: Metal holds this cache's, and the
+                            // batch continues them (`BatchRows::continues`).
                             // `layer_rope` is `None` where llama.cpp does
                             // not rotate this layer at all
                             // (`crate::rope_layers`); the Metal prefill
@@ -666,7 +673,7 @@ impl Decoder {
                             // when no stack took it.
                             if let (true, Some(window), Some(layer_rope)) = (
                                 metal_kvs[l].seq_len == cache.positions()
-                                    && start_pos == cache.positions()
+                                    && rows.continues(cache)
                                     && self.layer_supports_metal_attn(layer),
                                 window,
                                 self.metal_layer_rope(l),
@@ -681,7 +688,7 @@ impl Decoder {
                                         batch_size,
                                         self.metal_rope().attn_factor_applied_by_caller(),
                                         layer_rope,
-                                        start_pos,
+                                        rows.metal_positions(),
                                         self.config.attn_logit_softcap,
                                         window,
                                         false,
@@ -971,7 +978,7 @@ impl Decoder {
                 // recurrent layers after it in the same submission
                 // (#540), under the same fences as the recurrent run.
                 #[cfg(feature = "metal")]
-                if dump.is_none() && hrm.is_none() && parallel_ssm.is_none() && !host_only {
+                if dump.is_none() && hrm.is_none() && parallel_ssm.is_none() && !carries_streams {
                     if let Some(end) = self.metal_attn_tail_prefill_run(
                         l,
                         layer,

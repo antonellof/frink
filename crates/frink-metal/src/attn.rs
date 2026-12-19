@@ -88,11 +88,14 @@ use std::sync::Arc;
 // RoPE moved to `crate::rope`; re-exported here because `frink-models`
 // and the sibling stacks read it at `frink_metal::attn::`.
 pub(crate) use crate::rope::{
-    assert_freq_factors_len, encode_rope, encode_rope_batch, EncodedRope, RopeTarget,
+    assert_freq_factors_len, encode_rope, encode_rope_batch, EncodedPositions, EncodedRope,
+    RopeTarget,
 };
 pub use crate::rope::{
     launch_rope_heads_batch_host, launch_rope_heads_host, LayerRope, MetalRope, MetalRopeLayout,
 };
+use crate::rope_positions::rope_bands;
+pub use crate::rope_positions::{launch_rope_heads_at_host, RopePositions};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ptr::NonNull;
@@ -3076,10 +3079,8 @@ pub fn launch_decode_attn_block(
         o_launch.row_bytes / o_launch.block_bytes * o_launch.block_elems,
         n_heads * head_dim
     );
-    assert_eq!(
-        pos, kv.seq_len,
-        "decode pos must equal current Metal KV length"
-    );
+    // `pos` is the token's RoPE position; it lands at row `kv.seq_len`,
+    // past `pos` after an image (`crate::rope_positions`).
     if kv.seq_len >= kv.capacity {
         return Err(MetalError::CommandFailed);
     }
@@ -3389,7 +3390,8 @@ pub fn launch_moe_decode_pre(
     assert_eq!(k_launch.rows, n_kv_heads * head_dim);
     assert_eq!(v_launch.rows, n_kv_heads * head_dim);
     assert_eq!(o_launch.rows, hidden_dim);
-    assert_eq!(pos, kv.seq_len);
+    // `pos` is the token's RoPE position; it lands at row `kv.seq_len`,
+    // past `pos` after an image (`crate::rope_positions`).
     if kv.seq_len >= kv.capacity {
         return Err(MetalError::CommandFailed);
     }
@@ -3859,7 +3861,9 @@ fn encode_moe_layer_fused(
         mrs.end_op(&srcs, &srcs);
     }
     let token_elems = (n_kv_heads * head_dim) as u32;
-    let offset = (pos * n_kv_heads * head_dim) as u32;
+    // ROWS: the token lands after the slot's rows; `pos` only rotates.
+    let row = kv.seq_len;
+    let offset = (row * n_kv_heads * head_dim) as u32;
     spans.span(cmd_buf, encoder, "kv_append")?;
     {
         let srcs = [scratch.k.as_ref(), scratch.v.as_ref()];
@@ -3892,10 +3896,11 @@ fn encode_moe_layer_fused(
             n_heads as u32,
             n_kv_heads as u32,
             head_dim as u32,
-            (pos + 1) as u32,
-            // Sliding window: the last `window` positions, this one
-            // included (`causal_gqa_attention_windowed`).
-            layer.window.map_or(0, |w| (pos + 1).saturating_sub(w)) as u32,
+            (row + 1) as u32,
+            // Sliding window: the last `window` rows, this one included
+            // (`causal_gqa_attention_windowed`). A windowed layer's rows
+            // are its positions: no image reaches one.
+            layer.window.map_or(0, |w| (row + 1).saturating_sub(w)) as u32,
             layer.extras.attn_logit_softcap,
             tail.sinks(),
         )?;
@@ -4205,7 +4210,9 @@ pub fn launch_moe_decode_stack(
     for kv in kvs.iter() {
         assert_eq!(kv.head_dim, head_dim);
         assert_eq!(kv.n_kv_heads, n_kv_heads);
-        assert_eq!(pos, kv.seq_len);
+        // `pos` is the token's RoPE position; it lands at row
+        // `kv.seq_len` of every slot, past `pos` after an image.
+        assert_eq!(kv.seq_len, kvs[0].seq_len, "every slot holds the same rows");
         if kv.seq_len >= kv.capacity {
             return Err(MetalError::CommandFailed);
         }
@@ -4393,7 +4400,7 @@ pub fn launch_moe_decode_stack(
         spans.finish(&cmd_buf, "moe-decode/tok", 32);
 
         for kv in kvs.iter_mut() {
-            kv.seq_len = pos + 1;
+            kv.seq_len += 1;
         }
 
         // Every layer's routed-expert selection, read once from the id log
@@ -4477,10 +4484,8 @@ pub fn launch_decode_dense_layer(
     assert_eq!(o_launch.rows, hidden_dim);
     assert_eq!(down_launch.rows, hidden_dim);
     assert_eq!(gate_launch.rows, up_launch.rows);
-    assert_eq!(
-        pos, kv.seq_len,
-        "decode pos must equal current Metal KV length"
-    );
+    // `pos` is the token's RoPE position; it lands at row `kv.seq_len`,
+    // past `pos` after an image (`crate::rope_positions`).
     if kv.seq_len >= kv.capacity {
         return Err(MetalError::CommandFailed);
     }
@@ -4814,7 +4819,7 @@ fn encode_prefill_dense_layer(
     hidden_dim: usize,
     rope_layout: MetalRope,
     rope: EncodedRope<'_>,
-    start_pos: usize,
+    positions: EncodedPositions<'_>,
     rms_eps: f32,
     gelu_ffn: bool,
     attn_softcap: Option<f32>,
@@ -4925,7 +4930,7 @@ fn encode_prefill_dense_layer(
             n_heads as u32,
             head_dim as u32,
             rope_theta,
-            start_pos as u32,
+            positions,
             batch as u32,
             ff_buf,
         )?;
@@ -4938,7 +4943,7 @@ fn encode_prefill_dense_layer(
                 n_kv_heads as u32,
                 head_dim as u32,
                 rope_theta,
-                start_pos as u32,
+                positions,
                 batch as u32,
                 ff_buf,
             )?;
@@ -4948,8 +4953,9 @@ fn encode_prefill_dense_layer(
 
     // `kv.seq_len` is the slot's length BEFORE this batch for every layer
     // of the stack: the counters advance once, after the wait. So the
-    // owner appends at `start_pos` and a layer sharing its slot attends
-    // over the same `start_pos + batch` rows the owner just wrote.
+    // owner appends at `kv.seq_len` and a layer sharing its slot attends
+    // over the same `kv.seq_len + batch` rows the owner just wrote. Rows,
+    // not positions: those are `positions`, and part after an image.
     if own_kv.is_some() {
         let kv_width = n_kv_heads * head_dim;
         let token_elems = (batch * kv_width) as u32;
@@ -4972,7 +4978,7 @@ fn encode_prefill_dense_layer(
         n_kv_heads as u32,
         head_dim as u32,
         batch as u32,
-        start_pos as u32,
+        kv.seq_len as u32,
         attn_softcap,
         AttnMask {
             sinks: resident.extras.sinks(),
@@ -5232,7 +5238,7 @@ pub fn launch_prefill_dense_stack(
     n_heads: usize,
     batch: usize,
     rope_layout: MetalRope,
-    start_pos: usize,
+    positions: RopePositions<'_>,
     rms_eps: f32,
     gelu_ffn: bool,
     attn_softcap: Option<f32>,
@@ -5242,6 +5248,9 @@ pub fn launch_prefill_dense_stack(
         return Err(MetalError::CommandFailed);
     }
     assert!(!layers.is_empty());
+    // Every slot holds the same sequence, so the batch lands at one row
+    // in all of them; its RoPE positions are `positions`, not that row.
+    let rows_before = kvs.first().map_or(0, |kv| kv.seq_len);
 
     let hidden_dim = layers[0].attn_norm_w.len();
     assert_eq!(hidden.len(), batch * hidden_dim);
@@ -5279,7 +5288,7 @@ pub fn launch_prefill_dense_stack(
                 return Err(MetalError::CommandFailed);
             }
         }
-        assert_eq!(start_pos, kv.seq_len);
+        assert_eq!(kv.seq_len, rows_before, "every slot holds the same rows");
         if kv.seq_len + batch > kv.capacity {
             return Err(MetalError::CommandFailed);
         }
@@ -5363,6 +5372,17 @@ pub fn launch_prefill_dense_stack(
             None => Ok(None),
         })
         .collect::<Result<Vec<_>, MetalError>>()?;
+    // One band table for the run: embedding rows ride a stack of one
+    // head width only (no such stack has two; Gemma-4's takes no image).
+    let n_bands = rope_bands(rope_layout, kvs[0].head_dim);
+    if matches!(positions, RopePositions::Streams { .. })
+        && kvs
+            .iter()
+            .any(|kv| rope_bands(rope_layout, kv.head_dim) != n_bands)
+    {
+        return Err(MetalError::CommandFailed);
+    }
+    let positions = positions.upload(device, batch, n_bands)?;
 
     {
         let mut graph = metal_graph();
@@ -5443,7 +5463,7 @@ pub fn launch_prefill_dense_stack(
                     ff_resident[layer_idx].as_ref().map(|b| b.buffer.as_ref()),
                 )
             }),
-            start_pos,
+            positions.encoded(),
             rms_eps,
             gelu_ffn,
             attn_softcap,
@@ -5493,7 +5513,7 @@ pub fn launch_prefill_dense_layer(
     n_heads: usize,
     batch: usize,
     rope_layout: MetalRope,
-    start_pos: usize,
+    positions: RopePositions<'_>,
     rms_eps: f32,
     gelu_ffn: bool,
     attn_softcap: Option<f32>,
@@ -5505,7 +5525,7 @@ pub fn launch_prefill_dense_layer(
         n_heads,
         batch,
         rope_layout,
-        start_pos,
+        positions,
         rms_eps,
         gelu_ffn,
         attn_softcap,
@@ -5707,9 +5727,11 @@ pub(crate) fn launch_gqa_decode_host_biased(
 /// Multi-token RoPE → batch KV append → causal GQA prefill.
 ///
 /// `q`/`k`/`v` are **pre-RoPE**, packed `[n_q, n_heads|n_kv_heads, head_dim]`.
-/// `start_pos` must equal `kv.seq_len` (prefix already resident on Metal, or
-/// empty). Returns attention output `[n_q, n_heads, head_dim]` and RoPE'd
-/// K/V for host [`KvCache`] sync. Updates `kv.seq_len` by `n_q`.
+/// The rows are rotated at `positions` and appended at `kv.seq_len`, after
+/// the prefix already resident on Metal, which they attend over causally
+/// (`crate::rope_positions`: the two part after an image). Returns
+/// attention output `[n_q, n_heads, head_dim]` and RoPE'd K/V for host
+/// [`KvCache`] sync. Updates `kv.seq_len` by `n_q`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn launch_prefill_attn_block(
     q: &[f32],
@@ -5723,7 +5745,7 @@ pub fn launch_prefill_attn_block(
     // parameters here is how a per-layer base ended up beside a
     // stack-wide divisor set at four call sites; see `LayerRope`.
     rope: LayerRope<'_>,
-    start_pos: usize,
+    positions: RopePositions<'_>,
     attn_softcap: Option<f32>,
     // Sliding window (`None` = full causal); see
     // [`PrefillDenseLayerMetal::window`].
@@ -5743,10 +5765,6 @@ pub fn launch_prefill_attn_block(
     assert_eq!(q.len(), n_q * q_width);
     assert_eq!(k.len(), n_q * kv_width);
     assert_eq!(v.len(), n_q * kv_width);
-    assert_eq!(
-        start_pos, kv.seq_len,
-        "prefill start_pos must equal current Metal KV length"
-    );
     if kv.seq_len + n_q > kv.capacity {
         return Err(MetalError::CommandFailed);
     }
@@ -5767,6 +5785,7 @@ pub fn launch_prefill_attn_block(
         Some(ff) => Some(upload_f32(device, ff)?),
         None => None,
     };
+    let positions = positions.upload(device, n_q, rope_bands(rope_layout, head_dim))?;
 
     let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
     let encoder = cmd_buf
@@ -5781,7 +5800,7 @@ pub fn launch_prefill_attn_block(
         n_heads as u32,
         head_dim as u32,
         rope_theta,
-        start_pos as u32,
+        positions.encoded(),
         n_q as u32,
         ff_buf.as_deref(),
     )?;
@@ -5793,7 +5812,7 @@ pub fn launch_prefill_attn_block(
         n_kv_heads as u32,
         head_dim as u32,
         rope_theta,
-        start_pos as u32,
+        positions.encoded(),
         n_q as u32,
         ff_buf.as_deref(),
     )?;
@@ -5813,7 +5832,7 @@ pub fn launch_prefill_attn_block(
         n_kv_heads as u32,
         head_dim as u32,
         n_q as u32,
-        start_pos as u32,
+        kv.seq_len as u32,
         attn_softcap,
         AttnMask {
             sinks: None,
@@ -7088,7 +7107,7 @@ mod tests {
                 theta: 10000.0,
                 freq_factors: None,
             },
-            start_pos,
+            RopePositions::Run(start_pos),
             None,
             None,
             true,
@@ -7175,7 +7194,7 @@ mod tests {
                 theta: 10000.0,
                 freq_factors: None,
             },
-            0,
+            RopePositions::Run(0),
             None,
             None,
             false,
@@ -7193,7 +7212,7 @@ mod tests {
                 theta: 10000.0,
                 freq_factors: None,
             },
-            0,
+            RopePositions::Run(0),
             None,
             None,
             false,
@@ -7258,14 +7277,25 @@ mod tests {
             n_q,
             rope,
             layer_rope,
-            0,
+            RopePositions::Run(0),
             None,
             None,
             false,
         )
         .expect("f16 prefill");
         let (attn_t4, _, _) = launch_prefill_attn_block(
-            &q, &k, &v, &mut kv_t4, n_heads, n_q, rope, layer_rope, 0, None, None, false,
+            &q,
+            &k,
+            &v,
+            &mut kv_t4,
+            n_heads,
+            n_q,
+            rope,
+            layer_rope,
+            RopePositions::Run(0),
+            None,
+            None,
+            false,
         )
         .expect("q4 prefill");
         assert_eq!(attn_f16.len(), attn_t4.len());
@@ -7899,7 +7929,7 @@ mod tests {
             n_heads,
             batch,
             rope,
-            0,
+            RopePositions::Run(0),
             eps,
             false,
             None,
@@ -7914,7 +7944,16 @@ mod tests {
                 prefill_layer_metal(&w[i], 0, Some(ropes[i]), i as u32, hidden, n_q, n_kv, ffn);
             let input = std::mem::take(&mut h_ref);
             h_ref = launch_prefill_dense_layer(
-                &input, &layer, &mut kv, n_heads, batch, rope, 0, eps, false, None,
+                &input,
+                &layer,
+                &mut kv,
+                n_heads,
+                batch,
+                rope,
+                RopePositions::Run(0),
+                eps,
+                false,
+                None,
             )
             .expect("prefill layer");
         }
@@ -7935,7 +7974,7 @@ mod tests {
             n_heads,
             batch,
             rope,
-            0,
+            RopePositions::Run(0),
             eps,
             false,
             None,
@@ -8008,7 +8047,17 @@ mod tests {
                 .map(|i| prefill_layer_metal(&w[i], i, ropes[i], i as u32, hidden, n_q, n_kv, ffn))
                 .collect();
             launch_prefill_dense_stack(
-                &hidden0, &layers, &mut kvs, n_heads, batch, rope, 0, eps, false, None, None,
+                &hidden0,
+                &layers,
+                &mut kvs,
+                n_heads,
+                batch,
+                rope,
+                RopePositions::Run(0),
+                eps,
+                false,
+                None,
+                None,
             )
             .expect("prefill stack")
         };

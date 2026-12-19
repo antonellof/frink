@@ -471,7 +471,7 @@ impl GdnRun {
                     heads as u32,
                     hd as u32,
                     r.theta,
-                    pos as u32,
+                    crate::rope::EncodedPositions::Run(pos as u32),
                     1,
                     ff.as_ref().map(|f| &*f.buffer),
                 )?;

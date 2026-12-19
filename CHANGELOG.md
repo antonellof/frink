@@ -17,6 +17,18 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Image decoding on Metal** (#407, multimodal step 6a): a Metal
+  build decodes through an image with `-ngl` on the CLI and the server
+  instead of refusing it, and on the host with `-ngl 0`. The Metal
+  bodies take an image row's four M-RoPE position streams apart from
+  its KV row (`RopePositions`; the `rope_pairs` kernel reads the
+  streams and the band table), and the text after an image keeps the
+  lag between rows and positions (`KvCache::position_lag`). The eight
+  libmtmd decode goldens give libmtmd's tokens through the Metal decode
+  (worst logit 4.2e-3), and text decoding is unchanged. Qwen3-VL's
+  deepstack adds stay on the host between fused runs; the vision
+  encoder stays on the CPU. CUDA, ROCm and Vulkan builds still refuse
+  an image, by name.
 - **Image input on the server** (#407, multimodal step 5b):
   `frink-server --mmproj FILE` decodes an `image_url` part on
   `/v1/chat/completions`, an `input_image` on `/v1/responses` and an

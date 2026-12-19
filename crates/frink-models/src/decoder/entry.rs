@@ -444,9 +444,10 @@ impl Decoder {
     /// caller tracks the position (`crate::mmproj::decode`); every other
     /// entry point here rotates a token at the `pos` or `start_pos` it
     /// is given and attends over the cache's rows, which is what a token
-    /// after an image needs, on the host. A device body is not held to
-    /// libmtmd yet (docs/plans/multimodal.md, step 6), and this batch
-    /// takes none.
+    /// after an image needs. On Metal the device arms take the rows'
+    /// streams (`RopePositions::Streams`) and land them at the store's
+    /// own row count (docs/plans/multimodal.md, step 6a); CUDA, ROCm and
+    /// Vulkan builds refuse an image before reaching here.
     ///
     /// Refused, with the reason, for a model that decodes no embedding
     /// rows or a `rows` / `pos` of the wrong shape.

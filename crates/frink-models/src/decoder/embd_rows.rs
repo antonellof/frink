@@ -25,9 +25,14 @@
 //!   n_deepstack_layers`.
 //!
 //! The batch body is [`Decoder::forward_hidden_batch_tapped`], the one
-//! every prefill runs, with [`BatchRows::Embd`] in place of token ids;
-//! it takes none of its device arms for such a batch, so the rows are
-//! rotated per stream on the host (`Decoder::apply_rope_head_row`).
+//! every prefill runs, with [`BatchRows::Embd`] in place of token ids.
+//! The host rotates each row per stream (`Decoder::apply_rope_head_row`);
+//! the Metal arms take the same streams as
+//! [`frink_metal::attn::RopePositions::Streams`] (docs/plans/multimodal.md,
+//! step 6). The rows land after the cache's rows whatever their
+//! positions, on every body. CUDA, ROCm and Vulkan take no embedding
+//! batch ([`BatchRows::carries_streams`]); their builds refuse an image
+//! (`crate::mmproj::decode::image_backend_refusal`).
 
 use super::Decoder;
 
@@ -50,6 +55,10 @@ pub(crate) struct EmbdRows<'a> {
     /// `n_embd_inp`.
     width: usize,
     n_deepstack_layers: usize,
+    /// The model's band-to-stream table (`crate::mrope`), for a device
+    /// body that rotates the rows itself; only Metal's does yet.
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
+    band_stream: &'a [u8],
 }
 
 /// What one batch of the prefill body holds.
@@ -79,8 +88,8 @@ impl<'a> BatchRows<'a> {
     }
 
     /// The first row's position: what the device arms and the windows
-    /// compare against. For embedding rows its `t`, never read by a
-    /// device arm ([`Self::host_only`]) or a window (refused).
+    /// compare against. For embedding rows its `t`, which no device arm
+    /// compares ([`Self::continues`]) and no window reads (refused).
     pub(crate) fn start_pos(&self) -> usize {
         match self {
             Self::Tokens { start_pos, .. } => *start_pos,
@@ -88,10 +97,51 @@ impl<'a> BatchRows<'a> {
         }
     }
 
-    /// Whether the batch must run on the host body: every device arm
-    /// rotates at `start_pos + b`, which an embedding row is not at.
-    pub(crate) fn host_only(&self) -> bool {
+    /// Whether the rows carry their own M-RoPE streams. Only the host
+    /// and Metal bodies rotate such a row; the CUDA, ROCm and Vulkan
+    /// arms rotate row `b` at `start_pos + b` and take no such batch
+    /// (their builds refuse an image before one exists), nor do the
+    /// Metal hybrid runs, whose models decode no embedding rows.
+    pub(crate) fn carries_streams(&self) -> bool {
         matches!(self, Self::Embd(_))
+    }
+
+    /// Whether this batch continues `cache`'s sequence where a device
+    /// mirror holding exactly the cache's slots can take it: a token
+    /// batch at the position the cache's next row takes (its slots less
+    /// the lag an image left, `KvCache::position_lag`), or embedding
+    /// rows, whose positions are their own. The rows land after the
+    /// slots either way. Only the Metal arms ask yet.
+    #[cfg(feature = "metal")]
+    pub(crate) fn continues(&self, cache: &frink_core::cache::KvCache) -> bool {
+        match self {
+            Self::Tokens { start_pos, .. } => start_pos + cache.position_lag() == cache.positions(),
+            Self::Embd(_) => true,
+        }
+    }
+
+    /// Where a fused run of layers from `l` must end, at the latest
+    /// `run_end`: before the next layer a deepstack slice is added to
+    /// (`qwen3vl.cpp:150-154`), since the add happens on the host between
+    /// layers.
+    #[cfg(feature = "metal")]
+    pub(crate) fn run_end(&self, l: usize, run_end: usize) -> usize {
+        match self {
+            Self::Embd(e) if l < e.n_deepstack_layers => run_end.min(l + 1),
+            _ => run_end,
+        }
+    }
+
+    /// The rows' positions as the Metal launches take them.
+    #[cfg(feature = "metal")]
+    pub(crate) fn metal_positions(&self) -> frink_metal::attn::RopePositions<'a> {
+        match self {
+            Self::Tokens { start_pos, .. } => frink_metal::attn::RopePositions::Run(*start_pos),
+            Self::Embd(e) => frink_metal::attn::RopePositions::Streams {
+                pos: e.pos,
+                band_stream: e.band_stream,
+            },
+        }
     }
 
     pub(crate) fn rope_pos(&self, b: usize) -> RowPos {
@@ -160,7 +210,7 @@ impl Decoder {
     /// these rows would have to skip or emulate is refused by name: no
     /// such model is held to libmtmd.
     pub(crate) fn embd_rows<'a>(
-        &self,
+        &'a self,
         data: &'a [f32],
         pos: &'a [[usize; 4]],
     ) -> Result<EmbdRows<'a>, String> {
@@ -194,11 +244,17 @@ impl Decoder {
             ));
         }
         let n_deepstack_layers = width / c.hidden_dim - 1;
+        let band_stream: &[u8] = &c
+            .mrope
+            .as_ref()
+            .expect("`embedding_row_width` admits M-RoPE models only")
+            .band_stream;
         Ok(EmbdRows {
             data,
             pos,
             width,
             n_deepstack_layers,
+            band_stream,
         })
     }
 }
@@ -222,6 +278,7 @@ mod tests {
             pos: &pos,
             width: 6,
             n_deepstack_layers: 2,
+            band_stream: &[],
         };
         assert_eq!(rows.leading(2), [1.0, 2.0, 3.0, 4.0]);
         let mut h = vec![0.5f32; 4];

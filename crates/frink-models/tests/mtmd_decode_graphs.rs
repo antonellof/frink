@@ -18,13 +18,15 @@
 //! every later logit; the 7 by 5 image is 35 rows, split over three
 //! batches of 16 and seven of 5. The `*_sections` text towers put
 //! different bands on each stream (`crate::mrope`).
+//!
+//! The suite runs on the host, pinned there on a Metal build too (the
+//! `-ngl 0` case of such a build). The Metal bodies are held to the same
+//! goldens by `metal::metal_decodes_through_an_image_as_libmtmd_does`
+//! (`--features metal -- --ignored`, docs/plans/multimodal.md, step 6a).
+//! CUDA, ROCm and Vulkan builds refuse an image
+//! (`mmproj::decode::image_backend_refusal`).
 
-#![cfg(not(any(
-    feature = "metal",
-    feature = "cuda",
-    feature = "rocm",
-    feature = "vulkan"
-)))]
+#![cfg(not(any(feature = "cuda", feature = "rocm", feature = "vulkan")))]
 
 mod common;
 
@@ -106,14 +108,29 @@ enum Edit {
     FlatPositions,
 }
 
+/// How the 32 greedy tokens after the prompt are decoded.
+#[derive(Clone, Copy, PartialEq)]
+enum Decode {
+    /// One-token batches through the prefill body
+    /// (`Decoder::forward_batch_last`), as `mtmd_helper` decodes.
+    Batch,
+    /// The row body (`Decoder::forward_token`), as `frink run` and the
+    /// server decode: on Metal, the decode stack and its arena checks.
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
+    Token,
+}
+
 struct Run {
     chunks: Vec<String>,
     n_past: usize,
     tokens: Vec<usize>,
     logits: Vec<Vec<f32>>,
+    /// The caches after the decode, for the Metal test's evidence.
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
+    kv: Vec<frink_core::cache::KvCache>,
 }
 
-fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit) -> Run {
+fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit, decode: Decode) -> Run {
     let tower = VisionTower::open(fixture(&format!("{mmproj}_tiny.gguf"))).unwrap();
     let rows = tower
         .encode_image(&read_ppm(&format!("{image}.ppm")))
@@ -156,7 +173,10 @@ fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit) -> Run {
         if tokens.len() == g.tokens.len() {
             break;
         }
-        logits.push(decoder.forward_batch_last(&[next], pos, &mut kv));
+        logits.push(match decode {
+            Decode::Batch => decoder.forward_batch_last(&[next], pos, &mut kv),
+            Decode::Token => decoder.forward_token(next, pos, &mut kv),
+        });
         pos += 1;
     }
     Run {
@@ -164,6 +184,7 @@ fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit) -> Run {
         n_past: evaluated.n_past,
         tokens,
         logits,
+        kv,
     }
 }
 
@@ -199,6 +220,9 @@ fn eval_by_hand(
                     decoder.forward_embd_batch(rows, pos, kv).unwrap();
                 }
                 n_past += img.n_pos();
+                for cache in kv.iter_mut() {
+                    cache.resume_at(n_past);
+                }
             }
         }
     }
@@ -208,8 +232,20 @@ fn eval_by_hand(
 /// The worst logit difference and KL over every step, after checking
 /// the chunks, the position and the tokens.
 fn check(name: &str, mmproj: &str, text: &str, image: &str) -> (f32, f64) {
+    check_run(name, mmproj, text, image, TOL, Decode::Batch).0
+}
+
+/// [`check`] at `tol`, decoding by `decode`, with the run.
+fn check_run(
+    name: &str,
+    mmproj: &str,
+    text: &str,
+    image: &str,
+    tol: f32,
+    decode: Decode,
+) -> ((f32, f64), Run) {
     let g = golden(name);
-    let got = run(mmproj, text, image, &g, Edit::None);
+    let got = run(mmproj, text, image, &g, Edit::None, decode);
     assert_eq!(got.chunks, g.chunks, "{name}: mtmd_tokenize's chunks");
     assert_eq!(
         got.n_past, g.n_past,
@@ -219,13 +255,57 @@ fn check(name: &str, mmproj: &str, text: &str, image: &str) -> (f32, f64) {
     let mut kl = 0f64;
     for (step, (a, b)) in got.logits.iter().zip(&g.logits).enumerate() {
         let w = common::worst_vs(a, b);
-        assert!(w <= TOL, "{name}: step {step} logits off by {w}");
+        assert!(w <= tol, "{name}: step {step} logits off by {w}");
         worst = worst.max(w);
         kl = kl.max(common::kl_vs_golden(a, b));
     }
     assert_eq!(got.tokens, g.tokens, "{name}: greedy tokens");
     eprintln!("{name}: worst {worst:.3e}, max KL {kl:.3e}");
-    (worst, kl)
+    ((worst, kl), got)
+}
+
+/// Every golden: its name, projector, text tower and image.
+const GOLDENS: [(&str, &str, &str, &str); 8] = [
+    ("qwen2vl_small", "qwen2vl_mmproj", "qwen2vl_text", "small"),
+    ("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text", "large"),
+    (
+        "qwen2vl_sections",
+        "qwen2vl_mmproj",
+        "qwen2vl_sections",
+        "large",
+    ),
+    ("qwen25vl_wide", "qwen25vl_mmproj", "qwen2vl_text", "wide"),
+    ("qwen3vl_small", "qwen3vl_mmproj", "qwen3vl_text", "small"),
+    ("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text", "large"),
+    (
+        "qwen3vl_large_b5",
+        "qwen3vl_mmproj",
+        "qwen3vl_text",
+        "large",
+    ),
+    (
+        "qwen3vl_sections",
+        "qwen3vl_mmproj",
+        "qwen3vl_sections",
+        "large",
+    ),
+];
+
+/// [`GOLDENS`] is every golden the suite reads, so the Metal test, which
+/// walks the table, holds the device to all of them.
+#[test]
+fn the_table_names_every_mtmd_golden() {
+    let mut on_disk: Vec<String> = std::fs::read_dir(fixture("mtmd_decode"))
+        .unwrap()
+        .map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            name.trim_end_matches(".txt").to_string()
+        })
+        .collect();
+    on_disk.sort();
+    let mut listed: Vec<String> = GOLDENS.iter().map(|g| g.0.to_string()).collect();
+    listed.sort();
+    assert_eq!(listed, on_disk);
 }
 
 #[test]
@@ -295,7 +375,7 @@ fn the_image_positions_are_not_interchangeable() {
     ] {
         let g = golden(name);
         for edit in [Edit::SwapXy, Edit::FlatPositions] {
-            let got = run(mmproj, text, "large", &g, edit);
+            let got = run(mmproj, text, "large", &g, edit, Decode::Batch);
             let w = common::worst_vs(&got.logits[0], &g.logits[0]);
             eprintln!("{name}: sabotage misses by {w}");
             assert!(
@@ -323,4 +403,121 @@ fn rows_of_the_wrong_width_are_refused() {
     let mut kv = common::graph_caches(&decoder);
     let err = eval_chunks(&decoder, &[Chunk::Image(img)], 0, 16, &mut kv).unwrap_err();
     assert!(err.contains("not this model's"), "{err}");
+}
+
+/// The Metal bodies through an image (docs/plans/multimodal.md, step
+/// 6a): the image's rows rotated on the device at their own four
+/// streams, the deepstack adds between device runs, and the text after
+/// the image at positions behind its rows, then 32 tokens through the
+/// row body as `frink run` decodes them.
+#[cfg(feature = "metal")]
+mod metal {
+    use super::*;
+
+    /// The worst |Metal - libllama| logit any step may show.
+    ///
+    /// The goldens' f32 KV against Metal's f16 store, and the prefill
+    /// GEMM staging both operands as `half` (`decode_step_graphs`'s
+    /// `METAL_DECODE_TOL` says where that rounding comes from), on top of
+    /// the mmproj's own spread ([`TOL`]). Measured on the M5 Max
+    /// (2026-12-19): worst 4.2e-3 over the eight goldens and 32 steps
+    /// (`qwen25vl_wide`), p50 1.9e-3, every token libmtmd's. Twice
+    /// [`TOL`]: the position sabotages below miss by more than twice it.
+    const METAL_TOL: f32 = 2.0 * TOL;
+
+    fn metal_pinned() -> bool {
+        if frink_metal::gpu::probe().is_none() {
+            eprintln!("skip: no Metal GPU detected");
+            return false;
+        }
+        common::pin_backend(common::Backend::Metal);
+        true
+    }
+
+    /// Every golden on Metal: the chunks, the position and the 32
+    /// tokens exactly, the logits within [`METAL_TOL`].
+    ///
+    /// And that the device served the image: a Metal prefill leaves the
+    /// rows it wrote as placeholders in the host cache (zeros,
+    /// `advance_host_kv_after_metal_prefill`), where the host body
+    /// pushes the real ones. Every layer's image rows being zero on the
+    /// host is the device arms having taken the embedding batches rather
+    /// than declining them to the host.
+    ///
+    /// Sabotage: drop `cache.resume_at(n_past)` from `eval_chunks`. Every
+    /// device check then reads the text after the image as a different
+    /// sequence and declines it, the host body takes those tokens and
+    /// pulls the image's rows down from the device first, and the
+    /// placeholder check goes red at layer 0.
+    #[test]
+    #[ignore = "needs Apple Metal GPU"]
+    fn metal_decodes_through_an_image_as_libmtmd_does() {
+        if !metal_pinned() {
+            return;
+        }
+        frink_models::set_metal_greedy_argmax(false);
+        let mut spread = Vec::new();
+        for (name, mmproj, text, image) in GOLDENS {
+            let ((worst, _), got) = check_run(name, mmproj, text, image, METAL_TOL, Decode::Token);
+            spread.push(worst);
+            let g = golden(name);
+            let image_rows = |line: &str| -> Option<(usize, usize)> {
+                let mut f = line.strip_prefix("image ")?.split(' ');
+                let (nx, ny): (usize, usize) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+                Some((nx, ny))
+            };
+            let before: usize = g
+                .chunks
+                .iter()
+                .take_while(|c| c.starts_with("text"))
+                .map(|c| c.split(' ').count() - 1)
+                .sum();
+            let (nx, ny) = g.chunks.iter().find_map(|c| image_rows(c)).unwrap();
+            for (l, cache) in got.kv.iter().enumerate() {
+                let width = cache.k_width();
+                let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
+                let rows = &k[before * width..(before + nx * ny) * width];
+                assert!(
+                    rows.iter().all(|&v| v == 0.0),
+                    "{name}: layer {l}'s image rows are real on the host, so the host body \
+                     served them and not the Metal arms"
+                );
+            }
+        }
+        spread.sort_by(f32::total_cmp);
+        eprintln!(
+            "metal-mtmd: worst {:.3e}, p50 {:.3e} over {} goldens",
+            spread[spread.len() - 1],
+            spread[spread.len() / 2],
+            spread.len()
+        );
+    }
+
+    /// The image's positions decide the answer on the device too: its
+    /// rows' `y` and `x` swapped, or taken at text positions, miss
+    /// libmtmd by more than twice [`METAL_TOL`]. Without this, a Metal
+    /// kernel that rotated every embedding row at `t` (the text run)
+    /// would pass the test above wherever f16 rounding hid it.
+    #[test]
+    #[ignore = "needs Apple Metal GPU"]
+    fn metal_image_positions_are_not_interchangeable() {
+        if !metal_pinned() {
+            return;
+        }
+        for (name, mmproj, text) in [
+            ("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text"),
+            ("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text"),
+        ] {
+            let g = golden(name);
+            for edit in [Edit::SwapXy, Edit::FlatPositions] {
+                let got = run(mmproj, text, "large", &g, edit, Decode::Token);
+                let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+                eprintln!("{name}: Metal sabotage misses by {w}");
+                assert!(
+                    w > 2.0 * METAL_TOL,
+                    "{name}: a sabotaged position rule misses by only {w} on Metal"
+                );
+            }
+        }
+    }
 }

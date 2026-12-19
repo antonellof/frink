@@ -7,6 +7,7 @@ use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
 
+use super::embd_rows::BatchRows;
 use super::metal_moe_slab::{LayerPins, StackSlab};
 use super::{Decoder, ExpertBacking, LayerWeights};
 
@@ -135,12 +136,13 @@ impl Decoder {
     pub(super) fn metal_prefill_dense_stack_run_len(
         &self,
         start: usize,
-        start_pos: usize,
+        rows: &BatchRows<'_>,
         batch_size: usize,
         kv_caches: &[KvCache],
         metal_kvs: Option<&[frink_metal::attn::MetalKvBuffers]>,
     ) -> Option<usize> {
         let metal_kvs = metal_kvs?;
+        let start_pos = rows.start_pos();
         let mut run = 0usize;
         for li in start..self.layers.len() {
             let layer = &self.layers[li];
@@ -151,9 +153,9 @@ impl Decoder {
             {
                 break;
             }
-            // POSITIONS: compared against `start_pos`, and against
-            // Metal's own count of the same sequence.
-            if metal_kvs[li].seq_len != cache.positions() || start_pos != cache.positions() {
+            // SLOTS: Metal holds this cache's, and the batch continues
+            // them (`BatchRows::continues`).
+            if metal_kvs[li].seq_len != cache.positions() || !rows.continues(cache) {
                 break;
             }
             let ok = layer.attn.q_proj.mul_mm_sg_launch().is_some()
@@ -190,7 +192,7 @@ impl Decoder {
         start: usize,
         run_len: usize,
         hidden_batch: &[f32],
-        start_pos: usize,
+        rows: &BatchRows<'_>,
         batch_size: usize,
         n_heads: usize,
         metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
@@ -213,7 +215,7 @@ impl Decoder {
                 start,
                 run_len,
                 hidden_batch,
-                start_pos,
+                rows,
                 batch_size,
                 n_heads,
                 metal_kvs,
@@ -251,7 +253,7 @@ impl Decoder {
         start: usize,
         run_len: usize,
         hidden_batch: &[f32],
-        start_pos: usize,
+        rows: &BatchRows<'_>,
         batch_size: usize,
         n_heads: usize,
         metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
@@ -307,7 +309,7 @@ impl Decoder {
                 rope: self.metal_layer_rope(li),
                 // The run-length check above saw a uniform window.
                 window: self
-                    .metal_prefill_window(li, start_pos, batch_size)
+                    .metal_prefill_window(li, rows.start_pos(), batch_size)
                     .flatten(),
                 layer_idx: li as u32,
                 per_layer: None,
@@ -322,7 +324,7 @@ impl Decoder {
             n_heads,
             batch_size,
             self.metal_rope(),
-            start_pos,
+            rows.metal_positions(),
             self.config.rms_norm_eps,
             gelu,
             self.config.attn_logit_softcap,

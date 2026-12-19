@@ -126,8 +126,10 @@ without a rental.
     5: PNG and JPEG decoded to libmtmd's (Wuffs') bytes, `--mmproj` /
     `--image` on `frink run` (5a), and `--mmproj` on the server with
     `image_url`, `input_image` and Messages `image` blocks as `data:`
-    URIs or `file://` under `--media-path` (5b). The GPU encoders
-    (step 6) are next.
+    URIs or `file://` under `--media-path` (5b). Step 6a decodes
+    through an image on Metal's device bodies (the encoder stays on
+    the CPU); CUDA, ROCm and Vulkan, then the GPU encoders, are next
+    (step 6).
 
 10b. **Audio** (#855): speech input and text-to-speech, both through
     `libmtmd` as llama.cpp serves them (`llama-tts`, `/tts`,
