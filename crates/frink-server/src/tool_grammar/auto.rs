@@ -3,15 +3,16 @@
 //! llama-server builds the tool-call grammar for `auto` too: the turn is
 //! free text until the family's call marker, and from there a call is
 //! complete and matches its tool's schema. Most families run it lazily
-//! (`grammar_lazy`); Qwen3-Coder's scans the free text itself. What the marker is and how calls repeat is a fact about the
-//! TEMPLATE, so it is read off one here ([`AutoCalls::of`]), as upstream's
-//! template analysis does.
+//! (`grammar_lazy`); Qwen3-Coder's scans the free text itself. What the
+//! marker is and how calls repeat is a fact about the TEMPLATE, so it is
+//! read off one here ([`AutoCalls::of`]), as upstream's template analysis
+//! does.
 //!
 //! Three families have their upstream rule: Hermes/Qwen JSON blocks,
-//! Ministral 3, and Qwen3-Coder's tags. Every other one samples its calls freely under `auto`,
-//! and `docs/API.md` lists why. `crate::llama_grammars` holds both the
-//! rules and the list to libllama's own answer for every template
-//! llama.cpp bundles.
+//! Ministral 3, and Qwen3-Coder's tags. Every other one samples its calls
+//! freely under `auto`, and `docs/API.md` lists why.
+//! `crate::llama_grammars` holds both the rules and the list to libllama's
+//! own answer for every template llama.cpp bundles.
 
 use std::sync::Arc;
 

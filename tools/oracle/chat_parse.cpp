@@ -19,11 +19,11 @@
 //
 // requests.json is {"tools": [...], "requests": [{"name", and optionally
 // "tools": [...], "tool_choice", "parallel_tool_calls"}]}. Each request,
-// under tool_choice "auto" where it names none, gives the grammar llama-server would sample with:
-// `lazy`, its `triggers` and its GBNF text, or the `error` the request
-// is refused with. One that is not lazy has the `prompt` as well, the
-// text of the generation prompt that common/sampling.cpp feeds it before
-// the first draw. An absent "parallel_tool_calls" takes the template's
+// under tool_choice "auto" where it names none, gives the grammar
+// llama-server would sample with: `lazy`, its `triggers` and its GBNF
+// text, or the `error` the request is refused with. One that is not lazy
+// has the `prompt` as well, the text of the generation prompt that
+// common/sampling.cpp feeds it before the first draw. An absent "parallel_tool_calls" takes the template's
 // own default, as tools/server/server-common.cpp does.
 //
 // llama.cpp logs to stdout, so stdout is pointed at stderr until the

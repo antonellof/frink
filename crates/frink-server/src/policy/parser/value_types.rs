@@ -43,10 +43,14 @@ impl Types {
 
     /// What `text` means where a value of these types is written as bare
     /// text: JSON of one of them that is no string, else the text, where
-    /// a string may stand. `None` is text no value of these types has.
+    /// a string may stand. There, whitespace around the JSON makes it
+    /// text: upstream's JSON alternatives take none, and its string one
+    /// takes the rest. `None` is text no value of these types has.
     pub(crate) fn read(self, text: &str) -> Option<Value> {
+        let spaced = text.trim_matches([' ', '\t', '\n', '\r']).len() != text.len();
         let json = serde_json::from_str::<Value>(text)
             .ok()
+            .filter(|_| !(spaced && self.has(Types::STRING)))
             .filter(|value| !value.is_string() && self.has(Types::of_value(value)));
         json.or_else(|| {
             self.has(Types::STRING)

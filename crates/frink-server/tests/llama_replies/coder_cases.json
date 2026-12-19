@@ -251,6 +251,74 @@
    "name": "two calls, parallel off",
    "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\nx\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=typed>\n<parameter=maybe>\ny\n</parameter>\n</function>\n</tool_call>",
    "parallel_tool_calls": false
+  },
+  {
+   "name": "any = \" 3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n 3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \" true\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n true\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"{\\\"a\\\":1} \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n{\"a\":1} \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"\\n3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"3\\n\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n3\n\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"\\t3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n\t3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"3\\r\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n3\r\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "maybe = \"null \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\nnull \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = \" 3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n 3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = \"\\n3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "flag = \"true \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=flag>\ntrue \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "obj = \"{\\\"a\\\":1} \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=obj>\n{\"a\":1} \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "ref = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=ref>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "lines = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=lines>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "lines = \" 3\", with whitespace",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=lines>\n 3\n</parameter>\n</function>\n</tool_call>"
   }
  ]
 }

@@ -49,6 +49,29 @@ const DIFFER: &[(&str, &str, &str)] = &[
         "",
         r#"{"path":"a","lines":"x"}"#,
     ),
+    // The same for a space around a value that is no string, which
+    // neither grammar writes: llama.cpp streams the value, then returns
+    // no call.
+    (r#"num = "3 ", with whitespace"#, "", r#"{"num":3}"#),
+    (r#"num = " 3", with whitespace"#, "", r#"{"num":3}"#),
+    (r#"num = "\n3", with whitespace"#, "", r#"{"num":3}"#),
+    (r#"flag = "true ", with whitespace"#, "", r#"{"flag":true}"#),
+    (
+        r#"obj = "{\"a\":1} ", with whitespace"#,
+        "",
+        r#"{"obj":{"a":1}}"#,
+    ),
+    (r#"ref = "3 ", with whitespace"#, "", r#"{"ref":3}"#),
+    (
+        r#"lines = "3 ", with whitespace"#,
+        "",
+        r#"{"path":"a","lines":3}"#,
+    ),
+    (
+        r#"lines = " 3", with whitespace"#,
+        "",
+        r#"{"path":"a","lines":3}"#,
+    ),
     // llama.cpp drops the text.
     ("text after the call", "Done.", r#"{"path":"a"}"#),
     // A call cut off is closed with the arguments it has; llama.cpp
@@ -103,9 +126,11 @@ fn a_reply_reads_as_llama_cpp_reads_it_whole_and_at_every_cut() {
             let mut want = trimmed(expected(&golden, &case.name, "whole"));
             if let Some((_, text, arguments)) = DIFFER.iter().find(|d| d.0 == case.name) {
                 assert_ne!(whole, want, "{} no longer differs", case.name);
+                let (_, tool) = case.output.split_once("<function=").unwrap();
+                let (tool, _) = tool.split_once('>').unwrap();
                 want.content = text.to_string();
                 want.calls = vec![Call {
-                    name: "write_file".to_string(),
+                    name: tool.to_string(),
                     arguments: arguments.to_string(),
                 }];
             }

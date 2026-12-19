@@ -956,5 +956,339 @@
         }
       ]
     }
+  },
+  "any = \" 3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" 3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" 3\"}"
+        }
+      ]
+    }
+  },
+  "any = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3 \"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3 \"}"
+        }
+      ]
+    }
+  },
+  "any = \" true\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" true\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" true\"}"
+        }
+      ]
+    }
+  },
+  "any = \"{\\\"a\\\":1} \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"{\\\"a\\\":1} \"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"{\\\"a\\\":1} \"}"
+        }
+      ]
+    }
+  },
+  "any = \"\\n3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\n3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\n3\"}"
+        }
+      ]
+    }
+  },
+  "any = \"3\\n\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\n\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\n\"}"
+        }
+      ]
+    }
+  },
+  "any = \"\\t3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\t3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\t3\"}"
+        }
+      ]
+    }
+  },
+  "any = \"3\\r\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\r\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\r\"}"
+        }
+      ]
+    }
+  },
+  "maybe = \"null \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"null \"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"null \"}"
+        }
+      ]
+    }
+  },
+  "num = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":3"
+        }
+      ]
+    }
+  },
+  "num = \" 3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":"
+        }
+      ]
+    }
+  },
+  "num = \"\\n3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":"
+        }
+      ]
+    }
+  },
+  "flag = \"true \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":true"
+        }
+      ]
+    }
+  },
+  "obj = \"{\\\"a\\\":1} \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"obj\":{\"a\":1}"
+        }
+      ]
+    }
+  },
+  "ref = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"ref\":3"
+        }
+      ]
+    }
+  },
+  "lines = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":3"
+        }
+      ]
+    }
+  },
+  "lines = \" 3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":"
+        }
+      ]
+    }
   }
 }

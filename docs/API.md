@@ -1671,14 +1671,17 @@ that text.
   matches its schema.
 - The text of such an argument is read as JSON where its schema also
   allows another type and the text is one (`3` for `["string",
-  "integer"]`), else as a string.
+  "integer"]`), else as a string. Whitespace around it makes it a string:
+  `3` and a space is `"3 "`.
 - A value ends at a newline, `</parameter>` and a newline, so it may hold
   `</parameter>` or `</tool_call>` as text. llama.cpp knows no other end.
   **frink differs** for a call sampled without the grammar: if the reply
   finishes without that ending, the value ends at its first
   `</parameter>`. A stream sends nothing of a value until its end is
   certain, so a value with a bare closing tag arrives when the reply
-  ends, and arguments already sent never change.
+  ends, and arguments already sent never change. Such a call is also kept
+  when one argument is undeclared, is not of its type, or has whitespace
+  around a value that cannot be a string; llama.cpp drops the call.
 
 ### Forced tool calls
 

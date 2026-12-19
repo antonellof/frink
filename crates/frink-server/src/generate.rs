@@ -1733,9 +1733,10 @@ impl GenerationParams {
     /// `grammar` field (`crate::grammar_request::GrammarType`), JSON
     /// mode's included. A tool-call grammar that is not lazy does not
     /// wait: it scans the thought as free text, and a call there ends
-    /// the thought (`grammar_should_apply`, `common/sampling.cpp`). The one rule both the seam that arms the block
-    /// tracker and the sampler that obeys it ask, so the tracker exists
-    /// exactly when something reads it.
+    /// the thought (`grammar_should_apply`, `common/sampling.cpp`). The
+    /// one rule both the seam that arms the block tracker and the
+    /// sampler that obeys it ask, so the tracker exists exactly when
+    /// something reads it.
     pub(crate) fn constraint_waits_for_reasoning(&self) -> bool {
         use crate::grammar_request::GrammarType;
         self.grammar
