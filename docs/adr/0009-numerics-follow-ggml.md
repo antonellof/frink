@@ -147,6 +147,17 @@ KL of 1.8e-2. With attention matched, RoPE's angles (2-5e-7) and the
 Q2_K dot's f32 close (8e-8 at `Qcur-0`) were each still enough to keep
 the file over the WRONG line, so all three follow ggml now.
 
+**Which libllama a K-quant figure is against decides it.** CI's oracle is
+a portable build (`GGML_NATIVE=OFF`), which on an i8mm Mac repacks a
+K-quant differently from a native one. LLaVA 1.6 Mistral 7B `Q3_K_M`
+(Q3_K, Q4_K, Q5_K and Q6_K tensors), text only, on an M5 Max: KL 0 over
+32 decode steps on two prompts against the pin built native; against the
+portable build of the same commit, DRIFT (up to KL 4.9e-3) on one and a
+changed top-1 at step 2 on the other. At the first token the two builds
+are KL 6.2e-4 apart. So a K-quant on such a host is judged against a
+native build (`tools/build_llama_logits.sh` says how to make one), and a
+figure names its build and its thread count.
+
 The `ee467158` pin moved the one-chunk kernel itself: the F16 type's
 `vec_dot_type` became F32 (Q is no longer rounded to f16, and the K·Q
 dot is `ggml_vec_dot_f16_f32`, which on NEON sums 64-element f32

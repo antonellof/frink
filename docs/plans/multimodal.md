@@ -87,8 +87,7 @@ most used community ones), and by what each adds:
 3. **`mlp`** (LLaVA 1.5 and 1.6 and their fine-tunes; text `llama`).
    The oldest and most fine-tuned family, but its users have largely
    moved to the two above; CLIP with a class token. LLaVA 1.5 and Yi-VL
-   landed (below); LLaVA 1.6's any-resolution tiles are refused ("What
-   remains").
+   landed (below), then LLaVA 1.6 with its tiles (below).
 4. **`idefics3`** (SmolVLM, SmolVLM2; text `llama`): the SigLIP tower
    Gemma 3 uses, with a pixel shuffle and image tiling. Landed (below),
    the first projector whose image is several chunks.
@@ -125,7 +124,8 @@ most used community ones), and by what each adds:
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them
    ("After Qwen" above): Gemma 3 first, then Pixtral, LLaVA 1.5 and,
-   with images cut into tiles, Idefics3 and InternVL (all landed, below).
+   with images cut into tiles, Idefics3, InternVL and LLaVA 1.6 (all
+   landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -227,14 +227,16 @@ biases are optional, as upstream reads them. Any tensor the tower does
 not consume (`mm.patch_merger.bias`, which the loader never reads) is
 refused.
 
-Within an `mlp` file: a `clip.vision.image_grid_pinpoints` that is not
-empty (LLaVA 1.6's tiles), more than one `clip.vision.feature_layer`
+Within an `mlp` file: a `clip.vision.image_grid_pinpoints` entry that is
+not whole tiles or is larger than an image may be ("Step 7 as landed:
+LLaVA 1.6"), more than one `clip.vision.feature_layer`
 (upstream stacks their hidden states side by side, Granite Vision's
 form), `clip.use_silu`, an `ffn_gate`, a fused `attn_qkv`, grouped K/V
 heads and a second patch kernel are refused by name, and so is any
-tensor the tower does not consume: `v.image_newline` among them (the
-loader reads it and no `mlp` graph uses it), and the script's own
-spelling, `model.image_newline`. With `mm.3.weight` in the file the
+tensor the tower does not consume. The row-end embedding is the one
+exception, as `v.image_newline` (the loader reads it and no `mlp` graph
+uses it) or in the script's own spelling, `model.image_newline`: it is
+accepted and not read. With `mm.3.weight` in the file the
 projector is Yi-VL's (`PROJECTOR_TYPE_MLP_NORM`, which has no string of
 its own) and `mm.0`, `mm.1`, `mm.3` and `mm.4` are required, weight and
 bias; without it `mm.0` and `mm.2` are, as upstream requires them. The
@@ -2028,6 +2030,132 @@ script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
   bit for bit on the CPU, within 4.8e-3 on Metal. In CI only the rule
   that picks the RMS norm is tested.
 
+## Step 7 as landed: LLaVA 1.6
+
+An `mlp` mmproj with `clip.vision.image_grid_pinpoints` is served on the
+CPU and on Metal, encoder and decode, from the CLI, the server and the
+library. The tower, the projector and the text model are LLaVA 1.5's
+(above); only how an image is cut is new.
+
+**A real LLaVA 1.6 has been run**: `cjpais/llava-1.6-mistral-7b-gguf`
+(the repository upstream's `tools/mtmd/tests.sh` uses), `Q3_K_M` text and
+F16 mmproj, 48 greedy tokens, on an M5 Max. The images are InternVL's
+(above): 640x488 and 488x640 (four tiles and the overview), 400x305 (two),
+and the first scaled to 900x250 (three) and to 300x240 (the overview
+alone). Both engines run llama.cpp's defaults, f16 KV and flash attention,
+with the settings InternVL's run lists, and the prompt
+`[INST] <__media__>\nWhat is in this picture? [/INST]`.
+
+Every reference here is libmtmd at the pin built NATIVE
+(`GGML_NATIVE=ON`), not CI's portable build: on this K-quant text model
+the two builds give different answers with no image at all (ADR 0009,
+"Known deviations"). Text only, frink is at KL 0 from the native one.
+
+**On the CPU frink is native libmtmd on one thread**, on all five images:
+the encoder's rows (42,467,328 values) bit for bit, KL 0 at each of the 48
+steps. libmtmd at four threads, its default, is up to KL 3.0e-3 from
+itself at one (split-KV, ADR 0009), and so is frink from it.
+
+The text, against both thread counts and against llama.cpp's own Metal
+build (encoder and decode on the GPU). A cell names the first generated
+token that differs, counted from 0, and how far apart the reference's top
+two are there:
+
+| Image | frink CPU, against 4 threads | frink Metal, against 1 thread | against 4 threads | against llama.cpp Metal | llama.cpp Metal, against 1 thread |
+|---|---|---|---|---|---|
+| 640x488 | 7 (0.041) | same | 7 (0.041) | same | same |
+| 488x640 | same | 29 (0.013) | 29 (0.016) | 29 (0.020) | same |
+| 400x305 | same | same | same | same | same |
+| 900x250 | same | 22 (0.061) | 22 (0.078) | same | 22 (0.061) |
+| 300x240 | 5 (0.101) | 5 (0.052) | 5 (0.101) | 5 (0.008) | 5 (0.052) |
+
+frink's two Metal placements (the encoder on the CPU or on the GPU) give the
+same text on every image. The CPU column is the library's KL run, forced
+along the reference's tokens; the CLI's own CPU text was run on 400x305 and
+300x240 only, and is the one-thread text on both. At 900x250 the words are equal
+and the tokens are not: both Metal builds spell "ASTRONAUTS" from `STR` at
+token 22 where the CPU takes `ST`.
+
+**300x240 is a three-way tie at token 5** ("front", "page",
+"clipping"). One-thread libmtmd has its top two 0.052 apart and takes
+"front"; frink's Metal decode takes "page" by 0.072. Between frink's Metal
+and CPU logits at that step the largest difference is 0.174 and that gap
+moves by 0.124, more than its size. llama.cpp's Metal build moves as much:
+0.193 from its own one-thread CPU answer, "clipping" over "page" by 0.008.
+frink's Metal logits are KL 2.6e-4 from that build (0.111 at most), closer
+than either is to the CPU (1.5e-3 for frink).
+
+### The preprocessor, as upstream builds it
+
+`mtmd_image_preprocessor_llava_uhd` (`mtmd-image.cpp:591-735`) with
+pinpoints is InternVL's preprocessor with the file's own grids
+(`TileRule::Pinpoints`):
+
+- An image with no side over `image_size` is not cut. It is the overview
+  alone, STRETCHED to the square, where LLaVA 1.5 letterboxes it.
+- Any other takes the pinpoint that keeps the most of its own pixels and
+  then wastes the least (`select_best_resolution`), the earlier of two
+  that tie. The pairs are `(width, height)`.
+- The image is letterboxed into it, bicubic, on BLACK: the `mlp` arm sets
+  CLIP's mean as the refined pad only in its branch without pinpoints
+  (`mtmd-model.cpp:305-315`). It is cut row by row.
+
+What the pin does not do, though the Hugging Face model does:
+
+- **No unpadding.** `mm_patch_merge_type = spatial_unpad` is parsed and
+  no `mlp` graph reads it: the rows of the black bars reach the text
+  model.
+- **No `image_newline`.** No `mlp` graph reads it, and the script writes
+  it as `model.image_newline`, which the loader does not look up.
+- **The overview comes LAST.** The arm sets no marker and leaves
+  `ov_img_first` at its default, false (`mtmd.cpp:878`, `:1053-1067`).
+  The Hugging Face model has it first, and so did this plan until the
+  goldens were built.
+
+### The decode
+
+Causal, at text positions, unscaled: the tiles row by row, then the
+overview, with no token around or between them.
+
+### What is refused
+
+A pinpoint that is not whole tiles of `image_size`: upstream cuts smaller
+tiles at the right and bottom edges beside a grid counted without them,
+and then asserts on the number of chunks (`mtmd.cpp:2122`). A pinpoint
+past 65536 pixels a side or 2^26 in all. Both at load, by name. Invalid: a
+list of odd length, and a value that is no size.
+
+### Fixtures and the oracle
+
+`scripts/make_llava_mmproj_fixture.py --anyres`: tiles of 36 pixels in
+patches of 9, so 16 rows a tile, and the pinpoints 1x2, 3x3, 2x3, 3x2 and
+5x1 as columns by rows. `large` takes 3x2, neither the first nor the
+largest; `strip` takes the last; `square` (60x60) fits whole in 2x3 and in
+3x2, a tie, and takes 2x3; `small` is not cut. The seed and the prompts
+were searched for, so that no decode step's top two logits are within 0.06
+in libmtmd's answer.
+
+Goldens: four embeddings (`tests/common/mmproj_llava16_goldens.rs`) and
+three decodes, `llava16_large`, `llava16_two_b5` (a tiled image and a
+whole one, `n_batch` 5) and `llava16_square`.
+
+### Proof
+
+- `tests/mmproj_llava16_graphs.rs`: all four embeddings bit for bit
+  against libmtmd built on the same Mac, within 2.2e-3 of CI's x86
+  goldens;
+  the pad colour, a stretched refined image, a letterboxed overview and
+  the overview in front each shown to miss; and every refusal above.
+- `tests/mtmd_decode_graphs/tiled.rs`: the three decodes on the host
+  CPU, all 32 greedy tokens equal, logits within 1.4e-4.
+- On Metal (Apple GPU, `--ignored`): the tower within 2.5e-2 of libmtmd
+  (mean at most 3.1e-3); the decodes within 4.2e-4 with the host encoder
+  and 7.8e-3 with the Metal encoder, every token equal.
+- `frink-cli`'s `llava16_through_the_cli` (two of the decode goldens) and
+  `frink-server`'s
+  `llava16_tiles_reach_libmtmds_tokens_through_every_chat_route`, each
+  also on Metal.
+
 ## What remains
 
 - **The rest of the server's media surface**: `prompt.multimodal_data`
@@ -2064,25 +2192,10 @@ script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
 
   Gemma 3's image batches take the per-layer arm on Metal (the fused
   arms are causal) and the per-query host attention. Nothing here was
-  run on a real Gemma 3, Mistral Small, Pixtral 12B or LLaVA file: a run
-  of each with its mmproj against libmtmd at the pin is still to do.
-  SmolVLM's and InternVL3's are recorded under their "as landed".
-- **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`), still
-  refused. The tower and the projector are 1.5's, and the chunks, the
-  context check, the CLI and the server already take tiles. What is
-  left is one preprocessor and its goldens, from
-  `mtmd_image_preprocessor_llava_uhd` (`mtmd-image.cpp:605-735`): the
-  overview, the whole image STRETCHED to the square (`image_pad_ov` is
-  `PAD_NONE`), alone when neither side is over `image_size`; otherwise
-  also `select_best_resolution` over the pinpoints, the image
-  letterboxed into that size (bicubic, on black, not CLIP's mean: the arm
-  sets the refined pad colour only in the branch without pinpoints), and
-  its crops of `image_size` in raster order. The overview comes first,
-  with no token between the chunks: libmtmd adds no `image_newline` and
-  unpads nothing, unlike the Hugging Face model. Here that is a second
-  way to choose the grid beside `TileResize`'s, a `TileMarkers` with
-  `overview_first` and every text empty, and reading and bounding the
-  pinpoints.
+  run on a real Gemma 3, Mistral Small, Pixtral 12B or LLaVA 1.5 file: a
+  run of each with its mmproj against libmtmd at the pin is still to do.
+  SmolVLM's, InternVL3's and LLaVA 1.6's are recorded under their "as
+  landed".
 - **Pixtral's leftovers.** Ministral 3 (`mistral3` with
   `attention.temperature_scale`) refuses an image: the per-position
   temperature on the image rows' queries needs a golden of its own.
