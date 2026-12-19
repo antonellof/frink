@@ -150,6 +150,26 @@ pub const GRAPH_PROMPT: [usize; 6] = [3, 7, 11, 19, 23, 5];
 /// magnitude more.
 pub const GRAPH_TOL: f32 = 3e-5;
 
+/// How far a row run alone may be from the same row in a batch of `n`,
+/// where `one_kernel` is the line on a host whose ggml has one F32 kernel
+/// for both.
+///
+/// Where ggml has `tinyBLAS` the two are different sums
+/// (`frink_core::ggml_f32::takes_sgemm`, #918), and these fixtures amplify
+/// that last bit. libllama does the same: on an ARM build with `tinyBLAS`
+/// its own 32-step decode is up to 1.7e-4 from its own prefill of the same
+/// tokens (`qwen3next`, step 4), and on one without it all but the Mamba
+/// fixtures are at 0. Frink's worst under x86's rule is 1.8e-4, at that
+/// same step.
+#[allow(dead_code)] // not every test binary that shares this module asks
+pub fn row_against_batch_tol(n: usize, one_kernel: f32) -> f32 {
+    if frink_core::ggml_f32::takes_sgemm(4, n, 4) {
+        3e-4
+    } else {
+        one_kernel
+    }
+}
+
 /// The tolerance for a row whose FFN is **GeGLU**, where the reference
 /// itself is the approximate side.
 ///
