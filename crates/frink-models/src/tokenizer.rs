@@ -1779,10 +1779,9 @@ mod eog_tests {
                 let id = GgufValue::U32(id.as_u64().unwrap() as u32);
                 src.0.insert(format!("tokenizer.ggml.{key}_token_id"), id);
             }
-            if let Some(pre) = case["pre"].as_str() {
-                let pre = GgufValue::String(pre.to_string());
-                src.0.insert("tokenizer.ggml.pre".to_string(), pre);
-            }
+            let pre = case["pre"].as_str().unwrap_or("gpt-2").to_string();
+            src.0
+                .insert("tokenizer.ggml.pre".to_string(), GgufValue::String(pre));
             let ours = StopTokens::from_gguf(&src).sorted_ids();
             assert_eq!(serde_json::json!(ours), golden[name], "{name}");
         }
