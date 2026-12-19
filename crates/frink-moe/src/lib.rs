@@ -169,15 +169,42 @@ fn sqrt_softplus(x: f32) -> f32 {
     frink_core::mamba2::softplus(x).sqrt()
 }
 
+/// What `build_moe_ffn` divides the selected experts' scores by. A `bool`
+/// converts to it as `{arch}.expert_weights_norm` reads: `true` is
+/// [`WeightNorm::ClampedSum`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WeightNorm {
+    Off,
+    /// Their sum, clamped to the smallest normal f16 rather than tested
+    /// for zero (`ggml_clamp(..., 6.103515625e-5, INFINITY)`), so a
+    /// degenerate all-zero row yields zeros, not a uniform split.
+    ClampedSum,
+    /// Their sum plus this (`ggml_scale_bias(sum, 1, eps)`):
+    /// `deepseek41`, whose tiny sums still divide to one.
+    SumPlus(f32),
+}
+
+impl From<bool> for WeightNorm {
+    fn from(on: bool) -> Self {
+        if on {
+            Self::ClampedSum
+        } else {
+            Self::Off
+        }
+    }
+}
+
 /// The combine weights of selected experts from their unbiased scores,
-/// as `build_moe_ffn` makes them: divided by their sum when `norm_w`,
-/// then times `w_scale` unless that is 0 or 1.
-fn combine_weights(mut weights: Vec<f32>, norm_w: bool, w_scale: f32) -> Vec<f32> {
-    if norm_w {
-        // ggml clamps the divisor to the smallest normal f16 rather than
-        // testing for zero (`ggml_clamp(..., 6.103515625e-5, INFINITY)`),
-        // so a degenerate all-zero row yields zeros, not a uniform split.
-        let sum = frink_core::ggml_f32::vec_sum(&weights).max(6.103_515_6e-5);
+/// as `build_moe_ffn` makes them: divided as `norm` says, then times
+/// `w_scale` unless that is 0 or 1.
+fn combine_weights(mut weights: Vec<f32>, norm: WeightNorm, w_scale: f32) -> Vec<f32> {
+    let sum = frink_core::ggml_f32::vec_sum(&weights);
+    let divisor = match norm {
+        WeightNorm::Off => None,
+        WeightNorm::ClampedSum => Some(sum.max(6.103_515_6e-5)),
+        WeightNorm::SumPlus(eps) => Some(sum + eps),
+    };
+    if let Some(sum) = divisor {
         for w in weights.iter_mut() {
             *w /= sum;
         }
@@ -250,7 +277,7 @@ pub fn route_top_k_biased(
     rule: SelectionRule,
     k: usize,
     gating: GatingFunction,
-    norm_w: bool,
+    norm_w: impl Into<WeightNorm>,
     w_scale: f32,
 ) -> RoutingDecision {
     route_top_k_grouped_biased(logits, bias, rule, 1, 1, k, gating, norm_w, w_scale)
@@ -361,7 +388,7 @@ pub fn route_top_k_grouped_biased(
     topk_group: usize,
     k: usize,
     gating: GatingFunction,
-    norm_w: bool,
+    norm_w: impl Into<WeightNorm>,
     w_scale: f32,
 ) -> RoutingDecision {
     let probs: Vec<f32> = match gating {
@@ -400,7 +427,11 @@ pub fn route_top_k_grouped_biased(
 
     RoutingDecision {
         expert_ids: top.to_vec(),
-        weights: combine_weights(top.iter().map(|&i| probs[i]).collect(), norm_w, w_scale),
+        weights: combine_weights(
+            top.iter().map(|&i| probs[i]).collect(),
+            norm_w.into(),
+            w_scale,
+        ),
     }
 }
 
@@ -454,7 +485,7 @@ pub fn route_top_k_grouped(
 pub fn route_hash(
     expert_ids: &[usize],
     logits: &[f32],
-    norm_w: bool,
+    norm_w: impl Into<WeightNorm>,
     w_scale: f32,
 ) -> RoutingDecision {
     let scores = expert_ids
@@ -463,7 +494,7 @@ pub fn route_hash(
         .collect();
     RoutingDecision {
         expert_ids: expert_ids.to_vec(),
-        weights: combine_weights(scores, norm_w, w_scale),
+        weights: combine_weights(scores, norm_w.into(), w_scale),
     }
 }
 
@@ -1181,6 +1212,23 @@ pub fn combine_expert_outputs(
     out
 }
 
+/// `deepseek41` divides by `sum + 1e-20` where every other graph
+/// clamps the sum at the smallest normal f16: scores too small for the
+/// clamp still add up to one.
+#[test]
+fn a_tiny_sum_is_divided_out_unless_it_is_clamped() {
+    let weights = |norm| combine_weights(vec![1e-6, 3e-6], norm, 1.0);
+    let near =
+        |got: &[f32], want: [f32; 2]| got.iter().zip(want).all(|(g, w)| (g - w).abs() <= w * 1e-5);
+    assert!(near(&weights(WeightNorm::SumPlus(1e-20)), [0.25, 0.75]));
+    let clamped = [1e-6 / 6.103_515_6e-5, 3e-6 / 6.103_515_6e-5];
+    assert!(near(&weights(WeightNorm::ClampedSum), clamped));
+    assert!(near(&weights(WeightNorm::Off), [1e-6, 3e-6]));
+    // Nothing to divide is nothing, not NaN.
+    let zero = combine_weights(vec![0.0; 2], WeightNorm::SumPlus(1e-20), 1.0);
+    assert_eq!(zero, [0.0; 2]);
+}
+
 #[cfg(test)]
 mod tests {
     /// The property the global planner exists for: with N layers of
@@ -1495,7 +1543,10 @@ mod tests {
                 .collect();
             let sum = frink_core::ggml_f32::vec_sum(&row);
             let want: Vec<f32> = row.iter().map(|w| w / sum).collect();
-            assert_eq!(combine_weights(row.clone(), true, 1.0), want);
+            assert_eq!(
+                combine_weights(row.clone(), WeightNorm::ClampedSum, 1.0),
+                want
+            );
             apart += usize::from(sum != row.iter().sum::<f32>());
         }
         assert!(apart > 0, "the two sums never differed");

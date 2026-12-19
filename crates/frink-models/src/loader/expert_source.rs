@@ -95,7 +95,7 @@ impl ExpertSource for GgufExpertSource {
 /// Metal then leaves their pages out of the buffers it makes resident
 /// (`frink_metal::weight_mmap`). A layer that falls back to resident
 /// experts registers them instead. Nothing to do on other backends.
-pub(super) fn note_streamed(file: &ShardedGguf, names: &[&str]) -> Result<(), LoadError> {
+pub(crate) fn note_streamed(file: &ShardedGguf, names: &[&str]) -> Result<(), LoadError> {
     #[cfg(feature = "metal")]
     for name in names {
         let (mmap, range) = file.tensor_mapped_range(name)?;

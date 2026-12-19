@@ -13,7 +13,7 @@ use crate::gemma4_gguf_loader;
 use crate::glm52_gguf_loader;
 use crate::loader::LoadError;
 use crate::mla_gguf_loader;
-use crate::models::deepseek4::{Deepseek4Engine, DEEPSEEK4_ARCH};
+use crate::models::deepseek4::{is_deepseek4_arch, Deepseek4Engine, DEEPSEEK4_ARCH};
 use crate::models::inkling2::Inkling2Engine;
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
 use thiserror::Error;
@@ -47,8 +47,9 @@ pub enum SelectedEngineKind {
     /// Inkling 2 (`inkling2`, `inkling2_loop`): relative attention, short
     /// convolutions, attention over depth, and a looped core.
     Inkling2,
-    /// DeepSeek-V4 (`deepseek4`): hyper-connections, compressed sparse
-    /// attention, hash-routed first layers; host only.
+    /// DeepSeek-V4 and V4.1 (`deepseek4`, `deepseek41`):
+    /// hyper-connections, compressed sparse attention, V4's hash-routed
+    /// first layers and V4.1's Engram tables; host only.
     Deepseek4,
     /// Mistral 5 (`nemochonk`): three residual streams, gated delta
     /// products beside indexed attention, latent experts; host only.
@@ -69,7 +70,7 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
         ArchPath::DedicatedOnly { .. } if is_inkling2_arch(arch) => {
             Ok(SelectedEngineKind::Inkling2)
         }
-        ArchPath::DedicatedOnly { .. } if arch == DEEPSEEK4_ARCH => {
+        ArchPath::DedicatedOnly { .. } if is_deepseek4_arch(arch) => {
             Ok(SelectedEngineKind::Deepseek4)
         }
         ArchPath::DedicatedOnly { .. } if arch == NEMOCHONK_ARCH => {
@@ -246,7 +247,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    [DEEPSEEK4_ARCH, NEMOCHONK_ARCH].contains(&arch)
+    is_deepseek4_arch(arch) || arch == NEMOCHONK_ARCH
 }
 
 fn is_gemma4_arch(arch: &str) -> bool {
@@ -373,7 +374,7 @@ pub fn load_inkling2_engine_from_path(path: &std::path::Path) -> Result<ServedEn
     Ok(ServedEngine::Inkling2(Box::new(engine)))
 }
 
-/// Open a `deepseek4` GGUF and build [`ServedEngine::Deepseek4`], its
+/// Open a `deepseek4` or `deepseek41` GGUF and build [`ServedEngine::Deepseek4`], its
 /// routed experts streamed through a store of `expert_cache_bytes` when
 /// given.
 pub fn load_deepseek4_engine_from_path(

@@ -1,14 +1,18 @@
-//! `llama_model_deepseek4::graph::graph` (`deepseek4.cpp:1207-1345`):
-//! one body for a decode step (a batch of one) and a prompt's ubatch.
+//! `llama_model_deepseek4::graph::graph` (`deepseek4.cpp:1202-1332`) and
+//! `deepseek41`'s (`deepseek41.cpp`): one body for a decode step (a batch
+//! of one) and a prompt's ubatch.
 
 use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::attend::Batch;
-use super::hc::{redistribute, reduce, HcSite, HC_MULT};
+use super::hc::{collapse, redistribute, reduce, HcSite, HC_MULT};
+use super::select::Selections;
 use super::{Deepseek4Engine, Deepseek4State};
 use crate::models::inkling2::graph::f32_mul_mat;
 
+/// llama.cpp's default `n_batch`: what one `llama_decode` is given.
+pub(super) const N_BATCH: usize = 2048;
 /// llama.cpp's default `n_ubatch`.
 pub(crate) const N_UBATCH: usize = 512;
 
@@ -21,28 +25,41 @@ pub(crate) fn mul_mat(w: &WeightMatrix, x: &[f32], n: usize) -> Vec<f32> {
             .chunks_exact(w.cols())
             .flat_map(|x| f32_mul_mat(w, x, n))
             .collect(),
+        _ if n == 0 => Vec::new(),
         _ if n == 1 => w.apply(x),
         _ => w.apply_batch(x, n),
     }
 }
 
+/// One token's pre gates.
+type Pre = [f32; HC_MULT];
+
 /// One sublayer inside its hyper-connection: the streams reduced, normed,
 /// run through `f`, and redistributed (`build_hc_pre`, `build_hc_post`).
+///
+/// The streams are reduced with this site's own pre gates, or where
+/// `lagged` holds the previous sublayer's, with those, leaving this one's
+/// there for the next.
 fn sublayer(
     engine: &Deepseek4Engine,
     site: &HcSite,
     norm: &[f32],
     streams: &mut [f32],
-    n: usize,
+    lagged: Option<&mut Vec<Pre>>,
     f: impl FnOnce(&[f32]) -> Vec<f32>,
 ) {
     let hp = &engine.hp;
     let width = HC_MULT * hp.n_embd;
-    let gates = site.gates(streams, n, hp.hc);
+    let gates = site.gates(streams, streams.len() / width, hp.hc);
+    let own: Vec<Pre> = gates.iter().map(|g| g.pre).collect();
+    let pre = match lagged {
+        Some(previous) => std::mem::replace(previous, own),
+        None => own,
+    };
     let cur: Vec<f32> = streams
         .chunks_exact(width)
-        .zip(&gates)
-        .flat_map(|(s, g)| rms_norm(&reduce(s, &g.pre), norm, hp.rms_eps))
+        .zip(&pre)
+        .flat_map(|(s, pre)| rms_norm(&reduce(s, pre), norm, hp.rms_eps))
         .collect();
     let out = f(&cur);
     for ((s, out), g) in streams
@@ -56,10 +73,17 @@ fn sublayer(
 
 /// Runs `tokens` as one ubatch after what `state` holds, and returns the
 /// last one's logits when `want_logits`.
+///
+/// `batch_end` is the position after the last token of the batch the
+/// ubatch is cut from. Past `hp.tail_start` only the tokens whose rows
+/// that batch's last position can still see are run, as upstream's graph
+/// does (`pruning_helper`, `deepseek41.cpp`), so there the answer depends
+/// on where the batches end.
 pub(super) fn forward(
     engine: &Deepseek4Engine,
     tokens: &[usize],
     start_pos: usize,
+    batch_end: usize,
     state: &mut Deepseek4State,
     want_logits: bool,
 ) -> Vec<f32> {
@@ -68,9 +92,9 @@ pub(super) fn forward(
         start_pos, state.n_past,
         "DeepSeek-V4's compressors are fed in order"
     );
-    let n = tokens.len();
     let width = HC_MULT * hp.n_embd;
-    let mut streams = Vec::with_capacity(n * width);
+    let (mut tokens, mut start_pos) = (tokens, start_pos);
+    let mut streams = Vec::with_capacity(tokens.len() * width);
     for &t in tokens {
         assert!(
             t < hp.n_vocab,
@@ -80,22 +104,48 @@ pub(super) fn forward(
         let row = w.tok_embd.dequant_row(t);
         (0..HC_MULT).for_each(|_| streams.extend_from_slice(&row));
     }
-    for (layer, cache) in w.layers.iter().zip(&mut state.layers) {
-        let rope = if layer.attn.compressor.is_some() {
-            &hp.rope_compressed
-        } else {
-            &hp.rope_raw
-        };
+    let engram = w.engram.as_ref().map(|e| {
+        state.recent.extend_from_slice(tokens);
+        let found = e.lookup(&state.recent, tokens.len());
+        let old = state.recent.len().saturating_sub(e.reach());
+        state.recent.drain(..old);
+        (e, found)
+    });
+    state.n_past += tokens.len();
+    // Before the first sublayer, stream 0 alone.
+    let mut lagged = hp
+        .lagged_gates
+        .then(|| vec![[1.0, 0.0, 0.0, 0.0]; tokens.len()]);
+    let mut selections = Selections::new(hp.n_layer);
+    for (il, layer) in w.layers.iter().enumerate() {
+        if hp.tail_start == Some(il) {
+            let first = batch_end.saturating_sub(hp.n_swa);
+            let cut = first.saturating_sub(start_pos).min(tokens.len());
+            if cut == tokens.len() {
+                assert!(!want_logits, "a batch's last token is in its own window");
+                return Vec::new();
+            }
+            tokens = &tokens[cut..];
+            start_pos += cut;
+            streams.drain(..cut * width);
+            lagged.iter_mut().for_each(|pre| drop(pre.drain(..cut)));
+            selections.drop_front(cut);
+        }
+        let n = tokens.len();
+        if let Some((e, found)) = &engram {
+            e.add(il, found, &mut streams, n, hp.rms_eps);
+        }
         sublayer(
             engine,
             &layer.hc_attn,
             &layer.attn_norm,
             &mut streams,
-            n,
+            lagged.as_mut(),
             |cur| {
+                let batch = Batch { cur, n, start_pos };
                 layer
                     .attn
-                    .forward(hp, rope, cache, Batch { cur, n, start_pos })
+                    .forward(hp, il, &mut state.layers, &mut selections, batch)
             },
         );
         sublayer(
@@ -103,14 +153,18 @@ pub(super) fn forward(
             &layer.hc_ffn,
             &layer.ffn_norm,
             &mut streams,
-            n,
+            lagged.as_mut(),
             |cur| layer.moe.forward(hp, tokens, cur),
         );
     }
-    state.n_past += n;
     if !want_logits {
         return Vec::new();
     }
-    let last = w.hc_head.reduce(&streams[(n - 1) * width..], hp.hc);
-    mul_mat(&w.output, &rms_norm(&last, &w.output_norm, hp.rms_eps), 1)
+    let last = &streams[streams.len() - width..];
+    let out = match (&w.hc_head, lagged.as_ref().and_then(|pre| pre.last())) {
+        (Some(head), _) => head.reduce(last, hp.hc),
+        (None, Some(pre)) => collapse(last, pre),
+        (None, None) => unreachable!("a file with no `output_hc_*` has lagged gates"),
+    };
+    mul_mat(&w.output, &rms_norm(&out, &w.output_norm, hp.rms_eps), 1)
 }

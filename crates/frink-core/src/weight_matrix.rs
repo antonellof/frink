@@ -26,6 +26,7 @@ pub mod lora;
 #[cfg(test)]
 mod q8_0_rows_tests;
 mod repack_cache;
+mod unpacked;
 
 #[cfg(any(
     any(feature = "cuda", feature = "rocm"),

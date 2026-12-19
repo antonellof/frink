@@ -1,5 +1,6 @@
 //! `load_arch_hparams` and `load_arch_tensors` of `deepseek4.cpp`
-//! (`:11-177`).
+//! (`:11-175`), which `deepseek41.cpp` calls or repeats. What that file
+//! adds is read in [`crate::models::deepseek41`].
 
 use frink_core::attention::Yarn;
 use frink_core::ggml_f32::contracted;
@@ -7,19 +8,24 @@ use frink_core::kv_store::KvDtype;
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 use frink_gguf::{GgmlType, GgufValue, ShardedGguf, TensorSource};
-use frink_moe::ExpertWeights;
+use frink_moe::{ExpertWeights, WeightNorm};
 
-use super::attend::{Attention, Indexer, Rope};
+use super::attend::{Attention, IndexKeys, Rope};
 use super::compress::{Compressor, Geometry};
 use super::hc::{HcHead, HcParams, HcSite, HC_MIX, HC_MULT};
 use super::moe::{Moe, Selection};
-use super::{Deepseek4Engine, Deepseek4Hparams, Deepseek4Layer, Deepseek4Weights, DEEPSEEK4_ARCH};
+use super::select::{History, Indexer};
+use super::{
+    Deepseek4Engine, Deepseek4Hparams, Deepseek4Layer, Deepseek4Weights, DEEPSEEK41_ARCH,
+    DEEPSEEK4_ARCH,
+};
 use crate::act_layers::{clamp_form, read_f32_per_layer, SwigluClamps};
 use crate::decoder::{ExpertBacking, MoeWeights};
 use crate::loader::required::{check_shape, refuse, req_f32, req_u64};
 use crate::loader::rope_scaling::{declared_factor, scaling_type, yarn_scaling_from_gguf};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::{load_f32_vec, load_weight_matrix, slice_quantized_rows, LoadError};
+use crate::models::deepseek41::{self, EngramHeader};
 use crate::mtp_blocks::{note_mtp_blocks_skipped, trunk_layers, TrunkLayers};
 use crate::norm::NormOp;
 use crate::rope_overrides::RopeOverrides;
@@ -28,15 +34,11 @@ use crate::routing_counts::RoutingCounts;
 /// `LLAMA_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS`.
 const GATING_SQRT_SOFTPLUS: u64 = 4;
 
-fn no(why: impl Into<String>) -> LoadError {
-    refuse(DEEPSEEK4_ARCH, why)
-}
-
 /// `hparams.n_layer()`: the blocks before the MTP ones, or all of them
 /// when the file has no MTP head whatever its count says (`:12-18`).
-fn trunk(file: &impl TensorSource) -> Result<TrunkLayers, LoadError> {
-    let n_all = req_u64(file, "deepseek4.block_count")? as usize;
-    let trunk = trunk_layers(file, DEEPSEEK4_ARCH, n_all)?;
+fn trunk(file: &impl TensorSource, arch: &str) -> Result<TrunkLayers, LoadError> {
+    let n_all = req_u64(file, &format!("{arch}.block_count"))? as usize;
+    let trunk = trunk_layers(file, arch, n_all)?;
     let probe = format!("blk.{}.nextn.eh_proj.weight", trunk.n_layers);
     Ok(
         if trunk.n_mtp_blocks > 0 && file.find_tensor(&probe).is_none() {
@@ -47,20 +49,22 @@ fn trunk(file: &impl TensorSource) -> Result<TrunkLayers, LoadError> {
     )
 }
 
-/// `attention.compress_ratios` (`:49-55`, `:150`): at least one entry
+/// `attention.compress_ratios` (`:47-53`, `:143-145`): at least one entry
 /// per block, the extra ones dead.
-fn geometry(
+fn compress_ratios(
     file: &impl TensorSource,
+    arch: &str,
     trunk: &TrunkLayers,
-) -> Result<Vec<Option<Geometry>>, LoadError> {
-    let key = "deepseek4.attention.compress_ratios";
-    let Some(GgufValue::Array(items)) = file.metadata(key) else {
-        return Err(LoadError::MissingHparam(key.into()));
+) -> Result<Vec<u64>, LoadError> {
+    let no = |why: String| refuse(arch, why);
+    let key = format!("{arch}.attention.compress_ratios");
+    let Some(GgufValue::Array(items)) = file.metadata(&key) else {
+        return Err(LoadError::MissingHparam(key));
     };
     if items.len() < trunk.block_count {
         return Err(no(format!(
             "`{key}` has {} entries for {} blocks; llama.cpp throws on it too \
-             (deepseek4.cpp:51-53)",
+             (deepseek4.cpp:49-51)",
             items.len(),
             trunk.block_count
         )));
@@ -69,27 +73,43 @@ fn geometry(
         .iter()
         .enumerate()
         .map(|(il, v)| {
-            let ratio = v
-                .as_u64()
-                .ok_or_else(|| no(format!("`{key}` entry {il} is not a count: {v:?}")))?;
-            Geometry::of_ratio(ratio).map_err(|r| {
-                no(format!(
-                    "compression ratio {r} on layer {il}: only 0, 4 and 128 are defined \
-                     (deepseek4.cpp:150)"
-                ))
-            })
+            v.as_u64()
+                .ok_or_else(|| no(format!("`{key}` entry {il} is not a count: {v:?}")))
         })
         .collect()
+}
+
+/// `deepseek4`'s layers: each holds its own blocks, and the overlapped
+/// ones choose among them.
+fn own_histories(ratios: &[u64]) -> Result<Vec<Option<History>>, LoadError> {
+    let of = |(il, &ratio): (usize, &u64)| {
+        let geometry = Geometry::of_ratio(ratio).map_err(|r| {
+            refuse(
+                DEEPSEEK4_ARCH,
+                format!(
+                    "compression ratio {r} on layer {il}: only 0, 4 and 128 are defined \
+                     (deepseek4.cpp:144)"
+                ),
+            )
+        })?;
+        Ok(geometry.map(|geometry| History {
+            geometry,
+            rows: il,
+            select: geometry.overlap.then_some(il),
+        }))
+    };
+    ratios.iter().enumerate().map(of).collect()
 }
 
 /// The compressed layers' rotation: the file's YaRN over
 /// `compress_rope_freq_base`, its magnitude cancelled by
 /// `dsv4_rope_attn_factor`.
-fn compressed_rope(file: &impl TensorSource, n_rot: usize) -> Result<Rope, LoadError> {
+fn compressed_rope(file: &impl TensorSource, arch: &str, n_rot: usize) -> Result<Rope, LoadError> {
+    let no = |why: String| refuse(arch, why);
     let ov = RopeOverrides::NONE;
-    let freq_base = req_f32(file, "deepseek4.attention.compress_rope_freq_base")?;
-    let kind = scaling_type(file, DEEPSEEK4_ARCH);
-    let factor = declared_factor(file, DEEPSEEK4_ARCH);
+    let freq_base = req_f32(file, &format!("{arch}.attention.compress_rope_freq_base"))?;
+    let kind = scaling_type(file, arch);
+    let factor = declared_factor(file, arch);
     let is = |k: &str| kind.eq_ignore_ascii_case(k);
     if !is("yarn") && !is("none") && factor.is_some_and(|f| f != 1.0) {
         return Err(no(format!(
@@ -98,9 +118,9 @@ fn compressed_rope(file: &impl TensorSource, n_rot: usize) -> Result<Rope, LoadE
         )));
     }
     let orig = file
-        .metadata_u64("deepseek4.rope.scaling.original_context_length")
+        .metadata_u64(&format!("{arch}.rope.scaling.original_context_length"))
         .map(|v| v as usize);
-    let yarn = yarn_scaling_from_gguf(file, DEEPSEEK4_ARCH, orig, &ov).map_err(no)?;
+    let yarn = yarn_scaling_from_gguf(file, arch, orig, &ov).map_err(no)?;
     Ok(Rope {
         n_rot,
         freq_base,
@@ -115,24 +135,34 @@ fn compressed_rope(file: &impl TensorSource, n_rot: usize) -> Result<Rope, LoadE
     })
 }
 
+/// What a file's keys say.
+pub(in crate::models) struct Header {
+    pub hp: Deepseek4Hparams,
+    trunk: TrunkLayers,
+    engram: Option<EngramHeader>,
+}
+
 /// `load_arch_hparams` after the common loader's reads of the keys this
 /// graph uses.
-pub(super) fn read_hparams(
+pub(in crate::models) fn read_hparams(
     file: &impl TensorSource,
-) -> Result<(Deepseek4Hparams, TrunkLayers), LoadError> {
-    let k = |s: &str| format!("{DEEPSEEK4_ARCH}.{s}");
+    arch: &'static str,
+) -> Result<Header, LoadError> {
+    let v41 = arch == DEEPSEEK41_ARCH;
+    let no = |why: &str| refuse(arch, why);
+    let k = |s: &str| format!("{arch}.{s}");
     let count = |s: &str| req_u64(file, &k(s)).map(|v| v as usize);
-    let trunk = trunk(file)?;
+    let trunk = trunk(file, arch)?;
     let n_all = trunk.block_count;
 
-    let experts = crate::expert_counts::read_expert_counts(file, DEEPSEEK4_ARCH, n_all)?;
+    let experts = crate::expert_counts::read_expert_counts(file, arch, n_all)?;
     if experts.n_expert_groups > 1 {
         return Err(no("grouped expert routing is not served"));
     }
     if req_u64(file, &k("expert_gating_func"))? != GATING_SQRT_SOFTPLUS {
         return Err(no(
             "`expert_gating_func` is not sqrtsoftplus (4); llama.cpp throws on it too \
-             (deepseek4.cpp:58-60)",
+             (deepseek4.cpp:56-58)",
         ));
     }
     let n_embd = count("embedding_length")?;
@@ -161,9 +191,32 @@ pub(super) fn read_hparams(
     let n_ff_exp =
         crate::layer_shapes::read_u64_per_layer(file, &k("expert_feed_forward_length"), n_all)?
             .ok_or_else(|| LoadError::MissingHparam(k("expert_feed_forward_length")))?[0];
-    let geometry = geometry(file, &trunk)?;
+    let ratios = compress_ratios(file, arch, &trunk)?;
+    let index_top_k = count("attention.indexer.top_k")?;
+    let (history, candidates, engram) = if v41 {
+        let history = deepseek41::histories(file, &ratios)?;
+        let candidates = deepseek41::candidates(file, &history, index_top_k)?;
+        let engram = deepseek41::engram_header(file, trunk.n_layers)?;
+        (history, candidates, engram)
+    } else {
+        (own_histories(&ratios)?, None, None)
+    };
+    let tail_start = v41
+        .then(|| {
+            let engram_layers = engram.as_ref().map_or(&[][..], |e| &e.layers);
+            deepseek41::tail_start(&history, candidates.as_ref(), engram_layers)
+        })
+        .flatten();
+    let n_expert_used = experts.uniform_used(arch)? as usize;
+    let weights_normed = file
+        .metadata_bool(&k("expert_weights_norm"))
+        .ok_or_else(|| LoadError::MissingHparam(k("expert_weights_norm")))?;
+    // Required of both; `deepseek41`'s graph has no hash-routed layer and
+    // never looks at it.
+    let n_hash_layers = count("hash_layer_count")?;
 
     let hp = Deepseek4Hparams {
+        arch,
         n_layer: trunk.n_layers,
         n_embd,
         n_vocab: file
@@ -179,17 +232,22 @@ pub(super) fn read_hparams(
         rms_eps: hc.rms_eps,
         index_heads: count("attention.indexer.head_count")?,
         index_head_dim,
-        index_top_k: count("attention.indexer.top_k")?,
-        index_rotation: frink_core::kv_q8::rotation_block(index_head_dim),
+        index_top_k,
+        index_rotation: (!v41).then(|| frink_core::kv_q8::rotation_block(index_head_dim)),
+        query_heads_normed: !v41,
         n_expert: experts.n_expert as usize,
-        n_expert_used: experts.uniform_used(DEEPSEEK4_ARCH)? as usize,
+        n_expert_used,
         n_ff_exp: n_ff_exp as usize,
         n_expert_shared: count("expert_shared_count")?,
-        expert_weights_norm: file
-            .metadata_bool(&k("expert_weights_norm"))
-            .ok_or_else(|| LoadError::MissingHparam(k("expert_weights_norm")))?,
+        weight_norm: match weights_normed {
+            // Not over a single expert (`deepseek41.cpp`), and the sum
+            // unclamped (`llama-graph.cpp:2586`).
+            true if v41 && n_expert_used == 1 => WeightNorm::Off,
+            true if v41 => WeightNorm::SumPlus(1e-20),
+            normed => normed.into(),
+        },
         expert_weights_scale: req_f32(file, &k("expert_weights_scale"))?,
-        n_hash_layers: count("hash_layer_count")?,
+        n_hash_layers: if v41 { 0 } else { n_hash_layers },
         clamp_exp,
         clamp_shexp,
         rope_raw: Rope {
@@ -203,37 +261,42 @@ pub(super) fn read_hparams(
             freq_base: 0.0,
             yarn: None,
         },
-        geometry,
+        history,
+        candidates,
+        tail_start,
+        lagged_gates: v41,
         hc,
     };
     validate(&hp, value_length, count("hyper_connection.count")?)?;
-    let rope_compressed = compressed_rope(file, n_rot)?;
-    Ok((
-        Deepseek4Hparams {
+    let rope_compressed = compressed_rope(file, arch, n_rot)?;
+    Ok(Header {
+        hp: Deepseek4Hparams {
             rope_compressed,
             ..hp
         },
         trunk,
-    ))
+        engram,
+    })
 }
 
 /// What upstream asserts (or cannot run) and this engine takes as given.
 fn validate(hp: &Deepseek4Hparams, value_length: usize, hc_count: usize) -> Result<(), LoadError> {
+    let no = |why: String| refuse(hp.arch, why);
     if hc_count != HC_MULT {
         return Err(no(format!(
             "`hyper_connection.count` = {hc_count}; the graph asserts {HC_MULT} \
-             (deepseek4.cpp:355)"
+             (deepseek4.cpp:368)"
         )));
     }
     if hp.hc.sinkhorn_iters == 0 {
         return Err(no(
-            "`hyper_connection.sinkhorn_iterations` = 0; ggml asserts at least one",
+            "`hyper_connection.sinkhorn_iterations` = 0; ggml asserts at least one".into(),
         ));
     }
     if hp.head_dim != value_length {
         return Err(no(format!(
             "`attention.key_length` {} and `value_length` {value_length} differ; K and V are \
-             one row here (deepseek4.cpp:881)",
+             one row here (deepseek4.cpp:879)",
             hp.head_dim
         )));
     }
@@ -250,7 +313,8 @@ fn validate(hp: &Deepseek4Hparams, value_length: usize, hc_count: usize) -> Resu
     {
         return Err(no(
             "invalid attention or expert dimensions (a zero count, or \
-             `attention.output_group_count` not dividing the heads)",
+             `attention.output_group_count` not dividing the heads)"
+                .into(),
         ));
     }
     let n_rot = hp.rope_raw.n_rot;
@@ -261,8 +325,11 @@ fn validate(hp: &Deepseek4Hparams, value_length: usize, hc_count: usize) -> Resu
             hp.head_dim, hp.index_head_dim
         )));
     }
-    let has_indexer = hp.geometry.iter().flatten().any(|g| g.overlap);
-    if has_indexer && hp.index_rotation == 0 {
+    let Some(index_rotation) = hp.index_rotation else {
+        return Ok(());
+    };
+    let has_indexer = hp.history.iter().flatten().any(|h| h.select.is_some());
+    if has_indexer && index_rotation == 0 {
         return Err(no(format!(
             "`attention.indexer.key_length` = {} is not a multiple of 64: llama.cpp builds no \
              rotation for the indexer cache then and drops the compressed blocks from the \
@@ -282,19 +349,27 @@ fn validate(hp: &Deepseek4Hparams, value_length: usize, hc_count: usize) -> Resu
 }
 
 /// A tensor read in the shape `create_tensor` asks for.
-struct Reader<'a> {
+pub(in crate::models) struct Reader<'a> {
     file: &'a ShardedGguf,
     prefix: String,
 }
 
-impl Reader<'_> {
-    fn mat(&self, name: &str, dims: &[usize]) -> Result<WeightMatrix, LoadError> {
+impl<'a> Reader<'a> {
+    /// The tensors of block `il`.
+    pub fn block(file: &'a ShardedGguf, il: usize) -> Self {
+        Self {
+            file,
+            prefix: format!("blk.{il}."),
+        }
+    }
+
+    pub fn mat(&self, name: &str, dims: &[usize]) -> Result<WeightMatrix, LoadError> {
         let name = format!("{}{name}.weight", self.prefix);
         check_shape(self.file, &name, dims)?;
         load_weight_matrix(self.file, &name)
     }
 
-    fn vec(&self, name: &str, dims: &[usize]) -> Result<Vec<f32>, LoadError> {
+    pub fn vec(&self, name: &str, dims: &[usize]) -> Result<Vec<f32>, LoadError> {
         let name = format!("{}{name}.weight", self.prefix);
         check_shape(self.file, &name, dims)?;
         load_f32_vec(self.file, &name)
@@ -322,15 +397,35 @@ impl Reader<'_> {
             geometry,
             head_dim,
             kv: self.mat(&format!("{base}_kv"), &[n_embd, width])?,
-            gate: self.mat(&format!("{base}_gate"), &[n_embd, width])?,
-            ape: self.vec(&format!("{base}_ape"), &[width, geometry.ratio])?,
+            gate: Some(self.mat(&format!("{base}_gate"), &[n_embd, width])?),
+            ape: Some(self.vec(&format!("{base}_ape"), &[width, geometry.ratio])?),
             norm: self.vec(&format!("{base}_norm"), &[head_dim])?,
+        })
+    }
+
+    /// `deepseek41`'s: no `ape`, and no gate over a single token.
+    fn plain_compressor(
+        &self,
+        geometry: Geometry,
+        n_embd: usize,
+        head_dim: usize,
+    ) -> Result<Compressor, LoadError> {
+        let gate = (geometry.ratio > 1)
+            .then(|| self.mat("attn_compressor_gate", &[n_embd, head_dim]))
+            .transpose()?;
+        Ok(Compressor {
+            geometry,
+            head_dim,
+            kv: self.mat("attn_compressor_kv", &[n_embd, head_dim])?,
+            gate,
+            ape: None,
+            norm: self.vec("attn_compressor_norm", &[head_dim])?,
         })
     }
 }
 
 /// `m`'s rows in `parts` equal runs.
-fn split_rows(m: &WeightMatrix, parts: usize) -> Result<Vec<WeightMatrix>, LoadError> {
+fn split_rows(arch: &str, m: &WeightMatrix, parts: usize) -> Result<Vec<WeightMatrix>, LoadError> {
     let n = m.rows() / parts;
     (0..parts)
         .map(|g| {
@@ -345,7 +440,8 @@ fn split_rows(m: &WeightMatrix, parts: usize) -> Result<Vec<WeightMatrix>, LoadE
                 WeightMatrix::F32(t) => Ok(WeightMatrix::F32(dense(t))),
                 WeightMatrix::Bf16(t) => Ok(WeightMatrix::Bf16(dense(t))),
                 _ => slice_quantized_rows(m, g * n, n).ok_or_else(|| {
-                    no(
+                    refuse(
+                        arch,
                         "`attn_output_a` is stored in a type whose rows cannot be split into \
                         head groups",
                     )
@@ -358,22 +454,36 @@ fn split_rows(m: &WeightMatrix, parts: usize) -> Result<Vec<WeightMatrix>, LoadE
 fn load_attention(
     r: &Reader<'_>,
     hp: &Deepseek4Hparams,
-    geometry: Option<Geometry>,
+    il: usize,
 ) -> Result<Attention, LoadError> {
     let (d, nh, hd, q_lora) = (hp.n_embd, hp.n_head, hp.head_dim, hp.n_lora_q);
     let low_rank = hp.o_groups * hp.o_lora;
     let o_a = r.mat("attn_output_a", &[nh * hd / hp.o_groups, low_rank])?;
-    let compressor = geometry
-        .map(|g| r.compressor("attn_compressor", g, d, hd))
-        .transpose()?;
-    let indexer = match geometry.filter(|g| g.overlap) {
-        Some(g) => Some(Indexer {
+    let history = hp.history[il];
+    let (mut compressor, mut index_keys) = (None, None);
+    if let Some(h) = history.filter(|h| h.rows == il) {
+        let (g, idx) = (h.geometry, hp.index_head_dim);
+        if hp.arch == DEEPSEEK41_ARCH {
+            compressor = Some(r.plain_compressor(g, d, hd)?);
+            index_keys = Some(IndexKeys::Projected {
+                k: r.mat("indexer.attn_k", &[hd, idx])?,
+                norm: r.vec("indexer.k_norm", &[idx])?,
+            });
+        } else {
+            compressor = Some(r.compressor("attn_compressor", g, d, hd)?);
+            if h.select.is_some() {
+                let keys = r.compressor("indexer_compressor", g, d, idx)?;
+                index_keys = Some(IndexKeys::Compressed(keys));
+            }
+        }
+    }
+    let indexer = match history.filter(|h| h.select == Some(il)) {
+        Some(_) => Some(Indexer {
             q_b: r.mat(
                 "indexer.attn_q_b",
                 &[q_lora, hp.index_heads * hp.index_head_dim],
             )?,
             proj: r.mat("indexer.proj", &[d, hp.index_heads])?,
-            compressor: r.compressor("indexer_compressor", g, d, hp.index_head_dim)?,
         }),
         None => None,
     };
@@ -384,9 +494,10 @@ fn load_attention(
         kv: r.mat("attn_kv", &[d, hd])?,
         kv_norm: r.vec("attn_kv_a_norm", &[hd])?,
         sinks: r.vec("attn_sinks", &[nh])?,
-        o_a: split_rows(&o_a, hp.o_groups)?,
+        o_a: split_rows(hp.arch, &o_a, hp.o_groups)?,
         o_b: r.mat("attn_output_b", &[low_rank, d])?,
         compressor,
+        index_keys,
         indexer,
     })
 }
@@ -399,6 +510,7 @@ fn load_token_table(
 ) -> Result<Vec<u32>, LoadError> {
     let name = format!("blk.{il}.ffn_gate_tid2eid.weight");
     check_shape(file, &name, &[hp.n_expert_used, hp.n_vocab])?;
+    let no = |why: String| refuse(hp.arch, why);
     let dtype = file.find_tensor(&name).map(|t| t.dtype);
     if dtype != Some(GgmlType::I32) {
         return Err(no(format!("`{name}` is {dtype:?}, not I32")));
@@ -475,20 +587,23 @@ fn load_moe(
     })
 }
 
-/// Reads a `deepseek4` file into its engine, its experts streamed
+/// Reads a `deepseek4` or `deepseek41` file into its engine, its experts streamed
 /// through a store of `expert_cache_bytes` when given.
 pub fn load_deepseek4_engine(
     file: &ShardedGguf,
     expert_cache_bytes: Option<u64>,
 ) -> Result<Deepseek4Engine, LoadError> {
     let arch = file.metadata_str("general.architecture").unwrap_or("");
-    if arch != DEEPSEEK4_ARCH {
+    let Some(arch) = [DEEPSEEK4_ARCH, DEEPSEEK41_ARCH]
+        .into_iter()
+        .find(|&a| a == arch)
+    else {
         return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
-    }
+    };
     // The engine runs on the host in every build; held here too, so that
     // the expert store's slots are host memory.
     let _host = HostScope::new();
-    let (hp, trunk) = read_hparams(file)?;
+    let Header { hp, trunk, engram } = read_hparams(file, arch)?;
     note_mtp_blocks_skipped(file, &trunk);
     let d = hp.n_embd;
     let top = Reader {
@@ -498,19 +613,16 @@ pub fn load_deepseek4_engine(
     let clamps = SwigluClamps::new(
         hp.clamp_exp.clone(),
         hp.clamp_shexp.clone(),
-        clamp_form(DEEPSEEK4_ARCH),
+        clamp_form(arch),
     );
     let mut routed = RoutedExperts::new(expert_cache_bytes);
     let mut layers = Vec::with_capacity(hp.n_layer);
-    for (il, &geometry) in hp.geometry.iter().enumerate() {
-        let r = Reader {
-            file,
-            prefix: format!("blk.{il}."),
-        };
+    for il in 0..hp.n_layer {
+        let r = Reader::block(file, il);
         layers.push(Deepseek4Layer {
             hc_attn: r.hc_site("attn", d)?,
             attn_norm: r.vec("attn_norm", &[d])?,
-            attn: load_attention(&r, &hp, geometry)?,
+            attn: load_attention(&r, &hp, il)?,
             hc_ffn: r.hc_site("ffn", d)?,
             ffn_norm: r.vec("ffn_norm", &[d])?,
             moe: load_moe(&r, il, &hp, &clamps, &mut routed)?,
@@ -522,11 +634,18 @@ pub fn load_deepseek4_engine(
     let weights = Deepseek4Weights {
         tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
         layers,
-        hc_head: HcHead {
-            fun: top.mat("output_hc_fn", &[HC_MULT * d, HC_MULT])?,
-            base: top.vec("output_hc_base", &[HC_MULT])?,
-            scale: top.vec("output_hc_scale", &[1])?[0],
+        hc_head: if hp.lagged_gates {
+            None
+        } else {
+            Some(HcHead {
+                fun: top.mat("output_hc_fn", &[HC_MULT * d, HC_MULT])?,
+                base: top.vec("output_hc_base", &[HC_MULT])?,
+                scale: top.vec("output_hc_scale", &[1])?[0],
+            })
         },
+        engram: engram
+            .map(|e| deepseek41::load_engram(file, e, d))
+            .transpose()?,
         output_norm: top.vec("output_norm", &[d])?,
         output: top.mat("output", &[d, hp.n_vocab])?,
     };
@@ -535,6 +654,7 @@ pub fn load_deepseek4_engine(
         hp,
         weights,
         kv_dtype: KvDtype::F16,
+        n_batch: super::graph::N_BATCH,
     };
     engine.probe_kernels();
     frink_core::kernel_registry::seal_or_error()
@@ -543,7 +663,7 @@ pub fn load_deepseek4_engine(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::models) mod tests {
     use super::*;
     use crate::loader::required::testing::Edited;
 
@@ -563,9 +683,9 @@ mod tests {
                 Some(GgufValue::U32(1)),
             )],
         };
-        let t = trunk(&counted).unwrap();
+        let t = trunk(&counted, DEEPSEEK4_ARCH).unwrap();
         assert_eq!((t.n_layers, t.n_mtp_blocks), (t.block_count, 0));
-        let t = trunk(&open("deepseek4_mtp_tiny.gguf")).unwrap();
+        let t = trunk(&open("deepseek4_mtp_tiny.gguf"), DEEPSEEK4_ARCH).unwrap();
         assert_eq!((t.n_layers, t.n_mtp_blocks), (t.block_count - 1, 1));
     }
 
@@ -580,14 +700,14 @@ mod tests {
         ))
         .unwrap();
         let read = |edits: &[(&str, Option<GgufValue>)]| {
-            read_hparams(&Edited {
+            let edited = Edited {
                 file: &file,
                 edits: edits
                     .iter()
                     .map(|(k, v)| (format!("deepseek4.{k}"), v.clone()))
                     .collect(),
-            })
-            .map(|(hp, _)| hp)
+            };
+            read_hparams(&edited, DEEPSEEK4_ARCH).map(|h| h.hp)
         };
         read(&[]).expect("the fixture's own header reads");
         let ratios = |v: &[u32]| Some(Array(v.iter().map(|&r| U32(r)).collect()));

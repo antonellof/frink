@@ -1,25 +1,29 @@
-//! The attention (`build_attention_impl`, `deepseek4.cpp:862-1205`):
-//! one K row per token, shared as V, over a raw sliding window and the
-//! layer's compressed blocks.
+//! The attention (`build_attention_impl`, `deepseek4.cpp:859-1200`;
+//! `build_attention41`, `deepseek41.cpp`): one K row per token, shared
+//! as V, over a raw sliding window and compressed blocks of the history
+//! ([`History`]).
 //!
 //! | `compress_ratios[il]` | keys a token attends to |
 //! |---|---|
 //! | 0 | the last `sliding_window` raw rows |
 //! | 128 (HCA) | those, and every complete block |
-//! | 4 (CSA) | those, and the `indexer.top_k` blocks the lightning indexer scores highest |
+//! | 4 (CSA); 2 and 1 in `deepseek41` | those, and the `indexer.top_k` blocks the lightning indexer scores highest |
 
+use frink_core::attention::ggml_fa::tiled::{attend_cells, takes_tiled};
 use frink_core::attention::{
     apply_rope_interleaved, apply_rope_interleaved_back, apply_rope_interleaved_yarn,
     causal_gqa_attention_biased, Yarn,
 };
 use frink_core::kv_q8::fwht_rows;
-use frink_core::kv_store::{KvBuf, KvDtype};
+use frink_core::kv_store::KvDtype;
 use frink_core::matmul::{rms_norm, rms_scale};
 use frink_core::par;
 use frink_core::weight_matrix::WeightMatrix;
 
+use super::cache::LayerCache;
 use super::compress::{Compressor, CompressorState};
 use super::graph::mul_mat;
+use super::select::{Indexer, Selections};
 use super::Deepseek4Hparams;
 use crate::sparse_index;
 
@@ -53,13 +57,14 @@ impl Rope {
     }
 }
 
-/// The lightning indexer of a CSA layer.
-pub struct Indexer {
-    /// `indexer.attn_q_b`: the shared low-rank query to its heads.
-    pub q_b: WeightMatrix,
-    /// `indexer.proj`: one weight per head from the hidden state.
-    pub proj: WeightMatrix,
-    pub compressor: Compressor,
+/// What makes the indexer's key of a block, on the layer that holds the
+/// block.
+pub enum IndexKeys {
+    /// `deepseek4`: a second compressor, over the same tokens.
+    Compressed(Compressor),
+    /// `deepseek41`: `indexer.attn_k` over the pooled block before its
+    /// rotation, then `indexer.k_norm`.
+    Projected { k: WeightMatrix, norm: Vec<f32> },
 }
 
 /// One layer's attention tensors.
@@ -73,17 +78,13 @@ pub struct Attention {
     /// `attn_output_a`, one block per head group.
     pub o_a: Vec<WeightMatrix>,
     pub o_b: WeightMatrix,
-    /// `None` on an uncompressed layer.
+    /// On a layer that holds compressed rows.
     pub compressor: Option<Compressor>,
-    /// `Some` on a CSA layer.
+    /// With it, where an indexer reads those rows.
+    pub index_keys: Option<IndexKeys>,
+    /// On a layer that chooses blocks itself.
     pub indexer: Option<Indexer>,
 }
-
-/// The widest lane step of ggml's f32 sums: four AVX registers of eight
-/// (NEON's four of four divides it).
-const LANES: usize = 32;
-/// The widest register of them: AVX2's eight.
-const REGISTER: usize = 8;
 
 /// The tokens of one ubatch: `n` normed hidden states, the first at
 /// `start_pos`.
@@ -94,76 +95,100 @@ pub struct Batch<'a> {
     pub start_pos: usize,
 }
 
-/// A compressor's state and the rows it has produced.
-struct Blocks {
-    state: CompressorState,
-    rows: KvBuf,
+/// Feeds the batch's hidden states to `c` and returns the blocks they
+/// complete, pooled and normed, each with its first token's position.
+fn compress(
+    c: &Compressor,
+    state: &mut CompressorState,
+    batch: &Batch<'_>,
+    rms_eps: f32,
+) -> Vec<(usize, Vec<f32>)> {
+    let kv = mul_mat(&c.kv, batch.cur, batch.n);
+    let score = match &c.gate {
+        Some(gate) => mul_mat(gate, batch.cur, batch.n),
+        None => vec![0.0; kv.len()],
+    };
+    c.push(state, batch.start_pos, &kv, &score, rms_eps)
 }
 
-impl Blocks {
-    fn new(c: &Compressor, dtype: KvDtype) -> Self {
-        Self {
-            state: CompressorState::new(c),
-            rows: KvBuf::new(dtype),
-        }
-    }
-
-    /// Feeds the batch's hidden states and stores the blocks they
-    /// complete, each rotated at its first token's position, then
-    /// transformed by `finish`.
-    fn push(
-        &mut self,
-        c: &Compressor,
-        batch: &Batch<'_>,
-        rope: &Rope,
-        rms_eps: f32,
-        finish: impl Fn(&mut [f32]),
-    ) {
-        let kv = mul_mat(&c.kv, batch.cur, batch.n);
-        let score = mul_mat(&c.gate, batch.cur, batch.n);
-        for (pos, mut row) in c.push(&mut self.state, batch.start_pos, &kv, &score, rms_eps) {
-            rope.apply(&mut row, pos);
-            finish(&mut row);
-            self.rows.extend_from_f32(&row);
-        }
-    }
-}
-
-/// One layer's attention history.
-pub struct LayerCache {
-    /// The raw rows still inside the window of the next token.
-    raw: KvBuf,
-    /// The position of `raw`'s first row.
-    raw_start: usize,
-    compressed: Option<Blocks>,
-    index: Option<Blocks>,
-}
-
-impl LayerCache {
-    pub fn new(attn: &Attention, dtype: KvDtype) -> Self {
-        Self {
-            raw: KvBuf::new(dtype),
-            raw_start: 0,
-            compressed: attn.compressor.as_ref().map(|c| Blocks::new(c, dtype)),
-            index: attn
-                .indexer
-                .as_ref()
-                .map(|i| Blocks::new(&i.compressor, dtype)),
-        }
-    }
+/// The index key of each pooled block, before its rotation:
+/// `indexer.attn_k`, then `indexer.k_norm`. Upstream's latent is
+/// `[n_embd_head, 1, n_blocks]`, a column of its own per block, so however
+/// many a batch completes ggml multiplies them one at a time.
+fn project_keys(
+    k: &WeightMatrix,
+    norm: &[f32],
+    blocks: &[(usize, Vec<f32>)],
+    rms_eps: f32,
+) -> Vec<(usize, Vec<f32>)> {
+    blocks
+        .iter()
+        .map(|(pos, latent)| (*pos, rms_norm(&mul_mat(k, latent, 1), norm, rms_eps)))
+        .collect()
 }
 
 impl Attention {
-    /// What `build_attention` returns for each token of `batch`.
-    pub fn forward(
+    /// Stores the blocks `batch` completes, and their index keys.
+    fn store_blocks(
         &self,
         hp: &Deepseek4Hparams,
         rope: &Rope,
         cache: &mut LayerCache,
+        batch: &Batch<'_>,
+    ) {
+        let eps = hp.rms_eps;
+        let (Some(c), Some(state), Some(rows)) =
+            (&self.compressor, &mut cache.state, &mut cache.compressed)
+        else {
+            return;
+        };
+        let blocks = compress(c, state, batch, eps);
+        let keys = match &self.index_keys {
+            None => Vec::new(),
+            Some(IndexKeys::Compressed(c)) => {
+                let state = cache.index_state.as_mut();
+                let state = state.expect("a compressed index key has a compressor state");
+                compress(c, state, batch, eps)
+            }
+            Some(IndexKeys::Projected { k, norm }) => project_keys(k, norm, &blocks, eps),
+        };
+        for (pos, mut row) in blocks {
+            rope.apply(&mut row, pos);
+            rows.extend_from_f32(&row);
+        }
+        if let Some(index) = &mut cache.index {
+            for (pos, mut key) in keys {
+                self.turn_index_row(hp, rope, &mut key, pos);
+                index.extend_from_f32(&key);
+            }
+        }
+    }
+
+    /// An indexer head's rotation, on a key and on a query alike.
+    fn turn_index_row(&self, hp: &Deepseek4Hparams, rope: &Rope, row: &mut [f32], pos: usize) {
+        rope.apply(row, pos);
+        if let Some(block) = hp.index_rotation {
+            fwht_rows(row, block);
+        }
+    }
+
+    /// What `build_attention` returns for each token of `batch` on layer
+    /// `il`.
+    pub fn forward(
+        &self,
+        hp: &Deepseek4Hparams,
+        il: usize,
+        caches: &mut [LayerCache],
+        selections: &mut Selections,
         batch: Batch<'_>,
     ) -> Vec<f32> {
         let Batch { cur, n, start_pos } = batch;
         let (nh, hd, eps) = (hp.n_head, hp.head_dim, hp.rms_eps);
+        let history = hp.history[il].as_ref();
+        let rope = match history {
+            Some(_) => &hp.rope_compressed,
+            None => &hp.rope_raw,
+        };
         let qr: Vec<f32> = mul_mat(&self.q_a, cur, n)
             .chunks_exact(self.q_a_norm.len())
             .flat_map(|r| rms_norm(r, &self.q_a_norm, eps))
@@ -171,148 +196,90 @@ impl Attention {
         let mut q = mul_mat(&self.q_b, &qr, n);
         par::chunks_mut(&mut q, nh * hd, 1, |i, heads| {
             for head in heads.chunks_exact_mut(hd) {
-                let s = rms_scale(head, eps);
-                head.iter_mut().for_each(|v| *v *= s);
+                if hp.query_heads_normed {
+                    let s = rms_scale(head, eps);
+                    head.iter_mut().for_each(|v| *v *= s);
+                }
                 rope.apply(head, start_pos + i);
             }
         });
         for (i, row) in mul_mat(&self.kv, cur, n).chunks_exact(hd).enumerate() {
             let mut row = rms_norm(row, &self.kv_norm, eps);
             rope.apply(&mut row, start_pos + i);
-            cache.raw.extend_from_f32(&row);
+            caches[il].raw.push(start_pos + i, &row);
         }
-        if let (Some(c), Some(blocks)) = (&self.compressor, &mut cache.compressed) {
-            blocks.push(c, &batch, rope, eps, |_| {});
-        }
-        let index_q = self.indexer.as_ref().map(|ix| {
-            let c = &ix.compressor;
-            let blocks = cache
-                .index
-                .as_mut()
-                .expect("a CSA layer has an index cache");
-            let rot = hp.index_rotation;
-            blocks.push(c, &batch, rope, eps, |r| fwht_rows(r, rot));
+        self.store_blocks(hp, rope, &mut caches[il], &batch);
+        if let (Some(ix), Some(h)) = (&self.indexer, history) {
+            let width = hp.index_heads * hp.index_head_dim;
             let mut iq = mul_mat(&ix.q_b, &qr, n);
-            let width = hp.index_heads * c.head_dim;
             par::chunks_mut(&mut iq, width, 1, |i, heads| {
-                for head in heads.chunks_exact_mut(c.head_dim) {
-                    rope.apply(head, start_pos + i);
-                    fwht_rows(head, rot);
+                for head in heads.chunks_exact_mut(hp.index_head_dim) {
+                    self.turn_index_row(hp, rope, head, start_pos + i);
                 }
             });
             let scale = 1.0 / (width as f32).sqrt();
             let mut w = mul_mat(&ix.proj, cur, n);
             w.iter_mut().for_each(|v| *v *= scale);
-            (ix, iq, w)
-        });
+            let rows = caches[h.rows]
+                .index
+                .as_ref()
+                .expect("the layer an indexer reads holds index keys");
+            let scored: Vec<Vec<f32>> = iq
+                .chunks_exact(width)
+                .zip(w.chunks_exact(hp.index_heads))
+                .enumerate()
+                .map(|(i, (q, w))| {
+                    sparse_index::scores(q, w, rows, h.geometry.visible(start_pos + i))
+                })
+                .collect();
+            selections.choose(il, &scored, hp.index_top_k, hp.candidates.as_ref());
+        }
 
+        // From 64 rows on, llama.cpp's flash attention (an f16 cache) is
+        // another kernel, and int8 activations carry its last bits into
+        // the logits.
+        let tiled = caches[il].raw.rows.dtype() == KvDtype::F16 && takes_tiled(n, hd);
         let mut low_rank = Vec::with_capacity(n * self.o_b.cols());
         for i in 0..n {
             let pos = start_pos + i;
-            let chosen: Vec<usize> = match (&self.compressor, &index_q) {
-                (None, _) => Vec::new(),
-                (Some(c), None) => (0..c.geometry.visible(pos)).collect(),
-                (Some(c), Some((ix, iq, w))) => {
-                    let blocks = cache
-                        .index
-                        .as_ref()
-                        .expect("a CSA layer has an index cache");
-                    let width = iq.len() / n;
-                    let scores = sparse_index::scores(
-                        &iq[i * width..(i + 1) * width],
-                        &w[i * hp.index_heads..(i + 1) * hp.index_heads],
-                        &blocks.rows,
-                        ix.compressor.head_dim,
-                        c.geometry.visible(pos),
-                    );
-                    sparse_index::top(&scores, hp.index_top_k)
-                }
+            let chosen = history.map_or_else(Vec::new, |h| selections.blocks(h, i, pos));
+            let blocks = history.and_then(|h| caches[h.rows].compressed.as_ref());
+            let heads = &q[i * nh * hd..(i + 1) * nh * hd];
+            let raw = &caches[il].raw;
+            let mut out = if tiled {
+                let (keys, cells) = raw.keys_in_cells(hd, hp.n_swa, pos, blocks, &chosen);
+                attend_cells(heads, &keys, &cells, nh, &self.sinks)
+            } else {
+                let (keys, held) = raw.keys(hd, hp.n_swa, pos, blocks, &chosen);
+                let bias: Vec<f32> = held
+                    .iter()
+                    .map(|&h| if h { 0.0 } else { f32::NEG_INFINITY })
+                    .collect();
+                causal_gqa_attention_biased(
+                    heads,
+                    keys.view(),
+                    keys.view(),
+                    nh,
+                    1,
+                    hd,
+                    held.len(),
+                    None,
+                    &bias.repeat(nh),
+                    Some(&self.sinks),
+                    n,
+                )
             };
-            let (keys, held) = cache.keys(hd, hp.n_swa, pos, &chosen);
-            let bias: Vec<f32> = held
-                .iter()
-                .map(|&h| if h { 0.0 } else { f32::NEG_INFINITY })
-                .collect();
-            let mut out = causal_gqa_attention_biased(
-                &q[i * nh * hd..(i + 1) * nh * hd],
-                keys.view(),
-                keys.view(),
-                nh,
-                1,
-                hd,
-                held.len(),
-                None,
-                &bias.repeat(nh),
-                Some(&self.sinks),
-                n,
-            );
             for head in out.chunks_exact_mut(hd) {
                 rope.undo(head, pos);
             }
             let group = out.len() / self.o_a.len();
             for (a, heads) in self.o_a.iter().zip(out.chunks_exact(group)) {
-                // The groups reach `mul_mat` as a permuted view, so ggml
-                // multiplies column by column whatever the batch.
-                low_rank.extend(mul_mat(a, heads, 1));
+                // A 3D weight against a permuted view.
+                low_rank.extend(a.apply_unpacked(heads, n));
             }
         }
-        cache.slide(hd, hp.n_swa, start_pos + n);
+        caches[il].raw.slide(hd, hp.n_swa, start_pos + n);
         mul_mat(&self.o_b, &low_rank, n)
-    }
-}
-
-impl LayerCache {
-    /// The keys of the token at `pos`, the raw window then the chosen
-    /// blocks in block order, and which rows hold one.
-    ///
-    /// libllama attends over whole caches, masked: raw cells, then block
-    /// cells. Its flash kernel (an f16 store) walks the cells and skips
-    /// the masked ones, so the keys alone, in order, are its answer. Off
-    /// flash (f32) it sums in SIMD lanes, and its softmax one register's
-    /// worth of cells at a time, so a key must stay in its cell's lane
-    /// and share a register only with its cell's neighbours: it takes the
-    /// first free row equal to its cell modulo [`LANES`] where both hold,
-    /// and the rows between hold nothing.
-    fn keys(&self, hd: usize, n_swa: usize, pos: usize, chosen: &[usize]) -> (KvBuf, Vec<bool>) {
-        let dtype = self.raw.dtype();
-        let oldest = (pos + 1).saturating_sub(n_swa);
-        let n_keys = pos + 1 - oldest + chosen.len();
-        let mut keys = KvBuf::with_capacity(dtype, n_keys * hd);
-        let mut held = Vec::with_capacity(n_keys);
-        let mut last = None;
-        let mut put = |cell: usize, rows: &KvBuf, row: usize| {
-            if dtype == KvDtype::F32 {
-                let mut gap = (cell % LANES + LANES - held.len() % LANES) % LANES;
-                let shares = held.len() % REGISTER != 0
-                    && (held.len() + gap) / REGISTER == held.len() / REGISTER;
-                if shares && last != Some(cell / REGISTER) {
-                    gap += LANES;
-                }
-                last = Some(cell / REGISTER);
-                keys.extend_zeros(gap * hd);
-                held.resize(held.len() + gap, false);
-            }
-            keys.extend_from_rows(rows.view().slice(row * hd..(row + 1) * hd));
-            held.push(true);
-        };
-        for p in oldest..=pos {
-            put(p, &self.raw, p - self.raw_start);
-        }
-        if let Some(blocks) = &self.compressed {
-            // The block cells follow every raw one, from a whole step.
-            let first = (pos + 1).next_multiple_of(LANES);
-            chosen.iter().for_each(|&b| put(first + b, &blocks.rows, b));
-        }
-        (keys, held)
-    }
-
-    /// Drops the raw rows the token at `next_pos` cannot see.
-    fn slide(&mut self, hd: usize, n_swa: usize, next_pos: usize) {
-        let oldest = (next_pos + 1).saturating_sub(n_swa);
-        if oldest > self.raw_start {
-            self.raw.drain_front((oldest - self.raw_start) * hd);
-            self.raw_start = oldest;
-        }
     }
 }
 
@@ -320,67 +287,38 @@ impl LayerCache {
 mod tests {
     use super::*;
     use frink_core::attention::YarnScaling;
+    use frink_core::tensor::Tensor;
 
-    /// The window holds `n_swa` rows, the token's own included
-    /// (`p1 - p0 >= n_swa` is masked), and sliding never drops one a
-    /// later token still sees.
+    /// A batch that completes six blocks stores the keys of six batches of
+    /// one. As one product of six columns they took ggml's `sgemm` cell,
+    /// which upstream's shape never reaches. F32 has an `sgemm` on every
+    /// ISA, so it shows here too.
     #[test]
-    fn the_raw_window_is_n_swa_rows_with_the_token_itself() {
-        let mut c = LayerCache {
-            raw: KvBuf::new(KvDtype::F32),
-            raw_start: 0,
-            compressed: None,
-            index: None,
+    fn a_blocks_index_key_does_not_depend_on_its_neighbours() {
+        let (cols, rows, n) = (256, 8, 6);
+        let wave = |len: usize, step: f32| -> Vec<f32> {
+            (0..len).map(|i| (i as f32 * step).sin() * 1.7).collect()
         };
-        for pos in 0..9 {
-            c.raw.extend_from_f32(&[pos as f32]);
-            let want: Vec<f32> = (pos.max(3) - 3..=pos).map(|p| p as f32).collect();
-            let (keys, held) = c.keys(1, 4, pos, &[]);
-            let keys = keys.to_f32_vec();
-            let kept: Vec<f32> = (0..held.len())
-                .filter(|&i| held[i])
-                .map(|i| keys[i])
+        let norm = vec![1.0; rows];
+        let mut cells_apart = false;
+        for seed in 1..8 {
+            let w = wave(rows * cols, 0.37 * seed as f32);
+            let k = WeightMatrix::F32(Tensor::new(w, vec![rows, cols]));
+            let latent = wave(n * cols, 0.11 * seed as f32);
+            let blocks: Vec<(usize, Vec<f32>)> = latent
+                .chunks_exact(cols)
+                .enumerate()
+                .map(|(i, b)| (2 * i, b.to_vec()))
                 .collect();
-            assert_eq!(kept, want);
-            c.slide(1, 4, pos + 1);
-            assert!(c.raw.len() <= 3);
-        }
-    }
-
-    /// An f32 store keeps every key in its cell's lane (raw cells and
-    /// block cells both start a lane step); an f16 one packs them.
-    #[test]
-    fn f32_keys_keep_their_cells_lane_and_f16_keys_are_packed() {
-        for dtype in [KvDtype::F32, KvDtype::F16] {
-            let rows = |n: usize, from: f32| {
-                let v: Vec<f32> = (0..n).map(|i| from + i as f32).collect();
-                KvBuf::from_f32(dtype, &v)
-            };
-            let c = LayerCache {
-                raw: rows(3, 100.0),
-                raw_start: 40,
-                compressed: Some(Blocks {
-                    state: CompressorState::empty(),
-                    rows: rows(50, 0.0),
-                }),
-                index: None,
-            };
-            let (keys, held) = c.keys(1, 3, 42, &[2, 5, 37]);
-            let keys = keys.to_f32_vec();
-            let at: Vec<(usize, f32)> = (0..held.len())
-                .filter(|&i| held[i])
-                .map(|i| (i, keys[i]))
+            let one_by_one: Vec<_> = blocks
+                .chunks(1)
+                .flat_map(|b| project_keys(&k, &norm, b, 1e-6))
                 .collect();
-            let want = [100.0, 101.0, 102.0, 2.0, 5.0, 37.0];
-            assert_eq!(at.iter().map(|a| a.1).collect::<Vec<_>>(), want);
-            let rows: Vec<usize> = at.iter().map(|a| a.0).collect();
-            if dtype == KvDtype::F32 {
-                let lanes: Vec<usize> = rows.iter().map(|r| r % LANES).collect();
-                assert_eq!(lanes, [40, 41, 42, 2, 5, 37].map(|c| c % LANES));
-            } else {
-                assert_eq!(rows, (0..6).collect::<Vec<_>>());
-            }
+            assert_eq!(project_keys(&k, &norm, &blocks, 1e-6), one_by_one);
+            let singly: Vec<f32> = blocks.iter().flat_map(|b| mul_mat(&k, &b.1, 1)).collect();
+            cells_apart |= mul_mat(&k, &latent, n) != singly;
         }
+        assert!(cells_apart, "the two products tell apart");
     }
 
     #[test]

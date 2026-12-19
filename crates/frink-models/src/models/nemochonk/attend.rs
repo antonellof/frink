@@ -191,7 +191,6 @@ impl Attention {
                 &q[i * width..(i + 1) * width],
                 &weights[i * heads..(i + 1) * heads],
                 keys,
-                dim,
                 seen,
             );
             for p in sparse_index::top(&scores, top_k) {

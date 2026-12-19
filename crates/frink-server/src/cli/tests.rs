@@ -572,7 +572,11 @@ fn an_offload_the_inkling_engine_cannot_do_is_refused() {
 /// on every build, and no ask (or `-ngl 0`) runs on the host.
 #[test]
 fn any_offload_of_a_host_only_engine_is_refused() {
-    for arch in [frink_models::DEEPSEEK4_ARCH, frink_models::NEMOCHONK_ARCH] {
+    for arch in [
+        frink_models::DEEPSEEK4_ARCH,
+        frink_models::DEEPSEEK41_ARCH,
+        frink_models::NEMOCHONK_ARCH,
+    ] {
         assert!(frink_models::is_host_only_arch(arch));
         refuses_every_offload(arch);
     }

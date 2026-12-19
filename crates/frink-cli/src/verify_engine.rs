@@ -265,7 +265,7 @@ fn forced_logits(
         };
         return Ok(engine_rows(engine.as_ref(), prompt, forced));
     }
-    // DeepSeek-V4 likewise, its experts streamed when the variable the
+    // DeepSeek-V4 and V4.1 likewise, their experts streamed when the variable the
     // run command reads says so.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Deepseek4)) {
         let budget = crate::run::expert_cache_budget(file)?;
@@ -274,7 +274,11 @@ fn forced_logits(
         let ServedEngine::Deepseek4(engine) = served else {
             anyhow::bail!("expected Deepseek4Engine for a deepseek4 checkpoint");
         };
-        return Ok(engine_rows(engine.as_ref(), prompt, forced));
+        let mut engine = *engine;
+        engine.kv_dtype = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
+            .and_then(|types| frink_models::engine_kv_dtype("DeepSeek-V4", types))
+            .map_err(anyhow::Error::msg)?;
+        return Ok(engine_rows(&engine, prompt, forced));
     }
     // And Mistral 5.
     if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Nemochonk)) {

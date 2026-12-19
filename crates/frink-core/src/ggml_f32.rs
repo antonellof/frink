@@ -374,7 +374,7 @@ pub fn vec_mad(y: &mut [f32], x: &[f32], v: f32) {
         }
     }
     for (y, &x) in y.iter_mut().zip(x) {
-        *y = contracted(x, v, *y);
+        *y = running_sum(*y, x, v);
     }
 }
 

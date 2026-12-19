@@ -48,15 +48,17 @@ indexer's keys are cached from the first position.
   3074 texts).
 
 **Bit for bit on arm64.** On an M5 Max every intermediate of the plain
-and the MXFP4 fixture equals libllama's on a 30-token prompt, with an f32
-and with an f16 cache. Getting there took four fixes outside the graph,
-each found by dumping every node: the delta net's key norm
-(`gdn_l2_norm`), softplus as `log1pf(expf(x))`, ggml's plain product for a
-Q8_0 weight of 2 or 6 rows, and its repacked cell for MXFP4 (ADR 0009). An
-ulp from any of them shows as nothing until an int8 activation rounds the
-other way, so the 6-token prompt matched before the fixes while others did
-not. `nemochonk_mxfp4_30` is a golden on one that did not: it goes red
-without the Q8_0 fix, and hides the other three, which unit tests hold.
+and the MXFP4 fixture equals libllama's on a 30-token prompt, with an
+f32 and with an f16 cache. Getting there took four fixes outside the
+graph, each found by dumping every node: the delta net's key norm
+(`gdn_l2_norm`), softplus as `log1pf(expf(x))`, ggml's plain product for
+a Q8_0 weight of 2 or 6 rows, and its repacked cell for MXFP4 (ADR
+0009). An ulp from any of them shows as nothing until an int8 activation
+rounds the other way, so the 6-token prompt matched before the fixes
+while others did not. `tools/oracle/parity.py` runs one that did not
+(`ULP_PROMPT`). It is compared with the libllama of the host, not with a
+golden, because libllama's x86 and arm64 Q8_0 kernels add in different
+orders and part on it (ADR 0009). Unit tests hold each fix.
 
 A position that no indexer head likes scores exactly 0, and the order of
 equal scores is open in `ggml_top_k` (ADR 0009). The first version of the
@@ -84,26 +86,33 @@ parser expects the older JSON array. Both arrive as text in `content`.
 
 ## Memory, and how Flash would run
 
-Estimates from the parameter counts, not from files. The converter writes
-the routed experts as MXFP4 (17 bytes for 32 weights) and the rest from
-8-bit or BF16 sources, so at Q8_0 or BF16:
+The Nano figures are from the header of a real MXFP4 file; the Flash ones
+are estimates from its parameter count.
 
 | | experts | everything else | file |
 |---|---|---|---|
-| Nano, 95B | about 48 GB | 5 to 10 GB | 50 to 60 GB |
+| Nano, 95B | 47.92 GB | 5.45 GB | 53 GB |
 | Flash, 422B | about 210 GB | 20 to 45 GB | 230 to 260 GB |
 
-The split assumes that about 95% of the weights are routed experts;
-`frink inspect` on a real file gives the true one. Flash does not fit in
-128 GB. Everything but the experts stays in memory, and the experts come
-from disk through the store of [`out-of-core-moe.md`](out-of-core-moe.md),
-which turns itself on when the weights do not fit.
-`FRINK_EXPERT_CACHE_BYTES` sets its size. An expert has no gate tensor, so
-a slot holds its up and down matrices only. Streaming is slower than
-memory, and no speed has been measured. The delta state is
-`group_count * 64 * 128` floats per recurrent layer whatever the context;
-attention layers keep one K and one V head, and the indexer's key, per
-position.
+Nano's file has 1048 tensors in 40 blocks and no MTP block, which ships as
+a file of its own. `indexer.top_k` is 2048, with 4 indexer heads of 128;
+attention has 16 query heads of 256. The router bias goes on the score,
+there is no `ssm.decay_min`, and the `hc_*_mix` matrices are BF16.
+
+Four indexer heads make exact ties at score 0 likely (see above). They
+matter only when the 2048th best score is itself 0, so a first difference
+from libllama just past 2048 tokens should be checked for one before
+anything else.
+
+Flash does not fit in 128 GB. Everything but the experts stays in
+memory, and the experts come from disk through the store of
+[`out-of-core-moe.md`](out-of-core-moe.md), which turns itself on when
+the weights do not fit. `FRINK_EXPERT_CACHE_BYTES` sets its size. An
+expert has no gate tensor, so a slot holds its up and down matrices
+only. Streaming is slower than memory, and no speed has been measured.
+The delta state is `group_count * 64 * 128` floats per recurrent layer
+whatever the context; attention layers keep one K and one V head, and
+the indexer's key, per position.
 
 ## Checking a real checkpoint
 

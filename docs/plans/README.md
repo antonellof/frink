@@ -21,9 +21,9 @@ become ADRs and the plan is deleted; git history is the archive
   behaviour.
 - **[`out-of-core-moe.md`](out-of-core-moe.md)**, running a MoE whose
   weights exceed RAM (#406).
-- **[`deepseek4.md`](deepseek4.md)**, DeepSeek-V4 on its own engine
-  (#538, #406): the graph, how it is held to libllama, and what
-  `deepseek41` adds.
+- **[`deepseek4.md`](deepseek4.md)**, DeepSeek-V4 and V4.1 on their
+  own engine (#538, #406): the graphs, how they are held to libllama, and
+  what a real file needs.
 - **[`nemochonk.md`](nemochonk.md)**, Mistral 5 on its own engine (#885,
   #538, #406): the graph, how it is held to libllama, and what running
   Flash takes.

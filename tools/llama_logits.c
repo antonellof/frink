@@ -587,6 +587,22 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
     if (fa && strcmp(fa, "0") == 0) {
         cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     }
+    // LLAMA_LOGITS_THREADS=<n>: llama.cpp's own answer follows its thread
+    // count where a decode step attends over 512 cells or more (ADR 0009,
+    // split-KV). With 1 that kernel never runs, and what is left between
+    // the engines is not the host's core count.
+    const char * threads = getenv("LLAMA_LOGITS_THREADS");
+    if (threads) {
+        const int n_threads = atoi(threads);
+        if (n_threads < 1) {
+            fprintf(stderr, "LLAMA_LOGITS_THREADS=%s is not a positive count\n", threads);
+            free(tokens);
+            llama_model_free(model);
+            return 1;
+        }
+        cparams.n_threads       = n_threads;
+        cparams.n_threads_batch = n_threads;
+    }
 
     // FRINK_CTK (K) and FRINK_CTV (V) are read by BOTH engines, so the
     // same two variables decide the K and V element types on each side of

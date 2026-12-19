@@ -40,7 +40,7 @@ pub(super) fn run_inkling2_infer(
     })
 }
 
-/// DeepSeek-V4 (`deepseek4`) via [`frink_models::Deepseek4Engine`], on
+/// DeepSeek-V4 and V4.1 (`deepseek4`, `deepseek41`) via [`frink_models::Deepseek4Engine`], on
 /// the host, its experts streamed when the budget says so.
 pub(super) fn run_deepseek4_infer(
     args: InferArgs,

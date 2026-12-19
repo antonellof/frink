@@ -124,9 +124,19 @@ async fn an_inkling_gguf_is_served_with_the_engines_own_tokens() {
 /// `model::load_gguf_file`, and the load is refused by the generic path.
 #[tokio::test]
 async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
+    deepseek4_serves_its_own_tokens("deepseek4_q8").await;
+}
+
+/// DeepSeek-V4.1 on the same engine, its Engram table on disk.
+#[tokio::test]
+async fn a_deepseek41_gguf_is_served_with_the_engines_own_tokens() {
+    deepseek4_serves_its_own_tokens("deepseek41_q8").await;
+}
+
+async fn deepseek4_serves_its_own_tokens(name: &str) {
     streams_and_serves_its_own_tokens(
-        "deepseek4_q8",
-        model::load_deepseek4_checkpoint,
+        name,
+        |path, file, budget| model::load_deepseek4_checkpoint(path, file, budget, 2048),
         Model::Deepseek4,
     )
     .await;
@@ -198,6 +208,16 @@ async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
             "{budget:?}: {body}"
         );
     }
+}
+
+/// The server's logical batch reaches the engine: V4.1's answer depends
+/// on it.
+#[test]
+fn a_deepseek41_engine_takes_the_servers_logical_batch() {
+    let path = fixture("deepseek41_q8");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    let loaded = model::load_deepseek4_checkpoint(&path, &file, None, 227).unwrap();
+    assert_eq!(loaded.engine.n_batch, 227);
 }
 
 /// `n` > 1 on Inkling is refused by name: its state is not forkable

@@ -29,6 +29,7 @@ pub mod dbrx;
 pub mod deci;
 pub mod deepseek;
 pub mod deepseek4;
+pub mod deepseek41;
 pub mod domynedge;
 pub mod dots1;
 pub mod ergo;

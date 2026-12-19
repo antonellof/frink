@@ -32,6 +32,19 @@ pub fn assert_matches_llama(
     expert_cache_bytes: Option<u64>,
     tol: f32,
 ) {
+    let batches = [prompt.len()];
+    assert_batches_match_llama(name, fixture, prompt, &batches, expert_cache_bytes, tol);
+}
+
+/// [`assert_matches_llama`] with the prompt in `batches`, as the golden's.
+pub fn assert_batches_match_llama(
+    name: &str,
+    fixture: &str,
+    prompt: &[usize],
+    batches: &[usize],
+    expert_cache_bytes: Option<u64>,
+    tol: f32,
+) {
     let engine = load(fixture, expert_cache_bytes);
-    assert_engine_matches_golden(&engine, name, prompt, &[prompt.len()], tol);
+    assert_engine_matches_golden(&engine, name, prompt, batches, tol);
 }
