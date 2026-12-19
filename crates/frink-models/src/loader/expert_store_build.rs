@@ -2,25 +2,25 @@
 //! which slot memory it lives in, how many slots the budget buys, and
 //! the hotness it ranks eviction by.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use frink_core::expert_slab::{HostSlotSlab, SlotMemory};
 use frink_core::expert_store::{ExpertHotness, ExpertKey, ExpertStore};
 
 use super::expert_source::{GgufExpertSource, StoredExpertLayout};
+use crate::routing_counts::RoutingCounts;
 
 /// The decoder's own per-layer activation counters, read by the store's
 /// eviction policy. `counts[l]` is layer `l`'s
 /// `MoeWeights::activation_counts`, the same `Arc` the decoder bumps at
-/// routing time, so the store ranks by exactly what the router chose and
-/// keeps no second tally that could disagree with it.
+/// routing time, so the store ranks by exactly what the router chose,
+/// recent choices first, and keeps no second tally that could disagree.
 pub(crate) struct LayerActivationCounts {
-    counts: Vec<Option<Arc<[AtomicU64]>>>,
+    counts: Vec<Option<Arc<RoutingCounts>>>,
 }
 
 impl LayerActivationCounts {
-    pub(crate) fn new(counts: Vec<Option<Arc<[AtomicU64]>>>) -> Self {
+    pub(crate) fn new(counts: Vec<Option<Arc<RoutingCounts>>>) -> Self {
         LayerActivationCounts { counts }
     }
 }
@@ -30,8 +30,7 @@ impl ExpertHotness for LayerActivationCounts {
         self.counts
             .get(key.layer as usize)
             .and_then(Option::as_ref)
-            .and_then(|c| c.get(key.expert as usize))
-            .map_or(0, |c| c.load(Ordering::Relaxed))
+            .map_or(0, |c| c.recent(key.expert as usize))
     }
 }
 
@@ -130,15 +129,16 @@ mod tests {
     /// its ranking, or hotness would be frozen at zero.
     #[test]
     fn hotness_reads_the_live_counters_it_was_given() {
-        let layer1: Arc<[AtomicU64]> = (0..4).map(|_| AtomicU64::new(0)).collect();
+        let layer1 = Arc::new(RoutingCounts::new(4, 1));
         let h = LayerActivationCounts::new(vec![None, Some(Arc::clone(&layer1))]);
         let k = ExpertKey {
             layer: 1,
             expert: 2,
         };
         assert_eq!(h.selections(k), 0);
-        layer1[2].fetch_add(3, Ordering::Relaxed);
-        assert_eq!(h.selections(k), 3);
+        layer1.record(&[2, 2, 2]);
+        assert_eq!(h.selections(k), layer1.recent(2));
+        assert!(h.selections(k) > 0);
         assert_eq!(
             h.selections(ExpertKey {
                 layer: 0,

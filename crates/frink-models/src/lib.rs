@@ -135,6 +135,7 @@ pub mod rope_ntk_alpha;
 pub mod rope_overrides;
 pub mod routed_weight_site;
 pub mod router_input;
+pub mod routing_counts;
 pub mod safetensors_f32;
 pub(crate) mod sampler_chain;
 pub mod sampler_order;

@@ -7,6 +7,9 @@
 //! read once per process (`streaming_int_dot.rs`).
 
 mod common;
+use common::graph_fixture_path;
+use frink_models::engine_factory::load_deepseek4_engine_from_path;
+
 use common::deepseek4::{assert_matches_llama, long_prompt};
 
 #[test]
@@ -25,4 +28,19 @@ fn mxfp4_experts_match_llama_cpp_resident_and_streamed() {
             2e-4,
         );
     }
+
+    // A setting this engine does not honour stops the load, and only
+    // where there is a store to read ahead for.
+    std::env::set_var("FRINK_EXPERT_GATE_AHEAD", "1");
+    let path = graph_fixture_path("deepseek4_mxfp4");
+    let load = |budget| load_deepseek4_engine_from_path(std::path::Path::new(&path), budget);
+    let refused = load(Some(8 * 1024))
+        .err()
+        .expect("read-ahead is refused")
+        .to_string();
+    assert!(
+        refused.contains("FRINK_EXPERT_GATE_AHEAD") && refused.contains("DeepSeek-V4"),
+        "{refused}"
+    );
+    assert!(load(None).is_ok());
 }

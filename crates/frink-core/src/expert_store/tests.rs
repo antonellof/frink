@@ -312,7 +312,7 @@ fn file_range_source_reads_correct_ranges_through_the_store() {
         }
     }
     std::fs::write(&path, &file_bytes).unwrap();
-    let source = FileRangeSource::new(std::fs::File::open(&path).unwrap(), ranges);
+    let source = FileRangeSource::new(RangeFile::open(&path, ExpertIo::Direct).unwrap(), ranges);
     let store = Arc::new(ExpertStore::new(source, 300)); // fits 3 of 12
 
     let mut handles = Vec::new();

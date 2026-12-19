@@ -400,7 +400,7 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
     let _ = writeln!(
         out,
         "{p}.activation_counts: len={}",
-        activation_counts.len()
+        activation_counts.n_experts()
     );
 }
 

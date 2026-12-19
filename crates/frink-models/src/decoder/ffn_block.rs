@@ -52,6 +52,7 @@
 
 use frink_core::matmul::rms_norm;
 
+use super::gate_ahead::GateAhead;
 use super::{Decoder, GptOssLayer, LayerWeights};
 use crate::norm::NormOp;
 use crate::residual_form::Sublayer;
@@ -302,8 +303,8 @@ impl Decoder {
     /// `hidden` is the post-attention residual; on return it is the
     /// layer's output.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn ffn_block_row(
-        &self,
+    pub(crate) fn ffn_block_row<'a>(
+        &'a self,
         layer_idx: usize,
         layer: &LayerWeights,
         hidden: &mut [f32],
@@ -312,8 +313,13 @@ impl Decoder {
         inputs: BranchInputs,
         skip: Option<SkipStream<'_>>,
         slots: crate::adapter_switch::AdapterSlots<'_>,
+        ahead: &mut GateAhead<'a>,
     ) {
+        // The reads guessed for THIS layer, held until its router has
+        // taken over the right ones.
+        let mut guessed = ahead.next.take();
         if self.config.layer_shape(layer_idx).ffn_dim == 0 {
+            ahead.next = self.read_ahead_of_router(layer_idx, hidden);
             return;
         }
         let hidden_dim = self.config.hidden_dim;
@@ -334,9 +340,23 @@ impl Decoder {
         // A layer with switched LoRA banks runs its FFN with each row's
         // deltas (`crate::adapter_switch`); there is no other form of it.
         let switched = self.switched_ffn_rows(layer_idx, layer, &normed2, slots, 1);
+        // Dropping the old guesses cancels those this layer's router did
+        // not confirm; the new ones queue behind this layer's own reads.
+        let residual: &[f32] = hidden;
+        let mut after_routing = || {
+            guessed = None;
+            ahead.next = self.read_ahead_of_router(layer_idx, residual);
+        };
         let mut ffn_out = match (switched, oai) {
             (Some(out), _) => out,
-            (None, Some(oai)) => Self::gpt_oss_ffn(layer, oai, &normed2, &self.config, hidden_dim),
+            (None, Some(oai)) => Self::gpt_oss_ffn(
+                layer,
+                oai,
+                &normed2,
+                &self.config,
+                hidden_dim,
+                &mut after_routing,
+            ),
             (None, None) => Self::run_ffn_block(
                 layer_idx,
                 layer,
@@ -345,6 +365,7 @@ impl Decoder {
                 hidden_dim,
                 plan,
                 operand,
+                &mut after_routing,
             ),
         };
         Self::apply_parallel_sum_scale(layer, &mut ffn_out);
@@ -514,7 +535,8 @@ impl Decoder {
             let mut dumped = dump.map(|_| Vec::with_capacity(batch_size * hidden_dim));
             for b in 0..batch_size {
                 let normed2 = &normed2_batch[b * hidden_dim..(b + 1) * hidden_dim];
-                let ffn_out = Self::gpt_oss_ffn(layer, oai, normed2, config, hidden_dim);
+                let ffn_out =
+                    Self::gpt_oss_ffn(layer, oai, normed2, config, hidden_dim, &mut || {});
                 if let Some(rows) = dumped.as_mut() {
                     rows.extend_from_slice(&ffn_out);
                 }
@@ -630,6 +652,7 @@ impl Decoder {
                     hidden_dim,
                     plan,
                     RouterOperand::FfnInput,
+                    &mut || {},
                 )
             } else {
                 let router_logits = &router_logits_batch[b * n_experts..(b + 1) * n_experts];
@@ -642,6 +665,7 @@ impl Decoder {
                     config,
                     hidden_dim,
                     plan,
+                    &mut || {},
                 )
             };
             Self::apply_parallel_sum_scale(layer, &mut ffn_out);

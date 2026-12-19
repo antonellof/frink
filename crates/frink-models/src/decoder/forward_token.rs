@@ -708,6 +708,7 @@ impl Decoder {
             #[cfg(feature = "metal")]
             let mut carry = crate::decoder::fused_recurrent::RunCarry::default();
             #[allow(clippy::needless_range_loop)]
+            let mut ahead = super::gate_ahead::GateAhead::default();
             for l in 0..kv_caches.len() {
                 self.hrm_stack_input(hrm.as_ref(), l, &mut hidden);
                 if l < fused_through {
@@ -1067,6 +1068,7 @@ impl Decoder {
                                                                 &self.config,
                                                                 hidden_dim,
                                                                 residency.as_ref().map(|p| p.layer_plan(self.physical_index(l))),
+                                                                &mut || {},
                                                             );
                                                             residual_add(
                                                                 &mut hidden,
@@ -1176,6 +1178,7 @@ impl Decoder {
                                 inputs,
                                 skip_rows.as_deref().map(|rows| SkipStream { rows }),
                                 slots,
+                                &mut ahead,
                             );
                         }
                         continue;
@@ -1327,6 +1330,7 @@ impl Decoder {
                         inputs,
                         skip_rows.as_deref().map(|rows| SkipStream { rows }),
                         slots,
+                        &mut ahead,
                     );
                     continue;
                 }
@@ -1387,6 +1391,7 @@ impl Decoder {
                     inputs,
                     skip_rows.as_deref().map(|rows| SkipStream { rows }),
                     slots,
+                    &mut ahead,
                 );
                 self.hrm_store(hrm.as_mut(), l, &hidden);
             }

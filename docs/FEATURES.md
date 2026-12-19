@@ -293,7 +293,7 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 |---|---|
 | Bandwidth-adaptive CPU/GPU co-execution (`q*`) | **Partial.** `qstar::BandwidthProfile` is in `frink-core` and used by `frink bench-bw`, a measurement tool. The serving path does not consult it. |
 | Full-layer double-buffered prefill streaming | **Built, not wired.** Kept for the out-of-core work, which names it. |
-| Global LRU expert caching | **Yes, singular, and ranked by routing counts.** `expert_store` is wired into both decode paths; for a GGUF model its entries live in the slots of a `SlotDevice` (host RAM, or on Metal one Shared buffer the GPU reads in place), eviction ranks by the decoder's activation counts, and decode is proven identical to resident at half, a quarter and one slot of the expert bytes. |
+| Global LRU expert caching | **Yes, singular, and ranked by routing counts.** `expert_store` is wired into both decode paths; for a GGUF model its entries live in the slots of a `SlotDevice` (host RAM, or on Metal one Shared buffer the GPU reads in place), eviction ranks by the decoder's activation counts, recent tokens weighing most, misses are read past the OS file cache, the next layer's experts can be read ahead on a prediction (`FRINK_EXPERT_GATE_AHEAD=1`, CPU decode), and decode is proven identical to resident at half, a quarter and one slot of the expert bytes. |
 | Graph-compatible execution | **Off by default.** Execution is eager. `FRINK_CUDA_GRAPH=1` replays a CUDA decode token of the resident stack from a captured graph; it has not run on a GPU. |
 | FTW fast weight format | **No.** GGUF only. |
 | Semantic anchor checkpoints for KV | **Yes.** `anchor::decode_slide` and `WindowPolicy` are wired into `generate.rs` and the batch scheduler. |
@@ -310,7 +310,9 @@ out-of-core: with `FRINK_EXPERT_CACHE_BYTES` below the expert bytes the
 residency policy runs and has been checked on models that fit, but no
 model that really exceeds RAM has run, and streamed layers decoded
 several times slower than resident ones even with every expert cached,
-measured before they ran on the packed kernels and not since
+measured before they ran on the packed kernels and not since. On Metal
+the mapped checkpoint is also made resident whole, streamed experts
+included, so expect a model larger than RAM to stream on the CPU only
 ([`plans/out-of-core-moe.md`](plans/out-of-core-moe.md)).
 
 ## Serving policy

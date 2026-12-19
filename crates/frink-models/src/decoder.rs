@@ -37,6 +37,7 @@ mod fused_recurrent;
     feature = "vulkan"
 ))]
 mod fused_view;
+pub(crate) mod gate_ahead;
 #[cfg(feature = "metal")]
 mod gdn_prefill;
 mod host_attention;

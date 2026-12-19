@@ -1,8 +1,6 @@
 //! `load_arch_hparams` and `load_arch_tensors` of `deepseek4.cpp`
 //! (`:11-177`).
 
-use std::sync::atomic::AtomicU64;
-
 use frink_core::attention::Yarn;
 use frink_core::ggml_f32::contracted;
 use frink_core::kv_store::KvDtype;
@@ -20,11 +18,12 @@ use crate::act_layers::{clamp_form, read_f32_per_layer, SwigluClamps};
 use crate::decoder::{ExpertBacking, MoeWeights};
 use crate::loader::required::{check_shape, refuse, req_f32, req_u64};
 use crate::loader::rope_scaling::{declared_factor, scaling_type, yarn_scaling_from_gguf};
-use crate::loader::routed_experts::RoutedExperts;
+use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::{load_f32_vec, load_weight_matrix, slice_quantized_rows, LoadError};
 use crate::mtp_blocks::{note_mtp_blocks_skipped, trunk_layers, TrunkLayers};
 use crate::norm::NormOp;
 use crate::rope_overrides::RopeOverrides;
+use crate::routing_counts::RoutingCounts;
 
 /// `LLAMA_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS`.
 const GATING_SQRT_SOFTPLUS: u64 = 4;
@@ -466,7 +465,7 @@ fn load_moe(
             expert_norms: None,
             parallel_sum_scale: None,
             parallel: None,
-            activation_counts: (0..ne).map(|_| AtomicU64::new(0)).collect(),
+            activation_counts: RoutingCounts::new(ne, hp.n_expert_used).into(),
             #[cfg(feature = "metal")]
             packed_q4: Default::default(),
         },
@@ -518,7 +517,7 @@ pub fn load_deepseek4_engine(
         });
     }
     let mut moes: Vec<&mut MoeWeights> = layers.iter_mut().map(|l| &mut l.moe.routed).collect();
-    routed.attach(file, &mut moes)?;
+    routed.attach(file, &mut moes, GateAhead::Never("the DeepSeek-V4 engine"))?;
     let weights = Deepseek4Weights {
         tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
         layers,

@@ -6,7 +6,6 @@
 //! decides only where the bytes come from.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 
 use frink_moe::{
     route_hash, route_top_k_biased, ExpertWeights, GatingFunction, GluAct, RoutingDecision,
@@ -75,8 +74,8 @@ impl Moe {
         for (t, r) in routes.iter().enumerate() {
             for (rank, &e) in r.expert_ids.iter().enumerate() {
                 users.entry(e).or_default().push((t, rank));
-                self.routed.activation_counts[e].fetch_add(1, Ordering::Relaxed);
             }
+            self.routed.activation_counts.record(&r.expert_ids);
         }
         // A whole ubatch can touch every expert of the layer; a lease of
         // one token's worth at a time is all a small store can pin.

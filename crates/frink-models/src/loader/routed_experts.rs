@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use frink_core::expert_store::ExpertKey;
+use frink_core::expert_store::{ExpertKey, RangeFile};
 use frink_gguf::{GgufError, ShardedGguf};
 use frink_moe::ExpertWeights;
 
@@ -16,6 +16,16 @@ use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLa
 use super::expert_store_build::{build_expert_store, LayerActivationCounts};
 use super::tensors::split_expert_tensor;
 use super::LoadError;
+
+/// Whether the engine being loaded can read a layer's experts ahead of
+/// it (`FRINK_EXPERT_GATE_AHEAD=1`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GateAhead {
+    /// The generic decoder: on its CPU decode bodies.
+    CpuBodies,
+    /// Not at all; the setting is refused naming this engine.
+    Never(&'static str),
+}
 
 /// Collects each routed layer as it loads ([`Self::load_layer`]), then
 /// attaches the shared store ([`Self::attach`]).
@@ -93,13 +103,14 @@ impl RoutedExperts {
 
     /// Attaches the one shared store to every layer [`Self::load_layer`]
     /// left on disk; `moes[l]` is layer `l`. Opening the shard files
-    /// fresh (plain `File` handles for positional reads, not mmaps)
-    /// keeps the stored experts' bytes out of the process's mapped
-    /// footprint entirely.
+    /// fresh ([`RangeFile`], positional reads past the file cache, not
+    /// mmaps) keeps the stored experts' bytes out of the process's
+    /// mapped footprint and the page cache alike.
     pub(crate) fn attach(
         self,
         file: &ShardedGguf,
         moes: &mut [&mut MoeWeights],
+        ahead: GateAhead,
     ) -> Result<(), LoadError> {
         if self.segments.is_empty() {
             return Ok(());
@@ -107,11 +118,30 @@ impl RoutedExperts {
         let budget = self
             .budget
             .expect("segments are only collected under a budget") as usize;
-        let files: Result<Vec<std::fs::File>, std::io::Error> =
-            file.shard_paths().iter().map(std::fs::File::open).collect();
+        let io =
+            frink_core::expert_store::expert_io_from_env().map_err(LoadError::InvalidSetting)?;
+        let files: Result<Vec<RangeFile>, std::io::Error> = file
+            .shard_paths()
+            .iter()
+            .map(|path| RangeFile::open(path, io))
+            .collect();
         let files = files.map_err(GgufError::from)?;
         let readers = frink_core::expert_store::expert_readers_from_env()
             .map_err(LoadError::InvalidSetting)?;
+        let gate_ahead =
+            frink_core::expert_store::gate_ahead_from_env().map_err(LoadError::InvalidSetting)?;
+        let refusal = match ahead {
+            _ if !gate_ahead => None,
+            GateAhead::Never(engine) => Some(format!("is not implemented for {engine}")),
+            GateAhead::CpuBodies => crate::decoder::gate_ahead::device_decodes().then(|| {
+                "reads ahead on the CPU decode bodies only, and a GPU backend is on".to_string()
+            }),
+        };
+        if let Some(why) = refusal {
+            return Err(LoadError::InvalidSetting(format!(
+                "FRINK_EXPERT_GATE_AHEAD=1 {why}"
+            )));
+        }
         // The policy ranks by the counters these layers' routing bumps,
         // so it reads the same `Arc`s rather than a copy.
         let hotness = LayerActivationCounts::new(
@@ -137,6 +167,7 @@ impl RoutedExperts {
             hotness,
             readers,
         ));
+        store.set_gate_ahead(gate_ahead);
         for (l, layouts) in self.layouts {
             moes[l].experts = ExpertBacking::Stored {
                 store: Arc::clone(&store),

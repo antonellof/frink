@@ -565,15 +565,10 @@ fn energy(buf: &[f32]) -> f64 {
 /// (printing `0.0000 TV` on every dense layer would be a column of
 /// reassurance nobody measured).
 fn routed_counts(layer: &frink_models::decoder::LayerWeights) -> Vec<u64> {
-    if layer.moe.activation_counts.len() <= 1 {
+    if layer.moe.activation_counts.n_experts() <= 1 {
         return Vec::new();
     }
-    layer
-        .moe
-        .activation_counts
-        .iter()
-        .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
-        .collect()
+    layer.moe.activation_counts.totals()
 }
 
 /// L2 norm of each head's slice over positions `[from, to)`.

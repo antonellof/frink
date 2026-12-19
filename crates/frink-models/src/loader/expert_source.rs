@@ -2,7 +2,7 @@
 //! matrices, the `ExpertSource` that reads them out of the GGUF shards
 //! on demand, and the per-tensor specs it is built from.
 
-use frink_core::expert_store::{ExpertKey, ExpertSource};
+use frink_core::expert_store::{ExpertKey, ExpertSource, RangeFile};
 use frink_core::weight_matrix::quant_kind_for;
 use frink_core::weight_matrix::{QuantKind, WeightBytes, WeightMatrix};
 use frink_gguf::ShardedGguf;
@@ -59,11 +59,11 @@ impl StoredExpertLayout {
 
 /// [`ExpertSource`] over a (possibly sharded) GGUF checkpoint: each
 /// expert's gate/up/down byte ranges are read positionally from the
-/// owning shard file and concatenated, so a store miss touches exactly
-/// that expert's bytes -- no mmap of the expert region, no shared seek
-/// cursor.
+/// owning shard file and concatenated ([`RangeFile`]), so a store miss
+/// touches that expert's bytes and the blocks around their ends: no mmap
+/// of the expert region, no copy of it in the file cache.
 pub struct GgufExpertSource {
-    pub(super) files: Vec<std::fs::File>,
+    pub(super) files: Vec<RangeFile>,
     /// (layer, expert) -> the three (file index, offset, len) segments
     /// in gate/up/down order.
     pub(super) segments: std::collections::HashMap<ExpertKey, [(usize, u64, usize); 3]>,
@@ -81,26 +81,7 @@ impl ExpertSource for GgufExpertSource {
             .segments
             .get(&key)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{key:?}")))?;
-        let total: usize = segs.iter().map(|&(_, _, len)| len).sum();
-        let mut buf = vec![0u8; total];
-        let mut written = 0;
-        for &(fi, offset, len) in segs {
-            let dst = &mut buf[written..written + len];
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::FileExt;
-                self.files[fi].read_exact_at(dst, offset)?;
-            }
-            #[cfg(not(unix))]
-            {
-                use std::io::{Read, Seek, SeekFrom};
-                let mut f = &self.files[fi];
-                f.seek(SeekFrom::Start(offset))?;
-                f.read_exact(dst)?;
-            }
-            written += len;
-        }
-        Ok(buf)
+        RangeFile::read_segments(&self.files, segs)
     }
 }
 
