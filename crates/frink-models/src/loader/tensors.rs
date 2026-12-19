@@ -312,16 +312,14 @@ pub(crate) fn split_expert_tensor(
     // is the slowest-varying (last, i.e. outermost/most-major) dimension,
     // so each expert's `out_dim*in_dim` block is contiguous with experts
     // back-to-back in the mmap.
-    if info.shape.len() != 3 || info.shape[2] as usize != n_experts {
-        let file_experts = info.shape.last().map(|&d| d as usize).unwrap_or(0);
+    let [in_dim, out_dim, file_experts] = info.ne3().unwrap_or_default().map(|d| d as usize);
+    if file_experts != n_experts {
         return Err(LoadError::ExpertCountMismatch(
             name.to_string(),
             file_experts,
             n_experts,
         ));
     }
-    let out_dim = info.shape[1] as usize;
-    let in_dim = info.shape[0] as usize;
     let raw = file.tensor_bytes(name)?;
 
     match info.dtype {

@@ -131,16 +131,14 @@ pub(super) fn stored_expert_specs(
     n_experts: usize,
 ) -> Result<Option<StoredTensorSpecs>, LoadError> {
     let info = find_info(file, name)?;
-    if info.shape.len() != 3 || info.shape[2] as usize != n_experts {
-        let file_experts = info.shape.last().map(|&d| d as usize).unwrap_or(0);
+    let [in_dim, out_dim, file_experts] = info.ne3().unwrap_or_default().map(|d| d as usize);
+    if file_experts != n_experts {
         return Err(LoadError::ExpertCountMismatch(
             name.to_string(),
             file_experts,
             n_experts,
         ));
     }
-    let out_dim = info.shape[1] as usize;
-    let in_dim = info.shape[0] as usize;
     let Some(kind) = quant_kind_for(info.dtype) else {
         return Ok(None); // F32/BF16 (or unsupported): resident fallback
     };

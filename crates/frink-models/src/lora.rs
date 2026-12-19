@@ -236,16 +236,17 @@ impl LoraAdapter {
                     name: name.to_string(),
                 });
             };
-            if info.shape.len() != 2 {
+            // A rank-1 half is `[n, 1]`, which a file may store as `[n]`.
+            let Some([cols, rows, 1]) = info.ne3() else {
                 return Err(LoraError::NotTwoD {
                     path,
                     name: name.to_string(),
                     shape: info.shape.clone(),
                 });
-            }
+            };
             let tensor = LoraTensor {
                 // ggml `ne = [n_cols, n_rows]`.
-                shape: [info.shape[1] as usize, info.shape[0] as usize],
+                shape: [rows as usize, cols as usize],
                 data: load_f32_vec(file, name)?,
             };
             let entry = halves.entry(base.to_string()).or_default();
@@ -392,6 +393,28 @@ mod tests {
         let a = LoraAdapter::open(&p).unwrap();
         assert_eq!(a.skipped_norms, vec!["blk.0.attn_norm.weight".to_string()]);
         assert_eq!(a.pairs.len(), 1);
+    }
+
+    /// A rank-1 pair's `[n, 1]` half reads as `[n]` once trailing 1s are
+    /// dropped. A half of three dimensions is still no matrix.
+    #[test]
+    fn a_rank_one_pair_is_two_matrices() {
+        let half = |shape: Vec<u64>| {
+            let p = write_adapter(
+                "rank1",
+                &base_kv(),
+                &[
+                    ("blk.0.attn_q.weight.lora_a", shape),
+                    ("blk.0.attn_q.weight.lora_b", vec![1, 24]),
+                ],
+            );
+            LoraAdapter::open(&p)
+        };
+        let a = half(vec![24, 1, 1, 1]).unwrap();
+        let q = &a.pairs["blk.0.attn_q.weight"];
+        assert_eq!((q.a.shape, q.b.shape), ([1, 24], [24, 1]));
+        let err = half(vec![6, 2, 2]).unwrap_err();
+        assert!(matches!(err, LoraError::NotTwoD { .. }), "{err}");
     }
 
     #[test]

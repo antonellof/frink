@@ -62,6 +62,8 @@ pub enum GgufError {
          file can hold: every element occupies at least one bit on the wire"
     )]
     ImplausibleShape(String, Vec<u64>, usize),
+    #[error("tensor '{0}' declares {1} dimensions; ggml has at most 4")]
+    TooManyDimensions(String, u32),
     #[error(
         "general.alignment is {0}: the GGUF spec requires a power of two, and it must be one \
          a file can actually be aligned to"
@@ -362,12 +364,43 @@ impl GgmlType {
 #[derive(Debug, Clone)]
 pub struct TensorInfo {
     pub name: String,
+    /// In ggml order, fastest dimension first. [`GgufFile::parse`] drops
+    /// trailing 1s, so a file written with every dimension spelled out
+    /// and one written without read the same. Use [`Self::ne`] where the
+    /// number of dimensions is fixed and the last may be 1.
     pub shape: Vec<u64>,
     pub dtype: GgmlType,
     pub offset: u64, // relative to start of tensor-data section
 }
 
+/// `GGML_MAX_DIMS`.
+pub const GGML_MAX_DIMS: usize = 4;
+
+/// The number of dimensions once trailing 1s are dropped, at least 1.
+/// `ggml_n_dims` but for a trailing 0, which that drops too and which
+/// says the tensor is empty.
+fn significant_dims(shape: &[u64]) -> usize {
+    shape.iter().rposition(|&d| d != 1).map_or(1, |i| i + 1)
+}
+
 impl TensorInfo {
+    /// ggml's `ne`: the shape with every missing dimension a 1. `None`
+    /// for a shape of more than four dimensions, which no parsed file
+    /// has.
+    pub fn ne(&self) -> Option<[u64; GGML_MAX_DIMS]> {
+        let mut ne = [1; GGML_MAX_DIMS];
+        ne.get_mut(..self.shape.len())?.copy_from_slice(&self.shape);
+        Some(ne)
+    }
+
+    /// The three dimensions of a tensor whose fourth is 1.
+    pub fn ne3(&self) -> Option<[u64; 3]> {
+        match self.ne()? {
+            [a, b, c, 1] => Some([a, b, c]),
+            _ => None,
+        }
+    }
+
     /// The declared element count, or `None` when folding the
     /// file-supplied dims wraps or does not fit an address on this
     /// machine.
@@ -464,10 +497,17 @@ impl GgufFile {
         for _ in 0..tensor_count {
             let name = read_gguf_string(&mut cursor)?;
             let n_dims = cursor.read_u32::<LittleEndian>()?;
-            let mut shape = Vec::with_capacity((n_dims as usize).min(PREALLOC_CAP));
+            if n_dims as usize > GGML_MAX_DIMS {
+                return Err(GgufError::TooManyDimensions(name, n_dims));
+            }
+            let mut shape = Vec::with_capacity(GGML_MAX_DIMS);
             for _ in 0..n_dims {
                 shape.push(cursor.read_u64::<LittleEndian>()?);
             }
+            // ggml's own writer spells out all four (`write_tensor_meta`),
+            // the Python one only those the tensor has. To ggml they are
+            // the same shape.
+            shape.truncate(significant_dims(&shape));
             let dtype_tag = cursor.read_u32::<LittleEndian>()?;
             let offset = cursor.read_u64::<LittleEndian>()?;
             let info = TensorInfo {
@@ -1092,6 +1132,39 @@ mod tests {
             Ok((_, range)) => panic!("tensor_mapped_range returned Ok({range:?})"),
         }
         std::fs::remove_file(&tmp).ok();
+    }
+
+    /// ggml's C++ writer spells out all four dimensions and its Python
+    /// one only those the tensor has; both are one shape. A trailing 0
+    /// stays, since it says the tensor is empty, and so does a 1 with
+    /// more after it.
+    #[test]
+    fn a_shape_reads_the_same_however_many_trailing_ones_it_is_written_with() {
+        let read = |shape: &[u64]| {
+            let bytes = Synthetic {
+                shape: shape.to_vec(),
+                ..Default::default()
+            }
+            .bytes();
+            open_temp(&bytes, &format!("dims{shape:?}")).map(|f| f.tensors[0].clone())
+        };
+        for (written, want) in [
+            (&[4, 8][..], &[4, 8][..]),
+            (&[4, 8, 1], &[4, 8]),
+            (&[4, 8, 1, 1], &[4, 8]),
+            (&[32, 1, 1, 1], &[32]),
+            (&[1, 1, 1, 1], &[1]),
+            (&[4, 1, 8, 1], &[4, 1, 8]),
+            (&[4, 0, 1, 1], &[4, 0]),
+        ] {
+            assert_eq!(read(written).unwrap().shape, want, "{written:?}");
+        }
+        let t = read(&[4, 8, 1, 1]).unwrap();
+        assert_eq!(t.ne(), Some([4, 8, 1, 1]));
+        assert_eq!(t.ne3(), Some([4, 8, 1]));
+        assert_eq!(read(&[2, 2, 2, 2]).unwrap().ne3(), None);
+        let err = read(&[4, 8, 1, 1, 1]).err().expect("five are refused");
+        assert!(matches!(err, GgufError::TooManyDimensions(_, 5)), "{err}");
     }
 
     /// A file-supplied shape must be REFUSED when its element count

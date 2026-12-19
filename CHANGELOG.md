@@ -327,6 +327,12 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **GGUF files that current llama.cpp writes load** (#891). Its C++
+  writer, and so `llama-quantize`, stores every tensor with four
+  dimensions, the missing ones as 1. frink took the count literally and
+  refused such a file at its first matrix ("expected 2D"). Trailing 1s
+  are now dropped as ggml reads them, and more than four dimensions are
+  refused by name.
 - **A DFlash draft with `attention.rope_pattern` or
   `selector_softcap_after_correction` runs its own graph** (#843). Both
   keys were ignored, so the draft proposed worse tokens. The output did
