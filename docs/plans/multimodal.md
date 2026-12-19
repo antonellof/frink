@@ -1876,36 +1876,44 @@ held to libmtmd here.
 
 **A real InternVL3 has been run**: `ggml-org/InternVL3-1B-Instruct-GGUF`
 (a model of upstream's own test, `tools/mtmd/tests.sh`), Q8_0 text and
-Q8_0 mmproj, upstream's `tools/mtmd/test-1.jpeg` as it is (640x488, four
-tiles and the overview), turned a quarter (the same count) and at
-400x305 (the overview alone), 48 greedy tokens, against libmtmd + libllama
-at the pin on the CPU, f32 KV:
+Q8_0 mmproj, 48 greedy tokens, against libmtmd + libllama at the pin on
+the CPU. The images are upstream's `tools/mtmd/test-1.jpeg` as it is
+(640x488, four tiles and the overview), turned a quarter (the same
+count), and at 400x305 (the overview alone). Both engines run llama.cpp's
+defaults: f16 KV, flash attention
+(`MTMD_CTK=f16 MTMD_CTV=f16 MTMD_FLASH_ATTN=1 MTMD_N_BATCH=512
+MTMD_N_CTX=4096` for `tools/oracle/mtmd_decode.cpp`).
 
-| run | 640x488 | 488x640 | 400x305 |
-|---|---|---|---|
-| CPU, f32 KV | same | same | parts at 25 (0.085) |
-| CPU, f16 KV | parts at 35 (0.119) | parts at 38 (0.005) | parts at 25 (0.085) |
-| Metal encoder, CPU decode, f16 KV | same | parts at 21 (0.155) | parts at 25 (0.085) |
-| CPU encoder, Metal decode | parts at 35 (0.119) | parts at 38 (0.005) | parts at 25 (0.085) |
-| Metal both | parts at 35 (0.119) | parts at 1 (0.082) | same |
+**On the CPU frink is libllama on one thread**: all 48 tokens of all three
+images, every step within KL 5.4e-12, and the encoder's rows (2,523,136
+values) bit for bit.
 
-A cell that parts names the first generated token that differs, counted
-from 0, and how far apart the reference's top two are there. Every text
-describes the picture.
+libllama's own text changes with its thread count, since from 512 cells up
+it merges one accumulator per thread (split-KV, ADR 0009): between one
+thread (`MTMD_THREADS=1`) and its default four it is up to KL 7.4e-3 from
+itself. So each run is held to both; a cell names the first generated
+token that differs, counted from 0, and how far apart the reference's top
+two are there:
 
-- **The image path is exact on the real file.** The CPU encoder's rows
-  for 640x488, 1,146,880 values, are libmtmd's bit for bit.
-- **The `qwen2` text model is not, with no image in the prompt**:
-  `frink parity` on 20 text tokens and 32 steps, f32 KV, is KL 1.4e-3 at
-  the first token and 3.4e-3 at worst on the CPU, 3.5e-3 at worst on
-  Metal, and 3.6e-3 on the CPU with `FRINK_CPU_INT_DOT=0`. The CPU
-  numbers are the same on main without this projector. SmolVLM's `llama`
-  text is KL 0 there, so activation precision does not explain this one.
-  **The cause is not known.**
-- For scale: with the 640x488 image, libllama with an f16 KV is at most
-  KL 5.0e-3 from itself with an f32 KV, and frink on the CPU at most
-  4.6e-3 from libllama. On 400x305 libllama's own text changes with the
-  KV type, at the same token 25, and frink's is its f16 one.
+| run | reference | 640x488 | 488x640 | 400x305 |
+|---|---|---|---|---|
+| libllama, 4 threads | 1 thread | 35 (0.017) | 38 (0.100) | 15 (0.017) |
+| CPU | 1 thread | same | same | same |
+| CPU | 4 threads | 35 (0.068) | 38 (0.038) | 15 (0.032) |
+| Metal encoder, CPU decode | 1 thread | 35 (0.017) | 21 (0.024) | same |
+| Metal encoder, CPU decode | 4 threads | same | 21 (0.020) | 15 (0.032) |
+| CPU encoder, Metal decode | 1 thread | same | 46 (0.045) | same |
+| CPU encoder, Metal decode | 4 threads | 35 (0.068) | 38 (0.038) | 15 (0.032) |
+| Metal both | 1 thread | same | 1 (0.019) | 25 (0.098) |
+| Metal both | 4 threads | 35 (0.068) | 1 (0.153) | 15 (0.032) |
+
+Metal multiplies f32 activations where the CPU rounds them to Q8_0
+([CLI](../CLI.md)). That alone, on the CPU with `FRINK_CPU_INT_DOT=0`,
+moves the first token of 488x640 by KL 9.2e-3.
+
+An f32 KV is not a like-for-like comparison: libllama casts it to f16
+before flash attention and frink keeps it f32 (ADR 0009), which on this
+model moves frink's text decode by up to KL 1.3e-2.
 
 Still to do, against `llama-mtmd-cli` itself:
 
@@ -2059,8 +2067,6 @@ script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
   run on a real Gemma 3, Mistral Small, Pixtral 12B or LLaVA file: a run
   of each with its mmproj against libmtmd at the pin is still to do.
   SmolVLM's and InternVL3's are recorded under their "as landed".
-- **`qwen2` Q8_0 text on the CPU** is not KL 0 against libllama on
-  InternVL3-1B ("Step 7 as landed: InternVL"); the cause is to find.
 - **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`), still
   refused. The tower and the projector are 1.5's, and the chunks, the
   context check, the CLI and the server already take tiles. What is

@@ -37,7 +37,12 @@
 //
 // The text context is the one every text golden here uses
 // (scripts/gptoss_reference_logits.cpp): F32 KV and flash attention
-// off, `n_ubatch` equal to `n_batch`. The mtmd context is
+// off, `n_ubatch` equal to `n_batch`. To hold a real model to
+// llama.cpp's own defaults instead, `MTMD_CTK` and `MTMD_CTV` set the K
+// and V types (`f32`, the default here, or `f16`), `MTMD_FLASH_ATTN=1`
+// leaves flash attention on AUTO, and `MTMD_THREADS=T` sets the thread
+// count, which llama.cpp's answer follows from 512 cells up (ADR 0009,
+// split-KV). The mtmd context is
 // `mtmd_context_params_default()` on the CPU, as tools/oracle/
 // mtmd_embd.cpp builds it, so the image rows are the ones the mtmd
 // goldens hold.
@@ -64,6 +69,20 @@ static void quiet(enum ggml_log_level level, const char * text, void *) {
 static int env_int(const char * name, int fallback) {
     const char * v = std::getenv(name);
     return v ? std::atoi(v) : fallback;
+}
+
+// The cache type `name` holds, f32 when unset.
+static bool env_kv_type(const char * name, ggml_type & type) {
+    const char * v = std::getenv(name);
+    if (!v || std::strcmp(v, "f32") == 0) {
+        type = GGML_TYPE_F32;
+    } else if (std::strcmp(v, "f16") == 0) {
+        type = GGML_TYPE_F16;
+    } else {
+        std::fprintf(stderr, "%s must be f32 or f16\n", name);
+        return false;
+    }
+    return true;
 }
 
 int main(int argc, char ** argv) {
@@ -98,9 +117,16 @@ int main(int argc, char ** argv) {
     cparams.n_batch = n_batch;
     cparams.n_ubatch = n_batch;
     cparams.no_perf = true;
-    cparams.type_k = GGML_TYPE_F32;
-    cparams.type_v = GGML_TYPE_F32;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    if (!env_kv_type("MTMD_CTK", cparams.type_k) || !env_kv_type("MTMD_CTV", cparams.type_v)) {
+        return 2;
+    }
+    const bool flash_attn = env_int("MTMD_FLASH_ATTN", 0) != 0;
+    cparams.flash_attn_type = flash_attn ? LLAMA_FLASH_ATTN_TYPE_AUTO : LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    const int n_threads = env_int("MTMD_THREADS", 0);
+    if (n_threads > 0) {
+        cparams.n_threads = n_threads;
+        cparams.n_threads_batch = n_threads;
+    }
     llama_context * lctx = llama_init_from_model(model, cparams);
     if (!lctx) {
         std::fprintf(stderr, "cannot create the text context\n");
@@ -146,7 +172,9 @@ int main(int argc, char ** argv) {
 
     printf("# libmtmd + libllama greedy decode through %d image(s): mtmd_helper_eval_chunks,\n", n_images);
     printf("# then one-token batches. tools/oracle/mtmd_decode.cpp with REF_DECODE_STEPS=%d\n", n_steps);
-    printf("# MTMD_N_BATCH=%d, F32 KV, flash attention off\n", n_batch);
+    const bool f32_kv = cparams.type_k == GGML_TYPE_F32 && cparams.type_v == GGML_TYPE_F32;
+    printf("# MTMD_N_BATCH=%d, %s KV, flash attention %s\n", n_batch,
+           f32_kv ? "F32" : "MTMD_CTK/MTMD_CTV", flash_attn ? "auto" : "off");
     // What the reader needs to run the same decode: the prompt (no
     // whitespace in it, so one word) and the batch size.
     printf("prompt %s\n", prompt);

@@ -95,9 +95,9 @@ are the ones worth reading twice.
   be refused. An image is cut into the grid of tiles that fits it best,
   with an overview after them, or taken whole when it is no larger than a
   tile. Six embedding and four decode goldens from libmtmd, on synthetic
-  fixtures. On a real InternVL3-1B (Q8_0) the CPU encoder is libmtmd's
-  bit for bit; its `qwen2` text model drifts from libllama's (KL 3.4e-3 at
-  worst, without an image too), so some greedy texts part at a near tie.
+  fixtures. On a real InternVL3-1B (Q8_0) the CPU gives one-thread
+  libllama's 48 tokens on three images, the encoder bit for bit and every
+  step within KL 5.4e-12; Metal parts from it at near ties.
   The sizes over InternLM text models refuse an image by name.
 
 - **SmolVLM images** (#407, multimodal step 7): the `idefics3` mmproj
