@@ -85,3 +85,25 @@ fn colliding_rule_names_take_the_lowest_free_number() {
     }
     assert_eq!(b.add_rule("x", "\"e\""), "x4");
 }
+
+/// A length limit the parser cannot unroll is the ordinary way to its
+/// repetition limit, so the refusal names the keywords first. llama.cpp's
+/// parser has the same limit.
+///
+/// Sabotage: give both of the parser's limits one cause; red.
+#[test]
+fn a_long_length_limit_is_refused_by_its_keyword() {
+    let string = |max: u64| serde_json::json!({"type": "string", "maxLength": max});
+    assert!(json_schema_to_grammar_value(&string(1999)).is_ok());
+    let list = serde_json::json!({"type": "array", "items": {}, "maxItems": 5000});
+    for schema in [string(5000), list] {
+        let Err(SchemaError::TooLarge { why }) = json_schema_to_grammar_value(&schema) else {
+            panic!("{schema} was not refused as too large");
+        };
+        assert!(
+            why.contains("\"maxLength\"") && why.contains("\"maxItems\""),
+            "{why}"
+        );
+        assert!(!why.contains("additionalProperties"), "{why}");
+    }
+}

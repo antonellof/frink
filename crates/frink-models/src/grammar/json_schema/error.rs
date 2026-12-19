@@ -145,17 +145,19 @@ impl std::error::Error for SchemaError {}
 
 impl From<GrammarError> for SchemaError {
     fn from(e: GrammarError) -> Self {
-        match e {
-            // The parser's limits, which a schema can reach.
-            GrammarError::RepetitionTooLarge { .. } | GrammarError::NestedTooDeep { .. } => {
-                SchemaError::TooLarge {
-                    why: format!(
-                        "{e}. Some hundred optional properties do this, and so does a very long \
-                         property name beside \"additionalProperties\""
-                    ),
-                }
+        // The parser's limits, which a schema can reach.
+        let cause = match e {
+            GrammarError::RepetitionTooLarge { .. } => {
+                "A \"maxLength\", \"minLength\", \"maxItems\" or \"minItems\" of 2000 or more \
+                 does this, and so do some hundred optional properties in one object"
             }
-            e => SchemaError::Emitted(e),
+            GrammarError::NestedTooDeep { .. } => {
+                "A very long property name beside \"additionalProperties\" does this"
+            }
+            e => return SchemaError::Emitted(e),
+        };
+        SchemaError::TooLarge {
+            why: format!("{e}. {cause}"),
         }
     }
 }

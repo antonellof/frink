@@ -434,4 +434,26 @@ mod tests {
             assert!(message.contains("\"wide\""), "{message}");
         }
     }
+
+    /// A length limit past the parser's 2000 was a 500 for a tool.
+    #[test]
+    fn a_tool_with_a_long_length_limit_is_a_400() {
+        let schema = json!({"type": "object", "properties": {
+            "note": {"type": "string", "maxLength": 5000},
+        }});
+        for choice in ["auto", "required"] {
+            let tool = json!({"name": "save", "parameters": schema});
+            let tools = json!([{"type": "function", "function": tool}]);
+            let extra = json!({"tools": tools, "tool_choice": choice});
+            let Err((status, axum::Json(body))) = params(QWEN3, extra) else {
+                panic!("{choice}: served");
+            };
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("\"save\"") && message.contains("maxLength"),
+                "{message}"
+            );
+        }
+    }
 }

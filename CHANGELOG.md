@@ -406,7 +406,9 @@ are the ones worth reading twice.
   16 such lists nested made 51 MB of grammar, and each further level
   doubled it. Also a 400 now: schemas more than 256 deep with their
   `$ref`s followed, a `pattern` with more than 200 groups in one another,
-  and a `grammar` with more than 1,000.
+  and a `grammar` with more than 1,000. A tool whose schema passes the
+  GBNF parser's limit of 2,000 repetitions, such as a `maxLength` of 5000,
+  was a 500 and is a 400 too.
 - **A token under a grammar is drawn first and checked after** (#913),
   as llama-server does it. frink used to mask the whole vocabulary
   before every draw. Now the mask runs, and the token is drawn again,
