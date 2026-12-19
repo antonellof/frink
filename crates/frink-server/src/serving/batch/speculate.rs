@@ -4,7 +4,7 @@
 //! after it, and every row's `[token, draft...]` goes through ONE
 //! forward (`Decoder::forward_multi_seq_lanes`), each row attending over
 //! its own sequence. The rows are then settled one lane at a time by
-//! agreement, as the private loop's `verify_block` settles them: the
+//! agreement, as the private loop's `speculate` settles them: the
 //! token drawn from each verify row is committed, and the block stops
 //! at the first draw that differs from the draft.
 //!
@@ -12,9 +12,11 @@
 //! would have drawn it from, in the same order: the last draw of a
 //! block (the one that disagreed, or the bonus after a fully accepted
 //! block) is committed but not yet fed, and the next tick feeds it
-//! instead of sampling (`Slot::pending`). So the answer, seeded
-//! sampling included, is the answer without a drafter; a drafter only
-//! saves forwards.
+//! instead of sampling (`Slot::pending`). So the sampler and the
+//! grammar walk the answer as they do without a drafter. The logits
+//! they read are a block's, which can differ in the last bits from a
+//! single step's where the backend uses another kernel for a batch
+//! (ADR 0009, #905).
 
 use std::sync::Arc;
 
@@ -44,15 +46,16 @@ pub(super) enum RowDrafter {
 }
 
 impl RowDrafter {
-    /// The drafter for a row, or `None` where the row must not draft:
-    /// a grammar request, `json_object` included (as on the private loop), a
-    /// recurrent target (whose batched state has no checkpoint).
+    /// The drafter for a row, or `None` where the row must not draft: a
+    /// recurrent target, whose batched state has no checkpoint. A
+    /// grammar drafts, as on the private loop: [`settle`] commits one
+    /// draw at a time, so the grammar only sees tokens of the answer.
     pub(super) fn for_row(
         draft: Option<&ServerDraft>,
         decoder: &Arc<Decoder>,
         params: &GenerationParams,
     ) -> Option<Self> {
-        if params.grammar.is_some() || decoder.config.has_recurrent_layers() {
+        if decoder.config.has_recurrent_layers() {
             return None;
         }
         if let Some(d) = draft.and_then(|d| d.dflash(Arc::clone(decoder))) {

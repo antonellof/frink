@@ -323,9 +323,6 @@ sampler draw, so speculation never changes the answer.
 The four speculation fields are present when a request drafted at least
 one token, absent otherwise. A request does not draft when:
 
-- it has a `grammar`, a `json_schema` or `json_object` format, a forced
-  `tool_choice`, or tools on a template whose `auto` calls are
-  constrained (see [Tool calls under `auto`](#tool-calls-under-auto));
 - its target is recurrent and it runs in the continuous batch or on the
   paged store (on the private loop's contiguous store it drafts);
 - it holds a paged lease under a sliding window;
@@ -1620,8 +1617,6 @@ llama.cpp's own rule:
   unconstrained, with a warning in the log.
 - A request with its own `grammar` or JSON `response_format` runs under
   that one. llama-server refuses a `grammar` beside `tools`.
-- Such a request does not draft, even when it never calls a tool
-  ([#904](https://github.com/antonellof/frink/issues/904)); llama-server does.
 
 Every other family samples its calls freely under `auto`, where
 llama-server constrains them:
