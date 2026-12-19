@@ -16,7 +16,7 @@
 //! [`super::gemma3`], over the same hyperparameters ([`hparams`]'s
 //! Gemma 3 arm) and tensor reader ([`super::reader`]); `pixtral`
 //! (`models/pixtral.cpp`) likewise in [`super::pixtral`], and `mlp`
-//! (LLaVA 1.5, `models/llava.cpp`) in [`super::llava`], and `idefics3`
+//! (LLaVA 1.5 and 1.6, `models/llava.cpp`) in [`super::llava`], and `idefics3`
 //! (SigLIP again) in [`super::idefics3`], and `internvl` in
 //! [`super::internvl`].
 //!
@@ -140,8 +140,8 @@ pub struct VisionHparams {
     /// after `set_limit_image_tokens(8, 4096)`, the file's optional pixel
     /// keys and `set_default_max_tokens(46*46)`; for Pixtral the same box
     /// after `set_limit_image_tokens(8, 1024)`, the image letterboxed
-    /// into it; for Gemma 3 and LLaVA the image letterboxed into
-    /// `clip.vision.image_size`; for Idefics3 and InternVL tiles of that
+    /// into it; for Gemma 3 and LLaVA 1.5 the image letterboxed into
+    /// `clip.vision.image_size`; for Idefics3, InternVL and LLaVA 1.6 tiles of that
     /// size.
     pub resize: Resize,
 }

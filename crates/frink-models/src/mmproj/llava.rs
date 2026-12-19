@@ -1,5 +1,5 @@
-//! The LLaVA vision encoder (`mlp`: LLaVA 1.5 and the checkpoints that
-//! share its projector, Yi-VL's normed form included), mirroring
+//! The LLaVA vision encoder (`mlp`: LLaVA 1.5, LLaVA 1.6 and the
+//! checkpoints that share the projector, Yi-VL's normed form included), mirroring
 //! libmtmd's `tools/mtmd/models/llava.cpp` at the pin
 //! (docs/plans/multimodal.md, step 7). Its own graph upstream, its own
 //! file here (ADR 0003): the loader's `mlp` arm and the encoder, built
@@ -31,6 +31,16 @@
 //! Hugging Face model, which puts the class token first. This follows
 //! libmtmd, the oracle (ADR 0001), and the goldens hold it.
 //!
+//! **LLaVA 1.6** is the same tower in a file with
+//! `clip.vision.image_grid_pinpoints`, the sizes an image may be cut at.
+//! An image over a tile on either side becomes an overview, stretched to
+//! one tile, and the tiles of the best pinpoint
+//! ([`TileRule::Pinpoints`]), letterboxed on black; each is encoded alone
+//! and all its rows are kept. The paper's unpadding and its row-end
+//! `image_newline` are not in the pin's graph: the loader reads
+//! `v.image_newline`, no `mlp` graph uses it, and the script writes it
+//! under a name the loader does not look up ([`UNUSED`]).
+//!
 //! What ggml rounds, this rounds: the image to f16 in `im2col`, K and V
 //! to f16 before flash attention, both GELUs through their f16 tables, an
 //! F16 weight's activations to f16. On Metal the rows are read back where
@@ -39,16 +49,23 @@
 use super::backend::{Host, Tap, VisionOps};
 use super::config::{invalid, refused, Arm, MergerMlp, MmprojError, VisionHparams, VisionLayer};
 use super::graph::{conv_patches, BlockInputs};
+use super::image::MAX_PIXELS;
 use super::ops::{Matrix, Norm, NormKind};
 use super::preprocess::{NormalizedImage, Resample, Resize};
 use super::projector::Projector;
 use super::reader::{BlockShape, Reader};
+use super::tiles::{TileResize, TileRule, MAX_RESIZE_SIDE};
 
 use frink_gguf::{GgufFile, GgufValue, TensorSource};
 
 /// `hparams.image_pad_color` for `mlp` (`mtmd-model.cpp`'s arm): CLIP's
 /// mean colour, which LLaVA 1.5's `expand2square` pads with.
 pub const PAD_COLOR: [u8; 3] = [122, 116, 104];
+
+/// The learned row-end embedding, under the loader's name and the
+/// conversion script's. No `mlp` graph at the pin reads either, so a file
+/// with one encodes as it would without.
+const UNUSED: [&str; 2] = ["v.image_newline", "model.image_newline"];
 
 /// What follows the tower's rows.
 #[derive(Debug, Clone)]
@@ -211,36 +228,78 @@ impl LlavaVision {
 
 /// The `mlp` arm of `load_hparams` (`mtmd-model.cpp:297-316`) and of
 /// `init_vision` (`mtmd.cpp:1053-1067`): the fixed square, bicubic,
-/// `PAD_CEIL` on [`PAD_COLOR`]. A file with `image_grid_pinpoints` (LLaVA
-/// 1.6) takes the tiling preprocessor instead, whose tiles are image
-/// chunks of their own: refused by name.
+/// `PAD_CEIL` on [`PAD_COLOR`], or for a file with
+/// `image_grid_pinpoints` (LLaVA 1.6) the tiling preprocessor.
 pub(super) fn arm(
     file: &impl TensorSource,
     image_size: usize,
     patch_size: usize,
 ) -> Result<Arm, MmprojError> {
-    if let Some(GgufValue::Array(p)) = file.metadata("clip.vision.image_grid_pinpoints") {
-        if !p.is_empty() {
-            return Err(refused(
-                "mlp with clip.vision.image_grid_pinpoints (LLaVA 1.6's any-resolution tiles)",
-            ));
-        }
-    }
     if image_size < patch_size {
         return Err(invalid(format!(
             "mlp with an image of {image_size} in patches of {patch_size}"
         )));
     }
+    let grids = pinpoints(file, image_size)?;
     Ok(Arm {
         norm: NormKind::Layer,
         window: None,
         n_merge: 1,
-        resize: Resize::Letterbox {
-            side: image_size,
-            filter: Resample::Bicubic,
-            pad: PAD_COLOR,
+        resize: if grids.is_empty() {
+            Resize::Letterbox {
+                side: image_size,
+                filter: Resample::Bicubic,
+                pad: PAD_COLOR,
+            }
+        } else {
+            Resize::Tiles(TileResize {
+                side: image_size,
+                rule: TileRule::Pinpoints(grids),
+            })
         },
     })
+}
+
+/// `clip.vision.image_grid_pinpoints`, pairs of `(width, height)` pixels
+/// (`mtmd-model.cpp:223-237`), as grids of `(columns, rows)` tiles of
+/// `side`; none when the key is absent or empty.
+///
+/// Upstream takes any pair. One that is not whole tiles it cuts into
+/// smaller tiles at the right and bottom edges, beside a grid counted
+/// without them, which its tokenizer then asserts against
+/// (`mtmd.cpp:2122`): refused here by name, as is one past what an image
+/// may be resized to or past the most pixels frink decodes.
+fn pinpoints(file: &impl TensorSource, side: usize) -> Result<Vec<(usize, usize)>, MmprojError> {
+    let key = "clip.vision.image_grid_pinpoints";
+    let sizes = match file.metadata(key) {
+        None => return Ok(Vec::new()),
+        Some(GgufValue::Array(sizes)) => sizes,
+        Some(_) => return Err(invalid(format!("{key} is not an array"))),
+    };
+    sizes
+        .chunks(2)
+        .map(|pair| {
+            let [Some(w), Some(h)] = [0, 1].map(|i| pair.get(i).and_then(GgufValue::as_u64)) else {
+                return Err(invalid(format!(
+                    "{key} {pair:?} is not a width and a height"
+                )));
+            };
+            let whole = |v: u64| v > 0 && v.is_multiple_of(side as u64);
+            if !whole(w) || !whole(h) {
+                return Err(refused(format!(
+                    "mlp with {key} {w}x{h}, which is not whole tiles of {side}x{side}"
+                )));
+            }
+            let most = MAX_RESIZE_SIDE as u64;
+            if w > most || h > most || w * h > MAX_PIXELS {
+                return Err(refused(format!(
+                    "mlp with {key} {w}x{h}: at most {MAX_RESIZE_SIDE} pixels a side and \
+                     {MAX_PIXELS} in all"
+                )));
+            }
+            Ok((w as usize / side, h as usize / side))
+        })
+        .collect()
 }
 
 /// `max_feature_layer` (`llava.cpp:11-32`): how many blocks run.
@@ -275,8 +334,7 @@ fn blocks_to_run(file: &impl TensorSource, n_layer: usize) -> Result<usize, Mmpr
 /// `load_tensors` for `PROJECTOR_TYPE_MLP` (`mtmd-model.cpp:2008-2030`
 /// and the common ViT tensors), with the graph's own requirements made
 /// load-time errors. Everything else a file carries is a weight this
-/// graph would not place (`v.image_newline` among them, which upstream
-/// loads and no `mlp` graph reads), refused by name.
+/// graph would not place, refused by name, but for [`UNUSED`].
 pub(super) fn load_llava(file: &GgufFile) -> Result<LlavaVision, MmprojError> {
     let projector = Projector::Mlp;
     let hp = super::config::hparams(file, projector)?;
@@ -322,6 +380,7 @@ pub(super) fn load_llava(file: &GgufFile) -> Result<LlavaVision, MmprojError> {
     } else {
         LlavaProjector::Mlp(r.merger("mm.0", "mm.2", e)?)
     };
+    UNUSED.iter().for_each(|name| r.ignore(name));
     r.refuse_unread(projector.name())?;
     Ok(LlavaVision {
         hparams: hp,

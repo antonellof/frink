@@ -139,7 +139,7 @@ fn the_llava_mmproj_loads_its_own_parts() {
 
     let norm = llava(fixture(NORM));
     let hp = &norm.hparams;
-    assert_eq!((hp.ffn_op, hp.resize), (FfnOp::Gelu, resize(40)));
+    assert_eq!((hp.ffn_op, &hp.resize), (FfnOp::Gelu, &resize(40)));
     assert_eq!((hp.n_layer, norm.layers.len(), norm.side()), (3, 2, 6));
     assert!(norm.class_embd.is_none() && norm.pre_ln.is_none());
     assert!(norm.patch_bias.is_some() && norm.post_ln.is_some());
@@ -228,9 +228,9 @@ fn the_feature_layer_decides_the_blocks_that_run() {
 }
 
 /// Every `mlp` variant the graph would build differently, and this build
-/// does not, stops by name: LLaVA 1.6's tiles, several feature layers
+/// does not, stops by name: several feature layers
 /// stacked, an FFN the script does not write, GQA, a fused QKV, and any
-/// tensor the tower would not place, the image newline among them. The
+/// tensor the tower would not place. The
 /// unedited copy loads, so each refusal is its edit's.
 #[test]
 fn a_llava_variant_this_build_does_not_run_is_refused_by_name() {
@@ -242,12 +242,6 @@ fn a_llava_variant_this_build_does_not_run_is_refused_by_name() {
         ))
     };
     for (tag, key, value, want) in [
-        (
-            "anyres",
-            "clip.vision.image_grid_pinpoints",
-            ints(&[48, 96, 96, 48]),
-            "LLaVA 1.6's any-resolution tiles",
-        ),
         (
             "stacked",
             FEATURE_LAYER,
@@ -271,8 +265,6 @@ fn a_llava_variant_this_build_does_not_run_is_refused_by_name() {
         assert!(msg.contains(want), "{tag}: {msg}");
     }
     for extra in [
-        "v.image_newline",
-        "model.image_newline",
         "v.blk.0.attn_qkv.weight",
         "v.blk.2.ffn_gate.weight",
         "mm.1.weight",

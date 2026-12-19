@@ -47,7 +47,7 @@ pub fn whole(hp: &VisionHparams, image: &str) -> NormalizedImage {
 
 /// Every part of `image`, the overview first.
 pub fn parts(hp: &VisionHparams, image: &str) -> Vec<NormalizedImage> {
-    preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std)
+    preprocess(&read_ppm(image), &hp.resize, hp.image_mean, hp.image_std)
         .unwrap()
         .into_vec()
 }

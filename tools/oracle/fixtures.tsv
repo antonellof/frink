@@ -253,6 +253,7 @@ llama_longrope_no_orig_tiny              match                        make_longr
 llama_longrope_orig_long_tiny            match                        make_longrope_fixture.py OUT --orig-long
 llama_longrope_short_missing_tiny        match                        make_longrope_fixture.py OUT --short-missing
 llama_nextn_tiny                         both-fail                    make_proj_bias_fixture.py llama OUT --nextn  # refusal evidence: llama's tensor loader creates only the trunk, libllama fails on the MTP block (#441)
+llava16_mmproj_tiny                      both-fail                    make_llava_mmproj_fixture.py OUT --anyres  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 llava_mmproj_f16_tiny                    both-fail                    make_llava_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 llava_mmproj_tiny                        both-fail                    make_llava_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 llava_norm_mmproj_tiny                   both-fail                    make_llava_mmproj_fixture.py OUT --norm  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
