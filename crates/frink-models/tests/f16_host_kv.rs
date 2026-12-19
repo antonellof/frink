@@ -18,7 +18,7 @@
 
 mod common;
 
-use common::{graph_caches, load_graph_fixture, row_against_batch_tol, worst_vs, GRAPH_PROMPT};
+use common::{graph_caches, load_graph_fixture, worst_vs, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_models::Decoder;
 
@@ -83,14 +83,8 @@ fn check(name: &str) {
     let (_, reference) = &paths[1];
     for (path, got) in &paths {
         let worst = worst_vs(got, reference);
-        // Only the prefill is a batch; the rest run one row at a time.
-        let tol = if *path == "prefill" {
-            row_against_batch_tol(GRAPH_PROMPT.len(), PATHS_AGREE)
-        } else {
-            PATHS_AGREE
-        };
         assert!(
-            worst < tol,
+            worst < PATHS_AGREE,
             "{name}: {path} disagrees with decode at f16 by {worst}"
         );
     }
