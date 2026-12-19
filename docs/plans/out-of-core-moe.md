@@ -45,7 +45,7 @@ todos:
     content: "Before the run, extend `run.rs`'s budget report with the oversubscription ratio, the slot count and layers it covers, and an expected tok/s range from this host's own curve, behind the existing `--strict-budget`. The reference numbers: streaming costs ~3.5x on decode and 20-30x on prefill at 1.47x oversubscription."
     status: pending
   - id: deepseek4-is-not-the-prerequisite-and-must-not-become-one
-    content: "Frink refuses `deepseek4` (dedicated architecture, synthetic-only decoder), so build and verify everything here on MoEs that load (OLMoE, Qwen1.5-MoE, `test_moe_fixture`). Track the DeepSeek-V4 loader separately."
+    content: "`deepseek4` runs on its own engine through this same store, held to libllama on synthetic files only (`deepseek4.md`). Build and verify everything here on MoEs with real checkpoints at hand (OLMoE, Qwen1.5-MoE) and `test_moe_fixture`."
     status: pending
   - id: no-repack-and-what-would-change-that
     content: "Stock GGUF is enough: one expert is one contiguous range per tensor, three seeks for gate, up and down. Interleave them per expert (24 reads to 8 at top-k 8) only if measurement after async reads shows seek count binding."
@@ -369,10 +369,11 @@ slot count and an expected tok/s range from this host's own curve.
 
 ## deepseek4 is a consumer, not a gate
 
-The catalog (`crate::arch`) registers `deepseek4` as dedicated ("needs CSA/HCA +
-mHC assembly"), and `deepseek_v4_decoder.rs` is synthetic weights only.
-Build and verify everything on MoEs that load (OLMoE Q4_0,
-Qwen1.5-MoE, `test_moe_fixture`) and track the loader separately.
+`deepseek4` runs on a dedicated CPU engine ([`deepseek4.md`](deepseek4.md))
+whose experts go through this store; no real checkpoint of it has been
+run, and `FRINK_EXPERT_GATE_AHEAD=1` is refused there. Build and verify
+everything on MoEs that load from real files (OLMoE Q4_0, Qwen1.5-MoE)
+and `test_moe_fixture`.
 
 ## Order
 

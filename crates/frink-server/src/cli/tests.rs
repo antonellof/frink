@@ -568,6 +568,38 @@ fn an_offload_the_inkling_engine_cannot_do_is_refused() {
         .expect("other architectures are not this check's business");
 }
 
+/// DeepSeek-V4's engine has no device path: an explicit ask is refused
+/// on every build, and no ask (or `-ngl 0`) runs on the host.
+#[test]
+fn any_offload_of_deepseek4_is_refused() {
+    let ask = |layers, device| OffloadAsk {
+        layers,
+        device,
+        mmproj_offload: None,
+    };
+    for metal_build in [false, true] {
+        for a in [
+            ask(Some(GpuLayers::All), None),
+            ask(Some(GpuLayers::Count(1)), None),
+            ask(None, Some(OffloadDevice::Metal)),
+            ask(Some(GpuLayers::Auto), Some(OffloadDevice::Cuda)),
+        ] {
+            let err = refuse_offload_the_engine_cannot_do("deepseek4", a, metal_build)
+                .expect_err(&format!("{a:?} must be refused"));
+            assert!(err.to_string().contains("-ngl 0"), "{err}");
+        }
+        for a in [
+            ask(None, None),
+            ask(Some(GpuLayers::Auto), None),
+            ask(Some(GpuLayers::Count(0)), Some(OffloadDevice::Metal)),
+            ask(None, Some(OffloadDevice::Cpu)),
+        ] {
+            refuse_offload_the_engine_cannot_do("deepseek4", a, metal_build)
+                .unwrap_or_else(|e| panic!("{a:?} runs on the host: {e}"));
+        }
+    }
+}
+
 /// `--mmproj-offload` and its variable: on unless turned off, the last
 /// of the pair wins, and `LLAMA_ARG_MMPROJ_OFFLOAD=0` (or the `NO_`
 /// spelling) turns it off unless the command line turns it back on, as

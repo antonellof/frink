@@ -44,8 +44,10 @@
 //! recorded inside `DecodeScratch`, under the process mutex that owns
 //! the buffer it describes (`frink_metal::resident_act`).
 //!
-//! So `Carry` has exactly one field, and the reason there is only one
-//! is written down rather than assumed.
+//! So `Carry` has two fields: that announcement, and whether the
+//! submitting thread is held on the host
+//! (`crate::weight_matrix::HostScope`), which an engine without a device
+//! path takes for the length of its step.
 //!
 //! # What losing the setting costs TODAY, which is not what it cost then
 //!
@@ -90,6 +92,9 @@ pub(crate) struct Carry {
     /// `frink_metal::greedy_fold`.
     #[cfg(feature = "metal")]
     greedy_fold: frink_metal::greedy_fold::GreedyFold,
+    /// Whether the submitting thread is inside a
+    /// [`crate::weight_matrix::HostScope`].
+    host: bool,
 }
 
 impl Carry {
@@ -99,6 +104,7 @@ impl Carry {
         Self {
             #[cfg(feature = "metal")]
             greedy_fold: frink_metal::greedy_fold::greedy_fold_setting(),
+            host: crate::weight_matrix::HostScope::active(),
         }
     }
 
@@ -118,10 +124,12 @@ impl Carry {
         let Self {
             #[cfg(feature = "metal")]
             greedy_fold,
+            host,
         } = self;
         Adopted {
             #[cfg(feature = "metal")]
             _greedy_fold: frink_metal::greedy_fold::adopt_greedy_fold(greedy_fold),
+            _host: crate::weight_matrix::HostScope::set(host),
         }
     }
 }
@@ -130,6 +138,7 @@ impl Carry {
 pub(crate) struct Adopted {
     #[cfg(feature = "metal")]
     _greedy_fold: frink_metal::greedy_fold::GreedyFoldGuard,
+    _host: crate::weight_matrix::HostScope,
 }
 
 /// Whether [`super::on_workers`] may move a step running on `backend`
@@ -174,6 +183,27 @@ pub(crate) fn promotable(backend: Backend) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step an engine holds on the host stays there when it moves to a
+    /// worker, and the worker gets its own setting back.
+    #[test]
+    fn a_host_scope_crosses_to_the_thread_that_adopts_it() {
+        use crate::weight_matrix::{host_backend_pinned, HostScope};
+        let carried = {
+            let _host = HostScope::new();
+            Carry::capture()
+        };
+        let seen = std::thread::spawn(move || {
+            let inside = {
+                let _adopted = carried.adopt();
+                host_backend_pinned()
+            };
+            (inside, host_backend_pinned())
+        })
+        .join()
+        .expect("worker thread");
+        assert_eq!(seen, (true, false));
+    }
 
     /// A captured setting reproduces itself on the thread that adopts
     /// it, which is the whole of the fix for issue #166.

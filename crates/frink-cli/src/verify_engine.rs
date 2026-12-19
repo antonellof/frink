@@ -231,7 +231,9 @@ fn forced_logits(
         || arch == "glm-dsa"
         || matches!(
             select_engine_kind(arch),
-            Ok(SelectedEngineKind::Inkling2 | SelectedEngineKind::Mla)
+            Ok(SelectedEngineKind::Inkling2
+                | SelectedEngineKind::Deepseek4
+                | SelectedEngineKind::Mla)
         );
     if !rope.is_empty() && dedicated {
         anyhow::bail!(
@@ -259,6 +261,17 @@ fn forced_logits(
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Inkling2(engine) = served else {
             anyhow::bail!("expected Inkling2Engine for an inkling2 checkpoint");
+        };
+        return Ok(engine_rows(engine.as_ref(), prompt, forced));
+    }
+    // DeepSeek-V4 likewise, its experts streamed when the variable the
+    // run command reads says so.
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Deepseek4)) {
+        let budget = crate::run::expert_cache_budget(file)?;
+        let served = frink_models::load_deepseek4_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Deepseek4(engine) = served else {
+            anyhow::bail!("expected Deepseek4Engine for a deepseek4 checkpoint");
         };
         return Ok(engine_rows(engine.as_ref(), prompt, forced));
     }

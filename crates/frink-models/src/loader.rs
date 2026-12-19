@@ -29,7 +29,9 @@ mod expert_store_build;
 mod layer_parts;
 mod model_config;
 mod moe_planes;
+pub(crate) mod required;
 pub(crate) mod rope_scaling;
+pub(crate) mod routed_experts;
 mod tensor_audit;
 mod tensors;
 

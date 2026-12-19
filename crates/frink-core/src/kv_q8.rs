@@ -63,7 +63,17 @@ fn rotation_disabled() -> bool {
 /// (`n_embd_head_k_all` is -1); the generic decoder's layers share one
 /// head width, and the dedicated engines have no q8_0 store.
 pub fn attn_rot_k(head_dim: usize) -> usize {
-    if rotation_disabled() || head_dim == 0 || !head_dim.is_multiple_of(64) {
+    if rotation_disabled() {
+        return 0;
+    }
+    rotation_block(head_dim)
+}
+
+/// The Hadamard block a cache of `head_dim`-wide heads is rotated by
+/// when it is rotated: the loop [`attn_rot_k`] describes, 0 where it
+/// finds none. DeepSeek-V4's indexer cache rotates whatever its type.
+pub fn rotation_block(head_dim: usize) -> usize {
+    if head_dim == 0 || !head_dim.is_multiple_of(64) {
         return 0;
     }
     let mut n = 64;

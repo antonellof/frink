@@ -14,6 +14,7 @@
 #![allow(dead_code)]
 
 mod backend;
+pub mod deepseek4;
 pub mod iq_encode;
 pub mod mmproj;
 pub mod quant_encode;

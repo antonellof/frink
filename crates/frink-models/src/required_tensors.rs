@@ -163,7 +163,6 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // (#403 step 9g).
     // Refused for other reasons today.
     ("arwkv7", OutputHead::Required("arwkv7.cpp:53")),
-    ("deepseek4", OutputHead::Required("deepseek4.cpp:95")),
     ("deepseek41", OutputHead::Required("deepseek41.cpp:147")),
     (
         "gemma-embedding2",
@@ -185,6 +184,8 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     // New at the `ee467158` pin (refused, triaged or dedicated); the
     // lines are at that pin. `inkling2_loop` creates its head through
     // `inkling2`'s loader (`inkling2-loop.cpp:44`).
+    // `deepseek4` and the two Inklings run on their own engines.
+    ("deepseek4", OutputHead::Required("deepseek4.cpp:95")),
     ("hy_v4_flash", OutputHead::Required("hy-v4-flash.cpp:221")),
     ("inkling2", OutputHead::Required("inkling2.cpp:99")),
     ("inkling2_loop", OutputHead::Required("inkling2.cpp:99")),

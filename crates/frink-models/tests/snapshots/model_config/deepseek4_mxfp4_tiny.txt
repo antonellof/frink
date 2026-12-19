@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/deepseek4_mxfp4_tiny.gguf
+config: REFUSED: architecture 'deepseek4' cannot use the generic Decoder: use load_deepseek4_engine_from_path / ServedEngine::Deepseek4 (frink_models::models::deepseek4): compressed sparse attention and four residual streams, which the generic GQA Decoder has no form of
