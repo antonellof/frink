@@ -16,7 +16,8 @@
 //! [`super::gemma3`], over the same hyperparameters ([`hparams`]'s
 //! Gemma 3 arm) and tensor reader ([`super::reader`]); `pixtral`
 //! (`models/pixtral.cpp`) likewise in [`super::pixtral`], and `mlp`
-//! (LLaVA 1.5, `models/llava.cpp`) in [`super::llava`].
+//! (LLaVA 1.5, `models/llava.cpp`) in [`super::llava`], and `idefics3`
+//! (SigLIP again) in [`super::idefics3`].
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
@@ -113,7 +114,7 @@ pub struct VisionHparams {
     /// Which served projector the file names.
     pub projector: Projector,
     /// `NORM_TYPE_RMS` for Qwen2.5-VL and Pixtral, `NORM_TYPE_NORMAL`
-    /// for Qwen2-VL, Qwen3-VL, Gemma 3 and LLaVA: the graph picks it by
+    /// for Qwen2-VL, Qwen3-VL, Gemma 3, LLaVA and Idefics3: the graph picks it by
     /// projector, not by a key.
     pub norm: NormKind,
     /// `Some` when the file's `n_wa_pattern` is above 0 (Qwen2.5-VL).
@@ -127,7 +128,8 @@ pub struct VisionHparams {
     pub eps: f32,
     pub patch_size: usize,
     /// Qwen-VL's 2x2 merge (2), Gemma 3's pool side, or Pixtral's
-    /// `spatial_merge_size` (1 when absent: no patch merger); 1 for LLaVA.
+    /// `spatial_merge_size` (1 when absent: no patch merger), or
+    /// Idefics3's pixel shuffle factor; 1 for LLaVA.
     pub n_merge: usize,
     pub image_mean: [f32; 3],
     pub image_std: [f32; 3],
@@ -137,7 +139,7 @@ pub struct VisionHparams {
     /// keys and `set_default_max_tokens(46*46)`; for Pixtral the same box
     /// after `set_limit_image_tokens(8, 1024)`, the image letterboxed
     /// into it; for Gemma 3 and LLaVA the image letterboxed into
-    /// `clip.vision.image_size`.
+    /// `clip.vision.image_size`; for Idefics3 tiles of that size.
     pub resize: Resize,
 }
 
@@ -296,6 +298,8 @@ pub enum VisionTower {
     Pixtral(super::pixtral::PixtralVision),
     /// `mlp` ([`super::llava`]).
     Llava(super::llava::LlavaVision),
+    /// `idefics3` ([`super::idefics3`]).
+    Idefics3(super::idefics3::Idefics3Vision),
 }
 
 impl VisionTower {
@@ -313,6 +317,7 @@ impl VisionTower {
             Projector::Gemma3 => Ok(Self::Gemma3(super::gemma3::load_gemma3(file)?)),
             Projector::Pixtral => Ok(Self::Pixtral(super::pixtral::load_pixtral(file)?)),
             Projector::Mlp => Ok(Self::Llava(super::llava::load_llava(file)?)),
+            Projector::Idefics3 => Ok(Self::Idefics3(super::idefics3::load_idefics3(file)?)),
         }
     }
 }
@@ -358,6 +363,18 @@ pub(super) fn hparams(
     if n_head == 0 || patch_size == 0 {
         return Err(invalid("head count and patch size must be positive"));
     }
+    // The sanity checks at the end of `load_hparams`
+    // (`mtmd-model.cpp:1487-1501`; the merge's below).
+    if image_size > 8192 {
+        return Err(invalid(format!(
+            "image_size ({image_size}) is too large (max 8192)"
+        )));
+    }
+    if patch_size >= 65536 {
+        return Err(invalid(format!(
+            "patch_size ({patch_size}) must be less than 65536"
+        )));
+    }
     let d_head = u32_key(file, "clip.vision.attention.head_dim")?
         .filter(|&d| d > 0)
         .unwrap_or(n_embd / n_head);
@@ -400,14 +417,22 @@ pub(super) fn hparams(
         (_, true, true) => return Err(invalid("both use_gelu and use_silu are set to true")),
         (Projector::Qwen2Vl | Projector::Mlp, false, false) => FfnOp::GeluQuick,
         (Projector::Qwen25Vl | Projector::Pixtral, false, true) => FfnOp::Silu,
-        (Projector::Qwen3Vl | Projector::Gemma3 | Projector::Mlp, true, false) => FfnOp::Gelu,
-        (Projector::Qwen3Vl | Projector::Gemma3, false, false) => {
+        (
+            Projector::Qwen3Vl | Projector::Gemma3 | Projector::Idefics3 | Projector::Mlp,
+            true,
+            false,
+        ) => FfnOp::Gelu,
+        (Projector::Qwen3Vl | Projector::Gemma3 | Projector::Idefics3, false, false) => {
             return Err(refused(format!(
                 "{name} without clip.use_gelu (an FFN_GELU_QUICK block FFN)"
             )))
         }
         (
-            Projector::Qwen3Vl | Projector::Gemma3 | Projector::Qwen2Vl | Projector::Mlp,
+            Projector::Qwen3Vl
+            | Projector::Gemma3
+            | Projector::Idefics3
+            | Projector::Qwen2Vl
+            | Projector::Mlp,
             false,
             true,
         ) => return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)"))),
@@ -438,7 +463,14 @@ pub(super) fn hparams(
         Projector::Gemma3 => gemma3_arm(file, image_size, patch_size)?,
         Projector::Pixtral => super::pixtral::arm(file, patch_size, d_head)?,
         Projector::Mlp => super::llava::arm(file, image_size, patch_size)?,
+        Projector::Idefics3 => super::idefics3::arm(file, image_size, patch_size)?,
     };
+    if arm.n_merge >= 65536 {
+        return Err(invalid(format!(
+            "n_merge ({}) must be less than 65536",
+            arm.n_merge
+        )));
+    }
 
     Ok(VisionHparams {
         projector,
@@ -573,18 +605,13 @@ fn gemma3_arm(
     patch_size: usize,
 ) -> Result<Arm, MmprojError> {
     let n_merge = u32_key(file, "clip.vision.projector.scale_factor")?.unwrap_or(4);
-    let side = image_size / patch_size;
-    if n_merge == 0 || side == 0 {
-        return Err(invalid(format!(
-            "gemma3 with a pool of {n_merge} over {side} patches a side"
-        )));
-    }
-    if !image_size.is_multiple_of(patch_size) || !side.is_multiple_of(n_merge) {
-        return Err(refused(format!(
-            "gemma3 with an image of {image_size} in patches of {patch_size} pooled by \
-             {n_merge} (a grid the pool does not tile)"
-        )));
-    }
+    square_grid(
+        "gemma3",
+        ("pool", "pooled"),
+        image_size,
+        patch_size,
+        n_merge,
+    )?;
     Ok(Arm {
         norm: NormKind::Layer,
         window: None,
@@ -595,6 +622,31 @@ fn gemma3_arm(
             pad: [0; 3],
         },
     })
+}
+
+/// That `merge` by `merge` blocks of patches tile the square patch grid
+/// of an `image_size` image, for a projector `name` whose `op` merges
+/// them: a pool or a shuffle over any other grid is refused.
+pub(super) fn square_grid(
+    name: &str,
+    (op, merged): (&str, &str),
+    image_size: usize,
+    patch_size: usize,
+    merge: usize,
+) -> Result<(), MmprojError> {
+    let side = image_size / patch_size;
+    if merge == 0 || side == 0 {
+        return Err(invalid(format!(
+            "{name} with a {op} of {merge} over {side} patches a side"
+        )));
+    }
+    if !image_size.is_multiple_of(patch_size) || !side.is_multiple_of(merge) {
+        return Err(refused(format!(
+            "{name} with an image of {image_size} in patches of {patch_size} {merged} by \
+             {merge} (a grid the {op} does not tile)"
+        )));
+    }
+    Ok(())
 }
 
 /// The tensors every Qwen-VL tower reads (`load_tensors` and the

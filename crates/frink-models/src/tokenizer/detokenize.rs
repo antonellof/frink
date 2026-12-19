@@ -143,6 +143,22 @@ impl Rendering {
     }
 }
 
+/// libmtmd's `lookup_token` (`tools/mtmd/mtmd.cpp:1640`): the first of
+/// `n_vocab` ids whose own text (`token_to_piece` with specials written
+/// out, no space stripped) is exactly `text`. Not the tokenizer's answer
+/// for `text`, which may take several tokens or merge differently.
+pub(super) fn find_piece(
+    n_vocab: usize,
+    specials: &super::SpecialTokenTable,
+    piece: impl Fn(u32) -> Vec<u8>,
+    text: &str,
+) -> Option<u32> {
+    (0..n_vocab as u32).find(|&id| match specials.special_text(id) {
+        Some(special) => special == text,
+        None => piece(id) == text.as_bytes(),
+    })
+}
+
 /// The three passes of `detokenize`'s `clean_spaces` block, on bytes as
 /// upstream runs them.
 fn clean_spaces(text: Vec<u8>) -> Vec<u8> {

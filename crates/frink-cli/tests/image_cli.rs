@@ -271,6 +271,74 @@ mod decodes {
         );
     }
 
+    /// Idefics3 (SmolVLM, step 7): one image cut into tiles, each a chunk
+    /// behind its row and column, the overview last, through a `llama`
+    /// text tower, on both engines: 3 by 2 tiles, two images of different
+    /// grids, one row of tiles, and an image of one tile from a file
+    /// without a longest edge.
+    ///
+    /// Sabotage: the tile's row and column swapped, or the overview first
+    /// (`mmproj::markers`); red.
+    #[test]
+    fn idefics3_through_the_cli() {
+        let (mmproj, text) = ("idefics3_mmproj", "idefics3_text");
+        check("idefics3_large", mmproj, text, "large");
+        check_images("idefics3_two_b5", mmproj, text, &["tall", "small"], None);
+        check("idefics3_strip", mmproj, text, "strip");
+        check(
+            "idefics3_noedge_small",
+            "idefics3_noedge_mmproj",
+            text,
+            "small",
+        );
+    }
+
+    /// An image's tiles count against the context: 63 image rows and
+    /// their markers, 85 in all, are refused at `-c 85`, which leaves no
+    /// room to generate, and served at `-c 86`, one token.
+    ///
+    /// Sabotage: count an image as one row (`prompt_rows`); red.
+    #[test]
+    fn every_tile_counts_against_the_context() {
+        let (prompt, tokens) = golden("idefics3_large");
+        let model = path("idefics3_text_tiny.gguf");
+        let mmproj = path("idefics3_mmproj_tiny.gguf");
+        let image = path("images/large.png");
+        let run = |ctx: &str| {
+            frink(&[
+                "-m",
+                &model,
+                "--mmproj",
+                &mmproj,
+                "--image",
+                &image,
+                "-p",
+                &prompt,
+                "--no-cnv",
+                "--temp",
+                "0",
+                "--repeat-penalty",
+                "1.0",
+                "-n",
+                "8",
+                "-c",
+                ctx,
+            ])
+        };
+        let out = run("85");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("prompt length 85 >= context size 85"),
+            "{stderr}"
+        );
+        let out = run("86");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(stdout.trim(), format!("tok{}", tokens[0]), "{stderr}");
+    }
+
     /// Several images, `--image` repeated and comma-separated at once
     /// (`common/arg.cpp:2650` appends every value of every occurrence):
     /// two with text between them, the tall one first; three, the prompt

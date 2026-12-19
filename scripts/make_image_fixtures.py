@@ -215,7 +215,7 @@ def main():
     pic = picture()
     write_pngs(out, pic)
     write_jpegs(out, pic)
-    for name in ("small", "large", "wide", "grid", "tall"):
+    for name in ("small", "large", "wide", "grid", "tall", "strip"):
         pic = read_ppm(os.path.join(FIXTURES, f"mmproj_images/{name}.ppm"))
         with open(os.path.join(out, f"{name}.png"), "wb") as f:
             f.write(png(len(pic[0]), len(pic), 8, 2, rows_bytes(pic, bytes)))

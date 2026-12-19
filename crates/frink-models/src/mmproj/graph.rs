@@ -34,21 +34,21 @@ impl PatchGrid {
     /// The grid for a preprocessed image, refused unless both sides are
     /// whole 2x2 blocks of patches (`build_inp_temporal_merge` asserts
     /// it; [`super::preprocess::SmartResize`] guarantees it).
-    pub fn of(img: &NormalizedImage, patch_size: usize) -> Result<Self, MmprojError> {
+    pub fn of((width, height): (usize, usize), patch_size: usize) -> Result<Self, MmprojError> {
         let align = patch_size * 2;
-        if img.width == 0
-            || img.height == 0
-            || !img.width.is_multiple_of(align)
-            || !img.height.is_multiple_of(align)
+        if width == 0
+            || height == 0
+            || !width.is_multiple_of(align)
+            || !height.is_multiple_of(align)
         {
             return Err(MmprojError::Invalid(format!(
                 "image {}x{} is not a multiple of {align} on both sides",
-                img.width, img.height
+                width, height
             )));
         }
         Ok(Self {
-            nx: img.width / patch_size,
-            ny: img.height / patch_size,
+            nx: width / patch_size,
+            ny: height / patch_size,
         })
     }
 
