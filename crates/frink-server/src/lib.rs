@@ -2867,7 +2867,8 @@ fn tool_call_deltas(
 /// is promoted to `"tool_calls"` only when a call was actually found --
 /// a model can answer in plain text despite tools being offered, and
 /// that must fall through to an ordinary text response rather than an
-/// error.
+/// error. A reply cut off stays `"length"`, as the stream and llama-server
+/// report it: its last call may be open.
 fn build_response_message(
     text: String,
     tools: &[ToolDef],
@@ -2898,7 +2899,10 @@ fn build_response_message(
                 reasoning_content: parsed.reasoning,
                 tool_calls: Some(calls),
             },
-            "tool_calls",
+            match base_finish {
+                "length" => base_finish,
+                _ => "tool_calls",
+            },
         );
     }
     (
@@ -8939,6 +8943,23 @@ pub(crate) mod tests {
         assert!(preamble.contains("Get the current weather for a location."));
         assert!(preamble.contains("<tool_call>"));
         assert!(preamble.contains("</tool_call>"));
+    }
+
+    /// Sabotage: report `"tool_calls"` whatever ended the reply.
+    #[test]
+    fn a_call_cut_off_reports_length() {
+        let cut = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"location\": \"Par";
+        let (message, finish) = build_response_message(
+            cut.to_string(),
+            &[weather_tool_def()],
+            output::OutputPosture::for_model("test-model"),
+            "length",
+        );
+        assert_eq!(finish, "length");
+        let calls = message
+            .tool_calls
+            .expect("the call is sent as far as it got");
+        assert_eq!(calls[0].function.arguments, "{\"location\": \"Par");
     }
 
     #[test]

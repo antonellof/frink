@@ -382,7 +382,8 @@ are the ones worth reading twice.
   did, with their JSON open (`{"city":"Ro`); before, they were closed
   without the value being written, or the call was lost. Nothing of the
   call is in `content` any more. Check `finish_reason` for `length` before
-  you parse them.
+  you parse them: a whole chat answer used to say `tool_calls` there, and
+  now says `length` like the stream.
 - **A GLM or MiniMax-M3 turn may hold several calls** (#924). frink ended
   every turn with tools at `</tool_call>`, which llama.cpp does not, so
   these kept the first call only. `parallel_tool_calls: false` still gives
