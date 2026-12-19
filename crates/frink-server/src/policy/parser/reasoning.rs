@@ -51,6 +51,7 @@
 //! Ported 1:1 from FreeToken's `server/reasoning_parser.py`
 //! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
 
+use super::gemma;
 use super::harmony;
 use super::inkling::Blocks;
 use super::ministral3::{self, is_c_space};
@@ -368,12 +369,14 @@ impl ReasoningFormat {
                 tool_ends: true,
                 exact: true,
             },
+            // Read by `gemma::Thoughts`; this is for the prompt and the
+            // budget.
             ReasoningFormat::Gemma4 => Markers {
                 start: "<|channel>thought\n",
                 end: "<channel|>",
-                tool_start: None,
+                tool_start: Some("<|tool_call>"),
                 always_open: false,
-                tool_ends: false,
+                tool_ends: true,
                 exact: false,
             },
             // Not marker-delimited; see `HarmonyState`.
@@ -793,6 +796,8 @@ pub struct ReasoningParser {
     head_buffer: String,
     /// Inkling only: the block reader.
     inkling: Box<Blocks>,
+    /// Gemma 4 only: the reader of its thoughts.
+    gemma: gemma::Thoughts,
 }
 
 impl ReasoningParser {
@@ -847,6 +852,7 @@ impl ReasoningParser {
                 && block == PromptBlock::Absent,
             head_buffer: String::new(),
             inkling: Box::new(Blocks::new(block == PromptBlock::Open, false, true)),
+            gemma: gemma::Thoughts::new(block == PromptBlock::Open),
         }
     }
 
@@ -875,6 +881,7 @@ impl ReasoningParser {
     pub(crate) fn block_state(&self) -> BlockState {
         match self.format {
             ReasoningFormat::Inkling => self.inkling.block_state(),
+            ReasoningFormat::Gemma4 => self.gemma.block_state(),
             ReasoningFormat::GptOss => self.harmony.state,
             ReasoningFormat::MuseGlimmer => match self.atem.mode {
                 AtemMode::Seek => BlockState::Between,
@@ -911,6 +918,7 @@ impl ReasoningParser {
         clone.atem = AtemState::new(self.atem.header_open);
         clone.leading_closer_pending = self.leading_closer_pending;
         *clone.inkling = self.inkling.fresh();
+        clone.gemma = self.gemma.clone();
         let mut out = clone.push(text);
         let tail = clone.flush();
         out.reasoning.push_str(&tail.reasoning);
@@ -922,6 +930,9 @@ impl ReasoningParser {
     pub fn push(&mut self, chunk: &str) -> ReasoningDelta {
         if self.format == ReasoningFormat::Inkling {
             return self.inkling.push(chunk);
+        }
+        if self.format == ReasoningFormat::Gemma4 {
+            return self.gemma.push(chunk);
         }
         if self.format == ReasoningFormat::GptOss {
             return self.push_harmony(chunk);
@@ -947,6 +958,9 @@ impl ReasoningParser {
     pub fn flush(&mut self) -> ReasoningDelta {
         if self.format == ReasoningFormat::Inkling {
             return self.inkling.flush();
+        }
+        if self.format == ReasoningFormat::Gemma4 {
+            return self.gemma.flush();
         }
         if self.format == ReasoningFormat::GptOss {
             let (reasoning, content, _) = self.harmony_scan(false);

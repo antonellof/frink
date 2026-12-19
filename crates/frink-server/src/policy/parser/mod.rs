@@ -13,6 +13,7 @@
 //!   as prefix-stable JSON fragments.
 //! - [`inkling`] is Inkling's block grammar, whose two halves run
 //!   inside the other two.
+//! - [`gemma`] holds Gemma 4's markers and how a call is spelled.
 //! - [`harmony`] holds gpt-oss's message headers and reads its calls,
 //!   for the other two.
 //! - [`ministral3`] reads Ministral 3's `[TOOL_CALLS]name[ARGS]{...}`
@@ -22,6 +23,7 @@
 //! hands any tool-call text through verbatim, so the tool parser sees a
 //! stream with the thinking already removed.
 
+pub(crate) mod gemma;
 pub(crate) mod harmony;
 pub(crate) mod inkling;
 pub(crate) mod ministral3;

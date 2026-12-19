@@ -115,9 +115,10 @@ for template in Qwen3-Coder Qwen3.5-4B; do
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-for template in openai-gpt-oss-120b; do
+for pair in openai-gpt-oss-120b:harmony google-gemma-4-31B-it:gemma; do
+  template="${pair%:*}"
   "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
-    < "$REPLIES/harmony_cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
+    < "$REPLIES/${pair#*:}_cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
@@ -130,7 +131,7 @@ for path in "$REPLIES"/cuts/*.json; do
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
 # The grammar llama-server samples a turn with tools with: every bundled
-# template's for the census, five of them checked in.
+# template's for the census, six of them checked in.
 GRAMMARS=crates/frink-server/tests/llama_grammars
 rm -rf "$WORK/chat_grammars" && mkdir "$WORK/chat_grammars"
 for path in "$WORK"/src/models/templates/*.jinja; do
@@ -140,7 +141,7 @@ for path in "$WORK"/src/models/templates/*.jinja; do
     > "$WORK/chat_grammars/$template.json" 2> "$WORK/chat_parse.log" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b}.{json,jinja} \
+cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B,openai-gpt-oss-120b,google-gemma-4-31B-it}.{json,jinja} \
   "$WORK/chat_grammars/mistralai-NemoChonk.json" \
   "$GRAMMARS/" || status=1
 FRINK_LLAMA_GRAMMARS="$WORK/chat_grammars" \

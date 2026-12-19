@@ -53,9 +53,9 @@
 //!
 //! # Lazy, and mandatory
 //!
-//! Every family's but Qwen3-Coder's and gpt-oss's ([`wire`]'s `coder` and
-//! `harmony`), which are upstream's own and scan what is in front of the
-//! call themselves.
+//! Every family's but Qwen3-Coder's, gpt-oss's and Gemma 4's ([`wire`]'s
+//! `coder`, `harmony` and `pairs`), which are upstream's own and scan
+//! what is in front of the call themselves.
 //!
 //! The grammar is LAZY (see [`frink_models::grammar::lazy`]), triggered
 //! by the wire format's opening marker, and its trigger is MANDATORY.

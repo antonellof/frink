@@ -193,7 +193,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
         // that checkpoint through the server.
         ToolCallFormat::Gemma4 => Some(Sample {
             model: "gemma-4-e2b-it",
-            prose: "Let me look that up. ",
+            prose: "<|channel>thought\nLet me look that up.<channel|>",
             call: "<|tool_call>call:get_weather{city:<|\"|>Rome<|\"|>,days:3}<tool_call|>",
             near_miss: "<|tool_call>call:get_weather{days:",
         }),
@@ -381,14 +381,17 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
         };
 
         let any = build_one(Forced::Any, &offered, format).expect("a grammar");
-        // These two scan the prose themselves.
-        let eager = matches!(format, ToolCallFormat::Qwen3Coder | ToolCallFormat::GptOss);
+        // These scan the prose themselves.
+        let eager = matches!(
+            format,
+            ToolCallFormat::Qwen3Coder | ToolCallFormat::GptOss | ToolCallFormat::Gemma4
+        );
         assert_eq!(any.is_awaiting_trigger(), !eager, "{format:?}");
         assert!(!any.allows_eog(), "{format:?}: nothing has been called yet");
         let mut prose = (*any).clone();
-        // Free text in gpt-oss is a whole message.
+        // A forced gpt-oss or Gemma 4 turn has no text but its thought.
         let text = match format {
-            ToolCallFormat::GptOss => sample.prose,
+            ToolCallFormat::GptOss | ToolCallFormat::Gemma4 => sample.prose,
             _ => "I do not think a tool is needed here.",
         };
         prose
@@ -539,127 +542,106 @@ fn a_json_argument_may_sit_on_its_own_line_and_still_arrive_typed() {
     assert_eq!(calls[0].arguments, EXPECTED_ARGUMENTS);
 }
 
-/// Gemma's arguments are separated by a comma, so an optional one is not
-/// an independent `?`: what may be skipped is the pair TOGETHER WITH the
-/// comma in front of it, and whichever pair is written first has none.
+/// Gemma 4 under both choices. `checked_in_grammars_match_libllama`
+/// holds the rest to the pin; here is what its requests do not reach:
+/// keys that are no identifiers, the order of keys that differ in case,
+/// nesting through a cycle, and a schema upstream cannot read.
 ///
-/// A grammar that made each pair `?` on its own would accept `{,b:1}`
-/// and `{a:…,}`, and `gemma_arguments` reads a pair with no `:` in it as
-/// nothing at all -- so a call with a stray comma loses an argument
-/// silently.
+/// Sabotage: sort the properties by their bytes; write every key bare;
+/// red.
 #[test]
-fn a_gemma_call_may_skip_any_optional_argument_and_still_be_comma_separated() {
+fn a_gemma_call_is_held_to_the_shape_of_its_arguments() {
+    let calls = |schema: &serde_json::Value| {
+        let offered = [ToolSpec {
+            name: "f",
+            parameters: Some(schema),
+        }];
+        let grammar = build_one(Forced::Any, &offered, ToolCallFormat::Gemma4).expect("a grammar");
+        assert!(!grammar.is_lazy() && !grammar.allows_eog());
+        move |args: &str| {
+            let call = format!("<|tool_call>call:f{{{args}}}<tool_call|>");
+            let thought = ["<|channel>thought\nHm.<channel|>", "<|channel>thought\nHm."];
+            for before in thought {
+                assert_eq!(
+                    feed(&grammar, &[before, &call]).unwrap_or(false),
+                    feed(&grammar, &[&call]).unwrap_or(false)
+                );
+            }
+            feed(&grammar, &[&call]).unwrap_or(false)
+        }
+    };
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
+            "B": {"type": "integer"},
             "a": {"type": "string"},
-            "b": {"type": "integer"},
+            "c d": {"type": "string"},
+            "e:f": {"type": "string"},
         },
-        "additionalProperties": false,
+        "required": ["a", "B"],
     });
+    let takes = calls(&schema);
+    assert!(takes("a:1,B:2"));
+    assert!(!takes("B:2,a:1"));
+    assert!(!takes("a:1"));
+    assert!(!takes("a:1,B:2,"));
+    assert!(!takes("a:1,B:2,z:3"));
+    assert!(!takes("\"a\":1,B:2"));
+    assert!(takes("a:<|\"|>x <tool_call|> y<|\"|>,B:2"));
+    for key in ["c d", "<|\"|>c d<|\"|>", "'c d'", "\"c d\""] {
+        assert!(takes(&format!("a:1,B:2,{key}:3")), "{key}");
+    }
+    assert!(!takes("a:1,B:2,e:f:3"));
+    assert!(takes("a:1,B:2,'e:f':3"));
+
+    let tree = serde_json::json!({
+        "type": "object",
+        "properties": {"tree": {"$ref": "#/$defs/n"}},
+        "required": ["tree"],
+        "$defs": {"n": {
+            "type": "object",
+            "properties": {"kids": {"type": "array", "items": {"$ref": "#/$defs/n"}}, "v": {}},
+            "required": ["v"],
+        }},
+    });
+    let takes = calls(&tree);
+    assert!(takes("tree:{kids:[{v:1},{kids:[],v:2}],v:3}"));
+    assert!(!takes("tree:{kids:[{v:1},{kids:[]}],v:3}"));
+    assert!(!takes("tree:3"));
+
+    for schema in [
+        serde_json::json!({"type": "object", "properties": {"a": {"type": "banana"}}}),
+        serde_json::json!({"type": "object", "properties": {"a": {"$ref": "#/nope"}}}),
+        serde_json::json!({"type": "object", "properties": {"a": false}}),
+    ] {
+        let takes = calls(&schema);
+        assert!(takes("anything:[1,{b:null}]") && takes(""), "{schema}");
+        assert!(!takes("1"));
+    }
+}
+
+/// With `parallel_tool_calls` more calls may follow the first.
+#[test]
+fn a_gemma_turn_holds_one_call_unless_parallel() {
     let offered = [ToolSpec {
         name: "ping",
-        parameters: Some(&schema),
+        parameters: None,
     }];
-    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::Gemma4).expect("a grammar");
-
-    for legal in [
-        "<|tool_call>call:ping{}<tool_call|>",
-        "<|tool_call>call:ping{a:<|\"|>x<|\"|>}<tool_call|>",
-        "<|tool_call>call:ping{b:1}<tool_call|>",
-        "<|tool_call>call:ping{a:<|\"|>x<|\"|>,b:1}<tool_call|>",
-    ] {
-        assert!(
-            feed(&grammar, &[legal]).unwrap_or_else(|e| panic!("{legal:?}: {e}")),
-            "{legal:?} should be a complete call"
-        );
-    }
-    for illegal in [
-        // A separator with nothing before it, and one with nothing
-        // after it.
-        "<|tool_call>call:ping{,b:1}",
-        "<|tool_call>call:ping{a:<|\"|>x<|\"|>,}",
-        // The template writes the pairs `| dictsort`ed, so this order
-        // is not one the checkpoint emits.
-        "<|tool_call>call:ping{b:1,a:",
-        // An argument the schema never declared.
-        "<|tool_call>call:ping{c:",
-    ] {
-        assert!(
-            feed(&grammar, &[illegal]).is_err(),
-            "{illegal:?} must not be a legal forced call"
-        );
-    }
-}
-
-/// A gemma string value is wrapped in gemma's own quote, and the reader
-/// toggles quoting at every one of those while ending the whole call at
-/// the first `<tool_call|>` regardless. So a value may hold any markup
-/// except those two -- which is what makes a forced call usable by a
-/// coding agent, whose arguments are whole files.
-#[test]
-fn a_gemma_string_holds_markup_but_not_the_two_markers_that_end_it() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "properties": {"patch": {"type": "string"}},
-        "required": ["patch"],
-    });
-    let offered = [ToolSpec {
-        name: "write_file",
-        parameters: Some(&schema),
-    }];
-    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::Gemma4).expect("a grammar");
-
-    let call = "<|tool_call>call:write_file{patch:<|\"|>\
-                <html>a < b, {\"json\": true} & <|tool_call> too\
-                <|\"|>}<tool_call|>";
-    assert!(feed(&grammar, &[call]).expect("markup is legal in a value"));
-
-    let parser = ToolCallParser::new(
-        ToolCallFormat::Gemma4,
-        vec![ToolSchema::with_parameters("write_file", schema)],
-    );
-    let (_, calls) = parser.parse_complete(call);
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].arguments,
-        r#"{"patch":"<html>a < b, {\"json\": true} & <|tool_call> too"}"#
-    );
-
-    for stops_the_reader in [
-        "<|tool_call>call:write_file{patch:<|\"|>a<|\"|>b",
-        "<|tool_call>call:write_file{patch:<|\"|>a<tool_call|>",
-    ] {
-        assert!(
-            feed(&grammar, &[stops_the_reader]).is_err(),
-            "{stops_the_reader:?} is text this server would read back wrong"
-        );
-    }
-}
-
-/// A gemma argument the schema calls an object or an array is REFUSED by
-/// name, because the writer and the reader disagree about it: gemma's
-/// template spells a composite in its own DSL -- bare keys, gemma-quoted
-/// strings -- and `parse_loose` reads a value with `serde_json`, so the
-/// spelling the checkpoint writes comes back as a string.
-#[test]
-fn a_gemma_composite_argument_is_refused_by_name() {
-    for declared in ["object", "array"] {
-        let schema = serde_json::json!({
-            "type": "object",
-            "properties": {"where": {"type": declared}},
-            "required": ["where"],
-        });
-        let offered = [ToolSpec {
-            name: "get_weather",
-            parameters: Some(&schema),
-        }];
-        let (status, axum::Json(body)) = build_one(Forced::Any, &offered, ToolCallFormat::Gemma4)
-            .expect_err("gemma writes a composite in a DSL this server reads as a string");
-        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
-        let message = body["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("where"), "{message}");
-        assert!(message.contains(declared), "{message}");
+    let call = "<|tool_call>call:ping{}<tool_call|>";
+    for parallel in [false, true] {
+        for forced in [false, true] {
+            let turn = Turn {
+                forced,
+                parallel,
+                bare_invoke: false,
+            };
+            let grammar = compile(&offered, ToolCallFormat::Gemma4, turn).expect("a grammar");
+            let whole = |pieces: &[&str]| feed(&grammar, pieces).unwrap_or(false);
+            assert!(whole(&[call]));
+            assert_eq!(whole(&[call, call]), parallel);
+            assert_eq!(whole(&["Let me look. ", call]), !forced);
+            assert!(!whole(&[call, "Done."]));
+        }
     }
 }
 

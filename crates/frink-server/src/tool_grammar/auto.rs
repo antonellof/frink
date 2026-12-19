@@ -3,15 +3,15 @@
 //! llama-server builds the tool-call grammar for `auto` too: the turn is
 //! free text until the family's call marker, and from there a call is
 //! complete and matches its tool's schema. Most families run it lazily
-//! (`grammar_lazy`); Qwen3-Coder's and gpt-oss's scan the free text
-//! themselves. What the
-//! marker is and how calls repeat is a fact about the TEMPLATE, so it is
-//! read off one here ([`AutoCalls::of`]), as upstream's template analysis
-//! does.
+//! (`grammar_lazy`); Qwen3-Coder's, gpt-oss's and Gemma 4's scan the
+//! free text themselves. What the marker is and how calls repeat is a
+//! fact about the TEMPLATE, so it is read off one here
+//! ([`AutoCalls::of`]), as upstream's template analysis does.
 //!
-//! Four families have their upstream rule: Hermes/Qwen JSON blocks,
-//! Ministral 3, Qwen3-Coder's tags, and gpt-oss's messages. Every other one samples its calls
-//! freely under `auto`, and `docs/API.md` lists why.
+//! Five families have their upstream rule: Hermes/Qwen JSON blocks,
+//! Ministral 3, Qwen3-Coder's tags, gpt-oss's messages and Gemma 4's
+//! pairs. Every other one samples its calls freely under `auto`, and
+//! `docs/API.md` lists why.
 //! `crate::llama_grammars` holds both the rules and the list to libllama's
 //! own answer for every template llama.cpp bundles.
 
@@ -98,7 +98,7 @@ impl AutoCalls {
         };
         let framed = match format {
             // Told by the template's text alone.
-            ToolCallFormat::Ministral3 | ToolCallFormat::GptOss => true,
+            ToolCallFormat::Ministral3 | ToolCallFormat::GptOss | ToolCallFormat::Gemma4 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => turn(1).is_some_and(|text| is_hermes_block(&text)),
             _ => false,
@@ -167,13 +167,15 @@ fn refused_upstream(e: &SchemaError) -> bool {
 /// `None` samples the call freely, for tools upstream can write a rule
 /// for and this server cannot: its schema converter refuses keywords
 /// llama.cpp's drops. A schema llama.cpp refuses as well is the 400
-/// llama-server answers with.
+/// llama-server answers with, but for Gemma 4: there llama.cpp's rule
+/// takes any arguments for a schema it cannot read, and so does this one.
 pub(crate) fn build(
     auto: AutoCalls,
     tools: &[ToolSpec<'_>],
     parallel: bool,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
-    for tool in tools {
+    let any_schema = auto.format == ToolCallFormat::Gemma4;
+    for tool in tools.iter().filter(|_| !any_schema) {
         match GrammarBuilder::new().add_schema_value("parameters", parameters(tool)) {
             Err(e) if refused_upstream(&e) => {
                 return Err(invalid(

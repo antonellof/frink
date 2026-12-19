@@ -26,7 +26,7 @@
 //! | [`Shape::Coder`] | qwen3_coder | free text, then an invoke element holding one element per argument, one tag per line |
 //! | [`Shape::Elements`] | glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
 //! | [`Shape::Harmony`] | gpt_oss | free text or whole messages, then a header addressed to `functions.<name>` and JSON |
-//! | [`Shape::Pairs`] | gemma4 | a name, then `k:v` pairs in gemma's own quoting |
+//! | [`Shape::Pairs`] | gemma4 | free text or a thought, then a name and `k:v` pairs in gemma's own quoting |
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
 //! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
 //!
@@ -89,9 +89,9 @@ enum Shape {
     /// gpt-oss's message addressed to a function, after the messages the
     /// same grammar scans.
     Harmony,
-    /// Gemma 4's `call:NAME{k:v,k:v}`: a comma-separated list of pairs
-    /// in gemma's own quoting, which is neither JSON nor an element
-    /// grammar.
+    /// Gemma 4's `call:NAME{k:v,k:v}`, a list of pairs in gemma's own
+    /// quoting, after the free text or the thought the same grammar
+    /// scans.
     Pairs,
     /// Qwen3-Coder's elements, one tag per line, after free text the
     /// same grammar scans.
@@ -165,6 +165,7 @@ pub(super) fn build_root(
             return Ok((coder::coder_root(builder, tools, turn)?, Start::FirstToken));
         }
         Shape::Harmony => return harmony::harmony_root(builder, tools, turn),
+        Shape::Pairs => return pairs::pairs_root(builder, tools, turn),
         _ => {}
     }
     let (root, triggers) = if turn.forced {
@@ -192,13 +193,12 @@ fn forced_root(
     turn: Turn,
 ) -> Result<(String, LazyTriggers), ApiError> {
     match shape {
-        Shape::Coder | Shape::Harmony => Err(internal(format!(
+        Shape::Coder | Shape::Harmony | Shape::Pairs => Err(internal(format!(
             "{}'s grammar is not lazy",
             format.as_str()
         ))),
         Shape::Json { array } => json::json_root(builder, format, tools, array),
         Shape::Elements => elements::elements_root(builder, format, tools),
-        Shape::Pairs => pairs::pairs_root(builder, format, tools),
         Shape::Named => named::named_root(builder, tools, turn),
         Shape::Inkling => inkling::inkling_root(builder, tools),
     }

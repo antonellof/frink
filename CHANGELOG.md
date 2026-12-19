@@ -76,6 +76,13 @@ are the ones worth reading twice.
   read; the first came back without the call and the second as thought.
   Arguments stream as they arrive, spaced as the model wrote them. A turn
   returns one call, and nothing after it or after the final message.
+- **Gemma 4's tool calls under `tool_choice: "auto"` match the shape of
+  their schema** (#898), under llama.cpp's own grammar. The template
+  selects the format, so a Gemma 4 file served under any name has its
+  thoughts and its calls read. A nested object or array in a call comes
+  back as JSON; it came back as a string of Gemma's markup. A string may
+  hold `<tool_call|>`. A call made inside an open thought is returned,
+  and a thought after text goes to the reasoning.
 - **Tool calls and reasoning of Ministral 3 and Mistral 5** (#885):
   `[TOOL_CALLS]name[ARGS]{...}` comes back as tool calls and
   `[THINK]...[/THINK]` as reasoning, whole and streamed, on chat
@@ -444,6 +451,13 @@ are the ones worth reading twice.
   loads** (#842), as upstream does now. The attention temperature and
   the Q/K norm follow the layers the file names. A declared zero is full
   attention on every layer, with no temperature. Both were refused.
+- **A forced Gemma 4 tool call no longer enforces scalar types** (#898).
+  `tool_choice: "required"` and a named one now use llama.cpp's grammar,
+  as `auto` does. An argument declared `integer` may come back as a
+  string, and `enum` and bounds are not enforced: check the values.
+  `object` and `array` arguments, which were a 400, now work, and their
+  shape is enforced. A schema with an unknown `type` or a `$ref` to
+  nothing leaves that tool's arguments free instead of a 400.
 
 ### Fixed
 

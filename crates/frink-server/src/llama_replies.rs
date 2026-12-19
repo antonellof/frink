@@ -13,8 +13,10 @@
 
 mod coder;
 mod cuts;
+mod gemma;
 mod harmony;
 
+use coder::trimmed;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -146,6 +148,63 @@ fn streamed<'a>(
         }
     }
     reply
+}
+
+/// Every reply of `cases`, whole, cut in two at every character and a
+/// character at a time, held to the pin's `golden` for `source`.
+/// `differ` is what this server reads where it reads a reply otherwise.
+fn check_replies(source: &str, prompt: &str, cases: &str, golden: &str, differ: &[(&str, Reply)]) {
+    let spec: Spec = serde_json::from_str(cases).unwrap();
+    let golden: Map<String, Value> = serde_json::from_str(golden).unwrap();
+    assert_eq!(spec.cases.len(), golden.len());
+    let mut wrong = Vec::new();
+    let mut seen = 0;
+    for case in &spec.cases {
+        let read = posture_of(source, "served", prompt, &spec, case);
+        let failed = golden[&case.name]["whole"]["error"].is_string();
+        let theirs = || trimmed(expected(&golden, &case.name, "whole"));
+        let want = match differ.iter().find(|d| d.0 == case.name) {
+            None => theirs(),
+            Some((name, ours)) => {
+                seen += 1;
+                assert!(failed || *ours != theirs(), "{name} no longer differs");
+                ours.clone()
+            }
+        };
+        let parsed = parse_output(&case.output, &read.1, read.0.clone());
+        let whole = Reply {
+            reasoning: parsed.reasoning.unwrap_or_default(),
+            content: parsed.content,
+            calls: parsed
+                .calls
+                .into_iter()
+                .map(|call| Call {
+                    name: call.name,
+                    arguments: call.arguments,
+                })
+                .collect(),
+            error: None,
+        };
+        let text = case.output.as_str();
+        let mut got = vec![("whole".to_string(), whole)];
+        for cut in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+            let halves = [&text[..cut], &text[cut..]];
+            got.push((format!("cut at {cut}"), streamed(&read, halves.into_iter())));
+        }
+        let each = text.split_inclusive(|_: char| true);
+        got.push(("a character at a time".to_string(), streamed(&read, each)));
+        for (way, got) in got {
+            let got = trimmed(got);
+            if got != want {
+                wrong.push(format!(
+                    "{} {way}\n  ours {got:?}\n  want {want:?}",
+                    case.name
+                ));
+            }
+        }
+    }
+    assert_eq!(seen, differ.len());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The finished reply reads as libllama reads it.
