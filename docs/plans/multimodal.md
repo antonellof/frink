@@ -1816,17 +1816,21 @@ embeddings (`tests/common/mmproj_idefics3_goldens.rs`) and four decodes,
 
 ### Proof
 
-On an M5 Max (2026-12-19).
+On an M5 Max (2026-12-19). The committed goldens are CI's x86 oracle's
+answer (ADR 0011), which rewrote this Mac's by up to 9.5e-4 (embeddings)
+and 7.2e-5 (decode logits), every token and chunk line the same.
 
 - `tests/mmproj_idefics3_graphs.rs`: all six embeddings, every tile and
-  overview, bit for bit against libmtmd built on this Mac.
+  overview, within 9.5e-4, and bit for bit against libmtmd built on this
+  Mac.
 - `tests/mtmd_decode_graphs.rs`, on the host: every chunk line, `n_past`
   and all 32 tokens of the four goldens exactly, the logits within
-  5.9e-6, max KL 3.8e-12, against the same libmtmd. Decoded non-causally
+  7.3e-5, max KL 3.2e-10 (5.9e-6 and 3.8e-12 against this Mac's
+  libmtmd). Decoded non-causally
   the first logits miss by 0.03 to 0.13, scaled by `sqrt(n_embd)` by 1.6
   to 1.8.
-- On Metal, every token libmtmd's: the worst logit is 1.9e-3 with the
-  host encoder and 8.3e-3 with the Metal encoder. The tower alone
+- On Metal, every token libmtmd's: the worst logit is 2.0e-3 with the
+  host encoder and 8.4e-3 with the Metal encoder. The tower alone
   (`tests/mmproj_metal_graphs.rs`) is within max 1.1e-2, mean 1.2e-3.
 - `frink-cli`'s `idefics3_through_the_cli` (the four decode goldens) and
   `frink-server`'s
