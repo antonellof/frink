@@ -250,6 +250,10 @@ fixtures/decode_steps/inkling2_loop.txt decode REF_DECODE_STEPS=32 $F/inkling2_l
 fixtures/decode_steps/deepseek4.txt decode REF_DECODE_STEPS=32 $F/deepseek4_tiny.gguf @GRAPH
 fixtures/decode_steps/deepseek4_long.txt decode REF_DECODE_STEPS=32 REF_N_CTX=512 $F/deepseek4_tiny.gguf @DEEPSEEK4_LONG
 fixtures/decode_steps/deepseek4_mxfp4.txt decode REF_DECODE_STEPS=32 $F/deepseek4_mxfp4_tiny.gguf 20 19 18 17 16 15
+fixtures/decode_steps/deepseek41.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/deepseek41_tiny.gguf @GRAPH
+fixtures/decode_steps/deepseek41_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @DEEPSEEK4_LONG
+fixtures/decode_steps/deepseek41_long_by_one.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 REF_N_CTX=512 $F/deepseek41_tiny.gguf @DEEPSEEK4_LONG
+fixtures/decode_steps/deepseek41_long_227_3.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=227,3 REF_N_CTX=512 $F/deepseek41_tiny.gguf @DEEPSEEK4_LONG
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_swa_draft_tiny.gguf 4 4 @GRAPH

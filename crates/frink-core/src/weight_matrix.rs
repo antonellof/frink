@@ -23,6 +23,7 @@ mod bf16_tests;
 pub mod hadamard;
 pub mod lora;
 mod repack_cache;
+mod unpacked;
 
 #[cfg(any(
     any(feature = "cuda", feature = "rocm"),

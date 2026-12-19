@@ -453,7 +453,8 @@ fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
                 cfg!(feature = "metal"),
             )?;
             let budget = expert_cache_bytes_for(Weights::of(&file))?;
-            return load_deepseek4_checkpoint(path, &file, budget)
+            let n_batch = crate::prefill_batch::logical_batch();
+            return load_deepseek4_checkpoint(path, &file, budget, n_batch)
                 .map(|m| with(LoadedModel::Deepseek4(m)));
         }
     }
@@ -579,12 +580,13 @@ fn load_inkling2_checkpoint(
     Ok(loaded)
 }
 
-/// DeepSeek-V4, on the host, its experts streamed through a store of
+/// DeepSeek-V4 or V4.1, on the host, its experts streamed through a store of
 /// `budget` bytes when given.
 pub(crate) fn load_deepseek4_checkpoint(
     path: &str,
     file: &ShardedGguf,
     budget: Option<u64>,
+    n_batch: usize,
 ) -> anyhow::Result<EngineLoaded<Deepseek4Engine>> {
     let mut loaded = load_engine_checkpoint(
         path,
@@ -599,6 +601,9 @@ pub(crate) fn load_deepseek4_checkpoint(
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("DeepSeek-V4", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
+    // V4.1's last layers run only the end of a batch, so `-b` is part of
+    // the answer.
+    loaded.engine.n_batch = n_batch;
     Ok(loaded)
 }
 

@@ -1,11 +1,13 @@
 //! Manifold-constrained hyper-connections (mHC): four residual streams,
 //! reduced to one vector in front of each sublayer and redistributed
 //! after it (`build_hc_mixes`, `build_hc_pre`, `build_hc_post`,
-//! `build_hc_head`, `deepseek4.cpp:302-505`).
+//! `build_hc_head`, `deepseek4.cpp:281-470`).
 //!
 //! The arithmetic is the fused CPU ops' (`ggml_dsv4_hc_comb`, `_hc_pre`,
-//! `_hc_post`, `ggml-cpu/ops.cpp:11589-11900`), which upstream runs by
-//! default, each `a*b + c` contracted as the compiler contracts it.
+//! `_hc_post`, `ggml-cpu/ops.cpp:11589-11908`), which upstream runs by
+//! default, each `a*b + c` contracted as the compiler contracts it, and
+//! each running sum over the streams as it builds that loop
+//! ([`add_scaled`]).
 
 use frink_core::ggml_f32::{add_scaled, contracted};
 use frink_core::matmul::rms_scale;
@@ -13,7 +15,7 @@ use frink_core::weight_matrix::WeightMatrix;
 
 use super::graph::mul_mat;
 
-/// `hyper_connection.count`: the graph asserts 4 (`:355`).
+/// `hyper_connection.count`: the graph asserts 4 (`:368`).
 pub const HC_MULT: usize = 4;
 /// What one `hc_*_fn` produces per token: the pre gates, the post gates,
 /// the mixing matrix (`(2 + hc) * hc`).
@@ -56,7 +58,7 @@ pub struct HcGates {
     pub comb: [f32; HC_MULT * HC_MULT],
 }
 
-fn sigmoid(x: f32) -> f32 {
+pub(crate) fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
@@ -146,17 +148,22 @@ impl HcHead {
         let m = mixes(&self.fun, streams, 1, p.rms_eps);
         let pre: [f32; HC_MULT] =
             std::array::from_fn(|i| sigmoid(m[i] * self.scale + self.base[i]) + p.eps);
-        // Upstream's fused op needs a layer number (`il >= 0`, `:291`), so
-        // the head's products and sums are ggml ops of their own.
-        let n_embd = streams.len() / HC_MULT;
-        (0..n_embd)
-            .map(|e| {
-                (1..HC_MULT).fold(streams[e] * pre[0], |sum, i| {
-                    sum + streams[i * n_embd + e] * pre[i]
-                })
-            })
-            .collect()
+        collapse(streams, &pre)
     }
+}
+
+/// `build_hc_pre` in front of the output norm, for one token. Upstream's
+/// fused op needs a layer number (`il >= 0`, `:291`), so here its products
+/// and sums are ggml ops of their own.
+pub fn collapse(streams: &[f32], pre: &[f32; HC_MULT]) -> Vec<f32> {
+    let n_embd = streams.len() / HC_MULT;
+    (0..n_embd)
+        .map(|e| {
+            (1..HC_MULT).fold(streams[e] * pre[0], |sum, i| {
+                sum + streams[i * n_embd + e] * pre[i]
+            })
+        })
+        .collect()
 }
 
 /// `ggml_dsv4_hc_pre` for one token: the streams weighted by `pre`, in

@@ -192,6 +192,10 @@ pub struct SwigluClamps {
 pub const CLAMP_BEFORE_SILU: &[(&str, &str)] = &[
     // `maple` (routed only, `:2228`) is in `crate::models::maple`.
     ("deepseek4", "src/llama-graph.cpp:1834,2228 (own engine)"),
+    (
+        "deepseek41",
+        "src/llama-graph.cpp:2273,2692 at 752103e9 (own engine)",
+    ),
     ("hy_v4", "src/llama-graph.cpp:2228 (refused: dedicated)"),
     (
         "dflash",

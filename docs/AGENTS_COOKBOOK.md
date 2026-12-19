@@ -58,7 +58,7 @@ Off by default; turn it on for concurrent clients:
   paged KV is on. With either set, the server keeps the private loop
   and logs a warning
 - The generic GGUF decoder only. The dedicated engines (MLA, Gemma 4,
-  GLM-5.2, Kimi, Inkling 2, DeepSeek-V4) serve on the private loop
+  GLM-5.2, Kimi, Inkling 2, DeepSeek-V4 and V4.1) serve on the private loop
 - A draft model (`-md`) and prompt-lookup speculation work inside the
   batch as on the private loop
 

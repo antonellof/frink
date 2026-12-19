@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/deepseek41_q8_tiny.gguf
+config: REFUSED: architecture 'deepseek41' cannot use the generic Decoder: use load_deepseek4_engine_from_path / ServedEngine::Deepseek4 (frink_models::models::deepseek41, on deepseek4's engine): compressed rows shared between layers and an Engram n-gram memory, which the generic GQA Decoder has no form of

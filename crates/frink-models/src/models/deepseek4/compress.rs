@@ -1,6 +1,6 @@
 //! Block compression of the attention history: every `ratio` tokens
 //! become one K row (`build_hca_compressed_kv_from_state`,
-//! `build_overlap_compressed_kv_from_state`, `deepseek4.cpp:473-600`),
+//! `build_overlap_compressed_kv_from_state`, `deepseek4.cpp:472-590`),
 //! and the state that carries a half-filled block from one batch to the
 //! next (`llama_dsv4_comp_state`, `llama-kv-cache-dsv4.cpp`).
 //!
@@ -9,7 +9,7 @@
 //!
 //! The geometry is data ([`Geometry`]), not two code paths: HCA is
 //! `{128, plain}`, CSA and its indexer `{4, overlapped}`, and
-//! `deepseek41`'s slots are `{1, plain}` and `{2, plain}`.
+//! `deepseek41`'s two `{1, plain}` and `{2, plain}`.
 
 use frink_core::ggml_f32;
 use frink_core::matmul::rms_norm;
@@ -28,9 +28,17 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// `ratio` tokens to a block, each block alone.
+    pub fn plain(ratio: usize) -> Self {
+        Self {
+            ratio,
+            overlap: false,
+        }
+    }
+
     /// `deepseek4`'s geometry for a layer's `attention.compress_ratios`
     /// entry: `None` for an uncompressed layer, `Err` for a ratio
-    /// upstream throws on (`:190-192`).
+    /// upstream throws on (`:143-145`).
     pub fn of_ratio(ratio: u64) -> Result<Option<Self>, u64> {
         match ratio {
             0 => Ok(None),
@@ -38,10 +46,7 @@ impl Geometry {
                 ratio: 4,
                 overlap: true,
             })),
-            128 => Ok(Some(Self {
-                ratio: 128,
-                overlap: false,
-            })),
+            128 => Ok(Some(Self::plain(128))),
             other => Err(other),
         }
     }
@@ -69,10 +74,12 @@ pub struct Compressor {
     /// indexer head's.
     pub head_dim: usize,
     pub kv: WeightMatrix,
-    pub gate: WeightMatrix,
+    /// `None` scores every token 0: `deepseek41` has no gate where a
+    /// block is one token.
+    pub gate: Option<WeightMatrix>,
     /// `[ratio, width]`: added to the gate by the token's place in its
-    /// block.
-    pub ape: Vec<f32>,
+    /// block. `deepseek41` has none.
+    pub ape: Option<Vec<f32>>,
     /// `[head_dim]`.
     pub norm: Vec<f32>,
 }
@@ -104,10 +111,14 @@ impl Compressor {
             let slot = pos % ratio;
             assert_eq!(slot, state.filled, "a compressor is fed in order");
             state.kv.extend_from_slice(kv);
-            let ape = &self.ape[slot * w..(slot + 1) * w];
-            state
-                .score
-                .extend(score.iter().zip(ape).map(|(s, a)| s + a));
+            match &self.ape {
+                Some(ape) => {
+                    let ape = &ape[slot * w..(slot + 1) * w];
+                    let score = score.iter().zip(ape).map(|(s, a)| s + a);
+                    state.score.extend(score);
+                }
+                None => state.score.extend_from_slice(score),
+            }
             state.filled += 1;
             if state.filled == ratio {
                 let pooled = self.pool(state);
@@ -170,12 +181,6 @@ impl CompressorState {
         Self::holding(before)
     }
 
-    /// No rows before the first token.
-    #[cfg(test)]
-    pub fn empty() -> Self {
-        Self::holding(0)
-    }
-
     fn holding(before: usize) -> Self {
         Self {
             kv: vec![0.0; before],
@@ -207,10 +212,12 @@ mod tests {
             geometry,
             head_dim: HD,
             kv: WeightMatrix::F32(Tensor::zeros(vec![w, 1])),
-            gate: WeightMatrix::F32(Tensor::zeros(vec![w, 1])),
-            ape: (0..geometry.ratio * w)
-                .map(|i| (i as f32 * 1.3).sin())
-                .collect(),
+            gate: None,
+            ape: geometry.overlap.then(|| {
+                (0..geometry.ratio * w)
+                    .map(|i| (i as f32 * 1.3).sin())
+                    .collect()
+            }),
             norm: vec![1.0; HD],
         }
     }
@@ -237,14 +244,17 @@ mod tests {
     /// neither the rows nor their positions.
     #[test]
     fn batch_boundaries_do_not_move_a_block() {
-        for geometry in [Geometry::of_ratio(4), Geometry::of_ratio(128)] {
-            let c = compressor(geometry.expect("served").expect("compressed"));
-            let n = 2 * c.geometry.ratio + 3;
+        let csa = Geometry::of_ratio(4).expect("served").expect("compressed");
+        for geometry in [csa, Geometry::plain(128), Geometry::plain(2)] {
+            let c = compressor(geometry);
+            // Two blocks and the start of a third.
+            let (ratio, more) = (c.geometry.ratio, 3.min(c.geometry.ratio - 1));
+            let n = 2 * ratio + more;
             let whole = run(&c, n, &[n]);
             assert_eq!(whole.len(), 2);
-            assert_eq!((whole[0].0, whole[1].0), (0, c.geometry.ratio));
+            assert_eq!((whole[0].0, whole[1].0), (0, ratio));
             assert_eq!(whole, run(&c, n, &vec![1; n]));
-            assert_eq!(whole, run(&c, n, &[3, c.geometry.ratio, c.geometry.ratio]));
+            assert_eq!(whole, run(&c, n, &[more, ratio, ratio]));
         }
     }
 
@@ -270,6 +280,20 @@ mod tests {
             "first half waits for block 2"
         );
         assert_eq!(changed(5, 1), (false, true), "second half of a block-1 row");
+    }
+
+    /// `deepseek41`'s ratio 1: a block is its token's row, normed.
+    #[test]
+    fn a_block_of_one_token_is_that_token() {
+        let c = compressor(Geometry::plain(1));
+        let kv = rows(3, HD, 0.7);
+        let mut state = CompressorState::new(&c);
+        let got = c.push(&mut state, 5, &kv, &[0.0; 3 * HD], 1e-6);
+        for (i, (pos, row)) in got.iter().enumerate() {
+            assert_eq!(*pos, 5 + i);
+            assert_eq!(*row, rms_norm(&kv[i * HD..(i + 1) * HD], &c.norm, 1e-6));
+        }
+        assert_eq!((got.len(), c.geometry.visible(5)), (3, 6));
     }
 
     #[test]

@@ -2,12 +2,14 @@
 
 North-star items 7 (#406) and 9 (#538). The target behind both is
 DeepSeek-V4.1-Flash (`deepseek41`), whose upstream model is built on this
-one. Read against `src/models/deepseek4.cpp`,
+one and which runs on the same engine ([below](#deepseek-v41-deepseek41)).
+Read against `src/models/deepseek4.cpp`,
 `src/llama-kv-cache-dsv4.cpp` and `conversion/` at the pin.
 
 **State.** `deepseek4` is served as a text model on the host CPU, held to
 libllama on four synthetic fixtures. **No real checkpoint has been run**
-(the smallest published one is over 80 GB). `deepseek41` is refused.
+(the smallest published one is over 80 GB). `deepseek41` is served the same
+way, held on three fixtures, and no real file of it has been run either.
 
 ## What the graph needs
 
@@ -15,7 +17,7 @@ libllama on four synthetic fixtures. **No real checkpoint has been run**
 |---|---|---|
 | Residual | four streams per token. Each sublayer reads `sum(pre[i] * stream[i])` and writes `out * post[dst] + sum(comb[dst,src] * stream[src])`; `comb` is a softmax and `sinkhorn_iterations` of normalisation (`ggml_dsv4_hc_{pre,post,comb}`). The output head reduces with pre gates only | `hc.rs` |
 | Attention | low-rank query, one K row per token that is also V, sinks, RoPE on the trailing `rope.dimension_count` channels, the inverse RoPE on the output, a grouped low-rank output projection | `attend.rs` |
-| Raw window | the last `attention.sliding_window` rows, the token's own included | `attend::LayerCache` |
+| Raw window | the last `attention.sliding_window` rows, the token's own included | `cache::LayerCache` |
 | Compressed blocks | `attention.compress_ratios[il]`: 0 none, 4 (CSA), 128 (HCA). A block is a softmax-gated sum of its tokens' rows, normed, rotated at its first token's position. CSA blocks overlap: each also reads the block before it | `compress.rs` |
 | Lightning indexer | CSA layers only: a second compressor, Hadamard-rotated; per block `sum_heads(max(q.k, 0) * w)`, and the token attends to the `indexer.top_k` best | `attend::Indexer` |
 | Experts | `sqrt(softplus)` scores, `exp_probs_b` on the selection only, weights over their clamped sum times a scale. The first `hash_layer_count` layers take the experts from `ffn_gate_tid2eid[token]`. SwiGLU clamped in front of the SiLU; one shared expert | `moe.rs` |
@@ -56,8 +58,13 @@ rewound: the engine takes tokens in order and has no prefix reuse.
 Every named tensor of the prompt graph was compared with libllama's on an
 M5 Max (f32 cache, flash attention off, 230 and 300 tokens, F32, Q8_0 and
 MXFP4): bit for bit. What is left under the default f16 cache is in ADR
-0009's table: the split-KV and tiled attention kernels, and the order of
-tied blocks in the top-k.
+0009's table: the split-KV attention kernel, and the order of tied blocks
+in the top-k. Two more were here until V4.1's longer runs found them, both
+from 64 tokens up and both a last bit that an int8 activation turned into a
+step: ggml's tiled attention kernel, and the grouped output projection, a
+3D weight that ggml does not repack. `tools/oracle/parity.py` now runs these
+fixtures at 100 tokens in llama.cpp's default configuration as well, on one
+thread.
 
 ## What refuses
 
@@ -87,33 +94,96 @@ FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m DeepSeek-V4-Flash.gguf \
 `FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
 streams by itself when the file does not fit.
 
-## What `deepseek41` adds
+## DeepSeek-V4.1 (`deepseek41`)
 
-Not started. In the order it would be built:
+The same engine (`Deepseek4Engine`), with the differences read as data in
+`frink_models::models::deepseek41`. Read against
+`src/models/deepseek41.cpp` at the pin.
 
-1. **Compressors.** Ratio 2 without overlap in the CSA slot, ratio 1 in
-   the HCA slot (no gate: the row is the projected token). `Geometry`
-   holds both already.
-2. **Source and consumer layers.** Only `attention.kv_source_layers` own
-   compressed rows; the layers after one read its rows. Only
-   `attention.indexer.source_layers` score blocks; the layers after one
-   reuse its top-k.
-3. **Index K.** Projected from the block before its rotation
-   (`indexer.attn_k`, `indexer.k_norm`) and stored beside the row, not
-   Hadamard-rotated, in place of the second compressor.
-4. **Candidate blocks.** One source layer also picks
-   `candidate_top_k_blocks` spans of `candidate_block_size` rows by their
-   best score, the newest always kept; later sources score inside them.
-5. **Engram.** On the listed layers, hashes of the last n tokens (through
-   a token map, with per-layer multipliers and prime bucket counts) index
-   one very large table, read lazily; a gated value is added to each
-   stream.
-6. **Smaller.** Each sublayer is reduced with the pre gates of the one
-   before it (the first reads stream 0), and the output with the last
-   one's, so there is no `output_hc_*`. No norm on the query heads, no
-   hash-routed layers, expert weights over `sum + 1e-20`. After the last
-   source layer a long prompt is cut to the rows the window needs, which
-   by upstream's own comment makes the logits depend on the batch size.
+| Part | Upstream | Here |
+|---|---|---|
+| Compressors | ratio 2 without overlap, and ratio 1, which has no gate: the row is the projected token. No `ape` | `compress::Geometry::plain` |
+| Sources | only `attention.kv_source_layers` own compressed rows and only `attention.indexer.source_layers` score them; every other layer uses the latest source's at or before it | `select::{History, Selections}` |
+| Index key | projected from the pooled block before its rotation (`indexer.attn_k`, `indexer.k_norm`), each block a product of one column however many a batch completes; there is no second compressor | `attend::IndexKeys::Projected` |
+| Candidates | `candidate_source_layer` also ranks runs of `candidate_block_size` rows by their best score and keeps `candidate_top_k_blocks` of them, the newest always; later sources score inside those | `select::Candidates` |
+| Engram | on `ple.layers`, rolling hashes of the last 2 to `ple.ngram_size` tokens (through `engram.token_map`) name rows of one table; their projection, gated per stream, is added to the four streams | `engram.rs` |
+| Hyper-connections | a sublayer is reduced with the pre gates of the one before it (the first reads stream 0), the output with the last one's; no `output_hc_*` | `Deepseek4Hparams::lagged_gates` |
+| Experts | no hash-routed layers; weights over `sum + 1e-20` | `frink_moe::WeightNorm::SumPlus` |
+| Tail | the layers after the last owner of rows run only the last `sliding_window` tokens of a batch, unless the candidate source or an Engram layer is among them | `Deepseek4Hparams::tail_start` |
 
-The engram tables are the part that decides whether it runs at all: the
-converter writes about 200 GB of them in BF16, beside the experts.
+**The answer depends on the batch size.** The tail cut acts on one
+`llama_decode`, so on `-b` (2048 by default) and not on `-ub`: libllama
+gives the same logits at `-ub` 64 and 512, and others when a prompt ends in
+a batch shorter than two windows less one token. `frink run`, `frink parity`
+and the library use 2048; `frink-server` takes `-b`. llama-server evaluates
+the last 4 tokens of a prompt as a batch of their own when it keeps context
+checkpoints (its default), so its logits after a prompt can differ from
+those of `llama-completion` and of frink.
+
+**The Engram table is never loaded.** The converter writes it in BF16: two
+Engram layers of about 384 million rows of 256 values, about 393 GB for both.
+`engram::Table` opens the file and reads each row a batch's hashes name with
+one positional read through `frink_core::expert_store::RangeFile`, the
+expert store's reader. The loader notes the tensor as streamed, so neither
+the mapping nor Metal's resident buffers touch it, and `expert_fit::Weights`
+leaves it out of what has to fit in memory. (`frink inspect-plan` prices the
+generic decoder only, and refuses this architecture as it does `deepseek4`.)
+
+### How it is held
+
+- `tests/deepseek41_graphs.rs`: libllama's first token and 32-step greedy
+  decode from 6 and from 230 tokens, the long prompt as one batch, token by
+  token and as `227,3`, which are three different answers; batches that
+  must not change the answer; a small expert store equal to resident, to
+  the bit. The goldens are CI's x86 answers; on arm64 frink is within
+  5e-5 of them, as libllama's own arm64 build is.
+- `tests/deepseek41_engram_table.rs`: the fixture with its table spread over
+  a 2 GiB hole gives the same logits to the bit; loading reads no row and
+  leaves no page of the table in core, and a prompt and 8 decode steps leave
+  no more than the pages of the rows that exist.
+- `models/deepseek41/tests.rs`: every header upstream throws on, refused by
+  its key.
+- The oracle's `frink parity` on the F32, Q8_0 and MXFP4 fixtures, at 6
+  tokens with an f32 cache and at 100 in the default configuration. On an
+  M5 Max, at 56 prompt lengths from 1 to 300 tokens with 32 decode steps, all
+  three are KL 0 at every step against a one-thread libllama. Against one with
+  more threads the decode leaves KL 0 past 256 cells, where llama.cpp's
+  split-KV kernel follows the thread count: up to 0.59 nats on the MXFP4
+  fixture (ADR 0009).
+
+### What refuses
+
+What `deepseek4` refuses, except equal head widths (libllama's loop is
+`deepseek4`'s only), and by name:
+
+- a compression ratio other than 0, 1 and 2; a source outside the layers,
+  of another ratio, or missing;
+- `candidate_top_k_blocks` runs that can hold fewer rows than
+  `indexer.top_k`: llama.cpp then attends to rows whose order is
+  unspecified;
+- a hash with fewer than 2 buckets, rows past `i32::MAX` or past the table,
+  a pad token outside the map, arrays of the wrong length;
+- images: text only.
+
+### A real file
+
+Nobody has run one. By arithmetic from the released config (40 layers, 384
+experts a layer, 2304 wide): 393 GB of Engram table in BF16 (209 GB in
+Q8_0), 289 GB of experts in MXFP4, and about 8 billion other weights, which
+stay resident. So the converter's own output needs about 700 GB of disk,
+and a file with a smaller table less. In memory: the other weights (8 to
+16 GB), the expert cache, and the KV cache. With 80 GB of cache, 28% of the
+MXFP4 experts are in memory; a token uses 240 experts of 18.8 MB, so at
+worst it reads 4.5 GB. On a 128 GB Mac, on the CPU:
+
+```bash
+frink inspect DeepSeek-V4.1-Flash.gguf
+FRINK_EXPERT_CACHE_BYTES=80000000000 frink -m DeepSeek-V4.1-Flash.gguf \
+  -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 0
+FRINK_EXPERT_CACHE_BYTES=80000000000 frink parity -m DeepSeek-V4.1-Flash.gguf \
+  --decode-steps 16 --dumper target/llama_logits \
+  --dumper target/llama_logits_scratch
+```
+
+The tokenizer, the chat template and the speed on a real file are all
+unchecked.
