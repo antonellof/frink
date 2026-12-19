@@ -149,8 +149,8 @@ mod tests {
     /// returns `[n_tokens, hidden]`.
     fn prefill_ffn(moe: &crate::gpu::PrefillMoeMetal<'_>, x: &[f32], n_tokens: usize) -> Vec<f32> {
         use crate::gpu::{
-            compute_encoder_concurrent, encode_moe_prefill_ffn, memory_barrier_buffers,
-            moe_packed_resident, resident_f32_matrix,
+            compute_encoder_concurrent, encode_moe_prefill_ffn, moe_packed_resident,
+            resident_f32_matrix,
         };
         let shared = shared_metal().expect("metal");
         let device = &shared.device;
@@ -162,9 +162,6 @@ mod tests {
         let router = resident_f32_matrix(device, moe.router_w).unwrap();
         let cmd = shared.queue.commandBuffer().unwrap();
         let mut enc = compute_encoder_concurrent(&cmd).unwrap();
-        crate::elem::encode_f32_to_f16(&enc, device, &x_buf, &xh_buf, (n_tokens * hidden) as u32)
-            .unwrap();
-        memory_barrier_buffers(&enc);
         encode_moe_prefill_ffn(
             &mut enc,
             &mut crate::kernel_timing::SpanClock::begin(device, 0),
@@ -199,7 +196,14 @@ mod tests {
     #[test]
     #[ignore = "needs a real Metal GPU"]
     fn a_slot_mapped_plane_answers_what_the_expert_plane_does() {
-        let (hidden, ffn, n_experts, top_k, n_tokens) = (64usize, 96usize, 6usize, 2usize, 40usize);
+        // Both sides of `few_row::id_path`'s 32 tokens.
+        for n_tokens in [7, 40] {
+            slot_mapped_matches(n_tokens);
+        }
+    }
+
+    fn slot_mapped_matches(n_tokens: usize) {
+        let (hidden, ffn, n_experts, top_k) = (64usize, 96usize, 6usize, 2usize);
         let row = |cols: usize| cols / 32 * 18;
         let (gate_stride, down_stride) = (ffn * row(hidden), hidden * row(ffn));
         let q4 = |n: usize, seed: usize| -> Vec<u8> {

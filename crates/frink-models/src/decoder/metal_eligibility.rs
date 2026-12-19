@@ -605,7 +605,7 @@ impl Decoder {
     /// kernel. The one fence the host-routed prefill and both fused
     /// decode launches take: a layer packed in a kind with no id kernel
     /// runs one matvec per expert instead (#448). The fused prefill
-    /// stack fences on `mul_mm_id` itself (`PrefillMoeMetal::is_supported`).
+    /// stack fences on both id kernels itself (`PrefillMoeMetal::is_supported`).
     #[cfg(feature = "metal")]
     pub(super) fn moe_packed_id(moe: &MoeWeights) -> Option<frink_metal::gpu::MoePackedQ4<'_>> {
         Self::moe_packed_q4(moe).filter(|p| {

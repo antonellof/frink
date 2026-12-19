@@ -14,9 +14,10 @@ use ggml_vectors::{cases, Case};
 /// The kinds whose products are libggml's on this host, and the vectors
 /// of the libggml build that answers for it. On aarch64 that is every
 /// kind but Q5_0 (ADR 0009), each held to the build with this host's
-/// repack: `8x8` with i8mm, `8x4` with DotProd alone. An x86 host with AVX and no AVX2 runs a ggml body frink has
-/// not, and one with AVX-512 is held here to the AVX2 build's answers,
-/// which for Q2_K are not its own ggml's (ADR 0009).
+/// repack: `8x8` with i8mm, `8x4` with DotProd alone. An x86 host with
+/// AVX and no AVX2 runs a ggml body frink has not, and one with AVX-512
+/// is held here to the AVX2 build's answers, which for Q2_K are not its
+/// own ggml's (ADR 0009).
 fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
     const X86: &[QuantKind] = &[
         QuantKind::Q2K,

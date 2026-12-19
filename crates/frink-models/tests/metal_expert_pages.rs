@@ -48,9 +48,12 @@ fn metal_on() -> MutexGuard<'static, ()> {
 
 /// Prefill and eight greedy steps: every step's logits.
 fn logits(d: &Decoder) -> Vec<Vec<f32>> {
-    let prompt = [3usize, 41, 59, 26, 88];
+    logits_from(d, &[3, 41, 59, 26, 88])
+}
+
+fn logits_from(d: &Decoder, prompt: &[usize]) -> Vec<Vec<f32>> {
     let mut caches: Vec<KvCache> = d.config.new_kv_caches();
-    let mut out = vec![d.forward_batch(&prompt, 0, &mut caches).pop().unwrap()];
+    let mut out = vec![d.forward_batch(prompt, 0, &mut caches).pop().unwrap()];
     for step in 0..8 {
         let last = out.last().unwrap();
         let next = (0..N_VOCAB).max_by(|&a, &b| last[a].total_cmp(&last[b]));
@@ -210,7 +213,10 @@ fn cached_after_a_run(
     let budget = Some((experts / 4 * 3) as u64);
     let d = Decoder::from_gguf_with_expert_cache(&paths[0], config(&paths[0]), budget)
         .expect("streamed load");
+    // Both id kernels: `mul_mv_id` below 32 tokens, `mul_mm_id` from there.
     logits(&d);
+    let long: Vec<usize> = (0..40).map(|i| (i * 37 + 5) % N_VOCAB).collect();
+    logits_from(&d, &long);
     let ran = d.streamed_metal_receipts();
     assert!(ran.decode_packed_layers > 0, "{tag}: not on Metal: {ran:?}");
     let st = d.expert_store_stats().unwrap();

@@ -86,7 +86,7 @@ impl Decoder {
     /// launch (`launch_moe_prefill_q4_0`) over the layer's planes, which
     /// for a streamed layer are its store's slot slab
     /// ([`Self::with_packed_plane`]). Shared experts (if any) run as dense
-    /// batch FFN on the host/GPU path afterwards — not through `mul_mm_id`.
+    /// batch FFN on the host/GPU path afterwards — not through the id kernels.
     /// Returns FFN outs `[T, H]` or `None`.
     #[cfg(feature = "metal")]
     pub(super) fn try_metal_moe_prefill_batch(

@@ -77,8 +77,8 @@ pub enum DecodeError {
     ///
     /// Two live causes, both properties of the *request* rather than of
     /// the server: a grammar this model's vocabulary cannot spell, so
-    /// every logit was masked; and a sampled token the grammar refused,
-    /// which means the mask and the accept disagreed. Either way the
+    /// every logit was masked; and a sampled token the grammar's accept
+    /// refused, which means its check and its accept disagreed. Either way the
     /// only alternative is to emit a token the caller's grammar forbids
     /// and report it as constrained output, so this stops instead. See
     /// [`frink_models::grammar_sampler::ConstraintError`], whose text
@@ -1757,10 +1757,11 @@ impl GenerationParams {
     /// `FoldedLmHead::permit`). That is a large win, and it is only
     /// sound when nothing downstream needs the vocabulary.
     ///
-    /// A grammar needs it: its mask scores every vocabulary entry, and
-    /// handed a one-element vector it masks one number that is not a
-    /// logit, the constraint silently does nothing, and the caller gets
-    /// a 200 carrying unstructured text. That was the live bug for
+    /// A grammar needs it: when it refuses the first choice its mask
+    /// scores every vocabulary entry. Handed a one-element vector it
+    /// once masked a number that is not a logit, the constraint
+    /// silently did nothing, and the caller got a 200 carrying
+    /// unstructured text. That was the live bug for
     /// `response_format: {"type":"json_object"}` (then a character mask,
     /// now a grammar) -- and `temperature: 0` with it is the ORDINARY
     /// way to ask for structured output, so it was the common case

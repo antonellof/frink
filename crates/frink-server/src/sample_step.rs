@@ -16,8 +16,8 @@
 //!
 //! # Why the state is a struct and not a `Sampler`
 //!
-//! A grammar is not a filter, it is a parse in progress: the mask before
-//! the sample and the accept after it are one operation split in half,
+//! A grammar is not a filter, it is a parse in progress: the check of
+//! the drawn token and the accept after it are one operation split in half,
 //! and a loop that keeps only the first half emits text that satisfies
 //! the grammar's FIRST token forever. So a decode loop no longer holds a
 //! `Sampler`, it holds a [`SampleState`], and the only thing it can do
@@ -25,8 +25,9 @@
 //! decode loop cannot repeat the JSON-mode bug here, because there is no
 //! shorter call for it to reach for.
 
-use frink_models::grammar_sampler::{ConstraintError, GrammarSampler, MaskOutcome};
+use frink_models::grammar_sampler::GrammarSampler;
 use frink_models::penalty_window::PenaltyWindow;
+use frink_models::sampling::constrained::Draw;
 use frink_models::sampling::reasoning_budget::{lossy_piece_is_complete, ReasoningBudget};
 use frink_models::sampling::Sampler;
 use frink_models::tokenizer::StopTokens;
@@ -37,7 +38,7 @@ mod gate;
 #[cfg(test)]
 mod gate_tests;
 
-use gate::Gate;
+use gate::{Gate, Gated};
 
 /// Everything a decode loop carries between token steps for ONE request:
 /// the seeded sampler, and the live grammar parse when there is one.
@@ -219,11 +220,11 @@ pub(crate) fn sample_next(
 
     let gate = Gate::for_step(state, params, history);
     // `Lead` lets through what the constraint alone would refuse; which
-    // ids those are is decided once here, before the mask runs.
+    // ids those are is decided once here, before the draw.
     let lead_extras = gate.lead_extras(&mut state.whitespace, logits.len(), decode_token);
 
     // Destructured so the sampler can be borrowed mutably while the
-    // grammar and the budget are read by the mask closure it is handed.
+    // grammar and the budget are read by what it is handed.
     let SampleState {
         sampler,
         grammar,
@@ -231,82 +232,51 @@ pub(crate) fn sample_next(
         constraint_started,
         ..
     } = state;
-    let grammar_ref = grammar.as_ref();
-    let budget_ref = budget.as_ref();
-    // The mask cannot return an error through a callback the sampler
-    // calls, so it parks one here and the token is discarded below. It
-    // must be discarded: a mask that failed left every logit at `-inf`,
-    // and the "token" that comes back out of that is an artefact of
-    // argmax over negative infinity, not a choice.
-    let mut refusal: Option<ConstraintError> = None;
-    let mut outcome = MaskOutcome::Allowed;
-    let (next, drawn_probs) = {
-        let mut mask = |scores: &mut [f32]| {
-            // First because llama.cpp applies it first, and NOT
-            // because the result depends on it: a bias is finite or
-            // `-inf`, every mask below writes `-f32::INFINITY`, so the
-            // intersection is the same whichever runs first. That is
-            // the same argument the comment below makes for the
-            // masks, and `crate::logit_bias` records the sabotage that
-            // proved it.
-            params.logit_bias.apply(scores);
-            // Order does not matter among these and must not: no mask
-            // here ever clears a `-inf` another one wrote, so the result
-            // is the intersection either way. The budget goes first only
-            // because llama.cpp applies it first
-            // (`common/sampling.cpp:616-620`).
-            if let Some(b) = budget_ref {
-                b.mask(scores);
-            }
-            // `allowed_token_ids` / `bad_words`. `history` rather than
-            // the window: a bad word's prefix is what THIS completion
-            // has generated, and a prompt that happens to end with one
-            // was supplied rather than drawn.
-            params.token_mask.mask(scores, history);
-            if gate == Gate::Held {
-                // Inside the block the constraint is not applied, but a
-                // parse that has not finished still may not END there:
-                // llama.cpp's response-format grammar spans the thought
-                // (`p.until(end)` before the schema), so EOG inside it
-                // is a dead end, and a mandatory tool grammar refuses
-                // EOG before its call.
-                if let Some(g) = grammar_ref.filter(|g| !g.allows_eog()) {
-                    if let Err(e) = g.mask_eog_only(scores) {
-                        refusal = Some(e);
-                    }
-                }
-                return;
-            }
-            // `Gate::Lead`'s extras are a union with the CONSTRAINT, so
-            // they are saved after every other mask and restored after
-            // the constraint's: never a union with a bias or a ban.
-            let saved: Vec<(usize, f32)> = lead_extras
-                .iter()
-                .map(|&id| (id, scores[id]))
-                .filter(|(_, v)| *v != f32::NEG_INFINITY)
-                .collect();
-            if let Some(g) = grammar_ref {
-                match g.mask_logits(scores) {
-                    Ok(o) => outcome = o,
-                    Err(e) => refusal = Some(e),
-                }
-            }
-            for (id, v) in saved {
-                scores[id] = v;
-            }
-        };
-        sampler.sample_reporting(logits, &params.sampling, window, Some(&mut mask))
+    // Everything that runs before a draw. None of these ever clears a
+    // `-inf` another wrote, so their order does not matter.
+    let mut before = |scores: &mut [f32]| {
+        params.logit_bias.apply(scores);
+        if let Some(b) = budget.as_ref() {
+            b.mask(scores);
+        }
+        // `allowed_token_ids` / `bad_words`. `history` rather than
+        // the window: a bad word's prefix is what THIS completion
+        // has generated, and a prompt that happens to end with one
+        // was supplied rather than drawn.
+        params.token_mask.mask(scores, history);
     };
-    if let Some(e) = refusal {
-        return Err(DecodeError::GrammarConstraint {
-            detail: e.to_string(),
-        });
-    }
-    if outcome == MaskOutcome::Complete && !lead_extras.contains(&next) {
-        // Every logit was `-inf`, so `next` is an artefact of argmax
-        // over negative infinity rather than a token anything chose.
+    let drawn = match grammar.as_ref() {
+        None => {
+            let (id, probs) =
+                sampler.sample_reporting(logits, &params.sampling, window, Some(&mut before));
+            Draw::Token { id, probs }
+        }
+        // The grammar, and where the gate puts it, is asked after the
+        // draw, as `common_sampler_sample` asks it.
+        Some(grammar) => sampler
+            .sample_constrained(
+                logits,
+                &params.sampling,
+                window,
+                &mut before,
+                &Gated {
+                    grammar,
+                    gate: &gate,
+                    lead_extras: &lead_extras,
+                },
+                true,
+            )
+            .map_err(|e| DecodeError::GrammarConstraint {
+                detail: e.to_string(),
+            })?,
+    };
+    let Draw::Token {
+        id: next,
+        probs: drawn_probs,
+    } = drawn
+    else {
         return Ok(Step::GrammarComplete);
-    }
+    };
 
     // The other half of the hook. Done HERE, not in the decode loops,
     // because a loop that can forget it is a loop that will: the mask
@@ -362,10 +332,9 @@ pub(crate) fn sample_next(
     }
     Ok(Step::Token {
         id: next,
-        // The distribution AFTER every mask, which is the one the token
-        // came from: a grammar-constrained request's logprobs describe
-        // the candidates the grammar allowed, not the ones the model
-        // would have had without it.
+        // The distribution of the draw that gave the token: the
+        // grammar's mask is in it only when the first choice was
+        // refused ([`Draw::Token`]).
         probs: params.wants_logprobs.then_some(drawn_probs).flatten(),
     })
 }

@@ -371,6 +371,16 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **A token under a grammar is drawn first and checked after** (#913),
+  as llama-server does it. frink used to mask the whole vocabulary
+  before every draw. Now the mask runs, and the token is drawn again,
+  only when the grammar refuses the first choice. **A seeded answer above
+  temperature 0 can change** under `grammar`, `json_schema`,
+  `json_object` or a tool call, because top-k, top-p and the other
+  samplers now choose before the grammar. At temperature 0 the answer
+  stays the same with the default samplers; XTC or typical-p can change
+  it. `logprobs` describe the draw that gave the token, so the grammar's
+  mask is in them only after a second draw. The CLI and the server share the code.
 - **A request with a grammar drafts** (#904): `grammar`, `json_schema`,
   `json_object`, a forced `tool_choice`, and the calls of `auto` tools, on
   the private loop and in the continuous batch, as in llama.cpp.
@@ -396,6 +406,14 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Routed experts on Metal follow ggml's rule for a short prefill**
+  (#909). A prefill of fewer than 32 tokens, or over weight rows under
+  64 wide, ran the GEMM that rounds weights and activations to half,
+  1.8e-4 to 7.9e-4 off the exact product; it now runs `mul_mv_id` in
+  f32, as llama.cpp does, within 2.2e-7. Gate, up and down are judged
+  each by its own width, and a streamed layer by its whole batch, not
+  by the chunk a launch holds. `Q5_0` experts gain a `mul_mm_id`. The
+  speed of short MoE prefills is not measured yet.
 - **A drafted answer reports all its logprobs, and caches the right
   prediction** (#904). On the private loop a speculative round left out
   the logprobs of every token it committed. And when a round ended the
@@ -418,8 +436,8 @@ are the ones worth reading twice.
   is now within 3.2e-7, under ggml's rule and per-kind minimum rows, and
   a batch of 2 or 3 tokens reaches the fused stacks too. Q4_0, Q4_1 and
   Q4_K batches round the high nibbles' `d / 16` to half, as ggml's
-  dequant does. Routed experts and the vision tower keep their present
-  GEMM (ADR 0009). The speed of short prefills is not measured yet.
+  dequant does. The vision tower keeps its present GEMM (ADR 0009).
+  The speed of short prefills is not measured yet.
 - **Several calls in one Hermes block were all dropped.** `<tool_call>`
   with `{…}, {…}` inside, which llama.cpp's grammar allows, is now read
   as that many calls.

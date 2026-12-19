@@ -70,10 +70,10 @@ oracle makes each of these cheap to verify.
    Q5_1 product, whatever the row count and for routed experts too
    (#899). Left are Q2_K on AVX-512, x86 hosts with AVX and no AVX2,
    Q5_0 on ARM, and the MoE router's F32 product and softmax (#918).
-   On Metal, a routed expert's prefill of fewer than 32 tokens and the
-   vision tower's batches of up to 16 rows still take a half-staged GEMM
-   where ggml-metal runs f32 kernels; every other matmul follows ggml's
-   rule (`frink_metal::few_row`, #902).
+   On Metal, the vision tower's batches of up to 16 rows still take a
+   half-staged GEMM where ggml-metal runs f32 kernels; every other
+   matmul follows ggml's rules (`frink_metal::few_row`, #902, #909), but
+   for Inkling's routed experts, which run token by token.
 
 ### B. The reference
 

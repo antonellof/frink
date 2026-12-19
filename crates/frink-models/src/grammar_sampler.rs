@@ -26,14 +26,18 @@
 //! other, and the server keeps that pairing in exactly one function
 //! (`frink_server::sample_step::sample_next`).
 //!
+//! The mask runs only when the grammar refuses the token the sampler
+//! drew without it ([`crate::sampling::constrained`]).
+//!
 //! # The vocabulary is snapshotted once
 //!
 //! Detokenizing every vocabulary entry costs a real amount, and it costs
 //! the same on every token step because the vocabulary does not change.
-//! [`GrammarSampler::new`] takes the snapshot once per request; the
-//! per-step cost is then the shared-prefix walk in
-//! [`reject_candidates`] and nothing else.
+//! [`GrammarSampler::new`] takes the snapshot once per request; a step
+//! then costs one token's check, and the shared-prefix walk in
+//! [`reject_candidates`] over the vocabulary only after a refusal.
 
+use crate::grammar::candidates::accepts_token;
 use crate::grammar::{reject_candidates, Candidate, Grammar, GrammarError};
 
 /// A constrained-sampling failure. Kept separate from [`GrammarError`],
@@ -217,6 +221,37 @@ impl GrammarSampler {
             });
         }
         Ok(MaskOutcome::Allowed)
+    }
+
+    /// Whether this one token may come next: what [`Self::mask_logits`]
+    /// would leave of it, without looking at the rest of the vocabulary.
+    pub fn admits(&self, token: usize) -> Result<bool, ConstraintError> {
+        let piece = self.piece(token)?;
+        if self.eog[token] {
+            return Ok(self.grammar.allows_eog());
+        }
+        if self.grammar.is_awaiting_trigger() {
+            return Ok(true);
+        }
+        if piece.is_empty() || piece[0] == 0 {
+            return Ok(false);
+        }
+        Ok(accepts_token(&self.grammar, token as u32, piece)?)
+    }
+
+    /// Whether `token` ends a generation.
+    pub fn is_eog(&self, token: usize) -> bool {
+        self.eog.get(token).copied().unwrap_or(false)
+    }
+
+    fn piece(&self, token: usize) -> Result<&[u8], ConstraintError> {
+        self.pieces
+            .get(token)
+            .map(Vec::as_slice)
+            .ok_or(ConstraintError::TokenOutOfVocab {
+                token,
+                vocab_size: self.pieces.len(),
+            })
     }
 
     /// Take out every end-of-generation token and leave the rest alone.
