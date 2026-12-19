@@ -58,6 +58,9 @@ MACROS = {
 def expand(arg):
     if arg in MACROS:
         return MACROS[arg]().split()
+    if arg.startswith("@"):
+        # The dumper would read it as one token, 0.
+        sys.exit(f"goldens.tsv names the prompt {arg}, which goldens.py does not define")
     return [arg.replace("$F", FIXTURES)]
 
 
