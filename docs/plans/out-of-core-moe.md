@@ -346,6 +346,16 @@ experts; pages wholly inside an expert tensor):
 | Metal, `direct`, resident ranges only | 6 of 1716 |
 | the same, the file split in two shards | 5 of 1716 |
 
+A count after one run can hold pages frink never asked for, because
+`mincore` does not say who cached a page. Spotlight reads the first and
+last MiB of a new file through the cache (`fs_usage` on CI's macOS 26
+image: `mdworker_shared`, once per file), which read as 69 or 125 expert
+pages in core (#893). It skips hidden directories, so the fixture lives
+in one. `metal_expert_pages.rs` also judges only pages cached after each
+of three runs, each from an evicted file, and only those further from a
+resident tensor than `kern.preheat_max_bytes` (1 MiB), the most a fault
+reads ahead.
+
 A no-copy `MTLBuffer` is resident as a unit: the first command buffer
 that binds it faults in every page under it, whatever the kernels read.
 `frink_metal::weight_mmap` therefore plans the buffers from what the
@@ -400,7 +410,10 @@ slot count and an expected tok/s range from this host's own curve.
 ([`deepseek4.md`](deepseek4.md)) whose experts go through this store.
 `deepseek41`'s Engram table, larger than its experts, goes through no cache:
 each row a token names is one positional read by the store's own reader.
-No real checkpoint of either has been run, and `FRINK_EXPERT_GATE_AHEAD=1` is refused there. Build and verify
+`nemochonk` ([`nemochonk.md`](nemochonk.md)) runs on a second one, its
+experts through this store too. Mistral 5 Nano has streamed from its real
+file; no real checkpoint of the other two has been run, and
+`FRINK_EXPERT_GATE_AHEAD=1` is refused on both. Build and verify
 everything on MoEs that load from real files (OLMoE Q4_0, Qwen1.5-MoE)
 and `test_moe_fixture`.
 

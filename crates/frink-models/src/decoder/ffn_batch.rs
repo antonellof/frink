@@ -414,7 +414,10 @@ impl Decoder {
     /// CPU MoE prefill: bucket tokens by expert, then one
     /// `apply_batch` per expert with tokens instead of per-token
     /// `combine_ffn_outputs_for_position`. Shared experts append via
-    /// [`Self::accumulate_shared_experts_batch`]. `None` when gates fail
+    /// [`Self::accumulate_shared_experts_batch`]. Each token's outputs are
+    /// added in the order it ranked them (`routed_batch::sum_by_rank`), as
+    /// the row body and ggml do, not in the order the experts run. `None`
+    /// when gates fail
     /// (small batch, dense, Metal preferred, non-resident, or any
     /// GPU-placed expert). Both gated activations are served here --
     /// the combine goes through [`GluAct`], so GeGLU no longer falls out
@@ -457,7 +460,9 @@ impl Decoder {
             return None;
         }
 
-        let mut buckets: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n_experts];
+        // Who runs each expert: the token, and its slot in `flat_ids`.
+        let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_experts];
+        let mut picked = Vec::with_capacity(batch_size);
         let mut flat_ids = Vec::new();
         let mut flat_weights = Vec::new();
         for b in 0..batch_size {
@@ -465,10 +470,11 @@ impl Decoder {
             let decision = Self::route_for_layer(layer, logits, config);
             layer.moe.record_activations(&decision.expert_ids);
             for (&eid, &w) in decision.expert_ids.iter().zip(decision.weights.iter()) {
-                buckets[eid].push((b, w));
+                buckets[eid].push((b, flat_ids.len()));
                 flat_ids.push(eid);
                 flat_weights.push(w);
             }
+            picked.push(decision.expert_ids.len());
         }
 
         // A latent layer's experts read and write the latent width
@@ -504,7 +510,7 @@ impl Decoder {
         let mut acc = if let Some(out) = cuda_routed {
             out
         } else {
-            let mut acc = vec![0f32; batch_size * width];
+            let mut each = vec![0f32; flat_ids.len() * width];
             // A stored layer reads one bucket's expert ahead: the next
             // expert's read starts before this one's GEMMs, and its
             // `with_expert` takes the read over. One expert in flight
@@ -523,15 +529,14 @@ impl Decoder {
                 // Each gathered row is one (token, slot): the slot's input
                 // and the weight its output carries come from the one
                 // helper the row body uses (`crate::routed_weight_site`).
-                let mut out_weights = Vec::with_capacity(n);
-                for (i, &(tok, w)) in toks.iter().enumerate() {
+                for (i, &(tok, slot)) in toks.iter().enumerate() {
                     let (input, w) = crate::routed_weight_site::routed_slot(
                         &routed_batch[tok * width..(tok + 1) * width],
-                        w,
+                        flat_weights[slot],
                         config.moe.routed_weight_before_ffn,
                     );
                     gathered[i * width..(i + 1) * width].copy_from_slice(&input);
-                    out_weights.push(w);
+                    flat_weights[slot] = w;
                 }
                 let mut down = layer.moe.with_expert(eid, |ex| {
                     let ffn_acts = ex.gate.quantize_batch_acts(&gathered, n);
@@ -550,14 +555,17 @@ impl Decoder {
                 if let Some(norms) = &layer.moe.expert_norms {
                     norms.routed(eid, &mut down);
                 }
-                for (i, (&(tok, _), &w)) in toks.iter().zip(out_weights.iter()).enumerate() {
-                    let out = &down[i * width..(i + 1) * width];
-                    let row = &mut acc[tok * width..(tok + 1) * width];
-                    for (a, &o) in row.iter_mut().zip(out.iter()) {
-                        *a += w * o;
-                    }
+                for (&(_, slot), out) in toks.iter().zip(down.chunks_exact(width)) {
+                    each[slot * width..(slot + 1) * width].copy_from_slice(out);
                 }
             }
+            let mut rest = flat_weights.as_slice();
+            let weights = picked.iter().map(|&k| {
+                let (mine, others) = rest.split_at(k);
+                rest = others;
+                mine
+            });
+            let acc = crate::routed_batch::sum_by_rank(&each, weights, width);
             // `ffn_latent_up` on the latent sums, before the shared experts.
             match &layer.moe.latent {
                 Some(latent) => latent.up.apply_batch(&acc, batch_size),

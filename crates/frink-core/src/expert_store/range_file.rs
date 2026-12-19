@@ -168,7 +168,9 @@ impl RangeFile {
         let mut rest = buf.as_mut_slice();
         for &(file, offset, len) in segments {
             let (dst, tail) = rest.split_at_mut(len);
-            files[file].read_exact_at(dst, offset)?;
+            if len > 0 {
+                files[file].read_exact_at(dst, offset)?;
+            }
             rest = tail;
         }
         Ok(buf)

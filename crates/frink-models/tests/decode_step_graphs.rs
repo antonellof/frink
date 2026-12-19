@@ -564,6 +564,26 @@ fn decode_equals_prefill_over_the_generated_sequence() {
     );
 }
 
+/// A position's logits do not depend on how many tokens follow it in the
+/// batch. From 32 tokens the host runs a routed layer expert by expert
+/// (`moe_ffn_batch`), with ggml's `vec_dot` for an F32 expert where the
+/// row body ran another dot: `qwen3next` sat 3.4e-5 from its decode on
+/// x86 at one position of a 37-token batch, 4.8e-7 in one of 24. The rows
+/// are equal, not close (#885).
+#[test]
+fn a_longer_batch_leaves_the_rows_before_it_alone() {
+    const SHORT: usize = 31;
+    let sequence: Vec<usize> = (0..40).map(|i| 3 + (i * 7919 + 13) % 29).collect();
+    for name in ["qwen3next", "qwen3moe", "bienenelfe1"] {
+        let d = load_graph_fixture(name);
+        let run = |n: usize| d.forward_batch(&sequence[..n], 0, &mut d.config.new_kv_caches());
+        let (short, long) = (run(SHORT), run(sequence.len()));
+        for (i, (a, b)) in short.iter().zip(&long).enumerate() {
+            assert_eq!(a, b, "{name}: position {i}");
+        }
+    }
+}
+
 /// The Metal golden mode's decode half: EVERY graph fixture, 32 greedy
 /// steps on Metal against the same steps on the CPU, and against
 /// llama.cpp for the fixtures that have a decode golden.

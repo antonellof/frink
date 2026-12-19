@@ -23,8 +23,9 @@ use frink_core::weight_matrix::WeightMatrix;
 use super::cache::LayerCache;
 use super::compress::{Compressor, CompressorState};
 use super::graph::mul_mat;
-use super::select::{scores, Indexer, Selections};
+use super::select::{Indexer, Selections};
 use super::Deepseek4Hparams;
+use crate::sparse_index;
 
 /// A rotation of the trailing `n_rot` channels (`ggml_rope_set_offset`),
 /// interleaved pairs.
@@ -227,7 +228,9 @@ impl Attention {
                 .chunks_exact(width)
                 .zip(w.chunks_exact(hp.index_heads))
                 .enumerate()
-                .map(|(i, (q, w))| scores(q, w, rows, h.geometry.visible(start_pos + i)))
+                .map(|(i, (q, w))| {
+                    sparse_index::scores(q, w, rows, h.geometry.visible(start_pos + i))
+                })
                 .collect();
             selections.choose(il, &scored, hp.index_top_k, hp.candidates.as_ref());
         }

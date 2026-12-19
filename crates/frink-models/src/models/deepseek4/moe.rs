@@ -5,16 +5,14 @@
 //! layer is resident or streamed through the same store, and which one
 //! decides only where the bytes come from.
 
-use std::collections::BTreeMap;
-
 use frink_moe::{
-    route_hash, route_top_k_biased, ExpertWeights, GatingFunction, GluAct, RoutingDecision,
-    SelectionRule,
+    route_hash, route_top_k_biased, GatingFunction, GluAct, RoutingDecision, SelectionRule,
 };
 
 use super::graph::mul_mat;
 use super::Deepseek4Hparams;
 use crate::decoder::MoeWeights;
+use crate::routed_batch;
 
 /// Who picks a token's experts.
 pub enum Selection {
@@ -64,76 +62,15 @@ impl Moe {
             .zip(tokens)
             .map(|(logits, &t)| self.route(hp, t, logits))
             .collect();
-        // Who runs each expert: `(token, rank in the token's selection)`.
-        let mut users: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-        for (t, r) in routes.iter().enumerate() {
-            for (rank, &e) in r.expert_ids.iter().enumerate() {
-                users.entry(e).or_default().push((t, rank));
-            }
-            self.routed.activation_counts.record(&r.expert_ids);
-        }
-        // A whole ubatch can touch every expert of the layer; a lease of
-        // one token's worth at a time is all a small store can pin.
-        let ids: Vec<usize> = users.keys().copied().collect();
-        let k = hp.n_expert_used;
-        let first = &ids[..k.min(ids.len())];
-        let prefetch = self.routed.prefetch_experts(first);
         let mut out = vec![0f32; n * d];
         for shared in &self.routed.shared_experts {
             let gate = mul_mat(&shared.gate, x, n);
             let up = mul_mat(&shared.up, x, n);
             out = mul_mat(&shared.down, &self.shared_act.apply(&gate, &up), n);
         }
-        let mut each = vec![0f32; n * k * d];
-        for lot in ids.chunks(k) {
-            self.routed.with_experts(lot, |experts| {
-                for (e, weights) in lot.iter().zip(experts) {
-                    self.run_expert(weights, &users[e], x, k, d, &mut each);
-                }
-            });
-        }
-        drop(prefetch);
-        // `ggml_add(moe_out, ffn_shexp)`, the routed sum in selection
-        // order first.
-        for ((out, each), route) in out
-            .chunks_exact_mut(d)
-            .zip(each.chunks_exact(k * d))
-            .zip(&routes)
-        {
-            let mut sum = vec![0f32; d];
-            for (rank, (y, w)) in each.chunks_exact(d).zip(&route.weights).enumerate() {
-                for (s, y) in sum.iter_mut().zip(y) {
-                    *s = if rank == 0 { y * w } else { *s + y * w };
-                }
-            }
-            out.iter_mut().zip(&sum).for_each(|(o, s)| *o += s);
-        }
+        // `ggml_add(moe_out, ffn_shexp)`.
+        let sum = routed_batch::run(&self.routed, self.expert_act, &routes, x, d);
+        out.iter_mut().zip(&sum).for_each(|(o, s)| *o += s);
         out
-    }
-
-    /// One expert over the tokens that chose it (`ggml_mul_mat_id`),
-    /// each answer put at `[token, rank]`.
-    fn run_expert(
-        &self,
-        e: &ExpertWeights,
-        users: &[(usize, usize)],
-        x: &[f32],
-        k: usize,
-        d: usize,
-        each: &mut [f32],
-    ) {
-        let n = users.len();
-        let xs: Vec<f32> = users
-            .iter()
-            .flat_map(|&(t, _)| &x[t * d..(t + 1) * d])
-            .copied()
-            .collect();
-        let gate = e.gate.apply_batch_routed(&xs, n, None);
-        let up = e.up.apply_batch_routed(&xs, n, None);
-        let mid = self.expert_act.apply(&gate, &up);
-        let y = e.down.apply_batch_routed(&mid, n, None);
-        for (&(t, rank), y) in users.iter().zip(y.chunks_exact(d)) {
-            each[(t * k + rank) * d..][..d].copy_from_slice(y);
-        }
     }
 }

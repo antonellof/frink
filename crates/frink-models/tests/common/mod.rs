@@ -15,8 +15,10 @@
 
 mod backend;
 pub mod deepseek4;
+pub mod engine_golden;
 pub mod iq_encode;
 pub mod mmproj;
+pub mod nemochonk;
 pub mod quant_encode;
 pub mod synthetic_gptoss;
 pub mod synthetic_llama;

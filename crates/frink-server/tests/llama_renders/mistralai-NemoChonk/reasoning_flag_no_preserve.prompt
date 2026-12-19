@@ -1,0 +1,1 @@
+<s>[MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]What is 2+2?[/INST][THINK]Two and two make four.[/THINK]4.</s>[INST]And 3+3?[/INST][THINK]Three and three make six.[/THINK]6.</s>[INST]And 4+4?[/INST]

@@ -12,7 +12,7 @@ the ranking and [`docs/adr/`](docs/adr/README.md) for the decisions
 behind every rule below.
 
 Status: **117** architectures run with evidence
-(`capability::AUDITED_GENERIC_GQA`), 5 more have dedicated engines,
+(`capability::AUDITED_GENERIC_GQA`), 6 more have dedicated engines,
 and everything else refuses by name. Do not restate the counts
 elsewhere; `crates/frink-models/tests/documented_counts.rs` pins this
 line.

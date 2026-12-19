@@ -206,6 +206,10 @@ deepseek4_mtp_tiny                       match                        make_deeps
 deepseek4_mxfp4_tiny                     match                        make_deepseek4_fixture.py OUT --mxfp4
 deepseek4_q8_tiny                        match                        make_deepseek4_fixture.py OUT --q8
 deepseek4_tiny                           match                        make_deepseek4_fixture.py OUT
+nemochonk_logit_tiny                     match                        make_nemochonk_fixture.py OUT --logit
+nemochonk_mtp_tiny                       match                        make_nemochonk_fixture.py OUT --mtp
+nemochonk_mxfp4_tiny                     match                        make_nemochonk_fixture.py OUT --mxfp4
+nemochonk_tiny                           match                        make_nemochonk_fixture.py OUT
 internlm2_tiny                           match                        make_internlm2_fixture.py OUT
 internvl_mmproj_f16_tiny                 both-fail                    make_internvl_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 internvl_mmproj_tiny                     both-fail                    make_internvl_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)

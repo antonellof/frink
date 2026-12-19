@@ -171,6 +171,52 @@ pub(crate) fn f16_at(block: &[u8], o: usize) -> f32 {
     f16::from_le_bytes([block[o], block[o + 1]]).to_f32()
 }
 
+/// How a row closes its blocks in f32, the integer sums being exact
+/// either way.
+///
+/// [`Close::Repacked`] is the cell of ggml's interleaved GEMV and GEMM
+/// (`ggml_ge{mv,mm}_{mxfp4,iq4_nl}_{4x4,8x8}_q8_0`): each block's whole
+/// integer sum, fused into one accumulator with `d_w * d_a`. The plain
+/// form is this module's own order.
+#[derive(Clone, Copy, PartialEq)]
+enum Close {
+    Plain,
+    Repacked,
+}
+
+/// The twin of every arm's [`Close::Repacked`] body.
+fn dot_repacked_scalar<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    assert_eq!(row_bytes.len() % B::BYTES, 0);
+    assert_eq!(row_bytes.len() / B::BYTES, act.n_blocks());
+    let mut acc = 0f32;
+    for (b, block) in row_bytes.chunks_exact(B::BYTES).enumerate() {
+        let w = B::decode(block);
+        let y = &act.q[b * Q8_0_BLOCK_ELEMS..(b + 1) * Q8_0_BLOCK_ELEMS];
+        let isum: i32 = w.iter().zip(y).map(|(&w, &y)| w as i32 * y as i32).sum();
+        acc = (isum as f32).mul_add(B::scale(block) * act.d[b], acc);
+    }
+    acc
+}
+
+/// Whether ggml interleaves a `rows`-row MXFP4 or IQ4_NL weight
+/// (`ggml_repack_get_optimal_repack_type`): eight rows at a time with
+/// AVX2, four with NEON dotprod, and only a weight they divide.
+pub fn q8_lut_repacked(rows: usize) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        rows.is_multiple_of(8) && is_x86_feature_detected!("avx2")
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        rows.is_multiple_of(4) && std::arch::is_aarch64_feature_detected!("dotprod")
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = rows;
+        false
+    }
+}
+
 /// The scalar twin every SIMD arm is checked against.
 fn dot_scalar<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
     debug_assert_eq!(row_bytes.len() % B::BYTES, 0);
@@ -187,30 +233,49 @@ fn dot_scalar<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
 }
 
 /// Picks the SIMD arm the host has, else the scalar twin.
-fn dot_dispatch<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+fn dot_dispatch<B: Block>(row_bytes: &[u8], act: &Q8Activations, close: Close) -> f32 {
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             // SAFETY: AVX2 and FMA detected; `row_bytes` is whole blocks
             // with one Q8 block each in `act` (asserted in debug inside).
-            return unsafe { x86::dot_avx2::<B>(row_bytes, act) };
+            return match close {
+                Close::Plain => unsafe { x86::dot_avx2::<B>(row_bytes, act) },
+                Close::Repacked => unsafe { x86::dot_avx2_repacked::<B>(row_bytes, act) },
+            };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
             // SAFETY: as the x86 arm, for `dotprod`.
-            return unsafe { aarch64::dot_neon_sdot::<B>(row_bytes, act) };
+            return match close {
+                Close::Plain => unsafe { aarch64::dot_neon_sdot::<B, false>(row_bytes, act) },
+                Close::Repacked => unsafe { aarch64::dot_neon_sdot::<B, true>(row_bytes, act) },
+            };
         }
     }
-    dot_scalar::<B>(row_bytes, act)
+    match close {
+        Close::Plain => dot_scalar::<B>(row_bytes, act),
+        Close::Repacked => dot_repacked_scalar::<B>(row_bytes, act),
+    }
+}
+
+/// An IQ4_NL row of a weight ggml interleaves ([`q8_lut_repacked`]).
+pub fn dot_iq4_nl_q8_repacked(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    dot_dispatch::<Iq4Nl>(row_bytes, act, Close::Repacked)
+}
+
+/// A GGUF MXFP4 row of a weight ggml interleaves ([`q8_lut_repacked`]).
+pub fn dot_mxfp4_q8_repacked(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    dot_dispatch::<Mxfp4>(row_bytes, act, Close::Repacked)
 }
 
 macro_rules! kind_fns {
     ($block:ty, $dot:ident, $scalar:ident, $what:literal) => {
         #[doc = concat!($what, " row x Q8 activations, SIMD where the host has it.")]
         pub fn $dot(row_bytes: &[u8], act: &Q8Activations) -> f32 {
-            dot_dispatch::<$block>(row_bytes, act)
+            dot_dispatch::<$block>(row_bytes, act, Close::Plain)
         }
         #[doc = concat!("The ", $what, " scalar twin.")]
         pub fn $scalar(row_bytes: &[u8], act: &Q8Activations) -> f32 {
@@ -260,13 +325,17 @@ pub(crate) mod aarch64 {
         )
     }
 
-    /// SDOT per 16 lanes.
+    /// SDOT per 16 lanes. `REPACKED` closes each block as
+    /// [`Close::Repacked`] does.
     ///
     /// # Safety
     /// The host has `dotprod`; `row_bytes` is whole `B` blocks and `act`
     /// has one Q8 block per row block (asserted in debug).
     #[target_feature(enable = "neon,dotprod")]
-    pub unsafe fn dot_neon_sdot<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+    pub unsafe fn dot_neon_sdot<B: Block, const REPACKED: bool>(
+        row_bytes: &[u8],
+        act: &Q8Activations,
+    ) -> f32 {
         debug_assert_eq!(row_bytes.len() % B::BYTES, 0);
         debug_assert_eq!(row_bytes.len() / B::BYTES, act.n_blocks());
         let mut acc = 0f32;
@@ -275,6 +344,10 @@ pub(crate) mod aarch64 {
             let y = act.q.as_ptr().add(b * Q8_0_BLOCK_ELEMS);
             let (y_lo, y_hi) = (vld1q_s8(y), vld1q_s8(y.add(16)));
             let isum = vaddvq_s32(sdot(sdot(vdupq_n_s32(0), w_lo, y_lo), w_hi, y_hi));
+            if REPACKED {
+                acc = (isum as f32).mul_add(B::scale(block) * act.d[b], acc);
+                continue;
+            }
             acc += act.d[b] * (B::scale(block) * isum as f32);
         }
         acc
@@ -349,6 +422,33 @@ pub(crate) mod x86 {
         }
         hsum_float_8(accum)
     }
+
+    /// [`Close::Repacked`]: [`dot_avx2`]'s integer products, each block
+    /// summed whole before its one fused step.
+    ///
+    /// # Safety
+    /// As [`dot_avx2`].
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn dot_avx2_repacked<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
+        debug_assert_eq!(row_bytes.len() % B::BYTES, 0);
+        debug_assert_eq!(row_bytes.len() / B::BYTES, act.n_blocks());
+        let ones16 = _mm256_set1_epi16(1);
+        let mut acc = 0f32;
+        for (b, block) in row_bytes.chunks_exact(B::BYTES).enumerate() {
+            let w = decode::<B>(block.as_ptr());
+            let y = _mm256_loadu_si256(act.q.as_ptr().add(b * Q8_0_BLOCK_ELEMS) as *const __m256i);
+            let p16 = _mm256_maddubs_epi16(_mm256_sign_epi8(w, w), _mm256_sign_epi8(y, w));
+            let p32 = _mm256_madd_epi16(p16, ones16);
+            let s = _mm_add_epi32(
+                _mm256_castsi256_si128(p32),
+                _mm256_extracti128_si256(p32, 1),
+            );
+            let s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0b01_00_11_10));
+            let s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0b10_11_00_01));
+            acc = (_mm_cvtsi128_si32(s) as f32).mul_add(B::scale(block) * act.d[b], acc);
+        }
+        acc
+    }
 }
 
 #[cfg(test)]
@@ -412,6 +512,34 @@ mod tests {
 
     type F32Dot = fn(&[u8], &[f32]) -> f32;
 
+    /// The repacked cell is its scalar twin bit for bit, and is not the
+    /// plain one. The activations follow the weights' signs: an MXFP4
+    /// scale is a power of two and an activation's an f16, so the small
+    /// sums of unrelated signs make every product exact, and nothing is
+    /// left for the fused step to round differently.
+    #[test]
+    fn the_repacked_cell_fuses_one_whole_block_at_a_time() {
+        fn check<B: Block>(repacked: fn(&[u8], &Q8Activations) -> f32, what: &str) {
+            let mut apart = 0;
+            for seed in 1..40 {
+                let bytes = row::<B>(9, seed);
+                let x: Vec<f32> = bytes
+                    .chunks_exact(B::BYTES)
+                    .flat_map(|block| B::decode(block))
+                    .enumerate()
+                    .map(|(i, w)| w as f32 * (1.1 + ((i as u32 * seed) as f32 * 0.377).sin()))
+                    .collect();
+                let act = crate::quantize_activations_q8(&x);
+                let want = dot_repacked_scalar::<B>(&bytes, &act);
+                assert_eq!(repacked(&bytes, &act).to_bits(), want.to_bits(), "{what}");
+                apart += usize::from(want != dot_dispatch::<B>(&bytes, &act, Close::Plain));
+            }
+            assert!(apart > 0, "{what}: the two closings never differed");
+        }
+        check::<Mxfp4>(dot_mxfp4_q8_repacked, "mxfp4");
+        check::<Iq4Nl>(dot_iq4_nl_q8_repacked, "iq4_nl");
+    }
+
     fn check_against_f32<B: Block>(f32_dot: F32Dot, what: &str) {
         for (n_blocks, seed) in [(1usize, 7u32), (4, 11), (9, 23)] {
             let bytes = row::<B>(n_blocks, seed);
@@ -441,14 +569,14 @@ mod tests {
             let bytes = row::<B>(n_blocks, seed);
             let want = dot_scalar::<B>(&bytes, &act);
             close(
-                dot_dispatch::<B>(&bytes, &act),
+                dot_dispatch::<B>(&bytes, &act, Close::Plain),
                 want,
                 &format!("{what} dispatch"),
             );
             #[cfg(target_arch = "aarch64")]
             if std::arch::is_aarch64_feature_detected!("dotprod") {
                 // SAFETY: `dotprod` detected; whole blocks, one act block each.
-                let got = unsafe { aarch64::dot_neon_sdot::<B>(&bytes, &act) };
+                let got = unsafe { aarch64::dot_neon_sdot::<B, false>(&bytes, &act) };
                 close(got, want, &format!("{what} neon"));
             }
             #[cfg(target_arch = "x86_64")]

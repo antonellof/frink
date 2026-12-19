@@ -188,6 +188,13 @@ pub(super) const TEKKEN: &[&str] = &[
     "[^\\r\\n\\p{L}\\p{N}]?((?=[\\p{L}\\p{M}])([^a-z]))*((?=[\\p{L}\\p{M}])([^A-Z]))+|[^\\r\\n\\p{L}\\p{N}]?((?=[\\p{L}\\p{M}])([^a-z]))+((?=[\\p{L}\\p{M}])([^A-Z]))*|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
 ];
 
+/// `LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3` (`llama-vocab.cpp:460-466` at
+/// `752103e9`): [`TEKKEN`] with a run of digits cut in threes from the
+/// right. The Mistral 5 vocabulary's.
+pub(super) const TEKKEN_NUM3: &[&str] = &[
+    "[^\\r\\n\\p{L}\\p{N}]?((?=[\\p{L}\\p{M}])([^a-z]))*((?=[\\p{L}\\p{M}])([^A-Z]))+|[^\\r\\n\\p{L}\\p{N}]?((?=[\\p{L}\\p{M}])([^a-z]))+((?=[\\p{L}\\p{M}])([^A-Z]))*|\\p{N}{1,3}(?=(?:\\p{N}{3})*(?!\\p{N}))|\\p{N}{1,2}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
+];
+
 /// `LLAMA_VOCAB_PRE_TYPE_CHAMELEON` (`llama-vocab.cpp:433-446`).
 pub(super) const CHAMELEON: &[&str] = &[
     "<sentinel:[0-9]+>",

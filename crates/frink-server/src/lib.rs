@@ -139,7 +139,8 @@ use frink_models::kimi_tokenizer::KimiTokenizer;
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::{SpecialTokens, StopTokens};
 use frink_models::{
-    Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, PrefixCache,
+    Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, NemochonkEngine,
+    PrefixCache,
 };
 #[cfg(test)]
 use generate::FinishReason;
@@ -167,6 +168,7 @@ pub(crate) enum Model {
     Glm52(EngineModel<frink_models::Glm52Engine>),
     Inkling2(EngineModel<Inkling2Engine>),
     Deepseek4(EngineModel<Deepseek4Engine>),
+    Nemochonk(EngineModel<NemochonkEngine>),
 }
 
 pub(crate) struct GgufModel {
@@ -242,6 +244,7 @@ impl Model {
             Model::Glm52(m) => ModelView::Engine(m.view()),
             Model::Inkling2(m) => ModelView::Engine(m.view()),
             Model::Deepseek4(m) => ModelView::Engine(m.view()),
+            Model::Nemochonk(m) => ModelView::Engine(m.view()),
         }
     }
 
@@ -298,6 +301,7 @@ impl Model {
             ModelView::Kimi(m) => m.engine.weights.expert_store_stats(),
             ModelView::Engine(_) => match self {
                 Model::Deepseek4(m) => m.engine.expert_store().map(|s| s.stats()),
+                Model::Nemochonk(m) => m.engine.expert_store().map(|s| s.stats()),
                 _ => None,
             },
         }
@@ -2636,6 +2640,7 @@ fn run_generation_emit(
         Model::Glm52(m) => on_engine!(m, m.bos_id),
         Model::Inkling2(m) => on_engine!(m, m.bos_id),
         Model::Deepseek4(m) => on_engine!(m, m.bos_id),
+        Model::Nemochonk(m) => on_engine!(m, m.bos_id),
     };
 
     let mut full = chunks[0].concat();
@@ -4058,6 +4063,11 @@ pub(crate) fn activate_loaded_model(
             None,
             None,
         ),
+        model::LoadedModel::Nemochonk(m) => (
+            Loaded::Generative(Arc::new(Model::Nemochonk(m))),
+            None,
+            None,
+        ),
         // No batcher and no ceiling, and neither is an omission: an
         // encoder has no decode step to share between requests and no
         // KV cache to price a context against. Handing it either would
@@ -4133,6 +4143,7 @@ fn dedicated_engine_name(loaded: &model::LoadedModel) -> Option<&'static str> {
         model::LoadedModel::Glm52(_) => Some("GLM-5.2"),
         model::LoadedModel::Inkling2(_) => Some("Inkling 2"),
         model::LoadedModel::Deepseek4(_) => Some("DeepSeek-V4"),
+        model::LoadedModel::Nemochonk(_) => Some("NemoChonk"),
     }
 }
 
@@ -4631,6 +4642,16 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
                 "resident"
             }
         ),
+        model::LoadedModel::Nemochonk(m) => tracing::info!(
+            "loaded NemoChonk GGUF '{}' (tokenizer={}, experts {})",
+            m.name,
+            m.tokenizer.kind(),
+            if m.engine.expert_store().is_some() {
+                "streamed"
+            } else {
+                "resident"
+            }
+        ),
         // `model::load_encoder_checkpoint` has already logged the
         // dimensions, the pooling rule and which endpoint serves it.
         model::LoadedModel::Encoder(_) => {}
@@ -4700,6 +4721,11 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
             model::LoadedModel::Deepseek4(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the DeepSeek-V4 \
                  engine, which runs on the host CPU only (#406). Unset it; \
+                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
+            ),
+            model::LoadedModel::Nemochonk(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \
+                 engine, which runs on the host CPU only (#538). Unset it; \
                  FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
             ),
             model::LoadedModel::Encoder(_) => {
@@ -4823,6 +4849,7 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
                 | model::LoadedModel::Glm52(_)
                 | model::LoadedModel::Inkling2(_)
                 | model::LoadedModel::Deepseek4(_)
+                | model::LoadedModel::Nemochonk(_)
                 | model::LoadedModel::Encoder(_) => {
                     panic!(
                         "FRINK_KV_BYTE_BUDGET requires a GGUF decoder model \

@@ -303,12 +303,20 @@ fn a_decode_matvec_equals_its_prefill_gemm_row_bit_for_bit() {
         return; // a GPU build compares two backends, not one arithmetic
     }
     let _int_dot = crate::weight_matrix::tests::ForceIntDot::new(true);
-    let (rows, cols, batch) = (19usize, 512usize, 5usize);
+    let (cols, batch) = (512usize, 5usize);
     let mut checked = Vec::new();
     for &kind in QuantKind::ALL {
         if !cpu_int_dot_kind_supported(kind, cols) {
             continue;
         }
+        // ggml on ARM repacks no Q8_0 weight of 19 rows, and its plain
+        // product closes a batch's cell and a lone token's apart
+        // (`q8_0_rows_tests`), so there the kind has no tail to check.
+        let rows = if cfg!(target_arch = "aarch64") && kind == QuantKind::Q8_0 {
+            20usize
+        } else {
+            19
+        };
         // ggml's ARM GEMV and GEMM close Q4_K, Q5_K and Q6_K blocks in
         // different orders, so decode and prefill differ in libllama
         // too there, and frink follows both (#838). Only a token in a

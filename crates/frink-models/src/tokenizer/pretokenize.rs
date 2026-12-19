@@ -93,6 +93,7 @@ const ARMS: &[Arm] = &[
     arm(&["poro-chat", "bloom", "gpt3-finnish"], PORO, false),
     arm(&["viking"], VIKING, false),
     arm(&["tekken", "pixtral"], TEKKEN, true),
+    arm(&["tekken-num3"], TEKKEN_NUM3, true),
     arm(&["chameleon"], CHAMELEON, false),
     arm(&["gpt-4o", "llama4", "kanana2", "talkie", "minimax-m2"], GPT4O, false),
     // `GRANITE_EMB_MULTI` is GPT4O's string with `ignore_merges`.
@@ -209,12 +210,6 @@ pub(super) const UNSERVED_PRE: &[(&str, &str)] = &[
         "`LLAMA_VOCAB_PRE_TYPE_RAON` (llama-vocab.cpp:404-409,2578-2580 at `ee467158`): run by \
          `unicode_regex_split_custom_raon` (unicode.cpp:1206-1300), a hand-written splitter \
          frink has no port of",
-    ),
-    (
-        "tekken-num3",
-        "`LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3` (llama-vocab.cpp:443-449,2628-2633 at `ee467158`): \
-         the tekken pattern with digits grouped in threes from the right, a list frink has \
-         no constant for and no split golden of",
     ),
     (
         "zonos3",
@@ -516,7 +511,7 @@ mod tests {
         const SET: &[&str] = &[
             "minicpm5", "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0",
             "jina-v5-nano", "lfm2", "youtu", "glm4", "glm5", "tekken", "pixtral",
-            "granite-embed-multi-97m", "inkling2", "qwen4",
+            "tekken-num3", "granite-embed-multi-97m", "inkling2", "qwen4",
         ];
         for pre in UPSTREAM_PRES {
             if let Ok(arm) = pre_split(pre) {
@@ -556,6 +551,7 @@ mod tests {
             ("youtu", "gpt-2"),
             ("flint", "gpt-2"),
             ("tekken", "llama3"),
+            ("tekken-num3", "tekken"),
             ("", "gpt-2"),
             ("afmoe", "gpt-2"),
             ("laguna", "gpt-2"),
@@ -663,6 +659,7 @@ mod tests {
             SPARK2_5,
             YOUTU,
             TEKKEN,
+            TEKKEN_NUM3,
             GPT4O,
             BAILINGMOE,
             SEED_CODER,

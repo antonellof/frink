@@ -42,8 +42,8 @@ pub mod ggml_x86_q8_0;
 pub use ggml_x86_q8_0::dot_q8_0_q8_avx2_order;
 pub mod legacy_q8;
 pub use legacy_q8::{
-    dot_iq4_nl_q8, dot_iq4_nl_q8_scalar, dot_mxfp4_q8, dot_mxfp4_q8_scalar, dot_q5_0_q8,
-    dot_q5_0_q8_scalar,
+    dot_iq4_nl_q8, dot_iq4_nl_q8_repacked, dot_iq4_nl_q8_scalar, dot_mxfp4_q8,
+    dot_mxfp4_q8_repacked, dot_mxfp4_q8_scalar, dot_q5_0_q8, dot_q5_0_q8_scalar, q8_lut_repacked,
 };
 pub mod kquant_vec_dot;
 pub use kquant_vec_dot::{dot_q4_k_q8_scalar, dot_q5_k_q8_scalar, dot_q6_k_q8_scalar};
@@ -76,12 +76,12 @@ pub use repack::{
     pack_q5_k_matrix_x8, pack_q6_k_matrix_x8, pack_q8_0_matrix_x4, preferred_interleave,
     prepare_q8_acts_x4, prepare_q8_k_acts_x4, q4_0x4_gemm_uses_acts_x4, q4_0x4_interleave,
     q4_kx8_gemm_uses_acts_x4, q4_kx8_interleave, q5_kx8_gemm_uses_acts_x4, q5_kx8_interleave,
-    q6_kx8_gemm_uses_acts_x4, q6_kx8_interleave, q8_0x4_gemm_uses_acts_x4, q8_0x4_interleave,
-    x4_gemm_serves_matvec, AccelX4, Q8ActsX4, Q8KActsX4, Q4_0X4_BLOCK_BYTES, Q4_0X4_GEMM_NC,
-    Q4_0X4_INTERLEAVE, Q4_0X4_NROWS, Q4_KX8_BLOCK_BYTES, Q4_KX8_GEMM_NC, Q4_KX8_NROWS,
-    Q5_KX8_BLOCK_BYTES, Q5_KX8_GEMM_NC, Q5_KX8_NROWS, Q6_KX8_BLOCK_BYTES, Q6_KX8_GEMM_NC,
-    Q6_KX8_NROWS, Q8K_ACTS_X4_NC, Q8_0X4_BLOCK_BYTES, Q8_0X4_GEMM_NC, Q8_0X4_INTERLEAVE,
-    Q8_0X4_NROWS,
+    q6_kx8_gemm_uses_acts_x4, q6_kx8_interleave, q8_0x4_gemm_uses_acts_x4, q8_0x4_groups,
+    q8_0x4_interleave, x4_gemm_serves_matvec, AccelX4, Q8ActsX4, Q8KActsX4, Q4_0X4_BLOCK_BYTES,
+    Q4_0X4_GEMM_NC, Q4_0X4_INTERLEAVE, Q4_0X4_NROWS, Q4_KX8_BLOCK_BYTES, Q4_KX8_GEMM_NC,
+    Q4_KX8_NROWS, Q5_KX8_BLOCK_BYTES, Q5_KX8_GEMM_NC, Q5_KX8_NROWS, Q6_KX8_BLOCK_BYTES,
+    Q6_KX8_GEMM_NC, Q6_KX8_NROWS, Q8K_ACTS_X4_NC, Q8_0X4_BLOCK_BYTES, Q8_0X4_GEMM_NC,
+    Q8_0X4_INTERLEAVE, Q8_0X4_NROWS,
 };
 
 use half::f16;

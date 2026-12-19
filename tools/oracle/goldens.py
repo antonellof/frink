@@ -43,21 +43,24 @@ def llama4_long_prompt():
     return " ".join(str(3 + (i * 7919 + 13) % 45) for i in range(8200))
 
 
-def deepseek4_long_prompt():
-    # `long_prompt()` in tests/deepseek4_graphs.rs.
+def long_prompt():
+    # `long_prompt()` in tests/common/engine_golden.rs.
     return " ".join(str(3 + (i * 7919 + 13) % 45) for i in range(230))
 
 
 MACROS = {
     "@GRAPH": lambda: GRAPH_PROMPT,
     "@LLAMA4_LONG": llama4_long_prompt,
-    "@DEEPSEEK4_LONG": deepseek4_long_prompt,
+    "@LONG": long_prompt,
 }
 
 
 def expand(arg):
     if arg in MACROS:
         return MACROS[arg]().split()
+    if arg.startswith("@"):
+        # The dumper would read it as one token, 0.
+        sys.exit(f"goldens.tsv names the prompt {arg}, which goldens.py does not define")
     return [arg.replace("$F", FIXTURES)]
 
 
