@@ -207,7 +207,9 @@ int main(void) {
         run(&f32_kind, 8, widths[c], MAX_N, true);
     }
     // Whole groups of eight, of four only, and scores past the last one.
-    const int scores[] = { 4, 5, 8, 12, 15, 64, 128 };
-    for (int i = 0; i < 7; i++) soft_max(scores[i]);
+    // 16 and 40 round to another answer if eight lanes close in another
+    // order; 8, 64 and 128 do not.
+    const int scores[] = { 4, 5, 8, 12, 15, 64, 128, 16, 40 };
+    for (size_t i = 0; i < sizeof(scores) / sizeof(scores[0]); i++) soft_max(scores[i]);
     return 0;
 }
