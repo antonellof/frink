@@ -398,7 +398,8 @@ slot count and an expected tok/s range from this host's own curve.
 
 `deepseek4` runs on a dedicated CPU engine ([`deepseek4.md`](deepseek4.md))
 whose experts go through this store; no real checkpoint of it has been
-run, and `FRINK_EXPERT_GATE_AHEAD=1` is refused there. Build and verify
+run, and `FRINK_EXPERT_GATE_AHEAD=1` is refused there. `nemochonk`
+([`nemochonk.md`](nemochonk.md)) is a second one under the same terms. Build and verify
 everything on MoEs that load from real files (OLMoE Q4_0, Qwen1.5-MoE)
 and `test_moe_fixture`.
 

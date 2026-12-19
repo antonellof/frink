@@ -568,10 +568,17 @@ fn an_offload_the_inkling_engine_cannot_do_is_refused() {
         .expect("other architectures are not this check's business");
 }
 
-/// DeepSeek-V4's engine has no device path: an explicit ask is refused
+/// A host-only engine has no device path: an explicit ask is refused
 /// on every build, and no ask (or `-ngl 0`) runs on the host.
 #[test]
-fn any_offload_of_deepseek4_is_refused() {
+fn any_offload_of_a_host_only_engine_is_refused() {
+    for arch in [frink_models::DEEPSEEK4_ARCH, frink_models::NEMOCHONK_ARCH] {
+        assert!(frink_models::is_host_only_arch(arch));
+        refuses_every_offload(arch);
+    }
+}
+
+fn refuses_every_offload(arch: &str) {
     let ask = |layers, device| OffloadAsk {
         layers,
         device,
@@ -584,7 +591,7 @@ fn any_offload_of_deepseek4_is_refused() {
             ask(None, Some(OffloadDevice::Metal)),
             ask(Some(GpuLayers::Auto), Some(OffloadDevice::Cuda)),
         ] {
-            let err = refuse_offload_the_engine_cannot_do("deepseek4", a, metal_build)
+            let err = refuse_offload_the_engine_cannot_do(arch, a, metal_build)
                 .expect_err(&format!("{a:?} must be refused"));
             assert!(err.to_string().contains("-ngl 0"), "{err}");
         }
@@ -594,7 +601,7 @@ fn any_offload_of_deepseek4_is_refused() {
             ask(Some(GpuLayers::Count(0)), Some(OffloadDevice::Metal)),
             ask(None, Some(OffloadDevice::Cpu)),
         ] {
-            refuse_offload_the_engine_cannot_do("deepseek4", a, metal_build)
+            refuse_offload_the_engine_cannot_do(arch, a, metal_build)
                 .unwrap_or_else(|e| panic!("{a:?} runs on the host: {e}"));
         }
     }

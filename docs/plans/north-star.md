@@ -111,8 +111,9 @@ without a rental.
    within the device's limit, so streamed experts stay out of core there
    too. Streaming turns itself on when the weights do not fit. Next: a
    run that really exceeds memory, and its measurement.
-   DeepSeek-V4 (`deepseek4`) streams its experts through the same store
-   on the CPU; no real checkpoint has run.
+   DeepSeek-V4 (`deepseek4`) and Mistral 5 (`nemochonk`) stream their
+   experts through the same store on the CPU; no real checkpoint of
+   either has run.
 
 ### D. Architectures
 
@@ -120,7 +121,9 @@ without a rental.
 9. **The architectures that refuse as unaudited** (#538), each as one
     file with a libllama golden and a greedy decode, or a refusal with
     its reason in [`MODELS.md`](../MODELS.md). Next is `deepseek41`, on
-    top of `deepseek4`, which runs ([`deepseek4.md`](deepseek4.md)).
+    top of `deepseek4`, which runs ([`deepseek4.md`](deepseek4.md)). `nemochonk` runs on
+    the CPU ([`nemochonk.md`](nemochonk.md), #885); its real-file check
+    and device kernels are open.
 10. **Multimodal** (#407): the Qwen-family projector first (`--mmproj`,
     image input on chat completions, Responses and Messages), every
     other projector type refused by name. The largest group of models

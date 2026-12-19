@@ -336,16 +336,11 @@ pub(super) const ROWS: &[ArchProfile] = &[
          `deepseek4`'s mHC without its compressed attention), averaged before the head \
          (`:797`). Every decoder here carries ONE residual stream",
     ),
-    // Landed upstream after the 2026-12-02 pin, read on 2026-12-18
-    // (`752103e9`).
     ArchProfile::dedicated(
         "nemochonk",
-        "three hyper-connection residual streams (src/models/nemochonk.cpp:17,87-114), \
-         Householder gated-delta-product recurrent layers (`:25,121`, `build_gdp` at \
-         `:236`), MQA under a sparse indexer mask (`:292`), a latent MoE with a \
-         `relu_clamp` of 16 and a router bias in score or logit space (`:26-33,299-300`), \
-         and an MTP head, over a hybrid memory with no RoPE. Every decoder here carries ONE \
-         residual stream, and no recurrent body here is a delta product",
+        "use load_nemochonk_engine_from_path / ServedEngine::Nemochonk (frink_models::models::\
+         nemochonk): three residual streams, gated delta products and indexed attention, which \
+         the generic GQA Decoder has no form of",
     ),
     // `zaya1` is in llama.cpp's NEOX group (`llama_model_rope_type`).
     ArchProfile {

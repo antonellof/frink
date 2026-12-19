@@ -6,7 +6,7 @@
 //! actually runs: `docs/MODELS.md`. Presets `glm_5_2` / `deepseek_v4_pro`
 //! / `kimi_k3` are sketches for synthetic tests — not real-checkpoint
 //! support. Dedicated engines live in `glm52_*`, `kimi_*` and
-//! `models::{deepseek4, inkling2}`.
+//! `models::{deepseek4, inkling2, nemochonk}`.
 
 pub mod act_layers;
 pub mod adapter_switch;
@@ -134,6 +134,7 @@ pub mod rope_finetuned;
 pub mod rope_layers;
 pub mod rope_ntk_alpha;
 pub mod rope_overrides;
+mod routed_batch;
 pub mod routed_weight_site;
 pub mod router_input;
 pub mod routing_counts;
@@ -145,6 +146,7 @@ pub mod scalar_multipliers;
 pub mod shortconv;
 pub mod skip_stream;
 pub mod slot_bank;
+mod sparse_index;
 pub mod speculative;
 pub mod ssm_block;
 pub mod sub_norms;
@@ -186,9 +188,10 @@ pub use engine::{
     MlaMoeFfn, MlaMoeRuntime, TextTokenizer,
 };
 pub use engine_factory::{
-    ensure_generic_decoder, load_deepseek4_engine_from_path, load_gemma4_engine_from_path,
-    load_glm52_engine_from_path, load_inkling2_engine_from_path, load_mla_engine_from_path,
-    select_engine_kind, EngineSelectError, SelectedEngineKind, ServedEngine,
+    ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,
+    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
+    load_mla_engine_from_path, load_nemochonk_engine_from_path, select_engine_kind,
+    EngineSelectError, SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use kv_budget::{
@@ -199,6 +202,7 @@ pub use kv_budget::{
 pub use loader::LoadError;
 pub use models::deepseek4::{Deepseek4Engine, Deepseek4Hparams, DEEPSEEK4_ARCH};
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
+pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
 pub use norm::NormOp;
 pub use penalty_window::PenaltyWindow;
 pub use pooling::{l2_normalize, pool, PoolingError, PoolingType};

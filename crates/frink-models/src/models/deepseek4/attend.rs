@@ -12,7 +12,6 @@ use frink_core::attention::{
     apply_rope_interleaved, apply_rope_interleaved_back, apply_rope_interleaved_yarn,
     causal_gqa_attention_biased, Yarn,
 };
-use frink_core::ggml_f32::{contracted, vec_dot};
 use frink_core::kv_q8::fwht_rows;
 use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::matmul::{rms_norm, rms_scale};
@@ -22,6 +21,7 @@ use frink_core::weight_matrix::WeightMatrix;
 use super::compress::{Compressor, CompressorState};
 use super::graph::mul_mat;
 use super::Deepseek4Hparams;
+use crate::sparse_index;
 
 /// A rotation of the trailing `n_rot` channels (`ggml_rope_set_offset`),
 /// interleaved pairs.
@@ -153,48 +153,6 @@ impl LayerCache {
     }
 }
 
-/// The `top_k` highest scores' indices, ascending. A tie keeps the lower
-/// block (ADR 0009: `ggml_top_k` leaves the order of ties unspecified).
-fn top_blocks(scores: &[f32], top_k: usize) -> Vec<usize> {
-    let mut ids: Vec<usize> = (0..scores.len()).collect();
-    if top_k < ids.len() {
-        if top_k == 0 {
-            return Vec::new();
-        }
-        ids.select_nth_unstable_by(top_k - 1, |&a, &b| {
-            scores[b]
-                .partial_cmp(&scores[a])
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.cmp(&b))
-        });
-        ids.truncate(top_k);
-        ids.sort_unstable();
-    }
-    ids
-}
-
-impl Indexer {
-    /// `ggml_lightning_indexer` for one token over its visible blocks:
-    /// per block, the sum over the heads of `max(q . k, 0) * w`.
-    fn scores(&self, q: &[f32], weights: &[f32], rows: &KvBuf, visible: usize) -> Vec<f32> {
-        const CHUNK: usize = 64;
-        let hd = self.compressor.head_dim;
-        let mut scores = vec![0f32; visible];
-        par::chunks_mut(&mut scores, CHUNK, 1, |c, out| {
-            let mut scratch = Vec::new();
-            let first = c * CHUNK;
-            let range = first * hd..(first + out.len()) * hd;
-            let keys = rows.view().read(range, &mut scratch);
-            for (s, k) in out.iter_mut().zip(keys.chunks_exact(hd)) {
-                *s = q.chunks_exact(hd).zip(weights).fold(0.0, |sum, (q, &w)| {
-                    contracted(vec_dot(q, k).max(0.0), w, sum)
-                });
-            }
-        });
-        scores
-    }
-}
-
 impl Attention {
     /// What `build_attention` returns for each token of `batch`.
     pub fn forward(
@@ -260,13 +218,14 @@ impl Attention {
                         .as_ref()
                         .expect("a CSA layer has an index cache");
                     let width = iq.len() / n;
-                    let scores = ix.scores(
+                    let scores = sparse_index::scores(
                         &iq[i * width..(i + 1) * width],
                         &w[i * hp.index_heads..(i + 1) * hp.index_heads],
                         &blocks.rows,
+                        ix.compressor.head_dim,
                         c.geometry.visible(pos),
                     );
-                    top_blocks(&scores, hp.index_top_k)
+                    sparse_index::top(&scores, hp.index_top_k)
                 }
             };
             let (keys, held) = cache.keys(hd, hp.n_swa, pos, &chosen);
@@ -361,15 +320,6 @@ impl LayerCache {
 mod tests {
     use super::*;
     use frink_core::attention::YarnScaling;
-
-    #[test]
-    fn top_blocks_come_back_in_block_order_and_a_tie_keeps_the_lower() {
-        let s = [0.5, 2.0, 0.0, 0.5, 3.0, 0.5];
-        assert_eq!(top_blocks(&s, 3), vec![0, 1, 4]);
-        assert_eq!(top_blocks(&s, 4), vec![0, 1, 3, 4]);
-        assert_eq!(top_blocks(&s, 9), (0..6).collect::<Vec<_>>());
-        assert_eq!(top_blocks(&s, 0), Vec::<usize>::new());
-    }
 
     /// The window holds `n_swa` rows, the token's own included
     /// (`p1 - p0 >= n_swa` is masked), and sliding never drops one a

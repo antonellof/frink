@@ -60,7 +60,7 @@ pub use wordpiece::{GgufWordPieceTokenizer, NormalizerOptions};
 ///
 /// Transcribed from `.scratch/llama.cpp/src/llama-vocab.cpp`: the
 /// `LLAMA_VOCAB_PRE_TYPE_LLAMA3` arm sets it for the whole llama3 group
-/// in one statement, and `tekken` and `chameleon` set it in arms of
+/// in one statement, and `tekken`, `tekken-num3` and `chameleon` set it in arms of
 /// their own. Llama-3.x GGUFs ship no explicit
 /// `tokenizer.ggml.add_bos_token`, so leaving the group out made every
 /// raw completion prompt one `<|begin_of_text|>` short of llama.cpp's.
@@ -77,6 +77,7 @@ const ADD_BOS_PRE: &[&str] = &[
     "jina-v5-nano",
     // arms of their own, same flag
     "tekken",
+    "tekken-num3",
     "chameleon",
 ];
 
@@ -1762,6 +1763,7 @@ mod eog_tests {
             "lfm2",
             "jina-v5-nano",
             "tekken",
+            "tekken-num3",
             "chameleon",
         ] {
             assert!(

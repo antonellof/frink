@@ -7,7 +7,9 @@
 //! for Gemma-4, [`frink_models::load_inkling2_engine_from_path`] for Inkling 2
 //! (`inkling2`, `inkling2_loop`, on the CPU or Metal),
 //! [`frink_models::load_deepseek4_engine_from_path`] for DeepSeek-V4
-//! (`deepseek4`, on the CPU), or
+//! (`deepseek4`, on the CPU),
+//! [`frink_models::load_nemochonk_engine_from_path`] for Mistral 5
+//! (`nemochonk`, on the CPU), or
 //! [`frink_models::load_glm52_engine_from_path`]
 //! for GLM-5.2 GGUFs (`glm-dsa`) when
 //! the file itself names via `tokenizer.ggml.model`
@@ -43,10 +45,10 @@ use frink_models::tokenizer::{SpecialTokens, StopTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
-    load_mla_engine_from_path, select_engine_kind, ByteTokenizer, Decoder, Deepseek4Engine,
-    Gemma4Engine, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer,
-    Glm52Engine, Inkling2Engine, KimiEngine, MlaEngine, ModelConfig, SelectedEngineKind,
-    ServedEngine, TextTokenizer,
+    load_mla_engine_from_path, load_nemochonk_engine_from_path, select_engine_kind, ByteTokenizer,
+    Decoder, Deepseek4Engine, Gemma4Engine, GgufBpeTokenizer, GgufPlamo2Tokenizer,
+    GgufSpmTokenizer, GgufUnigramTokenizer, Glm52Engine, Inkling2Engine, KimiEngine, MlaEngine,
+    ModelConfig, NemochonkEngine, SelectedEngineKind, ServedEngine, TextTokenizer,
 };
 
 /// The expert store's budget for a checkpoint of `weights`, `None` to
@@ -311,6 +313,8 @@ pub enum LoadedModel {
     Inkling2(EngineLoaded<Inkling2Engine>),
     /// DeepSeek-V4 (`deepseek4`), on the host.
     Deepseek4(EngineLoaded<Deepseek4Engine>),
+    /// Mistral 5 (`nemochonk`), on the host.
+    Nemochonk(EngineLoaded<NemochonkEngine>),
     /// An encoder-only embedding checkpoint (`bert`/BGE). It has no
     /// output head, so it never reaches any of the decoder loaders --
     /// see `crate::loaded::Loaded` for why it is not a `Model`.
@@ -401,7 +405,7 @@ pub(crate) fn load() -> anyhow::Result<Checkpoint> {
     }
 }
 
-fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
+pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
     let file = ShardedGguf::open(path)?;
     if file.shard_count() > 1 {
         tracing::info!(
@@ -455,6 +459,17 @@ fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
             let budget = expert_cache_bytes_for(Weights::of(&file))?;
             return load_deepseek4_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Deepseek4(m)));
+        }
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Nemochonk)) {
+            crate::lora::refuse_env_for_engine("NemoChonk")?;
+            crate::cli::refuse_offload_the_engine_cannot_do(
+                arch,
+                crate::cli::offload_ask(),
+                cfg!(feature = "metal"),
+            )?;
+            let budget = expert_cache_bytes_for(Weights::of(&file))?;
+            return load_nemochonk_checkpoint(path, &file, budget)
+                .map(|m| with(LoadedModel::Nemochonk(m)));
         }
     }
     load_real_gguf_checkpoint(path, &file).map(|m| with(LoadedModel::Gguf(m)))
@@ -598,6 +613,29 @@ pub(crate) fn load_deepseek4_checkpoint(
     )?;
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("DeepSeek-V4", crate::budget::server_host_kv_types()?)
+            .map_err(anyhow::Error::msg)?;
+    Ok(loaded)
+}
+
+/// Mistral 5, on the host, its experts streamed through a store of
+/// `budget` bytes when given.
+pub(crate) fn load_nemochonk_checkpoint(
+    path: &str,
+    file: &ShardedGguf,
+    budget: Option<u64>,
+) -> anyhow::Result<EngineLoaded<NemochonkEngine>> {
+    let mut loaded = load_engine_checkpoint(
+        path,
+        file,
+        "NemoChonk",
+        |p| load_nemochonk_engine_from_path(p, budget),
+        |s| match s {
+            ServedEngine::Nemochonk(e) => Some(*e),
+            _ => None,
+        },
+    )?;
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("NemoChonk", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     Ok(loaded)
 }

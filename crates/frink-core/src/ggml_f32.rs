@@ -50,10 +50,32 @@ pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
     match F32Body::host() {
         F32Body::Neon => vec_dot_neon(x, y),
-        F32Body::Avx => vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, loop_contracts()),
+        F32Body::Avx => vec_dot_avx(x, y),
         F32Body::Sse3 => vec_dot_sse3(x, y),
         F32Body::Scalar => x.iter().zip(y).map(|(a, b)| f64::from(a * b)).sum::<f64>() as f32,
     }
+}
+
+/// [`vec_dot_lanes`] over AVX's eight lanes, compiled for FMA where the
+/// host has it: without the target feature every `mul_add` is a libm
+/// call. The same arithmetic either way.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn vec_dot_avx(x: &[f32], y: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "fma,avx")]
+        fn fused(x: &[f32], y: &[f32]) -> f32 {
+            vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, true)
+        }
+        if loop_contracts() {
+            // SAFETY: `loop_contracts` is the FMA probe on x86, and this
+            // body runs only where AVX was detected (`F32Body::host`),
+            // the two features `fused` needs. Its scalar twin is the
+            // call below, the same generic body.
+            return unsafe { fused(x, y) };
+        }
+    }
+    vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, loop_contracts())
 }
 
 /// The body the host's ggml builds `ggml_vec_dot_f32` with: its
@@ -160,6 +182,7 @@ fn hadd8_any(l: &[f32]) -> f32 {
 /// The `GGML_SIMD` body: `ARR` (4) registers of `EPR` fused lanes per
 /// `4 * EPR`-element step, `x[0] += x[2]; x[1] += x[3]; x[0] += x[1]`,
 /// the register closed by `close`, then the unfused leftovers.
+#[inline(always)] // into a caller's target features
 fn vec_dot_lanes<const EPR: usize>(
     x: &[f32],
     y: &[f32],
@@ -175,6 +198,7 @@ fn vec_dot_lanes<const EPR: usize>(
 /// step, folded to one as `x[0] += x[2]; x[1] += x[3]; x[0] += x[1]`;
 /// with the count of elements they cover. The body both
 /// `ggml_vec_dot_f32` and `ggml_vec_dot_bf16` (`ggml_bf16`) run on AVX2.
+#[inline(always)]
 pub(crate) fn lanes<const EPR: usize>(x: &[f32], y: &[f32]) -> ([f32; EPR], usize) {
     const ARR: usize = 4;
     let step = ARR * EPR;
@@ -254,6 +278,7 @@ const LOOP_VF: usize = 4;
 /// `ee467158` on Apple silicon (a 4-element row sums unfused, a
 /// 2-element one fused), on x86 under GCC (#759), and on x86 without
 /// FMA, where nothing contracts (the qemu Nehalem job, #811).
+#[inline(always)]
 fn tail(mut sumf: f32, x: &[f32], y: &[f32], vf: usize, fused: bool) -> f32 {
     let split = x.len() - x.len() % vf;
     for (a, b) in x[..split].iter().zip(&y[..split]) {

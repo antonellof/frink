@@ -88,6 +88,7 @@ pub mod mpt;
 pub mod muse_glimmer;
 pub mod muse_spark;
 pub mod nanbeige;
+pub mod nemochonk;
 pub mod nemotron;
 pub mod nemotron_h;
 pub mod nemotron_h_moe;

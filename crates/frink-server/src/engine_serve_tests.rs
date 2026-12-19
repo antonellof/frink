@@ -124,11 +124,40 @@ async fn an_inkling_gguf_is_served_with_the_engines_own_tokens() {
 /// `model::load_gguf_file`, and the load is refused by the generic path.
 #[tokio::test]
 async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
+    streams_and_serves_its_own_tokens(
+        "deepseek4_q8",
+        |path, file, budget| model::load_deepseek4_checkpoint(path, file, budget),
+        Model::Deepseek4,
+    )
+    .await;
+}
+
+/// A `nemochonk` GGUF likewise.
+///
+/// Sabotage: drop the `SelectedEngineKind::Nemochonk` branch in
+/// `model::load_gguf_file`.
+#[tokio::test]
+async fn a_nemochonk_gguf_is_served_with_the_engines_own_tokens() {
+    streams_and_serves_its_own_tokens(
+        "nemochonk_mxfp4",
+        |path, file, budget| model::load_nemochonk_checkpoint(path, file, budget),
+        Model::Nemochonk,
+    )
+    .await;
+}
+
+async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
+    name: &str,
+    load: impl Fn(&str, &frink_gguf::ShardedGguf, Option<u64>) -> anyhow::Result<model::EngineLoaded<E>>,
+    serve: impl Fn(model::EngineLoaded<E>) -> Model,
+) {
     const N: usize = 6;
+    let path = fixture(name);
+    // The path a served file takes, not only the loader it ends in.
+    model::load_gguf_file(&path).expect("the server loads the file");
     let load = |budget| {
-        let path = fixture("deepseek4_q8");
         let file = frink_gguf::ShardedGguf::open(&path).unwrap();
-        model::load_deepseek4_checkpoint(&path, &file, budget).expect("the fixture loads")
+        load(&path, &file, budget).expect("the fixture loads")
     };
     let resident = load(None);
     let want = engine_greedy(&resident, "hi", N);
@@ -142,7 +171,7 @@ async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
                 .collect::<Vec<_>>(),
         );
         let model_name = loaded.name.clone();
-        let served = Model::Deepseek4(loaded);
+        let served = serve(loaded);
         assert_eq!(served.name(), model_name);
         // What `/metrics` reads.
         assert_eq!(served.expert_store_stats().is_some(), budget.is_some());

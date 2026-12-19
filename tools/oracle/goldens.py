@@ -43,15 +43,15 @@ def llama4_long_prompt():
     return " ".join(str(3 + (i * 7919 + 13) % 45) for i in range(8200))
 
 
-def deepseek4_long_prompt():
-    # `long_prompt()` in tests/deepseek4_graphs.rs.
+def long_prompt():
+    # `long_prompt()` in tests/common/engine_golden.rs.
     return " ".join(str(3 + (i * 7919 + 13) % 45) for i in range(230))
 
 
 MACROS = {
     "@GRAPH": lambda: GRAPH_PROMPT,
     "@LLAMA4_LONG": llama4_long_prompt,
-    "@DEEPSEEK4_LONG": deepseek4_long_prompt,
+    "@LONG": long_prompt,
 }
 
 

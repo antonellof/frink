@@ -10,12 +10,12 @@ use super::{Deepseek4Engine, Deepseek4State};
 use crate::models::inkling2::graph::f32_mul_mat;
 
 /// llama.cpp's default `n_ubatch`.
-pub(super) const N_UBATCH: usize = 512;
+pub(crate) const N_UBATCH: usize = 512;
 
 /// `build_lora_mm(w, x)` for `n` tokens: an F32 or BF16 weight through
 /// the kernel ggml picks for that shape, any other through its batched
 /// one.
-pub(super) fn mul_mat(w: &WeightMatrix, x: &[f32], n: usize) -> Vec<f32> {
+pub(crate) fn mul_mat(w: &WeightMatrix, x: &[f32], n: usize) -> Vec<f32> {
     match w {
         WeightMatrix::F32(_) | WeightMatrix::Bf16(_) => x
             .chunks_exact(w.cols())

@@ -45,6 +45,18 @@ are the ones worth reading twice.
   `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
   cannot parse; it ignored both. A model of kilobytes is no longer
   refused on a host with under 4 GiB free (#863).
+- **Mistral 5 Nano and Flash on the CPU** (`nemochonk`; #885, #538), on
+  its own engine (`frink_models::models::nemochonk`), from `frink run`,
+  `frink serve` and `frink parity`: three residual streams, gated
+  delta-product layers, attention under a lightning indexer, and latent
+  experts. It used to be refused. Held to libllama on four synthetic
+  fixtures, first token and 32-step greedy decode, with the router bias
+  on the score and on the logit; experts stream bit for bit with
+  resident. The `tekken-num3` pre-tokenizer its vocabulary names is
+  served too. No real checkpoint has been run
+  ([`docs/plans/nemochonk.md`](docs/plans/nemochonk.md) has the
+  commands). Any `-ngl` above 0 is refused, and so is an MTP head on its
+  own.
 - **DeepSeek-V4 on the CPU** (`deepseek4`; #538, #406), on its own engine
   (`frink_models::models::deepseek4`), from `frink run`, `frink serve`,
   `frink verify` and `frink parity`: hyper-connection streams, the raw

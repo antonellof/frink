@@ -19,7 +19,7 @@
 
 mod attend;
 mod compress;
-mod graph;
+pub(crate) mod graph;
 mod hc;
 mod load;
 mod moe;

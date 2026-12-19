@@ -62,6 +62,28 @@ pub(super) fn run_deepseek4_infer(
     })
 }
 
+/// Mistral 5 (`nemochonk`) via [`frink_models::NemochonkEngine`], on the
+/// host, its experts streamed when the budget says so.
+pub(super) fn run_nemochonk_infer(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+) -> anyhow::Result<()> {
+    let budget = super::expert_cache_budget(file)?;
+    run_token_engine(args, path, file, "NemoChonk", |path, args| {
+        let served = frink_models::load_nemochonk_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Nemochonk(engine) = served else {
+            anyhow::bail!("expected ServedEngine::Nemochonk");
+        };
+        let mut engine = *engine;
+        engine.kv_dtype =
+            frink_models::engine_kv_dtype("NemoChonk", super::host_kv_types_for(args)?)
+                .map_err(anyhow::Error::msg)?;
+        Ok(engine)
+    })
+}
+
 /// The run loop of an engine that takes its prompt through
 /// [`Engine::prefill`] and decodes token by token: one body for every
 /// such engine, `load` being the only part that differs.
@@ -593,10 +615,10 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
              or build with --features metal"
         );
     }
-    if arch == frink_models::DEEPSEEK4_ARCH && explicit_offload {
+    if frink_models::is_host_only_arch(arch) && explicit_offload {
         anyhow::bail!(
             "--n-gpu-layers: the {arch} engine runs on the host CPU only (no Metal, CUDA or \
-             Vulkan path yet, #406); refusing rather than running every layer on the host. Pass \
+             Vulkan path yet, #538); refusing rather than running every layer on the host. Pass \
              -ngl 0"
         );
     }

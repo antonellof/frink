@@ -51,3 +51,35 @@ pub(crate) fn check_shape(
     }
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use frink_gguf::{GgufError, GgufValue, MmapHandle, ShardedGguf, TensorInfo, TensorSource};
+
+    /// A file's header with some keys replaced, or removed.
+    pub(crate) struct Edited<'a> {
+        pub file: &'a ShardedGguf,
+        pub edits: Vec<(String, Option<GgufValue>)>,
+    }
+
+    impl TensorSource for Edited<'_> {
+        fn metadata(&self, key: &str) -> Option<&GgufValue> {
+            match self.edits.iter().find(|(k, _)| k == key) {
+                Some((_, value)) => value.as_ref(),
+                None => TensorSource::metadata(self.file, key),
+            }
+        }
+        fn find_tensor(&self, name: &str) -> Option<&TensorInfo> {
+            TensorSource::find_tensor(self.file, name)
+        }
+        fn tensor_bytes(&self, name: &str) -> Result<&[u8], GgufError> {
+            TensorSource::tensor_bytes(self.file, name)
+        }
+        fn tensor_mapped_range(
+            &self,
+            name: &str,
+        ) -> Result<(std::sync::Arc<MmapHandle>, std::ops::Range<usize>), GgufError> {
+            TensorSource::tensor_mapped_range(self.file, name)
+        }
+    }
+}
