@@ -46,7 +46,7 @@ pub use legacy_q8::{
     dot_mxfp4_q8_repacked, dot_mxfp4_q8_scalar, dot_q5_0_q8, dot_q5_0_q8_scalar, q8_lut_repacked,
 };
 pub mod kquant_vec_dot;
-pub use kquant_vec_dot::{dot_q4_k_q8_scalar, dot_q5_k_q8_scalar, dot_q6_k_q8_scalar};
+pub use kquant_vec_dot::{dot_q4_k_q8_scalar, dot_q5_k_q8_scalar, dot_q6_k_q8_scalar, Q6KClose};
 pub mod q4_1_q8_1;
 pub mod q5_1_q8_1;
 pub use q5_1_q8_1::dot_q5_1_q8;
@@ -70,18 +70,18 @@ pub use repack::{
     gemm_q5_kx8_group_x4_on, gemm_q6_kx8_group, gemm_q6_kx8_group_x4, gemm_q6_kx8_group_x4_on,
     gemm_q8_0x4_group, gemm_q8_0x4_group_x4, gemm_q8_0x4_group_x4_on, gemv_q4_0x4_group,
     gemv_q4_kx8_group, gemv_q4_kx8_group_x4_on, gemv_q4_kx8_q8_k, gemv_q5_kx8_group,
-    gemv_q5_kx8_q8_k, gemv_q6_kx8_group, gemv_q6_kx8_q8_k, gemv_q8_0x4_group, gemv_q8_0x4_q8_0,
-    interleaved_gemm_is_accelerated, make_block_q4_0x4, make_block_q4_kx8, make_block_q5_kx8,
-    make_block_q6_kx8, make_block_q8_0x4, pack_q4_0_matrix_x4, pack_q4_k_matrix_x8,
-    pack_q5_k_matrix_x8, pack_q6_k_matrix_x8, pack_q8_0_matrix_x4, preferred_interleave,
-    prepare_q8_acts_x4, prepare_q8_k_acts_x4, q4_0x4_gemm_uses_acts_x4, q4_0x4_interleave,
-    q4_kx8_gemm_uses_acts_x4, q4_kx8_interleave, q5_kx8_gemm_uses_acts_x4, q5_kx8_interleave,
-    q6_kx8_gemm_uses_acts_x4, q6_kx8_interleave, q8_0x4_gemm_uses_acts_x4, q8_0x4_groups,
-    q8_0x4_interleave, x4_gemm_serves_matvec, AccelX4, Q8ActsX4, Q8KActsX4, Q4_0X4_BLOCK_BYTES,
-    Q4_0X4_GEMM_NC, Q4_0X4_INTERLEAVE, Q4_0X4_NROWS, Q4_KX8_BLOCK_BYTES, Q4_KX8_GEMM_NC,
-    Q4_KX8_NROWS, Q5_KX8_BLOCK_BYTES, Q5_KX8_GEMM_NC, Q5_KX8_NROWS, Q6_KX8_BLOCK_BYTES,
-    Q6_KX8_GEMM_NC, Q6_KX8_NROWS, Q8K_ACTS_X4_NC, Q8_0X4_BLOCK_BYTES, Q8_0X4_GEMM_NC,
-    Q8_0X4_INTERLEAVE, Q8_0X4_NROWS,
+    gemv_q5_kx8_group_x4_on, gemv_q5_kx8_q8_k, gemv_q6_kx8_group, gemv_q6_kx8_group_x4_on,
+    gemv_q6_kx8_q8_k, gemv_q8_0x4_group, gemv_q8_0x4_q8_0, interleaved_gemm_is_accelerated,
+    make_block_q4_0x4, make_block_q4_kx8, make_block_q5_kx8, make_block_q6_kx8, make_block_q8_0x4,
+    pack_q4_0_matrix_x4, pack_q4_k_matrix_x8, pack_q5_k_matrix_x8, pack_q6_k_matrix_x8,
+    pack_q8_0_matrix_x4, preferred_interleave, prepare_q8_acts_x4, prepare_q8_k_acts_x4,
+    q4_0x4_gemm_uses_acts_x4, q4_0x4_interleave, q4_kx8_gemm_uses_acts_x4, q4_kx8_interleave,
+    q5_kx8_gemm_uses_acts_x4, q5_kx8_interleave, q6_kx8_gemm_uses_acts_x4, q6_kx8_interleave,
+    q8_0x4_gemm_uses_acts_x4, q8_0x4_groups, q8_0x4_interleave, x4_gemm_serves_matvec, AccelX4,
+    Q8ActsX4, Q8KActsX4, Q4_0X4_BLOCK_BYTES, Q4_0X4_GEMM_NC, Q4_0X4_INTERLEAVE, Q4_0X4_NROWS,
+    Q4_KX8_BLOCK_BYTES, Q4_KX8_GEMM_NC, Q4_KX8_NROWS, Q5_KX8_BLOCK_BYTES, Q5_KX8_GEMM_NC,
+    Q5_KX8_NROWS, Q6_KX8_BLOCK_BYTES, Q6_KX8_GEMM_NC, Q6_KX8_NROWS, Q8K_ACTS_X4_NC,
+    Q8_0X4_BLOCK_BYTES, Q8_0X4_GEMM_NC, Q8_0X4_INTERLEAVE, Q8_0X4_NROWS,
 };
 
 use half::f16;
@@ -827,9 +827,6 @@ pub fn dot_q4_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("i8mm") {
-            return unsafe { simd_aarch64::dot_q4_k_q8_neon_i8mm(row_bytes, act) };
-        }
         if std::arch::is_aarch64_feature_detected!("dotprod") {
             return unsafe { simd_aarch64::dot_q4_k_q8_neon_sdot(row_bytes, act) };
         }
@@ -901,8 +898,15 @@ pub fn gemm_q5_k_q8_row_scalar(row_bytes: &[u8], acts: &[Q8KActivations], out: &
     }
 }
 
-/// One Q6_K weight row × `acts.len()` Q8_K activations → `out[j]`.
-pub fn gemm_q6_k_q8_row(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f32]) {
+/// One Q6_K weight row × `acts.len()` Q8_K activations → `out[j]`,
+/// each super-block closed as `close` says. Off ARM ggml has one close for
+/// this kind and `close` is not read.
+pub fn gemm_q6_k_q8_row(
+    row_bytes: &[u8],
+    acts: &[Q8KActivations],
+    close: Q6KClose,
+    out: &mut [f32],
+) {
     assert_eq!(out.len(), acts.len());
     if acts.is_empty() {
         return;
@@ -911,11 +915,12 @@ pub fn gemm_q6_k_q8_row(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f3
     {
         if acts.len() <= Q6_K_GEMM_NC && std::arch::is_aarch64_feature_detected!("dotprod") {
             unsafe {
-                simd_aarch64::gemm_q6_k_q8_neon_sdot(row_bytes, acts, out);
+                simd_aarch64::gemm_q6_k_q8_neon_sdot(row_bytes, acts, close, out);
             }
             return;
         }
     }
+    let _ = close;
     // Every other host runs the row's `vec_dot` once per activation, as
     // ggml does where it has no repacked kernel.
     for (o, act) in out.iter_mut().zip(acts) {
@@ -2125,6 +2130,7 @@ mod simd_aarch64 {
         Q5_1_BLOCK_ELEMS, Q5_K_BLOCK_BYTES, Q5_K_BLOCK_ELEMS, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS,
         Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS, Q8_1_BLOCK_BYTES, Q8_1_BLOCK_ELEMS,
     };
+    use crate::kquant_vec_dot::{close_q4_k, close_q5_k, close_q6_k, Q6KClose};
     use half::f16;
     use std::arch::aarch64::*;
 
@@ -2433,7 +2439,7 @@ mod simd_aarch64 {
                 let (_, m) = q4_k_scale_min(i, &scales);
                 sum_min += m as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
             }
-            acc -= dmin * da * sum_min as f32;
+            let mut isum = 0i32;
 
             let mut q_off = 0usize;
             let mut base = 0usize;
@@ -2452,26 +2458,14 @@ mod simd_aarch64 {
                     isum1 = neon_i8_dot_widen(isum1, lo, a0);
                     isum2 = neon_i8_dot_widen(isum2, hi, a1);
                 }
-                acc += d
-                    * da
-                    * (sc1 as f32 * vaddvq_s32(isum1) as f32
-                        + sc2 as f32 * vaddvq_s32(isum2) as f32);
+                isum += sc1 as i32 * vaddvq_s32(isum1) + sc2 as i32 * vaddvq_s32(isum2);
                 q_off += 32;
                 base += 64;
                 is += 2;
             }
+            acc = close_q4_k(acc, d * da, dmin * da, isum, sum_min);
         }
         acc
-    }
-
-    /// NEON Q4_K × Q8_K on i8mm hosts. llama.cpp `ggml_vec_dot_q4_K_q8_K`
-    /// uses SMMLA only for nrc==2 / repacked GEMM tiles (see repack.cpp);
-    /// single-row vec-dot stays on dotprod until frink Q4_K repack lands.
-    /// Dispatched when `is_aarch64_feature_detected!("i8mm")` so callers
-    /// can prefer the feature without changing numerics.
-    #[target_feature(enable = "neon,i8mm")]
-    pub unsafe fn dot_q4_k_q8_neon_i8mm(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
-        dot_q4_k_q8_neon_sdot(row_bytes, act)
     }
 
     /// NEON Q4_K × Q8_K with SDOT.
@@ -2500,7 +2494,7 @@ mod simd_aarch64 {
                 let (_, m) = q4_k_scale_min(i, &scales);
                 sum_min += m as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
             }
-            acc -= dmin * da * sum_min as f32;
+            let mut isum = 0i32;
 
             let mut q_off = 0usize;
             let mut base = 0usize;
@@ -2519,14 +2513,12 @@ mod simd_aarch64 {
                     isum1 = neon_sdot(isum1, lo, a0);
                     isum2 = neon_sdot(isum2, hi, a1);
                 }
-                acc += d
-                    * da
-                    * (sc1 as f32 * vaddvq_s32(isum1) as f32
-                        + sc2 as f32 * vaddvq_s32(isum2) as f32);
+                isum += sc1 as i32 * vaddvq_s32(isum1) + sc2 as i32 * vaddvq_s32(isum2);
                 q_off += 32;
                 base += 64;
                 is += 2;
             }
+            acc = close_q4_k(acc, d * da, dmin * da, isum, sum_min);
         }
         acc
     }
@@ -2559,7 +2551,7 @@ mod simd_aarch64 {
                 let (_, m) = q4_k_scale_min(i, &scales);
                 sum_min += m as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
             }
-            acc -= dmin * da * sum_min as f32;
+            let mut isum = 0i32;
 
             let mut q_off = 0usize;
             let mut base = 0usize;
@@ -2586,16 +2578,14 @@ mod simd_aarch64 {
                     isum1 = neon_i8_dot_widen(isum1, lo, a0);
                     isum2 = neon_i8_dot_widen(isum2, hi, a1);
                 }
-                acc += d
-                    * da
-                    * (sc1 as f32 * vaddvq_s32(isum1) as f32
-                        + sc2 as f32 * vaddvq_s32(isum2) as f32);
+                isum += sc1 as i32 * vaddvq_s32(isum1) + sc2 as i32 * vaddvq_s32(isum2);
                 q_off += 32;
                 base += 64;
                 is += 2;
                 u1 <<= 2;
                 u2 <<= 2;
             }
+            acc = close_q5_k(acc, d * da, dmin * da, isum, sum_min);
         }
         acc
     }
@@ -2628,7 +2618,7 @@ mod simd_aarch64 {
                 let (_, m) = q4_k_scale_min(i, &scales);
                 sum_min += m as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
             }
-            acc -= dmin * da * sum_min as f32;
+            let mut isum = 0i32;
 
             let mut q_off = 0usize;
             let mut base = 0usize;
@@ -2655,16 +2645,14 @@ mod simd_aarch64 {
                     isum1 = neon_sdot(isum1, lo, a0);
                     isum2 = neon_sdot(isum2, hi, a1);
                 }
-                acc += d
-                    * da
-                    * (sc1 as f32 * vaddvq_s32(isum1) as f32
-                        + sc2 as f32 * vaddvq_s32(isum2) as f32);
+                isum += sc1 as i32 * vaddvq_s32(isum1) + sc2 as i32 * vaddvq_s32(isum2);
                 q_off += 32;
                 base += 64;
                 is += 2;
                 u1 <<= 2;
                 u2 <<= 2;
             }
+            acc = close_q5_k(acc, d * da, dmin * da, isum, sum_min);
         }
         acc
     }
@@ -2703,15 +2691,15 @@ mod simd_aarch64 {
                 sc_only[i] = s;
                 mins[i] = m;
             }
+            let (mut isums, mut sum_mins) = ([0i32; 4], [0i32; 4]);
             for j in 0..n {
                 let act = &acts[j];
-                let da = act.d[b];
                 let bsums = &act.bsums[b * 16..(b + 1) * 16];
                 let mut sum_min = 0i32;
                 for i in 0..8 {
                     sum_min += mins[i] as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
                 }
-                out[j] -= dmin * da * sum_min as f32;
+                sum_mins[j] = sum_min;
             }
             let mut q_off = 0usize;
             let mut base = 0usize;
@@ -2737,7 +2725,6 @@ mod simd_aarch64 {
                 }
                 for j in 0..n {
                     let q8 = acts[j].q.as_ptr().add(b * Q5_K_BLOCK_ELEMS);
-                    let da = acts[j].d[b];
                     let mut isum1 = vdupq_n_s32(0);
                     let mut isum2 = vdupq_n_s32(0);
                     for g in 0..2 {
@@ -2746,16 +2733,17 @@ mod simd_aarch64 {
                         isum1 = neon_sdot(isum1, lo_cols[g], a0);
                         isum2 = neon_sdot(isum2, hi_cols[g], a1);
                     }
-                    out[j] += d
-                        * da
-                        * (sc1 as f32 * vaddvq_s32(isum1) as f32
-                            + sc2 as f32 * vaddvq_s32(isum2) as f32);
+                    isums[j] += sc1 as i32 * vaddvq_s32(isum1) + sc2 as i32 * vaddvq_s32(isum2);
                 }
                 q_off += 32;
                 base += 64;
                 is += 2;
                 u1 <<= 2;
                 u2 <<= 2;
+            }
+            for j in 0..n {
+                let da = acts[j].d[b];
+                out[j] = close_q5_k(out[j], d * da, dmin * da, isums[j], sum_mins[j]);
             }
         }
     }
@@ -2766,6 +2754,7 @@ mod simd_aarch64 {
     pub unsafe fn gemm_q6_k_q8_neon_sdot(
         row_bytes: &[u8],
         acts: &[Q8KActivations],
+        close: Q6KClose,
         out: &mut [f32],
     ) {
         debug_assert_eq!(out.len(), acts.len());
@@ -2871,7 +2860,8 @@ mod simd_aarch64 {
                 }
             }
             for j in 0..n {
-                out[j] += d_all * acts[j].d[b] * (isums[j] - 32 * isum_mins[j]) as f32;
+                let isum = isums[j] - 32 * isum_mins[j];
+                out[j] = close_q6_k(out[j], d_all * acts[j].d[b], isum, close);
             }
         }
     }
@@ -2977,7 +2967,7 @@ mod simd_aarch64 {
                     + vaddvq_s32(neon_sdot(z, b3, q8_3)) * (*sc.add(3) as i32);
                 sc = sc.add(4);
             }
-            acc += d_all * da * (isum - 32 * isum_mins) as f32;
+            acc = close_q6_k(acc, d_all * da, isum - 32 * isum_mins, Q6KClose::Fused);
         }
         acc
     }
@@ -5445,8 +5435,8 @@ mod tests {
 
     #[test]
     #[cfg(target_arch = "aarch64")]
-    fn dot_q4_k_q8_i8mm_matches_scalar_when_available() {
-        if !std::arch::is_aarch64_feature_detected!("i8mm") {
+    fn dot_q4_k_q8_neon_bodies_match_scalar_when_available() {
+        if !std::arch::is_aarch64_feature_detected!("dotprod") {
             return;
         }
         let n_blocks = 3;
@@ -5466,13 +5456,17 @@ mod tests {
             }
         }
         let act = quantize_activations_q8_k(&x);
-        let scalar = dot_q4_k_q8_scalar(&weights, &act);
-        let i8mm = unsafe { simd_aarch64::dot_q4_k_q8_neon_i8mm(&weights, &act) };
-        assert_eq!(i8mm, scalar, "i8mm must match scalar");
-        let dispatched = dot_q4_k_q8(&weights, &act);
+        let want = dot_q4_k_q8_scalar(&weights, &act);
+        // SAFETY: NEON is aarch64's baseline and DotProd was detected.
+        let (widen, sdot) = unsafe {
+            (
+                simd_aarch64::dot_q4_k_q8_neon(&weights, &act),
+                simd_aarch64::dot_q4_k_q8_neon_sdot(&weights, &act),
+            )
+        };
         assert_eq!(
-            dispatched, scalar,
-            "dispatch must match scalar on i8mm host"
+            (widen.to_bits(), sdot.to_bits()),
+            (want.to_bits(), want.to_bits())
         );
     }
 
@@ -5512,12 +5506,7 @@ mod tests {
         gemm_q5_k_q8_row(&Q5_K_TEST_BLOCK, &acts, &mut out);
         for (j, act) in acts.iter().enumerate() {
             let want = dot_q5_k_q8(&Q5_K_TEST_BLOCK, act);
-            let err = (out[j] - want).abs();
-            assert!(
-                err < 1e-4,
-                "act {j}: gemm {got} vs dot {want}",
-                got = out[j]
-            );
+            assert_eq!(out[j].to_bits(), want.to_bits(), "act {j}");
         }
     }
 
@@ -5532,15 +5521,10 @@ mod tests {
             })
             .collect();
         let mut out = vec![0f32; acts.len()];
-        gemm_q6_k_q8_row(&Q6_K_TEST_BLOCK, &acts, &mut out);
+        gemm_q6_k_q8_row(&Q6_K_TEST_BLOCK, &acts, Q6KClose::Fused, &mut out);
         for (j, act) in acts.iter().enumerate() {
             let want = dot_q6_k_q8(&Q6_K_TEST_BLOCK, act);
-            let err = (out[j] - want).abs();
-            assert!(
-                err < 1e-3,
-                "act {j}: gemm {got} vs dot {want}",
-                got = out[j]
-            );
+            assert_eq!(out[j].to_bits(), want.to_bits(), "act {j}");
         }
     }
 
