@@ -11,6 +11,8 @@
 #   ref_logits    scripts/gptoss_reference_logits.cpp, what writes the goldens
 #   chat_render   tools/oracle/chat_render.cpp, llama-server's prompt for
 #                 one request, against libllama-common
+#   chat_parse    tools/oracle/chat_parse.cpp, llama-server's reading of a
+#                 model's reply, against libllama-common
 #   mtmd_embd     tools/oracle/mtmd_embd.cpp, libmtmd's image embeddings for
 #                 one mmproj and one image (the multimodal oracle)
 #   mtmd_decode   tools/oracle/mtmd_decode.cpp, libmtmd + libllama's greedy
@@ -119,6 +121,9 @@ c++ -std=c++17 -O2 "$ROOT/scripts/gptoss_reference_logits.cpp" \
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/chat_render.cpp" \
   -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/vendor" \
   -L"$BUILD/bin" -lllama-common -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/chat_render"
+c++ -std=c++17 -O2 "$ROOT/tools/oracle/chat_parse.cpp" \
+  -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/vendor" \
+  -L"$BUILD/bin" -lllama-common -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/chat_parse"
 # DFlash drafting rounds (`tools/oracle/goldens.tsv`, kind `dflash`):
 # reads `src/llama-ext.h`, the speculative extension API.
 c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \
