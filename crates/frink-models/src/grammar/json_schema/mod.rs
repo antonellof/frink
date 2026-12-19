@@ -96,6 +96,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
+pub use converter::GrammarSize;
 pub use error::SchemaError;
 pub use value::JsonValue;
 
@@ -161,6 +162,18 @@ impl GrammarBuilder {
         Self {
             conv: Converter::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// A builder whose rules count on top of `size`.
+    pub fn counting_from(size: GrammarSize) -> Self {
+        let mut builder = Self::new();
+        builder.conv.size = size;
+        builder
+    }
+
+    /// How large the grammar is so far.
+    pub fn size(&self) -> GrammarSize {
+        self.conv.size
     }
 
     /// Compile `schema` into a rule named `name`, and return the name it

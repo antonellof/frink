@@ -19,12 +19,12 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use frink_models::chat_template::TemplateError;
-use frink_models::grammar::json_schema::GrammarBuilder;
+use frink_models::grammar::json_schema::{GrammarBuilder, GrammarSize};
 use frink_models::grammar::{Grammar, SchemaError};
 use serde_json::{json, Value};
 
 use super::wire::{parameters, Turn, HERMES_AUTO_OPEN};
-use super::{compile, invalid, ToolSpec};
+use super::{compile, invalid, ToolSpec, TOO_LARGE};
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -176,8 +176,13 @@ pub(crate) fn build(
     prompt: &str,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
     let any_schema = auto.format == ToolCallFormat::Gemma4;
+    // One size for all of them, so that this stops where `compile` does.
+    let mut size = GrammarSize::default();
     for tool in tools.iter().filter(|_| !any_schema) {
-        match GrammarBuilder::new().add_schema_value("parameters", parameters(tool)) {
+        let mut schema = GrammarBuilder::counting_from(size);
+        let read = schema.add_schema_value("parameters", parameters(tool));
+        size = schema.size();
+        match read {
             Err(e) if refused_upstream(&e) => {
                 return Err(invalid(
                     format!(
@@ -198,6 +203,9 @@ pub(crate) fn build(
     match compile(tools, auto.format, turn) {
         Ok(grammar) => grammar.start(prompt).map(Some),
         Err(defect @ (StatusCode::INTERNAL_SERVER_ERROR, _)) => Err(defect),
+        Err((status, axum::Json(why))) if why["error"]["code"] == TOO_LARGE => {
+            Err((status, axum::Json(why)))
+        }
         Err((_, axum::Json(why))) => {
             tracing::warn!(
                 "tool calls of this request are sampled without a grammar: {}",
@@ -380,5 +388,45 @@ mod tests {
         let (status, axum::Json(body)) = with(json!({"type": "banana"})).err().unwrap();
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "tools");
+    }
+
+    /// A schema whose grammar doubles at every level (#939) is a 400 that
+    /// names its tool, under `auto` as under a forced choice, and so are
+    /// tools that are too much only together.
+    ///
+    /// Sabotage: leave the `TOO_LARGE` arm out of `build`; red.
+    #[test]
+    fn tools_that_make_too_large_a_grammar_are_refused_by_name() {
+        let nested = |levels: usize| {
+            (0..levels).fold(json!({"type": "string"}), |inner, _| {
+                json!({"type": ["object", "object"], "properties": {"a": inner}, "required": ["a"]})
+            })
+        };
+        let tools = |levels: usize, count: usize| -> Vec<Value> {
+            (0..count)
+                .map(|i| {
+                    let schema = json!({"type": "object", "properties": {"a": nested(levels)}});
+                    json!({"type": "function", "function": {
+                        "name": format!("tool_{i}"), "parameters": schema,
+                    }})
+                })
+                .collect()
+        };
+        for choice in ["auto", "required"] {
+            let ask = |levels, count| {
+                let extra = json!({"tools": tools(levels, count), "tool_choice": choice});
+                params(QWEN3, extra)
+            };
+            assert!(ask(6, 2).expect("small enough").grammar.is_some());
+            for (levels, count, named) in [(30, 1, "tool_0"), (10, 12, "tool_")] {
+                let Err((status, axum::Json(body))) = ask(levels, count) else {
+                    panic!("{choice}: {levels} levels in {count} tools were served");
+                };
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(body["error"]["code"], TOO_LARGE, "{body}");
+                let message = body["error"]["message"].as_str().unwrap();
+                assert!(message.contains(named), "{message}");
+            }
+        }
     }
 }

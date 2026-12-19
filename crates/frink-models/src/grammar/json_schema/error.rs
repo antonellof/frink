@@ -57,6 +57,8 @@ pub enum SchemaError {
         at: String,
         why: String,
     },
+    /// The grammar would pass [`super::GrammarSize`]'s limits.
+    TooLarge,
     /// The top-level schema did not end up owning the rule named `root`,
     /// so the grammar's entry point would be some subschema's rule. This
     /// is reachable upstream (a property named `""` takes `root` first)
@@ -106,6 +108,14 @@ impl fmt::Display for SchemaError {
             SchemaError::RefNotFound { reference, token } => write!(
                 f,
                 "JSON schema $ref {reference:?} does not resolve: {token:?} is not in the document"
+            ),
+            SchemaError::TooLarge => write!(
+                f,
+                "JSON schema makes a grammar that is too large: at most {} schemas and {} MiB of \
+                 rules in one request. A \"type\" that lists several types is converted once for \
+                 each, with all that is nested in it",
+                super::GrammarSize::MAX_NODES,
+                super::GrammarSize::MAX_TEXT >> 20
             ),
             SchemaError::RefCollision { pointer } => write!(
                 f,

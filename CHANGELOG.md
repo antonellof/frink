@@ -458,6 +458,12 @@ are the ones worth reading twice.
   `object` and `array` arguments, which were a 400, now work, and their
   shape is enforced. A schema with an unknown `type` or a `$ref` to
   nothing leaves that tool's arguments free instead of a 400.
+- **A JSON schema may make a grammar of at most 20,000 schemas and 16 MiB
+  of rules per request** (#939). Above that the request is a 400, which
+  names the tool where the schema is a tool's `parameters`. A `type` that
+  lists several types is converted once for each, so a schema of 1 KB with
+  16 such lists nested made 51 MB of grammar, and each further level
+  doubled it.
 
 ### Fixed
 
