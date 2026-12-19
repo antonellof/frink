@@ -54,7 +54,8 @@ use std::sync::{Arc, OnceLock};
 use frink_core::cache::KvCache;
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, image_backend_refusal, tokenize, Chunk, EncoderDevice, Evaluated, PromptText,
+    eval_chunks, image_backend_refusal, prompt_rows, tokenize, Chunk, EncoderDevice, Evaluated,
+    PromptText, TextVocab,
 };
 use frink_models::mmproj::image::{decode_image, ImageError};
 use frink_models::tokenizer::SpecialTokens;
@@ -493,6 +494,14 @@ fn validate_filename(name: &str) -> bool {
 // Decode side: the rendered prompt to chunks, and the prefill
 // ---------------------------------------------------------------------
 
+/// What a request may use: the deployment's context ceiling and the
+/// output the request asks for.
+#[derive(Clone, Copy)]
+pub(crate) struct Budget<'a> {
+    pub(crate) ceiling: Option<&'a crate::budget::ContextCeiling>,
+    pub(crate) max_tokens: usize,
+}
+
 /// The chunks of a chat prompt that holds an image, or `None` for any
 /// other prompt. Refused by name: a model with no projector, a
 /// dedicated engine, and the batch scheduler.
@@ -500,6 +509,7 @@ pub(crate) fn prompt_chunks(
     model: &crate::Model,
     batched: bool,
     prompt: Prompt<'_>,
+    budget: Budget<'_>,
 ) -> Result<Option<Vec<Chunk>>, DecodeError> {
     let Prompt::Chat(rendered) = prompt else {
         return Ok(None);
@@ -531,12 +541,16 @@ pub(crate) fn prompt_chunks(
                 .into(),
         ));
     }
-    chunks(tower, &m.tokenizer, m.bos_id, rendered, media).map(Some)
+    chunks(tower, &m.tokenizer, m.bos_id, rendered, media, budget).map(Some)
 }
 
 /// `tokenize_chat_prompt` with a projector: the render split at its
 /// marker, text tokenized with special tokens parsed and BOS in front
-/// where the vocabulary adds one, each image encoded by `tower`.
+/// where the vocabulary adds one, each image cut as `tower` cuts it and
+/// its parts encoded. A prompt past the context ceiling is refused
+/// before any image is resized or encoded: a small image may be dozens
+/// of tiles, and upstream sets no limit on how many images one request
+/// holds.
 ///
 /// No EOS at the end: the server's text prompts get none either
 /// (`prompt_input::Prompt::tokens`), and neither the Qwen-VL nor the
@@ -547,13 +561,10 @@ pub(crate) fn chunks(
     bos_id: Option<usize>,
     rendered: &RenderedPrompt,
     media: &RequestMedia,
+    budget: Budget<'_>,
 ) -> Result<Vec<Chunk>, DecodeError> {
-    let rows = media
-        .images
-        .iter()
-        .map(|img| tower.encode_image_on(img, encoder_device()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| DecodeError::Unsupported(format!("the projector: {e}")))?;
+    let unsupported = |e| DecodeError::Unsupported(format!("the projector: {e}"));
+    let images = tower.plan(&media.images).map_err(unsupported)?;
     let text = PromptText {
         text: rendered.text(),
         marker: &media.marker,
@@ -561,21 +572,20 @@ pub(crate) fn chunks(
         first: bos_id,
         last: None,
     };
-    let encode = |t: &str, s: SpecialTokens| tokenizer.encode(t, s);
-    tokenize(&text, rows, tower.image_markers(), &encode).map_err(DecodeError::Unsupported)
-}
-
-/// Cache rows an image prompt writes: every text token and every image
-/// row. Its positions are fewer (an image advances them by its longer
-/// side), which is why it has a cache of its own.
-pub(crate) fn rows(chunks: &[Chunk]) -> usize {
-    chunks
-        .iter()
-        .map(|c| match c {
-            Chunk::Text(ids) => ids.len(),
-            Chunk::Image(img) => img.n_tokens(),
-        })
-        .sum()
+    let vocab = TextVocab {
+        encode: &|t, s| tokenizer.encode(t, s),
+        find: &|t| tokenizer.find_piece(t),
+    };
+    let chunks = tokenize(&text, images, &tower.image_markers(), &vocab)
+        .map_err(DecodeError::Unsupported)?;
+    // `generate::generate` asks the same ceiling the same question and
+    // clamps `max_tokens` by the answer; here only its refusal counts.
+    if let Some(ceiling) = budget.ceiling {
+        ceiling.fit(prompt_rows(&chunks), budget.max_tokens)?;
+    }
+    tower
+        .encode_chunks(chunks, &media.images, encoder_device())
+        .map_err(unsupported)
 }
 
 /// `mtmd_helper_eval_chunks` from position 0 into fresh caches, at the

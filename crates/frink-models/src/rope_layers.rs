@@ -24,7 +24,7 @@
 //! | `smollm3` | `(il + 1) % 4 != 0` | `smollm3.cpp:5,69` |
 //! | `smallthinker` | `step == n_layer \|\| il % step != 0` | `smallthinker.cpp:18,108-109` |
 //! | `afmoe` | `step > 0 && (il + 1) % step != 0` | `afmoe.cpp:137-138` |
-//! | `llama4` | `step > 0 && (il + 1) % step != 0` | `llama4.cpp:11,145-146` |
+//! | `llama4` | the file's `attention.rope_pattern`, else `step == 0 \|\| (il + 1) % step != 0` | `llama4.cpp:11,26-30,153` |
 //!
 //! **`exaone-moe` and `exaone4` are ONE rule, not two that look
 //! alike.** `exaone-moe.cpp:4` sets `swa_type = LLAMA_SWA_TYPE_STANDARD`
@@ -59,6 +59,11 @@
 //! encodes that way.
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use frink_gguf::{GgufValue, TensorSource};
+
+use crate::loader::LoadError;
 
 /// Which of a period's layers is the one that does NOT rotate.
 ///
@@ -119,12 +124,11 @@ pub enum RopeLayers {
     /// one entry per layer, nonzero meaning "rotate"
     /// (`llama-hparams.cpp:333-343`, `llama_hparams::has_rope`).
     ///
-    /// `grep -rn LLM_KV_ATTENTION_ROPE_PATTERN src/models/*.cpp` over
-    /// the 155 graphs is `granite-swa.cpp:43` alone (measured
-    /// 2026-09-19), and `llama-model.cpp:1314` fills the array with 1
-    /// for every architecture first, so an absent key is
-    /// [`RopeLayers::All`] and this variant is only ever built from a
-    /// key that is present.
+    /// Only the graphs whose definition says they read the key
+    /// ([`RopePatternRead`]) get it, and only from a key that is present:
+    /// an absent one leaves the graph's own rule, which is
+    /// [`RopeLayers::All`] for `granite_swa` and one layer in four for
+    /// `llama4`.
     ///
     /// `graniteswitch` fills the SAME array from a scalar
     /// (`rope.scaling.finetuned`, `granite-switch.cpp:12-15`), which is
@@ -215,23 +219,79 @@ const fn step(n: usize) -> NonZeroUsize {
 ///
 /// `n_layers` is here for exactly one row: `smallthinker.cpp:108`
 /// rotates everything when its step equals the layer count.
-/// The architectures whose graph reads `{arch}.attention.rope_pattern`,
-/// with the line: `grep -rn LLM_KV_ATTENTION_ROPE_PATTERN
-/// src/models/*.cpp` over the 155 graphs (2026-09-19).
+/// How `arch`'s graph reads `{arch}.attention.rope_pattern`, stated by
+/// its `crate::models` definition (`TopologyFacts::rope_pattern_read`).
 ///
-/// A name here means the FILE decides, and
-/// [`RopeLayers::FileMask`] is built from the key when it is present.
-/// For every other architecture the key is dead metadata, exactly as
-/// upstream treats it: `llama-model.cpp:1314` fills the array with 1
-/// before any per-architecture loader runs, and only these graphs read
-/// it back.
-///
-/// `granite_swa` (`granite-swa.cpp:43`), the one such graph, states it
-/// in `crate::models::granite_swa` (#403 step 9a).
-pub fn reads_rope_pattern(arch: &str) -> bool {
+/// For an [`RopePatternRead::Unread`] architecture the key is dead
+/// metadata, exactly as upstream treats it: `llama-model.cpp:1710` fills
+/// the array with 1 before any per-architecture loader runs, and only
+/// the graphs that read it take the file's answer.
+pub fn rope_pattern_read(arch: &str) -> RopePatternRead {
     crate::models::ArchFacts::of(arch)
         .topology
-        .reads_rope_pattern
+        .rope_pattern_read
+}
+
+/// Which loader call a graph reads `attention.rope_pattern` with. The
+/// two differ on a scalar and on an array of the wrong length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RopePatternRead {
+    /// Not read.
+    Unread,
+    /// `get_arr` (`granite-swa.cpp:43`, `flint.cpp:14`,
+    /// `domyn-edge.cpp:16`): an array of any length up to
+    /// `LLAMA_MAX_LAYERS`, the layers past its end keeping the seed of 1.
+    /// A scalar is not an array, which leaves the whole seed where the
+    /// read is optional and throws where it is required (the definition's
+    /// `load_checks`).
+    Array,
+    /// `get_key_or_arr(.., n_layer(), false)` (`llama4.cpp:30`): a
+    /// `uint32` for every layer, or an array of exactly one entry per
+    /// trunk layer (`llama-model-loader.cpp:462-505`).
+    KeyOrArray,
+}
+
+/// The file's answer for which layers rotate, or `None` where the
+/// graph's own rule ([`rope_layers`]) stands.
+///
+/// `n_blocks` is the file's `block_count`, `n_layers` the trunk's
+/// (`hparams.n_layer()`), which is the length `get_key_or_arr` requires.
+pub(crate) fn read_rope_mask(
+    file: &impl TensorSource,
+    arch: &str,
+    key: &str,
+    read: RopePatternRead,
+    n_blocks: usize,
+    n_layers: usize,
+) -> Result<Option<Arc<[bool]>>, LoadError> {
+    let refuse = |why: String| Err(LoadError::UnsupportedFeature(arch.to_string(), why));
+    let flags = |items: &[GgufValue], n: usize| {
+        crate::swa_layers::get_arr_layer_flags(arch, key, items, n, true).map(Some)
+    };
+    match (read, file.metadata(key)) {
+        (RopePatternRead::Unread, _) | (_, None) => Ok(None),
+        (RopePatternRead::Array, Some(GgufValue::Array(items))) => flags(items, n_blocks),
+        (RopePatternRead::Array, Some(_)) => Ok(None),
+        (RopePatternRead::KeyOrArray, Some(GgufValue::Array(items))) => {
+            if items.len() != n_layers {
+                return refuse(format!(
+                    "`{key}` has {} entries for {n_layers} layers; llama.cpp reads it with \
+                     `get_key_or_arr`, which throws on any other length \
+                     (llama-model-loader.cpp:485-487)",
+                    items.len()
+                ));
+            }
+            flags(items, n_layers)
+        }
+        (RopePatternRead::KeyOrArray, Some(GgufValue::U32(v))) => {
+            Ok(Some(vec![*v != 0; n_layers].into()))
+        }
+        // `get_key<uint32_t>` throws on every other type, a bool included.
+        (RopePatternRead::KeyOrArray, Some(v)) => refuse(format!(
+            "`{key}` is {v:?}; llama.cpp reads a scalar here as a uint32 and throws on any \
+             other type (llama-model-loader.cpp:167-173)"
+        )),
+    }
 }
 
 /// Which layers of `arch` rotate, through the registry: the rule a
@@ -308,7 +368,7 @@ pub const PER_LAYER_ROPE_GATES: &[(&str, &str)] = &[
     ("smollm3", "src/models/smollm3.cpp:5,69"),
     ("smallthinker", "src/models/smallthinker.cpp:18,108-109"),
     ("afmoe", "src/models/afmoe.cpp:137-138"),
-    ("llama4", "src/models/llama4.cpp:11,145-146"),
+    ("llama4", "src/models/llama4.cpp:11,26-30,153"),
 ];
 
 #[cfg(test)]
@@ -426,5 +486,49 @@ mod tests {
                 "{arch} has no `use_rope` in src/models/"
             );
         }
+    }
+
+    /// `get_arr` and `get_key_or_arr` part on a scalar and on a length:
+    /// the first keeps the seed for what an array does not say, the
+    /// second throws unless it says everything.
+    #[test]
+    fn the_two_reads_part_on_a_scalar_and_on_a_short_array() {
+        use RopePatternRead::{Array, KeyOrArray, Unread};
+        const KEY: &str = "llama4.attention.rope_pattern";
+        let array = |v: &[bool]| GgufValue::Array(v.iter().map(|&b| GgufValue::Bool(b)).collect());
+        // Five blocks, four of them the trunk.
+        let read = |value: Option<GgufValue>, how| {
+            let mut file = crate::test_source::StubSource::with_tensors(&[]);
+            if let Some(v) = value {
+                file = file.with_key(KEY, v);
+            }
+            read_rope_mask(&file, "llama4", KEY, how, 5, 4)
+        };
+        let mask = |v: &[bool]| Some(Arc::<[bool]>::from(v));
+        let full = [true, false, true, true];
+        assert_eq!(read(None, KeyOrArray).unwrap(), None);
+        assert_eq!(read(Some(array(&full)), Unread).unwrap(), None);
+        assert_eq!(read(Some(array(&full)), KeyOrArray).unwrap(), mask(&full));
+        for (v, want) in [(1, [true; 4]), (0, [false; 4])] {
+            let got = read(Some(GgufValue::U32(v)), KeyOrArray).unwrap();
+            assert_eq!(got, mask(&want));
+        }
+        for (bad, why) in [
+            (array(&full[..3]), "3 entries for 4 layers"),
+            (array(&[true; 5]), "5 entries for 4 layers"),
+            // `get_key<uint32_t>` throws on any other scalar type.
+            (GgufValue::Bool(true), "as a uint32"),
+        ] {
+            let err = read(Some(bad), KeyOrArray).unwrap_err().to_string();
+            assert!(err.contains(why), "{err}");
+        }
+        assert_eq!(
+            read(Some(array(&[false])), Array).unwrap(),
+            mask(&[false, true, true, true, true])
+        );
+        assert_eq!(read(Some(GgufValue::U32(0)), Array).unwrap(), None);
+        assert_eq!(rope_pattern_read("llama4"), KeyOrArray);
+        assert_eq!(rope_pattern_read("granite_swa"), Array);
+        assert_eq!(rope_pattern_read("llama"), Unread);
     }
 }

@@ -20,7 +20,8 @@
 //!   prepended per image when the prompt holds none, and a marker count
 //!   that is not the image count refused (`mtmd-cli.cpp:393`; frink's
 //!   message is `mtmd_tokenize`'s, which says the same). There is no
-//!   limit on the count. Each image is encoded on its own
+//!   limit on the count. A projector that tiles (Idefics3) makes several
+//!   chunks of one image. Each image or tile is encoded on its own
 //!   (`mtmd_batch_add_chunk` batches only for a graph that
 //!   `support_batch`es, and no Qwen graph does) and decoded at the
 //!   running position, which each advances by its longer side.
@@ -35,8 +36,8 @@ use std::path::Path;
 use frink_gguf::TensorSource;
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, image_backend_refusal, tokenize, Chunk, EncoderDevice, Evaluated, PromptText,
-    DEFAULT_MEDIA_MARKER,
+    eval_chunks, image_backend_refusal, prompt_rows, text_tokens, tokenize, Chunk, EncoderDevice,
+    Evaluated, PromptText, TextVocab, DEFAULT_MEDIA_MARKER,
 };
 use frink_models::mmproj::image::decode_image;
 use frink_models::mmproj::preprocess::RgbImage;
@@ -48,42 +49,12 @@ use super::*;
 /// `llama-mtmd-cli` evaluates its chunks in. `frink run` has no `-b`.
 pub(super) const N_BATCH: usize = 2048;
 
-/// `parse_csv_row`: commas split fields, a field that starts with `"`
-/// is quoted (commas inside it kept, `""` an escaped quote), and a `"`
-/// inside an unquoted field is a literal.
-pub(super) fn parse_csv_row(input: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' if !in_quotes => {
-                if field.is_empty() {
-                    in_quotes = true;
-                } else {
-                    field.push('"');
-                }
-            }
-            '"' => {
-                if chars.peek() == Some(&'"') {
-                    field.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = false;
-                }
-            }
-            ',' if !in_quotes => fields.push(std::mem::take(&mut field)),
-            c => field.push(c),
-        }
-    }
-    fields.push(field);
-    fields
-}
-
 /// Every `--image` value, in order, split as upstream splits them.
 pub(super) fn image_paths(args: &InferArgs) -> Vec<String> {
-    args.image.iter().flat_map(|v| parse_csv_row(v)).collect()
+    args.image
+        .iter()
+        .flat_map(|v| frink_core::argv::parse_csv_row(v))
+        .collect()
 }
 
 /// The prompt with `llama-mtmd-cli`'s single-turn rule applied: one
@@ -164,8 +135,7 @@ pub(super) struct Prefilled {
     pub text_tokens: Vec<usize>,
 }
 
-/// The rows a prompt will write and its text tokens, before anything
-/// runs, so the context check comes first.
+/// A prompt's chunks, the rows it will write and its text tokens.
 pub(super) struct Tokenized {
     pub chunks: Vec<Chunk>,
     pub rows: usize,
@@ -173,18 +143,19 @@ pub(super) struct Tokenized {
 }
 
 /// The prompt split at its markers and tokenized as `mtmd_tokenize`
-/// does, each image encoded by the projector.
+/// does, each image then cut as the projector cuts it and encoded. A
+/// prompt whose rows do not fit `ctx_size` is refused in between: one
+/// image may be dozens of tiles, each a pass through the encoder.
 pub(super) fn tokenize_prompt(
     media: &Media,
     prompt: &str,
     tokenizer: &CliTokenizer,
     file: &ShardedGguf,
+    ctx_size: usize,
 ) -> anyhow::Result<Tokenized> {
-    let rows = media
-        .images
-        .iter()
-        .map(|img| media.tower.encode_image_on(img, media.encoder))
-        .collect::<Result<Vec<_>, _>>()
+    let images = media
+        .tower
+        .plan(&media.images)
         .map_err(|e| anyhow::anyhow!("--mmproj: {e}"))?;
     let token = |key: &str| file.metadata_u64(key).map(|v| v as usize);
     let text = PromptText {
@@ -198,24 +169,22 @@ pub(super) fn tokenize_prompt(
         last: token("tokenizer.ggml.eos_token_id")
             .filter(|_| file.metadata_bool("tokenizer.ggml.add_eos_token") == Some(true)),
     };
-    let encode = |t: &str, s: SpecialTokens| tokenizer.encode(t, s);
-    let chunks = tokenize(&text, rows, media.tower.image_markers(), &encode)
+    let vocab = TextVocab {
+        encode: &|t, s| tokenizer.encode(t, s),
+        find: &|t| tokenizer.find_piece(t),
+    };
+    let chunks = tokenize(&text, images, &media.tower.image_markers(), &vocab)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut n_rows = 0;
-    let mut text_tokens = Vec::new();
-    for chunk in &chunks {
-        match chunk {
-            Chunk::Text(ids) => {
-                n_rows += ids.len();
-                text_tokens.extend_from_slice(ids);
-            }
-            Chunk::Image(img) => n_rows += img.n_tokens(),
-        }
-    }
+    let rows = prompt_rows(&chunks);
+    super::prompt::check_fits(rows, ctx_size)?;
+    let chunks = media
+        .tower
+        .encode_chunks(chunks, &media.images, media.encoder)
+        .map_err(|e| anyhow::anyhow!("--mmproj: {e}"))?;
     Ok(Tokenized {
+        rows,
+        text_tokens: text_tokens(&chunks),
         chunks,
-        rows: n_rows,
-        text_tokens,
     })
 }
 
@@ -238,18 +207,6 @@ pub(super) fn prefill(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `parse_csv_row` as `common/arg.cpp` writes it: a quoted field
-    /// keeps its commas and unescapes `""`; a quote inside an unquoted
-    /// field is a literal; an empty field stays.
-    #[test]
-    fn image_values_split_as_llama_cpp_splits_them() {
-        assert_eq!(parse_csv_row("a.png,b.jpg"), ["a.png", "b.jpg"]);
-        assert_eq!(parse_csv_row(r#""x,y.png",z.png"#), ["x,y.png", "z.png"]);
-        assert_eq!(parse_csv_row(r#""say ""hi"".png""#), [r#"say "hi".png"#]);
-        assert_eq!(parse_csv_row(r#"a"b.png"#), [r#"a"b.png"#]);
-        assert_eq!(parse_csv_row("a.png,"), ["a.png", ""]);
-    }
 
     /// `llama-mtmd-cli`: a marker per image in front of a prompt without
     /// one; a prompt that places its own marker is left as it is.

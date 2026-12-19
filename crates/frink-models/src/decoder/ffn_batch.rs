@@ -175,19 +175,9 @@ impl Decoder {
         let routed_dim = routed_input.len();
 
         // Metal: fuse all top-k experts into one CB (one wait) when every
-        // routed expert has Metal matvec launches. A layer with shared
-        // experts (rare for OLMoE; they ran on the host above) keeps the
-        // host path.
-        // `launch_moe_topk_swiglu` is SwiGLU-only, so a GeGLU MoE layer
-        // keeps the host path rather than taking a kernel that computes
-        // a different activation. A latent layer keeps it too: the
-        // launch writes `hidden_dim` and has no projection back.
+        // routed expert has Metal matvec launches.
         #[cfg(feature = "metal")]
-        if frink_core::metal_dense_enabled()
-            && act.is_swiglu()
-            && layer.moe.shared_experts.is_empty()
-            && !layer.moe.experts_need_host()
-        {
+        if frink_core::metal_dense_enabled() && Self::topk_launch_matches_host(layer, config, act) {
             if let Some(fused) = Self::try_metal_moe_topk(layer, routed_input, &decision) {
                 return fused;
             }

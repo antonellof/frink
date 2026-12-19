@@ -5,6 +5,7 @@
 //! uses for `--api-key`, so existing deployments and tests aren't
 //! affected unless explicitly configured.
 
+use crate::api_keys::KeyRing;
 use axum::{
     body::Body,
     extract::State,
@@ -19,11 +20,6 @@ use axum::{
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-#[derive(Clone)]
-pub struct AuthConfig {
-    pub api_key: Arc<String>,
-}
-
 /// The key a request presents, by either accepted spelling.
 ///
 /// `Authorization: Bearer` is the OpenAI convention and was the only
@@ -32,7 +28,7 @@ pub struct AuthConfig {
 /// pointed at a keyed deployment got a 401 no matter what key it held.
 /// Both are read here; the Authorization header wins when a client
 /// sends both, because it is the more specific request.
-fn presented_key(headers: &axum::http::HeaderMap) -> Option<&str> {
+pub(crate) fn presented_key(headers: &axum::http::HeaderMap) -> Option<&str> {
     headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -40,19 +36,19 @@ fn presented_key(headers: &axum::http::HeaderMap) -> Option<&str> {
         .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
 }
 
-/// Rejects any request that does not present the configured key, as
+/// Rejects any request that does not present one of the server's keys, as
 /// either `Authorization: Bearer <key>` or `x-api-key: <key>`. Only
 /// ever added to the router when `FRINK_API_KEY` is set (see
 /// `main.rs`) -- there is no "disabled" state to check here, keeping
 /// the common unauthenticated path free of any per-request branch.
-pub async fn require_api_key(
-    State(config): State<AuthConfig>,
+pub(crate) async fn require_api_key(
+    State(keys): State<Arc<KeyRing>>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let provided = presented_key(req.headers());
+    let known = presented_key(req.headers()).and_then(|key| keys.cap_of(key));
 
-    if provided == Some(config.api_key.as_str()) {
+    if known.is_some() {
         next.run(req).await
     } else {
         (
@@ -278,10 +274,12 @@ mod tests {
 
     #[test]
     fn rate_limiter_refills_over_time() {
-        let limiter = RateLimiter::new(1, 1000.0); // fast refill for a quick test
+        // A token every ten seconds, and the clock moved by hand: no
+        // pause between two lines refills it, and nothing sleeps.
+        let limiter = RateLimiter::new(1, 0.1);
         assert!(limiter.try_acquire());
         assert!(!limiter.try_acquire());
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        limiter.inner.lock().unwrap().last_refill -= std::time::Duration::from_secs(11);
         assert!(
             limiter.try_acquire(),
             "tokens must refill over time, not stay exhausted forever"

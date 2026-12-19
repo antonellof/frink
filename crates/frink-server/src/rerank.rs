@@ -328,7 +328,7 @@ pub async fn rerank(
     headers: axum::http::HeaderMap,
     Json(req): Json<RerankRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let call = Call::new(&headers);
+    let call = Call::new(&state, &headers);
     let result = rerank_inner(&state, req).await;
     // Same accounting rule as `/v1/embeddings`: the encoder passes are
     // real prompt tokens, and there is no decode loop, so the

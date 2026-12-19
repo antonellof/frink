@@ -421,9 +421,9 @@ plus every vocabulary entry on llama.cpp's literal EOG list
 ```
 
 `--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
-`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral` and `mlp`
-(LLaVA 1.5, Yi-VL; not LLaVA 1.6's tiles) are served, every
-other projector is refused by name. `--image FILE` is repeatable and each
+`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`
+(LLaVA 1.5, Yi-VL; not LLaVA 1.6's tiles) and `idefics3` (SmolVLM,
+SmolVLM2) are served, every other projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
 keeps its comma). As in `llama-mtmd-cli`, a prompt without
 `<__media__>` gets one in front per image; a prompt that holds the
@@ -435,7 +435,10 @@ advances by its longer side (Qwen, M-RoPE) or by its row count
 (Gemma 3, whose image rows are also decoded with causal attention
 off, as libmtmd decodes them; Pixtral, whose rows include an
 `[IMG_BREAK]` after each row of the image, and `[IMG_END]` after it;
-LLaVA, one row per patch and no marker on either side). The prompt then goes through the chat
+LLaVA, one row per patch and no marker on either side). `idefics3` cuts
+each image into a grid of tiles and an overview, each encoded and
+decoded on its own behind the text that names its row and column. A
+prompt whose images do not fit `-c` is refused before any is encoded. The prompt then goes through the chat
 template (or is taken raw under `--no-cnv`), is split at the markers,
 and its text is tokenized with special tokens parsed and BOS added as
 `mtmd_tokenize` adds it: in front, even when the template printed one,
@@ -1241,7 +1244,11 @@ frink's own behaviour:
 
 - `--port 0` asks the kernel for a free port and announces it on stdout
   ([Running under a supervisor](#running-under-a-supervisor)).
-- `--api-key` also gates `/admin`. An empty `--api-key-file` is refused.
+- `--api-key` also gates `/admin`. It takes a comma-separated list and
+  repeats, and `--api-key-file` (one key per line, `#` for comments)
+  adds to it, as in llama-server. A file with no key is refused.
+- `--api-key-max-priority` limits the request `priority` of each key
+  (`FRINK_API_KEY_MAX_PRIORITY` in [CONFIG.md](CONFIG.md)).
 - `--slot-save-path` is refused at startup when it is not a directory.
   Slots restore into the prefix cache, so `FRINK_PREFIX_CACHE_ENTRIES`
   must be set too.

@@ -11,10 +11,9 @@
 //! the FILE decide that. Every other per-layer RoPE gate in
 //! `frink_models::rope_layers` is a rule read out of a literal:
 //! `exaone-moe`'s `is_swa(il)`, `smollm3`'s `(il + 1) % 4`, `cohere2`'s
-//! window. `grep -rn LLM_KV_ATTENTION_ROPE_PATTERN src/models/*.cpp`
-//! over the 155 graphs is that one line, so
-//! `RopeLayers::FileMask` is built for this architecture and for
-//! nothing else -- upstream seeds the array with 1 for every model
+//! window. `RopeLayers::FileMask` is built only for an architecture whose
+//! definition says its graph reads the key
+//! (`rope_layers::RopePatternRead`) -- upstream seeds the array with 1 for every model
 //! (`llama-model.cpp:1314`) and only this graph reads it back, so
 //! honouring the key elsewhere would answer differently from llama.cpp
 //! on a file that carries it as dead metadata.

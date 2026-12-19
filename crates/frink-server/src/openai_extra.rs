@@ -31,11 +31,11 @@ pub(crate) struct Call {
 }
 
 impl Call {
-    pub(crate) fn new(headers: &axum::http::HeaderMap) -> Self {
+    pub(crate) fn new(state: &AppState, headers: &axum::http::HeaderMap) -> Self {
         Call {
             request_id: frink_api::next_request_id(),
             started: std::time::Instant::now(),
-            attribution: Attribution::from_headers(headers),
+            attribution: Attribution::of(state, headers),
         }
     }
 
@@ -484,7 +484,7 @@ pub async fn tokenize(
     headers: axum::http::HeaderMap,
     Json(req): Json<TokenizeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let call = Call::new(&headers);
+    let call = Call::new(&state, &headers);
     let result = tokenize_inner(&state, req);
     // No `usage`, deliberately. Tokenizing runs the tokenizer and not
     // the model, and `prompt_tokens` here feeds `tokens_prompt_total`,
@@ -544,7 +544,7 @@ pub async fn detokenize(
     headers: axum::http::HeaderMap,
     Json(req): Json<DetokenizeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let call = Call::new(&headers);
+    let call = Call::new(&state, &headers);
     let result = detokenize_inner(&state, req);
     // Same reasoning as `tokenize`: no forward pass, so no usage.
     call.record(
@@ -576,7 +576,7 @@ pub async fn completions(
     headers: axum::http::HeaderMap,
     Json(req): Json<CompletionsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let call = Call::new(&headers);
+    let call = Call::new(&state, &headers);
     crate::cache_admin::check_admission(&state)?;
     req.validate()?;
     let prompt = req.prompt_text()?.to_string();
@@ -624,7 +624,7 @@ pub async fn completions(
         interleave_choices: false,
         // Scheduling hint only: orders batcher admission and preemption,
         // never what comes back. `None` is arrival order.
-        priority: req.unimplemented.priority()?,
+        priority: req.unimplemented.priority(call.attribution.priority_cap)?,
         // `allowed_token_ids` and `bad_words`, both steering the
         // draw. The bad words are still STRINGS here; the layer
         // with the tokenizer resolves them (`run_generation_emit`).

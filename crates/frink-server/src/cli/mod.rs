@@ -87,16 +87,29 @@ pub struct ServerArgs {
     ctx_size: Option<usize>,
 
     /// Require `Authorization: Bearer <key>`, llama.cpp's `--api-key`.
+    /// Several keys are a comma-separated list, and the flag repeats.
     /// Sets `FRINK_API_KEY`, which also gates `/admin`.
     #[arg(long = "api-key", value_name = "KEY")]
-    api_key: Option<String>,
+    api_key: Vec<String>,
 
-    /// Read the API key from a file, llama.cpp's `--api-key-file`.
+    /// Read API keys from a file, one per line, `#` lines skipped:
+    /// llama.cpp's `--api-key-file`. Adds to `--api-key`.
     ///
     /// Preferred over `--api-key` on a shared host: an argument is
     /// visible in `ps` to every user on the machine.
-    #[arg(long = "api-key-file", value_name = "PATH", conflicts_with = "api_key")]
-    api_key_file: Option<std::path::PathBuf>,
+    #[arg(long = "api-key-file", value_name = "PATH")]
+    api_key_file: Vec<std::path::PathBuf>,
+
+    /// The highest request `priority` each API key may ask for: one
+    /// entry per key, in the keys' order (`--api-key` first, then the
+    /// files), an empty entry for no limit. A request above its key's
+    /// limit is a 400. Sets `FRINK_API_KEY_MAX_PRIORITY`.
+    #[arg(
+        long = "api-key-max-priority",
+        value_name = "N,N,...",
+        allow_hyphen_values = true
+    )]
+    api_key_max_priority: Option<String>,
 
     /// Name this model answers to in `/v1/models` and in responses,
     /// llama.cpp's `-a` / `--alias`. Sets `FRINK_MODEL_NAME`.
@@ -824,23 +837,13 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
         // SAFETY: called before the runtime starts worker threads.
         unsafe { std::env::set_var("FRINK_CB_MAX_CONTEXT", n.to_string()) };
     }
-    if let Some(key) = &args.api_key {
+    if let Some(keys) = api_key_row(&args.api_key, &args.api_key_file)? {
         // SAFETY: called before the runtime starts worker threads.
-        unsafe { std::env::set_var("FRINK_API_KEY", key) };
+        unsafe { std::env::set_var("FRINK_API_KEY", keys) };
     }
-    if let Some(path) = &args.api_key_file {
-        let key = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("reading --api-key-file {}: {e}", path.display()))?;
-        let key = key.trim();
-        if key.is_empty() {
-            anyhow::bail!(
-                "--api-key-file {} is empty: an empty key would leave every route open, \
-                 which is the opposite of what passing the flag asked for",
-                path.display()
-            );
-        }
+    if let Some(caps) = &args.api_key_max_priority {
         // SAFETY: called before the runtime starts worker threads.
-        unsafe { std::env::set_var("FRINK_API_KEY", key) };
+        unsafe { std::env::set_var("FRINK_API_KEY_MAX_PRIORITY", caps) };
     }
     if let Some(alias) = &args.alias {
         if alias.contains(',') {
@@ -1093,6 +1096,27 @@ pub(crate) fn apply_cli_overrides(args: &ServerArgs) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// `--api-key` and `--api-key-file` as one `FRINK_API_KEY`, or `None`
+/// when neither was given. A file without a key is refused: passing the
+/// flag asked for the routes to be closed.
+fn api_key_row(keys: &[String], files: &[std::path::PathBuf]) -> anyhow::Result<Option<String>> {
+    let mut rows = keys.to_vec();
+    for path in files {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("reading --api-key-file {}: {e}", path.display()))?;
+        let row = crate::api_keys::row_from_file(&text);
+        if row.is_empty() {
+            anyhow::bail!(
+                "--api-key-file {} is empty: no key would leave every route open, \
+                 which is the opposite of what passing the flag asked for",
+                path.display()
+            );
+        }
+        rows.push(row);
+    }
+    Ok((!rows.is_empty()).then(|| rows.join(",")))
 }
 
 #[cfg(test)]

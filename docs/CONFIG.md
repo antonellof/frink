@@ -219,7 +219,8 @@ set, including `/admin/*`, `/metrics` and `/cache/stats`.
 
 | Var | Effect |
 |---|---|
-| `FRINK_API_KEY` | Bearer token (`Authorization: Bearer <key>`) required by every route except `/health`, the `/admin` control surface included. `--api-key` / `--api-key-file` set it |
+| `FRINK_API_KEY` | Bearer token (`Authorization: Bearer <key>`) required by every route except `/health`, the `/admin` control surface included. Several keys are a comma-separated list, split as llama-server splits `--api-key` (a key holding a comma goes in double quotes). Set but holding no key is a startup error. `--api-key` / `--api-key-file` set it |
+| `FRINK_API_KEY_MAX_PRIORITY` | The highest request `priority` each key may ask for: comma-separated integers, one per key in the order of `FRINK_API_KEY`, an empty entry for no limit (`FRINK_API_KEY=a,b` with `10,` limits `a` only). Any other number of entries is a startup error. `--api-key-max-priority` sets it |
 | `FRINK_ALLOW_UNAUTHENTICATED_REMOTE` | `1`, permit binding a non-loopback address with no API key. Without it the server refuses to start that way |
 | `FRINK_TLS_CERT` / `FRINK_TLS_KEY` | PEM cert and key; both or neither (one alone is a startup error). Unset is plain HTTP. `--ssl-cert-file` / `--ssl-key-file` set them |
 | `FRINK_CORS_ORIGINS` | Comma-separated exact origins; `*` is rejected. Needed to serve Frink Studio (`ui/`) from another origin; `ui/`'s dev server (`npm run dev`) proxies the API instead |

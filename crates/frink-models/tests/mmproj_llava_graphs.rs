@@ -24,13 +24,13 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm, refusal, rewrite, variant, worst, TOL};
+use common::mmproj::{fixture, read_ppm, refusal, rewrite, variant, whole, worst, TOL};
 use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{FfnOp, MmprojError, VisionTower};
 use frink_models::mmproj::llava::{LlavaProjector, LlavaVision, PAD_COLOR};
 use frink_models::mmproj::ops::{Matrix, NormKind};
 use frink_models::mmproj::preprocess::{
-    letterbox, normalize, preprocess, resize_bicubic, Resample, Resize, RgbImage,
+    letterbox, normalize, resize_bicubic, Resample, Resize, RgbImage,
 };
 use frink_models::mmproj::projector::Projector;
 
@@ -57,7 +57,7 @@ fn edited(src: &str, tag: &str, meta: &[(&str, Option<GgufValue>)], drop: &[&str
 
 fn encode(tower: &LlavaVision, image: &str) -> Vec<f32> {
     let hp = &tower.hparams;
-    let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
+    let img = whole(hp, image);
     let rows = tower.encode(&img).unwrap();
     assert_eq!(rows.len(), tower.side().pow(2) * tower.n_embd_out());
     rows
@@ -131,7 +131,11 @@ fn the_llava_mmproj_loads_its_own_parts() {
     let text = frink_gguf::GgufFile::open(fixture("pixtral12b_text_tiny.gguf")).unwrap();
     let n_embd = text.metadata_u64("llama.embedding_length").unwrap() as usize;
     assert_eq!(tower.n_embd_out(), n_embd);
-    assert_eq!(VisionTower::Llava(tower).image_markers(), ("", ""));
+    let markers = VisionTower::Llava(tower).image_markers();
+    assert_eq!(
+        (markers.begin, markers.end, markers.tiles.is_none()),
+        ("", "", true)
+    );
 
     let norm = llava(fixture(NORM));
     let hp = &norm.hparams;

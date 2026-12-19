@@ -5,7 +5,8 @@
 //! `--image` and the server's media parts reach it (step 5); the host and
 //! Metal bodies decode it (steps 4b and 6a). Any number of images, as
 //! upstream (step 8), through the Qwen-VL text towers, Gemma 3's,
-//! Pixtral's (`mistral3`, `llama`) and LLaVA's (`llama`; step 7).
+//! Pixtral's (`mistral3`, `llama`), LLaVA's and Idefics3's (`llama`;
+//! step 7).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -17,6 +18,15 @@
 //!   and `[IMG_END]` after, LLaVA neither), the markers joining the
 //!   neighbouring text chunks. BOS goes in front of the first chunk
 //!   (`add_special` and the vocabulary's `add_bos`), EOS at the end.
+//! - **Tiles.** A projector whose preprocessor cuts an image
+//!   ([`super::tiles`]) makes several image chunks of it, an overview
+//!   and a grid, with the text of [`super::markers`] between them; each
+//!   is encoded and decoded as a whole image is, at the running
+//!   position, and nothing else tells the decode they are one image.
+//! - **Size.** [`VisionTower::plan`] works out what each image becomes
+//!   from its size alone, and [`tokenize`] takes its result, so a front
+//!   end knows a prompt's rows ([`prompt_rows`]) and refuses one that
+//!   does not fit its context before any pixel is resized or encoded.
 //! - **Positions.** A text token takes the next position. How an image
 //!   sits is the TEXT model's choice (`mtmd.cpp:917-933`,
 //!   [`RowLayout`]): under M-RoPE an image of an `nx` by `ny` grid at
@@ -37,8 +47,10 @@
 
 use super::backend::{Host, Tap, VisionOps};
 use super::config::{MmprojError, VisionHparams, VisionTower};
+pub use super::markers::{ImageMarkers, TileMarkers};
 pub use super::placement::EncoderDevice;
-use super::preprocess::{preprocess, NormalizedImage, RgbImage};
+use super::preprocess::{normalize, NormalizedImage, RgbImage};
+pub use super::tiles::ImageParts;
 use crate::decoder::{EmbdPositions, RowAttention, RowLayout};
 use crate::tokenizer::SpecialTokens;
 use crate::Decoder;
@@ -47,8 +59,8 @@ use frink_core::cache::KvCache;
 /// `mtmd_default_marker()`.
 pub const DEFAULT_MEDIA_MARKER: &str = "<__media__>";
 
-/// One image's rows, as `mtmd_encode_chunk` leaves them: `nx * ny`
-/// rows of `width`, in raster order of the output grid.
+/// One image's rows (or one tile's), as `mtmd_encode_chunk` leaves them:
+/// `nx * ny` rows of `width`, in raster order of the output grid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageRows {
     pub data: Vec<f32>,
@@ -64,10 +76,6 @@ pub struct ImageRows {
 }
 
 impl ImageRows {
-    pub fn n_tokens(&self) -> usize {
-        self.nx * self.ny
-    }
-
     /// The positions the image advances the text by
     /// (`mtmd_image_tokens_get_n_pos`): its longer side under M-RoPE,
     /// its rows otherwise.
@@ -95,34 +103,21 @@ impl VisionTower {
             Self::Gemma3(v) => &v.hparams,
             Self::Pixtral(v) => &v.hparams,
             Self::Llava(v) => &v.hparams,
-        }
-    }
-
-    /// The text around an image (`img_beg`, `img_end`,
-    /// `mtmd.cpp:1120-1136`, `:1192-1199`): `<|vision_start|>` and
-    /// `<|vision_end|>` for all three Qwen-VL mergers,
-    /// `<start_of_image>` and `<end_of_image>` for Gemma 3, nothing and
-    /// `[IMG_END]` for Pixtral (`mtmd.cpp:1210-1219`; an empty marker
-    /// adds no text), nothing at all for LLaVA (`:1053-1067` sets
-    /// neither).
-    pub fn image_markers(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => ("<|vision_start|>", "<|vision_end|>"),
-            Self::Gemma3(_) => ("<start_of_image>", "<end_of_image>"),
-            Self::Pixtral(_) => ("", "[IMG_END]"),
-            Self::Llava(_) => ("", ""),
+            Self::Idefics3(v) => &v.hparams,
         }
     }
 
     /// `mtmd_decode_use_non_causal` (`mtmd.cpp:4955-4975`): whether
     /// `mtmd_helper_eval_chunks` turns causal attention off around this
     /// projector's image batches. Gemma 3's; no Qwen-VL merger's, nor
-    /// Pixtral's, nor LLaVA's.
+    /// Pixtral's, nor LLaVA's, nor Idefics3's.
     pub fn decode_attention(&self) -> RowAttention {
         match self {
-            Self::Qwen2Vl(_) | Self::Qwen3Vl(_) | Self::Pixtral(_) | Self::Llava(_) => {
-                RowAttention::Causal
-            }
+            Self::Qwen2Vl(_)
+            | Self::Qwen3Vl(_)
+            | Self::Pixtral(_)
+            | Self::Llava(_)
+            | Self::Idefics3(_) => RowAttention::Causal,
             Self::Gemma3(_) => RowAttention::NonCausal,
         }
     }
@@ -136,79 +131,219 @@ impl VisionTower {
             Self::Gemma3(v) => v.n_embd_out(),
             Self::Pixtral(v) => v.n_embd_out(),
             Self::Llava(v) => v.n_embd_out(),
+            Self::Idefics3(v) => v.n_embd_out(),
         }
     }
 
-    /// One decoded RGB image to its rows: the projector's preprocessing
-    /// ([`super::preprocess::Resize`], mean and std), then the tower on
-    /// the host CPU.
-    pub fn encode_image(&self, img: &RgbImage) -> Result<ImageRows, MmprojError> {
-        self.encode_image_on(img, EncoderDevice::Cpu)
+    /// The output grid of one preprocessed image or tile of `size`
+    /// pixels: Qwen-VL's merged 2x2 blocks, Gemma 3's pool, LLaVA's
+    /// patches. Pixtral's rows are not a grid (an `[IMG_BREAK]` after
+    /// each row of merged tokens): `n_output_tokens_x` is every row and
+    /// `_y` 1 (`mtmd-model.cpp:5026-5068`, the default arms), as
+    /// `add_media` counts every tile's.
+    fn token_grid(&self, size: (usize, usize)) -> Result<(usize, usize), MmprojError> {
+        Ok(match self {
+            Self::Qwen2Vl(v) => v.grid(size).map(|g| (g.nx / 2, g.ny / 2))?,
+            Self::Qwen3Vl(v) => v.grid(size).map(|g| (g.nx / 2, g.ny / 2))?,
+            Self::Gemma3(v) => (v.pooled_side(), v.pooled_side()),
+            Self::Pixtral(v) => (v.n_tokens(size)?, 1),
+            Self::Llava(v) => (v.side(), v.side()),
+            Self::Idefics3(v) => (v.n_tokens(), 1),
+        })
     }
 
-    /// [`Self::encode_image`] with the tower on `device`
+    /// What each image will become, from its size alone: no pixel is
+    /// resized and nothing is encoded, so a prompt's rows
+    /// ([`prompt_rows`]) are known before its images cost anything.
+    pub fn plan(&self, images: &[RgbImage]) -> Result<Vec<ImageParts<PlannedPart>>, MmprojError> {
+        images
+            .iter()
+            .enumerate()
+            .map(|(image, img)| {
+                let mut part = 0..;
+                let sizes = self.hparams().resize.plan(img.width, img.height)?;
+                sizes.try_map(|size| {
+                    let (nx, ny) = self.token_grid(size)?;
+                    Ok(PlannedPart {
+                        image,
+                        part: part.next().expect("unbounded"),
+                        nx,
+                        ny,
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// Every part of one image, encoded on `device`
     /// ([`EncoderDevice::resolve`] is llama.cpp's choice of it).
     pub fn encode_image_on(
         &self,
         img: &RgbImage,
         device: EncoderDevice,
+    ) -> Result<ImageParts<ImageRows>, MmprojError> {
+        let parts = self.hparams().resize.apply(img)?;
+        self.on_device(device, |encode| parts.try_map(|part| encode(&part)))
+    }
+
+    /// A planned prompt's image chunks encoded on `device`, one at a time
+    /// and in order, as `mtmd_helper_eval_chunks` encodes them: no served
+    /// graph is in `support_batch`. `images` are the ones
+    /// [`Self::plan`] was given. Each is resized when its first part is
+    /// reached and dropped after its last, so the prompt holds one
+    /// image's pixels at a time.
+    pub fn encode_chunks(
+        &self,
+        chunks: Vec<Chunk<PlannedPart>>,
+        images: &[RgbImage],
+        device: EncoderDevice,
+    ) -> Result<Vec<Chunk>, MmprojError> {
+        self.on_device(device, |encode| {
+            let mut current: Option<(usize, Vec<RgbImage>)> = None;
+            let mut out = Vec::with_capacity(chunks.len());
+            for chunk in chunks {
+                out.push(match chunk {
+                    Chunk::Text(ids) => Chunk::Text(ids),
+                    Chunk::Image(planned) => {
+                        if current.as_ref().is_none_or(|(i, _)| *i != planned.image) {
+                            let parts = self.hparams().resize.apply(&images[planned.image])?;
+                            current = Some((planned.image, parts.into_vec()));
+                        }
+                        let (_, parts) = current.as_ref().expect("set above");
+                        let rows = encode(&parts[planned.part])?;
+                        if (rows.nx, rows.ny) != (planned.nx, planned.ny) {
+                            return Err(MmprojError::Device(format!(
+                                "an image planned as {}x{} rows became {}x{}",
+                                planned.nx, planned.ny, rows.nx, rows.ny
+                            )));
+                        }
+                        Chunk::Image(rows)
+                    }
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// `f` given the encoder of one preprocessed image on `device`, the same
+    /// device session for every image it encodes.
+    fn on_device<R>(
+        &self,
+        device: EncoderDevice,
+        f: impl FnOnce(
+            &mut dyn FnMut(&RgbImage) -> Result<ImageRows, MmprojError>,
+        ) -> Result<R, MmprojError>,
+    ) -> Result<R, MmprojError> {
+        match device {
+            EncoderDevice::Cpu => f(&mut |img| self.encode_pixels(&mut Host, img)),
+            #[cfg(feature = "metal")]
+            EncoderDevice::Metal => {
+                let mut ops = super::metal::MetalOps::new()?;
+                f(&mut |img| self.encode_pixels(&mut ops, img))
+            }
+            #[cfg(not(feature = "metal"))]
+            EncoderDevice::Metal => Err(MmprojError::Refused(
+                "the vision encoder on Metal in a build without --features metal".into(),
+            )),
+        }
+    }
+
+    fn encode_pixels<B: VisionOps>(
+        &self,
+        b: &mut B,
+        pixels: &RgbImage,
     ) -> Result<ImageRows, MmprojError> {
         let hp = self.hparams();
-        let img = preprocess(img, hp.resize, hp.image_mean, hp.image_std);
-        // The output grid: Qwen-VL's merged 2x2 blocks, Gemma 3's pool,
-        // LLaVA's patches.
-        // Pixtral's rows are not a grid (an `[IMG_BREAK]` after each row
-        // of merged tokens): `n_output_tokens_x` is every row and `_y` 1
-        // (`mtmd-model.cpp:5026-5068`, the default arms).
-        let (nx, ny) = match self {
-            Self::Qwen2Vl(v) => v.grid(&img).map(|g| (g.nx / 2, g.ny / 2))?,
-            Self::Qwen3Vl(v) => v.grid(&img).map(|g| (g.nx / 2, g.ny / 2))?,
-            Self::Gemma3(v) => (v.pooled_side(), v.pooled_side()),
-            Self::Pixtral(v) => (v.n_tokens(&img)?, 1),
-            Self::Llava(v) => (v.side(), v.side()),
-        };
-        let data = match device {
-            EncoderDevice::Cpu => self.encode_with(&mut Host, &img)?,
-            #[cfg(feature = "metal")]
-            EncoderDevice::Metal => self.encode_with(&mut super::metal::MetalOps::new()?, &img)?,
-            #[cfg(not(feature = "metal"))]
-            EncoderDevice::Metal => {
-                return Err(MmprojError::Refused(
-                    "the vision encoder on Metal in a build without --features metal".into(),
-                ))
-            }
-        };
+        let (nx, ny) = self.token_grid((pixels.width, pixels.height))?;
+        let pixels = normalize(pixels, hp.image_mean, hp.image_std);
         Ok(ImageRows {
-            data,
+            data: self.encode_with(b, &pixels, &mut Tap::none())?,
             width: self.n_embd_out(),
             nx,
             ny,
             attention: self.decode_attention(),
         })
     }
-}
 
-impl VisionTower {
-    fn encode_with<B: VisionOps>(
+    /// The tower on backend `b` over one preprocessed image or tile.
+    pub fn encode_with<B: VisionOps>(
         &self,
         b: &mut B,
         img: &NormalizedImage,
+        tap: &mut Tap,
     ) -> Result<Vec<f32>, MmprojError> {
         match self {
-            Self::Qwen2Vl(v) => v.encode_with(b, img, &mut Tap::none()),
-            Self::Qwen3Vl(v) => v.encode_with(b, img, &mut Tap::none()),
-            Self::Gemma3(v) => v.encode_with(b, img, &mut Tap::none()),
-            Self::Pixtral(v) => v.encode_with(b, img, &mut Tap::none()),
-            Self::Llava(v) => v.encode_with(b, img, &mut Tap::none()),
+            Self::Qwen2Vl(v) => v.encode_with(b, img, tap),
+            Self::Qwen3Vl(v) => v.encode_with(b, img, tap),
+            Self::Gemma3(v) => v.encode_with(b, img, tap),
+            Self::Pixtral(v) => v.encode_with(b, img, tap),
+            Self::Llava(v) => v.encode_with(b, img, tap),
+            Self::Idefics3(v) => v.encode_with(b, img, tap),
         }
+    }
+}
+
+/// One image or tile of a prompt before it is encoded: which, and the
+/// grid of rows it will become ([`ImageRows::nx`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedPart {
+    /// The image's place in the prompt.
+    image: usize,
+    /// The part's place in [`ImageParts::into_vec`].
+    part: usize,
+    pub nx: usize,
+    pub ny: usize,
+}
+
+/// What an image chunk holds, before or after the encoder: either way
+/// its row count is known.
+pub trait ChunkRows {
+    fn n_tokens(&self) -> usize;
+}
+
+impl ChunkRows for PlannedPart {
+    fn n_tokens(&self) -> usize {
+        self.nx * self.ny
+    }
+}
+
+impl ChunkRows for ImageRows {
+    fn n_tokens(&self) -> usize {
+        self.nx * self.ny
     }
 }
 
 /// One chunk of a prompt (`mtmd_input_chunk`).
 #[derive(Debug, Clone, PartialEq)]
-pub enum Chunk {
+pub enum Chunk<T = ImageRows> {
     Text(Vec<usize>),
-    Image(ImageRows),
+    /// A whole image, or one tile or overview of one.
+    Image(T),
+}
+
+/// The cache rows a prompt writes: every text token and every image
+/// row. Its positions may be fewer ([`ImageRows::n_pos`]).
+pub fn prompt_rows<T: ChunkRows>(chunks: &[Chunk<T>]) -> usize {
+    chunks
+        .iter()
+        .map(|c| match c {
+            Chunk::Text(ids) => ids.len(),
+            Chunk::Image(img) => img.n_tokens(),
+        })
+        .sum()
+}
+
+/// A prompt's text tokens, in order: what the repetition penalties read.
+pub fn text_tokens<T>(chunks: &[Chunk<T>]) -> Vec<usize> {
+    chunks
+        .iter()
+        .filter_map(|c| match c {
+            Chunk::Text(ids) => Some(ids.as_slice()),
+            Chunk::Image(_) => None,
+        })
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// How a prompt's text is tokenized, as `mtmd_input_text` says.
@@ -228,15 +363,112 @@ pub struct PromptText<'a> {
     pub last: Option<usize>,
 }
 
+/// The text model's tokenizer, as [`tokenize`] asks it.
+pub struct TextVocab<'a> {
+    /// Text to tokens with `add_special = false`.
+    pub encode: &'a dyn Fn(&str, SpecialTokens) -> Vec<usize>,
+    /// `lookup_token`: the first entry whose own text is exactly this
+    /// (each tokenizer's `find_piece`).
+    pub find: &'a dyn Fn(&str) -> Option<usize>,
+}
+
+/// The chunks of a prompt as they are built: neighbouring text joins.
+struct Chunks<'a, T> {
+    vocab: &'a TextVocab<'a>,
+    out: Vec<Chunk<T>>,
+}
+
+impl<T> Chunks<'_, T> {
+    fn ids(&mut self, ids: Vec<usize>) {
+        if ids.is_empty() {
+            return;
+        }
+        match self.out.last_mut() {
+            Some(Chunk::Text(t)) => t.extend(ids),
+            _ => self.out.push(Chunk::Text(ids)),
+        }
+    }
+
+    fn text(&mut self, text: &str, specials: SpecialTokens) {
+        if !text.is_empty() {
+            self.ids((self.vocab.encode)(text, specials));
+        }
+    }
+
+    /// Token markers. Upstream looks each up when the projector loads
+    /// and goes on without one it does not find, putting token -1 in
+    /// the prompt; a vocabulary lacking one is refused here by name.
+    fn tokens(&mut self, texts: &[&str]) -> Result<(), String> {
+        let ids = texts
+            .iter()
+            .map(|text| {
+                (self.vocab.find)(text).ok_or_else(|| {
+                    format!(
+                        "the text model's vocabulary has no token {text:?}, which this \
+                         projector puts around an image: the mmproj is not this model's"
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        self.ids(ids);
+        Ok(())
+    }
+
+    /// One image, as `add_media` lays it out (`mtmd.cpp:2014-2245`).
+    fn image(&mut self, image: ImageParts<T>, markers: &ImageMarkers) -> Result<(), String> {
+        self.text(markers.begin, SpecialTokens::Parse);
+        match image {
+            ImageParts::One(image) => self.out.push(Chunk::Image(image)),
+            ImageParts::Tiled {
+                overview,
+                tiles,
+                cols,
+                rows,
+            } => {
+                let between = markers
+                    .tiles
+                    .ok_or("a tiled image from a projector with no tile markers")?;
+                if tiles.len() != cols * rows {
+                    return Err(format!("{} tiles for a {cols}x{rows} grid", tiles.len()));
+                }
+                let mut overview = Some(overview);
+                let mut place_overview = |chunks: &mut Self| {
+                    chunks.tokens(between.overview_begin)?;
+                    chunks.out.extend(overview.take().map(Chunk::Image));
+                    chunks.tokens(between.overview_end)
+                };
+                if between.overview_first {
+                    place_overview(self)?;
+                }
+                for (i, tile) in tiles.into_iter().enumerate() {
+                    let (row, col) = (i / cols, i % cols);
+                    if col == 0 && row > 0 {
+                        self.tokens(between.row_end)?;
+                    }
+                    let begin = (between.tile_begin)(row + 1, col + 1);
+                    self.text(&begin, SpecialTokens::Parse);
+                    self.out.push(Chunk::Image(tile));
+                }
+                if !between.overview_first {
+                    place_overview(self)?;
+                }
+            }
+        }
+        self.text(markers.end, SpecialTokens::Parse);
+        Ok(())
+    }
+}
+
 /// `mtmd_tokenize`: the prompt split at `prompt.marker` into text and
-/// image chunks, one image per marker, in order. `encode` is the
-/// text model's tokenizer with `add_special = false`.
-pub fn tokenize(
+/// image chunks, one image per marker, in order, each image one chunk
+/// or, tiled, one per part. `images` are planned or encoded: the
+/// chunks are the same.
+pub fn tokenize<T>(
     prompt: &PromptText<'_>,
-    images: Vec<ImageRows>,
-    markers: (&str, &str),
-    encode: &dyn Fn(&str, SpecialTokens) -> Vec<usize>,
-) -> Result<Vec<Chunk>, String> {
+    images: Vec<ImageParts<T>>,
+    markers: &ImageMarkers,
+    vocab: &TextVocab<'_>,
+) -> Result<Vec<Chunk<T>>, String> {
     if prompt.marker.is_empty() {
         return Err("the media marker is empty".into());
     }
@@ -247,36 +479,26 @@ pub fn tokenize(
             images.len()
         ));
     }
-    let mut chunks: Vec<Chunk> = Vec::new();
-    let add_text = |chunks: &mut Vec<Chunk>, ids: Vec<usize>| {
-        if ids.is_empty() {
-            return;
-        }
-        match chunks.last_mut() {
-            Some(Chunk::Text(t)) => t.extend(ids),
-            _ => chunks.push(Chunk::Text(ids)),
-        }
+    let mut chunks = Chunks {
+        vocab,
+        out: Vec::new(),
     };
     let mut images = images.into_iter();
     for (i, piece) in prompt.text.split(prompt.marker).enumerate() {
         if i > 0 {
-            let image = images.next().expect("counted above");
-            add_text(&mut chunks, encode(markers.0, SpecialTokens::Parse));
-            chunks.push(Chunk::Image(image));
-            add_text(&mut chunks, encode(markers.1, SpecialTokens::Parse));
+            chunks.image(images.next().expect("counted above"), markers)?;
         }
-        if !piece.is_empty() {
-            add_text(&mut chunks, encode(piece, prompt.specials));
-        }
+        chunks.text(piece, prompt.specials);
     }
+    if let Some(last) = prompt.last {
+        chunks.ids(vec![last]);
+    }
+    let mut chunks = chunks.out;
     if let Some(first) = prompt.first {
         match chunks.first_mut() {
             Some(Chunk::Text(t)) => t.insert(0, first),
             _ => chunks.insert(0, Chunk::Text(vec![first])),
         }
-    }
-    if let Some(last) = prompt.last {
-        add_text(&mut chunks, vec![last]);
     }
     Ok(chunks)
 }
@@ -403,6 +625,17 @@ pub fn eval_chunks(
 mod tests {
     use super::*;
 
+    const BE: ImageMarkers = ImageMarkers {
+        begin: "<b>",
+        end: "<e>",
+        tiles: None,
+    };
+    const NONE: ImageMarkers = ImageMarkers {
+        begin: "",
+        end: "",
+        tiles: None,
+    };
+
     fn image(nx: usize, ny: usize) -> ImageRows {
         ImageRows {
             data: vec![0.0; nx * ny],
@@ -445,6 +678,10 @@ mod tests {
                 (t, _) => t.bytes().map(usize::from).collect(),
             }
         };
+        let vocab = TextVocab {
+            encode: &encode,
+            find: &|_| None,
+        };
         let text = |text| PromptText {
             text,
             marker: DEFAULT_MEDIA_MARKER,
@@ -454,9 +691,9 @@ mod tests {
         };
         let got = tokenize(
             &text("ab<__media__>c"),
-            vec![image(2, 1)],
-            ("<b>", "<e>"),
-            &encode,
+            vec![ImageParts::One(image(2, 1))],
+            &BE,
+            &vocab,
         )
         .unwrap();
         assert_eq!(
@@ -469,9 +706,9 @@ mod tests {
         );
         let got = tokenize(
             &text("<__media__>"),
-            vec![image(1, 1)],
-            ("<b>", "<e>"),
-            &encode,
+            vec![ImageParts::One(image(1, 1))],
+            &BE,
+            &vocab,
         )
         .unwrap();
         assert_eq!(
@@ -484,9 +721,9 @@ mod tests {
         );
         let err = tokenize(
             &text("no marker"),
-            vec![image(1, 1)],
-            ("<b>", "<e>"),
-            &encode,
+            vec![ImageParts::One(image(1, 1))],
+            &BE,
+            &vocab,
         );
         assert!(err.is_err_and(|e| e.contains("(0) does not match")));
     }
@@ -501,6 +738,10 @@ mod tests {
     fn the_prompt_is_split_at_the_callers_marker_only() {
         let encode =
             |t: &str, _: SpecialTokens| -> Vec<usize> { t.bytes().map(usize::from).collect() };
+        let vocab = TextVocab {
+            encode: &encode,
+            find: &|_| None,
+        };
         let prompt = PromptText {
             text: "<__media__>x<M>",
             marker: "<M>",
@@ -508,13 +749,105 @@ mod tests {
             first: None,
             last: None,
         };
-        let got = tokenize(&prompt, vec![image(1, 1)], ("", ""), &encode).unwrap();
+        let got = tokenize(&prompt, vec![ImageParts::One(image(1, 1))], &NONE, &vocab).unwrap();
         let text = "<__media__>x".bytes().map(usize::from).collect();
         assert_eq!(got, [Chunk::Text(text), Chunk::Image(image(1, 1))]);
         let empty = PromptText {
             marker: "",
             ..prompt
         };
-        assert!(tokenize(&empty, vec![], ("", ""), &encode).is_err());
+        assert!(tokenize::<ImageRows>(&empty, vec![], &NONE, &vocab).is_err());
+    }
+
+    /// A 3 by 2 grid of one-row tiles numbered by `ny`, spelled out: the
+    /// tiles row by row with their row and column from 1, the row end
+    /// between the rows and not after the last, the overview after them
+    /// or before them as the projector says, and the neighbouring text
+    /// joined to all of it.
+    ///
+    /// Sabotage: `(col + 1, row + 1)` in `Chunks::image`, or the row end
+    /// after the last row too.
+    #[test]
+    fn a_tiled_image_is_laid_out_as_add_media_lays_it_out() {
+        let tiled = || ImageParts::Tiled {
+            overview: image(1, 9),
+            tiles: (1..=6).map(|n| image(1, n)).collect(),
+            cols: 3,
+            rows: 2,
+        };
+        let encode = |t: &str, _: SpecialTokens| -> Vec<usize> {
+            match t.strip_prefix("tile") {
+                Some(at) => vec![at.parse().unwrap()],
+                None => t.bytes().map(usize::from).collect(),
+            }
+        };
+        let vocab = TextVocab {
+            encode: &encode,
+            find: &|t| {
+                ["OV", "/OV", "\n"]
+                    .iter()
+                    .position(|s| *s == t)
+                    .map(|i| 900 + i)
+            },
+        };
+        let prompt = PromptText {
+            text: "a<M>b",
+            marker: "<M>",
+            specials: SpecialTokens::Parse,
+            first: Some(1),
+            last: None,
+        };
+        let lay = |overview_first, row_end| {
+            let markers = ImageMarkers {
+                tiles: Some(TileMarkers {
+                    overview_first,
+                    overview_begin: &["OV"],
+                    overview_end: &["/OV"],
+                    tile_begin: |row, col| format!("tile{row}{col}"),
+                    row_end,
+                }),
+                ..NONE
+            };
+            let chunks = tokenize(&prompt, vec![tiled()], &markers, &vocab)?;
+            assert_eq!(prompt_rows(&chunks), text_tokens(&chunks).len() + 9 + 21);
+            Ok::<_, String>(
+                chunks
+                    .into_iter()
+                    .map(|c| match c {
+                        Chunk::Text(ids) => ids,
+                        // An image chunk as its number, negated.
+                        Chunk::Image(img) => vec![usize::MAX - img.ny],
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let img = |n: usize| vec![usize::MAX - n];
+        let t = |ids: &[usize]| ids.to_vec();
+        assert_eq!(
+            lay(false, &["\n"]).unwrap(),
+            [
+                t(&[1, 97, 11]),
+                img(1),
+                t(&[12]),
+                img(2),
+                t(&[13]),
+                img(3),
+                t(&[902, 21]),
+                img(4),
+                t(&[22]),
+                img(5),
+                t(&[23]),
+                img(6),
+                t(&[900]),
+                img(9),
+                t(&[901, 98]),
+            ]
+        );
+        let first = lay(true, &["\n"]).unwrap();
+        assert_eq!(first[..3], [t(&[1, 97, 900]), img(9), t(&[901, 11])]);
+        assert_eq!(first[first.len() - 2..], [img(6), t(&[98])]);
+        // A marker the vocabulary does not hold is refused by its text.
+        let err = lay(false, &["<row>"]).unwrap_err();
+        assert!(err.contains("no token \"<row>\""), "{err}");
     }
 }

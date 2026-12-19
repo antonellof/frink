@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/idefics3_mmproj_f16_tiny.gguf
+config: REFUSED: architecture 'clip' requires unimplemented feature: architecture deferred from Frink text-generation scope: quantize dummy only

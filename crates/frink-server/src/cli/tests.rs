@@ -644,3 +644,49 @@ fn mmproj_offload_reads_its_flags_then_its_variable() {
         Some(true)
     );
 }
+
+/// llama-server takes a list of keys, repeats the flag and adds a file
+/// to it (`common/arg.cpp`); a file holding no key is refused.
+#[test]
+fn api_keys_add_up_across_flags_and_files() {
+    let file = std::env::temp_dir().join(format!("frink-api-keys-{}", std::process::id()));
+    std::fs::write(&file, "# team\nthree\nfour,five\n").unwrap();
+    let a = ServerArgs::try_parse_from(rewrite(
+        [
+            "frink-server",
+            "--api-key",
+            "one,two",
+            "--api-key",
+            "six",
+            "--api-key-file",
+        ]
+        .map(String::from)
+        .into_iter()
+        .chain([file.display().to_string()])
+        .chain(["--api-key-max-priority".into(), "-1,2,,4,5".into()])
+        .collect(),
+    ))
+    .unwrap();
+    let row = api_key_row(&a.api_key, &a.api_key_file).unwrap().unwrap();
+    assert_eq!(a.api_key_max_priority.as_deref(), Some("-1,2,,4,5"));
+    let ring = crate::api_keys::KeyRing::parse(Some(&row), a.api_key_max_priority.as_deref())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ring.len(), 5);
+    let cap = crate::api_keys::PriorityCap::at;
+    for (key, want) in [
+        ("one", cap(-1)),
+        ("two", cap(2)),
+        ("six", crate::api_keys::PriorityCap::NONE),
+        ("three", cap(4)),
+        ("four,five", cap(5)),
+    ] {
+        assert_eq!(ring.cap_of(key), Some(want), "{key}");
+    }
+
+    std::fs::write(&file, "# nothing\n\n").unwrap();
+    let empty = api_key_row(&[], std::slice::from_ref(&file));
+    std::fs::remove_file(&file).unwrap();
+    assert!(empty.unwrap_err().to_string().contains("is empty"));
+    assert_eq!(api_key_row(&[], &[]).unwrap(), None);
+}

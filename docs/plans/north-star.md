@@ -142,9 +142,11 @@ without a rental.
     first projector after Qwen is Gemma 3 (`gemma3`: rows at text
     positions, decoded with causal attention off), then Pixtral
     (`pixtral`: Mistral Small 3.1 and 3.2, Pixtral 12B), then LLaVA 1.5
-    (`mlp`, Yi-VL's normed form included), all on the CPU and Metal;
-    LLaVA 1.6's tiles are refused and `idefics3` is next. CUDA, ROCm and Vulkan decoding, then a
-    CUDA encoder, are the rest of step 6.
+    (`mlp`, Yi-VL's normed form included), then Idefics3 (`idefics3`:
+    SmolVLM, SmolVLM2), whose image is cut into tiles, all on the CPU
+    and Metal; LLaVA 1.6's tiles are refused and `internvl` is next.
+    CUDA, ROCm and Vulkan decoding, then a CUDA encoder, are the rest of
+    step 6.
 
 10b. **Audio** (#855): speech input and text-to-speech, both through
     `libmtmd` as llama.cpp serves them (`llama-tts`, `/tts`,
@@ -186,8 +188,8 @@ DFlash drafts with it (#606, #608).
     drafter (#533), recurrent targets drafting in the batch (needs a
     batched checkpoint), and per-token recurrent snapshots so a partial
     accept does not replay.
-16. **Scheduling**: request priority landed (#541; per-API-key caps
-    follow once multiple keys exist). Preemption with lazy
+16. **Scheduling**: request priority landed (#541), with a limit per
+    API key (#880). Preemption with lazy
     KV growth was measured and stays opt-in (#761): it thrashes at the
     per-row cap and stalls ticks on re-prefill (serving-parity-audit).
 17. **Memory**: per-layer sliding-window eviction in the paged store,

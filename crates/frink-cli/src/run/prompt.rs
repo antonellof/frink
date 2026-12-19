@@ -167,9 +167,10 @@ pub(super) fn prompt_tokens(
     tokenizer: &CliTokenizer,
     file: &ShardedGguf,
     bos_id: Option<usize>,
+    ctx_size: usize,
 ) -> anyhow::Result<(Vec<usize>, Option<super::media::Tokenized>)> {
     if let Some(m) = media.filter(|m| !m.images.is_empty()) {
-        let chunks = super::media::tokenize_prompt(m, prompt, tokenizer, file)?;
+        let chunks = super::media::tokenize_prompt(m, prompt, tokenizer, file, ctx_size)?;
         return Ok((chunks.text_tokens.clone(), Some(chunks)));
     }
     let mut tokens = tokenizer.encode(prompt, SpecialTokens::Parse);
@@ -180,6 +181,17 @@ pub(super) fn prompt_tokens(
         bos_id.filter(|_| frink_models::tokenizer::should_add_bos_token(file)),
     );
     Ok((tokens, None))
+}
+
+/// Refuses a prompt of `rows` cache rows that leaves no room to
+/// generate in a context of `ctx_size`.
+pub(super) fn check_fits(rows: usize, ctx_size: usize) -> anyhow::Result<()> {
+    if rows >= ctx_size {
+        anyhow::bail!(
+            "prompt length {rows} >= context size {ctx_size}; raise -c or shorten prompt"
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn resolve_prompt(args: &InferArgs) -> anyhow::Result<String> {
