@@ -162,13 +162,33 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// `sqrt(softplus(x))` = `sqrt(ln(1 + exp(x)))`, computed the numerically
-/// stable way (`softplus(x) = max(x, 0) + ln(1 + exp(-|x|))`, avoiding
-/// overflow in `exp(x)` for large positive `x`) -- DeepSeek V4's real
-/// per-expert MoE scoring function, see [`GatingFunction::SqrtSoftplus`].
+/// `sqrt(softplus(x))`, DeepSeek V4's per-expert score
+/// ([`GatingFunction::SqrtSoftplus`]), with `ggml_compute_softplus_f32`'s
+/// softplus: `x` itself past 20, else `log1pf(expf(x))`.
 fn sqrt_softplus(x: f32) -> f32 {
-    let softplus = x.max(0.0) + (-x.abs()).exp().ln_1p();
+    let softplus = if x > 20.0 { x } else { x.exp().ln_1p() };
     softplus.sqrt()
+}
+
+/// The combine weights of selected experts from their unbiased scores,
+/// as `build_moe_ffn` makes them: divided by their sum when `norm_w`,
+/// then times `w_scale` unless that is 0 or 1.
+fn combine_weights(mut weights: Vec<f32>, norm_w: bool, w_scale: f32) -> Vec<f32> {
+    if norm_w {
+        // ggml clamps the divisor to the smallest normal f16 rather than
+        // testing for zero (`ggml_clamp(..., 6.103515625e-5, INFINITY)`),
+        // so a degenerate all-zero row yields zeros, not a uniform split.
+        let sum = weights.iter().sum::<f32>().max(6.103_515_6e-5);
+        for w in weights.iter_mut() {
+            *w /= sum;
+        }
+    }
+    if w_scale != 0.0 && w_scale != 1.0 {
+        for w in weights.iter_mut() {
+            *w *= w_scale;
+        }
+    }
+    weights
 }
 
 /// Top-k router over per-expert logits, dispatching to softmax, sigmoid,
@@ -184,7 +204,17 @@ pub fn route_top_k(
     match gating {
         GatingFunction::Softmax => route_top_k_softmax(logits, k, norm_topk_prob),
         GatingFunction::Sigmoid => route_top_k_sigmoid(logits, k, norm_topk_prob),
-        GatingFunction::SqrtSoftplus => route_top_k_sqrtsoftplus(logits, k, norm_topk_prob),
+        GatingFunction::SqrtSoftplus => route_top_k_grouped_biased(
+            logits,
+            None,
+            SelectionRule::BiasAfterGating,
+            1,
+            1,
+            k,
+            gating,
+            norm_topk_prob,
+            1.0,
+        ),
     }
 }
 
@@ -369,25 +399,9 @@ pub fn route_top_k_grouped_biased(
     });
     let top = &idx[..k.min(idx.len())];
 
-    let mut weights: Vec<f32> = top.iter().map(|&i| probs[i]).collect();
-    if norm_w {
-        // ggml clamps the divisor to the smallest normal f16 rather than
-        // testing for zero (`ggml_clamp(..., 6.103515625e-5, INFINITY)`),
-        // so a degenerate all-zero row yields zeros, not a uniform split.
-        let sum = weights.iter().sum::<f32>().max(6.103_515_6e-5);
-        for w in weights.iter_mut() {
-            *w /= sum;
-        }
-    }
-    if w_scale != 0.0 && w_scale != 1.0 {
-        for w in weights.iter_mut() {
-            *w *= w_scale;
-        }
-    }
-
     RoutingDecision {
         expert_ids: top.to_vec(),
-        weights,
+        weights: combine_weights(top.iter().map(|&i| probs[i]).collect(), norm_w, w_scale),
     }
 }
 
@@ -430,127 +444,27 @@ pub fn route_top_k_grouped(
     )
 }
 
-/// sqrt-softplus top-k routing, DeepSeek V4's real non-hash-routed MoE
-/// layers (`ffn_exp_probs_b` present, i.e. every layer at or past
-/// `hash_layer_count`): score every expert with `sqrt(softplus(logit))`
-/// (independently per expert, like [`route_top_k_sigmoid`]'s sigmoid --
-/// not a joint softmax distribution), pick the top-k by that score, then
-/// (if `norm_topk_prob`) renormalize the selected scores to sum to one.
-/// See [`GatingFunction::SqrtSoftplus`] for the real citation. DeepSeek
-/// V4's real non-hash MoE layers additionally add a learned bias
-/// (`ffn_exp_probs_b`) to the *selection* score only -- see
-/// [`route_top_k_sqrtsoftplus_with_bias`] for that variant; this plain
-/// version is the bias-free building block, analogous to
-/// [`route_top_k_sigmoid`] vs [`route_top_k_sigmoid_with_bias`].
-pub fn route_top_k_sqrtsoftplus(logits: &[f32], k: usize, norm_topk_prob: bool) -> RoutingDecision {
-    let scores: Vec<f32> = logits.iter().map(|&l| sqrt_softplus(l)).collect();
-
-    let mut idx: Vec<usize> = (0..scores.len()).collect();
-    idx.sort_unstable_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap());
-    let top = &idx[..k.min(idx.len())];
-
-    let mut weights: Vec<f32> = top.iter().map(|&i| scores[i]).collect();
-    if norm_topk_prob {
-        let sum: f32 = weights.iter().sum::<f32>() + 1e-20;
-        for w in weights.iter_mut() {
-            *w /= sum;
-        }
-    }
-
-    RoutingDecision {
-        expert_ids: top.to_vec(),
-        weights,
-    }
-}
-
-/// sqrt-softplus top-k routing with a selection-only bias term, mirroring
-/// [`route_top_k_sigmoid_with_bias`] but for DeepSeek V4's real
-/// [`GatingFunction::SqrtSoftplus`] scoring: selection uses
-/// `sqrt(softplus(logit)) + bias[expert]`, but each selected expert's
-/// combine *weight* uses the raw, unbiased `sqrt(softplus(logit))`.
-/// Weights are renormalized to sum to one (if `k>1` and `renormalize`),
-/// then multiplied by `scaling_factor` (DeepSeek V4's real
-/// `expert_weights_norm`/`expert_weights_scale` hparams, read directly in
-/// `load_arch_hparams`).
-pub fn route_top_k_sqrtsoftplus_with_bias(
-    logits: &[f32],
-    bias: &[f32],
-    k: usize,
-    renormalize: bool,
-    scaling_factor: f32,
-) -> RoutingDecision {
-    assert_eq!(logits.len(), bias.len());
-    let scores: Vec<f32> = logits.iter().map(|&l| sqrt_softplus(l)).collect();
-    let scores_for_choice: Vec<f32> = scores.iter().zip(bias.iter()).map(|(s, b)| s + b).collect();
-
-    let mut idx: Vec<usize> = (0..scores.len()).collect();
-    idx.sort_unstable_by(|&a, &b| {
-        scores_for_choice[b]
-            .partial_cmp(&scores_for_choice[a])
-            .unwrap()
-    });
-    let top = &idx[..k.min(idx.len())];
-
-    let mut weights: Vec<f32> = top.iter().map(|&i| scores[i]).collect();
-    if k > 1 && renormalize {
-        let sum: f32 = weights.iter().sum::<f32>() + 1e-20;
-        for w in weights.iter_mut() {
-            *w /= sum;
-        }
-    }
-    for w in weights.iter_mut() {
-        *w *= scaling_factor;
-    }
-
-    RoutingDecision {
-        expert_ids: top.to_vec(),
-        weights,
-    }
-}
-
-/// DeepSeek V4's real hash-based first-layer MoE routing: for the first
-/// `hash_layer_count` layers, which experts fire is *not* learned
-/// top-k/sigmoid/sqrt-softplus selection at all -- it's a direct
-/// token-id-to-expert-id lookup table (`ffn_gate_tid2eid`, GGUF shape
-/// `[n_expert_used, n_vocab]`; real per-layer dispatch in
-/// `src/models/deepseek4.cpp`: `selected_experts =
-/// ggml_get_rows(ctx0, layer.ffn_gate_tid2eid, res->t_inp_tokens)`, with
-/// `exp_probs_b` (the selection-bias tensor) set to `nullptr` for these
-/// layers specifically because there is no learned selection to bias --
-/// the expert ids are fixed by the table, not chosen by a score).
+/// DeepSeek V4's hash routing: the first `hash_layer_count` layers take
+/// their experts from a token-id table (`ffn_gate_tid2eid`), not from a
+/// score, and no selection bias applies (`deepseek4.cpp`). The combine
+/// weights are still the router's unbiased scores at those ids, through
+/// the same [`combine_weights`] as a routed layer's.
 ///
-/// The selected experts' *combine weights*, however, are **not** fixed by
-/// the table -- `build_moe_ffn` still computes `sqrt(softplus(logits))`
-/// from the real per-token router logits (`ffn_gate_inp`) and gathers
-/// those scores at the table-provided expert ids, exactly like the
-/// weight half of [`route_top_k_sqrtsoftplus_with_bias`] (just with a
-/// fixed selection instead of a chosen top-k). `hash_expert_ids` must
-/// have exactly the model's real `n_expert_used` length (one lookup-table
-/// row for this token's id); `logits` is the full `[n_expert]`-wide
-/// router output for this token.
+/// `expert_ids` is the token's table row; `logits` the router's output
+/// over every expert.
 pub fn route_hash(
-    hash_expert_ids: &[usize],
+    expert_ids: &[usize],
     logits: &[f32],
-    renormalize: bool,
-    scaling_factor: f32,
+    norm_w: bool,
+    w_scale: f32,
 ) -> RoutingDecision {
-    let mut weights: Vec<f32> = hash_expert_ids
+    let scores = expert_ids
         .iter()
         .map(|&e| sqrt_softplus(logits[e]))
         .collect();
-    if hash_expert_ids.len() > 1 && renormalize {
-        let sum: f32 = weights.iter().sum::<f32>() + 1e-20;
-        for w in weights.iter_mut() {
-            *w /= sum;
-        }
-    }
-    for w in weights.iter_mut() {
-        *w *= scaling_factor;
-    }
-
     RoutingDecision {
-        expert_ids: hash_expert_ids.to_vec(),
-        weights,
+        expert_ids: expert_ids.to_vec(),
+        weights: combine_weights(scores, norm_w, w_scale),
     }
 }
 
@@ -1587,21 +1501,31 @@ mod tests {
         // non-hash MoE layers use.
         let logits = vec![0.1, 2.0];
         let bias = vec![10.0, 0.0];
-        let decision = route_top_k_sqrtsoftplus_with_bias(&logits, &bias, 1, true, 1.0);
+        let decision = route_top_k_biased(
+            &logits,
+            Some(&bias),
+            SelectionRule::BiasAfterGating,
+            1,
+            GatingFunction::SqrtSoftplus,
+            false,
+            1.0,
+        );
         assert_eq!(decision.expert_ids, vec![0]);
         assert!((decision.weights[0] - sqrt_softplus(0.1)).abs() < 1e-5);
     }
 
+    /// `build_moe_ffn` divides by `max(sum, 6.1e-5)` whatever the count:
+    /// one expert weighs 1 (an earlier body skipped a single one), and a
+    /// row of vanishing scores stays small instead of summing to one.
     #[test]
-    fn sqrtsoftplus_without_bias_selection_falls_back_to_plain_top_k() {
-        let logits = vec![-2.0, 0.5, 3.0, 1.2, -0.3, 4.0, 0.0, -1.5];
-        let zero_bias = vec![0.0; logits.len()];
-        let biased = route_top_k_sqrtsoftplus_with_bias(&logits, &zero_bias, 3, true, 1.0);
-        let plain = route_top_k(&logits, 3, GatingFunction::SqrtSoftplus, true);
-        assert_eq!(biased.expert_ids, plain.expert_ids);
-        for (a, b) in biased.weights.iter().zip(plain.weights.iter()) {
-            assert!((a - b).abs() < 1e-6);
-        }
+    fn hash_and_score_routing_share_ggmls_clamped_divisor() {
+        assert_eq!(route_hash(&[1], &[0.0, 2.0], true, 1.5).weights, vec![1.5]);
+        let tiny = [-40.0f32, -40.0];
+        let want = sqrt_softplus(-40.0) / 6.103_515_6e-5;
+        assert!(want < 0.1, "the clamp must bind, or this pins nothing");
+        assert_eq!(route_hash(&[0, 1], &tiny, true, 1.0).weights, [want; 2]);
+        let scored = route_top_k(&tiny, 2, GatingFunction::SqrtSoftplus, true);
+        assert_eq!(scored.weights, [want; 2]);
     }
 
     #[test]

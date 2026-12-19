@@ -17,6 +17,17 @@ are the ones worth reading twice.
 
 ### Added
 
+- **DeepSeek-V4 on the CPU** (`deepseek4`; #538, #406), on its own engine
+  (`frink_models::models::deepseek4`), from `frink run`, `frink serve`,
+  `frink verify` and `frink parity`: hyper-connection streams, the raw
+  window with both kinds of compressed block and the lightning indexer,
+  hash-routed and scored experts. It used to be refused. Held to libllama
+  on four synthetic fixtures, first token and greedy decode, with batches
+  ending anywhere inside a block; experts stream under
+  `FRINK_EXPERT_CACHE_BYTES` bit for bit with resident. No real
+  checkpoint has been run ([`docs/plans/deepseek4.md`](docs/plans/deepseek4.md)
+  has the commands). Any `-ngl` above 0 is refused: there is no device
+  path yet. `deepseek41` is still refused.
 - **Streamed experts stay out of core on Metal** (#406). A Metal run
   wrapped the whole mapped checkpoint in one buffer, and binding it made
   every page resident, the streamed experts' among them. Only the tensors
@@ -253,6 +264,20 @@ are the ones worth reading twice.
   does not yet.
 
 ### Fixed
+
+- **`sqrtsoftplus` and hash routing normalise as ggml does**: the
+  selected weights are divided by their sum clamped at 6.1e-5, for one
+  expert too; they were divided by `sum + 1e-20`, and left alone with one.
+  Nothing served used either.
+- **Routed F32 experts take `ggml_vec_dot_f32` for every row**, as
+  `ggml_mul_mat_id` does; a batch used to take the ordinary matmul's
+  kernel, a last-bit difference.
+- **`ggml_sum_rows` on macOS is `vDSP_sve` at every length.** Only
+  multiples of four were modelled, and only eight elements measured, so
+  128 were summed in another order.
+- **The expert-streaming decision counts every shard.** A split GGUF was
+  weighed by its first file alone, so one larger than memory could load
+  resident.
 
 - **Pure Q4_K, Q5_K, Q6_K and Q4_1 match libllama bit for bit on ARM**
   (#838). They read DRIFT under `frink parity` on Llama-3.2-1B (decode

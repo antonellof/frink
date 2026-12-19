@@ -81,10 +81,10 @@ fn a_bf16_batch_takes_the_kernel_the_shape_selects() {
     }
 }
 
-/// A routed expert's batch is `ggml_mul_mat_id`: `ggml_vec_dot_bf16`
+/// A routed expert's batch is `ggml_mul_mat_id`: the type's `vec_dot`
 /// for every cell, never `tinyBLAS`.
 #[test]
-fn a_routed_bf16_batch_is_vec_dot_for_every_cell() {
+fn a_routed_plain_float_batch_is_vec_dot_for_every_cell() {
     let batch = 4;
     let (w, x) = weights_and_batch(7, batch);
     let got = bf16(&w).apply_batch_routed(&x, batch, None);
@@ -98,12 +98,17 @@ fn a_routed_bf16_batch_is_vec_dot_for_every_cell() {
             );
         }
     }
-    // Any other storage is its ordinary batch.
-    let f = WeightMatrix::F32(Tensor::new(w, vec![ROWS, COLS]));
-    assert_eq!(
-        f.apply_batch_routed(&x, batch, None),
-        f.apply_batch(&x, batch)
-    );
+    let f = WeightMatrix::F32(Tensor::new(w.clone(), vec![ROWS, COLS]));
+    let got = f.apply_batch_routed(&x, batch, None);
+    for (b, x) in x.as_chunks::<COLS>().0.iter().enumerate() {
+        for (r, row) in w.as_chunks::<COLS>().0.iter().enumerate() {
+            assert_eq!(
+                got[b * ROWS + r].to_bits(),
+                crate::ggml_f32::vec_dot(row, x).to_bits(),
+                "f32 token {b}, row {r}"
+            );
+        }
+    }
 }
 
 /// Rows cut out of a `Bf16` matrix stay `Bf16`, and both plain floats

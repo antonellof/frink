@@ -49,7 +49,7 @@
 //! `nemotron-h.cpp`'s loader but stays out: its MTP loop throws on a
 //! block with no expert width (`:157-160`), which a dense file has.
 //! `deepseek4` (`deepseek4.cpp:12-18`) resets the count to zero when
-//! its first `nextn.eh_proj` is absent; it is refused by name.
+//! its first `nextn.eh_proj` is absent (`crate::models::deepseek4`).
 //!
 //! **Array lengths.** `get_key_or_arr` arrays that `load_arch_hparams`
 //! sizes with `hparams.n_layer_all` (`mimo2.cpp:8`, `step35.cpp:12,28`,

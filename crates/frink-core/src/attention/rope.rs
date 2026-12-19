@@ -3,6 +3,62 @@
 //! over several position streams) and the pair rotation
 //! (`rotate_pairs`), in NORM and NEOX pairing.
 
+use super::{yarn_correction_range, YarnScaling};
+
+/// ggml's `rope_yarn` as one rotation needs it: the interpolated and the
+/// extrapolated angle mixed per band, and cos and sin scaled.
+///
+/// [`super::yarn_freq_factors`] is the same rotation folded into one
+/// divisor per band, equal in exact arithmetic and not in f32. Under an
+/// int8 activation that last bit can move a whole quantization step
+/// (DeepSeek-V4, ADR 0009).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Yarn {
+    freq_scale: f32,
+    /// Per band, the share of the extrapolated angle (`ramp_mix`).
+    mix: Vec<f32>,
+    mscale: f32,
+}
+
+impl Yarn {
+    /// `attn_factor` is the one `ggml_rope_ext` is called with; the
+    /// magnitude YaRN itself adds is applied on top, as `rope_yarn` does.
+    pub fn new(scaling: YarnScaling, n_rot: usize, base: f32, attn_factor: f32) -> Self {
+        let freq_scale = 1.0 / scaling.factor;
+        let (low, high) = yarn_correction_range(scaling, n_rot, base);
+        let (low, high) = (low as f32, high as f32);
+        let ramp = |band: usize| {
+            let y = (band as f32 - low) / (high - low).max(0.001);
+            1.0 - y.clamp(0.0, 1.0)
+        };
+        let mscale = if scaling.ext_factor == 0.0 {
+            attn_factor
+        } else {
+            attn_factor * crate::ggml_f32::contracted(0.1, (1.0 / freq_scale).ln(), 1.0)
+        };
+        Self {
+            freq_scale,
+            mix: (0..n_rot / 2)
+                .map(|b| ramp(b) * scaling.ext_factor)
+                .collect(),
+            mscale,
+        }
+    }
+
+    fn angle(&self, band: usize, extrapolated: f32) -> f32 {
+        let (interpolated, mix) = (self.freq_scale * extrapolated, self.mix[band]);
+        crate::ggml_f32::contracted(interpolated, 1.0 - mix, extrapolated * mix)
+    }
+}
+
+/// What a band's running angle goes through before its cos and sin.
+#[derive(Clone, Copy)]
+enum Bands<'a> {
+    /// Divided by the band's entry (`freq_factors`), or by nothing.
+    Divided(Option<&'a [f32]>),
+    Yarn(&'a Yarn),
+}
+
 /// RoPE's `(cos, sin)` for each of the `dim / 2` bands at `pos`, the way
 /// `ggml_rope_cache_init` builds them (`ggml-cpu/ops.cpp`) with
 /// `freq_scale` 1, `ext_factor` 0 and `mscale` 1: the angle starts at
@@ -25,7 +81,7 @@ pub(crate) fn rope_cache(
     freq_factors: Option<&[f32]>,
     band: impl FnMut(usize, f32, f32),
 ) {
-    rope_cache_streams([pos], |_| 0, theta, dim, freq_factors, band)
+    rope_cache_streams([pos], |_| 0, theta, dim, Bands::Divided(freq_factors), band)
 }
 
 /// [`rope_cache`] over `S` position streams, as `ggml_mrope_cache_init`
@@ -41,27 +97,30 @@ fn rope_cache_streams<const S: usize>(
     stream_of_band: impl Fn(usize) -> usize,
     theta: f32,
     dim: usize,
-    freq_factors: Option<&[f32]>,
+    bands: Bands<'_>,
     mut band: impl FnMut(usize, f32, f32),
 ) {
     let half = dim / 2;
-    if let Some(ff) = freq_factors {
-        assert_eq!(
-            ff.len(),
-            half,
-            "freq_factors must have one entry per rotation band (dim/2)"
-        );
-    }
+    let per_band = match bands {
+        Bands::Divided(None) => half,
+        Bands::Divided(Some(ff)) => ff.len(),
+        Bands::Yarn(y) => y.mix.len(),
+    };
+    assert_eq!(
+        per_band, half,
+        "freq_factors must have one entry per rotation band (dim/2)"
+    );
     let theta_scale = theta.powf(-2.0 / dim as f32);
     let mut angles = pos.map(|p| p as f32);
     for i in 0..half {
         let angle = angles[stream_of_band(i)];
-        let a = match freq_factors {
-            Some(ff) => angle / ff[i],
-            None => angle,
+        let (a, mscale) = match bands {
+            Bands::Divided(None) => (angle, 1.0),
+            Bands::Divided(Some(ff)) => (angle / ff[i], 1.0),
+            Bands::Yarn(y) => (y.angle(i, angle), y.mscale),
         };
         let (sin, cos) = ggml_sin_cos(a);
-        band(i, cos, sin);
+        band(i, cos * mscale, sin * mscale);
         for angle in &mut angles {
             *angle *= theta_scale;
         }
@@ -118,11 +177,11 @@ fn rope_pairs(
     vec: &mut [f32],
     pos: usize,
     theta: f32,
-    freq_factors: Option<&[f32]>,
+    bands: Bands<'_>,
     neox: bool,
     sin_sign: f32,
 ) {
-    rope_pairs_streams(vec, [pos], |_| 0, theta, freq_factors, neox, sin_sign)
+    rope_pairs_streams(vec, [pos], |_| 0, theta, bands, neox, sin_sign)
 }
 
 /// [`rope_pairs`] with each band at the position of its own stream
@@ -133,29 +192,22 @@ fn rope_pairs_streams<const S: usize>(
     pos: [usize; S],
     stream_of_band: impl Fn(usize) -> usize,
     theta: f32,
-    freq_factors: Option<&[f32]>,
+    bands: Bands<'_>,
     neox: bool,
     sin_sign: f32,
 ) {
     let dim = vec.len();
     let half = dim / 2;
-    rope_cache_streams(
-        pos,
-        stream_of_band,
-        theta,
-        dim,
-        freq_factors,
-        |i, cos, sin| {
-            let (a, b) = if neox {
-                (i, i + half)
-            } else {
-                (2 * i, 2 * i + 1)
-            };
-            let (x0, x1) = rope_rotate(vec[a], vec[b], cos, sin * sin_sign);
-            vec[a] = x0;
-            vec[b] = x1;
-        },
-    );
+    rope_cache_streams(pos, stream_of_band, theta, dim, bands, |i, cos, sin| {
+        let (a, b) = if neox {
+            (i, i + half)
+        } else {
+            (2 * i, 2 * i + 1)
+        };
+        let (x0, x1) = rope_rotate(vec[a], vec[b], cos, sin * sin_sign);
+        vec[a] = x0;
+        vec[b] = x1;
+    });
 }
 
 /// Applies rotary position embedding in place to a single head's vector,
@@ -165,20 +217,26 @@ fn rope_pairs_streams<const S: usize>(
 /// DeepSeek-V3.2's lightning indexer); see [`apply_rope_interleaved`]
 /// for the other real convention.
 pub fn apply_rope(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, true, 1.0);
-}
-
-/// Inverse of [`apply_rope`] (split-half / NeoX): rotates each pair by
-/// `-angle`. DeepSeek V4 applies this ("derope" / `ggml_rope_ext_back`)
-/// to the rope slice of attention output before the grouped `wo_a`
-/// projection — see `.scratch/NOTES_DS4_INFERENCE.md`.
-pub fn apply_rope_back(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, true, -1.0);
+    rope_pairs(vec, pos, theta, Bands::Divided(None), true, 1.0);
 }
 
 /// Inverse of [`apply_rope_interleaved`] (adjacent-pair / Norm RoPE).
 pub fn apply_rope_interleaved_back(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, false, -1.0);
+    rope_pairs(vec, pos, theta, Bands::Divided(None), false, -1.0);
+}
+
+/// [`apply_rope_interleaved`] under YaRN (`ggml_rope_ext`), or with
+/// `back` its inverse (`ggml_rope_ext_back`), which DeepSeek-V4 turns its
+/// attention output by.
+pub fn apply_rope_interleaved_yarn(
+    vec: &mut [f32],
+    pos: usize,
+    theta: f32,
+    yarn: &Yarn,
+    back: bool,
+) {
+    let sin_sign = if back { -1.0 } else { 1.0 };
+    rope_pairs(vec, pos, theta, Bands::Yarn(yarn), false, sin_sign);
 }
 
 /// Same split-half rotation as [`apply_rope`], but each frequency band
@@ -202,7 +260,14 @@ pub fn apply_rope_interleaved_back(vec: &mut [f32], pos: usize, theta: f32) {
 /// correction, an error that compounds with position and eventually
 /// produces wrong logits.
 pub fn apply_rope_with_freq_factors(vec: &mut [f32], pos: usize, theta: f32, freq_factors: &[f32]) {
-    rope_pairs(vec, pos, theta, Some(freq_factors), true, 1.0);
+    rope_pairs(
+        vec,
+        pos,
+        theta,
+        Bands::Divided(Some(freq_factors)),
+        true,
+        1.0,
+    );
 }
 
 /// Applies rotary position embedding in place, interleaved (GPT-J /
@@ -215,7 +280,7 @@ pub fn apply_rope_with_freq_factors(vec: &mut [f32], pos: usize, theta: f32, fre
 /// #25407, which rotates the indexer with `LLAMA_ROPE_TYPE_NORM` where
 /// DeepSeek-V3.2's PR #23346 uses `LLAMA_ROPE_TYPE_NEOX`.
 pub fn apply_rope_interleaved(vec: &mut [f32], pos: usize, theta: f32) {
-    rope_pairs(vec, pos, theta, None, false, 1.0);
+    rope_pairs(vec, pos, theta, Bands::Divided(None), false, 1.0);
 }
 
 /// Interleaved (GPT-J / `LLAMA_ROPE_TYPE_NORM`) RoPE with Llama 3/3.1/3.2's
@@ -233,7 +298,14 @@ pub fn apply_rope_interleaved_with_freq_factors(
     theta: f32,
     freq_factors: &[f32],
 ) {
-    rope_pairs(vec, pos, theta, Some(freq_factors), false, 1.0);
+    rope_pairs(
+        vec,
+        pos,
+        theta,
+        Bands::Divided(Some(freq_factors)),
+        false,
+        1.0,
+    );
 }
 
 /// `ggml_rope_multi` in `GGML_ROPE_TYPE_MROPE` or `GGML_ROPE_TYPE_IMROPE`
@@ -265,7 +337,7 @@ pub fn apply_mrope(
         pos,
         |i| usize::from(band_stream[i]),
         theta,
-        freq_factors,
+        Bands::Divided(freq_factors),
         true,
         1.0,
     );
@@ -279,6 +351,32 @@ mod tests {
         (0..dim)
             .map(|i| (((i as u32).wrapping_mul(2654435761) ^ seed) % 1000) as f32 / 250.0 - 2.0)
             .collect()
+    }
+
+    /// `rope_yarn` and the per-band divisors are one rotation in exact
+    /// arithmetic, times the magnitude the divisors leave to the caller;
+    /// the bands must straddle the ramp for either side to be seen.
+    #[test]
+    fn yarn_is_the_divisor_rotation_times_its_magnitude() {
+        let scaling = YarnScaling::new(4.0, 64);
+        let ff = super::super::yarn_freq_factors(scaling, 16, 500.0);
+        assert!(
+            ff.iter().any(|f| *f < 1.01) && ff.iter().any(|f| *f > 3.9),
+            "{ff:?}"
+        );
+        let magnitude = 1.0 + 0.1 * 4f32.ln();
+        for (attn_factor, scale) in [(1.0, magnitude), (1.0 / magnitude, 1.0)] {
+            let yarn = Yarn::new(scaling, 16, 500.0, attn_factor);
+            for p in [0usize, 1, 77, 900] {
+                let mut want = head(16, p as u32);
+                let mut got = want.clone();
+                apply_rope_interleaved_with_freq_factors(&mut want, p, 500.0, &ff);
+                apply_rope_interleaved_yarn(&mut got, p, 500.0, &yarn, false);
+                for (g, w) in got.iter().zip(&want) {
+                    assert!((g - w * scale).abs() < 2e-3, "p {p}: {g} against {w}");
+                }
+            }
+        }
     }
 
     /// Every band on one stream at `p` is NEOX at `p`, bit for bit, with

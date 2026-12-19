@@ -37,11 +37,7 @@ fn load_inkling(name: &str) -> model::EngineLoaded<frink_models::Inkling2Engine>
 /// The engine's own greedy continuation of `prompt`, `n` tokens, the
 /// way `generate_engine` feeds it: the prompt through `prefill`, then one
 /// token at a time.
-fn engine_greedy(
-    m: &model::EngineLoaded<frink_models::Inkling2Engine>,
-    prompt: &str,
-    n: usize,
-) -> Vec<usize> {
+fn engine_greedy<E: Engine>(m: &model::EngineLoaded<E>, prompt: &str, n: usize) -> Vec<usize> {
     let mut tokens = m.tokenizer.encode(prompt, SpecialTokens::Parse);
     frink_models::tokenizer::prepend_bos(&mut tokens, m.bos_id);
     let mut state = m.engine.new_state();
@@ -115,6 +111,62 @@ async fn an_inkling_gguf_is_served_with_the_engines_own_tokens() {
             body["choices"][0]["text"].as_str(),
             Some(want_text.as_str()),
             "{name}: the server must answer with the engine's greedy tokens: {body}"
+        );
+    }
+}
+
+/// A `deepseek4` GGUF is served by its own engine (it used to be refused
+/// at load), its greedy `/v1/completions` the engine's own tokens, and
+/// with an expert budget the store it streams through is the one the
+/// server reports.
+///
+/// Sabotage: drop the `SelectedEngineKind::Deepseek4` branch in
+/// `model::load_gguf_file`, and the load is refused by the generic path.
+#[tokio::test]
+async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
+    const N: usize = 6;
+    let load = |budget| {
+        let path = fixture("deepseek4_q8");
+        let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+        model::load_deepseek4_checkpoint(&path, &file, budget).expect("the fixture loads")
+    };
+    let resident = load(None);
+    let want = engine_greedy(&resident, "hi", N);
+    for budget in [None, Some(8 * 1024)] {
+        let loaded = load(budget);
+        let want_text = loaded.tokenizer.decode(
+            &want
+                .iter()
+                .copied()
+                .filter(|&t| !loaded.stop_tokens.contains(t))
+                .collect::<Vec<_>>(),
+        );
+        let model_name = loaded.name.clone();
+        let served = Model::Deepseek4(loaded);
+        assert_eq!(served.name(), model_name);
+        // What `/metrics` reads.
+        assert_eq!(served.expert_store_stats().is_some(), budget.is_some());
+        let state = Arc::new(test_state(
+            served,
+            ResponseCache::new(4, Duration::from_secs(60)),
+        ));
+        let app = test_app_with_state(state.clone());
+        let (status, body) = post_json_uri(
+            &app,
+            "/v1/completions",
+            serde_json::json!({
+                "model": model_name,
+                "prompt": "hi",
+                "max_tokens": N,
+                "temperature": 0.0,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{budget:?}: {body}");
+        assert_eq!(
+            body["choices"][0]["text"].as_str(),
+            Some(want_text.as_str()),
+            "{budget:?}: {body}"
         );
     }
 }

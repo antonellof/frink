@@ -5,8 +5,8 @@
 //! overwritten from real `config.json` / GGUF metadata. Status of what
 //! actually runs: `docs/MODELS.md`. Presets `glm_5_2` / `deepseek_v4_pro`
 //! / `kimi_k3` are sketches for synthetic tests — not real-checkpoint
-//! support. Dedicated primitives live in `glm52_*`, `deepseek_v4_*`,
-//! `kimi_*` modules.
+//! support. Dedicated engines live in `glm52_*`, `kimi_*` and
+//! `models::{deepseek4, inkling2}`.
 
 pub mod act_layers;
 pub mod adapter_switch;
@@ -26,8 +26,6 @@ pub mod chunked_swa;
 pub mod clamp_kqv;
 pub mod config;
 pub mod decoder;
-pub mod deepseek_v4_budget;
-pub mod deepseek_v4_decoder;
 pub mod device_budget;
 pub mod dflash;
 pub mod draft_model;
@@ -71,7 +69,6 @@ pub mod hrm;
 #[cfg(feature = "hub")]
 pub mod hub;
 pub mod hybrid_engine;
-pub mod hyper_connections;
 pub mod kda;
 pub mod kimi_decoder;
 pub mod kimi_generate;
@@ -114,7 +111,6 @@ pub mod norm;
 pub mod norm_sites;
 pub mod normed_residual;
 pub mod offload;
-pub mod output_projection;
 pub mod parallel_dense_ffn;
 pub mod parallel_residual;
 pub mod penalty_window;
@@ -185,13 +181,13 @@ pub use draft_model::{DraftModelSpeculator, DraftWeights, VocabMismatch};
 pub use embedding_model::{is_embedding_arch, EmbedError, EmbeddingModel};
 pub use encoder::{EncodeError, PairSequence, TextEncoder};
 pub use engine::{
-    DeepseekV4Engine, Engine, Glm52Engine, KimiEngine, MlaDenseFfn, MlaEngine, MlaLayerFfn,
-    MlaLayerWeights, MlaMoeFfn, MlaMoeRuntime, TextTokenizer,
+    Engine, Glm52Engine, KimiEngine, MlaDenseFfn, MlaEngine, MlaLayerFfn, MlaLayerWeights,
+    MlaMoeFfn, MlaMoeRuntime, TextTokenizer,
 };
 pub use engine_factory::{
-    ensure_generic_decoder, load_gemma4_engine_from_path, load_glm52_engine_from_path,
-    load_inkling2_engine_from_path, load_mla_engine_from_path, select_engine_kind,
-    EngineSelectError, SelectedEngineKind, ServedEngine,
+    ensure_generic_decoder, load_deepseek4_engine_from_path, load_gemma4_engine_from_path,
+    load_glm52_engine_from_path, load_inkling2_engine_from_path, load_mla_engine_from_path,
+    select_engine_kind, EngineSelectError, SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use kv_budget::{
@@ -200,9 +196,9 @@ pub use kv_budget::{
     KvShape, CTX_AUTO_GRANULARITY,
 };
 pub use loader::LoadError;
+pub use models::deepseek4::{Deepseek4Engine, Deepseek4Hparams, DEEPSEEK4_ARCH};
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
 pub use norm::NormOp;
-pub use output_projection::grouped_output_projection;
 pub use penalty_window::PenaltyWindow;
 pub use pooling::{l2_normalize, pool, PoolingError, PoolingType};
 pub use prefix_cache::{PrefixCache, PrefixCacheStats, PrefixMatch};

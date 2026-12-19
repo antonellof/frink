@@ -32,8 +32,6 @@ pub mod cache;
 // the persistent worker pool, `par` is the one seam every CPU parallel
 // region in this crate goes through and the switch between them.
 pub mod cpu_pool;
-pub mod csa_hca_compress;
-pub mod deepseek_v4_attention;
 pub mod expert_budget;
 pub mod expert_cache;
 // Not feature-gated: `expert_pool::split_pair` is the one part of the
@@ -77,9 +75,9 @@ pub mod vulkan_kv;
 pub mod weight_matrix;
 
 pub use attention::{
-    apply_rope_back, apply_rope_interleaved, apply_rope_interleaved_back,
-    apply_rope_interleaved_with_freq_factors, apply_rope_with_freq_factors, causal_gqa_attention,
-    causal_gqa_attention_paged, causal_gqa_attention_paged_sinks, causal_gqa_attention_prefill,
+    apply_rope_interleaved, apply_rope_interleaved_back, apply_rope_interleaved_with_freq_factors,
+    apply_rope_with_freq_factors, causal_gqa_attention, causal_gqa_attention_paged,
+    causal_gqa_attention_paged_sinks, causal_gqa_attention_prefill,
     causal_gqa_attention_prefill_shared_kv, causal_gqa_attention_prefill_shared_kv_windowed,
     causal_gqa_attention_sinks, causal_gqa_attention_softcap, causal_gqa_attention_windowed,
     causal_gqa_attention_windowed_softcap, lightning_indexer_topk,
@@ -88,8 +86,6 @@ pub use cache::{
     KvBlockPool, KvCache, KvPoolExhausted, PagedKvCache, PagedKvStore, PagedStoreExhausted,
     SharedPagedKv,
 };
-pub use csa_hca_compress::{channel_gated_pool, compress_block};
-pub use deepseek_v4_attention::{csa_attention, hca_attention};
 pub use kernel_registry::Registry as KernelRegistry;
 pub use kv_store::KvDtype;
 pub use matmul::{

@@ -619,7 +619,9 @@ pub(crate) fn offload_ask() -> OffloadAsk {
 /// path on, as `frink run` does. The Inkling 2 engine's device path is
 /// Metal's (#693): with `metal_build`, `-ngl all` (or `-dev metal`) runs
 /// it there; without, an explicit offload is refused, and `-dev` naming
-/// CUDA, ROCm or Vulkan is refused on every build. Serving every layer on
+/// CUDA, ROCm or Vulkan is refused on every build. DeepSeek-V4's engine
+/// has no device path at all (#406), so any explicit ask is refused on
+/// every build. Serving every layer on
 /// the host after the operator asked for a GPU would be a flag accepted
 /// and not honoured (ADR 0005). Without an explicit ask (no `-ngl`, or
 /// `-ngl 0`) nothing is refused.
@@ -628,11 +630,24 @@ pub(crate) fn refuse_offload_the_engine_cannot_do(
     ask: OffloadAsk,
     metal_build: bool,
 ) -> anyhow::Result<()> {
+    let OffloadAsk { layers, device, .. } = ask;
+    let offload = layers.is_none_or(GpuLayers::offload_enabled);
+    let explicit_layers = matches!(layers, Some(GpuLayers::All))
+        || matches!(layers, Some(GpuLayers::Count(n)) if n > 0);
+    if arch == frink_models::DEEPSEEK4_ARCH {
+        let names_a_device = offload && device.is_some_and(|d| d != OffloadDevice::Cpu);
+        if explicit_layers || names_a_device {
+            anyhow::bail!(
+                "--n-gpu-layers / --device: the {arch} engine runs on the host CPU only (no \
+                 Metal, CUDA, ROCm or Vulkan path yet, #406); refusing rather than serving every \
+                 layer on the host. Pass -ngl 0"
+            );
+        }
+        return Ok(());
+    }
     if !frink_models::INKLING2_ARCHES.contains(&arch) {
         return Ok(());
     }
-    let OffloadAsk { layers, device, .. } = ask;
-    let offload = layers.is_none_or(GpuLayers::offload_enabled);
     if offload
         && matches!(
             device,
@@ -647,8 +662,6 @@ pub(crate) fn refuse_offload_the_engine_cannot_do(
             if metal_build { " or -dev metal" } else { "" }
         );
     }
-    let explicit_layers = matches!(layers, Some(GpuLayers::All))
-        || matches!(layers, Some(GpuLayers::Count(n)) if n > 0);
     let explicit_metal = offload && device == Some(OffloadDevice::Metal);
     if !metal_build && (explicit_layers || explicit_metal) {
         anyhow::bail!(

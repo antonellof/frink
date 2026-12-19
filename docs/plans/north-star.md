@@ -110,13 +110,16 @@ without a rental.
    Metal. Metal maps only the tensors the GPU reads resident, in buffers
    within the device's limit, so streamed experts stay out of core there
    too. Next: a run that really exceeds memory, and its measurement.
+   DeepSeek-V4 (`deepseek4`) streams its experts through the same store
+   on the CPU; no real checkpoint has run.
 
 ### D. Architectures
 
 8. ~~**One file per architecture** (#403)~~ **DONE**: Each `ModelDef` now carries its `ArchProfile`, `architecture_catalog` is a compile-time `static`, and the old `catalog_dedicated.rs` / `catalog_neox.rs` are deleted.
 9. **The architectures that refuse as unaudited** (#538), each as one
     file with a libllama golden and a greedy decode, or a refusal with
-    its reason in [`MODELS.md`](../MODELS.md).
+    its reason in [`MODELS.md`](../MODELS.md). Next is `deepseek41`, on
+    top of `deepseek4`, which runs ([`deepseek4.md`](deepseek4.md)).
 10. **Multimodal** (#407): the Qwen-family projector first (`--mmproj`,
     image input on chat completions, Responses and Messages), every
     other projector type refused by name. The largest group of models

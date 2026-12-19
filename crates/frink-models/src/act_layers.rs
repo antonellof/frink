@@ -91,7 +91,7 @@ pub const XIELU_KEYS: [&str; 4] = ["xielu.alpha_n", "xielu.alpha_p", "xielu.beta
 /// `get_key_or_arr(key, arr, n_layer())`: an array of EXACTLY
 /// `n_layers` floats, or one scalar broadcast to every layer, and an
 /// error when the key is absent (`required = true` is the default).
-fn read_f32_per_layer(
+pub(crate) fn read_f32_per_layer(
     file: &impl TensorSource,
     key: &str,
     n_layers: usize,

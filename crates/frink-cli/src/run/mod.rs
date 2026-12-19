@@ -24,8 +24,8 @@ mod rope_args;
 mod tokenizer;
 pub use args::*;
 use engines::{
-    refuse_what_dedicated_engines_ignore, run_gemma4_infer, run_glm52_infer, run_inkling2_infer,
-    run_mla_infer,
+    refuse_what_dedicated_engines_ignore, run_deepseek4_infer, run_gemma4_infer, run_glm52_infer,
+    run_inkling2_infer, run_mla_infer,
 };
 use prompt::*;
 use tokenizer::*;
@@ -494,8 +494,17 @@ fn seed_from_args(seed: i64) -> u64 {
 /// than resident and a slow run should never be a silent one.
 pub(crate) fn load_decoder_streaming_if_needed(
     path: &std::path::Path,
+    file: &ShardedGguf,
     config: frink_models::config::ModelConfig,
 ) -> anyhow::Result<Decoder> {
+    let budget = expert_cache_budget(file)?;
+    Ok(Decoder::from_gguf_with_expert_cache(path, config, budget)?)
+}
+
+/// The expert store's budget for `file`, `None` to load it resident:
+/// the decision above, for every engine that streams experts. The
+/// weights are every shard's bytes.
+pub(crate) fn expert_cache_budget(file: &ShardedGguf) -> anyhow::Result<Option<u64>> {
     let explicit = std::env::var("FRINK_EXPERT_CACHE_BYTES")
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
@@ -508,7 +517,12 @@ pub(crate) fn load_decoder_streaming_if_needed(
     } else if refused {
         None
     } else {
-        let weights = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let weights = file
+            .shard_paths()
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum();
         let available = frink_core::host_memory::available_bytes();
         match frink_core::host_memory::plan_for(
             weights,
@@ -544,7 +558,7 @@ pub(crate) fn load_decoder_streaming_if_needed(
             }
         }
     };
-    Ok(Decoder::from_gguf_with_expert_cache(path, config, budget)?)
+    Ok(budget)
 }
 
 pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
@@ -595,7 +609,10 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if matches!(
         select_engine_kind(&arch_early),
-        Ok(SelectedEngineKind::Mla | SelectedEngineKind::Gemma4 | SelectedEngineKind::Inkling2)
+        Ok(SelectedEngineKind::Mla
+            | SelectedEngineKind::Gemma4
+            | SelectedEngineKind::Inkling2
+            | SelectedEngineKind::Deepseek4)
     ) || arch_early == "glm-dsa"
     {
         refuse_what_dedicated_engines_ignore(&args, &arch_early, &file)?;
@@ -605,6 +622,12 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         Ok(SelectedEngineKind::Inkling2)
     ) {
         return run_inkling2_infer(args, path, &file);
+    }
+    if matches!(
+        select_engine_kind(&arch_early),
+        Ok(SelectedEngineKind::Deepseek4)
+    ) {
+        return run_deepseek4_infer(args, path, &file);
     }
     if matches!(select_engine_kind(&arch_early), Ok(SelectedEngineKind::Mla)) {
         return run_mla_infer(args, path, &file);
@@ -695,7 +718,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     let mut config = config;
     config.apply_runtime_context(ctx_size);
     config.kv_types = host_kv_types_for(&args)?;
-    let mut decoder = load_decoder_streaming_if_needed(path, config)?;
+    let mut decoder = load_decoder_streaming_if_needed(path, &file, config)?;
     decoder
         .attach_lora_specs(&file, &lora_specs)
         .map_err(|e| anyhow::anyhow!("lora: {e}"))?;

@@ -5,7 +5,9 @@
 //! [`frink_models::load_mla_engine_from_path`] for MLA architectures
 //! (deepseek2 / mistral4 dense-lead), [`frink_models::load_gemma4_engine_from_path`]
 //! for Gemma-4, [`frink_models::load_inkling2_engine_from_path`] for Inkling 2
-//! (`inkling2`, `inkling2_loop`, on the CPU or Metal), or
+//! (`inkling2`, `inkling2_loop`, on the CPU or Metal),
+//! [`frink_models::load_deepseek4_engine_from_path`] for DeepSeek-V4
+//! (`deepseek4`, on the CPU), or
 //! [`frink_models::load_glm52_engine_from_path`]
 //! for GLM-5.2 GGUFs (`glm-dsa`) when
 //! the file itself names via `tokenizer.ggml.model`
@@ -38,11 +40,12 @@ use std::sync::Arc;
 use frink_gguf::ShardedGguf;
 use frink_models::tokenizer::{SpecialTokens, StopTokens};
 use frink_models::{
-    deepseek_v4_pro, glm_5_2, kimi_k3, load_gemma4_engine_from_path, load_glm52_engine_from_path,
-    load_inkling2_engine_from_path, load_mla_engine_from_path, select_engine_kind, ByteTokenizer,
-    Decoder, Gemma4Engine, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer,
-    GgufUnigramTokenizer, Glm52Engine, Inkling2Engine, KimiEngine, MlaEngine, ModelConfig,
-    SelectedEngineKind, ServedEngine, TextTokenizer,
+    deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
+    load_gemma4_engine_from_path, load_glm52_engine_from_path, load_inkling2_engine_from_path,
+    load_mla_engine_from_path, select_engine_kind, ByteTokenizer, Decoder, Deepseek4Engine,
+    Gemma4Engine, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer,
+    Glm52Engine, Inkling2Engine, KimiEngine, MlaEngine, ModelConfig, SelectedEngineKind,
+    ServedEngine, TextTokenizer,
 };
 
 /// Default expert-cache budget when `FRINK_SSD_STREAMING` is set without
@@ -385,6 +388,8 @@ pub enum LoadedModel {
     Glm52(EngineLoaded<Glm52Engine>),
     /// Inkling 2 (`inkling2`, `inkling2_loop`), on the host.
     Inkling2(EngineLoaded<Inkling2Engine>),
+    /// DeepSeek-V4 (`deepseek4`), on the host.
+    Deepseek4(EngineLoaded<Deepseek4Engine>),
     /// An encoder-only embedding checkpoint (`bert`/BGE). It has no
     /// output head, so it never reaches any of the decoder loaders --
     /// see `crate::loaded::Loaded` for why it is not a `Model`.
@@ -519,6 +524,17 @@ fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
             )?;
             return load_inkling2_checkpoint(path, &file).map(|m| with(LoadedModel::Inkling2(m)));
         }
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Deepseek4)) {
+            crate::lora::refuse_env_for_engine("DeepSeek-V4")?;
+            crate::cli::refuse_offload_the_engine_cannot_do(
+                arch,
+                crate::cli::offload_ask(),
+                cfg!(feature = "metal"),
+            )?;
+            let budget = expert_cache_bytes_for(weight_bytes(&file))?;
+            return load_deepseek4_checkpoint(path, &file, budget)
+                .map(|m| with(LoadedModel::Deepseek4(m)));
+        }
     }
     load_real_gguf_checkpoint(path, &file).map(|m| with(LoadedModel::Gguf(m)))
 }
@@ -642,6 +658,38 @@ fn load_inkling2_checkpoint(
     Ok(loaded)
 }
 
+/// DeepSeek-V4, on the host, its experts streamed through a store of
+/// `budget` bytes when given.
+pub(crate) fn load_deepseek4_checkpoint(
+    path: &str,
+    file: &ShardedGguf,
+    budget: Option<u64>,
+) -> anyhow::Result<EngineLoaded<Deepseek4Engine>> {
+    let mut loaded = load_engine_checkpoint(
+        path,
+        file,
+        "DeepSeek-V4",
+        |p| load_deepseek4_engine_from_path(p, budget),
+        |s| match s {
+            ServedEngine::Deepseek4(e) => Some(*e),
+            _ => None,
+        },
+    )?;
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("DeepSeek-V4", crate::budget::server_host_kv_types()?)
+            .map_err(anyhow::Error::msg)?;
+    Ok(loaded)
+}
+
+/// The checkpoint's bytes on disk, every shard's.
+fn weight_bytes(file: &ShardedGguf) -> u64 {
+    file.shard_paths()
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum()
+}
+
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {
     let mut config = ModelConfig::from_gguf(file)?;
     config.kv_types = crate::budget::server_host_kv_types()?;
@@ -690,8 +738,7 @@ fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<G
     // same kernels); the trade is RAM footprint vs. read I/O.
     // The file's own size is the weight footprint, which is what the
     // automatic decision needs and why it cannot be made without a path.
-    let weight_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let expert_cache_bytes = expert_cache_bytes_for(weight_bytes)?;
+    let expert_cache_bytes = expert_cache_bytes_for(weight_bytes(file))?;
     let mut decoder = Decoder::from_gguf_with_expert_cache(path, config, expert_cache_bytes)?;
     // After the base, before it becomes the active model: an adapter the
     // checkpoint does not fit fails the load by name.

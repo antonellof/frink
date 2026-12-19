@@ -1187,10 +1187,9 @@ pub fn glm_5_2() -> ModelConfig {
 }
 
 /// DeepSeek V4 Pro **structural sketch only** — CSA/HCA is not on this
-/// GQA `Decoder` path. Real primitives live under
-/// `deepseek_v4_attention` / `hyper_connections` and are not assembled
-/// into a served decoder yet. Hparams (~1.6T / ~49B active) are
-/// placeholders for smoke/bench.
+/// GQA `Decoder` path. A real `deepseek4` GGUF runs on
+/// `crate::models::deepseek4`, which reads none of this. Hparams (~1.6T /
+/// ~49B active) are placeholders for smoke/bench.
 pub fn deepseek_v4_pro() -> ModelConfig {
     ModelConfig {
         kv_types: frink_core::kv_store::KvTypes::same(frink_core::kv_store::KvDtype::F32),

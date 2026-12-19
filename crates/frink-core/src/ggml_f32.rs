@@ -27,7 +27,9 @@
 //!
 //! Inkling 2's relative-bias table, router, depth mix and loop
 //! controllers are the users (`frink_models::models::inkling2`), and
-//! its attention over an f32 cache (`attention::ggml_kq`).
+//! its attention over an f32 cache (`attention::ggml_kq`); DeepSeek-V4's
+//! hyper-connections and block compressors are the others
+//! (`frink_models::models::deepseek4`).
 
 /// `(l0 + l1) + (l2 + l3)`: `vaddvq_f32` (two `FADDP`).
 #[inline]
@@ -198,22 +200,30 @@ pub(crate) fn lanes<const EPR: usize>(x: &[f32], y: &[f32]) -> ([f32; EPR], usiz
 
 /// `ggml_vec_sum_f32` (`ggml_sum_rows`): `vDSP_sve` where ggml is built
 /// with Accelerate (every macOS build at the pin), the sum in f64
-/// elsewhere. `vDSP_sve` over a multiple of four elements, as measured
-/// on Apple silicon against libllama `ee467158` (the MoE weight sum of
-/// eight experts), adds lane `i % 4` in order and closes with
-/// `vaddvq_f32`; any other length is not measured, and takes the f64
-/// sum.
+/// elsewhere.
+///
+/// `vDSP_sve` is called by name because its order is its own: up to 15
+/// elements one lane of four per element, at 128 (a DeepSeek-V4 block)
+/// registers taken out of order, as measured on an M5 Max.
 pub fn vec_sum(x: &[f32]) -> f32 {
-    if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") && x.len().is_multiple_of(4) {
-        let mut l = [0f32; 4];
-        for c in x.as_chunks::<4>().0 {
-            for (acc, v) in l.iter_mut().zip(c) {
-                *acc += v;
-            }
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "Accelerate", kind = "framework")]
+        unsafe extern "C" {
+            fn vDSP_sve(a: *const f32, ia: isize, c: *mut f32, n: usize);
         }
-        return vaddvq(l);
+        let mut sum = 0f32;
+        // SAFETY: reads `x.len()` elements of `x` at stride 1 and writes
+        // the one float behind `sum`. Held to the f64 sum and, at eight
+        // elements, to the lane order in
+        // `vec_sum_follows_the_target_os`.
+        unsafe { vDSP_sve(x.as_ptr(), 1, &mut sum, x.len()) };
+        sum
     }
-    x.iter().map(|&v| f64::from(v)).sum::<f64>() as f32
+    #[cfg(not(target_os = "macos"))]
+    {
+        x.iter().map(|&v| f64::from(v)).sum::<f64>() as f32
+    }
 }
 
 /// A scalar C loop `float s = 0; for i: s += x[i]*y[i];` in ggml's CPU
@@ -279,6 +289,43 @@ fn loop_contracts() -> bool {
             false
         }
     })
+}
+
+/// `a*b + c` in a scalar expression of ggml's CPU backend, contracted
+/// into an FMA where the host's build contracts ([`loop_contracts`]).
+pub fn contracted(a: f32, b: f32, c: f32) -> f32 {
+    if loop_contracts() {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
+}
+
+/// `y[i] += x[i]*v`, each element one [`contracted`]: the per-element
+/// sums of ggml's hyper-connection ops (`ggml_dsv4_hc_pre`/`_post`),
+/// a term at a time.
+pub fn add_scaled(y: &mut [f32], x: &[f32], v: f32) {
+    assert_eq!(y.len(), x.len(), "add_scaled: rows differ in width");
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Without the target feature every `mul_add` is a libm call.
+        #[target_feature(enable = "fma,avx")]
+        fn fused(y: &mut [f32], x: &[f32], v: f32) {
+            for (y, &x) in y.iter_mut().zip(x) {
+                *y = x.mul_add(v, *y);
+            }
+        }
+        if std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx") {
+            // SAFETY: both features were just detected, the one
+            // requirement `fused` has; its scalar twin is `contracted`
+            // (`add_scaled_is_contracted_element_by_element`).
+            unsafe { fused(y, x, v) };
+            return;
+        }
+    }
+    for (y, &x) in y.iter_mut().zip(x) {
+        *y = contracted(x, v, *y);
+    }
 }
 
 /// One `tinyBLAS` cell: `KN` fused lanes over `KN`-element steps, then
@@ -602,10 +649,10 @@ mod tests {
         }
     }
 
-    /// `ggml_sum_rows` follows the host's ggml: `vDSP_sve` on macOS (lane
-    /// `i % 4`, then `vaddvq`, measured on the MoE weight sum of eight
-    /// experts), an f64 loop elsewhere, which is what CI's Linux oracle
-    /// runs.
+    /// `ggml_sum_rows` follows the host's ggml: `vDSP_sve` on macOS (at
+    /// eight elements lane `i % 4`, then `vaddvq`), an f64 loop elsewhere,
+    /// which is what CI's Linux oracle runs. The other lengths are sums
+    /// of every element once.
     #[test]
     fn vec_sum_follows_the_target_os() {
         // Weights whose two sums round apart, so the test can tell them.
@@ -626,10 +673,11 @@ mod tests {
             f64_sum
         };
         assert_eq!(vec_sum(&x).to_bits(), want.to_bits());
-        assert_eq!(
-            vec_sum(&x[..3]).to_bits(),
-            (x[..3].iter().map(|&v| f64::from(v)).sum::<f64>() as f32).to_bits()
-        );
+        for n in [0, 1, 3, 6, 128, 131] {
+            let x: Vec<f32> = (0..n).map(|i| ((i * 37 + 5) as f32 * 0.7).sin()).collect();
+            let exact = x.iter().map(|&v| f64::from(v)).sum::<f64>() as f32;
+            assert!((vec_sum(&x) - exact).abs() < 1e-5, "{n} elements");
+        }
     }
 
     /// `ggml_mul_mat`'s kernel follows the shape: a prompt ubatch of five
@@ -723,6 +771,17 @@ mod tests {
             let x = -88.0 - i as f32 * 0.37;
             let (a, b) = (v_expf(x), x.exp());
             assert!((a - b).abs() <= b * 1e-5 + 1e-44, "{x}: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn add_scaled_is_contracted_element_by_element() {
+        let x: Vec<f32> = (0..37).map(|i| (i as f32 * 0.37).sin()).collect();
+        let y0: Vec<f32> = (0..37).map(|i| (i as f32 * 0.91).cos()).collect();
+        let mut y = y0.clone();
+        add_scaled(&mut y, &x, 0.333);
+        for i in 0..37 {
+            assert_eq!(y[i].to_bits(), contracted(x[i], 0.333, y0[i]).to_bits());
         }
     }
 
