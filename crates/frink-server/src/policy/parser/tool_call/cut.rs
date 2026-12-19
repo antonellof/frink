@@ -40,16 +40,6 @@ fn open_object(arguments: &str) -> String {
     }
 }
 
-/// gpt-oss: the body of a message that no marker ends. The marker may
-/// only have been the turn's end, so a whole object is read as one.
-pub(super) fn harmony_arguments(body: &str) -> String {
-    let body = body.trim();
-    if serde_json::from_str::<Value>(body).is_ok() {
-        return normalize_arguments(body);
-    }
-    open_object(json_prefix(body).0)
-}
-
 /// One call object that has not closed: its name, if that is whole, and
 /// its arguments. `Err` is an object that is no call.
 fn json_call(text: &str) -> Result<Option<(String, String)>, ()> {

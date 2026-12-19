@@ -1,87 +1,118 @@
-//! gpt-oss's harmony channel, addressed to a function.
+//! gpt-oss's harmony messages, as llama.cpp's own grammar for them
+//! writes a turn (`common/parsers/gpt-oss.cpp`).
 //!
-//! Every literal here comes from
-//! [`crate::policy::parser::tool_call::harmony`], which `parse_harmony`
-//! reads the same call with.
+//! A call is a message addressed to a function, in the role header or in
+//! the channel's:
+//!
+//! ```text
+//! <|start|>assistant to=functions.NAME<|channel|>commentary json<|message|>{…}
+//! <|start|>assistant<|channel|>commentary to=functions.NAME <|constrain|>json<|message|>{…}
+//! ```
+//!
+//! The grammar is not lazy, and it starts with the `<|start|>assistant`
+//! the prompt ends in ([`harmony::PROMPT`]), which is fed to it first. Under
+//! `auto` it is free text up to a call's recipient. A forced turn is
+//! thoughts and preambles, then the call. The turn ends with the call's
+//! JSON: what follows is the model's `<|call|>`.
 
 use serde_json::Value;
 
 use frink_models::grammar::json_schema::GrammarBuilder;
-use frink_models::grammar::LazyTriggers;
 
-use super::{object_expected, parameters};
-use crate::policy::parser::tool_call::harmony;
-use crate::tool_grammar::{escape, internal, schema_refused, ToolSpec};
+use super::{object_expected, parameters, Start, Turn};
+use crate::policy::parser::harmony;
+use crate::tool_grammar::exclude::{bind, text_excluding, text_until};
+use crate::tool_grammar::{escape, schema_refused, ToolSpec};
 use crate::ApiError;
 
-/// `<|channel|>commentary to=functions.NAME<|message|>{…}<|call|>`.
-///
-/// Every literal comes from [`harmony`], which `parse_harmony` reads the
-/// same call with.
+const IN_ROLE: &str = "tool-call-in-role-rest";
+const IN_CHANNEL: &str = "tool-call-in-channel-rest";
+
 pub(super) fn harmony_root(
     builder: &mut GrammarBuilder,
     tools: &[ToolSpec<'_>],
-) -> Result<(String, LazyTriggers), ApiError> {
-    // The `<|constrain|>json` hint the harmony spec allows between the
-    // recipient and the message. Optional: the header is read by
-    // splitting on whitespace, so it changes nothing about the call.
-    let constrain = builder.add_rule(
-        "harmony-constrain",
-        &format!(r#"| " {}json""#, escape(harmony::CONSTRAIN)),
-    );
+    turn: Turn,
+) -> Result<(String, Start), ApiError> {
+    let (prompt, to) = (harmony::PROMPT, harmony::TO_FUNCTION);
+    let mut openers = vec![(format!("{prompt}{to}"), IN_ROLE)];
+    for channel in harmony::CHANNELS {
+        let open = harmony::CHANNEL_OPEN;
+        openers.push((format!("{prompt}{open}{channel}{to}"), IN_CHANNEL));
+    }
+    // The automata first: their states name each other, and the rules
+    // bound last.
+    let root = if turn.forced {
+        let content = text_excluding(builder, "message-content", &[harmony::END])?;
+        forced_turn(builder, &content, &openers)
+    } else {
+        let literals: Vec<(&str, &str)> = openers
+            .iter()
+            .map(|(text, rest)| (text.as_str(), *rest))
+            .collect();
+        text_until(builder, "trigger", &literals, true)?
+    };
+
+    let channel = harmony::CHANNELS
+        .map(|name| format!("\"{name}\""))
+        .join(" | ");
     let channel = builder.add_rule(
         "harmony-channel",
-        &harmony::CHANNELS
-            .iter()
-            .map(|name| format!("\"{}\"", escape(name)))
-            .collect::<Vec<_>>()
-            .join(" | "),
+        &format!(r#""{}" ({channel})"#, escape(harmony::CHANNEL_OPEN)),
     );
-
-    let mut alternatives = Vec::with_capacity(tools.len());
-    for tool in tools {
+    let constrain = builder.add_rule(
+        "harmony-constrain",
+        &format!(
+            r#"([ ]+ "{}"? [A-Za-z0-9_-]+)?"#,
+            escape(harmony::CONSTRAIN)
+        ),
+    );
+    let (mut in_role, mut in_channel) = (Vec::new(), Vec::new());
+    for (i, tool) in tools.iter().enumerate() {
         let schema = parameters(tool);
-        match schema.get("type").and_then(Value::as_str) {
-            Some("object") | None => {}
-            // A harmony message body that is not a JSON object is read
-            // back as `{}` (`normalize_arguments`), so forcing one would
-            // serve a call with its arguments thrown away.
-            Some(_) => return Err(object_expected(tool.name)),
+        // Arguments that are no object are not read back.
+        if !matches!(
+            schema.get("type").and_then(Value::as_str),
+            Some("object") | None
+        ) {
+            return Err(object_expected(tool.name));
         }
         let args = builder
-            .add_schema_value(&format!("tool-{}-args", tool.name), schema)
+            .add_schema_value(&format!("tool-{i}-schema"), schema)
             .map_err(|e| schema_refused(tool.name, &e))?;
-        let body = format!(
-            r#""{name}" {constrain} "{message}" {args} "{call}""#,
-            name = escape(tool.name),
-            message = escape(harmony::MESSAGE_OPEN),
-            call = escape(harmony::CALL_CLOSE),
+        let message = builder.add_rule(
+            &format!("tool-{i}-message"),
+            &format!(r#"{constrain} "{}" {args}"#, escape(harmony::MESSAGE_OPEN)),
         );
-        alternatives.push(builder.add_rule(&format!("tool-{}-call", tool.name), &body));
+        in_role.push(format!(r#""{}" {channel} {message}"#, escape(tool.name)));
+        in_channel.push(format!(r#""{}" {message}"#, escape(tool.name)));
     }
-    let call = builder.add_rule("tool-call", &alternatives.join(" | "));
+    bind(builder, IN_ROLE, &in_role.join(" | "))?;
+    bind(builder, IN_CHANNEL, &in_channel.join(" | "))?;
+    Ok((root, Start::After(harmony::PROMPT)))
+}
 
-    let root = format!(
-        r#""{open}" {channel} " {key}{namespace}" {call}"#,
-        open = escape(harmony::CHANNEL_OPEN),
-        key = escape(harmony::RECIPIENT_KEY),
-        namespace = escape(harmony::FUNCTION_NAMESPACE),
+/// Any thoughts and preambles, then the call. gpt-oss-20b sometimes
+/// writes a commentary header with no message in front of its thought.
+fn forced_turn(builder: &mut GrammarBuilder, content: &str, openers: &[(String, &str)]) -> String {
+    let open = escape(harmony::CHANNEL_OPEN);
+    let message = format!(
+        r#""{}" {content} "{}""#,
+        escape(harmony::MESSAGE_OPEN),
+        escape(harmony::END)
     );
-
-    // One trigger per channel a call may be written on, each ending at
-    // `to=` rather than at the whole recipient: the name that follows is
-    // then still ahead of the sampler, and so still constrained. A
-    // trigger on `<|channel|>` alone would fire on the reasoning channel
-    // and force a call inside the model's own thinking.
-    let mut triggers = LazyTriggers::new().mandatory();
-    for name in harmony::CHANNELS {
-        triggers = triggers
-            .with_word(&format!(
-                "{}{name} {}",
-                harmony::CHANNEL_OPEN,
-                harmony::RECIPIENT_KEY
-            ))
-            .map_err(|e| internal(format!("tool-call trigger does not compile: {e}")))?;
-    }
-    Ok((root, triggers))
+    let any = builder.add_rule(
+        "harmony-any",
+        &format!(
+            r#""{open}commentary" {message} | ("{open}commentary" " to=assistant"?)? "{open}analysis" {message}"#
+        ),
+    );
+    let calls: Vec<String> = openers
+        .iter()
+        .map(|(text, rest)| format!(r#""{}" {rest}"#, escape(text)))
+        .collect();
+    format!(
+        r#"("{}" {any})* ({})"#,
+        escape(harmony::PROMPT),
+        calls.join(" | ")
+    )
 }

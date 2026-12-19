@@ -25,7 +25,7 @@
 //! | [`Shape::Json`] | hermes/qwen2.5, llama3, mistral | a marker, a JSON object naming the tool, a closing marker |
 //! | [`Shape::Coder`] | qwen3_coder | free text, then an invoke element holding one element per argument, one tag per line |
 //! | [`Shape::Elements`] | glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
-//! | [`Shape::Harmony`] | gpt_oss | a channel header addressed to `functions.<name>`, then JSON |
+//! | [`Shape::Harmony`] | gpt_oss | free text or whole messages, then a header addressed to `functions.<name>` and JSON |
 //! | [`Shape::Pairs`] | gemma4 | a name, then `k:v` pairs in gemma's own quoting |
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
 //! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
@@ -52,6 +52,16 @@ use super::{escape, internal, invalid, unsupported, ToolSpec};
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
+/// Where a grammar starts.
+pub(super) enum Start {
+    /// At the first token of the reply.
+    FirstToken,
+    /// There too, but the grammar begins with this end of the prompt.
+    After(&'static str),
+    /// Where the reply writes the trigger.
+    Trigger(LazyTriggers),
+}
+
 /// What the request and the template let a turn do with its calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Turn {
@@ -76,7 +86,8 @@ enum Shape {
     /// An element grammar: an invoke tag naming the call, one parameter
     /// tag per argument. Entirely described by `Markers`.
     Elements,
-    /// gpt-oss's harmony channel addressed to a function.
+    /// gpt-oss's message addressed to a function, after the messages the
+    /// same grammar scans.
     Harmony,
     /// Gemma 4's `call:NAME{k:v,k:v}`: a comma-separated list of pairs
     /// in gemma's own quoting, which is neither JSON nor an element
@@ -136,7 +147,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
 }
 
 /// Build the body of `root` for `format`, and the trigger that switches
-/// the grammar on where it is lazy. `None` runs from the first token.
+/// the grammar on where it is lazy.
 ///
 /// Every rule this adds to `builder` is added in dependency order, and
 /// the exclusion automata come FIRST: their states reference each other
@@ -147,10 +158,14 @@ pub(super) fn build_root(
     format: ToolCallFormat,
     tools: &[ToolSpec<'_>],
     turn: Turn,
-) -> Result<(String, Option<LazyTriggers>), ApiError> {
+) -> Result<(String, Start), ApiError> {
     let shape = shape(format)?;
-    if shape == Shape::Coder {
-        return Ok((coder::coder_root(builder, tools, turn)?, None));
+    match shape {
+        Shape::Coder => {
+            return Ok((coder::coder_root(builder, tools, turn)?, Start::FirstToken));
+        }
+        Shape::Harmony => return harmony::harmony_root(builder, tools, turn),
+        _ => {}
     }
     let (root, triggers) = if turn.forced {
         forced_root(builder, shape, format, tools, turn)
@@ -166,7 +181,7 @@ pub(super) fn build_root(
             ))),
         }
     }?;
-    Ok((root, Some(triggers)))
+    Ok((root, Start::Trigger(triggers)))
 }
 
 fn forced_root(
@@ -177,10 +192,12 @@ fn forced_root(
     turn: Turn,
 ) -> Result<(String, LazyTriggers), ApiError> {
     match shape {
-        Shape::Coder => Err(internal("qwen3_coder's grammar is not lazy".to_string())),
+        Shape::Coder | Shape::Harmony => Err(internal(format!(
+            "{}'s grammar is not lazy",
+            format.as_str()
+        ))),
         Shape::Json { array } => json::json_root(builder, format, tools, array),
         Shape::Elements => elements::elements_root(builder, format, tools),
-        Shape::Harmony => harmony::harmony_root(builder, tools),
         Shape::Pairs => pairs::pairs_root(builder, format, tools),
         Shape::Named => named::named_root(builder, tools, turn),
         Shape::Inkling => inkling::inkling_root(builder, tools),

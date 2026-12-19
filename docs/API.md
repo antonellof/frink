@@ -1207,7 +1207,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | DeepSeek | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…` |
 | MiniMax | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
-| gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>` |
+| gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>`; see [below](#gpt-oss-calls) |
 | Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>` |
 | muse-glimmer | `<atem:invoke>` / `<atem:parameter>` inside an ATEM channel block |
 | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>`; the name inside the JSON is the call's, and the one before the marker may be left out |
@@ -1217,7 +1217,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 - Text before the calls comes back in `content`, whole and streamed;
   the field is left out when there was none.
 - On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
-  muse-glimmer and Ministral 3 stream arguments as deltas: the first delta carries
+  muse-glimmer, gpt-oss and Ministral 3 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1225,7 +1225,7 @@ implies, resolved the same way on `/v1/chat/completions`,
   `response.output_item.added` then
   `response.function_call_arguments.delta`.
 - The JSON-payload families (Hermes, Llama 3, Mistral, MiniMax-M3,
-  gpt-oss, Gemma, Inkling) arrive whole. Inkling's `arguments` are the
+  Gemma, Inkling) arrive whole. Inkling's `arguments` are the
   `args` object as the model wrote it (`{}` when it is not an object),
   as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
@@ -1618,7 +1618,7 @@ after the reasoning split, not the thought.
 With `tools` and no `tool_choice` (or `"auto"`), llama-server samples
 freely until the family's call marker and under a grammar from there: the
 name is one that was offered, and the arguments are complete and match the
-tool's `parameters`. frink does the same on three families, with
+tool's `parameters`. frink does the same on four families, with
 llama.cpp's own rule:
 
 | Templates | The grammar starts at | Then |
@@ -1626,6 +1626,7 @@ llama.cpp's own rule:
 | Hermes / Qwen (Qwen2.5, Qwen3, QwQ, Hermes, Granite 4, MiMo, Reka, Bielik) | `<tool_call>` and a newline | `{"name": …, "arguments": …}` and `</tool_call>`; more blocks may follow, and with `parallel_tool_calls` several objects in one block |
 | Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
+| gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
 
 - A turn without a call ends as before, and its text is unconstrained.
 - After a call only whitespace or another call may follow.
@@ -1645,7 +1646,7 @@ llama.cpp's own rule:
 Every other family samples its calls freely under `auto`, where
 llama-server constrains them:
 
-- Gemma 4, gpt-oss, Inkling, Muse Glimmer and Olala: llama.cpp runs a
+- Gemma 4, Inkling, Muse Glimmer and Olala: llama.cpp runs a
   grammar from the first token, with the free text written into it.
 - GLM, Ling 3, Laguna, Spark 2.5, MiniMax, DeepSeek, Hy3, Mistral Nemo
   and Mistral Small 3.2:
@@ -1656,7 +1657,7 @@ llama-server constrains them:
 - Templates whose calls frink does not read, such as Kimi, LFM2, Command R
   and Apertus.
 
-CI compares the three rules with libllama's grammar for every template
+CI compares the four rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
 
 ### Qwen3-Coder calls
@@ -1696,9 +1697,37 @@ that text.
   when one argument is undeclared, is not of its type, or has whitespace
   around a value that cannot be a string; llama.cpp drops the call.
 
+### gpt-oss calls
+
+```text
+<|start|>assistant to=functions.get_weather<|channel|>commentary json<|message|>{"city": "Rome"}
+<|start|>assistant<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|>{"city": "Rome"}
+```
+
+The template selects this format, as in llama.cpp: one that holds
+`<|channel|>`, but for llm-jp 4.1's and the Harmony XML ones. The served
+name no longer matters.
+
+- The grammar is llama.cpp's and is not lazy. It starts after the
+  `<|start|>assistant` the prompt ends in. Under `auto` the reply is free
+  text up to a call's `to=functions.`. Under a forced `tool_choice` it is
+  thoughts and preambles, then the call.
+- The function may be named in the role or in the channel, on the
+  `commentary` or the `analysis` channel, with or without the type hint.
+- A turn holds one call, also with `parallel_tool_calls`, and nothing
+  after it or after the final message is read.
+- The arguments are sent as the model spaced them, and end where their
+  JSON ends: `<|call|>` inside a string is text.
+- A named `tool_choice` allows that tool alone. **frink differs** here:
+  llama.cpp's gpt-oss rule lets the model call any offered tool.
+- Where llama.cpp's parser fails the whole reply, frink returns its text
+  and no call: a call to a tool that was not offered, a message to
+  another recipient, or a reply with no channel.
+
 ### Forced tool calls
 
-Every format but [Qwen3-Coder's](#qwen3-coder-calls) is described here.
+Every format but [Qwen3-Coder's](#qwen3-coder-calls) and
+[gpt-oss's](#gpt-oss-calls) is described here.
 `tool_choice: "required"` and a named `tool_choice` use a lazy grammar
 built from the request's `tools`; each tool's `arguments` rule is its
 `parameters` schema compiled to GBNF, and a named choice narrows the
@@ -1716,7 +1745,6 @@ a call runs to `max_tokens` and finishes `"length"`.
 | JSON payload | Hermes/Qwen2.5, Llama 3, Mistral | a marker, a JSON object naming the tool, a closing marker |
 | Named | `ministral3` | `[TOOL_CALLS]NAME[ARGS]`, then JSON |
 | Elements | `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
-| Harmony | `gpt_oss` | a channel header addressed to `functions.<name>`, then JSON |
 | Pairs | `gemma4` | `call:NAME{k:v,k:v}`, the values in Gemma's own quoting |
 | Inkling | `inkling` | `<\|content_invoke_tool_json\|>{"name":"NAME","args":{…}}<\|end_message\|>`, triggered on the call marker so the header and name before it are free |
 

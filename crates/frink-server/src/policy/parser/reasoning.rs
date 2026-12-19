@@ -51,6 +51,7 @@
 //! Ported 1:1 from FreeToken's `server/reasoning_parser.py`
 //! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
 
+use super::harmony;
 use super::inkling::Blocks;
 use super::ministral3::{self, is_c_space};
 
@@ -690,8 +691,8 @@ struct HarmonyState {
     passthrough: bool,
 }
 
-const HARMONY_CHANNEL: &str = "<|channel|>";
-const HARMONY_MESSAGE: &str = "<|message|>";
+const HARMONY_CHANNEL: &str = harmony::CHANNEL_OPEN;
+const HARMONY_MESSAGE: &str = harmony::MESSAGE_OPEN;
 /// Anything that can end a harmony message body.
 const HARMONY_BOUNDARIES: [&str; 5] = [
     "<|end|>",
@@ -700,10 +701,6 @@ const HARMONY_BOUNDARIES: [&str; 5] = [
     "<|start|>",
     "<|channel|>",
 ];
-/// The subset that is a *closing* token, and so belongs to the message
-/// it closes rather than to whatever follows.
-const HARMONY_CLOSERS: [&str; 3] = ["<|end|>", "<|return|>", "<|call|>"];
-
 /// Where in the ATEM channel grammar the stream currently is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtemMode {
@@ -1461,6 +1458,12 @@ impl ReasoningParser {
             // discarding it, holding back anything that could still
             // become a channel header.
             let mut body = text.as_str();
+            // Nor is a role header that calls a function, which the
+            // prompt's `<|start|>assistant` begins.
+            let to = harmony::TO_FUNCTION;
+            if text.starts_with(to) || to.starts_with(text.as_str()) {
+                return (reasoning, content, state);
+            }
             if hold_partial {
                 let markers = [HARMONY_CHANNEL.to_string()];
                 let hold = crate::policy::detokenize::stop_prefix_holdback(body, &markers);
@@ -1480,38 +1483,36 @@ impl ReasoningParser {
                 state = BlockState::Between;
                 break;
             };
-            let header = &text[header_start..message];
+            let header =
+                harmony::Header::read(&text[cursor..channel], &text[header_start..message]);
             let body_start = message + HARMONY_MESSAGE.len();
+            if let Some(function) = header.function {
+                // A call is the tool parser's, and the last thing read.
+                let (arguments, whole) = harmony::arguments(&text[body_start..]);
+                content.push_str(&harmony::call_header(function));
+                content.push_str(arguments);
+                if whole {
+                    content.push_str(harmony::CALL_CLOSE);
+                }
+                return (reasoning, content, BlockState::Answer);
+            }
             let (end, matched) = earliest_marker(text, body_start, &HARMONY_BOUNDARIES);
-            let channel_name = header.split_whitespace().next().unwrap_or("");
-            // A commentary channel addressed to a function is a tool
-            // call, and belongs to the tool parser verbatim -- markers
-            // and all -- not to either text field.
-            let is_tool = channel_name == "commentary" && header.contains("to=functions");
-
-            if is_tool {
-                let slice_end = match matched {
-                    Some(marker) if HARMONY_CLOSERS.contains(&marker) => end + marker.len(),
-                    _ => end,
-                };
-                content.push_str(&text[channel..slice_end]);
+            let mut body = &text[body_start..end];
+            if matched.is_none() && hold_partial {
+                let markers: Vec<String> =
+                    HARMONY_BOUNDARIES.iter().map(|m| m.to_string()).collect();
+                let hold = crate::policy::detokenize::stop_prefix_holdback(body, &markers);
+                body = &body
+                    [..crate::policy::detokenize::floor_char_boundary(body, body.len() - hold)];
+            }
+            let thought = header.channel == "analysis";
+            if thought {
+                reasoning.push_str(body);
             } else {
-                let mut body = &text[body_start..end];
-                if matched.is_none() && hold_partial {
-                    let markers: Vec<String> =
-                        HARMONY_BOUNDARIES.iter().map(|m| m.to_string()).collect();
-                    let hold = crate::policy::detokenize::stop_prefix_holdback(body, &markers);
-                    body = &body
-                        [..crate::policy::detokenize::floor_char_boundary(body, body.len() - hold)];
-                }
-                if channel_name == "analysis" {
-                    reasoning.push_str(body);
-                } else {
-                    content.push_str(body);
-                }
+                content.push_str(body);
             }
             if matched.is_none() {
-                state = if channel_name == "analysis" && !is_tool {
+                state = if thought {
                     BlockState::Reasoning
                 } else {
                     BlockState::Answer
@@ -1519,6 +1520,10 @@ impl ReasoningParser {
                 break;
             }
             state = BlockState::Between;
+            // The turn is over with its answer.
+            if header.channel == "final" {
+                break;
+            }
             cursor = end;
         }
         (reasoning, content, state)

@@ -123,7 +123,7 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
                 // The pin sends a key once its name is written, this
                 // server once its tag is.
                 want = before.clone();
-            } else if case.name == "gpt-oss" && "<|channel|".starts_with(cut) {
+            } else if case.name.starts_with("gpt-oss") && "<|channel|".starts_with(cut) {
                 // Part of one token, so no real reply ends in it.
                 want.content = cut.to_string();
             }

@@ -208,6 +208,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/Qwen3.5-4B.json"),
             "qwen3.5",
         ),
+        (
+            include_str!("../tests/llama_grammars/openai-gpt-oss-120b.jinja"),
+            include_str!("../tests/llama_grammars/openai-gpt-oss-120b.json"),
+            "gpt-oss",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -240,13 +245,16 @@ fn checked_in_grammars_match_libllama() {
 
 /// Tools whose calls stay free: `crate::grammar_request`'s converter
 /// refuses the keyword, where llama.cpp's has a rule for it (the range,
-/// `allOf`) or leaves it out of the grammar; and Ministral 3 arguments
-/// that are no object, which its reply parse cannot hand back. And the
+/// `allOf`) or leaves it out of the grammar; and Ministral 3 and gpt-oss
+/// arguments that are no object, which their reply parse cannot hand
+/// back. And the
 /// forced calls of the two lazy families, which wait for the call's
 /// marker here and run from the first token there
 /// (`crate::tool_grammar`). In an open thought llama.cpp's forced rule
 /// also takes a `<tool_call>` that starts no call, as the end of one
 /// text and the start of the next; its own parser then fails the reply.
+/// And its gpt-oss rule takes any offered tool where the choice names
+/// one; here only that one.
 const DIFFER: &[&str] = &[
     "hermes/schema: integer range: free",
     "hermes/schema: unanchored pattern: free",
@@ -272,6 +280,14 @@ const DIFFER: &[&str] = &[
     r#"qwen3.5/required: "<tool_call>": only theirs takes ' '"#,
     r#"qwen3.5/required, one call: "<tool_call>": only theirs takes ' '"#,
     r#"qwen3.5/named: "<tool_call>": only theirs takes ' '"#,
+    "gpt-oss/schema: integer range: free",
+    "gpt-oss/schema: unanchored pattern: free",
+    "gpt-oss/schema: broken pattern: free",
+    "gpt-oss/schema: email format: free",
+    "gpt-oss/schema: allOf: free",
+    "gpt-oss/schema: not: free",
+    "gpt-oss/schema: not an object: free",
+    r#"gpt-oss/named: " to=functions.": only theirs takes 'g'"#,
 ];
 
 /// The bundled templates whose `auto` calls llama-server constrains and
@@ -321,7 +337,6 @@ const FREE: &[&str] = &[
     "moonshotai-Kimi-K2",
     "muse-glimmer",
     "muse-spark",
-    "openai-gpt-oss-120b",
     "openbmb-MiniCPM5-1B",
     "poolside-Laguna-S-2.1",
     "poolside-Laguna-XS-2.1",

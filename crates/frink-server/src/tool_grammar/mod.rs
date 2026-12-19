@@ -53,8 +53,9 @@
 //!
 //! # Lazy, and mandatory
 //!
-//! Every family's but Qwen3-Coder's ([`wire`]'s `coder`), which is
-//! upstream's own and scans the free text in front of the call itself.
+//! Every family's but Qwen3-Coder's and gpt-oss's ([`wire`]'s `coder` and
+//! `harmony`), which are upstream's own and scan what is in front of the
+//! call themselves.
 //!
 //! The grammar is LAZY (see [`frink_models::grammar::lazy`]), triggered
 //! by the wire format's opening marker, and its trigger is MANDATORY.
@@ -152,7 +153,7 @@ fn compile(
         check_name(tool.name)?;
     }
     let mut builder = GrammarBuilder::new();
-    let (root, triggers) = wire::build_root(&mut builder, format, tools, turn)?;
+    let (root, start) = wire::build_root(&mut builder, format, tools, turn)?;
     builder.add_rule("root", &root);
 
     let text = builder.finish().map_err(|e| {
@@ -163,9 +164,16 @@ fn compile(
 
     let grammar = Grammar::from_str_with_root(&text, "root")
         .map_err(|e| internal(format!("tool-call grammar does not compile: {e}")))?;
-    let grammar = match triggers {
-        None => grammar,
-        Some(triggers) => grammar
+    let grammar = match start {
+        wire::Start::FirstToken => grammar,
+        wire::Start::After(prompt) => {
+            let mut grammar = grammar;
+            grammar.accept_str(prompt).map_err(|e| {
+                internal(format!("tool-call grammar does not take its prompt: {e}"))
+            })?;
+            grammar
+        }
+        wire::Start::Trigger(triggers) => grammar
             .into_lazy(triggers)
             .map_err(|e| internal(format!("tool-call grammar cannot be made lazy: {e}")))?,
     };

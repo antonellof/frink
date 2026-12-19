@@ -13,6 +13,7 @@
 
 mod coder;
 mod cuts;
+mod harmony;
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
