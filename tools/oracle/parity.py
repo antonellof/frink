@@ -20,8 +20,8 @@ An outcome is one of:
   <verdict>   anything else, e.g. `prefill=DRIFT,decode=MATCH`
 
 The fixtures of `LONG` run a second time, 100 tokens in llama.cpp's own
-default configuration (an f16 cache, flash attention), and that run must
-match too: from 64 tokens on ggml's CPU attention is another kernel, and
+default configuration (an f16 cache, flash attention) on one thread, whose
+count llama.cpp's split-KV kernel follows, and that run must match too: from 64 tokens on ggml's CPU attention is another kernel, and
 a batch's grouped products take another one than a single token's.
 
 A fixture whose observed outcome differs from its expected one fails
@@ -70,7 +70,9 @@ def observe(frink, dumper, path, long=False):
     # f16. Either alone moves llama.cpp's own answer on these fixtures by
     # more than the MATCH line.
     env = dict(os.environ, FRINK_METAL="0", FRINK_CUDA="0")
-    if not long:
+    if long:
+        env.update(LLAMA_LOGITS_THREADS="1")
+    else:
         env.update(FRINK_CTK="f32", FRINK_CTV="f32", LLAMA_LOGITS_FLASH_ATTN="0")
     # Its own process group, so a reference that never returns (libllama
     # 604cc430 spun in `ggml_compute_forward_rope_flt` on `plamo2_tiny`)

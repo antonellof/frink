@@ -691,6 +691,10 @@ first token and match uniform `f16` to the bit on the decode steps,
 where uniform `f16` is itself 4.6e-7 at worst on the 300-token prompt,
 since llama.cpp casts the `f32` half to `f16` before flash attention.
 
+`LLAMA_LOGITS_THREADS=1` runs the reference on one thread. Where a decode
+step attends over 512 cells or more, llama.cpp's answer follows its thread
+count (ADR 0009, split-KV), and on a quantized file that can read as WRONG.
+
 A Metal run is judged against a Metal reference. ggml-metal multiplies
 a quantized weight by f32 activations where ggml-cpu first quantizes
 them to the kind's `vec_dot_type`, so frink's Metal path (which does

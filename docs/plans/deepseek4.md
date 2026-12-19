@@ -63,7 +63,8 @@ in the top-k. Two more were here until V4.1's longer runs found them, both
 from 64 tokens up and both a last bit that an int8 activation turned into a
 step: ggml's tiled attention kernel, and the grouped output projection, a
 3D weight that ggml does not repack. `tools/oracle/parity.py` now runs these
-fixtures at 100 tokens in llama.cpp's default configuration as well.
+fixtures at 100 tokens in llama.cpp's default configuration as well, on one
+thread.
 
 ## What refuses
 
@@ -143,10 +144,11 @@ generic decoder only, and refuses this architecture as it does `deepseek4`.)
   its key.
 - The oracle's `frink parity` on the F32, Q8_0 and MXFP4 fixtures, at 6
   tokens with an f32 cache and at 100 in the default configuration. On an
-  M5 Max, over prompts of 1 to 300 tokens and 32 decode steps, the first
-  token is KL 0 at every length, and so is the decode up to 150 tokens; past
-  256 cells the split-KV kernel leaves at most 1.9e-4
-  nats, and nothing against a one-thread libllama.
+  M5 Max, at 56 prompt lengths from 1 to 300 tokens with 32 decode steps, all
+  three are KL 0 at every step against a one-thread libllama. Against one with
+  more threads the decode leaves KL 0 past 256 cells, where llama.cpp's
+  split-KV kernel follows the thread count: up to 0.59 nats on the MXFP4
+  fixture (ADR 0009).
 
 ### What refuses
 
