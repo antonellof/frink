@@ -16,7 +16,9 @@ use crate::config::ModelConfig;
 use crate::decoder::{AttnWeights, Decoder, ExpertBacking, LayerWeights, MoeWeights};
 use crate::norm::NormOp;
 
-use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLayout};
+use super::expert_source::{
+    note_streamed, stored_expert_specs, GgufExpertSource, StoredExpertLayout,
+};
 use super::layer_parts::{
     check_distinct_k_norm, check_k_norm_width, load_attn_sinks, load_dense_expert,
     load_gpt_oss_layer,
@@ -506,19 +508,16 @@ impl Decoder {
                 // enabled; fall back to resident when any of the three
                 // tensors isn't a supported quantized dtype.
                 let stored = if expert_cache_bytes.is_some() {
+                    let (up_name, down_name) = (
+                        format!("blk.{l}.ffn_up_exps.weight"),
+                        format!("blk.{l}.ffn_down_exps.weight"),
+                    );
                     let g = stored_expert_specs(&file, &routed_gate_name, n_experts)?;
-                    let u = stored_expert_specs(
-                        &file,
-                        &format!("blk.{l}.ffn_up_exps.weight"),
-                        n_experts,
-                    )?;
-                    let d = stored_expert_specs(
-                        &file,
-                        &format!("blk.{l}.ffn_down_exps.weight"),
-                        n_experts,
-                    )?;
+                    let u = stored_expert_specs(&file, &up_name, n_experts)?;
+                    let d = stored_expert_specs(&file, &down_name, n_experts)?;
                     match (g, u, d) {
                         (Some(gt), Some(ut), Some(dt)) => {
+                            note_streamed(&file, &[&routed_gate_name, &up_name, &down_name])?;
                             let mut layouts = Vec::with_capacity(n_experts);
                             for e in 0..n_experts {
                                 let key = ExpertKey {
@@ -943,10 +942,10 @@ impl Decoder {
                 .map_err(LoadError::InvalidSetting)?;
             let gate_ahead = frink_core::expert_store::gate_ahead_from_env()
                 .map_err(LoadError::InvalidSetting)?;
-            if gate_ahead && crate::decoder::gate_ahead::device_decodes() {
+            if gate_ahead && crate::decoder::gate_ahead::backend_cannot_read_ahead() {
                 return Err(LoadError::InvalidSetting(
-                    "FRINK_EXPERT_GATE_AHEAD=1 reads ahead on the CPU decode bodies only, and \
-                     a GPU backend is on"
+                    "FRINK_EXPERT_GATE_AHEAD=1 reads ahead on the CPU and Metal decode bodies \
+                     only, and another GPU backend is on"
                         .to_string(),
                 ));
             }

@@ -85,6 +85,21 @@ impl ExpertSource for GgufExpertSource {
     }
 }
 
+/// Says `names` are streamed, once every one of a layer's tensors is:
+/// Metal then leaves their pages out of the buffers it makes resident
+/// (`frink_metal::weight_mmap`). A layer that falls back to resident
+/// experts registers them instead. Nothing to do on other backends.
+pub(super) fn note_streamed(file: &ShardedGguf, names: &[&str]) -> Result<(), LoadError> {
+    #[cfg(feature = "metal")]
+    for name in names {
+        let (mmap, range) = file.tensor_mapped_range(name)?;
+        frink_metal::weight_mmap::note_streamed_tensor(&mmap, range);
+    }
+    #[cfg(not(feature = "metal"))]
+    let _ = (file, names);
+    Ok(())
+}
+
 /// Collects the per-expert `(file, offset, len)` segments and layout
 /// for one packed 3D expert tensor -- the store-backed counterpart of
 /// `split_expert_tensor`, sharing its shape/offset math. Only

@@ -18,9 +18,14 @@
 //! that a reader had started is I/O for nothing, which is why this is
 //! opt-in (`FRINK_EXPERT_GATE_AHEAD=1`) until someone measures it.
 //!
-//! The decode step's host bodies only. The Metal and CUDA launches pin
-//! their experts straight after routing, and a prefill batch reads one
-//! bucket ahead already (`Decoder::moe_ffn_batch`).
+//! The decode step only, on the host bodies and on Metal's host-routed
+//! MoE arm ([`Decoder::overlap_streamed_reads`]). There a guessed read
+//! runs behind this layer's experts launch and the next layer's attention
+//! launch; without a guess nothing on Metal overlaps a read, because a
+//! streamed layer there has no shared expert or other host work between
+//! its router and its experts. A CUDA or Vulkan run is refused at load,
+//! and a prefill batch reads one bucket ahead already
+//! (`Decoder::moe_ffn_batch`).
 
 use frink_core::expert_store::{ExpertKey, Prefetch};
 
@@ -36,13 +41,9 @@ pub(crate) struct GateAhead<'a> {
     pub(super) next: Option<Prefetch<'a, GgufExpertSource>>,
 }
 
-/// Whether a device runs the matvecs, so that the host decode bodies
-/// this prediction belongs to are not the ones decoding.
-pub(crate) fn device_decodes() -> bool {
-    #[cfg(feature = "metal")]
-    let metal = frink_core::metal_dense_enabled();
-    #[cfg(not(feature = "metal"))]
-    let metal = false;
+/// Whether a backend runs the matvecs whose decode bodies make no
+/// prediction, so that asking for one must be refused.
+pub(crate) fn backend_cannot_read_ahead() -> bool {
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     let cuda = frink_core::weight_matrix::cuda_dense_enabled();
     #[cfg(not(any(feature = "cuda", feature = "rocm")))]
@@ -51,10 +52,43 @@ pub(crate) fn device_decodes() -> bool {
     let vulkan = frink_core::weight_matrix::vulkan_dense_enabled();
     #[cfg(not(feature = "vulkan"))]
     let vulkan = false;
-    metal || cuda || vulkan
+    cuda || vulkan
 }
 
 impl Decoder {
+    /// Metal's host-routed MoE arm, between a streamed layer's router
+    /// and its experts launch: starts reading the experts the router
+    /// CHOSE, lets go of the guesses it did not confirm, and guesses the
+    /// next layer's on the residual `launch_moe_decode_pre` left on the
+    /// device. Hold the returned reads until the experts are acquired.
+    ///
+    /// `None`, having done nothing, unless gate-ahead is on: the acquire
+    /// that follows starts the same reads at once, so without a guess to
+    /// make there is nothing to overlap them with.
+    #[cfg(feature = "metal")]
+    pub(super) fn overlap_streamed_reads<'a>(
+        &'a self,
+        layer_idx: usize,
+        layer: &'a super::LayerWeights,
+        chosen: &[usize],
+        ahead: &mut GateAhead<'a>,
+    ) -> Option<Prefetch<'a, GgufExpertSource>> {
+        let guessed = ahead.next.take();
+        let ExpertBacking::Stored { store, .. } = &layer.moe.experts else {
+            return None;
+        };
+        if !store.gate_ahead() {
+            return None;
+        }
+        // Takes the right guesses over, so dropping the handle cancels
+        // the wrong ones only.
+        let reads = layer.moe.prefetch_experts(chosen);
+        drop(guessed);
+        let residual = frink_metal::attn::moe_decode_take_hidden()?;
+        ahead.next = self.read_ahead_of_router(layer_idx, &residual);
+        reads
+    }
+
     /// Starts reading the experts layer `layer_idx + 1` would choose if
     /// it routed on `residual`, one row, the stream after layer
     /// `layer_idx`'s attention. `None` when there is nothing to read
@@ -73,7 +107,7 @@ impl Decoder {
             return None;
         };
         if !store.gate_ahead()
-            || device_decodes()
+            || backend_cannot_read_ahead()
             || self.config.layer_shape(next_idx).ffn_dim == 0
             || Self::is_dense_layer(next)
         {
