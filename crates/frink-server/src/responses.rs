@@ -1418,7 +1418,7 @@ pub(crate) async fn responses(
     headers: axum::http::HeaderMap,
     Json(req): Json<ResponsesRequest>,
 ) -> Response {
-    let attribution = attribution::Attribution::from_headers(&headers);
+    let attribution = attribution::Attribution::of(&state, &headers);
     state
         .requests_total
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1534,8 +1534,12 @@ async fn responses_full(
     let offered = offered_tools(&chat);
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, active.name())?;
     let posture = chat.posture_for(&active, &prompt);
-    let params =
-        chat.generation_params_for_template(&template, active.name(), active.sampler_model())?;
+    let params = chat.generation_params_for_template(
+        &template,
+        active.name(),
+        active.sampler_model(),
+        attribution.priority_cap,
+    )?;
 
     let produced = crate::decode_task::buffered(
         crate::decode_task::DecodeHandles::take(&state, &active)?,
@@ -1604,8 +1608,12 @@ async fn responses_stream(
     let served_model = active.name().to_string();
     let prompt = chat.render_prompt(&chat.messages, &template, &offered, kwargs, &served_model)?;
     let posture = chat.posture_for(&active, &prompt);
-    let mut params =
-        chat.generation_params_for_template(&template, &served_model, active.sampler_model())?;
+    let mut params = chat.generation_params_for_template(
+        &template,
+        &served_model,
+        active.sampler_model(),
+        attribution.priority_cap,
+    )?;
 
     // The same two-tier cancellation the chat stream has: the guard
     // rides with the generation task and deregisters however that task

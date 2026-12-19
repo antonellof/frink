@@ -487,3 +487,24 @@ fn priority_head(priority: Option<i32>) -> Job {
         ..job
     }
 }
+
+/// **A capped key cannot get ahead of one allowed more** (#880), not
+/// even by leaving `priority` out: under a limit below 0 that request
+/// runs at the limit, behind a later one at the default.
+#[test]
+fn a_capped_key_waits_behind_a_key_allowed_a_higher_priority() {
+    use crate::api_keys::PriorityCap;
+    for (capped, asked, other) in [
+        (PriorityCap::at(1), Some(1), Some(5)),
+        (PriorityCap::at(-1), None, None),
+    ] {
+        assert!(capped.admit(other.or(Some(0))).is_err());
+        let first = capped.admit(asked).unwrap();
+        let second = PriorityCap::NONE.admit(other).unwrap();
+        let (first_job, _rx_first) = priority_job(vec![10usize, 11, 12], 2, first);
+        let (second_job, _rx_second) = priority_job(vec![20usize, 21, 22, 23], 2, second);
+        let (prefills, waiting) = priority_admit(VecDeque::from([first_job, second_job]));
+        assert_eq!(prefills[0].answer.prompt_tokens, 4, "asked {asked:?}");
+        assert_eq!(waiting[0].prompt_tokens, vec![10, 11, 12]);
+    }
+}

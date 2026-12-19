@@ -241,9 +241,55 @@ pub fn expand_single_dash_names(cmd: &Command, tail: Vec<String>) -> Result<Vec<
     Ok(out)
 }
 
+/// llama.cpp's `parse_csv_row` (`common/arg.cpp`), which splits
+/// `--image`, `--api-key` and other lists: commas split fields, a field that starts with `"`
+/// is quoted (commas inside it kept, `""` an escaped quote), and a `"`
+/// inside an unquoted field is a literal.
+pub fn parse_csv_row(input: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if !in_quotes => {
+                if field.is_empty() {
+                    in_quotes = true;
+                } else {
+                    field.push('"');
+                }
+            }
+            '"' => {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+            ',' if !in_quotes => fields.push(std::mem::take(&mut field)),
+            c => field.push(c),
+        }
+    }
+    fields.push(field);
+    fields
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `parse_csv_row` as `common/arg.cpp` writes it: a quoted field
+    /// keeps its commas and unescapes `""`; a quote inside an unquoted
+    /// field is a literal; an empty field stays.
+    #[test]
+    fn lists_split_as_llama_cpp_splits_them() {
+        assert_eq!(parse_csv_row("a.png,b.jpg"), ["a.png", "b.jpg"]);
+        assert_eq!(parse_csv_row(r#""x,y.png",z.png"#), ["x,y.png", "z.png"]);
+        assert_eq!(parse_csv_row(r#""say ""hi"".png""#), [r#"say "hi".png"#]);
+        assert_eq!(parse_csv_row(r#"a"b.png"#), [r#"a"b.png"#]);
+        assert_eq!(parse_csv_row("a.png,"), ["a.png", ""]);
+    }
 
     #[test]
     fn reasoning_takes_llama_cpps_switch_spellings() {
