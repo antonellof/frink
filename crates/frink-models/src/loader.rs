@@ -35,6 +35,7 @@ pub(crate) mod routed_experts;
 mod tensor_audit;
 mod tensors;
 
+pub(crate) use expert_source::is_streamable_expert;
 pub use expert_source::{GgufExpertSource, StoredExpertLayout, StoredMatrixSpec};
 #[cfg(feature = "metal")]
 pub(crate) use moe_planes::metal_packed_kind;

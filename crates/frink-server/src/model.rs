@@ -38,6 +38,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frink_gguf::ShardedGguf;
+use frink_models::expert_fit::{expert_budget, Weights};
 use frink_models::tokenizer::{SpecialTokens, StopTokens};
 use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
@@ -48,110 +49,17 @@ use frink_models::{
     ServedEngine, TextTokenizer,
 };
 
-/// Default expert-cache budget when `FRINK_SSD_STREAMING` is set without
-/// an explicit `FRINK_EXPERT_CACHE_BYTES`.
-const DEFAULT_SSD_STREAMING_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-
-fn env_truthy(name: &str) -> bool {
-    matches!(
-        std::env::var(name).ok().as_deref(),
-        Some("1") | Some("true") | Some("on")
-    )
-}
-
-/// Headroom left for the KV cache, activations and the OS when
-/// deciding whether weights fit. A model that fills memory to the last
-/// byte leaves nothing to decode with.
-const FIT_HEADROOM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-
-/// Streams experts only when the weights do not fit, and says why.
-///
-/// Streaming is OFF by default and stays off: it is strictly slower
-/// than resident, so it is a way to run a model that otherwise could
-/// not run at all, not a default. But requiring an operator to know in
-/// advance is its own failure: without this, meeting a model too large
-/// for the machine means a failed load rather than a slow success.
-///
-/// Explicit settings always win, in both directions.
-/// `FRINK_SSD_STREAMING=0` forces resident even when the weights do
-/// not fit, because an operator who says so may know something this
-/// does not, such as a machine about to free memory.
-fn auto_stream_if_needed(weight_bytes: u64) -> Option<u64> {
-    // An explicit refusal is authoritative.
-    if matches!(
-        std::env::var("FRINK_SSD_STREAMING").ok().as_deref(),
-        Some("0") | Some("false") | Some("off")
-    ) {
-        return None;
+/// The expert store's budget for a checkpoint of `weights`, `None` to
+/// load it resident: the CLI's decision too
+/// ([`frink_models::expert_fit`]).
+fn expert_cache_bytes_for(weights: Weights) -> anyhow::Result<Option<u64>> {
+    let budget = expert_budget(weights).map_err(anyhow::Error::msg)?;
+    match (budget.notice, budget.cache_bytes) {
+        (Some(notice), _) => tracing::warn!("{notice}"),
+        (None, Some(b)) => tracing::info!("expert streaming enabled: bounded cache of {b} bytes"),
+        (None, None) => {}
     }
-    let available = frink_core::host_memory::available_bytes();
-    match frink_core::host_memory::plan_for(
-        weight_bytes,
-        available,
-        FIT_HEADROOM_BYTES,
-        DEFAULT_SSD_STREAMING_CACHE_BYTES,
-    ) {
-        frink_core::host_memory::FitPlan::Resident => None,
-        frink_core::host_memory::FitPlan::Stream { cache_bytes } => {
-            // REFUSE rather than stream. Expert streaming produces WRONG
-            // OUTPUT on real checkpoints: OLMoE-1B-7B Q4_0 answers
-            // "Paris." resident and "amongst amongst, and of" streamed,
-            // deterministically at temperature 0. The fixture test that
-            // pins streaming as bit-identical passes, so whatever
-            // differs is not exercised by it.
-            //
-            // Serving nonsense is worse than refusing to start, and an
-            // operator who set no flag did not ask for either.
-            let gib = |b: u64| b as f64 / 1024.0 / 1024.0 / 1024.0;
-            tracing::error!(
-                "weights are {:.1} GiB and only {:.1} GiB is available. Expert streaming \
-                 would fit them in about {:.1} GiB, but it currently produces WRONG \
-                 OUTPUT on real checkpoints, so it is NOT enabled automatically. Use a \
-                 smaller quantization, or set FRINK_EXPERT_CACHE_BYTES explicitly to \
-                 try it anyway.",
-                gib(weight_bytes),
-                available.map(gib).unwrap_or(0.0),
-                gib(cache_bytes),
-            );
-            None
-        }
-    }
-}
-
-/// Resolves the opt-in expert-streaming cache budget from
-/// `FRINK_EXPERT_CACHE_BYTES` and/or `FRINK_SSD_STREAMING`.
-fn resolve_expert_cache_bytes() -> anyhow::Result<Option<u64>> {
-    let ssd_streaming = env_truthy("FRINK_SSD_STREAMING");
-    let explicit = match std::env::var("FRINK_EXPERT_CACHE_BYTES") {
-        Ok(v) => Some(v.parse::<u64>().map_err(|_| {
-            anyhow::anyhow!("FRINK_EXPERT_CACHE_BYTES must be a non-negative integer, got {v:?}")
-        })?),
-        Err(_) => None,
-    };
-    if ssd_streaming {
-        let budget = explicit.unwrap_or(DEFAULT_SSD_STREAMING_CACHE_BYTES);
-        tracing::info!(
-            "SSD streaming mode: expert cache streaming enabled with bounded cache of {budget} bytes"
-        );
-        Ok(Some(budget))
-    } else if let Some(b) = explicit {
-        tracing::info!("expert streaming enabled: bounded cache of {b} bytes");
-        Ok(Some(b))
-    } else {
-        // Nothing explicit. Fall through to the automatic decision at
-        // the call site, which needs the file size and so cannot be
-        // made here.
-        Ok(None)
-    }
-}
-
-/// The budget to use for a model of `weight_bytes`, explicit if the
-/// operator set one and automatic otherwise.
-fn expert_cache_bytes_for(weight_bytes: u64) -> anyhow::Result<Option<u64>> {
-    match resolve_expert_cache_bytes()? {
-        Some(explicit) => Ok(Some(explicit)),
-        None => Ok(auto_stream_if_needed(weight_bytes)),
-    }
+    Ok(budget.cache_bytes)
 }
 
 /// Whichever real tokenizer a loaded GGUF file's own metadata named, or
@@ -531,7 +439,7 @@ fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
                 crate::cli::offload_ask(),
                 cfg!(feature = "metal"),
             )?;
-            let budget = expert_cache_bytes_for(weight_bytes(&file))?;
+            let budget = expert_cache_bytes_for(Weights::of(&file))?;
             return load_deepseek4_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Deepseek4(m)));
         }
@@ -681,15 +589,6 @@ pub(crate) fn load_deepseek4_checkpoint(
     Ok(loaded)
 }
 
-/// The checkpoint's bytes on disk, every shard's.
-fn weight_bytes(file: &ShardedGguf) -> u64 {
-    file.shard_paths()
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len())
-        .sum()
-}
-
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {
     let mut config = ModelConfig::from_gguf(file)?;
     config.kv_types = crate::budget::server_host_kv_types()?;
@@ -738,7 +637,7 @@ fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<G
     // same kernels); the trade is RAM footprint vs. read I/O.
     // The file's own size is the weight footprint, which is what the
     // automatic decision needs and why it cannot be made without a path.
-    let expert_cache_bytes = expert_cache_bytes_for(weight_bytes(file))?;
+    let expert_cache_bytes = expert_cache_bytes_for(Weights::of(file))?;
     let mut decoder = Decoder::from_gguf_with_expert_cache(path, config, expert_cache_bytes)?;
     // After the base, before it becomes the active model: an adapter the
     // checkpoint does not fit fails the load by name.
@@ -818,7 +717,13 @@ pub(crate) fn load_kimi_checkpoint_with_config(
                 .sum()
         })
         .unwrap_or(0);
-    let expert_cache_bytes = expert_cache_bytes_for(weight_bytes)?;
+    // How much of it is experts is not read here, so nothing streams
+    // unless asked to: a checkpoint that does not fit loads with a
+    // warning.
+    let expert_cache_bytes = expert_cache_bytes_for(Weights {
+        total: weight_bytes,
+        experts: 0,
+    })?;
     let weights = frink_models::kimi_loader::load_kimi_checkpoint_with_expert_cache(
         &shard,
         &model_cfg,

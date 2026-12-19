@@ -143,13 +143,19 @@ default.
 
 ### Expert streaming
 
-Off by default; it turns itself on only when the weights will not fit
-(checkpoint size against available memory, less 4 GiB for KV and
-activations), and logs both figures and the cache size it chose. It is
-slower than running resident. `FRINK_SSD_STREAMING=0` forces resident
-loading anyway; `FRINK_EXPERT_CACHE_BYTES` sets the budget explicitly
-and wins over the automatic choice. A host whose available memory is
-unknown resolves to resident.
+Off by default; `frink` and `frink-server` turn it on only when the
+weights will not fit (every shard's tensors against available memory,
+less 4 GiB for KV and activations, or less the model's own size when
+that is smaller), and print both figures and the cache size they chose:
+what is left beside the tensors that stay resident, at least 2 GiB. It is
+slower than running resident. `FRINK_SSD_STREAMING=1` streams through
+2 GiB whatever fits, `0` forces resident loading, and
+`FRINK_EXPERT_CACHE_BYTES` sets the budget and wins over both; a value
+that does not parse stops the load. A host whose available memory is
+unknown resolves to resident. A model with no quantized routed experts
+has nothing to stream: it loads from the mapped file with a warning, as
+llama.cpp loads it. So does a Kimi safetensors checkpoint, whose experts
+are not counted.
 
 The budget buys whole slots of the largest expert's size; the load
 line says how many (`frink: expert store: N of M routed experts

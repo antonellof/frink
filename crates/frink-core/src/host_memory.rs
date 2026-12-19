@@ -55,55 +55,13 @@ pub fn parse_vm_stat(text: &str) -> Option<u64> {
     Some((field("Pages free")? + field("Pages inactive")?) * page)
 }
 
-/// What to do about a model whose weights may not fit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FitPlan {
-    /// Load everything resident. The fast path, and the default.
-    Resident,
-    /// Stream experts, keeping at most this many bytes of them cached.
-    Stream { cache_bytes: u64 },
-}
-
-/// Decide whether streaming is needed, given what the model weighs and
-/// what the host has.
-///
-/// The bar is deliberately not "does it fit exactly". A model that
-/// fills memory to the last byte will thrash the page cache and leave
-/// nothing for the KV cache, so `headroom_bytes` is subtracted first.
-///
-/// `available` of `None` means the platform would not say. That
-/// resolves to `Resident`, NOT to streaming: guessing that a machine is
-/// short on memory would silently put every user on the slow path on
-/// any platform without a probe.
-pub fn plan_for(
-    weight_bytes: u64,
-    available: Option<u64>,
-    headroom_bytes: u64,
-    min_cache_bytes: u64,
-) -> FitPlan {
-    let Some(available) = available else {
-        return FitPlan::Resident;
-    };
-    let usable = available.saturating_sub(headroom_bytes);
-    if weight_bytes <= usable {
-        return FitPlan::Resident;
-    }
-    // It does not fit. Spend what is usable on the expert cache, but
-    // never less than the floor: a cache too small to hold one decode
-    // step's experts turns every acquire into a fresh read, which is
-    // correct but pathologically slow.
-    FitPlan::Stream {
-        cache_bytes: usable.max(min_cache_bytes),
-    }
-}
-
 /// Bytes to leave for everything that is not weights: the KV cache,
 /// activations, and the pages of the checkpoint not yet touched.
 ///
-/// Named here rather than at the call site because two consumers now
-/// subtract it -- [`plan_for`] and [`derived_copy_budget`] -- and two
-/// spellings of one headroom is this repo's dominant defect shape. Both
-/// still take it as a parameter so a test can vary it.
+/// Named here rather than at the call site because two consumers
+/// subtract it, `frink_models::expert_fit` and
+/// [`derived_copy_budget`], and two spellings of one headroom is this
+/// repo's dominant defect shape.
 pub const FIT_HEADROOM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// One in this many usable bytes may be spent on retained *derived*
@@ -143,7 +101,7 @@ const DERIVED_COPY_SHARE: u64 = 4;
 ///    smaller.
 ///
 /// `available` of `None` means the platform would not say, and that
-/// resolves to **zero**, the opposite of [`plan_for`]'s answer to the
+/// resolves to **zero**, the opposite of `expert_fit`'s answer to the
 /// same unknown. The asymmetry is deliberate: guessing wrong there puts
 /// a user on a slow path, guessing wrong here retains unbounded copies
 /// of a checkpoint. Slow and correct beats unbounded.
@@ -166,56 +124,6 @@ mod tests {
     use super::*;
 
     const GB: u64 = 1024 * 1024 * 1024;
-
-    #[test]
-    fn a_model_that_fits_stays_resident() {
-        assert_eq!(
-            plan_for(8 * GB, Some(32 * GB), 4 * GB, GB),
-            FitPlan::Resident
-        );
-    }
-
-    /// Filling memory to the last byte leaves nothing for the KV cache,
-    /// so the headroom is subtracted before the comparison.
-    #[test]
-    fn headroom_is_subtracted_before_deciding() {
-        assert_eq!(
-            plan_for(30 * GB, Some(32 * GB), 4 * GB, GB),
-            FitPlan::Stream {
-                cache_bytes: 28 * GB
-            },
-            "30 GiB of weights into 32 GiB with 4 GiB reserved does not fit"
-        );
-    }
-
-    #[test]
-    fn a_model_far_larger_than_ram_streams() {
-        assert!(matches!(
-            plan_for(155 * GB, Some(32 * GB), 4 * GB, GB),
-            FitPlan::Stream { .. }
-        ));
-    }
-
-    /// An unknown probe must not be read as "no memory". Guessing that
-    /// would put every user on a platform without a probe onto the slow
-    /// path silently.
-    #[test]
-    fn an_unknown_amount_of_memory_never_forces_streaming() {
-        assert_eq!(plan_for(155 * GB, None, 4 * GB, GB), FitPlan::Resident);
-    }
-
-    /// A cache too small to hold one decode step's experts makes every
-    /// acquire a fresh read: correct, and pathologically slow.
-    #[test]
-    fn the_cache_never_falls_below_the_floor() {
-        assert_eq!(
-            plan_for(100 * GB, Some(5 * GB), 4 * GB, 2 * GB),
-            FitPlan::Stream {
-                cache_bytes: 2 * GB
-            },
-            "1 GiB usable must be raised to the 2 GiB floor"
-        );
-    }
 
     /// The expert budget comes out of the pool BEFORE the derived-copy
     /// share is taken. `expert_store` is the single holder of the expert
@@ -255,7 +163,7 @@ mod tests {
         );
     }
 
-    /// The opposite of [`plan_for`]'s answer to the same unknown, on
+    /// The opposite of `expert_fit`'s answer to the same unknown, on
     /// purpose: guessing wrong there is slow, guessing wrong here is
     /// unbounded.
     #[test]
