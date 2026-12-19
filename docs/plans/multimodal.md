@@ -90,6 +90,9 @@ model's layers; it is its own tower here, built from the same blocks
    then the vision encoder on the GPU, Metal first (6b, landed, below),
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them.
+8. **Several images per prompt** (landed, below): the oracle takes N
+   images interleaved with text, and the library, the CLI and the
+   server decode them on the CPU and on Metal.
 
 ## What is refused
 
@@ -631,7 +634,7 @@ image's rows) where the position counts `max(nx, ny)` per image, and
 decoding resumes at the position (`forward_token` at `n_past`). The
 repetition penalty's window is the prompt's text tokens.
 
-Refused by name: more than one image (the oracle decodes one), an
+Refused by name (more than one image was too, until step 8): an
 image on a CUDA, ROCm or Vulkan build
 (`mmproj::decode::image_backend_refusal`, the one predicate
 `eval_chunks` asks too; step 6), an image with a
@@ -682,8 +685,8 @@ Status codes follow upstream's split: what upstream throws as
 an unknown part type) is a 400. Where upstream throws a runtime error,
 a 500, frink answers by whose fault it is: raw base64 that decodes to
 nothing and bytes that are not an image are the client's (400); an
-image format frink does not decode, a second image, audio and video
-are frink's gaps (501).
+image format frink does not decode, audio and video are frink's gaps
+(501). A second image was one too until step 8.
 
 Refused by name, and why:
 
@@ -696,8 +699,8 @@ Refused by name, and why:
   frink does not fetch, so there is nothing to configure (and
   `--media-allow-private-urls` does not parse); the client sends the
   bytes as a `data:` URI, or names a file under `--media-path`.
-- **More than one media part** in a request (501), until the oracle
-  holds more than one image.
+- **More than one media part** in a request was a 501 until step 8;
+  several images are served now.
 - **Audio and video** parts (501; audio is #855).
 - **No projector for the model** (501): a projector is checked against
   the model the server starts with and serves that model only; one
@@ -1045,10 +1048,142 @@ caught.
     now holds the half-resident F16 path to the F32 one bit for bit; a
     misread F16 row turns it red.
 
+## Step 8 as landed
+
+A prompt holds any number of images, in any order, with or without
+text between them: `frink -m qwen3-vl.gguf --mmproj mmproj.gguf --image
+a.png --image b.png,c.png -p "..."`, and several `image_url` (or
+`input_image`, or `image`) parts in one request, in one message or
+across messages. Upstream sets no limit on the count, in the library,
+`llama-mtmd-cli` or llama-server, and neither does frink. On the CPU
+and on Metal; a CUDA, ROCm or Vulkan build still refuses any image
+(step 6).
+
+The library needed no change: `mmproj::decode::tokenize` already split
+at every marker, and `eval_chunks` already advanced `n_past` per chunk
+and called `KvCache::resume_at` after each image. What was missing was
+an oracle that could say whether that was right, and the front ends'
+refusals of a second image.
+
+### The position rules, as upstream keeps them
+
+Read off `tools/mtmd/mtmd.cpp`, `mtmd-helper.cpp`, `mtmd-cli.cpp`,
+`src/llama-kv-cache.cpp` and `tools/server/server-common.cpp` at the
+pin:
+
+| upstream | frink |
+|---|---|
+| `mtmd_tokenize` with N bitmaps: the prompt split at every marker (`split_text`, `mtmd.cpp:2559-2577`, empty pieces dropped), the i-th marker the i-th bitmap; a count that differs either way throws (`:1793-1813`) | `tokenize`, the same split and the same error text |
+| each image wrapped in its own `img_beg` and `img_end` (`:2027`, `:2244`), joined to the text chunk on either side, so two adjacent images are image, `<|vision_end|><|vision_start|>`, image | the same join (`add_text`) |
+| two adjacent bitmaps merge into one temporal patch only if both are `mergeable` and of one size (`can_merge_with`, `:260-265`; `mtmd_group_mergeable_bitmaps`, `:1688-1704`); `mergeable` is false by default (`:205`) and only video frames set it (`mtmd-helper.cpp:791`) | still images never merge: two of one size are two chunks (`qwen3vl_same_adjacent`) |
+| each image encoded alone: `mtmd_batch_add_chunk` puts a second chunk in a batch only for a graph that `support_batch`es (`mtmd.cpp:4854`), and no Qwen graph does (`models/models.h:61-69`) | one `encode_image_on` per image |
+| `mtmd_helper_eval_chunks` (`mtmd-helper.cpp:275-301`): one running `n_past` across every chunk; a text chunk advances it by its tokens (`:207-247`), an image is decoded at it (`mtmd_helper_image_get_decoder_pos(..., n_past, ...)`, `:146-149`) and advances it by `mtmd_input_chunk_get_n_pos` (`:201-202`), which for M-RoPE is `max(nx, ny)` (`mtmd_image_tokens_get_n_pos`, `mtmd.cpp:5507-5510`) | `eval_chunks`: `n_past += batch.len()` per text batch, `image.positions(n_past)`, then `n_past += image.n_pos()` |
+| so image `k` starts at `t0_k` = every earlier text token plus every earlier image's `max(nx, ny)`; its row `i` is at `t = t0_k`, `y = t0_k + i / nx`, `x = t0_k + i % nx` (`:5440-5446`), each image's streams from its own `t0` | `ImageRows::positions(t0)`; the dumper prints each image's `t0` as the last field of its `chunk image` line, and the tests hold it |
+| the KV mask (`llama-kv-cache.cpp:1840-1856`): hidden if the cell's `t` is later, or at the same `t` if its `(y, x)` is later. Across chunks `t` only grows (every chunk starts past the last position of the one before), so the mask is causal in cache order | the host and Metal bodies' causal attention over the rows |
+| llama-server's next position after a prompt holding media is its cache entries plus, per media chunk, `n_pos - n_tokens` (`server_tokens::pos_next`, `server-common.cpp:538-556`): the rows run ahead of the position by the sum over the images of `nx * ny - max(nx, ny)` | `KvCache::position_lag`, set by `resume_at(n_past)` after each image as `slots - n_past`: an absolute difference, so it is that sum after any number of images, not the last image's share |
+
+The CLI follows `llama-mtmd-cli` (`mtmd-cli.cpp`): every `--image`
+value appended in order (`common/arg.cpp:2650`), a marker prepended per
+image when the prompt holds none (`:644-649`), every image loaded
+(`:655-659`), and a marker count that is not the image count refused
+(`:393-397`; frink's message is `mtmd_tokenize`'s). The server follows
+`oaicompat_chat_params_parse` (`server-common.cpp:1616-1640`): one
+marker drawn per request, every message's media parts loaded in order
+into one list (`oaicompat_content_load_media`, `:1462-1517`).
+
+### The oracle
+
+`tools/oracle/mtmd_decode.cpp` takes `<mmproj> <text model>
+<image.ppm>... <prompt>`: every bitmap goes to one `mtmd_tokenize`,
+then `mtmd_helper_eval_chunks` and the greedy decode as before. Each
+`chunk image` line now ends with the image's first position. The
+eight single-image goldens gained that field (the position each was
+already decoded at; nothing else moved). Five goldens are new
+(`tools/oracle/goldens.tsv`):
+
+| golden | text tower | images (merged grid) | prompt |
+|---|---|---|---|
+| `qwen2vl_two` | `qwen2vl_sections` | `tall` (3 by 8), `small` (4 by 3) | text, image, text, image, text |
+| `qwen25vl_adjacent` | `qwen2vl_text` (Qwen2.5-VL merger) | `wide` (6 by 2), `grid` (6 by 5) | two adjacent images, then text |
+| `qwen3vl_three` | `qwen3vl_text` | `tall`, `large` (7 by 5), `small` | image, text, two adjacent images, text |
+| `qwen3vl_three_b5` | the same at `n_batch` 5 | | |
+| `qwen3vl_same_adjacent` | `qwen3vl_sections` | `large`, `large` | text, two adjacent images of one size, text |
+
+`tall.ppm` (40 by 95, to 36 by 96) is new
+(`scripts/make_qwen2vl_mmproj_fixture.py --images`; every other image
+regenerates byte for byte), as are `tall.png` and `grid.png`, its and
+`grid.ppm`'s pixels stored losslessly (`scripts/make_image_fixtures.py`)
+with their Wuffs goldens. `tall` is the only image taller than wide:
+with every other image `nx` is `max(nx, ny)`, so a decode advancing by
+`nx` would pass. It opens `qwen2vl_two` and `qwen3vl_three`, so their
+next image starts `ny = 8` past it. Each multi-image prompt was chosen
+so that no step's top two logits in the oracle's answer are within
+0.03 of each other: the Metal encoder's rounding moves the logits by up
+to that much, and a near tie would flip a token there (the first
+three-image prompt tried had a gap of 1e-4 at step 9).
+
+### Proof
+
+On the M5 Max (2026-12-19), against libmtmd + libllama built there at
+the pin. CI's x86 oracle owns the committed goldens and will move them
+by up to about 1e-3, as it did step 4b's.
+
+- `tests/mtmd_decode_graphs.rs`, on the host: every chunk line (each
+  image's grid, rows, `n_pos` and first position), `n_past` and all 32
+  tokens exactly, and the logits:
+
+  | golden | max \|delta\| over 32 steps | max KL | tokens |
+  |---|---|---|---|
+  | `qwen2vl_two` | 2.3e-6 | 5.2e-13 | MATCH |
+  | `qwen25vl_adjacent` | 3.8e-6 | 1.0e-12 | MATCH |
+  | `qwen3vl_three` | 2.9e-6 | 3.4e-13 | MATCH |
+  | `qwen3vl_three_b5` | 2.6e-6 | 3.2e-13 | MATCH |
+  | `qwen3vl_same_adjacent` | 2.4e-6 | 3.1e-13 | MATCH |
+
+  `a_later_image_starts_after_the_earlier_ones_longer_side`: the text
+  resumed `nx * ny` or `nx` past each image misses by 0.71 to 1.56 on
+  the first logits (`qwen2vl_two`, `qwen3vl_three`). Sabotaged:
+  `ImageRows::n_pos` returning `nx` turns every golden holding `tall`
+  red at its chunk lines; a marker not joined to the text before it
+  turns both adjacent goldens red.
+- On Metal (`metal::metal_decodes_through_an_image_as_libmtmd_does`,
+  now 13 goldens; every token libmtmd's): with the host encoder, the
+  new goldens' worst logit is 9.6e-4 to 4.0e-3 (the 13: worst 4.2e-3,
+  p50 1.9e-3, under `METAL_TOL` 1e-2); with the Metal encoder 7.7e-3 to
+  2.26e-2 (the 13: worst 2.26e-2, `qwen2vl_two`, p50 1.21e-2, max KL
+  8.1e-5, under `METAL_ENCODER_TOL` 3e-2). Every image's rows are
+  placeholders in every layer's host cache, so the device served each
+  one. With `resume_at` called after the first image only, the text
+  after the second image is declined and the placeholder check goes
+  red. The advance sabotages miss by 0.71 to 1.56 on Metal too, either
+  encoder.
+- `tests/metal_image_stack.rs`'s
+  `metal_rows_of_several_images_through_the_fused_arms_match_the_host`:
+  the 64-wide Q8_0 Qwen3-VL tower, three images (4 by 3, a token, then
+  a 2 by 5 and a 5 by 2 with nothing between them), through the fused
+  dense stack and the per-layer arm against the host in a child: 2.7e-4
+  (batches of 16) and 2.1e-4 (batches of 3), every cache's lag the sum
+  of the three (18), and every image's rows placeholders. With
+  `resume_at` after the first image only, the lag assertion goes red,
+  and without it the placeholder check.
+- `frink-core`'s `the_lag_after_several_images_is_their_sum`: after
+  images of 12, 24, 10 and 10 rows (two adjacent) the lag is 34, the
+  sum; an accumulating `resume_at` (`+=`) reads 32 after the second.
+- `frink-cli`'s `tests/image_cli.rs`: `qwen2vl_two` and `qwen3vl_three`
+  through `--image` given twice and as a comma list, on the host and
+  on Metal: libmtmd's 32 tokens. `qwen25vl_adjacent`'s prompt with its
+  two markers left out gets them back in front and prints the same.
+  Sabotaged: the occurrences reversed; one marker prepended for two
+  images.
+- `frink-server`: `qwen2vl_two` through all three chat routes, on the
+  host and with the Metal decode switched on, libmtmd's 32 tokens and
+  the prompt's 44 cache rows as its usage (the three-image goldens
+  decode an end of generation within 32 tokens, so the server would
+  stop there). `several_image_parts_share_the_requests_marker_in_order`
+  holds one marker per request and the part order across messages.
+
 ## What remains
 
-- **More than one image** per prompt: the oracle (`mtmd_decode.cpp`)
-  takes one, so the CLI and the server refuse two.
 - **The rest of the server's media surface**: `prompt.multimodal_data`
   on `/completion` and `/v1/completions`, images in a Messages
   `tool_result`, `count_tokens` with an image, and an image prompt on

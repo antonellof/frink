@@ -17,6 +17,22 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Several images per prompt** (#407, multimodal step 8): `frink run`
+  takes `--image` repeated or comma-separated, and the chat routes
+  take several `image_url` / `input_image` / `image` parts in one
+  request, in one message or across messages, with no limit on the
+  count, as upstream. The second image used to be refused. Each image
+  is decoded at the running position, which it advances by its
+  longer side (`max(nx, ny)`), and the cache's position lag is the sum
+  over the images, on the CPU and on Metal. The oracle dumper
+  (`tools/oracle/mtmd_decode.cpp`) takes N images and prints each
+  image's first position; five new libmtmd goldens (two images with
+  text between, two adjacent, two adjacent of one size that libmtmd
+  keeps apart, three in batches of 16 and of 5) and a tall fixture
+  image, the only one where `nx` alone would place the next image
+  wrongly. Metal tests for several images through the per-layer and
+  fused prefill arms, the CLI and the server routes are in CI's Metal
+  job.
 - **Q8_0 and BF16 mmprojs** (#407): a projector written with
   `--outtype q8_0` or `--outtype bf16` loads and encodes instead of
   being refused, on the CPU and on Metal. The CPU follows ggml's forms:

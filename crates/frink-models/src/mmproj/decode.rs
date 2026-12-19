@@ -3,7 +3,8 @@
 //! (`tools/mtmd/mtmd.cpp`, `mtmd-helper.cpp` and `mtmd-helper-common.h`
 //! at `752103e9`), docs/plans/multimodal.md step 4. The CLI's
 //! `--image` and the server's media parts reach it (step 5); the host and
-//! Metal bodies decode it (steps 4b and 6a).
+//! Metal bodies decode it (steps 4b and 6a). Any number of images, as
+//! upstream (step 8).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -271,9 +272,14 @@ pub struct Evaluated {
 /// `mtmd_helper_eval_chunks(..., n_past, seq_id 0, n_batch, logits_last
 /// = true, ...)`: every chunk decoded into `kv_caches` in order, from
 /// position `n_past`, on whichever of the host and Metal bodies serve
-/// each layer. After an image the caches are told where the text
-/// resumes ([`KvCache::resume_at`]): a device mirror checks a token's
-/// position against its rows with that lag.
+/// each layer. One running position across every chunk: each image
+/// starts at it and advances it by its longer side
+/// (`mtmd-helper.cpp:146-149`, `:201-202`). After each image the caches
+/// are told where the text resumes ([`KvCache::resume_at`]), which
+/// sets the lag to every slot past that position, so after several
+/// images it is the sum of what each image's rows ran ahead (as
+/// llama-server's `server_tokens::pos_next` sums it): a device mirror
+/// checks a token's position against its rows with that lag.
 ///
 /// Refused on a build with the CUDA, ROCm or Vulkan backend compiled in
 /// ([`image_backend_refusal`]).

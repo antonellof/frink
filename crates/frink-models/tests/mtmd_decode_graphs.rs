@@ -1,13 +1,13 @@
-//! A greedy decode through an image, held to libmtmd + libllama
-//! (docs/plans/multimodal.md, step 4).
+//! A greedy decode through one or more images, held to libmtmd +
+//! libllama (docs/plans/multimodal.md, steps 4b and 8).
 //!
 //! Each golden under `fixtures/mtmd_decode/` is `tools/oracle/mtmd_decode`'s
 //! answer (`tools/oracle/goldens.tsv`): the prompt, `mtmd_tokenize`'s
-//! chunks, the position after `mtmd_helper_eval_chunks`, then 32 greedy
-//! tokens and the logits before each. frink runs the same prompt and
-//! image through `frink_models::mmproj::decode` and must match the
-//! chunks and the position exactly, the tokens exactly, and the logits
-//! within [`TOL`].
+//! chunks (each image with the position it starts at), the position
+//! after `mtmd_helper_eval_chunks`, then 32 greedy tokens and the logits
+//! before each. frink runs the same prompt and images through
+//! `frink_models::mmproj::decode` and must match the chunks and the
+//! positions exactly, the tokens exactly, and the logits within [`TOL`].
 //!
 //! Not `frink parity`: that drives the CLI's prompt path, and an image
 //! reaches no flag until step 5 (ADR 0005: a flag accepted but not
@@ -18,6 +18,19 @@
 //! every later logit; the 7 by 5 image is 35 rows, split over three
 //! batches of 16 and seven of 5. The `*_sections` text towers put
 //! different bands on each stream (`crate::mrope`).
+//!
+//! Several images (step 8): two with text between them
+//! (`qwen2vl_two`), two with none (`qwen25vl_adjacent`, the prompt
+//! opening on them, and `qwen3vl_same_adjacent`, two of one size, which
+//! libmtmd keeps as two chunks: only video frames merge), and three, the
+//! prompt opening on one and the last two adjacent (`qwen3vl_three`,
+//! also in batches of five). `tall` is the one image taller than wide
+//! (3 by 8), first in `qwen2vl_two` and `qwen3vl_three`, so the next
+//! image starts `max(nx, ny) = ny` past it, where `nx` or `nx * ny`
+//! would put it elsewhere. Each multi-image prompt was picked so that
+//! no step's top two logits are within 0.03 of each other in the
+//! oracle's answer: the Metal encoder's rounding moves the logits by up
+//! to 3e-2, and a near tie would flip a token there.
 //!
 //! The suite runs on the host, pinned there on a Metal build too (the
 //! `-ngl 0` case of such a build). The Metal bodies are held to the same
@@ -80,21 +93,32 @@ fn golden(name: &str) -> Golden {
     g
 }
 
-/// The chunk lines `tools/oracle/mtmd_decode.cpp` prints.
-fn chunk_line(chunk: &Chunk) -> String {
-    match chunk {
-        Chunk::Text(ids) => {
-            let ids: Vec<String> = ids.iter().map(usize::to_string).collect();
-            format!("text {}", ids.join(" "))
-        }
-        Chunk::Image(img) => format!(
-            "image {} {} {} {}",
-            img.nx,
-            img.ny,
-            img.n_tokens(),
-            img.n_pos()
-        ),
-    }
+/// The chunk lines `tools/oracle/mtmd_decode.cpp` prints: an image's
+/// with the position it starts at, counted as `mtmd_helper_eval_chunks`
+/// advances `n_past` (a token by one, an image by `n_pos`).
+fn chunk_lines(chunks: &[Chunk]) -> Vec<String> {
+    let mut t0 = 0;
+    chunks
+        .iter()
+        .map(|chunk| match chunk {
+            Chunk::Text(ids) => {
+                t0 += ids.len();
+                let ids: Vec<String> = ids.iter().map(usize::to_string).collect();
+                format!("text {}", ids.join(" "))
+            }
+            Chunk::Image(img) => {
+                let line = format!(
+                    "image {} {} {} {} {t0}",
+                    img.nx,
+                    img.ny,
+                    img.n_tokens(),
+                    img.n_pos()
+                );
+                t0 += img.n_pos();
+                line
+            }
+        })
+        .collect()
 }
 
 /// What a sabotage does to a run, for the tests that prove the decode
@@ -106,6 +130,12 @@ enum Edit {
     SwapXy,
     /// The image's rows taken as `[t, t, t, 0]`, text positions.
     FlatPositions,
+    /// The text after an image resumed `nx * ny` on (one position per
+    /// row, as a token advances), not `max(nx, ny)`.
+    AdvanceByRows,
+    /// The text after an image resumed `nx` on: the same as `max(nx,
+    /// ny)` for every image but `tall`.
+    AdvanceByNx,
 }
 
 /// How the 32 greedy tokens after the prompt are decoded.
@@ -143,11 +173,18 @@ const HOST: Serve = Serve {
     decode: Decode::Batch,
 };
 
-fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit, serve: Serve) -> Run {
+fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve: Serve) -> Run {
     let tower = VisionTower::open(fixture(&format!("{mmproj}_tiny.gguf"))).unwrap();
-    let rows = tower
-        .encode_image_on(&read_ppm(&format!("{image}.ppm")), serve.encoder)
-        .unwrap();
+    // One encode per image, as libmtmd encodes them: no Qwen graph
+    // batches images (`support_batch` is false for them).
+    let rows = images
+        .iter()
+        .map(|image| {
+            tower
+                .encode_image_on(&read_ppm(&format!("{image}.ppm")), serve.encoder)
+                .unwrap()
+        })
+        .collect();
 
     let path = fixture(&format!("{text}_tiny.gguf"));
     let file = frink_gguf::GgufFile::open(&path).unwrap();
@@ -167,15 +204,13 @@ fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit, serve: Ser
         first: bos.filter(|_| frink_models::tokenizer::should_add_bos_token(&file)),
         last: None,
     };
-    let chunks = tokenize(&prompt, vec![rows], tower.image_markers(), &encode).unwrap();
-    let lines = chunks.iter().map(chunk_line).collect();
+    let chunks = tokenize(&prompt, rows, tower.image_markers(), &encode).unwrap();
+    let lines = chunk_lines(&chunks);
 
     let mut kv = common::graph_caches(&decoder);
     let evaluated = match edit {
         Edit::None => eval_chunks(&decoder, &chunks, 0, g.n_batch, &mut kv).unwrap(),
-        Edit::SwapXy | Edit::FlatPositions => {
-            eval_by_hand(&decoder, &chunks, g.n_batch, &mut kv, edit)
-        }
+        _ => eval_by_hand(&decoder, &chunks, g.n_batch, &mut kv, edit),
     };
     let mut logits = vec![evaluated.logits];
     let mut tokens = Vec::new();
@@ -225,14 +260,19 @@ fn eval_by_hand(
                     .into_iter()
                     .map(|[t, y, x, z]| match edit {
                         Edit::SwapXy => [t, x, y, z],
-                        _ => [t, t, t, 0],
+                        Edit::FlatPositions => [t, t, t, 0],
+                        _ => [t, y, x, z],
                     })
                     .collect();
                 let width = img.width;
                 for (rows, pos) in img.data.chunks(n_batch * width).zip(pos.chunks(n_batch)) {
                     decoder.forward_embd_batch(rows, pos, kv).unwrap();
                 }
-                n_past += img.n_pos();
+                n_past += match edit {
+                    Edit::AdvanceByRows => img.n_tokens(),
+                    Edit::AdvanceByNx => img.nx,
+                    _ => img.n_pos(),
+                };
                 for cache in kv.iter_mut() {
                     cache.resume_at(n_past);
                 }
@@ -244,8 +284,8 @@ fn eval_by_hand(
 
 /// The worst logit difference and KL over every step, after checking
 /// the chunks, the position and the tokens.
-fn check(name: &str, mmproj: &str, text: &str, image: &str) -> (f32, f64) {
-    check_run(name, mmproj, text, image, TOL, HOST).0
+fn check(name: &str, mmproj: &str, text: &str, images: &[&str]) -> (f32, f64) {
+    check_run(name, mmproj, text, images, TOL, HOST).0
 }
 
 /// [`check`] at `tol`, decoding by `decode`, with the run.
@@ -253,12 +293,12 @@ fn check_run(
     name: &str,
     mmproj: &str,
     text: &str,
-    image: &str,
+    images: &[&str],
     tol: f32,
     serve: Serve,
 ) -> ((f32, f64), Run) {
     let g = golden(name);
-    let got = run(mmproj, text, image, &g, Edit::None, serve);
+    let got = run(mmproj, text, images, &g, Edit::None, serve);
     assert_eq!(got.chunks, g.chunks, "{name}: mtmd_tokenize's chunks");
     assert_eq!(
         got.n_past, g.n_past,
@@ -277,32 +317,95 @@ fn check_run(
     ((worst, kl), got)
 }
 
-/// Every golden: its name, projector, text tower and image.
-const GOLDENS: [(&str, &str, &str, &str); 8] = [
-    ("qwen2vl_small", "qwen2vl_mmproj", "qwen2vl_text", "small"),
-    ("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text", "large"),
+/// One golden: its name, projector, text tower and images, in prompt
+/// order.
+type GoldenRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// The three images of `qwen3vl_three` and `qwen3vl_three_b5`.
+const THREE: &[&str] = &["tall", "large", "small"];
+
+/// Every golden.
+const GOLDENS: [GoldenRow; 13] = [
+    (
+        "qwen2vl_small",
+        "qwen2vl_mmproj",
+        "qwen2vl_text",
+        &["small"],
+    ),
+    (
+        "qwen2vl_large",
+        "qwen2vl_mmproj",
+        "qwen2vl_text",
+        &["large"],
+    ),
     (
         "qwen2vl_sections",
         "qwen2vl_mmproj",
         "qwen2vl_sections",
-        "large",
+        &["large"],
     ),
-    ("qwen25vl_wide", "qwen25vl_mmproj", "qwen2vl_text", "wide"),
-    ("qwen3vl_small", "qwen3vl_mmproj", "qwen3vl_text", "small"),
-    ("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text", "large"),
+    (
+        "qwen25vl_wide",
+        "qwen25vl_mmproj",
+        "qwen2vl_text",
+        &["wide"],
+    ),
+    (
+        "qwen3vl_small",
+        "qwen3vl_mmproj",
+        "qwen3vl_text",
+        &["small"],
+    ),
+    (
+        "qwen3vl_large",
+        "qwen3vl_mmproj",
+        "qwen3vl_text",
+        &["large"],
+    ),
     (
         "qwen3vl_large_b5",
         "qwen3vl_mmproj",
         "qwen3vl_text",
-        "large",
+        &["large"],
     ),
     (
         "qwen3vl_sections",
         "qwen3vl_mmproj",
         "qwen3vl_sections",
-        "large",
+        &["large"],
+    ),
+    (
+        "qwen2vl_two",
+        "qwen2vl_mmproj",
+        "qwen2vl_sections",
+        &["tall", "small"],
+    ),
+    (
+        "qwen25vl_adjacent",
+        "qwen25vl_mmproj",
+        "qwen2vl_text",
+        &["wide", "grid"],
+    ),
+    ("qwen3vl_three", "qwen3vl_mmproj", "qwen3vl_text", THREE),
+    ("qwen3vl_three_b5", "qwen3vl_mmproj", "qwen3vl_text", THREE),
+    (
+        "qwen3vl_same_adjacent",
+        "qwen3vl_mmproj",
+        "qwen3vl_sections",
+        &["large", "large"],
     ),
 ];
+
+/// The golden named `name` from [`GOLDENS`], checked on the host.
+fn check_named(name: &str) -> (f32, f64) {
+    let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+    check(name, mmproj, text, images)
+}
 
 /// [`GOLDENS`] is every golden the suite reads, so the Metal test, which
 /// walks the table, holds the device to all of them.
@@ -323,57 +426,110 @@ fn the_table_names_every_mtmd_golden() {
 
 #[test]
 fn qwen2vl_decodes_through_a_small_image_as_libmtmd_does() {
-    check("qwen2vl_small", "qwen2vl_mmproj", "qwen2vl_text", "small");
+    check_named("qwen2vl_small");
 }
 
 #[test]
 fn qwen2vl_decodes_through_a_large_image_in_three_batches() {
-    check("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text", "large");
+    check_named("qwen2vl_large");
 }
 
 #[test]
 fn qwen2vl_with_its_own_sections_decodes_through_an_image() {
-    check(
-        "qwen2vl_sections",
-        "qwen2vl_mmproj",
-        "qwen2vl_sections",
-        "large",
-    );
+    check_named("qwen2vl_sections");
 }
 
 #[test]
 fn qwen25vl_rows_decode_through_the_qwen2vl_text_tower() {
-    check("qwen25vl_wide", "qwen25vl_mmproj", "qwen2vl_text", "wide");
+    check_named("qwen25vl_wide");
 }
 
 #[test]
 fn qwen3vl_decodes_through_a_small_image_with_deepstack() {
-    check("qwen3vl_small", "qwen3vl_mmproj", "qwen3vl_text", "small");
+    check_named("qwen3vl_small");
 }
 
 #[test]
 fn qwen3vl_decodes_through_a_large_image_with_deepstack() {
-    check("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text", "large");
+    check_named("qwen3vl_large");
 }
 
 #[test]
 fn qwen3vl_decodes_the_same_in_batches_of_five() {
-    check(
-        "qwen3vl_large_b5",
-        "qwen3vl_mmproj",
-        "qwen3vl_text",
-        "large",
-    );
+    check_named("qwen3vl_large_b5");
 }
 
 #[test]
 fn qwen3vl_with_its_own_interleaved_sections_decodes_through_an_image() {
-    check(
-        "qwen3vl_sections",
-        "qwen3vl_mmproj",
-        "qwen3vl_sections",
-        "large",
-    );
+    check_named("qwen3vl_sections");
+}
+
+/// Two images with text between them, the first taller than wide: the
+/// second starts at `2 + max(3, 8) + 3 = 13`, and the text after it 4
+/// further on.
+#[test]
+fn qwen2vl_decodes_through_two_images_each_at_its_own_position() {
+    check_named("qwen2vl_two");
+}
+
+/// Two images with no text between them: Qwen2.5-VL's windowed tower,
+/// each image encoded alone, the second's `<|vision_start|>` joined to
+/// the first's `<|vision_end|>` in one text chunk.
+///
+/// Sabotage: a marker's tokens not joined to the text chunk before them
+/// (`tokenize`'s `add_text`); this and the next adjacent test go red.
+#[test]
+fn qwen25vl_decodes_through_two_adjacent_images() {
+    check_named("qwen25vl_adjacent");
+}
+
+/// Three images, the prompt opening on the tall one, the last two
+/// adjacent, with deepstack on every image's rows.
+#[test]
+fn qwen3vl_decodes_through_three_images() {
+    check_named("qwen3vl_three");
+}
+
+/// The same in batches of five: text and image batches cut across every
+/// chunk boundary.
+#[test]
+fn qwen3vl_decodes_through_three_images_in_batches_of_five() {
+    check_named("qwen3vl_three_b5");
+}
+
+/// Two adjacent images of one size stay two chunks: libmtmd merges two
+/// bitmaps into one temporal patch only when both are `mergeable`,
+/// which only video frames are (`mtmd.cpp:260`, `:1688`).
+#[test]
+fn two_adjacent_images_of_one_size_are_two_images() {
+    check_named("qwen3vl_same_adjacent");
+}
+
+/// Where the text resumes after each image decides every later image's
+/// positions and every later token's: the text resumed `nx * ny` on, or
+/// `nx` on, misses libmtmd by far more than [`TOL`] on the goldens with
+/// more than one image. `qwen2vl_two` opens on the tall image, so only
+/// `max(nx, ny)` places its second image.
+///
+/// Sabotage: `Edit::AdvanceByNx` advancing by `n_pos`; red at
+/// `qwen2vl_two`. And `ImageRows::n_pos` returning `nx` turns every
+/// golden holding `tall` red (`qwen2vl_two`, `qwen3vl_three`,
+/// `qwen3vl_three_b5`, `qwen3vl_same_adjacent`) at their chunk lines.
+#[test]
+fn a_later_image_starts_after_the_earlier_ones_longer_side() {
+    for name in ["qwen2vl_two", "qwen3vl_three"] {
+        let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+        let g = golden(name);
+        for edit in [Edit::AdvanceByRows, Edit::AdvanceByNx] {
+            let got = run(mmproj, text, images, &g, edit, HOST);
+            let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+            eprintln!("{name}: advance sabotage misses by {w}");
+            assert!(
+                w > 4.0 * TOL,
+                "{name}: a sabotaged advance misses by only {w}"
+            );
+        }
+    }
 }
 
 /// The position rules matter on these fixtures: a row's `y` and `x`
@@ -388,7 +544,7 @@ fn the_image_positions_are_not_interchangeable() {
     ] {
         let g = golden(name);
         for edit in [Edit::SwapXy, Edit::FlatPositions] {
-            let got = run(mmproj, text, "large", &g, edit, HOST);
+            let got = run(mmproj, text, &["large"], &g, edit, HOST);
             let w = common::worst_vs(&got.logits[0], &g.logits[0]);
             eprintln!("{name}: sabotage misses by {w}");
             assert!(
@@ -497,6 +653,11 @@ mod metal {
     /// sequence and declines it, the host body takes those tokens and
     /// pulls the image's rows down from the device first, and the
     /// placeholder check goes red at layer 0.
+    ///
+    /// And with `resume_at` called after the first image only, the lag
+    /// stays the first image's: the text after the second image is read
+    /// as another sequence, and `qwen2vl_two`'s placeholder check goes
+    /// red at layer 0.
     #[test]
     #[ignore = "needs Apple Metal GPU"]
     fn metal_decodes_through_an_image_as_libmtmd_does() {
@@ -506,8 +667,8 @@ mod metal {
         frink_models::set_metal_greedy_argmax(false);
         for (how, serve, tol) in SERVES {
             let mut spread = Vec::new();
-            for (name, mmproj, text, image) in GOLDENS {
-                let ((worst, _), got) = check_run(name, mmproj, text, image, tol, serve);
+            for (name, mmproj, text, images) in GOLDENS {
+                let ((worst, _), got) = check_run(name, mmproj, text, images, tol, serve);
                 spread.push(worst);
                 let g = golden(name);
                 let image_rows = |line: &str| -> Option<(usize, usize)> {
@@ -516,22 +677,30 @@ mod metal {
                         (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
                     Some((nx, ny))
                 };
-                let before: usize = g
-                    .chunks
-                    .iter()
-                    .take_while(|c| c.starts_with("text"))
-                    .map(|c| c.split(' ').count() - 1)
-                    .sum();
-                let (nx, ny) = g.chunks.iter().find_map(|c| image_rows(c)).unwrap();
+                // Every image's cache rows: a text chunk takes one row
+                // per token, an image one per merged token.
+                let mut images_at = Vec::new();
+                let mut row = 0;
+                for c in &g.chunks {
+                    if let Some((nx, ny)) = image_rows(c) {
+                        images_at.push(row..row + nx * ny);
+                        row += nx * ny;
+                    } else {
+                        row += c.split(' ').count() - 1;
+                    }
+                }
+                assert_eq!(images_at.len(), images.len(), "{name}");
                 for (l, cache) in got.kv.iter().enumerate() {
                     let width = cache.k_width();
                     let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
-                    let rows = &k[before * width..(before + nx * ny) * width];
-                    assert!(
-                        rows.iter().all(|&v| v == 0.0),
-                        "{name}: layer {l}'s image rows are real on the host, so the host body \
-                     served them and not the Metal arms"
-                    );
+                    for (i, at) in images_at.iter().enumerate() {
+                        let rows = &k[at.start * width..at.end * width];
+                        assert!(
+                            rows.iter().all(|&v| v == 0.0),
+                            "{name}: layer {l}'s rows for image {i} are real on the host, so \
+                             the host body served them and not the Metal arms"
+                        );
+                    }
                 }
             }
             spread.sort_by(f32::total_cmp);
@@ -545,7 +714,8 @@ mod metal {
     }
 
     /// The image's positions decide the answer on the device too: its
-    /// rows' `y` and `x` swapped, or taken at text positions, miss
+    /// rows' `y` and `x` swapped, or taken at text positions, or (with
+    /// several images) the text resumed `nx * ny` or `nx` past each, miss
     /// libmtmd by more than twice [`METAL_TOL`] with the host's
     /// encoder, and by more than [`METAL_ENCODER_TOL`] with Metal's.
     /// Without this, a Metal kernel that rotated every embedding row at
@@ -565,12 +735,27 @@ mod metal {
             ] {
                 let g = golden(name);
                 for edit in [Edit::SwapXy, Edit::FlatPositions] {
-                    let got = run(mmproj, text, "large", &g, edit, serve);
+                    let got = run(mmproj, text, &["large"], &g, edit, serve);
                     let w = common::worst_vs(&got.logits[0], &g.logits[0]);
                     eprintln!("{name} ({how}): Metal sabotage misses by {w}");
                     assert!(
                         w > floor,
                         "{name} ({how}): a sabotaged position rule misses by only {w} on Metal"
+                    );
+                }
+            }
+            // Several images: the text resumed anywhere but `max(nx,
+            // ny)` past each image moves every later image and token.
+            for name in ["qwen2vl_two", "qwen3vl_three"] {
+                let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+                let g = golden(name);
+                for edit in [Edit::AdvanceByRows, Edit::AdvanceByNx] {
+                    let got = run(mmproj, text, images, &g, edit, serve);
+                    let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+                    eprintln!("{name} ({how}): Metal advance sabotage misses by {w}");
+                    assert!(
+                        w > floor,
+                        "{name} ({how}): a sabotaged advance misses by only {w} on Metal"
                     );
                 }
             }

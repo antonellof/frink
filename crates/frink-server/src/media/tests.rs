@@ -180,10 +180,40 @@ fn an_image_part_becomes_a_marker_and_a_decoded_image() {
     assert_eq!(text(&out[1]), format!("a{}b\nc", media.marker));
 }
 
-/// What a request cannot have with an image is refused by name: a
-/// second media part, audio, video, a part type upstream refuses, an
-/// image_url without a URL, and bytes that are not an image frink
-/// decodes.
+/// Several image parts, in one message and across messages, become
+/// the request's one marker each, the images in the order their parts
+/// come (`oaicompat_chat_params_parse`: one marker per request, every
+/// message's files appended to one list). Two markers side by side get
+/// no newline between them (`concat_content_parts`).
+///
+/// Sabotage: draw a marker per part (`new_marker()` in the loop); the
+/// render no longer splits into the images at one marker.
+#[test]
+fn several_image_parts_share_the_requests_marker_in_order() {
+    let image = |name: &str| json!({"type": "image_url", "image_url": {"url": png_data_uri(name)}});
+    let history = [
+        message(json!([image("tall"), {"type": "text", "text": "a"}])),
+        message(json!("between")),
+        message(json!([image("small"), image("large"), {"type": "text", "text": "b"}])),
+    ];
+    let (out, media) = take_images(&history, None).unwrap().unwrap();
+    let sizes: Vec<(usize, usize)> = media.images.iter().map(|i| (i.width, i.height)).collect();
+    assert_eq!(
+        sizes,
+        [(40, 95), (31, 19), (105, 68)],
+        "the images in part order"
+    );
+    let m = &media.marker;
+    let text = |m: &ChatMessage| m.content.as_ref().unwrap().as_text();
+    assert_eq!(text(&out[0]), format!("{m}a"));
+    assert_eq!(text(&out[1]), "between");
+    assert_eq!(text(&out[2]), format!("{m}{m}b"));
+}
+
+/// What a request cannot have with an image is refused by name: audio,
+/// video, a part type upstream refuses, an image_url without a URL, and
+/// bytes that are not an image frink decodes. A second image is not
+/// among them: upstream sets no limit on the count.
 #[test]
 fn what_an_image_request_cannot_hold_is_refused_by_name() {
     let refused = |content: serde_json::Value| {
@@ -191,9 +221,8 @@ fn what_an_image_request_cannot_hold_is_refused_by_name() {
     };
     let image = json!({"type": "image_url", "image_url": {"url": png_data_uri("small")}});
 
-    let (status, msg) = refused(json!([image.clone(), image.clone()]));
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(msg.contains("2 media parts"), "{msg}");
+    let two = take_images(&[message(json!([image.clone(), image.clone()]))], None);
+    assert_eq!(two.unwrap().unwrap().1.images.len(), 2);
 
     let (status, msg) = refused(json!([{"type": "input_audio", "input_audio": {"data": "aGk="}}]));
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
@@ -338,14 +367,45 @@ mod served {
     use crate::tests::{get_json_uri, post_json_uri, test_app_with_state, test_state};
     use crate::{chat_template, GgufModel, Model};
 
-    /// The step 4 golden of a large image through the Qwen3-VL merger
-    /// (`frink-models/tests/fixtures/mtmd_decode/qwen3vl_large.txt`,
-    /// `tools/oracle/mtmd_decode.cpp`): its prompt, its cache rows (two
-    /// text tokens, 35 image rows, three text tokens) and its 32 greedy
-    /// tokens, none of them an end of generation.
-    fn golden() -> (String, Vec<usize>) {
+    /// A libmtmd golden (`frink-models/tests/fixtures/mtmd_decode/`,
+    /// `tools/oracle/mtmd_decode.cpp`): its text model and projector
+    /// fixtures, and the PNG of each of its images in prompt order. Its
+    /// 32 greedy tokens hold no end of generation, so the server returns
+    /// all of them.
+    #[derive(Clone, Copy)]
+    struct Case {
+        golden: &'static str,
+        text: &'static str,
+        mmproj: &'static str,
+        images: &'static [&'static str],
+    }
+
+    /// One large image through the Qwen3-VL merger (step 5b): two text
+    /// tokens, 35 image rows, three text tokens.
+    const ONE: Case = Case {
+        golden: "qwen3vl_large",
+        text: "qwen3vl_text",
+        mmproj: "qwen3vl_mmproj",
+        images: &["large"],
+    };
+
+    /// Two images with text between them, the tall one first, through
+    /// the Qwen2-VL merger (step 8). The goldens of three images through
+    /// Qwen3-VL decode an end of generation within their 32 tokens.
+    const TWO: Case = Case {
+        golden: "qwen2vl_two",
+        text: "qwen2vl_sections",
+        mmproj: "qwen2vl_mmproj",
+        images: &["tall", "small"],
+    };
+
+    /// The golden's prompt, its 32 greedy tokens (none of them an end of
+    /// generation) and its cache rows: a row per text token and per
+    /// image token, from its chunk lines.
+    fn golden(case: Case) -> (String, Vec<usize>, usize) {
         let text =
-            std::fs::read_to_string(fixtures().join("mtmd_decode/qwen3vl_large.txt")).unwrap();
+            std::fs::read_to_string(fixtures().join(format!("mtmd_decode/{}.txt", case.golden)))
+                .unwrap();
         let field = |key: &str| {
             text.lines()
                 .find_map(|l| l.strip_prefix(key))
@@ -356,25 +416,34 @@ mod served {
             .split(' ')
             .map(|t| t.parse().unwrap())
             .collect();
-        (field("prompt "), tokens)
+        let rows = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("chunk "))
+            .map(|c| match c.strip_prefix("image ") {
+                Some(img) => img.split(' ').nth(2).unwrap().parse::<usize>().unwrap(),
+                None => c.split(' ').count() - 1,
+            })
+            .sum();
+        (field("prompt "), tokens, rows)
     }
 
-    const ROWS: usize = 2 + 35 + 3;
-
-    /// The fixture text model served as `main` serves it, with the
-    /// Qwen3-VL projector and a template that renders each message's
+    /// The case's text model served as `main` serves it, with its
+    /// projector and a template that renders each message's
     /// content and nothing else, so the prompt the decode sees is the
     /// golden's.
-    fn app() -> (axum::Router, String) {
+    fn app(case: Case) -> (axum::Router, String) {
         let Ok(crate::model::Checkpoint {
             model: crate::model::LoadedModel::Gguf(g),
             ..
-        }) = crate::model::load_from_path(&fixture("qwen3vl_text_tiny.gguf"))
+        }) = crate::model::load_from_path(&fixture(&format!("{}_tiny.gguf", case.text)))
         else {
-            panic!("the Qwen3-VL text fixture loads on the generic decoder");
+            panic!(
+                "{}: the text fixture loads on the generic decoder",
+                case.text
+            );
         };
-        let tower = VisionTower::open(fixture("qwen3vl_mmproj_tiny.gguf")).unwrap();
-        let (_, tokens) = golden();
+        let tower = VisionTower::open(fixture(&format!("{}_tiny.gguf", case.mmproj))).unwrap();
+        let (_, tokens, _) = golden(case);
         let want = g.tokenizer.decode(&tokens);
         let model = Model::Gguf(GgufModel {
             decoder: Arc::new(g.decoder),
@@ -395,12 +464,32 @@ mod served {
         (test_app_with_state(Arc::new(state)), want)
     }
 
-    /// The golden's prompt as content parts: the text before the marker,
-    /// the image, the text after it.
-    fn split_prompt() -> (String, String) {
-        let (prompt, _) = golden();
-        let (before, after) = prompt.split_once("<__media__>").unwrap();
-        (before.to_string(), after.to_string())
+    /// One content part of a golden's prompt.
+    enum Part {
+        Text(String),
+        Image(&'static str),
+    }
+
+    /// The golden's prompt as content parts: its text between markers
+    /// (empty pieces dropped), each marker the next image.
+    fn parts(case: Case) -> Vec<Part> {
+        let (prompt, _, _) = golden(case);
+        let mut images = case.images.iter();
+        let mut out = Vec::new();
+        for (i, piece) in prompt.split("<__media__>").enumerate() {
+            if i > 0 {
+                out.push(Part::Image(images.next().unwrap()));
+            }
+            if !piece.is_empty() {
+                out.push(Part::Text(piece.to_string()));
+            }
+        }
+        assert!(
+            images.next().is_none(),
+            "{}: an image per marker",
+            case.golden
+        );
+        out
     }
 
     /// An image sent as a `data:` URI through `/v1/chat/completions`, as
@@ -415,7 +504,18 @@ mod served {
     /// `generate::generate`); the tokens go wrong.
     #[tokio::test]
     async fn an_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens().await;
+        every_chat_route_answers_libmtmds_tokens(ONE).await;
+    }
+
+    /// Two images in one request, through the three routes: libmtmd's
+    /// 32 tokens, and the prompt's cache rows (every image's) as its
+    /// usage.
+    ///
+    /// Sabotage: take the images in reverse order in `take_images`; the
+    /// tokens go wrong.
+    #[tokio::test]
+    async fn several_images_reach_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(TWO).await;
     }
 
     /// The same three routes with the Metal decode switched on as `-ngl`
@@ -431,6 +531,28 @@ mod served {
     #[tokio::test]
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_an_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        on_metal(ONE).await;
+    }
+
+    /// [`several_images_reach_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal, as the test above switches it on: every image's rows
+    /// through the device arms, the text after each at the positions it
+    /// left.
+    ///
+    /// Sabotage: drop the lag from the device row
+    /// (`Decoder::device_row`); the tokens go wrong. (`resume_at` called
+    /// after the first image only does not: every device check then
+    /// declines and the host serves the right tokens; the library's
+    /// placeholder checks catch that one.)
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_several_images_reach_libmtmds_tokens_through_every_chat_route() {
+        on_metal(TWO).await;
+    }
+
+    #[cfg(feature = "metal")]
+    async fn on_metal(case: Case) {
         if frink_metal::gpu::probe().is_none() {
             eprintln!("skip: no Metal GPU detected");
             return;
@@ -450,20 +572,44 @@ mod served {
             "a process started without --no-mmproj-offload encodes on Metal"
         );
         let before = frink_metal::metal_encode_stats().dispatches;
-        every_chat_route_answers_libmtmds_tokens().await;
+        every_chat_route_answers_libmtmds_tokens(case).await;
         assert!(
             frink_metal::metal_encode_stats().dispatches > before,
             "no Metal dispatch was encoded, so this run proves nothing about Metal"
         );
     }
 
-    async fn every_chat_route_answers_libmtmds_tokens() {
-        let (app, want) = app();
-        let (before, after) = split_prompt();
-        let image = png_data_uri("large");
-        let data = image
-            .trim_start_matches("data:image/png;base64,")
-            .to_string();
+    async fn every_chat_route_answers_libmtmds_tokens(case: Case) {
+        let (app, want) = app(case);
+        let (_, _, rows) = golden(case);
+        let parts = parts(case);
+        let chat: Vec<serde_json::Value> = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => json!({"type": "text", "text": t}),
+                Part::Image(name) => {
+                    json!({"type": "image_url", "image_url": {"url": png_data_uri(name)}})
+                }
+            })
+            .collect();
+        let messages: Vec<serde_json::Value> = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => json!({"type": "text", "text": t}),
+                Part::Image(name) => json!({"type": "image", "source": {"type": "base64",
+                    "media_type": "image/png",
+                    "data": png_data_uri(name).trim_start_matches("data:image/png;base64,")}}),
+            })
+            .collect();
+        let responses: Vec<serde_json::Value> = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => json!({"type": "input_text", "text": t}),
+                Part::Image(name) => {
+                    json!({"type": "input_image", "image_url": png_data_uri(name)})
+                }
+            })
+            .collect();
 
         let (status, props) = get_json_uri(&app, "/props").await;
         assert_eq!(status, StatusCode::OK);
@@ -473,55 +619,42 @@ mod served {
             &app,
             "/v1/chat/completions",
             json!({"model": "m", "max_tokens": 32, "temperature": 0.0,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": before},
-                {"type": "image_url", "image_url": {"url": image}},
-                {"type": "text", "text": after},
-            ]}]}),
+            "messages": [{"role": "user", "content": chat}]}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["choices"][0]["message"]["content"], want, "{body}");
-        assert_eq!(body["usage"]["prompt_tokens"], ROWS, "{body}");
+        assert_eq!(body["usage"]["prompt_tokens"], rows, "{body}");
         assert_eq!(body["usage"]["completion_tokens"], 32, "{body}");
 
         let (status, body) = post_json_uri(
             &app,
             "/v1/messages",
             json!({"model": "m", "max_tokens": 32, "temperature": 0.0,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": before},
-                {"type": "image", "source": {"type": "base64",
-                    "media_type": "image/png", "data": data}},
-                {"type": "text", "text": after},
-            ]}]}),
+            "messages": [{"role": "user", "content": messages}]}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["content"][0]["text"], want, "{body}");
-        assert_eq!(body["usage"]["input_tokens"], ROWS, "{body}");
+        assert_eq!(body["usage"]["input_tokens"], rows, "{body}");
 
         let (status, body) = post_json_uri(
             &app,
             "/v1/responses",
             json!({"model": "m", "max_output_tokens": 32, "temperature": 0.0,
-            "input": [{"role": "user", "content": [
-                {"type": "input_text", "text": before},
-                {"type": "input_image", "image_url": image},
-                {"type": "input_text", "text": after},
-            ]}]}),
+            "input": [{"role": "user", "content": responses}]}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["output"][0]["content"][0]["text"], want, "{body}");
-        assert_eq!(body["usage"]["input_tokens"], ROWS, "{body}");
+        assert_eq!(body["usage"]["input_tokens"], rows, "{body}");
     }
 
     /// `count_tokens` cannot count an image's rows without encoding
     /// it, so it refuses one by name rather than counting its marker.
     #[tokio::test]
     async fn count_tokens_refuses_an_image_by_name() {
-        let (app, _) = app();
+        let (app, _) = app(ONE);
         let data = png_data_uri("large");
         let (status, body) = post_json_uri(
             &app,

@@ -14,7 +14,7 @@
 #   mtmd_embd     tools/oracle/mtmd_embd.cpp, libmtmd's image embeddings for
 #                 one mmproj and one image (the multimodal oracle)
 #   mtmd_decode   tools/oracle/mtmd_decode.cpp, libmtmd + libllama's greedy
-#                 decode of a prompt holding one image
+#                 decode of a prompt holding one or more images
 #   image_rgb     tools/oracle/image_rgb.c, the RGB bytes libmtmd's image
 #                 decoder (Wuffs, vendor/wuffs at <sha>) gives one file
 #
@@ -130,8 +130,8 @@ c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_embd.cpp" \
   -I"$SRC/tools/mtmd" -I"$SRC/include" -I"$SRC/ggml/include" \
   -L"$BUILD/bin" -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/mtmd_embd"
-# Decode through an image (kind `mtmd_decode`): `mtmd_helper_eval_chunks`
-# on a prompt holding the media marker, then a greedy decode.
+# Decode through images (kind `mtmd_decode`): `mtmd_helper_eval_chunks`
+# on a prompt holding a media marker per image, then a greedy decode.
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/mtmd_decode.cpp" \
   -I"$SRC/tools/mtmd" -I"$SRC/include" -I"$SRC/ggml/include" \
   -L"$BUILD/bin" -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/mtmd_decode"

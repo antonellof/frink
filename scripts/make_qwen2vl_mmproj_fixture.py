@@ -16,7 +16,7 @@ models mtmd pairs them with, and the test images.
     ... OUT.gguf --text-qwen3vl --sections 3,1,1,0 --freq-base 100
                                                    # text models whose sections put
                                                    # bands on the fourth stream
-    ... --images DIR                               # small, large, wide and grid .ppm
+    ... --images DIR                               # small, large, wide, grid and tall .ppm
 
 What the mmproj has, read off `tools/mtmd/models/qwen2vl.cpp`,
 `mtmd-model.cpp` (`load_hparams`, `load_tensors`) and
@@ -554,6 +554,12 @@ def main(argv):
         # tiled kernel), merged 6x5, four windows clipped on both edges
         # (4x4, 2x4, 4x1, 2x1).
         write_ppm(os.path.join(out, "grid.ppm"), image(165, 143, 0x4444))
+        # 40x95 rounds to 36x96: 6x16 patches, merged 3x8, the one image
+        # TALLER than wide. A later image's position is `max(nx, ny)`
+        # past an earlier one's start (`mtmd_image_tokens_get_n_pos`);
+        # every other image is wider than tall, where `nx` alone gives
+        # the same advance (docs/plans/multimodal.md, step 8).
+        write_ppm(os.path.join(out, "tall.ppm"), image(40, 95, 0x5555))
         return
     out = argv[0]
     rope = {}

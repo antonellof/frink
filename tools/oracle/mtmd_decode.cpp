@@ -1,17 +1,18 @@
-// A greedy decode through an image, as libmtmd and libllama run it: the
-// oracle for frink's decode with an image (docs/plans/multimodal.md,
-// step 4, ADR 0011).
+// A greedy decode through one or more images, as libmtmd and libllama
+// run it: the oracle for frink's decode with images
+// (docs/plans/multimodal.md, steps 4b and 8, ADR 0011).
 //
-//   mtmd_decode <mmproj.gguf> <text.gguf> <image.ppm> <prompt>
+//   mtmd_decode <mmproj.gguf> <text.gguf> <image.ppm>... <prompt>
 //
-// The prompt holds mtmd's default media marker (`<__media__>`) once;
-// the image goes there. `mtmd_tokenize` splits the prompt at the marker,
-// tokenizes each text part (special tokens parsed), and puts the
-// projector's markers around the image (`<|vision_start|>` and
-// `<|vision_end|>` for Qwen-VL); `mtmd_helper_eval_chunks` then decodes
-// the text chunks as token batches and the image chunk as embedding
-// rows, each in batches of `n_batch`, the image rows at their M-RoPE
-// positions, and advances the position past the image by
+// The prompt holds mtmd's default media marker (`<__media__>`) once per
+// image; the images go there in the order given. `mtmd_tokenize` (with
+// all the bitmaps) splits the prompt at the markers, tokenizes each
+// text part (special tokens parsed), and puts the projector's markers
+// around each image (`<|vision_start|>` and `<|vision_end|>` for
+// Qwen-VL); `mtmd_helper_eval_chunks` then decodes the text chunks as
+// token batches and each image chunk as embedding rows, each in batches
+// of `n_batch`, the image rows at their M-RoPE positions from the
+// running `n_past`, and advances the position past each image by
 // `mtmd_input_chunk_get_n_pos`. Each step after that is a one-token
 // batch at the next position, its argmax fed back.
 //
@@ -21,7 +22,9 @@
 //
 //   # comment lines
 //   chunk text <id> <id> ...          (one line per chunk, in order)
-//   chunk image <nx> <ny> <n_tokens> <n_pos>
+//   chunk image <nx> <ny> <n_tokens> <n_pos> <t0>
+//                                     (t0: the image's first position,
+//                                      the n_past it was decoded at)
 //   n_past <position of the first generated token>
 //   tokens <g0> <g1> ... <g{N-1}>
 //   logits <n_vocab floats>           (N lines; line i is the distribution
@@ -63,10 +66,12 @@ static int env_int(const char * name, int fallback) {
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 5) {
-        std::fprintf(stderr, "usage: %s <mmproj.gguf> <text.gguf> <image.ppm> <prompt>\n", argv[0]);
+    if (argc < 5) {
+        std::fprintf(stderr, "usage: %s <mmproj.gguf> <text.gguf> <image.ppm>... <prompt>\n", argv[0]);
         return 2;
     }
+    const int n_images = argc - 4;
+    const char * prompt = argv[argc - 1];
     const int n_steps = env_int("REF_DECODE_STEPS", 32);
     const int n_batch = env_int("MTMD_N_BATCH", 16);
     if (n_steps < 1 || n_batch < 1) {
@@ -109,33 +114,45 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
-    uint32_t nx = 0, ny = 0;
-    std::vector<unsigned char> rgb;
-    if (!read_ppm(argv[3], nx, ny, rgb)) {
-        std::fprintf(stderr, "cannot read %s as a binary P6 PPM with maxval 255\n", argv[3]);
-        return 1;
+    // Still images, as `mtmd_helper_bitmap_init_from_buf` makes them: not
+    // `mergeable` (only video frames are), so two adjacent images of one
+    // size are two chunks, never one temporal patch
+    // (`mtmd_group_mergeable_bitmaps`).
+    std::vector<mtmd_bitmap *> bitmaps;
+    for (int i = 0; i < n_images; ++i) {
+        const char * path = argv[3 + i];
+        uint32_t nx = 0, ny = 0;
+        std::vector<unsigned char> rgb;
+        if (!read_ppm(path, nx, ny, rgb)) {
+            std::fprintf(stderr, "cannot read %s as a binary P6 PPM with maxval 255\n", path);
+            return 1;
+        }
+        bitmaps.push_back(mtmd_bitmap_init(nx, ny, rgb.data()));
     }
-    mtmd_bitmap * bitmap = mtmd_bitmap_init(nx, ny, rgb.data());
 
     mtmd_input_text text;
-    text.text = argv[4];
-    text.text_len = std::strlen(argv[4]);
+    text.text = prompt;
+    text.text_len = std::strlen(prompt);
     text.add_special = true;
     text.parse_special = true;
     mtmd_input_chunks * chunks = mtmd_input_chunks_init();
-    const mtmd_bitmap * bitmaps[] = { bitmap };
-    if (mtmd_tokenize(ctx, chunks, &text, bitmaps, 1) != 0) {
+    std::vector<const mtmd_bitmap *> views(bitmaps.begin(), bitmaps.end());
+    if (mtmd_tokenize(ctx, chunks, &text, views.data(), views.size()) != 0) {
         std::fprintf(stderr, "mtmd_tokenize failed\n");
         return 1;
     }
 
-    printf("# libmtmd + libllama greedy decode through an image: mtmd_helper_eval_chunks,\n");
+    printf("# libmtmd + libllama greedy decode through %d image(s): mtmd_helper_eval_chunks,\n", n_images);
     printf("# then one-token batches. tools/oracle/mtmd_decode.cpp with REF_DECODE_STEPS=%d\n", n_steps);
     printf("# MTMD_N_BATCH=%d, F32 KV, flash attention off\n", n_batch);
     // What the reader needs to run the same decode: the prompt (no
     // whitespace in it, so one word) and the batch size.
-    printf("prompt %s\n", argv[4]);
+    printf("prompt %s\n", prompt);
     printf("n_batch %d\n", n_batch);
+    // Each chunk's first position, counted as `mtmd_helper_eval_chunks`
+    // advances `n_past`: a text chunk by its tokens, an image by
+    // `mtmd_input_chunk_get_n_pos`.
+    llama_pos t0 = 0;
     for (size_t i = 0; i < mtmd_input_chunks_size(chunks); i++) {
         const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks, i);
         if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
@@ -152,9 +169,11 @@ int main(int argc, char ** argv) {
             // The grid as the M-RoPE rule lays it out: the last token is
             // at (nx - 1, ny - 1) relative to the image's first position.
             const mtmd_decoder_pos last = mtmd_image_tokens_get_decoder_pos(it, 0, n_tokens - 1);
-            printf("chunk image %u %u %zu %d\n", last.x + 1, last.y + 1, n_tokens,
-                   (int) mtmd_input_chunk_get_n_pos(chunk));
+            const mtmd_decoder_pos first = mtmd_image_tokens_get_decoder_pos(it, t0, 0);
+            printf("chunk image %u %u %zu %d %d\n", last.x + 1, last.y + 1, n_tokens,
+                   (int) mtmd_input_chunk_get_n_pos(chunk), (int) first.t);
         }
+        t0 += mtmd_input_chunk_get_n_pos(chunk);
     }
 
     llama_pos n_past = 0;
@@ -206,7 +225,9 @@ int main(int argc, char ** argv) {
     }
 
     mtmd_input_chunks_free(chunks);
-    mtmd_bitmap_free(bitmap);
+    for (mtmd_bitmap * b : bitmaps) {
+        mtmd_bitmap_free(b);
+    }
     mtmd_free(ctx);
     llama_free(lctx);
     llama_model_free(model);

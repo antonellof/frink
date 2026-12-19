@@ -46,7 +46,7 @@ implement it), with a message that names the field or the problem.
 | `GET /admin/stats` | Counters and the recent-request ring |
 | `POST /sleep` · `POST /wake_up` · `GET /is_sleeping` | An unload that remembers the checkpoint path so the server can wake itself. Frees the KV pool, the paged store, the repack and expert caches and any device buffers. Idempotent. No checkpoint path on record is a `409`. While asleep, routes needing a model answer `503 server_sleeping` rather than `model_not_loaded`. One sleep level (weights are mmapped) |
 | `GET /` | 404. The web UI in [`ui/`](../ui) is a separate app |
-| Images | One image per request on `/v1/chat/completions` (`image_url`), `/v1/responses` (`input_image`) and `/v1/messages` (`image`), with `--mmproj` on a CPU or Metal build (see [Image input](#image-input)) |
+| Images | Any number of images per request on `/v1/chat/completions` (`image_url`), `/v1/responses` (`input_image`) and `/v1/messages` (`image`), with `--mmproj` on a CPU or Metal build (see [Image input](#image-input)) |
 | Audio | Not supported. An `input_audio` part is a 501 that names #855 |
 
 That is the complete list. Every public path is one constant in the
@@ -1202,7 +1202,13 @@ projector, as llama-server does
   joined with a newline, none before or after the image, as
   llama-server joins them. The image's place is a marker drawn for the
   request, so no text a client sends can stand in for an image.
-- `usage.prompt_tokens` counts the image's rows in the cache.
+- Several images, in one message or across messages, are each a part
+  of their own and reach the model in the order the parts come, with
+  no limit on the count, as llama-server takes them (one marker per
+  request, every part's file in one list). Each is encoded on its own
+  and decoded at the running position, which it advances by its longer
+  side.
+- `usage.prompt_tokens` counts every image's rows in the cache.
   `/props` reports `modalities.vision: true`.
 - On a Metal build the vision encoder runs on Metal, as
   llama-server's `--mmproj-offload` default puts it on the GPU;
@@ -1220,8 +1226,7 @@ lookup, the one that connects, need not repeat. There is no flag that
 turns fetching on (`--media-allow-private-urls` does not parse). Send
 the bytes as a `data:` URI, or put the file under `--media-path`.
 
-Refused by name: a second image or any second media part, audio and
-video parts (501), an image when the model has no projector (501,
+Refused by name: audio and video parts (501), an image when the model has no projector (501,
 naming `--mmproj`; a projector serves the model the server started
 with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
 or `prompt_logprobs` with an image, and `/v1/messages/count_tokens`
@@ -1561,7 +1566,7 @@ checkpoint's template that no available checkpoint supplies.
 
 ## Not yet
 
-Audio input, more than one image per request · MCP tool invocation · multi-GPU, tensor
+Audio input · MCP tool invocation · multi-GPU, tensor
 parallel, prefill/decode disaggregation · streamed argument deltas for
 the JSON-payload tool formats · `stream` on `/v1/completions`. Narrower
 gaps are noted in their sections: refused embedding architectures,

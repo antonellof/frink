@@ -128,7 +128,8 @@ without a rental.
     `image_url`, `input_image` and Messages `image` blocks as `data:`
     URIs or `file://` under `--media-path` (5b). Step 6a decodes
     through an image on Metal's device bodies, and 6b runs the vision
-    encoder on Metal (`--mmproj-offload`, on by default); CUDA, ROCm
+    encoder on Metal (`--mmproj-offload`, on by default); step 8 takes
+    any number of images per prompt, on the CPU and Metal. CUDA, ROCm
     and Vulkan decoding, then a CUDA encoder, are next (step 6).
 
 10b. **Audio** (#855): speech input and text-to-speech, both through

@@ -216,9 +216,11 @@ jobs:
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`
       # above): the CLI on `-dev metal -ngl all` against libmtmd's tokens,
-      # and the chat routes with the device switched on.
+      # and the chat routes with the device switched on, for one image
+      # and for several (step 8; `mtmd_decode_graphs` and
+      # `metal_image_stack` above hold the library's multi-image runs).
       - run: cargo test -p frink-cli --features metal --test image_cli
-      - run: cargo test -p frink-server --features metal on_metal_an_image -- --ignored
+      - run: cargo test -p frink-server --features metal media::tests::served::on_metal -- --ignored
       # frink-core's and frink-models' default suites on a device build,
       # where a projection that a test assumes is on the host goes to the
       # GPU instead (#501). frink-models ran here only for its `--ignored`

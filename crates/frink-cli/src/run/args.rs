@@ -111,9 +111,9 @@ pub struct InferArgs {
     /// repeatable, each value comma-separated as `parse_csv_row` splits
     /// it. A prompt without `<__media__>` gets one in front per image, as
     /// `llama-mtmd-cli` does. PNG and JPEG, decoded to libmtmd's bytes;
-    /// one image per prompt, on CPU and Metal builds, until the later
-    /// steps of docs/plans/multimodal.md. llama.cpp's `--audio` and `--video`
-    /// (the same option upstream) are refused.
+    /// any number per prompt, in the order given, on CPU and Metal
+    /// builds (docs/plans/multimodal.md). llama.cpp's `--audio` and
+    /// `--video` (the same option upstream) are refused.
     #[arg(long = "image", value_name = "FILE", action = clap::ArgAction::Append)]
     pub image: Vec<String>,
 
