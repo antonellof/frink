@@ -312,6 +312,11 @@ are the ones worth reading twice.
 
   A lone sequence prefilled whole answers bit for bit as before. The
   device KV is allocated per sequence, where one set was reused.
+- **`frink layer-divergence --backend metal` reads the K and V Metal
+  computed.** On a model whose prefill runs fused, they stay on the
+  device, and the tool pulled them into caches of another sequence, which
+  receive nothing: it stopped with "holding positions with zero
+  magnitude" and compared no layer.
 - **`-dev none` and `-ngl 0` run on the CPU in `frink run`** (#872). On a
   build with a GPU backend the process recorded its device before it read
   the flags, and the answer is kept for the life of the process: Q, K and

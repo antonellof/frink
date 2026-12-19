@@ -1831,11 +1831,10 @@ fn cpu_kv_offload_enabled() -> bool {
 /// chunks that append into the same KV caches.
 /// `host_kv`: whether these caches will be READ afterwards rather than
 /// only decoded from. A Metal prefill otherwise leaves the real K/V on
-/// the device and the host rows zero-filled, and
-/// `sync_metal_attn_kv_to_host` cannot repair that -- it appends past
-/// `seq_len`, which the zero fill has already advanced. The prefix
-/// cache reads them, so a stored snapshot was all zeros and the next
-/// request restoring it answered fluent nonsense. Paid for only when a
+/// the device and placeholders on the host until
+/// `Decoder::sync_metal_attn_kv_to_host` replaces them. The prefix
+/// cache reads them, and a snapshot stored before that was all zeros:
+/// the next request restoring it answered fluent nonsense. Paid for only when a
 /// prefix cache is configured, because it costs one KV download per
 /// layer and nothing else in this path reads the rows back.
 pub(crate) fn forward_prompt_batch(
