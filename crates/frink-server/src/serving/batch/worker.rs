@@ -165,8 +165,8 @@ pub(super) fn admit(
     for job in waiting.iter_mut() {
         job.waited = job.waited.saturating_add(1);
     }
-    // Newest first, so pushing each to the front leaves the OLDEST
-    // evicted row at the head: the order they were admitted in.
+    // Lowest priority first (ties newest first), so pushing each to the
+    // front leaves the highest-priority, oldest evicted row at the head.
     for job in evicted {
         queue.requeue();
         waiting.push_front(job);
@@ -176,9 +176,12 @@ pub(super) fn admit(
 
 /// The index of the waiting job to admit next.
 ///
-/// `0` whenever there is no radix cache to ask, which is every
-/// deployment without paged KV: the depth of every job is zero, and
-/// `cache_aware::choose` returns the front of the queue for that.
+/// Ranks the first [`cache_aware::WINDOW`] waiting jobs by `priority`
+/// first (`None` = `0`), then by cached prefix depth when a radix cache
+/// is configured, keeping arrival order on ties and respecting
+/// [`cache_aware::MAX_SKIPS`]. Without a radix cache every depth is
+/// zero, so priority still orders waiting jobs and unprioritised
+/// traffic stays FIFO.
 ///
 /// The peek is read-only (`SaltedRadix::cached_len`), so ranking a job
 /// that is not admitted neither splits a node nor stamps the LRU
@@ -189,11 +192,16 @@ fn cache_aware_pick(waiting: &VecDeque<Job>, paged: Option<&PagedKvConfig>) -> u
     if waiting.len() < 2 {
         return 0;
     }
-    let Some(radix) = paged.and_then(|c| c.radix.as_ref()) else {
-        return 0;
-    };
     let window = waiting.len().min(cache_aware::WINDOW);
     let skips: Vec<u32> = waiting.iter().take(window).map(|j| j.skips).collect();
+    let priorities: Vec<Option<i32>> = waiting
+        .iter()
+        .take(window)
+        .map(|j| j.params.priority)
+        .collect();
+    let Some(radix) = paged.and_then(|c| c.radix.as_ref()) else {
+        return cache_aware::choose(&vec![0; window], &skips, &priorities);
+    };
     let depths: Vec<usize> = {
         let tree = radix.lock().unwrap_or_else(|p| p.into_inner());
         waiting
@@ -205,7 +213,7 @@ fn cache_aware_pick(waiting: &VecDeque<Job>, paged: Option<&PagedKvConfig>) -> u
             })
             .collect()
     };
-    cache_aware::choose(&depths, &skips)
+    cache_aware::choose(&depths, &skips, &priorities)
 }
 
 /// Applies every pending cancellation, at a step boundary, on the

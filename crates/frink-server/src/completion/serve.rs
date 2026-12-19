@@ -130,6 +130,9 @@ pub(crate) async fn serve(
         // Set by the STREAMING routes, which are the only ones whose
         // delivery order a client can observe (`crate::round_robin`).
         interleave_choices: false,
+        // Scheduling hint only: orders batcher admission and preemption,
+        // never what comes back. `None` is arrival order.
+        priority: req.unimplemented.priority()?,
         // The request's own, else `-l` and `--ignore-eos`'s bans.
         logit_bias: defaults.request.logit_bias(
             req.logit_bias.as_ref(),
