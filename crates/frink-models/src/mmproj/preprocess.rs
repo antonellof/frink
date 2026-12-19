@@ -3,13 +3,17 @@
 //! `smart_resize`, Pixtral's `smart_resize` box with the image
 //! letterboxed into it, or Gemma 3's and LLaVA's fixed square with the
 //! image letterboxed into it), Pillow's resampling on the 8-bit RGB image
-//! (bicubic, but bilinear for Gemma 3), then the
+//! (bicubic, but bilinear for Gemma 3 and Lanczos for Idefics3, whose
+//! images are also cut into tiles: [`super::tiles`]), then the
 //! f32 image `(v / 255 - mean[c]) / std[c]`.
 //!
 //! The input is an already decoded, interleaved RGB buffer. Decoding
 //! PNG or JPEG is a later step (docs/plans/multimodal.md): llama-server
 //! decodes with stb_image, and a decoder that rounds a JPEG's IDCT
 //! differently changes the pixels before any of this runs.
+
+use super::config::MmprojError;
+use super::tiles::{ImageParts, TileResize};
 
 /// An 8-bit RGB image, rows top to bottom, `[r, g, b]` per pixel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,23 +137,70 @@ pub enum Resize {
         /// `hparams.image_pad_color`.
         pad: [u8; 3],
     },
+    /// `mtmd_image_preprocessor_idefics3`: an overview and a grid of
+    /// tiles.
+    Tiles(TileResize),
 }
 
 impl Resize {
-    /// The side of the one square every image becomes, 0 where the
-    /// preprocessor sizes each image.
+    /// The side of the square the tower reads, whole image or tile; 0
+    /// where the preprocessor sizes each image.
     pub fn square_side(&self) -> usize {
         match *self {
-            Self::Letterbox { side, .. } => side,
+            Self::Letterbox { side, .. } | Self::Tiles(TileResize { side, .. }) => side,
             Self::Smart(_) | Self::SmartLetterbox(_) => 0,
         }
+    }
+
+    /// The sizes [`Self::apply`] gives a `width` by `height` image's
+    /// parts, worked out without touching a pixel.
+    pub fn plan(
+        &self,
+        width: usize,
+        height: usize,
+    ) -> Result<ImageParts<(usize, usize)>, MmprojError> {
+        Ok(match *self {
+            Self::Smart(smart) | Self::SmartLetterbox(smart) => {
+                ImageParts::One(smart.target(width, height))
+            }
+            Self::Letterbox { side, .. } => ImageParts::One((side, side)),
+            Self::Tiles(tiles) => {
+                let grid = tiles.grid(width, height)?;
+                let tile = (tiles.side, tiles.side);
+                ImageParts::Tiled {
+                    overview: tile,
+                    tiles: vec![tile; grid.cols * grid.rows],
+                    cols: grid.cols,
+                    rows: grid.rows,
+                }
+            }
+        })
+    }
+
+    /// `img` as the tower reads it, before normalising: resized, or cut
+    /// into an overview and tiles.
+    pub fn apply(&self, img: &RgbImage) -> Result<ImageParts<RgbImage>, MmprojError> {
+        Ok(ImageParts::One(match *self {
+            Self::Smart(smart) => {
+                let (w, h) = smart.target(img.width, img.height);
+                resize_bicubic(img, w, h)
+            }
+            Self::SmartLetterbox(smart) => letterbox(
+                img,
+                smart.target(img.width, img.height),
+                Resample::Bicubic,
+                [0; 3],
+            ),
+            Self::Letterbox { side, filter, pad } => letterbox(img, (side, side), filter, pad),
+            Self::Tiles(tiles) => return tiles.cut(img),
+        }))
     }
 }
 
 /// Pillow's fixed-point precision (`PRECISION_BITS`): 32 - 8 - 2.
 const PRECISION_BITS: u32 = 22;
 
-/// The resampling filter (`resize_algo`): the two libmtmd's served
+/// The resampling filter (`resize_algo`): those libmtmd's served
 /// preprocessors use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resample {
@@ -157,6 +208,9 @@ pub enum Resample {
     Bilinear,
     /// `RESIZE_ALGO_BICUBIC`: Pillow's cubic, `a = -0.5`, support 2.
     Bicubic,
+    /// `RESIZE_ALGO_LANCZOS`: the sinc windowed by its own first lobe,
+    /// support 3.
+    Lanczos,
 }
 
 impl Resample {
@@ -165,13 +219,29 @@ impl Resample {
         match self {
             Self::Bilinear => 1.0,
             Self::Bicubic => 2.0,
+            Self::Lanczos => 3.0,
         }
     }
 
     /// `resample_filter`: the weight at distance `x`.
     fn weight(self, x: f64) -> f64 {
+        let signed = x;
         let x = x.abs();
         match self {
+            Self::Lanczos => {
+                let sinc = |v: f64| {
+                    if v == 0.0 {
+                        return 1.0;
+                    }
+                    let v = v * std::f64::consts::PI;
+                    v.sin() / v
+                };
+                if (-3.0..3.0).contains(&signed) {
+                    sinc(signed) * sinc(signed / 3.0)
+                } else {
+                    0.0
+                }
+            }
             Self::Bilinear => {
                 if x < 1.0 {
                     1.0 - x
@@ -370,21 +440,10 @@ pub fn preprocess(
     resize: Resize,
     mean: [f32; 3],
     std: [f32; 3],
-) -> NormalizedImage {
-    let sized = match resize {
-        Resize::Smart(smart) => {
-            let (w, h) = smart.target(img.width, img.height);
-            resize_bicubic(img, w, h)
-        }
-        Resize::SmartLetterbox(smart) => letterbox(
-            img,
-            smart.target(img.width, img.height),
-            Resample::Bicubic,
-            [0; 3],
-        ),
-        Resize::Letterbox { side, filter, pad } => letterbox(img, (side, side), filter, pad),
-    };
-    normalize(&sized, mean, std)
+) -> Result<ImageParts<NormalizedImage>, MmprojError> {
+    resize
+        .apply(img)?
+        .try_map(|part| Ok(normalize(&part, mean, std)))
 }
 
 #[cfg(test)]

@@ -26,11 +26,10 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm, refusal, variant, worst, TOL};
+use common::mmproj::{fixture, refusal, variant, whole, worst, TOL};
 use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{FfnOp, MmprojError, Qwen3VlVision, VisionTower};
 use frink_models::mmproj::ops::NormKind;
-use frink_models::mmproj::preprocess::preprocess;
 use frink_models::mmproj::projector::Projector;
 
 include!("common/mmproj_qwen3vl_goldens.rs");
@@ -46,7 +45,7 @@ fn qwen3vl(path: impl AsRef<std::path::Path>) -> Qwen3VlVision {
 
 fn encode(tower: &Qwen3VlVision, image: &str) -> (Vec<f32>, (usize, usize)) {
     let hp = &tower.hparams;
-    let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
+    let img = whole(hp, image);
     let size = (img.width, img.height);
     (tower.encode(&img).unwrap(), size)
 }

@@ -26,12 +26,12 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm, refusal, rewrite, variant, worst, TOL};
+use common::mmproj::{fixture, read_ppm, refusal, rewrite, variant, whole, worst, TOL};
 use frink_gguf::{GgmlType, GgufValue};
 use frink_models::mmproj::config::{FfnOp, MmprojError, VisionTower};
 use frink_models::mmproj::gemma3::Gemma3Vision;
 use frink_models::mmproj::ops::{Matrix, NormKind};
-use frink_models::mmproj::preprocess::{normalize, preprocess, resize_pillow, Resample, Resize};
+use frink_models::mmproj::preprocess::{normalize, resize_pillow, Resample, Resize};
 use frink_models::mmproj::projector::Projector;
 
 include!("common/mmproj_gemma3_goldens.rs");
@@ -47,7 +47,7 @@ fn gemma3(path: impl AsRef<std::path::Path>) -> Gemma3Vision {
 
 fn encode(tower: &Gemma3Vision, image: &str) -> Vec<f32> {
     let hp = &tower.hparams;
-    let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
+    let img = whole(hp, image);
     assert_eq!((img.width, img.height), (96, 96), "the fixed square");
     tower.encode(&img).unwrap()
 }
@@ -88,8 +88,8 @@ fn the_tall_image_matches_libmtmd() {
 #[test]
 fn the_f16_tower_matches_libmtmd() {
     let tower = gemma3(fixture("gemma3_mmproj_f16_tiny.gguf"));
-    assert!(matches!(tower.patch, Matrix::F32 { .. }));
-    assert!(matches!(tower.layers[0].o.w, Matrix::F16 { .. }));
+    assert!(matches!(tower.tower.patch, Matrix::F32 { .. }));
+    assert!(matches!(tower.tower.layers[0].o.w, Matrix::F16 { .. }));
     let d = worst(&encode(&tower, "large.ppm"), &GEMMA3_F16_GOLDEN);
     eprintln!("gemma3 f16 large: worst {d:e}");
     assert!(d <= TOL, "max |delta| {d:e} over {TOL:e}");
@@ -117,8 +117,8 @@ fn the_gemma3_mmproj_loads_its_own_parts() {
         }
     );
     assert_eq!((tower.side(), tower.pooled_side()), (16, 4));
-    assert!(tower.patch_bias.is_some() && tower.pos_embd.is_some());
-    assert!(tower.pre_ln.is_none() && tower.post_ln.is_some());
+    assert!(tower.tower.patch_bias.is_some() && tower.tower.pos_embd.is_some());
+    assert!(tower.tower.pre_ln.is_none() && tower.tower.post_ln.is_some());
     assert!(matches!(tower.input_projection.w, Matrix::F16 { .. }));
 
     let text = frink_gguf::GgufFile::open(fixture("gemma3_text_tiny.gguf")).unwrap();
@@ -145,7 +145,7 @@ fn the_letterbox_and_the_position_table_decide_the_rows() {
     let path = variant(GEMMA3, "nopos", &[], &["v.position_embd.weight"], None);
     let without = gemma3(&path);
     let _ = std::fs::remove_file(&path);
-    assert!(without.pos_embd.is_none());
+    assert!(without.tower.pos_embd.is_none());
     let d = worst(&encode(&without, "small.ppm"), &GEMMA3_SMALL_GOLDEN);
     assert!(
         d > 4.0 * TOL,

@@ -16,7 +16,7 @@ models mtmd pairs them with, and the test images.
     ... OUT.gguf --text-qwen3vl --sections 3,1,1,0 --freq-base 100
                                                    # text models whose sections put
                                                    # bands on the fourth stream
-    ... --images DIR                               # small, large, wide, grid and tall .ppm
+    ... --images DIR                               # small, large, wide, grid, tall and strip .ppm
 
 What the mmproj has, read off `tools/mtmd/models/qwen2vl.cpp`,
 `mtmd-model.cpp` (`load_hparams`, `load_tensors`) and
@@ -560,6 +560,9 @@ def main(argv):
         # every other image is wider than tall, where `nx` alone gives
         # the same advance (docs/plans/multimodal.md, step 8).
         write_ppm(os.path.join(out, "tall.ppm"), image(40, 95, 0x5555))
+        # 150x12, for a projector that scales the longer side to a fixed
+        # length and cuts tiles: 108x8, one row of tiles.
+        write_ppm(os.path.join(out, "strip.ppm"), image(150, 12, 0x6666))
         return
     out = argv[0]
     rope = {}

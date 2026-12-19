@@ -145,6 +145,15 @@ impl Decoder {
         for seq in 0..kv.len() {
             assert_eq!(kv.layers_per_seq(seq), self.config.kv_layer_count());
         }
+        // This body attends on the host, so a sequence that arrives with
+        // rows only the device holds (a fused prefill's) gets them here,
+        // once, and stops holding a device copy nothing will read.
+        #[cfg(feature = "metal")]
+        if let MultiSeqKv::Contiguous(caches) = &mut *kv {
+            for caches in caches.iter_mut() {
+                self.retire_metal_attn_kv(caches);
+            }
+        }
         // Every row's adapter slot, on its own sequence's router cache
         // (`crate::adapter_switch`), rows of one sequence in order.
         let slots: Option<Vec<usize>> = self.config.adapter_switch.as_ref().map(|switch| {

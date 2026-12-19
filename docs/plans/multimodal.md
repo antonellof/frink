@@ -90,7 +90,8 @@ most used community ones), and by what each adds:
    landed (below); LLaVA 1.6's any-resolution tiles are refused ("What
    remains").
 4. **`idefics3`** (SmolVLM, SmolVLM2; text `llama`): the SigLIP tower
-   Gemma 3 just landed, with a pixel shuffle and image tiling.
+   Gemma 3 uses, with a pixel shuffle and image tiling. Landed (below),
+   the first projector whose image is several chunks.
 5. **`internvl`** (InternVL 2.5 and 3; text `qwen2`), **`minicpmv`**
    (MiniCPM-V 2.6 and 4; text `qwen2`): each a dynamic tiling scheme
    of its own.
@@ -121,8 +122,8 @@ most used community ones), and by what each adds:
    then the vision encoder on the GPU, Metal first (6b, landed, below),
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them
-   ("After Qwen" above): Gemma 3 first, then Pixtral, then LLaVA 1.5
-   (all landed, below).
+   ("After Qwen" above): Gemma 3 first, then Pixtral, LLaVA 1.5 and,
+   with images cut into tiles, Idefics3 (all landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -130,8 +131,8 @@ most used community ones), and by what each adds:
 ## What is refused
 
 Every projector string the pin names, other than `qwen2vl_merger`,
-`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral` and `mlp`, is
-refused with that string and this file named
+`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp` and
+`idefics3`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
@@ -140,7 +141,7 @@ string. A string the pin does not name is refused as unknown.
 
 `ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
-`idefics3`, `ultravox`, `internvl`, `llama4`, `qwen2a`,
+`ultravox`, `internvl`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
 `qwen2.5o`, `voxtral`, `voxtral_rt`, `meralion`, `musicflamingo`,
 `lfm2`, `lfm3vl`, `d1omni_v`, `kimivl`, `paddleocr`, `lightonocr`,
@@ -240,6 +241,8 @@ BF16 (`ggml_get_rows` widens it), with a row per patch and one for the
 class token. `v.class_embd`, the patch bias, `v.pre_ln`, `v.post_ln` and
 the blocks' biases are optional. A feature layer past `block_count` is
 invalid.
+
+Within an `idefics3` file: see "Step 7 as landed: Idefics3".
 
 ## Step 1 as landed
 
@@ -1686,6 +1689,163 @@ and 2.9e-4 (decode logits), every token and chunk line the same.
   the server's test, but of the greedy tokens only `llava_large_b5`'s,
   which is why the CLI test runs that one.
 
+## Step 7 as landed: tiled images
+
+One image may become several image chunks. Upstream's preprocessors
+return a list (`mtmd_image_preproc_out`: an overview, the entries, and
+`grid_x` by `grid_y`), and `add_media` (`mtmd.cpp`) lays it out with the
+projector's slice markers. Here:
+
+| what | where |
+|---|---|
+| what one image becomes: itself, or an overview and a grid of tiles | `mmproj::tiles::ImageParts` |
+| how a projector cuts it, from sizes alone or with the pixels | `Resize::{plan, apply}`, `TileResize` |
+| the text between the parts, overview first or last, rows ended or not | `mmproj::markers::{ImageMarkers, TileMarkers}` |
+| the chunks of the prompt | `decode::tokenize`, over planned or encoded parts |
+| encoding them, one at a time and in order | `VisionTower::encode_chunks` |
+
+`mtmd_helper_eval_chunks` does nothing between two chunks, and neither
+does `eval_chunks`, which did not change: a tile is an image chunk like
+any other, at the running position.
+
+- **The context is checked first.** `VisionTower::plan` works out every
+  part from the image's size, so the CLI and the server know a prompt's
+  rows before a pixel is resized. A prompt that does not fit gets the
+  refusal a long text prompt gets, and nothing is encoded.
+- **Memory.** The pixels of one image's parts are held at a time.
+- **Bounds.** A resized side must be 1 to 65536, as upstream throws on
+  anything else, and an image's tiles together may hold no more pixels
+  than the largest image frink decodes (2^26). Upstream has no such
+  second bound. Both are refused by name, before any allocation.
+- **The server's caches.** An image prompt goes through neither the
+  prefix cache nor the response cache, as before, so tiles of two images
+  cannot meet there.
+- **A marker the vocabulary does not hold is refused by its text.**
+  `lookup_token` returns -1 for it and upstream goes on with that id.
+
+The other projectors did not move: every embedding and decode golden
+they have holds with its bytes and its tolerance unchanged, on the CPU
+and on Metal, and each still yields one chunk per image.
+
+## Step 7 as landed: Idefics3 (SmolVLM)
+
+The `idefics3` projector is served on the CPU and on Metal, encoder and
+decode, from the CLI, the server and the library, through a plain
+`llama` text model: SmolVLM and SmolVLM2, still images only. F32 and F16
+mmprojs are held to libmtmd; BF16 and Q8_0 blocks load through the
+readers the other towers use, with no Idefics3 golden of their own.
+
+**No real SmolVLM file has been run** (agents download no models). The
+run still to do, against `llama-mtmd-cli` built at the pin, with a model
+of upstream's own test (`ggml-org/SmolVLM-500M-Instruct-GGUF`,
+`tools/mtmd/tests.sh`):
+
+```bash
+llama-mtmd-cli -m SmolVLM-500M-Instruct-Q8_0.gguf \
+  --mmproj mmproj-SmolVLM-500M-Instruct-Q8_0.gguf --image cat.png \
+  -p "What is in this picture?" -n 64 --temp 0
+
+frink -m SmolVLM-500M-Instruct-Q8_0.gguf \
+  --mmproj mmproj-SmolVLM-500M-Instruct-Q8_0.gguf --image cat.png \
+  -p "What is in this picture?" -n 64 --temp 0 --repeat-penalty 1.0
+```
+
+Run the second with `-dev none` too, on an image wider than tall and on
+one taller than wide.
+
+### The encoder, as upstream builds it
+
+`mtmd_graph_siglip` (`models/siglip.cpp`), the file Gemma 3 uses. The
+tower is now `mmproj/siglip.rs`, loaded and run by both; the arm is
+`mmproj/idefics3.rs`:
+
+| upstream | frink |
+|---|---|
+| the patches, the learned positions, the blocks, `post_ln` | `Siglip::forward` |
+| `build_patch_merge_permute`: each `scale_factor` square block of patches one row, its patches end to end, row by row inside the block; asserts a factor above 1 | `idefics3::pixel_shuffle`; a factor of 1 (the loader's default) is invalid |
+| `mm.model.fc`, no bias | `Idefics3Vision::fc` |
+
+`mtmd_image_preprocessor_idefics3` (`mtmd-image.cpp:1316`) has two ways:
+
+- **With `clip.vision.preproc_image_size`**: the image is scaled, up or
+  down, until its longer side is that size, the other side truncated and
+  made even; then stretched to whole tiles; then the overview is made
+  from THAT image, not the original. Three Lanczos resizes.
+- **Without it** (files converted before the key): each side is rounded
+  to whole tiles, at least one; the tiles are cut from the image
+  letterboxed on black and the overview is stretched from the original,
+  both bicubic.
+
+So every image is tiled. A small one in a file with the key is scaled
+up; in a file without it, it is one tile beside its overview.
+
+### The decode
+
+Causal, at text positions, unscaled. Each tile is
+`<fake_token_around_image><row_R_col_C>` and its rows, R and C from 1,
+with a newline between the rows of tiles and none after the last. The
+overview comes last: `"\n\n"`, `<fake_token_around_image>`,
+`<global-img>`, its rows, `<fake_token_around_image>`. The markers are
+looked up as whole vocabulary entries (`Tokenizer::find_piece`), not
+tokenized.
+
+### What is refused
+
+A bias on `mm.model.fc`, a class embedding, a fused QKV, an FFN that is
+not the ungated GELU, a `scale_factor` that does not tile the patch
+grid, a `preproc_image_size` over 65536, and any tensor the tower does
+not consume, by name. A missing or misshapen `mm.model.fc` and a factor
+of 1 are invalid, as they are upstream.
+
+### Fixtures and the oracle
+
+`scripts/make_idefics3_mmproj_fixture.py`: tiles of 36 pixels in patches
+of 6, a longest edge of 108 and a shuffle of 2, so nine rows a tile; the
+same with `--f16`; `--no-edge` without the longest edge; and `--text`,
+a `llama` model whose vocabulary holds the markers. `large` is cut 3
+across and 2 down, `tall` 2 across and 3 down, `strip` (150x12, new) 3
+by 1, and `small` without the longest edge is one tile. The text seed
+and the prompts were searched for, so that no decode step's top two
+logits are within 0.06 in libmtmd's answer.
+
+`tools/oracle/mtmd_embd.cpp` now prints the rows of every image chunk
+in prompt order. New goldens (`tools/oracle/goldens.tsv`): six
+embeddings (`tests/common/mmproj_idefics3_goldens.rs`) and four decodes,
+`idefics3_large`, `idefics3_two_b5` (two images, 14 image chunks,
+`n_batch` 5), `idefics3_strip` and `idefics3_noedge_small`.
+
+### Proof
+
+On an M5 Max (2026-12-19). The committed goldens are CI's x86 oracle's
+answer (ADR 0011), which rewrote this Mac's by up to 9.5e-4 (embeddings)
+and 7.2e-5 (decode logits), every token and chunk line the same.
+
+- `tests/mmproj_idefics3_graphs.rs`: all six embeddings, every tile and
+  overview, within 9.5e-4, and bit for bit against libmtmd built on this
+  Mac.
+- `tests/mtmd_decode_graphs.rs`, on the host: every chunk line, `n_past`
+  and all 32 tokens of the four goldens exactly, the logits within
+  7.3e-5, max KL 3.2e-10 (5.9e-6 and 3.8e-12 against this Mac's
+  libmtmd). Decoded non-causally
+  the first logits miss by 0.03 to 0.13, scaled by `sqrt(n_embd)` by 1.6
+  to 1.8.
+- On Metal, every token libmtmd's: the worst logit is 2.0e-3 with the
+  host encoder and 8.4e-3 with the Metal encoder. The tower alone
+  (`tests/mmproj_metal_graphs.rs`) is within max 1.1e-2, mean 1.2e-3.
+- `frink-cli`'s `idefics3_through_the_cli` (the four decode goldens) and
+  `frink-server`'s
+  `idefics3_images_reach_libmtmds_tokens_through_every_chat_route` (two
+  images, 14 image chunks), on the host and on Metal.
+- The context: `every_tile_counts_against_the_context` (CLI) and
+  `a_prompt_past_the_context_is_refused_before_its_tiles_are_encoded`
+  (server).
+- Sabotaged, each red: tiles cut column by column, the resized side not
+  made even, the older files' tiles stretched, a Lanczos support of 2,
+  the shuffle's order, the overview first, row and column swapped, a
+  newline before the first row, causal attention off, an image counted
+  as one row, the plan's grid swapped, the pixel bound loosened, the
+  markers looked up among special tokens only, each refusal removed.
+
 ## What remains
 
 - **The rest of the server's media surface**: `prompt.multimodal_data`
@@ -1709,35 +1869,46 @@ and 2.9e-4 (decode logits), every token and chunk line the same.
   range. The four new kernels are untuned, and nothing here was
   measured for speed (ADR 0006).
 - **Step 7**, the other projectors, in the order "After Qwen" ranks
-  them: `idefics3` next. What it can take from here: the fixed-size
-  letterbox with its filter and pad colour, the split-QKV block loader
-  (`Reader::vit_blocks`) and the SigLIP tower; it adds a pixel shuffle
-  and tiles, so the several-chunks-per-image work below comes first.
-  `internvl` and `minicpmv` need the same tiling. `lightonocr` builds Pixtral's graph
-  (`mtmd-graph.cpp:778`) with the longest-edge preprocessor and its own
-  markers, both refused today. Gemma 3's image batches take the
-  per-layer arm on Metal (the fused arms are causal) and the per-query
-  host attention. Nothing here was run on a real Gemma 3, Mistral Small,
-  Pixtral 12B or LLaVA file (agents download no models): a run of each with
-  its mmproj against `llama-mtmd-cli` at the pin is still to do.
-- **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`). The
-  tower and the projector are 1.5's; what is missing is one image
-  becoming several. It needs, from `mtmd_image_preprocessor_llava_uhd`
-  (`mtmd-image.cpp:605-735`): the overview, the whole image STRETCHED to
-  the square (`image_pad_ov` is `PAD_NONE`), alone when neither side is
-  over `image_size`; otherwise also `select_best_resolution` over the
-  pinpoints, the image letterboxed into that size (bicubic, on black, not
-  CLIP's mean: the arm sets the refined pad colour only in the branch
-  without pinpoints), and its crops of `image_size` in raster order. Each
-  is encoded on its own and is an image chunk of its own, the overview
-  first, with no token between them: libmtmd adds no `image_newline` and
-  unpads nothing, unlike the Hugging Face model. Here,
-  `encode_image_on` returns one `ImageRows` per image, and `tokenize`,
-  the CLI and the server count one per marker: they would take a list
-  per image. `idefics3`, `internvl` and `minicpmv` need the same change,
-  with markers between the tiles. An image with no side over
-  `image_size` would already be one chunk, but a file that served some
-  images and refused others is worse than a refusal at load.
+  them. An image may now be several chunks ("Step 7 as landed: tiled
+  images"), which is what the next two needed first. What each still
+  needs, read at the pin:
+  - **`internvl`** (text `qwen2`): its own preprocessor, the tiles and
+    then the overview, the grid chosen from `image_res_candidates`; a
+    ViT with a class token and, in the 6B, an RMS norm; a pixel shuffle
+    of another order than Idefics3's (a reshape and a permute, twice);
+    LayerNorm (1e-5), then a two-layer GELU MLP (`mm.0`, `mm.1`,
+    `mm.3`). Its graph is in `support_batch`, so upstream may encode
+    several tiles at once.
+  - **`minicpmv`** (text `qwen2`): the overview first, then a grid
+    chosen per image (`get_best_grid`, up to `max_slice_nums`), and the
+    two slice templates (`<image>`, `</image>`, `<slice>`, `</slice>`,
+    newlines). `TileMarkers` has no text after a tile, between two tiles
+    of a row, or around the whole grid: those slots come with it. Its
+    projector is a resampler, a graph of its own.
+  - `lightonocr` builds Pixtral's graph (`mtmd-graph.cpp:778`) with the
+    longest-edge preprocessor and its own markers, both refused today.
+
+  Gemma 3's image batches take the per-layer arm on Metal (the fused
+  arms are causal) and the per-query host attention. Nothing here was
+  run on a real Gemma 3, Mistral Small, Pixtral 12B, LLaVA or SmolVLM
+  file (agents download no models): a run of each with its mmproj
+  against `llama-mtmd-cli` at the pin is still to do.
+- **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`), still
+  refused. The tower and the projector are 1.5's, and the chunks, the
+  context check, the CLI and the server already take tiles. What is
+  left is one preprocessor and its goldens, from
+  `mtmd_image_preprocessor_llava_uhd` (`mtmd-image.cpp:605-735`): the
+  overview, the whole image STRETCHED to the square (`image_pad_ov` is
+  `PAD_NONE`), alone when neither side is over `image_size`; otherwise
+  also `select_best_resolution` over the pinpoints, the image
+  letterboxed into that size (bicubic, on black, not CLIP's mean: the arm
+  sets the refined pad colour only in the branch without pinpoints), and
+  its crops of `image_size` in raster order. The overview comes first,
+  with no token between the chunks: libmtmd adds no `image_newline` and
+  unpads nothing, unlike the Hugging Face model. Here that is a second
+  way to choose the grid beside `TileResize`'s, a `TileMarkers` with
+  `overview_first` and every text empty, and reading and bounding the
+  pinpoints.
 - **Pixtral's leftovers.** Ministral 3 (`mistral3` with
   `attention.temperature_scale`) refuses an image: the per-position
   temperature on the image rows' queries needs a golden of its own.

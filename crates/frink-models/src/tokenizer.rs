@@ -768,6 +768,17 @@ impl GgufBpeTokenizer {
         self.rendering
             .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
     }
+
+    /// The token whose own text is `text`, by libmtmd's `lookup_token`
+    /// ([`detokenize::find_piece`]).
+    pub fn find_piece(&self, text: &str) -> Option<u32> {
+        detokenize::find_piece(
+            self.vocab_size(),
+            &self.special_tokens,
+            |id| self.decode_bytes(&[id]),
+            text,
+        )
+    }
 }
 
 /// Split a GGUF merge line `"left right"` into pair. Gemma-4 / llama.cpp
@@ -1148,6 +1159,17 @@ impl GgufSpmTokenizer {
     pub fn render(&self, ids: &[u32]) -> String {
         self.rendering
             .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
+    }
+
+    /// The token whose own text is `text`, by libmtmd's `lookup_token`
+    /// ([`detokenize::find_piece`]).
+    pub fn find_piece(&self, text: &str) -> Option<u32> {
+        detokenize::find_piece(
+            self.vocab_size(),
+            &self.special_tokens,
+            |id| self.decode_bytes(&[id]),
+            text,
+        )
     }
 }
 

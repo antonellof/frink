@@ -781,7 +781,7 @@ fn a_gated_model_matches_llama_cpp_with_metal_switched_on() {
                 &format!("{name}: decode with Metal on"),
             );
             assert!(
-                !d.metal_attn_kv_allocated(),
+                !frink_models::Decoder::metal_attn_kv_allocated(&kv),
                 "{name}: a gated layer must never reach a fused Metal attention launch"
             );
         }
@@ -798,7 +798,7 @@ fn a_gated_model_matches_llama_cpp_with_metal_switched_on() {
             let _ = d.forward_token(tok, pos, &mut kv);
         }
         assert!(
-            d.metal_attn_kv_allocated(),
+            frink_models::Decoder::metal_attn_kv_allocated(&kv),
             "the ungated control did not reach a fused launch; the Metal switch is not live \
              in this process and the gated assertions above proved nothing"
         );

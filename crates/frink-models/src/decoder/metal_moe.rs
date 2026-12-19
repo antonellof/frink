@@ -156,6 +156,7 @@ impl Decoder {
     /// a resident one runs one matvec launch per expert.
     #[cfg(feature = "metal")]
     pub(super) fn try_metal_moe_experts_resident(
+        step: &mut frink_metal::attn::MoeDecodeStep,
         layer: &LayerWeights,
         decision: &frink_moe::RoutingDecision,
     ) -> Option<()> {
@@ -163,13 +164,13 @@ impl Decoder {
             return Some(());
         }
         let ExpertBacking::Resident(experts) = &layer.moe.experts else {
-            return Self::try_metal_moe_experts_streamed(layer, decision);
+            return Self::try_metal_moe_experts_streamed(step, layer, decision);
         };
         let launches = Self::expert_launches(
             decision.expert_ids.iter().map(|&eid| &experts[eid]),
             &decision.weights,
         )?;
-        match frink_metal::attn::launch_moe_decode_experts(&launches) {
+        match frink_metal::attn::launch_moe_decode_experts(step, &launches) {
             Ok(()) => Some(()),
             Err(e) => {
                 eprintln!("frink: Metal MoE experts failed, falling back: {e}");

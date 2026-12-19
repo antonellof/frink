@@ -570,7 +570,7 @@ fn a_parameterised_activation_stays_on_the_host_with_metal_switched_on() {
             "apertus: decode with Metal on",
         );
         assert!(
-            !d.metal_attn_kv_allocated(),
+            !frink_models::Decoder::metal_attn_kv_allocated(&kv),
             "an xIELU model must never reach a fused Metal attention launch"
         );
         let mut d = load_graph_fixture(APERTUS);
@@ -580,7 +580,7 @@ fn a_parameterised_activation_stays_on_the_host_with_metal_switched_on() {
             let _ = d.forward_token(tok, pos, &mut kv);
         }
         assert!(
-            d.metal_attn_kv_allocated(),
+            frink_models::Decoder::metal_attn_kv_allocated(&kv),
             "the SwiGLU control did not reach a fused launch; the Metal switch is not live \
              in this process and the assertions above proved nothing"
         );

@@ -1,7 +1,7 @@
 //! Phase 2 of the host-routed MoE decode through the packed id kernels.
 //!
-//! [`super::launch_moe_decode_pre`] leaves the FFN input in the decode
-//! scratch's `x2` and the residual in `h`, and hands the router logits to
+//! [`super::launch_moe_decode_pre`] leaves the FFN input in the step's
+//! `x2` and the residual in `h`, and hands the router logits to
 //! the host. The host routes, and this runs the routed experts the way
 //! the fused decode layer does, with `mul_mv_id` over packed planes,
 //! from ids the host supplies instead of the GPU top-k's.
@@ -15,10 +15,11 @@
 use super::*;
 
 /// `h += sum_k weights[k] * expert_{ids[k]}(x2)` over `packed`, on the
-/// MoE decode scratch [`super::launch_moe_decode_pre`] filled. `ids`
+/// step [`super::launch_moe_decode_pre`] filled. `ids`
 /// index `packed`'s planes; whatever they read must stay unwritten until
 /// this returns (it waits for the command buffer).
 pub fn launch_moe_decode_experts_id(
+    step: &mut MoeDecodeStep,
     packed: &MoePackedQ4<'_>,
     ids: &[u32],
     weights: &[f32],
@@ -40,12 +41,7 @@ pub fn launch_moe_decode_experts_id(
     let shared = shared_metal()?;
     let device = &shared.device;
     let queue = &shared.queue;
-    MOE_SCRATCH.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let scratch = slot.as_mut().ok_or(MetalError::CommandFailed)?;
-        if scratch.hidden_dim != packed.hidden_rows {
-            return Err(MetalError::CommandFailed);
-        }
+    step.launch(packed.hidden_rows, |scratch| {
         moe_scratch_ensure_caps(
             device,
             scratch,
@@ -57,10 +53,10 @@ pub fn launch_moe_decode_experts_id(
         )?;
         scratch.ids.ensure(device, top_k, 1)?;
         let ids_at = scratch.ids.binding(0).offset;
-        // SAFETY: both are Shared buffers this thread's scratch owns, sized
+        // SAFETY: both are Shared buffers this step's scratch owns, sized
         // by the two `ensure` calls above for at least `top_k` entries past
         // `ids_at` and 0; no command buffer is reading them (the previous
-        // one on this thread was waited for), so the host writes race
+        // one on this scratch was waited for), so the host writes race
         // nothing.
         unsafe {
             std::ptr::copy_nonoverlapping(

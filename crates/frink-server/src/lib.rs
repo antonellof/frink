@@ -47,6 +47,8 @@ mod chat_template;
 mod choice_stream;
 mod cli;
 mod completion;
+#[cfg(all(test, feature = "metal"))]
+mod concurrent_metal_tests;
 mod continuation;
 mod conversations;
 mod decode_task;
@@ -606,8 +608,10 @@ pub(crate) struct AppState {
     /// checked against it before it is published (`admin`).
     pub(crate) draft: Option<server_draft::ServerDraft>,
     /// Serializes private-loop Metal decodes when continuous batching is
-    /// off. Shared `metal_attn_kv` is not safe across concurrent
-    /// `forward_token` calls yet; see `bc5074aa:docs/plans/archive/metal-parallel-concurrency.md`.
+    /// off, so that one generation at a time holds a device KV, which no
+    /// budget prices. A ration and not what makes the answers right: each
+    /// sequence owns its device state (#875), and `/v1/embeddings` and a
+    /// slot save run beside a generation without taking this.
     pub(crate) metal_private_decode_gate: Option<Arc<std::sync::Mutex<()>>>,
     /// The model id a load task is currently working on, so
     /// `/admin/models` can report `loading` for it. Separate from
@@ -2450,7 +2454,15 @@ fn run_generation_emit(
     // A chat prompt holding an image becomes its chunks here, the one
     // seam every route's decode passes through, so the projector and
     // the refusals around it are asked in one place (`crate::media`).
-    let image_chunks = media::prompt_chunks(model, continuous_batcher.is_some(), prompt)?;
+    let image_chunks = media::prompt_chunks(
+        model,
+        continuous_batcher.is_some(),
+        prompt,
+        media::Budget {
+            ceiling,
+            max_tokens: params.max_tokens,
+        },
+    )?;
     let prompt = match (&image_chunks, prompt) {
         (Some(chunks), prompt_input::Prompt::Chat(rendered)) => {
             prompt_input::Prompt::Media { rendered, chunks }

@@ -141,15 +141,7 @@ impl<'a> Prompt<'a> {
             // The text ids only, BOS included: what the repetition
             // penalties and the stop machinery read. The cache holds the
             // image rows too, which [`Self::media_chunks`] carries.
-            Prompt::Media { chunks, .. } => chunks
-                .iter()
-                .filter_map(|c| match c {
-                    Chunk::Text(ids) => Some(ids.as_slice()),
-                    Chunk::Image(_) => None,
-                })
-                .flatten()
-                .copied()
-                .collect(),
+            Prompt::Media { chunks, .. } => frink_models::mmproj::decode::text_tokens(chunks),
         }
     }
 
