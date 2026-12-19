@@ -170,10 +170,14 @@ impl VisionOps for Host {
         let e = patch[0].rows();
         let n_patches = grid.n_patches();
         let conv = |m: &Matrix| match m {
-            Matrix::F32 { data, .. } => mul_mat_f16(cols, k, Cols::F32(data), e),
-            Matrix::F16 { data, .. } => mul_mat_f16(cols, k, Cols::F16(data), e),
+            Matrix::F32 { data, .. } => Ok(mul_mat_f16(cols, k, Cols::F32(data), e)),
+            Matrix::F16 { data, .. } => Ok(mul_mat_f16(cols, k, Cols::F16(data), e)),
+            // The loader refuses these (`Reader::patch_kernel`).
+            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } => {
+                Err(MmprojError::Refused("a BF16 or Q8_0 patch kernel".into()))
+            }
         };
-        let (c0, c1) = (conv(&patch[0]), conv(&patch[1]));
+        let (c0, c1) = (conv(&patch[0])?, conv(&patch[1])?);
         let mut out = vec![0f32; n_patches * e];
         for t in 0..n_patches {
             let (py, px) = grid.patch_of(t);

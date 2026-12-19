@@ -2587,6 +2587,35 @@ struct F32Dequant {
     }
 };
 
+// llama `dequantize_f16` for `kernel_mul_mm_f16_f32`: half rows, taken
+// 32 at a time. The tile stores each value back to the same half.
+struct F16Dequant {
+    static constexpr constant short NL = 2;
+    static constexpr constant short BLOCK_BYTES = 64;
+    static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
+        device const half* p = (device const half*)(xb) + 16 * il;
+        for (short i = 0; i < 16; ++i) {
+            reg[i / 4][i % 4] = float(p[i]);
+        }
+    }
+};
+
+// BF16 rows (a bf16 is an f32's top sixteen bits), taken 32 at a time
+// and staged in the half tile. Exact for a value inside half's normal
+// range; the vision GEMM refuses a weight past half's largest finite
+// value before upload (`crate::vision`). llama's `kernel_mul_mm_bf16_f32`
+// stages bfloat instead: see `crate::vision` for why the products agree.
+struct BF16Dequant {
+    static constexpr constant short NL = 2;
+    static constexpr constant short BLOCK_BYTES = 64;
+    static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
+        device const ushort* p = (device const ushort*)(xb) + 16 * il;
+        for (short i = 0; i < 16; ++i) {
+            reg[i / 4][i % 4] = as_type<float>(uint(p[i]) << 16);
+        }
+    }
+};
+
 // llama `dequantize_q8_0`. GGUF layout: half d, then 32 int8 quants.
 // 32-element block, so NL = 2: `il` selects the low or high 16.
 struct Q8_0Dequant {
@@ -3539,6 +3568,8 @@ MUL_MM_SG_F16_ENTRY(q4_0_mul_mm_sg_f16, Q4_0Dequant)
 MUL_MM_SG_F16_ENTRY(q5_0_mul_mm_sg_f16, Q5_0Dequant)
 MUL_MM_SG_F16_ENTRY(iq4_xs_mul_mm_sg_f16, IQ4XSDequant)
 MUL_MM_SG_F16_ENTRY(f32_mul_mm_sg_f16, F32Dequant)
+MUL_MM_SG_F16_ENTRY(f16_mul_mm_sg_f16, F16Dequant)
+MUL_MM_SG_F16_ENTRY(bf16_mul_mm_sg_f16, BF16Dequant)
 // @FRINK_GET_ROWS@
 "#;
 
@@ -4621,6 +4652,8 @@ pub(crate) fn mul_mm_sg_aligned_fn(fn_name: &str) -> Option<&'static str> {
         "q8_0_mul_mm_sg_f16" => "q8_0_mul_mm_sg_f16_a",
         "q4_0_mul_mm_sg_f16" => "q4_0_mul_mm_sg_f16_a",
         "f32_mul_mm_sg_f16" => "f32_mul_mm_sg_f16_a",
+        "f16_mul_mm_sg_f16" => "f16_mul_mm_sg_f16_a",
+        "bf16_mul_mm_sg_f16" => "bf16_mul_mm_sg_f16_a",
         "q5_0_mul_mm_sg_f16" => "q5_0_mul_mm_sg_f16_a",
         "iq4_xs_mul_mm_sg_f16" => "iq4_xs_mul_mm_sg_f16_a",
         "q2_k_mul_mm_sg" => "q2_k_mul_mm_sg_a",
@@ -4652,6 +4685,10 @@ pub(crate) fn mul_mm_sg_f16_fn(fn_name: &str) -> Option<&'static str> {
         "q2_k_mul_mm_sg" => "q2_k_mul_mm_sg_f16",
         "q3_k_mul_mm_sg" => "q3_k_mul_mm_sg_f16",
         "f32_mul_mm_sg" => "f32_mul_mm_sg_f16",
+        // Half-activation entries only, for the vision GEMM
+        // (`crate::vision`): no f32-activation sibling is compiled.
+        "f16_mul_mm_sg" => "f16_mul_mm_sg_f16",
+        "bf16_mul_mm_sg" => "bf16_mul_mm_sg_f16",
         "ptq1_0_mul_mm_sg" => "ptq1_0_mul_mm_sg_f16",
         _ => return crate::gen_kinds::f16_fn(fn_name),
     })
@@ -5774,10 +5811,11 @@ thread_local! {
     static TL_PACKED_WEIGHT_CACHE: RefCell<WeightCacheMap> = RefCell::new(HashMap::new());
 }
 
-/// A weight the kernels cannot read as the host holds it (an F16 matrix
-/// widened to f32, rows padded to a whole number of GEMM blocks),
-/// uploaded as `pack` writes it and cached under the HOST bytes, so the
-/// same matrix is packed once (`crate::vision`). The entry's
+/// A weight the kernels cannot read as the host holds it (rows padded
+/// to a whole number of GEMM blocks, a BF16 matrix held widened on the
+/// host), uploaded as the bytes `pack` writes and cached under the HOST
+/// bytes, so the same matrix is packed once (`crate::vision`). `pack`
+/// may refuse. The entry's
 /// fingerprint is of `host`, which is what [`Resident::still_holds`]
 /// compares on every hit: a recycled address with other bytes is a
 /// miss, as for [`resident_weight_buffer`]. A cache of its own, because
@@ -5785,15 +5823,25 @@ thread_local! {
 pub(crate) fn resident_packed_weight_buffer(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     host: &[u8],
-    pack: impl FnOnce() -> Vec<f32>,
+    pack: impl FnOnce() -> Result<Vec<u8>, MetalError>,
 ) -> Result<Arc<ResidentWeightBuffer>, MetalError> {
     get_or_build(&PACKED_WEIGHT_CACHE, &TL_PACKED_WEIGHT_CACHE, host, || {
-        let packed = pack();
-        let buffer = crate::attn::upload_f32(device, &packed)?;
+        let packed = pack()?;
+        // SAFETY: `newBufferWithBytes` copies `packed.len()` bytes out of
+        // the live vector before returning; a GEMM weight is never empty
+        // (`crate::vision` returns before packing an empty product).
+        let buffer = unsafe {
+            device.newBufferWithBytes_length_options(
+                NonNull::new(packed.as_ptr() as *mut _).ok_or(MetalError::BufferAllocFailed)?,
+                packed.len(),
+                MTLResourceOptions::StorageModeShared,
+            )
+        }
+        .ok_or(MetalError::BufferAllocFailed)?;
         Ok(ResidentWeightBuffer {
             buffer,
             weight_offset: 0,
-            nbytes: packed.len() * 4,
+            nbytes: packed.len(),
             fingerprint: weight_fingerprint(host),
             mmap_backed: false,
             _keepalive: None,

@@ -45,6 +45,10 @@ pub fn worst(got: &[f32], want: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// A tensor as [`rewrite`] hands it to an edit: name, ggml shape, type
+/// and bytes.
+pub type RawTensor = (String, Vec<u64>, frink_gguf::GgmlType, Vec<u8>);
+
 /// `src` rewritten: `meta` edits the metadata (`None` removes a key),
 /// `drop` removes tensors and `extra` adds a copy of the first tensor
 /// under another name.
@@ -54,6 +58,58 @@ pub fn variant(
     meta: &[(&str, Option<GgufValue>)],
     drop: &[&str],
     extra: Option<&str>,
+) -> PathBuf {
+    rewrite(src, tag, meta, |tensors| {
+        tensors.retain(|t| !drop.contains(&t.0.as_str()));
+        if let Some(name) = extra {
+            let mut copy = tensors[0].clone();
+            copy.0 = name.to_string();
+            tensors.push(copy);
+        }
+    })
+}
+
+/// `src` with the F32 tensor `name` stored as BF16 instead (each value
+/// truncated to its top sixteen bits: any bf16 will do for a refusal).
+pub fn retyped_bf16(src: &str, tag: &str, name: &str) -> PathBuf {
+    rewrite(src, tag, &[], |tensors| {
+        let t = tensors.iter_mut().find(|t| t.0 == name).expect("tensor");
+        assert_eq!(t.2, frink_gguf::GgmlType::F32, "{name} is not F32");
+        t.2 = frink_gguf::GgmlType::BF16;
+        t.3 =
+            t.3.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|c| [c[2], c[3]])
+                .collect();
+    })
+}
+
+/// `src` with every Q8_0 tensor stored as the F32 values it holds
+/// (`q * d`, `dequantize_row_q8_0`), every other tensor as it is.
+pub fn q8_0_dequantized(src: &str, tag: &str) -> PathBuf {
+    rewrite(src, tag, &[], |tensors| {
+        for t in tensors
+            .iter_mut()
+            .filter(|t| t.2 == frink_gguf::GgmlType::Q8_0)
+        {
+            t.2 = frink_gguf::GgmlType::F32;
+            t.3 = frink_quant::dequant_q8_0(&t.3)
+                .unwrap()
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+        }
+    })
+}
+
+/// `src` with its metadata edited by `meta` and its tensors by `edit`,
+/// written to a scratch file.
+pub fn rewrite(
+    src: &str,
+    tag: &str,
+    meta: &[(&str, Option<GgufValue>)],
+    edit: impl FnOnce(&mut Vec<RawTensor>),
 ) -> PathBuf {
     let file = GgufFile::open(fixture(src)).unwrap();
     let mut md: BTreeMap<String, GgufValue> = file
@@ -67,20 +123,15 @@ pub fn variant(
             None => md.remove(*k),
         };
     }
-    let mut tensors: Vec<(String, Vec<u64>, frink_gguf::GgmlType, Vec<u8>)> = file
+    let mut tensors: Vec<RawTensor> = file
         .tensors
         .iter()
-        .filter(|t| !drop.contains(&t.name.as_str()))
         .map(|t| {
             let bytes = file.tensor_bytes(&t.name).unwrap().to_vec();
             (t.name.clone(), t.shape.clone(), t.dtype, bytes)
         })
         .collect();
-    if let Some(name) = extra {
-        let mut copy = tensors[0].clone();
-        copy.0 = name.to_string();
-        tensors.push(copy);
-    }
+    edit(&mut tensors);
     let plan = tensors
         .iter()
         .map(|(name, shape, dtype, bytes)| TensorPlan {

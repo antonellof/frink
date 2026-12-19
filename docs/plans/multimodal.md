@@ -128,8 +128,9 @@ than ignored: `clip.vision.n_wa_pattern` above 0 (upstream's input
 setter writes no window index for Qwen2-VL), `use_gelu` or `use_silu`
 (the MLP is quick-GELU), grouped K/V heads, a head width not divisible
 by 4, a patch bias, a class embedding, a fused QKV, a gated MLP, a
-weight type other than F32 or F16, and any tensor the tower does not
-consume. Within a `qwen2.5vl_merger` file the same, except that the
+weight type other than F32, F16, BF16 or Q8_0, a patch kernel other
+than F32 or F16 (the converter never writes one; see "Q8_0 and BF16
+mmprojs as landed"), and any tensor the tower does not consume. Within a `qwen2.5vl_merger` file the same, except that the
 FFN must be what the converter writes: `clip.use_silu` with an
 `ffn_gate` in every block (`use_gelu`, neither key, or a block without
 its gate are graphs not built and refused by name), and
@@ -849,7 +850,7 @@ Each op is an existing `frink-metal` kernel where one fits (ADR 0010):
 
 | op | kernel |
 |---|---|
-| patch embedding, every linear, the fused QKV (as three row ranges) | `f32_mul_mm_sg_f16`, `kernel_mul_mm`'s staging: both sides half, f32 accumulation. The weight is uploaded once, F16 widened to f32 (the tile rounds it back to the same half) and every row zero-padded to a multiple of 32; the activations are converted to half rows padded the same way. A tower's K of 588 (a 14-pixel patch) or 3420 (Qwen2.5-VL's FFN) is no whole number of the GEMM's blocks, and ggml-metal zero-fills the same tail |
+| patch embedding, every linear, the fused QKV (as three row ranges) | `f32_mul_mm_sg_f16`, `kernel_mul_mm`'s staging: both sides half, f32 accumulation (`f16_`, `bf16_` and `q8_0_mul_mm_sg_f16` for the other weight types, below). The weight is uploaded once, every row zero-padded to a multiple of 32; the activations are converted to half rows padded the same way. A tower's K of 588 (a 14-pixel patch) or 3420 (Qwen2.5-VL's FFN) is no whole number of the GEMM's blocks, and ggml-metal zero-fills the same tail |
 | biases, residuals, the Qwen3-VL patch bias and position add | `vec_add_f32`, `vec_add_rows_f32` |
 | RMS norm (Qwen2.5-VL) | `rms_norm_f32` |
 | SwiGLU (Qwen2.5-VL) | `silu_mul_f32` |
@@ -863,9 +864,8 @@ not use the CPU's f16 table), and the half conversion with zero padding
 above.
 
 What real mmprojs ship: ggml-org's and Qwen's Qwen-VL projectors come
-in F32, F16, BF16 and Q8_0. The loader takes F32 and F16 (step 1), so
-the device does too; BF16 and Q8_0 are refused by name on every build,
-as before.
+in F32, F16, BF16 and Q8_0. All four load and encode on both the CPU
+and Metal (the next section).
 
 ### Proof
 
@@ -931,6 +931,120 @@ the device arithmetic's rounding, measured:
   `the_encoder_goes_where_mtmd_select_device_puts_it`, each sabotaged
   once.
 
+## Q8_0 and BF16 mmprojs as landed
+
+An mmproj written with `--outtype q8_0` or `--outtype bf16` loads and
+encodes on the CPU and on Metal. What the converter writes (`MmprojModel`
+in `conversion/base.py` at the pin): the 2-D weights in the type asked
+for, except a Q8_0 row that is no whole number of 32-value blocks,
+which falls back to F16 (`QuantError`); every 1-D tensor F32; and the
+patch kernels F32 whatever the type (`tensor_force_quant` makes them F16
+only under `--outtype f16`). So a Q8_0 file holds F32, F16 and Q8_0
+tensors. A BF16 or Q8_0 patch kernel is refused by name: `ggml_conv_2d`
+takes an F32 im2col for a BF16 kernel, a graph not built, and none for
+a Q8_0 one.
+
+### The CPU forms
+
+`type_traits_cpu[...].vec_dot_type` is the weight's own type for both,
+so `ggml_compute_forward_mul_mat` converts the activations first, and
+libmtmd's weights sit in the CPU's default buffer type (`mtmd.cpp`,
+`mtmd_model_load`), so no repacked form runs:
+
+| weight | activation | product |
+|---|---|---|
+| BF16 | rounded to bf16 (`GGML_FP32_TO_BF16`, to nearest even) | `tinyBLAS<8, bf16>` on x86 from two columns when the rows are a multiple of 4, else `ggml_vec_dot_bf16` (NEON has no BF16 branch: every product into one f64 sum). This is `frink_core::ggml_bf16::mul_mat_col`, the text model's BF16 product, reused |
+| Q8_0 | quantized to Q8_0 (`quantize_row_q8_0`, `frink_quant::quantize_activations_q8`) | `llamafile_sgemm` from two columns, after the quantization (its first call, with f32 activations, declines): on x86 `tinyBLAS_Q0_AVX`, whose cell is `ggml_vec_dot_q8_0_q8_0`'s; on ARM with DotProd `tinyBLAS_Q0_ARM`, each block two `vdotq_s32` into four lanes fused into one accumulator with `d_w * d_a`, closed by `vaddvq_f32`. One column takes `ggml_vec_dot_q8_0_q8_0` (on NEON, blocks in pairs into two accumulators). `frink_quant::ggml_q8_0_mul_mat` picks the cell (`takes_sgemm`); the x86 and one-column cells are `frink_quant::dot_q8_0_q8`, reused, and the ARM `tinyBLAS` cell is new, a NEON body held to its scalar twin |
+
+`mmproj::ops::Matrix` gains `Bf16` (held widened, exact) and `Q8_0`
+(the file's blocks), and `Matrix::mul` sends each to its form.
+
+### Metal
+
+ggml-metal's `kernel_mul_mm` stages the weight in a half tile for
+`q8_0` (each weight `half(q * d)`) and `f16`, and in a bfloat tile with
+a bfloat activation for `bf16`. Here:
+
+- **Q8_0** runs the existing `q8_0_mul_mm_sg_f16` (`Q8_0Dequant`, the
+  text model's) on the file's blocks, resident as they are. The
+  activation is half, NOT quantized to Q8_0: ggml-metal never
+  quantizes it, so its answer is not the CPU's.
+- **F16** stays half on the device (`f16_mul_mm_sg_f16`, a new
+  `F16Dequant`), half the bytes of step 6b's widened copy and the same
+  bits (the tile rounded the f32 back to the same half).
+- **BF16** (`bf16_mul_mm_sg_f16`, a new `BF16Dequant`): the activation
+  is rounded to bf16 (to nearest even, in the padding cast) and then to
+  half, the weight's bf16 to half. Both are exact inside half's normal
+  range, so the tile holds the values ggml-metal's bfloat tile holds
+  and every product (8 by 8 significant bits) is exact in f32 either
+  way; only the f32 sum's order is the kernel's. A BF16 weight past
+  half's largest finite value (65504) is refused before upload; an
+  activation past it stages as infinity, the ceiling every other type's
+  half tile has in ggml-metal too, and a value under 2^-14 loses bits
+  as a half subnormal. ADR 0009 lists it.
+
+### Proof
+
+Goldens: four `mtmd` rows in `tools/oracle/goldens.tsv`,
+`QWEN2VL_Q8_0_SMALL_GOLDEN`, `_LARGE_`, `QWEN2VL_BF16_SMALL_GOLDEN`
+and `_LARGE_`, over two new fixtures,
+`qwen2vl_mmproj_q8_0_tiny.gguf` and `qwen2vl_mmproj_bf16_tiny.gguf`
+(`scripts/make_qwen2vl_mmproj_fixture.py --q8_0` / `--bf16`: the F32
+fixture's weights, stored as the converter stores them; every existing
+fixture regenerates byte for byte). libmtmd's F32 answer is 0.1 to 0.2
+from both, so a tower that multiplied the widened weights in f32 is
+caught.
+
+- `tests/mmproj_qwen2vl_graphs.rs`'s
+  `the_q8_0_and_bf16_mmprojs_match_libmtmd`: max |delta| 0 on all four
+  on an M5 Max against the arm64 libmtmd at the pin. CI's x86 oracle,
+  which owns the committed goldens, agrees with arm64 within 2.3e-6 on
+  three and rewrote BF16 small (2.53e-4: x86 sums the BF16 products in
+  `tinyBLAS`'s f32 lanes where ARM's `vec_dot` sums in f64, and a
+  last-bit split that crosses a bf16 rounding boundary in a later
+  activation becomes a whole bf16 step), so on this host the test reads 0, 0,
+  2.53e-4 and 0 under the 5e-3 `TOL`. Sabotaged: the
+  one-column `vec_dot` order in place of `tinyBLAS_Q0_ARM` (1.9e-6, so
+  bit-exactness is what pins it on this host), the Q8_0 weights
+  dequantized and multiplied in f32 (0.23), the BF16 activations left
+  at f32 (0.12).
+  `q8_0_and_bf16_weights_load_as_stored_and_patch_kernels_stay_float`
+  holds the types each tensor loads as and the BF16 patch kernel's
+  refusal.
+- `frink-quant`'s `ggml_q8_0_mul_mat` tests: the NEON cell is its
+  scalar twin bit for bit over 1 to 9 blocks, the cell rounds apart
+  from both one-column orders, and the batch width picks the cell.
+- Metal, on the M5 Max (2026-12-19):
+  - `every_golden_on_metal_is_libmtmds_within_rounding` runs the BF16
+    goldens too: max 6.15e-2 and 1.03e-1, mean 1.48e-2 and 2.16e-2.
+    A BF16 tower is worse conditioned than an F32 one, the same on
+    either backend: rounding every activation to bf16 turns an upstream
+    rounding difference that crosses a bf16 boundary into a whole bf16
+    step (2^-8, eight halves). Measured on the CPU encoder alone, the
+    same 5e-4 relative nudge to every pixel moves the F32 tower's
+    embeddings by mean 5.3e-3 and 6.7e-3 (what Metal moves them by) and
+    the BF16 tower's by 1.9e-2 and 2.2e-2. So BF16 gets its own bounds,
+    1.5 times the worst: 0.16 on the max, 0.033 on the mean. The
+    activation left at f32 misses them (max 0.22); a sabotage of any
+    shared op is caught by the F32 goldens first.
+  - `a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`: libmtmd's
+    Q8_0 goldens are the CPU's, whose activation quantization ggml-metal
+    does not do, and they are 0.24 to 0.57 (max), 0.06 to 0.08 (mean)
+    from the Metal answer, more than any op sabotage. So the Metal Q8_0
+    tower is held bit for bit to the same tower with every Q8_0 weight
+    stored as the F32 it holds (the Q8_0 GEMM is its dequantized F32
+    one), and that, on Metal, to the CPU encoder of the same file within
+    the F32 bounds: max 2.40e-2 and 4.08e-2, mean 4.70e-3 and 5.79e-3.
+    The activation rounded to bf16 for Q8_0 too misses (0.11 in the op
+    test below); GELU without its cubic term misses (0.16).
+  - `frink-metal`'s `a_bf16_or_q8_0_product_is_ggml_metals_tile`: both
+    GEMMs at K of 128, 588 (BF16, ragged) and 96 against ggml-metal's
+    tile in f64 (2e-3), and the BF16 refusal past 65504. Sabotaged: the
+    BF16 activation unrounded (0.11), the Q8_0 activation bf16-rounded
+    (0.11), the refusal removed. `a_product_of_any_width_is_the_half_staged_sum`
+    now holds the half-resident F16 path to the F32 one bit for bit; a
+    misread F16 row turns it red.
+
 ## What remains
 
 - **More than one image** per prompt: the oracle (`mtmd_decode.cpp`)
@@ -946,10 +1060,12 @@ the device arithmetic's rounding, measured:
   positions and rows and a run on its hardware, and a CUDA encoder
   (`VisionOps` over its kernels) held to the CPU encoder as 6b holds
   Metal's.
-- **The Metal encoder's leftovers.** BF16 and Q8_0 mmprojs (both ship)
-  need the CPU form and a golden first, then the device's. An F16
-  weight is resident widened to f32, twice its file size on the device.
-  Attention runs the scalar `gqa_prefill` kernel, since no simdgroup
+- **The Metal encoder's leftovers.** The Q8_0 tower on Metal is held
+  to the CPU encoder over its dequantized weights, not to an oracle
+  answer: the oracle runs libmtmd on the CPU, whose Q8_0 activation
+  quantization ggml-metal does not do. A golden for an F32 file holding
+  the dequantized weights would close that. A BF16 weight past 65504
+  is refused on Metal (the tile is half, not bfloat). Attention runs the scalar `gqa_prefill` kernel, since no simdgroup
   attention kernel takes head widths of 80 or 72 or a per-query key
   range. The four new kernels are untuned, and nothing here was
   measured for speed (ADR 0006).

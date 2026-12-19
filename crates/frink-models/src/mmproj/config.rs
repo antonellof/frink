@@ -16,8 +16,9 @@
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
 //! graph into one not built (window attention on Qwen2-VL, a GELU or
-//! ungated FFN on Qwen2.5-VL, GQA), a quantized weight, or a tensor the
-//! graph would read and this build would not. Keys that are dead for
+//! ungated FFN on Qwen2.5-VL, GQA), a weight in a type other than F32,
+//! F16, BF16 or Q8_0 (a patch kernel other than F32 or F16), or a
+//! tensor the graph would read and this build would not. Keys that are dead for
 //! the served projectors upstream stay dead here (`image_grid_pinpoints`,
 //! `mm_patch_merge_type`, `max_slice_nums`, the MiniCPM-V keys, and for
 //! Qwen2.5-VL `clip.vision.window_size` and `wa_layer_indexes`, which
@@ -608,7 +609,56 @@ impl<'a> Reader<'a> {
                     .map(|c| f16::from_le_bytes(*c))
                     .collect(),
             })),
+            // A bf16 is an f32's top sixteen bits: widened exactly.
+            GgmlType::BF16 => Ok(Some(Matrix::Bf16 {
+                rows,
+                cols,
+                data: raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_bits(u32::from(u16::from_le_bytes(*c)) << 16))
+                    .collect(),
+            })),
+            GgmlType::Q8_0 => {
+                let blocks = cols / frink_quant::Q8_0_BLOCK_ELEMS;
+                if !cols.is_multiple_of(frink_quant::Q8_0_BLOCK_ELEMS)
+                    || raw.len() != rows * blocks * frink_quant::Q8_0_BLOCK_BYTES
+                {
+                    return Err(invalid(format!(
+                        "{name} is Q8_0 with rows of {cols}, not whole 32-value blocks"
+                    )));
+                }
+                Ok(Some(Matrix::Q8_0 {
+                    rows,
+                    cols,
+                    data: raw.to_vec(),
+                }))
+            }
             other => Err(refused(format!("mmproj weight {name} stored as {other:?}"))),
+        }
+    }
+
+    /// A patch kernel: `ggml_conv_2d`'s im2col is F16 for an F16 or F32
+    /// kernel and F32 for a BF16 one, and nothing multiplies an F16
+    /// im2col by a Q8_0 kernel. The converter writes F32 or F16 whatever
+    /// the `--outtype` (`MmprojModel.tensor_force_quant`), so those two
+    /// are what is built; a BF16 kernel is a graph not built, refused by
+    /// name, and so is a Q8_0 one (only a patch of 32 even has whole
+    /// Q8_0 rows; any other is an invalid file before this).
+    fn patch_kernel(
+        &mut self,
+        name: &str,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Matrix, MmprojError> {
+        let m = self.required_matrix(name, rows, cols)?;
+        match m {
+            Matrix::F32 { .. } | Matrix::F16 { .. } => Ok(m),
+            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } => Err(refused(format!(
+                "mmproj patch kernel {name} stored as {}",
+                m.type_name()
+            ))),
         }
     }
 
@@ -713,10 +763,10 @@ fn load_tower(r: &mut Reader, hp: &VisionHparams) -> Result<TowerParts, MmprojEr
         return Err(refused(format!("{name} with v.class_embd")));
     }
     let patch = [
-        r.required_matrix("v.patch_embd.weight", e, 3 * p * p)?,
+        r.patch_kernel("v.patch_embd.weight", e, 3 * p * p)?,
         // `build_inp_temporal_merge` reads the second half for a still
         // image too.
-        r.required_matrix("v.patch_embd.weight.1", e, 3 * p * p)?,
+        r.patch_kernel("v.patch_embd.weight.1", e, 3 * p * p)?,
     ];
     let pre_ln = r
         .has("v.pre_ln.weight")

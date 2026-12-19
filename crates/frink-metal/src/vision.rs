@@ -8,7 +8,7 @@
 //!
 //! | op | kernel |
 //! |---|---|
-//! | a weight times a batch | `f32_mul_mm_sg_f16` (`kernel_mul_mm_f32_f32`'s staging: both sides rounded to half, f32 accumulation), any width ([`VisionSession::matmul`]) |
+//! | a weight times a batch | `*_mul_mm_sg_f16` (`kernel_mul_mm`'s staging: both sides rounded to half, f32 accumulation): `f32_`, `f16_` (the half rows resident as the file holds them), `q8_0_` and `bf16_`, any width ([`VisionSession::matmul`]) |
 //! | a bias, a residual | `vec_add_f32` |
 //! | RMS norm | `rms_norm_f32` |
 //! | SwiGLU | `silu_mul_f32` |
@@ -152,18 +152,27 @@ kernel void vision_gelu_quick_f32(
 
 // Rows of `cols` as half rows of `padded`, the tail zero: a GEMM's
 // half activations (`kernel_mul_mm`'s tile rounds them to half anyway).
+// With `bf16`, each value is first rounded to bf16 as
+// `GGML_FP32_TO_BF16` rounds it (to nearest even), the activation
+// `kernel_mul_mm_bf16_f32`'s bfloat tile holds.
 kernel void vision_rows_to_f16(
     device const float* src [[buffer(0)]],
     device half* dst [[buffer(1)]],
     constant uint& cols [[buffer(2)]],
     constant uint& padded [[buffer(3)]],
     constant uint& rows [[buffer(4)]],
+    constant uint& bf16 [[buffer(5)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     const uint c = gid.x;
     const uint r = gid.y;
     if (c < padded && r < rows) {
-        dst[(size_t)r * padded + c] = c < cols ? half(src[(size_t)r * cols + c]) : half(0.0f);
+        float v = c < cols ? src[(size_t)r * cols + c] : 0.0f;
+        if (bf16 != 0u) {
+            const uint u = as_type<uint>(v);
+            v = as_type<float>((u + 0x7fffu + ((u >> 16) & 1u)) & 0xffff0000u);
+        }
+        dst[(size_t)r * padded + c] = half(v);
     }
 }
 "#;
@@ -189,13 +198,24 @@ impl VisionBuf {
 pub enum VisionWeight<'a> {
     F32(&'a [f32]),
     F16(&'a [f16]),
+    /// BF16, each value held as the f32 it widens to (its low sixteen
+    /// bits zero), as `frink_models::mmproj` keeps it for the CPU.
+    Bf16(&'a [f32]),
+    /// Q8_0 blocks as the file stores them, `cols / 32` a row.
+    Q8_0(&'a [u8]),
 }
 
+/// The largest finite half: a BF16 weight past it would stage as an
+/// infinity in the GEMM's half tile.
+const HALF_MAX: f32 = 65504.0;
+
 impl VisionWeight<'_> {
+    /// Values, not bytes.
     fn len(&self) -> usize {
         match self {
-            Self::F32(w) => w.len(),
+            Self::F32(w) | Self::Bf16(w) => w.len(),
             Self::F16(w) => w.len(),
+            Self::Q8_0(b) => b.len() / frink_quant::Q8_0_BLOCK_BYTES * K_BLOCK,
         }
     }
 
@@ -205,31 +225,62 @@ impl VisionWeight<'_> {
             // SAFETY: an initialised `[f32]` or `[f16]` is
             // `size_of_val` initialised bytes, and `u8` has no alignment
             // requirement; the view borrows the slice.
-            Self::F32(w) => unsafe {
+            Self::F32(w) | Self::Bf16(w) => unsafe {
                 std::slice::from_raw_parts(w.as_ptr() as *const u8, std::mem::size_of_val(*w))
             },
             Self::F16(w) => unsafe {
                 std::slice::from_raw_parts(w.as_ptr() as *const u8, std::mem::size_of_val(*w))
             },
+            Self::Q8_0(b) => b,
         }
     }
 
-    /// Rows of `cols` as f32 rows of `padded`, the tail zero.
-    fn packed(&self, cols: usize, padded: usize) -> Vec<f32> {
+    /// The GEMM entry and the bytes of one element of a packed row (a
+    /// Q8_0 row is never packed: it is whole 32-value blocks).
+    fn gemm(&self) -> (&'static str, usize) {
+        match self {
+            Self::F32(_) => ("f32_mul_mm_sg", 4),
+            Self::F16(_) => ("f16_mul_mm_sg", 2),
+            Self::Bf16(_) => ("bf16_mul_mm_sg", 2),
+            Self::Q8_0(_) => ("q8_0_mul_mm_sg", 0),
+        }
+    }
+
+    /// Rows of `cols` as the GEMM reads them, rows of `padded` with a
+    /// zero tail: f32, half, or bf16 bits. A BF16 weight past half's
+    /// largest finite value is refused rather than staged as infinity.
+    fn packed(&self, cols: usize, padded: usize) -> Result<Vec<u8>, MetalError> {
         let rows = self.len() / cols;
-        let mut out = vec![0f32; rows * padded];
-        for (r, dst) in out.chunks_exact_mut(padded).enumerate() {
-            let dst = &mut dst[..cols];
+        let row = |r: usize| r * cols..(r + 1) * cols;
+        let mut out = Vec::with_capacity(rows * padded * self.gemm().1);
+        let pad = |out: &mut Vec<u8>, width: usize| {
+            out.resize(out.len() + (padded - cols) * width, 0);
+        };
+        for r in 0..rows {
             match self {
-                Self::F32(w) => dst.copy_from_slice(&w[r * cols..(r + 1) * cols]),
-                Self::F16(w) => {
-                    for (d, s) in dst.iter_mut().zip(&w[r * cols..(r + 1) * cols]) {
-                        *d = s.to_f32();
-                    }
+                Self::F32(w) => {
+                    out.extend(w[row(r)].iter().flat_map(|v| v.to_le_bytes()));
+                    pad(&mut out, 4);
                 }
+                Self::F16(w) => {
+                    out.extend(w[row(r)].iter().flat_map(|v| v.to_le_bytes()));
+                    pad(&mut out, 2);
+                }
+                Self::Bf16(w) => {
+                    for v in &w[row(r)] {
+                        if v.abs() > HALF_MAX {
+                            return Err(MetalError::Unsupported(
+                                "a BF16 weight past half's range (the vision GEMM stages half)",
+                            ));
+                        }
+                        out.extend(((v.to_bits() >> 16) as u16).to_le_bytes());
+                    }
+                    pad(&mut out, 2);
+                }
+                Self::Q8_0(_) => unreachable!("a Q8_0 row is whole blocks"),
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -352,10 +403,24 @@ impl VisionSession {
     }
 
     /// `w x` for `n` rows of `x` (each `cols` wide): `n` rows of `rows`,
-    /// then `bias` added to each. `f32_mul_mm_sg_f16` for every weight
-    /// type, on `x` rounded to half: an F16 weight is widened to f32
-    /// once, which the GEMM rounds back to the same half in its tile
-    /// (ggml-metal's `kernel_mul_mm_f16_f32` stages the same values).
+    /// then `bias` added to each. ggml-metal's `kernel_mul_mm` staging
+    /// for every weight type: the weight dequantized to half in the
+    /// tile, `x` rounded to half, f32 accumulation.
+    ///
+    /// - F32: `kernel_mul_mm_f32_f32`. F16: `kernel_mul_mm_f16_f32`, the
+    ///   half rows resident as the file holds them.
+    /// - Q8_0: `kernel_mul_mm_q8_0_f32` (`q8_0_mul_mm_sg`), each weight
+    ///   `half(q * d)`. The activation is NOT quantized to Q8_0, as it
+    ///   is on the CPU: ggml-metal's GEMM never does.
+    /// - BF16: `kernel_mul_mm_bf16_f32` stages both sides as bfloat.
+    ///   Here `x` is rounded to bf16 first and then to half, and the
+    ///   weight's bf16 to half, both exact inside half's normal range,
+    ///   so the tile holds the values ggml-metal's bfloat tile holds and
+    ///   each product (8 by 8 significant bits) is exact in f32 either
+    ///   way; only the f32 sum's order is the kernel's. A weight past
+    ///   half's range is refused; an activation past it would stage as
+    ///   infinity, the ceiling the other types' half tile has in
+    ///   ggml-metal too.
     pub fn matmul(
         &mut self,
         w: VisionWeight<'_>,
@@ -380,17 +445,36 @@ impl VisionSession {
         }
         let padded = cols.next_multiple_of(K_BLOCK);
         let device = self.device().clone();
-        let resident = match w {
-            VisionWeight::F32(_) if padded == cols => resident_weight_buffer(&device, w.bytes())?,
-            _ => resident_packed_weight_buffer(&device, w.bytes(), || w.packed(cols, padded))?,
+        let (fn_name, elem) = w.gemm();
+        let (resident, row_bytes, block_bytes) = match w {
+            VisionWeight::Q8_0(b) => {
+                assert_eq!(padded, cols, "vision matmul: Q8_0 rows are whole blocks");
+                let row_bytes = cols / K_BLOCK * frink_quant::Q8_0_BLOCK_BYTES;
+                (
+                    resident_weight_buffer(&device, b)?,
+                    row_bytes,
+                    frink_quant::Q8_0_BLOCK_BYTES,
+                )
+            }
+            VisionWeight::F32(_) | VisionWeight::F16(_) if padded == cols => (
+                resident_weight_buffer(&device, w.bytes())?,
+                padded * elem,
+                K_BLOCK * elem,
+            ),
+            _ => (
+                resident_packed_weight_buffer(&device, w.bytes(), || w.packed(cols, padded))?,
+                padded * elem,
+                K_BLOCK * elem,
+            ),
         };
-        let x_h = self.rows_to_f16(x, n, cols, padded)?;
+        let bf16 = matches!(w, VisionWeight::Bf16(_));
+        let x_h = self.rows_to_f16(x, n, cols, padded, bf16)?;
         let launch = MulMmSgLaunch {
             weights: w.bytes(),
             rows,
-            row_bytes: padded * 4,
-            fn_name: "f32_mul_mm_sg",
-            block_bytes: K_BLOCK * 4,
+            row_bytes,
+            fn_name,
+            block_bytes,
             block_elems: K_BLOCK,
         };
         let (enc, device) = self.encoder()?;
@@ -402,13 +486,16 @@ impl VisionSession {
         Ok(out)
     }
 
-    /// `x`'s `n` rows of `cols` as half rows of `padded`, the tail zero.
+    /// `x`'s `n` rows of `cols` as half rows of `padded`, the tail zero;
+    /// with `bf16`, each value rounded to bf16 (`GGML_FP32_TO_BF16`'s
+    /// round to nearest even) before half.
     fn rows_to_f16(
         &mut self,
         x: &VisionBuf,
         n: usize,
         cols: usize,
         padded: usize,
+        bf16: bool,
     ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
         let out = self
             .device()
@@ -422,7 +509,12 @@ impl VisionSession {
         unsafe {
             enc.setBuffer_offset_atIndex(Some(&x.buf), 0, 0);
             enc.setBuffer_offset_atIndex(Some(&out), 0, 1);
-            for (idx, mut v) in [(2usize, cols as u32), (3, padded as u32), (4, n as u32)] {
+            for (idx, mut v) in [
+                (2usize, cols as u32),
+                (3, padded as u32),
+                (4, n as u32),
+                (5, u32::from(bf16)),
+            ] {
                 enc.setBytes_length_atIndex(
                     NonNull::new(&mut v as *mut u32 as *mut _).unwrap(),
                     4,
