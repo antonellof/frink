@@ -199,9 +199,9 @@ fn the_vulkan_attention_over_its_f16_cache_is_the_cpu_attention() {
 
 /// The gated delta net's three device ops chained in one submission
 /// (gates, conv, delta rule) over three positions, against the CPU
-/// functions `frink_models::gdn` runs a decode token with: `softplus`,
-/// `conv_step` and SiLU, `l2_normalize`, `delta_step`, a position at a
-/// time. Both head maps; the outputs and the two states left behind.
+/// functions: `softplus`, `conv_step` and SiLU, `l2_normalize` (the
+/// shader's clamp by `eps`, where the host's `gdn_l2_norm` has it inside
+/// the root: ADR 0009), `delta_step`, a position at a time. Both head maps; the outputs and the two states left behind.
 #[test]
 fn the_vulkan_gated_delta_net_is_the_cpu_one() {
     use crate::gdn::{delta_step, l2_normalize, DeltaDims, HeadMap};

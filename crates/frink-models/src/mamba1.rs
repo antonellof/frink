@@ -359,8 +359,9 @@ impl Mamba1 {
         frink_core::par::chunks_mut(&mut ys, d_inner, 1, |r, y| {
             let z = &xz[r * 2 * d_inner + d_inner..(r + 1) * 2 * d_inner];
             let xc = &xc_rows[r * d_inner..(r + 1) * d_inner];
+            let gate = frink_core::ggml_f32::silu_row(z);
             for i in 0..d_inner {
-                y[i] = (y[i] + xc[i] * self.d[i]) * silu(z[i]);
+                y[i] = (y[i] + xc[i] * self.d[i]) * gate[i];
             }
         });
         self.project(&self.out_proj, &ys, rows)
@@ -375,11 +376,6 @@ impl Mamba1 {
             m.apply_batch(x, rows)
         }
     }
-}
-
-#[inline]
-fn silu(x: f32) -> f32 {
-    x / (1.0 + (-x).exp())
 }
 
 /// `build_norm(x, NULL, NULL, LLM_NORM_RMS)`: an RMSNorm with no weight.

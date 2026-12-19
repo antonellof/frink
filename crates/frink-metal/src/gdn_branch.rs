@@ -52,8 +52,8 @@ pub struct BranchWeights<'a> {
     pub a: &'a Arc<[f32]>,
     /// `blk.N.ssm_norm.weight`, `[head_dim]`.
     pub ssm_norm: &'a Arc<[f32]>,
-    /// The model's RMS epsilon, which the l2 norms clamp by and the
-    /// gated norm uses.
+    /// The model's RMS epsilon, inside the root of the l2 norms and of
+    /// the gated norm.
     pub eps: f32,
     /// `blk.N.ssm_out.weight`, and the rotation its input needs.
     pub out_proj: &'a MatvecLaunch<'a>,

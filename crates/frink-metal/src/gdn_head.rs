@@ -194,7 +194,8 @@ kernel void gdn_conv_state(
     }
 }
 
-// `frink_core::gdn::l2_normalize` over one head of Q or K: one
+// `frink_core::gdn::gdn_l2_norm` over one head of Q or K, `eps` inside
+// the root: `sum/n + eps/n` under it, then `1/sqrt(n)`. One
 // threadgroup per head, one thread per element. A head is
 // `heads_per_row` heads into a row of `row_stride` floats, so a batch
 // of `[q | k | v]` rows normalises its Q and K heads in one dispatch
@@ -230,8 +231,9 @@ kernel void gdn_l2_norm_heads(
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    const float scale = 1.0f / max(sqrt(partial[0]), eps);
-    head[tid] = v * scale;
+    const float n = float(s);
+    const float rms = 1.0f / sqrt(partial[0] / n + eps / n);
+    head[tid] = v * rms * (1.0f / sqrt(n));
 }
 
 // The two per-head scalars: `sigmoid(beta)` and

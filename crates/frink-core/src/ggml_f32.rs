@@ -613,6 +613,69 @@ fn vec_soft_max_as(body: SoftMaxBody, x: &mut [f32], max: f32) -> f64 {
     })
 }
 
+/// `ggml_vec_silu_f32(n, x, x)` (`vec.cpp`) over one row, in place:
+/// `ggml_v_silu`, `x / (1 + exp(-x))` through [`v_expf`], for whole
+/// groups of the host's lanes ([`SoftMaxBody`]), and libm `expf` for the
+/// values left over. The row is the tensor's first dimension, so a
+/// caller hands over what one row of the graph's node holds: which
+/// values are left over depends on it. `ggml_swiglu_split(g, y)`'s gate
+/// has the same bits (`ggml_vec_swiglu_f32` multiplies after).
+pub fn vec_silu(x: &mut [f32]) {
+    vec_silu_as(SoftMaxBody::host(), x);
+}
+
+/// [`vec_silu`] of a copy: the factor a gate multiplies by.
+pub fn silu_row(x: &[f32]) -> Vec<f32> {
+    let mut out = x.to_vec();
+    vec_silu(&mut out);
+    out
+}
+
+fn vec_silu_as(body: SoftMaxBody, x: &mut [f32]) {
+    let unfused = |a: f32, b: f32, c: f32| a * b + c;
+    let done = match body {
+        SoftMaxBody::Neon => silu_groups::<4>(x, v_expf),
+        SoftMaxBody::Avx2 => silu_groups_avx2(x),
+        SoftMaxBody::Avx { fma: true } => silu_groups::<4>(x, v_expf),
+        SoftMaxBody::Avx { fma: false } | SoftMaxBody::Sse2 => {
+            silu_groups::<4>(x, |v| v_expf_with(v, unfused))
+        }
+        SoftMaxBody::Scalar => 0,
+    };
+    for v in &mut x[done..] {
+        *v /= 1.0 + (-*v).exp();
+    }
+}
+
+/// The whole groups of `N` in `x` through `ggml_v_silu`: how many values
+/// they cover.
+#[inline(always)]
+fn silu_groups<const N: usize>(x: &mut [f32], exp: impl Fn(f32) -> f32) -> usize {
+    let (groups, _) = x.as_chunks_mut::<N>();
+    for v in groups.iter_mut().flatten() {
+        *v /= 1.0 + exp(-*v);
+    }
+    groups.len() * N
+}
+
+/// [`silu_groups`] of eight fused lanes. An x86 build's baseline has no
+/// FMA, where each `mul_add` is a call into libm; on a host that has it
+/// the same expressions are compiled for it.
+fn silu_groups_avx2(x: &mut [f32]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx2,fma")]
+        fn fused(x: &mut [f32]) -> usize {
+            silu_groups::<8>(x, |v| v_expf_with(v, |a, b, c| a.mul_add(b, c)))
+        }
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2 and FMA were detected on this CPU just above.
+            return unsafe { fused(x) };
+        }
+    }
+    silu_groups::<8>(x, v_expf)
+}
+
 /// The whole groups of `N` in `x`, exponentiated in place: the f64 sum of
 /// the groups' closes, and how many scores they cover.
 #[inline(always)]

@@ -710,6 +710,12 @@ are the ones worth reading twice.
 - **Routed F32 experts take `ggml_vec_dot_f32` for every row**, as
   `ggml_mul_mat_id` does; a batch used to take the ordinary matmul's
   kernel, a last-bit difference.
+- **Qwen3.5 and Mamba blocks run ggml's SiLU and key norm** (#927). On
+  the CPU the gated delta net, KDA and the three Mamba blocks took libm's
+  `exp` for every SiLU, and the delta net kept its epsilon outside the
+  root of the query and key norm. Both are the pin's now, the norm on
+  Metal too. Small Qwen3.5, Qwen3-Next and Clover MoE files are
+  bit-exact against a native libllama now. Vulkan keeps the old norm.
 - **`ggml_sum_rows` on macOS is `vDSP_sve` at every length.** Only
   multiples of four were modelled, and only eight elements measured, so
   128 were summed in another order.

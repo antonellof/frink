@@ -67,8 +67,10 @@ pub fn conv_step(state: &mut [f32], taps: &[f32], d_conv: usize, x: &[f32], out:
     }
 }
 
-/// `rows` tokens of [`conv_step`], then `silu(out + bias)` on each output
-/// (`mamba-base.cpp:66-70`, `:222-226`): [`conv_rows`] with that finish.
+/// `rows` tokens of [`conv_step`], the bias, then `ggml_silu` over each
+/// row (`mamba-base.cpp:76-81`, `:218-223`): [`conv_rows`], whose blocks
+/// of channels are not ggml's groups of lanes, then
+/// [`crate::ggml_f32::vec_silu`] a row at a time.
 #[allow(clippy::too_many_arguments)]
 pub fn conv_silu_rows(
     state: &mut [f32],
@@ -80,20 +82,19 @@ pub fn conv_silu_rows(
     rows: usize,
     out: &mut [f32],
 ) {
+    let width = bias.len();
     conv_rows(
         state,
         taps,
-        bias.len(),
+        width,
         d_conv,
         x,
         x_stride,
         rows,
         out,
-        |c, acc| {
-            let v = acc + bias[c];
-            v / (1.0 + (-v).exp())
-        },
+        |c, acc| acc + bias[c],
     );
+    crate::par::chunks_mut(out, width, 1, |_, row| crate::ggml_f32::vec_silu(row));
 }
 
 /// `rows` tokens of [`conv_step`], each output of channel `c` through
@@ -685,9 +686,10 @@ mod tests {
         assert_eq!(s, b, "the state is updated in place");
     }
 
-    /// The batched conv is `rows` single steps and their bias and SiLU,
-    /// to the bit, outputs and state both, over strided input rows and
-    /// more channels than one parallel task takes.
+    /// The batched conv is `rows` single steps, their bias and
+    /// `ggml_silu` over each whole row, to the bit, outputs and state
+    /// both, over strided input rows and more channels than one parallel
+    /// task takes.
     #[test]
     fn conv_silu_rows_is_that_many_steps() {
         let (width, d_conv, rows, x_stride) = (150usize, 4usize, 6usize, 170usize);
@@ -714,10 +716,8 @@ mod tests {
             let mut o = vec![0.0f32; width];
             let row = &x[r * x_stride..r * x_stride + width];
             conv_step(&mut stepped, &taps, d_conv, row, &mut o);
-            want.extend(o.iter().zip(&bias).map(|(v, b)| {
-                let v = v + b;
-                v / (1.0 + (-v).exp())
-            }));
+            o.iter_mut().zip(&bias).for_each(|(v, b)| *v += b);
+            want.extend(crate::ggml_f32::silu_row(&o));
         }
         assert_eq!(out, want);
         assert_eq!(batched, stepped);
