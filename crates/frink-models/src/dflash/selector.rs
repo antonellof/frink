@@ -16,6 +16,9 @@ pub(super) struct Selector {
     pub(super) prev: WeightMatrix,
     pub(super) next: WeightMatrix,
     pub(super) top_k: usize,
+    /// Bounds each score, pair term included, where the file says the
+    /// softcap comes after it (`dflash2.cpp:180`).
+    pub(super) softcap: Option<f32>,
 }
 
 /// The indices of the `k` largest values (`ggml_top_k`), largest
@@ -79,7 +82,8 @@ impl Selector {
                 .map(|&c| {
                     let next = self.next.dequant_row(c);
                     let pair: f32 = next.iter().zip(&cond).map(|(a, b)| a * b).sum();
-                    pair + out.logits[i][c]
+                    let score = pair + out.logits[i][c];
+                    self.softcap.map_or(score, |cap| (score / cap).tanh() * cap)
                 })
                 .collect();
             let best = argmax(&scores);

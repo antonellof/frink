@@ -132,6 +132,40 @@ fn dflash2_with_a_sliding_window_matches_libllama() {
     assert_matches_libllama("dflash2_swa_draft", "dflash2_swa_draft");
 }
 
+/// A bias on every attention projection (K's reaching the shared V of
+/// layer 1), no QK norm, `fc_norm` on each target layer's slice, and the
+/// erf GELU (`dflash.cpp:16-20,180-189,284-288`).
+#[test]
+fn a_biased_draft_without_qk_norms_matches_libllama() {
+    assert_matches_libllama("dflash1_biased_draft", "dflash1_biased_draft");
+}
+
+/// A sigmoid gate per head, the tanh GELU, and a `rope_pattern` that
+/// leaves layer 1 unrotated (`dflash.cpp:97,550-565`).
+#[test]
+fn a_gated_draft_with_a_rope_pattern_matches_libllama() {
+    assert_matches_libllama("dflash1_gated_draft", "dflash1_gated_draft");
+}
+
+/// `gelu` is the exact form and `gelu_pytorch_tanh` the approximation
+/// (`dflash.cpp:16-20`). They are closer together than [`SCORE_TOL`], so
+/// the goldens do not tell one from the other.
+#[test]
+fn each_gelu_spelling_is_its_own_activation() {
+    use frink_moe::GluAct;
+    let act = |name| draft(name).unwrap().config().act;
+    assert_eq!(act("dflash1_biased_draft"), GluAct::GegluErf);
+    assert_eq!(act("dflash1_gated_draft"), GluAct::Geglu);
+    assert_eq!(act("dflash1_draft"), GluAct::Swiglu);
+}
+
+/// `selector_softcap_after_correction`: the cap bounds the selector's
+/// scores, not the logits (`dflash2.cpp:180`).
+#[test]
+fn a_softcap_on_the_selector_scores_matches_libllama() {
+    assert_matches_libllama("dflash2_softcap_draft", "dflash2_softcap_draft");
+}
+
 /// A prompt on which the random fixture draft is right at least once
 /// in 40 greedy tokens. On [`GRAPH_PROMPT`] it never is, and a test of
 /// speculation that accepts nothing has not tested acceptance.

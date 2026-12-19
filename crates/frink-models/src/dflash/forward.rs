@@ -23,15 +23,45 @@ pub(super) struct Conv {
     proj: WeightMatrix,
 }
 
+/// An attention projection and its optional bias
+/// (`dflash.cpp:180-186`).
+struct Proj {
+    w: WeightMatrix,
+    b: Option<Vec<f32>>,
+}
+
+impl Proj {
+    fn apply_batch(&self, x: &[f32], n: usize) -> Vec<f32> {
+        let mut out = self.w.apply_batch(x, n);
+        if let Some(b) = &self.b {
+            for row in out.chunks_mut(b.len()) {
+                row.iter_mut().zip(b).for_each(|(v, b)| *v += b);
+            }
+        }
+        out
+    }
+
+    /// `cols` in, `rows` out, the bias as wide as the output.
+    fn is(&self, rows: usize, cols: usize) -> bool {
+        self.w.rows() == rows
+            && self.w.cols() == cols
+            && self.b.as_ref().is_none_or(|b| b.len() == rows)
+    }
+}
+
 pub(super) struct Layer {
     attn_norm: Vec<f32>,
-    wq: WeightMatrix,
-    wk: WeightMatrix,
-    /// `None`: V is the RMS-normed raw K (`dflash.cpp:866-871`).
-    wv: Option<WeightMatrix>,
-    wo: WeightMatrix,
-    q_norm: Vec<f32>,
-    k_norm: Vec<f32>,
+    wq: Proj,
+    wk: Proj,
+    /// `None`: V is the RMS-normed raw K, its bias added
+    /// (`dflash.cpp:404-418`).
+    wv: Option<Proj>,
+    wo: Proj,
+    q_norm: Option<Vec<f32>>,
+    k_norm: Option<Vec<f32>>,
+    /// One sigmoid gate per head on the attention output, read from the
+    /// normed input (`:550-565`).
+    gate_heads: Option<WeightMatrix>,
     post_attn_norm: Option<Vec<f32>>,
     ffn_norm: Vec<f32>,
     gate: WeightMatrix,
@@ -47,6 +77,9 @@ pub(super) struct Layer {
 pub struct DFlashDraft {
     pub(super) cfg: DFlashConfig,
     fc: WeightMatrix,
+    /// `{n_embd, target layers}`: each target layer's slice of the
+    /// features, normed before `fc` (`dflash.cpp:284-288`).
+    fc_norm: Option<Vec<f32>>,
     enc_norm: Vec<f32>,
     output_norm: Vec<f32>,
     layers: Vec<Layer>,
@@ -90,6 +123,20 @@ impl<F: TensorSource> Loader<'_, F> {
     fn opt_matrix(&mut self, name: &str) -> Result<Option<WeightMatrix>, DFlashError> {
         if self.has(name) {
             self.matrix(name).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+    /// `{stem}.weight` and, when the file has one, `{stem}.bias`.
+    fn proj(&mut self, stem: &str) -> Result<Proj, DFlashError> {
+        Ok(Proj {
+            w: self.matrix(&format!("{stem}.weight"))?,
+            b: self.opt_vec(&format!("{stem}.bias"))?,
+        })
+    }
+    fn opt_proj(&mut self, stem: &str) -> Result<Option<Proj>, DFlashError> {
+        if self.has(&format!("{stem}.weight")) {
+            self.proj(stem).map(Some)
         } else {
             Ok(None)
         }
@@ -158,12 +205,13 @@ impl DFlashDraft {
             };
             layers.push(Layer {
                 attn_norm: ld.vec(&b("attn_norm.weight"))?,
-                wq: ld.matrix(&b("attn_q.weight"))?,
-                wk: ld.matrix(&b("attn_k.weight"))?,
-                wv: ld.opt_matrix(&b("attn_v.weight"))?,
-                wo: ld.matrix(&b("attn_output.weight"))?,
-                q_norm: ld.vec(&b("attn_q_norm.weight"))?,
-                k_norm: ld.vec(&b("attn_k_norm.weight"))?,
+                wq: ld.proj(&b("attn_q"))?,
+                wk: ld.proj(&b("attn_k"))?,
+                wv: ld.opt_proj(&b("attn_v"))?,
+                wo: ld.proj(&b("attn_output"))?,
+                q_norm: ld.opt_vec(&b("attn_q_norm.weight"))?,
+                k_norm: ld.opt_vec(&b("attn_k_norm.weight"))?,
+                gate_heads: ld.opt_matrix(&b("attn_gate.weight"))?,
                 post_attn_norm: ld.opt_vec(&b("post_attention_norm.weight"))?,
                 ffn_norm: ld.vec(&b("ffn_norm.weight"))?,
                 gate: ld.matrix(&b("ffn_gate.weight"))?,
@@ -175,6 +223,7 @@ impl DFlashDraft {
             });
         }
         let fc = ld.matrix("fc.weight")?;
+        let fc_norm = ld.opt_vec("fc_norm.weight")?;
         let enc_norm = ld.vec("enc.output_norm.weight")?;
         let output_norm = ld.vec("output_norm.weight")?;
         let tok_embd = ld.opt_matrix("token_embd.weight")?;
@@ -198,6 +247,7 @@ impl DFlashDraft {
                 prev: ld.matrix("selector_predecessor.weight")?,
                 next: ld.matrix("selector_successor.weight")?,
                 top_k: cfg.selector_top_k,
+                softcap: cfg.final_logit_softcap.filter(|_| cfg.softcap_scores),
             })
         } else {
             if cfg.has_selector() {
@@ -221,6 +271,7 @@ impl DFlashDraft {
         let draft = Self {
             cfg,
             fc,
+            fc_norm,
             enc_norm,
             output_norm,
             layers,
@@ -237,14 +288,16 @@ impl DFlashDraft {
         let bad = |what: String| Err(DFlashError::Mismatch(what));
         let kv = c.n_head_kv * c.head_dim;
         for (i, l) in self.layers.iter().enumerate() {
-            let ok = l.wq.rows() == c.n_head * c.head_dim
-                && l.wq.cols() == c.n_embd
-                && l.wk.rows() == kv
-                && l.wv.as_ref().is_none_or(|v| v.rows() == kv)
-                && l.wo.cols() == c.n_head * c.head_dim
-                && l.wo.rows() == c.n_embd
-                && l.q_norm.len() == c.head_dim
-                && l.k_norm.len() == c.head_dim
+            let per_head = |n: &Option<Vec<f32>>| n.as_ref().is_none_or(|n| n.len() == c.head_dim);
+            let ok = l.wq.is(c.n_head * c.head_dim, c.n_embd)
+                && l.wk.is(kv, c.n_embd)
+                && l.wv.as_ref().is_none_or(|v| v.is(kv, c.n_embd))
+                && l.wo.is(c.n_embd, c.n_head * c.head_dim)
+                && per_head(&l.q_norm)
+                && per_head(&l.k_norm)
+                && l.gate_heads
+                    .as_ref()
+                    .is_none_or(|g| g.rows() == c.n_head && g.cols() == c.n_embd)
                 && l.gate.rows() == c.n_ff
                 && l.down.rows() == c.n_embd;
             if !ok {
@@ -263,6 +316,13 @@ impl DFlashDraft {
         }
         if self.fc.rows() != c.n_embd || !self.fc.cols().is_multiple_of(c.target_layers.len()) {
             return bad("the fc projection does not match the target layer count".into());
+        }
+        // dflash.cpp:133-134: both are sized by the DRAFT's width.
+        if let Some(norm) = &self.fc_norm {
+            let features = c.n_embd * c.target_layers.len();
+            if norm.len() != features || self.fc.cols() != features {
+                return bad("fc_norm does not match the target layer count".into());
+            }
         }
         Ok(())
     }
@@ -322,24 +382,55 @@ impl DFlashDraft {
         if n == 0 {
             return;
         }
-        let flat: Vec<f32> = rows.iter().flatten().copied().collect();
+        let mut flat: Vec<f32> = rows.iter().flatten().copied().collect();
+        if let Some(norm) = &self.fc_norm {
+            flat = flat
+                .chunks(c.n_embd)
+                .zip(norm.chunks(c.n_embd).cycle())
+                .flat_map(|(slice, w)| rms_norm(slice, w, c.rms_eps))
+                .collect();
+        }
         let g = self.fc.apply_batch(&flat, n);
         let g: Vec<f32> = g
             .chunks(c.n_embd)
             .flat_map(|r| rms_norm(r, &self.enc_norm, c.rms_eps))
             .collect();
-        for (layer, kv) in self.layers.iter().zip(ctx.iter_mut()) {
+        for (il, (layer, kv)) in self.layers.iter().zip(ctx.iter_mut()).enumerate() {
             let k_raw = layer.wk.apply_batch(&g, n);
             let v_raw = layer.wv.as_ref().map(|wv| wv.apply_batch(&g, n));
-            self.push_kv(layer, &k_raw, v_raw.as_deref(), n, start_pos, kv);
+            let (k, v) = self.kv_rows(il, &k_raw, v_raw.as_deref(), n, start_pos);
+            kv.k.extend_from_slice(&k);
+            kv.v.extend_from_slice(&v);
         }
+    }
+
+    /// One row of Q or K: the per-head norm where the layer has one, then
+    /// RoPE where the layer rotates.
+    fn norm_and_rotate(
+        &self,
+        il: usize,
+        raw: &[f32],
+        norm: Option<&[f32]>,
+        pos: usize,
+    ) -> Vec<f32> {
+        let c = &self.cfg;
+        let mut row = match norm {
+            Some(w) => rms_norm_per_head(raw, w, c.head_dim, c.rms_eps),
+            None => raw.to_vec(),
+        };
+        if c.rope_layers[il] {
+            for head in row.chunks_mut(c.head_dim) {
+                apply_rope(&mut head[..c.n_rot], pos, c.rope_theta);
+            }
+        }
+        row
     }
 
     /// K normed and rotated, V projected or (shared) RMS-normed raw K,
     /// for `n` rows at `start_pos..`.
     fn kv_rows(
         &self,
-        layer: &Layer,
+        il: usize,
         k_raw: &[f32],
         v_raw: Option<&[f32]>,
         n: usize,
@@ -351,11 +442,8 @@ impl DFlashDraft {
         let mut v = Vec::with_capacity(n * w);
         for b in 0..n {
             let raw = &k_raw[b * w..(b + 1) * w];
-            let mut kr = rms_norm_per_head(raw, &layer.k_norm, c.head_dim, c.rms_eps);
-            for head in kr.chunks_mut(c.head_dim) {
-                apply_rope(&mut head[..c.n_rot], start_pos + b, c.rope_theta);
-            }
-            k.extend_from_slice(&kr);
+            let norm = self.layers[il].k_norm.as_deref();
+            k.extend(self.norm_and_rotate(il, raw, norm, start_pos + b));
             match v_raw {
                 Some(vr) => v.extend_from_slice(&vr[b * w..(b + 1) * w]),
                 None => {
@@ -366,20 +454,6 @@ impl DFlashDraft {
             }
         }
         (k, v)
-    }
-
-    fn push_kv(
-        &self,
-        layer: &Layer,
-        k_raw: &[f32],
-        v_raw: Option<&[f32]>,
-        n: usize,
-        start_pos: usize,
-        kv: &mut ContextKv,
-    ) {
-        let (k, v) = self.kv_rows(layer, k_raw, v_raw, n, start_pos);
-        kv.k.extend_from_slice(&k);
-        kv.v.extend_from_slice(&v);
     }
 
     fn token_row(&self, target: &Decoder, token: usize) -> Vec<f32> {
@@ -432,18 +506,11 @@ impl DFlashDraft {
             let q_raw = layer.wq.apply_batch(&xn, n_block);
             let k_raw = layer.wk.apply_batch(&xn, n_block);
             let v_raw = layer.wv.as_ref().map(|wv| wv.apply_batch(&xn, n_block));
-            let (bk, bv) = self.kv_rows(layer, &k_raw, v_raw.as_deref(), n_block, pos0);
+            let (bk, bv) = self.kv_rows(il, &k_raw, v_raw.as_deref(), n_block, pos0);
             let mut q = Vec::with_capacity(n_block * qw);
             for b in 0..n_block {
-                let mut qr = rms_norm_per_head(
-                    &q_raw[b * qw..(b + 1) * qw],
-                    &layer.q_norm,
-                    c.head_dim,
-                    c.rms_eps,
-                );
-                for head in qr.chunks_mut(c.head_dim) {
-                    apply_rope(&mut head[..c.n_rot], pos0 + b, c.rope_theta);
-                }
+                let raw = &q_raw[b * qw..(b + 1) * qw];
+                let mut qr = self.norm_and_rotate(il, raw, layer.q_norm.as_deref(), pos0 + b);
                 // `causal_gqa_attention_row` scales by 1/sqrt(head_dim);
                 // a draft with its own scale is folded into Q.
                 let fold = c.kq_scale * (c.head_dim as f32).sqrt();
@@ -496,6 +563,13 @@ impl DFlashDraft {
                     None,
                 ));
             }
+            if let Some(g) = &layer.gate_heads {
+                let gates = g.apply_batch(&xn, n_block);
+                for (head, g) in attn.chunks_mut(c.head_dim).zip(gates) {
+                    let g = 1.0 / (1.0 + (-g).exp());
+                    head.iter_mut().for_each(|v| *v *= g);
+                }
+            }
             let mut cur = layer.wo.apply_batch(&attn, n_block);
             if let Some(s) = c.value_scale {
                 cur.iter_mut().for_each(|v| *v *= s);
@@ -516,11 +590,7 @@ impl DFlashDraft {
             });
             let gate = layer.gate.apply_batch(&h, n_block);
             let up = layer.up.apply_batch(&h, n_block);
-            let act: Vec<f32> = gate
-                .iter()
-                .zip(&up)
-                .map(|(&g, &u)| g / (1.0 + (-g).exp()) * u)
-                .collect();
+            let act = c.act.apply(&gate, &up);
             let mut out = layer.down.apply_batch(&act, n_block);
             if let (Some(cv), Some(d)) = (&layer.ffn_conv, &ffn_dyn) {
                 out = conv(&out, d, &cv.base, 1, c, n_block);
@@ -545,7 +615,7 @@ impl DFlashDraft {
                 if let Some(s) = c.logit_scale {
                     *v *= s;
                 }
-                if let Some(cap) = c.final_logit_softcap {
+                if let Some(cap) = c.final_logit_softcap.filter(|_| !c.softcap_scores) {
                     *v = (*v / cap).tanh() * cap;
                 }
             }
@@ -624,6 +694,9 @@ mod tests {
             value_scale: None,
             logit_scale: None,
             final_logit_softcap: None,
+            softcap_scores: false,
+            act: frink_moe::GluAct::Swiglu,
+            rope_layers: vec![true],
         }
     }
 

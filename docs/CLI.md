@@ -308,7 +308,10 @@ other upstream type is refused by name. A DFlash draft reads the
 target's residual stream and drafts a whole block in one pass;
 `--spec-draft-n-max` is clamped to its trained block minus one. Refused:
 a draft whose widths, token table or target layers do not fit the
-target, and the DSpark, LiLiCorr and reduced-vocabulary variants.
+target, and the DSpark, LiLiCorr and reduced-vocabulary variants. The
+optional parts of a draft are read when the file has them: attention
+biases, a per-head attention gate, `fc_norm`, either GELU,
+`attention.rope_pattern`, and no QK norm.
 
 A target with recurrent (Mamba) layers is served (its caches are
 checkpointed around each verify batch). `-md` is refused with

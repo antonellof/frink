@@ -309,6 +309,12 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A DFlash draft with `attention.rope_pattern` or
+  `selector_softcap_after_correction` runs its own graph** (#843). Both
+  keys were ignored, so the draft proposed worse tokens. The output did
+  not change: the target checks every token. Drafts with attention
+  biases, a per-head gate, `fc_norm`, a GELU or no QK norm were refused
+  and load now.
 - **`-dev none` and `-ngl 0` run on the CPU in `frink run`** (#872). On a
   build with a GPU backend the process recorded its device before it read
   the flags, and the answer is kept for the life of the process: Q, K and
