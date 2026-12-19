@@ -418,6 +418,12 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A reply cut off before a tool call names its tool no longer aborts
+  the server** (#930). With Qwen3-Coder, GLM-4.6/4.7, MiniMax-M2 and
+  DeepSeek-V3.2 calls, a reply that ended between the call's opener and
+  the end of the tool's name (`max_tokens` is enough) overflowed the
+  stack. It is now no call, as in llama.cpp. The stream sends no opener;
+  the non-streamed answer still has it in `content` (#924).
 - **Routed experts on Metal follow ggml's rule for a short prefill**
   (#909). A prefill of fewer than 32 tokens, or over weight rows under
   64 wide, ran the GEMM that rounds weights and activations to half,

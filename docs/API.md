@@ -1226,6 +1226,9 @@ implies, resolved the same way on `/v1/chat/completions`,
   `args` object as the model wrote it (`{}` when it is not an object),
   as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
+- For Qwen3-Coder, GLM, MiniMax-M2 and DeepSeek-V3.2, a reply cut off
+  before the call names its tool has no call. The stream sends no opener;
+  the non-streamed answer still has it in `content` (#924).
 - A call naming a tool the request did not offer is dropped; a
   namespaced name (`skills:read`) is forwarded. Inkling forwards every
   name, as llama.cpp's Inkling parser does.
