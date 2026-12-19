@@ -1,7 +1,8 @@
 //! One image cut into several, as libmtmd's slicing preprocessors do it
 //! at the pin (`mtmd_image_preproc_out` with `grid_x` and `grid_y` set,
 //! `tools/mtmd/mtmd-image.cpp`), and the tilings that have a
-//! user here: Idefics3's, InternVL's and LLaVA 1.6's ([`TileResize`]).
+//! user here: Idefics3's, InternVL's, LLaVA 1.6's and MiniCPM-V's
+//! ([`TileResize`]).
 //!
 //! A projector that takes an image whole leaves [`ImageParts::One`]; one
 //! that tiles leaves an overview and a grid of tiles, each of which the
@@ -15,7 +16,9 @@
 
 use super::config::{invalid, refused, MmprojError};
 use super::image::MAX_PIXELS;
-use super::preprocess::{letterbox, resize_pillow, Resample, RgbImage, SmartResize};
+use super::preprocess::{
+    letterbox, limit_long_edge, resize_pillow, Resample, RgbImage, SmartResize,
+};
 
 /// What one image becomes: itself, or an overview and its tiles.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,10 +94,22 @@ pub enum TileRule {
     /// but the grids, `(columns, rows)`, are the file's own, in its
     /// order, which decides a tie.
     Pinpoints(Vec<(usize, usize)>),
+    /// The same preprocessor without pinpoints (MiniCPM-V): the grid whose
+    /// aspect is nearest the image's ([`closest_grid`]), and slices and
+    /// an overview that keep their own aspect, each of about `side *
+    /// side` pixels with both sides a multiple of `align`
+    /// ([`best_resize`]).
+    Uhd {
+        /// `get_slice_align`.
+        align: usize,
+        /// `max_slice_nums`.
+        max_slices: usize,
+    },
 }
 
-/// Square tiles of `side`, plus the whole image at one tile's size
-/// (`mtmd_image_preprocessor_idefics3`, `_internvl` and `_llava_uhd`).
+/// Tiles of `side`, square but for [`TileRule::Uhd`]'s, plus the whole
+/// image at one tile's size (`mtmd_image_preprocessor_idefics3`,
+/// `_internvl` and `_llava_uhd`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileResize {
     /// `clip.vision.image_size`.
@@ -109,6 +124,64 @@ pub struct TileGrid {
     pub resized: Option<(usize, usize)>,
     pub cols: usize,
     pub rows: usize,
+    /// One tile's size, and the overview's.
+    pub tile: (usize, usize),
+    pub overview: (usize, usize),
+}
+
+/// `get_best_grid`: of the ways to split `n - 1`, `n` and `n + 1` slices
+/// into columns and rows, the one whose aspect is nearest the image's,
+/// the first of two that tie; `n` is the image's area over a `side`
+/// square's, rounded up and at most `max_slices`. One slice is never a
+/// candidate, so an image past `side` on one edge only is cut in two.
+fn closest_grid((width, height): (usize, usize), side: usize, max_slices: usize) -> (usize, usize) {
+    // C's `log`, in double, kept as a float.
+    let log_ratio = f64::from(width as f32 / height as f32).ln() as f32;
+    let ratio = width as f32 * height as f32 / (side * side) as f32;
+    let n = (ratio.ceil() as usize).min(max_slices);
+    let mut best = (1, 1);
+    let mut least = f32::INFINITY;
+    for n in n.saturating_sub(1)..=n + 1 {
+        if n == 1 || n > max_slices {
+            continue;
+        }
+        for cols in (1..=n).filter(|m| n.is_multiple_of(*m)) {
+            let rows = n / cols;
+            let aspect = (cols as f64 / rows as f64).ln();
+            let error = (f64::from(log_ratio) - aspect).abs() as f32;
+            if error < least {
+                (best, least) = ((cols, rows), error);
+            }
+        }
+    }
+    best
+}
+
+/// `ensure_divide`: `length` to the nearest multiple of `unit`, a half up
+/// (`std::round`), at least one.
+fn snap(length: usize, unit: usize) -> usize {
+    ((length as f64 / unit as f64).round() as usize * unit).max(unit)
+}
+
+/// `get_best_resize`: the size with the image's aspect and `side * side`
+/// pixels, for one over that or (`upscale`) any, each side snapped to
+/// `align`; a thin one keeps to the pin's pixel cap
+/// (`uhd_max_pixels`) by its long edge.
+fn best_resize(
+    (mut width, mut height): (usize, usize),
+    side: usize,
+    align: usize,
+    upscale: bool,
+) -> (usize, usize) {
+    if width * height > side * side || upscale {
+        let r = width as f32 / height as f32;
+        height = (side as f32 / r.sqrt()) as usize;
+        width = (height as f32 * r) as usize;
+    }
+    let max_pixels = (side * side / 3 * 4 + align * align) as i64;
+    let size = (snap(width, align) as i64, snap(height, align) as i64);
+    let (w, h) = limit_long_edge(size, align as i64, max_pixels);
+    (w as usize, h as usize)
 }
 
 /// `set_internvl_dhr_res_candidates` (`mtmd-model.cpp:4906`): the grids,
@@ -155,6 +228,7 @@ impl TileResize {
     pub fn grid(&self, width: usize, height: usize) -> Result<Option<TileGrid>, MmprojError> {
         let side = self.side;
         let whole = width <= side && height <= side;
+        let mut sizes = ((side, side), (side, side));
         let (resized, (w, h)) = match &self.rule {
             &TileRule::LongestEdge(longest) => {
                 // `(int) (longest_edge / aspect_ratio)` in f64, then up
@@ -183,7 +257,9 @@ impl TileResize {
                 .target(width, height);
                 (None, target)
             }
-            TileRule::BestOf { .. } | TileRule::Pinpoints(_) if whole => return Ok(None),
+            TileRule::BestOf { .. } | TileRule::Pinpoints(_) | TileRule::Uhd { .. } if whole => {
+                return Ok(None)
+            }
             &TileRule::BestOf { min, max } => {
                 let (cols, rows) = best_grid((width, height), side, grid_candidates(min, max))
                     .ok_or_else(|| {
@@ -196,29 +272,42 @@ impl TileResize {
                     .ok_or_else(|| invalid("no pinpoint to choose a grid from"))?;
                 (None, (cols * side, rows * side))
             }
+            &TileRule::Uhd { align, max_slices } => {
+                let (cols, rows) = closest_grid((width, height), side, max_slices);
+                // `get_refine_size`: one cell of the grid, resized as an
+                // image of its own.
+                let cell = (snap(width, cols) / cols, snap(height, rows) / rows);
+                let tile = best_resize(cell, side, align, true);
+                sizes = (tile, best_resize((width, height), side, align, false));
+                (None, (cols * tile.0, rows * tile.1))
+            }
         };
+        let (tile, overview) = sizes;
         if w == 0 || h == 0 || w > MAX_RESIZE_SIDE || h > MAX_RESIZE_SIDE {
             return Err(refused(format!(
                 "a {width}x{height} image, which the projector's preprocessor scales to \
                  {w}x{h} (each side must be 1 to {MAX_RESIZE_SIDE})"
             )));
         }
-        let (cols, rows) = (w.div_ceil(side), h.div_ceil(side));
-        let (out_w, out_h) = (cols * side, rows * side);
+        let (cols, rows) = (w.div_ceil(tile.0), h.div_ceil(tile.1));
+        let (out_w, out_h) = (cols * tile.0, rows * tile.1);
         if out_w > MAX_RESIZE_SIDE
             || out_h > MAX_RESIZE_SIDE
             || (out_w as u64) * (out_h as u64) > MAX_PIXELS
         {
             return Err(refused(format!(
                 "a {width}x{height} image, which the projector's preprocessor cuts into \
-                 {cols}x{rows} tiles of {side}x{side} pixels: at most {MAX_RESIZE_SIDE} \
-                 pixels a side and {MAX_PIXELS} in all"
+                 {cols}x{rows} tiles of {}x{} pixels: at most {MAX_RESIZE_SIDE} \
+                 pixels a side and {MAX_PIXELS} in all",
+                tile.0, tile.1
             )));
         }
         Ok(Some(TileGrid {
             resized,
             cols,
             rows,
+            tile,
+            overview,
         }))
     }
 
@@ -235,22 +324,24 @@ impl TileResize {
             let whole = resize_pillow(img, side, side, Resample::Bicubic);
             return Ok(ImageParts::One(whole));
         };
-        let (w, h) = (grid.cols * side, grid.rows * side);
+        let (tile_w, tile_h) = grid.tile;
+        let (w, h) = (grid.cols * tile_w, grid.rows * tile_h);
+        let (over_w, over_h) = grid.overview;
         let (overview, refined) = match grid.resized {
             Some((rw, rh)) => {
                 let resized = resize_pillow(img, rw, rh, Resample::Lanczos);
                 let refined = resize_pillow(&resized, w, h, Resample::Lanczos);
-                let overview = resize_pillow(&refined, side, side, Resample::Lanczos);
+                let overview = resize_pillow(&refined, over_w, over_h, Resample::Lanczos);
                 (overview, refined)
             }
             None => (
-                resize_pillow(img, side, side, Resample::Bicubic),
+                resize_pillow(img, over_w, over_h, Resample::Bicubic),
                 letterbox(img, (w, h), Resample::Bicubic, [0; 3]),
             ),
         };
         let tiles = (0..grid.rows)
-            .flat_map(|y| (0..grid.cols).map(move |x| (x * side, y * side)))
-            .map(|at| crop(&refined, at, side))
+            .flat_map(|y| (0..grid.cols).map(move |x| (x * tile_w, y * tile_h)))
+            .map(|at| crop(&refined, at, grid.tile))
             .collect();
         Ok(ImageParts::Tiled {
             overview,
@@ -261,15 +352,15 @@ impl TileResize {
     }
 }
 
-/// `img_tool::crop`: the `side` square of `img` whose corner is `(x, y)`.
-fn crop(img: &RgbImage, (x, y): (usize, usize), side: usize) -> RgbImage {
-    let data = (y..y + side)
-        .flat_map(|row| &img.data[(row * img.width + x) * 3..][..side * 3])
+/// `img_tool::crop`: the `w` by `h` part of `img` whose corner is `(x, y)`.
+fn crop(img: &RgbImage, (x, y): (usize, usize), (w, h): (usize, usize)) -> RgbImage {
+    let data = (y..y + h)
+        .flat_map(|row| &img.data[(row * img.width + x) * 3..][..w * 3])
         .copied()
         .collect();
     RgbImage {
-        width: side,
-        height: side,
+        width: w,
+        height: h,
         data,
     }
 }

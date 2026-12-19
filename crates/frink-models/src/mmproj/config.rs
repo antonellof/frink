@@ -17,8 +17,9 @@
 //! Gemma 3 arm) and tensor reader ([`super::reader`]); `pixtral`
 //! (`models/pixtral.cpp`) likewise in [`super::pixtral`], and `mlp`
 //! (LLaVA 1.5 and 1.6, `models/llava.cpp`) in [`super::llava`], and `idefics3`
-//! (SigLIP again) in [`super::idefics3`], and `internvl` in
-//! [`super::internvl`].
+//! (SigLIP again) in [`super::idefics3`], `internvl` in
+//! [`super::internvl`] and `resampler` (MiniCPM-V, SigLIP too) in
+//! [`super::minicpmv`].
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
@@ -142,15 +143,8 @@ pub struct VisionHparams {
     /// after `set_limit_image_tokens(8, 1024)`, the image letterboxed
     /// into it; for Gemma 3 and LLaVA 1.5 the image letterboxed into
     /// `clip.vision.image_size`; for Idefics3, InternVL and LLaVA 1.6 tiles of that
-    /// size.
+    /// size; for MiniCPM-V slices of about as many pixels.
     pub resize: Resize,
-}
-
-impl VisionHparams {
-    /// `kq_scale`: `1.0f / sqrtf(d_head)`.
-    pub fn kq_scale(&self) -> f32 {
-        1.0 / (self.d_head as f32).sqrt()
-    }
 }
 
 /// The block FFN between `up` and `down`, with the gate when it has
@@ -313,6 +307,8 @@ pub enum VisionTower {
     Idefics3(super::idefics3::Idefics3Vision),
     /// `internvl` ([`super::internvl`]).
     InternVl(super::internvl::InternVlVision),
+    /// `resampler` ([`super::minicpmv`]).
+    MiniCpm(Box<super::minicpmv::MiniCpmVision>),
 }
 
 impl VisionTower {
@@ -332,6 +328,9 @@ impl VisionTower {
             Projector::Mlp => Ok(Self::Llava(super::llava::load_llava(file)?)),
             Projector::Idefics3 => Ok(Self::Idefics3(super::idefics3::load_idefics3(file)?)),
             Projector::InternVl => Ok(Self::InternVl(super::internvl::load_internvl(file)?)),
+            Projector::Resampler => Ok(Self::MiniCpm(Box::new(super::minicpmv::load_minicpmv(
+                file,
+            )?))),
         }
     }
 }
@@ -436,12 +435,17 @@ pub(super) fn hparams(
             | Projector::Gemma3
             | Projector::Idefics3
             | Projector::InternVl
+            | Projector::Resampler
             | Projector::Mlp,
             true,
             false,
         ) => FfnOp::Gelu,
         (
-            Projector::Qwen3Vl | Projector::Gemma3 | Projector::Idefics3 | Projector::InternVl,
+            Projector::Qwen3Vl
+            | Projector::Gemma3
+            | Projector::Idefics3
+            | Projector::InternVl
+            | Projector::Resampler,
             false,
             false,
         ) => {
@@ -454,6 +458,7 @@ pub(super) fn hparams(
             | Projector::Gemma3
             | Projector::Idefics3
             | Projector::InternVl
+            | Projector::Resampler
             | Projector::Qwen2Vl
             | Projector::Mlp,
             false,
@@ -490,6 +495,7 @@ pub(super) fn hparams(
         Projector::InternVl => {
             super::internvl::arm(file, image_size, patch_size, (n_embd, n_layer))?
         }
+        Projector::Resampler => super::minicpmv::arm(file, image_size, patch_size)?,
     };
     if arm.n_merge >= 65536 {
         return Err(invalid(format!(

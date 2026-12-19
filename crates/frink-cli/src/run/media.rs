@@ -20,7 +20,7 @@
 //!   prepended per image when the prompt holds none, and a marker count
 //!   that is not the image count refused (`mtmd-cli.cpp:393`; frink's
 //!   message is `mtmd_tokenize`'s, which says the same). There is no
-//!   limit on the count. A projector that tiles (Idefics3, InternVL, LLaVA 1.6) makes several
+//!   limit on the count. A projector that tiles (Idefics3, InternVL, LLaVA 1.6, MiniCPM-V) makes several
 //!   chunks of one image. Each image or tile is encoded on its own
 //!   (`mtmd_batch_add_chunk` batches only for a graph that
 //!   `support_batch`es, and no Qwen graph does) and decoded at the
