@@ -126,6 +126,8 @@ default.
 | `FRINK_EXPERT_CACHE_BYTES` | MoE expert-streaming cache budget; see [Expert streaming](#expert-streaming) |
 | `FRINK_SSD_STREAMING` | `1`, stream MoE experts from disk; `0`, never. Unset decides at load; see [Expert streaming](#expert-streaming) |
 | `FRINK_EXPERT_READERS` | Threads that read streamed MoE experts from disk, 1 to 64 (default `8`). Any other value stops the load. See [Expert streaming](#expert-streaming) |
+| `FRINK_EXPERT_IO` | How streamed MoE experts are read: `direct` (default), past the OS file cache, or `cached`, through it. Any other value stops the load. See [Expert streaming](#expert-streaming) |
+| `FRINK_EXPERT_GATE_AHEAD` | `1`, guess the next layer's experts and start reading them a layer early (default `0`). CPU decode of a streamed GGUF model only: refused at load with a GPU backend on, or for Kimi. Any other value stops the load. See [Expert streaming](#expert-streaming) |
 | `FRINK_REPACK_CACHE_BYTES` | Bytes the interleaved-weight (`repack`) cache may retain, evicting least-recently-used. `0` disables it (every CPU matvec repacks per call). Unset: a quarter of available memory less the fit headroom and `FRINK_EXPERT_CACHE_BYTES` |
 | `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal). Refused at startup on Inkling 2, which places its own matvecs (`-ngl all` on Metal) and reads no budget |
 | `FRINK_DEVICE_BUDGET_BYTES` | Override the probed memory budget the pre-load KV check plans against (Metal `recommendedMaxWorkingSetSize` / free VRAM / host RAM minus a reserve). For container limits and shared GPUs |
@@ -151,8 +153,9 @@ unknown resolves to resident.
 
 The budget buys whole slots of the largest expert's size; the load
 line says how many (`frink: expert store: N of M routed experts
-resident`). The most-picked experts stay resident, and a miss colder
-than every resident expert is read uncached. On Metal the slots are one
+resident`). The experts picked most in recent tokens stay resident (a
+pick's weight halves in about 83 tokens), and a miss colder than every
+resident expert is used once and not kept. On Metal the slots are one
 Shared buffer, not counted again by `FRINK_METAL_WEIGHT_CACHE_BYTES`,
 and the packed MoE kernels read it in place. A streamed layer decodes
 through the per-layer launch with host routing (the whole-model decode
@@ -168,6 +171,22 @@ starts reading as soon as the router has chosen it, and the shared
 experts run while it reads; a host prefill reads the next expert ahead
 of the one computing. The reads change when bytes arrive, never which
 experts are resident or what is computed.
+
+Expert reads bypass the OS file cache (`O_DIRECT` on Linux, `F_NOCACHE`
+on macOS), so a read expert is in RAM once, in the store. A filesystem
+that refuses is read through the cache instead, with a line saying so;
+other systems always are. `FRINK_EXPERT_IO=cached` asks for the file
+cache, which can pay when the checkpoint does fit in RAM. On Metal the
+checkpoint's mapping is still made resident whole, experts included, so
+the saving is the CPU's for now
+([`plans/out-of-core-moe.md`](plans/out-of-core-moe.md)).
+
+`FRINK_EXPERT_GATE_AHEAD=1` runs each streamed layer's router once more,
+a layer early, and starts reading the experts it names behind every read
+a step is waiting on. The layer's own router still decides; a wrong
+guess costs its read. The guessed reads hold at most a quarter of
+`FRINK_EXPERT_CACHE_BYTES` beside the cache, or one expert if that is
+more.
 
 ### Sharing pages between prompts
 

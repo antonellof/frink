@@ -49,7 +49,7 @@ use crate::kda::KdaAttnWeights;
 use crate::kimi_decoder::DenseMlpWeights;
 use crate::latent_moe::{KimiExpertBacking, KimiExpertWeights, KimiLatentMoeWeights};
 use crate::mla::{MlaAttnWeights, MlaKvB, MlaQProj};
-use frink_core::expert_store::{ExpertKey, ExpertSource, ExpertStore};
+use frink_core::expert_store::{ExpertKey, ExpertSource, ExpertStore, RangeFile};
 
 #[derive(Debug, Error)]
 pub enum KimiLoadError {
@@ -410,7 +410,7 @@ impl KimiStoredExpertLayout {
 /// positionally from the owning shard files and concatenated in
 /// `KimiStoredExpertLayout`'s fixed order.
 pub struct KimiExpertSource {
-    files: Vec<std::fs::File>,
+    files: Vec<RangeFile>,
     /// (layer, expert) -> six (file index, offset, len) segments.
     segments: std::collections::HashMap<ExpertKey, [(usize, u64, usize); 6]>,
 }
@@ -427,26 +427,7 @@ impl ExpertSource for KimiExpertSource {
             .segments
             .get(&key)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{key:?}")))?;
-        let total: usize = segs.iter().map(|&(_, _, len)| len).sum();
-        let mut buf = vec![0u8; total];
-        let mut written = 0;
-        for &(fi, offset, len) in segs {
-            let dst = &mut buf[written..written + len];
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::FileExt;
-                self.files[fi].read_exact_at(dst, offset)?;
-            }
-            #[cfg(not(unix))]
-            {
-                use std::io::{Read, Seek, SeekFrom};
-                let mut f = &self.files[fi];
-                f.seek(SeekFrom::Start(offset))?;
-                f.read_exact(dst)?;
-            }
-            written += len;
-        }
-        Ok(buf)
+        RangeFile::read_segments(&self.files, segs)
     }
 }
 
@@ -725,7 +706,8 @@ pub fn load_kimi_checkpoint_with_expert_cache(
 
     // Collect every MoE layer's per-expert file segments, then swap
     // each layer's backing to the one shared store.
-    let mut files: Vec<std::fs::File> = Vec::new();
+    let io = frink_core::expert_store::expert_io_from_env().map_err(KimiLoadError::Other)?;
+    let mut files: Vec<RangeFile> = Vec::new();
     let mut path_index: std::collections::HashMap<std::path::PathBuf, usize> =
         std::collections::HashMap::new();
     let mut segments: std::collections::HashMap<ExpertKey, [(usize, u64, usize); 6]> =
@@ -761,7 +743,7 @@ pub fn load_kimi_checkpoint_with_expert_cache(
                     Some(&fi) => fi,
                     None => {
                         let fi = files.len();
-                        files.push(std::fs::File::open(path).map_err(|e| {
+                        files.push(RangeFile::open(path, io).map_err(|e| {
                             KimiLoadError::Other(format!(
                                 "opening shard file {} for expert streaming: {e}",
                                 path.display()
@@ -789,6 +771,11 @@ pub fn load_kimi_checkpoint_with_expert_cache(
     }
     let readers =
         frink_core::expert_store::expert_readers_from_env().map_err(KimiLoadError::Other)?;
+    if frink_core::expert_store::gate_ahead_from_env().map_err(KimiLoadError::Other)? {
+        return Err(KimiLoadError::Other(
+            "FRINK_EXPERT_GATE_AHEAD=1 is not implemented for Kimi's decoder".to_string(),
+        ));
+    }
     let store = std::sync::Arc::new(
         ExpertStore::new(KimiExpertSource { files, segments }, budget as usize)
             .with_readers(readers),

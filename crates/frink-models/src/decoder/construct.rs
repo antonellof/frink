@@ -2,14 +2,13 @@
 //! (`Decoder::new_random_small`) and probing the kernels a loaded one
 //! will dispatch.
 
-use std::sync::atomic::AtomicU64;
-
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::ExpertWeights;
 
 use crate::config::ModelConfig;
 use crate::norm::NormOp;
+use crate::routing_counts::RoutingCounts;
 
 use super::config_alibi_slopes;
 use super::{AttnWeights, Decoder, ExpertBacking, KvWindowPolicy, LayerWeights, MoeWeights};
@@ -192,7 +191,8 @@ impl Decoder {
             let experts: Vec<ExpertWeights> =
                 (0..n_experts).map(|_| make_expert(&mut rng)).collect();
             let shared_experts = (0..n_shared).map(|_| make_expert(&mut rng)).collect();
-            let activation_counts = (0..experts.len()).map(|_| AtomicU64::new(0)).collect();
+            let activation_counts =
+                RoutingCounts::new(experts.len(), config.moe.n_experts_active).into();
 
             let moe = MoeWeights {
                 exp_probs_bias: None,

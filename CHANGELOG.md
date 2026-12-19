@@ -36,6 +36,23 @@ are the ones worth reading twice.
   libllama, one at `n_batch` 5, one with two images, one without the
   merger.
 
+- **Expert streaming reads past the file cache, by priority, and can
+  read a layer ahead** (#406), after ideas in
+  [Magnitude](https://github.com/magnitudedev/magnitude). Streamed
+  experts are read with `O_DIRECT` (Linux) or `F_NOCACHE` (macOS)
+  instead of leaving a second copy in the page cache;
+  `FRINK_EXPERT_IO=cached` keeps the old reads, and a filesystem that
+  refuses falls back to them. Reads a step waits on go before
+  speculative ones, which are cancelled if nobody started them.
+  `FRINK_EXPERT_GATE_AHEAD=1` (off by default, CPU decode) runs the next
+  streamed layer's router on this layer's residual and starts reading
+  the experts it names; the real router still decides. Eviction now
+  ranks by recent routing, fading every 16 tokens, where lifetime counts
+  kept an early prompt's experts resident. Tokens and logits are
+  unchanged at every budget. Not measured. Found on the way: on Metal
+  the mapped checkpoint is made resident whole, streamed experts
+  included.
+
 - **Gemma 3 images** (#407, multimodal step 7): the `gemma3` mmproj is
   served on the CPU and on Metal, from `frink run --mmproj --image`,
   the server's chat routes and the library. The SigLIP tower

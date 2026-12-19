@@ -30,8 +30,9 @@
 //!   at all, is decided by the same code for both.
 //! - The policy is hotness first, recency second. With an
 //!   [`ExpertHotness`] attached ([`ExpertStore::with_hotness`]), the
-//!   victim is the unpinned entry with the fewest real routing
-//!   selections, ties broken by least recent use, and a miss that is
+//!   victim is the unpinned entry with the lowest score from real
+//!   routing selections (the decoder's fades with tokens routed), ties
+//!   broken by least recent use, and a miss that is
 //!   COLDER than every evictable entry is served without being
 //!   admitted, so one cold expert cannot push out a hot one. Without
 //!   it every expert reads as equally hot and the policy is plain LRU.
@@ -54,7 +55,8 @@
 //!   to a wrong answer or a deadlock.
 //! - Every read runs on the store's reader pool (`readers.rs`,
 //!   `FRINK_EXPERT_READERS` threads, started on the first miss), with
-//!   positional reads and outside the store lock. An acquire submits
+//!   positional reads that bypass the OS file cache ([`RangeFile`],
+//!   `FRINK_EXPERT_IO`) and outside the store lock. An acquire submits
 //!   all of its misses before it waits on any, so the misses of one
 //!   top-k are read at once rather than one after another. A reader
 //!   only fills a heap buffer; the acquiring thread then places the
@@ -71,6 +73,11 @@
 //!   written only at placement, under the store lock and the pool's
 //!   device lock, the lock [`ExpertStore::with_slab`] holds while a GPU
 //!   launch reads. In-flight prefetch bytes are capped at the budget.
+//! - The pool has two classes (`readers.rs`). Reads of experts a router
+//!   chose go first; [`ExpertStore::prefetch_predicted`]'s guesses start
+//!   only when none of those is queued, and leave one reader free. A
+//!   guess the router confirms is promoted; one dropped before a reader
+//!   started it is cancelled.
 //! - Two concurrent misses on the *same* expert that no prefetch
 //!   started may both read it; the first to insert wins and the
 //!   loser's buffer becomes that caller's private pass-through copy:
@@ -79,11 +86,12 @@
 //! Bounded work per token: a decode step acquires each layer's top-k
 //! once, so it reads at most `top_k` experts per routed layer and
 //! admits (and so evicts) at most that many. A prefetch names keys the
-//! router already chose; nothing here guesses a layer ahead.
+//! router already chose, or guesses within their own byte bound; which
+//! experts are acquired, placed and evicted never depends on a guess.
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expert_slab::SlotMemory;
@@ -93,9 +101,12 @@ pub use bytes::ExpertBytes;
 use bytes::SlotPool;
 mod readers;
 pub use readers::{expert_readers_from_env, DEFAULT_EXPERT_READERS, MAX_EXPERT_READERS};
-use readers::{PendingRead, ReadPool};
+use readers::{PendingRead, Priority, ReadPool};
 mod prefetch;
-pub use prefetch::Prefetch;
+use prefetch::InFlight;
+pub use prefetch::{gate_ahead_from_env, Prefetch};
+mod range_file;
+pub use range_file::{expert_io_from_env, ExpertIo, RangeFile};
 
 /// Stable identity of one routed expert within a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -118,8 +129,9 @@ pub trait ExpertSource: Send + Sync + 'static {
     fn read_expert(&self, key: ExpertKey) -> io::Result<Vec<u8>>;
 }
 
-/// How often each expert has been ROUTED to: the hotness the eviction
-/// policy ranks by. Implemented by whoever routes (the decoder's
+/// How hot each expert's ROUTING is, larger being hotter: what the
+/// eviction policy ranks by. The unit and how fast old selections fade
+/// are the implementor's. Implemented by whoever routes (the decoder's
 /// per-layer activation counters), so the store reads the one count
 /// the rest of the engine already keeps rather than a second tally of
 /// its own that could disagree with it.
@@ -210,6 +222,21 @@ pub struct ExpertStoreStats {
     pub prefetch_used: u64,
     /// Of those, reads dropped with their [`Prefetch`] untaken.
     pub prefetch_discarded: u64,
+    /// Calls of [`ExpertStore::prefetch_predicted`]: each is one extra
+    /// router run by the decoder.
+    pub predictions: u64,
+    /// Reads a [`ExpertStore::prefetch_predicted`] started: guesses at a
+    /// layer's routing made before it routed. None of them is in
+    /// `prefetched`. Once no handle is left, each is in exactly one of
+    /// the next three.
+    pub predicted: u64,
+    /// Of those, reads an acquire took over: the guess was right.
+    pub predicted_used: u64,
+    /// Of those, reads a reader had started when the guess was dropped:
+    /// I/O for nothing.
+    pub predicted_wasted: u64,
+    /// Of those, reads dropped before any reader started them: no I/O.
+    pub predicted_cancelled: u64,
 }
 
 struct Entry {
@@ -232,11 +259,13 @@ struct Inner {
     clock: u64,
     /// Slot mode only: slots no entry occupies.
     free_slots: Vec<u32>,
-    /// Reads a [`Prefetch`] started that no acquire has taken yet, with
-    /// each one's length. A key is here or in `entries`, never both at
+    /// Reads a [`Prefetch`] started that no acquire has taken yet. A key
+    /// is here or in `entries`, never both at
     /// the start of a read, and an acquire that takes it removes it.
-    in_flight: HashMap<ExpertKey, (Arc<PendingRead>, usize)>,
-    /// Sum of the lengths in `in_flight`, capped at the budget.
+    in_flight: HashMap<ExpertKey, InFlight>,
+    /// Sum of the lengths of the reads in `in_flight` that no prediction
+    /// started, capped at the budget. Predicted reads are bounded apart
+    /// (`ExpertStore::predicted_bytes`).
     in_flight_bytes: usize,
 }
 
@@ -286,6 +315,17 @@ pub struct ExpertStore<S: ExpertSource> {
     prefetched: AtomicU64,
     prefetch_used: AtomicU64,
     prefetch_discarded: AtomicU64,
+    predictions: AtomicU64,
+    predicted: AtomicU64,
+    predicted_used: AtomicU64,
+    predicted_wasted: AtomicU64,
+    predicted_cancelled: AtomicU64,
+    /// Bytes predicted reads hold or will hold, until claimed or freed.
+    predicted_bytes: Arc<AtomicUsize>,
+    /// The next [`Prefetch`]'s id.
+    next_prefetch: AtomicU64,
+    /// See [`ExpertStore::set_gate_ahead`].
+    gate_ahead: AtomicBool,
 }
 
 impl<S: ExpertSource> Drop for ExpertStore<S> {
@@ -346,6 +386,14 @@ impl<S: ExpertSource> ExpertStore<S> {
             prefetched: AtomicU64::new(0),
             prefetch_used: AtomicU64::new(0),
             prefetch_discarded: AtomicU64::new(0),
+            predictions: AtomicU64::new(0),
+            predicted: AtomicU64::new(0),
+            predicted_used: AtomicU64::new(0),
+            predicted_wasted: AtomicU64::new(0),
+            predicted_cancelled: AtomicU64::new(0),
+            predicted_bytes: Arc::new(AtomicUsize::new(0)),
+            next_prefetch: AtomicU64::new(0),
+            gate_ahead: AtomicBool::new(false),
         }
     }
 
@@ -369,10 +417,10 @@ impl<S: ExpertSource> ExpertStore<S> {
 
     /// Starts reading `key` on the pool into `read`: the one way any
     /// read starts, for an acquire and a prefetch alike.
-    fn start_read(&self, key: ExpertKey, read: &Arc<PendingRead>) {
+    fn start_read(&self, key: ExpertKey, read: &Arc<PendingRead>, priority: Priority) {
         let source = Arc::clone(&self.source);
         self.pool()
-            .submit(read.job(move || source.read_expert(key)));
+            .submit(read, priority, move || source.read_expert(key));
     }
 
     /// Ranks eviction by `hotness` (see the module docs). Without it
@@ -380,6 +428,17 @@ impl<S: ExpertSource> ExpertStore<S> {
     pub fn with_hotness(mut self, hotness: Arc<dyn ExpertHotness>) -> Self {
         self.hotness = Some(hotness);
         self
+    }
+
+    /// Asks whoever decodes through this store to predict each layer's
+    /// experts a layer early ([`Self::prefetch_predicted`]). Off unless
+    /// `FRINK_EXPERT_GATE_AHEAD=1` ([`gate_ahead_from_env`]).
+    pub fn set_gate_ahead(&self, on: bool) {
+        self.gate_ahead.store(on, Ordering::Relaxed);
+    }
+
+    pub fn gate_ahead(&self) -> bool {
+        self.gate_ahead.load(Ordering::Relaxed)
     }
 
     pub fn budget_bytes(&self) -> usize {
@@ -423,6 +482,11 @@ impl<S: ExpertSource> ExpertStore<S> {
             prefetched: self.prefetched.load(Ordering::Relaxed),
             prefetch_used: self.prefetch_used.load(Ordering::Relaxed),
             prefetch_discarded: self.prefetch_discarded.load(Ordering::Relaxed),
+            predictions: self.predictions.load(Ordering::Relaxed),
+            predicted: self.predicted.load(Ordering::Relaxed),
+            predicted_used: self.predicted_used.load(Ordering::Relaxed),
+            predicted_wasted: self.predicted_wasted.load(Ordering::Relaxed),
+            predicted_cancelled: self.predicted_cancelled.load(Ordering::Relaxed),
         }
     }
 
@@ -471,49 +535,11 @@ impl<S: ExpertSource> ExpertStore<S> {
             .contains_key(&key)
     }
 
-    /// Starts reading every key of `keys` that is neither resident nor
-    /// already in flight, and returns at once. An acquire of one of them
-    /// while the returned [`Prefetch`] lives waits only for what is left
-    /// of that read; see the module docs.
-    ///
-    /// The decoder calls this right after the router, so the rest of
-    /// the layer overlaps the reads. In-flight prefetch bytes never pass
-    /// the budget: a key past it, or one the source does not know, is
-    /// left to the acquire, which reads it (or reports it) as it would
-    /// without a prefetch. Placement still happens at the acquire, in
-    /// its key order, so a prefetch changes when bytes are read and
-    /// nothing about which experts end up resident.
-    pub fn prefetch(&self, keys: &[ExpertKey]) -> Prefetch<'_, S> {
-        let mut started: Vec<(ExpertKey, Arc<PendingRead>)> = Vec::new();
-        {
-            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            for &key in keys {
-                if inner.entries.contains_key(&key) || inner.in_flight.contains_key(&key) {
-                    continue;
-                }
-                let Some(len) = self.source.expert_len(key) else {
-                    continue;
-                };
-                if inner.in_flight_bytes.saturating_add(len) > self.budget_bytes {
-                    continue;
-                }
-                let read = PendingRead::new();
-                inner.in_flight.insert(key, (Arc::clone(&read), len));
-                inner.in_flight_bytes += len;
-                started.push((key, read));
-            }
-        }
-        // Submitted after the lock drops: a reader never waits on it,
-        // and an acquire that claims one of these first simply waits.
-        for (key, read) in &started {
-            self.start_read(*key, read);
-        }
-        self.prefetched
-            .fetch_add(started.len() as u64, Ordering::Relaxed);
-        Prefetch {
-            store: self,
-            started,
-        }
+    /// True when every key of `keys` is cached right now, so reading
+    /// any of them ahead would read nothing.
+    pub fn all_resident(&self, keys: impl IntoIterator<Item = ExpertKey>) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        keys.into_iter().all(|k| inner.entries.contains_key(&k))
     }
 
     /// Returns a pinned lease on `key`'s bytes, reading them from the
@@ -558,10 +584,14 @@ impl<S: ExpertSource> ExpertStore<S> {
                     out[i] = Some(ExpertLease {
                         data: Arc::clone(&entry.data),
                     });
-                } else if let Some((pending, len)) = inner.in_flight.remove(key) {
-                    inner.in_flight_bytes -= len;
-                    self.prefetch_used.fetch_add(1, Ordering::Relaxed);
-                    reads.push((i, pending));
+                } else if let Some(flight) = inner.in_flight.remove(key) {
+                    if flight.predicted {
+                        self.predicted_used.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        inner.in_flight_bytes -= flight.len;
+                        self.prefetch_used.fetch_add(1, Ordering::Relaxed);
+                    }
+                    reads.push((i, flight.read));
                 } else {
                     missed.push(i);
                 }
@@ -574,9 +604,13 @@ impl<S: ExpertSource> ExpertStore<S> {
         // placement below, what a one-at-a-time load gave.
         self.misses
             .fetch_add((reads.len() + missed.len()) as u64, Ordering::Relaxed);
+        // A guess nobody confirmed until now is waited on like any miss.
+        for (_, read) in &reads {
+            self.pool().promote(read);
+        }
         reads.extend(missed.iter().map(|&i| {
-            let read = PendingRead::new();
-            self.start_read(keys[i], &read);
+            let read = PendingRead::new(None);
+            self.start_read(keys[i], &read, Priority::Demand);
             (i, read)
         }));
         reads.sort_unstable_by_key(|&(i, _)| i);

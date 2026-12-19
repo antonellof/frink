@@ -6,7 +6,7 @@
 //! norm and FFN halves, and splitting it would be a rewrite rather than
 //! a move.
 
-use frink_core::expert_store::ExpertKey;
+use frink_core::expert_store::{ExpertKey, RangeFile};
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgufError, ShardedGguf};
@@ -684,9 +684,11 @@ impl Decoder {
                 ExpertBacking::Resident(v) if v.is_empty() => n_experts,
                 other => other.n_experts(),
             };
-            let activation_counts = (0..n_for_counts)
-                .map(|_| std::sync::atomic::AtomicU64::new(0))
-                .collect();
+            let activation_counts = crate::routing_counts::RoutingCounts::new(
+                n_for_counts,
+                config.moe.n_experts_active,
+            )
+            .into();
             // Qwen2-MoE-specific real tensor (`blk.N.ffn_gate_inp_shexp.weight`,
             // real on-disk shape `[hidden_dim]`, confirmed against
             // llama.cpp's real `qwen2moe.cpp`) -- see
@@ -921,19 +923,33 @@ impl Decoder {
         )?;
 
         // Second pass: attach the one shared store to every
-        // store-backed layer. Opening the shard files fresh (plain
-        // `File` handles for positional reads, not mmaps) keeps the
-        // stored experts' bytes out of the process's mapped footprint
-        // entirely.
+        // store-backed layer. Opening the shard files fresh
+        // (`RangeFile`, positional reads past the file cache, not
+        // mmaps) keeps the stored experts' bytes out of the process's
+        // mapped footprint and the page cache alike.
         if !store_segments.is_empty() {
             let budget = expert_cache_bytes
                 .expect("store_segments only populated when a cache budget is set")
                 as usize;
-            let files: Result<Vec<std::fs::File>, std::io::Error> =
-                file.shard_paths().iter().map(std::fs::File::open).collect();
+            let io = frink_core::expert_store::expert_io_from_env()
+                .map_err(LoadError::InvalidSetting)?;
+            let files: Result<Vec<RangeFile>, std::io::Error> = file
+                .shard_paths()
+                .iter()
+                .map(|path| RangeFile::open(path, io))
+                .collect();
             let files = files.map_err(GgufError::from)?;
             let readers = frink_core::expert_store::expert_readers_from_env()
                 .map_err(LoadError::InvalidSetting)?;
+            let gate_ahead = frink_core::expert_store::gate_ahead_from_env()
+                .map_err(LoadError::InvalidSetting)?;
+            if gate_ahead && crate::decoder::gate_ahead::device_decodes() {
+                return Err(LoadError::InvalidSetting(
+                    "FRINK_EXPERT_GATE_AHEAD=1 reads ahead on the CPU decode bodies only, and \
+                     a GPU backend is on"
+                        .to_string(),
+                ));
+            }
             // The policy ranks by the counters these layers' routing
             // bumps, so it reads the same `Arc`s rather than a copy.
             let hotness = super::expert_store_build::LayerActivationCounts::new(
@@ -961,6 +977,7 @@ impl Decoder {
                 hotness,
                 readers,
             ));
+            store.set_gate_ahead(gate_ahead);
             for (l, layer) in layers.iter_mut().enumerate() {
                 if let Some(layouts) = stored_layouts.get_mut(l).and_then(Option::take) {
                     layer.moe.experts = ExpertBacking::Stored {

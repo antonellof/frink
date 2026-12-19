@@ -496,6 +496,108 @@ fn a_streamed_host_prefill_reads_the_next_expert_ahead_and_answers_the_same() {
     std::fs::remove_file(&path).ok();
 }
 
+/// Gate-ahead prediction (`decoder/gate_ahead.rs`) changes when bytes
+/// are read and nothing else. At every budget, with it and without it:
+/// the logits are the resident ones bit for bit, each decode step misses
+/// the same number of experts, and the store's hits, evictions, refusals
+/// and bytes used are the same, so a guess moved nothing in or out.
+///
+/// Sabotage, each red: acquire the guessed keys in
+/// `Decoder::read_ahead_of_router` (the store's counters differ), or
+/// route layer `l + 1` on the prediction (the logits differ).
+#[test]
+fn predicted_reads_change_no_logit_and_no_residency_decision() {
+    if cfg!(feature = "metal") {
+        return; // Host bodies only; a Metal build routes elsewhere.
+    }
+    let path = write_fixture("gate-ahead");
+    let resident = Decoder::from_gguf(&path, config(&path)).expect("resident load");
+    let want = greedy(&resident);
+    let total = expert_bytes(&resident) as f64;
+    let mut used = 0;
+    for fraction in [1.0, FRACTIONS[0], FRACTIONS[1], FRACTIONS[2]] {
+        let run = |gate_ahead: bool| {
+            let budget = Some((total * fraction) as u64);
+            let d = Decoder::from_gguf_with_expert_cache(&path, config(&path), budget)
+                .expect("streamed load");
+            d.expert_store().unwrap().set_gate_ahead(gate_ahead);
+            let got = greedy(&d);
+            (got, d.expert_store_stats().unwrap())
+        };
+        let (off, base) = run(false);
+        let (on, st) = run(true);
+        assert_eq!(on.1, want.1, "fraction {fraction}: logits differ");
+        assert_eq!(on.0, want.0);
+        assert_eq!(on.2, off.2, "fraction {fraction}: misses per step differ");
+        let decisions = |s: &frink_core::expert_store::ExpertStoreStats| {
+            (
+                (s.hits, s.misses, s.evictions),
+                (s.refused_admissions, s.pass_throughs, s.bytes_read),
+            )
+        };
+        assert_eq!(
+            decisions(&st),
+            decisions(&base),
+            "fraction {fraction}: a prediction changed what was resident"
+        );
+        assert_eq!((base.predictions, base.predicted), (0, 0));
+        assert!(st.predicted > 0, "fraction {fraction}: nothing predicted");
+        assert_eq!(
+            st.predicted,
+            st.predicted_used + st.predicted_wasted + st.predicted_cancelled,
+            "fraction {fraction}: {st:?}"
+        );
+        // The rest of the misses were past the prefetch's byte bound (one
+        // slot against a top-2) and read by the acquire itself.
+        assert!(
+            st.prefetch_used + st.predicted_used <= st.misses,
+            "fraction {fraction}: {st:?}"
+        );
+        // One extra router run per layer after the first, per row the
+        // row body decoded: the prompt's and each step's.
+        let rows = (PROMPT.len() + DECODE_STEPS) as u64;
+        assert!(
+            st.predictions <= rows * (N_LAYER as u64 - 1),
+            "fraction {fraction}: {st:?}"
+        );
+        used += st.predicted_used;
+        eprintln!(
+            "fraction {fraction}: {} predictions, {} reads predicted: {} used, {} wasted, {} \
+             cancelled; {} misses",
+            st.predictions,
+            st.predicted,
+            st.predicted_used,
+            st.predicted_wasted,
+            st.predicted_cancelled,
+            st.misses
+        );
+    }
+    assert!(used > 0, "no prediction was ever right");
+    std::fs::remove_file(&path).ok();
+}
+
+/// With every expert of the next layer resident the router is not run
+/// early at all: the prediction could only name bytes already here.
+#[test]
+fn no_prediction_is_made_for_a_layer_that_is_all_resident() {
+    let path = write_fixture("gate-ahead-skip");
+    let d = Decoder::from_gguf_with_expert_cache(&path, config(&path), Some(1 << 30))
+        .expect("streamed load");
+    let store = d.expert_store().unwrap();
+    store.set_gate_ahead(true);
+    for layer in 0..N_LAYER as u32 {
+        for expert in 0..N_EXPERT as u32 {
+            store
+                .acquire(frink_core::expert_store::ExpertKey { layer, expert })
+                .expect("read an expert");
+        }
+    }
+    greedy(&d);
+    let st = d.expert_store_stats().unwrap();
+    assert_eq!(st.predictions, 0, "{st:?}");
+    std::fs::remove_file(&path).ok();
+}
+
 /// Turns the Metal backend on for this process. Set before any decode
 /// in this binary; Metal's backend probe reads these once.
 #[cfg(feature = "metal")]
@@ -557,6 +659,16 @@ fn streamed_layers_take_the_slab_paths_on_metal() {
         want.1,
         "the resident Metal run must be bit-stable for a tolerance to mean anything"
     );
+
+    // Gate-ahead is the CPU bodies': asked for with Metal on, it is a
+    // load error and not a setting that silently does nothing.
+    // SAFETY: as in `metal_on`; unset again before the next load.
+    unsafe { std::env::set_var("FRINK_EXPERT_GATE_AHEAD", "1") };
+    let refused = Decoder::from_gguf_with_expert_cache(&path, config(&path), Some(1 << 30));
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("FRINK_EXPERT_GATE_AHEAD") };
+    let refused = refused.err().expect("gate-ahead on Metal must be refused");
+    assert!(refused.to_string().contains("FRINK_EXPERT_GATE_AHEAD"));
 
     let d = Decoder::from_gguf_with_expert_cache(&path, config(&path), Some(1 << 30))
         .expect("full-budget streamed load");

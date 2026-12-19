@@ -1,8 +1,6 @@
 //! Host MoE: the expert residency plan, routing, and the per-slot
 //! expert runs (parallel and serial).
 
-use std::sync::atomic::Ordering;
-
 use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::{
     route_top_k, run_expert_placed, ExpertPlacement, ExpertWeights, GluAct, PlacementPlan,
@@ -61,12 +59,7 @@ impl Decoder {
                     .map(|e| layer.moe.expert_bytes(e))
                     .collect(),
             );
-            let counts: Vec<u64> = layer
-                .moe
-                .activation_counts
-                .iter()
-                .map(|c| c.load(Ordering::Relaxed))
-                .collect();
+            let counts = layer.moe.activation_counts.totals();
             any_observed |= counts.iter().any(|&c| c > 0);
             counts_per_layer.push(counts);
         }

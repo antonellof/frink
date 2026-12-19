@@ -8719,6 +8719,10 @@ pub(crate) mod tests {
             after.contains("frink_expert_cache_misses_total"),
             "streaming model must expose expert-cache metrics: {after}"
         );
+        for outcome in ["used", "wasted", "cancelled"] {
+            let line = format!("frink_expert_reads_predicted_total{{outcome=\"{outcome}\"}} 0");
+            assert!(after.contains(&line), "gate-ahead is off: {after}");
+        }
         let misses: u64 = after
             .lines()
             .find(|l| l.starts_with("frink_expert_cache_misses_total"))

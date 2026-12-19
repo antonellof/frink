@@ -84,6 +84,7 @@ fn a_geglu_moe_layer_runs_geglu_in_its_routed_experts_not_swiglu() {
         hidden_dim,
         None,
         ffn_block::RouterOperand::FfnInput,
+        &mut || {},
     );
     assert_eq!(got.len(), hidden_dim);
     for (i, (a, b)) in got.iter().zip(expected_geglu.iter()).enumerate() {
@@ -197,6 +198,7 @@ fn shared_expert_gate_scales_shared_output_by_sigmoid_of_the_gate_logit() {
         &decoder.config,
         hidden_dim,
         None,
+        &mut || {},
     );
     decoder.layers[1].moe.shared_expert_gate = Some(gate_vec.into());
     let gated_total = Decoder::combine_ffn_outputs_for_position(
@@ -208,6 +210,7 @@ fn shared_expert_gate_scales_shared_output_by_sigmoid_of_the_gate_logit() {
         &decoder.config,
         hidden_dim,
         None,
+        &mut || {},
     );
 
     for (i, ((u, g), expected_shared)) in ungated_total
@@ -292,8 +295,7 @@ fn dense_layer_fast_path_still_records_expert_zero_activations() {
     decoder.forward_token(1, 1, &mut caches);
     decoder.forward_token(2, 2, &mut caches);
 
-    let count =
-        decoder.layers[0].moe.activation_counts[0].load(std::sync::atomic::Ordering::Relaxed);
+    let count = decoder.layers[0].moe.activation_counts.totals()[0];
     assert_eq!(count, 3);
 }
 
@@ -317,11 +319,7 @@ fn placement_plan_reflects_real_observed_expert_activations() {
     }
 
     let layer0 = &decoder.layers[0].moe;
-    let counts: Vec<u64> = layer0
-        .activation_counts
-        .iter()
-        .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
-        .collect();
+    let counts = layer0.activation_counts.totals();
     let total: u64 = counts.iter().sum();
     assert_eq!(
         total,
