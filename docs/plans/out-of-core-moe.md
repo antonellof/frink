@@ -346,6 +346,16 @@ experts; pages wholly inside an expert tensor):
 | Metal, `direct`, resident ranges only | 6 of 1716 |
 | the same, the file split in two shards | 5 of 1716 |
 
+A count after one run can hold pages frink never asked for, because
+`mincore` does not say who cached a page. Spotlight reads the first and
+last MiB of a new file through the cache (`fs_usage` on CI's macOS 26
+image: `mdworker_shared`, once per file), which read as 69 or 125 expert
+pages in core (#893). It skips hidden directories, so the fixture lives
+in one. `metal_expert_pages.rs` also judges only pages cached after each
+of three runs, each from an evicted file, and only those further from a
+resident tensor than `kern.preheat_max_bytes` (1 MiB), the most a fault
+reads ahead.
+
 A no-copy `MTLBuffer` is resident as a unit: the first command buffer
 that binds it faults in every page under it, whatever the kernels read.
 `frink_metal::weight_mmap` therefore plans the buffers from what the

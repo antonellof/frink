@@ -87,12 +87,12 @@ fn expert_tensor_names() -> Vec<String> {
         .collect()
 }
 
-/// How often the streamed model runs on one file. Other processes read
-/// files too, and `mincore` cannot say who cached a page: something on
-/// CI's macOS image reads the first and last MiB of a new file now and
-/// then, which put 69 to 125 expert pages in core (#893). What a run
-/// leaves behind it leaves every time, so only a page cached after every
-/// run, each from an evicted file, is counted.
+/// How often the streamed model runs on one file. `mincore` cannot say
+/// who cached a page, and other processes read files too: Spotlight's
+/// read of a new file put 69 to 125 expert pages in core on CI (#893).
+/// The fixture's directory keeps Spotlight out. For any other reader:
+/// what a run leaves behind it leaves every time, so only a page cached
+/// after every run, each from an evicted file, is counted.
 const RUNS: usize = 3;
 
 /// A streamed Metal run leaves the streamed experts out of core, in one

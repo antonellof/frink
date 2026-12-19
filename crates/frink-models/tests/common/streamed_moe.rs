@@ -219,8 +219,11 @@ pub fn write_split_fixture(tag: &str, n_ff: usize) -> [PathBuf; 2] {
     paths
 }
 
+/// In a hidden directory, which Spotlight does not index: on macOS it
+/// reads the first and last MiB of a new file through the page cache,
+/// and `metal_expert_pages.rs` counts cached pages (#893).
 fn fixture_path(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(".unindexed");
     std::fs::create_dir_all(&dir).expect("create the fixture directory");
     dir.join(format!("out_of_core_moe_{tag}-{}.gguf", std::process::id()))
 }
