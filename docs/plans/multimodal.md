@@ -1658,18 +1658,21 @@ New goldens (`tools/oracle/goldens.tsv`): `LLAVA_SMALL`, `_LARGE`,
 
 ### Proof
 
-On an M5 Max (2026-12-19), against libmtmd built there at the pin
-(CI's x86 oracle: see below).
+On an M5 Max (2026-12-19). The committed goldens are CI's x86 oracle's
+answer (ADR 0011), which rewrote this Mac's by up to 1.6e-3 (embeddings)
+and 2.9e-4 (decode logits), every token and chunk line the same.
 
-- `tests/mmproj_llava_graphs.rs`: all six embeddings bit for bit. The
+- `tests/mmproj_llava_graphs.rs`: all six embeddings within 1.6e-3, and
+  bit for bit against libmtmd built on this Mac. The
   image stretched to the square misses by 5.4, padded with black by 6.8,
   resampled bilinearly by 2.2, the last block skipped by 3.6.
 - `tests/mtmd_decode_graphs.rs`, on the host: every chunk line, `n_past`
-  and all 32 tokens exactly, the logits within 3.7e-6, max KL 8.2e-13.
+  and all 32 tokens exactly, the logits within 2.9e-4, max KL 7.2e-9
+  (3.7e-6 and 8.2e-13 against this Mac's libmtmd).
   Decoded non-causally the image misses by 0.026 to 0.24 on the first
   logits, scaled by `sqrt(n_embd)` by 0.88 to 1.09.
 - On Metal, every token libmtmd's: the four goldens' worst logit is
-  6.7e-4 with the host encoder and 6.5e-3 with the Metal encoder; the
+  6.6e-4 with the host encoder and 6.7e-3 with the Metal encoder; the
   tower alone (`tests/mmproj_metal_graphs.rs`) is within max 2.8e-2,
   mean 3.0e-3 of libmtmd.
 - `frink-cli`'s `llava_through_the_cli` (all four decode goldens) and `frink-server`'s
