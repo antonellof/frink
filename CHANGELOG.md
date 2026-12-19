@@ -414,6 +414,11 @@ are the ones worth reading twice.
   each by its own width, and a streamed layer by its whole batch, not
   by the chunk a launch holds. `Q5_0` experts gain a `mul_mm_id`. The
   speed of short MoE prefills is not measured yet.
+- **At temperature 0 a tie goes to the first token** (#914), as in
+  llama.cpp's greedy sampler and the Metal fold. frink's CPU sampler
+  took the last. The server also chose by probability, not by logit, so
+  two logits that differ in their last bits could tie and the smaller
+  one win.
 - **A drafted answer reports all its logprobs, and caches the right
   prediction** (#904). On the private loop a speculative round left out
   the logprobs of every token it committed. And when a round ended the

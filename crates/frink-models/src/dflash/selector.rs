@@ -6,6 +6,7 @@
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::forward::BlockOutput;
+use crate::sampling::argmax;
 
 /// DFlash2's selector: a pairwise score between a candidate and its
 /// predecessor, `<prev[p] * gate(h), next[c]> + logit[c]`.
@@ -33,17 +34,6 @@ pub(super) fn top_k(row: &[f32], k: usize) -> Vec<usize> {
     idx.truncate(k);
     idx.sort_by(|&a, &b| row[b].total_cmp(&row[a]).then(a.cmp(&b)));
     idx
-}
-
-/// The first maximum (`std::max_element`).
-fn argmax(v: &[f32]) -> usize {
-    let mut best = 0;
-    for (i, &x) in v.iter().enumerate() {
-        if x > v[best] {
-            best = i;
-        }
-    }
-    best
 }
 
 /// `softmax(scores)` at the argmax: `1 / sum(exp(s_k - s_max))`.

@@ -9,7 +9,7 @@
 //! XTC's -- has to come off this one stream in this one order.
 
 use super::penalties::apply_history_penalties;
-use super::{argmax, filtered_distribution, greedy_choice, SamplingParams};
+use super::{filtered_distribution, greedy_choice, SamplingParams};
 use crate::penalty_window::PenaltyWindow;
 
 /// Sets logits a caller wants to forbid to `-inf`, in place, before the
@@ -153,8 +153,9 @@ impl Sampler {
         params: &SamplingParams,
         history: PenaltyWindow<'_>,
         mask: Option<LogitMask<'_>>,
+        want_probs: bool,
     ) -> (usize, Option<Vec<f32>>) {
-        self.sample_inner(logits, params, history, mask, true)
+        self.sample_inner(logits, params, history, mask, want_probs)
     }
 
     /// One pipeline, parameterised by whether the caller wants the
@@ -199,17 +200,14 @@ impl Sampler {
             if scores.len() == 1 {
                 return (scores[0] as usize, None);
             }
-            if !want_probs {
-                return (greedy_choice(scores, params, history, xtc_roll), None);
-            }
-            // The greedy answer read off the distribution it is the
-            // argmax OF, so the reported probabilities and the chosen
-            // token cannot disagree.
-            let probs = filtered_distribution(scores, params, history, xtc_roll);
-            return (argmax(&probs), Some(probs));
+            // Asking for the probabilities must not change the token,
+            // so both answers choose the same way.
+            let probs =
+                want_probs.then(|| filtered_distribution(&scores, params, history, xtc_roll));
+            return (greedy_choice(scores, params, history, xtc_roll), probs);
         }
 
-        let probs = filtered_distribution(scores, params, history, xtc_roll);
+        let probs = filtered_distribution(&scores, params, history, xtc_roll);
         let chosen = self.sample_from(&probs);
         (chosen, want_probs.then_some(probs))
     }
@@ -321,8 +319,13 @@ mod tests {
         };
 
         let quiet = Sampler::new(7).sample(&logits, &params, PenaltyWindow::new(&[], &[]));
-        let (loud, probs) =
-            Sampler::new(7).sample_reporting(&logits, &params, PenaltyWindow::new(&[], &[]), None);
+        let (loud, probs) = Sampler::new(7).sample_reporting(
+            &logits,
+            &params,
+            PenaltyWindow::new(&[], &[]),
+            None,
+            true,
+        );
         assert_eq!(
             quiet, loud,
             "asking for the probabilities changed which token was drawn"
@@ -356,8 +359,13 @@ mod tests {
         let params = SamplingParams::default();
         assert!(params.temperature <= 0.0, "default is greedy");
 
-        let (chosen, probs) =
-            Sampler::new(1).sample_reporting(&logits, &params, PenaltyWindow::new(&[], &[]), None);
+        let (chosen, probs) = Sampler::new(1).sample_reporting(
+            &logits,
+            &params,
+            PenaltyWindow::new(&[], &[]),
+            None,
+            true,
+        );
         let probs = probs.expect("a real vocabulary reports a distribution");
         assert_eq!(chosen, 1, "the largest logit wins");
         let best = probs
@@ -374,6 +382,61 @@ mod tests {
         );
     }
 
+    /// The first of equal maxima wins, with the argmax alone and through
+    /// a chain that can move it (XTC is on, and its roll never fires).
+    /// `sampling::constrained` holds the first form to libllama.
+    #[test]
+    fn a_tie_goes_to_the_first_token() {
+        let xtc = SamplingParams {
+            xtc_probability: 1e-9,
+            xtc_threshold: 0.1,
+            ..SamplingParams::default()
+        };
+        assert!(!xtc.chain_keeps_the_argmax());
+        let logits = [0.5f32, 3.0, 1.0, 3.0, 3.0];
+        for params in [SamplingParams::default(), xtc] {
+            for want_probs in [false, true] {
+                let (id, _) = Sampler::new(1).sample_reporting(
+                    &logits,
+                    &params,
+                    PenaltyWindow::new(&[], &[]),
+                    None,
+                    want_probs,
+                );
+                assert_eq!(id, 1, "want_probs {want_probs}");
+            }
+        }
+    }
+
+    /// Two different logits can have the same probability. The larger
+    /// logit wins, whether or not the caller asked for the
+    /// probabilities, and through a chain that can move the argmax.
+    #[test]
+    fn greedy_chooses_by_logit_where_the_probabilities_tie() {
+        // Neighbouring floats this small differ by less than `exp` sees.
+        let low = 0.001f32;
+        let high = f32::from_bits(low.to_bits() + 1);
+        assert!(high > low);
+        let logits = [low, high];
+        let params = SamplingParams::default();
+        let window = || PenaltyWindow::new(&[], &[]);
+        let probs = filtered_distribution(
+            &logits,
+            &SamplingParams {
+                temperature: 1.0,
+                ..params.clone()
+            },
+            window(),
+            None,
+        );
+        assert_eq!(probs[0], probs[1], "the premise: the probabilities tie");
+        for want_probs in [false, true] {
+            let (id, _) =
+                Sampler::new(1).sample_reporting(&logits, &params, window(), None, want_probs);
+            assert_eq!(id, 1, "want_probs {want_probs}");
+        }
+    }
+
     /// A device-folded argmax has no vocabulary behind it, so there is
     /// nothing to report. `None` rather than a fabricated
     /// single-candidate distribution, which would read as "the model
@@ -381,8 +444,13 @@ mod tests {
     #[test]
     fn a_device_folded_argmax_reports_no_distribution() {
         let params = SamplingParams::default();
-        let (chosen, probs) =
-            Sampler::new(1).sample_reporting(&[42.0], &params, PenaltyWindow::new(&[], &[]), None);
+        let (chosen, probs) = Sampler::new(1).sample_reporting(
+            &[42.0],
+            &params,
+            PenaltyWindow::new(&[], &[]),
+            None,
+            true,
+        );
         assert_eq!(chosen, 42, "the singleton is the chosen id");
         assert!(
             probs.is_none(),

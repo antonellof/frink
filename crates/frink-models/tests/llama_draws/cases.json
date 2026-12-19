@@ -7,5 +7,7 @@
  {"name": "a complete parse may only end", "grammar": "root ::= \"tok11\"", "accepted": [11], "rest": -5, "logits": [[10, 2.0], [2, 1.5], [11, 1.0]], "top_k": 2},
  {"name": "an open parse may not end", "grammar": "root ::= \"tok11\" \"tok12\"", "accepted": [11], "rest": -5, "logits": [[2, 2.0], [12, 1.5], [11, 1.0]], "top_k": 2},
  {"name": "greedy, allowed", "grammar": "root ::= \"tok11\" | \"tok12\"", "accepted": [], "rest": -5, "logits": [[10, 1.0], [11, 3.0], [12, 2.0]], "temperature": 0, "seeds": 8},
- {"name": "greedy, refused", "grammar": "root ::= \"tok11\" | \"tok12\"", "accepted": [], "rest": -5, "logits": [[10, 4.0], [11, 2.0], [12, 3.0]], "temperature": 0, "seeds": 8}
+ {"name": "greedy, refused", "grammar": "root ::= \"tok11\" | \"tok12\"", "accepted": [], "rest": -5, "logits": [[10, 4.0], [11, 2.0], [12, 3.0]], "temperature": 0, "seeds": 8},
+ {"name": "greedy, six tied", "grammar": "root ::= \"tok\" [0-9]+", "accepted": [], "rest": -5, "logits": [[5, 3.0], [9, 3.0], [17, 3.0], [22, 3.0], [30, 3.0], [41, 3.0]], "temperature": 0, "seeds": 8},
+ {"name": "greedy, tied after a refusal", "grammar": "root ::= \"tok11\" | \"tok12\"", "accepted": [], "rest": -5, "logits": [[10, 4.0], [11, 3.0], [12, 3.0]], "temperature": 0, "seeds": 8}
 ]}

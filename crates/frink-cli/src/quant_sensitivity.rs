@@ -40,6 +40,7 @@ use anyhow::Context;
 use frink_core::cache::KvCache;
 use frink_core::weight_matrix::{QuantKind, WeightBytes, WeightMatrix};
 use frink_models::decoder::{Decoder, ExpertBacking};
+use frink_models::sampling::argmax;
 use std::path::Path;
 
 /// Fixed so runs are comparable across invocations and models.
@@ -426,18 +427,6 @@ fn kl_nats(clean_probs: &[f64], perturbed_logits: &[f32]) -> f64 {
         }
     }
     acc.max(0.0)
-}
-
-fn argmax(logits: &[f32]) -> usize {
-    let mut best = 0usize;
-    let mut best_v = f32::NEG_INFINITY;
-    for (i, &v) in logits.iter().enumerate() {
-        if v > best_v {
-            best_v = v;
-            best = i;
-        }
-    }
-    best
 }
 
 fn print_table(rows: &[Row], top: usize, candidate: Candidate) {
