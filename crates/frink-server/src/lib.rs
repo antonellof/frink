@@ -2454,7 +2454,15 @@ fn run_generation_emit(
     // A chat prompt holding an image becomes its chunks here, the one
     // seam every route's decode passes through, so the projector and
     // the refusals around it are asked in one place (`crate::media`).
-    let image_chunks = media::prompt_chunks(model, continuous_batcher.is_some(), prompt)?;
+    let image_chunks = media::prompt_chunks(
+        model,
+        continuous_batcher.is_some(),
+        prompt,
+        media::Budget {
+            ceiling,
+            max_tokens: params.max_tokens,
+        },
+    )?;
     let prompt = match (&image_chunks, prompt) {
         (Some(chunks), prompt_input::Prompt::Chat(rendered)) => {
             prompt_input::Prompt::Media { rendered, chunks }

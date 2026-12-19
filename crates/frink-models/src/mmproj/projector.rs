@@ -8,7 +8,8 @@
 //! table; `qwen2.5o` is renamed to `qwen2.5vl_merger` for the vision
 //! tower. The served ones are [`SERVED`]: two by one tower
 //! (`models/qwen2vl.cpp` builds both upstream), Qwen3-VL by its own
-//! (`models/qwen3vl.cpp`), Gemma 3 by SigLIP's (`models/siglip.cpp`),
+//! (`models/qwen3vl.cpp`), Gemma 3 and Idefics3 by SigLIP's
+//! (`models/siglip.cpp`),
 //! Pixtral by its own (`models/pixtral.cpp`) and `mlp` by LLaVA's
 //! (`models/llava.cpp`); `lightonocr`, which shares Pixtral's graph
 //! upstream, and `ldp`, `ldpv2` and `adapter`, which share LLaVA's, are
@@ -138,6 +139,7 @@ pub const SERVED: &[&str] = &[
     GEMMA3,
     PIXTRAL,
     MLP,
+    IDEFICS3,
 ];
 
 /// Qwen2-VL's merger (`PROJECTOR_TYPE_QWEN2VL`, `models/qwen2vl.cpp`).
@@ -164,6 +166,11 @@ pub const PIXTRAL: &str = "pixtral";
 /// (`PROJECTOR_TYPE_MLP_NORM`, which has no string of its own), Yi-VL.
 pub const MLP: &str = "mlp";
 
+/// Idefics3's SigLIP tower, pixel shuffle and tiles
+/// (`PROJECTOR_TYPE_IDEFICS3`, `models/siglip.cpp`): SmolVLM and
+/// SmolVLM2.
+pub const IDEFICS3: &str = "idefics3";
+
 /// The projector a served string selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Projector {
@@ -180,6 +187,8 @@ pub enum Projector {
     Pixtral,
     /// `mlp`: [`crate::mmproj::llava`].
     Mlp,
+    /// `idefics3`: [`crate::mmproj::idefics3`].
+    Idefics3,
 }
 
 impl Projector {
@@ -192,6 +201,7 @@ impl Projector {
             Self::Gemma3 => GEMMA3,
             Self::Pixtral => PIXTRAL,
             Self::Mlp => MLP,
+            Self::Idefics3 => IDEFICS3,
         }
     }
 }
@@ -217,6 +227,7 @@ pub fn classify(projector_type: &str) -> ProjectorVerdict {
         GEMMA3 => ProjectorVerdict::Served(Projector::Gemma3),
         PIXTRAL => ProjectorVerdict::Served(Projector::Pixtral),
         MLP => ProjectorVerdict::Served(Projector::Mlp),
+        IDEFICS3 => ProjectorVerdict::Served(Projector::Idefics3),
         other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
             ProjectorVerdict::Refused(other.to_string())
         }

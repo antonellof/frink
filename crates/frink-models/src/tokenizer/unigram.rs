@@ -359,6 +359,17 @@ impl GgufUnigramTokenizer {
         self.rendering
             .render_ids(ids, &self.special_tokens, |id| self.decode_bytes(&[id]))
     }
+
+    /// The token whose own text is `text`, by libmtmd's `lookup_token`
+    /// ([`super::detokenize::find_piece`]).
+    pub fn find_piece(&self, text: &str) -> Option<u32> {
+        super::detokenize::find_piece(
+            self.vocab_size(),
+            &self.special_tokens,
+            |id| self.decode_bytes(&[id]),
+            text,
+        )
+    }
 }
 
 #[cfg(test)]

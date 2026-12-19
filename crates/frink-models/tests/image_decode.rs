@@ -90,7 +90,7 @@ fn every_fixture_decodes_to_wuffss_bytes() {
 /// decode through them is held to the step 4 goldens.
 #[test]
 fn the_png_fixtures_are_the_step_4_images() {
-    for name in ["small", "large", "wide"] {
+    for name in ["small", "large", "wide", "grid", "tall", "strip"] {
         let png = std::fs::read(dir().join(format!("{name}.png"))).unwrap();
         let png = decode_image(&png).unwrap();
         let ppm = read_ppm(&dir().join(format!("../mmproj_images/{name}.ppm")));

@@ -101,6 +101,17 @@ impl CliTokenizer {
         }
     }
 
+    /// libmtmd's `lookup_token`: the token whose own text is `text`.
+    pub(super) fn find_piece(&self, text: &str) -> Option<usize> {
+        match self {
+            CliTokenizer::Bpe(t) => t.find_piece(text),
+            CliTokenizer::Spm(t) => t.find_piece(text),
+            CliTokenizer::Unigram(t) => t.find_piece(text),
+            CliTokenizer::Plamo2(t) => t.find_piece(text),
+        }
+        .map(|id| id as usize)
+    }
+
     pub(super) fn kind(&self) -> &'static str {
         match self {
             CliTokenizer::Bpe(_) => "gguf-bpe",

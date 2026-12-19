@@ -70,6 +70,17 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **SmolVLM images** (#407, multimodal step 7): the `idefics3` mmproj
+  (SmolVLM, SmolVLM2) is served on the CPU and on Metal, from
+  `frink run --mmproj --image`, the server's chat routes and the library,
+  through the `llama` text tower. It used to be refused. One image may
+  now be several chunks of the prompt: SmolVLM's is cut into a grid of
+  tiles and an overview, each encoded alone and placed behind the markers
+  libmtmd writes. A prompt whose images do not fit the context is refused
+  before any image is encoded, for every projector. Six embedding and
+  four decode goldens from libmtmd, on synthetic fixtures: no real
+  SmolVLM file has been run. LLaVA 1.6's tiles are still refused.
+
 - **LLaVA 1.5 images** (#407, multimodal step 7): the `mlp` mmproj is
   served on the CPU and on Metal, from `frink run --mmproj --image`, the
   server's chat routes and the library, through the `llama` text tower.

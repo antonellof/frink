@@ -1,20 +1,10 @@
 //! The Gemma 3 vision encoder (`gemma3`), mirroring libmtmd's
-//! `tools/mtmd/models/siglip.cpp` and `mtmd-graph.cpp` (`build_inp`,
-//! `build_vit`) at the pin (docs/plans/multimodal.md, step 7). Its own
-//! graph upstream, its own file here (ADR 0003): the loader's Gemma 3
-//! arm and the encoder, built from the blocks the Qwen-VL towers use
-//! ([`super::graph`]) and written once against [`VisionOps`].
+//! `tools/mtmd/models/siglip.cpp` at the pin (docs/plans/multimodal.md,
+//! step 7): the SigLIP tower ([`super::siglip`], which Idefics3 shares),
+//! then Gemma 3's own projector arm, here with its loader.
 //!
 //! ```text
-//! inp   = conv2d(patch_embd.weight, img) + patch_embd.bias  (raster order)
-//! inp   = inp + position_embd                (one row per patch, as is)
-//! inpL  = pre_ln(inp)                                      (when present)
-//! per block il:
-//!   cur  = ln1(inpL)                                        (LayerNorm)
-//!   Q,K,V = W cur + b, heads of d_head, no rotation
-//!   cur  = attn_out(softmax(Q K^T / sqrt(d_head)) V) + inpL
-//!   inpL = cur + ffn_down(gelu(ffn_up(ln2(cur))))           (no gate)
-//! inpL  = post_ln(inpL)
+//! inpL  = siglip(img)                        (side x side rows of n_embd)
 //! cur   = the side x side grid average-pooled by n_merge  (raster order)
 //! cur   = rms_norm(cur) * mm.soft_emb_norm
 //! out   = cur mm.input_projection             (the file's [text, n_embd])
@@ -29,12 +19,12 @@
 //! read back for that pool and the rest runs on the device.
 
 use super::backend::{Host, Tap, VisionOps};
-use super::config::{invalid, refused, MmprojError, VisionHparams, VisionLayer};
-use super::graph::{conv_patches, BlockInputs};
+use super::config::{invalid, refused, MmprojError, VisionHparams};
 use super::ops::{Linear, Matrix, Norm, NormKind};
 use super::preprocess::NormalizedImage;
 use super::projector::Projector;
-use super::reader::{BlockShape, Reader};
+use super::reader::Reader;
+use super::siglip::{self, Siglip};
 
 use frink_gguf::{GgmlType, GgufFile};
 use half::f16;
@@ -43,16 +33,7 @@ use half::f16;
 #[derive(Debug, Clone)]
 pub struct Gemma3Vision {
     pub hparams: VisionHparams,
-    /// `v.patch_embd.weight`, `[n_embd, 3 * p * p]`.
-    pub patch: Matrix,
-    /// `v.patch_embd.bias`, added when present (`build_inp`).
-    pub patch_bias: Option<Vec<f32>>,
-    /// `v.position_embd.weight`: one row per patch of the square, raster
-    /// order, added when present (`build_vit`'s `learned_pos_embd`).
-    pub pos_embd: Option<Vec<f32>>,
-    pub pre_ln: Option<Norm>,
-    pub layers: Vec<VisionLayer>,
-    pub post_ln: Option<Norm>,
+    pub tower: Siglip,
     /// `mm.soft_emb_norm.weight`, the RMS norm's weight (the converter
     /// has added Gemma's 1).
     pub soft_emb_norm: Norm,
@@ -70,7 +51,7 @@ impl Gemma3Vision {
 
     /// Patches a side of the square image.
     pub fn side(&self) -> usize {
-        self.hparams.resize.square_side() / self.hparams.patch_size
+        siglip::side(&self.hparams)
     }
 
     /// Tokens a side after the pool: an image is `pooled_side()^2` rows.
@@ -104,51 +85,8 @@ impl Gemma3Vision {
         tap: &mut Tap,
     ) -> Result<Vec<f32>, MmprojError> {
         let hp = &self.hparams;
-        let (e, p, side) = (hp.n_embd, hp.patch_size, self.side());
-        if img.width != side * p || img.height != side * p {
-            return Err(invalid(format!(
-                "gemma3 image {}x{}: the preprocessor makes it {} square",
-                img.width,
-                img.height,
-                side * p
-            )));
-        }
-        let n = side * side;
-        let order: Vec<usize> = (0..n).collect();
-        let mut inp = conv_patches(
-            b,
-            std::slice::from_ref(&self.patch),
-            p,
-            img,
-            (side, side),
-            &order,
-        )?;
-        if let Some(bias) = &self.patch_bias {
-            b.add_rows(&mut inp, bias)?;
-        }
-        if let Some(pos) = &self.pos_embd {
-            let pos = b.upload(pos.clone())?;
-            b.add(&mut inp, &pos)?;
-        }
-        tap.emit(b, || "pos_embed".to_string(), &inp)?;
-
-        let mut inp_l = match &self.pre_ln {
-            Some(ln) => b.norm(ln, &inp, e, hp.eps, hp.norm)?,
-            None => inp,
-        };
-        let inputs = BlockInputs::<B::Rope> {
-            hp,
-            n,
-            rope: None,
-            window_ends: None,
-        };
-        for (il, layer) in self.layers.iter().enumerate() {
-            inp_l = layer.forward(b, &inp_l, &inputs, il, tap)?;
-        }
-        if let Some(ln) = &self.post_ln {
-            inp_l = b.norm(ln, &inp_l, e, hp.eps, hp.norm)?;
-        }
-
+        let (e, side) = (hp.n_embd, self.side());
+        let inp_l = self.tower.forward(hp, b, img, tap)?;
         let grid = b.download(inp_l)?;
         let pooled = avg_pool(&grid, side, hp.n_merge, e);
         let pooled = b.upload(pooled)?;
@@ -189,46 +127,17 @@ pub fn avg_pool(grid: &[f32], side: usize, k: usize, e: usize) -> Vec<f32> {
 }
 
 /// `load_tensors` for `PROJECTOR_TYPE_GEMMA3` (`mtmd-model.cpp:2392`),
-/// with the graph's own requirements made load-time errors: the common
-/// ViT tensors `build_vit` reads, `mm.input_projection.weight` and
+/// with the graph's own requirements made load-time errors: the SigLIP
+/// tower, `mm.input_projection.weight` and
 /// `mm.soft_emb_norm.weight`. Everything else a file carries is a weight
 /// this graph would not place, refused by name.
 pub(super) fn load_gemma3(file: &GgufFile) -> Result<Gemma3Vision, MmprojError> {
     let projector = Projector::Gemma3;
     let name = projector.name();
     let hp = super::config::hparams(file, projector)?;
-    let (e, p) = (hp.n_embd, hp.patch_size);
+    let e = hp.n_embd;
     let mut r = Reader::new(file);
-
-    if r.has("v.class_embd") {
-        return Err(refused(format!("{name} with v.class_embd")));
-    }
-    let patch = r.patch_kernel("v.patch_embd.weight", e, 3 * p * p)?;
-    let patch_bias = r.vector("v.patch_embd.bias", e)?;
-    let side = hp.resize.square_side() / p;
-    // `ggml_add(inp, learned_pos_embd)`: one row per patch of the square
-    // (siglip.cpp resizes it only for LFM2, D1Omni and Phi-4).
-    let pos_embd = r.vector("v.position_embd.weight", side * side * e)?;
-    let pre_ln = r
-        .has("v.pre_ln.weight")
-        .then(|| r.norm("v.pre_ln", e))
-        .transpose()?;
-    let post_ln = r
-        .has("v.post_ln.weight")
-        .then(|| r.norm("v.post_ln", e))
-        .transpose()?;
-
-    // `build_vit` adds each of `q_b`, `k_b`, `v_b`, `o_b` only when
-    // present; the legacy naming swap lists Gemma 3.
-    let layers = r.vit_blocks(
-        &hp,
-        BlockShape {
-            fused_qkv: false,
-            qkv_bias_required: false,
-            legacy_ffn_swap: true,
-        },
-    )?;
-
+    let tower = siglip::load(&mut r, &hp)?;
     let soft_emb_norm = Norm {
         w: Some(r.required_vector("mm.soft_emb_norm.weight", e)?),
         b: None,
@@ -240,12 +149,7 @@ pub(super) fn load_gemma3(file: &GgufFile) -> Result<Gemma3Vision, MmprojError> 
     r.refuse_unread(name)?;
     Ok(Gemma3Vision {
         hparams: hp,
-        patch,
-        patch_bias,
-        pos_embd,
-        pre_ln,
-        layers,
-        post_ln,
+        tower,
         soft_emb_norm,
         input_projection,
     })

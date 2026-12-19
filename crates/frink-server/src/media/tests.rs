@@ -431,6 +431,16 @@ mod served {
         images: &["small"],
     };
 
+    /// Two images through the Idefics3 tower (step 7) and a `llama` text
+    /// tower: 2 by 3 tiles, then 3 by 2, each image's overview after its
+    /// tiles, fourteen image chunks of nine rows in one prompt.
+    const IDEFICS3: Case = Case {
+        golden: "idefics3_two_b5",
+        text: "idefics3_text",
+        mmproj: "idefics3_mmproj",
+        images: &["tall", "small"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -581,6 +591,65 @@ mod served {
         every_chat_route_answers_libmtmds_tokens(LLAVA).await;
     }
 
+    /// Two tiled images in one request through the three routes: each
+    /// image's tiles keep their own grid and markers, and the usage counts
+    /// every tile's rows.
+    ///
+    /// Sabotage: the overview before the tiles (`mmproj::markers`); the
+    /// tokens go wrong.
+    #[tokio::test]
+    async fn idefics3_images_reach_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(IDEFICS3).await;
+    }
+
+    /// An image's rows are counted before the encoder runs: a deployment
+    /// whose context they fill refuses the request in `media::chunks`,
+    /// with the refusal any prompt too long gets, rather than encoding
+    /// fourteen tiles first.
+    ///
+    /// Sabotage: drop the ceiling's question from `media::chunks`; the
+    /// tiles are encoded and the chunks come back.
+    #[test]
+    fn a_prompt_past_the_context_is_refused_before_its_tiles_are_encoded() {
+        let crate::model::Checkpoint {
+            model: crate::model::LoadedModel::Gguf(g),
+            ..
+        } = crate::model::load_from_path(&fixture("idefics3_text_tiny.gguf")).unwrap()
+        else {
+            panic!("the text fixture loads on the generic decoder");
+        };
+        let tower = VisionTower::open(fixture("idefics3_mmproj_tiny.gguf")).unwrap();
+        let (prompt, _, rows) = golden(IDEFICS3);
+        let images = IDEFICS3.images.iter().map(|name| {
+            let png = std::fs::read(fixture(&format!("images/{name}.png"))).unwrap();
+            decode_image(&png).unwrap()
+        });
+        let media = RequestMedia {
+            marker: "<__media__>".into(),
+            images: images.collect(),
+        };
+        let rendered = RenderedPrompt::new(prompt, 0);
+        let shape = frink_models::KvShape::host(&g.decoder.config);
+        let ask = |limit: usize| {
+            let ceiling = crate::budget::ContextCeiling::new(Some(limit), shape);
+            let budget = crate::media::Budget {
+                ceiling: Some(&ceiling),
+                max_tokens: 8,
+            };
+            crate::media::chunks(&tower, &g.tokenizer, g.bos_id, &rendered, &media, budget)
+        };
+        match ask(rows) {
+            Err(DecodeError::KvBudgetExceeded {
+                positions_limit, ..
+            }) => {
+                assert_eq!(positions_limit, rows)
+            }
+            other => panic!("not refused: {:?}", other.map(|c| c.len())),
+        }
+        let chunks = ask(rows + 1).unwrap();
+        assert_eq!(frink_models::mmproj::decode::prompt_rows(&chunks), rows);
+    }
+
     /// The same three routes with the Metal decode switched on as `-ngl`
     /// switches it on (`FRINK_METAL`, `FRINK_METAL_ATTN`), which a plain
     /// test process leaves off, the encoder on Metal as
@@ -640,6 +709,15 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_a_llava_image_reaches_libmtmds_tokens_through_every_chat_route() {
         on_metal(LLAVA).await;
+    }
+
+    /// [`idefics3_images_reach_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal: every tile's causal batch through the device arms.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_idefics3_images_reach_libmtmds_tokens_through_every_chat_route() {
+        on_metal(IDEFICS3).await;
     }
 
     #[cfg(feature = "metal")]

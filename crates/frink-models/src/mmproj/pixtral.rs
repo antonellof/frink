@@ -83,33 +83,33 @@ impl PixtralVision {
     /// The patch grid of a preprocessed image, `(across, down)`: whole
     /// `n_merge` windows of patches on both sides (the preprocessor
     /// aligns to `patch_size * n_merge`).
-    pub fn grid(&self, img: &NormalizedImage) -> Result<(usize, usize), MmprojError> {
+    pub fn grid(&self, (width, height): (usize, usize)) -> Result<(usize, usize), MmprojError> {
         let hp = &self.hparams;
         let align = hp.patch_size * hp.n_merge;
-        if img.width == 0
-            || img.height == 0
-            || !img.width.is_multiple_of(align)
-            || !img.height.is_multiple_of(align)
+        if width == 0
+            || height == 0
+            || !width.is_multiple_of(align)
+            || !height.is_multiple_of(align)
         {
             return Err(invalid(format!(
                 "pixtral image {}x{} is not a multiple of {align} on both sides",
-                img.width, img.height
+                width, height
             )));
         }
-        Ok((img.width / hp.patch_size, img.height / hp.patch_size))
+        Ok((width / hp.patch_size, height / hp.patch_size))
     }
 
     /// The merged grid, `(across, down)`.
-    pub fn merged_grid(&self, img: &NormalizedImage) -> Result<(usize, usize), MmprojError> {
-        let (px, py) = self.grid(img)?;
+    pub fn merged_grid(&self, size: (usize, usize)) -> Result<(usize, usize), MmprojError> {
+        let (px, py) = self.grid(size)?;
         Ok((px / self.hparams.n_merge, py / self.hparams.n_merge))
     }
 
     /// The rows an image becomes (`n_output_tokens`,
     /// `mtmd-model.cpp:5231-5241`): every merged token, and one
     /// `[IMG_BREAK]` per row of them but the last.
-    pub fn n_tokens(&self, img: &NormalizedImage) -> Result<usize, MmprojError> {
-        let (nx, ny) = self.merged_grid(img)?;
+    pub fn n_tokens(&self, size: (usize, usize)) -> Result<usize, MmprojError> {
+        let (nx, ny) = self.merged_grid(size)?;
         Ok(nx * ny + ny - 1)
     }
 
@@ -139,7 +139,7 @@ impl PixtralVision {
     ) -> Result<Vec<f32>, MmprojError> {
         let hp = &self.hparams;
         let (e, p) = (hp.n_embd, hp.patch_size);
-        let (px, py) = self.grid(img)?;
+        let (px, py) = self.grid((img.width, img.height))?;
         let n = px * py;
         let order: Vec<usize> = (0..n).collect();
         let mut inp = conv_patches(

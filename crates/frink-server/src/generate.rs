@@ -2252,7 +2252,9 @@ pub fn generate<'p>(
         }
         _ => None,
     };
-    let prompt_tokens = image_chunks.map_or(tokens.len(), crate::media::rows);
+    let prompt_tokens = image_chunks.map_or(tokens.len(), |c| {
+        frink_models::mmproj::decode::prompt_rows(c)
+    });
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         return Err(DecodeError::TokenOutOfVocab {
             token: bad,

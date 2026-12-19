@@ -5,7 +5,9 @@
 //
 // Prints every float of the image chunk's embeddings on stdout, one
 // row of `n_embd` per image token, `%.9g` (round-trips an f32), and
-// `tokens <n> nx <nx> ny <ny> n_embd <n>` on stderr.
+// `tokens <n> nx <nx> ny <ny> n_embd <n>` on stderr. A projector that
+// cuts an image into tiles (Idefics3) makes several chunks of it: each
+// is printed, in the order the prompt holds them.
 //
 // It goes through the public path llama-server takes for an
 // `image_url` part: an RGB bitmap (`mtmd_bitmap_init`), the default
@@ -169,8 +171,8 @@ int main(int argc, char ** argv) {
             std::fprintf(stderr, "%.9g\n", v);
         }
     }
-    if (found != 1) {
-        std::fprintf(stderr, "expected one image chunk, got %d\n", found);
+    if (found == 0) {
+        std::fprintf(stderr, "no image chunk\n");
         return 1;
     }
 
