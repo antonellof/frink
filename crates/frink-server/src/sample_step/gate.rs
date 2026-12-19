@@ -25,7 +25,7 @@
 //! | Constraint | Inside the block | Outside it |
 //! |---|---|---|
 //! | the caller's own `grammar`, or no tracker | applied | applied |
-//! | lazy (forced `tool_choice`) | held | applied |
+//! | lazy (a tool call, forced or under `auto`) | held | applied |
 //! | `response_format` / JSON mode | held | applied, after the lead |
 //!
 //! The caller's own GBNF is applied from the first token, as upstream

@@ -66,6 +66,8 @@ mod limits;
 pub mod llama_env;
 mod llama_error;
 #[cfg(test)]
+mod llama_grammars;
+#[cfg(test)]
 mod llama_renders;
 #[cfg(test)]
 mod llama_replies;
@@ -2495,6 +2497,12 @@ fn run_generation_emit(
         resolved.stop_token_ids = crate::stop::resolve_stop_tokens(&resolved.stop, |text| {
             model.encode(text, SpecialTokens::Parse)
         });
+        // A lazy grammar's trigger words, some of which are one token of
+        // this vocabulary.
+        if let Some(grammar) = resolved.grammar.as_mut().filter(|g| g.is_lazy()) {
+            Arc::make_mut(grammar)
+                .resolve_trigger_words(|text| model.encode(text, SpecialTokens::Parse));
+        }
         // `bad_words` are STRINGS on the wire and TOKENS at the
         // sampler, and this is the one layer that has both the request
         // and the model's tokenizer. Same seam, same reason, as the
@@ -2782,8 +2790,7 @@ fn template_error_response(err: frink_models::chat_template::TemplateError) -> A
     )
 }
 
-/// Real, disclosed approach for tool-calling without grammar-
-/// constrained decoding (which doesn't exist in this server):
+/// Tool-calling for a template that does not render `tools` itself:
 /// describe each tool in plain text and ask the
 /// model to wrap a call in a literal `<tool_call>{...}</tool_call>`
 /// marker, then reuse the existing stop-sequence machinery (see
@@ -2791,9 +2798,9 @@ fn template_error_response(err: frink_models::chat_template::TemplateError) -> A
 /// generation right after it, and parse the captured text for that
 /// marker afterward (`output::parse_output`, which also accepts the
 /// format the served checkpoint's own family emits). This is
-/// stop-bounded,
-/// prompt-engineered JSON extraction, not enforced-valid-JSON output --
-/// a real limitation, not overclaimed.
+/// stop-bounded, prompt-engineered JSON extraction: under `auto` such a
+/// template has no grammar (`crate::tool_grammar::auto`), in llama.cpp
+/// either.
 fn tool_preamble(tools: &[ToolDef]) -> String {
     let mut out = String::from(
         "You can call tools to help answer the user. To call a tool, respond with \

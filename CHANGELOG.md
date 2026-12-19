@@ -52,6 +52,16 @@ are the ones worth reading twice.
   `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
   cannot parse; it ignored both. A model of kilobytes is no longer
   refused on a host with under 4 GiB free (#863).
+- **Tool calls under `tool_choice: "auto"` match their schema** (#898),
+  on Hermes/Qwen and Ministral 3 / Mistral 5 templates. From the call's
+  marker on, the reply is held to the offered names and to the tool's
+  `parameters`, by the lazy grammar llama-server uses; a turn without a
+  call is untouched. These templates now return every call of a turn:
+  the server used to stop at the first `</tool_call>`. A `parameters`
+  schema with an unknown `type`, or a `$ref` to nothing or to another
+  document, is now a 400 there, as in llama-server, and such a request no
+  longer drafts. The other families are unchanged and listed in
+  `docs/API.md`.
 - **Tool calls and reasoning of Ministral 3 and Mistral 5** (#885):
   `[TOOL_CALLS]name[ARGS]{...}` comes back as tool calls and
   `[THINK]...[/THINK]` as reasoning, whole and streamed, on chat
@@ -370,6 +380,11 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Several calls in one Hermes block were all dropped.** `<tool_call>`
+  with `{…}, {…}` inside, which llama.cpp's grammar allows, is now read
+  as that many calls.
+- **A tool whose `parameters` is `{}` or null takes no arguments**, as in
+  llama.cpp, also under a forced `tool_choice`; it took any JSON value.
 - **K-quant, Q4_1 and Q5_1 products on x86 add in ggml's order** (#895),
   and Q5_1 on ARM. The integer sums were already exact; the f32 order was
   frink's own, and the last bit it moved could turn a later int8
