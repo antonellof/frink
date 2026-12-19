@@ -19,7 +19,8 @@
 #    crates/frink-server/tests/llama_replies (tools/oracle/chat_parse.cpp),
 #    and the grammars it samples tool calls with, under
 #    crates/frink-server/tests/llama_grammars. Regenerates libllama's
-#    draws under a grammar, crates/frink-models/tests/llama_draws;
+#    draws under a grammar, crates/frink-models/tests/llama_draws, and
+#    its stop set for a vocabulary per rule, tests/llama_stops;
 # 6. regenerates libggml's q8_0 KV vectors for this host's ISAs
 #    (tools/oracle/kv_q8_vectors.sh: on x86 the AVX2 build and an
 #    SSE4.2-only one) under crates/frink-core/src/kv_q8/ggml_vectors,
@@ -138,6 +139,9 @@ cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B}.{json,jinja} \
   "$GRAMMARS/" || status=1
 FRINK_LLAMA_GRAMMARS="$WORK/chat_grammars" \
   cargo test --release -p frink-server --lib llama_grammars::census -- --ignored --nocapture || status=1
+# Which tokens end a generation, one vocabulary per rule.
+PYTHONPATH="$WORK/src/gguf-py" python3 tools/oracle/stop_ids.py "$WORK/stop_ids" \
+  "$WORK/stop_vocabs" crates/frink-models/tests/llama_stops || status=1
 # The draw under a grammar (tools/oracle/grammar_draw.cpp), on a fixture's
 # vocabulary and fixed logits.
 DRAWS=crates/frink-models/tests/llama_draws
