@@ -523,6 +523,11 @@ are the ones worth reading twice.
 - `parallel_tool_calls: false` (`disable_parallel_tool_use` on Messages)
   holds on the Responses and Messages streams. They sent every call; the
   whole answers and the chat stream sent one.
+- **Streamed experts stay out of the file cache where `O_DIRECT` is
+  refused (#935).** On Linux, a filesystem that refuses direct reads left
+  the pages the kernel read ahead of each expert or Engram row in the
+  cache, beside the copy in memory. The fallback now reads without
+  read-ahead. `FRINK_EXPERT_IO=cached` keeps it.
 - **A routed expert answers the same in decode and in a long prefill**
   (#885). From 32 tokens the host groups a batch by expert. There an F32
   expert took ggml's dot and in decode another one, and a token's outputs

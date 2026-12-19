@@ -43,6 +43,10 @@ fn find(haystack: &[u8], needle: &[u8]) -> usize {
 
 /// The fixture with a sparse 2 GiB table: the same rows, far apart.
 /// Returns its path and where the table lies.
+///
+/// In a hidden directory, which Spotlight does not index: on macOS it
+/// reads the last MiB of a new file through the page cache (#893), and
+/// the table ends this one, so that is 64 pages of it (#935).
 fn huge_table() -> (PathBuf, Range<usize>) {
     let source = graph_fixture_path("deepseek41");
     let gguf = ShardedGguf::open(&source).unwrap();
@@ -72,7 +76,8 @@ fn huge_table() -> (PathBuf, Range<usize>) {
     bytes[info + 8..info + 16].copy_from_slice(&(n_rows as u64).to_le_bytes());
     bytes[place..place + 8].copy_from_slice(&((start - data) as u64).to_le_bytes());
 
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(".unindexed");
+    std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("deepseek41_huge_table_{}.gguf", std::process::id()));
     std::fs::write(&path, &bytes).unwrap();
     let file = OpenOptions::new().write(true).open(&path).unwrap();
@@ -96,11 +101,12 @@ fn open(path: &Path) -> Deepseek4Engine {
 
 /// The 2 GiB table gives the small one's logits to the bit. Loading reads
 /// no row of it. A prompt of 230 tokens and 8 decoded ones read at most
-/// the 546 rows that exist, and leave no more of the table in core than
-/// those rows' own pages.
+/// the 546 rows that exist, past the file cache: no page of the table is
+/// in core that was not before, not even the rows' own.
 ///
-/// Sabotage: read the table's bytes anywhere in `Table::open`, or gather
-/// through the mapping, and pages of the hole turn up in core.
+/// Sabotage: read the table's bytes anywhere in `Table::open`, gather
+/// through the mapping, or set `FRINK_EXPERT_IO=cached`, and pages of it
+/// turn up in core.
 #[test]
 fn only_the_rows_the_hashes_name_are_ever_read() {
     let small = load("deepseek41", None);
@@ -113,25 +119,30 @@ fn only_the_rows_the_hashes_name_are_ever_read() {
     let map = gguf.tensor_mapped_range(TABLE).unwrap().0;
     evict(&file, &map);
     let page = page_size();
-    let in_core = || {
-        let pages = table.start / page..table.end / page;
-        pages_cached(&map)[pages].iter().filter(|&&c| c).count()
-    };
+    let in_core = || pages_cached(&map)[table.start / page..table.end / page].to_vec();
     let before = in_core();
+    // The table's pages cached since, as (first page, length) runs.
+    let paged_in = || {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (p, (now, was)) in in_core().into_iter().zip(&before).enumerate() {
+            match runs.last_mut() {
+                _ if !now || *was => {}
+                Some((first, n)) if *first + *n == p => *n += 1,
+                _ => runs.push((p, 1)),
+            }
+        }
+        runs
+    };
 
     let engine = open(&path);
     assert_eq!(engine.engram_rows_read(), Some(0), "loading reads no row");
-    assert!(in_core() <= before, "loading pages none of it in");
+    assert_eq!(paged_in(), [], "loading pages none of the table in");
     assert_eq!(greedy(&engine, &prompt, &[230], 8), want);
     let read = engine.engram_rows_read().unwrap();
     assert!(read > 0 && read <= 9 * 546, "{read} rows");
 
-    // Every row that exists lies in this many pages, of 131072 or more.
-    let named: usize = BUCKETS.iter().map(|n| (n * ROW).div_ceil(page)).sum();
-    let after = in_core();
+    let after = paged_in();
     std::fs::remove_file(&path).unwrap();
-    assert!(
-        after <= before + named,
-        "{after} pages of the table in core"
-    );
+    let pages = (table.end - table.start) / page;
+    assert_eq!(after, [], "of the table's {pages} pages, in core");
 }
