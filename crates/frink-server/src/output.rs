@@ -339,8 +339,11 @@ fn extract_tool_calls(
     if native != ToolCallFormat::Qwen25 && !native.reads_whole_reply() {
         formats.push(ToolCallFormat::Qwen25);
     }
-    for format in formats {
-        let parser = ToolCallParser::new(format, schemas.clone());
+    let parsers: Vec<_> = formats
+        .into_iter()
+        .map(|format| ToolCallParser::new(format, schemas.clone()))
+        .collect();
+    for parser in &parsers {
         let (content, calls) = parser.parse_complete(text);
         if !calls.is_empty() || native.reads_whole_reply() {
             // Upstream keeps such a family's text as written.
@@ -360,6 +363,11 @@ fn extract_tool_calls(
                     .collect(),
             );
         }
+    }
+    // Cut off before the tool was named: no call, and its opener is not
+    // the answer.
+    if let Some(at) = parsers.iter().find_map(|parser| parser.cut_opener(text)) {
+        return (text[..at].trim().to_string(), Vec::new());
     }
     (text.to_string(), Vec::new())
 }

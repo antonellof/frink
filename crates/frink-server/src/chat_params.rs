@@ -237,6 +237,9 @@ impl ChatCompletionRequest {
                 params.stop.push(stop.to_string());
             }
         }
+        if self.tools_active() && !self.stops_at_a_call(template, served_model) {
+            params.stop = self.stop_under_call_grammar(template);
+        }
         if let Some(forced) = self.forced_tool_choice()? {
             // `validate_supported_fields` has already refused the
             // combinations that would put two constraints on one
@@ -276,6 +279,29 @@ impl ChatCompletionRequest {
             }
         }
         Ok(params)
+    }
+
+    /// Whether `</tool_call>` ends the turn, which is this server's own
+    /// stop: llama.cpp has none. It stays where a turn makes one call and
+    /// nothing is lost with the tag. GLM has no other mark of a whole
+    /// call, MiniMax-M3's closer ends in it, and where a turn may make
+    /// several calls it would cut all but the first.
+    fn stops_at_a_call(
+        &self,
+        template: &chat_template::PromptTemplate,
+        served_model: &str,
+    ) -> bool {
+        use policy::parser::ToolCallFormat as F;
+        match template.tool_call_format(served_model) {
+            F::Glm47 | F::MiniMaxM3 => false,
+            // Without tools in the template, the prompt is this server's,
+            // and asks for one call.
+            F::Qwen25 | F::Qwen3Coder if template.handles_tools() => !match template.auto_calls() {
+                Some(layout) => layout.parallel(self.parallel_tool_calls),
+                None => self.parallel_tool_calls != Some(false),
+            },
+            _ => true,
+        }
     }
 
     /// The stop strings of a turn whose grammar ends its calls: without

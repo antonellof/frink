@@ -1,0 +1,373 @@
+//! What a reply that ends inside a tool call is worth: what llama.cpp
+//! makes of it.
+//!
+//! The opener and all after it are never content. Until the tool is
+//! named there is no call. From then on there is one, and its arguments
+//! are what had arrived, with the JSON left open: a client can tell a
+//! call cut off from one the model finished, and is not handed a value
+//! the model was still writing as if it were whole.
+//!
+//! `crate::llama_replies::cuts` holds every format to the pin's answer at
+//! every character of a call.
+
+use super::*;
+use crate::policy::parser::ministral3::json_prefix;
+
+/// The end of a list of calls written as JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tail {
+    /// Nothing is left, or the last call is cut off after its name.
+    Read,
+    /// Cut off before the name of the last call.
+    Unnamed,
+    /// Text that is no call.
+    Text,
+}
+
+/// `text` as a JSON string whose closing quote has not arrived.
+fn open_string(text: &str) -> String {
+    let mut quoted = Value::String(text.to_string()).to_string();
+    quoted.pop();
+    quoted
+}
+
+/// The arguments of a call cut off: an object, open from the first.
+fn open_object(arguments: &str) -> String {
+    if arguments.starts_with('{') {
+        arguments.to_string()
+    } else {
+        "{".to_string()
+    }
+}
+
+/// gpt-oss: the body of a message that no marker ends. The marker may
+/// only have been the turn's end, so a whole object is read as one.
+pub(super) fn harmony_arguments(body: &str) -> String {
+    let body = body.trim();
+    if serde_json::from_str::<Value>(body).is_ok() {
+        return normalize_arguments(body);
+    }
+    open_object(json_prefix(body).0)
+}
+
+/// One call object that has not closed: its name, if that is whole, and
+/// its arguments. `Err` is an object that is no call.
+fn json_call(text: &str) -> Result<Option<(String, String)>, ()> {
+    const KEYS: [&str; 5] = ["name", "arguments", "parameters", "id", "type"];
+    let mut rest = text.strip_prefix('{').ok_or(())?;
+    let (mut name, mut arguments) = (None, String::new());
+    loop {
+        rest = rest.trim_start().trim_start_matches(',').trim_start();
+        let (key, whole) = json_prefix(rest);
+        if !whole {
+            let begun = key.strip_prefix('"').unwrap_or("");
+            if rest.is_empty()
+                || (rest.len() == key.len() && KEYS.iter().any(|k| k.starts_with(begun)))
+            {
+                break;
+            }
+            return Err(());
+        }
+        rest = rest[key.len()..].trim_start();
+        let key = key.trim_matches('"');
+        if !KEYS.contains(&key) {
+            return Err(());
+        }
+        rest = match rest.strip_prefix(':') {
+            Some(value) => value.trim_start(),
+            None if rest.is_empty() => break,
+            None => return Err(()),
+        };
+        let (value, whole) = json_prefix(rest);
+        match key {
+            "name" if whole => {
+                let value = serde_json::from_str::<String>(value).map_err(|_| ())?;
+                name = Some(value);
+            }
+            "arguments" | "parameters" => arguments = value.to_string(),
+            _ => {}
+        }
+        if !whole {
+            break;
+        }
+        rest = &rest[value.len()..];
+    }
+    Ok(name.map(|name| (name, open_object(&arguments))))
+}
+
+/// Gemma 4's arguments, from past their `{`, as JSON up to where they
+/// end.
+fn gemma_prefix(mut rest: &str) -> String {
+    let mut out = "{".to_string();
+    let mut open = vec!['}'];
+    let mut key = true;
+    while let Some(c) = rest.chars().next() {
+        if c.is_whitespace() {
+            rest = &rest[c.len_utf8()..];
+        } else if key && c != '}' {
+            let Some((name, value)) = rest.split_once(gemma::KEY_SEPARATOR) else {
+                return out + &open_string(rest);
+            };
+            out += &format!("{}:", Value::from(name.trim().trim_matches('"')));
+            (rest, key) = (value, false);
+        } else if let Some(text) = rest.strip_prefix(gemma::QUOTE) {
+            let Some((text, after)) = text.split_once(gemma::QUOTE) else {
+                return out + &open_string(text);
+            };
+            out += &Value::from(text).to_string();
+            rest = after;
+        } else if gemma::QUOTE.starts_with(rest) {
+            break;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            match c {
+                '{' => open.push('}'),
+                '[' => open.push(']'),
+                '}' | ']' => {
+                    open.pop();
+                }
+                _ => {}
+            }
+            if open.is_empty() {
+                break;
+            }
+            key = open.last() == Some(&'}') && matches!(c, '{' | ',');
+        }
+    }
+    out
+}
+
+/// MiniMax-M3: the members of an element that has not closed, each after
+/// a comma but the first.
+fn m3_members(text: &str, schema: Option<&Value>, array: bool) -> String {
+    let props = schema.map(|s| s.get("properties").unwrap_or(s));
+    let mut out = String::new();
+    let mut pos = 0;
+    while let Some(at) = text[pos..].find(M3_TAG).map(|i| i + pos) {
+        let (name, inner, next) = match m3_read_element(text, at) {
+            M3Element::Skipped { next } => {
+                pos = next;
+                continue;
+            }
+            M3Element::Element { name, inner, next } => (name, inner, Some(next)),
+            M3Element::Truncated => {
+                let Some((name, inner)) = text[at + M3_TAG.len()..].split_once('>') else {
+                    break;
+                };
+                (name.to_string(), inner.to_string(), None)
+            }
+        };
+        let schema = if array {
+            schema.and_then(|s| s.get("items"))
+        } else {
+            props.and_then(|p| p.get(&name))
+        };
+        if !out.is_empty() {
+            out.push(',');
+        }
+        if !array {
+            out += &format!("{}:", Value::String(name));
+        }
+        let Some(next) = next else {
+            return out + &m3_open_value(&inner, schema);
+        };
+        out += &m3_nested_value(&inner, schema).to_string();
+        pos = next;
+    }
+    out
+}
+
+fn m3_open_value(inner: &str, schema: Option<&Value>) -> String {
+    match declared_type(schema).as_deref() {
+        Some("object") => format!("{{{}", m3_members(inner, schema, false)),
+        Some("array") => format!("[{}", m3_members(inner, schema, true)),
+        None | Some("string") => open_string(inner),
+        Some(_) => json_prefix(inner).0.to_string(),
+    }
+}
+
+impl ToolCallParser {
+    /// What the buffer adds to the arguments of `open`, which the reply
+    /// ended inside of.
+    fn cut_arguments(&self, open: &OpenCall) -> String {
+        let (lead, none) = if open.started { (",", "") } else { ("{", "{") };
+        let param = self
+            .markers
+            .param
+            .expect("a streaming format has parameters");
+        let Some(start) = self.buffer.find(param.open) else {
+            return none.to_string();
+        };
+        let (key, value) = match (self.read_param_header(start, &param), param.name) {
+            (Some((key, string, at)), _) => {
+                let value = self.cut_value(&open.name, &key, &self.buffer[at..], string);
+                (key, value)
+            }
+            // GLM's key is an element of its own.
+            (None, NameStyle::Paired { key_close, .. }) => {
+                match self.buffer[start + param.open.len()..].split_once(key_close) {
+                    Some((key, _)) => (key.trim().to_string(), String::new()),
+                    None => return none.to_string(),
+                }
+            }
+            (None, _) => return none.to_string(),
+        };
+        format!("{lead}{}:{value}", Value::String(key))
+    }
+
+    /// A value as far as it was written. A string's closing tag, if part
+    /// of it has arrived, is still text: that it closes is not certain.
+    fn cut_value(&self, tool: &str, key: &str, raw: &str, wire_says_string: bool) -> String {
+        let raw = match self.markers.trim_newlines {
+            TrimStyle::One => raw.strip_prefix('\n').unwrap_or(raw),
+            TrimStyle::None | TrimStyle::All => raw,
+        };
+        let schema = self.tools.get(tool);
+        let property = schema.and_then(|t| {
+            let document = t.parameters.as_ref()?;
+            Some((document.get("properties")?.get(key)?, document))
+        });
+        let string = wire_says_string
+            || match property {
+                Some((property, document)) => Types::of(property, document).has(Types::STRING),
+                None => true,
+            };
+        if !string {
+            json_prefix(raw.trim_start()).0.to_string()
+        } else if raw.is_empty() && self.markers.trim_newlines == TrimStyle::One {
+            // The newline before the value has not arrived.
+            String::new()
+        } else {
+            open_string(raw)
+        }
+    }
+
+    /// End the call the reply stopped inside of, its JSON open.
+    pub(super) fn end_cut_call(&mut self, open: OpenCall, events: &mut Vec<ToolCallEvent>) {
+        let fragment = self.cut_arguments(&open);
+        self.buffer.clear();
+        let index = open.index;
+        let arguments = open.ledger + &fragment;
+        if !fragment.is_empty() {
+            events.push(ToolCallEvent::CallArguments { index, fragment });
+        }
+        events.push(ToolCallEvent::CallEnd { index, arguments });
+        self.emitted = index + 1;
+    }
+
+    /// The calls of `body`, a list of JSON objects with commas or
+    /// nothing between them, whose end has not arrived.
+    pub(super) fn cut_list(&self, body: &str, calls: &mut Vec<ToolCall>) -> Tail {
+        let mut rest = body;
+        loop {
+            rest = rest.trim_start_matches(|c: char| c.is_whitespace() || ";,".contains(c));
+            if rest.is_empty() {
+                return if calls.is_empty() {
+                    Tail::Unnamed
+                } else {
+                    Tail::Read
+                };
+            }
+            if let Some(end) = json_object_end(rest) {
+                let Some(call) = self.call_from_json(&rest[..end], calls.len()) else {
+                    return Tail::Text;
+                };
+                calls.push(call);
+                rest = &rest[end..];
+                continue;
+            }
+            return match json_call(rest) {
+                Err(()) => Tail::Text,
+                Ok(None) => Tail::Unnamed,
+                Ok(Some((name, arguments))) => {
+                    if self.known(&name) {
+                        calls.push(ToolCall {
+                            index: calls.len(),
+                            name,
+                            arguments,
+                        });
+                    }
+                    Tail::Read
+                }
+            };
+        }
+    }
+
+    /// Gemma 4's one call from past its block opener, which nothing
+    /// closes. `Err` is text that is no call, `Ok(None)` one without its
+    /// name.
+    pub(super) fn cut_gemma(&self, body: &str) -> Result<Option<(String, String)>, ()> {
+        let Some(call) = body.strip_prefix(gemma::CALL_KEY) else {
+            return if gemma::CALL_KEY.starts_with(body) {
+                Ok(None)
+            } else {
+                Err(())
+            };
+        };
+        Ok(call
+            .split_once(gemma::ARGS_OPEN)
+            .map(|(name, args)| (name.trim().to_string(), gemma_prefix(args))))
+    }
+
+    /// The arguments of a MiniMax-M3 invoke cut off in `interior`.
+    pub(super) fn cut_m3(&self, name: &str, interior: &str) -> String {
+        let schema = self
+            .tools
+            .get(name)
+            .and_then(|tool| tool.parameters.as_ref());
+        format!("{{{}", m3_members(interior, schema, false))
+    }
+
+    /// Where the call starts that `text` ends in before its tool is
+    /// named, if it does, and `text` holds no call before it.
+    pub(crate) fn cut_opener(&self, text: &str) -> Option<usize> {
+        let open = self.markers.open;
+        if self.format == ToolCallFormat::Llama3 && !text.contains(open) {
+            let at = text.len() - text.trim_start().len();
+            let unnamed = text[at..].starts_with('{')
+                && self.cut_list(&text[at..], &mut Vec::new()) == Tail::Unnamed;
+            return unnamed.then_some(0);
+        }
+        let first = match self.markers.invoke {
+            Some(invoke) => text.rfind(open).or_else(|| text.rfind(invoke.open))?,
+            None if self.format.streams_arguments() => text.rfind(open)?,
+            None => text.find(open)?,
+        };
+        let body = text[first..].strip_prefix(open).unwrap_or(&text[first..]);
+        let body = body.trim_start();
+        let unnamed = match self.format {
+            ToolCallFormat::Qwen25 | ToolCallFormat::Llama3 => {
+                self.cut_list(body, &mut Vec::new()) == Tail::Unnamed
+            }
+            ToolCallFormat::Mistral => {
+                body.is_empty()
+                    || body
+                        .strip_prefix('[')
+                        .is_some_and(|list| self.cut_list(list, &mut Vec::new()) == Tail::Unnamed)
+            }
+            ToolCallFormat::Gemma4 => self.cut_gemma(body) == Ok(None),
+            ToolCallFormat::Glm47 => {
+                let name = body.split('<').next().unwrap_or(body);
+                !name.contains(char::is_whitespace) && "<arg_key>".starts_with(&body[name.len()..])
+            }
+            // These name the tool before the opener, or read the reply
+            // to its end themselves.
+            ToolCallFormat::GptOss
+            | ToolCallFormat::Inkling
+            | ToolCallFormat::Ministral3
+            | ToolCallFormat::MuseGlimmer => false,
+            ToolCallFormat::Qwen3Coder
+            | ToolCallFormat::MiniMax
+            | ToolCallFormat::DeepSeekV32
+            | ToolCallFormat::MiniMaxM3 => {
+                let invoke = self.markers.invoke.expect("these have one").open;
+                invoke.starts_with(body)
+                    || body
+                        .strip_prefix(invoke)
+                        .is_some_and(|name| !name.contains('>'))
+            }
+        };
+        unnamed.then_some(first)
+    }
+}

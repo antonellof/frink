@@ -336,6 +336,25 @@ impl Default for JsonReader {
     }
 }
 
+/// The JSON value `text` starts with, as far as it was written, and
+/// whether that is all of it. Whitespace at a cut and an unfinished
+/// escape are left out, as upstream leaves them out. A number at the end
+/// of `text` may still grow, so it is not whole.
+pub(super) fn json_prefix(text: &str) -> (&str, bool) {
+    let mut json = JsonReader::default();
+    let mut end = 0;
+    for (at, c) in text.char_indices() {
+        match json.step(c) {
+            Step::Take => end = at + c.len_utf8(),
+            Step::Hold => {}
+            Step::TakeAndEnd => return (&text[..at + c.len_utf8()], true),
+            Step::EndBefore => return (&text[..at], true),
+            Step::Fail => break,
+        }
+    }
+    (&text[..end], false)
+}
+
 impl JsonReader {
     fn is_unfed(&self) -> bool {
         self.at == At::Start

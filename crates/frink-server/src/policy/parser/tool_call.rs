@@ -66,6 +66,8 @@
 //! Ported 1:1 from FreeToken's `server/function_call_parser.py`
 //! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
 
+mod cut;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
@@ -906,10 +908,8 @@ impl ToolCallParser {
 
     /// Release whatever is still buffered when the stream ends.
     ///
-    /// A call left half-written by a truncated generation is closed
-    /// with what it has, so the fragments a client already received
-    /// still concatenate to valid JSON. Silently dropping it would
-    /// leave the client parsing an unterminated object forever.
+    /// A call left half-written by a truncated generation ends with what
+    /// it has and its JSON open ([`cut`]).
     pub fn finish(&mut self) -> Vec<ToolCallEvent> {
         let events = self.read_end();
         self.allowed(events)
@@ -935,34 +935,24 @@ impl ToolCallParser {
             self.drain_steps(&mut events);
         }
         if let Some(open) = self.open.take() {
-            let arguments = close_ledger(&open);
-            events.push(ToolCallEvent::CallArguments {
-                index: open.index,
-                fragment: if open.started {
-                    "}".into()
-                } else {
-                    "{}".into()
-                },
-            });
-            events.push(ToolCallEvent::CallEnd {
-                index: open.index,
-                arguments,
-            });
-            self.emitted = open.index + 1;
+            self.end_cut_call(open, &mut events);
+            return events;
         }
-        let rest = std::mem::take(&mut self.buffer);
+        let mut rest = std::mem::take(&mut self.buffer);
         if rest.is_empty() {
             return events;
         }
-        if !self.has_tool_call(&rest) {
-            self.emit_text(rest, &mut events);
-            return events;
+        let cut = self.cut_opener(&rest);
+        if let Some(at) = cut {
+            rest.truncate(at);
         }
         // A format that streams its arguments has read all it can of
-        // `rest`: what is left is a call cut off before its tool was
-        // named. It is no call and no content, as in llama.cpp. Parsing
-        // it again would replay it through this function without end.
-        if self.format.streams_arguments() {
+        // `rest`. Parsing it again would replay it through this function
+        // without end.
+        if cut.is_some() || self.format.streams_arguments() || !self.has_tool_call(&rest) {
+            if !rest.is_empty() {
+                self.emit_text(rest, &mut events);
+            }
             return events;
         }
         // Llama 3 and Mistral have no closing marker, so their payload
@@ -1397,13 +1387,11 @@ impl ToolCallParser {
                 // No closer. When tools are active the server itself
                 // stops generation on `</tool_call>` and the stop string
                 // is cut from the text, so the LAST block of a turn
-                // normally arrives unclosed. A body that is one
-                // complete call is that call; anything else (a block
-                // truncated mid-JSON) stays text, as before.
-                let body = text[body_start..].trim();
-                match self.calls_from_list(body, calls.len()) {
-                    found if found.is_empty() => normal.push_str(&text[start..]),
-                    found => calls.extend(found),
+                // normally arrives unclosed. Its whole calls are calls,
+                // and one cut off is what it has ([`cut`]). A body that
+                // is no call stays text.
+                if self.cut_list(&text[body_start..], &mut calls) == cut::Tail::Text {
+                    normal.push_str(&text[start..]);
                 }
                 cursor = text.len();
                 break;
@@ -1426,6 +1414,7 @@ impl ToolCallParser {
         let mut rest = payload.trim_start();
         while rest.starts_with('{') {
             let Some(end) = json_object_end(rest) else {
+                self.cut_list(rest, &mut calls);
                 break;
             };
             if let Some(call) = self.call_from_json(&rest[..end], calls.len()) {
@@ -1447,7 +1436,14 @@ impl ToolCallParser {
         let normal = text[..index].to_string();
         let rest = text[index + marker.len()..].trim_start();
         let Some(end) = json_array_end(rest) else {
-            return (text.to_string(), Vec::new());
+            let mut calls = Vec::new();
+            if let Some(list) = rest.strip_prefix('[') {
+                self.cut_list(list, &mut calls);
+            }
+            if calls.is_empty() {
+                return (text.to_string(), calls);
+            }
+            return (normal, calls);
         };
         let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&rest[..end]) else {
             return (text.to_string(), Vec::new());
@@ -1497,7 +1493,11 @@ impl ToolCallParser {
                     .strip_prefix(harmony::FUNCTION_NAMESPACE)
             }) {
                 normal.push_str(&text[cursor..channel]);
-                let arguments = normalize_arguments(&text[body_start..end]);
+                let body = &text[body_start..end];
+                let arguments = match matched {
+                    Some(_) => normalize_arguments(body),
+                    None => cut::harmony_arguments(body),
+                };
                 if self.known(name) {
                     calls.push(ToolCall {
                         index: calls.len(),
@@ -1529,7 +1529,15 @@ impl ToolCallParser {
                 .find(gemma::BLOCK_CLOSE)
                 .map(|i| i + body_start)
             else {
-                normal.push_str(&text[start..]);
+                match self.cut_gemma(&text[body_start..]) {
+                    Ok(Some((name, arguments))) if self.known(&name) => calls.push(ToolCall {
+                        index: calls.len(),
+                        name,
+                        arguments,
+                    }),
+                    Ok(_) => {}
+                    Err(()) => normal.push_str(&text[start..]),
+                }
                 cursor = text.len();
                 break;
             };
@@ -1820,7 +1828,10 @@ impl ToolCallParser {
             };
             let (items, end, closer) = m3_scan_invoke_interior(text, body_at);
             if self.known(&name) {
-                let arguments = self.m3_arguments(&name, &items);
+                let arguments = match closer {
+                    Some(_) => self.m3_arguments(&name, &items),
+                    None => self.cut_m3(&name, &text[body_at..]),
+                };
                 calls.push(ToolCall {
                     index: calls.len(),
                     name,
@@ -2095,7 +2106,10 @@ impl ToolCallParser {
 
     /// End of stream for the channel format.
     fn finish_muse(&mut self, events: &mut Vec<ToolCallEvent>) {
-        self.finalize_truncated_invoke(events);
+        if let Some(open) = self.open.take() {
+            self.end_cut_call(open, events);
+            self.truncated_channel = true;
+        }
         let mut residual = std::mem::take(&mut self.buffer);
         let channel = self.channel;
         let synthetic = self.synthetic_open;
@@ -2119,9 +2133,12 @@ impl ToolCallParser {
                 residual = rest.to_string();
             }
         }
-        // At end of stream a `<|start|>` that never received its
-        // `<|message|>` is not a header: deliver the text, drop only
-        // the markers.
+        // A header cut off before its `<|message|>` names nobody yet.
+        if let Some(at) = atem_cut_header(&residual, synthetic) {
+            residual.truncate(at);
+        }
+        // Any other `<|start|>` without a `<|message|>` is not a header:
+        // deliver the text, drop only the markers.
         residual = residual.replace(ATEM_START, "");
         for token in ATEM_CLOSING_TOKENS {
             residual = residual.replace(token, "");
@@ -2597,6 +2614,23 @@ fn atem_residue_end(text: &str) -> (usize, bool) {
         return (at, true);
     }
     (at, false)
+}
+
+/// Where a header starts that `text` ends in before its `<|message|>`.
+/// With `synthetic`, the prompt wrote its start.
+fn atem_cut_header(text: &str, synthetic: bool) -> Option<usize> {
+    const ROLE: &str = "assistant";
+    const RECIPIENT: &str = " to=";
+    let (at, header) = match text.rfind(ATEM_START) {
+        Some(at) => (at, &text[at + ATEM_START.len()..]),
+        None if synthetic => (0, text),
+        None => return None,
+    };
+    let header = header.strip_prefix(ROLE).unwrap_or(header);
+    let cut = RECIPIENT.starts_with(header)
+        || header.starts_with(RECIPIENT)
+        || (!header.is_empty() && ROLE.starts_with(header));
+    cut.then_some(at)
 }
 
 fn close_ledger(open: &OpenCall) -> String {
