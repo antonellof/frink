@@ -120,8 +120,17 @@ pub unsafe fn gemv_q4_kx8_q8_k_avx2(
 /// and ggml clamp to `+-127`), so four of them reach `15240`, inside
 /// `i16`. The `i32` accumulator then takes at most
 /// `256 * 15 * 127 * 63` per super-block, which is `30.7M`.
+///
+/// # The two f32 orders
+///
+/// ggml's GEMM (`ggml_gemm_q4_K_8x8_q8_K`) fuses the codes and the mins
+/// into their accumulators after every pair of sub-blocks, four times a
+/// super-block; its GEMV (`ggml_gemv_q4_K_8x8_q8_K`) sums the super-block
+/// in `i32` and fuses once. `GEMM_ORDER` picks between them, and the
+/// dispatchers in [`crate::repack::q4_kx8`] say which product takes which
+/// (#895).
 #[target_feature(enable = "avx2,fma")]
-pub unsafe fn gemm_q4_kx8_q8_k_avx2(
+pub unsafe fn gemm_q4_kx8_q8_k_avx2<const GEMM_ORDER: bool>(
     packed: &[u8],
     tile: &Q8KActsX4,
     n_cols: usize,
@@ -164,8 +173,10 @@ pub unsafe fn gemm_q4_kx8_q8_k_avx2(
         }
 
         for a in 0..na {
-            let da = tile.d[l * 4 + a];
+            let dav = _mm256_set1_ps(tile.d[l * 4 + a]);
+            let (d, dmin) = (_mm256_mul_ps(d_vec, dav), _mm256_mul_ps(dmin_vec, dav));
             let mut i32acc = [_mm256_setzero_si256(); 2];
+            let mut minsum = _mm256_setzero_si256();
             for (p, pair) in sc_v.iter().enumerate() {
                 let mut i16acc = [[_mm256_setzero_si256(); 2]; 2];
                 for kk in 0..4 {
@@ -195,24 +206,18 @@ pub unsafe fn gemm_q4_kx8_q8_k_avx2(
                         ),
                     );
                 }
+                for sb in [2 * p, 2 * p + 1] {
+                    let bsum = _mm256_set1_epi32(tile.bsums[(l * 4 + a) * 8 + sb] as i32);
+                    minsum = _mm256_add_epi32(minsum, _mm256_mullo_epi32(min_v[sb], bsum));
+                }
+                if GEMM_ORDER || p == 3 {
+                    let isum = _mm256_cvtepi32_ps(rows8_from_pairs(i32acc[0], i32acc[1]));
+                    acc[a] = _mm256_fmadd_ps(isum, d, acc[a]);
+                    acc_min[a] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(minsum), dmin, acc_min[a]);
+                    i32acc = [_mm256_setzero_si256(); 2];
+                    minsum = _mm256_setzero_si256();
+                }
             }
-            let dav = _mm256_set1_ps(da);
-            acc[a] = _mm256_fmadd_ps(
-                _mm256_cvtepi32_ps(rows8_from_pairs(i32acc[0], i32acc[1])),
-                _mm256_mul_ps(d_vec, dav),
-                acc[a],
-            );
-
-            let mut minsum = _mm256_setzero_si256();
-            for (sb, m) in min_v.iter().enumerate() {
-                let bsum = _mm256_set1_epi32(tile.bsums[(l * 4 + a) * 8 + sb] as i32);
-                minsum = _mm256_add_epi32(minsum, _mm256_mullo_epi32(*m, bsum));
-            }
-            acc_min[a] = _mm256_fmadd_ps(
-                _mm256_cvtepi32_ps(minsum),
-                _mm256_mul_ps(dmin_vec, dav),
-                acc_min[a],
-            );
         }
     }
 

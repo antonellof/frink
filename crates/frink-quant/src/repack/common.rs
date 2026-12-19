@@ -26,7 +26,8 @@ pub(crate) fn f16_from_bytes(b: &[u8]) -> f32 {
 /// probe-per-call wrappers so existing callers and tests are unchanged.
 ///
 /// This is a dispatch decision only. Every arm computes the same values,
-/// to within f32 rounding order; the portable arm is bit-identical to the
+/// to within the f32 order its ISA's ggml adds in (Q5_K and Q6_K have no
+/// `Avx2` arm and run the portable one); the portable arm is bit-identical to the
 /// per-activation GEMV, which is what the
 /// `*_x4_portable_is_bit_exact_vs_scalar_gemv` tests assert. Forcing
 /// [`AccelX4::Portable`] on an accelerated host is therefore a valid
@@ -89,13 +90,11 @@ impl AccelX4 {
 /// Whether the `×4` batch GEMMs run a SIMD kernel on this host for
 /// `interleave`-packed weights.
 ///
-/// **One predicate.** The five `q*_gemm_uses_acts_x4` entry points are
-/// the same question asked with a different name, and they used to be
-/// five separately written `cfg` blocks — the exact shape (two or more
-/// structures that must agree, with nothing enforcing it) that this repo
-/// keeps paying for. They now all delegate here, so a host either has
-/// the whole `×4` tier or none of it, and no kind can be told "yes" while
-/// its kernel is missing.
+/// **One predicate** for Q8_0, Q4_0 and Q4_K, which have a kernel on both
+/// architectures; their `q*_gemm_uses_acts_x4` delegate here, so no kind
+/// can be told "yes" while its kernel is missing. Q5_K's and Q6_K's ask
+/// for i8mm: the pin repacks neither on x86, so frink has no AVX2 kernel
+/// for them (#895).
 ///
 /// The interleave-8 `×4` GEMMs -- the ones reading a pre-interleaved
 /// activation quad -- exist only for that layout, on either
@@ -113,16 +112,16 @@ pub fn interleaved_gemm_is_accelerated(interleave: usize) -> bool {
 /// `×4` GEMM at width one (a [`Q8ActsX4`] / [`Q8KActsX4`] of one
 /// activation) instead of the `gemv_*` kernel.
 ///
-/// True on x86 AVX2, for two reasons that agree. ggml's x86 repacked
-/// GEMV and GEMM close every block with the same multiply-add
-/// (`acc = fma(isum, d_w * d_a, acc)`, `arch/x86/repack.cpp`), and a kind
-/// it does not repack runs one `vec_dot` for a batch of one and of many,
-/// so in ggml a decode token's projection has the bits of its row in a
-/// prefill batch (#721). The `×4` AVX2 GEMMs here close blocks that way
-/// too; Q8_0, which the pin does not repack on x86, closes each cell as
-/// `ggml_vec_dot_q8_0_q8_0` does (eight fused lanes, #759,
-/// `crate::ggml_x86_q8_0`). Four of the five kinds have no AVX2 GEMV at all, so the GEMV
-/// is the scalar loop that measured 4x to 8.8x slower than the f32 dot.
+/// True on x86 AVX2: the `×4` kernels there take a quad of one to four,
+/// where the SIMD GEMVs are missing (the scalar loops measured 4x to 8.8x
+/// slower than the f32 dot). Each kernel answers as ggml does for a batch
+/// of one. Q8_0, which the pin does not repack on x86, closes each cell
+/// as `ggml_vec_dot_q8_0_q8_0` does (#759, `crate::ggml_x86_q8_0`). Q4_K
+/// has two orders in ggml: its GEMM, given whole quads, fuses four times
+/// a super-block and its GEMV once, so the kernel picks by the quad's
+/// width (#895, [`super::gemm_q4_kx8_group_x4_on`]), and decode and
+/// prefill differ there as they do in ggml. Q5_K and Q6_K are not packed
+/// on x86 at all.
 ///
 /// False on aarch64: ggml's i8mm GEMV closes each Q4_K and Q5_K
 /// sub-block with an f32 multiply-add while its GEMM sums the block in

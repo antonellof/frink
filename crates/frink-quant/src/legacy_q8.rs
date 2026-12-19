@@ -1,7 +1,9 @@
-//! **Q4_1, Q5_0, Q5_1 and IQ4_NL x Q8 activations**: the int8 dots of a
-//! 32-element-block row against activations quantized once per matmul,
-//! llama.cpp's `ggml_vec_dot_q4_1_q8_1`, `ggml_vec_dot_q5_0_q8_0`,
-//! `ggml_vec_dot_q5_1_q8_1` and `ggml_vec_dot_iq4_nl_q8_0`.
+//! **The 32-element block kinds x Q8 activations**: how a Q4_1, Q5_0,
+//! Q5_1, IQ4_NL or MXFP4 block decodes, and the int8 dots of a Q5_0,
+//! IQ4_NL or MXFP4 row against activations quantized once per matmul,
+//! llama.cpp's `ggml_vec_dot_{q5_0,iq4_nl,mxfp4}_q8_0`. The Q4_1 and Q5_1
+//! dots are [`crate::q4_1_q8_1`], [`crate::q5_1_q8_1`] and
+//! [`crate::q8_1_x86_order`], in ggml's own orders.
 //!
 //! # Why they exist
 //!
@@ -23,14 +25,10 @@
 //! - **Q5_1**: `w = nibble | fifth << 4` (0..=31), value `d*w + m`.
 //! - **IQ4_NL**: `w = kvalues_iq4nl[nibble]` (-127..=113), value `d*w`.
 //!
-//! So a block contributes `y.d * (d * sum(w * q8) + m * sum(q8))`. The
-//! `m` term is what ggml's `Q8_1` carries precomputed as `s`; here it is
-//! the block's int8 sum times the f16-rounded `d`, which is not quite
-//! ggml's number: `s` is the f32 scale times the sum, rounded to f16.
-//! Q4_1 on aarch64 reads `s` itself, in ggml's order
-//! ([`crate::q4_1_q8_1`], #838); Q5_1 and the x86 arms keep this form,
-//! listed in ADR 0009. Only the decoder differs per kind ([`Block`]);
-//! the dot and the min term are written once (ADR 0004).
+//! Only the decoder differs per kind ([`Block`]); the dot is written once
+//! (ADR 0004). On x86 with AVX2 it adds as `ggml_vec_dot_q5_0_q8_0` and
+//! `tinyBLAS` do: eight fused lanes closed by `hsum_float_8`. ggml's
+//! IQ4_NL and MXFP4 bodies keep two accumulators; ADR 0009 lists them.
 //!
 //! The scalar body is the twin every SIMD arm is checked against, and
 //! the f32 kernels are a second reference.
@@ -48,12 +46,10 @@ use crate::{
 
 /// One 32-element block format: where its scale, offset and codes live,
 /// and how its codes become 32 signed integers.
-trait Block {
+pub(crate) trait Block {
     const BYTES: usize;
     /// Byte offset of the sixteen nibble bytes.
     const QS: usize;
-    /// Byte offset of the f16 offset `m`, for the `_1` kinds.
-    const MIN: Option<usize>;
     /// Byte offset of the 32-bit fifth-bit plane, for the Q5 kinds.
     const QH: Option<usize>;
     /// Subtracted from every decoded code (16 for Q5_0).
@@ -90,11 +86,20 @@ trait Block {
     }
 }
 
-struct Q4_1;
+/// A kind whose value is `d * w + m`.
+pub(crate) trait MinBlock: Block {
+    /// Byte offset of the f16 offset `m`.
+    const MIN: usize;
+}
+
+#[cfg_attr(all(target_arch = "aarch64", not(test)), allow(dead_code))]
+pub(crate) struct Q4_1;
+impl MinBlock for Q4_1 {
+    const MIN: usize = 2;
+}
 impl Block for Q4_1 {
     const BYTES: usize = Q4_1_BLOCK_BYTES;
     const QS: usize = 4;
-    const MIN: Option<usize> = Some(2);
     const QH: Option<usize> = None;
     const BIAS: i8 = 0;
     const CODEBOOK: Option<&'static [i8; 16]> = None;
@@ -104,17 +109,18 @@ struct Q5_0;
 impl Block for Q5_0 {
     const BYTES: usize = Q5_0_BLOCK_BYTES;
     const QS: usize = 6;
-    const MIN: Option<usize> = None;
     const QH: Option<usize> = Some(2);
     const BIAS: i8 = 16;
     const CODEBOOK: Option<&'static [i8; 16]> = None;
 }
 
-struct Q5_1;
+pub(crate) struct Q5_1;
+impl MinBlock for Q5_1 {
+    const MIN: usize = 2;
+}
 impl Block for Q5_1 {
     const BYTES: usize = Q5_1_BLOCK_BYTES;
     const QS: usize = 8;
-    const MIN: Option<usize> = Some(2);
     const QH: Option<usize> = Some(4);
     const BIAS: i8 = 0;
     const CODEBOOK: Option<&'static [i8; 16]> = None;
@@ -124,7 +130,6 @@ struct Iq4Nl;
 impl Block for Iq4Nl {
     const BYTES: usize = IQ4_NL_BLOCK_BYTES;
     const QS: usize = 2;
-    const MIN: Option<usize> = None;
     const QH: Option<usize> = None;
     const BIAS: i8 = 0;
     const CODEBOOK: Option<&'static [i8; 16]> = Some(&KVALUES_IQ4NL);
@@ -138,7 +143,6 @@ struct Mxfp4;
 impl Block for Mxfp4 {
     const BYTES: usize = MXFP4_GGUF_BLOCK_BYTES;
     const QS: usize = 1;
-    const MIN: Option<usize> = None;
     const QH: Option<usize> = None;
     const BIAS: i8 = 0;
     const CODEBOOK: Option<&'static [i8; 16]> = Some(&KVALUES_MXFP4_X2);
@@ -163,7 +167,7 @@ fn e8m0_to_fp32_half(e: u8) -> f32 {
 }
 
 #[inline]
-fn f16_at(block: &[u8], o: usize) -> f32 {
+pub(crate) fn f16_at(block: &[u8], o: usize) -> f32 {
     f16::from_le_bytes([block[o], block[o + 1]]).to_f32()
 }
 
@@ -222,12 +226,8 @@ fn dot_scalar<B: Block>(row_bytes: &[u8], act: &Q8Activations) -> f32 {
         let w = B::decode(block);
         let y = &act.q[b * Q8_0_BLOCK_ELEMS..(b + 1) * Q8_0_BLOCK_ELEMS];
         let isum: i32 = w.iter().zip(y).map(|(&w, &y)| w as i32 * y as i32).sum();
-        let mut block_acc = B::scale(block) * isum as f32;
-        if let Some(o) = B::MIN {
-            let ysum: i32 = y.iter().map(|&y| y as i32).sum();
-            block_acc += f16_at(block, o) * ysum as f32;
-        }
-        acc += act.d[b] * block_acc;
+        // ggml's generic order: the two scales first.
+        acc += (B::scale(block) * act.d[b]) * isum as f32;
     }
     acc
 }
@@ -284,16 +284,12 @@ macro_rules! kind_fns {
     };
 }
 
-// Q4_1 on aarch64 is `crate::q4_1_q8_1`, ggml's ARM body; this is
-// the Q4_1 dot everywhere else.
-kind_fns!(Q4_1, dot_q4_1_q8_legacy, dot_q4_1_q8_legacy_scalar, "Q4_1");
 kind_fns!(Q5_0, dot_q5_0_q8, dot_q5_0_q8_scalar, "Q5_0");
-kind_fns!(Q5_1, dot_q5_1_q8, dot_q5_1_q8_scalar, "Q5_1");
 kind_fns!(Iq4Nl, dot_iq4_nl_q8, dot_iq4_nl_q8_scalar, "IQ4_NL");
 kind_fns!(Mxfp4, dot_mxfp4_q8, dot_mxfp4_q8_scalar, "GGUF MXFP4");
 
 #[cfg(target_arch = "aarch64")]
-mod aarch64 {
+pub(crate) mod aarch64 {
     use std::arch::aarch64::*;
 
     use super::*;
@@ -302,7 +298,7 @@ mod aarch64 {
     /// One block's codes as two 16-lane vectors (elements 0..16, 16..32).
     #[inline]
     #[target_feature(enable = "neon")]
-    unsafe fn decode<B: Block>(block: *const u8) -> (int8x16_t, int8x16_t) {
+    pub(crate) unsafe fn decode<B: Block>(block: *const u8) -> (int8x16_t, int8x16_t) {
         let bytes = vld1q_u8(block.add(B::QS));
         let mut lo = vandq_u8(bytes, vdupq_n_u8(0xF));
         let mut hi = vshrq_n_u8(bytes, 4);
@@ -329,9 +325,8 @@ mod aarch64 {
         )
     }
 
-    /// SDOT per 16 lanes; the min term from the block's int8 sum.
-    /// `REPACKED` closes each block as [`Close::Repacked`] does, for the
-    /// kinds without a min term.
+    /// SDOT per 16 lanes. `REPACKED` closes each block as
+    /// [`Close::Repacked`] does.
     ///
     /// # Safety
     /// The host has `dotprod`; `row_bytes` is whole `B` blocks and `act`
@@ -353,22 +348,18 @@ mod aarch64 {
                 acc = (isum as f32).mul_add(B::scale(block) * act.d[b], acc);
                 continue;
             }
-            let mut block_acc = B::scale(block) * isum as f32;
-            if let Some(o) = B::MIN {
-                let ysum = vaddlvq_s8(y_lo) as i32 + vaddlvq_s8(y_hi) as i32;
-                block_acc += f16_at(block, o) * ysum as f32;
-            }
-            acc += act.d[b] * block_acc;
+            acc += act.d[b] * (B::scale(block) * isum as f32);
         }
         acc
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-mod x86 {
+pub(crate) mod x86 {
     use std::arch::x86_64::*;
 
     use super::*;
+    use crate::kquant_vec_dot::x86::hsum_float_8;
 
     /// ggml's `bytes_from_bits_32`: lane j is 0xFF where bit j of the
     /// 32-bit word at `p` is set.
@@ -390,7 +381,7 @@ mod x86 {
     /// One block's 32 codes, element order, as signed bytes.
     #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn decode<B: Block>(block: *const u8) -> __m256i {
+    pub(crate) unsafe fn decode<B: Block>(block: *const u8) -> __m256i {
         let bytes = _mm_loadu_si128(block.add(B::QS) as *const __m128i);
         let m4 = _mm_set1_epi8(0xF);
         let mut lo = _mm_and_si128(bytes, m4);
@@ -408,17 +399,6 @@ mod x86 {
         _mm256_sub_epi8(w, _mm256_set1_epi8(B::BIAS))
     }
 
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    unsafe fn hsum(accum: __m256) -> f32 {
-        let hi = _mm256_extractf128_ps(accum, 1);
-        let lo = _mm256_castps256_ps128(accum);
-        let s = _mm_add_ps(lo, hi);
-        let s = _mm_hadd_ps(s, s);
-        let s = _mm_hadd_ps(s, s);
-        _mm_cvtss_f32(s)
-    }
-
     /// `maddubs` wants an unsigned left operand, so the weight's sign
     /// moves onto the activation (ggml's `mul_sum_i8_pairs`). `|w| <=
     /// 127` and `|y| <= 127`, so a pair sum stays inside `i16`.
@@ -431,23 +411,16 @@ mod x86 {
         debug_assert_eq!(row_bytes.len() % B::BYTES, 0);
         debug_assert_eq!(row_bytes.len() / B::BYTES, act.n_blocks());
         let ones16 = _mm256_set1_epi16(1);
-        let ones8 = _mm256_set1_epi8(1);
         let mut accum = _mm256_setzero_ps();
         for (b, block) in row_bytes.chunks_exact(B::BYTES).enumerate() {
             let w = decode::<B>(block.as_ptr());
             let y = _mm256_loadu_si256(act.q.as_ptr().add(b * Q8_0_BLOCK_ELEMS) as *const __m256i);
             let p16 = _mm256_maddubs_epi16(_mm256_sign_epi8(w, w), _mm256_sign_epi8(y, w));
             let p32 = _mm256_madd_epi16(p16, ones16);
-            let da = act.d[b];
-            let dw = _mm256_set1_ps(da * B::scale(block));
+            let dw = _mm256_set1_ps(act.d[b] * B::scale(block));
             accum = _mm256_fmadd_ps(dw, _mm256_cvtepi32_ps(p32), accum);
-            if let Some(o) = B::MIN {
-                let ysum = _mm256_madd_epi16(_mm256_maddubs_epi16(ones8, y), ones16);
-                let m = _mm256_set1_ps(da * f16_at(block, o));
-                accum = _mm256_fmadd_ps(m, _mm256_cvtepi32_ps(ysum), accum);
-            }
         }
-        hsum(accum)
+        hsum_float_8(accum)
     }
 
     /// [`Close::Repacked`]: [`dot_avx2`]'s integer products, each block
@@ -504,10 +477,6 @@ mod tests {
             } else {
                 let d = f16::from_f32(0.01 + (next() % 1000) as f32 / 5000.0);
                 block[0..2].copy_from_slice(&d.to_le_bytes());
-            }
-            if let Some(o) = B::MIN {
-                let m = f16::from_f32(-0.05 + (next() % 1000) as f32 / 9000.0);
-                block[o..o + 2].copy_from_slice(&m.to_le_bytes());
             }
             out.extend_from_slice(&block);
         }
@@ -586,9 +555,7 @@ mod tests {
 
     #[test]
     fn the_scalar_twins_agree_with_the_f32_kernels_on_q8_exact_activations() {
-        check_against_f32::<Q4_1>(crate::dot_q4_1_f32_scalar, "q4_1");
         check_against_f32::<Q5_0>(crate::dot_q5_0_f32_scalar, "q5_0");
-        check_against_f32::<Q5_1>(crate::dot_q5_1_f32_scalar, "q5_1");
         check_against_f32::<Iq4Nl>(crate::dot_iq4_nl_f32_scalar, "iq4_nl");
         check_against_f32::<Mxfp4>(crate::dot_mxfp4_gguf_f32_scalar, "mxfp4");
     }
@@ -623,9 +590,7 @@ mod tests {
 
     #[test]
     fn the_simd_arms_match_the_scalar_twins() {
-        check_simd::<Q4_1>("q4_1");
         check_simd::<Q5_0>("q5_0");
-        check_simd::<Q5_1>("q5_1");
         check_simd::<Iq4Nl>("iq4_nl");
         check_simd::<Mxfp4>("mxfp4");
     }
@@ -636,13 +601,19 @@ mod tests {
     #[test]
     fn decode_is_the_dequantizer_element_for_element() {
         type Deq = fn(&[u8]) -> Result<Vec<f32>, crate::QuantError>;
-        fn check<B: Block>(deq: Deq, what: &str) {
-            let bytes = row::<B>(3, 31);
+        fn check<B: Block>(min: Option<usize>, deq: Deq, what: &str) {
+            let mut bytes = row::<B>(3, 31);
+            if let Some(o) = min {
+                for (b, block) in bytes.chunks_exact_mut(B::BYTES).enumerate() {
+                    let m = f16::from_f32(-0.05 + b as f32 * 0.04);
+                    block[o..o + 2].copy_from_slice(&m.to_le_bytes());
+                }
+            }
             let want = deq(&bytes).unwrap();
             for (b, block) in bytes.chunks_exact(B::BYTES).enumerate() {
                 let w = B::decode(block);
                 let d = B::scale(block);
-                let m = B::MIN.map_or(0.0, |o| f16_at(block, o));
+                let m = min.map_or(0.0, |o| f16_at(block, o));
                 for j in 0..32 {
                     let got = d * w[j] as f32 + m;
                     let exp = want[b * 32 + j];
@@ -650,10 +621,10 @@ mod tests {
                 }
             }
         }
-        check::<Q4_1>(crate::dequant_q4_1, "q4_1");
-        check::<Q5_0>(crate::dequant_q5_0, "q5_0");
-        check::<Q5_1>(crate::dequant_q5_1, "q5_1");
-        check::<Iq4Nl>(crate::dequant_iq4_nl, "iq4_nl");
-        check::<Mxfp4>(crate::dequant_mxfp4_gguf, "mxfp4");
+        check::<Q4_1>(Some(Q4_1::MIN), crate::dequant_q4_1, "q4_1");
+        check::<Q5_0>(None, crate::dequant_q5_0, "q5_0");
+        check::<Q5_1>(Some(Q5_1::MIN), crate::dequant_q5_1, "q5_1");
+        check::<Iq4Nl>(None, crate::dequant_iq4_nl, "iq4_nl");
+        check::<Mxfp4>(None, crate::dequant_mxfp4_gguf, "mxfp4");
     }
 }

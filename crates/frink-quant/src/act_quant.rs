@@ -126,7 +126,7 @@ pub fn quantize_activations_q8_k(x: &[f32]) -> Q8KActivations {
 /// constructs only its own outside the tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
-enum Q8_0Form {
+pub(crate) enum Q8_0Form {
     Neon,
     Avx,
     Scalar,
@@ -160,7 +160,7 @@ pub fn quantize_activations_q8(x: &[f32]) -> Q8Activations {
     quantize_q8_0_as(x, Q8_0Form::host())
 }
 
-fn quantize_q8_0_as(x: &[f32], form: Q8_0Form) -> Q8Activations {
+pub(crate) fn quantize_q8_0_as(x: &[f32], form: Q8_0Form) -> Q8Activations {
     debug_assert_eq!(x.len() % Q8_0_BLOCK_ELEMS, 0);
     let n_blocks = x.len() / Q8_0_BLOCK_ELEMS;
     let mut q = vec![0i8; n_blocks * Q8_0_BLOCK_ELEMS];

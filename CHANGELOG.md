@@ -385,6 +385,16 @@ are the ones worth reading twice.
   as that many calls.
 - **A tool whose `parameters` is `{}` or null takes no arguments**, as in
   llama.cpp, also under a forced `tool_choice`; it took any JSON value.
+- **K-quant, Q4_1 and Q5_1 products on x86 add in ggml's order** (#895),
+  and Q5_1 on ARM. The integer sums were already exact; the f32 order was
+  frink's own, and the last bit it moved could turn a later int8
+  activation into another step: a Q4_1 test model read WRONG against
+  llama.cpp on x86, and a Q5_1 one DRIFT. Both now match with KL 0, and
+  Q2_K to Q6_K are bit-identical on the prompt. x86 hosts without AVX2
+  follow ggml's generic order. Not covered: Q2_K on AVX-512 and hosts
+  with AVX but no AVX2, where ggml runs other kernels (ADR 0009). Q5_K and Q6_K prompts on AVX2 no longer use
+  frink's own eight-row kernel, which ggml has no counterpart for, so they
+  are slower than before.
 - The text a model writes before its tool calls is returned in `content`
   on a whole chat completion, as llama-server returns it and as the
   stream already did. It was dropped.

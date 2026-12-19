@@ -2,8 +2,6 @@
 //! GEMM that read it. Six bits split across a `ql` nibble plane and a
 //! `qh` 2-bit plane, with signed per-16 scales and no mins.
 
-#[cfg(target_arch = "x86_64")]
-use super::avx2;
 use super::common::*;
 #[cfg(target_arch = "aarch64")]
 use super::neon;
@@ -309,7 +307,7 @@ pub fn gemm_q6_kx8_group(
 /// batch callers should use the Kx8 layout only when this returns true.
 #[inline]
 pub fn q6_kx8_gemm_uses_acts_x4(interleave: usize) -> bool {
-    interleaved_gemm_is_accelerated(interleave)
+    interleave == 8 && AccelX4::detect() == AccelX4::NeonI8mm
 }
 
 /// [`gemm_q6_kx8_group`] against a pre-interleaved activation quad; the
@@ -366,13 +364,6 @@ pub fn gemm_q6_kx8_group_x4_on(
     if accel == AccelX4::NeonI8mm {
         unsafe {
             neon::gemm_q6_kx8_q8_k_neon_i8mm(slice, tile, n_cols, out);
-        }
-        return;
-    }
-    #[cfg(target_arch = "x86_64")]
-    if accel == AccelX4::Avx2 {
-        unsafe {
-            avx2::gemm_q6_kx8_q8_k_avx2(slice, tile, n_cols, out);
         }
         return;
     }

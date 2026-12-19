@@ -59,21 +59,34 @@ fn the_neon_q4_1_dot_is_its_scalar_twin_bit_for_bit() {
     }
 }
 
-/// The two ggml bodies are two answers, and the one-row body is not
-/// frink's old block close either. Without this a fixture too tame to
-/// round differently would let any of the three stand in for another.
+/// ggml's four Q4_1 bodies are four answers: ARM's one-row and two-row,
+/// AVX2's and the generic one. Without this a fixture too tame to round
+/// differently would let any of them stand in for another.
 #[test]
-fn the_one_row_and_two_row_bodies_and_the_old_form_are_told_apart() {
-    let (mut one_vs_two, mut one_vs_old) = (false, false);
+fn the_four_ggml_bodies_are_told_apart() {
+    use crate::legacy_q8::Q4_1;
+    use crate::q8_1_x86_order::{avx2_order, generic_order};
+    let mut apart = [[false; 4]; 4];
     for seed in 0..16u32 {
         let (w, a) = (row(9, seed), acts(9, seed + 100));
-        let one = dot_q4_1_q8_1_scalar(&w, &a);
-        one_vs_two |= one.to_bits() != dot_q4_1_q8_1_pair_form(&w, &a).to_bits();
-        one_vs_old |=
-            one.to_bits() != crate::legacy_q8::dot_q4_1_q8_legacy_scalar(&w, &a).to_bits();
+        let bits = [
+            dot_q4_1_q8_1_scalar(&w, &a),
+            dot_q4_1_q8_1_pair_form(&w, &a),
+            avx2_order::<Q4_1>(&w, &a),
+            generic_order::<Q4_1>(&w, &a),
+        ]
+        .map(f32::to_bits);
+        for i in 0..4 {
+            for j in 0..4 {
+                apart[i][j] |= bits[i] != bits[j];
+            }
+        }
     }
-    assert!(one_vs_two, "no fixture separates nrc=1 from nrc=2");
-    assert!(one_vs_old, "no fixture separates nrc=1 from the old close");
+    for (i, row) in apart.iter().enumerate() {
+        for (j, &seen) in row.iter().enumerate() {
+            assert!(i == j || seen, "no fixture separates body {i} from {j}");
+        }
+    }
 }
 
 /// `block_q8_1.s` is `d * sum(q)` with the f32 `d`, rounded to f16 once

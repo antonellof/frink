@@ -399,9 +399,8 @@ pub fn gemm_q4_kx8_group(
 }
 
 /// Whether [`gemm_q4_kx8_group_x4`] is the fast Q4_K batch path on this CPU:
-/// ARM i8mm with the interleave-8 layout. Everywhere else preparing the quad
-/// buys nothing — x86 dispatches to AVX2 inside the per-activation GEMV — so
-/// callers should keep using [`gemm_q4_kx8_group`] and skip the tiles.
+/// ARM i8mm or x86 AVX2, with the interleave-8 layout. Everywhere else
+/// preparing the quad buys nothing, so callers should keep using [`gemm_q4_kx8_group`] and skip the tiles.
 #[inline]
 pub fn q4_kx8_gemm_uses_acts_x4(interleave: usize) -> bool {
     interleaved_gemm_is_accelerated(interleave)
@@ -471,9 +470,45 @@ pub fn gemm_q4_kx8_group_x4_on(
     }
     #[cfg(target_arch = "x86_64")]
     if accel == AccelX4::Avx2 {
+        // ggml gives its GEMM whole quads only; the rest of a batch, and a
+        // batch of one, take its GEMV.
+        // SAFETY: `Avx2` is only detected with AVX2 and FMA; `slice` is one
+        // row-group and `tile` covers `n_cols` (asserted above).
         unsafe {
-            avx2::gemm_q4_kx8_q8_k_avx2(slice, tile, n_cols, out);
+            if tile.na == Q4_KX8_GEMM_NC {
+                avx2::gemm_q4_kx8_q8_k_avx2::<true>(slice, tile, n_cols, out);
+            } else {
+                avx2::gemm_q4_kx8_q8_k_avx2::<false>(slice, tile, n_cols, out);
+            }
         }
+        return;
+    }
+    let _ = accel;
+    gemm_q4_kx8_acts_x4_scalar_8(slice, tile, n_cols, out);
+}
+
+/// The GEMV's answer for every activation of a quad: what ggml computes
+/// for a routed expert, whose `ggml_mul_mat_id` never calls the GEMM. On
+/// AVX2 it keeps the GEMM's speed and takes the GEMV's f32 order; the
+/// portable body is the GEMV per activation.
+pub fn gemv_q4_kx8_group_x4_on(
+    packed: &[u8],
+    group: usize,
+    tile: &Q8KActsX4,
+    n_cols: usize,
+    accel: AccelX4,
+    out: &mut [f32],
+) {
+    assert_eq!(out.len(), Q4_KX8_NROWS * tile.na);
+    assert!(n_cols.is_multiple_of(Q4_K_BLOCK_ELEMS));
+    let nb = n_cols / Q4_K_BLOCK_ELEMS;
+    assert_eq!(tile.n_blocks, nb);
+    let off = group * nb * Q4_KX8_BLOCK_BYTES;
+    let slice = &packed[off..off + nb * Q4_KX8_BLOCK_BYTES];
+    #[cfg(target_arch = "x86_64")]
+    if accel == AccelX4::Avx2 {
+        // SAFETY: as in `gemm_q4_kx8_group_x4_on`.
+        unsafe { avx2::gemm_q4_kx8_q8_k_avx2::<false>(slice, tile, n_cols, out) };
         return;
     }
     let _ = accel;
