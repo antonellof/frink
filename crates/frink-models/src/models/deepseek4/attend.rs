@@ -1,4 +1,4 @@
-//! The attention (`build_attention_impl`, `deepseek4.cpp:862-1205`;
+//! The attention (`build_attention_impl`, `deepseek4.cpp:859-1200`;
 //! `build_attention41`, `deepseek41.cpp`): one K row per token, shared
 //! as V, over a raw sliding window and compressed blocks of the history
 //! ([`History`]).
@@ -264,9 +264,8 @@ impl Attention {
             }
             let group = out.len() / self.o_a.len();
             for (a, heads) in self.o_a.iter().zip(out.chunks_exact(group)) {
-                // The groups reach `mul_mat` as a permuted view, so ggml
-                // multiplies column by column whatever the batch.
-                low_rank.extend(mul_mat(a, heads, 1));
+                // A 3D weight against a permuted view.
+                low_rank.extend(a.apply_unpacked(heads, n));
             }
         }
         caches[il].raw.slide(hd, hp.n_swa, start_pos + n);

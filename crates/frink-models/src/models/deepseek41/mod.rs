@@ -231,7 +231,7 @@ pub(super) struct EngramHeader {
     width: usize,
 }
 
-/// `ple.*` and `engram.*` (`deepseek41.cpp:87-135`), each bound upstream
+/// `ple.*` and `engram.*` (`deepseek41.cpp:84-128`), each bound upstream
 /// throws on refused by the key that breaks it.
 pub(super) fn engram_header(
     file: &impl TensorSource,

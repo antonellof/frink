@@ -1,5 +1,5 @@
 //! `load_arch_hparams` and `load_arch_tensors` of `deepseek4.cpp`
-//! (`:11-177`), which `deepseek41.cpp` calls or repeats. What that file
+//! (`:11-175`), which `deepseek41.cpp` calls or repeats. What that file
 //! adds is read in [`crate::models::deepseek41`].
 
 use frink_core::attention::Yarn;
@@ -49,7 +49,7 @@ fn trunk(file: &impl TensorSource, arch: &str) -> Result<TrunkLayers, LoadError>
     )
 }
 
-/// `attention.compress_ratios` (`:49-55`, `:150`): at least one entry
+/// `attention.compress_ratios` (`:47-53`, `:143-145`): at least one entry
 /// per block, the extra ones dead.
 fn compress_ratios(
     file: &impl TensorSource,
@@ -64,7 +64,7 @@ fn compress_ratios(
     if items.len() < trunk.block_count {
         return Err(no(format!(
             "`{key}` has {} entries for {} blocks; llama.cpp throws on it too \
-             (deepseek4.cpp:51-53)",
+             (deepseek4.cpp:49-51)",
             items.len(),
             trunk.block_count
         )));
@@ -88,7 +88,7 @@ fn own_histories(ratios: &[u64]) -> Result<Vec<Option<History>>, LoadError> {
                 DEEPSEEK4_ARCH,
                 format!(
                     "compression ratio {r} on layer {il}: only 0, 4 and 128 are defined \
-                     (deepseek4.cpp:150)"
+                     (deepseek4.cpp:144)"
                 ),
             )
         })?;
@@ -162,7 +162,7 @@ pub(in crate::models) fn read_hparams(
     if req_u64(file, &k("expert_gating_func"))? != GATING_SQRT_SOFTPLUS {
         return Err(no(
             "`expert_gating_func` is not sqrtsoftplus (4); llama.cpp throws on it too \
-             (deepseek4.cpp:58-60)",
+             (deepseek4.cpp:56-58)",
         ));
     }
     let n_embd = count("embedding_length")?;
@@ -285,7 +285,7 @@ fn validate(hp: &Deepseek4Hparams, value_length: usize, hc_count: usize) -> Resu
     if hc_count != HC_MULT {
         return Err(no(format!(
             "`hyper_connection.count` = {hc_count}; the graph asserts {HC_MULT} \
-             (deepseek4.cpp:355)"
+             (deepseek4.cpp:368)"
         )));
     }
     if hp.hc.sinkhorn_iters == 0 {
@@ -296,7 +296,7 @@ fn validate(hp: &Deepseek4Hparams, value_length: usize, hc_count: usize) -> Resu
     if hp.head_dim != value_length {
         return Err(no(format!(
             "`attention.key_length` {} and `value_length` {value_length} differ; K and V are \
-             one row here (deepseek4.cpp:881)",
+             one row here (deepseek4.cpp:879)",
             hp.head_dim
         )));
     }

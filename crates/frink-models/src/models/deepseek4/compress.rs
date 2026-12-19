@@ -1,6 +1,6 @@
 //! Block compression of the attention history: every `ratio` tokens
 //! become one K row (`build_hca_compressed_kv_from_state`,
-//! `build_overlap_compressed_kv_from_state`, `deepseek4.cpp:473-600`),
+//! `build_overlap_compressed_kv_from_state`, `deepseek4.cpp:472-590`),
 //! and the state that carries a half-filled block from one batch to the
 //! next (`llama_dsv4_comp_state`, `llama-kv-cache-dsv4.cpp`).
 //!
@@ -38,7 +38,7 @@ impl Geometry {
 
     /// `deepseek4`'s geometry for a layer's `attention.compress_ratios`
     /// entry: `None` for an uncompressed layer, `Err` for a ratio
-    /// upstream throws on (`:190-192`).
+    /// upstream throws on (`:143-145`).
     pub fn of_ratio(ratio: u64) -> Result<Option<Self>, u64> {
         match ratio {
             0 => Ok(None),

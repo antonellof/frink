@@ -58,8 +58,12 @@ rewound: the engine takes tokens in order and has no prefix reuse.
 Every named tensor of the prompt graph was compared with libllama's on an
 M5 Max (f32 cache, flash attention off, 230 and 300 tokens, F32, Q8_0 and
 MXFP4): bit for bit. What is left under the default f16 cache is in ADR
-0009's table: the split-KV and tiled attention kernels, and the order of
-tied blocks in the top-k.
+0009's table: the split-KV attention kernel, and the order of tied blocks
+in the top-k. Two more were here until V4.1's longer runs found them, both
+from 64 tokens up and both a last bit that an int8 activation turned into a
+step: ggml's tiled attention kernel, and the grouped output projection, a
+3D weight that ggml does not repack. `tools/oracle/parity.py` now runs these
+fixtures at 100 tokens in llama.cpp's default configuration as well.
 
 ## What refuses
 
@@ -86,7 +90,8 @@ FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m DeepSeek-V4-Flash.gguf \
   -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 0
 ```
 
-`FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory.
+`FRINK_EXPERT_CACHE_BYTES` bounds the experts in memory; without it frink
+streams by itself when the file does not fit.
 
 ## DeepSeek-V4.1 (`deepseek41`)
 
@@ -136,7 +141,12 @@ generic decoder only, and refuses this architecture as it does `deepseek4`.)
   no more than the pages of the rows that exist.
 - `models/deepseek41/tests.rs`: every header upstream throws on, refused by
   its key.
-- The oracle's `frink parity` on the F32, Q8_0 and MXFP4 fixtures.
+- The oracle's `frink parity` on the F32, Q8_0 and MXFP4 fixtures, at 6
+  tokens with an f32 cache and at 100 in the default configuration. On an
+  M5 Max, over prompts of 1 to 300 tokens and 32 decode steps, the first
+  token is KL 0 at every length, and so is the decode up to 150 tokens; past
+  256 cells the split-KV kernel leaves at most 1.9e-4
+  nats, and nothing against a one-thread libllama.
 
 ### What refuses
 

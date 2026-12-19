@@ -1,4 +1,4 @@
-//! The feed-forward (`deepseek4.cpp:1262-1310`): routed experts through
+//! The feed-forward (`deepseek4.cpp:1258-1298`): routed experts through
 //! `build_moe_ffn`, plus one always-on shared expert.
 //!
 //! The routed experts live in the generic decoder's [`MoeWeights`], so a

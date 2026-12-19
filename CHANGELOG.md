@@ -289,6 +289,15 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **DeepSeek-V4 prompts of 64 tokens and more follow llama.cpp's kernels**
+  (#538): the tiled flash attention, with its sinks, and the generic matrix
+  product for the grouped output projection, which ggml does not repack.
+  Each was a last bit, but a Q8_0 or MXFP4 file rounds it to a whole int8
+  step: `deepseek4_mxfp4` was 0.1 nats off in a 32-step decode from 64
+  tokens. The oracle now runs these fixtures at 100 tokens too, in
+  llama.cpp's default configuration.
+- **`frink parity` honours `FRINK_CTK` and `FRINK_CTV` on DeepSeek-V4**; it
+  compared an f16 cache with whatever the reference was told to use.
 - **`sqrtsoftplus` and hash routing normalise as ggml does**: the
   selected weights are divided by their sum clamped at 6.1e-5, for one
   expert too; they were divided by `sum + 1e-20`, and left alone with one.

@@ -147,7 +147,7 @@ fn tile_scores(
     softcap: Option<f32>,
 ) {
     kq.fill(0.0);
-    for (&qd, kd) in q.iter().zip(k_t.chunks_exact(GGML_FA_TILE_KV)) {
+    for (&qd, kd) in q.iter().zip(k_t.as_chunks::<GGML_FA_TILE_KV>().0) {
         for (acc, &kv) in kq.iter_mut().zip(kd) {
             *acc = kv.mul_add(qd, *acc);
         }

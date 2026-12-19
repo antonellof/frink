@@ -47,7 +47,7 @@ pub fn is_deepseek4_arch(arch: &str) -> bool {
     [DEEPSEEK4_ARCH, DEEPSEEK41_ARCH].contains(&arch)
 }
 
-/// `deepseek4.*` (or `deepseek41.*`) as `load_arch_hparams` (`:11-74`) and the common loader
+/// `deepseek4.*` (or `deepseek41.*`) as `load_arch_hparams` (`:11-72`) and the common loader
 /// read it.
 #[derive(Debug, Clone)]
 pub struct Deepseek4Hparams {

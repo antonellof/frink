@@ -1,10 +1,10 @@
 //! Manifold-constrained hyper-connections (mHC): four residual streams,
 //! reduced to one vector in front of each sublayer and redistributed
 //! after it (`build_hc_mixes`, `build_hc_pre`, `build_hc_post`,
-//! `build_hc_head`, `deepseek4.cpp:302-505`).
+//! `build_hc_head`, `deepseek4.cpp:281-470`).
 //!
 //! The arithmetic is the fused CPU ops' (`ggml_dsv4_hc_comb`, `_hc_pre`,
-//! `_hc_post`, `ggml-cpu/ops.cpp:11589-11900`), which upstream runs by
+//! `_hc_post`, `ggml-cpu/ops.cpp:11589-11908`), which upstream runs by
 //! default, each `a*b + c` contracted as the compiler contracts it.
 
 use frink_core::ggml_f32::{add_scaled, contracted};
@@ -13,7 +13,7 @@ use frink_core::weight_matrix::WeightMatrix;
 
 use super::graph::mul_mat;
 
-/// `hyper_connection.count`: the graph asserts 4 (`:355`).
+/// `hyper_connection.count`: the graph asserts 4 (`:368`).
 pub const HC_MULT: usize = 4;
 /// What one `hc_*_fn` produces per token: the pre gates, the post gates,
 /// the mixing matrix (`(2 + hc) * hc`).

@@ -1,4 +1,4 @@
-//! `llama_model_deepseek4::graph::graph` (`deepseek4.cpp:1207-1345`) and
+//! `llama_model_deepseek4::graph::graph` (`deepseek4.cpp:1202-1332`) and
 //! `deepseek41`'s (`deepseek41.cpp`): one body for a decode step (a batch
 //! of one) and a prompt's ubatch.
 
