@@ -33,6 +33,9 @@ use std::collections::BTreeMap;
 /// `get_dot` with `dotall` off, which is the only setting this port has.
 const DOT_RULE: &str = r##"[^\x0A\x0D]"##;
 
+/// Groups in one another. `transform` recurses for each.
+const MAX_GROUPS: usize = 200;
+
 /// `NON_LITERAL_SET`.
 fn is_non_literal(c: char) -> bool {
     matches!(
@@ -147,6 +150,8 @@ pub(super) struct PatternCompiler<'a> {
     /// then be split across two `seq` entries.
     chars: Vec<char>,
     pos: usize,
+    /// Groups open around `pos`.
+    groups: usize,
     /// The rule name, which sub-rules are numbered from.
     name: String,
     /// The pattern as written, for error messages.
@@ -176,13 +181,14 @@ impl<'a> PatternCompiler<'a> {
             conv,
             chars: chars[1..chars.len() - 1].to_vec(),
             pos: 0,
+            groups: 0,
             name: name.to_string(),
             source: pattern.to_string(),
             sub_rule_ids: BTreeMap::new(),
         };
         let body = compiler.transform(true)?.to_rule();
         let rule = format!("\"\\\"\" ({body}) \"\\\"\"");
-        Ok(compiler.conv.add_rule(name, &rule))
+        compiler.conv.add_rule(name, &rule)
     }
 
     fn refuse(&self, why: impl Into<String>) -> SchemaError {
@@ -206,7 +212,7 @@ impl<'a> PatternCompiler<'a> {
             let c = self.chars[self.pos];
             match c {
                 '.' => {
-                    let dot = self.conv.add_rule("dot", DOT_RULE);
+                    let dot = self.conv.add_rule("dot", DOT_RULE)?;
                     seq.push(Piece::rule(dot));
                     self.pos += 1;
                 }
@@ -223,7 +229,16 @@ impl<'a> PatternCompiler<'a> {
                             ));
                         }
                     }
+                    if self.groups == MAX_GROUPS {
+                        return Err(SchemaError::TooLarge {
+                            why: format!(
+                                "a \"pattern\" has more than {MAX_GROUPS} groups in one another"
+                            ),
+                        });
+                    }
+                    self.groups += 1;
                     let inner = self.transform(false)?;
+                    self.groups -= 1;
                     seq.push(Piece::rule(format!("({})", inner.to_rule())));
                 }
                 ')' => {
@@ -258,7 +273,10 @@ impl<'a> PatternCompiler<'a> {
                             pattern: self.source.clone(),
                             why: format!("'{c}' has nothing before it to repeat"),
                         })?;
-                    *last = Piece::rule(format!("{}{c}", last.to_rule()));
+                    if last.literal {
+                        *last = Piece::rule(last.to_rule());
+                    }
+                    last.text.push(c);
                     self.pos += 1;
                 }
                 '{' => self.repetition(&mut seq)?,
@@ -456,7 +474,7 @@ impl<'a> PatternCompiler<'a> {
             // to fill is default-constructed before `size()` is read.
             let index = self.sub_rule_ids.len() + 1;
             let name = format!("{}-{index}", self.name);
-            let id = self.conv.add_rule(&name, &last.text);
+            let id = self.conv.add_rule(&name, &last.text)?;
             self.sub_rule_ids.insert(last.text.clone(), id.clone());
             id
         };

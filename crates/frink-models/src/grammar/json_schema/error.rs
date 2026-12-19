@@ -57,8 +57,9 @@ pub enum SchemaError {
         at: String,
         why: String,
     },
-    /// The grammar would pass [`super::GrammarSize`]'s limits.
-    TooLarge,
+    /// The grammar would pass [`super::GrammarSize`]'s limits, or those of
+    /// the GBNF parser.
+    TooLarge { why: String },
     /// The top-level schema did not end up owning the rule named `root`,
     /// so the grammar's entry point would be some subschema's rule. This
     /// is reachable upstream (a property named `""` takes `root` first)
@@ -109,14 +110,9 @@ impl fmt::Display for SchemaError {
                 f,
                 "JSON schema $ref {reference:?} does not resolve: {token:?} is not in the document"
             ),
-            SchemaError::TooLarge => write!(
-                f,
-                "JSON schema makes a grammar that is too large: at most {} schemas and {} MiB of \
-                 rules in one request. A \"type\" that lists several types is converted once for \
-                 each, with all that is nested in it",
-                super::GrammarSize::MAX_NODES,
-                super::GrammarSize::MAX_TEXT >> 20
-            ),
+            SchemaError::TooLarge { why } => {
+                write!(f, "JSON schema makes a grammar that is too large: {why}")
+            }
             SchemaError::RefCollision { pointer } => write!(
                 f,
                 "two schemas compiled into one grammar both define {pointer:?} and disagree about \
@@ -149,7 +145,18 @@ impl std::error::Error for SchemaError {}
 
 impl From<GrammarError> for SchemaError {
     fn from(e: GrammarError) -> Self {
-        SchemaError::Emitted(e)
+        match e {
+            // The parser's limits, which a schema can reach.
+            GrammarError::RepetitionTooLarge { .. } | GrammarError::NestedTooDeep { .. } => {
+                SchemaError::TooLarge {
+                    why: format!(
+                        "{e}. Some hundred optional properties do this, and so does a very long \
+                         property name beside \"additionalProperties\""
+                    ),
+                }
+            }
+            e => SchemaError::Emitted(e),
+        }
     }
 }
 

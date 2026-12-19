@@ -102,7 +102,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::Json;
 use frink_models::grammar::json_schema::GrammarBuilder;
-use frink_models::grammar::Grammar;
+use frink_models::grammar::{Grammar, SchemaError};
 
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
@@ -155,11 +155,22 @@ fn compile(
     let (root, triggers) = wire::build_root(&mut builder, format, tools, turn)?;
     builder.add_rule("root", &root);
 
-    let text = builder.finish().map_err(|e| {
+    let text = match builder.finish() {
+        Ok(text) => text,
+        // A limit of the GBNF parser, which counts each rule by itself.
+        Err(e @ SchemaError::TooLarge { .. }) => {
+            return Err(match tools {
+                [tool] => schema_refused(tool.name, &e),
+                tools => tools
+                    .iter()
+                    .find_map(|tool| compile(std::slice::from_ref(tool), format, turn).err())
+                    .unwrap_or_else(|| internal(format!("no tool alone is too large: {e}"))),
+            })
+        }
         // The builder re-parses its own output, so this is a defect in
         // this module rather than anything the caller sent.
-        internal(format!("tool-call grammar failed to build: {e}"))
-    })?;
+        Err(e) => return Err(internal(format!("tool-call grammar failed to build: {e}"))),
+    };
 
     let grammar = Grammar::from_str_with_root(&text, "root")
         .map_err(|e| internal(format!("tool-call grammar does not compile: {e}")))?;
@@ -229,8 +240,8 @@ fn escape(literal: &str) -> String {
 /// is the 400 a forced call gets.
 const TOO_LARGE: &str = "schema_too_large";
 
-fn schema_refused(tool: &str, err: &frink_models::grammar::SchemaError) -> ApiError {
-    if *err == frink_models::grammar::SchemaError::TooLarge {
+fn schema_refused(tool: &str, err: &SchemaError) -> ApiError {
+    if matches!(err, SchemaError::TooLarge { .. }) {
         let (status, Json(mut body)) = invalid(
             format!("the \"parameters\" of tool {tool:?}: {err}"),
             "tools",

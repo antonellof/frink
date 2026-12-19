@@ -1572,6 +1572,14 @@ once per request and enforced per token by a stack machine.
   400, here and in a tool's `parameters` (there with the tool's name and
   the code `schema_too_large`, counted over all the tools). A `type` that
   lists several types counts once for each, with all that is nested in it.
+  So is one with schemas more than 256 deep, `$ref`s followed; with a
+  `pattern` of more than 200 groups in one another; or with `$ref`s to more
+  than 16 MiB, each counted whole. llama.cpp has none of these limits.
+- The GBNF parser refuses a rule that repeats 2,000 others, as llama.cpp's
+  does, and groups more than 1,000 deep, which is frink's own limit. Both
+  hold for a `grammar` too. Some hundred optional properties in a nested
+  object reach the first; a property name of more than 1,000 characters
+  beside `additionalProperties` that are not `false` reaches the second.
 - A schema the converter will not compile is a 400 naming the keyword
   and its subschema. This is stricter than llama.cpp, which drops
   untested keywords (`{"type": "string", "pattern": "^[a-z]+$"}`

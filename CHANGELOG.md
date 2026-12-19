@@ -399,6 +399,14 @@ are the ones worth reading twice.
   text. Required arguments may come in any order, several calls may
   follow with `parallel_tool_calls`, and an argument with no declared
   type is no longer refused.
+- **A JSON schema may make a grammar of at most 20,000 schemas and 16 MiB
+  of rules per request** (#939). Above that the request is a 400, which
+  names the tool where the schema is a tool's `parameters`. A `type` that
+  lists several types is converted once for each, so a schema of 1 KB with
+  16 such lists nested made 51 MB of grammar, and each further level
+  doubled it. Also a 400 now: schemas more than 256 deep with their
+  `$ref`s followed, a `pattern` with more than 200 groups in one another,
+  and a `grammar` with more than 1,000.
 - **A token under a grammar is drawn first and checked after** (#913),
   as llama-server does it. frink used to mask the whole vocabulary
   before every draw. Now the mask runs, and the token is drawn again,
@@ -431,12 +439,6 @@ are the ones worth reading twice.
   loads** (#842), as upstream does now. The attention temperature and
   the Q/K norm follow the layers the file names. A declared zero is full
   attention on every layer, with no temperature. Both were refused.
-- **A JSON schema may make a grammar of at most 20,000 schemas and 16 MiB
-  of rules per request** (#939). Above that the request is a 400, which
-  names the tool where the schema is a tool's `parameters`. A `type` that
-  lists several types is converted once for each, so a schema of 1 KB with
-  16 such lists nested made 51 MB of grammar, and each further level
-  doubled it.
 
 ### Fixed
 
@@ -460,6 +462,16 @@ are the ones worth reading twice.
   argument whose schema allows a string and another type, or only names
   its values, now gets the type llama.cpp gives it: `{"enum": ["1", "2"]}`
   came back as the number 1.
+- **A request of 4 KB can no longer stop the server** (#939). A
+  `grammar`, a JSON schema or a tool's `parameters` could overflow the
+  stack while it was read, which ends the process and every request in
+  it: a property name of 4,000 characters in an object that allows other
+  properties, a `pattern` or a `grammar` with 4,000 nested groups, 4,000
+  `$ref`s in a chain, or 8,000 optional properties. The search for left
+  recursion read a rule again each time it was named, so a `grammar` of
+  716 bytes kept a thread busy for more than 40 s. Objects of many
+  optional properties also convert faster: 4,000 took 2.3 s and take
+  about 10 ms.
 - **LFM3's tool calls are read** (#898). Its template lists the tools
   without showing a call, so frink took the format from the model's name.
 - **At temperature 0 a tie goes to the first token** (#914), as in

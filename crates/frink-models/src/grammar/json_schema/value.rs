@@ -85,6 +85,20 @@ impl JsonValue {
         }
     }
 
+    /// About what a copy of this takes in memory.
+    pub(super) fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                JsonValue::String(s) => s.len(),
+                JsonValue::Array(items) => items.iter().map(Self::bytes).sum(),
+                JsonValue::Object(entries) => entries
+                    .iter()
+                    .map(|(k, v)| std::mem::size_of::<String>() + k.len() + v.bytes())
+                    .sum(),
+                _ => 0,
+            }
+    }
+
     /// The JSON type name, for error messages.
     pub fn kind(&self) -> &'static str {
         match self {
