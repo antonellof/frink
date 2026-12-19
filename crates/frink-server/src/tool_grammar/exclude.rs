@@ -24,6 +24,13 @@
 //! separate KMP exclusions cannot be intersected in GBNF; one automaton
 //! over both patterns is the same construction and answers it.
 //!
+//! # Text UP TO a literal
+//!
+//! [`text_until`] is the same automaton with one difference: the
+//! transition that completes a literal is written, and leads to what
+//! follows that literal. It is llama.cpp's `gbnf_including_grammar`, and
+//! both are one function there (`gbnf_ac_grammar`) and here.
+//!
 //! Right recursion is deliberate and is not a stack leak: a rule
 //! reference in final position is not pushed as a continuation
 //! (`machine::advance_stack`, transcribed from
@@ -62,7 +69,54 @@ pub(super) fn text_excluding(
         return Ok(builder.add_rule(prefix, r#""""#));
     }
 
-    let automaton = Automaton::over(forbidden);
+    scan(builder, prefix, &Automaton::over(forbidden), true, |_| {
+        Vec::new()
+    })
+}
+
+/// Emit the rules for text up to the first of `literals`, the literal
+/// itself, and then the rule named beside it (nothing, where that is
+/// empty). With `optional` the text may also end without a literal.
+///
+/// `prefix` is bound as [`text_excluding`] binds its own.
+pub(super) fn text_until(
+    builder: &mut GrammarBuilder,
+    prefix: &str,
+    literals: &[(&str, &str)],
+    optional: bool,
+) -> Result<String, ApiError> {
+    let spelled: Vec<&str> = literals.iter().map(|(literal, _)| *literal).collect();
+    if spelled.is_empty() || spelled.contains(&"") {
+        return Err(super::internal(
+            "tool-call grammar: text up to no literal has no rule".to_string(),
+        ));
+    }
+    let automaton = Automaton::over(&spelled);
+    scan(builder, prefix, &automaton, optional, |state| {
+        let mut rests: Vec<String> = Vec::new();
+        for at in automaton.ends_at(state) {
+            let rest = literals[at].1.to_string();
+            if !rests.contains(&rest) {
+                rests.push(rest);
+            }
+        }
+        rests
+    })
+}
+
+/// One rule per state of `automaton`, and the start state's name.
+///
+/// `accepts`: whether the text may end before a literal is complete.
+/// `completed`: what may follow the literals that end in a matched
+/// state, one rule name each. With none, the transition into that state
+/// is not written, so the literal cannot occur.
+fn scan(
+    builder: &mut GrammarBuilder,
+    prefix: &str,
+    automaton: &Automaton,
+    accepts: bool,
+    completed: impl Fn(usize) -> Vec<String>,
+) -> Result<String, ApiError> {
     let name_of = |state: usize| {
         if state == 0 {
             prefix.to_string()
@@ -73,10 +127,8 @@ pub(super) fn text_excluding(
 
     for state in 0..automaton.nodes.len() {
         if automaton.matched[state] {
-            // A state only reached by completing a literal. The
-            // complement never enters it, so it gets no rule -- and
-            // nothing references one, because every transition into a
-            // matched state is the alternative that is never written.
+            // Only reached by completing a literal, where the scan is
+            // over: nothing references a rule of its own.
             continue;
         }
         // Chars whose transition leads somewhere other than the start
@@ -87,36 +139,46 @@ pub(super) fn text_excluding(
         let mut specific: Vec<char> = Vec::new();
         for &c in &automaton.alphabet {
             let next = automaton.step(state, c);
-            if automaton.matched[next] {
-                // Completing a literal. Listed as "explicit" so the
-                // catch-all cannot match it, and given no alternative
-                // of its own: that is the whole exclusion.
-                specific.push(c);
-            } else if next != 0 {
+            if automaton.matched[next] || next != 0 {
                 buckets.entry(next).or_default().push(c);
+                // Listed as explicit also where it completes a literal,
+                // so the catch-all cannot match it.
                 specific.push(c);
             }
         }
 
-        // The empty first alternative: every state of the complement
-        // accepts, because a string that has not completed a literal
-        // does not contain one.
-        let mut alternatives = vec![String::new()];
+        let mut alternatives = Vec::new();
+        if accepts {
+            alternatives.push(String::new());
+        }
         for (next, group) in &buckets {
-            alternatives.push(format!("{} {}", char_class(group, false), name_of(*next)));
+            let class = char_class(group, false);
+            if automaton.matched[*next] {
+                for rest in completed(*next) {
+                    alternatives.push(format!("{class} {rest}").trim_end().to_string());
+                }
+            } else {
+                alternatives.push(format!("{class} {}", name_of(*next)));
+            }
         }
         alternatives.push(format!("{} {}", char_class(&specific, true), name_of(0)));
 
-        let name = name_of(state);
-        let got = builder.add_rule(&name, &alternatives.join(" | "));
-        if got != name {
-            return Err(super::internal(format!(
-                "tool-call grammar: the rule {name:?} that holds text excluding {forbidden:?} was \
-                 renamed to {got:?}, so its own states would reference the wrong rule"
-            )));
-        }
+        bind(builder, &name_of(state), &alternatives.join(" | "))?;
     }
     Ok(name_of(0))
+}
+
+/// Add a rule that others already reference by `name`, or say that the
+/// name was taken.
+pub(super) fn bind(builder: &mut GrammarBuilder, name: &str, body: &str) -> Result<(), ApiError> {
+    let got = builder.add_rule(name, body);
+    if got == name {
+        return Ok(());
+    }
+    Err(super::internal(format!(
+        "tool-call grammar: the rule {name:?} was renamed to {got:?}, so the rules that name it \
+         would reference the wrong one"
+    )))
 }
 
 /// The Aho-Corasick automaton of a set of literals, over the characters
@@ -134,6 +196,8 @@ struct Automaton {
     /// either because the node IS a literal, or because one ends inside
     /// the string that reaches it.
     matched: Vec<bool>,
+    /// The literal this node spells, by its place in the list.
+    literal: Vec<Option<usize>>,
     /// Every character any literal is spelled with. A character outside
     /// it can end no literal's prefix, so it always leads back to the
     /// start state and is swept up by the catch-all class.
@@ -146,9 +210,10 @@ impl Automaton {
             nodes: vec![BTreeMap::new()],
             fail: vec![0],
             matched: vec![false],
+            literal: vec![None],
             alphabet: BTreeSet::new(),
         };
-        for literal in literals {
+        for (at, literal) in literals.iter().enumerate() {
             let mut node = 0usize;
             for c in literal.chars() {
                 automaton.alphabet.insert(c);
@@ -158,6 +223,7 @@ impl Automaton {
                         automaton.nodes.push(BTreeMap::new());
                         automaton.fail.push(0);
                         automaton.matched.push(false);
+                        automaton.literal.push(None);
                         let next = automaton.nodes.len() - 1;
                         automaton.nodes[node].insert(c, next);
                         next
@@ -165,6 +231,7 @@ impl Automaton {
                 };
             }
             automaton.matched[node] = true;
+            automaton.literal[node].get_or_insert(at);
         }
 
         // Breadth-first, so a node's failure link is computed after the
@@ -182,6 +249,17 @@ impl Automaton {
             }
         }
         automaton
+    }
+
+    /// The literals that end in `state`: its own, and every one a suffix
+    /// link reaches.
+    fn ends_at(&self, mut state: usize) -> Vec<usize> {
+        let mut found = Vec::new();
+        while state != 0 {
+            found.extend(self.literal[state]);
+            state = self.fail[state];
+        }
+        found
     }
 
     /// The state reached from `state` on `c`: the longest suffix of the
@@ -376,6 +454,40 @@ mod tests {
                 referenced,
                 "{name} is a state nothing can enter, so it should not have been written: {text}"
             );
+        }
+    }
+
+    /// Text up to a literal, then that literal's own rest: the first one
+    /// completed decides, and a text that ends without one is only taken
+    /// where it is optional.
+    #[test]
+    fn text_runs_to_the_first_literal_and_takes_its_rest() {
+        let takes = |optional: bool, text: &str| {
+            let mut builder = GrammarBuilder::new();
+            let root = text_until(
+                &mut builder,
+                "upto",
+                &[("<a>", "after-a"), ("<fn=b>", "after-b"), ("\n;\n", "")],
+                optional,
+            )
+            .expect("a rule");
+            bind(&mut builder, "after-a", "\"1\"").unwrap();
+            bind(&mut builder, "after-b", "\"2\"").unwrap();
+            builder.add_rule("root", &root);
+            let mut g =
+                Grammar::from_str_with_root(&builder.finish().expect("grammar"), "root").unwrap();
+            (text.is_empty() || g.accept_token(0, text.as_bytes()).is_ok()) && g.allows_eog()
+        };
+        for optional in [false, true] {
+            assert!(takes(optional, "x <<a>1"));
+            assert!(takes(optional, "<fn <fn=b>2"));
+            assert!(takes(optional, "a ;\n\n;\n"));
+            assert!(!takes(optional, "<a>2"));
+            assert!(!takes(optional, "<a>"));
+            assert!(!takes(optional, "<fn=b>1"));
+            assert!(!takes(optional, "\n;\nx"));
+            assert_eq!(takes(optional, "x <a"), optional);
+            assert_eq!(takes(optional, ""), optional);
         }
     }
 

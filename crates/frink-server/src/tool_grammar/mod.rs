@@ -53,6 +53,9 @@
 //!
 //! # Lazy, and mandatory
 //!
+//! Every family's but Qwen3-Coder's ([`wire`]'s `coder`), which is
+//! upstream's own and scans the free text in front of the call itself.
+//!
 //! The grammar is LAZY (see [`frink_models::grammar::lazy`]), triggered
 //! by the wire format's opening marker, and its trigger is MANDATORY.
 //!
@@ -121,17 +124,25 @@ pub(crate) struct ToolSpec<'a> {
 }
 
 /// Build the grammar that forces `forced` over `tools`, for a checkpoint
-/// whose calls are spelled in `format`.
+/// whose calls are spelled in `format`. `layout` is what its template
+/// adds to that, and `parallel` whether more calls may follow the first.
 pub(crate) fn build(
     forced: Forced<'_>,
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
+    layout: Option<auto::AutoCalls>,
+    parallel: bool,
 ) -> Result<Arc<Grammar>, ApiError> {
     let chosen = select(forced, tools)?;
-    compile(&chosen, format, wire::Turn::Forced)
+    let turn = wire::Turn {
+        forced: true,
+        parallel,
+        bare_invoke: layout.is_some_and(auto::AutoCalls::bare_invoke),
+    };
+    compile(&chosen, format, turn)
 }
 
-/// The lazy grammar over `tools`, in the rule `turn` asks of `format`.
+/// The grammar over `tools`, in the rule `turn` asks of `format`.
 fn compile(
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
@@ -151,9 +162,13 @@ fn compile(
     })?;
 
     let grammar = Grammar::from_str_with_root(&text, "root")
-        .map_err(|e| internal(format!("tool-call grammar does not compile: {e}")))?
-        .into_lazy(triggers)
-        .map_err(|e| internal(format!("tool-call grammar cannot be made lazy: {e}")))?;
+        .map_err(|e| internal(format!("tool-call grammar does not compile: {e}")))?;
+    let grammar = match triggers {
+        None => grammar,
+        Some(triggers) => grammar
+            .into_lazy(triggers)
+            .map_err(|e| internal(format!("tool-call grammar cannot be made lazy: {e}")))?,
+    };
     Ok(Arc::new(grammar))
 }
 
@@ -259,7 +274,7 @@ fn internal(message: String) -> ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::format_tests::feed;
+    use super::format_tests::{build_one, feed};
     use super::*;
     use crate::output::{parse_output, OutputPosture};
     use crate::{ToolDef, ToolFunctionDef};
@@ -288,7 +303,7 @@ mod tests {
     fn the_forced_grammar_accepts_what_the_parser_reads_back() {
         let params = weather();
         let offered = [("get_weather", &params)];
-        let g = build(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25)
+        let g = build_one(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25)
             .expect("a grammar for one tool");
 
         let call =
@@ -325,7 +340,7 @@ mod tests {
     fn a_required_property_cannot_be_omitted() {
         let params = weather();
         let offered = [("get_weather", &params)];
-        let g = build(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
+        let g = build_one(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
         let err = feed(
             &g,
             &[r#"<tool_call>{"name": "get_weather", "arguments": {}}"#],
@@ -342,14 +357,15 @@ mod tests {
         let offered = [("get_weather", &params), ("send_mail", &params)];
         let tools = specs(&offered);
 
-        let any = build(Forced::Any, &tools, ToolCallFormat::Qwen25).unwrap();
+        let any = build_one(Forced::Any, &tools, ToolCallFormat::Qwen25).unwrap();
         assert!(feed(
             &any,
             &[r#"<tool_call>{"name": "send_mail", "arguments": {"city": "Rome"}}</tool_call>"#]
         )
         .is_ok());
 
-        let named = build(Forced::Named("get_weather"), &tools, ToolCallFormat::Qwen25).unwrap();
+        let named =
+            build_one(Forced::Named("get_weather"), &tools, ToolCallFormat::Qwen25).unwrap();
         assert!(
             feed(&named, &[r#"<tool_call>{"name": "send_mail""#]).is_err(),
             "a named tool_choice must make every other tool unreachable"
@@ -367,7 +383,7 @@ mod tests {
     fn a_reasoning_block_may_precede_the_call() {
         let params = weather();
         let offered = [("get_weather", &params)];
-        let g = build(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
+        let g = build_one(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
         assert!(g.is_awaiting_trigger());
         assert!(
             feed(
@@ -390,7 +406,7 @@ mod tests {
     fn the_turn_cannot_end_before_the_call_begins() {
         let params = weather();
         let offered = [("get_weather", &params)];
-        let g = build(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
+        let g = build_one(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
         assert!(!g.allows_eog(), "nothing has been called yet");
         let mut mid = (*g).clone();
         mid.accept_token(0, b"I think the answer is 4.").unwrap();
@@ -408,28 +424,28 @@ mod tests {
         let offered = [("get_weather", &params)];
         let tools = specs(&offered);
 
-        let llama = build(Forced::Any, &tools, ToolCallFormat::Llama3).unwrap();
+        let llama = build_one(Forced::Any, &tools, ToolCallFormat::Llama3).unwrap();
         assert!(feed(
             &llama,
             &[r#"<|python_tag|>{"name": "get_weather", "arguments": {"city": "Rome"}}"#]
         )
         .unwrap());
 
-        let mistral = build(Forced::Any, &tools, ToolCallFormat::Mistral).unwrap();
+        let mistral = build_one(Forced::Any, &tools, ToolCallFormat::Mistral).unwrap();
         assert!(feed(
             &mistral,
             &[r#"[TOOL_CALLS] [{"name": "get_weather", "arguments": {"city": "Rome"}}]"#]
         )
         .unwrap());
 
-        let gemma = build(Forced::Any, &tools, ToolCallFormat::Gemma4).unwrap();
+        let gemma = build_one(Forced::Any, &tools, ToolCallFormat::Gemma4).unwrap();
         assert!(feed(
             &gemma,
             &[r#"<|tool_call>call:get_weather{city:<|"|>Rome<|"|>}<tool_call|>"#]
         )
         .unwrap());
 
-        let (status, Json(body)) = build(Forced::Any, &tools, ToolCallFormat::MuseGlimmer)
+        let (status, Json(body)) = build_one(Forced::Any, &tools, ToolCallFormat::MuseGlimmer)
             .expect_err("a muse_glimmer call's boundary is a channel this cannot write");
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
         assert!(
@@ -445,7 +461,7 @@ mod tests {
     /// empty object rather than "any JSON".
     #[test]
     fn a_tool_without_parameters_takes_an_empty_object() {
-        let g = build(
+        let g = build_one(
             Forced::Any,
             &[ToolSpec {
                 name: "ping",
@@ -470,12 +486,12 @@ mod tests {
     #[test]
     fn the_refusals_name_what_is_wrong() {
         let params = weather();
-        let (status, _) =
-            build(Forced::Any, &[], ToolCallFormat::Qwen25).expect_err("nothing to choose between");
+        let (status, _) = build_one(Forced::Any, &[], ToolCallFormat::Qwen25)
+            .expect_err("nothing to choose between");
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
         let offered = [("get_weather", &params)];
-        let (status, Json(body)) = build(
+        let (status, Json(body)) = build_one(
             Forced::Named("nope"),
             &specs(&offered),
             ToolCallFormat::Qwen25,
@@ -489,7 +505,7 @@ mod tests {
         let hard = serde_json::json!({"allOf": [{"type": "object"}]});
         let unconvertible = [("get_weather", &hard)];
         let (status, Json(body)) =
-            build(Forced::Any, &specs(&unconvertible), ToolCallFormat::Qwen25)
+            build_one(Forced::Any, &specs(&unconvertible), ToolCallFormat::Qwen25)
                 .expect_err("allOf has no grammar");
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(
@@ -519,7 +535,7 @@ mod tests {
         });
         // `collapse_invalid` maps both `_` and `.` to `-`.
         let offered = [("do_it", &a), ("do.it", &b)];
-        let g = build(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
+        let g = build_one(Forced::Any, &specs(&offered), ToolCallFormat::Qwen25).unwrap();
         assert!(feed(
             &g,
             &[r#"<tool_call>{"name": "do_it", "arguments": {"a": "x"}}</tool_call>"#]

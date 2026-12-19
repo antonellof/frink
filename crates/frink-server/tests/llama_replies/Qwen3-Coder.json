@@ -1,0 +1,1304 @@
+{
+  "plain call": {
+    "whole": {
+      "reasoning": "",
+      "content": "Sure.",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\",\"lines\":3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Sure.",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\",\"lines\":3}"
+        }
+      ]
+    }
+  },
+  "value holds the closer inline": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.xml\",\"text\":\"<p>a</parameter>b</p>\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.xml\",\"text\":\"<p>a</parameter>b</p>\"}"
+        }
+      ]
+    }
+  },
+  "value holds the closer at a line end": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.xml\",\"text\":\"x</parameter>\\ny\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.xml\",\"text\":\"x</parameter>\\ny\"}"
+        }
+      ]
+    }
+  },
+  "closer without a newline before": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt</parameter>\\n</function>\\n</tool_call>"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt</parameter>\\n</function>\\n</tool_call>"
+        }
+      ]
+    }
+  },
+  "no wrapper": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\"}"
+        }
+      ]
+    }
+  },
+  "call inside the thought": {
+    "whole": {
+      "reasoning": "",
+      "content": "<think>\nI should write it.",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<think>\nI should write it.",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\"}"
+        }
+      ]
+    }
+  },
+  "empty string": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"\"}"
+        }
+      ]
+    }
+  },
+  "newlines kept": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"\\n\\nx\\n\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"\\n\\nx\\n\"}"
+        }
+      ]
+    }
+  },
+  "inline closer, then a newline argument": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt</parameter>\\n<parameter=lines>\\n3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt</parameter>\\n<parameter=lines>\\n3\"}"
+        }
+      ]
+    }
+  },
+  "newline argument, then an inline closer": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{"
+        }
+      ]
+    }
+  },
+  "newline before the closer, none after": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\\n</parameter></function>\\n</tool_call>"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\\n</parameter></function>\\n</tool_call>"
+        }
+      ]
+    }
+  },
+  "integer, inline closer": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":"
+        }
+      ]
+    }
+  },
+  "value holds a whole call": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"<tool_call><function=f><parameter=x>1</parameter></function></tool_call>\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"<tool_call><function=f><parameter=x>1</parameter></function></tool_call>\"}"
+        }
+      ]
+    }
+  },
+  "cut inside a value": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\",\"text\":\"half"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\",\"text\":\"half"
+        }
+      ]
+    }
+  },
+  "stopped before the call's closer": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt\"}"
+        }
+      ]
+    }
+  },
+  "two calls": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"b\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"b\"}"
+        }
+      ]
+    }
+  },
+  "two inline values": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt</parameter>\\n<parameter=text>b</parameter>\\n</function>\\n</tool_call>"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a.txt</parameter>\\n<parameter=text>b</parameter>\\n</function>\\n</tool_call>"
+        }
+      ]
+    }
+  },
+  "one newline each side kept to one": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"\\na\\n\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"\\na\\n\"}"
+        }
+      ]
+    }
+  },
+  "inline call, then a newline call": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a</parameter>\\n</function>\\n</tool_call>\\n<tool_call>\\n<function=write_file>\\n<parameter=path>\\nb\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a</parameter>\\n</function>\\n</tool_call>\\n<tool_call>\\n<function=write_file>\\n<parameter=path>\\nb\"}"
+        }
+      ]
+    }
+  },
+  "text with a newline before the call": {
+    "whole": {
+      "reasoning": "",
+      "content": "Sure.",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Sure.",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    }
+  },
+  "text with the word function in angle brackets": {
+    "whole": {
+      "reasoning": "",
+      "content": "#include <functional>\nint x;",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "#include <functional>\nint x;",
+      "calls": []
+    }
+  },
+  "value ends at the reply's end": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\\n</parameter>"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\\n</parameter>"
+        }
+      ]
+    }
+  },
+  "thought then call": {
+    "whole": {
+      "reasoning": "",
+      "content": "<think>\nhm\n</think>",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<think>\nhm\n</think>",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    }
+  },
+  "undeclared parameter": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\""
+        }
+      ]
+    }
+  },
+  "integer value that is not one": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":"
+        }
+      ]
+    }
+  },
+  "a value holding function closer": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"x</function>\\n</tool_call>y\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"text\":\"x</function>\\n</tool_call>y\"}"
+        }
+      ]
+    }
+  },
+  "text after the call": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\"}"
+        }
+      ]
+    }
+  },
+  "any = x": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"x\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"x\"}"
+        }
+      ]
+    }
+  },
+  "any = 3": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":3}"
+        }
+      ]
+    }
+  },
+  "any = true": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":true}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":true}"
+        }
+      ]
+    }
+  },
+  "any = {\"a\":1}": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":{\"a\":1}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":{\"a\":1}}"
+        }
+      ]
+    }
+  },
+  "any = \"q\"": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\\"q\\\"\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\\"q\\\"\"}"
+        }
+      ]
+    }
+  },
+  "maybe = x": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"x\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"x\"}"
+        }
+      ]
+    }
+  },
+  "maybe = null": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":null}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":null}"
+        }
+      ]
+    }
+  },
+  "maybe = 3": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"3\"}"
+        }
+      ]
+    }
+  },
+  "pick = 1": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"pick\":\"1\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"pick\":\"1\"}"
+        }
+      ]
+    }
+  },
+  "obj = {\"a\": [1, 2]}": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"obj\":{\"a\": [1, 2]}}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"obj\":{\"a\": [1, 2]}}"
+        }
+      ]
+    }
+  },
+  "num = 1.5": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":1.5}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":1.5}"
+        }
+      ]
+    }
+  },
+  "num = 3": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":3}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":3}"
+        }
+      ]
+    }
+  },
+  "flag = true": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":true}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":true}"
+        }
+      ]
+    }
+  },
+  "flag = false": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":false}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":false}"
+        }
+      ]
+    }
+  },
+  "ref = 7": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"ref\":7}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"ref\":7}"
+        }
+      ]
+    }
+  },
+  "a closer inside an open thought's call": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"</think>\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"</think>\"}"
+        }
+      ]
+    }
+  },
+  "call, tool_choice required": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"x\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"x\"}"
+        }
+      ]
+    }
+  },
+  "two calls, parallel off": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"x\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"x\"}"
+        }
+      ]
+    }
+  },
+  "any = \" 3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" 3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" 3\"}"
+        }
+      ]
+    }
+  },
+  "any = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3 \"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3 \"}"
+        }
+      ]
+    }
+  },
+  "any = \" true\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" true\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\" true\"}"
+        }
+      ]
+    }
+  },
+  "any = \"{\\\"a\\\":1} \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"{\\\"a\\\":1} \"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"{\\\"a\\\":1} \"}"
+        }
+      ]
+    }
+  },
+  "any = \"\\n3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\n3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\n3\"}"
+        }
+      ]
+    }
+  },
+  "any = \"3\\n\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\n\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\n\"}"
+        }
+      ]
+    }
+  },
+  "any = \"\\t3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\t3\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"\\t3\"}"
+        }
+      ]
+    }
+  },
+  "any = \"3\\r\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\r\"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"any\":\"3\\r\"}"
+        }
+      ]
+    }
+  },
+  "maybe = \"null \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"null \"}"
+        }
+      ]
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"maybe\":\"null \"}"
+        }
+      ]
+    }
+  },
+  "num = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":3"
+        }
+      ]
+    }
+  },
+  "num = \" 3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":"
+        }
+      ]
+    }
+  },
+  "num = \"\\n3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"num\":"
+        }
+      ]
+    }
+  },
+  "flag = \"true \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"flag\":true"
+        }
+      ]
+    }
+  },
+  "obj = \"{\\\"a\\\":1} \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"obj\":{\"a\":1}"
+        }
+      ]
+    }
+  },
+  "ref = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "typed",
+          "arguments": "{\"ref\":3"
+        }
+      ]
+    }
+  },
+  "lines = \"3 \", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":3"
+        }
+      ]
+    }
+  },
+  "lines = \" 3\", with whitespace": {
+    "whole": {
+      "reasoning": "",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": "{\"path\":\"a\",\"lines\":"
+        }
+      ]
+    }
+  }
+}

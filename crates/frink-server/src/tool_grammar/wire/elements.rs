@@ -57,6 +57,7 @@ pub(super) fn elements_root(
         // the schema declares.
         trim_newlines: _,
         undeclared: _,
+        value_close: _,
     } = format.markers();
 
     let Some(param) = param else {

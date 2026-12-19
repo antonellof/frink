@@ -1,0 +1,324 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "write_file",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "lines": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "path"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "typed",
+    "description": "d",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "any": {
+       "description": "anything"
+      },
+      "maybe": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "pick": {
+       "enum": [
+        "1",
+        "2"
+       ]
+      },
+      "obj": {
+       "type": "object"
+      },
+      "num": {
+       "type": "number"
+      },
+      "flag": {
+       "type": "boolean"
+      },
+      "ref": {
+       "$ref": "#/$defs/n"
+      }
+     },
+     "$defs": {
+      "n": {
+       "type": "integer"
+      }
+     }
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "plain call",
+   "output": "Sure.\n<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=lines>\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "value holds the closer inline",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na.xml\n</parameter>\n<parameter=text>\n<p>a</parameter>b</p>\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "value holds the closer at a line end",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na.xml\n</parameter>\n<parameter=text>\nx</parameter>\ny\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "closer without a newline before",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>a.txt</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "no wrapper",
+   "output": "<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "call inside the thought",
+   "output": "<think>\nI should write it.\n<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "empty string",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "newlines kept",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=text>\n\n\nx\n\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "inline closer, then a newline argument",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>a.txt</parameter>\n<parameter=lines>\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "newline argument, then an inline closer",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=lines>\n3\n</parameter>\n<parameter=path>a.txt</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "newline before the closer, none after",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter></function>\n</tool_call>"
+  },
+  {
+   "name": "integer, inline closer",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=lines>3</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "value holds a whole call",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=text>\n<tool_call><function=f><parameter=x>1</parameter></function></tool_call>\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "cut inside a value",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=text>\nhalf"
+  },
+  {
+   "name": "stopped before the call's closer",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n</function>\n"
+  },
+  {
+   "name": "two calls",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=write_file>\n<parameter=path>\nb\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "two inline values",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>a.txt</parameter>\n<parameter=text>b</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "one newline each side kept to one",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\n\na\n\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "inline call, then a newline call",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>a</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=write_file>\n<parameter=path>\nb\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "text with a newline before the call",
+   "output": "Sure.\n\n<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "text with the word function in angle brackets",
+   "output": "#include <functional>\nint x;"
+  },
+  {
+   "name": "value ends at the reply's end",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>"
+  },
+  {
+   "name": "thought then call",
+   "output": "<think>\nhm\n</think>\n\n<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "undeclared parameter",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=zz>\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "integer value that is not one",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=lines>\nx\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "a value holding function closer",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=text>\nx</function>\n</tool_call>y\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "text after the call",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>\nDone."
+  },
+  {
+   "name": "any = x",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\nx\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = 3",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = true",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\ntrue\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = {\"a\":1}",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n{\"a\":1}\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"q\"",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n\"q\"\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "maybe = x",
+   "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\nx\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "maybe = null",
+   "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\nnull\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "maybe = 3",
+   "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "pick = 1",
+   "output": "<tool_call>\n<function=typed>\n<parameter=pick>\n1\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "obj = {\"a\": [1, 2]}",
+   "output": "<tool_call>\n<function=typed>\n<parameter=obj>\n{\"a\": [1, 2]}\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = 1.5",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n1.5\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = 3",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "flag = true",
+   "output": "<tool_call>\n<function=typed>\n<parameter=flag>\ntrue\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "flag = false",
+   "output": "<tool_call>\n<function=typed>\n<parameter=flag>\nfalse\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "ref = 7",
+   "output": "<tool_call>\n<function=typed>\n<parameter=ref>\n7\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "a closer inside an open thought's call",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\n</think>\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "call, tool_choice required",
+   "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\nx\n</parameter>\n</function>\n</tool_call>",
+   "tool_choice": "required"
+  },
+  {
+   "name": "two calls, parallel off",
+   "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\nx\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=typed>\n<parameter=maybe>\ny\n</parameter>\n</function>\n</tool_call>",
+   "parallel_tool_calls": false
+  },
+  {
+   "name": "any = \" 3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n 3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \" true\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n true\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"{\\\"a\\\":1} \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n{\"a\":1} \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"\\n3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"3\\n\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n3\n\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"\\t3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n\t3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "any = \"3\\r\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=any>\n3\r\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "maybe = \"null \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=maybe>\nnull \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = \" 3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n 3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "num = \"\\n3\", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=num>\n\n3\n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "flag = \"true \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=flag>\ntrue \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "obj = \"{\\\"a\\\":1} \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=obj>\n{\"a\":1} \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "ref = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=typed>\n<parameter=ref>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "lines = \"3 \", with whitespace",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=lines>\n3 \n</parameter>\n</function>\n</tool_call>"
+  },
+  {
+   "name": "lines = \" 3\", with whitespace",
+   "output": "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n<parameter=lines>\n 3\n</parameter>\n</function>\n</tool_call>"
+  }
+ ]
+}

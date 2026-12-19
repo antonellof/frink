@@ -240,6 +240,22 @@ fn cases(p: &GenerationParams) -> Vec<(&'static str, GenerationParams)> {
             "forced call",
             with(call_grammar(true), GrammarType::ToolCalls),
         ),
+        // Qwen3-Coder's shape: not lazy, the free text in the grammar, and
+        // not held back by a thought, which the call's opener ends.
+        (
+            "scanned call after a thought",
+            thinking(
+                with(
+                    eager(
+                        r#"root ::= | [<] open | [^<] root
+open ::= | "call>" rest | [<] open | [^<c] root
+rest ::= "{" [ab]* "}" ("<call>{" [ab]* "}")*"#,
+                    ),
+                    GrammarType::ToolCalls,
+                ),
+                4,
+            ),
+        ),
         (
             "auto call after a thought",
             thinking(with(call_grammar(false), GrammarType::ToolCalls), 4),

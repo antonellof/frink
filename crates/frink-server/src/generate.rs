@@ -1731,11 +1731,21 @@ impl GenerationParams {
     /// Whether a constraint on this generation waits for the reasoning
     /// block to close: a grammar that did not come from the caller's own
     /// `grammar` field (`crate::grammar_request::GrammarType`), JSON
-    /// mode's included. The one rule both the seam that arms the block
-    /// tracker and the sampler that obeys it ask, so the tracker exists
-    /// exactly when something reads it.
+    /// mode's included. A tool-call grammar that is not lazy does not
+    /// wait: it scans the thought as free text, and a call there ends
+    /// the thought (`grammar_should_apply`, `common/sampling.cpp`). The
+    /// one rule both the seam that arms the block tracker and the
+    /// sampler that obeys it ask, so the tracker exists exactly when
+    /// something reads it.
     pub(crate) fn constraint_waits_for_reasoning(&self) -> bool {
-        self.grammar.is_some() && self.grammar_type != crate::grammar_request::GrammarType::User
+        use crate::grammar_request::GrammarType;
+        self.grammar
+            .as_ref()
+            .is_some_and(|grammar| match self.grammar_type {
+                GrammarType::User => false,
+                GrammarType::ToolCalls => grammar.is_lazy(),
+                GrammarType::OutputFormat => true,
+            })
     }
 
     /// Whether a canceller has asked this generation to stop.

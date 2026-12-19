@@ -52,6 +52,12 @@ are the ones worth reading twice.
   `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
   cannot parse; it ignored both. A model of kilobytes is no longer
   refused on a host with under 4 GiB free (#863).
+- **Qwen3-Coder's tool calls under `tool_choice: "auto"` match their
+  schema** (#898), on Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano,
+  StepFun 3.5, LFM3 and Raon templates, under llama.cpp's own grammar.
+  A call the model writes inside its thought now ends the thought and is
+  returned; it used to stay in the reasoning text. A turn returns every
+  call it makes, not only the first.
 - **Tool calls under `tool_choice: "auto"` match their schema** (#898),
   on Hermes/Qwen and Ministral 3 / Mistral 5 templates. From the call's
   marker on, the reply is held to the offered names and to the tool's
@@ -371,6 +377,12 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **A forced Qwen3-Coder call no longer enforces a string's `enum`**
+  (#898), as in llama.cpp: `tool_choice: "required"` or a named tool uses
+  the grammar of `auto`, where an argument that may be a string takes any
+  text. Required arguments may come in any order, several calls may
+  follow with `parallel_tool_calls`, and an argument with no declared
+  type is no longer refused.
 - **A token under a grammar is drawn first and checked after** (#913),
   as llama-server does it. frink used to mask the whole vocabulary
   before every draw. Now the mask runs, and the token is drawn again,
@@ -414,6 +426,14 @@ are the ones worth reading twice.
   each by its own width, and a streamed layer by its whole batch, not
   by the chunk a launch holds. `Q5_0` experts gain a `mul_mm_id`. The
   speed of short MoE prefills is not measured yet.
+- **A Qwen3-Coder argument that holds `</parameter>` or `</tool_call>` is
+  no longer cut there** (#898). It ends at a newline, `</parameter>` and
+  a newline, as in llama.cpp, and a stream sends nothing of it before. An
+  argument whose schema allows a string and another type, or only names
+  its values, now gets the type llama.cpp gives it: `{"enum": ["1", "2"]}`
+  came back as the number 1.
+- **LFM3's tool calls are read** (#898). Its template lists the tools
+  without showing a call, so frink took the format from the model's name.
 - **At temperature 0 a tie goes to the first token** (#914), as in
   llama.cpp's greedy sampler and the Metal fold. frink's CPU sampler
   took the last. The server also chose by probability, not by logit, so

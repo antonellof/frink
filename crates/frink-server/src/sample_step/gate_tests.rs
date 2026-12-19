@@ -456,6 +456,30 @@ fn a_tool_call_that_ends_the_thought_is_replayed_into_its_grammar() {
     assert_eq!(run.draw(&[WORD, LBRACE]), LBRACE);
 }
 
+/// A tool-call grammar that scans the free text itself is not lazy, and
+/// `grammar_should_apply` holds only a lazy one back: it runs inside the
+/// thought, so the opener that ends the thought starts the call.
+///
+/// Sabotage: let `constraint_waits_for_reasoning` hold every tool-call
+/// grammar; the draw after the opener is `hmm`.
+#[test]
+fn a_call_grammar_that_is_not_lazy_runs_inside_the_thought() {
+    let mut p = params(0.0);
+    p.grammar = Some(Arc::new(
+        Grammar::from_str_with_root(
+            r#"root ::= | [^<{}]+ root | "<" [a-z_]+ ">" "{" "}""#,
+            "root",
+        )
+        .expect("parses"),
+    ));
+    p.grammar_type = GrammarType::ToolCalls;
+    let mut run = Run::new(tracked(p, &[OPEN], true));
+    assert_eq!(run.draw(&[WORD]), WORD);
+    assert_eq!(run.draw(&[CALL]), CALL);
+    assert_eq!(run.block(), Some(BudgetState::Done));
+    assert_eq!(run.draw(&[WORD, LBRACE]), LBRACE);
+}
+
 /// With no reasoning format there is no tracker, and every constraint
 /// applies from the first token, as it always did.
 #[test]

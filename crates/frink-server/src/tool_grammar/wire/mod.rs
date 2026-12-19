@@ -23,7 +23,8 @@
 //! | Shape | Formats | Root |
 //! |---|---|---|
 //! | [`Shape::Json`] | hermes/qwen2.5, llama3, mistral | a marker, a JSON object naming the tool, a closing marker |
-//! | [`Shape::Elements`] | qwen3_coder, glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
+//! | [`Shape::Coder`] | qwen3_coder | free text, then an invoke element holding one element per argument, one tag per line |
+//! | [`Shape::Elements`] | glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
 //! | [`Shape::Harmony`] | gpt_oss | a channel header addressed to `functions.<name>`, then JSON |
 //! | [`Shape::Pairs`] | gemma4 | a name, then `k:v` pairs in gemma's own quoting |
 //! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
@@ -32,6 +33,7 @@
 //! One module per shape, beside this one. What each does about a
 //! value's TYPE is written where that shape is built.
 //!
+mod coder;
 mod elements;
 mod harmony;
 mod inkling;
@@ -50,15 +52,19 @@ use super::{escape, internal, invalid, unsupported, ToolSpec};
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
-/// What the request lets a turn do with its calls.
+/// What the request and the template let a turn do with its calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Turn {
-    /// A forced `tool_choice`: one call, and no end before it begins.
-    Forced,
-    /// `tool_choice: "auto"`: upstream's own lazy rule for the family, in
-    /// a turn that may end without a call. `parallel` is
-    /// `parallel_tool_calls`.
-    Auto { parallel: bool },
+pub(super) struct Turn {
+    /// A forced `tool_choice`: no end before a call begins. Otherwise
+    /// `tool_choice: "auto"`: upstream's own rule for the family, in a
+    /// turn that may end without a call.
+    pub(super) forced: bool,
+    /// `parallel_tool_calls`. Only Qwen3-Coder's rule reads it for a
+    /// forced call; every other family forces exactly one.
+    pub(super) parallel: bool,
+    /// Qwen3-Coder's rule only: whether `<function=NAME>` opens a call
+    /// without its `<tool_call>` ([`super::auto::AutoCalls`]).
+    pub(super) bare_invoke: bool,
 }
 
 /// What kind of root rule a format's calls need.
@@ -76,6 +82,9 @@ enum Shape {
     /// in gemma's own quoting, which is neither JSON nor an element
     /// grammar.
     Pairs,
+    /// Qwen3-Coder's elements, one tag per line, after free text the
+    /// same grammar scans.
+    Coder,
     /// Ministral 3's `[TOOL_CALLS]NAME[ARGS]{…}`.
     Named,
     /// Inkling's call block: the marker, the JSON naming the tool, the
@@ -92,8 +101,8 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
     match format {
         ToolCallFormat::Qwen25 | ToolCallFormat::Llama3 => Ok(Shape::Json { array: false }),
         ToolCallFormat::Mistral => Ok(Shape::Json { array: true }),
-        ToolCallFormat::Qwen3Coder
-        | ToolCallFormat::Glm47
+        ToolCallFormat::Qwen3Coder => Ok(Shape::Coder),
+        ToolCallFormat::Glm47
         | ToolCallFormat::MiniMax
         | ToolCallFormat::DeepSeekV32
         // MiniMax-M3 is the same shape with its own tags: an invoke
@@ -127,7 +136,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
 }
 
 /// Build the body of `root` for `format`, and the trigger that switches
-/// the lazy grammar on.
+/// the grammar on where it is lazy. `None` runs from the first token.
 ///
 /// Every rule this adds to `builder` is added in dependency order, and
 /// the exclusion automata come FIRST: their states reference each other
@@ -138,21 +147,37 @@ pub(super) fn build_root(
     format: ToolCallFormat,
     tools: &[ToolSpec<'_>],
     turn: Turn,
-) -> Result<(String, LazyTriggers), ApiError> {
+) -> Result<(String, Option<LazyTriggers>), ApiError> {
     let shape = shape(format)?;
-    if let Turn::Auto { parallel } = turn {
-        return match shape {
+    if shape == Shape::Coder {
+        return Ok((coder::coder_root(builder, tools, turn)?, None));
+    }
+    let (root, triggers) = if turn.forced {
+        forced_root(builder, shape, format, tools, turn)
+    } else {
+        match shape {
             Shape::Json { array: false } if format == ToolCallFormat::Qwen25 => {
-                json::hermes_auto_root(builder, tools, parallel)
+                json::hermes_auto_root(builder, tools, turn.parallel)
             }
             Shape::Named => named::named_root(builder, tools, turn),
             _ => Err(internal(format!(
                 "{} has no tool_choice \"auto\" grammar",
                 format.as_str()
             ))),
-        };
-    }
+        }
+    }?;
+    Ok((root, Some(triggers)))
+}
+
+fn forced_root(
+    builder: &mut GrammarBuilder,
+    shape: Shape,
+    format: ToolCallFormat,
+    tools: &[ToolSpec<'_>],
+    turn: Turn,
+) -> Result<(String, LazyTriggers), ApiError> {
     match shape {
+        Shape::Coder => Err(internal("qwen3_coder's grammar is not lazy".to_string())),
         Shape::Json { array } => json::json_root(builder, format, tools, array),
         Shape::Elements => elements::elements_root(builder, format, tools),
         Shape::Harmony => harmony::harmony_root(builder, tools),

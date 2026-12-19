@@ -285,13 +285,29 @@ impl PromptTemplate {
                 Some(crate::policy::parser::ToolCallFormat::Ministral3),
             )
         } else {
-            (
-                probe_implied_reasoning(probe_render(&template, bos, eos, supports_thinking)),
-                probe_implied_tool_format(&template, bos, eos),
-            )
+            use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
+            let tools = probe_implied_tool_format(&template, bos, eos).or_else(|| {
+                // LFM3 lists its tools without showing a call, so only
+                // the text says how one is written.
+                template
+                    .source()
+                    .is_some_and(crate::tool_grammar::auto::is_coder_template)
+                    .then_some(ToolCallFormat::Qwen3Coder)
+            });
+            let reasoning =
+                probe_implied_reasoning(probe_render(&template, bos, eos, supports_thinking));
+            match (reasoning, tools) {
+                // A `<tool_call>` ends this family's thought.
+                (Some(ReasoningFormat::Think), Some(ToolCallFormat::Qwen3Coder)) => {
+                    (Some(ReasoningFormat::Qwen3Coder), tools)
+                }
+                other => other,
+            }
         };
-        let auto_calls =
-            crate::tool_grammar::auto::AutoCalls::of(implied_tools, |messages, tools| {
+        let auto_calls = crate::tool_grammar::auto::AutoCalls::of(
+            implied_tools,
+            template.source().unwrap_or(""),
+            |messages, tools| {
                 template.render(
                     messages,
                     &RenderOptions {
@@ -301,7 +317,8 @@ impl PromptTemplate {
                         ..Default::default()
                     },
                 )
-            });
+            },
+        );
         Self {
             inner: Arc::new(Inner {
                 // A terminator that IS the EOS adds nothing to the stop
@@ -354,7 +371,11 @@ impl PromptTemplate {
     ) -> Option<crate::policy::parser::ReasoningFormat> {
         use crate::policy::parser::ReasoningFormat;
         match self.inner.implied_reasoning {
-            own @ Some(ReasoningFormat::Inkling | ReasoningFormat::Ministral3) => own,
+            own @ Some(
+                ReasoningFormat::Inkling
+                | ReasoningFormat::Ministral3
+                | ReasoningFormat::Qwen3Coder,
+            ) => own,
             implied => ReasoningFormat::infer(served_model).or(implied),
         }
     }
