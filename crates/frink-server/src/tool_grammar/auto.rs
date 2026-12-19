@@ -173,6 +173,7 @@ pub(crate) fn build(
     auto: AutoCalls,
     tools: &[ToolSpec<'_>],
     parallel: bool,
+    prompt: &str,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
     let any_schema = auto.format == ToolCallFormat::Gemma4;
     for tool in tools.iter().filter(|_| !any_schema) {
@@ -195,7 +196,7 @@ pub(crate) fn build(
         bare_invoke: auto.bare_invoke,
     };
     match compile(tools, auto.format, turn) {
-        Ok(grammar) => Ok(Some(grammar)),
+        Ok(grammar) => grammar.start(prompt).map(Some),
         Err(defect @ (StatusCode::INTERNAL_SERVER_ERROR, _)) => Err(defect),
         Err((_, axum::Json(why))) => {
             tracing::warn!(
@@ -240,6 +241,7 @@ mod tests {
         request.generation_params_for_template(
             &PromptTemplate::as_served(source, "<s>", "</s>", serde_json::Map::new()),
             "m",
+            "",
             crate::sampling_knobs::SamplerModel::absent(),
             crate::api_keys::PriorityCap::NONE,
         )

@@ -1646,6 +1646,11 @@ llama.cpp's own rule:
   frink's converter refuses (a numeric range, `allOf`, `not`, a `pattern`
   without anchors, `format: email`) leaves the calls of that request
   unconstrained, with a warning in the log.
+- A request that continues an assistant message goes on from where that
+  message stops, as in llama-server: inside its thought, its text, or a
+  call it has begun. This holds for the grammars that are not lazy
+  (Qwen3-Coder's and gpt-oss's), also under a forced `tool_choice`. When
+  no call can follow the continued text, the request is a 400.
 - A request with its own `grammar` or JSON `response_format` runs under
   that one. llama-server refuses a `grammar` beside `tools`.
 
@@ -1726,9 +1731,10 @@ name no longer matters.
   JSON ends: `<|call|>` inside a string is text.
 - A named `tool_choice` allows that tool alone. **frink differs** here:
   llama.cpp's gpt-oss rule lets the model call any offered tool.
-- Where llama.cpp's parser fails the whole reply, frink returns its text
-  and no call: a call to a tool that was not offered, a message to
-  another recipient, or a reply with no channel.
+- Where llama.cpp's parser fails the whole reply, frink answers with what
+  text it has and no call. A call to a tool that was not offered is
+  dropped, so `content` may be empty. A message to another recipient, or a
+  reply with no channel, comes back as text.
 
 ### Gemma 4 calls
 

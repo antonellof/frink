@@ -80,8 +80,9 @@ frink uses.
 - gpt-oss's tool calls run under llama.cpp's grammar and are read as its
   parser reads them (#898), with two deviations. A named `tool_choice`
   allows only that tool, where llama.cpp's rule takes any offered one.
-  And a reply its parser fails (a tool that was not offered, another
-  recipient, no channel) comes back as text without a call.
+  And a reply its parser fails comes back without a call: one to a tool
+  that was not offered is dropped, a message to another recipient or one
+  with no channel is text.
 - Gemma 4's tool calls run under llama.cpp's grammar, which does not hold
   a scalar to its type, and are read as its parser reads them (#898), with
   three deviations. A named `tool_choice` allows only that tool. A call

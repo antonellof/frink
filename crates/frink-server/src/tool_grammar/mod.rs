@@ -127,12 +127,15 @@ pub(crate) struct ToolSpec<'a> {
 /// Build the grammar that forces `forced` over `tools`, for a checkpoint
 /// whose calls are spelled in `format`. `layout` is what its template
 /// adds to that, and `parallel` whether more calls may follow the first.
+/// `prompt` is the generation prompt the reply follows
+/// (`crate::prompt_input::RenderedPrompt::generation_prompt`).
 pub(crate) fn build(
     forced: Forced<'_>,
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
     layout: Option<auto::AutoCalls>,
     parallel: bool,
+    prompt: &str,
 ) -> Result<Arc<Grammar>, ApiError> {
     let chosen = select(forced, tools)?;
     let turn = wire::Turn {
@@ -140,7 +143,7 @@ pub(crate) fn build(
         parallel,
         bare_invoke: layout.is_some_and(auto::AutoCalls::bare_invoke),
     };
-    compile(&chosen, format, turn)
+    compile(&chosen, format, turn)?.start(prompt)
 }
 
 /// The grammar over `tools`, in the rule `turn` asks of `format`.
@@ -148,7 +151,7 @@ fn compile(
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
     turn: wire::Turn,
-) -> Result<Arc<Grammar>, ApiError> {
+) -> Result<Compiled, ApiError> {
     for tool in tools {
         check_name(tool.name)?;
     }
@@ -164,20 +167,54 @@ fn compile(
 
     let grammar = Grammar::from_str_with_root(&text, "root")
         .map_err(|e| internal(format!("tool-call grammar does not compile: {e}")))?;
-    let grammar = match start {
-        wire::Start::FirstToken => grammar,
-        wire::Start::After(prompt) => {
-            let mut grammar = grammar;
-            grammar.accept_str(prompt).map_err(|e| {
-                internal(format!("tool-call grammar does not take its prompt: {e}"))
-            })?;
-            grammar
+    Ok(Compiled { grammar, start })
+}
+
+/// A grammar that has read nothing yet.
+#[derive(Debug)]
+struct Compiled {
+    grammar: Grammar,
+    start: wire::Start,
+}
+
+impl Compiled {
+    /// The grammar at the reply's next token.
+    ///
+    /// A lazy one waits for its trigger. Any other reads the generation
+    /// prompt, as upstream's does (`common/sampling.cpp`, "Feed
+    /// generation prompt tokens to the grammar"): for a continued message
+    /// that holds the thought and the text the reply goes on from, so the
+    /// calls are held to where the reply stands and not to its start.
+    /// A prompt the calls cannot follow is refused, as there: text, then
+    /// a forced call of a family that writes none before it.
+    fn start(self, prompt: &str) -> Result<Arc<Grammar>, ApiError> {
+        let mut grammar = self.grammar;
+        let turn = match self.start {
+            wire::Start::Prompt(turn) => turn,
+            wire::Start::Trigger(triggers) => {
+                return grammar
+                    .into_lazy(triggers)
+                    .map(Arc::new)
+                    .map_err(|e| internal(format!("tool-call grammar cannot be made lazy: {e}")));
+            }
+        };
+        let from = prompt.find(turn).unwrap_or(0);
+        match grammar.accept_str(&prompt[from..]) {
+            Ok(()) if !grammar.is_dead() => Ok(Arc::new(grammar)),
+            _ => {
+                let tail: Vec<char> = prompt.chars().rev().take(80).collect();
+                let tail: String = tail.into_iter().rev().collect();
+                Err(invalid(
+                    format!(
+                        "no tool call of this request can follow the reply its prompt already \
+                         holds, which ends in {tail:?}; end the messages with another role, or \
+                         let tool_choice be \"auto\""
+                    ),
+                    "messages",
+                ))
+            }
         }
-        wire::Start::Trigger(triggers) => grammar
-            .into_lazy(triggers)
-            .map_err(|e| internal(format!("tool-call grammar cannot be made lazy: {e}")))?,
-    };
-    Ok(Arc::new(grammar))
+    }
 }
 
 /// The tools the grammar may choose between.

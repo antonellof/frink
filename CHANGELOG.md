@@ -638,6 +638,11 @@ are the ones worth reading twice.
   runs ggml's one-row and two-row ARM bodies where ggml does; and a
   prompt whose last logits alone are wanted runs the last layer's FFN
   on that row only, as llama.cpp's `inp_out_ids` gather does.
+- **A continued Qwen3-Coder reply that stops inside a tool call goes on
+  with that call** (#898). With an assistant message last, the grammar of
+  the calls started over instead of reading what the message held, so the
+  turn could end with the call half written. It now reads the continued
+  text first, as llama.cpp's does.
 
 ## [0.79.0] - 2026-12-12
 

@@ -53,11 +53,12 @@ use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
 /// Where a grammar starts.
+#[derive(Debug)]
 pub(super) enum Start {
-    /// At the first token of the reply.
-    FirstToken,
-    /// There too, but the grammar begins with this end of the prompt.
-    After(&'static str),
+    /// With the prompt's generation prompt, which holds what the reply
+    /// already has ([`super::start`]). Where that opens the turn with
+    /// this text, the grammar begins there.
+    Prompt(&'static str),
     /// Where the reply writes the trigger.
     Trigger(LazyTriggers),
 }
@@ -162,7 +163,8 @@ pub(super) fn build_root(
     let shape = shape(format)?;
     match shape {
         Shape::Coder => {
-            return Ok((coder::coder_root(builder, tools, turn)?, Start::FirstToken));
+            // Its free text takes the prompt too, whatever opens the turn.
+            return Ok((coder::coder_root(builder, tools, turn)?, Start::Prompt("")));
         }
         Shape::Harmony => return harmony::harmony_root(builder, tools, turn),
         Shape::Pairs => return pairs::pairs_root(builder, tools, turn),

@@ -1540,6 +1540,7 @@ async fn responses_full(
     let params = chat.generation_params_for_template(
         &template,
         active.name(),
+        prompt.generation_prompt(),
         active.sampler_model(),
         attribution.priority_cap,
     )?;
@@ -1614,6 +1615,7 @@ async fn responses_stream(
     let mut params = chat.generation_params_for_template(
         &template,
         &served_model,
+        prompt.generation_prompt(),
         active.sampler_model(),
         attribution.priority_cap,
     )?;

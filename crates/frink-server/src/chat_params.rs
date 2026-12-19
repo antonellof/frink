@@ -186,10 +186,16 @@ impl ChatCompletionRequest {
     /// NOT the `model` field of the request. The two can differ, and a
     /// grammar built for one wire format while the response is parsed in
     /// another would force a call this server then cannot read.
+    ///
+    /// `generation_prompt` is the rendered prompt's own
+    /// ([`crate::prompt_input::RenderedPrompt::generation_prompt`]): the
+    /// tail [`continuation`] writes for a continued message, so the
+    /// grammar of the calls starts where that message stops.
     pub(crate) fn generation_params_for_template(
         &self,
         template: &chat_template::PromptTemplate,
         served_model: &str,
+        generation_prompt: &str,
         model: crate::sampling_knobs::SamplerModel<'_>,
         cap: crate::api_keys::PriorityCap,
     ) -> Result<GenerationParams, ApiError> {
@@ -259,6 +265,7 @@ impl ChatCompletionRequest {
                 format,
                 layout,
                 parallel,
+                generation_prompt,
             )?);
             params.grammar_type = grammar_request::GrammarType::ToolCalls;
             if format == policy::parser::ToolCallFormat::Qwen3Coder {
@@ -270,7 +277,8 @@ impl ChatCompletionRequest {
             // `auto`, as llama-server runs it. A request that states a
             // constraint of its own keeps that one.
             let parallel = auto.parallel(self.parallel_tool_calls);
-            params.grammar = tool_grammar::auto::build(auto, &self.tool_specs(), parallel)?;
+            params.grammar =
+                tool_grammar::auto::build(auto, &self.tool_specs(), parallel, generation_prompt)?;
             if params.grammar.is_some() {
                 params.grammar_type = grammar_request::GrammarType::ToolCalls;
                 if parallel || auto.format() == policy::parser::ToolCallFormat::Qwen3Coder {
@@ -408,6 +416,7 @@ mod tests {
             .generation_params_for_template(
                 &template,
                 "Qwen3-8B",
+                "",
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -421,6 +430,7 @@ mod tests {
             .generation_params_for_template(
                 &template,
                 "Llama-3.2-1B-Instruct",
+                "",
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -458,6 +468,7 @@ mod tests {
                 .generation_params_for_template(
                     &template,
                     "Qwen3-8B",
+                    "",
                     crate::sampling_knobs::SamplerModel::absent(),
                     crate::api_keys::PriorityCap::NONE,
                 )
@@ -513,6 +524,7 @@ mod tests {
             chat_request(body).generation_params_for_template(
                 &template,
                 "oracle",
+                "",
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -665,6 +677,7 @@ mod tests {
             .generation_params_for_template(
                 &chat_template::PromptTemplate::plain(),
                 "DeepSeek-R1-Distill-Qwen-1.5B",
+                "",
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -701,6 +714,7 @@ mod tests {
                 .generation_params_for_template(
                     &template,
                     "DeepSeek-R1-Distill-Qwen-1.5B",
+                    "",
                     crate::sampling_knobs::SamplerModel::absent(),
                     crate::api_keys::PriorityCap::NONE,
                 )
@@ -731,6 +745,7 @@ mod tests {
                 .generation_params_for_template(
                     &template,
                     "DeepSeek-R1-Distill-Qwen-1.5B",
+                    "",
                     crate::sampling_knobs::SamplerModel::absent(),
                     crate::api_keys::PriorityCap::NONE,
                 )
@@ -765,6 +780,7 @@ mod tests {
         let Err((status, body)) = req.generation_params_for_template(
             &template,
             "gpt-oss-20b",
+            "",
             crate::sampling_knobs::SamplerModel::absent(),
             crate::api_keys::PriorityCap::NONE,
         ) else {
@@ -778,6 +794,7 @@ mod tests {
         req.generation_params_for_template(
             &template,
             "Llama-3.2-1B-Instruct",
+            "",
             crate::sampling_knobs::SamplerModel::absent(),
             crate::api_keys::PriorityCap::NONE,
         )
