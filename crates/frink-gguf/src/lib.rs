@@ -1163,7 +1163,7 @@ mod tests {
         assert_eq!(t.ne(), Some([4, 8, 1, 1]));
         assert_eq!(t.ne3(), Some([4, 8, 1]));
         assert_eq!(read(&[2, 2, 2, 2]).unwrap().ne3(), None);
-        let err = read(&[4, 8, 1, 1, 1]).err().expect("five are refused");
+        let err = read(&[4, 8, 1, 1, 1]).expect_err("five are refused");
         assert!(matches!(err, GgufError::TooManyDimensions(_, 5)), "{err}");
     }
 

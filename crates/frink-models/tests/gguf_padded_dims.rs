@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use common::{collect_gguf, graph_fixture_path, load_decoder, load_graph_fixture};
 use frink_gguf::writer::{GgufWriter, TensorPlan};
-use frink_gguf::{GgufFile, TensorSource, GGML_MAX_DIMS};
+use frink_gguf::{GgufFile, GGML_MAX_DIMS};
 use frink_models::ModelConfig;
 
 /// `file` again, every shape padded to four dimensions. `None` when a
