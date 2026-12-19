@@ -32,7 +32,7 @@ pub fn softplus(x: f32) -> f32 {
     if x > 20.0 {
         x
     } else {
-        (1.0 + x.exp()).ln()
+        x.exp().ln_1p()
     }
 }
 
@@ -68,16 +68,7 @@ pub fn conv_step(state: &mut [f32], taps: &[f32], d_conv: usize, x: &[f32], out:
 }
 
 /// `rows` tokens of [`conv_step`], then `silu(out + bias)` on each output
-/// (`mamba-base.cpp:66-70`, `:222-226`), parallel over channels.
-///
-/// Channels are independent across the whole batch (each reads only its
-/// own column of the state and its own taps), so one parallel region
-/// walks every row of a channel with its window in registers. Each
-/// output is the same float sum [`conv_step`] makes, in the same order.
-///
-/// `x` row `r` is `width` inputs at `r * x_stride`; `out` is
-/// `[rows][width]`. A serial row loop here was a sixth of a Granite-4.0-H
-/// prompt.
+/// (`mamba-base.cpp:66-70`, `:222-226`): [`conv_rows`] with that finish.
 #[allow(clippy::too_many_arguments)]
 pub fn conv_silu_rows(
     state: &mut [f32],
@@ -89,7 +80,45 @@ pub fn conv_silu_rows(
     rows: usize,
     out: &mut [f32],
 ) {
-    let width = bias.len();
+    conv_rows(
+        state,
+        taps,
+        bias.len(),
+        d_conv,
+        x,
+        x_stride,
+        rows,
+        out,
+        |c, acc| {
+            let v = acc + bias[c];
+            v / (1.0 + (-v).exp())
+        },
+    );
+}
+
+/// `rows` tokens of [`conv_step`], each output of channel `c` through
+/// `finish(c, sum)`, parallel over channels.
+///
+/// Channels are independent across the whole batch (each reads only its
+/// own column of the state and its own taps), so one parallel region
+/// walks every row of a channel with its window in registers. Each
+/// output is the same float sum [`conv_step`] makes, in the same order.
+///
+/// `x` row `r` is `width` inputs at `r * x_stride`; `out` is
+/// `[rows][width]`. A serial row loop here was a sixth of a Granite-4.0-H
+/// prompt.
+#[allow(clippy::too_many_arguments)]
+pub fn conv_rows(
+    state: &mut [f32],
+    taps: &[f32],
+    width: usize,
+    d_conv: usize,
+    x: &[f32],
+    x_stride: usize,
+    rows: usize,
+    out: &mut [f32],
+    finish: impl Fn(usize, f32) -> f32 + Sync,
+) {
     let hist = d_conv - 1;
     assert_eq!(state.len(), hist * width);
     assert_eq!(taps.len(), width * d_conv);
@@ -126,8 +155,7 @@ pub fn conv_silu_rows(
                     acc += window[i * BLOCK + j] * tap;
                 }
                 acc += xc * t[hist];
-                let v = acc + bias[c];
-                blk[r * BLOCK + j] = v / (1.0 + (-v).exp());
+                blk[r * BLOCK + j] = finish(c, acc);
                 for i in 1..hist {
                     window[(i - 1) * BLOCK + j] = window[i * BLOCK + j];
                 }
@@ -453,7 +481,9 @@ mod tests {
     fn softplus_is_ggml_s() {
         assert!((softplus(0.0) - 2f32.ln()).abs() < 1e-7);
         assert_eq!(softplus(25.0), 25.0);
-        assert!((softplus(-30.0)).abs() < 1e-6);
+        // `log1pf(expf(x))`: `logf(1 + expf(x))` is 0 here, because the
+        // sum rounds to 1, and an ulp off at many other points.
+        assert_eq!(softplus(-30.0), (-30f32).exp());
     }
 
     /// Two channels, taps `[1, 2, 3]` and `[0, 0, 1]`: the newest input

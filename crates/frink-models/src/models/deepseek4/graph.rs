@@ -14,7 +14,7 @@ use crate::models::inkling2::graph::f32_mul_mat;
 /// llama.cpp's default `n_batch`: what one `llama_decode` is given.
 pub(super) const N_BATCH: usize = 2048;
 /// llama.cpp's default `n_ubatch`.
-pub(super) const N_UBATCH: usize = 512;
+pub(crate) const N_UBATCH: usize = 512;
 
 /// `build_lora_mm(w, x)` for `n` tokens: an F32 or BF16 weight through
 /// the kernel ggml picks for that shape, any other through its batched

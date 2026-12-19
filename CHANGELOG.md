@@ -52,6 +52,18 @@ are the ones worth reading twice.
   `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
   cannot parse; it ignored both. A model of kilobytes is no longer
   refused on a host with under 4 GiB free (#863).
+- **Mistral 5 Nano and Flash on the CPU** (`nemochonk`; #885, #538), on
+  its own engine (`frink_models::models::nemochonk`), from `frink run`,
+  `frink serve` and `frink parity`: three residual streams, gated
+  delta-product layers, attention under a lightning indexer, and latent
+  experts. It used to be refused. Held to libllama on four synthetic
+  fixtures, first token and 32-step greedy decode, with the router bias
+  on the score and on the logit; experts stream bit for bit with
+  resident. The `tekken-num3` pre-tokenizer its vocabulary names is
+  served too. The real Nano file matches with the default
+  f16 cache; Flash has not been run
+  ([`docs/plans/nemochonk.md`](docs/plans/nemochonk.md)). Any `-ngl` above 0 is refused, and so is an MTP head on its
+  own.
 - **DeepSeek-V4 on the CPU** (`deepseek4`; #538, #406), on its own engine
   (`frink_models::models::deepseek4`), from `frink run`, `frink serve`,
   `frink verify` and `frink parity`: hyper-connection streams, the raw
@@ -351,6 +363,19 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A routed expert answers the same in decode and in a long prefill**
+  (#885). From 32 tokens the host groups a batch by expert. There an F32
+  expert took ggml's dot and in decode another one, and a token's outputs
+  were added in expert-id order, not in the order it ranked them as ggml
+  does. Both now follow ggml.
+- **Last-bit differences from ggml on the CPU (#885).** Each is an ulp
+  that an int8 activation quantizer now and then turned into a whole
+  step. On ARM a Q8_0 weight whose rows four does not divide runs ggml's
+  plain product, and so does every Q8_0 weight on x86 without AVX2. An
+  MXFP4 or IQ4_NL weight that ggml repacks (rows in eights on
+  AVX2, in fours on NEON) closes its blocks as that kernel does. Softplus
+  is `log1pf(expf(x))`, and normalised expert weights are summed as
+  `ggml_sum_rows` does.
 - **GGUF files that current llama.cpp writes load** (#891). Its C++
   writer, and so `llama-quantize`, stores every tensor with four
   dimensions, the missing ones as 1. frink took the count literally and

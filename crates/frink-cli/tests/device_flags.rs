@@ -62,3 +62,38 @@ fn quant_sensitivity_settles_on_the_host() {
         "0:1",
     ]);
 }
+
+/// An engine with no device path refuses an offload asked for, and gives
+/// the same tokens with no flag as with `-ngl 0`, on every build: a GPU
+/// build's default offload must not reach it. With no flag, dropping the
+/// engine's `HostScope` sends its matvecs to the device.
+#[test]
+fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
+    for fixture in ["deepseek4_mxfp4_tiny", "nemochonk_mxfp4_tiny"] {
+        let model = format!(
+            "{}/../frink-models/tests/fixtures/{fixture}.gguf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let run = |flags: &[&str]| {
+            let mut args = vec!["-m", &model, "-p", "a", "-n", "12", "--temp", "0"];
+            args.push("--no-cnv");
+            args.extend(flags);
+            frink(&args)
+        };
+        for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
+            let out = run(flags);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{fixture} {flags:?} ran");
+            assert!(err.contains("Pass -ngl 0"), "{fixture} {flags:?}: {err}");
+        }
+        let host = run(&["-ngl", "0"]);
+        assert!(
+            host.status.success(),
+            "{fixture}: {}",
+            String::from_utf8_lossy(&host.stderr)
+        );
+        assert!(!host.stdout.is_empty(), "{fixture} printed nothing");
+        let default = run(&[]);
+        assert_eq!(default.stdout, host.stdout, "{fixture}");
+    }
+}

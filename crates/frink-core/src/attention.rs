@@ -896,8 +896,9 @@ pub fn causal_gqa_attention_row<'a>(
 /// ggml adds the bias to the mask cell and the cell to the scaled score
 /// (`s*scale + mv` in the one-chunk flash kernel, `soft_max_ext` off
 /// it), so the bias is NOT multiplied by the score scale. A key outside
-/// `window` is skipped whatever its bias says. Inkling 2's relative
-/// attention is the caller (`frink_models::models::inkling2`).
+/// `window` is skipped whatever its bias says, and so is one whose bias
+/// is `-inf`. Inkling 2's relative attention and NemoChonk's indexer mask
+/// are the callers (`frink_models::models::{inkling2, nemochonk}`).
 ///
 /// The store's element type picks the arithmetic, as `cparams.flash_attn`
 /// does upstream: an f16 store is ggml's one-chunk flash attention
@@ -2547,6 +2548,14 @@ impl HeadTerms<'_> {
     fn bias(&self, h: usize, t: usize) -> f32 {
         self.bias.map_or(0.0, |(b, n_keys)| b[h * n_keys + t])
     }
+
+    /// Whether the table masks key `t` for head `h` (`-inf`): ggml's
+    /// flash kernels step over such a cell (`if (mv == -INFINITY)
+    /// continue`).
+    #[inline]
+    fn excludes(&self, h: usize, t: usize) -> bool {
+        self.bias(h, t) == f32::NEG_INFINITY
+    }
 }
 
 /// Attends every query head over `keys`, writing `out`
@@ -2607,6 +2616,9 @@ fn attend_in_head_runs(
                 .enumerate()
             {
                 let h = h0 + j;
+                if head.excludes(h, t) {
+                    continue;
+                }
                 let slope = head.alibi.map_or(0.0, |s| s[h]);
                 state.visit(
                     &head.q[h * hd..(h + 1) * hd],
@@ -2720,6 +2732,9 @@ fn attend_in_head_runs_one_chunk(
             };
             for (j, state) in states.iter_mut().enumerate() {
                 let h = h0 + j;
+                if head.excludes(h, t) {
+                    continue;
+                }
                 let dot = match k_t {
                     KvRows::F16(k) => ops.dot(k, q_h(j)),
                     KvRows::Q8_0(k) => dot_q8(k, &queries[j]),

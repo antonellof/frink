@@ -722,6 +722,9 @@ mod tests {
         let _force = ForceIntDot::new(true);
         let _budget = ForceBudget::generous();
         let (rows, cols) = (8usize, 64usize);
+        if frink_quant::q8_0x4_groups(rows) == 0 {
+            return; // this host packs no Q8_0 weight
+        }
         let bytes = q8_0_matrix_bytes(rows, cols, 23);
         let (_mmap, view) = mapped("apply_q8", &bytes);
         let m = WeightMatrix::Quantized {
@@ -863,10 +866,19 @@ mod tests {
         let _force = ForceIntDot::new(true);
         // A device build would take the GEMM off the host, past the cache.
         let _host = super::super::host_pin::HostScope::new();
-        // Two row-groups plus a tail, and a batch that straddles the
-        // 4-wide activation quad, so the GEMM takes both its full-tile
-        // and partial-tile paths under each budget.
-        let (rows, cols, batch) = (19usize, 64usize, 6usize);
+        // Row groups, a tail where a weight with one is repacked at all
+        // (`q8_0x4_groups`), and a batch that straddles the 4-wide
+        // activation quad, so the GEMM takes both its full-tile and
+        // partial-tile paths under each budget.
+        let rows = if cfg!(target_arch = "aarch64") {
+            20
+        } else {
+            19usize
+        };
+        if frink_quant::q8_0x4_groups(rows) == 0 {
+            return; // this host packs no Q8_0 weight
+        }
+        let (cols, batch) = (64usize, 6usize);
         let bytes = q8_0_matrix_bytes(rows, cols, 71);
         let (_mmap, view) = mapped("batch_budget", &bytes);
         let m = WeightMatrix::Quantized {

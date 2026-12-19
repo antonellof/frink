@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/nemochonk_logit_tiny.gguf
+config: REFUSED: architecture 'nemochonk' cannot use the generic Decoder: use load_nemochonk_engine_from_path / ServedEngine::Nemochonk (frink_models::models::nemochonk): three residual streams, gated delta products and indexed attention, which the generic GQA Decoder has no form of

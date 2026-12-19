@@ -28,6 +28,8 @@
 //! This file is the arithmetic only; `frink_models::gdn` owns the
 //! projections, the conv, the norms and the gates around it.
 
+use crate::ggml_f32::{vec_dot, vec_mad};
+
 /// How V head `h` finds its K head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadMap {
@@ -76,6 +78,19 @@ pub fn l2_normalize(x: &mut [f32], eps: f32) {
     }
 }
 
+/// `build_gdn_l2_norm` (`models.h:14`), what the pin's delta nets
+/// normalize a head's query and keys with: `ggml_rms_norm` at `eps / n`,
+/// then `ggml_scale` by `1/sqrt(n)`. So `eps` sits inside the root where
+/// [`l2_normalize`] clamps the divisor with it, and the two products
+/// round apart.
+pub fn gdn_l2_norm(x: &mut [f32], eps: f32) {
+    let n = x.len() as f32;
+    let (rms, unit) = (crate::matmul::rms_scale(x, eps / n), 1.0 / n.sqrt());
+    for v in x.iter_mut() {
+        *v = *v * rms * unit;
+    }
+}
+
 /// One token of the delta rule, in place on `state`
 /// (`[n_v_heads][head_dim][head_dim]`, value index outer, key index
 /// inner).
@@ -96,94 +111,141 @@ pub fn delta_step(
     beta: &[f32],
     out: &mut [f32],
 ) {
+    delta_product_step(dims, dims.head_dim, 1, state, q, k, v, g, beta, out);
+}
+
+/// One token as `updates` updates of the delta rule in a row (a gated
+/// delta PRODUCT, `nemochonk.cpp`): the decay `g` applies before the
+/// first, the query reads after the last, and each has its own key,
+/// value and step. [`delta_step`] is the case of one.
+///
+/// A value may be narrower than its key (`value_dim <= head_dim`).
+/// llama.cpp pads such a value with zeros into a square state; a row of
+/// the state whose values are all zero never leaves zero, so the state
+/// here is `[n_v_heads][value_dim][head_dim]` and holds the rest.
+///
+/// `k`, `v` and `beta` gain a leading `[updates]`; `out` is
+/// `[n_v_heads][value_dim]`. Rounded as `ggml_gated_delta_net` rounds:
+/// its rows are independent, so each is decayed, corrected and read in
+/// one visit with the products `ggml_vec_dot_f32` and
+/// `ggml_vec_mad_f32` form.
+#[allow(clippy::too_many_arguments)] // delta_step's, and the two widths a product adds
+pub fn delta_product_step(
+    dims: DeltaDims,
+    value_dim: usize,
+    updates: usize,
+    state: &mut [f32],
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    g: &[f32],
+    beta: &[f32],
+    out: &mut [f32],
+) {
     let DeltaDims {
         n_k_heads,
         n_v_heads,
         head_dim: s,
         map,
     } = dims;
-    assert_eq!(state.len(), dims.state_len());
+    assert!(updates > 0 && value_dim > 0 && value_dim <= s);
+    assert_eq!(state.len(), n_v_heads * value_dim * s);
     assert_eq!(q.len(), n_k_heads * s);
-    assert_eq!(k.len(), n_k_heads * s);
-    assert_eq!(v.len(), n_v_heads * s);
+    assert_eq!(k.len(), updates * n_k_heads * s);
+    assert_eq!(v.len(), updates * n_v_heads * value_dim);
     assert_eq!(g.len(), n_v_heads);
-    assert_eq!(beta.len(), n_v_heads);
-    assert_eq!(out.len(), n_v_heads * s);
+    assert_eq!(beta.len(), updates * n_v_heads);
+    assert_eq!(out.len(), n_v_heads * value_dim);
     assert!(n_k_heads > 0 && n_v_heads.is_multiple_of(n_k_heads), ":308");
     let scale = 1.0 / (s as f32).sqrt();
-    // Heads are independent (each owns an `S x S` state and `S`
-    // outputs), so they run as one parallel region over the head axis;
-    // a serial version of this loop was 15% of a Bonsai-2-27B decode
-    // step (48 layers x 48 heads x 128 x 128 state floats per token).
-    // The two inner reductions are written over four accumulators so
-    // the compiler can vectorise them (a single-accumulator float sum
-    // cannot be reordered without fast-math).
-    crate::par::chunks_mut2_by(state, out, s * s, s, 1, |h, st, oh| {
+    // Heads are independent (each owns its state and its outputs), so
+    // they run as one parallel region over the head axis; a serial
+    // version of this loop was 15% of a Bonsai-2-27B decode step (48
+    // layers x 48 heads x 128 x 128 state floats per token).
+    crate::par::chunks_mut2_by(state, out, value_dim * s, value_dim, 1, |h, st, oh| {
         let kh = map.k_head(h, n_k_heads, n_v_heads);
-        let (qh, kk) = (&q[kh * s..(kh + 1) * s], &k[kh * s..(kh + 1) * s]);
-        let vh = &v[h * s..(h + 1) * s];
+        let qh = &q[kh * s..(kh + 1) * s];
         let decay = g[h].exp();
-        let mut d = vec![0.0f32; s];
-        // :340 then :343-350: decay, the state's prediction, the error
-        // scaled by beta.
-        for j in 0..s {
-            let row = &mut st[j * s..(j + 1) * s];
-            let pred = decay_and_dot(row, kk, decay);
-            d[j] = (vh[j] - pred) * beta[h];
-        }
-        // :357-363: the rank-one update, then the read-out with the
-        // scaled query.
-        for j in 0..s {
-            let row = &mut st[j * s..(j + 1) * s];
-            oh[j] = update_and_dot(row, kk, d[j], qh) * scale;
+        for ((j, row), o) in st.chunks_exact_mut(s).enumerate().zip(oh) {
+            row.iter_mut().for_each(|x| *x *= decay);
+            for u in 0..updates {
+                let kk = &k[(u * n_k_heads + kh) * s..][..s];
+                let want = v[(u * n_v_heads + h) * value_dim + j];
+                let d = (want - vec_dot(row, kk)) * beta[u * n_v_heads + h];
+                vec_mad(row, kk, d);
+            }
+            *o = vec_dot(row, qh) * scale;
         }
     });
-}
-
-/// `row *= decay`, then `row . k`, over four lanes of accumulation.
-#[inline]
-fn decay_and_dot(row: &mut [f32], k: &[f32], decay: f32) -> f32 {
-    let mut acc = [0.0f32; 4];
-    let (rb, rt) = row.as_chunks_mut::<4>();
-    let (kb, kt) = k.as_chunks::<4>();
-    for (r, kk) in rb.iter_mut().zip(kb) {
-        for l in 0..4 {
-            r[l] *= decay;
-            acc[l] += r[l] * kk[l];
-        }
-    }
-    let mut tail = 0.0f32;
-    for (r, kk) in rt.iter_mut().zip(kt) {
-        *r *= decay;
-        tail += *r * *kk;
-    }
-    acc[0] + acc[1] + acc[2] + acc[3] + tail
-}
-
-/// `row += k * d`, then `row . q`, over four lanes of accumulation.
-#[inline]
-fn update_and_dot(row: &mut [f32], k: &[f32], d: f32, q: &[f32]) -> f32 {
-    let mut acc = [0.0f32; 4];
-    let (rb, rt) = row.as_chunks_mut::<4>();
-    let (kb, kt) = k.as_chunks::<4>();
-    let (qb, qt) = q.as_chunks::<4>();
-    for ((r, kk), qq) in rb.iter_mut().zip(kb).zip(qb) {
-        for l in 0..4 {
-            r[l] += kk[l] * d;
-            acc[l] += r[l] * qq[l];
-        }
-    }
-    let mut tail = 0.0f32;
-    for ((r, kk), qq) in rt.iter_mut().zip(kt).zip(qt) {
-        *r += *kk * d;
-        tail += *r * *qq;
-    }
-    acc[0] + acc[1] + acc[2] + acc[3] + tail
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three updates over a value half the key's width, against the
+    /// padded square state written out as `ggml_gated_delta_net` defines
+    /// it: the decay once, before the first update, and the read once,
+    /// after the last.
+    #[test]
+    fn a_product_decays_first_and_reads_last_and_padding_changes_nothing() {
+        let (heads, s, d, updates) = (2usize, 8usize, 4usize, 3usize);
+        let dims = DeltaDims {
+            n_k_heads: heads,
+            n_v_heads: heads,
+            head_dim: s,
+            map: HeadMap::Tiled,
+        };
+        let wave =
+            |n: usize, f: f32| -> Vec<f32> { (0..n).map(|i| (i as f32 * f).sin()).collect() };
+        let start = wave(heads * d * s, 0.91);
+        let (q, k) = (wave(heads * s, 0.37), wave(updates * heads * s, 0.53));
+        let (v, beta) = (
+            wave(updates * heads * d, 0.71),
+            [0.2, 0.9, 0.5, 0.1, 0.7, 0.4],
+        );
+        let g = [-0.3f32, -0.05];
+
+        let mut state = start.clone();
+        let mut out = vec![0f32; heads * d];
+        delta_product_step(
+            dims, d, updates, &mut state, &q, &k, &v, &g, &beta, &mut out,
+        );
+
+        for h in 0..heads {
+            let mut sq = vec![0f64; s * s];
+            for (x, y) in sq.iter_mut().zip(&start[h * d * s..(h + 1) * d * s]) {
+                *x = f64::from(*y) * f64::from(g[h]).exp();
+            }
+            for u in 0..updates {
+                let key = &k[(u * heads + h) * s..][..s];
+                for j in 0..s {
+                    let want = if j < d {
+                        v[(u * heads + h) * d + j]
+                    } else {
+                        0.0
+                    };
+                    let row = &mut sq[j * s..(j + 1) * s];
+                    let seen: f64 = row.iter().zip(key).map(|(a, b)| a * f64::from(*b)).sum();
+                    let step = (f64::from(want) - seen) * f64::from(beta[u * heads + h]);
+                    for (a, b) in row.iter_mut().zip(key) {
+                        *a += step * f64::from(*b);
+                    }
+                }
+            }
+            let query = &q[h * s..(h + 1) * s];
+            for j in 0..s {
+                let row = &sq[j * s..(j + 1) * s];
+                let read: f64 = row.iter().zip(query).map(|(a, b)| a * f64::from(*b)).sum();
+                let read = read / (s as f64).sqrt();
+                if j < d {
+                    assert!((read - f64::from(out[h * d + j])).abs() < 1e-5);
+                } else {
+                    assert_eq!(read, 0.0, "a padded row holds nothing");
+                }
+            }
+        }
+    }
 
     /// The device step against this one at B=1, printed rather than
     /// asserted: run with `--nocapture`.
@@ -397,6 +459,21 @@ mod tests {
         let mut z = [0.0f32, 0.0];
         l2_normalize(&mut z, 1e-6);
         assert_eq!(z, [0.0, 0.0]);
+    }
+
+    /// `[3, 4]` at `eps = 11`: `x / sqrt(25 + 11)`, where the clamped
+    /// form divides by 11. And a zero head stays zero.
+    #[test]
+    fn the_delta_nets_norm_has_its_epsilon_inside_the_root() {
+        let mut v = [3.0f32, 4.0];
+        gdn_l2_norm(&mut v, 11.0);
+        assert!(
+            (v[0] - 0.5).abs() < 1e-6 && (v[1] - 4.0 / 6.0).abs() < 1e-6,
+            "{v:?}"
+        );
+        let mut z = [0.0f32; 4];
+        gdn_l2_norm(&mut z, 1e-6);
+        assert_eq!(z, [0.0; 4]);
     }
 
     /// `ops.cpp:4710` adds `(ggml_float)(xi * xi)`: each square rounded

@@ -16,6 +16,7 @@
 //! time an activation was added, six Metal launch sites had derived a
 //! `gelu: bool` as `!is_swiglu()` and would have run it as GELU.
 
+use frink_core::mamba2::softplus;
 use frink_core::matmul::{geglu, swiglu};
 
 /// Which gated activation an expert's `down(act(gate(x)) * up(x))` FFN
@@ -138,6 +139,13 @@ pub enum GluAct {
     Reglu,
     /// `relu(up)^2`; `gate` is an alias of `up` and is not read.
     ReluSqr,
+    /// [`ReluSqr`](GluAct::ReluSqr) of `limit * tanh(up / limit)`:
+    /// `build_relu_clamp` (`llama-graph.cpp:2214` at `752103e9`) with a
+    /// positive `hparams.relu_clamp`. A soft bound: every positive
+    /// activation bends, not only the ones past `limit`. `nemochonk`
+    /// (`limit` 16) is its one graph, in the routed experts, the shared
+    /// expert and the dense FFN alike. Reads `up` alone.
+    ReluSqrTanh { limit: f32 },
     /// `gelu(up)`; `gate` is an alias of `up` and is not read --
     /// llama.cpp's `LLM_FFN_GELU` under `LLM_FFN_SEQ` with a null gate
     /// (`starcoder2.cpp:125-131`, `codeshell.cpp:120-126`), `ggml_gelu`'s
@@ -207,15 +215,6 @@ impl XieluParams {
     }
 }
 
-/// `ggml_compute_softplus_f32`, ggml-impl.h:107-109.
-fn softplus(x: f32) -> f32 {
-    if x > 20.0 {
-        x
-    } else {
-        (1.0 + x.exp()).ln()
-    }
-}
-
 impl GluAct {
     /// The gated combine itself. One place, so a new variant is a
     /// compile error at every site instead of a silent SwiGLU.
@@ -230,6 +229,7 @@ impl GluAct {
                 .map(|(&g, &u)| self.combine(g, u))
                 .collect(),
             GluAct::ReluSqr => relu_sqr(up),
+            GluAct::ReluSqrTanh { limit } => relu_sqr_tanh(up, limit),
             GluAct::GeluUngated => up.iter().map(|&x| frink_core::matmul::gelu(x)).collect(),
             GluAct::SwigluClamped { .. } | GluAct::Xielu(_) => gate
                 .iter()
@@ -262,10 +262,8 @@ impl GluAct {
             GluAct::Geglu => frink_core::matmul::gelu(gate) * up,
             GluAct::GegluErf => frink_core::erf::gelu_erf(gate) * up,
             GluAct::Reglu => frink_core::matmul::relu(gate) * up,
-            GluAct::ReluSqr => {
-                let r = frink_core::matmul::relu(up);
-                r * r
-            }
+            GluAct::ReluSqr => relu_sqr_one(up),
+            GluAct::ReluSqrTanh { limit } => relu_sqr_one(tanh_bound(up, limit)),
             GluAct::GeluUngated => frink_core::matmul::gelu(up),
             GluAct::Xielu(p) => p.apply(up),
         }
@@ -294,6 +292,7 @@ impl GluAct {
             GluAct::GegluErf
             | GluAct::Reglu
             | GluAct::ReluSqr
+            | GluAct::ReluSqrTanh { .. }
             | GluAct::GeluUngated
             | GluAct::SwigluClamped { .. }
             | GluAct::Xielu(_) => None,
@@ -321,6 +320,7 @@ impl GluAct {
             | GluAct::GegluErf
             | GluAct::Reglu => None,
             GluAct::ReluSqr => Some(Ungated::ReluSqr),
+            GluAct::ReluSqrTanh { limit } => Some(Ungated::ReluSqrTanh { limit }),
             GluAct::GeluUngated => Some(Ungated::Gelu),
             GluAct::Xielu(p) => Some(Ungated::Xielu(p)),
         }
@@ -335,6 +335,8 @@ impl GluAct {
 pub enum Ungated {
     /// `relu(x)^2`.
     ReluSqr,
+    /// [`GluAct::ReluSqrTanh`].
+    ReluSqrTanh { limit: f32 },
     /// `gelu(x)`, the tanh form.
     Gelu,
     /// `xielu(x)` with the layer's parameters.
@@ -346,6 +348,7 @@ impl Ungated {
     pub fn apply(self, up: &[f32]) -> Vec<f32> {
         match self {
             Ungated::ReluSqr => relu_sqr(up),
+            Ungated::ReluSqrTanh { limit } => relu_sqr_tanh(up, limit),
             Ungated::Gelu => up.iter().map(|&x| frink_core::matmul::gelu(x)).collect(),
             Ungated::Xielu(p) => up.iter().map(|&x| p.apply(x)).collect(),
         }
@@ -355,11 +358,25 @@ impl Ungated {
 /// `relu(x)^2`, elementwise: [`GluAct::ReluSqr`] over a whole
 /// projection.
 pub fn relu_sqr(up: &[f32]) -> Vec<f32> {
+    up.iter().map(|&x| relu_sqr_one(x)).collect()
+}
+
+#[inline]
+fn relu_sqr_one(x: f32) -> f32 {
+    let r = frink_core::matmul::relu(x);
+    r * r
+}
+
+/// `ggml_scale(ggml_tanh(ggml_scale(x, 1.0f/limit)), limit)`.
+#[inline]
+fn tanh_bound(x: f32, limit: f32) -> f32 {
+    (x * (1.0 / limit)).tanh() * limit
+}
+
+/// [`GluAct::ReluSqrTanh`] over a whole `up` projection.
+fn relu_sqr_tanh(up: &[f32], limit: f32) -> Vec<f32> {
     up.iter()
-        .map(|&x| {
-            let r = frink_core::matmul::relu(x);
-            r * r
-        })
+        .map(|&x| relu_sqr_one(tanh_bound(x, limit)))
         .collect()
 }
 
@@ -491,6 +508,7 @@ mod tests {
             GluAct::GegluErf,
             GluAct::Reglu,
             GluAct::ReluSqr,
+            GluAct::ReluSqrTanh { limit: 1.5 },
             GluAct::Xielu(XieluParams::from_gguf(0.8, 0.8, 0.5, -1e-6)),
         ] {
             let whole = act.apply(&gate, &up);
@@ -509,6 +527,29 @@ mod tests {
     /// and not the tanh one: on a gate near 2 the two part by ~1e-4,
     /// which is what moved `spark2_5` against libllama at `752103e9`.
     /// No fused kernel or ungated shortcut may claim it.
+    /// The bound is a `tanh`, not a `min`: it bends an activation below
+    /// the limit too, and reads `up` alone.
+    #[test]
+    fn the_tanh_bound_is_soft_and_reads_up_alone() {
+        let act = GluAct::ReluSqrTanh { limit: 16.0 };
+        let up = [-40.0f32, -1.0, 0.0, 1.0, 8.0, 16.0, 400.0];
+        let want: Vec<f32> = up
+            .iter()
+            .map(|&x| {
+                let y = (16.0 * f64::from(x / 16.0).tanh()).max(0.0);
+                (y * y) as f32
+            })
+            .collect();
+        let got = act.apply(&[9.0; 7], &up);
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w).abs() <= 1e-5 * w.max(1.0), "{g} vs {w}");
+        }
+        assert!(64.0 - got[4] > 8.0, "8 is under the limit and still bends");
+        assert_eq!(got[6], 256.0, "the bound itself");
+        assert_eq!(act.ungated().expect("ungated").apply(&up), got);
+        assert_eq!(act.fused_kernel_gelu_flag(), None);
+    }
+
     #[test]
     fn geglu_erf_is_ggml_s_erf_form_and_not_the_tanh_one() {
         let gate = [-2.5f32, -0.3, 0.0, 1.0, 2.0];

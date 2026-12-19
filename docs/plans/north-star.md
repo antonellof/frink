@@ -111,9 +111,9 @@ without a rental.
    within the device's limit, so streamed experts stay out of core there
    too. Streaming turns itself on when the weights do not fit. Next: a
    run that really exceeds memory, and its measurement.
-   DeepSeek-V4 and V4.1 stream their experts through the same store on
-   the CPU, and V4.1 reads its Engram table from disk by the row; no real
-   checkpoint has run.
+   DeepSeek-V4 and V4.1 and Mistral 5 (`nemochonk`) stream their experts
+   through the same store on the CPU, and V4.1 reads its Engram table from
+   disk by the row. Of the three, only Mistral 5 Nano has run on a real file.
 
 ### D. Architectures
 
@@ -122,7 +122,9 @@ without a rental.
     file with a libllama golden and a greedy decode, or a refusal with
     its reason in [`MODELS.md`](../MODELS.md). `deepseek4` and
     `deepseek41` run on the CPU ([`deepseek4.md`](deepseek4.md)); neither
-    has run a real checkpoint.
+    has run a real checkpoint. `nemochonk` runs on the CPU
+    ([`nemochonk.md`](nemochonk.md), #885) and matches libllama on the real Nano file (f16 cache);
+    device kernels are open.
 10. **Multimodal** (#407): the Qwen-family projector first (`--mmproj`,
     image input on chat completions, Responses and Messages), every
     other projector type refused by name. The largest group of models

@@ -16,7 +16,8 @@
 //! 3000 random strings over the categories) is the wider check. The
 //! flint, youtu and tiny_aya rows were re-dumped at the `ee467158` pin,
 //! where those arms first tell `\p{Lu}` from `\p{Ll}` (#703); every other
-//! row is unchanged between the two pins.
+//! row is unchanged between the two pins. The tekken-num3 rows are from
+//! `752103e9`.
 
 /// `(pre, text, pieces)`; `""` is a file with no `tokenizer.ggml.pre`.
 #[rustfmt::skip]
@@ -97,6 +98,12 @@ pub(super) const GOLDEN: &[(&str, &str, &[&str])] = &[
     ("tekken", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "2", "3", "4", "cd", " ", "١", "٢", "٣", "٤", "٥", " x", "²", "³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
     ("tekken", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "2", "3", "4", " "]),
     ("tekken", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("tekken-num3", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
+    ("tekken-num3", "I'm sure DON'T (x)…y。 a.b,c", &["I", "'m", " sure", " DON", "'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
+    ("tekken-num3", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "1", "234", "cd", " ", "١٢", "٣٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),
+    ("tekken-num3", "a\u{a0}b\u{3000}c  \n\n x\r\n\t1234 ", &["a", "\u{a0}b", "\u{3000}c", "  \n\n", " x", "\r\n", "\t", "1", "234", " "]),
+    ("tekken-num3", "<sentinel:7>IMGIMGABZ 한국ㄱㄅ…“x” Hello世界 CamelCase ae\u{301}B $5+3|x         y", &["<sentinel", ":", "7", ">IMGIMGABZ", " 한국ㄱㄅ", "…“", "x", "”", " Hello世界", " Camel", "Case", " ae\u{301}", "B", " $", "5", "+", "3", "|x", "        ", " y"]),
+    ("tekken-num3", "12 123 1234 12345 x1234567.8901", &["12", " ", "123", " ", "1", "234", " ", "12", "345", " x", "1", "234", "567", ".", "8", "901"]),
     ("gpt-4o", "DeepSeek-V3 has 671000000 params; 日本語のテキスト和中文!", &["Deep", "Seek", "-V", "3", " has", " ", "671", "000", "000", " params", ";", " 日本語のテキスト和中文", "!"]),
     ("gpt-4o", "I'm sure DON'T (x)…y。 a.b,c", &["I'm", " sure", " DON'T", " (", "x", ")…", "y", "。", " a", ".b", ",c"]),
     ("gpt-4o", "ab1234cd ١٢٣٤٥ x²³ Ελληνικά ＡＢ！？ e\u{301}té", &["ab", "123", "4", "cd", " ", "١٢٣", "٤٥", " x", "²³", " Ελληνικά", " ＡＢ", "！？", " e\u{301}té"]),

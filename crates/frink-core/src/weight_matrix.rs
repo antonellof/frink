@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use frink_gguf::GgmlType;
+use frink_quant::ggml_q8_0_mul_mat as plain_q8_0;
 
 use crate::tensor::Tensor;
 
@@ -22,6 +23,8 @@ pub use host_pin::{host_backend_pinned, pin_host_backend, HostScope};
 mod bf16_tests;
 pub mod hadamard;
 pub mod lora;
+#[cfg(test)]
+mod q8_0_rows_tests;
 mod repack_cache;
 mod unpacked;
 
@@ -431,10 +434,27 @@ pub(crate) fn q8_row_dot(kind: QuantKind) -> Option<Q8RowDot> {
 /// activations at once. The same dot, except Q4_1, whose ggml `vec_dot`
 /// is two rows wide on an i8mm build and closes each block in another
 /// f32 order when the matmul is even in both rows and batch
-/// ([`frink_quant::q4_1_q8_1_batch_dot`], #838).
+/// ([`frink_quant::q4_1_q8_1_batch_dot`], #838), and the kinds whose
+/// weight [`q8_matvec_row_dot`] knows ggml interleaves.
 pub(crate) fn q8_batch_row_dot(kind: QuantKind, rows: usize, batch: usize) -> Option<Q8RowDot> {
     match kind {
         QuantKind::Q4_1 => Some(frink_quant::q4_1_q8_1_batch_dot(rows, batch)),
+        k => q8_matvec_row_dot(k, rows),
+    }
+}
+
+/// [`q8_row_dot`] for one activation over a `rows`-row matrix. ggml
+/// interleaves an MXFP4 or IQ4_NL weight whose rows its group divides,
+/// and that kernel's GEMV and GEMM close a block in one order, which is
+/// not `vec_dot`'s ([`frink_quant::q8_lut_repacked`]).
+pub(crate) fn q8_matvec_row_dot(kind: QuantKind, rows: usize) -> Option<Q8RowDot> {
+    match kind {
+        QuantKind::Mxfp4Gguf if frink_quant::q8_lut_repacked(rows) => {
+            Some(frink_quant::dot_mxfp4_q8_repacked)
+        }
+        QuantKind::IQ4NL if frink_quant::q8_lut_repacked(rows) => {
+            Some(frink_quant::dot_iq4_nl_q8_repacked)
+        }
         k => q8_row_dot(k),
     }
 }
@@ -1874,6 +1894,27 @@ impl WeightMatrix {
                 _ => Self::product_by_cell(t, x_batch, batch_size, crate::ggml_f32::vec_dot),
             };
         }
+        if let WeightMatrix::Quantized {
+            rows,
+            cols,
+            kind: QuantKind::Q8_0,
+            ..
+        } = self
+        {
+            // `ggml_mul_mat_id` runs the plain `vec_dot` a row at a time
+            // where the weight is not repacked; `tinyBLAS` never sees it.
+            if batch_size > 1 && frink_quant::q8_0x4_groups(*rows) == 0 {
+                assert_eq!(
+                    x_batch.len(),
+                    batch_size * cols,
+                    "x_batch length must be batch_size * cols"
+                );
+                return x_batch
+                    .chunks_exact(*cols)
+                    .flat_map(|x| self.apply_batch_with_acts(x, 1, None))
+                    .collect();
+            }
+        }
         self.apply_batch_with_acts(x_batch, batch_size, shared)
     }
 
@@ -1945,7 +1986,7 @@ impl WeightMatrix {
                         // Q4_1, Q5_0, Q5_1 and IQ4_NL over Q8_0-style
                         // activations ([`q8_row_dot`]).
                         k if x.len().is_multiple_of(32) && q8_row_dot(k).is_some() => {
-                            let Some(dot) = q8_row_dot(k) else {
+                            let Some(dot) = q8_matvec_row_dot(k, *rows) else {
                                 unreachable!("guarded above")
                             };
                             let act = frink_quant::quantize_activations_q8(x);
@@ -2034,7 +2075,10 @@ impl WeightMatrix {
         const NROWS: usize = frink_quant::Q8_0X4_NROWS;
         const _: () = assert!(frink_quant::Q4_0X4_NROWS == NROWS);
         let serial = Self::prefer_serial_matvec(rows, cols);
-        let n_groups = rows / NROWS;
+        let n_groups = match kind {
+            QuantKind::Q8_0 => frink_quant::q8_0x4_groups(rows),
+            _ => rows / NROWS,
+        };
         if n_groups > 0 {
             // Probed once per matvec, not once per row-group:
             // `q*_interleave` reads a CPU feature bit, and LLVM cannot
@@ -2569,7 +2613,7 @@ impl WeightMatrix {
                             let mut acts_owned = Vec::new();
                             let (acts, shared_tiles) =
                                 Self::q8_acts(shared, x_batch, batch_size, cols, &mut acts_owned);
-                            let n_groups = *rows / frink_quant::Q8_0X4_NROWS;
+                            let n_groups = frink_quant::q8_0x4_groups(*rows);
                             if n_groups > 0 {
                                 let packed = get_or_repack_q8x4(data, *rows, cols);
                                 let nrows_g = frink_quant::Q8_0X4_NROWS;
@@ -2680,13 +2724,16 @@ impl WeightMatrix {
                                     }
                                 });
                             } else {
+                                // Not repacked: `ggml_mul_mat`'s plain
+                                // product, whose cell the batch picks.
+                                let sgemm = plain_q8_0::takes_sgemm(batch_size);
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
                                     let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
                                     for (b, act) in acts.iter().enumerate() {
                                         unsafe {
                                             out_w.set(
                                                 b * rows + r,
-                                                frink_quant::dot_q8_0_q8(row, act),
+                                                plain_q8_0::cell(row, act, sgemm),
                                             );
                                         }
                                     }

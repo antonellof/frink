@@ -91,6 +91,35 @@ pub fn causal_gqa_attention_prefill_tiled(
     )
 }
 
+/// [`causal_gqa_attention_prefill_tiled`] with a top-k mask on the causal
+/// one: query `b` keeps row `r` when `held[b * (kv_prefix + n_q) + r]`.
+#[allow(clippy::too_many_arguments)]
+pub fn causal_gqa_attention_prefill_tiled_chosen(
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    n_q: usize,
+    kv_prefix: usize,
+    held: &[bool],
+) -> Vec<f32> {
+    tiled(
+        q,
+        k_cache,
+        v_cache,
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        head_dim,
+        n_q,
+        Visible::Chosen { kv_prefix, held },
+        None,
+        None,
+    )
+}
+
 /// Which keys a query row sees: the causal prefix (and its window),
 /// every key with no mask at all (a vision encoder's attention,
 /// `ggml_flash_attn_ext` with a null mask, [`super::bidirectional`]),
@@ -110,13 +139,21 @@ pub(crate) enum Visible<'a> {
     /// (strictly increasing, the last one the row count), and query `b`
     /// is in the first block that ends after it.
     Blocks { ends: &'a [usize] },
+    /// Query `b` sits at row `kv_prefix + b` and sees the rows up to it
+    /// that `held[b * (kv_prefix + n_q) + row]` keeps: a causal mask with
+    /// a top-k mask on it (`build_top_k_mask`).
+    Chosen { kv_prefix: usize, held: &'a [bool] },
 }
 
-impl Visible<'_> {
+impl<'a> Visible<'a> {
     /// The rows the store must hold.
     fn kv_len(self, n_q: usize) -> usize {
         match self {
             Self::Causal { kv_prefix, .. } => kv_prefix + n_q,
+            Self::Chosen { kv_prefix, held } => {
+                assert_eq!(held.len(), n_q * (kv_prefix + n_q), "one mask row a query");
+                kv_prefix + n_q
+            }
             Self::All { n_kv } => n_kv,
             Self::Blocks { ends } => ends.last().copied().unwrap_or(0),
         }
@@ -129,11 +166,21 @@ impl Visible<'_> {
                 let hi = kv_prefix + b + 1;
                 (window.map_or(0, |w| hi.saturating_sub(w)), hi)
             }
+            Self::Chosen { kv_prefix, .. } => (0, kv_prefix + b + 1),
             Self::All { n_kv } => (0, n_kv),
             Self::Blocks { ends } => {
                 let i = ends.partition_point(|&e| e <= b);
                 (if i == 0 { 0 } else { ends[i - 1] }, ends[i])
             }
+        }
+    }
+
+    /// The rows of [`Self::range`] that query `b` keeps, as a mask row
+    /// indexed by cache row; `None` when it keeps them all.
+    fn held(self, b: usize, kv_len: usize) -> Option<&'a [bool]> {
+        match self {
+            Self::Chosen { held, .. } => Some(&held[b * kv_len..(b + 1) * kv_len]),
+            Self::Causal { .. } | Self::All { .. } | Self::Blocks { .. } => None,
         }
     }
 }
@@ -354,9 +401,12 @@ pub(crate) fn tiled(
                     let qr = &q[(b0 + r) * q_stride + h * hd..][..hd];
                     tile_scores(kq_r, qr, k_t, scale, softcap);
                     let (lo, hi) = visible(r);
+                    let held = visible_rows.held(b0 + r, kv_len);
                     for (t, x) in kq_r.iter_mut().enumerate() {
                         let pos = ic + t;
-                        *x = if t >= kv_tile || pos < lo || pos >= hi {
+                        let masked =
+                            t >= kv_tile || pos < lo || pos >= hi || held.is_some_and(|m| !m[pos]);
+                        *x = if masked {
                             f32::NEG_INFINITY
                         } else if alibi.is_some() {
                             let dist = pos as f32 - (hi - 1) as f32;
@@ -478,6 +528,35 @@ mod tests {
                 assert_eq!(v_expf(*x).to_bits(), n.to_bits(), "{x}");
             }
         }
+    }
+
+    /// A mask that keeps every row is the causal kernel; one that drops
+    /// a row answers as if that row were not there, whole tiles of
+    /// dropped rows included.
+    #[test]
+    fn a_dropped_row_is_absent_and_a_full_mask_is_causal() {
+        let (nh, hd, prefix, n_q) = (2, 8, 130, 70);
+        let n = prefix + n_q;
+        let wave = |len: usize, f: f32| (0..len).map(|i| (i as f32 * f).sin()).collect::<Vec<_>>();
+        let (q, k) = (wave(n_q * nh * hd, 0.37), wave(n * hd, 0.71));
+        let mut v = wave(n * hd, 0.53);
+        let run = |v: &[f32], held: &[bool]| {
+            causal_gqa_attention_prefill_tiled_chosen(&q, &k, v, nh, 1, hd, n_q, prefix, held)
+        };
+        let all = vec![true; n_q * n];
+        let causal = causal_gqa_attention_prefill_tiled(
+            &q, &k, &v, nh, 1, hd, hd, n_q, prefix, None, None, None,
+        );
+        assert_eq!(run(&v, &all), causal);
+        // Drop the second tile and one row of the first.
+        let dropped = |r: usize| r == 5 || (64..128).contains(&r);
+        let held: Vec<bool> = (0..n_q * n).map(|i| !dropped(i % n)).collect();
+        let want = run(&v, &held);
+        assert_ne!(want, causal);
+        for r in (0..n).filter(|&r| dropped(r)) {
+            v[r * hd..(r + 1) * hd].fill(1e6);
+        }
+        assert_eq!(run(&v, &held), want);
     }
 
     /// Naming every cell of the causal prefix is the contiguous kernel,

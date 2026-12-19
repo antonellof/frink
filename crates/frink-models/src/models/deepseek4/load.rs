@@ -628,7 +628,8 @@ pub fn load_deepseek4_engine(
             moe: load_moe(&r, il, &hp, &clamps, &mut routed)?,
         });
     }
-    let mut moes: Vec<&mut MoeWeights> = layers.iter_mut().map(|l| &mut l.moe.routed).collect();
+    let mut moes: Vec<Option<&mut MoeWeights>> =
+        layers.iter_mut().map(|l| Some(&mut l.moe.routed)).collect();
     routed.attach(file, &mut moes, GateAhead::Never("the DeepSeek-V4 engine"))?;
     let weights = Deepseek4Weights {
         tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
@@ -664,34 +665,7 @@ pub fn load_deepseek4_engine(
 #[cfg(test)]
 pub(in crate::models) mod tests {
     use super::*;
-    use frink_gguf::{GgufError, MmapHandle, TensorInfo};
-
-    /// The fixture's header with some keys replaced, or removed.
-    pub(in crate::models) struct Edited<'a> {
-        pub file: &'a ShardedGguf,
-        pub edits: Vec<(String, Option<GgufValue>)>,
-    }
-
-    impl TensorSource for Edited<'_> {
-        fn metadata(&self, key: &str) -> Option<&GgufValue> {
-            match self.edits.iter().find(|(k, _)| k == key) {
-                Some((_, value)) => value.as_ref(),
-                None => TensorSource::metadata(self.file, key),
-            }
-        }
-        fn find_tensor(&self, name: &str) -> Option<&TensorInfo> {
-            TensorSource::find_tensor(self.file, name)
-        }
-        fn tensor_bytes(&self, name: &str) -> Result<&[u8], GgufError> {
-            TensorSource::tensor_bytes(self.file, name)
-        }
-        fn tensor_mapped_range(
-            &self,
-            name: &str,
-        ) -> Result<(std::sync::Arc<MmapHandle>, std::ops::Range<usize>), GgufError> {
-            TensorSource::tensor_mapped_range(self.file, name)
-        }
-    }
+    use crate::loader::required::testing::Edited;
 
     /// A header that counts an MTP block the file does not hold (the
     /// converter drops it) has only decoder layers (`:12-18`).

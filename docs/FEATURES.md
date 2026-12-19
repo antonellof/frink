@@ -38,9 +38,11 @@ CPU is behind on prefill, and CUDA is behind on both.
 | Hugging Face directories | `-m <dir>` reads `config.json` + safetensors + `tokenizer.json` or a SentencePiece `tokenizer.model` as the GGUF llama.cpp's converter writes, byte for byte: BF16 and F16 Qwen2, Qwen3 and Llama (Mistral through the same converter class, llama3 RoPE included) today, everything else refused by name ([`MODELS.md`](MODELS.md#hugging-face-directories)). Quantized safetensors (FP8, GPTQ, AWQ) are not read yet (#539) |
 | Quantization beyond llama.cpp's | PrismML `PTQ1_0` with a folded Hadamard rotation, verified on the real Ternary-Bonsai-2-27B checkpoint |
 
-GLM-5.2, Kimi, DeepSeek-V4 and V4.1 have not run end to end on a real
-checkpoint, so they are not in the table. GLM-5.2, DeepSeek-V4 and V4.1 match
-libllama on synthetic files shaped like the converter's; Kimi has
+Mistral 5 Nano matches libllama on its real file with the default f16 cache
+([`plans/nemochonk.md`](plans/nemochonk.md#on-the-real-nano-file)) and has no
+measured speed, so it is not in the table. GLM-5.2, Kimi, DeepSeek-V4 and V4.1
+have not run end to end on a real checkpoint, so they are not either. All but
+Kimi match libllama on synthetic files shaped like the converter's; Kimi has
 loaders and primitives only.
 
 Limits that affect model choice:

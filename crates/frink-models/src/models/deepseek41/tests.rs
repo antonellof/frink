@@ -1,6 +1,6 @@
 use super::*;
+use crate::loader::required::testing::Edited;
 use crate::models::deepseek4::load::read_hparams;
-use crate::models::deepseek4::load::tests::Edited;
 use crate::models::deepseek4::Deepseek4Hparams;
 use GgufValue::{Array, F32, I32, U32, U64};
 

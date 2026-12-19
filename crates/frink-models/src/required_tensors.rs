@@ -196,7 +196,7 @@ pub const OUTPUT_HEADS: &[(&str, OutputHead)] = &[
     ),
     ("moshi", OutputHead::Required("moshi.cpp:33")),
     ("raon1", OutputHead::Required("raon1-mini.cpp:85")),
-    // New at the `752103e9` pin (dedicated or deferred).
+    // New at the `752103e9` pin; on its own engine.
     ("nemochonk", OutputHead::Required("nemochonk.cpp:90")),
     // `bitnet`, `gemma` and `internlm2` state theirs in `crate::models`
     // (#403 step 9h).
