@@ -5,7 +5,7 @@
 //! `frink-quant`; here it is the choice between them that is under test.
 
 use super::tests::ForceIntDot;
-use super::{QuantKind, WeightBytes, WeightMatrix};
+use super::{HostScope, QuantKind, WeightBytes, WeightMatrix};
 
 #[path = "../../../frink-quant/src/ggml_vectors.rs"]
 mod ggml_vectors;
@@ -63,6 +63,9 @@ fn check(c: &Case, how: &str, got: &[f32]) {
 #[test]
 fn every_product_is_libggmls_answer_bit_for_bit() {
     let _int = ForceIntDot::new(true);
+    // A GPU build sends a batch to the device, whose products are not
+    // ggml-cpu's. Every call below is made on this thread.
+    let _host = HostScope::new();
     let Some((file, kinds)) = vectors_for_this_host() else {
         return;
     };

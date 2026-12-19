@@ -62,12 +62,29 @@ const MIN_SERVED: usize = 49;
 /// - `qwen3_kv_q8` (#535): within rounding (worst 1.7e-4 against a bound
 ///   of 1.3e-2 on lavapipe, 2026-12-04), and two submissions per pass
 ///   where the gate allows one: the layer stack takes both layers in one
-///   run, and the output head, the only Q8_0 head of the fixtures that
-///   reach the stack (64 x 128, the tied embedding), is a Vulkan matvec
-///   of its own after it (`WeightMatrix::apply` from the decode body).
-///   The stack does not take the head; until it does, a Q8_0 head costs
-///   a second wait per token.
-pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &["qwen3_kv_q8"];
+///   run, and the output head, Q8_0 here (64 x 128, the tied embedding),
+///   is a Vulkan matvec of its own after it (`WeightMatrix::apply` from
+///   the decode body).
+///   The stack does not take the head; until it does, a quantized head
+///   costs a second wait per token.
+/// - `llama_q2k`, `llama_q3k`, `llama_q41`, `llama_q4k`, `llama_q51`,
+///   `llama_q5k`, `llama_q6k` (#895): the same cause. Their
+///   `output.weight` is of the fixture's kind, and no other served
+///   fixture has a quantized head. All within rounding on lavapipe
+///   (2026-12-19), worst |vulkan - cpu| against the bound: 3.2e-5 of
+///   7.9e-2, 2.4e-4 of 1.2e-1, 3.9e-5 of 1.0e-1, 1.3e-3 of 5.9e-2,
+///   2.7e-4 of 3.9e-2, 6.3e-5 of 5.5e-2 and 4.8e-5 of 4.1e-2, in that
+///   order.
+pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
+    "llama_q2k",
+    "llama_q3k",
+    "llama_q41",
+    "llama_q4k",
+    "llama_q51",
+    "llama_q5k",
+    "llama_q6k",
+    "qwen3_kv_q8",
+];
 
 /// The fixture whose gated delta-net layers and gated attention layer
 /// the stack must serve, and the kernel registry must record as Vulkan
