@@ -11,8 +11,9 @@
 //! (`models/qwen3vl.cpp`), Gemma 3 and Idefics3 by SigLIP's
 //! (`models/siglip.cpp`),
 //! Pixtral by its own (`models/pixtral.cpp`) and `mlp` by LLaVA's
-//! (`models/llava.cpp`) and `internvl` by its own
-//! (`models/internvl.cpp`); `lightonocr`, which shares Pixtral's graph
+//! (`models/llava.cpp`), `internvl` by its own
+//! (`models/internvl.cpp`) and `resampler` by MiniCPM-V's
+//! (`models/minicpmv.cpp`); `lightonocr`, which shares Pixtral's graph
 //! upstream, and `ldp`, `ldpv2` and `adapter`, which share LLaVA's, are
 //! other projectors and stay refused.
 //! The other Gemma projectors (`gemma3nv`, `gemma4v`, ...) are other
@@ -142,7 +143,13 @@ pub const SERVED: &[&str] = &[
     MLP,
     IDEFICS3,
     INTERNVL,
+    RESAMPLER,
 ];
+
+/// MiniCPM-V's (`PROJECTOR_TYPE_MINICPMV`, `models/minicpmv.cpp`): every
+/// `clip.minicpmv_version` the pin takes. MiniCPM-V 4.6 and 4.7 and
+/// MiniCPM-OCR have strings and a graph of their own.
+pub const RESAMPLER: &str = "resampler";
 
 /// Qwen2-VL's merger (`PROJECTOR_TYPE_QWEN2VL`, `models/qwen2vl.cpp`).
 pub const QWEN2VL_MERGER: &str = "qwen2vl_merger";
@@ -198,6 +205,8 @@ pub enum Projector {
     Idefics3,
     /// `internvl`: [`crate::mmproj::internvl`].
     InternVl,
+    /// `resampler` (MiniCPM-V): [`crate::mmproj::minicpmv`].
+    Resampler,
 }
 
 impl Projector {
@@ -212,6 +221,7 @@ impl Projector {
             Self::Mlp => MLP,
             Self::Idefics3 => IDEFICS3,
             Self::InternVl => INTERNVL,
+            Self::Resampler => RESAMPLER,
         }
     }
 }
@@ -239,6 +249,7 @@ pub fn classify(projector_type: &str) -> ProjectorVerdict {
         MLP => ProjectorVerdict::Served(Projector::Mlp),
         IDEFICS3 => ProjectorVerdict::Served(Projector::Idefics3),
         INTERNVL => ProjectorVerdict::Served(Projector::InternVl),
+        RESAMPLER => ProjectorVerdict::Served(Projector::Resampler),
         other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
             ProjectorVerdict::Refused(other.to_string())
         }
@@ -296,6 +307,9 @@ mod tests {
             "ldp",
             "ldpv2",
             "adapter",
+            "minicpmv4_6",
+            "minicpmv4_7",
+            "minicpm_ocr_1_0",
         ] {
             assert_eq!(
                 classify(sibling),

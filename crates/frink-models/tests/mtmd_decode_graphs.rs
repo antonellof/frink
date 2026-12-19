@@ -373,7 +373,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 37] = [
+const GOLDENS: [GoldenRow; 43] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -565,6 +565,42 @@ const GOLDENS: [GoldenRow; 37] = [
         "internvl_qknorm_mmproj",
         "internvl_text",
         &["strip"],
+    ),
+    (
+        "minicpmv26_grid",
+        "minicpmv26_mmproj",
+        "minicpmv_text",
+        &["grid"],
+    ),
+    (
+        "minicpmv26_two_b5",
+        "minicpmv26_mmproj",
+        "minicpmv_text",
+        &["tall", "small"],
+    ),
+    (
+        "minicpmv25_tall",
+        "minicpmv25_mmproj",
+        "minicpmv_text",
+        &["tall"],
+    ),
+    (
+        "minicpmv26_qwen2_grid",
+        "minicpmv26_mmproj",
+        "minicpmv_text_qwen2",
+        &["grid"],
+    ),
+    (
+        "minicpmv26_qwen3_grid",
+        "minicpmv26_mmproj",
+        "minicpmv_text_qwen3",
+        &["grid"],
+    ),
+    (
+        "minicpmv40_two",
+        "minicpmv40_mmproj",
+        "minicpmv_text",
+        &["tall", "small"],
     ),
 ];
 

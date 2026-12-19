@@ -94,8 +94,10 @@ most used community ones), and by what each adds:
 5. **`internvl`** (InternVL 2.5 and 3; text `qwen2`): the same ViT with
    a class token and layer scales, and a grid of tiles chosen per image.
    Landed (below).
-6. **`minicpmv`** (MiniCPM-V 2.6 and 4; text `qwen2`): a dynamic tiling
-   scheme of its own.
+6. **`resampler`** (MiniCPM-V 2.5 to 4.5 and MiniCPM-o; text `llama`,
+   `qwen2` and `qwen3`): SigLIP over slices that are not square, and
+   learned queries that make every slice the same number of rows. Landed
+   (below).
 
 ## Steps
 
@@ -124,8 +126,8 @@ most used community ones), and by what each adds:
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them
    ("After Qwen" above): Gemma 3 first, then Pixtral, LLaVA 1.5 and,
-   with images cut into tiles, Idefics3, InternVL and LLaVA 1.6 (all
-   landed, below).
+   with images cut into tiles, Idefics3, InternVL, LLaVA 1.6 and
+   MiniCPM-V (all landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -134,14 +136,14 @@ most used community ones), and by what each adds:
 
 Every projector string the pin names, other than `qwen2vl_merger`,
 `qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`,
-`idefics3` and `internvl`, is refused with that string and this file named
+`idefics3`, `internvl` and `resampler`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
 Omni file also carries the audio tower, and it stays refused by its own
 string. A string the pin does not name is refused as unknown.
 
-`ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
+`ldp`, `ldpv2`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
 `ultravox`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
@@ -247,7 +249,8 @@ the blocks' biases are optional. A feature layer past `block_count` is
 invalid.
 
 Within an `idefics3` file: see "Step 7 as landed: Idefics3". Within an
-`internvl` file: see "Step 7 as landed: InternVL".
+`internvl` file: see "Step 7 as landed: InternVL", and within a
+`resampler` one "Step 7 as landed: MiniCPM-V".
 
 ## Step 1 as landed
 
@@ -2156,6 +2159,147 @@ whole one, `n_batch` 5) and `llava16_square`.
   `llava16_tiles_reach_libmtmds_tokens_through_every_chat_route`, each
   also on Metal.
 
+## Step 7 as landed: MiniCPM-V
+
+`resampler` (`PROJECTOR_TYPE_MINICPMV`; `models/minicpmv.cpp`, here
+`mmproj::minicpmv`) is served on the CPU and on Metal, for every
+`clip.minicpmv_version` the pin takes:
+
+| `clip.minicpmv_version` | Model | Text model | Queries when the file does not say | Markers |
+|---|---|---|---|---|
+| 2, 0 or absent | MiniCPM-Llama3-V 2.5 | `llama` | 96 | 2.5's |
+| 3 | MiniCPM-V 2.6 | `qwen2` | 64 | 2.6's |
+| 4 | MiniCPM-o 2.6 (images only) | `qwen2` | 64 | 2.6's |
+| 5 | MiniCPM-V 4.0 | `llama` | 64 | 2.6's |
+| 6 | MiniCPM-o 4.0 as the converter numbers it, MiniCPM-V 4.5 as the loader's comments do | `qwen3` for V 4.5 | 64 | 2.6's |
+| 100045 | MiniCPM-o 4.5 (images only) | `qwen3` | 64 | 2.6's |
+
+The version decides those two columns and nothing else: the graph and the
+preprocessor are one. The text models are what the published files' own
+metadata says, but **MiniCPM-o 4.0's published text model was not
+checked** (its repository was not readable). The text model's own
+architecture check decides whether any of them loads.
+
+Two levels of evidence:
+
+- **Held to libmtmd on synthetic fixtures**: all six versions. The
+  goldens are of version 3 (with a stated query count), version 2 and
+  version 5 (each with none). 4, 6 and 100045 are held by a test to be
+  version 3's tower row for row, with its markers and version 5's count,
+  as upstream's switch has them.
+- **Run on a real file**: version 5 only.
+
+The real run is in progress.
+
+### The preprocessor, as upstream builds it
+
+`mtmd_image_preprocessor_llava_uhd` without pinpoints
+(`mtmd-image.cpp:585-900`; `TileRule::Uhd`), the class LLaVA 1.6's grids
+take too, with `clip.vision.image_size` as the slice size `s`:
+
+- An image with no side over `s` is its overview alone, stretched to
+  `s` by `s`.
+- Any other is an overview and a grid. `n` is the image's area over
+  `s * s`, rounded up, at most `clip.vision.max_slice_nums` (9 when
+  absent or 0). Of every way to split `n - 1`, `n` and `n + 1` slices into
+  columns and rows, the grid whose log aspect is nearest the image's wins,
+  the first of two that tie: a square image of up to two slices' area is
+  cut 1 across and 2 down. One slice is never a candidate, so 50x40 with
+  slices of 48 is cut in two.
+- A slice keeps its cell's aspect at about `s * s` pixels, and the
+  overview the image's, each side snapped to a whole patch. A thin one has
+  its long edge cut to a pixel cap. So slices are not square, and the
+  overview has a size of its own.
+- The overview is stretched; the refined image is letterboxed on black
+  and cut row by row.
+
+### The encoder, as upstream builds it
+
+SigLIP's tower (`mmproj::siglip`, with the old converters' swapped FFN
+names) on the slice's own `nx` by `ny` patches. Its position table is 70 by
+70 whatever the image size, and patch `(y, x)` takes row
+`floor(70 y / ny) * 70 + floor(70 x / nx)` (`Positions::Buckets`).
+
+Then one cross-attention. The queries (`resampler.query`) are normed; the
+patches go through `kv` and a norm; a 2D sin-cos position (the column's
+half, then the row's) is added **to the keys only**; heads are 128 wide
+whatever the width; and the output is normed and multiplied by `proj`. The
+positions are computed, in f32 on the host for both backends.
+`resampler.pos_embed_k`, the converter's table of them, must be in the file
+and is not read.
+
+The attention takes a query count and a key count of its own
+(`bidirectional_attention`, `VisionOps::attention`, `VisionSession`'s):
+ggml picks the CPU kernel by the number of queries, so a file of 64 takes
+the tiled one.
+
+### The decode
+
+Causal, at text positions, the overview first. An image that is its
+overview alone has the overview's markers too.
+
+- 2.6's: `<image>` overview `</image>`, then each slice in `<slice>` and
+  `</slice>`, a newline between rows and not after the last.
+- 2.5's: each slice in `<image>` and `</image>` as the overview is, and
+  one `<slice>` and `</slice>` around the whole grid.
+
+They are looked up in the vocabulary as tokens; a text model without one is
+refused by the marker's name.
+
+### What is refused
+
+Version 1 (MiniCPM-V 2) and any the pin does not know, as upstream throws;
+pinpoints; an `image_size` that is not whole patches; a width that is not
+whole heads of 128; `max_slice_nums` past an int32; and any tensor the
+graph does not read, by name. Invalid: a query tensor that does not hold
+the count the file's keys give.
+
+### Fixtures and the oracle
+
+`scripts/make_minicpmv_mmproj_fixture.py`: slices of about 48x48 in
+patches of 6, and a resampler of two heads. `grid` (165x143) is cut 3
+across and 2 down of at most six, in slices of 7 by 9 patches with an
+overview of 8 by 7, so the floor upstream takes, the nearest row and the
+patch's own index are three different rows of the table. `square` is the
+tie; `thread` (800x1) meets the pixel cap in its slices and its overview,
+whose 86 patches across are more than the table's 70; `small` is not cut. The version
+3 file states six queries, which is ggml's one-chunk kernel; 96 and 64 are
+the tiled one.
+
+Goldens: four embeddings, all of version 3
+(`tests/common/mmproj_minicpmv_goldens.rs`), and six decodes:
+`minicpmv26_grid` and `minicpmv26_two_b5` (version 3: six slices; a sliced
+image and a whole one, `n_batch` 5), `minicpmv25_tall` (version 2: its
+markers and 96 queries) and `minicpmv40_two` (version 5: 64 queries), all
+through a `llama` text model. `minicpmv26_qwen2_grid` and
+`minicpmv26_qwen3_grid` take the first through the text models of
+MiniCPM-V 2.6 and o 2.6 (`qwen2`) and of MiniCPM-V 4.5 and o 4.5 (`qwen3`,
+which decodes image rows since this step).
+
+### Proof
+
+On an M5 Max (2026-12-19). The goldens are CI's x86 oracle's answer (ADR
+0011), which moved this Mac's by up to 2.9e-4 in the embeddings it was
+compared on and 1.2e-4 in the decode logits, no token or chunk line among
+them.
+
+- `tests/mmproj_minicpmv_graphs.rs`: all four embeddings bit for bit
+  against libmtmd built on this Mac, and within 5e-3 of CI's. The nearest
+  row of the position table instead of the floor, the patch's own index,
+  one query for all and a wrong norm each miss by 2.8 or more. Adding the
+  positions to the values as well as the keys turns the embeddings and the
+  decodes red.
+- `tests/mtmd_decode_graphs/tiled.rs`: the six decodes on the host CPU,
+  every chunk line, `n_past` and all 32 greedy tokens equal, the logits
+  within 1.2e-4.
+- On Metal (`--ignored`), with the tensor API's kernels and with
+  `FRINK_METAL_TENSOR=0`: the tower within 4.2e-3 of libmtmd (mean at most
+  5.8e-4); the decodes within 1.5e-3 with the host encoder and 2.3e-3 with
+  the Metal encoder, every token equal.
+- `frink-cli`'s `minicpmv_through_the_cli` (the six decode goldens) and
+  `frink-server`'s MiniCPM-V case through every chat route, each also on
+  Metal.
+
 ## What remains
 
 - **The rest of the server's media surface**: `prompt.multimodal_data`
@@ -2181,12 +2325,8 @@ whole one, `n_batch` 5) and `llava16_square`.
 - **Step 7**, the other projectors, in the order "After Qwen" ranks
   them. An image may now be several chunks ("Step 7 as landed: tiled
   images"). What the next ones still need, read at the pin:
-  - **`minicpmv`** (text `qwen2`): the overview first, then a grid
-    chosen per image (`get_best_grid`, up to `max_slice_nums`), and the
-    two slice templates (`<image>`, `</image>`, `<slice>`, `</slice>`,
-    newlines). `TileMarkers` has no text after a tile, between two tiles
-    of a row, or around the whole grid: those slots come with it. Its
-    projector is a resampler, a graph of its own.
+  - MiniCPM-V 4.6 and 4.7 and MiniCPM-OCR (`minicpmv4_6`, `minicpmv4_7`,
+    `minicpm_ocr_1_0`) are other graphs than `resampler`'s.
   - `lightonocr` builds Pixtral's graph (`mtmd-graph.cpp:778`) with the
     longest-edge preprocessor and its own markers, both refused today.
 
@@ -2194,8 +2334,8 @@ whole one, `n_batch` 5) and `llava16_square`.
   arms are causal) and the per-query host attention. Nothing here was
   run on a real Gemma 3, Mistral Small, Pixtral 12B or LLaVA 1.5 file: a
   run of each with its mmproj against libmtmd at the pin is still to do.
-  SmolVLM's, InternVL3's and LLaVA 1.6's are recorded under their "as
-  landed".
+  SmolVLM's, InternVL3's, LLaVA 1.6's and MiniCPM-V 4.0's are recorded
+  under their "as landed".
 - **Pixtral's leftovers.** Ministral 3 (`mistral3` with
   `attention.temperature_scale`) refuses an image: the per-position
   temperature on the image rows' queries needs a golden of its own.

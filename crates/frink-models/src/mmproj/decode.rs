@@ -6,7 +6,8 @@
 //! Metal bodies decode it (steps 4b and 6a). Any number of images, as
 //! upstream (step 8), through the Qwen-VL text towers, Gemma 3's,
 //! Pixtral's (`mistral3`, `llama`), LLaVA's and Idefics3's (`llama`)
-//! and InternVL's (`qwen2`; step 7).
+//! InternVL's (`qwen2`) and MiniCPM-V's (`llama`, `qwen2`, `qwen3`;
+//! step 7).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -47,7 +48,7 @@
 
 use super::backend::{Host, Tap, VisionOps};
 use super::config::{MmprojError, VisionHparams, VisionTower};
-pub use super::markers::{ImageMarkers, TileMarkers};
+pub use super::markers::{ImageMarkers, TileBegin, TileMarkers};
 pub use super::placement::EncoderDevice;
 use super::preprocess::{normalize, NormalizedImage, RgbImage};
 pub use super::tiles::ImageParts;
@@ -105,13 +106,15 @@ impl VisionTower {
             Self::Llava(v) => &v.hparams,
             Self::Idefics3(v) => &v.hparams,
             Self::InternVl(v) => &v.hparams,
+            Self::MiniCpm(v) => &v.hparams,
         }
     }
 
     /// `mtmd_decode_use_non_causal` (`mtmd.cpp:4955-4975`): whether
     /// `mtmd_helper_eval_chunks` turns causal attention off around this
     /// projector's image batches. Gemma 3's; no Qwen-VL merger's, nor
-    /// Pixtral's, nor LLaVA's, nor Idefics3's, nor InternVL's.
+    /// Pixtral's, nor LLaVA's, nor Idefics3's, nor InternVL's, nor
+    /// MiniCPM-V's.
     pub fn decode_attention(&self) -> RowAttention {
         match self {
             Self::Qwen2Vl(_)
@@ -119,7 +122,8 @@ impl VisionTower {
             | Self::Pixtral(_)
             | Self::Llava(_)
             | Self::Idefics3(_)
-            | Self::InternVl(_) => RowAttention::Causal,
+            | Self::InternVl(_)
+            | Self::MiniCpm(_) => RowAttention::Causal,
             Self::Gemma3(_) => RowAttention::NonCausal,
         }
     }
@@ -135,6 +139,7 @@ impl VisionTower {
             Self::Llava(v) => v.n_embd_out(),
             Self::Idefics3(v) => v.n_embd_out(),
             Self::InternVl(v) => v.n_embd_out(),
+            Self::MiniCpm(v) => v.n_embd_out(),
         }
     }
 
@@ -153,6 +158,7 @@ impl VisionTower {
             Self::Llava(v) => (v.side(), v.side()),
             Self::Idefics3(v) => (v.n_tokens(), 1),
             Self::InternVl(v) => (v.n_tokens(), 1),
+            Self::MiniCpm(v) => (v.n_tokens(), 1),
         })
     }
 
@@ -286,6 +292,7 @@ impl VisionTower {
             Self::Llava(v) => v.encode_with(b, img, tap),
             Self::Idefics3(v) => v.encode_with(b, img, tap),
             Self::InternVl(v) => v.encode_with(b, img, tap),
+            Self::MiniCpm(v) => v.encode_with(b, img, tap),
         }
     }
 }
@@ -425,7 +432,16 @@ impl<T> Chunks<'_, T> {
     fn image(&mut self, image: ImageParts<T>, markers: &ImageMarkers) -> Result<(), String> {
         self.text(markers.begin, SpecialTokens::Parse);
         match image {
-            ImageParts::One(image) => self.out.push(Chunk::Image(image)),
+            // `has_tiling_grid` holds for an overview alone too, so it has
+            // its markers though nothing follows it.
+            ImageParts::One(image) => {
+                let (begin, end) = markers
+                    .tiles
+                    .map_or((&[][..], &[][..]), |t| (t.overview_begin, t.overview_end));
+                self.tokens(begin)?;
+                self.out.push(Chunk::Image(image));
+                self.tokens(end)?;
+            }
             ImageParts::Tiled {
                 overview,
                 tiles,
@@ -447,15 +463,22 @@ impl<T> Chunks<'_, T> {
                 if between.overview_first {
                     place_overview(self)?;
                 }
+                self.tokens(between.grid_begin)?;
                 for (i, tile) in tiles.into_iter().enumerate() {
                     let (row, col) = (i / cols, i % cols);
                     if col == 0 && row > 0 {
                         self.tokens(between.row_end)?;
                     }
-                    let begin = (between.tile_begin)(row + 1, col + 1);
-                    self.text(&begin, SpecialTokens::Parse);
+                    match between.tile_begin {
+                        TileBegin::Tokens(texts) => self.tokens(texts)?,
+                        TileBegin::Text(at) => {
+                            self.text(&at(row + 1, col + 1), SpecialTokens::Parse)
+                        }
+                    }
                     self.out.push(Chunk::Image(tile));
+                    self.tokens(between.tile_end)?;
                 }
+                self.tokens(between.grid_end)?;
                 if !between.overview_first {
                     place_overview(self)?;
                 }
@@ -791,7 +814,7 @@ mod tests {
         let vocab = TextVocab {
             encode: &encode,
             find: &|t| {
-                ["OV", "/OV", "\n"]
+                ["OV", "/OV", "\n", "(", ")", "<", ">"]
                     .iter()
                     .position(|s| *s == t)
                     .map(|i| 900 + i)
@@ -804,19 +827,12 @@ mod tests {
             first: Some(1),
             last: None,
         };
-        let lay = |overview_first, row_end| {
+        let numbered = |image: ImageParts<ImageRows>, tiles| {
             let markers = ImageMarkers {
-                tiles: Some(TileMarkers {
-                    overview_first,
-                    overview_begin: &["OV"],
-                    overview_end: &["/OV"],
-                    tile_begin: |row, col| format!("tile{row}{col}"),
-                    row_end,
-                }),
+                tiles: Some(tiles),
                 ..NONE
             };
-            let chunks = tokenize(&prompt, vec![tiled()], &markers, &vocab)?;
-            assert_eq!(prompt_rows(&chunks), text_tokens(&chunks).len() + 9 + 21);
+            let chunks = tokenize(&prompt, vec![image], &markers, &vocab)?;
             Ok::<_, String>(
                 chunks
                     .into_iter()
@@ -828,6 +844,17 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
+        let around_overview = |overview_first, row_end| TileMarkers {
+            overview_first,
+            overview_begin: &["OV"],
+            overview_end: &["/OV"],
+            grid_begin: &[],
+            grid_end: &[],
+            tile_begin: TileBegin::Text(|row, col| format!("tile{row}{col}")),
+            tile_end: &[],
+            row_end,
+        };
+        let lay = |first, row_end| numbered(tiled(), around_overview(first, row_end));
         let img = |n: usize| vec![usize::MAX - n];
         let t = |ids: &[usize]| ids.to_vec();
         assert_eq!(
@@ -853,6 +880,26 @@ mod tests {
         let first = lay(true, &["\n"]).unwrap();
         assert_eq!(first[..3], [t(&[1, 97, 900]), img(9), t(&[901, 11])]);
         assert_eq!(first[first.len() - 2..], [img(6), t(&[98])]);
+        // The slots a projector fills with tokens: around the grid, and
+        // before and after each tile, the row end outside the tile's own.
+        let all = TileMarkers {
+            grid_begin: &["("],
+            grid_end: &[")"],
+            tile_begin: TileBegin::Tokens(&["<"]),
+            tile_end: &[">"],
+            ..around_overview(true, &["\n"])
+        };
+        let got = numbered(tiled(), all).unwrap();
+        assert_eq!(got[..3], [t(&[1, 97, 900]), img(9), t(&[901, 903, 905])]);
+        assert_eq!(got[4], [906, 905]);
+        assert_eq!(got[8], [906, 902, 905]);
+        assert_eq!(got[got.len() - 2..], [img(6), t(&[906, 904, 98])]);
+        // An image that is its overview alone keeps the overview's markers
+        // and has none of the grid's.
+        assert_eq!(
+            numbered(ImageParts::One(image(1, 9)), all).unwrap(),
+            [t(&[1, 97, 900]), img(9), t(&[901, 98])]
+        );
         // A marker the vocabulary does not hold is refused by its text.
         let err = lay(false, &["<row>"]).unwrap_err();
         assert!(err.contains("no token \"<row>\""), "{err}");

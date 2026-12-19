@@ -28,6 +28,7 @@ mod common;
 use common::mmproj::{fixture, parts, read_ppm, refusal, variant, worst, TOL};
 use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{MmprojError, VisionTower};
+use frink_models::mmproj::decode::TileBegin;
 use frink_models::mmproj::llava::{LlavaVision, PAD_COLOR};
 use frink_models::mmproj::preprocess::{
     letterbox, normalize, resize_bicubic, Resample, Resize, RgbImage,
@@ -121,7 +122,7 @@ fn the_pinpoints_make_a_llava_tile() {
     assert_eq!((markers.begin, markers.end), ("", ""));
     let tiles = markers.tiles.unwrap();
     assert!(!tiles.overview_first);
-    assert_eq!((tiles.tile_begin)(1, 1), "");
+    assert!(matches!(tiles.tile_begin, TileBegin::Tokens([])));
 
     let whole = edited("nopins", None);
     assert_eq!(

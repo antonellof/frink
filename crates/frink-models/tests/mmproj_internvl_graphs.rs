@@ -31,6 +31,7 @@ use frink_models::mmproj::internvl::InternVlVision;
 use frink_models::mmproj::ops::{Matrix, NormKind};
 use frink_models::mmproj::preprocess::Resize;
 use frink_models::mmproj::projector::Projector;
+use frink_models::mmproj::siglip::Positions;
 use frink_models::mmproj::tiles::{ImageParts, TileResize, TileRule};
 
 include!("common/mmproj_internvl_goldens.rs");
@@ -149,7 +150,10 @@ fn the_class_token_the_shuffle_and_the_scales_decide_the_rows() {
     // The class token at the end, where LLaVA's graph puts it: the
     // patches take the positions of their predecessors.
     let mut tower = whole.clone();
-    tower.tower.pos_embd.as_mut().unwrap().rotate_left(e);
+    let Some(Positions::PerRow(pos)) = &mut tower.tower.pos_embd else {
+        panic!("a row per patch");
+    };
+    pos.rotate_left(e);
     misses("positions shifted by the class token", &tower);
 
     let mut tower = whole.clone();

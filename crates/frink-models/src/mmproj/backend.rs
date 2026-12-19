@@ -20,7 +20,7 @@ use half::f16;
 
 use frink_core::attention::ggml_fa::bidirectional::bidirectional_attention;
 
-use super::config::{MmprojError, Qkv, VisionHparams};
+use super::config::{MmprojError, Qkv};
 use super::ops::{
     gelu, gelu_quick_row, mul_mat_f16, Cols, Linear, Matrix, Norm, NormKind, VisionRope,
 };
@@ -90,15 +90,16 @@ pub trait VisionOps {
         rope: &VisionRope,
         table: &Self::Rope,
     ) -> Result<(), MmprojError>;
-    /// `softmax(Q K^T * kq_scale) V` over `n` tokens, every key visible
-    /// or (`window_ends`) only the token's window's.
+    /// `softmax(Q K^T / sqrt(d_head)) V`, `n_q` queries over `n_kv` keys of
+    /// `n_head` heads, every key visible or (`window_ends`, the two
+    /// counts then equal) only the token's window's.
     fn attention(
         &mut self,
         q: &Self::Act,
         k: &Self::Act,
         v: &Self::Act,
-        hp: &VisionHparams,
-        n: usize,
+        heads: (usize, usize),
+        counts: (usize, usize),
         window_ends: Option<&[usize]>,
     ) -> Result<Self::Act, MmprojError>;
     /// `acc += x`.
@@ -262,18 +263,18 @@ impl VisionOps for Host {
         q: &Vec<f32>,
         k: &Vec<f32>,
         v: &Vec<f32>,
-        hp: &VisionHparams,
-        n: usize,
+        (n_head, d_head): (usize, usize),
+        counts: (usize, usize),
         window_ends: Option<&[usize]>,
     ) -> Result<Vec<f32>, MmprojError> {
         Ok(bidirectional_attention(
             q,
             k,
             v,
-            hp.n_head,
-            hp.d_head,
-            n,
-            hp.kq_scale(),
+            n_head,
+            d_head,
+            counts,
+            1.0 / (d_head as f32).sqrt(),
             window_ends,
         ))
     }
