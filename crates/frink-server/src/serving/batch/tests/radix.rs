@@ -124,10 +124,10 @@ fn published_groups(
     let ids: Vec<u32> = prompt.iter().map(|&t| t as u32).collect();
     let mut tree = radix.lock().unwrap();
     let m = tree.match_prefix(&Arc::new(Scope::of(decoder, None, None)), &ids);
-    if m.cached_len == 0 {
+    let Some(handle) = m.handle else {
         return (0, Vec::new());
-    }
-    let per_token = tree.matched_indices(&m.handle);
+    };
+    let per_token = tree.matched_indices(&handle);
     (
         m.cached_len,
         per_token[..m.cached_len]

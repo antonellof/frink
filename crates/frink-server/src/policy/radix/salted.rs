@@ -53,7 +53,7 @@ use std::sync::Arc;
 
 use frink_models::prefix_cache::Scope;
 
-use super::{NodeId, RadixCache};
+use super::{align_down, NodeId, RadixCache};
 
 /// A node, and which namespace's tree it lives in.
 ///
@@ -70,7 +70,8 @@ pub struct Handle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaltedMatch {
     pub cached_len: usize,
-    pub handle: Handle,
+    /// `None` when nothing matched.
+    pub handle: Option<Handle>,
 }
 
 /// What a salted insert did. Mirrors `InsertResult`.
@@ -127,16 +128,28 @@ impl SaltedRadix {
         self.namespaces.get_mut(scope).expect("just inserted")
     }
 
+    /// The tree a [`Handle`] came from: it holds at least the node the
+    /// handle names.
+    fn held(&mut self, handle: &Handle) -> &mut RadixCache {
+        self.namespaces
+            .get_mut(&handle.scope)
+            .expect("a handle names a namespace that holds its node")
+    }
+
     /// The longest already-computed prefix of `input_ids` IN THIS
-    /// namespace.
+    /// namespace. Asking creates none, as [`Self::cached_len`] does not.
     pub fn match_prefix(&mut self, scope: &Arc<Scope>, input_ids: &[u32]) -> SaltedMatch {
-        let m = self.tree(scope).match_prefix(input_ids);
+        let found = self
+            .namespaces
+            .get_mut(scope)
+            .map(|cache| cache.match_prefix(input_ids))
+            .filter(|m| m.cached_len > 0);
         SaltedMatch {
-            cached_len: m.cached_len,
-            handle: Handle {
+            cached_len: found.as_ref().map_or(0, |m| m.cached_len),
+            handle: found.map(|m| Handle {
                 scope: Arc::clone(scope),
                 node: m.node,
-            },
+            }),
         }
     }
 
@@ -154,15 +167,16 @@ impl SaltedRadix {
             .unwrap_or(0)
     }
 
-    /// Takes nothing from a retired model: a request that was still
-    /// running on it when it was swapped out.
+    /// Takes nothing from a retired model (a request that was still
+    /// running on it when it was swapped out), nor less than a page.
     pub fn insert_prefix(
         &mut self,
         scope: &Arc<Scope>,
         input_ids: &[u32],
         indices: &[u32],
     ) -> SaltedInsert {
-        if self.retired.contains(&scope.model) {
+        let pages = align_down(input_ids.len(), self.page_size);
+        if pages == 0 || self.retired.contains(&scope.model) {
             return SaltedInsert {
                 cached_len: 0,
                 inserted_len: 0,
@@ -176,11 +190,11 @@ impl SaltedRadix {
     }
 
     pub fn matched_indices(&mut self, handle: &Handle) -> Vec<u32> {
-        self.tree(&handle.scope).matched_indices(handle.node)
+        self.held(handle).matched_indices(handle.node)
     }
 
     pub fn lock(&mut self, handle: &Handle) {
-        self.tree(&handle.scope).lock(handle.node);
+        self.held(handle).lock(handle.node);
     }
 
     /// Returns what the tree gives up with it, one index per token: the
@@ -188,7 +202,7 @@ impl SaltedRadix {
     /// caller releases them, as it does [`Self::evict`]'s.
     #[must_use = "the store still counts these pages as held"]
     pub fn unlock(&mut self, handle: &Handle) -> Vec<u32> {
-        self.tree(&handle.scope).unlock(handle.node);
+        self.held(handle).unlock(handle.node);
         if self.retired.contains(&handle.scope.model) {
             self.evict_retired()
         } else {
@@ -368,11 +382,12 @@ mod tests {
         assert_eq!(cache.evictable_size(), 16, "two namespaces, eight each");
 
         let m = cache.match_prefix(&of(Some(1)), &tokens);
-        cache.lock(&m.handle);
+        let held = m.handle.expect("matched");
+        cache.lock(&held);
         assert_eq!(cache.protected_size(), 8, "one namespace's worth is held");
         assert_eq!(cache.evictable_size(), 8, "the other is still evictable");
 
-        assert!(cache.unlock(&m.handle).is_empty(), "the model still serves");
+        assert!(cache.unlock(&held).is_empty(), "the model still serves");
         assert_eq!(cache.protected_size(), 0);
         assert_eq!(cache.evictable_size(), 16);
     }
@@ -464,9 +479,9 @@ mod tests {
         let pages: Vec<u32> = [[1; 4], [2; 4]].concat();
         cache.insert_prefix(&old, &ids(4), &[1; 4]);
         cache.insert_prefix(&old, &ids(8), &pages);
-        let long = cache.match_prefix(&old, &ids(8)).handle;
+        let long = cache.match_prefix(&old, &ids(8)).handle.unwrap();
         cache.lock(&long);
-        let short = cache.match_prefix(&old, &ids(4)).handle;
+        let short = cache.match_prefix(&old, &ids(4)).handle.unwrap();
         cache.lock(&short);
 
         assert!(cache.retire(1).is_empty(), "both pages are being read");
@@ -485,6 +500,24 @@ mod tests {
         for salt in 0..50 {
             cache.insert_prefix(&of(Some(salt)), &ids(4), &[0; 4]);
             assert_eq!(cache.evict(4).len(), 4);
+        }
+        assert_eq!((cache.order.len(), cache.namespaces.len()), (0, 0));
+    }
+
+    /// A client may send a new `cache_salt` or LoRA scale with every
+    /// request, and a prompt shorter than a page stores nothing that an
+    /// eviction would ever clear.
+    ///
+    /// Sabotage: have `match_prefix` go through `tree`, or drop the page
+    /// check in `insert_prefix`; red.
+    #[test]
+    fn a_request_that_stores_nothing_leaves_no_namespace() {
+        let mut cache = SaltedRadix::new(PAGE);
+        for salt in 0..50 {
+            let scope = of(Some(salt));
+            let found = cache.match_prefix(&scope, &ids(8));
+            assert_eq!((found.cached_len, found.handle), (0, None));
+            cache.insert_prefix(&scope, &ids(PAGE - 1), &[0; PAGE - 1]);
         }
         assert_eq!((cache.order.len(), cache.namespaces.len()), (0, 0));
     }

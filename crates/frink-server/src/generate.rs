@@ -840,20 +840,20 @@ pub(crate) fn acquire_paged_caches(
             // shared page cannot be written.
             let cap = align_down(ids.len().saturating_sub(1), block_size);
             let cached_len = m.cached_len.min(cap);
-            if cached_len == 0 {
-                None
-            } else {
-                tree.lock(&m.handle);
+            if let Some(handle) = m.handle.filter(|_| cached_len > 0) {
+                tree.lock(&handle);
                 // One index per TOKEN, so consecutive tokens in a page
                 // repeat its group. Step by `block_size` to get each
                 // group once, in position order.
-                let per_token = tree.matched_indices(&m.handle);
+                let per_token = tree.matched_indices(&handle);
                 let groups: Vec<PageGroup> = per_token[..cached_len]
                     .iter()
                     .step_by(block_size)
                     .map(|&g| PageGroup(g))
                     .collect();
-                Some((cached_len, m.handle, groups))
+                Some((cached_len, handle, groups))
+            } else {
+                None
             }
         }
         None => None,
