@@ -17,6 +17,19 @@ are the ones worth reading twice.
 
 ### Added
 
+- **A MoE larger than memory streams by itself** (#406). `frink` refused
+  to load one and the server loaded it resident with an error, both
+  saying that streaming gives wrong output. That bug was fixed on
+  2026-08-28 (#388) and the refusal outlived it. Now the experts stream
+  when the weights do not fit, through a cache sized to what the resident
+  tensors leave, and both say so. On OLMoE-1B-7B Q4_0, the model that had
+  the bug, 64 greedy tokens streamed at 2 GiB and 512 MiB are the
+  resident run's on the CPU and on Metal. A model without experts that
+  does not fit loads with a warning, as in llama.cpp, instead of being
+  told that streaming would help. `frink` now honours
+  `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
+  cannot parse; it ignored both. A model of kilobytes is no longer
+  refused on a host with under 4 GiB free (#863).
 - **DeepSeek-V4 on the CPU** (`deepseek4`; #538, #406), on its own engine
   (`frink_models::models::deepseek4`), from `frink run`, `frink serve`,
   `frink verify` and `frink parity`: hyper-connection streams, the raw

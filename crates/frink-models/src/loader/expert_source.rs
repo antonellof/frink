@@ -115,6 +115,16 @@ pub(super) struct StoredTensorSpecs {
     pub(super) spec: StoredMatrixSpec,
 }
 
+/// Whether the store can hold `t`: one of a layer's three routed-expert
+/// tensors, quantized. The names are the ones the loaders hand
+/// [`stored_expert_specs`], which decides by the same dtypes.
+pub(crate) fn is_streamable_expert(t: &frink_gguf::TensorInfo) -> bool {
+    ["gate", "up", "down"]
+        .iter()
+        .any(|m| t.name.ends_with(&format!(".ffn_{m}_exps.weight")))
+        && quant_kind_for(t.dtype).is_some()
+}
+
 pub(super) fn stored_expert_specs(
     file: &ShardedGguf,
     name: &str,
