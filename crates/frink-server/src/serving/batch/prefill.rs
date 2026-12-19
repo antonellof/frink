@@ -193,10 +193,10 @@ impl PrefillState {
         );
         let chunk = &self.tokens[self.tokens_processed..end];
         self.logits = match &mut self.kv {
-            // Batched decode reads host K/V via `forward_multi_seq`. Metal
-            // `forward_token` leaves host rows length-advanced but zero-filled;
-            // `sync_metal_attn_kv_to_host` cannot repair that once lengths
-            // match. Same contract as `forward_prompt_batch(..., host_kv: true)`.
+            // Batched decode reads host K/V via `forward_multi_seq`, and a
+            // Metal prefill that keeps the rows on the device leaves the host
+            // placeholders. So each chunk brings its rows down: the same
+            // contract as `forward_prompt_batch(..., host_kv: true)`.
             RowKv::Contiguous(caches) if !self.taps.is_empty() => {
                 let (logits, features) = self
                     .decoder

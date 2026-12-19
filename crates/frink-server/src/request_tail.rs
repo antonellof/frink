@@ -187,7 +187,7 @@ impl RequestTail<'_> {
                 let pending = (logits.len() == vocab_size).then_some(logits);
                 #[cfg(feature = "metal")]
                 if let Some(caches) = kv.contiguous_mut() {
-                    decoder.sync_metal_attn_kv_to_host(caches);
+                    decoder.retire_metal_attn_kv(caches);
                 }
                 // `None` only for a paged request, which is refused
                 // alongside a prefix cache at startup; storing nothing

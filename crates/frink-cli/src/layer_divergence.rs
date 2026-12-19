@@ -269,10 +269,9 @@ fn first_empty_layer(layers: &[Value]) -> Option<usize> {
 fn empty_side_message(backend: &str, layer: usize) -> String {
     format!(
         "the {backend} side reported layer {layer} as holding positions with zero magnitude, so \
-         there is nothing to compare there. On Metal this means the fused prefill stack kept K \
-         and V on the device and the readback did not reach them; rerun with \
-         FRINK_METAL_ATTN=0 to compare the per-layer Metal matmuls against the CPU reference \
-         with the KV on the host."
+         there is nothing to compare there: it computed zeros, or they were never read back from \
+         the device. On Metal, FRINK_METAL_ATTN=0 keeps the KV on the host and compares the \
+         per-layer matmuls alone, which tells the two apart."
     )
 }
 
@@ -466,39 +465,16 @@ fn emit(model: &str, prompt: &str, prompt_tokens: Option<usize>) -> anyhow::Resu
     let mut caches = fresh_caches(&decoder);
     let _ = decoder.forward_batch_last(&tokens, 0, &mut caches);
 
-    // Metal's fused prefill stack keeps K and V device-resident and only
-    // calls `advance_len` on the host cache, so the host copy comes back
-    // the right LENGTH and full of zeros. `sync_metal_attn_kv_to_host`
-    // cannot repair that in place -- it appends the device's suffix past
-    // `cache.seq_len`, and `seq_len` is already caught up -- so the pull
-    // goes into a second, empty set of caches, which the device fills
-    // from position 0.
+    // Metal's fused prefill stack keeps K and V on the device and leaves
+    // the host rows placeholders. Asked of the caches the prefill RAN on:
+    // the device copy belongs to that sequence, so a fresh set would
+    // receive nothing and be read as zeros.
     #[cfg(feature = "metal")]
-    let device_view = {
-        let mut view = fresh_caches(&decoder);
-        decoder.sync_metal_attn_kv_to_host(&mut view);
-        Some(view)
-    };
-    #[cfg(not(feature = "metal"))]
-    let device_view: Option<Vec<KvCache>> = None;
+    decoder.sync_metal_attn_kv_to_host(&mut caches);
 
-    let mut from_device = 0usize;
     let probes: Vec<LayerProbe> = (0..decoder.layers.len())
         .map(|l| {
-            let host = &caches[l];
-            // The host cache is the record whenever it holds anything
-            // real; the device copy is read only where it does not.
-            let cache = if energy(&host.k.to_f32_vec()) > 0.0 {
-                host
-            } else {
-                match device_view.as_ref().map(|v| &v[l]) {
-                    Some(d) if energy(&d.k.to_f32_vec()) > 0.0 => {
-                        from_device += 1;
-                        d
-                    }
-                    _ => host,
-                }
-            };
+            let cache = &caches[l];
             let heads = cache.n_kv_heads;
             let dim = cache.head_dim;
             // ROWS: `last` indexes the final resident row of k/v below.
@@ -518,7 +494,6 @@ fn emit(model: &str, prompt: &str, prompt_tokens: Option<usize>) -> anyhow::Resu
 
     let payload = json!({
         "prompt_len": tokens.len(),
-        "from_device": from_device,
         "layers": probes
             .iter()
             .map(|p| json!({
@@ -549,12 +524,6 @@ fn fresh_caches(decoder: &frink_models::decoder::Decoder) -> Vec<KvCache> {
         c.forbid_eviction();
     }
     caches
-}
-
-/// Sum of squares, used only to ask whether a buffer holds anything at
-/// all.
-fn energy(buf: &[f32]) -> f64 {
-    buf.iter().map(|&x| (x as f64) * (x as f64)).sum()
 }
 
 /// This layer's routed-expert selection histogram, or empty when the

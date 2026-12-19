@@ -531,7 +531,7 @@ fn a_clamped_two_width_model_stays_on_the_host_with_metal_switched_on() {
                 &format!("{name}: decode with Metal on"),
             );
             assert!(
-                !d.metal_attn_kv_allocated(),
+                !frink_models::Decoder::metal_attn_kv_allocated(&kv),
                 "{name}: a two-width model must never reach a fused Metal attention launch"
             );
         }
