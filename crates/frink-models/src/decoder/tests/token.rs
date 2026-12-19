@@ -84,6 +84,7 @@ fn a_geglu_moe_layer_runs_geglu_in_its_routed_experts_not_swiglu() {
         hidden_dim,
         None,
         ffn_block::RouterOperand::FfnInput,
+        &mut || {},
     );
     assert_eq!(got.len(), hidden_dim);
     for (i, (a, b)) in got.iter().zip(expected_geglu.iter()).enumerate() {
@@ -197,6 +198,7 @@ fn shared_expert_gate_scales_shared_output_by_sigmoid_of_the_gate_logit() {
         &decoder.config,
         hidden_dim,
         None,
+        &mut || {},
     );
     decoder.layers[1].moe.shared_expert_gate = Some(gate_vec.into());
     let gated_total = Decoder::combine_ffn_outputs_for_position(
@@ -208,6 +210,7 @@ fn shared_expert_gate_scales_shared_output_by_sigmoid_of_the_gate_logit() {
         &decoder.config,
         hidden_dim,
         None,
+        &mut || {},
     );
 
     for (i, ((u, g), expected_shared)) in ungated_total

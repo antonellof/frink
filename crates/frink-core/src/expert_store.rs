@@ -90,7 +90,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expert_slab::SlotMemory;
@@ -103,7 +103,7 @@ pub use readers::{expert_readers_from_env, DEFAULT_EXPERT_READERS, MAX_EXPERT_RE
 use readers::{PendingRead, Priority, ReadPool};
 mod prefetch;
 use prefetch::InFlight;
-pub use prefetch::Prefetch;
+pub use prefetch::{gate_ahead_from_env, Prefetch};
 mod range_file;
 pub use range_file::{expert_io_from_env, ExpertIo, RangeFile};
 
@@ -220,6 +220,9 @@ pub struct ExpertStoreStats {
     pub prefetch_used: u64,
     /// Of those, reads dropped with their [`Prefetch`] untaken.
     pub prefetch_discarded: u64,
+    /// Calls of [`ExpertStore::prefetch_predicted`]: each is one extra
+    /// router run by the decoder.
+    pub predictions: u64,
     /// Reads a [`ExpertStore::prefetch_predicted`] started: guesses at a
     /// layer's routing made before it routed. None of them is in
     /// `prefetched`. Once no handle is left, each is in exactly one of
@@ -309,6 +312,7 @@ pub struct ExpertStore<S: ExpertSource> {
     prefetched: AtomicU64,
     prefetch_used: AtomicU64,
     prefetch_discarded: AtomicU64,
+    predictions: AtomicU64,
     predicted: AtomicU64,
     predicted_used: AtomicU64,
     predicted_wasted: AtomicU64,
@@ -317,6 +321,8 @@ pub struct ExpertStore<S: ExpertSource> {
     predicted_bytes: Arc<AtomicUsize>,
     /// The next [`Prefetch`]'s id.
     next_prefetch: AtomicU64,
+    /// See [`ExpertStore::set_gate_ahead`].
+    gate_ahead: AtomicBool,
 }
 
 impl<S: ExpertSource> Drop for ExpertStore<S> {
@@ -377,12 +383,14 @@ impl<S: ExpertSource> ExpertStore<S> {
             prefetched: AtomicU64::new(0),
             prefetch_used: AtomicU64::new(0),
             prefetch_discarded: AtomicU64::new(0),
+            predictions: AtomicU64::new(0),
             predicted: AtomicU64::new(0),
             predicted_used: AtomicU64::new(0),
             predicted_wasted: AtomicU64::new(0),
             predicted_cancelled: AtomicU64::new(0),
             predicted_bytes: Arc::new(AtomicUsize::new(0)),
             next_prefetch: AtomicU64::new(0),
+            gate_ahead: AtomicBool::new(false),
         }
     }
 
@@ -417,6 +425,17 @@ impl<S: ExpertSource> ExpertStore<S> {
     pub fn with_hotness(mut self, hotness: Arc<dyn ExpertHotness>) -> Self {
         self.hotness = Some(hotness);
         self
+    }
+
+    /// Asks whoever decodes through this store to predict each layer's
+    /// experts a layer early ([`Self::prefetch_predicted`]). Off unless
+    /// `FRINK_EXPERT_GATE_AHEAD=1` ([`gate_ahead_from_env`]).
+    pub fn set_gate_ahead(&self, on: bool) {
+        self.gate_ahead.store(on, Ordering::Relaxed);
+    }
+
+    pub fn gate_ahead(&self) -> bool {
+        self.gate_ahead.load(Ordering::Relaxed)
     }
 
     pub fn budget_bytes(&self) -> usize {
@@ -460,6 +479,7 @@ impl<S: ExpertSource> ExpertStore<S> {
             prefetched: self.prefetched.load(Ordering::Relaxed),
             prefetch_used: self.prefetch_used.load(Ordering::Relaxed),
             prefetch_discarded: self.prefetch_discarded.load(Ordering::Relaxed),
+            predictions: self.predictions.load(Ordering::Relaxed),
             predicted: self.predicted.load(Ordering::Relaxed),
             predicted_used: self.predicted_used.load(Ordering::Relaxed),
             predicted_wasted: self.predicted_wasted.load(Ordering::Relaxed),

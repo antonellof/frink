@@ -771,6 +771,11 @@ pub fn load_kimi_checkpoint_with_expert_cache(
     }
     let readers =
         frink_core::expert_store::expert_readers_from_env().map_err(KimiLoadError::Other)?;
+    if frink_core::expert_store::gate_ahead_from_env().map_err(KimiLoadError::Other)? {
+        return Err(KimiLoadError::Other(
+            "FRINK_EXPERT_GATE_AHEAD=1 is not implemented for Kimi's decoder".to_string(),
+        ));
+    }
     let store = std::sync::Arc::new(
         ExpertStore::new(KimiExpertSource { files, segments }, budget as usize)
             .with_readers(readers),

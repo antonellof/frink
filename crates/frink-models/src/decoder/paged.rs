@@ -72,6 +72,7 @@ impl Decoder {
         let mut hrm = self.hrm_streams(&hidden);
         let residency = self.gpu_vram_budget_bytes.map(|b| self.residency_plan(b));
 
+        let mut ahead = super::gate_ahead::GateAhead::default();
         for (l, cache) in kv_caches.iter_mut().enumerate() {
             self.hrm_stack_input(hrm.as_ref(), l, &mut hidden);
             let layer = self.layer_for(l);
@@ -119,6 +120,7 @@ impl Decoder {
                 inputs,
                 skip_rows.as_deref().map(|rows| SkipStream { rows }),
                 slots,
+                &mut ahead,
             );
             self.hrm_store(hrm.as_mut(), l, &hidden);
         }

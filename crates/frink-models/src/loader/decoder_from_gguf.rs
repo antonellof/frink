@@ -939,6 +939,15 @@ impl Decoder {
             let files = files.map_err(GgufError::from)?;
             let readers = frink_core::expert_store::expert_readers_from_env()
                 .map_err(LoadError::InvalidSetting)?;
+            let gate_ahead = frink_core::expert_store::gate_ahead_from_env()
+                .map_err(LoadError::InvalidSetting)?;
+            if gate_ahead && crate::decoder::gate_ahead::device_decodes() {
+                return Err(LoadError::InvalidSetting(
+                    "FRINK_EXPERT_GATE_AHEAD=1 reads ahead on the CPU decode bodies only, and \
+                     a GPU backend is on"
+                        .to_string(),
+                ));
+            }
             // The policy ranks by the counters these layers' routing
             // bumps, so it reads the same `Arc`s rather than a copy.
             let hotness = super::expert_store_build::LayerActivationCounts::new(
@@ -966,6 +975,7 @@ impl Decoder {
                 hotness,
                 readers,
             ));
+            store.set_gate_ahead(gate_ahead);
             for (l, layer) in layers.iter_mut().enumerate() {
                 if let Some(layouts) = stored_layouts.get_mut(l).and_then(Option::take) {
                     layer.moe.experts = ExpertBacking::Stored {

@@ -21,6 +21,24 @@ use super::{ExpertKey, ExpertSource, ExpertStore};
 /// the slab is a quarter of it and not a second slab.
 const PREDICTED_SHARE: usize = 4;
 
+/// `FRINK_EXPERT_GATE_AHEAD`, read once by whoever builds a store: `1`
+/// is on, `0` or unset off, anything else refused.
+pub fn gate_ahead_from_env() -> Result<bool, String> {
+    match std::env::var("FRINK_EXPERT_GATE_AHEAD") {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Err(e) => Err(format!("FRINK_EXPERT_GATE_AHEAD: {e}")),
+        Ok(v) => parse_gate_ahead(&v),
+    }
+}
+
+fn parse_gate_ahead(v: &str) -> Result<bool, String> {
+    match v.trim() {
+        "1" => Ok(true),
+        "0" => Ok(false),
+        _ => Err(format!("FRINK_EXPERT_GATE_AHEAD={v:?} is not `0` or `1`")),
+    }
+}
+
 /// A read some [`Prefetch`] started that no acquire has taken yet.
 pub(super) struct InFlight {
     pub(super) read: Arc<PendingRead>,
@@ -81,6 +99,7 @@ impl<S: ExpertSource> ExpertStore<S> {
     /// allowed). What the caller goes on to acquire is its own decision,
     /// made as if this had not been called.
     pub fn prefetch_predicted(&self, keys: &[ExpertKey]) -> Prefetch<'_, S> {
+        self.predictions.fetch_add(1, Ordering::Relaxed);
         self.start_prefetch(keys, Priority::Speculative)
     }
 
@@ -189,6 +208,20 @@ impl<S: ExpertSource> Drop for Prefetch<'_, S> {
                 (true, false) => &self.store.predicted_wasted,
             };
             counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_gate_ahead_value_is_refused_not_read_as_off() {
+        assert_eq!(parse_gate_ahead("1"), Ok(true));
+        assert_eq!(parse_gate_ahead("0 "), Ok(false));
+        for bad in ["", "on", "true", "2"] {
+            assert!(parse_gate_ahead(bad).is_err(), "{bad:?} accepted");
         }
     }
 }

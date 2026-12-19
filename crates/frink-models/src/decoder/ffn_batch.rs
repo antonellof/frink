@@ -103,6 +103,11 @@ impl Decoder {
     /// `ffn_norm_exps(inpSA)` (`crate::router_input`). Two arguments
     /// rather than one so a caller cannot hand the experts the wrong
     /// vector without saying so.
+    ///
+    /// `after_routing` runs once this layer's own reads are queued and
+    /// before any expert runs: where a read ahead for a later layer goes
+    /// (`crate::decoder::gate_ahead`), behind this layer's. A caller with
+    /// none passes `&mut || {}`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn combine_ffn_outputs_for_position(
         layer_idx: usize,
@@ -113,6 +118,7 @@ impl Decoder {
         config: &ModelConfig,
         hidden_dim: usize,
         plan: Option<&PlacementPlan>,
+        after_routing: &mut dyn FnMut(),
     ) -> Vec<f32> {
         let decision = Self::route_for_layer(layer, router_logits, config);
         let acts = config.layer_ffn_acts(layer_idx);
@@ -125,6 +131,7 @@ impl Decoder {
         // reads over. Placement is the acquire's, so the answer is the
         // one a load at the acquire gives.
         let _reads = layer.moe.prefetch_experts(&decision.expert_ids);
+        after_routing();
 
         // Shared experts fire on every token regardless of routing (and
         // run before the routed ones so they overlap the reads above), so
@@ -583,7 +590,7 @@ impl Decoder {
     ///
     /// A separate function rather than another branch inside
     /// `combine_ffn_outputs_for_position` on purpose: that path carries
-    /// expert-store prefetch, residency placement, a Metal top-k fusion
+    /// residency placement, a Metal top-k fusion
     /// and a batched parallel-slot kernel, and every one of them would
     /// need its own gpt-oss variant to stay honest. This is the whole
     /// gpt-oss FFN in one readable block, checked end-to-end against
@@ -601,9 +608,13 @@ impl Decoder {
         normed2: &[f32],
         config: &ModelConfig,
         hidden_dim: usize,
+        after_routing: &mut dyn FnMut(),
     ) -> Vec<f32> {
         let decision = Self::gpt_oss_route(oai, layer.moe.router.apply(normed2), config);
         layer.moe.record_activations(&decision.expert_ids);
+        // As in `combine_ffn_outputs_for_position`.
+        let _reads = layer.moe.prefetch_experts(&decision.expert_ids);
+        after_routing();
 
         let mut out = vec![0f32; hidden_dim];
         for (slot, &eid) in decision.expert_ids.iter().enumerate() {
@@ -652,9 +663,11 @@ impl Decoder {
         hidden_dim: usize,
         plan: Option<&PlacementPlan>,
         operand: ffn_block::RouterOperand,
+        after_routing: &mut dyn FnMut(),
     ) -> Vec<f32> {
         if Self::is_dense_layer(layer) {
             layer.moe.record_activations(&[0]);
+            after_routing();
             // One expert, run exactly the way a routed one is. The GeGLU
             // arm used to be spelled out here and nowhere else, which is
             // precisely how the routed paths ended up SwiGLU-only.
@@ -678,6 +691,7 @@ impl Decoder {
             config,
             hidden_dim,
             plan,
+            after_routing,
         )
     }
 }
