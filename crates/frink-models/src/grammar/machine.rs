@@ -115,7 +115,7 @@ impl Grammar {
 
         // Loop over the alternates of the start rule to build the initial
         // stacks.
-        let mut budget = Budget::step();
+        let mut budget = Budget::new();
         let mut step = Step::new(&mut budget);
         let mut pos = RulePos::new(start_rule_index, 0);
         loop {
@@ -246,7 +246,7 @@ impl Grammar {
     /// dropped; a stack resting on a token element is dropped too, since a
     /// token element consumes a whole token, never a character.
     pub fn accept_codepoint(&mut self, chr: u32) -> Result<(), GrammarError> {
-        self.stacks = accept_chr(&self.rules, &self.stacks, chr)?;
+        self.stacks = accept_chr(&self.rules, &self.stacks, chr, &mut Budget::new())?;
         Ok(())
     }
 
@@ -267,6 +267,7 @@ impl Grammar {
     pub fn accept_bytes(&mut self, piece: &[u8]) -> Result<(), GrammarError> {
         let (code_points, partial) = decode_piece(piece, self.partial_utf8);
         // The vector is 0-terminated; the terminator is not a code point.
+        // Text can be of any length, so each character has its own budget.
         for &cp in &code_points[..code_points.len() - 1] {
             self.accept_codepoint(cp)?;
         }
@@ -302,25 +303,30 @@ impl Grammar {
                 TriggerStep::Awaiting => return Ok(()),
                 TriggerStep::Fired(replay) => replay,
             };
+            let mut budget = Budget::new();
             for (tok, piece) in replay {
-                self.accept_token_now(tok, &piece)?;
+                self.accept_token_now(tok, &piece, &mut budget)?;
             }
             return Ok(());
         }
-        self.accept_token_now(token, piece)
+        self.accept_token_now(token, piece, &mut Budget::new())
     }
 
     /// `llama_grammar_accept_token`: the acceptance itself, with no
     /// trigger check. The replay above is upstream's direct call to it.
-    fn accept_token_now(&mut self, token: u32, piece: &[u8]) -> Result<(), GrammarError> {
+    fn accept_token_now(
+        &mut self,
+        token: u32,
+        piece: &[u8],
+        budget: &mut Budget,
+    ) -> Result<(), GrammarError> {
         let (code_points, partial) = decode_piece(piece, self.partial_utf8);
         let chars = &code_points[..code_points.len() - 1];
 
         // A stack resting on a token element goes by the id alone, and any
         // other by the characters. A completed parse has neither: it cannot
         // consume another token, only an end of generation (`accept_eog`).
-        let mut budget = Budget::step();
-        let mut by_id = Step::new(&mut budget);
+        let mut by_id = Step::new(budget);
         let mut by_char: Vec<GrammarStack> = Vec::new();
         for stack in &self.stacks {
             let Some(&top) = stack.last() else {
@@ -336,7 +342,7 @@ impl Grammar {
         }
         let mut stacks_new = by_id.into_stacks();
         for &cp in chars {
-            by_char = accept_chr(&self.rules, &by_char, cp)?;
+            by_char = accept_chr(&self.rules, &by_char, cp, budget)?;
             if by_char.is_empty() {
                 break;
             }
@@ -602,9 +608,9 @@ fn accept_chr(
     rules: &[GrammarRule],
     stacks: &[GrammarStack],
     chr: u32,
+    budget: &mut Budget,
 ) -> Result<Vec<GrammarStack>, GrammarError> {
-    let mut budget = Budget::step();
-    let mut step = Step::new(&mut budget);
+    let mut step = Step::new(budget);
     for stack in stacks {
         let Some(&pos) = stack.last() else {
             continue;

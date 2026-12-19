@@ -12,44 +12,35 @@ use std::collections::HashSet;
 use super::element::GrammarStack;
 use super::error::GrammarError;
 
-/// What a step may spend. A stack costs its length, and [`STACK`] for being
-/// one.
+/// What one token may spend: to be accepted, all its characters together,
+/// or to be chosen, over the whole vocabulary. A stack costs its length and
+/// [`STACK`] for being one, and a candidate one for each character.
 #[derive(Debug)]
 pub(crate) struct Budget {
     left: usize,
-    limit: usize,
 }
 
-/// A character accepted, or the start of a grammar. It takes some 80 ms to
-/// spend. An object of 19,000 optional properties and an `enum` of 200,000
-/// words stay below.
-const STEP: usize = 4 << 20;
-
-/// A mask over the whole vocabulary, which looks several characters ahead.
-const MASK: usize = 64 << 20;
+/// Some 0.2 to 0.4 s of work, and every row of the batch waits for it. The
+/// dearest honest grammar measured is an `enum` of 200,000 words that begin
+/// alike. Over a vocabulary of 262,144 its mask spends 8.5 million, and a
+/// token 1.8 million for each character. An object of 19,000 optional
+/// properties spends 2.6 and 2.1 million.
+const LIMIT: usize = 16 << 20;
 
 const STACK: usize = 8;
 
 impl Budget {
-    pub(crate) fn step() -> Self {
-        Self::of(STEP)
+    pub(crate) fn new() -> Self {
+        Budget { left: LIMIT }
     }
 
-    pub(crate) fn mask() -> Self {
-        Self::of(MASK)
-    }
-
-    fn of(limit: usize) -> Self {
-        Budget { left: limit, limit }
-    }
-
-    fn spend(&mut self, stack: &GrammarStack) -> Result<(), GrammarError> {
-        match self.left.checked_sub(stack.len() + STACK) {
+    pub(crate) fn spend(&mut self, work: usize) -> Result<(), GrammarError> {
+        match self.left.checked_sub(work) {
             Some(left) => {
                 self.left = left;
                 Ok(())
             }
-            None => Err(GrammarError::TooManyStacks { limit: self.limit }),
+            None => Err(GrammarError::TooManyStacks { limit: LIMIT }),
         }
     }
 }
@@ -79,7 +70,7 @@ impl<'b> Step<'b> {
 
     /// A stack to expand.
     pub(crate) fn push(&mut self, stack: GrammarStack) -> Result<(), GrammarError> {
-        self.budget.spend(&stack)?;
+        self.budget.spend(stack.len() + STACK)?;
         self.todo.push(stack);
         Ok(())
     }

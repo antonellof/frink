@@ -267,7 +267,7 @@ mod tests {
                 limit: 2000,
                 offset: 7,
             },
-            GrammarError::TooManyStacks { limit: 4 << 20 },
+            GrammarError::TooManyStacks { limit: 16 << 20 },
             GrammarError::TooManyRules { limit: 64 << 20 },
             GrammarError::NestedTooDeep {
                 limit: 1000,

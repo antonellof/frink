@@ -1,7 +1,7 @@
 //! Which candidate tokens no viable parse stack accepts.
 //!
-//! `llama_grammar_reject_candidates` and
-//! `llama_grammar_reject_candidates_for_stack`. This is the piece a
+//! The answer of `llama_grammar_reject_candidates`, found in another order
+//! (see [`reject_over_stacks`]). This is the piece a
 //! sampler hook sits on: it answers "of these tokens, which are
 //! impossible?" without touching logits, a sampler, or a vocabulary.
 //!
@@ -23,11 +23,11 @@
 //!
 //! Everything else about a candidate is decided here.
 
-use super::element::{GrammarRule, GrammarStack, GreType};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::element::{GrammarElement, GrammarRule, GrammarStack, GreType, RulePos};
 use super::error::GrammarError;
-use super::machine::{
-    advance_stack, elem, match_char, match_partial_char, match_token, replace_top, Grammar,
-};
+use super::machine::{advance_stack, elem, match_char, match_partial_char, replace_top, Grammar};
 use super::stacks::{Budget, Step};
 use super::utf8::{decode_piece, PartialUtf8};
 
@@ -130,7 +130,7 @@ pub fn reject_candidates(
         grammar.stacks(),
         &arena,
         &cands,
-        &mut Budget::mask(),
+        &mut Budget::new(),
     )?;
     Ok(rejects.into_iter().map(|c| c.index).collect())
 }
@@ -141,9 +141,13 @@ pub fn accepts_token(grammar: &Grammar, id: u32, piece: &[u8]) -> Result<bool, G
     Ok(reject_candidates(grammar, &c)?.is_empty())
 }
 
-/// `llama_grammar_reject_candidates`: a candidate is rejected only if
-/// *every* stack rejects it, so the reject set is intersected across
-/// stacks by feeding each stack the previous stack's rejects.
+/// `llama_grammar_reject_candidates`: which candidates every stack rejects.
+///
+/// llama.cpp shows each stack in turn what the ones before it rejected, so
+/// with many stacks it reads most of the vocabulary once for each. Here a
+/// candidate is read once at each character. Its next character decides
+/// which stacks take it, so those advance together, and candidates whose
+/// characters the same stacks take go on as one.
 fn reject_over_stacks(
     rules: &[GrammarRule],
     stacks: &[GrammarStack],
@@ -156,95 +160,158 @@ fn reject_over_stacks(
             "reject_over_stacks called with no stacks",
         ));
     }
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
+    budget.spend(stacks.len() + candidates.len())?;
+    let tops = Tops::of(rules, stacks)?;
 
-    let mut rejects = reject_for_stack(rules, &stacks[0], arena, candidates, budget)?;
-    for stack in &stacks[1..] {
-        if rejects.is_empty() {
-            break;
-        }
-        rejects = reject_for_stack(rules, stack, arena, &rejects, budget)?;
-    }
-    Ok(rejects)
-}
-
-/// `llama_grammar_reject_candidates_for_stack`.
-fn reject_for_stack(
-    rules: &[GrammarRule],
-    stack: &GrammarStack,
-    arena: &[Vec<u32>],
-    candidates: &[Cand],
-    budget: &mut Budget,
-) -> Result<Vec<Cand>, GrammarError> {
-    let mut rejects: Vec<Cand> = Vec::with_capacity(candidates.len());
-
-    let Some(&stack_pos) = stack.last() else {
-        // The grammar is satisfied. Only a token that contributes nothing
-        // more survives: no complete code points and no partial sequence.
-        for tok in candidates {
-            if arena[tok.slot][tok.off] != 0 || tok.partial_utf8.n_remain != 0 {
-                rejects.push(*tok);
-            }
-        }
-        return Ok(rejects);
-    };
-
-    let stack_elem = elem(rules, stack_pos);
-
-    // A stack resting on a token element decides on the token id alone.
-    if matches!(stack_elem.gtype, GreType::Token | GreType::TokenNot) {
-        for tok in candidates {
-            if arena[tok.slot][tok.off] == 0 {
-                // The character rules consumed this token's code points;
-                // reject only if it ended mid-codepoint.
-                if tok.partial_utf8.n_remain != 0 {
-                    rejects.push(*tok);
-                }
-            } else if !match_token(stack_elem, tok.id) {
-                rejects.push(*tok);
-            }
-        }
-        return Ok(rejects);
-    }
-
-    let mut next_candidates: Vec<Cand> = Vec::with_capacity(candidates.len());
-
+    let mut rejects: Vec<Cand> = Vec::new();
+    let mut by_char: HashMap<u32, Vec<Cand>> = HashMap::new();
+    let mut by_partial: HashMap<(u32, i32), Vec<Cand>> = HashMap::new();
     for tok in candidates {
-        if arena[tok.slot][tok.off] == 0 {
-            // Out of complete code points. Reject only if the trailing
-            // partial sequence could not possibly satisfy this position.
-            if tok.partial_utf8.n_remain != 0
-                && !match_partial_char(rules, stack_pos, tok.partial_utf8)?
-            {
-                rejects.push(*tok);
+        let chr = arena[tok.slot][tok.off];
+        if chr != 0 {
+            // A stack resting on a token element goes by the id alone.
+            if !tops.takes_token(tok.id) {
+                by_char.entry(chr).or_default().push(*tok);
             }
-        } else if match_char(rules, stack_pos, arena[tok.slot][tok.off])?.0 {
-            let mut advanced = *tok;
-            advanced.off += 1;
-            next_candidates.push(advanced);
-        } else {
-            rejects.push(*tok);
+        } else if tok.partial_utf8.n_remain != 0 {
+            let partial = (tok.partial_utf8.value, tok.partial_utf8.n_remain);
+            by_partial.entry(partial).or_default().push(*tok);
+        }
+        // Else it ends here, and any stack at all is a reading of it.
+    }
+
+    // The trailing partial sequence has to fit some character class. A
+    // finished parse or a token element takes no part of a character.
+    for group in by_partial.into_values() {
+        let mut fits = false;
+        for &(pos, _, _) in &tops.classes {
+            budget.spend(1)?;
+            if match_partial_char(rules, pos, group[0].partial_utf8)? {
+                fits = true;
+                break;
+            }
+        }
+        if !fits {
+            rejects.extend(group);
         }
     }
 
-    if next_candidates.is_empty() {
-        return Ok(rejects);
+    let mut chars: Vec<u32> = by_char.keys().copied().collect();
+    chars.sort_unstable();
+    let mut by_classes: BTreeMap<Vec<usize>, Vec<Cand>> = BTreeMap::new();
+    for (chr, taken_by) in chars.iter().zip(tops.taken_by(rules, &chars, budget)?) {
+        let group = by_char.remove(chr).unwrap_or_default();
+        if taken_by.is_empty() {
+            rejects.extend(group);
+        } else {
+            by_classes.entry(taken_by).or_default().extend(group);
+        }
     }
 
-    // Advance the stack past this character class once, for everyone.
-    let (_, stack_pos_after) = match_char(rules, stack_pos, 0)?;
-    let mut step = Step::new(budget);
-    advance_stack(rules, replace_top(rules, stack, stack_pos_after), &mut step)?;
-    let next_stacks = step.into_stacks();
-
-    let next_rejects = reject_over_stacks(rules, &next_stacks, arena, &next_candidates, budget)?;
-    for tok in next_rejects {
-        let mut back = tok;
-        back.off -= 1;
-        rejects.push(back);
+    for (classes, mut group) in by_classes {
+        for tok in &mut group {
+            tok.off += 1;
+        }
+        let mut step = Step::new(budget);
+        for class in classes {
+            let (_, after, stacks) = &tops.classes[class];
+            for stack in stacks {
+                // The rest of the stack differs, and so may the rule that
+                // holds an equal class.
+                let top = stack[stack.len() - 1];
+                let next = RulePos::new(top.rule, top.index + after);
+                advance_stack(rules, replace_top(rules, stack, next), &mut step)?;
+            }
+        }
+        let next_stacks = step.into_stacks();
+        for mut tok in reject_over_stacks(rules, &next_stacks, arena, &group, budget)? {
+            tok.off -= 1;
+            rejects.push(tok);
+        }
     }
-
     Ok(rejects)
 }
+
+/// What a set of stacks rests on, equal character classes once.
+struct Tops<'a> {
+    /// Where a class stands, how many elements it has, and its stacks.
+    classes: Vec<(RulePos, u32, Vec<&'a GrammarStack>)>,
+    tokens: HashSet<u32>,
+    not_tokens: HashSet<u32>,
+}
+
+impl<'a> Tops<'a> {
+    fn of(rules: &'a [GrammarRule], stacks: &'a [GrammarStack]) -> Result<Self, GrammarError> {
+        let mut tops = Tops {
+            classes: Vec::new(),
+            tokens: HashSet::new(),
+            not_tokens: HashSet::new(),
+        };
+        let mut known: HashMap<&[GrammarElement], usize> = HashMap::new();
+        for stack in stacks {
+            // An empty stack is a finished parse, which takes no more.
+            let Some(&pos) = stack.last() else {
+                continue;
+            };
+            let top = elem(rules, pos);
+            match top.gtype {
+                GreType::Token => {
+                    tops.tokens.insert(top.value);
+                }
+                GreType::TokenNot => {
+                    tops.not_tokens.insert(top.value);
+                }
+                _ => {
+                    let (_, after) = match_char(rules, pos, 0)?;
+                    let class = &rules[pos.rule as usize][pos.index as usize..after.index as usize];
+                    let at = *known.entry(class).or_insert_with(|| {
+                        tops.classes
+                            .push((pos, after.index - pos.index, Vec::new()));
+                        tops.classes.len() - 1
+                    });
+                    tops.classes[at].2.push(stack);
+                }
+            }
+        }
+        Ok(tops)
+    }
+
+    fn takes_token(&self, id: u32) -> bool {
+        self.tokens.contains(&id)
+            || self.not_tokens.len() > 1
+            || self.not_tokens.iter().any(|&not| not != id)
+    }
+
+    /// For each of `chars`, which are sorted, the classes that take it.
+    fn taken_by(
+        &self,
+        rules: &[GrammarRule],
+        chars: &[u32],
+        budget: &mut Budget,
+    ) -> Result<Vec<Vec<usize>>, GrammarError> {
+        let mut taken_by = vec![Vec::new(); chars.len()];
+        for (i, &(pos, len, _)) in self.classes.iter().enumerate() {
+            // An exact character is looked up. A grammar may have thousands
+            // of those, the starts of its words, and few of the others.
+            let first = elem(rules, pos);
+            let looked_at = if len == 1 && first.gtype == GreType::Char {
+                match chars.binary_search(&first.value) {
+                    Ok(at) => at..at + 1,
+                    Err(_) => 0..0,
+                }
+            } else {
+                0..chars.len()
+            };
+            budget.spend(1 + looked_at.len() * len as usize)?;
+            for at in looked_at {
+                if match_char(rules, pos, chars[at])?.0 {
+                    taken_by[at].push(i);
+                }
+            }
+        }
+        Ok(taken_by)
+    }
+}
+
+#[cfg(test)]
+mod tests;

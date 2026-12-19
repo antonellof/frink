@@ -15,6 +15,7 @@
 use super::candidates::{accepts_token, reject_candidates, Candidate};
 use super::error::GrammarError;
 use super::grammars::{ARITHMETIC_GBNF, JAPANESE_GBNF, JSON_GBNF, LIST_GBNF, SHIPPED_GRAMMARS};
+use super::lazy::LazyTriggers;
 use super::machine::Grammar;
 use super::utf8::PartialUtf8;
 
@@ -475,13 +476,13 @@ const DOUBLES: &str = r#"root ::= "(" root "b" | "(" root "c" | "a""#;
 
 /// Two readings more for each `(`, none equal to another.
 ///
-/// Sabotage: raise `STEP` by 8; red. Not without a limit: it takes the
+/// Sabotage: raise `LIMIT` by 8; red. Not without a limit: it takes the
 /// machine's memory.
 #[test]
 fn a_grammar_whose_readings_double_is_stopped_by_name() {
     let mut g = grammar(DOUBLES);
     let taken = (0..18).take_while(|_| g.accept_str("(").is_ok()).count();
-    assert_eq!(taken, 15);
+    assert_eq!(taken, 17);
     let mut g = grammar(DOUBLES);
     assert!(matches!(
         g.accept_str(&"(".repeat(40)),
@@ -499,8 +500,7 @@ fn a_grammar_whose_readings_double_is_stopped_by_name() {
 
 /// A mask reads a whole token ahead, so one long token is enough.
 ///
-/// Sabotage: raise `MASK` by 8; the test takes ten times as long, which
-/// nothing here fails on.
+/// Sabotage: give each look ahead a `Budget` of its own; red.
 #[test]
 fn a_mask_that_reads_too_many_ways_ahead_is_stopped_by_name() {
     let g = grammar(DOUBLES);
@@ -511,6 +511,18 @@ fn a_mask_that_reads_too_many_ways_ahead_is_stopped_by_name() {
         mask(&long),
         Err(GrammarError::TooManyStacks { .. })
     ));
+
+    // Each look ahead is one the machine would take. Together they are not.
+    let mut g = grammar(DOUBLES);
+    g.accept_str(&"(".repeat(14)).unwrap();
+    let mask = |piece: &str| reject_candidates(&g, &[Candidate::new(0, 1, piece.as_bytes())]);
+    assert_eq!(mask("((!").unwrap(), [0]);
+    assert!(matches!(
+        mask("(((!"),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
+    let mut by_char = g.clone();
+    by_char.accept_str("(((").unwrap();
 }
 
 /// Large grammars that are not ambiguous stay below the limits, and text
@@ -531,4 +543,107 @@ fn large_grammars_and_deep_groups_go_on() {
     g.accept_str(&format!("{}a{}", "b".repeat(n), "c".repeat(n)))
         .unwrap();
     assert!(g.allows_eog());
+}
+
+/// About as many pieces as a model has, with the openings of the words
+/// below among them.
+fn vocabulary() -> Vec<String> {
+    let letters = || (b'a'..=b'z').map(char::from);
+    let mut pieces: Vec<String> = ["\"", "(", "((", "(((", "\"w", "\"word", "word", " 1", "z(("]
+        .map(String::from)
+        .to_vec();
+    for a in letters() {
+        for b in letters() {
+            for c in letters() {
+                for start in ["", " ", "(", "\"", "w", "wo", "word ", "((("] {
+                    pieces.push(format!("{start}{a}{b}{c}"));
+                }
+            }
+        }
+    }
+    pieces.push("a b".repeat(40));
+    pieces.push("a b".repeat(40) + "(");
+    pieces
+}
+
+fn allowed<'a>(g: &Grammar, pieces: &'a [String]) -> Result<Vec<&'a str>, GrammarError> {
+    let offered: Vec<Candidate<'_>> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Candidate::new(i, i as u32, p.as_bytes()))
+        .collect();
+    let rejected: std::collections::HashSet<usize> =
+        reject_candidates(g, &offered)?.into_iter().collect();
+    Ok((0..pieces.len())
+        .filter(|i| !rejected.contains(i))
+        .map(|i| pieces[i].as_str())
+        .collect())
+}
+
+/// A mask reads the vocabulary once, not once for each stack, and a token
+/// that the mask allows is accepted.
+///
+/// Sabotage: in `reject_over_stacks`, key `by_classes` by the character too
+/// and spend `stacks.len() * candidates.len()`; red.
+#[test]
+fn a_whole_vocabulary_is_masked_for_many_stacks() {
+    let pieces = vocabulary();
+    assert!(pieces.len() > 140_000);
+
+    let words: Vec<String> = (0..200_000)
+        .map(|i| format!("\"\\\"word {i}\\\"\""))
+        .collect();
+    let mut g = grammar(&format!("root ::= {}", words.join(" | ")));
+    assert_eq!(
+        allowed(&g, &pieces).unwrap(),
+        ["\"", "\"w", "\"word", "\"wor"]
+    );
+    g.accept_token(0, b"\"word").unwrap();
+    assert_eq!(allowed(&g, &pieces).unwrap(), [" 1"]);
+
+    // As many stacks as this one can have and go on.
+    let mut g = grammar(DOUBLES);
+    g.accept_str(&"(".repeat(12)).unwrap();
+    let left = allowed(&g, &pieces).unwrap();
+    assert!(left.contains(&"(((") && !left.contains(&"z(("), "{left:?}");
+}
+
+/// Classes that overlap take a character together. One after the other,
+/// each character would double the work for the next.
+///
+/// Sabotage: advance each class by itself; red.
+#[test]
+fn a_long_token_under_overlapping_classes_is_masked() {
+    let pieces = vocabulary();
+    let g = grammar(r#"root ::= ([a-z ] | [a-z0-9 ])* "!""#);
+    let left = allowed(&g, &pieces).unwrap();
+    let [.., fits, does_not] = pieces.as_slice() else {
+        unreachable!()
+    };
+    assert!(left.contains(&fits.as_str()));
+    assert!(!left.contains(&does_not.as_str()));
+}
+
+/// The characters of a token have one budget between them, and so have the
+/// tokens a trigger replays.
+///
+/// Sabotage: give each character, or each replayed token, its own; red.
+#[test]
+fn the_characters_of_a_token_share_a_budget() {
+    let words: Vec<String> = (0..200_000)
+        .map(|i| format!("\"aaaaaaaaaaaa {i}\""))
+        .collect();
+    let g = grammar(&format!("root ::= {}", words.join(" | ")));
+    let refused = |r| matches!(r, Err(GrammarError::TooManyStacks { .. }));
+
+    let mut by_char = g.clone();
+    by_char.accept_str("aaaaaaaaaaaa 1").unwrap();
+    assert!(g.clone().accept_token(0, b"aaaaaa").is_ok());
+    assert!(refused(g.clone().accept_token(0, b"aaaaaaaaaaaa 1")));
+
+    let triggers = LazyTriggers::new().with_pattern("(a+) 1").unwrap();
+    let mut lazy = g.into_lazy(triggers).unwrap();
+    lazy.accept_token(0, b"aaaaaa").unwrap();
+    lazy.accept_token(0, b"aaaaaa").unwrap();
+    assert!(refused(lazy.accept_token(0, b" 1")));
 }
