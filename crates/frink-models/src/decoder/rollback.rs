@@ -9,7 +9,7 @@ impl Decoder {
     /// mirrors with it: what a rejected speculative block needs.
     ///
     /// `KvCache::truncate` alone is not enough on Metal. The prefill
-    /// and verify bodies keep K/V in the decoder's Metal arena and
+    /// and verify bodies keep K/V in the sequence's Metal arena and
     /// leave the host rows as placeholders
     /// (`advance_host_kv_after_metal_prefill`), so a host cache shorter
     /// than its mirror made the next batch rebuild the mirror FROM the
@@ -44,18 +44,16 @@ impl Decoder {
 
     /// Shortens the device mirrors to the host caches' rows.
     #[cfg_attr(not(feature = "metal"), allow(unused_variables))]
-    fn rewind_device_kv(&self, kv_caches: &[KvCache]) {
+    fn rewind_device_kv(&self, kv_caches: &mut [KvCache]) {
         #[cfg(feature = "metal")]
         {
-            let mut guard = Self::lock_metal_attn_kv(&self.metal_attn_kv);
-            if let Some(metal_kvs) = guard.as_mut() {
-                for (mkv, cache) in metal_kvs.iter_mut().zip(kv_caches.iter()) {
+            Self::with_metal_arena(kv_caches, |kv_caches, arena| {
+                for (mkv, cache) in arena.iter_mut().flatten().zip(kv_caches.iter()) {
                     // ROWS: the arena holds rows, and a rollback only
                     // ever shortens them.
                     mkv.seq_len = mkv.seq_len.min(cache.rows());
                 }
-            }
-            drop(guard);
+            });
             self.rewind_metal_hybrid(kv_caches);
         }
     }

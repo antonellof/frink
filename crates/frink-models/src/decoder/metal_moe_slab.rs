@@ -313,6 +313,7 @@ impl Decoder {
     /// is a slot, one matvec launch per expert over the same leases
     /// otherwise. `None` (the host runs the FFN) when no launch serves.
     pub(super) fn try_metal_moe_experts_streamed(
+        step: &mut frink_metal::attn::MoeDecodeStep,
         layer: &LayerWeights,
         decision: &frink_moe::RoutingDecision,
     ) -> Option<()> {
@@ -327,9 +328,14 @@ impl Decoder {
         {
             let ran = store.with_slab(|view| {
                 let planes = slab_planes_id(&view, layout)?;
-                frink_metal::attn::launch_moe_decode_experts_id(&planes, &slots, &decision.weights)
-                    .map_err(|e| eprintln!("frink: Metal streamed MoE experts failed: {e}"))
-                    .ok()
+                frink_metal::attn::launch_moe_decode_experts_id(
+                    step,
+                    &planes,
+                    &slots,
+                    &decision.weights,
+                )
+                .map_err(|e| eprintln!("frink: Metal streamed MoE experts failed: {e}"))
+                .ok()
             });
             if ran.flatten().is_some() {
                 bump(store, |r| r.decode_packed_layers += 1);
@@ -338,7 +344,7 @@ impl Decoder {
         }
         let held = layer.moe.materialize_leases(eids, &leases);
         let launches = Self::expert_launches(held.iter(), &decision.weights)?;
-        match frink_metal::attn::launch_moe_decode_experts(&launches) {
+        match frink_metal::attn::launch_moe_decode_experts(step, &launches) {
             Ok(()) => {
                 bump(store, |r| r.decode_per_expert_layers += 1);
                 Some(())

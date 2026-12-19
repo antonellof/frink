@@ -247,8 +247,6 @@ impl Decoder {
             // serves all norm before RoPE.
             qk_norm_after_rope: false,
             #[cfg(feature = "metal")]
-            metal_attn_kv: std::sync::Mutex::new(None),
-            #[cfg(feature = "metal")]
             metal_hybrid: std::sync::Mutex::new(None),
             kv_window: KvWindowPolicy::from_env(),
             lora_adapters: Vec::new(),

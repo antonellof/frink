@@ -181,6 +181,26 @@ already ships this, kept under `.scratch/ds4`.
   in shared memory, so it adds no command buffer for an F32 router.
   `predicted_reads_change_nothing_on_metal` holds logits, misses per step
   and every residency counter equal with and without it.
+- **Decodes running at once on Metal (2026-12-19, #875).** The guess
+  above is made in a parallel region, between a layer's two launches,
+  and a pool worker waiting in one decode's region may run another
+  decode's whole step before it returns. The residual waiting for the
+  experts launch was in a thread-local, so that step replaced it and the
+  first decode went on from another sequence's stream. It is now a value
+  the step owns and passes to each launch (`MoeDecodeStep`,
+  `crates/frink-metal/src/attn/moe_decode_step.rs`). Only gate-ahead on
+  Metal could meet it (since #870). The same runs showed an older fault
+  that needs no streamed experts: the device KV was one arena on the
+  `Decoder`, so a second sequence on the same model took it and the first
+  came back to rows that were all zero, and the mutex around it could be
+  waited for by the thread that held it. The arena now belongs to the
+  sequence (`KvCache::metal_arena`, `decoder/metal_kv.rs`). Evidence:
+  `concurrent_metal_decodes.rs`, `metal_arena_sequences.rs` and
+  frink-server's `concurrent_metal_tests.rs`. Sequences that share one
+  model's bounded store still compete for its slots: which launch serves
+  a layer, and so the last bits of its logits, can depend on the other
+  sequences (within the 4e-3 above), while separate stores are bit for
+  bit.
 - **Not done:** a shipped hotlist, `--simulate-used-memory`, a run on
   Qwen1.5-MoE (shared experts), a measurement of what step 2 and
   gate-ahead bought (for a person, ADR 0006), and a run on a model that
