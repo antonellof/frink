@@ -39,8 +39,8 @@ What makes the candidate forms differ:
   * 6x6 patches a tile shuffled by 2, the block's four patches weighted
     and normed differently by `mm.model.mlp.0`, so a block read column
     by column, or the blocks transposed, moves the rows;
-  * the eps of the two norms differ by 100 and the rows are small, and
-    the layer scales are far from 1;
+  * the tower's eps is 0.1 and the projector's 1e-5, and the layer
+    scales are far from 1;
   * at most 6 tiles of 36 pixels: `large` is cut 3 across and 2 down,
     `tall` 2 across and 3 down, `strip` (150x12) in one row, and `small`
     (31x19) is under a tile on both sides, so it is its overview alone;
@@ -67,7 +67,9 @@ from make_pixtral_mmproj_fixture import N_EMBD_TEXT, finish, rng_for, write_text
 PATCH = 6
 IMAGE_SIZE = 6 * PATCH
 SCALE_FACTOR = 2
-EPS = 1e-3
+# Far from the projector norm's 1e-5, and large enough against rows of
+# about 1 that either norm taking the other's shows.
+EPS = 0.1
 IMAGE_MEAN = [0.485, 0.456, 0.406]
 IMAGE_STD = [0.229, 0.224, 0.225]
 # Pixtral's: a sharper attention amplifies the Metal encoder's half rounding.
