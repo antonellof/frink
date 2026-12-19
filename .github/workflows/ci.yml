@@ -208,7 +208,7 @@ jobs:
       # Both halves: the default set must stay green on a GPU too, and
       # the `--ignored` set is the one that has never run here.
       - run: cargo test -p frink-metal --features metal --verbose
-      - run: cargo test -p frink-metal --features metal -- --ignored --test-threads=1
+      - run: cargo test -p frink-metal --features metal -- --ignored
       # The model-level Metal suites: a Metal decode that parts from the
       # CPU (KNOWN_METAL_DIVERGENCES) and the dispatch-path checks. These
       # were never run here, which is how #630 grew to 25 rows.
