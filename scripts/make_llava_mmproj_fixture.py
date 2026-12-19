@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Generate the tiny synthetic LLaVA vision fixtures: an mmproj with
-`clip.projector_type = mlp` in LLaVA 1.5's shape and one in Yi-VL's
-(docs/plans/multimodal.md, step 7).
+`clip.projector_type = mlp` in LLaVA 1.5's shape, one in Yi-VL's and one
+in LLaVA 1.6's (docs/plans/multimodal.md, step 7).
 
     PYTHONPATH=/path/to/llama.cpp/gguf-py python3 scripts/make_llava_mmproj_fixture.py OUT.gguf
     ... OUT.gguf --f16     # the same tower as the converter writes it by default
     ... OUT.gguf --norm    # Yi-VL's projector (mm.3 present: upstream's MLP_NORM)
+    ... OUT.gguf --anyres  # LLaVA 1.6 (image_grid_pinpoints: tiles)
 
 The text model is Pixtral 12B's fixture (`pixtral12b_text_tiny.gguf`,
 `scripts/make_pixtral_mmproj_fixture.py --text-llama`): LLaVA 1.5's and
 Yi-VL's text models are plain `llama` files too, and libmtmd puts no
 marker around an `mlp` image, so nothing in the vocabulary is LLaVA's.
 The images are the Qwen fixtures' (`fixtures/mmproj_images/*.ppm`),
-none of them square.
+none square but the one named so.
 
 What the files have, read off `tools/mtmd/models/llava.cpp`,
 `mtmd-model.cpp` (`load_hparams`, `load_tensors`),
@@ -30,7 +31,11 @@ script at the pin that writes `mlp`):
   * `--norm`, what the default leaves out: `mm.0`, LayerNorm `mm.1`,
     GELU, `mm.3`, LayerNorm `mm.4`; and a SigLIP-like tower: no class
     token, a patch bias, a `v.post_ln`, `clip.use_gelu`, no
-    `feature_layer`, all F32.
+    `feature_layer`, all F32;
+  * `--anyres`, the default's shape with what the script adds for LLaVA
+    1.6: `clip.vision.image_grid_pinpoints` and the keys beside it that
+    no loader reads, no `feature_layer`, and the row-end embedding under
+    the script's name, `model.image_newline`.
 
 What makes the candidate forms differ:
 
@@ -40,16 +45,25 @@ What makes the candidate forms differ:
   * `feature_layer = [3]` of 3 blocks runs all three, where no key runs
     two (`n_layer - 1`): the default file goes wrong if the key is
     ignored, the `--norm` file if the last block is not skipped;
-  * no image is square, mean and std differ per channel, and the pad is
-    (122, 116, 104), so a stretch, a black pad or a bilinear filter
-    gives other pixels;
+  * `--anyres`'s tiles are 36 pixels and its pinpoints, as `(columns,
+    rows)`, are 1x2, 3x3, 2x3, 3x2 and 5x1: `large` (105x68) takes 3x2,
+    neither the first nor the largest; `square` fits whole in 2x3 and in
+    3x2 and takes the first; `strip` takes the last, which has no
+    transpose in the list, so pairs read as `(height, width)` miss it
+    and `square`; `small` is under a tile and is stretched into one, not
+    padded as LLaVA 1.5 pads it. The tiles are padded with black, and the
+    rows of the parts show which comes first;
+  * no image of the other two is square, mean and std differ per channel,
+    and the pad is (122, 116, 104), so a stretch, a black pad or a
+    bilinear filter gives other pixels;
   * the two files name different activations;
   * `--norm`'s 40-pixel square is 6 patches of 6 and 4 pixels the
     convolution drops; the default's 48 is 8 patches, 65 rows with the
     class token (the tiled attention kernel; the other takes the
     one-chunk one);
   * a patch of 6 makes the im2col row 108 long, not a multiple of 8, for
-    the reason `make_qwen2vl_mmproj_fixture.py` gives.
+    the reason `make_qwen2vl_mmproj_fixture.py` gives (`--anyres`'s
+    patch of 9 makes it 243).
 
 Weights are pseudo-random from fixed seeds so every file is
 byte-stable. The seeds were searched for: no step of a decode golden has
@@ -67,6 +81,10 @@ import numpy as np
 import gguf
 
 PATCH = 6
+# LLaVA 1.6's: 16 rows a tile, so seven chunks fit the oracle's context.
+ANYRES_SIZE, ANYRES_PATCH = 36, 9
+ANYRES_SEED = 0x1600A
+ANYRES_GRIDS = [(1, 2), (3, 3), (2, 3), (3, 2), (5, 1)]
 N_EMBD = 32
 N_HEAD = 2
 N_FF = 48
@@ -80,8 +98,9 @@ IMAGE_STD = [0.27, 0.26, 0.28]
 QK_SCALE = 0.5
 
 
-def write_mmproj(out_path, f16=False, norm=False):
-    rng = np.random.default_rng(0xCEAA2 if norm else 0x868A1)
+def write_mmproj(out_path, f16=False, norm=False, anyres=False, seed=ANYRES_SEED):
+    rng = np.random.default_rng(0xCEAA2 if norm else seed if anyres else 0x868A1)
+    patch = ANYRES_PATCH if anyres else PATCH
 
     def rnd(*shape, scale=0.25):
         return (rng.standard_normal(shape) * scale).astype(np.float32)
@@ -89,7 +108,7 @@ def write_mmproj(out_path, f16=False, norm=False):
     def norm_w(n):
         return (1.0 + rnd(n, scale=0.4)).astype(np.float32)
 
-    image_size = 40 if norm else 48
+    image_size = 40 if norm else ANYRES_SIZE if anyres else 48
     w = gguf.GGUFWriter(out_path, "clip")
     w.add_bool("clip.has_text_encoder", False)
     w.add_bool("clip.has_vision_encoder", True)
@@ -98,7 +117,7 @@ def write_mmproj(out_path, f16=False, norm=False):
     w.add_name("frink-llava-mmproj-fixture")
     w.add_string("clip.projector_type", "mlp")
     w.add_uint32("clip.vision.image_size", image_size)
-    w.add_uint32("clip.vision.patch_size", PATCH)
+    w.add_uint32("clip.vision.patch_size", patch)
     w.add_uint32("clip.vision.embedding_length", N_EMBD)
     w.add_uint32("clip.vision.feed_forward_length", N_FF)
     # CLIP's own `projection_dim` (768 in LLaVA 1.5), not the text width.
@@ -106,7 +125,12 @@ def write_mmproj(out_path, f16=False, norm=False):
     w.add_uint32("clip.vision.attention.head_count", N_HEAD)
     w.add_float32("clip.vision.attention.layer_norm_epsilon", EPS)
     w.add_uint32("clip.vision.block_count", N_LAYER)
-    if not norm:
+    if anyres:
+        w.add_array("clip.vision.image_grid_pinpoints",
+                    [n * image_size for grid in ANYRES_GRIDS for n in grid])
+        w.add_string("clip.vision.image_aspect_ratio", "anyres")
+        w.add_string("clip.vision.mm_patch_merge_type", "spatial_unpad")
+    elif not norm:
         w.add_array("clip.vision.feature_layer", [N_LAYER])
     w.add_array("clip.vision.image_mean", IMAGE_MEAN)
     w.add_array("clip.vision.image_std", IMAGE_STD)
@@ -133,11 +157,13 @@ def write_mmproj(out_path, f16=False, norm=False):
         mat("mm.2.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT, scale=0.2), half)
         vec("mm.2.bias", rnd(N_EMBD_TEXT, scale=0.2))
 
-    n_pos = (image_size // PATCH) ** 2
+    if anyres:
+        vec("model.image_newline", rnd(N_EMBD_TEXT))
+    n_pos = (image_size // patch) ** 2
     if not norm:
         n_pos += 1
         vec("v.class_embd", rnd(N_EMBD, scale=1.5))
-    mat("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.3), half)
+    mat("v.patch_embd.weight", rnd(N_EMBD, 3, patch, patch, scale=0.3 * PATCH / patch), half)
     if norm:
         vec("v.patch_embd.bias", rnd(N_EMBD, scale=1.0))
     mat("v.position_embd.weight", rnd(n_pos, N_EMBD, scale=1.0))
@@ -172,4 +198,5 @@ def write_mmproj(out_path, f16=False, norm=False):
 
 
 if __name__ == "__main__":
-    write_mmproj(sys.argv[1], f16="--f16" in sys.argv, norm="--norm" in sys.argv)
+    write_mmproj(sys.argv[1], f16="--f16" in sys.argv, norm="--norm" in sys.argv,
+                 anyres="--anyres" in sys.argv)

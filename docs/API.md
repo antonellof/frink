@@ -318,7 +318,16 @@ over the request's own history, no second checkpoint). A server started
 with `-md` drafts with that model (plain or DFlash) instead, with KV of
 the request's own; [`CLI.md`](CLI.md#server-flags) says where that is
 refused. A drafted token is kept only when it equals the server's own
-sampler draw, so speculation never changes the answer.
+sampler draw from the verify block's logits, so a draft is never taken on
+trust. The text can still differ from an undrafted run's at
+temperature 0. Where the backend uses another kernel for a batch than for
+a single step, as ggml does
+([ADR 0009](adr/0009-numerics-follow-ggml.md)), a block's logits can
+differ from single steps', and that can turn a near tie. This is measured
+on ARM with i8mm for Q4_K, where llama.cpp's drafting does the same. From
+the code it also applies to Q5_K and Q6_K there, to Q4_K on x86 with AVX2,
+and to Metal
+([#905](https://github.com/antonellof/frink/issues/905)).
 
 The four speculation fields are present when a request drafted at least
 one token, absent otherwise. A request does not draft when:
@@ -1228,7 +1237,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 
 `frink-server -m qwen2-vl.gguf --mmproj mmproj.gguf` decodes an image
 in a chat request through the Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Gemma 3,
-Pixtral, LLaVA 1.5, Idefics3 (SmolVLM) or InternVL projector, as llama-server does
+Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM) or InternVL projector, as llama-server does
 ([`plans/multimodal.md`](plans/multimodal.md), step 5b):
 
 ```json
@@ -1260,7 +1269,7 @@ Pixtral, LLaVA 1.5, Idefics3 (SmolVLM) or InternVL projector, as llama-server do
   request, every part's file in one list). Each is encoded on its own
   and decoded at the running position, which it advances by its longer
   side (Qwen) or by its row count (Gemma 3, Pixtral, LLaVA).
-- Through SmolVLM's or InternVL's projector one image is several: a grid of tiles and
+- Through SmolVLM's, InternVL's or LLaVA 1.6's projector one image is several: a grid of tiles and
   an overview, each with its own rows and markers, so a small picture can
   fill more than a thousand positions. A prompt whose images do not fit
   the context is refused as any prompt too long is, before an image is

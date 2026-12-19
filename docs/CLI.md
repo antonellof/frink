@@ -425,7 +425,7 @@ plus every vocabulary entry on llama.cpp's literal EOG list
 
 `--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
 `qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`
-(LLaVA 1.5, Yi-VL; not LLaVA 1.6's tiles), `idefics3` (SmolVLM,
+(LLaVA 1.5 and 1.6, Yi-VL), `idefics3` (SmolVLM,
 SmolVLM2) and `internvl` (InternVL 2.5 and 3) are served, every other
 projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
@@ -442,8 +442,8 @@ off, as libmtmd decodes them; Pixtral, whose rows include an
 LLaVA, one row per patch and no marker on either side). `idefics3` cuts
 each image into a grid of tiles and an overview, each encoded and
 decoded on its own behind the text that names its row and column;
-`internvl` does the same with no text between them, and leaves an image
-no larger than a tile whole. A
+`internvl`, and `mlp` for a LLaVA 1.6, do the same with no text between
+them, and leave an image no larger than a tile whole. A
 prompt whose images do not fit `-c` is refused before any is encoded. The prompt then goes through the chat
 template (or is taken raw under `--no-cnv`), is split at the markers,
 and its text is tokenized with special tokens parsed and BOS added as

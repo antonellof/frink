@@ -16,7 +16,7 @@ models mtmd pairs them with, and the test images.
     ... OUT.gguf --text-qwen3vl --sections 3,1,1,0 --freq-base 100
                                                    # text models whose sections put
                                                    # bands on the fourth stream
-    ... --images DIR                               # small, large, wide, grid, tall and strip .ppm
+    ... --images DIR                               # small, large, wide, grid, tall, strip and square .ppm
 
 What the mmproj has, read off `tools/mtmd/models/qwen2vl.cpp`,
 `mtmd-model.cpp` (`load_hparams`, `load_tensors`) and
@@ -563,6 +563,9 @@ def main(argv):
         # 150x12, for a projector that scales the longer side to a fixed
         # length and cuts tiles: 108x8, one row of tiles.
         write_ppm(os.path.join(out, "strip.ppm"), image(150, 12, 0x6666))
+        # 60x60, for LLaVA 1.6: it fits whole in two pinpoints of one
+        # area, 72x108 and 108x72, so only their order decides.
+        write_ppm(os.path.join(out, "square.ppm"), image(60, 60, 0x7777))
         return
     out = argv[0]
     rope = {}

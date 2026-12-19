@@ -275,7 +275,7 @@ impl Decoder {
 
             // Multi-layer dense prefill: one CB, activations stay on GPU.
             #[cfg(feature = "metal")]
-            if use_metal_attn && batch_size >= 4 {
+            if use_metal_attn && frink_metal::few_row::takes_batch(batch_size) {
                 if let Some(arena) = metal_kv.as_mut() {
                     if let Some(metal_kvs) = arena.as_mut() {
                         if let Some(run_len) = self
@@ -383,7 +383,7 @@ impl Decoder {
             // It attends causally: a non-causal batch is the per-layer
             // arm's below.
             if use_metal_attn
-                && batch_size >= 4
+                && frink_metal::few_row::takes_batch(batch_size)
                 && !rows.non_causal()
                 && Self::metal_prefill_dense_layer_eligible(
                     layer,

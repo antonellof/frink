@@ -69,8 +69,10 @@ oracle makes each of these cheap to verify.
    Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and on ARM the row
    dots of Q4_K, Q5_K and Q6_K, which a matrix takes on rows past its
    last group of eight, and routed experts' full quads of tokens (#899).
-   On Metal, prefills of 4 to 16 tokens take the half-staged GEMM where
-   ggml-metal runs its few-row kernels (#902).
+   On Metal, a routed expert's prefill of fewer than 32 tokens and the
+   vision tower's batches of up to 16 rows still take a half-staged GEMM
+   where ggml-metal runs f32 kernels; every other matmul follows ggml's
+   rule (`frink_metal::few_row`, #902).
 
 ### B. The reference
 
@@ -151,9 +153,9 @@ without a rental.
     positions, decoded with causal attention off), then Pixtral
     (`pixtral`: Mistral Small 3.1 and 3.2, Pixtral 12B), then LLaVA 1.5
     (`mlp`, Yi-VL's normed form included), then Idefics3 (`idefics3`:
-    SmolVLM, SmolVLM2) and InternVL (`internvl`: 2.5 and 3 over
-    `qwen2`), whose images are cut into tiles, all on the CPU and Metal;
-    LLaVA 1.6's tiles are refused and `minicpmv` is next.
+    SmolVLM, SmolVLM2), InternVL (`internvl`: 2.5 and 3 over `qwen2`)
+    and LLaVA 1.6 (`mlp` with pinpoints), whose images are cut into
+    tiles, all on the CPU and Metal; `minicpmv` is next.
     CUDA, ROCm and Vulkan decoding, then a CUDA encoder, are the rest of
     step 6.
 

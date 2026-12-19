@@ -271,6 +271,18 @@ mod decodes {
         );
     }
 
+    /// LLaVA 1.6 (step 7) through a `llama` text tower, on both engines: 3
+    /// by 2 tiles with the overview after them, and a tiled image beside
+    /// one taken whole, with no token of their own.
+    ///
+    /// Sabotage: the overview first (`mmproj::markers`); red.
+    #[test]
+    fn llava16_through_the_cli() {
+        let (mmproj, text) = ("llava16_mmproj", "pixtral12b_text");
+        check("llava16_large", mmproj, text, "large");
+        check_images("llava16_two_b5", mmproj, text, &["tall", "small"], None);
+    }
+
     /// Idefics3 (SmolVLM, step 7): one image cut into tiles, each a chunk
     /// behind its row and column, the overview last, through a `llama`
     /// text tower, on both engines: 3 by 2 tiles, two images of different

@@ -431,6 +431,15 @@ mod served {
         images: &["small"],
     };
 
+    /// One image through the LLaVA 1.6 tower (step 7) and a `llama` text
+    /// tower: 3 by 2 tiles and their overview, no marker anywhere.
+    const LLAVA16: Case = Case {
+        golden: "llava16_large",
+        text: "pixtral12b_text",
+        mmproj: "llava16_mmproj",
+        images: &["large"],
+    };
+
     /// Two images through the Idefics3 tower (step 7) and a `llama` text
     /// tower: 2 by 3 tiles, then 3 by 2, each image's overview after its
     /// tiles, fourteen image chunks of nine rows in one prompt.
@@ -600,6 +609,14 @@ mod served {
         every_chat_route_answers_libmtmds_tokens(LLAVA).await;
     }
 
+    /// LLaVA 1.6's tiles through the three routes.
+    ///
+    /// Sabotage: the overview before the tiles (`mmproj::markers`); red.
+    #[tokio::test]
+    async fn llava16_tiles_reach_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(LLAVA16).await;
+    }
+
     /// Two tiled images in one request through the three routes: each
     /// image's tiles keep their own grid and markers, and the usage counts
     /// every tile's rows.
@@ -726,6 +743,15 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_a_llava_image_reaches_libmtmds_tokens_through_every_chat_route() {
         on_metal(LLAVA).await;
+    }
+
+    /// [`llava16_tiles_reach_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_llava16_tiles_reach_libmtmds_tokens_through_every_chat_route() {
+        on_metal(LLAVA16).await;
     }
 
     /// [`idefics3_images_reach_libmtmds_tokens_through_every_chat_route`]

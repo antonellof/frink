@@ -416,6 +416,12 @@ impl Reader<'_> {
         Ok(layers)
     }
 
+    /// Marks a tensor the pin's graph does not use as accounted for,
+    /// present or not.
+    pub(super) fn ignore(&mut self, name: &str) {
+        self.taken.insert(name.to_string());
+    }
+
     /// Every tensor nobody read is a weight this graph would not place:
     /// refused by name. Upstream ignores most of them; a weight we
     /// cannot place is a model we do not know.

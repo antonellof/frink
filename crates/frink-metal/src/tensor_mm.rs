@@ -40,7 +40,7 @@ pub(crate) const SMEM: usize = NRA * 32 * 2;
 /// turns it off, `=1` turns it on for a chip llama leaves it off on
 /// (llama's `GGML_METAL_TENSOR_DISABLE` / `_ENABLE`); either way it is
 /// on only if the device is Metal 4 and the probe kernel compiles.
-pub fn has_tensor() -> bool {
+pub(crate) fn has_tensor() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
     *HAS.get_or_init(|| {
         let force = std::env::var("FRINK_METAL_TENSOR").ok();

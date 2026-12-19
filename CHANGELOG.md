@@ -117,6 +117,19 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
+  `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
+  from `frink run --mmproj --image`, the server's chat routes and the
+  library. It used to be refused. An image is cut into the pinpoint that
+  fits it best, with an overview after the tiles, or taken whole when it
+  is no larger than a tile. As at the pin and unlike the Hugging Face
+  model, the overview comes last, nothing is unpadded and
+  `image_newline` is not used. Four embedding and three decode goldens
+  from libmtmd, on synthetic fixtures. On a real LLaVA 1.6 Mistral 7B
+  (`Q3_K_M`) the CPU gives the 48 tokens of a one-thread, native-built
+  libmtmd on five images at KL 0, the encoder bit for bit; Metal parts
+  from it at near ties, as llama.cpp's own Metal build does.
+
 - **InternVL images** (#407, multimodal step 7): the `internvl` mmproj
   (InternVL 2.5 and 3) is served on the CPU and on Metal, from
   `frink run --mmproj --image`, the server's chat routes and the library,
@@ -139,7 +152,7 @@ are the ones worth reading twice.
   before any image is encoded, for every projector. Six embedding and
   four decode goldens from libmtmd, on synthetic fixtures, and a real
   SmolVLM-500M run against it: the same 48 tokens on the CPU; on Metal the
-  text parts at a near tie, from Q8_0 activation precision. LLaVA 1.6's tiles are still refused.
+  text parts at a near tie, from Q8_0 activation precision.
 
 - **LLaVA 1.5 images** (#407, multimodal step 7): the `mlp` mmproj is
   served on the CPU and on Metal, from `frink run --mmproj --image`, the
@@ -150,8 +163,7 @@ are the ones worth reading twice.
   normed one when the file has `mm.3`) matches libmtmd's embeddings on
   the CPU (bit for bit on arm64, within 2.6e-3 of CI's x86 goldens), after the preprocessing libmtmd does (the image letterboxed
   into the square on CLIP's mean colour, bicubic). `mlp` used to be
-  refused. LLaVA 1.6 (`clip.vision.image_grid_pinpoints`) and several
-  stacked feature layers still are, by name. libmtmd puts the class token
+  refused. Several stacked feature layers still are, by name. libmtmd puts the class token
   after the patches and drops the first patch, unlike the Hugging Face
   model; frink follows libmtmd. Six embedding goldens and four decode
   goldens, on synthetic fixtures: no real LLaVA file has been run.
@@ -390,6 +402,15 @@ are the ones worth reading twice.
   answer, the prefix cache stored the logits from before the round as the
   ones after it, so a request that repeated that text exactly could start
   from the wrong token.
+- **Short Metal prefills use ggml-metal's few-row kernels** (#902). A
+  batch of 4 to 16 tokens ran the GEMM that rounds weights and
+  activations to half, 1.7e-4 to 5.5e-4 off the exact product, where
+  llama.cpp multiplies in f32. Every kind with a few-row kernel in ggml
+  is now within 3.2e-7, under ggml's rule and per-kind minimum rows, and
+  a batch of 2 or 3 tokens reaches the fused stacks too. Q4_0, Q4_1 and
+  Q4_K batches round the high nibbles' `d / 16` to half, as ggml's
+  dequant does. Routed experts and the vision tower keep their present
+  GEMM (ADR 0009). The speed of short prefills is not measured yet.
 - **Several calls in one Hermes block were all dropped.** `<tool_call>`
   with `{…}, {…}` inside, which llama.cpp's grammar allows, is now read
   as that many calls.

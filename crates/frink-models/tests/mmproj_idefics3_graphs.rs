@@ -300,7 +300,7 @@ fn an_image_is_planned_as_the_parts_it_becomes() {
         "llava_mmproj_tiny.gguf",
     ] {
         let tower = VisionTower::open(fixture(mmproj)).unwrap();
-        let resize = tower.hparams().resize;
+        let resize = &tower.hparams().resize;
         for image in ["small", "large", "tall", "strip"] {
             let img = read_ppm(&format!("{image}.ppm"));
             let cut = resize.apply(&img).unwrap();
