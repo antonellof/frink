@@ -722,6 +722,9 @@ mod tests {
         let _force = ForceIntDot::new(true);
         let _budget = ForceBudget::generous();
         let (rows, cols) = (8usize, 64usize);
+        if frink_quant::q8_0x4_groups(rows) == 0 {
+            return; // this host packs no Q8_0 weight
+        }
         let bytes = q8_0_matrix_bytes(rows, cols, 23);
         let (_mmap, view) = mapped("apply_q8", &bytes);
         let m = WeightMatrix::Quantized {
@@ -872,6 +875,9 @@ mod tests {
         } else {
             19usize
         };
+        if frink_quant::q8_0x4_groups(rows) == 0 {
+            return; // this host packs no Q8_0 weight
+        }
         let (cols, batch) = (64usize, 6usize);
         let bytes = q8_0_matrix_bytes(rows, cols, 71);
         let (_mmap, view) = mapped("batch_budget", &bytes);

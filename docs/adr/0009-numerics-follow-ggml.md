@@ -100,7 +100,9 @@ frink uses.
 - On ARM a Q8_0 weight is repacked only when four divides its row count
   (`ggml_repack_get_optimal_repack_type`). Any other one runs the plain
   product over all its rows: `tinyBLAS` from two columns, `vec_dot` for
-  one and under `ggml_mul_mat_id` (`frink_quant::q8_0x4_groups`). An
+  one and under `ggml_mul_mat_id` (`frink_quant::q8_0x4_groups`). On x86
+  the pin repacks none, and frink's row groups stand in for the plain
+  product only with AVX2 and FMA, where they have its bits. An
   MXFP4 or IQ4_NL weight is repacked in eights on AVX2 and in fours on
   NEON, and that kernel fuses one whole integer sum a block
   (`frink_quant::q8_lut_repacked`). Before #885 frink ran row groups and

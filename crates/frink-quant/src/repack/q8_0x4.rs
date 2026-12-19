@@ -37,14 +37,21 @@ pub fn q8_0x4_interleave() -> usize {
 /// count (`ggml_repack_get_optimal_repack_type`), and the whole of any
 /// other one runs the plain product ([`crate::ggml_q8_0_mul_mat`]),
 /// whose f32 order is its own: so no groups there, not groups and a
-/// tail. On x86, where the pin repacks no Q8_0 weight, the interleaved
-/// cell has the plain one's bits and only the speed differs.
+/// tail. On x86 the pin repacks no Q8_0 weight, so the groups are only a
+/// faster way to the plain product's bits, which they have with AVX2 and
+/// FMA and not without: no groups on such a host either.
 #[inline]
 pub fn q8_0x4_groups(rows: usize) -> usize {
-    if cfg!(target_arch = "aarch64") && !rows.is_multiple_of(Q8_0X4_NROWS) {
-        0
-    } else {
+    #[cfg(target_arch = "aarch64")]
+    let grouped = rows.is_multiple_of(Q8_0X4_NROWS);
+    #[cfg(target_arch = "x86_64")]
+    let grouped = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let grouped = true;
+    if grouped {
         rows / Q8_0X4_NROWS
+    } else {
+        0
     }
 }
 

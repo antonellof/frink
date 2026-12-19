@@ -341,8 +341,9 @@ are the ones worth reading twice.
 
 - **Last-bit differences from ggml on the CPU (#885).** Each is an ulp
   that an int8 activation quantizer now and then turned into a whole
-  step. On ARM a Q8_0 weight whose rows four does not divide runs ggml's plain
-  product. An MXFP4 or IQ4_NL weight that ggml repacks (rows in eights on
+  step. On ARM a Q8_0 weight whose rows four does not divide runs ggml's
+  plain product, and so does every Q8_0 weight on x86 without AVX2. An
+  MXFP4 or IQ4_NL weight that ggml repacks (rows in eights on
   AVX2, in fours on NEON) closes its blocks as that kernel does. Softplus
   is `log1pf(expf(x))`, and normalised expert weights are summed as
   `ggml_sum_rows` does. DeepSeek-V4's hyper-connections and lightning
