@@ -23,9 +23,9 @@ use crate::budget::ContextCeiling;
 
 use crate::model::ServerTokenizer;
 
-mod kv_pool;
+pub(crate) mod kv_pool;
 mod paged_swap;
-use kv_pool::{acquire_pooled_caches, pool_immovable_refusal};
+use kv_pool::acquire_pooled_caches;
 pub(crate) use paged_swap::check_swap as check_paged_swap;
 
 #[derive(Debug, thiserror::Error)]
@@ -2275,10 +2275,6 @@ pub fn generate<'p>(
             ),
             (params.prompt_logprobs.is_some(), "prompt_logprobs"),
             (
-                kv_pool.is_some(),
-                "the KV block pool (FRINK_KV_POOL_BLOCKS)",
-            ),
-            (
                 paged_kv.is_some(),
                 "the paged KV store (FRINK_PAGED_KV_BLOCKS)",
             ),
@@ -2342,57 +2338,30 @@ pub fn generate<'p>(
     // refusing that case instead turns a servable 100k-prompt request
     // into a 400 over a `max_tokens` the caller very likely never set.
     // The clamp is what makes a large default output budget safe.
+    let fitted =
+        kv_pool::fitted_max_tokens(decoder, ceiling, kv_pool, prompt_tokens, params.max_tokens)?;
     let clamped;
-    let params = match ceiling {
-        // `ContextCeiling::fit` IS the two outcomes above, and it is
-        // shared with the continuous batcher's admission so the two
-        // decode paths cannot answer the same request differently.
-        Some(ceiling) => match ceiling.fit(prompt_tokens, params.max_tokens)? {
-            fitted if fitted == params.max_tokens => params,
-            fitted => {
-                let mut p = params.clone();
-                tracing::debug!(
-                    "max_tokens clamped from {} to {fitted} by the context ceiling",
-                    p.max_tokens
-                );
-                p.max_tokens = fitted;
-                clamped = p;
-                &clamped
-            }
-        },
-        None => params,
+    let params = if fitted == params.max_tokens {
+        params
+    } else {
+        tracing::debug!(
+            "max_tokens clamped from {} to {fitted} by the context ceiling",
+            params.max_tokens
+        );
+        clamped = GenerationParams {
+            max_tokens: fitted,
+            ..params.clone()
+        };
+        &clamped
     };
-    // `params` is the clamped copy by now, so this cannot exceed the
-    // ceiling when one exists. `checked_add` covers the case where none
-    // does: an unbounded deployment must still not wrap into a small
-    // number and pass every check below it.
-    let Some(max_seq_len) = prompt_tokens.checked_add(params.max_tokens) else {
-        return Err(DecodeError::KvBudgetExceeded {
-            binding: frink_models::Ceiling::ContextLength.code(),
-            estimated_bytes: 0,
-            limit_bytes: 0,
-            positions: usize::MAX,
-            positions_limit: usize::MAX,
-            detail: format!(
-                "prompt of {prompt_tokens} tokens plus max_tokens of {} overflows the position \
-                 counter, so this request cannot be served by any deployment",
-                params.max_tokens
-            ),
-        });
+    let max_seq_len = prompt_tokens + params.max_tokens;
+    // Contiguous caches for the whole request, an image prompt's too:
+    // blocks of the pool where there is one.
+    let contiguous = || match kv_pool {
+        Some(config) => acquire_pooled_caches(decoder, config, prompt_tokens, max_seq_len)
+            .map_err(|_| DecodeError::KvPoolExhausted),
+        None => Ok(decoder.config.new_kv_caches()),
     };
-
-    // A request whose worst case exceeds the *whole* pool is not a
-    // request to retry: no amount of waiting frees blocks that do not
-    // exist. Separated from `KvPoolExhausted` (503) for exactly the
-    // reason the batch scheduler separates `kv_rejected_too_large` from
-    // `queue_rejected` -- one says "come back later", the other says
-    // "this will never work", and an operator sent to the wrong one
-    // tunes the wrong knob.
-    if let Some(config) = kv_pool {
-        if let Some(err) = pool_immovable_refusal(decoder, config, prompt_tokens, max_seq_len) {
-            return Err(err);
-        }
-    }
 
     let restored = if kv_pool.is_none() && media.is_none() {
         prefix_cache.and_then(|pc| {
@@ -2493,14 +2462,14 @@ pub fn generate<'p>(
             prefilled = suffix.len();
         }
     } else if let Some(media) = media {
-        let (caches, last, n_past) = crate::media::prefill(decoder, media)?;
+        let (caches, last, n_past) = crate::media::prefill(decoder, media, contiguous)?;
         kv = Kv::Contiguous(caches);
         logits = last;
         pos = n_past;
         prefilled = prompt_tokens - media.start.rows.0;
     } else {
-        kv = match (paged_kv, kv_pool) {
-            (Some(config), _) => Kv::Paged(
+        kv = match paged_kv {
+            Some(config) => Kv::Paged(
                 acquire_paged_caches(
                     decoder,
                     config,
@@ -2510,11 +2479,7 @@ pub fn generate<'p>(
                 )
                 .map_err(|_| DecodeError::KvPoolExhausted)?,
             ),
-            (None, Some(config)) => Kv::Contiguous(
-                acquire_pooled_caches(decoder, config, prompt_tokens, max_seq_len)
-                    .map_err(|_| DecodeError::KvPoolExhausted)?,
-            ),
-            (None, None) => Kv::Contiguous(decoder.config.new_kv_caches()),
+            None => Kv::Contiguous(contiguous()?),
         };
         // Process the prompt once, capturing the *last* call's logits
         // (which already predict the first generated token) instead of

@@ -17,6 +17,10 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Images on the KV pool** (#407): `--mmproj` runs beside
+  `FRINK_KV_POOL_BLOCKS` and `FRINK_KV_BYTE_BUDGET`. A prompt the pool
+  could never hold is refused before its images are encoded. The paged
+  store and a draft model are still refused at startup.
 - **Gemma 4's tool calls under `tool_choice: "auto"` match the shape of
   their schema** (#898), under llama.cpp's own grammar. The template
   selects the format, so a Gemma 4 file served under any name has its

@@ -29,6 +29,7 @@ use frink_core::cache::{KvCache, KvPoolExhausted as CacheKvPoolExhausted};
 use frink_models::{Ceiling, Decoder, KvShape};
 
 use super::{DecodeError, KvPoolConfig};
+use crate::budget::ContextCeiling;
 
 /// Positions each layer cache of `decoder` reserves from the pool for
 /// a request of `prompt` tokens that may run to `max_seq_len`.
@@ -67,6 +68,53 @@ fn reserved_bytes(shape: &KvShape, rows: &[usize], max_seq_len: usize) -> u64 {
     shape
         .kv_bytes_for_tokens(max_seq_len)
         .saturating_sub(unreserved)
+}
+
+/// What an idle server would say to a prompt of `prompt` cache rows: the
+/// `max_tokens` the context ceiling leaves it, or why no wait would serve
+/// it. Asked by `generate`, and for an image prompt before its images are
+/// encoded too.
+pub(crate) fn fitted_max_tokens(
+    decoder: &Decoder,
+    ceiling: Option<&ContextCeiling>,
+    pool: Option<&KvPoolConfig>,
+    prompt: usize,
+    max_tokens: usize,
+) -> Result<usize, DecodeError> {
+    let fitted = match ceiling {
+        // `ContextCeiling::fit` is shared with the continuous batcher's
+        // admission, so the two decode paths cannot answer the same
+        // request differently.
+        Some(ceiling) => ceiling.fit(prompt, max_tokens)?,
+        None => max_tokens,
+    };
+    // Cannot exceed the ceiling when one exists. `checked_add` covers the
+    // case where none does: an unbounded deployment must still not wrap
+    // into a small number and pass every check below it.
+    let Some(max_seq_len) = prompt.checked_add(fitted) else {
+        return Err(DecodeError::KvBudgetExceeded {
+            binding: Ceiling::ContextLength.code(),
+            estimated_bytes: 0,
+            limit_bytes: 0,
+            positions: usize::MAX,
+            positions_limit: usize::MAX,
+            detail: format!(
+                "prompt of {prompt} tokens plus max_tokens of {fitted} overflows the position \
+                 counter, so this request cannot be served by any deployment"
+            ),
+        });
+    };
+    // A request whose worst case exceeds the *whole* pool is not a
+    // request to retry: no amount of waiting frees blocks that do not
+    // exist. Separated from `KvPoolExhausted` (503) for exactly the
+    // reason the batch scheduler separates `kv_rejected_too_large` from
+    // `queue_rejected` -- one says "come back later", the other says
+    // "this will never work", and an operator sent to the wrong one
+    // tunes the wrong knob.
+    match pool.and_then(|p| pool_immovable_refusal(decoder, p, prompt, max_seq_len)) {
+        Some(refusal) => Err(refusal),
+        None => Ok(fitted),
+    }
 }
 
 /// The typed refusal for a request the KV pool can *never* satisfy, or

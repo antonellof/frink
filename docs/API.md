@@ -1368,7 +1368,7 @@ or `prompt_logprobs` with an image (501), and a Responses content part
 that is neither text nor an image beside an image (400). At startup
 `--mmproj` is refused on a CUDA, ROCm
 or Vulkan build, on a dedicated engine, beside
-`FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` or a draft model, and
+`FRINK_PAGED_KV_BLOCKS` or a draft model, and
 when the projector's rows are not the model's width. An image prompt
 skips the response cache and does not draft, which leaves its tokens
 unchanged.
