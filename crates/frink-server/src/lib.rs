@@ -11231,6 +11231,7 @@ pub(crate) mod tests {
             clamp_kqv: None,
             attn_temperature: None,
             mrope: None,
+            text_position_embedding_rows: false,
             router_input: frink_models::router_input::RouterInput::NormedFfnInput,
             block_sub_norms: false,
             parallel_residual: false,

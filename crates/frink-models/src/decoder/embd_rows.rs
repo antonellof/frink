@@ -8,18 +8,33 @@
 //!   (`llama-graph.cpp:2909`, `embd1`): no lookup, no scale, no norm. A
 //!   row is `n_embd_inp` wide; the graph reads its first `n_embd`
 //!   (`:3021-3023`).
-//! - **Positions.** Four streams per row, `[t, y, x, z]`
-//!   (`llama_batch_ext_set_pos`); for an image under
+//! - **Positions.** Which layout is the TEXT model's
+//!   (`mtmd.cpp:917-933`): an M-RoPE tower takes four streams per row,
+//!   `[t, y, x, z]` (`llama_batch_ext_set_pos`); for an image under
 //!   `MTMD_POS_TYPE_MROPE`, row `i` of an `nx` by `ny` grid at `p0` is
 //!   `[p0, p0 + i / nx, p0 + i % nx, 0]` (`mtmd.cpp:5437-5446`). They
 //!   reach `ggml_rope_multi` as they are under the default section order
 //!   (`llama-graph.cpp:270-278`); frink refuses the other at load
-//!   (`crate::mrope::section_order_refusal`).
+//!   (`crate::mrope::section_order_refusal`). Any other rope is
+//!   `MTMD_POS_TYPE_NORMAL`: row `i` at `p0 + i`, as a token there would
+//!   be ([`EmbdPositions::Run`], `mtmd.cpp:5447-5453`), so the rows'
+//!   positions are their cache rows and a sliding window reads them as
+//!   it reads tokens.
 //! - **Mask.** Causal by `t` and, among cells of one `t`, by `(y, x)`
 //!   (`llama-kv-cache.cpp:1840-1853`, `is_2d_gt`): row `j` of an image
 //!   is visible to row `i` exactly when `j <= i` in raster order, and
 //!   every earlier token has a smaller `t`. That is the KV cache's row
-//!   order, which is what frink's causal kernels attend in.
+//!   order, which is what frink's causal kernels attend in. Unless the
+//!   projector is in `mtmd_decode_use_non_causal` (Gemma 3,
+//!   `mtmd.cpp:4955-4975`): then `mtmd_helper_eval_chunks` turns causal
+//!   attention off around the image (`mtmd-helper.cpp:88-104`), and every
+//!   row of a batch sees every other and every row before it
+//!   ([`RowAttention::NonCausal`]), a sliding window still hiding keys
+//!   `n_swa` or more positions behind the query (`is_masked_swa`,
+//!   `llama-hparams.h:573-585`).
+//! - **Scale.** None: `build_inp_embd`'s token scale (Gemma's
+//!   `sqrt(n_embd)`) multiplies the looked-up token rows only
+//!   (`llama-graph.cpp:3021-3045`).
 //! - **Deepstack** (`qwen3vl.cpp:150-154`): slice `il + 1` of the row is
 //!   added to the hidden state after layer `il`, for `il <
 //!   n_deepstack_layers`.
@@ -47,11 +62,49 @@ pub(crate) enum RowPos {
     Streams([usize; 4]),
 }
 
+/// Where a batch of embedding rows sits, in the layout the text model
+/// takes ([`Decoder::embedding_rows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbdPositions<'a> {
+    /// One `[t, h, w, e]` per row: M-RoPE (`MTMD_POS_TYPE_MROPE`).
+    Streams(&'a [[usize; 4]]),
+    /// Row `b` at `start + b` (`MTMD_POS_TYPE_NORMAL`).
+    Run(usize),
+}
+
+/// Which rows of the batch a row attends to, besides the cache's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowAttention {
+    /// Itself and the rows before it.
+    Causal,
+    /// Every row of the batch (`llama_set_causal_attn(false)`).
+    NonCausal,
+}
+
+/// How a model places embedding rows ([`Decoder::embedding_rows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowLayout {
+    /// Four M-RoPE streams a row ([`EmbdPositions::Streams`]).
+    Mrope,
+    /// One text position a row ([`EmbdPositions::Run`]).
+    Text,
+}
+
+/// What [`Decoder::embedding_rows`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddingRowSpec {
+    /// `n_embd_inp`.
+    pub width: usize,
+    pub layout: RowLayout,
+}
+
 /// Embedding rows checked against the model ([`Decoder::embd_rows`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EmbdRows<'a> {
     data: &'a [f32],
-    pos: &'a [[usize; 4]],
+    pos: EmbdPositions<'a>,
+    n_rows: usize,
+    attention: RowAttention,
     /// `n_embd_inp`.
     width: usize,
     n_deepstack_layers: usize,
@@ -74,7 +127,7 @@ impl<'a> BatchRows<'a> {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Tokens { ids, .. } => ids.len(),
-            Self::Embd(e) => e.pos.len(),
+            Self::Embd(e) => e.n_rows,
         }
     }
 
@@ -88,22 +141,61 @@ impl<'a> BatchRows<'a> {
     }
 
     /// The first row's position: what the device arms and the windows
-    /// compare against. For embedding rows its `t`, which no device arm
-    /// compares ([`Self::continues`]) and no window reads (refused).
+    /// compare against. For rows at M-RoPE streams their `t`, which no
+    /// device arm compares ([`Self::continues`]) and no window reads
+    /// (refused); for rows at text positions the first, as a token's.
     pub(crate) fn start_pos(&self) -> usize {
         match self {
             Self::Tokens { start_pos, .. } => *start_pos,
-            Self::Embd(e) => e.pos.first().map_or(0, |p| p[0]),
+            Self::Embd(e) => match e.pos {
+                EmbdPositions::Streams(pos) => pos.first().map_or(0, |p| p[0]),
+                EmbdPositions::Run(start) => start,
+            },
         }
     }
 
-    /// Whether the rows carry their own M-RoPE streams. Only the host
-    /// and Metal bodies rotate such a row; the CUDA, ROCm and Vulkan
-    /// arms rotate row `b` at `start_pos + b` and take no such batch
-    /// (their builds refuse an image before one exists), nor do the
-    /// Metal hybrid runs, whose models decode no embedding rows.
+    /// Whether a device run that knows only token batches must decline
+    /// this one: rows carrying their own M-RoPE streams, or rows that
+    /// see the rows after them. Only the host body and Metal's per-layer
+    /// attention take every such batch; the CUDA, ROCm and Vulkan arms
+    /// rotate row `b` at `start_pos + b` and attend causally (their
+    /// builds refuse an image before one exists), the Metal hybrid and
+    /// tail runs are token-only, and the fused Metal stack and layer
+    /// take streams but attend causally ([`Self::non_causal`]).
     pub(crate) fn carries_streams(&self) -> bool {
-        matches!(self, Self::Embd(_))
+        match self {
+            Self::Tokens { .. } => false,
+            Self::Embd(e) => {
+                matches!(e.pos, EmbdPositions::Streams(_)) || e.attention == RowAttention::NonCausal
+            }
+        }
+    }
+
+    /// Whether every row sees every other row of the batch.
+    pub(crate) fn non_causal(&self) -> bool {
+        matches!(self, Self::Embd(e) if e.attention == RowAttention::NonCausal)
+    }
+
+    /// The keys query `b` reads from a cache of `base` rows before the
+    /// batch's: the first `base + b + 1` rows, or every row of the batch
+    /// when it is non-causal, the window (`window`, the layer's for the
+    /// query's position) stretched by the rows ahead of the query, which
+    /// `is_masked_swa` never hides. Returns `(seq_len, window)` for
+    /// `causal_gqa_attention_row`, which reads the last `window` of the
+    /// first `seq_len` rows. Chunked windows take no non-causal batch
+    /// ([`Decoder::embd_rows`]).
+    pub(crate) fn keys_for_query(
+        &self,
+        b: usize,
+        base: usize,
+        window: Option<usize>,
+    ) -> (usize, Option<usize>) {
+        if self.non_causal() {
+            let ahead = self.len() - 1 - b;
+            (base + self.len(), window.map(|w| w + ahead))
+        } else {
+            (base + b + 1, window)
+        }
     }
 
     /// Whether this batch continues `cache`'s sequence where a device
@@ -115,7 +207,11 @@ impl<'a> BatchRows<'a> {
     #[cfg(feature = "metal")]
     pub(crate) fn continues(&self, cache: &frink_core::cache::KvCache) -> bool {
         match self {
-            Self::Tokens { start_pos, .. } => start_pos + cache.position_lag() == cache.positions(),
+            Self::Tokens { start_pos, .. }
+            | Self::Embd(EmbdRows {
+                pos: EmbdPositions::Run(start_pos),
+                ..
+            }) => start_pos + cache.position_lag() == cache.positions(),
             Self::Embd(_) => true,
         }
     }
@@ -136,18 +232,40 @@ impl<'a> BatchRows<'a> {
     #[cfg(feature = "metal")]
     pub(crate) fn metal_positions(&self) -> frink_metal::attn::RopePositions<'a> {
         match self {
-            Self::Tokens { start_pos, .. } => frink_metal::attn::RopePositions::Run(*start_pos),
-            Self::Embd(e) => frink_metal::attn::RopePositions::Streams {
-                pos: e.pos,
-                band_stream: e.band_stream,
-            },
+            Self::Tokens { start_pos, .. }
+            | Self::Embd(EmbdRows {
+                pos: EmbdPositions::Run(start_pos),
+                ..
+            }) => frink_metal::attn::RopePositions::Run(*start_pos),
+            Self::Embd(EmbdRows {
+                pos: EmbdPositions::Streams(pos),
+                band_stream,
+                ..
+            }) => frink_metal::attn::RopePositions::Streams { pos, band_stream },
+        }
+    }
+
+    /// The batch's mask as Metal's per-layer attention takes it.
+    #[cfg(feature = "metal")]
+    pub(crate) fn metal_attention(&self) -> frink_metal::attn::BatchAttention {
+        if self.non_causal() {
+            frink_metal::attn::BatchAttention::NonCausal
+        } else {
+            frink_metal::attn::BatchAttention::Causal
         }
     }
 
     pub(crate) fn rope_pos(&self, b: usize) -> RowPos {
         match self {
-            Self::Tokens { start_pos, .. } => RowPos::Token(start_pos + b),
-            Self::Embd(e) => RowPos::Streams(e.pos[b]),
+            Self::Tokens { start_pos, .. }
+            | Self::Embd(EmbdRows {
+                pos: EmbdPositions::Run(start_pos),
+                ..
+            }) => RowPos::Token(start_pos + b),
+            Self::Embd(EmbdRows {
+                pos: EmbdPositions::Streams(pos),
+                ..
+            }) => RowPos::Streams(pos[b]),
         }
     }
 }
@@ -185,47 +303,74 @@ impl EmbdRows<'_> {
 }
 
 impl Decoder {
-    /// The width of one embedding row this model decodes
-    /// (`llama_model_n_embd_inp`): `n_embd * (1 + n_deepstack_layers)`,
-    /// or why it decodes none.
-    pub fn embedding_row_width(&self) -> Result<usize, String> {
-        let name = self.config.name;
-        let rows = self
-            .config
-            .mrope
-            .as_ref()
-            .and_then(|m| m.embedding_rows)
-            .ok_or_else(|| {
-                format!(
-                    "model `{name}` decodes no embedding rows: image input is held to libmtmd for the \
-                     Qwen-VL text towers (qwen2vl, qwen3vl) only (docs/plans/multimodal.md)"
-                )
-            })?;
-        Ok(self.config.hidden_dim * (1 + rows.n_deepstack_layers))
+    /// How this model decodes embedding rows: their width
+    /// (`llama_model_n_embd_inp`, `n_embd * (1 + n_deepstack_layers)`)
+    /// and their positions, or why it decodes none. An M-RoPE row of
+    /// `crate::mrope::MROPE_READERS` that admits rows takes them at
+    /// streams; a graph whose facts name rows at text positions
+    /// (`TopologyFacts::text_position_embedding_rows`) at those.
+    pub fn embedding_rows(&self) -> Result<EmbeddingRowSpec, String> {
+        let c = &self.config;
+        if let Some(rows) = c.mrope.as_ref().and_then(|m| m.embedding_rows) {
+            return Ok(EmbeddingRowSpec {
+                width: c.hidden_dim * (1 + rows.n_deepstack_layers),
+                layout: RowLayout::Mrope,
+            });
+        }
+        if c.text_position_embedding_rows && c.mrope.is_none() {
+            return Ok(EmbeddingRowSpec {
+                width: c.hidden_dim,
+                layout: RowLayout::Text,
+            });
+        }
+        Err(format!(
+            "model `{}` decodes no embedding rows: image input is held to libmtmd for the \
+             Qwen-VL text towers (qwen2vl, qwen3vl) and gemma3 only (docs/plans/multimodal.md)",
+            c.name
+        ))
     }
 
-    /// `data` (rows of [`Self::embedding_row_width`]) and `pos` (one
-    /// `[t, h, w, e]` per row) checked against this model, or the reason
+    /// The width of one embedding row ([`Self::embedding_rows`]).
+    pub fn embedding_row_width(&self) -> Result<usize, String> {
+        Ok(self.embedding_rows()?.width)
+    }
+
+    /// `data` (rows of [`Self::embedding_row_width`]) at `pos`, attending
+    /// as `attention` says, checked against this model, or the reason
     /// they cannot be decoded. What the token path does to a row that
     /// these rows would have to skip or emulate is refused by name: no
     /// such model is held to libmtmd.
     pub(crate) fn embd_rows<'a>(
         &'a self,
         data: &'a [f32],
-        pos: &'a [[usize; 4]],
+        pos: EmbdPositions<'a>,
+        attention: RowAttention,
     ) -> Result<EmbdRows<'a>, String> {
-        let width = self.embedding_row_width()?;
-        if pos.is_empty() || data.len() != pos.len() * width {
+        let EmbeddingRowSpec { width, layout } = self.embedding_rows()?;
+        let n_rows = match (layout, pos) {
+            (RowLayout::Mrope, EmbdPositions::Streams(p)) => p.len(),
+            (RowLayout::Text, EmbdPositions::Run(_)) => data.len() / width,
+            (RowLayout::Mrope, EmbdPositions::Run(_)) => {
+                return Err("embedding rows at text positions for an M-RoPE model".into())
+            }
+            (RowLayout::Text, EmbdPositions::Streams(_)) => {
+                return Err("embedding rows at M-RoPE streams for a model without M-RoPE".into())
+            }
+        };
+        if n_rows == 0 || data.len() != n_rows * width {
             return Err(format!(
-                "{} floats for {} positions: embedding rows are {width} wide",
+                "{} floats for {n_rows} positions: embedding rows are {width} wide",
                 data.len(),
-                pos.len()
             ));
         }
         let c = &self.config;
+        let mrope = layout == RowLayout::Mrope;
+        let non_causal = attention == RowAttention::NonCausal;
         let refused = [
             (c.adapter_switch.is_some(), "an adapter switch"),
-            (c.embedding_scale.is_some(), "an embedding scale"),
+            // A text-position row's graph scales token rows only (its
+            // facts say where); an M-RoPE graph's scale is the file's.
+            (mrope && c.embedding_scale.is_some(), "an embedding scale"),
             (self.position_embd.is_some(), "a learned position table"),
             (
                 !matches!(self.embedding_norm, crate::norm::NormOp::None),
@@ -236,7 +381,15 @@ impl Decoder {
             (self.hrm_z_l_init.is_some(), "HRM streams"),
             (self.lora_attached(), "an attached LoRA adapter"),
             (c.attn_temperature.is_some(), "an attention temperature"),
-            (c.sliding_window.is_some(), "a sliding window"),
+            // At M-RoPE streams the rows' positions are not their cache
+            // rows, which a window counts.
+            (mrope && c.sliding_window.is_some(), "a sliding window"),
+            (c.swa_chunked, "a chunked sliding window"),
+            // ALiBi reads a query as the last cached position.
+            (
+                non_causal && self.alibi_slopes.is_some(),
+                "ALiBi and non-causal attention",
+            ),
         ];
         if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
             return Err(format!(
@@ -244,14 +397,12 @@ impl Decoder {
             ));
         }
         let n_deepstack_layers = width / c.hidden_dim - 1;
-        let band_stream: &[u8] = &c
-            .mrope
-            .as_ref()
-            .expect("`embedding_row_width` admits M-RoPE models only")
-            .band_stream;
+        let band_stream: &[u8] = c.mrope.as_ref().map_or(&[], |m| &m.band_stream);
         Ok(EmbdRows {
             data,
             pos,
+            n_rows,
+            attention,
             width,
             n_deepstack_layers,
             band_stream,
@@ -275,7 +426,9 @@ mod tests {
         let pos = [[0; 4]; 2];
         let rows = EmbdRows {
             data: &data,
-            pos: &pos,
+            pos: EmbdPositions::Streams(&pos),
+            n_rows: 2,
+            attention: RowAttention::Causal,
             width: 6,
             n_deepstack_layers: 2,
             band_stream: &[],
@@ -313,8 +466,101 @@ mod tests {
         let decoder = Decoder::new_random_small(cfg, 1, 16);
         assert_eq!(decoder.embedding_row_width(), Ok(2 * hidden));
         let pos = [[0; 4]];
-        let err = decoder.embd_rows(&vec![0.0; hidden], &pos).unwrap_err();
+        let streams = EmbdPositions::Streams(&pos);
+        let causal = RowAttention::Causal;
+        let err = decoder
+            .embd_rows(&vec![0.0; hidden], streams, causal)
+            .unwrap_err();
         assert!(err.contains("rows are"), "{err}");
-        assert!(decoder.embd_rows(&vec![0.0; 2 * hidden], &pos).is_ok());
+        assert!(decoder
+            .embd_rows(&vec![0.0; 2 * hidden], streams, causal)
+            .is_ok());
+        let err = decoder
+            .embd_rows(&vec![0.0; 2 * hidden], EmbdPositions::Run(0), causal)
+            .unwrap_err();
+        assert!(err.contains("M-RoPE model"), "{err}");
+    }
+
+    /// A graph whose facts name rows at text positions takes them one
+    /// position a row, its token scale and sliding window admitted (the
+    /// scale is the token lookup's, and the rows' positions are their
+    /// cache rows); the same scale or window at M-RoPE streams is
+    /// refused.
+    ///
+    /// Sabotage: refuse `embedding_scale` whatever the layout; the
+    /// second `is_ok` goes red.
+    #[test]
+    fn rows_at_text_positions_keep_the_token_scale_and_the_window() {
+        let mut cfg = crate::config::test_dense_fixture();
+        cfg.text_position_embedding_rows = true;
+        cfg.embedding_scale = Some(4.0);
+        cfg.sliding_window = Some(2);
+        let hidden = cfg.hidden_dim;
+        let decoder = Decoder::new_random_small(cfg, 1, 16);
+        let spec = decoder.embedding_rows().unwrap();
+        assert_eq!(
+            spec,
+            EmbeddingRowSpec {
+                width: hidden,
+                layout: RowLayout::Text
+            }
+        );
+        let three = vec![0.0; 3 * hidden];
+        let rows = decoder
+            .embd_rows(&three, EmbdPositions::Run(5), RowAttention::NonCausal)
+            .unwrap();
+        let batch = BatchRows::Embd(rows);
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch.start_pos(), 5);
+        assert_eq!(batch.rope_pos(2), RowPos::Token(7));
+        assert!(decoder
+            .embd_rows(
+                &vec![0.0; hidden],
+                EmbdPositions::Run(0),
+                RowAttention::Causal
+            )
+            .is_ok());
+        let pos = [[0; 4]];
+        let err = decoder
+            .embd_rows(
+                &vec![0.0; hidden],
+                EmbdPositions::Streams(&pos),
+                RowAttention::Causal,
+            )
+            .unwrap_err();
+        assert!(err.contains("without M-RoPE"), "{err}");
+    }
+
+    /// A non-causal batch of three rows after five cached ones: every
+    /// query reads all eight rows, its window stretched by the rows
+    /// ahead of it so `is_masked_swa`'s `p_q - p_k < n_swa` still hides
+    /// the old ones and nothing hides the batch. A causal batch reads
+    /// its prefix with the window as it is.
+    ///
+    /// Sabotage: the window not stretched (`window.map(|w| w)`); row 0's
+    /// window reads 2 and the assertion goes red.
+    #[test]
+    fn a_non_causal_query_reads_the_whole_batch_within_its_window() {
+        let data = [0.0f32; 3];
+        let rows = |attention| {
+            BatchRows::Embd(EmbdRows {
+                data: &data,
+                pos: EmbdPositions::Run(5),
+                n_rows: 3,
+                attention,
+                width: 1,
+                n_deepstack_layers: 0,
+                band_stream: &[],
+            })
+        };
+        let nc = rows(RowAttention::NonCausal);
+        assert!(nc.non_causal() && nc.carries_streams());
+        assert_eq!(nc.keys_for_query(0, 5, Some(2)), (8, Some(4)));
+        assert_eq!(nc.keys_for_query(2, 5, Some(2)), (8, Some(2)));
+        assert_eq!(nc.keys_for_query(1, 5, None), (8, None));
+        let c = rows(RowAttention::Causal);
+        assert!(!c.non_causal() && !c.carries_streams());
+        assert_eq!(c.keys_for_query(0, 5, Some(2)), (6, Some(2)));
+        assert_eq!(c.keys_for_query(2, 5, None), (8, None));
     }
 }

@@ -44,6 +44,7 @@
 mod common;
 
 use common::mmproj::{fixture, read_ppm};
+use frink_models::decoder::{EmbdPositions, RowAttention, RowLayout};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
     eval_chunks, tokenize, Chunk, EncoderDevice, ImageRows, PromptText, DEFAULT_MEDIA_MARKER,
@@ -95,8 +96,11 @@ fn golden(name: &str) -> Golden {
 
 /// The chunk lines `tools/oracle/mtmd_decode.cpp` prints: an image's
 /// with the position it starts at, counted as `mtmd_helper_eval_chunks`
-/// advances `n_past` (a token by one, an image by `n_pos`).
-fn chunk_lines(chunks: &[Chunk]) -> Vec<String> {
+/// advances `n_past` (a token by one, an image by `n_pos`). Its first two
+/// numbers are one past the last row's `x` and `y` at position 0
+/// (`mtmd_image_tokens_get_decoder_pos`): the grid under M-RoPE, the row
+/// count twice at text positions (`MTMD_POS_TYPE_NORMAL`).
+fn chunk_lines(chunks: &[Chunk], layout: RowLayout) -> Vec<String> {
     let mut t0 = 0;
     chunks
         .iter()
@@ -107,14 +111,13 @@ fn chunk_lines(chunks: &[Chunk]) -> Vec<String> {
                 format!("text {}", ids.join(" "))
             }
             Chunk::Image(img) => {
-                let line = format!(
-                    "image {} {} {} {} {t0}",
-                    img.nx,
-                    img.ny,
-                    img.n_tokens(),
-                    img.n_pos()
-                );
-                t0 += img.n_pos();
+                let (x, y) = match layout {
+                    RowLayout::Mrope => (img.nx, img.ny),
+                    RowLayout::Text => (img.n_tokens(), img.n_tokens()),
+                };
+                let n_pos = img.n_pos(layout);
+                let line = format!("image {x} {y} {} {n_pos} {t0}", img.n_tokens());
+                t0 += n_pos;
                 line
             }
         })
@@ -136,6 +139,12 @@ enum Edit {
     /// The text after an image resumed `nx` on: the same as `max(nx,
     /// ny)` for every image but `tall`.
     AdvanceByNx,
+    /// The image's batches decoded causally, as a projector outside
+    /// `mtmd_decode_use_non_causal` would have them.
+    Causal,
+    /// The image's rows scaled by `sqrt(n_embd)`, as Gemma's token
+    /// lookup scales a token's row (`gemma3.cpp:88`).
+    ScaledRows,
 }
 
 /// How the 32 greedy tokens after the prompt are decoded.
@@ -205,7 +214,7 @@ fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve:
         last: None,
     };
     let chunks = tokenize(&prompt, rows, tower.image_markers(), &encode).unwrap();
-    let lines = chunk_lines(&chunks);
+    let lines = chunk_lines(&chunks, decoder.embedding_rows().unwrap().layout);
 
     let mut kv = common::graph_caches(&decoder);
     let evaluated = match edit {
@@ -255,23 +264,48 @@ fn eval_by_hand(
                 }
             }
             Chunk::Image(img) => {
-                let pos: Vec<[usize; 4]> = img
-                    .positions(n_past)
-                    .into_iter()
-                    .map(|[t, y, x, z]| match edit {
-                        Edit::SwapXy => [t, x, y, z],
-                        Edit::FlatPositions => [t, t, t, 0],
-                        _ => [t, y, x, z],
-                    })
-                    .collect();
+                let layout = decoder.embedding_rows().unwrap().layout;
+                let attention = match edit {
+                    Edit::Causal => RowAttention::Causal,
+                    _ => img.attention,
+                };
+                let scale = (img.width as f32).sqrt();
+                let data: Vec<f32> = match edit {
+                    Edit::ScaledRows => img.data.iter().map(|v| v * scale).collect(),
+                    _ => img.data.clone(),
+                };
                 let width = img.width;
-                for (rows, pos) in img.data.chunks(n_batch * width).zip(pos.chunks(n_batch)) {
-                    decoder.forward_embd_batch(rows, pos, kv).unwrap();
+                match layout {
+                    RowLayout::Mrope => {
+                        let pos: Vec<[usize; 4]> = img
+                            .positions(n_past)
+                            .into_iter()
+                            .map(|[t, y, x, z]| match edit {
+                                Edit::SwapXy => [t, x, y, z],
+                                Edit::FlatPositions => [t, t, t, 0],
+                                _ => [t, y, x, z],
+                            })
+                            .collect();
+                        for (rows, pos) in data.chunks(n_batch * width).zip(pos.chunks(n_batch)) {
+                            let pos = EmbdPositions::Streams(pos);
+                            decoder
+                                .forward_embd_batch(rows, pos, attention, kv)
+                                .unwrap();
+                        }
+                    }
+                    RowLayout::Text => {
+                        for (i, rows) in data.chunks(n_batch * width).enumerate() {
+                            let pos = EmbdPositions::Run(n_past + i * n_batch);
+                            decoder
+                                .forward_embd_batch(rows, pos, attention, kv)
+                                .unwrap();
+                        }
+                    }
                 }
                 n_past += match edit {
                     Edit::AdvanceByRows => img.n_tokens(),
                     Edit::AdvanceByNx => img.nx,
-                    _ => img.n_pos(),
+                    _ => img.n_pos(layout),
                 };
                 for cache in kv.iter_mut() {
                     cache.resume_at(n_past);
@@ -330,7 +364,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 13] = [
+const GOLDENS: [GoldenRow; 17] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -398,6 +432,20 @@ const GOLDENS: [GoldenRow; 13] = [
         "qwen3vl_mmproj",
         "qwen3vl_sections",
         &["large", "large"],
+    ),
+    ("gemma3_small", "gemma3_mmproj", "gemma3_text", &["small"]),
+    ("gemma3_tall", "gemma3_mmproj", "gemma3_text", &["tall"]),
+    (
+        "gemma3_large_b5",
+        "gemma3_mmproj",
+        "gemma3_text",
+        &["large"],
+    ),
+    (
+        "gemma3_two_b5",
+        "gemma3_mmproj",
+        "gemma3_text",
+        &["tall", "small"],
     ),
 ];
 
@@ -505,6 +553,60 @@ fn two_adjacent_images_of_one_size_are_two_images() {
     check_named("qwen3vl_same_adjacent");
 }
 
+/// Gemma 3 (docs/plans/multimodal.md, step 7): the image's 16 rows at
+/// text positions 3 to 18, one per row (`MTMD_POS_TYPE_NORMAL`, the
+/// `gemma3` tower's NEOX rope), unscaled, decoded with causal attention
+/// off, through a text tower whose sliding window of 4 on layers 0 and
+/// 2 is shorter than the image.
+#[test]
+fn gemma3_decodes_through_an_image_at_text_positions() {
+    check_named("gemma3_small");
+}
+
+/// The image taller than wide, letterboxed across.
+#[test]
+fn gemma3_decodes_through_a_tall_image() {
+    check_named("gemma3_tall");
+}
+
+/// In batches of five: each batch of the image sees itself whole and
+/// the batches before it within the window, never the ones after
+/// (`llama_set_causal_attn(false)` per `llama_decode`).
+#[test]
+fn gemma3_decodes_an_image_in_batches_of_five_each_non_causal() {
+    check_named("gemma3_large_b5");
+}
+
+/// Two images, text between: the second starts 16 positions past the
+/// first's start plus the text, as many as the first has rows.
+#[test]
+fn gemma3_decodes_through_two_images_in_batches_of_five() {
+    check_named("gemma3_two_b5");
+}
+
+/// The rules Gemma 3's decode adds matter on these fixtures: the image
+/// decoded causally, its rows scaled as the token lookup scales a
+/// token's, or the text resumed `nx` on (the pooled side, as an M-RoPE
+/// image would advance it) each miss libmtmd by far more than [`TOL`].
+///
+/// Sabotage: `VisionTower::decode_attention` answering `Causal` for
+/// Gemma 3 turns every `gemma3_*` golden red at step 0; the `embd_rows`
+/// refusal of `embedding_scale` restated for every layout refuses
+/// them all.
+#[test]
+fn gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
+    for name in ["gemma3_small", "gemma3_large_b5", "gemma3_two_b5"] {
+        let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+        let g = golden(name);
+        for edit in [Edit::Causal, Edit::ScaledRows, Edit::AdvanceByNx] {
+            let got = run(mmproj, text, images, &g, edit, HOST);
+            let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+            eprintln!("{name}: sabotage misses by {w}");
+            assert!(w > 4.0 * TOL, "{name}: a sabotaged rule misses by only {w}");
+        }
+    }
+}
+
 /// Where the text resumes after each image decides every later image's
 /// positions and every later token's: the text resumed `nx * ny` on, or
 /// `nx` on, misses libmtmd by far more than [`TOL`] on the goldens with
@@ -568,6 +670,7 @@ fn rows_of_the_wrong_width_are_refused() {
         width: width + 1,
         nx: 2,
         ny: 1,
+        attention: RowAttention::Causal,
     };
     let mut kv = common::graph_caches(&decoder);
     let err = eval_chunks(&decoder, &[Chunk::Image(img)], 0, 16, &mut kv).unwrap_err();
@@ -671,20 +774,18 @@ mod metal {
                 let ((worst, _), got) = check_run(name, mmproj, text, images, tol, serve);
                 spread.push(worst);
                 let g = golden(name);
-                let image_rows = |line: &str| -> Option<(usize, usize)> {
-                    let mut f = line.strip_prefix("image ")?.split(' ');
-                    let (nx, ny): (usize, usize) =
-                        (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
-                    Some((nx, ny))
+                // An image line's third number is its rows.
+                let image_rows = |line: &str| -> Option<usize> {
+                    line.strip_prefix("image ")?.split(' ').nth(2)?.parse().ok()
                 };
                 // Every image's cache rows: a text chunk takes one row
                 // per token, an image one per merged token.
                 let mut images_at = Vec::new();
                 let mut row = 0;
                 for c in &g.chunks {
-                    if let Some((nx, ny)) = image_rows(c) {
-                        images_at.push(row..row + nx * ny);
-                        row += nx * ny;
+                    if let Some(n) = image_rows(c) {
+                        images_at.push(row..row + n);
+                        row += n;
                     } else {
                         row += c.split(' ').count() - 1;
                     }
@@ -710,6 +811,38 @@ mod metal {
                 spread[spread.len() / 2],
                 spread.len()
             );
+        }
+    }
+
+    /// Gemma 3's image batches are non-causal on the device too: decoded
+    /// causally, scaled as tokens, or with the text resumed `nx` on, the
+    /// image misses libmtmd by more than twice [`METAL_TOL`] with the
+    /// host's encoder and by more than [`METAL_ENCODER_TOL`] with
+    /// Metal's. Without this, a per-layer launch that dropped its
+    /// visible ranges (attending causally) would pass the test above
+    /// wherever the rounding hid it.
+    ///
+    /// Sabotage: `BatchRows::metal_attention` answering `Causal`; the
+    /// test above goes red at `gemma3_small` step 0 (0.09 off).
+    #[test]
+    #[ignore = "needs Apple Metal GPU"]
+    fn metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
+        if !metal_pinned() {
+            return;
+        }
+        let floors = [2.0 * METAL_TOL, METAL_ENCODER_TOL];
+        for ((how, serve, _), floor) in SERVES.into_iter().zip(floors) {
+            let name = "gemma3_small";
+            let g = golden(name);
+            for edit in [Edit::Causal, Edit::ScaledRows, Edit::AdvanceByNx] {
+                let got = run("gemma3_mmproj", "gemma3_text", &["small"], &g, edit, serve);
+                let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+                eprintln!("{name} ({how}): Metal sabotage misses by {w}");
+                assert!(
+                    w > floor,
+                    "{name} ({how}): a sabotaged rule misses by only {w} on Metal"
+                );
+            }
         }
     }
 

@@ -82,7 +82,7 @@ pub struct InferArgs {
     /// Multimodal projector file, llama.cpp's `-mm` / `--mmproj`
     /// (`common/arg.cpp:2599`): the mmproj GGUF that encodes `--image`
     /// for the text model. Loaded and checked whenever given; served for
-    /// the Qwen-VL projectors (docs/plans/multimodal.md), every other
+    /// the Qwen-VL and Gemma 3 projectors (docs/plans/multimodal.md), every other
     /// projector refused by name.
     #[arg(long = "mmproj", visible_alias = "mm", value_name = "FILE")]
     pub mmproj: Option<String>,

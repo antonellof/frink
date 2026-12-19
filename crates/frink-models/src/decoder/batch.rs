@@ -135,7 +135,8 @@ impl Decoder {
         let tokens = rows.ids();
         let start_pos = rows.start_pos();
         // Read only by the device arms below, none of which a CPU-only
-        // build compiles.
+        // build compiles: rows a token-only device run declines (M-RoPE
+        // streams, or a non-causal batch).
         let carries_streams = rows.carries_streams();
         let _ = carries_streams;
         if batch_size == 0 {
@@ -400,8 +401,11 @@ impl Decoder {
             // One-CB dense prefill (RMSNorm→QKV GEMM→attn→O→FFN) when every
             // projection has mul_mm_sg and the layer has no QKV bias / QK-norm.
             #[cfg(feature = "metal")]
+            // It attends causally: a non-causal batch is the per-layer
+            // arm's below.
             if use_metal_attn
                 && batch_size >= 4
+                && !rows.non_causal()
                 && Self::metal_prefill_dense_layer_eligible(
                     layer,
                     &self.config,
@@ -691,6 +695,7 @@ impl Decoder {
                                         rows.metal_positions(),
                                         self.config.attn_logit_softcap,
                                         window,
+                                        rows.metal_attention(),
                                         false,
                                     )
                                     .map(
@@ -896,8 +901,11 @@ impl Decoder {
                 // samples while doing the *same* KV work as this one - at
                 // `pp512` the 512-wide window covers the whole prompt.
                 let sinks = layer.attn.sinks.as_deref();
+                // A non-causal batch (`BatchRows::keys_for_query`) takes
+                // the per-query path too: the blocked and one-chunk
+                // kernels attend causally.
                 let blocked = match (batch_window, sinks) {
-                    _ if one_chunk => None,
+                    _ if one_chunk || rows.non_causal() => None,
                     (crate::config::BatchWindow::Uniform(window), None) => Some(window),
                     (crate::config::BatchWindow::Uniform(_), Some(_))
                     | (crate::config::BatchWindow::PerQuery, _) => None,
@@ -922,7 +930,13 @@ impl Decoder {
                         out.par_chunks_mut(out_width)
                             .enumerate()
                             .for_each(|(b, dest)| {
-                                let seq_len_b = base_seq_len + b + 1;
+                                // Row `b` is position `start_pos + b`,
+                                // as the RoPE loop above had it.
+                                let (seq_len_b, window_b) = rows.keys_for_query(
+                                    b,
+                                    base_seq_len,
+                                    self.config.layer_spec(l).window_for_query(start_pos + b),
+                                );
                                 let attn_out = causal_gqa_attention_row(
                                     &q_batch[b * q_width..(b + 1) * q_width],
                                     rows_k.slice(0..seq_len_b * kv_width),
@@ -932,9 +946,7 @@ impl Decoder {
                                     head_dim,
                                     v_head_dim,
                                     seq_len_b,
-                                    // Row `b` is position `start_pos + b`,
-                                    // as the RoPE loop above had it.
-                                    self.config.layer_spec(l).window_for_query(start_pos + b),
+                                    window_b,
                                     sinks,
                                     // The sink arm carries no softcap, as
                                     // `push_and_attend_row` has it.

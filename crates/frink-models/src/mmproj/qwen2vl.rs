@@ -167,8 +167,7 @@ impl Qwen2VlVision {
             let inputs = BlockInputs {
                 hp,
                 n: grid.n_patches(),
-                rope: &rope,
-                table: &table,
+                rope: Some((&rope, &table)),
                 window_ends,
             };
             inp_l = layer.forward(b, &inp_l, &inputs, il, tap)?;

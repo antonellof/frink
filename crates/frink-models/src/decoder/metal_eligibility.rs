@@ -686,6 +686,10 @@ mod tests {
             // table is read only by embedding rows, which carry it to the
             // device arms themselves (`BatchRows::metal_positions`).
             mrope: _,
+            // Rows at text positions rotate as tokens there do; a
+            // non-causal batch is declined by the fused arms and taken by
+            // the per-layer one (`BatchRows::non_causal`).
+            text_position_embedding_rows: _,
             router_input: _,
             block_sub_norms: _,
             parallel_residual: _,

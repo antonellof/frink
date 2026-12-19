@@ -11,12 +11,16 @@
 //! (`load_tower`): its blocks are [`VisionLayer`]s with a fused QKV
 //! ([`Qkv::Fused`]) and an ungated GELU ([`BlockFfn::Gelu`]), and what
 //! only it has (the patch bias, the learned position table, the
-//! deepstack mergers) are its own fields.
+//! deepstack mergers) are its own fields. `gemma3` (SigLIP,
+//! `models/siglip.cpp`) has its own tower and loader in
+//! [`super::gemma3`], over the same hyperparameters ([`hparams`]'s
+//! Gemma 3 arm) and tensor reader ([`super::reader`]).
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
 //! graph into one not built (window attention on Qwen2-VL, a GELU or
-//! ungated FFN on Qwen2.5-VL, GQA), a weight in a type other than F32,
+//! ungated FFN on Qwen2.5-VL, a quick-GELU or SiLU FFN on Qwen3-VL or
+//! Gemma 3, GQA), a weight in a type other than F32,
 //! F16, BF16 or Q8_0 (a patch kernel other than F32 or F16), or a
 //! tensor the graph would read and this build would not. Keys that are dead for
 //! the served projectors upstream stay dead here (`image_grid_pinpoints`,
@@ -27,13 +31,12 @@
 
 use std::path::Path;
 
-use half::f16;
-
-use frink_gguf::{GgmlType, GgufFile, GgufValue, TensorSource};
+use frink_gguf::{GgufFile, GgufValue, TensorSource};
 
 use super::ops::{Linear, Matrix, Norm, NormKind};
-use super::preprocess::SmartResize;
+use super::preprocess::{Resize, SmartResize};
 use super::projector::{classify, Projector, ProjectorVerdict};
+use super::reader::{f32_array, required_u32, u32_key, Reader};
 
 /// Where the plan for everything refused here lives.
 pub const PLAN_DOC: &str = "docs/plans/multimodal.md";
@@ -54,11 +57,11 @@ pub enum MmprojError {
     Device(String),
 }
 
-fn refused(what: impl Into<String>) -> MmprojError {
+pub(super) fn refused(what: impl Into<String>) -> MmprojError {
     MmprojError::Refused(what.into())
 }
 
-fn invalid(what: impl Into<String>) -> MmprojError {
+pub(super) fn invalid(what: impl Into<String>) -> MmprojError {
     MmprojError::Invalid(what.into())
 }
 
@@ -101,14 +104,15 @@ impl WindowAttention {
 /// 112 pixels, eight 14-pixel patches).
 pub const DEFAULT_ATTN_WINDOW_SIZE: usize = 112;
 
-/// The Qwen-VL vision hyperparameters, resolved as libmtmd resolves
-/// them.
+/// A served tower's vision hyperparameters, resolved as libmtmd
+/// resolves them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisionHparams {
     /// Which served projector the file names.
     pub projector: Projector,
-    /// `NORM_TYPE_RMS` for Qwen2.5-VL, `NORM_TYPE_NORMAL` for Qwen2-VL
-    /// and Qwen3-VL: the graph picks it by projector, not by a key.
+    /// `NORM_TYPE_RMS` for Qwen2.5-VL, `NORM_TYPE_NORMAL` for Qwen2-VL,
+    /// Qwen3-VL and Gemma 3: the graph picks it by projector, not by a
+    /// key.
     pub norm: NormKind,
     /// `Some` when the file's `n_wa_pattern` is above 0 (Qwen2.5-VL).
     pub window: Option<WindowAttention>,
@@ -120,13 +124,16 @@ pub struct VisionHparams {
     pub n_layer: usize,
     pub eps: f32,
     pub patch_size: usize,
+    /// Qwen-VL's 2x2 merge (2), or Gemma 3's pool side.
     pub n_merge: usize,
     pub image_mean: [f32; 3],
     pub image_std: [f32; 3],
     pub ffn_op: FfnOp,
-    /// `smart_resize`'s bounds after `set_limit_image_tokens(8, 4096)`,
-    /// the file's optional pixel keys and `set_default_max_tokens(46*46)`.
-    pub resize: SmartResize,
+    /// The preprocessor's sizing: for Qwen-VL `smart_resize`'s bounds
+    /// after `set_limit_image_tokens(8, 4096)`, the file's optional pixel
+    /// keys and `set_default_max_tokens(46*46)`; for Gemma 3 the image
+    /// letterboxed into `clip.vision.image_size`.
+    pub resize: Resize,
 }
 
 impl VisionHparams {
@@ -278,6 +285,8 @@ pub enum VisionTower {
     Qwen2Vl(Qwen2VlVision),
     /// `qwen3vl_merger`.
     Qwen3Vl(Qwen3VlVision),
+    /// `gemma3` ([`super::gemma3`]).
+    Gemma3(super::gemma3::Gemma3Vision),
 }
 
 impl VisionTower {
@@ -292,6 +301,7 @@ impl VisionTower {
                 Ok(Self::Qwen2Vl(load_qwen2vl(file, p)?))
             }
             Projector::Qwen3Vl => Ok(Self::Qwen3Vl(load_qwen3vl(file)?)),
+            Projector::Gemma3 => Ok(Self::Gemma3(super::gemma3::load_gemma3(file)?)),
         }
     }
 }
@@ -315,37 +325,13 @@ pub fn projector_of(file: &impl TensorSource) -> Result<Projector, MmprojError> 
     }
 }
 
-fn u32_key(file: &impl TensorSource, key: &str) -> Result<Option<usize>, MmprojError> {
-    match file.metadata(key) {
-        None => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .map(|n| Some(n as usize))
-            .ok_or_else(|| invalid(format!("{key} is not an integer"))),
-    }
-}
-
-fn required_u32(file: &impl TensorSource, key: &str) -> Result<usize, MmprojError> {
-    u32_key(file, key)?.ok_or_else(|| invalid(format!("missing key {key}")))
-}
-
-fn f32_array(file: &impl TensorSource, key: &str) -> Result<Vec<f32>, MmprojError> {
-    match file.metadata(key) {
-        None => Ok(Vec::new()),
-        Some(GgufValue::Array(items)) => items
-            .iter()
-            .map(|v| {
-                v.as_f32()
-                    .ok_or_else(|| invalid(format!("{key} holds a non-float")))
-            })
-            .collect(),
-        Some(_) => Err(invalid(format!("{key} is not an array"))),
-    }
-}
-
-/// `load_hparams` for `PROJECTOR_TYPE_QWEN2VL`, `_QWEN25VL` and
-/// `_QWEN3VL` (one arm upstream).
-fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHparams, MmprojError> {
+/// `load_hparams`: the keys every projector reads, then the arm of the
+/// projector's own (`PROJECTOR_TYPE_QWEN2VL`, `_QWEN25VL` and
+/// `_QWEN3VL` share one upstream, `_GEMMA3` has its own).
+pub(super) fn hparams(
+    file: &impl TensorSource,
+    projector: Projector,
+) -> Result<VisionHparams, MmprojError> {
     let name = projector.name();
     let n_embd = required_u32(file, "clip.vision.embedding_length")?;
     let n_head = required_u32(file, "clip.vision.attention.head_count")?;
@@ -356,7 +342,7 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
         .metadata("clip.vision.attention.layer_norm_epsilon")
         .and_then(GgufValue::as_f32)
         .ok_or_else(|| invalid("missing key clip.vision.attention.layer_norm_epsilon"))?;
-    required_u32(file, "clip.vision.image_size")?;
+    let image_size = required_u32(file, "clip.vision.image_size")?;
     let patch_size = required_u32(file, "clip.vision.patch_size")?;
     if n_head == 0 || patch_size == 0 {
         return Err(invalid("head count and patch size must be positive"));
@@ -371,22 +357,11 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
             )));
         }
     }
-    if d_head == 0 || !d_head.is_multiple_of(4) {
-        return Err(invalid(format!(
-            "vision head width {d_head}: the M-RoPE sections are d_head / 4"
-        )));
-    }
-    // Qwen3-VL views the fused QKV at offsets `n_embd` and `2 * n_embd`
-    // with heads of `d_head`: another head width would read across Q,
-    // K and V.
-    if projector == Projector::Qwen3Vl && n_head * d_head != n_embd {
-        return Err(refused(format!(
-            "{name} with {n_head} heads of {d_head} for a width of {n_embd} \
-             (the fused QKV is viewed at multiples of the width)"
-        )));
+    if d_head == 0 {
+        return Err(invalid("vision head width 0"));
     }
 
-    // Dead for this projector, validated for all as upstream does.
+    // Dead for these projectors, validated for all as upstream does.
     if let Some(GgufValue::Array(p)) = file.metadata("clip.vision.image_grid_pinpoints") {
         if p.len() % 2 != 0 {
             return Err(invalid(
@@ -406,23 +381,22 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
     let use_silu = file.metadata_bool("clip.use_silu").unwrap_or(false);
     // Each projector's converter writes one FFN; the others are graphs
     // this build does not run (a GELU-gated or quick-GELU-gated 2.5, a
-    // GELU or SiLU Qwen2-VL).
+    // GELU or SiLU Qwen2-VL, a quick-GELU or SiLU Qwen3-VL or Gemma 3).
     let ffn_op = match (projector, use_gelu, use_silu) {
         (_, true, true) => return Err(invalid("both use_gelu and use_silu are set to true")),
         (Projector::Qwen2Vl, false, false) => FfnOp::GeluQuick,
         (Projector::Qwen25Vl, false, true) => FfnOp::Silu,
-        (Projector::Qwen3Vl, true, false) => FfnOp::Gelu,
-        (Projector::Qwen3Vl, false, false) => {
+        (Projector::Qwen3Vl | Projector::Gemma3, true, false) => FfnOp::Gelu,
+        (Projector::Qwen3Vl | Projector::Gemma3, false, false) => {
             return Err(refused(format!(
                 "{name} without clip.use_gelu (an FFN_GELU_QUICK block FFN)"
             )))
         }
-        (Projector::Qwen3Vl, false, true) => {
+        (Projector::Qwen3Vl | Projector::Gemma3 | Projector::Qwen2Vl, false, true) => {
             return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)")))
         }
-        (_, true, false) => return Err(refused(format!("{name} with clip.use_gelu (FFN_GELU)"))),
-        (Projector::Qwen2Vl, false, true) => {
-            return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)")))
+        (Projector::Qwen2Vl | Projector::Qwen25Vl, true, false) => {
+            return Err(refused(format!("{name} with clip.use_gelu (FFN_GELU)")))
         }
         (Projector::Qwen25Vl, false, false) => {
             return Err(refused(format!(
@@ -441,7 +415,65 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
         )));
     }
 
-    // The Qwen-VL arm.
+    let arm = match projector {
+        Projector::Qwen2Vl | Projector::Qwen25Vl | Projector::Qwen3Vl => {
+            qwen_arm(file, projector, n_embd, n_head, d_head, patch_size)?
+        }
+        Projector::Gemma3 => gemma3_arm(file, image_size, patch_size)?,
+    };
+
+    Ok(VisionHparams {
+        projector,
+        norm: arm.norm,
+        window: arm.window,
+        n_embd,
+        n_head,
+        d_head,
+        n_ff,
+        n_layer,
+        eps,
+        patch_size,
+        n_merge: arm.n_merge,
+        image_mean: [mean[0], mean[1], mean[2]],
+        image_std: [std[0], std[1], std[2]],
+        ffn_op,
+        resize: arm.resize,
+    })
+}
+
+/// What a projector's own arm of `load_hparams` decides.
+struct Arm {
+    norm: NormKind,
+    window: Option<WindowAttention>,
+    n_merge: usize,
+    resize: Resize,
+}
+
+/// The Qwen-VL arm: the M-RoPE head split, the 2x2 merge, Qwen2.5-VL's
+/// windows and `smart_resize`'s bounds.
+fn qwen_arm(
+    file: &impl TensorSource,
+    projector: Projector,
+    n_embd: usize,
+    n_head: usize,
+    d_head: usize,
+    patch_size: usize,
+) -> Result<Arm, MmprojError> {
+    let name = projector.name();
+    if !d_head.is_multiple_of(4) {
+        return Err(invalid(format!(
+            "vision head width {d_head}: the M-RoPE sections are d_head / 4"
+        )));
+    }
+    // Qwen3-VL views the fused QKV at offsets `n_embd` and `2 * n_embd`
+    // with heads of `d_head`: another head width would read across Q,
+    // K and V.
+    if projector == Projector::Qwen3Vl && n_head * d_head != n_embd {
+        return Err(refused(format!(
+            "{name} with {n_head} heads of {d_head} for a width of {n_embd} \
+             (the fused QKV is viewed at multiples of the width)"
+        )));
+    }
     let n_merge = u32_key(file, "clip.vision.spatial_merge_size")?.unwrap_or(2);
     if n_merge != 2 {
         return Err(invalid(format!("spatial_merge_size ({n_merge}) must be 2")));
@@ -453,12 +485,6 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
     // Neither Qwen2-VL's nor Qwen3-VL's graph has window code: a
     // pattern above 0 is a model upstream would run without its windows.
     let window = match (projector, wa) {
-        (Projector::Qwen2Vl | Projector::Qwen3Vl, Some(wa)) if wa > 0 => {
-            return Err(refused(format!(
-                "{name} with window attention (clip.vision.n_wa_pattern = {wa})"
-            )));
-        }
-        (Projector::Qwen2Vl | Projector::Qwen3Vl, _) => None,
         (Projector::Qwen25Vl, None) => {
             return Err(invalid("missing key clip.vision.n_wa_pattern"));
         }
@@ -477,6 +503,12 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
                 grid_window,
             })
         }
+        (_, Some(wa)) if wa > 0 => {
+            return Err(refused(format!(
+                "{name} with window attention (clip.vision.n_wa_pattern = {wa})"
+            )));
+        }
+        _ => None,
     };
     let patch_area = patch_size * patch_size * n_merge * n_merge;
     let mut min_pixels = 8 * patch_area;
@@ -493,191 +525,51 @@ fn hparams(file: &impl TensorSource, projector: Projector) -> Result<VisionHpara
         max_pixels = cap;
     }
     min_pixels = min_pixels.min(max_pixels);
-
-    Ok(VisionHparams {
-        projector,
+    Ok(Arm {
         norm: match projector {
-            Projector::Qwen2Vl | Projector::Qwen3Vl => NormKind::Layer,
             Projector::Qwen25Vl => NormKind::Rms,
+            _ => NormKind::Layer,
         },
         window,
-        n_embd,
-        n_head,
-        d_head,
-        n_ff,
-        n_layer,
-        eps,
-        patch_size,
         n_merge,
-        image_mean: [mean[0], mean[1], mean[2]],
-        image_std: [std[0], std[1], std[2]],
-        ffn_op,
-        resize: SmartResize {
+        resize: Resize::Smart(SmartResize {
             align: patch_size * n_merge,
             min_pixels,
             max_pixels,
-        },
+        }),
     })
 }
 
-/// Reads tensors and remembers which, so the ones nobody read can be
-/// refused by name.
-struct Reader<'a> {
-    file: &'a GgufFile,
-    taken: std::collections::BTreeSet<String>,
-}
-
-/// A tensor as stored: its ggml shape (`ne`), type and bytes.
-type RawTensor<'a> = (Vec<usize>, GgmlType, &'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn has(&self, name: &str) -> bool {
-        self.file.find_tensor(name).is_some()
+/// The Gemma 3 arm (`mtmd-model.cpp:651-658`): the pool's side from
+/// `clip.vision.projector.scale_factor`, 4 when absent, and the fixed
+/// square preprocessor with the bilinear filter. The graph
+/// (`models/siglip.cpp`) pools the square patch grid by that side, so a
+/// grid it does not tile is a pool that drops patches upstream while
+/// the token count (`n_patches / n_merge^2`) still counts them: refused.
+fn gemma3_arm(
+    file: &impl TensorSource,
+    image_size: usize,
+    patch_size: usize,
+) -> Result<Arm, MmprojError> {
+    let n_merge = u32_key(file, "clip.vision.projector.scale_factor")?.unwrap_or(4);
+    let side = image_size / patch_size;
+    if n_merge == 0 || side == 0 {
+        return Err(invalid(format!(
+            "gemma3 with a pool of {n_merge} over {side} patches a side"
+        )));
     }
-
-    /// A tensor's ggml shape (`ne`) and raw bytes, if present.
-    fn raw(&mut self, name: &str) -> Result<Option<RawTensor<'a>>, MmprojError> {
-        let Some(info) = self.file.find_tensor(name) else {
-            return Ok(None);
-        };
-        self.taken.insert(name.to_string());
-        let shape = info.shape.iter().map(|&d| d as usize).collect();
-        Ok(Some((shape, info.dtype, self.file.tensor_bytes(name)?)))
+    if !image_size.is_multiple_of(patch_size) || !side.is_multiple_of(n_merge) {
+        return Err(refused(format!(
+            "gemma3 with an image of {image_size} in patches of {patch_size} pooled by \
+             {n_merge} (a grid the pool does not tile)"
+        )));
     }
-
-    fn vector(&mut self, name: &str, len: usize) -> Result<Option<Vec<f32>>, MmprojError> {
-        let Some((shape, dtype, raw)) = self.raw(name)? else {
-            return Ok(None);
-        };
-        if shape.iter().product::<usize>() != len {
-            return Err(invalid(format!(
-                "{name} has shape {shape:?}, expected {len} elements"
-            )));
-        }
-        match dtype {
-            GgmlType::F32 => Ok(Some(
-                raw.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| f32::from_le_bytes(*c))
-                    .collect(),
-            )),
-            other => Err(refused(format!("mmproj vector {name} stored as {other:?}"))),
-        }
-    }
-
-    fn required_vector(&mut self, name: &str, len: usize) -> Result<Vec<f32>, MmprojError> {
-        self.vector(name, len)?
-            .ok_or_else(|| invalid(format!("missing tensor {name}")))
-    }
-
-    /// A `[rows, cols]` matrix (ggml `ne = [cols, rows, ...]`, the
-    /// trailing dims folded into the rows' width when `cols` asks).
-    fn matrix(
-        &mut self,
-        name: &str,
-        rows: usize,
-        cols: usize,
-    ) -> Result<Option<Matrix>, MmprojError> {
-        let Some((shape, dtype, raw)) = self.raw(name)? else {
-            return Ok(None);
-        };
-        let n: usize = shape.iter().product();
-        if n != rows * cols || shape.last() != Some(&rows) {
-            return Err(invalid(format!(
-                "{name} has shape {shape:?}, expected {rows} rows of {cols}"
-            )));
-        }
-        match dtype {
-            GgmlType::F32 => Ok(Some(Matrix::F32 {
-                rows,
-                cols,
-                data: raw
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| f32::from_le_bytes(*c))
-                    .collect(),
-            })),
-            GgmlType::F16 => Ok(Some(Matrix::F16 {
-                rows,
-                cols,
-                data: raw
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| f16::from_le_bytes(*c))
-                    .collect(),
-            })),
-            // A bf16 is an f32's top sixteen bits: widened exactly.
-            GgmlType::BF16 => Ok(Some(Matrix::Bf16 {
-                rows,
-                cols,
-                data: raw
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| f32::from_bits(u32::from(u16::from_le_bytes(*c)) << 16))
-                    .collect(),
-            })),
-            GgmlType::Q8_0 => {
-                let blocks = cols / frink_quant::Q8_0_BLOCK_ELEMS;
-                if !cols.is_multiple_of(frink_quant::Q8_0_BLOCK_ELEMS)
-                    || raw.len() != rows * blocks * frink_quant::Q8_0_BLOCK_BYTES
-                {
-                    return Err(invalid(format!(
-                        "{name} is Q8_0 with rows of {cols}, not whole 32-value blocks"
-                    )));
-                }
-                Ok(Some(Matrix::Q8_0 {
-                    rows,
-                    cols,
-                    data: raw.to_vec(),
-                }))
-            }
-            other => Err(refused(format!("mmproj weight {name} stored as {other:?}"))),
-        }
-    }
-
-    /// A patch kernel: `ggml_conv_2d`'s im2col is F16 for an F16 or F32
-    /// kernel and F32 for a BF16 one, and nothing multiplies an F16
-    /// im2col by a Q8_0 kernel. The converter writes F32 or F16 whatever
-    /// the `--outtype` (`MmprojModel.tensor_force_quant`), so those two
-    /// are what is built; a BF16 kernel is a graph not built, refused by
-    /// name, and so is a Q8_0 one (only a patch of 32 even has whole
-    /// Q8_0 rows; any other is an invalid file before this).
-    fn patch_kernel(
-        &mut self,
-        name: &str,
-        rows: usize,
-        cols: usize,
-    ) -> Result<Matrix, MmprojError> {
-        let m = self.required_matrix(name, rows, cols)?;
-        match m {
-            Matrix::F32 { .. } | Matrix::F16 { .. } => Ok(m),
-            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } => Err(refused(format!(
-                "mmproj patch kernel {name} stored as {}",
-                m.type_name()
-            ))),
-        }
-    }
-
-    fn required_matrix(
-        &mut self,
-        name: &str,
-        rows: usize,
-        cols: usize,
-    ) -> Result<Matrix, MmprojError> {
-        self.matrix(name, rows, cols)?
-            .ok_or_else(|| invalid(format!("missing tensor {name}")))
-    }
-
-    fn norm(&mut self, prefix: &str, n: usize) -> Result<Norm, MmprojError> {
-        Ok(Norm {
-            w: self.vector(&format!("{prefix}.weight"), n)?,
-            b: self.vector(&format!("{prefix}.bias"), n)?,
-        })
-    }
+    Ok(Arm {
+        norm: NormKind::Layer,
+        window: None,
+        n_merge,
+        resize: Resize::Letterbox { side: image_size },
+    })
 }
 
 /// The tensors every Qwen-VL tower reads (`load_tensors` and the
@@ -689,63 +581,6 @@ struct TowerParts {
     layers: Vec<VisionLayer>,
     post_ln: Option<Norm>,
     merger: MergerMlp,
-}
-
-impl Reader<'_> {
-    /// `name` with an optional bias of `rows`, required when `bias_required`
-    /// (`ggml_add(build_mm(w, cur), b)` with no null check).
-    fn linear(
-        &mut self,
-        name: &str,
-        rows: usize,
-        cols: usize,
-        bias_required: bool,
-    ) -> Result<Linear, MmprojError> {
-        let w = self.required_matrix(&format!("{name}.weight"), rows, cols)?;
-        let bias = format!("{name}.bias");
-        let b = if bias_required {
-            Some(self.required_vector(&bias, rows)?)
-        } else {
-            self.vector(&bias, rows)?
-        };
-        Ok(Linear { w, b })
-    }
-
-    /// A tensor's `ne[dim]`, for a width the file decides.
-    fn dim(&self, name: &str, dim: usize) -> Result<usize, MmprojError> {
-        self.file
-            .find_tensor(name)
-            .and_then(|t| t.shape.get(dim).copied())
-            .map(|d| d as usize)
-            .ok_or_else(|| invalid(format!("missing tensor {name}")))
-    }
-
-    /// A GELU merger MLP (`build_ffn(.., FFN_GELU)` with both biases)
-    /// from `in_w` wide to whatever `fc2` writes.
-    fn merger(&mut self, fc1: &str, fc2: &str, in_w: usize) -> Result<MergerMlp, MmprojError> {
-        let hidden = self.dim(&format!("{fc1}.weight"), 1)?;
-        let out = self.dim(&format!("{fc2}.weight"), 1)?;
-        Ok(MergerMlp {
-            fc1: self.linear(fc1, hidden, in_w, true)?,
-            fc2: self.linear(fc2, out, hidden, true)?,
-        })
-    }
-
-    /// Every tensor nobody read is a weight this graph would not place:
-    /// refused by name. Upstream ignores most of them; a weight we
-    /// cannot place is a model we do not know.
-    fn refuse_unread(&self, name: &str) -> Result<(), MmprojError> {
-        match self
-            .file
-            .tensors
-            .iter()
-            .map(|t| t.name.as_str())
-            .find(|n| !self.taken.contains(*n))
-        {
-            Some(extra) => Err(refused(format!("{name} with tensor {extra}"))),
-            None => Ok(()),
-        }
-    }
 }
 
 /// `load_tensors` for the Qwen-VL towers, with the graphs' own
@@ -863,10 +698,7 @@ fn load_tower(r: &mut Reader, hp: &VisionHparams) -> Result<TowerParts, MmprojEr
 
 fn load_qwen2vl(file: &GgufFile, projector: Projector) -> Result<Qwen2VlVision, MmprojError> {
     let hp = hparams(file, projector)?;
-    let mut r = Reader {
-        file,
-        taken: Default::default(),
-    };
+    let mut r = Reader::new(file);
     // The graph asserts it is absent: a patch bias is another model.
     if r.has("v.patch_embd.bias") {
         return Err(refused(format!(
@@ -911,10 +743,7 @@ fn load_qwen3vl(file: &GgufFile) -> Result<Qwen3VlVision, MmprojError> {
     let name = projector.name();
     let hp = hparams(file, projector)?;
     let e = hp.n_embd;
-    let mut r = Reader {
-        file,
-        taken: Default::default(),
-    };
+    let mut r = Reader::new(file);
     let TowerParts {
         patch,
         pre_ln,

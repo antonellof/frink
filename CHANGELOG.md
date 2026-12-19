@@ -17,6 +17,24 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Gemma 3 images** (#407, multimodal step 7): the `gemma3` mmproj is
+  served on the CPU and on Metal, from `frink run --mmproj --image`,
+  the server's chat routes and the library. The SigLIP tower
+  (`mmproj/gemma3.rs`: one patch convolution, the learned table,
+  LayerNorm blocks with no rotation, the 4x4 average pool, the RMS
+  norm and the input projection) matches libmtmd's embeddings on the
+  CPU (bit for bit on arm64, within 2e-4 of CI's x86 goldens), after
+  the letterbox libmtmd draws (bilinear, centred
+  on black). Its decode follows libmtmd's two Gemma rules, each a
+  parameter of the one decode path rather than a copy: the rows at
+  text positions, one per row and unscaled (positions follow the text
+  model's rope, `mtmd.cpp:917-933`), and every image batch decoded
+  with causal attention off, the sliding window still applied
+  (`mtmd_decode_use_non_causal`), on the host and on Metal's
+  per-layer arm. `gemma3` used to be refused. Four embedding goldens
+  and four decode goldens from libmtmd + libllama, one at `n_batch` 5
+  and one with two images.
+
 - **Several images per prompt** (#407, multimodal step 8): `frink run`
   takes `--image` repeated or comma-separated, and the chat routes
   take several `image_url` / `input_image` / `image` parts in one

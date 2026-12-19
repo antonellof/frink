@@ -25,6 +25,7 @@ mod common;
 
 use frink_core::cache::KvCache;
 use frink_gguf::{GgmlType, GgufFile, GgufValue, GgufWriter, TensorPlan};
+use frink_models::decoder::RowAttention;
 use frink_models::mmproj::decode::{eval_chunks, Chunk, ImageRows};
 use frink_models::{Decoder, ModelConfig};
 use std::collections::BTreeMap;
@@ -238,6 +239,7 @@ fn decode(d: &Decoder, layout: &Layout, n_batch: usize) -> (Vec<Vec<f32>>, Vec<K
                     width,
                     nx,
                     ny,
+                    attention: RowAttention::Causal,
                 })
             }
         })

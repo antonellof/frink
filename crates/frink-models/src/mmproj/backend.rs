@@ -1,27 +1,29 @@
 //! Where a vision tower's ops run (docs/plans/multimodal.md, step 6b).
 //!
-//! The Qwen-VL graphs ([`super::graph`], [`super::qwen2vl`],
-//! [`super::qwen3vl`]) are written once, against [`VisionOps`]: the
-//! order of the blocks, what feeds what, the window order and the
-//! deepstack taps are theirs, and a backend supplies only the ops
-//! (ADR 0004). [`Host`] is the CPU encoder of steps 1 to 3, each op the
+//! The vision graphs ([`super::graph`], [`super::qwen2vl`],
+//! [`super::qwen3vl`], [`super::gemma3`]) are written once, against
+//! [`VisionOps`]: the order of the blocks, what feeds what, the window
+//! order, the deepstack taps and Gemma 3's pool are theirs, and a
+//! backend supplies only the ops (ADR 0004). [`Host`] is the CPU encoder of steps 1 to 3, each op the
 //! ggml CPU arithmetic of [`super::ops`], so its answer is what it was
 //! before the graph took a backend; `super::metal`'s is the device's.
 //!
 //! An activation stays where its backend keeps it ([`VisionOps::Act`]):
 //! on Metal the whole tower is encoded into one command buffer, and the
 //! host reads only the permutations (Qwen2.5-VL's window order, the
-//! deepstack concatenation) and the answer.
+//! deepstack concatenation), Gemma 3's pooled grid and the answer.
 
 use half::f16;
 
 use frink_core::attention::ggml_fa::bidirectional::bidirectional_attention;
 
 use super::config::{MmprojError, Qkv, VisionHparams};
-use super::graph::PatchGrid;
 use super::ops::{
     gelu, gelu_quick_row, mul_mat_f16, Cols, Linear, Matrix, Norm, NormKind, VisionRope,
 };
+
+#[cfg(doc)]
+use super::graph::PatchGrid;
 
 /// The ops a vision graph runs, on one backend.
 pub trait VisionOps {
@@ -37,17 +39,19 @@ pub trait VisionOps {
     /// [`Self::read`], consuming the activation.
     fn download(&mut self, x: Self::Act) -> Result<Vec<f32>, MmprojError>;
 
-    /// The temporal-merge patch embedding: `cols` is `im2col`'s rows in
-    /// raster order (`grid.n_patches()` rows of `k`, rounded to f16),
-    /// `patch` the Conv3D's two halves (`[n_embd, k]` each). Returns
-    /// `patch[0] cols + patch[1] cols` per patch, in the merge order
-    /// ([`PatchGrid::patch_of`]).
+    /// The patch embedding: `cols` is `im2col`'s rows in raster order
+    /// (one row of `k` per patch, rounded to f16), `kernels` the
+    /// convolution's kernels (`[n_embd, k]` each: Qwen-VL's Conv3D has
+    /// two halves, SigLIP's Conv2D one). Returns the sum of every
+    /// kernel's product per patch, row `t` the patch at raster index
+    /// `order[t]` (Qwen-VL's merge order, [`PatchGrid::patch_of`]; the
+    /// identity for Gemma 3).
     fn patches(
         &mut self,
-        patch: &[Matrix; 2],
+        kernels: &[Matrix],
         cols: &[f16],
         k: usize,
-        grid: &PatchGrid,
+        order: &[usize],
     ) -> Result<Self::Act, MmprojError>;
     /// `build_norm` over rows of `width`.
     fn norm(
@@ -158,17 +162,22 @@ impl VisionOps for Host {
 
     /// `ggml_conv_2d` is `im2col` into f16, then `ggml_mul_mat(im2col,
     /// kernel)`: an F16 `src0` of one row per patch against the
-    /// kernel's `n_embd` columns ([`mul_mat_f16`]), the two halves added
-    /// (`ggml_add`), then put in the merge order.
+    /// kernel's `n_embd` columns ([`mul_mat_f16`]), each kernel's added
+    /// in order (`ggml_add`), then put in `order`.
     fn patches(
         &mut self,
-        patch: &[Matrix; 2],
+        kernels: &[Matrix],
         cols: &[f16],
         k: usize,
-        grid: &PatchGrid,
+        order: &[usize],
     ) -> Result<Vec<f32>, MmprojError> {
-        let e = patch[0].rows();
-        let n_patches = grid.n_patches();
+        let Some(first) = kernels.first() else {
+            return Err(MmprojError::Invalid(
+                "a patch embedding with no kernel".into(),
+            ));
+        };
+        let e = first.rows();
+        let n_patches = order.len();
         let conv = |m: &Matrix| match m {
             Matrix::F32 { data, .. } => Ok(mul_mat_f16(cols, k, Cols::F32(data), e)),
             Matrix::F16 { data, .. } => Ok(mul_mat_f16(cols, k, Cols::F16(data), e)),
@@ -177,13 +186,16 @@ impl VisionOps for Host {
                 Err(MmprojError::Refused("a BF16 or Q8_0 patch kernel".into()))
             }
         };
-        let (c0, c1) = (conv(&patch[0])?, conv(&patch[1])?);
+        let mut sum = conv(first)?;
+        for m in &kernels[1..] {
+            for (s, c) in sum.iter_mut().zip(conv(m)?) {
+                *s += c;
+            }
+        }
         let mut out = vec![0f32; n_patches * e];
-        for t in 0..n_patches {
-            let (py, px) = grid.patch_of(t);
-            let at = py * grid.nx + px;
+        for (t, &at) in order.iter().enumerate() {
             for oc in 0..e {
-                out[t * e + oc] = c0[oc * n_patches + at] + c1[oc * n_patches + at];
+                out[t * e + oc] = sum[oc * n_patches + at];
             }
         }
         Ok(out)

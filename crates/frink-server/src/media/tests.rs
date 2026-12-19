@@ -399,6 +399,17 @@ mod served {
         images: &["tall", "small"],
     };
 
+    /// One tall image through the Gemma 3 tower (step 7): its 16 rows
+    /// between `<start_of_image>` and `<end_of_image>`, one position
+    /// each, decoded with causal attention off. The tall golden, because
+    /// the small one's tokens survive the markers swapped.
+    const GEMMA3: Case = Case {
+        golden: "gemma3_tall",
+        text: "gemma3_text",
+        mmproj: "gemma3_mmproj",
+        images: &["tall"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -518,6 +529,17 @@ mod served {
         every_chat_route_answers_libmtmds_tokens(TWO).await;
     }
 
+    /// A Gemma 3 image through the three routes: the server's prompt
+    /// carries the tower's own markers and the text resumes one position
+    /// per image row.
+    ///
+    /// Sabotage: Gemma 3's two markers swapped (`image_markers`); the
+    /// tokens go wrong.
+    #[tokio::test]
+    async fn a_gemma3_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(GEMMA3).await;
+    }
+
     /// The same three routes with the Metal decode switched on as `-ngl`
     /// switches it on (`FRINK_METAL`, `FRINK_METAL_ATTN`), which a plain
     /// test process leaves off, the encoder on Metal as
@@ -549,6 +571,16 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_several_images_reach_libmtmds_tokens_through_every_chat_route() {
         on_metal(TWO).await;
+    }
+
+    /// [`a_gemma3_image_reaches_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal: the image's non-causal batches through the device's
+    /// per-layer arm.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_a_gemma3_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        on_metal(GEMMA3).await;
     }
 
     #[cfg(feature = "metal")]

@@ -4,7 +4,8 @@
 //! at `752103e9`), docs/plans/multimodal.md step 4. The CLI's
 //! `--image` and the server's media parts reach it (step 5); the host and
 //! Metal bodies decode it (steps 4b and 6a). Any number of images, as
-//! upstream (step 8).
+//! upstream (step 8), through the Qwen-VL text towers and Gemma 3's
+//! (step 7).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -15,22 +16,29 @@
 //!   the image chunk, and its end marker, the markers joining the
 //!   neighbouring text chunks. BOS goes in front of the first chunk
 //!   (`add_special` and the vocabulary's `add_bos`), EOS at the end.
-//! - **Positions.** A text token takes the next position. An image of
-//!   an `nx` by `ny` grid at `p0` has row `i` at `t = p0`, `y = p0 + i /
-//!   nx`, `x = p0 + i % nx`, `z = 0` (`mtmd_image_tokens_get_decoder_pos`,
+//! - **Positions.** A text token takes the next position. How an image
+//!   sits is the TEXT model's choice (`mtmd.cpp:917-933`,
+//!   [`RowLayout`]): under M-RoPE an image of an `nx` by `ny` grid at
+//!   `p0` has row `i` at `t = p0`, `y = p0 + i / nx`, `x = p0 + i % nx`,
+//!   `z = 0` (`mtmd_image_tokens_get_decoder_pos`,
 //!   `MTMD_POS_TYPE_MROPE`), streams written `[t, y, x, z]`
 //!   (`set_position_mrope_2d`), and the position after it is `p0 +
 //!   max(nx, ny)` (`mtmd_image_tokens_get_n_pos`), not `p0 + nx * ny`.
+//!   Under any other rope (`MTMD_POS_TYPE_NORMAL`) row `i` is at `p0 +
+//!   i` and the text resumes `nx * ny` on, as after as many tokens.
 //! - **Batches.** Text in batches of at most `n_batch` tokens, image
 //!   rows in batches of at most `n_batch` rows
-//!   (`mtmd_helper_decode_image_chunk`), causal (Qwen-VL is not in
-//!   `mtmd_decode_use_non_causal`). Only the last text chunk's last
-//!   token has logits.
+//!   (`mtmd_helper_decode_image_chunk`), causal unless the projector is
+//!   in `mtmd_decode_use_non_causal` (Gemma 3, `mtmd.cpp:4955-4975`),
+//!   whose image batches are decoded with causal attention off
+//!   (`mtmd-helper.cpp:88-104,171-172`, [`RowAttention::NonCausal`]).
+//!   Only the last text chunk's last token has logits.
 
 use super::backend::{Host, Tap, VisionOps};
 use super::config::{MmprojError, VisionHparams, VisionTower};
 pub use super::placement::EncoderDevice;
 use super::preprocess::{preprocess, NormalizedImage, RgbImage};
+use crate::decoder::{EmbdPositions, RowAttention, RowLayout};
 use crate::tokenizer::SpecialTokens;
 use crate::Decoder;
 use frink_core::cache::KvCache;
@@ -39,15 +47,19 @@ use frink_core::cache::KvCache;
 pub const DEFAULT_MEDIA_MARKER: &str = "<__media__>";
 
 /// One image's rows, as `mtmd_encode_chunk` leaves them: `nx * ny`
-/// rows of `width`, in raster order of the merged grid.
+/// rows of `width`, in raster order of the output grid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageRows {
     pub data: Vec<f32>,
     pub width: usize,
-    /// Merged tokens across (`n_output_tokens_x`: patches across / 2).
+    /// Tokens across (`n_output_tokens_x`: Qwen-VL's patches across / 2,
+    /// Gemma 3's pooled side).
     pub nx: usize,
-    /// Merged tokens down.
+    /// Tokens down.
     pub ny: usize,
+    /// How the projector's rows are decoded
+    /// ([`VisionTower::decode_attention`]).
+    pub attention: RowAttention,
 }
 
 impl ImageRows {
@@ -56,9 +68,13 @@ impl ImageRows {
     }
 
     /// The positions the image advances the text by
-    /// (`mtmd_image_tokens_get_n_pos`, `MTMD_POS_TYPE_MROPE`).
-    pub fn n_pos(&self) -> usize {
-        self.nx.max(self.ny)
+    /// (`mtmd_image_tokens_get_n_pos`): its longer side under M-RoPE,
+    /// its rows otherwise.
+    pub fn n_pos(&self, layout: RowLayout) -> usize {
+        match layout {
+            RowLayout::Mrope => self.nx.max(self.ny),
+            RowLayout::Text => self.n_tokens(),
+        }
     }
 
     /// Each row's `[t, y, x, z]` for an image at `p0`
@@ -75,15 +91,28 @@ impl VisionTower {
         match self {
             Self::Qwen2Vl(v) => &v.hparams,
             Self::Qwen3Vl(v) => &v.hparams,
+            Self::Gemma3(v) => &v.hparams,
         }
     }
 
     /// The text around an image (`img_beg`, `img_end`,
-    /// `mtmd.cpp:1120-1136`): `<|vision_start|>` and `<|vision_end|>` for
-    /// all three Qwen-VL mergers.
+    /// `mtmd.cpp:1120-1136`, `:1192-1199`): `<|vision_start|>` and
+    /// `<|vision_end|>` for all three Qwen-VL mergers,
+    /// `<start_of_image>` and `<end_of_image>` for Gemma 3.
     pub fn image_markers(&self) -> (&'static str, &'static str) {
         match self {
             Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => ("<|vision_start|>", "<|vision_end|>"),
+            Self::Gemma3(_) => ("<start_of_image>", "<end_of_image>"),
+        }
+    }
+
+    /// `mtmd_decode_use_non_causal` (`mtmd.cpp:4955-4975`): whether
+    /// `mtmd_helper_eval_chunks` turns causal attention off around this
+    /// projector's image batches. Gemma 3's; no Qwen-VL merger's.
+    pub fn decode_attention(&self) -> RowAttention {
+        match self {
+            Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => RowAttention::Causal,
+            Self::Gemma3(_) => RowAttention::NonCausal,
         }
     }
 
@@ -93,12 +122,13 @@ impl VisionTower {
         match self {
             Self::Qwen2Vl(v) => v.n_embd_out(),
             Self::Qwen3Vl(v) => v.n_embd_out(),
+            Self::Gemma3(v) => v.n_embd_out(),
         }
     }
 
     /// One decoded RGB image to its rows: the projector's preprocessing
-    /// (`smart_resize`, Pillow's bicubic, mean and std), then the tower
-    /// on the host CPU.
+    /// ([`super::preprocess::Resize`], mean and std), then the tower on
+    /// the host CPU.
     pub fn encode_image(&self, img: &RgbImage) -> Result<ImageRows, MmprojError> {
         self.encode_image_on(img, EncoderDevice::Cpu)
     }
@@ -112,9 +142,11 @@ impl VisionTower {
     ) -> Result<ImageRows, MmprojError> {
         let hp = self.hparams();
         let img = preprocess(img, hp.resize, hp.image_mean, hp.image_std);
-        let grid = match self {
-            Self::Qwen2Vl(v) => v.grid(&img)?,
-            Self::Qwen3Vl(v) => v.grid(&img)?,
+        // The output grid: Qwen-VL's merged 2x2 blocks, Gemma 3's pool.
+        let (nx, ny) = match self {
+            Self::Qwen2Vl(v) => v.grid(&img).map(|g| (g.nx / 2, g.ny / 2))?,
+            Self::Qwen3Vl(v) => v.grid(&img).map(|g| (g.nx / 2, g.ny / 2))?,
+            Self::Gemma3(v) => (v.pooled_side(), v.pooled_side()),
         };
         let data = match device {
             EncoderDevice::Cpu => self.encode_with(&mut Host, &img)?,
@@ -130,8 +162,9 @@ impl VisionTower {
         Ok(ImageRows {
             data,
             width: self.n_embd_out(),
-            nx: grid.nx / 2,
-            ny: grid.ny / 2,
+            nx,
+            ny,
+            attention: self.decode_attention(),
         })
     }
 }
@@ -145,6 +178,7 @@ impl VisionTower {
         match self {
             Self::Qwen2Vl(v) => v.encode_with(b, img, &mut Tap::none()),
             Self::Qwen3Vl(v) => v.encode_with(b, img, &mut Tap::none()),
+            Self::Gemma3(v) => v.encode_with(b, img, &mut Tap::none()),
         }
     }
 }
@@ -306,7 +340,8 @@ pub fn eval_chunks(
                 }
             }
             Chunk::Image(image) => {
-                let width = decoder.embedding_row_width()?;
+                let spec = decoder.embedding_rows()?;
+                let width = spec.width;
                 if image.width != width || image.data.len() != image.n_tokens() * width {
                     return Err(format!(
                         "image rows of {} floats each ({} in all) for a text model whose \
@@ -315,11 +350,23 @@ pub fn eval_chunks(
                         image.data.len()
                     ));
                 }
-                let pos = image.positions(n_past);
-                for (rows, pos) in image.data.chunks(n_batch * width).zip(pos.chunks(n_batch)) {
-                    decoder.forward_embd_batch(rows, pos, kv_caches)?;
+                let batches = image.data.chunks(n_batch * width);
+                match spec.layout {
+                    RowLayout::Mrope => {
+                        let pos = image.positions(n_past);
+                        for (rows, pos) in batches.zip(pos.chunks(n_batch)) {
+                            let pos = EmbdPositions::Streams(pos);
+                            decoder.forward_embd_batch(rows, pos, image.attention, kv_caches)?;
+                        }
+                    }
+                    RowLayout::Text => {
+                        for (i, rows) in batches.enumerate() {
+                            let pos = EmbdPositions::Run(n_past + i * n_batch);
+                            decoder.forward_embd_batch(rows, pos, image.attention, kv_caches)?;
+                        }
+                    }
                 }
-                n_past += image.n_pos();
+                n_past += image.n_pos(spec.layout);
                 for cache in kv_caches.iter_mut() {
                     cache.resume_at(n_past);
                 }
@@ -341,6 +388,7 @@ mod tests {
             width: 1,
             nx,
             ny,
+            attention: RowAttention::Causal,
         }
     }
 
@@ -357,8 +405,11 @@ mod tests {
         assert_eq!(pos[3], [7, 7, 10, 0]);
         assert_eq!(pos[4], [7, 8, 7, 0]);
         assert_eq!(pos[11], [7, 9, 10, 0]);
-        assert_eq!(img.n_pos(), 4);
-        assert_eq!(image(2, 5).n_pos(), 5);
+        assert_eq!(img.n_pos(RowLayout::Mrope), 4);
+        assert_eq!(image(2, 5).n_pos(RowLayout::Mrope), 5);
+        // At text positions (`MTMD_POS_TYPE_NORMAL`) the text resumes
+        // after every row.
+        assert_eq!(img.n_pos(RowLayout::Text), 12);
     }
 
     /// mtmd's chunking: markers joined to their neighbours, empty pieces

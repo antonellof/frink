@@ -263,6 +263,10 @@ common/mmproj_qwen2vl_goldens.rs:QWEN25VL_WIDE_GOLDEN mtmd $F/qwen25vl_mmproj_ti
 common/mmproj_qwen2vl_goldens.rs:QWEN25VL_GRID_GOLDEN mtmd $F/qwen25vl_mmproj_tiny.gguf $F/qwen2vl_text_tiny.gguf $F/mmproj_images/grid.ppm
 common/mmproj_qwen3vl_goldens.rs:QWEN3VL_SMALL_GOLDEN mtmd $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/small.ppm
 common/mmproj_qwen3vl_goldens.rs:QWEN3VL_LARGE_GOLDEN mtmd $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/large.ppm
+common/mmproj_gemma3_goldens.rs:GEMMA3_SMALL_GOLDEN mtmd $F/gemma3_mmproj_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/small.ppm
+common/mmproj_gemma3_goldens.rs:GEMMA3_LARGE_GOLDEN mtmd $F/gemma3_mmproj_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/large.ppm
+common/mmproj_gemma3_goldens.rs:GEMMA3_TALL_GOLDEN mtmd $F/gemma3_mmproj_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/tall.ppm
+common/mmproj_gemma3_goldens.rs:GEMMA3_F16_GOLDEN mtmd $F/gemma3_mmproj_f16_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/large.ppm
 qwen2vl_graphs.rs:QWEN2VL_TEXT_GOLDEN logits $F/qwen2vl_text_tiny.gguf @GRAPH
 qwen2vl_graphs.rs:QWEN2VL_SECTIONS_GOLDEN logits $F/qwen2vl_sections_tiny.gguf @GRAPH
 fixtures/decode_steps/qwen2vl_text.txt decode REF_DECODE_STEPS=32 $F/qwen2vl_text_tiny.gguf @GRAPH
@@ -284,6 +288,10 @@ fixtures/mtmd_decode/qwen25vl_adjacent.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_
 fixtures/mtmd_decode/qwen3vl_three.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/tall.ppm $F/mmproj_images/large.ppm $F/mmproj_images/small.ppm '<__media__><|image_pad|><|image_pad|><__media__><__media__><|image_pad|>'
 fixtures/mtmd_decode/qwen3vl_three_b5.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=5 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_text_tiny.gguf $F/mmproj_images/tall.ppm $F/mmproj_images/large.ppm $F/mmproj_images/small.ppm '<__media__><|image_pad|><|image_pad|><__media__><__media__><|image_pad|>'
 fixtures/mtmd_decode/qwen3vl_same_adjacent.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/qwen3vl_mmproj_tiny.gguf $F/qwen3vl_sections_tiny.gguf $F/mmproj_images/large.ppm $F/mmproj_images/large.ppm '<|image_pad|><__media__><__media__><|image_pad|><|image_pad|>'
+fixtures/mtmd_decode/gemma3_small.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/gemma3_mmproj_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/small.ppm '<start_of_turn><__media__><end_of_turn><start_of_turn>'
+fixtures/mtmd_decode/gemma3_tall.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=16 $F/gemma3_mmproj_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/tall.ppm '<start_of_turn><__media__><end_of_turn><start_of_turn>'
+fixtures/mtmd_decode/gemma3_large_b5.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=5 $F/gemma3_mmproj_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/large.ppm '<start_of_turn><__media__><end_of_turn><start_of_turn>'
+fixtures/mtmd_decode/gemma3_two_b5.txt mtmd_decode REF_DECODE_STEPS=32 MTMD_N_BATCH=5 $F/gemma3_mmproj_tiny.gguf $F/gemma3_text_tiny.gguf $F/mmproj_images/tall.ppm $F/mmproj_images/small.ppm '<start_of_turn><__media__><end_of_turn><__media__><start_of_turn>'
 fixtures/images/wuffs/baseline_420.jpg.ppm rgb $F/images/baseline_420.jpg
 fixtures/images/wuffs/baseline_422.jpg.ppm rgb $F/images/baseline_422.jpg
 fixtures/images/wuffs/baseline_444.jpg.ppm rgb $F/images/baseline_444.jpg

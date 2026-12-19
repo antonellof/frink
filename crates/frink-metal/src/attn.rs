@@ -5754,11 +5754,41 @@ pub(crate) fn launch_gqa_decode_host_biased(
     })
 }
 
-/// Multi-token RoPE → batch KV append → causal GQA prefill.
+/// Which keys of a batch a query sees, besides the resident prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchAttention {
+    /// Itself and the rows before it: the causal mask.
+    Causal,
+    /// Every row of the batch, before or after it: llama's mask with
+    /// `causal_attn` off (`llama-kv-cache.cpp:1716-1880`), which
+    /// `mtmd_helper_eval_chunks` sets around a Gemma 3 image
+    /// (`mtmd_decode_use_non_causal`). A sliding window still hides a
+    /// key `window` or more positions behind the query; nothing hides a
+    /// key ahead of it.
+    NonCausal,
+}
+
+/// The keys `[lo, hi)` each of `n_q` queries appended after `prefix`
+/// resident rows sees under [`BatchAttention::NonCausal`]: the batch's
+/// end, and from the window's start (`window` keys up to and including
+/// the query's own row) or the first row.
+pub fn non_causal_ranges(prefix: usize, n_q: usize, window: Option<usize>) -> Vec<(u32, u32)> {
+    let hi = (prefix + n_q) as u32;
+    (0..n_q)
+        .map(|qi| {
+            let own = prefix + qi + 1;
+            let lo = window.map_or(0, |w| own.saturating_sub(w));
+            (lo as u32, hi)
+        })
+        .collect()
+}
+
+/// Multi-token RoPE → batch KV append → GQA prefill.
 ///
 /// `q`/`k`/`v` are **pre-RoPE**, packed `[n_q, n_heads|n_kv_heads, head_dim]`.
 /// The rows are rotated at `positions` and appended at `kv.seq_len`, after
 /// the prefix already resident on Metal, which they attend over causally
+/// or, with [`BatchAttention::NonCausal`], every row of the batch too
 /// (`crate::rope_positions`: the two part after an image). Returns
 /// attention output `[n_q, n_heads, head_dim]` and RoPE'd K/V for host
 /// [`KvCache`] sync. Updates `kv.seq_len` by `n_q`.
@@ -5780,6 +5810,7 @@ pub fn launch_prefill_attn_block(
     // Sliding window (`None` = full causal); see
     // [`PrefillDenseLayerMetal::window`].
     window: Option<usize>,
+    attention: BatchAttention,
     return_kv: bool,
 ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), MetalError> {
     // Exhaustive destructure, no `..`: adding a third half to a
@@ -5851,6 +5882,16 @@ pub fn launch_prefill_attn_block(
     let offset = (kv.seq_len * kv_width) as u32;
     encode_kv_store_append(&encoder, device, &k_buf, &v_buf, kv, offset, token_elems)?;
 
+    let visible = match attention {
+        BatchAttention::Causal => None,
+        BatchAttention::NonCausal => {
+            let flat: Vec<u32> = non_causal_ranges(kv.seq_len, n_q, window)
+                .into_iter()
+                .flat_map(|(lo, hi)| [lo, hi])
+                .collect();
+            Some(crate::moe_slot_map::upload_u32(device, &flat)?)
+        }
+    };
     let prefill_result = encode_gqa_prefill_with_kv(
         &encoder,
         &mut MemRanges::new(),
@@ -5867,7 +5908,7 @@ pub fn launch_prefill_attn_block(
         AttnMask {
             sinks: None,
             window: window_u32(window),
-            visible: None,
+            visible: visible.as_deref(),
         },
     );
     encoder.endEncoding();
@@ -6074,6 +6115,17 @@ pub fn launch_gqa_prefill_host_masked(
 mod tests {
     use super::*;
     use crate::rope::tests::cpu_rope_norm;
+
+    /// A Gemma 3 image batch of three after five resident rows: every
+    /// query sees through the batch's last row (ahead of itself too);
+    /// a window of 4 hides the keys 4 or more positions behind each
+    /// query, counting its own row, and never a key ahead of it.
+    #[test]
+    fn a_non_causal_query_sees_the_whole_batch_within_its_window() {
+        assert_eq!(non_causal_ranges(5, 3, None), [(0, 8), (0, 8), (0, 8)]);
+        assert_eq!(non_causal_ranges(5, 3, Some(4)), [(2, 8), (3, 8), (4, 8)]);
+        assert_eq!(non_causal_ranges(0, 2, Some(4)), [(0, 2), (0, 2)]);
+    }
 
     #[test]
     fn prefill_cb_cache_tracks_keys_and_hot_pipelines() {
@@ -7142,6 +7194,7 @@ mod tests {
             RopePositions::Run(start_pos),
             None,
             None,
+            BatchAttention::Causal,
             true,
         )
         .expect("prefill attn");
@@ -7229,6 +7282,7 @@ mod tests {
             RopePositions::Run(0),
             None,
             None,
+            BatchAttention::Causal,
             false,
         )
         .expect("f16 prefill");
@@ -7247,6 +7301,7 @@ mod tests {
             RopePositions::Run(0),
             None,
             None,
+            BatchAttention::Causal,
             false,
         )
         .expect("q8 prefill");
@@ -7312,6 +7367,7 @@ mod tests {
             RopePositions::Run(0),
             None,
             None,
+            BatchAttention::Causal,
             false,
         )
         .expect("f16 prefill");
@@ -7327,6 +7383,7 @@ mod tests {
             RopePositions::Run(0),
             None,
             None,
+            BatchAttention::Causal,
             false,
         )
         .expect("q4 prefill");
