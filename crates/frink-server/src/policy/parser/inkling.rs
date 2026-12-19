@@ -39,6 +39,7 @@
 //! whole, like every JSON-payload family.
 
 use crate::policy::detokenize::floor_char_boundary;
+use crate::policy::parser::ministral3::json_prefix;
 use crate::policy::parser::reasoning::{BlockState, ReasoningDelta};
 
 /// Opens every block the model writes.
@@ -272,18 +273,23 @@ pub(crate) struct Call {
     /// The `name` member's string content as written, escapes and all:
     /// upstream captures the bytes between the quotes.
     pub(crate) name: String,
-    /// The `args` member as written when it is an object, else `{}`.
+    /// The `args` member as written when it is an object, else `{}`. Of
+    /// a call cut off, as far as it was written.
     pub(crate) arguments: String,
     /// Bytes of the body read, from `{` through `<|end_message|>` (or
     /// as far as the output went, at its end).
     consumed: usize,
+    /// Whether the reply ended inside the call.
+    cut: bool,
 }
 
 impl Call {
     /// The block [`Blocks`] forwards and [`Calls`] reads.
     fn canonical(&self) -> String {
+        let close = if self.cut { "" } else { "}" };
+        let end = if self.cut { "" } else { END };
         format!(
-            "{HEADER}{TOOL_JSON}{{\"name\":\"{}\",\"args\":{}}}{END}",
+            "{HEADER}{TOOL_JSON}{{\"name\":\"{}\",\"args\":{}{close}{end}",
             self.name, self.arguments
         )
     }
@@ -337,8 +343,8 @@ fn skip_space(text: &str, mut at: usize) -> usize {
 /// come between `<|content_invoke_tool_json|>` and `{` or between `}`
 /// and `<|end_message|>`. At `at_end` a call whose `args` value is
 /// complete stands without its closing brace or marker, as upstream's
-/// lenient parse keeps it; one cut inside `args` is dropped, because a
-/// call's arguments here are always valid JSON.
+/// lenient parse keeps it; one cut after its name keeps the `args` it
+/// has, their JSON open.
 fn parse_call(text: &str, at_end: bool) -> CallParse {
     let mut at = 0;
     macro_rules! literal {
@@ -366,12 +372,27 @@ fn parse_call(text: &str, at_end: bool) -> CallParse {
         };
     };
     at = name_end + 1;
-    at = skip_space(text, at);
-    literal!(",");
-    at = skip_space(text, at);
-    literal!("\"args\"");
-    at = skip_space(text, at);
-    literal!(":");
+    // Once the tool is named, a reply that ends is a call cut off, its
+    // JSON open.
+    let cut = |arguments: &str| {
+        CallParse::Complete(Call {
+            name: text[name_start..name_end].to_string(),
+            arguments: if arguments.starts_with('{') {
+                arguments.to_string()
+            } else {
+                "{".to_string()
+            },
+            consumed: text.len(),
+            cut: true,
+        })
+    };
+    for lit in [",", "\"args\"", ":"] {
+        at = skip_space(text, at);
+        if at_end && lit.len() > text.len() - at && lit.starts_with(&text[at..]) {
+            return cut("");
+        }
+        literal!(lit);
+    }
     at = skip_space(text, at);
     let args_start = at;
     let mut values =
@@ -381,6 +402,8 @@ fn parse_call(text: &str, at_end: bool) -> CallParse {
         Some(Err(e)) if e.is_eof() && !at_end => return CallParse::NeedMore,
         // Nothing after `:` yet.
         None if !at_end => return CallParse::NeedMore,
+        Some(Err(e)) if e.is_eof() => return cut(json_prefix(&text[args_start..]).0),
+        None => return cut(""),
         _ => return CallParse::Invalid,
     }
     let args = &text[args_start..at];
@@ -397,6 +420,7 @@ fn parse_call(text: &str, at_end: bool) -> CallParse {
                 "{}".to_string()
             },
             consumed,
+            cut: false,
         })
     };
     at = skip_space(text, at);
@@ -406,6 +430,9 @@ fn parse_call(text: &str, at_end: bool) -> CallParse {
     literal!("}");
     if at_end && at == text.len() {
         return complete(at);
+    }
+    if at_end && END.starts_with(&text[at..]) {
+        return complete(text.len());
     }
     literal!(END);
     complete(at)
@@ -752,7 +779,7 @@ mod tests {
                 "{bad}"
             );
         }
-        // Cut off by the token limit: complete args stand, cut ones go.
+        // Cut off by the token limit: args are what was written of them.
         assert_eq!(
             served(
                 with_tools(),
@@ -767,7 +794,7 @@ mod tests {
                 "<|message_model|>w<|content_invoke_tool_json|>{\"name\":\"z\",\"args\":{\"a\":1"
             )
             .2,
-            vec![]
+            vec![("z".to_string(), r#"{"a":1"#.to_string())]
         );
     }
 

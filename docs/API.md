@@ -111,7 +111,7 @@ carries no keys decodes greedily.
 | `grammar` | Supported. llama.cpp's GBNF field, enforced per token. A request with no `grammar`, no JSON `response_format` and no tools in use runs under the server's `--grammar` or `-j`, if one is set |
 | `response_format: json_schema` | Supported: compiled to GBNF and enforced per token. 501 on the Inkling format |
 | Other `response_format` types | 400 naming the type, `text` included on this route |
-| `session_id` | Frink extension (server-side history). The reply is stored split as the response returned it: `content`, `reasoning_content` and `tool_calls` (choice 0 after `best_of` ranking), so the next turn renders as if the client had replayed that response |
+| `session_id` | Frink extension (server-side history). The reply is stored split as the response returned it: `content`, `reasoning_content` and `tool_calls` (choice 0 after `best_of` ranking), except a call cut off by `max_tokens`, so the next turn renders as if the client had replayed that response |
 | `stream_resumable` | Frink extension: keep a replay buffer so a client can reconnect (see [Resumable streams](#resumable-streams)) |
 | `lora` | llama.cpp's per-request adapter scales (see [LoRA adapters](#lora-adapters)) |
 | `chat_template_kwargs` | Supported (see [Chat templates](#chat-templates)) |
@@ -1229,9 +1229,19 @@ implies, resolved the same way on `/v1/chat/completions`,
   `args` object as the model wrote it (`{}` when it is not an object),
   as llama.cpp returns them.
 - A generation truncated mid-call reports `length`, not `tool_calls`.
-- For Qwen3-Coder, GLM, MiniMax-M2 and DeepSeek-V3.2, a reply cut off
-  before the call names its tool has no call. The stream sends no opener;
-  the non-streamed answer still has it in `content` (#924).
+- A reply cut off inside a call, in any format: nothing from the call's
+  opener on is in `content`. Cut before the tool is named, there is no
+  call. Cut after, the call is there with the arguments that had arrived
+  and their JSON left open (`{"city":"Ro`), as in llama.cpp, so check
+  for `length` before you parse them. On a whole `/v1/messages` answer,
+  whose `input` is an object, they are `{}`. Sent back in a later request,
+  open arguments are a 400 that names the call where the chat template
+  reads them as an object, and are printed as they are where it takes the
+  string, as in llama.cpp; a `session_id` does not store such a call.
+- A turn may hold several calls. `parallel_tool_calls: false` returns the
+  first. The turn ends at the model's own end token; only a Hermes turn of
+  one call, and a template that shows no tools, also stop at
+  `</tool_call>`.
 - A call naming a tool the request did not offer is dropped; a
   namespaced name (`skills:read`) is forwarded. Inkling forwards every
   name, as llama.cpp's Inkling parser does.

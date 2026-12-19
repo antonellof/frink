@@ -66,6 +66,8 @@
 //! Ported 1:1 from FreeToken's `server/function_call_parser.py`
 //! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
 
+mod cut;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
@@ -74,8 +76,8 @@ use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::ministral3;
 use crate::policy::parser::reasoning::{
-    atem_boundary, atem_hold_len, atem_marker_inside, atem_recipient, AtemBoundary,
-    ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
+    atem_boundary, atem_header_begins, atem_hold_len, atem_marker_inside, atem_recipient,
+    AtemBoundary, ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
 };
 use crate::policy::parser::value_types::Types;
 
@@ -86,9 +88,9 @@ pub struct ToolCall {
     pub index: usize,
     pub name: String,
     /// The arguments as a JSON object string, ready to hand to a
-    /// client: valid JSON, `{}` when the call took none. The exception
-    /// is [`ToolCallFormat::Ministral3`], where a call cut off by the
-    /// end of the reply keeps what it had, as in llama.cpp.
+    /// client: valid JSON, `{}` when the call took none. A call cut off
+    /// by the end of the reply keeps what it had, its JSON open, as in
+    /// llama.cpp (`cut.rs`).
     pub arguments: String,
 }
 
@@ -516,7 +518,7 @@ impl ToolCallFormat {
                     close: "</parameter>",
                 }),
                 value_close: None,
-                trim_newlines: TrimStyle::All,
+                trim_newlines: TrimStyle::None,
                 undeclared: Undeclared::Loose,
             },
             ToolCallFormat::DeepSeekV32 => Markers {
@@ -549,7 +551,7 @@ impl ToolCallFormat {
                     close: "</arg_value>",
                 }),
                 value_close: None,
-                trim_newlines: TrimStyle::All,
+                trim_newlines: TrimStyle::None,
                 undeclared: Undeclared::Loose,
             },
         }
@@ -601,8 +603,6 @@ pub(crate) enum TrimStyle {
     /// Strip at most one leading and one trailing newline -- the ones
     /// the template's own layout inserts.
     One,
-    /// Strip all surrounding whitespace.
-    All,
 }
 
 /// What a parameter the request's schema never mentioned is worth.
@@ -678,7 +678,7 @@ pub struct ToolCallParser {
     /// MiniMax-M3 only: whether the buffer's head is a wrapper that has
     /// opened and not closed. While it is, the buffer *keeps* the
     /// opener, so a stream that ends mid-block is still recognizable as
-    /// a block and its complete invokes can be salvaged.
+    /// a block and its invokes can be read.
     m3_in_block: bool,
     /// muse-glimmer only: whether this parser reads the raw turn, whose
     /// prompt ended inside a channel header.
@@ -710,6 +710,9 @@ pub struct ToolCallParser {
     one_call: bool,
     /// [`Self::finish`] was called: nothing more arrives.
     ended: bool,
+    /// muse-glimmer: who the open channel is for, until a call in it has
+    /// opened.
+    recipient: Option<String>,
 }
 
 #[derive(Debug)]
@@ -770,6 +773,7 @@ impl ToolCallParser {
             ministral3: ministral3::Calls::default(),
             one_call: false,
             ended: false,
+            recipient: None,
         }
     }
 
@@ -906,10 +910,8 @@ impl ToolCallParser {
 
     /// Release whatever is still buffered when the stream ends.
     ///
-    /// A call left half-written by a truncated generation is closed
-    /// with what it has, so the fragments a client already received
-    /// still concatenate to valid JSON. Silently dropping it would
-    /// leave the client parsing an unterminated object forever.
+    /// A call left half-written by a truncated generation ends with what
+    /// it has and its JSON open ([`cut`]).
     pub fn finish(&mut self) -> Vec<ToolCallEvent> {
         let events = self.read_end();
         self.allowed(events)
@@ -935,34 +937,27 @@ impl ToolCallParser {
             self.drain_steps(&mut events);
         }
         if let Some(open) = self.open.take() {
-            let arguments = close_ledger(&open);
-            events.push(ToolCallEvent::CallArguments {
-                index: open.index,
-                fragment: if open.started {
-                    "}".into()
-                } else {
-                    "{}".into()
-                },
-            });
-            events.push(ToolCallEvent::CallEnd {
-                index: open.index,
-                arguments,
-            });
-            self.emitted = open.index + 1;
+            self.end_cut_call(open, &mut events);
+            return events;
         }
-        let rest = std::mem::take(&mut self.buffer);
+        let mut rest = std::mem::take(&mut self.buffer);
         if rest.is_empty() {
             return events;
         }
-        if !self.has_tool_call(&rest) {
-            self.emit_text(rest, &mut events);
+        if self.emitted > 0 && self.begins_marker(&rest) {
             return events;
         }
+        let cut = self.cut_opener(&rest);
+        if let Some(at) = cut {
+            rest.truncate(at);
+        }
         // A format that streams its arguments has read all it can of
-        // `rest`: what is left is a call cut off before its tool was
-        // named. It is no call and no content, as in llama.cpp. Parsing
-        // it again would replay it through this function without end.
-        if self.format.streams_arguments() {
+        // `rest`. Parsing it again would replay it through this function
+        // without end.
+        if cut.is_some() || self.format.streams_arguments() || !self.has_tool_call(&rest) {
+            if !rest.is_empty() {
+                self.emit_text(rest, &mut events);
+            }
             return events;
         }
         // Llama 3 and Mistral have no closing marker, so their payload
@@ -1360,7 +1355,6 @@ impl ToolCallParser {
                 .unwrap_or(raw)
                 .strip_suffix('\n')
                 .unwrap_or_else(|| raw.strip_prefix('\n').unwrap_or(raw)),
-            TrimStyle::All => raw.trim(),
         };
         if wire_says_string {
             return Value::String(trimmed.to_string());
@@ -1397,13 +1391,11 @@ impl ToolCallParser {
                 // No closer. When tools are active the server itself
                 // stops generation on `</tool_call>` and the stop string
                 // is cut from the text, so the LAST block of a turn
-                // normally arrives unclosed. A body that is one
-                // complete call is that call; anything else (a block
-                // truncated mid-JSON) stays text, as before.
-                let body = text[body_start..].trim();
-                match self.calls_from_list(body, calls.len()) {
-                    found if found.is_empty() => normal.push_str(&text[start..]),
-                    found => calls.extend(found),
+                // normally arrives unclosed. Its whole calls are calls,
+                // and one cut off is what it has ([`cut`]). A body that
+                // is no call stays text.
+                if self.cut_list(&text[body_start..], &mut calls) == cut::Tail::Text {
+                    normal.push_str(&text[start..]);
                 }
                 cursor = text.len();
                 break;
@@ -1411,7 +1403,9 @@ impl ToolCallParser {
             calls.extend(self.calls_from_list(text[body_start..end].trim(), calls.len()));
             cursor = end + close.len();
         }
-        normal.push_str(&text[cursor..]);
+        if calls.is_empty() || !self.begins_marker(&text[cursor..]) {
+            normal.push_str(&text[cursor..]);
+        }
         (normal, calls)
     }
 
@@ -1426,6 +1420,7 @@ impl ToolCallParser {
         let mut rest = payload.trim_start();
         while rest.starts_with('{') {
             let Some(end) = json_object_end(rest) else {
+                self.cut_list(rest, &mut calls);
                 break;
             };
             if let Some(call) = self.call_from_json(&rest[..end], calls.len()) {
@@ -1447,7 +1442,14 @@ impl ToolCallParser {
         let normal = text[..index].to_string();
         let rest = text[index + marker.len()..].trim_start();
         let Some(end) = json_array_end(rest) else {
-            return (text.to_string(), Vec::new());
+            let mut calls = Vec::new();
+            if let Some(list) = rest.strip_prefix('[') {
+                self.cut_list(list, &mut calls);
+            }
+            if calls.is_empty() {
+                return (text.to_string(), calls);
+            }
+            return (normal, calls);
         };
         let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&rest[..end]) else {
             return (text.to_string(), Vec::new());
@@ -1497,7 +1499,11 @@ impl ToolCallParser {
                     .strip_prefix(harmony::FUNCTION_NAMESPACE)
             }) {
                 normal.push_str(&text[cursor..channel]);
-                let arguments = normalize_arguments(&text[body_start..end]);
+                let body = &text[body_start..end];
+                let arguments = match matched {
+                    Some(_) => normalize_arguments(body),
+                    None => cut::harmony_arguments(body),
+                };
                 if self.known(name) {
                     calls.push(ToolCall {
                         index: calls.len(),
@@ -1529,7 +1535,15 @@ impl ToolCallParser {
                 .find(gemma::BLOCK_CLOSE)
                 .map(|i| i + body_start)
             else {
-                normal.push_str(&text[start..]);
+                match self.cut_gemma(&text[body_start..]) {
+                    Ok(Some((name, arguments))) if self.known(&name) => calls.push(ToolCall {
+                        index: calls.len(),
+                        name,
+                        arguments,
+                    }),
+                    Ok(_) => {}
+                    Err(()) => normal.push_str(&text[start..]),
+                }
                 cursor = text.len();
                 break;
             };
@@ -1544,7 +1558,7 @@ impl ToolCallParser {
                         calls.push(ToolCall {
                             index: calls.len(),
                             name: name.to_string(),
-                            arguments: gemma_arguments(args),
+                            arguments: cut::gemma_whole(args),
                         });
                     }
                 }
@@ -1706,8 +1720,7 @@ impl ToolCallParser {
     ///
     /// While a wrapper is open the buffer *keeps* its opener, so a
     /// stream that stops mid-block is still recognizable as a block:
-    /// [`ToolCallParser::finish`] re-parses it and salvages every
-    /// invoke that did complete.
+    /// [`ToolCallParser::finish`] re-parses it, the cut invoke included.
     fn drain_m3(&mut self, events: &mut Vec<ToolCallEvent>) {
         while !self.buffer.is_empty() {
             if !self.m3_in_block {
@@ -1749,7 +1762,7 @@ impl ToolCallParser {
                         let (items, end, closer) = m3_scan_invoke_interior(body, body_at);
                         // Anything but a complete `</invoke>` means the
                         // call is still arriving (or was truncated, in
-                        // which case `finish` salvages it).
+                        // which case `finish` reads it).
                         (closer == Some(M3Closer::Invoke)).then_some(M3Step::Call {
                             name,
                             items,
@@ -1802,9 +1815,8 @@ impl ToolCallParser {
     /// Parse one wrapper interior, returning where it ended.
     ///
     /// A wrapper that never closes -- the shape a generation truncated
-    /// by `max_tokens` leaves -- still yields the invokes that did
-    /// complete, and a truncated trailing element still salvages its
-    /// complete siblings.
+    /// by `max_tokens` leaves -- still yields its invokes, the last one
+    /// with its arguments open where the reply stopped.
     fn parse_m3_block(&self, text: &str, from: usize, calls: &mut Vec<ToolCall>) -> usize {
         let mut pos = from;
         while pos < text.len() {
@@ -1820,7 +1832,10 @@ impl ToolCallParser {
             };
             let (items, end, closer) = m3_scan_invoke_interior(text, body_at);
             if self.known(&name) {
-                let arguments = self.m3_arguments(&name, &items);
+                let arguments = match closer {
+                    Some(_) => self.m3_arguments(&name, &items),
+                    None => self.cut_m3(&name, &text[body_at..]),
+                };
                 calls.push(ToolCall {
                     index: calls.len(),
                     name,
@@ -2056,6 +2071,9 @@ impl ToolCallParser {
         }
         let consumed = self.buffer.len() != before;
         self.buffer.push_str(&remainder);
+        if !scratch.is_empty() {
+            self.recipient = None;
+        }
         events.extend(
             scratch
                 .into_iter()
@@ -2064,7 +2082,8 @@ impl ToolCallParser {
         consumed
     }
 
-    /// Close a call the channel (or the stream) cut off mid-arguments.
+    /// Close a call whose channel ended mid-arguments. One the reply
+    /// itself ends in stays open (`end_cut_call`).
     ///
     /// Its `CallStart` has already gone out, so the client is holding a
     /// half-written arguments object. Closing it here is what keeps the
@@ -2095,7 +2114,12 @@ impl ToolCallParser {
 
     /// End of stream for the channel format.
     fn finish_muse(&mut self, events: &mut Vec<ToolCallEvent>) {
-        self.finalize_truncated_invoke(events);
+        if let Some(open) = self.open.take() {
+            self.end_cut_call(open, events);
+            self.truncated_channel = true;
+        } else if self.channel == Channel::Tool {
+            self.end_cut_channel(events);
+        }
         let mut residual = std::mem::take(&mut self.buffer);
         let channel = self.channel;
         let synthetic = self.synthetic_open;
@@ -2114,14 +2138,18 @@ impl ToolCallParser {
             // the client.
             return;
         }
+        if let Some(at) = residual.rfind(ATEM_START) {
+            if atem_header_begins(&residual[at + ATEM_START.len()..], synthetic) {
+                residual.truncate(at);
+            }
+        }
         if synthetic {
             if let Some(rest) = residual.strip_prefix(ATEM_START) {
                 residual = rest.to_string();
             }
         }
-        // At end of stream a `<|start|>` that never received its
-        // `<|message|>` is not a header: deliver the text, drop only
-        // the markers.
+        // Any other `<|start|>` without a `<|message|>` is not a header:
+        // deliver the text, drop only the markers.
         residual = residual.replace(ATEM_START, "");
         for token in ATEM_CLOSING_TOKENS {
             residual = residual.replace(token, "");
@@ -2136,6 +2164,7 @@ impl ToolCallParser {
 
     /// Enter the channel a header just named.
     fn enter_recipient(&mut self, recipient: &str) {
+        self.recipient = Some(recipient.to_string());
         self.channel = match recipient {
             "self" => Channel::Skip,
             "user" => Channel::Text,
@@ -3003,15 +3032,22 @@ mod tests {
         }
     }
 
-    /// An unclosed block that is not a whole call -- generation cut
-    /// mid-JSON -- stays text rather than becoming a guessed call.
+    /// An unclosed block that is no call -- an answer that mentions the
+    /// tag -- stays text rather than becoming a guessed call.
     #[test]
-    fn a_truncated_hermes_block_stays_text() {
-        let text = "<tool_call>\n{\"name\": \"get_weather\", \"argum";
-        let qwen = parser(ToolCallFormat::Qwen25);
-        let (rest, calls) = qwen.parse_complete(text);
-        assert!(calls.is_empty());
-        assert_eq!(rest, text);
+    fn an_unclosed_tag_in_prose_stays_text() {
+        for text in [
+            "Write <tool_call> before a call.",
+            "Write <tool_call>\n{\"answer\": 4",
+        ] {
+            let qwen = parser(ToolCallFormat::Qwen25);
+            assert_eq!(qwen.cut_opener(text), None);
+            let (rest, calls) = qwen.parse_complete(text);
+            assert!(calls.is_empty());
+            assert_eq!(rest, text);
+            let events = stream(&mut parser(ToolCallFormat::Qwen25), text, 1);
+            assert_eq!(text_of(&events), text);
+        }
     }
 
     #[test]
@@ -3295,10 +3331,10 @@ mod tests {
         assert_eq!(text_of(&events), "compare a <tool b");
     }
 
-    /// A generation truncated mid-call still leaves the client with
-    /// parseable JSON.
+    /// A generation truncated mid-call leaves the client with what had
+    /// arrived, its JSON open, so it is not taken for a finished call.
     #[test]
-    fn a_truncated_call_is_closed_with_what_it_has() {
+    fn a_truncated_call_keeps_what_it_has_and_stays_open() {
         let mut parser = parser(ToolCallFormat::MiniMax);
         let events = stream(
             &mut parser,
@@ -3308,7 +3344,7 @@ mod tests {
         );
         let calls = calls_of(&events);
         assert_eq!(calls.len(), 1);
-        serde_json::from_str::<Value>(&calls[0].2).expect("valid JSON despite truncation");
+        assert_eq!(calls[0].2, r#"{"city":"Rome""#);
     }
 
     /// A reply may end at any character of a call. Before the tool is

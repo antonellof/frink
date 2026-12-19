@@ -237,6 +237,9 @@ impl ChatCompletionRequest {
                 params.stop.push(stop.to_string());
             }
         }
+        if self.tools_active() && !self.stops_at_a_call(template, served_model) {
+            params.stop = self.stop_under_call_grammar(template);
+        }
         if let Some(forced) = self.forced_tool_choice()? {
             // `validate_supported_fields` has already refused the
             // combinations that would put two constraints on one
@@ -276,6 +279,28 @@ impl ChatCompletionRequest {
             }
         }
         Ok(params)
+    }
+
+    /// Whether `</tool_call>` ends the turn. It is this server's own stop:
+    /// llama.cpp has none. It stays where a turn makes one Hermes call,
+    /// and where the template shows no tools, so that the prompt is this
+    /// server's and asks for one. Anywhere else it would cut a turn at
+    /// its first call, take the only mark of a whole GLM call, or end one
+    /// inside an argument that holds the text.
+    fn stops_at_a_call(
+        &self,
+        template: &chat_template::PromptTemplate,
+        served_model: &str,
+    ) -> bool {
+        if !template.handles_tools() {
+            return true;
+        }
+        let parallel = match template.auto_calls() {
+            Some(layout) => layout.parallel(self.parallel_tool_calls),
+            None => self.parallel_tool_calls != Some(false),
+        };
+        !parallel
+            && template.tool_call_format(served_model) == policy::parser::ToolCallFormat::Qwen25
     }
 
     /// The stop strings of a turn whose grammar ends its calls: without
