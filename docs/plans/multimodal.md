@@ -2261,18 +2261,20 @@ patches of 6, and a resampler of two heads. `grid` (165x143) is cut 3
 across and 2 down of at most six, in slices of 7 by 9 patches with an
 overview of 8 by 7, so the floor upstream takes, the nearest row and the
 patch's own index are three different rows of the table. `square` is the
-tie; `strip` (150x12) meets the pixel cap; `small` is not cut. The version
+tie; `thread` (800x1) meets the pixel cap in its slices and its overview,
+whose 86 patches across are more than the table's 70; `small` is not cut. The version
 3 file states six queries, which is ggml's one-chunk kernel; 96 and 64 are
 the tiled one.
 
 Goldens: four embeddings, all of version 3
-(`tests/common/mmproj_minicpmv_goldens.rs`), and five decodes:
+(`tests/common/mmproj_minicpmv_goldens.rs`), and six decodes:
 `minicpmv26_grid` and `minicpmv26_two_b5` (version 3: six slices; a sliced
 image and a whole one, `n_batch` 5), `minicpmv25_tall` (version 2: its
-markers and 96 queries) and `minicpmv40_two` (version 5: 64 queries). A
-fifth, `minicpmv26_qwen3_grid`, takes the first through a `qwen3` text
-model, which decodes image rows since this step (MiniCPM-V 4.5's and
-MiniCPM-o 4.5's).
+markers and 96 queries) and `minicpmv40_two` (version 5: 64 queries), all
+through a `llama` text model. `minicpmv26_qwen2_grid` and
+`minicpmv26_qwen3_grid` take the first through the text models of
+MiniCPM-V 2.6 and o 2.6 (`qwen2`) and of MiniCPM-V 4.5 and o 4.5 (`qwen3`,
+which decodes image rows since this step).
 
 ### Proof
 

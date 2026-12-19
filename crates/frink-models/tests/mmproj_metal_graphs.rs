@@ -369,10 +369,10 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 45]
             &MINICPMV_SQUARE_GOLDEN,
         ),
         (
-            "minicpmv_strip",
+            "minicpmv_thread",
             "minicpmv26_mmproj_tiny.gguf",
-            "strip.ppm",
-            &MINICPMV_STRIP_GOLDEN,
+            "thread.ppm",
+            &MINICPMV_THREAD_GOLDEN,
         ),
         (
             "minicpmv_small",

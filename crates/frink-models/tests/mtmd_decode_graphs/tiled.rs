@@ -148,6 +148,16 @@ fn minicpmv40_decodes_with_its_own_query_count() {
     check_named("minicpmv40_two");
 }
 
+/// The same slices through `qwen2`, the text model of MiniCPM-V 2.6 and
+/// MiniCPM-o 2.6.
+///
+/// Sabotage: `text_position_embedding_rows: None`
+/// (`crate::models::qwen2`); red, refused by name.
+#[test]
+fn minicpmv_slices_decode_through_qwen2() {
+    check_named("minicpmv26_qwen2_grid");
+}
+
 /// The same slices through `qwen3`, the text model of MiniCPM-V 4.5 and
 /// MiniCPM-o 4.5: rows at text positions, before its norm on Q and K.
 ///

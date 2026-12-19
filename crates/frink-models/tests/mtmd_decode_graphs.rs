@@ -373,7 +373,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 42] = [
+const GOLDENS: [GoldenRow; 43] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -583,6 +583,12 @@ const GOLDENS: [GoldenRow; 42] = [
         "minicpmv25_mmproj",
         "minicpmv_text",
         &["tall"],
+    ),
+    (
+        "minicpmv26_qwen2_grid",
+        "minicpmv26_mmproj",
+        "minicpmv_text_qwen2",
+        &["grid"],
     ),
     (
         "minicpmv26_qwen3_grid",

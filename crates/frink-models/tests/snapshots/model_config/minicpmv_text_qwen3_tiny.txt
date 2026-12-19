@@ -107,7 +107,7 @@ cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 8, 8)
 decoder: LOADED
 dec.embedding: 48x256 F32 None
-dec.final_norm: Rms(len=256 sum=252.98089462518692 fnv=d8ad25b38cd671c6)
+dec.final_norm: Rms(len=256 sum=261.5804105401039 fnv=0e118678b8f0e977)
 dec.output_head: 48x256 F32 None
 dec.lora_adapters: 0
 dec.layers: 2
@@ -115,21 +115,21 @@ dec.layer[0].attn.q_proj: 32x256 F32 None
 dec.layer[0].attn.k_proj: 16x256 F32 None
 dec.layer[0].attn.v_proj: 16x256 F32 None
 dec.layer[0].attn.o_proj: 256x32 F32 None
-dec.layer[0].attn.norm_weight: Rms(len=256 sum=256.8108097910881 fnv=155806601603001e)
-dec.layer[0].attn.q_norm: len=8 sum=7.422258496284485 fnv=920f7f58f3d93f1f
-dec.layer[0].attn.k_norm: len=8 sum=8.507753252983093 fnv=765e42c03ddcd52e
+dec.layer[0].attn.norm_weight: Rms(len=256 sum=258.2677729129791 fnv=f15b1143e054cabc)
+dec.layer[0].attn.q_norm: len=8 sum=7.738350749015808 fnv=cab241b2293ad81e
+dec.layer[0].attn.k_norm: len=8 sum=9.197706937789917 fnv=8ce51232c63d0791
 dec.layer[0].moe.router: 1x256 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 40x256 F32 None up 40x256 F32 None down 256x40 F32 None])
-dec.layer[0].moe.norm_weight: Rms(len=256 sum=253.3702073097229 fnv=efdc0f97161d5363)
+dec.layer[0].moe.norm_weight: Rms(len=256 sum=258.903834939003 fnv=895d92772faae07c)
 dec.layer[0].moe.activation_counts: len=1
 dec.layer[1].attn.q_proj: 32x256 F32 None
 dec.layer[1].attn.k_proj: 16x256 F32 None
 dec.layer[1].attn.v_proj: 16x256 F32 None
 dec.layer[1].attn.o_proj: 256x32 F32 None
-dec.layer[1].attn.norm_weight: Rms(len=256 sum=253.5236960053444 fnv=c827d6b0653f3b24)
-dec.layer[1].attn.q_norm: len=8 sum=7.306009590625763 fnv=1793cf1248eb62bb
-dec.layer[1].attn.k_norm: len=8 sum=8.800386786460876 fnv=fb45282577c151ed
+dec.layer[1].attn.norm_weight: Rms(len=256 sum=251.76791781187057 fnv=27e0b26208d67a37)
+dec.layer[1].attn.q_norm: len=8 sum=8.81971299648285 fnv=b273a7eab3b7b42c
+dec.layer[1].attn.k_norm: len=8 sum=7.308893978595734 fnv=f6cb0a296004b14f
 dec.layer[1].moe.router: 1x256 F32 None
 dec.layer[1].moe.experts: Resident(n=1 [gate 40x256 F32 None up 40x256 F32 None down 256x40 F32 None])
-dec.layer[1].moe.norm_weight: Rms(len=256 sum=253.0173361301422 fnv=1237d2254eb72b72)
+dec.layer[1].moe.norm_weight: Rms(len=256 sum=256.4830465912819 fnv=f39682026749fb13)
 dec.layer[1].moe.activation_counts: len=1

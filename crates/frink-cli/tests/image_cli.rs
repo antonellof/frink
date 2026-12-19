@@ -337,6 +337,8 @@ mod decodes {
         let two = &["tall", "small"];
         check_images("minicpmv26_two_b5", "minicpmv26_mmproj", text, two, None);
         check("minicpmv25_tall", "minicpmv25_mmproj", text, "tall");
+        let qwen2 = "minicpmv_text_qwen2";
+        check("minicpmv26_qwen2_grid", "minicpmv26_mmproj", qwen2, "grid");
         let qwen3 = "minicpmv_text_qwen3";
         check("minicpmv26_qwen3_grid", "minicpmv26_mmproj", qwen3, "grid");
         check_images("minicpmv40_two", "minicpmv40_mmproj", text, two, None);

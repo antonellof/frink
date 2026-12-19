@@ -11,8 +11,9 @@
 //! same tower.
 //!
 //! Of at most 6 slices of about 48x48, `grid` (165x143) is cut 3 across
-//! and 2 down, `strip` (150x12) 2 by 1, and `square` (60x60) is a tie
-//! that goes to 1 by 2; `small` (31x19) is its overview alone.
+//! and 2 down, `thread` (800x1) 2 by 1 at the pixel cap, and `square`
+//! (60x60) is a tie that goes to 1 by 2; `small` (31x19) is its overview
+//! alone.
 //!
 //! Fixtures:
 //!
@@ -86,10 +87,11 @@ fn the_image_two_grids_tie_on_matches_libmtmd() {
     check("square.ppm", &MINICPMV_SQUARE_GOLDEN);
 }
 
-/// 150x12: an overview and slices whose long edge the pixel cap cuts.
+/// 800x1: an overview and slices whose long edge the pixel cap cuts, to
+/// more patches than the position table has columns.
 #[test]
 fn a_very_elongated_image_matches_libmtmd() {
-    check("strip.ppm", &MINICPMV_STRIP_GOLDEN);
+    check("thread.ppm", &MINICPMV_THREAD_GOLDEN);
 }
 
 /// Within a slice on both sides: the overview alone, stretched square.
@@ -394,6 +396,7 @@ fn an_image_is_planned_as_the_parts_it_becomes() {
         ("grid", &nine, Some((3, 3, (48, 42), (48, 42)))),
         ("square", &six, Some((1, 2, (66, 36), (48, 48)))),
         ("strip", &six, Some((2, 1, (120, 18), (150, 12)))),
+        ("thread", &six, Some((2, 1, (516, 6), (516, 6)))),
         ("tall", &six, Some((1, 2, (42, 54), (30, 72)))),
         ("wide", &six, Some((4, 1, (42, 54), (78, 30)))),
     ] {

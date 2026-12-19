@@ -124,7 +124,7 @@ are the ones worth reading twice.
   towers; `qwen3` did not decode image rows before. It used to be refused.
   An image is an overview and then slices that keep their own aspect, each
   in the markers its version takes, and every slice is 64 or 96 rows
-  whatever its size. Four embedding and five decode goldens from libmtmd,
+  whatever its size. Four embedding and six decode goldens from libmtmd,
   on synthetic fixtures, cover all six versions the pin takes.
   MiniCPM-V 4.6 and 4.7 are other projectors, refused by name.
 

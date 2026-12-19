@@ -3,7 +3,7 @@
 `resampler` projector) and the text model their decodes run through.
 
     PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_minicpmv_mmproj_fixture.py OUT
-        [--v25 | --v40 | --text | --text-qwen3]
+        [--v25 | --v40 | --text | --text-qwen2 | --text-qwen3]
 
 The mmproj has the keys and tensor names
 `tools/mtmd/legacy-models/minicpmv-convert-image-encoder-to-gguf.py`
@@ -37,8 +37,9 @@ What makes the candidate forms differ:
   * two heads of 128 in the resampler, so a wrong head split shows;
   * mean and std differ per channel.
 
-The text models are `llama`, as versions 2 and 5 have, and `qwen3`, as
-MiniCPM-V 4.5 and MiniCPM-o 4.5 have, with one vocabulary holding both
+The text models are `llama`, as versions 2 and 5 have, `qwen2`, as
+MiniCPM-V 2.6 and MiniCPM-o 2.6 have, and `qwen3`, as MiniCPM-V 4.5 and
+MiniCPM-o 4.5 have, with one vocabulary holding both
 sets of markers; their context takes three slices of 96.
 
 Weights are pseudo-random from fixed seeds so every file is byte-stable.
@@ -67,7 +68,7 @@ IMAGE_STD = [0.5, 0.4, 0.45]
 # Pixtral's: a sharper attention amplifies the Metal encoder's half rounding.
 QK_SCALE = 0.5
 
-TEXT_SEEDS = {"llama": 0x3D28, "qwen3": 0x3D1E}
+TEXT_SEEDS = {"llama": 0x3D28, "qwen2": 0x3E5A, "qwen3": 0x3D1E}
 TEXT_VOCAB = [
     "<unk>", "<s>", "</s>", "</slice>", "<image>", "\n", "<slice>", "<|im_start|>",
     "</image>", "<|im_end|>",
@@ -145,14 +146,17 @@ def write_mmproj(out_path, version, n_query, stated):
 
 
 def write_minicpmv_text(out, arch, seed):
+    # `qwen2.cpp` sizes Q, K and V by the width, so its heads are 64 wide.
+    head_dim = None if arch == "qwen2" else 8
     write_text(out, arch, owner="minicpmv", seed=seed, vocab=TEXT_VOCAB, plain=("\n",),
-               n_embd=N_EMBD_TEXT, head_dim=8, n_ctx=512)
+               n_embd=N_EMBD_TEXT, head_dim=head_dim, n_ctx=512)
 
 
 def main(argv):
     out = argv[0]
-    if "--text" in argv or "--text-qwen3" in argv:
-        arch = "qwen3" if "--text-qwen3" in argv else "llama"
+    text = {"--text": "llama", "--text-qwen2": "qwen2", "--text-qwen3": "qwen3"}
+    arch = next((arch for flag, arch in text.items() if flag in argv), None)
+    if arch:
         write_minicpmv_text(out, arch, TEXT_SEEDS[arch])
     elif "--v25" in argv:
         write_mmproj(out, 2, 96, stated=False)
