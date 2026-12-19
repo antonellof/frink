@@ -1,5 +1,6 @@
 //! libggml's own answers at the pin for quantized and F32 CPU matmuls
-//! and for `ggml_soft_max` and `ggml_norm`, as f32 bits (#895, #918). `tools/ggml_mul_mat_vectors.c` draws each weight and its
+//! and for `ggml_soft_max` and `ggml_norm`, as f32 bits (#895, #918).
+//! `tools/ggml_mul_mat_vectors.c` draws each weight and its
 //! activations from one LCG and runs `ggml_mul_mat` or
 //! `ggml_mul_mat_id` on one thread, the weight in the buffer llama.cpp
 //! would put it in, so a case takes the kernel llama.cpp takes.
@@ -12,8 +13,8 @@
 //! |---|---|
 //! | `x86_avx2.txt` | the oracle's x86-64 build (AVX2, FMA, F16C), CI |
 //! | `x86_generic.txt` | SSE4.2 only (a Nehalem), CI |
-//! | `aarch64.txt` | the oracle's build on Apple silicon (NEON, DotProd: the `8x4` repack) |
-//! | `aarch64_i8mm.txt` | the same with i8mm (the `8x8` repack, and two-row `vec_dot`s) |
+//! | `aarch64.txt` | the oracle's build on Apple silicon (NEON, DotProd: the `8x4` repack; `ggml_norm` through Accelerate) |
+//! | `aarch64_i8mm.txt` | the same with i8mm (the `8x8` repack, and two-row `vec_dot`s) and no Accelerate (`ggml_norm` in NEON) |
 //!
 //! frink-core's matmul tests compile this file too, by path.
 

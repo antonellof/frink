@@ -1,5 +1,5 @@
-//! F32 products, softmaxes and LayerNorms held to libggml's own answers at the pin,
-//! bit for bit (#918): what a MoE router computes before it picks.
+//! F32 products, softmaxes and LayerNorms held to libggml's own answers
+//! at the pin, bit for bit (#918): what a MoE router computes before it picks.
 
 use super::norm::portable_norm;
 use super::*;
@@ -162,13 +162,17 @@ fn soft_max_is_libggmls_on_this_host() {
     }
 }
 
-/// `ggml_norm` as the host's libggml computes it. The ARM files come from
-/// macOS builds, so they are Accelerate's answers; the x86 ones are
-/// `ggml_vec_cvar_f32`'s, checked on any host.
+/// `ggml_norm` as each libggml build computes it: the portable forms on
+/// any host, Accelerate's on a Mac.
 #[test]
 fn every_norm_is_its_builds_answer() {
     type Form = fn(&[f32]) -> Vec<f32>;
-    let mut forms: Vec<(&str, &str, Form)> = vec![
+    let forms: &[(&str, &str, Form)] = &[
+        #[cfg(target_os = "macos")]
+        ("Accelerate", AARCH64, |x| norm(x, 1e-5)),
+        ("NEON", AARCH64_I8MM, |x| {
+            portable_norm(SoftMaxBody::Neon, x, 1e-5)
+        }),
         ("AVX2", X86_AVX2, |x| {
             portable_norm(SoftMaxBody::Avx2, x, 1e-5)
         }),
@@ -176,10 +180,6 @@ fn every_norm_is_its_builds_answer() {
             portable_norm(SoftMaxBody::Sse2, x, 1e-5)
         }),
     ];
-    let on_arm_linux = cfg!(all(target_arch = "aarch64", not(target_os = "macos")));
-    if let Some(file) = host_file().filter(|_| !on_arm_linux) {
-        forms.insert(0, ("the host", file, |x| norm(x, 1e-5)));
-    }
     for (name, file, form) in forms {
         for (x, want) in norm_cases(file) {
             let got: Vec<u32> = form(&x).iter().map(|v| v.to_bits()).collect();

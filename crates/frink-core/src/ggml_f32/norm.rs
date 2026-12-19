@@ -84,14 +84,13 @@ fn squares<const N: usize>(y: &[f32], close: impl Fn([f32; N]) -> f32) -> f64 {
     rest.iter().fold(sum, |sum, v| sum + f64::from(v * v))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
     /// The Accelerate norm and its scalar twin compute the same
     /// function: they may differ only in summation order, so by a few
     /// f32 ulps of the normalised values.
-    #[cfg(target_os = "macos")]
     #[test]
     fn accelerate_norm_is_the_portable_norm_up_to_summation_order() {
         for n in [1usize, 3, 4, 7, 32, 33, 1280] {
