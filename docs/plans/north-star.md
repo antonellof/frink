@@ -106,9 +106,10 @@ without a rental.
    packed `mul_mv_id` decode and both Metal prefill MoE paths over the
    expert store's slot slab, and misses are read asynchronously on a
    reader pool past the OS file cache, prefetched after the router on
-   the host bodies and, opt-in, a layer ahead of it. Next: stop Metal's
-   whole-file mapping from keeping the streamed experts resident. A run
-   that really exceeds memory remains.
+   the host bodies and, opt-in, a layer ahead of it on the host and on
+   Metal. Metal maps only the tensors the GPU reads resident, in buffers
+   within the device's limit, so streamed experts stay out of core there
+   too. Next: a run that really exceeds memory, and its measurement.
 
 ### D. Architectures
 
