@@ -1620,7 +1620,8 @@ llama.cpp's own rule:
   unconstrained, with a warning in the log.
 - A request with its own `grammar` or JSON `response_format` runs under
   that one. llama-server refuses a `grammar` beside `tools`.
-- Such a request does not draft.
+- Such a request does not draft, even when it never calls a tool
+  ([#904](https://github.com/antonellof/frink/issues/904)); llama-server does.
 
 Every other family samples its calls freely under `auto`, where
 llama-server constrains them:
