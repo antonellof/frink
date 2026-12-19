@@ -13,7 +13,6 @@
 //! [`the_empty_piece_is_the_one_case_the_two_paths_read_differently`].
 
 use super::candidates::{accepts_token, reject_candidates, Candidate};
-use super::element::{GrammarElement, GrammarRule, GreType};
 use super::error::GrammarError;
 use super::grammars::{ARITHMETIC_GBNF, JAPANESE_GBNF, JSON_GBNF, LIST_GBNF, SHIPPED_GRAMMARS};
 use super::machine::Grammar;
@@ -472,103 +471,64 @@ fn the_two_acceptance_paths_agree() {
     assert!(checked > 500, "only {checked} comparisons ran");
 }
 
-/// llama.cpp's `llama_grammar_detect_left_recursion` as it stands, which
-/// recurses and searches a finished rule again.
-fn upstream_search(
-    rules: &[GrammarRule],
-    index: usize,
-    visited: &mut [bool],
-    in_progress: &mut [bool],
-    may_be_empty: &mut [bool],
-) -> bool {
-    if in_progress[index] {
-        return true;
-    }
-    in_progress[index] = true;
-    let mut at_rule_start = true;
-    for e in &rules[index] {
-        if e.is_end_of_sequence() {
-            if at_rule_start {
-                may_be_empty[index] = true;
-                break;
-            }
-            at_rule_start = true;
-        } else {
-            at_rule_start = false;
-        }
-    }
-    let mut leftmost = true;
-    for e in &rules[index] {
-        if e.gtype == GreType::RuleRef && leftmost {
-            let target = e.value as usize;
-            if upstream_search(rules, target, visited, in_progress, may_be_empty) {
-                return true;
-            }
-            leftmost = may_be_empty[target];
-        } else {
-            leftmost = e.is_end_of_sequence();
-        }
-    }
-    in_progress[index] = false;
-    visited[index] = true;
-    false
+const DOUBLES: &str = r#"root ::= "(" root "b" | "(" root "c" | "a""#;
+
+/// Two readings more for each `(`, none equal to another.
+///
+/// Sabotage: raise `STEP` by 8; red. Not without a limit: it takes the
+/// machine's memory.
+#[test]
+fn a_grammar_whose_readings_double_is_stopped_by_name() {
+    let mut g = grammar(DOUBLES);
+    let taken = (0..18).take_while(|_| g.accept_str("(").is_ok()).count();
+    assert_eq!(taken, 15);
+    let mut g = grammar(DOUBLES);
+    assert!(matches!(
+        g.accept_str(&"(".repeat(40)),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
+    // Before any text: each rule starts with the next one.
+    let rules: String = (0..40)
+        .map(|i| format!("r{i} ::= r{0} \"x\" | r{0} \"y\"\n", i + 1))
+        .collect();
+    assert!(matches!(
+        Grammar::from_str_with_root(&format!("{rules}r40 ::= \"a\"\n"), "r0"),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
 }
 
-/// The search that reads each rule once finds what upstream's does, in the
-/// same rule.
+/// A mask reads a whole token ahead, so one long token is enough.
 ///
-/// Sabotage: let `at.leftmost` stay true, or turn false, after a finished
-/// rule; red.
+/// Sabotage: raise `MASK` by 8; the test takes ten times as long, which
+/// nothing here fails on.
 #[test]
-fn left_recursion_is_found_where_upstream_finds_it() {
-    let mut state = 1u64;
-    let mut below = |n: u64| {
-        state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (state >> 33) % n
-    };
-    let (mut found, mut clean) = (0, 0);
-    for _ in 0..50_000 {
-        let n = 1 + below(7);
-        let rules: Vec<GrammarRule> = (0..n)
-            .map(|_| {
-                let mut rule = GrammarRule::new();
-                for alternate in 0..1 + below(3) {
-                    if alternate > 0 {
-                        rule.push(GrammarElement::new(GreType::Alt, 0));
-                    }
-                    for _ in 0..below(4) {
-                        rule.push(match below(3) {
-                            0 => GrammarElement::new(GreType::Char, 97),
-                            _ => GrammarElement::new(GreType::RuleRef, below(n) as u32),
-                        });
-                    }
-                }
-                rule.push(GrammarElement::new(GreType::End, 0));
-                rule
-            })
-            .collect();
-        let (mut visited, mut in_progress, mut may_be_empty) =
-            (vec![false; 8], vec![false; 8], vec![false; 8]);
-        let theirs = (0..rules.len()).find(|&i| {
-            !visited[i]
-                && upstream_search(&rules, i, &mut visited, &mut in_progress, &mut may_be_empty)
-        });
-        let ours = match super::machine::detect_left_recursion_all(&rules, &|_| None) {
-            Ok(()) => None,
-            Err(GrammarError::LeftRecursion { rule_id, .. }) => Some(rule_id as usize),
-            Err(other) => panic!("{other:?}"),
-        };
-        assert_eq!(ours, theirs, "{rules:?}");
-        *if ours.is_some() {
-            &mut found
-        } else {
-            &mut clean
-        } += 1;
-    }
-    assert!(
-        found > 5_000 && clean > 5_000,
-        "{found} found, {clean} clean"
-    );
+fn a_mask_that_reads_too_many_ways_ahead_is_stopped_by_name() {
+    let g = grammar(DOUBLES);
+    let long = format!("{}!", "(".repeat(60));
+    let mask = |piece: &str| reject_candidates(&g, &[Candidate::new(0, 1, piece.as_bytes())]);
+    assert_eq!(mask("((((!").unwrap(), [0]);
+    assert!(matches!(
+        mask(&long),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
+}
+
+/// Large grammars that are not ambiguous stay below the limits, and text
+/// through many nested optional groups takes one look at each.
+///
+/// Sabotage: give every stack of a step a `Step` of its own; the second
+/// half does not end in a minute.
+#[test]
+fn large_grammars_and_deep_groups_go_on() {
+    let words: String = (0..50_000).map(|i| format!("\"word {i}\" | ")).collect();
+    let mut g = grammar(&format!("root ::= {words}\"\""));
+    g.accept_str("word 49999").unwrap();
+    assert!(g.allows_eog());
+
+    let n = 300;
+    let (open, close) = ("(\"b\"? ".repeat(n), " \"c\")".repeat(n));
+    let mut g = grammar(&format!("root ::= {open}\"a\"{close}"));
+    g.accept_str(&format!("{}a{}", "b".repeat(n), "c".repeat(n)))
+        .unwrap();
+    assert!(g.allows_eog());
 }

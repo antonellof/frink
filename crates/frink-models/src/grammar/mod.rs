@@ -59,8 +59,10 @@ pub mod element;
 pub mod error;
 pub mod json_schema;
 pub mod lazy;
+mod left_recursion;
 pub mod machine;
 pub mod parser;
+mod stacks;
 pub mod utf8;
 
 #[cfg(test)]

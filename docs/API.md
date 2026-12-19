@@ -1795,6 +1795,13 @@ once per request and enforced per token by a stack machine.
   llama-server. In a tool's `parameters` it names the tool, with the code
   `schema_refers_to_itself`, under `auto` too. A list whose items are the
   list again is fine.
+- Three more limits are frink's own, for a `grammar` as for a schema. The
+  rules may unroll to 64 MiB, a repetition `{m,n}` being a rule for each
+  time. A left-recursive rule is refused also where only another rule
+  makes it one. And a grammar may not leave too many ways open at once:
+  alternates that begin alike and end differently multiply with the text.
+  The last can end a reply that has begun, with `invalid_grammar`, and
+  only that one.
 - A schema the converter will not compile is a 400 naming the keyword
   and its subschema. This is stricter than llama.cpp, which drops
   untested keywords (`{"type": "string", "pattern": "^[a-z]+$"}`

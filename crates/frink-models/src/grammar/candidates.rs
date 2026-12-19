@@ -25,7 +25,10 @@
 
 use super::element::{GrammarRule, GrammarStack, GreType};
 use super::error::GrammarError;
-use super::machine::{advance_stack, elem, match_char, match_partial_char, match_token, Grammar};
+use super::machine::{
+    advance_stack, elem, match_char, match_partial_char, match_token, replace_top, Grammar,
+};
+use super::stacks::{Budget, Step};
 use super::utf8::{decode_piece, PartialUtf8};
 
 /// One token offered to the grammar.
@@ -122,7 +125,13 @@ pub fn reject_candidates(
         });
     }
 
-    let rejects = reject_over_stacks(grammar.rules(), grammar.stacks(), &arena, &cands)?;
+    let rejects = reject_over_stacks(
+        grammar.rules(),
+        grammar.stacks(),
+        &arena,
+        &cands,
+        &mut Budget::mask(),
+    )?;
     Ok(rejects.into_iter().map(|c| c.index).collect())
 }
 
@@ -140,6 +149,7 @@ fn reject_over_stacks(
     stacks: &[GrammarStack],
     arena: &[Vec<u32>],
     candidates: &[Cand],
+    budget: &mut Budget,
 ) -> Result<Vec<Cand>, GrammarError> {
     if stacks.is_empty() {
         return Err(GrammarError::Internal(
@@ -150,12 +160,12 @@ fn reject_over_stacks(
         return Ok(Vec::new());
     }
 
-    let mut rejects = reject_for_stack(rules, &stacks[0], arena, candidates)?;
+    let mut rejects = reject_for_stack(rules, &stacks[0], arena, candidates, budget)?;
     for stack in &stacks[1..] {
         if rejects.is_empty() {
             break;
         }
-        rejects = reject_for_stack(rules, stack, arena, &rejects)?;
+        rejects = reject_for_stack(rules, stack, arena, &rejects, budget)?;
     }
     Ok(rejects)
 }
@@ -166,6 +176,7 @@ fn reject_for_stack(
     stack: &GrammarStack,
     arena: &[Vec<u32>],
     candidates: &[Cand],
+    budget: &mut Budget,
 ) -> Result<Vec<Cand>, GrammarError> {
     let mut rejects: Vec<Cand> = Vec::with_capacity(candidates.len());
 
@@ -218,16 +229,17 @@ fn reject_for_stack(
         }
     }
 
+    if next_candidates.is_empty() {
+        return Ok(rejects);
+    }
+
     // Advance the stack past this character class once, for everyone.
     let (_, stack_pos_after) = match_char(rules, stack_pos, 0)?;
-    let mut stack_after = stack[..stack.len() - 1].to_vec();
-    if !elem(rules, stack_pos_after).is_end_of_sequence() {
-        stack_after.push(stack_pos_after);
-    }
-    let mut next_stacks: Vec<GrammarStack> = Vec::new();
-    advance_stack(rules, &stack_after, &mut next_stacks)?;
+    let mut step = Step::new(budget);
+    advance_stack(rules, replace_top(rules, stack, stack_pos_after), &mut step)?;
+    let next_stacks = step.into_stacks();
 
-    let next_rejects = reject_over_stacks(rules, &next_stacks, arena, &next_candidates)?;
+    let next_rejects = reject_over_stacks(rules, &next_stacks, arena, &next_candidates, budget)?;
     for tok in next_rejects {
         let mut back = tok;
         back.off -= 1;

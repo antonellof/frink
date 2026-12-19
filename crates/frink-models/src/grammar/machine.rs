@@ -16,12 +16,12 @@
 //!   and it is not dropped; it is the only thing that lets end-of-
 //!   generation be accepted (`allows_eog`).
 
-use std::collections::HashSet;
-
 use super::element::{GrammarElement, GrammarRule, GrammarStack, GreType, RulePos};
 use super::error::GrammarError;
 use super::lazy::{LazyState, LazyTriggers, TriggerStep};
+use super::left_recursion;
 use super::parser::{parse_with_vocab, GrammarVocab, ParsedGrammar};
+use super::stacks::{Budget, Step};
 use super::utf8::{decode_piece, PartialUtf8};
 
 /// A compiled grammar plus the live set of viable parse stacks.
@@ -111,18 +111,19 @@ impl Grammar {
             });
         }
 
-        detect_left_recursion_all(&rules, &name_of)?;
+        left_recursion::refuse(&rules, &name_of)?;
 
         // Loop over the alternates of the start rule to build the initial
         // stacks.
-        let mut stacks: Vec<GrammarStack> = Vec::new();
+        let mut budget = Budget::step();
+        let mut step = Step::new(&mut budget);
         let mut pos = RulePos::new(start_rule_index, 0);
         loop {
             let mut stack = GrammarStack::new();
             if !elem(&rules, pos).is_end_of_sequence() {
                 stack.push(pos);
             }
-            advance_stack(&rules, &stack, &mut stacks)?;
+            advance_stack(&rules, stack, &mut step)?;
             while !elem(&rules, pos).is_end_of_sequence() {
                 pos = pos.next();
             }
@@ -133,6 +134,7 @@ impl Grammar {
             }
         }
 
+        let stacks = step.into_stacks();
         Ok(Grammar {
             rules,
             stacks,
@@ -244,11 +246,7 @@ impl Grammar {
     /// dropped; a stack resting on a token element is dropped too, since a
     /// token element consumes a whole token, never a character.
     pub fn accept_codepoint(&mut self, chr: u32) -> Result<(), GrammarError> {
-        let mut next: Vec<GrammarStack> = Vec::with_capacity(self.stacks.len());
-        for stack in &self.stacks {
-            accept_chr(&self.rules, stack, chr, &mut next)?;
-        }
-        self.stacks = next;
+        self.stacks = accept_chr(&self.rules, &self.stacks, chr)?;
         Ok(())
     }
 
@@ -318,41 +316,37 @@ impl Grammar {
         let (code_points, partial) = decode_piece(piece, self.partial_utf8);
         let chars = &code_points[..code_points.len() - 1];
 
-        let mut stacks_new: Vec<GrammarStack> = Vec::with_capacity(self.stacks.len());
-
+        // A stack resting on a token element goes by the id alone, and any
+        // other by the characters. A completed parse has neither: it cannot
+        // consume another token, only an end of generation (`accept_eog`).
+        let mut budget = Budget::step();
+        let mut by_id = Step::new(&mut budget);
+        let mut by_char: Vec<GrammarStack> = Vec::new();
         for stack in &self.stacks {
-            // A completed parse cannot consume another token; only an
-            // end-of-generation token, handled by `accept_eog`.
             let Some(&top) = stack.last() else {
                 continue;
             };
             let top_elem = elem(&self.rules, top);
-
-            if matches!(top_elem.gtype, GreType::Token | GreType::TokenNot) {
-                if match_token(top_elem, token) {
-                    let mut new_stack = stack[..stack.len() - 1].to_vec();
-                    if !elem(&self.rules, top.next()).is_end_of_sequence() {
-                        new_stack.push(top.next());
-                    }
-                    advance_stack(&self.rules, &new_stack, &mut stacks_new)?;
-                }
-                continue;
+            if !matches!(top_elem.gtype, GreType::Token | GreType::TokenNot) {
+                by_char.push(stack.clone());
+            } else if match_token(top_elem, token) {
+                let rest = replace_top(&self.rules, stack, top.next());
+                advance_stack(&self.rules, rest, &mut by_id)?;
             }
-
-            let mut current: Vec<GrammarStack> = vec![stack.clone()];
-            for &cp in chars {
-                let mut next: Vec<GrammarStack> = Vec::new();
-                for cur in &current {
-                    accept_chr(&self.rules, cur, cp, &mut next)?;
-                }
-                current = next;
-                if current.is_empty() {
-                    break;
-                }
+        }
+        let mut stacks_new = by_id.into_stacks();
+        for &cp in chars {
+            by_char = accept_chr(&self.rules, &by_char, cp)?;
+            if by_char.is_empty() {
+                break;
             }
-            for surviving in current {
-                if !stacks_new.contains(&surviving) {
-                    stacks_new.push(surviving);
+        }
+        if stacks_new.is_empty() {
+            stacks_new = by_char;
+        } else {
+            for stack in by_char {
+                if !stacks_new.contains(&stack) {
+                    stacks_new.push(stack);
                 }
             }
         }
@@ -535,45 +529,32 @@ pub(crate) fn match_token(pos_elem: GrammarElement, token: u32) -> bool {
 
 /// `llama_grammar_advance_stack`: expand rule references until every
 /// resulting stack rests on something that consumes input.
-///
-/// Appends to `new_stacks`, skipping duplicates, exactly as upstream does.
 pub(crate) fn advance_stack(
     rules: &[GrammarRule],
-    stack: &GrammarStack,
-    new_stacks: &mut Vec<GrammarStack>,
+    stack: GrammarStack,
+    step: &mut Step<'_>,
 ) -> Result<(), GrammarError> {
-    let mut todo: Vec<GrammarStack> = vec![stack.clone()];
-    let mut seen: HashSet<GrammarStack> = HashSet::new();
-
-    while let Some(curr_stack) = todo.pop() {
-        if !seen.insert(curr_stack.clone()) {
-            continue;
-        }
-
-        let Some(&pos) = curr_stack.last() else {
+    step.push(stack)?;
+    while let Some(stack) = step.pop() {
+        let Some(&pos) = stack.last() else {
             // An empty stack is a completed parse, and is kept.
-            if !new_stacks.contains(&curr_stack) {
-                new_stacks.push(curr_stack);
-            }
+            step.reach(stack);
             continue;
         };
 
         let pos_elem = elem(rules, pos);
         match pos_elem.gtype {
             GreType::RuleRef => {
-                let rule_id = pos_elem.value;
-                let mut subpos = RulePos::new(rule_id, 0);
+                // The stack without its top, plus the continuation after
+                // this reference, plus the start of each alternate.
+                let rest = replace_top(rules, &stack, pos.next());
+                let mut subpos = RulePos::new(pos_elem.value, 0);
                 loop {
-                    // The stack without its top, plus the continuation
-                    // after this reference, plus the alternate's start.
-                    let mut next_stack = curr_stack[..curr_stack.len() - 1].to_vec();
-                    if !elem(rules, pos.next()).is_end_of_sequence() {
-                        next_stack.push(pos.next());
-                    }
+                    let mut next_stack = rest.clone();
                     if !elem(rules, subpos).is_end_of_sequence() {
                         next_stack.push(subpos);
                     }
-                    todo.push(next_stack);
+                    step.push(next_stack)?;
 
                     while !elem(rules, subpos).is_end_of_sequence() {
                         subpos = subpos.next();
@@ -585,11 +566,7 @@ pub(crate) fn advance_stack(
                     }
                 }
             }
-            t if t.is_stack_terminal() => {
-                if !new_stacks.contains(&curr_stack) {
-                    new_stacks.push(curr_stack);
-                }
-            }
+            t if t.is_stack_terminal() => step.reach(stack),
             _ => {
                 // End / Alt / CharAlt / CharRngUpper. Upstream aborts the
                 // process; a stack is never left on one of these.
@@ -602,132 +579,43 @@ pub(crate) fn advance_stack(
     Ok(())
 }
 
-/// `llama_grammar_accept_chr`: advance one stack over one code point.
-pub(crate) fn accept_chr(
+/// `stack` with its top element done and `next` in its place, unless the
+/// alternate ends there.
+pub(crate) fn replace_top(
     rules: &[GrammarRule],
     stack: &GrammarStack,
-    chr: u32,
-    new_stacks: &mut Vec<GrammarStack>,
-) -> Result<(), GrammarError> {
-    let Some(&pos) = stack.last() else {
-        return Ok(());
-    };
-
-    let pos_elem = elem(rules, pos);
-    // A token element consumes a token, not a character; such a stack
-    // simply does not advance here.
-    if matches!(pos_elem.gtype, GreType::Token | GreType::TokenNot) {
-        return Ok(());
+    next: RulePos,
+) -> GrammarStack {
+    let mut rest = stack[..stack.len() - 1].to_vec();
+    if !elem(rules, next).is_end_of_sequence() {
+        rest.push(next);
     }
-
-    let (matched, after) = match_char(rules, pos, chr)?;
-    if matched {
-        let mut new_stack = stack[..stack.len() - 1].to_vec();
-        if !elem(rules, after).is_end_of_sequence() {
-            new_stack.push(after);
-        }
-        advance_stack(rules, &new_stack, new_stacks)?;
-    }
-    Ok(())
+    rest
 }
 
-// -- left recursion --
-
-/// `llama_grammar_detect_left_recursion`, run over every rule.
-pub(super) fn detect_left_recursion_all(
-    rules: &[GrammarRule],
-    name_of: &impl Fn(u32) -> Option<String>,
-) -> Result<(), GrammarError> {
-    let n = rules.len();
-    let mut visited = vec![false; n];
-    let mut in_progress = vec![false; n];
-    let mut may_be_empty = vec![false; n];
-    for i in 0..n {
-        if visited[i] {
-            continue;
-        }
-        if detect_left_recursion(rules, i, &mut visited, &mut in_progress, &mut may_be_empty) {
-            return Err(GrammarError::LeftRecursion {
-                rule_id: i as u32,
-                name: name_of(i as u32),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Whether a rule can reach itself before it consumes anything.
+/// `llama_grammar_accept`: advance every stack over one code point.
 ///
-/// Upstream recurses into each leftmost rule, also into one it is done
-/// with. This keeps its own stack, for a chain of rules as long as a client
-/// makes it, and reads each rule once: `a ::= b | b`, `b ::= c | c` and so
-/// on doubles the work at every rule otherwise. A finished rule cannot lead
-/// back to an open one, which would have been finished with it.
-fn detect_left_recursion(
+/// Stacks that cannot take the character are dropped; a stack resting on a
+/// token element is dropped too, since that consumes a whole token, never a
+/// character.
+fn accept_chr(
     rules: &[GrammarRule],
-    rule_index: usize,
-    visited: &mut [bool],
-    in_progress: &mut [bool],
-    may_be_empty: &mut [bool],
-) -> bool {
-    struct Open {
-        rule: usize,
-        next: usize,
-        leftmost: bool,
-    }
-    let mut open: Vec<Open> = Vec::new();
-    let mut enter = Some(rule_index);
-    loop {
-        if let Some(rule) = enter.take() {
-            in_progress[rule] = true;
-            may_be_empty[rule] = has_empty_alternate(&rules[rule]);
-            open.push(Open {
-                rule,
-                next: 0,
-                leftmost: true,
-            });
-        }
-        let Some(at) = open.last_mut() else {
-            return false;
-        };
-        let Some(e) = rules[at.rule].get(at.next) else {
-            in_progress[at.rule] = false;
-            visited[at.rule] = true;
-            open.pop();
+    stacks: &[GrammarStack],
+    chr: u32,
+) -> Result<Vec<GrammarStack>, GrammarError> {
+    let mut budget = Budget::step();
+    let mut step = Step::new(&mut budget);
+    for stack in stacks {
+        let Some(&pos) = stack.last() else {
             continue;
         };
-        if e.gtype == GreType::RuleRef && at.leftmost {
-            // Into leftmost rules, and into the next one along for as long
-            // as the one before may be empty.
-            let target = e.value as usize;
-            if target < rules.len() {
-                if in_progress[target] {
-                    return true;
-                }
-                if !visited[target] {
-                    // Back to this element once the target is finished.
-                    enter = Some(target);
-                    continue;
-                }
-                at.leftmost = may_be_empty[target];
-            }
-        } else {
-            // A new alternate starts fresh; anything else has consumed
-            // input, so nothing after it is leftmost any more.
-            at.leftmost = e.is_end_of_sequence();
+        if matches!(elem(rules, pos).gtype, GreType::Token | GreType::TokenNot) {
+            continue;
         }
-        at.next += 1;
-    }
-}
-
-/// Whether the very first element of an alternate ends the sequence.
-fn has_empty_alternate(rule: &GrammarRule) -> bool {
-    let mut at_start = true;
-    for e in rule {
-        if e.is_end_of_sequence() && at_start {
-            return true;
+        let (matched, after) = match_char(rules, pos, chr)?;
+        if matched {
+            advance_stack(rules, replace_top(rules, stack, after), &mut step)?;
         }
-        at_start = e.is_end_of_sequence();
     }
-    false
+    Ok(step.into_stacks())
 }

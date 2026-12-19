@@ -76,7 +76,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::Json;
 use frink_models::grammar::json_schema::json_schema_to_grammar_value;
-use frink_models::grammar::{Grammar, SchemaError};
+use frink_models::grammar::{Grammar, GrammarError, SchemaError};
 use serde::Deserialize;
 
 use crate::ApiError;
@@ -161,7 +161,11 @@ pub(crate) fn from_schema(
     Grammar::from_str_with_root(&text, ROOT)
         .map(Arc::new)
         .map_err(|e| match SchemaError::from(e) {
-            e @ SchemaError::SelfReference { .. } => schema_refused(&e, param),
+            // The second is a limit, which is a fact about the request too.
+            e @ (SchemaError::SelfReference { .. }
+            | SchemaError::Emitted(GrammarError::TooManyStacks { .. })) => {
+                schema_refused(&e, param)
+            }
             e => internal(format!("{param}: {e}")),
         })
 }

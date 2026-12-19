@@ -38,6 +38,12 @@ pub enum GrammarError {
         limit: u64,
         offset: usize,
     },
+    /// The text so far, or the start, can be read in more ways than a step
+    /// may follow. `limit` is in [`super::stacks::Budget`]'s unit.
+    TooManyStacks { limit: usize },
+    /// The rules would take more memory than
+    /// [`super::parser::MAX_RULE_BYTES`].
+    TooManyRules { limit: usize },
     /// Groups nested deeper than [`super::parser::MAX_NESTING`].
     NestedTooDeep { limit: usize, offset: usize },
     /// `<name>` token syntax was used but no vocabulary was supplied to
@@ -131,6 +137,17 @@ impl fmt::Display for GrammarError {
                 f,
                 "grammar repetition at byte {offset} would expand to {requested} rules, over the \
                  limit of {limit}; reduce the repetition count or the rule complexity"
+            ),
+            GrammarError::TooManyStacks { limit } => write!(
+                f,
+                "the grammar leaves too many ways open at once to go on (over {limit} positions); \
+                 alternates that begin alike and end differently multiply at each step"
+            ),
+            GrammarError::TooManyRules { limit } => write!(
+                f,
+                "the grammar unrolls to more than {} MiB of rules; a repetition {{m,n}} becomes a \
+                 rule for each time",
+                limit >> 20
             ),
             GrammarError::NestedTooDeep { limit, offset } => write!(
                 f,
@@ -250,6 +267,8 @@ mod tests {
                 limit: 2000,
                 offset: 7,
             },
+            GrammarError::TooManyStacks { limit: 4 << 20 },
+            GrammarError::TooManyRules { limit: 64 << 20 },
             GrammarError::NestedTooDeep {
                 limit: 1000,
                 offset: 1001,

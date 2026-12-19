@@ -90,6 +90,9 @@ frink uses.
   arguments (out of order, missing, undeclared, a string without quotes)
   or for what stands between it and the call before. And text from a
   channel other than `thought`, or from a stray `<channel|>`, on is kept.
+- A grammar that llama.cpp would expand without end, or with ever more
+  work, is refused or ends its reply with an error. `docs/API.md` lists the
+  limits. Below them a grammar takes the same text as there.
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's

@@ -725,3 +725,59 @@ fn a_batched_row_whose_grammar_dead_ends_is_refused_by_itself() {
         .expect("the worker survives a row it had to refuse");
     assert_eq!(after.1.len(), 4);
 }
+
+/// A grammar whose readings double with every token ends its own row with
+/// an error. The row beside it, in the same batch, gets the tokens it gets
+/// alone, and the worker goes on.
+///
+/// Sabotage: return another error from `Budget::spend`; red. Not none: the
+/// readings would take the machine's memory.
+#[test]
+fn a_batched_row_whose_grammar_grows_too_far_ends_alone() {
+    let decoder = tiny_decoder();
+    let decode: DecodeFn = Arc::new(|ids: &[usize]| {
+        ids.iter()
+            .map(|id| if id % 2 == 0 { b'b' } else { b'a' })
+            .collect()
+    });
+    let batcher = ContinuousBatcher::spawn_with_config(
+        Arc::clone(&decoder),
+        decode,
+        BatcherConfig {
+            prefill_chunk: 1,
+            ..BatcherConfig::default()
+        },
+    );
+    let prompt = vec![1usize, 2, 3];
+    let alone = sequential_ids(&decoder, &prompt, &greedy_params(60, 5));
+
+    let mut growing = greedy_params(60, 5);
+    growing.grammar = Some(Arc::new(
+        frink_models::grammar::Grammar::from_str_with_root(
+            r#"root ::= "a" root "x" | "a" root "y" | "z""#,
+            "root",
+        )
+        .expect("the grammar itself is small"),
+    ));
+    let (grown, beside) = thread::scope(|scope| {
+        let grown =
+            scope.spawn(|| batcher.generate(prompt.clone(), growing, StopTokens::default()));
+        let beside = scope.spawn(|| {
+            batcher.generate(prompt.clone(), greedy_params(60, 5), StopTokens::default())
+        });
+        (grown.join().unwrap(), beside.join().unwrap())
+    });
+
+    let err = grown.expect_err("its readings double with each of 60 tokens");
+    assert!(
+        matches!(err, DecodeError::GrammarConstraint { .. }),
+        "{err}"
+    );
+    assert!(err.to_string().contains("too many ways"), "{err}");
+    assert_eq!(beside.expect("the other row is served").1, alone);
+
+    let after = batcher
+        .generate(prompt, greedy_params(60, 5), StopTokens::default())
+        .expect("the worker goes on");
+    assert_eq!(after.1, alone);
+}

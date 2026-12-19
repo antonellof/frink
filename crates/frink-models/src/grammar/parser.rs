@@ -42,6 +42,16 @@ pub const MAX_REPETITION_THRESHOLD: u64 = 2000;
 /// sends and on a server thread of 2 MiB of stack. llama.cpp has no limit.
 pub const MAX_NESTING: usize = 1000;
 
+/// About how much memory the unrolled rules may take. `{0,1999}` is eight
+/// bytes of text and 1,999 rules, and neither limit above counts them
+/// together. The largest schema of the tests takes under 300 KB. llama.cpp has
+/// no limit.
+pub const MAX_RULE_BYTES: usize = 64 << 20;
+
+/// What a rule takes beside its elements and its name: two vectors, a
+/// string and an entry in the table of names.
+const RULE_BYTES: usize = 96;
+
 /// Resolves the `<name>` form of a grammar token element to a token id.
 ///
 /// The `<[42]>` form needs no vocabulary. `<name>` does, and llama.cpp
@@ -95,6 +105,7 @@ pub fn parse_with_vocab(
         src: src.as_bytes(),
         pos: 0,
         groups: 0,
+        rule_bytes: 0,
         vocab,
         out: ParsedGrammar::default(),
     };
@@ -107,6 +118,9 @@ struct Parser<'a> {
     pos: usize,
     /// Groups open around `pos`.
     groups: usize,
+    /// Towards [`MAX_RULE_BYTES`]. Only what a few bytes of text can make
+    /// many of is counted: repetitions and the rules of groups.
+    rule_bytes: usize,
     vocab: Option<&'a dyn GrammarVocab>,
     out: ParsedGrammar,
 }
@@ -334,6 +348,23 @@ impl<'a> Parser<'a> {
             .or_insert(next_id)
     }
 
+    /// Counts `n` rules of `elements` each, named after `base_name`.
+    fn count_rules(
+        &mut self,
+        n: usize,
+        elements: usize,
+        base_name: &str,
+    ) -> Result<(), GrammarError> {
+        let each = elements * std::mem::size_of::<GrammarElement>() + base_name.len() + RULE_BYTES;
+        self.rule_bytes = self.rule_bytes.saturating_add(n.saturating_mul(each));
+        if self.rule_bytes > MAX_RULE_BYTES {
+            return Err(GrammarError::TooManyRules {
+                limit: MAX_RULE_BYTES,
+            });
+        }
+        Ok(())
+    }
+
     /// `generate_symbol_id`: a fresh `<base>_<id>` symbol, always new.
     fn generate_symbol_id(&mut self, base_name: &str) -> u32 {
         let next_id = self.out.symbol_ids.len() as u32;
@@ -412,6 +443,12 @@ impl<'a> Parser<'a> {
                 offset: self.pos,
             });
         }
+
+        // Both are under the threshold, so neither cast cuts anything.
+        let copies = min_times.saturating_sub(1) as usize;
+        let optional = max_times.map_or(1, |max| max.saturating_sub(min_times)) as usize;
+        self.count_rules(copies, prev_rule.len(), "")?;
+        self.count_rules(optional, prev_rule.len() + 3, rule_name)?;
 
         if min_times == 0 {
             rule.truncate(last_sym_start);
@@ -555,6 +592,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     self.parse_space(true);
                     let n_rules_before = self.out.symbol_ids.len() as u64;
+                    self.count_rules(1, 0, rule_name)?;
                     let sub_rule_id = self.generate_symbol_id(rule_name);
                     if self.groups == MAX_NESTING {
                         return Err(GrammarError::NestedTooDeep {
