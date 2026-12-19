@@ -45,9 +45,6 @@ use crate::gemma4_engine::{Gemma4DecodeState, Gemma4Engine};
 /// Largest prompt chunk one prefill command buffer takes.
 const PREFILL_CHUNK: usize = 512;
 
-/// Smallest chunk the prefill stack accepts (`launch_prefill_dense_stack`).
-const PREFILL_MIN: usize = 4;
-
 /// Engine constants the stacks read; see [`Gemma4Engine::device_aux`].
 pub(crate) struct DeviceAux {
     /// Per layer: `q_norm * attention_scale * sqrt(head_dim)`.
@@ -532,7 +529,7 @@ impl Gemma4Engine {
         start_pos: usize,
         state: &mut Gemma4DecodeState,
     ) -> (usize, Vec<f32>) {
-        if tokens.len() < PREFILL_MIN {
+        if !frink_metal::few_row::takes_batch(tokens.len()) {
             return (0, Vec::new());
         }
         let Some(layers) = self.prefill_layers() else {
@@ -544,7 +541,7 @@ impl Gemma4Engine {
         while done < tokens.len() {
             let pos = start_pos + done;
             let n = (tokens.len() - done).min(PREFILL_CHUNK);
-            if n < PREFILL_MIN {
+            if !frink_metal::few_row::takes_batch(n) {
                 break;
             }
             match self.prefill_chunk(&layers, &tokens[done..done + n], pos, state) {

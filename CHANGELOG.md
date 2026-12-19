@@ -370,6 +370,15 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Short Metal prefills use ggml-metal's few-row kernels** (#902). A
+  batch of 4 to 16 tokens ran the GEMM that rounds weights and
+  activations to half, 1.7e-4 to 5.5e-4 off the exact product, where
+  llama.cpp multiplies in f32. Every kind with a few-row kernel in ggml
+  is now within 3.2e-7, under ggml's rule and per-kind minimum rows, and
+  a batch of 2 or 3 tokens reaches the fused stacks too. Q4_0, Q4_1 and
+  Q4_K batches round the high nibbles' `d / 16` to half, as ggml's
+  dequant does. Routed experts and the vision tower keep their present
+  GEMM (ADR 0009). The speed of short prefills is not measured yet.
 - **K-quant, Q4_1 and Q5_1 products on x86 add in ggml's order** (#895),
   and Q5_1 on ARM. The integer sums were already exact; the f32 order was
   frink's own, and the last bit it moved could turn a later int8

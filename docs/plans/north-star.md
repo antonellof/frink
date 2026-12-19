@@ -69,8 +69,10 @@ oracle makes each of these cheap to verify.
    Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and on ARM the row
    dots of Q4_K, Q5_K and Q6_K, which a matrix takes on rows past its
    last group of eight, and routed experts' full quads of tokens (#899).
-   On Metal, prefills of 4 to 16 tokens take the half-staged GEMM where
-   ggml-metal runs its few-row kernels (#902).
+   On Metal, a routed expert's prefill of fewer than 32 tokens and the
+   vision tower's batches of up to 16 rows still take a half-staged GEMM
+   where ggml-metal runs f32 kernels; every other matmul follows ggml's
+   rule (`frink_metal::few_row`, #902).
 
 ### B. The reference
 
