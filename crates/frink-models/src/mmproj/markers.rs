@@ -17,7 +17,7 @@
 use super::config::VisionTower;
 
 /// What goes around a projector's image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct ImageMarkers {
     /// `img_beg`, empty for none.
     pub begin: &'static str,
@@ -29,7 +29,7 @@ pub struct ImageMarkers {
 }
 
 /// What goes around and between a tiled image's parts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct TileMarkers {
     /// `ov_img_first`: the overview before the tiles, or after them.
     pub overview_first: bool,

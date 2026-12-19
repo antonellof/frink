@@ -98,8 +98,9 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 }
 
 /// The seven step 1 to 3 goldens, the two BF16 ones, step 7's four
-/// Gemma 3 ones, its six Pixtral ones and its six LLaVA ones: name,
-/// mmproj, image, libmtmd's rows. The Q8_0 tower is
+/// Gemma 3 ones, its six Pixtral ones, its six LLaVA ones and its six
+/// Idefics3 ones (every tile and the overview): name, mmproj, image,
+/// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
 fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 31] {
     [

@@ -16,8 +16,9 @@
 //! [`placement`] puts them as llama.cpp's `--mmproj-offload` does; held
 //! to libmtmd's image embeddings. Every other projector type is refused
 //! by name ([`projector`]). [`decode`] tokenizes a prompt around an
-//! image, with the text [`markers`] gives each projector, and decodes it through the `qwen2vl`, `qwen3vl`, `gemma3`,
-//! `mistral3` or `llama` text tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
+//! image, with the text [`markers`] gives each projector, and decodes it
+//! through the `qwen2vl`, `qwen3vl`, `gemma3`, `mistral3` or `llama` text
+//! tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
 //! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
 //! server's chat routes reach all of it, and a companion mmproj found
 //! beside a model without `--mmproj` is only reported
