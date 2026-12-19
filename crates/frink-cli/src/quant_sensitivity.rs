@@ -148,15 +148,19 @@ struct Row {
     top1_flipped: bool,
 }
 
+/// Forces the CPU path. `main` calls it before the process registers
+/// itself: the backend switches are process-lifetime `OnceLock`s, and
+/// registering reads them.
+pub fn select_host() -> anyhow::Result<()> {
+    // SAFETY: single-threaded, before the model is loaded or any worker
+    // thread exists.
+    unsafe { frink_models::offload::select(frink_models::offload::OffloadDevice::Cpu) }
+}
+
+/// Runs the measurement. [`select_host`] has been called.
 pub fn run(args: QuantSensitivityArgs) -> anyhow::Result<()> {
     let candidate = Candidate::parse(&args.candidate)?;
     guard_int_dot(std::env::var("FRINK_CPU_INT_DOT").ok().as_deref())?;
-    // Force the CPU path before anything reads a weight: the backend
-    // switches are process-lifetime `OnceLock`s, so this is the only
-    // point at which the choice can still be made.
-    // SAFETY: single-threaded, before the model is loaded or any worker
-    // thread exists.
-    unsafe { frink_models::offload::select(frink_models::offload::OffloadDevice::Cpu)? };
 
     let prompt = args.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
     let path = crate::pull::resolve_model_path(&args.model)?;

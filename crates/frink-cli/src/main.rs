@@ -694,6 +694,11 @@ fn main() -> anyhow::Result<()> {
         Commands::BatchedBench(args) => {
             bench_model::apply_env(args.threads, args.n_gpu_layers, Some(&args.model))?
         }
+        // `frink -m model.gguf -ngl 0` ran on Metal until this arm existed
+        // (#872). A command added without its own is refused by
+        // `offload::select`, which checks that the flags took.
+        Commands::Run(args) => run::apply_flags(args)?,
+        Commands::QuantSensitivity { .. } => quant_sensitivity::select_host()?,
         _ => {}
     }
 
