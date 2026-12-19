@@ -890,8 +890,6 @@ impl Decoder {
             },
             qk_norm_after_rope: facts.tensors.qk_norm_after_rope,
             #[cfg(feature = "metal")]
-            metal_attn_kv: std::sync::Mutex::new(None),
-            #[cfg(feature = "metal")]
             metal_hybrid: std::sync::Mutex::new(None),
             kv_window: crate::decoder::KvWindowPolicy::from_env(),
             lora_adapters: Vec::new(),

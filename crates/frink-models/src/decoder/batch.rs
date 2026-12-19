@@ -18,6 +18,9 @@ use crate::scalar_multipliers::residual_add;
 use super::embd_rows::BatchRows;
 use super::ffn_block;
 use super::layer_taps::LayerTaps;
+#[cfg(feature = "metal")]
+use super::metal_kv::ArenaNeed;
+use super::metal_kv::MetalArena;
 use super::{Decoder, KvStep};
 
 impl Decoder {
@@ -123,6 +126,27 @@ impl Decoder {
         taps: &mut LayerTaps,
         last_logits: Option<&mut Option<Vec<f32>>>,
     ) -> Vec<Vec<f32>> {
+        Self::with_metal_arena(kv_caches, |kv_caches, arena| {
+            self.forward_hidden_batch_with_arena(
+                rows,
+                kv_caches,
+                arena,
+                host_kv_authoritative,
+                taps,
+                last_logits,
+            )
+        })
+    }
+
+    fn forward_hidden_batch_with_arena(
+        &self,
+        rows: BatchRows<'_>,
+        kv_caches: &mut [KvCache],
+        #[cfg_attr(not(feature = "metal"), allow(unused_variables))] arena: &mut MetalArena,
+        host_kv_authoritative: bool,
+        taps: &mut LayerTaps,
+        last_logits: Option<&mut Option<Vec<f32>>>,
+    ) -> Vec<Vec<f32>> {
         // Read only by the Metal arms below; a CPU-only build fills the
         // host cache with real rows on every path and has nothing to
         // choose between.
@@ -186,67 +210,22 @@ impl Decoder {
         let residency = self.expert_residency_plan(use_metal_attn);
 
         #[cfg(feature = "metal")]
-        let mut metal_kv_guard: Option<
-            std::sync::MutexGuard<'_, Option<Vec<frink_metal::attn::MetalKvBuffers>>>,
-        > = if use_metal_attn {
-            Some(Self::lock_metal_attn_kv(&self.metal_attn_kv))
-        } else {
-            None
-        };
+        let mut metal_kv: Option<&mut MetalArena> = use_metal_attn.then_some(arena);
 
         #[cfg(feature = "metal")]
-        if let Some(guard) = metal_kv_guard.as_mut() {
-            let need = self.layers.len();
+        if let Some(arena) = metal_kv.as_mut() {
             // SLOTS: the batch lands after the cache's rows, which run
             // past `start_pos` after an image.
             let slots = kv_caches.iter().map(KvCache::positions).max().unwrap_or(0);
-            let need_cap = start_pos
-                .max(slots)
-                .saturating_add(batch_size)
-                .saturating_add(256)
-                .max(512);
-            let reset = match guard.as_mut() {
-                None => true,
-                Some(v) => {
-                    v.len() != need
-                        || v.iter().any(|m| m.capacity() < need_cap)
-                        // Per layer, not all-or-nothing: see
-                        // `resync_stale_metal_layers`.
-                        || Self::resync_stale_metal_layers(v, kv_caches, |m, c| {
-                            // ROWS: Metal holds rows, and this asks
-                            // whether the host buffer matches them.
-                            m.seq_len != c.rows()
-                        })
-                        .is_err()
-                }
+            let need = ArenaNeed {
+                layers: self.layers.len(),
+                n_kv_heads,
+                head_dim,
+                rows: start_pos.max(slots).saturating_add(batch_size),
             };
-            if reset {
-                let mut bufs = Vec::with_capacity(need);
-                for _ in 0..need {
-                    match frink_metal::attn::MetalKvBuffers::with_capacity(
-                        n_kv_heads, head_dim, need_cap,
-                    ) {
-                        Ok(b) => bufs.push(b),
-                        Err(_) => {
-                            **guard = None;
-                            break;
-                        }
-                    }
-                }
-                if bufs.len() == need {
-                    let ok = bufs
-                        .iter_mut()
-                        .zip(kv_caches.iter())
-                        .all(|(m, c)| Self::upload_arena_layer(m, c).is_ok());
-                    if ok {
-                        **guard = Some(bufs);
-                    } else {
-                        **guard = None;
-                    }
-                } else {
-                    **guard = None;
-                }
-            }
+            // ROWS: Metal holds rows, and this asks whether the host
+            // buffer matches them.
+            Self::ensure_metal_arena(arena, kv_caches, need, |m, c| m.seq_len != c.rows());
         }
 
         let n_layers = self.config.n_layers;
@@ -297,8 +276,8 @@ impl Decoder {
             // Multi-layer dense prefill: one CB, activations stay on GPU.
             #[cfg(feature = "metal")]
             if use_metal_attn && batch_size >= 4 {
-                if let Some(guard) = metal_kv_guard.as_mut() {
-                    if let Some(metal_kvs) = guard.as_mut() {
+                if let Some(arena) = metal_kv.as_mut() {
+                    if let Some(metal_kvs) = arena.as_mut() {
                         if let Some(run_len) = self
                             .metal_prefill_dense_stack_run_len(
                                 l,
@@ -413,8 +392,8 @@ impl Decoder {
                 )
             {
                 if let Some(window) = self.metal_prefill_window(l, start_pos, batch_size) {
-                    if let Some(guard) = metal_kv_guard.as_mut() {
-                        if let Some(metal_kvs) = guard.as_mut() {
+                    if let Some(arena) = metal_kv.as_mut() {
+                        if let Some(metal_kvs) = arena.as_mut() {
                             // SLOTS: Metal holds this cache's, and the
                             // batch continues them (`BatchRows::continues`).
                             if metal_kvs[l].seq_len == cache.positions() && rows.continues(cache) {
@@ -660,8 +639,8 @@ impl Decoder {
                     // back to CPU attention.
                     let window = self.metal_prefill_window(l, start_pos, batch_size);
                     // Metal prefill applies attn softcap in FA-vec / legacy GQA.
-                    if let Some(guard) = metal_kv_guard.as_mut() {
-                        if let Some(metal_kvs) = guard.as_mut() {
+                    if let Some(arena) = metal_kv.as_mut() {
+                        if let Some(metal_kvs) = arena.as_mut() {
                             // SLOTS: Metal holds this cache's, and the
                             // batch continues them (`BatchRows::continues`).
                             // `layer_rope` is `None` where llama.cpp does
@@ -741,7 +720,7 @@ impl Decoder {
                                         eprintln!(
                                             "frink: Metal prefill attn failed, CPU fallback: {e}"
                                         );
-                                        **guard = None;
+                                        **arena = None;
                                     }
                                 }
                             }
@@ -830,7 +809,7 @@ impl Decoder {
                 // device rows it pushes below are re-uploaded at the next
                 // entry (`resync_stale_metal_layers`).
                 #[cfg(feature = "metal")]
-                if let Some(Some(metal_kvs)) = metal_kv_guard.as_mut().map(|g| g.as_mut()) {
+                if let Some(Some(metal_kvs)) = metal_kv.as_mut().map(|a| a.as_mut()) {
                     Self::catch_up_host_kv_from_metal(&mut metal_kvs[l], cache);
                 }
 

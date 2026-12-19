@@ -52,7 +52,6 @@ mod metal_hybrid;
 mod ssm_prefill;
 #[cfg(feature = "metal")]
 pub(crate) use metal_eligibility::metal_attn_switched_on;
-#[cfg(feature = "metal")]
 mod metal_kv;
 #[cfg(feature = "metal")]
 mod metal_moe;
@@ -210,18 +209,6 @@ pub struct Decoder {
     /// `layer_supports_metal_attn`, because no fused kernel can express
     /// the order.
     pub qk_norm_after_rope: bool,
-    /// Per-layer Metal-resident KV for fused decode/prefill attention
-    /// (`FRINK_METAL_ATTN`). Lazily allocated. After
-    /// [`frink_metal::attn::launch_decode_dense_stack`], Metal KV is
-    /// authoritative for the next decode step; host [`KvCache`] may lag
-    /// until [`Self::sync_metal_attn_kv_to_host`] or a CPU fallback.
-    /// Prefill / prefix restore still upload host → Metal when lengths
-    /// diverge for other reasons, and whenever it holds another
-    /// sequence's rows: ONE arena serves every sequence, so each entry
-    /// matches it to the caches in hand by identity as well as length
-    /// (`decoder::metal_kv`, `Decoder::arena_mirrors`).
-    #[cfg(feature = "metal")]
-    pub(crate) metal_attn_kv: std::sync::Mutex<Option<Vec<frink_metal::attn::MetalKvBuffers>>>,
     /// The device half of a short-convolution hybrid's decode
     /// (`decoder::metal_hybrid`): its attention layers' Metal KV and the
     /// conv windows. Lazily allocated; the host caches stay authoritative.

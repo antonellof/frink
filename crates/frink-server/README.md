@@ -12,12 +12,14 @@ Multiple concurrent clients are supported via **continuous batching**
 default** when KV pool and prefix cache are not configured.
 
 ```bash
-frink serve -m model.gguf -dev metal -ngl all              # CB auto-on
+frink serve -m model.gguf -dev metal -ngl all              # private path, the default
 frink serve -m model.gguf -dev metal -cb -np 4             # explicit slot cap
 frink serve -m model.gguf -dev metal --no-cont-batching      # private path (serialized on Metal)
 ```
 
-See [`bc5074aa:docs/plans/archive/metal-parallel-concurrency.md`](https://github.com/antonellof/frink/blob/75d2769d/bc5074aa:docs/plans/archive/metal-parallel-concurrency.md).
+On the private path one generation decodes at a time on Metal, which
+rations the device. `/v1/embeddings` and slot saves run beside it. Each
+sequence owns its device KV, so none of them can change another's answer.
 
 Serving measurements (continuous batching, paged KV, prefix cache)
 are in
