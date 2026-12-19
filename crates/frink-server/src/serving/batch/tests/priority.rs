@@ -7,16 +7,13 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc;
-use std::time::Duration;
 
 use super::super::preempt;
 use super::super::queue::QueueGate;
 use super::super::row::Job;
 use super::super::worker::admit;
-use super::preempt::{assert_preempted, run_overlapping, Gate};
+use super::preempt::{assert_preempted, run_overlapping, wait_sent, watch_send, Gate};
 use super::*;
-
-const DEADLINE: Duration = Duration::from_secs(60);
 
 fn priority_job(
     prompt: Vec<usize>,
@@ -289,8 +286,6 @@ fn high_priority_request_runs_ahead_of_waiting_low_priority_end_to_end() {
         },
     );
 
-    let first_token_order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
-
     // Start blocker so the single seat is occupied and held in `gate`.
     let blocker = {
         let batcher = batcher.clone();
@@ -307,56 +302,36 @@ fn high_priority_request_runs_ahead_of_waiting_low_priority_end_to_end() {
     };
     gate.wait_entered();
 
-    let spawn_waiter = |label: &'static str, prompt: Vec<usize>, params: GenerationParams| {
+    // Returns once the request is in the worker's channel.
+    let queue = |prompt: Vec<usize>, mut params: GenerationParams| {
         let batcher = batcher.clone();
-        let order = Arc::clone(&first_token_order);
-        thread::spawn(move || {
-            let mut recorded = false;
+        let sent = watch_send(&mut params);
+        let handle = thread::spawn(move || {
             batcher
-                .generate_streaming(
-                    prompt,
-                    params,
-                    StopTokens::default(),
-                    Some(|_: &str| {
-                        if !recorded {
-                            recorded = true;
-                            order.lock().unwrap().push(label);
-                        }
-                    }),
-                )
+                .generate_streaming(prompt, params, StopTokens::default(), None::<fn(&str)>)
                 .expect("waiter finishes")
-        })
+        });
+        wait_sent(&sent);
+        handle
     };
 
-    // Queue low-priority first, confirm it is queued, then queue high.
-    let low_handle = spawn_waiter("low", low_prompt, low_params);
-    let deadline = std::time::Instant::now() + DEADLINE;
-    while batcher.stats().queue_depth < 1 {
-        assert!(std::time::Instant::now() < deadline, "low never queued");
-        thread::yield_now();
-    }
-    thread::sleep(Duration::from_millis(20));
-
-    let high_handle = spawn_waiter("high", high_prompt, high_params);
-    while batcher.stats().queue_depth < 2 {
-        assert!(std::time::Instant::now() < deadline, "high never queued");
-        thread::yield_now();
-    }
-    thread::sleep(Duration::from_millis(20));
-
+    // Low first, then high.
+    let low_handle = queue(low_prompt, low_params);
+    let high_handle = queue(high_prompt, high_params);
     gate.open();
 
-    let _ = blocker.join().unwrap();
+    let (_, blocker_ids, _, _) = blocker.join().unwrap();
     let (_, low_ids, _, _) = low_handle.join().unwrap();
     let (_, high_ids, _, _) = high_handle.join().unwrap();
 
-    assert_eq!(
-        *first_token_order.lock().unwrap(),
-        vec!["high", "low"],
-        "the high-priority waiter must be admitted and produce tokens before the low-priority one"
-    );
     assert_eq!(low_ids, want_low, "priority must not alter low's tokens");
     assert_eq!(high_ids, want_high, "priority must not alter high's tokens");
+    assert_ne!(want_low, want_high, "the two answers must tell them apart");
+    assert_eq!(
+        gate.served(),
+        [blocker_ids, want_high, want_low].concat(),
+        "the high-priority waiter must be served before the low-priority one"
+    );
 }
 
 /// **End-to-end preemption through `ContinuousBatcher`**: a higher-
@@ -439,44 +414,40 @@ fn block_fault_evicts_older_low_priority_row_ahead_of_newer_high_priority_row() 
         },
     );
 
-    let finish_order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
-    let spawn = |label: &'static str, prompt: Vec<usize>, prio: i32, seed: u64| {
+    let spawn = |prompt: Vec<usize>, prio: i32, seed: u64| {
         let batcher = batcher.clone();
-        let finish_order = Arc::clone(&finish_order);
-        thread::spawn(move || {
-            let mut params = greedy_params(21, seed);
-            params.priority = Some(prio);
-            let out = batcher
+        let mut params = greedy_params(21, seed);
+        params.priority = Some(prio);
+        let sent = watch_send(&mut params);
+        let handle = thread::spawn(move || {
+            batcher
                 .generate_streaming(prompt, params, StopTokens::default(), None::<fn(&str)>)
-                .expect("request finishes");
-            finish_order.lock().unwrap().push(label);
-            out
-        })
+                .expect("request finishes")
+        });
+        (handle, sent)
     };
 
     // Start low-priority first (older), hold in `gate`, then queue high-priority (newer).
-    let low_handle = spawn("low", low_prompt, 1, 5);
+    let (low_handle, _) = spawn(low_prompt, 1, 5);
     gate.wait_entered();
-    let high_handle = spawn("high", high_prompt, 5, 9);
-    let deadline = std::time::Instant::now() + DEADLINE;
-    while batcher.stats().queue_depth == 0 {
-        assert!(std::time::Instant::now() < deadline, "high never queued");
-        thread::yield_now();
-    }
-    thread::sleep(Duration::from_millis(20));
+    let (high_handle, sent) = spawn(high_prompt, 5, 9);
+    wait_sent(&sent);
     gate.open();
 
     let (_, low_ids, _, _) = low_handle.join().unwrap();
     let (_, high_ids, _, _) = high_handle.join().unwrap();
 
     assert_preempted(&batcher.stats());
-    assert_eq!(
-        *finish_order.lock().unwrap(),
-        vec!["high", "low"],
-        "block-fault eviction must evict the older low-priority row so the high-priority row finishes first"
-    );
     assert_eq!(low_ids, want_low);
     assert_eq!(high_ids, want_high);
+    // Both rows fit for less than half of their answers, so the evicted
+    // one writes its last half alone, after the other has finished.
+    let (low_end, high_end) = (&want_low[11..], &want_high[11..]);
+    assert_ne!(low_end, high_end, "the two answers must tell them apart");
+    assert!(
+        gate.served().ends_with(low_end),
+        "block-fault eviction must evict the older low-priority row so the high-priority row finishes first"
+    );
 }
 
 fn priority_head(priority: Option<i32>) -> Job {

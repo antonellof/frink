@@ -14,6 +14,7 @@ use std::time::Duration;
 use super::super::counters::BatcherStats;
 use super::super::preempt::MAX_PREEMPTIONS;
 use super::*;
+use crate::cancel::CancelToken;
 
 /// One finished request as its client saw it.
 pub(super) struct Seen {
@@ -45,6 +46,8 @@ pub(super) struct Gate(Arc<(std::sync::Mutex<GateState>, std::sync::Condvar)>);
 struct GateState {
     entered: bool,
     open: bool,
+    /// Every token the worker turned into text, in its own order.
+    served: Vec<usize>,
 }
 
 impl Gate {
@@ -56,6 +59,7 @@ impl Gate {
             let (lock, cv) = &*gate.0;
             let mut st = lock.lock().unwrap();
             st.entered = true;
+            st.served.extend(ids);
             cv.notify_all();
             while !st.open {
                 st = cv.wait(st).unwrap();
@@ -82,6 +86,33 @@ impl Gate {
         lock.lock().unwrap().open = true;
         cv.notify_all();
     }
+
+    /// Every token the worker has produced, in the order it produced
+    /// them. A client's own callback runs on that client's thread, which
+    /// may wake after a request served later (#922).
+    pub(super) fn served(&self) -> Vec<usize> {
+        self.0 .0.lock().unwrap().served.clone()
+    }
+}
+
+/// Gives `params` a token [`wait_sent`] can watch.
+pub(super) fn watch_send(params: &mut GenerationParams) -> CancelToken {
+    let token = CancelToken::new();
+    params.cancel = Some(token.clone());
+    token
+}
+
+/// Waits until the request `token` belongs to is in the worker's channel.
+/// `queue_depth` is not that: the slot is counted before the send.
+pub(super) fn wait_sent(token: &CancelToken) {
+    let deadline = std::time::Instant::now() + DEADLINE;
+    while !token.has_hook() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the request was never sent"
+        );
+        thread::yield_now();
+    }
 }
 
 /// Runs `first`, holds the worker at its first token (`gate`, which
@@ -95,8 +126,9 @@ pub(super) fn run_overlapping(
     batcher: &ContinuousBatcher,
     gate: &Gate,
     first: (Vec<usize>, GenerationParams),
-    second: (Vec<usize>, GenerationParams),
+    mut second: (Vec<usize>, GenerationParams),
 ) -> [Seen; 2] {
+    let sent = watch_send(&mut second.1);
     let (done_tx, done_rx) = mpsc::channel::<(usize, Result<Seen, DecodeError>)>();
     let spawn = |i: usize, (prompt, params): (Vec<usize>, GenerationParams)| {
         let batcher = batcher.clone();
@@ -123,18 +155,7 @@ pub(super) fn run_overlapping(
     let a = spawn(0, first);
     gate.wait_entered();
     let b = spawn(1, second);
-    // The worker frees a queue slot only when it admits the job, so a
-    // depth of one is the second request waiting. The slot is taken
-    // just before the job is sent; the pause covers that last step.
-    let deadline = std::time::Instant::now() + DEADLINE;
-    while batcher.stats().queue_depth == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the second request never queued"
-        );
-        thread::yield_now();
-    }
-    thread::sleep(Duration::from_millis(20));
+    wait_sent(&sent);
     gate.open();
     let mut seen: [Option<Seen>; 2] = [None, None];
     for _ in 0..2 {
