@@ -12,9 +12,10 @@ The PNGs are written here with the standard library, so every colour
 type and bit depth is the one asked for: a paletted file with a tRNS
 chunk, 16-bit RGBA, grey, grey with alpha, 16-bit grey, Adam7-interlaced
 RGB, a 4-bit palette, and tRNS colour keys on grey and 16-bit RGB.
-`small.png`, `large.png` and `wide.png` are the multimodal fixtures
-`mmproj_images/*.ppm` stored losslessly, so the CLI can be held to the
-library's step 4 decodes with a format the CLI decodes.
+`small.png`, `large.png`, `wide.png`, `grid.png` and `tall.png` are the
+multimodal fixtures `mmproj_images/*.ppm` stored losslessly, so the CLI
+can be held to the library's step 4 and 8 decodes with a format the CLI
+decodes.
 
 The JPEGs come from libjpeg-turbo's `cjpeg` (on PATH), so they are what
 a camera or a browser writes: baseline at 4:2:0, 4:2:2 and 4:4:4, a
@@ -214,7 +215,7 @@ def main():
     pic = picture()
     write_pngs(out, pic)
     write_jpegs(out, pic)
-    for name in ("small", "large", "wide"):
+    for name in ("small", "large", "wide", "grid", "tall"):
         pic = read_ppm(os.path.join(FIXTURES, f"mmproj_images/{name}.ppm"))
         with open(os.path.join(out, f"{name}.png"), "wb") as f:
             f.write(png(len(pic[0]), len(pic), 8, 2, rows_bytes(pic, bytes)))

@@ -82,8 +82,9 @@ def run(work, words):
         # libmtmd's image embeddings: <mmproj> <text model> <image.ppm>.
         cmd = [os.path.join(work, "mtmd_embd")] + args
     elif kind == "mtmd_decode":
-        # A greedy decode through an image:
-        # <mmproj> <text model> <image.ppm> <prompt holding <__media__>>.
+        # A greedy decode through one or more images:
+        # <mmproj> <text model> <image.ppm>... <prompt holding one
+        # <__media__> per image>.
         cmd = [os.path.join(work, "mtmd_decode")] + args
     elif kind == "rgb":
         # libmtmd's decoded RGB for one image file (Wuffs), as a binary PPM.

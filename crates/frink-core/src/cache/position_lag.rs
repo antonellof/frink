@@ -79,6 +79,38 @@ mod tests {
         assert_eq!(c.position_lag(), 0);
     }
 
+    /// After several images the lag is the sum of what each one's rows
+    /// ran ahead of its positions, as llama-server's
+    /// `server_tokens::pos_next` sums `n_tokens - n_pos` over every media
+    /// chunk: `resume_at` sets it from the slots, so the second image
+    /// does not replace the first's share or count it twice.
+    ///
+    /// Sabotage: `self.position_lag += self.positions - next`; the
+    /// second assertion reads 32.
+    #[test]
+    fn the_lag_after_several_images_is_their_sum() {
+        // 3 tokens, a 4 by 3 image (12 rows, 4 positions): lag 8.
+        let mut c = pushed(15);
+        c.resume_at(3 + 4);
+        assert_eq!(c.position_lag(), 8);
+        // 1 token, then a 3 by 8 image (24 rows, 8 positions): 16 more.
+        for _ in 0..25 {
+            c.push(&[0.0; 2], &[0.0; 2]).unwrap();
+        }
+        c.resume_at(7 + 1 + 8);
+        assert_eq!(c.position_lag(), 8 + 16);
+        // Two adjacent images, no token between: 5 by 2, then 2 by 5.
+        for _ in 0..10 {
+            c.push(&[0.0; 2], &[0.0; 2]).unwrap();
+        }
+        c.resume_at(16 + 5);
+        for _ in 0..10 {
+            c.push(&[0.0; 2], &[0.0; 2]).unwrap();
+        }
+        c.resume_at(21 + 5);
+        assert_eq!((c.positions(), c.position_lag()), (60, 8 + 16 + 5 + 5));
+    }
+
     /// A truncate keeps the lag: the Metal catch-up cuts a placeholder
     /// suffix and pushes the real rows back (`catch_up_host_kv_from_
     /// metal`), and the sequence after it is the one before it.

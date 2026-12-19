@@ -37,7 +37,9 @@
 //!   second lookup connects, which a short-TTL record can change in
 //!   between. frink has no fetch, so there is nothing to configure; the
 //!   client sends the bytes as a `data:` URI. `docs/API.md` says so.
-//! - **One image per request**, until the oracle holds more.
+//! - **Several images** in one request, in one message or across
+//!   several, each part loaded in order with the request's one marker in
+//!   its place; upstream has no limit on the count and neither does this.
 //! - **No audio or video** (#855).
 //! - **CPU and Metal builds only** until the rest of step 6, and only
 //!   on the private decode loop: `--mmproj` is refused at startup
@@ -243,9 +245,10 @@ fn is_media_part(kind: &str) -> bool {
     )
 }
 
-/// The history with every media part replaced by `marker`, and the
-/// images those parts held, decoded; `None` when no message holds a
-/// media part, so a text-only request is rendered exactly as before.
+/// The history with every media part replaced by the request's marker,
+/// and the images those parts held, decoded, in order; `None` when no
+/// message holds a media part, so a text-only request is rendered
+/// exactly as before.
 pub(crate) fn take_images(
     history: &[ChatMessage],
     media_path: Option<&Path>,
@@ -256,21 +259,18 @@ pub(crate) fn take_images(
             _ => None,
         }
     }
-    let media_parts = history
+    let has_media = history
         .iter()
         .filter_map(parts_of)
         .flatten()
-        .filter(|p| is_media_part(&p.kind))
-        .count();
-    if media_parts == 0 {
+        .any(|p| is_media_part(&p.kind));
+    if !has_media {
         return Ok(None);
     }
-    if media_parts > 1 {
-        return Err(unsupported_feature(&format!(
-            "{media_parts} media parts in one request: frink decodes one image per prompt \
-             until the oracle holds more ({PLAN}, issue #407)"
-        )));
-    }
+    // One marker for the whole request, every image in the order its part
+    // comes, across messages: `oaicompat_chat_params_parse` draws one
+    // marker and appends every message's files to one list
+    // (`server-common.cpp:1616-1640`). Upstream sets no limit on the count.
     let marker = new_marker();
     let mut images = Vec::new();
     let mut out = history.to_vec();

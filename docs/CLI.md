@@ -47,8 +47,8 @@ flag of its tool.
 
 | Tool | Flag | frink | Why |
 |---|---|---|---|
-| cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; one image per prompt; decoded on the host, or on the device with `-ngl` on a Metal build; refused on a CUDA, ROCm or Vulkan build; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
-| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-cb`/`-np`, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. One image per request, and an `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
+| cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; decoded on the host, or on the device with `-ngl` on a Metal build; refused on a CUDA, ROCm or Vulkan build; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
+| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-cb`/`-np`, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
 | cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
@@ -423,7 +423,11 @@ projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
 keeps its comma). As in `llama-mtmd-cli`, a prompt without
 `<__media__>` gets one in front per image; a prompt that holds the
-marker places the image there. The prompt then goes through the chat
+markers places the images there, in the order given (a marker count
+that is not the image count is refused). Any number of images, as
+upstream: `--image a.png --image b.png,c.png` is three. Each image is
+encoded on its own and decoded at the running position, which it
+advances by its longer side. The prompt then goes through the chat
 template (or is taken raw under `--no-cnv`), is split at the markers,
 and its text is tokenized with special tokens parsed and BOS added as
 `mtmd_tokenize` adds it: in front, even when the template printed one,
@@ -433,8 +437,8 @@ count is cache rows.
 
 Images are PNG or JPEG, decoded to the bytes llama.cpp's decoder
 (Wuffs) gives. Refused by name: GIF, BMP, Netpbm, TGA, WebP, video,
-audio, CMYK JPEGs, an image over 8192 x 8192 pixels, more than one
-image, `--image` without `--mmproj`, an image with a draft model or on
+audio, CMYK JPEGs, an image over 8192 x 8192 pixels, `--image`
+without `--mmproj`, an image with a draft model or on
 a dedicated engine, a projector whose rows are not the model's width,
 and any image on a CUDA, ROCm or Vulkan build until their part of step
 6 of [`plans/multimodal.md`](plans/multimodal.md). A Metal build

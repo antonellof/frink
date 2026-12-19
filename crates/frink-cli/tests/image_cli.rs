@@ -1,9 +1,9 @@
 //! `frink run --mmproj --image` held to libmtmd + libllama
 //! (docs/plans/multimodal.md, step 5).
 //!
-//! Each case runs the binary on a step 4 golden's fixtures
+//! Each case runs the binary on a step 4 or 8 golden's fixtures
 //! (`frink-models/tests/fixtures/mtmd_decode/*.txt`, written by
-//! `tools/oracle/mtmd_decode.cpp`) with the image as a PNG (byte for byte
+//! `tools/oracle/mtmd_decode.cpp`) with each image as a PNG (byte for byte
 //! the golden's PPM, `frink-models/tests/image_decode.rs`), the golden's
 //! prompt taken raw, greedy, 32 tokens, and must print the golden's 32
 //! tokens. So the flags, the PNG decode, the marker split, the image's
@@ -107,35 +107,64 @@ mod decodes {
     /// `frink run` on one golden's fixtures, against the golden's tokens,
     /// on every engine this build decodes an image on.
     fn check(golden_name: &str, mmproj: &str, text: &str, image: &str) {
+        check_images(golden_name, mmproj, text, &[image], None);
+    }
+
+    /// [`check`] with several images: each `--image` value is one entry
+    /// of `values` (a comma-separated list where it holds a comma), so
+    /// the images reach the prompt in the order upstream appends them.
+    /// `prompt` replaces the golden's, for the marker rule.
+    fn check_images(
+        golden_name: &str,
+        mmproj: &str,
+        text: &str,
+        values: &[&str],
+        prompt: Option<&str>,
+    ) {
         for &engine in engines() {
-            check_on(engine, golden_name, mmproj, text, image);
+            check_on(engine, golden_name, mmproj, text, values, prompt);
         }
     }
 
-    fn check_on(engine: Engine, golden_name: &str, mmproj: &str, text: &str, image: &str) {
-        let (prompt, tokens) = golden(golden_name);
+    fn check_on(
+        engine: Engine,
+        golden_name: &str,
+        mmproj: &str,
+        text: &str,
+        values: &[&str],
+        prompt: Option<&str>,
+    ) {
+        let (golden_prompt, tokens) = golden(golden_name);
+        let prompt = prompt.unwrap_or(&golden_prompt);
         let text_model = path(&format!("{text}_tiny.gguf"));
-        let out = frink_on(
-            engine,
-            &[
-                "-m",
-                &text_model,
-                "--mmproj",
-                &path(&format!("{mmproj}_tiny.gguf")),
-                "--image",
-                &path(&format!("images/{image}.png")),
-                "-p",
-                &prompt,
-                "--no-cnv",
-                "--temp",
-                "0",
-                "--repeat-penalty",
-                "1.0",
-                "--ignore-eos",
-                "-n",
-                &tokens.len().to_string(),
-            ],
-        );
+        let mmproj = path(&format!("{mmproj}_tiny.gguf"));
+        let images: Vec<String> = values
+            .iter()
+            .map(|v| {
+                v.split(',')
+                    .map(|image| path(&format!("images/{image}.png")))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect();
+        let mut args = vec!["-m", &text_model, "--mmproj", &mmproj];
+        for image in &images {
+            args.extend(["--image", image]);
+        }
+        let n = tokens.len().to_string();
+        args.extend([
+            "-p",
+            prompt,
+            "--no-cnv",
+            "--temp",
+            "0",
+            "--repeat-penalty",
+            "1.0",
+            "--ignore-eos",
+            "-n",
+            &n,
+        ]);
+        let out = frink_on(engine, &args);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -187,6 +216,53 @@ mod decodes {
         );
     }
 
+    /// Several images, `--image` repeated and comma-separated at once
+    /// (`common/arg.cpp:2650` appends every value of every occurrence):
+    /// two with text between them, the tall one first; three, the prompt
+    /// opening on one and the last two adjacent. Each prints libmtmd's
+    /// tokens.
+    ///
+    /// Sabotage: the `--image` occurrences taken in reverse order
+    /// (`image_paths`); red.
+    #[test]
+    fn several_images_through_the_cli() {
+        check_images(
+            "qwen2vl_two",
+            "qwen2vl_mmproj",
+            "qwen2vl_sections",
+            &["tall", "small"],
+            None,
+        );
+        check_images(
+            "qwen3vl_three",
+            "qwen3vl_mmproj",
+            "qwen3vl_text",
+            &["tall,large", "small"],
+            None,
+        );
+    }
+
+    /// `llama-mtmd-cli`'s single-turn rule with several images
+    /// (`mtmd-cli.cpp:644-649`): a prompt holding no marker gets one in
+    /// front per image, so the golden whose prompt opens on two adjacent
+    /// markers is the same run with the markers left out.
+    ///
+    /// Sabotage: `with_markers` prepending one marker whatever the image
+    /// count; the run is refused (one marker, two images).
+    #[test]
+    fn a_prompt_without_markers_gets_one_per_image_in_front() {
+        let (prompt, _) = golden("qwen25vl_adjacent");
+        let bare = prompt.replace("<__media__>", "");
+        assert_eq!(prompt, format!("<__media__><__media__>{bare}"));
+        check_images(
+            "qwen25vl_adjacent",
+            "qwen25vl_mmproj",
+            "qwen2vl_text",
+            &["wide", "grid"],
+            Some(&bare),
+        );
+    }
+
     /// What `frink run` does not serve with an image is refused by name,
     /// before anything is generated.
     #[test]
@@ -205,13 +281,6 @@ mod decodes {
         refusal(
             &["-m", &model, "--image", &small, "-p", "x", "-n", "1"],
             "--image needs --mmproj",
-        );
-        let two = format!("{small},{small}");
-        refusal(
-            &[
-                "-m", &model, "--mmproj", &mmproj, "--image", &two, "-p", "x", "-n", "1",
-            ],
-            "2 images given",
         );
         let ppm = path("mmproj_images/small.ppm");
         refusal(
@@ -235,7 +304,24 @@ mod decodes {
             ],
             "the mmproj is not this model's",
         );
-        // A marker count that is not the image count.
+        // A marker count that is not the image count, either way.
+        let two = format!("{small},{small}");
+        refusal(
+            &[
+                "-m",
+                &model,
+                "--mmproj",
+                &mmproj,
+                "--image",
+                &two,
+                "-p",
+                "<__media__>",
+                "--no-cnv",
+                "-n",
+                "1",
+            ],
+            "(1) does not match number of bitmaps (2)",
+        );
         refusal(
             &[
                 "-m",

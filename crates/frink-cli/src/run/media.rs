@@ -16,11 +16,19 @@
 //!   markers and tokenized with special tokens parsed and BOS added
 //!   (`eval_message`, `mtmd_tokenize_from_parts`), then evaluated with
 //!   `mtmd_helper_eval_chunk_single` at the context's `n_batch`.
+//! - Several images: every one is loaded in the order given, a marker
+//!   prepended per image when the prompt holds none, and a marker count
+//!   that is not the image count refused (`mtmd-cli.cpp:393`; frink's
+//!   message is `mtmd_tokenize`'s, which says the same). There is no
+//!   limit on the count. Each image is encoded on its own
+//!   (`mtmd_batch_add_chunk` batches only for a graph that
+//!   `support_batch`es, and no Qwen graph does) and decoded at the
+//!   running position, which each advances by its longer side.
 //!
-//! What frink does not serve is refused by name: more than one image
-//! (the oracle holds one), an image on a build with a GPU backend
-//! (step 6), an image without `--mmproj`, a projector whose rows are
-//! not the text model's width, audio and video.
+//! What frink does not serve is refused by name: an image on a build
+//! with a GPU backend other than Metal (step 6), an image without
+//! `--mmproj`, a projector whose rows are not the text model's width,
+//! audio and video.
 
 use std::path::Path;
 
@@ -120,13 +128,6 @@ pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
         if let Some(why) = image_backend_refusal() {
             anyhow::bail!("--image: {why}");
         }
-    }
-    if paths.len() > 1 {
-        anyhow::bail!(
-            "--image: {} images given; frink decodes one image per prompt until the oracle \
-             holds more (docs/plans/multimodal.md, step 5)",
-            paths.len()
-        );
     }
     let tower = VisionTower::open(mmproj)
         .map_err(|e| anyhow::anyhow!("--mmproj {}: {e}", Path::new(mmproj).display()))?;

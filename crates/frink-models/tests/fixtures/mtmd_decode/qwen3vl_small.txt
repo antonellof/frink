@@ -1,10 +1,10 @@
-# libmtmd + libllama greedy decode through an image: mtmd_helper_eval_chunks,
+# libmtmd + libllama greedy decode through 1 image(s): mtmd_helper_eval_chunks,
 # then one-token batches. tools/oracle/mtmd_decode.cpp with REF_DECODE_STEPS=32
 # MTMD_N_BATCH=16, F32 KV, flash attention off
 prompt <|image_pad|><__media__><|image_pad|><|image_pad|>
 n_batch 16
 chunk text 5 3
-chunk image 4 3 12 4
+chunk image 4 3 12 4 2
 chunk text 4 5 5
 n_past 9
 tokens 36 33 32 37 36 45 0 32 2 32 13 10 23 33 32 2 45 42 10 23 33 15 42 6 0 15 23 33 46 7 46 19
