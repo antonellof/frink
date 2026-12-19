@@ -318,7 +318,13 @@ over the request's own history, no second checkpoint). A server started
 with `-md` drafts with that model (plain or DFlash) instead, with KV of
 the request's own; [`CLI.md`](CLI.md#server-flags) says where that is
 refused. A drafted token is kept only when it equals the server's own
-sampler draw, so speculation never changes the answer.
+sampler draw from the verify block's logits, so a draft is never taken on
+trust. The text can still differ from an undrafted run's at
+temperature 0: on ARM with i8mm, a Q4_K, Q5_K or Q6_K product over four or
+more tokens adds in another f32 order than a single step, as in ggml
+([ADR 0009](adr/0009-numerics-follow-ggml.md)), and that can turn a near
+tie. llama.cpp's drafting does the same
+([#905](https://github.com/antonellof/frink/issues/905)).
 
 The four speculation fields are present when a request drafted at least
 one token, absent otherwise. A request does not draft when:

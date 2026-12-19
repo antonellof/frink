@@ -62,8 +62,8 @@ Rust.
   `tool_choice` masks every token that would break it.
 - **Built for agents.** Reasoning streams into `reasoning_content`, and
   tool calls parse in the twelve formats real checkpoints emit.
-- **Lossless speculative decoding** with a draft model (`-md`), a
-  DFlash block draft, or prompt lookup in the server.
+- **Speculative decoding** with a draft model (`-md`), a DFlash block
+  draft, or prompt lookup in the server.
 - **Mixture of experts** with GPU routing, indexed expert GEMMs, and
   experts streamed from the checkpoint only when they do not fit.
 - **Embeddings, reranking and scoring** on BGE, E5, GTE and
