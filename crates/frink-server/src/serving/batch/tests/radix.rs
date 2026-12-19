@@ -278,7 +278,7 @@ fn a_batched_prefill_over_an_adopted_prefix_ends_exactly_at_the_prompt_length() 
 /// token was written into and which position it was told it had.
 #[test]
 fn a_warm_batched_request_produces_the_same_logits_as_a_cold_one() {
-    let decoder = tiny_decoder();
+    let decoder = one_kernel_decoder();
     let (config, _store, _radix) = paged_with_radix(&decoder, 64);
     let prompt = vec![1usize, 2, 3, 4, 5, 6, 7, 8];
 

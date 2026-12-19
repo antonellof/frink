@@ -424,8 +424,9 @@ are the ones worth reading twice.
   On the CPU an F32 weight's product now takes the kernel ggml picks for
   its shape, and the softmax is ggml's own. The two were worth up to
   4.2e-7 in the logits of small Mixtral-shaped files; those are
-  bit-exact against a native libllama now. The speed of F32 products is
-  not measured yet.
+  bit-exact against a native libllama now. A prompt of 2 to 31 tokens
+  also runs the shared experts as one batch, as ggml does. The speed of
+  either is not measured yet.
 - **Q4_K, Q5_K and Q6_K match libggml bit for bit on ARM for every row
   count and for routed experts** (#899). A weight whose rows eight does
   not divide ran frink's own order on its last rows (4 to 7 of 11 rows

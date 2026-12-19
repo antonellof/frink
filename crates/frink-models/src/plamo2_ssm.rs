@@ -412,7 +412,15 @@ mod tests {
     /// state, and the state carries: a second pass answers differently.
     #[test]
     fn rows_and_one_at_a_time_agree_and_leave_the_same_state() {
-        let h = hp();
+        // No matrix has a multiple of 4 rows: ggml's F32 `tinyBLAS` takes
+        // those from two columns on, and a batch of them is not its rows
+        // one at a time to the bit (`ggml_f32::takes_sgemm`, #918).
+        let h = Plamo2SsmHparams {
+            d_inner: 9,
+            n_heads: 3,
+            dt_dim: 63,
+            ..hp()
+        };
         let n_embd = 3;
         let mut seed = 7u32;
         let m = block(h, n_embd, &mut seed);

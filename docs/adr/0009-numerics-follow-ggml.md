@@ -114,13 +114,21 @@ frink uses.
   An F32 weight's product takes the kernel `ggml_mul_mat` picks for its
   shape and build (`ggml_f32::mul_mat_dot`): `tinyBLAS`, one register of
   fused lanes, from two columns on x86 with AVX and from four on ARM
-  without i8mm or SVE; else `ggml_vec_dot_f32`, four registers. The
-  softmax is `ggml_soft_max`, whose groups close in one order per ISA:
-  eight lanes on AVX2, four on NEON, and on SSE2 four whose `ggml_v_expf`
-  is unfused. Both are held to libggml's answers for four builds
-  (`ggml_f32::libggml_tests`). With them, the 32 prompts above are all
-  bit-exact against a native libllama. Before, the product was one
-  register for every shape and the softmax an f32 sum of libm `expf`s.
+  without i8mm or SVE; else `ggml_vec_dot_f32`, four registers. So where
+  `tinyBLAS` fits (a weight of a multiple of 4 rows), a prompt batch is
+  not its tokens one at a time to the bit, in ggml and here: in libggml's
+  AVX2 answers, 7 of 8 rows of one weight differ between 1 and 3 columns,
+  and none of 11 do. A test that holds the two runs equal uses other
+  shapes. The shared experts and a latent layer's projections are batch
+  products from 2 tokens on, as in ggml's graph
+  (`Decoder::moe_ffn_few_rows`); under 32 tokens they used to run one row
+  at a time. The softmax is `ggml_soft_max`, whose groups close in one
+  order per ISA: eight lanes on AVX2, four on NEON, and on SSE2 four
+  whose `ggml_v_expf` is unfused. Both are held to libggml's answers for
+  four builds (`ggml_f32::libggml_tests`). With them, the 32 prompts
+  above are all bit-exact against a native libllama. Before, the
+  product was one register for every shape and the softmax an f32 sum
+  of libm `expf`s.
   Every fixture with F32 weights takes the same product: with the default
   cache and flash attention, 123 fixtures are bit-exact against that
   libllama at 6 tokens and 137 at one, against 13 and 19 before.
@@ -295,5 +303,6 @@ enter: the pin gives the same logits at 64 and 512
 | BF16, F16 and Q8_0 `tinyBLAS` on an ARM host with i8mm or SVE | never: `ggml-cpu.c` undefines `GGML_USE_LLAMAFILE` in such a build, so these products are `vec_dot`s or repacked kernels | the default Apple build's choice on every ARM host (`ggml_q8_0_mul_mat::takes_sgemm`, the vision tower's `HalfTinyBlas`), which is what CI's oracle runs. F32 products follow the host (`ggml_f32::takes_sgemm`, #918), and no ARM build has a BF16 arm | not measured |
 | `ggml_soft_max` and `ggml_vec_dot_f32` on AVX-512 and SVE | sixteen lanes, or the SVE vector length, with the last scores under a predicate | the AVX2 and NEON forms (`ggml_f32::SoftMaxBody`) | not measured: no build here has either |
 | The gated delta net's key norm outside `nemochonk` (Qwen3.5, Qwen3-Next, KDA) | `build_gdn_l2_norm` at the pin: `ggml_rms_norm` at `eps / n`, then a scale by `1/sqrt(n)`, so `eps` is inside the root | `x / max(norm, eps)` (`frink_core::gdn::l2_normalize`), the host's and Metal's alike; `nemochonk` runs the pin's form (`gdn_l2_norm`) | on `nemochonk_mxfp4_tiny`, with its first types, the older form moved 418 of 768 key values by up to 6e-8 and two thirds of the delta output by an ulp. On `qwen35_tiny` it moves every query and key value of the first layer, by up to 1.6e-6. With this and the row below in the pin's form, the `qwen35` fixtures are bit-exact at 1 and 6 tokens against a native libllama on an M5 Max, where they are up to 6.4e-4 off in a logit; either alone leaves up to 6.7e-4 (#885, #927) |
+| CPU dense FFN of a 2 or 3 token prefill, and every FFN of a continuous batch or verify block | one batch product from 2 rows, so `tinyBLAS` for an F32 weight where it fits and the repacked GEMM for a K-quant from 4 rows | row by row (`dense_ffn_batch`'s floor of 4, `BatchedFfnKernels::PerRow`), so the one-column kernels | not measured. The floors are speed choices, so changing them needs a benchmark (#928) |
 | The gated delta net's SiLU (`frink_models::gdn::silu`), on the conv output and the `z` gate | `ggml_vec_silu_f32`: `ggml_v_silu` for whole groups of lanes, libm `expf` for the last few values | `x / (1 + exp(-x))` through libm for every value | on `qwen35_tiny`'s first layer, 20 of 64 conv outputs by up to 1.2e-7, the first node that differs from libllama there; its effect on the logits is in the row above. The Mamba blocks have the same libm form, not measured (#927) |
 | `deepseek41`'s indexer scores over an f32 cache (`--ctk f32`) | with flash attention off, separate `mul_mat`, `relu` and `ggml_sum_rows` nodes | the fused `ggml_lightning_indexer` fold, which llama.cpp runs over its default f16 cache | the f32-cache goldens, which take the unfused nodes, match bit for bit over 32 steps on an M5 Max, so no selection there depended on it |

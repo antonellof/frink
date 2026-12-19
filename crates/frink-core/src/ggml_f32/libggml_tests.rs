@@ -97,6 +97,31 @@ fn an_arm_build_has_tinyblas_only_without_i8mm() {
     assert!(told_apart, "no case separates the two kernels");
 }
 
+/// On x86 with AVX a row of a batch is not that row alone: `llamafile_sgemm`
+/// refuses one column and takes two or more where the weight's rows are a
+/// multiple of 4. So batched and row-by-row runs agree to the bit only on
+/// other shapes, and on a build without AVX.
+#[test]
+fn an_avx_build_gives_a_batched_row_other_bits_only_where_tinyblas_fits() {
+    for (file, has_avx) in [(X86_AVX2, true), (X86_GENERIC, false)] {
+        let all = f32_cases(file);
+        for one in all.iter().filter(|c| c.n == 1) {
+            let batches = all
+                .iter()
+                .filter(|c| c.n > 1 && !c.routed && (c.rows, c.cols) == (one.rows, one.cols));
+            let mut seen = 0;
+            for batch in batches {
+                assert_eq!((&batch.weight, batch.act(0)), (&one.weight, one.act(0)));
+                let apart = batch.out[..one.rows] != one.out[..];
+                let fits = has_avx && one.rows.is_multiple_of(4);
+                assert_eq!(apart, fits, "{batch} against one row");
+                seen += 1;
+            }
+            assert_eq!(seen, 2, "{one}: batches of 3 and 6");
+        }
+    }
+}
+
 /// Each ISA's softmax branch, on any host, over the scores its registers
 /// cover; the ones left over go through the C library's `expf`, which is
 /// the host's own.

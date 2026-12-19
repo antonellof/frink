@@ -403,9 +403,15 @@ fn paged_decode_and_paged_prefill_match_contiguous() {
         .forward_batch_last_paged(&GRAPH_PROMPT, 0, &mut paged2, &store)
         .expect("fits");
     assert!(worst_vs(&logits, &GH_GOLDEN) < GRAPH_TOL);
+    // Against the contiguous prefill, not the decode: on a host where ggml
+    // has an F32 `tinyBLAS` a batch is not its tokens one at a time to the
+    // bit (`ggml_f32::takes_sgemm`, #918).
+    let mut prefilled = graph_caches(&d);
+    let want = d.forward_batch_last(&GRAPH_PROMPT, 0, &mut prefilled);
+    assert_eq!(logits, want, "paged and contiguous prefill");
     assert_eq!(
-        paged2[0].recurrent, paged[0].recurrent,
-        "the prefill's state is the decode's"
+        paged2[0].recurrent, prefilled[0].recurrent,
+        "the paged prefill's state is the contiguous one's"
     );
 }
 

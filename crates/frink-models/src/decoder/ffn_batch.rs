@@ -185,6 +185,36 @@ impl Decoder {
             }
         }
 
+        let routed_outputs =
+            Self::routed_slot_outputs(layer, routed_input, &decision, config, plan, act);
+        match &layer.moe.latent {
+            None => combine_expert_outputs(&routed_outputs, &shared_outputs, hidden_dim),
+            // The weighted sum in the latent width, then `ffn_latent_up`
+            // (`maion-coder.cpp:130`), then the shared experts, which
+            // read the unprojected input (`nemotron-h.cpp:206-231`).
+            Some(latent) => {
+                let routed = combine_expert_outputs(&routed_outputs, &[], routed_dim);
+                combine_expert_outputs(
+                    &[(latent.up.apply(&routed), 1.0)],
+                    &shared_outputs,
+                    hidden_dim,
+                )
+            }
+        }
+    }
+
+    /// What each of one position's routed experts gives, with its router
+    /// weight, the norms after an expert applied. `routed_input` is the
+    /// experts' own operand: a latent layer's is in the latent width.
+    fn routed_slot_outputs(
+        layer: &LayerWeights,
+        routed_input: &[f32],
+        decision: &frink_moe::RoutingDecision,
+        config: &ModelConfig,
+        plan: Option<&PlacementPlan>,
+        act: GluAct,
+    ) -> Vec<(Vec<f32>, f32)> {
+        let routed_dim = routed_input.len();
         // CUDA: the experts on the device, through the stack's own
         // launches. Latent layers keep the host path: the device
         // launches write the routed width and have no projection back,
@@ -238,14 +268,14 @@ impl Decoder {
                     if let Some(outs) = Self::cpu_moe_topk_parallel_slots(
                         experts,
                         routed_input,
-                        &decision,
+                        decision,
                         routed_dim,
                         act,
                     ) {
                         return outs;
                     }
                 }
-                Self::cpu_moe_serial_experts(experts, routed_input, &decision, plan, act, before)
+                Self::cpu_moe_serial_experts(experts, routed_input, decision, plan, act, before)
             })
         };
         // `ffn_post_exp_norm` on each expert's output, before its router
@@ -265,20 +295,73 @@ impl Decoder {
                 n.routed(eid, out);
             }
         }
-        match &layer.moe.latent {
-            None => combine_expert_outputs(&routed_outputs, &shared_outputs, hidden_dim),
-            // The weighted sum in the latent width, then `ffn_latent_up`
-            // (`maion-coder.cpp:130`), then the shared experts, which
-            // read the unprojected input (`nemotron-h.cpp:206-231`).
-            Some(latent) => {
-                let routed = combine_expert_outputs(&routed_outputs, &[], routed_dim);
-                combine_expert_outputs(
-                    &[(latent.up.apply(&routed), 1.0)],
-                    &shared_outputs,
-                    hidden_dim,
-                )
-            }
+        routed_outputs
+    }
+
+    /// A host MoE prefill of 2 to 31 tokens, under [`Self::moe_ffn_batch`]'s
+    /// floor: the routed experts position by position, and the plain
+    /// products around them (a latent layer's two projections, the shared
+    /// experts) over the whole batch, as ggml's graph runs them. A row of a
+    /// batch is not that row alone to the bit where ggml has a batch kernel
+    /// (`frink_core::ggml_f32::takes_sgemm`, #918); `ggml_mul_mat_id` has
+    /// none, so the routed experts may go either way.
+    #[allow(clippy::too_many_arguments)] // moe_ffn_batch's
+    pub(super) fn moe_ffn_few_rows(
+        layer_idx: usize,
+        layer: &LayerWeights,
+        normed2_batch: &[f32],
+        routed_batch: &[f32],
+        router_logits_batch: &[f32],
+        batch_size: usize,
+        config: &ModelConfig,
+        plan: Option<&PlacementPlan>,
+    ) -> Option<Vec<f32>> {
+        if batch_size < 2 || Self::is_dense_layer(layer) {
+            return None;
         }
+        // Nothing around the experts: the per-position body is the same.
+        if layer.moe.latent.is_none() && layer.moe.shared_experts.is_empty() {
+            return None;
+        }
+        #[cfg(feature = "metal")]
+        if frink_core::metal_dense_enabled() {
+            return None;
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if frink_core::weight_matrix::cuda_dense_enabled() {
+            return None;
+        }
+        let acts = config.layer_ffn_acts(layer_idx);
+        let latent = layer.moe.latent.as_ref();
+        let latent_batch = latent.map(|l| l.enter(routed_batch, batch_size));
+        let routed_batch = latent_batch.as_deref().unwrap_or(routed_batch);
+        let width = routed_batch.len() / batch_size;
+        let n_experts = layer.moe.n_experts();
+        let mut sums = Vec::with_capacity(routed_batch.len());
+        for (input, logits) in routed_batch
+            .chunks_exact(width)
+            .zip(router_logits_batch.chunks_exact(n_experts))
+        {
+            let decision = Self::route_for_layer(layer, logits, config);
+            layer.moe.record_activations(&decision.expert_ids);
+            let _reads = layer.moe.prefetch_experts(&decision.expert_ids);
+            let outputs =
+                Self::routed_slot_outputs(layer, input, &decision, config, plan, acts.routed);
+            sums.extend(combine_expert_outputs(&outputs, &[], width));
+        }
+        let mut acc = match latent {
+            Some(l) => l.up.apply_batch(&sums, batch_size),
+            None => sums,
+        };
+        Self::accumulate_shared_experts_batch(
+            layer,
+            normed2_batch,
+            batch_size,
+            config.hidden_dim,
+            &mut acc,
+            acts.dense,
+        );
+        Some(acc)
     }
 
     /// The dense FFN for a whole batch of positions in three batched

@@ -53,6 +53,28 @@ fn tiny_decoder() -> Arc<Decoder> {
     Arc::new(Decoder::new_random_small(cfg, 2, vocab))
 }
 
+/// `tiny_decoder`'s config with no weight of a multiple of 4 rows. ggml's
+/// F32 `tinyBLAS` takes those from two columns on
+/// (`frink_core::ggml_f32::takes_sgemm`, #918), so only such a decoder
+/// gives a batch and its rows one at a time the same bits on every host.
+fn one_kernel_config() -> frink_models::ModelConfig {
+    let mut cfg = test_dense_fixture();
+    cfg.hidden_dim = 18;
+    cfg.n_heads = 3;
+    cfg.n_kv_heads = 1;
+    cfg.head_dim = 2;
+    cfg.vocab_size = 31;
+    cfg.moe.hidden_dim = 18;
+    cfg.moe.expert_ffn_dim = 27;
+    cfg
+}
+
+fn one_kernel_decoder() -> Arc<Decoder> {
+    let cfg = one_kernel_config();
+    let vocab = cfg.vocab_size;
+    Arc::new(Decoder::new_random_small(cfg, 2, vocab))
+}
+
 fn greedy_params(max_tokens: usize, seed: u64) -> GenerationParams {
     GenerationParams {
         priority: None,
