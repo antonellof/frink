@@ -40,14 +40,10 @@ use std::arch::x86_64::*;
 
 mod q4_0x4;
 mod q4_kx8;
-mod q5_kx8;
-mod q6_kx8;
 mod q8_0x4;
 
 pub(crate) use q4_0x4::*;
 pub(crate) use q4_kx8::*;
-pub(crate) use q5_kx8::*;
-pub(crate) use q6_kx8::*;
 pub(crate) use q8_0x4::*;
 
 /// Broadcast the 8 bytes at `p` into all four 64-bit lanes: one
@@ -128,23 +124,6 @@ unsafe fn scale_lanes_u8(scales: &[u8; 8], base: usize) -> __m256i {
     let mut w = [0i16; 16];
     for t in 0..4 {
         let v = scales[base + t] as i16;
-        for u in 0..4 {
-            w[t * 4 + u] = v;
-        }
-    }
-    _mm256_loadu_si256(w.as_ptr() as *const __m256i)
-}
-
-/// [`scale_lanes_u8`] for the signed per-16 scales Q6_K carries.
-///
-/// # Safety
-/// `p` must be readable for `base + 4` bytes.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn scale_lanes_i8(p: *const u8, base: usize) -> __m256i {
-    let mut w = [0i16; 16];
-    for t in 0..4 {
-        let v = *p.add(base + t) as i8 as i16;
         for u in 0..4 {
             w[t * 4 + u] = v;
         }

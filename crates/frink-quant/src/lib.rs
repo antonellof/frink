@@ -36,14 +36,21 @@ pub use iq_q8k::{
     dot_iq3_xxs_q8_k_scalar, dot_tq1_0_q8_k, dot_tq1_0_q8_k_scalar,
 };
 pub mod ggml_q8_0_mul_mat;
+#[cfg(test)]
+mod ggml_vectors;
 pub mod ggml_x86_q8_0;
 pub use ggml_x86_q8_0::dot_q8_0_q8_avx2_order;
 pub mod legacy_q8;
 pub use legacy_q8::{
     dot_iq4_nl_q8, dot_iq4_nl_q8_scalar, dot_mxfp4_q8, dot_mxfp4_q8_scalar, dot_q5_0_q8,
-    dot_q5_0_q8_scalar, dot_q5_1_q8, dot_q5_1_q8_scalar,
+    dot_q5_0_q8_scalar,
 };
+pub mod kquant_vec_dot;
+pub use kquant_vec_dot::{dot_q4_k_q8_scalar, dot_q5_k_q8_scalar, dot_q6_k_q8_scalar};
 pub mod q4_1_q8_1;
+pub mod q5_1_q8_1;
+pub use q5_1_q8_1::dot_q5_1_q8;
+pub mod q8_1_x86_order;
 pub use q4_1_q8_1::{
     dot_q4_1_q8, dot_q4_1_q8_1_pair_form, dot_q4_1_q8_1_scalar, q4_1_q8_1_batch_dot,
 };
@@ -62,18 +69,19 @@ pub use repack::{
     gemm_q4_kx8_group_x4, gemm_q4_kx8_group_x4_on, gemm_q5_kx8_group, gemm_q5_kx8_group_x4,
     gemm_q5_kx8_group_x4_on, gemm_q6_kx8_group, gemm_q6_kx8_group_x4, gemm_q6_kx8_group_x4_on,
     gemm_q8_0x4_group, gemm_q8_0x4_group_x4, gemm_q8_0x4_group_x4_on, gemv_q4_0x4_group,
-    gemv_q4_kx8_group, gemv_q4_kx8_q8_k, gemv_q5_kx8_group, gemv_q5_kx8_q8_k, gemv_q6_kx8_group,
-    gemv_q6_kx8_q8_k, gemv_q8_0x4_group, gemv_q8_0x4_q8_0, interleaved_gemm_is_accelerated,
-    make_block_q4_0x4, make_block_q4_kx8, make_block_q5_kx8, make_block_q6_kx8, make_block_q8_0x4,
-    pack_q4_0_matrix_x4, pack_q4_k_matrix_x8, pack_q5_k_matrix_x8, pack_q6_k_matrix_x8,
-    pack_q8_0_matrix_x4, preferred_interleave, prepare_q8_acts_x4, prepare_q8_k_acts_x4,
-    q4_0x4_gemm_uses_acts_x4, q4_0x4_interleave, q4_kx8_gemm_uses_acts_x4, q4_kx8_interleave,
-    q5_kx8_gemm_uses_acts_x4, q5_kx8_interleave, q6_kx8_gemm_uses_acts_x4, q6_kx8_interleave,
-    q8_0x4_gemm_uses_acts_x4, q8_0x4_interleave, x4_gemm_serves_matvec, AccelX4, Q8ActsX4,
-    Q8KActsX4, Q4_0X4_BLOCK_BYTES, Q4_0X4_GEMM_NC, Q4_0X4_INTERLEAVE, Q4_0X4_NROWS,
-    Q4_KX8_BLOCK_BYTES, Q4_KX8_GEMM_NC, Q4_KX8_NROWS, Q5_KX8_BLOCK_BYTES, Q5_KX8_GEMM_NC,
-    Q5_KX8_NROWS, Q6_KX8_BLOCK_BYTES, Q6_KX8_GEMM_NC, Q6_KX8_NROWS, Q8K_ACTS_X4_NC,
-    Q8_0X4_BLOCK_BYTES, Q8_0X4_GEMM_NC, Q8_0X4_INTERLEAVE, Q8_0X4_NROWS,
+    gemv_q4_kx8_group, gemv_q4_kx8_group_x4_on, gemv_q4_kx8_q8_k, gemv_q5_kx8_group,
+    gemv_q5_kx8_q8_k, gemv_q6_kx8_group, gemv_q6_kx8_q8_k, gemv_q8_0x4_group, gemv_q8_0x4_q8_0,
+    interleaved_gemm_is_accelerated, make_block_q4_0x4, make_block_q4_kx8, make_block_q5_kx8,
+    make_block_q6_kx8, make_block_q8_0x4, pack_q4_0_matrix_x4, pack_q4_k_matrix_x8,
+    pack_q5_k_matrix_x8, pack_q6_k_matrix_x8, pack_q8_0_matrix_x4, preferred_interleave,
+    prepare_q8_acts_x4, prepare_q8_k_acts_x4, q4_0x4_gemm_uses_acts_x4, q4_0x4_interleave,
+    q4_kx8_gemm_uses_acts_x4, q4_kx8_interleave, q5_kx8_gemm_uses_acts_x4, q5_kx8_interleave,
+    q6_kx8_gemm_uses_acts_x4, q6_kx8_interleave, q8_0x4_gemm_uses_acts_x4, q8_0x4_interleave,
+    x4_gemm_serves_matvec, AccelX4, Q8ActsX4, Q8KActsX4, Q4_0X4_BLOCK_BYTES, Q4_0X4_GEMM_NC,
+    Q4_0X4_INTERLEAVE, Q4_0X4_NROWS, Q4_KX8_BLOCK_BYTES, Q4_KX8_GEMM_NC, Q4_KX8_NROWS,
+    Q5_KX8_BLOCK_BYTES, Q5_KX8_GEMM_NC, Q5_KX8_NROWS, Q6_KX8_BLOCK_BYTES, Q6_KX8_GEMM_NC,
+    Q6_KX8_NROWS, Q8K_ACTS_X4_NC, Q8_0X4_BLOCK_BYTES, Q8_0X4_GEMM_NC, Q8_0X4_INTERLEAVE,
+    Q8_0X4_NROWS,
 };
 
 use half::f16;
@@ -807,12 +815,14 @@ pub fn dot_q4_0_q8_scalar(row_bytes: &[u8], act: &Q8Activations) -> f32 {
 }
 
 /// Integer `vec_dot` of a Q4_K weight row against [`Q8KActivations`]
-/// (llama.cpp `ggml_vec_dot_q4_K_q8_K`). Opt-in via `FRINK_CPU_INT_DOT`.
+/// (llama.cpp `ggml_vec_dot_q4_K_q8_K`). Off ARM it adds in ggml's
+/// order ([`kquant_vec_dot`]).
 pub fn dot_q4_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") {
-            return unsafe { simd_x86::dot_q4_k_q8_avx2(row_bytes, act) };
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features the kernel enables were just detected.
+            return unsafe { kquant_vec_dot::x86::dot_q4_k(row_bytes, act) };
         }
     }
     #[cfg(target_arch = "aarch64")]
@@ -830,58 +840,17 @@ pub fn dot_q4_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     dot_q4_k_q8_scalar(row_bytes, act)
 }
 
-pub fn dot_q4_k_q8_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
-    debug_assert_eq!(row_bytes.len() % Q4_K_BLOCK_BYTES, 0);
-    let n_blocks = row_bytes.len() / Q4_K_BLOCK_BYTES;
-    debug_assert_eq!(n_blocks, act.n_blocks());
-    let mut acc = 0f32;
-    for (b, block) in row_bytes
-        .as_chunks::<Q4_K_BLOCK_BYTES>()
-        .0
-        .iter()
-        .enumerate()
+/// Integer `vec_dot` of a Q5_K weight row against [`Q8KActivations`]
+/// (llama.cpp `ggml_vec_dot_q5_K_q8_K`). Off ARM it adds in ggml's
+/// order ([`kquant_vec_dot`]).
+pub fn dot_q5_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    #[cfg(target_arch = "x86_64")]
     {
-        let d = f16::from_le_bytes([block[0], block[1]]).to_f32();
-        let dmin = f16::from_le_bytes([block[2], block[3]]).to_f32();
-        let scales: [u8; Q4_K_SCALE_BYTES] = block[4..16].try_into().unwrap();
-        let qs = &block[16..144];
-        let da = act.d[b];
-        let q8 = &act.q[b * Q4_K_BLOCK_ELEMS..(b + 1) * Q4_K_BLOCK_ELEMS];
-        let bsums = &act.bsums[b * 16..(b + 1) * 16];
-
-        let mut sum_min = 0i32;
-        for i in 0..8 {
-            let (_, m) = q4_k_scale_min(i, &scales);
-            sum_min += m as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
-        }
-        acc -= dmin * da * sum_min as f32;
-
-        let mut q_off = 0usize;
-        let mut base = 0usize;
-        let mut is = 0usize;
-        for _ in 0..4 {
-            let (sc1, _) = q4_k_scale_min(is, &scales);
-            let (sc2, _) = q4_k_scale_min(is + 1, &scales);
-            let mut isum1 = 0i32;
-            let mut isum2 = 0i32;
-            for l in 0..32 {
-                isum1 += (qs[q_off + l] & 0x0F) as i32 * q8[base + l] as i32;
-            }
-            for l in 0..32 {
-                isum2 += (qs[q_off + l] >> 4) as i32 * q8[base + 32 + l] as i32;
-            }
-            acc += d * da * (sc1 as f32 * isum1 as f32 + sc2 as f32 * isum2 as f32);
-            q_off += 32;
-            base += 64;
-            is += 2;
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features the kernel enables were just detected.
+            return unsafe { kquant_vec_dot::x86::dot_q5_k(row_bytes, act) };
         }
     }
-    acc
-}
-
-/// Integer `vec_dot` of a Q5_K weight row against [`Q8KActivations`]
-/// (llama.cpp `ggml_vec_dot_q5_K_q8_K`). Opt-in via `FRINK_CPU_INT_DOT`.
-pub fn dot_q5_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
@@ -892,61 +861,6 @@ pub fn dot_q5_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
         }
     }
     dot_q5_k_q8_scalar(row_bytes, act)
-}
-
-pub fn dot_q5_k_q8_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
-    debug_assert_eq!(row_bytes.len() % Q5_K_BLOCK_BYTES, 0);
-    let n_blocks = row_bytes.len() / Q5_K_BLOCK_BYTES;
-    debug_assert_eq!(n_blocks, act.n_blocks());
-    let mut acc = 0f32;
-    for (b, block) in row_bytes
-        .as_chunks::<Q5_K_BLOCK_BYTES>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        let d = f16::from_le_bytes([block[0], block[1]]).to_f32();
-        let dmin = f16::from_le_bytes([block[2], block[3]]).to_f32();
-        let scales: [u8; Q4_K_SCALE_BYTES] = block[4..16].try_into().unwrap();
-        let qh = &block[16..48];
-        let qs = &block[48..176];
-        let da = act.d[b];
-        let q8 = &act.q[b * Q5_K_BLOCK_ELEMS..(b + 1) * Q5_K_BLOCK_ELEMS];
-        let bsums = &act.bsums[b * 16..(b + 1) * 16];
-
-        let mut sum_min = 0i32;
-        for i in 0..8 {
-            let (_, m) = q4_k_scale_min(i, &scales);
-            sum_min += m as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
-        }
-        acc -= dmin * da * sum_min as f32;
-
-        let mut q_off = 0usize;
-        let mut base = 0usize;
-        let mut is = 0usize;
-        let (mut u1, mut u2) = (1u8, 2u8);
-        for _ in 0..4 {
-            let (sc1, _) = q4_k_scale_min(is, &scales);
-            let (sc2, _) = q4_k_scale_min(is + 1, &scales);
-            let mut isum1 = 0i32;
-            let mut isum2 = 0i32;
-            for l in 0..32 {
-                let hi = if qh[l] & u1 != 0 { 16 } else { 0 };
-                isum1 += ((qs[q_off + l] & 0x0F) + hi) as i32 * q8[base + l] as i32;
-            }
-            for l in 0..32 {
-                let hi = if qh[l] & u2 != 0 { 16 } else { 0 };
-                isum2 += ((qs[q_off + l] >> 4) + hi) as i32 * q8[base + 32 + l] as i32;
-            }
-            acc += d * da * (sc1 as f32 * isum1 as f32 + sc2 as f32 * isum2 as f32);
-            q_off += 32;
-            base += 64;
-            is += 2;
-            u1 <<= 2;
-            u2 <<= 2;
-        }
-    }
-    acc
 }
 
 /// How many activations one [`gemm_q5_k_q8_row`] / [`gemm_q6_k_q8_row`]
@@ -974,69 +888,16 @@ pub fn gemm_q5_k_q8_row(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f3
             return;
         }
     }
-    gemm_q5_k_q8_row_scalar(row_bytes, acts, out);
+    // Every other host runs the row's `vec_dot` once per activation, as
+    // ggml does where it has no repacked kernel.
+    for (o, act) in out.iter_mut().zip(acts) {
+        *o = dot_q5_k_q8(row_bytes, act);
+    }
 }
 
 pub fn gemm_q5_k_q8_row_scalar(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f32]) {
-    debug_assert_eq!(row_bytes.len() % Q5_K_BLOCK_BYTES, 0);
-    out.fill(0.0);
-    let n_blocks = row_bytes.len() / Q5_K_BLOCK_BYTES;
-    for act in acts {
-        debug_assert_eq!(n_blocks, act.n_blocks());
-    }
-    for (b, block) in row_bytes
-        .as_chunks::<Q5_K_BLOCK_BYTES>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        let d = f16::from_le_bytes([block[0], block[1]]).to_f32();
-        let dmin = f16::from_le_bytes([block[2], block[3]]).to_f32();
-        let scales: [u8; Q4_K_SCALE_BYTES] = block[4..16].try_into().unwrap();
-        let qh = &block[16..48];
-        let qs = &block[48..176];
-        let mut mins = [0u8; 8];
-        let mut sc_only = [0u8; 8];
-        for i in 0..8 {
-            let (s, m) = q4_k_scale_min(i, &scales);
-            sc_only[i] = s;
-            mins[i] = m;
-        }
-        for (j, act) in acts.iter().enumerate() {
-            let da = act.d[b];
-            let q8 = &act.q[b * Q5_K_BLOCK_ELEMS..(b + 1) * Q5_K_BLOCK_ELEMS];
-            let bsums = &act.bsums[b * 16..(b + 1) * 16];
-            let mut sum_min = 0i32;
-            for i in 0..8 {
-                sum_min += mins[i] as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
-            }
-            out[j] -= dmin * da * sum_min as f32;
-
-            let mut q_off = 0usize;
-            let mut base = 0usize;
-            let mut is = 0usize;
-            let (mut u1, mut u2) = (1u8, 2u8);
-            for _ in 0..4 {
-                let sc1 = sc_only[is];
-                let sc2 = sc_only[is + 1];
-                let mut isum1 = 0i32;
-                let mut isum2 = 0i32;
-                for l in 0..32 {
-                    let hi = if qh[l] & u1 != 0 { 16 } else { 0 };
-                    isum1 += ((qs[q_off + l] & 0x0F) + hi) as i32 * q8[base + l] as i32;
-                }
-                for l in 0..32 {
-                    let hi = if qh[l] & u2 != 0 { 16 } else { 0 };
-                    isum2 += ((qs[q_off + l] >> 4) + hi) as i32 * q8[base + 32 + l] as i32;
-                }
-                out[j] += d * da * (sc1 as f32 * isum1 as f32 + sc2 as f32 * isum2 as f32);
-                q_off += 32;
-                base += 64;
-                is += 2;
-                u1 <<= 2;
-                u2 <<= 2;
-            }
-        }
+    for (o, act) in out.iter_mut().zip(acts) {
+        *o = dot_q5_k_q8_scalar(row_bytes, act);
     }
 }
 
@@ -1055,19 +916,30 @@ pub fn gemm_q6_k_q8_row(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f3
             return;
         }
     }
-    gemm_q6_k_q8_row_scalar(row_bytes, acts, out);
+    // Every other host runs the row's `vec_dot` once per activation, as
+    // ggml does where it has no repacked kernel.
+    for (o, act) in out.iter_mut().zip(acts) {
+        *o = dot_q6_k_q8(row_bytes, act);
+    }
 }
 
 pub fn gemm_q6_k_q8_row_scalar(row_bytes: &[u8], acts: &[Q8KActivations], out: &mut [f32]) {
-    out.fill(0.0);
-    for (j, act) in acts.iter().enumerate() {
-        out[j] = dot_q6_k_q8_scalar(row_bytes, act);
+    for (o, act) in out.iter_mut().zip(acts) {
+        *o = dot_q6_k_q8_scalar(row_bytes, act);
     }
 }
 
 /// Integer `vec_dot` of a Q6_K weight row against [`Q8KActivations`]
-/// (llama.cpp `ggml_vec_dot_q6_K_q8_K`). Opt-in via `FRINK_CPU_INT_DOT`.
+/// (llama.cpp `ggml_vec_dot_q6_K_q8_K`). Off ARM it adds in ggml's
+/// order ([`kquant_vec_dot`]).
 pub fn dot_q6_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: both features the kernel enables were just detected.
+            return unsafe { kquant_vec_dot::x86::dot_q6_k(row_bytes, act) };
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
@@ -1077,59 +949,16 @@ pub fn dot_q6_k_q8(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     dot_q6_k_q8_scalar(row_bytes, act)
 }
 
-pub fn dot_q6_k_q8_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
-    debug_assert_eq!(row_bytes.len() % Q6_K_BLOCK_BYTES, 0);
-    let n_blocks = row_bytes.len() / Q6_K_BLOCK_BYTES;
-    debug_assert_eq!(n_blocks, act.n_blocks());
-    // Q6_K uses 256-elem super-blocks; Q8_K acts share that width.
-    debug_assert_eq!(Q6_K_BLOCK_ELEMS, Q4_K_BLOCK_ELEMS);
-    let mut acc = 0f32;
-    for (b, block) in row_bytes
-        .as_chunks::<Q6_K_BLOCK_BYTES>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        let ql_full = &block[0..128];
-        let qh_full = &block[128..192];
-        let sc_full = &block[192..208];
-        let d = f16::from_le_bytes([block[208], block[209]]).to_f32();
-        let da = act.d[b];
-        let q8 = &act.q[b * Q6_K_BLOCK_ELEMS..(b + 1) * Q6_K_BLOCK_ELEMS];
-        let mut isum = 0i32;
-
-        for half in 0..2 {
-            let ql = &ql_full[half * 64..half * 64 + 64];
-            let qh = &qh_full[half * 32..half * 32 + 32];
-            let sc = &sc_full[half * 8..half * 8 + 8];
-            let q8h = &q8[half * 128..half * 128 + 128];
-            for l in 0..32 {
-                let is = l / 16;
-                let q1 = ((ql[l] & 0x0F) | ((qh[l] & 3) << 4)) as i8 as i32 - 32;
-                let q2 = ((ql[l + 32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) as i8 as i32 - 32;
-                let q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) as i8 as i32 - 32;
-                let q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) as i8 as i32 - 32;
-                isum += (sc[is] as i8 as i32) * q1 * (q8h[l] as i32);
-                isum += (sc[is + 2] as i8 as i32) * q2 * (q8h[l + 32] as i32);
-                isum += (sc[is + 4] as i8 as i32) * q3 * (q8h[l + 64] as i32);
-                isum += (sc[is + 6] as i8 as i32) * q4 * (q8h[l + 96] as i32);
-            }
-        }
-        acc += d * da * isum as f32;
-    }
-    acc
-}
-
 #[cfg(target_arch = "x86_64")]
 mod simd_x86 {
     use super::{
         e8m0_scale, q3_k_unpack_scales, q4_k_scale_min, q5_fifth_bits, Q8Activations,
-        Q8KActivations, IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS, IQ4_XS_BLOCK_BYTES, KVALUES_IQ4NL,
+        IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS, IQ4_XS_BLOCK_BYTES, KVALUES_IQ4NL,
         MXFP4_GROUP_SIZE, Q2_K_BLOCK_BYTES, Q2_K_SCALE_BYTES, Q3_K_BLOCK_BYTES, Q3_K_SCALE_BYTES,
         Q4_0_BLOCK_BYTES, Q4_0_BLOCK_ELEMS, Q4_1_BLOCK_BYTES, Q4_1_BLOCK_ELEMS, Q4_K_BLOCK_BYTES,
-        Q4_K_BLOCK_ELEMS, Q4_K_SCALE_BYTES, Q5_0_BLOCK_BYTES, Q5_0_BLOCK_ELEMS, Q5_1_BLOCK_BYTES,
-        Q5_1_BLOCK_ELEMS, Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS, Q8_0_BLOCK_BYTES,
-        Q8_0_BLOCK_ELEMS, Q8_1_BLOCK_BYTES, Q8_1_BLOCK_ELEMS,
+        Q4_K_SCALE_BYTES, Q5_0_BLOCK_BYTES, Q5_0_BLOCK_ELEMS, Q5_1_BLOCK_BYTES, Q5_1_BLOCK_ELEMS,
+        Q5_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS,
+        Q8_1_BLOCK_BYTES, Q8_1_BLOCK_ELEMS,
     };
     use half::f16;
     use std::arch::x86_64::*;
@@ -1254,71 +1083,6 @@ mod simd_x86 {
             acc += dw * act.d[b] * isum as f32;
         }
         acc
-    }
-
-    /// AVX2 Q4_K × Q8_K int-dot. Matches [`super::dot_q4_k_q8_scalar`].
-    #[target_feature(enable = "avx2")]
-    pub unsafe fn dot_q4_k_q8_avx2(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
-        debug_assert_eq!(row_bytes.len() % Q4_K_BLOCK_BYTES, 0);
-        debug_assert_eq!(row_bytes.len() / Q4_K_BLOCK_BYTES, act.n_blocks());
-        let low_mask = _mm256_set1_epi8(0x0F_u8 as i8);
-        let mut acc = 0f32;
-        for (b, block) in row_bytes
-            .as_chunks::<Q4_K_BLOCK_BYTES>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            let d = f16::from_le_bytes([block[0], block[1]]).to_f32();
-            let dmin = f16::from_le_bytes([block[2], block[3]]).to_f32();
-            let scales: [u8; Q4_K_SCALE_BYTES] = block[4..16].try_into().unwrap();
-            let qs = &block[16..144];
-            let da = act.d[b];
-            let q8 = act.q.as_ptr().add(b * Q4_K_BLOCK_ELEMS);
-            let bsums = &act.bsums[b * 16..(b + 1) * 16];
-
-            let mut sum_min = 0i32;
-            for i in 0..8 {
-                let (_, m) = q4_k_scale_min(i, &scales);
-                sum_min += m as i32 * (bsums[2 * i] as i32 + bsums[2 * i + 1] as i32);
-            }
-            acc -= dmin * da * sum_min as f32;
-
-            let mut q_off = 0usize;
-            let mut base = 0usize;
-            let mut is = 0usize;
-            for _ in 0..4 {
-                let (sc1, _) = q4_k_scale_min(is, &scales);
-                let (sc2, _) = q4_k_scale_min(is + 1, &scales);
-                let packed = _mm256_loadu_si256(qs.as_ptr().add(q_off) as *const __m256i);
-                let lo = _mm256_and_si256(packed, low_mask);
-                let hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), low_mask);
-                let a0 = _mm256_loadu_si256(q8.add(base) as *const __m256i);
-                let a1 = _mm256_loadu_si256(q8.add(base + 32) as *const __m256i);
-                let isum1 = madd_i8_avx2(lo, a0);
-                let isum2 = madd_i8_avx2(hi, a1);
-                acc += d * da * (sc1 as f32 * isum1 as f32 + sc2 as f32 * isum2 as f32);
-                q_off += 32;
-                base += 64;
-                is += 2;
-            }
-        }
-        acc
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn madd_i8_avx2(w: __m256i, a: __m256i) -> i32 {
-        let w_lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(w));
-        let w_hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(w, 1));
-        let a_lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(a));
-        let a_hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(a, 1));
-        let prod = _mm256_add_epi32(_mm256_madd_epi16(w_lo, a_lo), _mm256_madd_epi16(w_hi, a_hi));
-        let hi128 = _mm256_extracti128_si256(prod, 1);
-        let lo128 = _mm256_castsi256_si128(prod);
-        let mut sum128 = _mm_add_epi32(lo128, hi128);
-        sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b01_00_11_10));
-        sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32(sum128, 0b00_00_00_01));
-        _mm_cvtsi128_si32(sum128)
     }
 
     /// AVX2+FMA fused Q4_0 dot product. Each block packs 32 4-bit
@@ -5664,8 +5428,12 @@ mod tests {
         }
         let act = quantize_activations_q8_k(&x);
         let dispatched = dot_q4_k_q8(&weights, &act);
-        let scalar = dot_q4_k_q8_scalar(&weights, &act);
-        assert_eq!(dispatched, scalar, "dispatch must match scalar");
+        // Off ARM the SIMD arm and the scalar body are two ggml orders,
+        // each held to libggml in `kquant_vec_dot`.
+        if cfg!(target_arch = "aarch64") {
+            let scalar = dot_q4_k_q8_scalar(&weights, &act);
+            assert_eq!(dispatched, scalar, "dispatch must match scalar");
+        }
         let float_dot = dot_q4_k_f32(&weights, &x);
         let err = (dispatched - float_dot).abs();
         let scale = float_dot.abs().max(1.0);
@@ -5715,8 +5483,12 @@ mod tests {
             .collect();
         let act = quantize_activations_q8_k(&x);
         let dispatched = dot_q5_k_q8(&Q5_K_TEST_BLOCK, &act);
-        let scalar = dot_q5_k_q8_scalar(&Q5_K_TEST_BLOCK, &act);
-        assert_eq!(dispatched, scalar, "dispatch must match scalar");
+        // Off ARM the SIMD arm and the scalar body are two ggml orders,
+        // each held to libggml in `kquant_vec_dot`.
+        if cfg!(target_arch = "aarch64") {
+            let scalar = dot_q5_k_q8_scalar(&Q5_K_TEST_BLOCK, &act);
+            assert_eq!(dispatched, scalar, "dispatch must match scalar");
+        }
         let float_dot = dot_q5_k_f32(&Q5_K_TEST_BLOCK, &x);
         let err = (dispatched - float_dot).abs();
         let scale = float_dot.abs().max(1.0);
@@ -5779,8 +5551,12 @@ mod tests {
             .collect();
         let act = quantize_activations_q8_k(&x);
         let dispatched = dot_q6_k_q8(&Q6_K_TEST_BLOCK, &act);
-        let scalar = dot_q6_k_q8_scalar(&Q6_K_TEST_BLOCK, &act);
-        assert_eq!(dispatched, scalar, "dispatch must match scalar");
+        // Off ARM the SIMD arm and the scalar body are two ggml orders,
+        // each held to libggml in `kquant_vec_dot`.
+        if cfg!(target_arch = "aarch64") {
+            let scalar = dot_q6_k_q8_scalar(&Q6_K_TEST_BLOCK, &act);
+            assert_eq!(dispatched, scalar, "dispatch must match scalar");
+        }
         let float_dot = dot_q6_k_f32(&Q6_K_TEST_BLOCK, &x);
         let err = (dispatched - float_dot).abs();
         let scale = float_dot.abs().max(1.0);

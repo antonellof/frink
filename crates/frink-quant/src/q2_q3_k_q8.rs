@@ -92,8 +92,13 @@ pub fn dot_q2_k_q8_k(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
             // SAFETY: as the x86 arm, for `dotprod`.
             return unsafe { aarch64::dot_q2_k_q8_k_neon_sdot(row_bytes, act) };
         }
+        // ggml's NEON body emulates SDOT there, in the same f32 order.
+        dot_q2_k_q8_k_scalar(row_bytes, act)
     }
-    dot_q2_k_q8_k_scalar(row_bytes, act)
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        crate::kquant_vec_dot::q2_k_generic(row_bytes, act)
+    }
 }
 
 /// Q3_K row x Q8_K activations. Same dispatch as [`dot_q2_k_q8_k`].
@@ -111,11 +116,18 @@ pub fn dot_q3_k_q8_k(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
             // SAFETY: as in `dot_q2_k_q8_k`, for Q3_K blocks.
             return unsafe { aarch64::dot_q3_k_q8_k_neon_sdot(row_bytes, act) };
         }
+        // ggml's NEON body emulates SDOT there, in the same f32 order.
+        dot_q3_k_q8_k_scalar(row_bytes, act)
     }
-    dot_q3_k_q8_k_scalar(row_bytes, act)
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        crate::kquant_vec_dot::q3_k_generic(row_bytes, act)
+    }
 }
 
-/// The Q2_K scalar twin, `ggml_vec_dot_q2_K_q8_K_generic`.
+/// The scalar twin of the NEON Q2_K body, in its f32 order
+/// ([`q2_k_block_close`]). ggml's generic C closes a block otherwise
+/// (`crate::kquant_vec_dot`).
 pub fn dot_q2_k_q8_k_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     debug_assert_eq!(row_bytes.len() % Q2_K_BLOCK_BYTES, 0);
     debug_assert_eq!(row_bytes.len() / Q2_K_BLOCK_BYTES, act.n_blocks());
@@ -158,8 +170,8 @@ pub fn dot_q2_k_q8_k_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     acc
 }
 
-/// The Q3_K scalar twin, `ggml_vec_dot_q3_K_q8_K_generic` with the
-/// element order of `dequant_q3_k`.
+/// The scalar twin of the NEON Q3_K body, in its f32 order
+/// ([`q3_k_block_close`]) and the element order of `dequant_q3_k`.
 pub fn dot_q3_k_q8_k_scalar(row_bytes: &[u8], act: &Q8KActivations) -> f32 {
     debug_assert_eq!(row_bytes.len() % Q3_K_BLOCK_BYTES, 0);
     debug_assert_eq!(row_bytes.len() / Q3_K_BLOCK_BYTES, act.n_blocks());
@@ -329,10 +341,11 @@ mod aarch64 {
 }
 
 #[cfg(target_arch = "x86_64")]
-mod x86 {
+pub(crate) mod x86 {
     use std::arch::x86_64::*;
 
     use super::*;
+    use crate::kquant_vec_dot::x86::hsum_float_8;
 
     /// ggml's `get_scale_shuffle_q3k`: plane `i` of a 128-element half
     /// takes sub-block scale `2i` in its low 16 lanes and `2i + 1` in
@@ -365,17 +378,6 @@ mod x86 {
         _mm256_broadcastsi128_si256(_mm_loadu_si128(
             sc16.as_ptr().add(half * 8) as *const __m128i
         ))
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    unsafe fn hsum(accum: __m256) -> f32 {
-        let hi = _mm256_extractf128_ps(accum, 1);
-        let lo = _mm256_castps256_ps128(accum);
-        let s = _mm_add_ps(lo, hi);
-        let s = _mm_hadd_ps(s, s);
-        let s = _mm_hadd_ps(s, s);
-        _mm_cvtss_f32(s)
     }
 
     /// `ggml_vec_dot_q2_K_q8_K`'s AVX2 body. The 2-bit codes are
@@ -433,7 +435,7 @@ mod x86 {
             }
             accum = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), accum);
         }
-        hsum(accum)
+        hsum_float_8(accum)
     }
 
     /// `ggml_vec_dot_q3_K_q8_K`'s AVX2 body: `maddubs` on the unsigned
@@ -488,7 +490,7 @@ mod x86 {
             }
             accum = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sumi), accum);
         }
-        hsum(accum)
+        hsum_float_8(accum)
     }
 }
 
@@ -718,8 +720,8 @@ mod tests {
             want3 = (act.d[b] * d3).mul_add(one_block_unit, want3);
         }
         assert_eq!(dot_q2_k_q8_k_scalar(&q2, &act).to_bits(), want2.to_bits());
-        // The NEON arm is ggml's NEON body; the AVX2 arm keeps its own
-        // lane order (ADR 0009 lists it).
+        // The NEON arm is ggml's NEON body; off ARM ggml has two others
+        // (`crate::kquant_vec_dot`).
         #[cfg(target_arch = "aarch64")]
         assert_eq!(
             dot_q2_k_q8_k(&q2, &act).to_bits(),

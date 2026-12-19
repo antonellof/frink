@@ -1,0 +1,105 @@
+//! A quantized `WeightMatrix` product is libggml's, bit for bit, through
+//! every entry point a model takes: one column, a batch with a rest past
+//! its last quad, a batch over shared activations, and a routed expert's
+//! batch (#895). The kernels are held to the same vectors in
+//! `frink-quant`; here it is the choice between them that is under test.
+
+use super::tests::ForceIntDot;
+use super::{QuantKind, WeightBytes, WeightMatrix};
+
+#[path = "../../../frink-quant/src/ggml_vectors.rs"]
+mod ggml_vectors;
+use ggml_vectors::{cases, Case};
+
+/// The kinds whose products are libggml's on this host, and the vectors
+/// of the libggml build that answers for it. On aarch64 that is Q5_1
+/// and the two K-quants without a repacked kernel; ADR 0009 lists the
+/// others. An x86 host with AVX and no AVX2 runs a ggml body frink has
+/// not.
+fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
+    const X86: &[QuantKind] = &[
+        QuantKind::Q2K,
+        QuantKind::Q3K,
+        QuantKind::Q4K,
+        QuantKind::Q5K,
+        QuantKind::Q6K,
+        QuantKind::Q4_1,
+        QuantKind::Q5_0,
+        QuantKind::Q5_1,
+    ];
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            return Some((ggml_vectors::X86_AVX2, X86));
+        }
+        (!is_x86_feature_detected!("avx")).then_some((ggml_vectors::X86_GENERIC, X86))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let arm = &[QuantKind::Q2K, QuantKind::Q3K, QuantKind::Q5_1];
+        let _ = (X86, ggml_vectors::X86_AVX2, ggml_vectors::X86_GENERIC);
+        cfg!(target_arch = "aarch64").then_some((ggml_vectors::AARCH64, arm))
+    }
+}
+
+fn matrix(c: &Case, kind: QuantKind) -> WeightMatrix {
+    WeightMatrix::Quantized {
+        data: WeightBytes::Owned(c.weight.clone()),
+        rows: c.rows,
+        cols: c.cols,
+        kind,
+    }
+}
+
+fn check(c: &Case, how: &str, got: &[f32]) {
+    assert_eq!(got.len(), c.out.len(), "{c} by {how}");
+    for (i, (g, &want)) in got.iter().zip(&c.out).enumerate() {
+        let (a, r) = (i / c.rows, i % c.rows);
+        assert_eq!(g.to_bits(), want, "{c} by {how}: row {r} act {a}");
+    }
+}
+
+#[test]
+fn every_product_is_libggmls_answer_bit_for_bit() {
+    let _int = ForceIntDot::new(true);
+    let Some((file, kinds)) = vectors_for_this_host() else {
+        return;
+    };
+    let all = cases(file);
+    for &kind in kinds {
+        let name = match kind {
+            QuantKind::Q2K => "q2_K",
+            QuantKind::Q3K => "q3_K",
+            QuantKind::Q4K => "q4_K",
+            QuantKind::Q5K => "q5_K",
+            QuantKind::Q6K => "q6_K",
+            QuantKind::Q4_1 => "q4_1",
+            QuantKind::Q5_0 => "q5_0",
+            _ => "q5_1",
+        };
+        let mut seen = [0usize; 3];
+        for c in all.iter().filter(|c| c.kind == name) {
+            let m = matrix(c, kind);
+            if c.routed {
+                check(c, "routed batch", &m.apply_batch_routed(&c.x, c.n, None));
+                // Four tokens on one expert: a full quad, still no GEMM.
+                let four = m.apply_batch_routed(&c.x[..4 * c.cols], 4, None);
+                for (i, v) in four.iter().enumerate() {
+                    assert_eq!(v.to_bits(), c.out[i], "{c}: routed quad, cell {i}");
+                }
+                seen[2] += 1;
+            } else if c.n == 1 {
+                check(c, "matvec", &m.apply_cpu(&c.x));
+                check(c, "batch of one", &m.apply_batch(&c.x, 1));
+                seen[0] += 1;
+            } else {
+                check(c, "batch", &m.apply_batch(&c.x, c.n));
+                let shared = m.quantize_batch_acts(&c.x, c.n);
+                let got = m.apply_batch_with_acts(&c.x, c.n, shared.as_ref());
+                check(c, "shared activations", &got);
+                seen[1] += 1;
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{name}: {seen:?} cases");
+    }
+}

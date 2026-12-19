@@ -25,10 +25,9 @@
 #
 # ONE build, not the two `tools/build_llama_logits.sh` asks for. The
 # second dumper calibrates the WRONG line on K-quant checkpoints, where
-# two libllama builds disagree with each other (#111). Every fixture
-# here is F32 / F16 / Q8_0 (asserted by tools/oracle/check_quant.py, run
-# from oracle.sh), whose answers are identical across libllama builds,
-# so a second build would measure a spread of zero at the cost of a
+# two libllama builds disagree with each other (#111). The fixtures'
+# types are asserted by tools/oracle/check_quant.py, run from oracle.sh,
+# which says per type why one build is enough; a second would cost a
 # second C++ compile.
 set -euo pipefail
 

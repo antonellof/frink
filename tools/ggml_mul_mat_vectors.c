@@ -1,0 +1,158 @@
+// The libggml answers frink's quantized CPU matmuls are held to (#895):
+// each file under crates/frink-quant/src/ggml_vectors/ is this program's
+// stdout at the pin, against one ISA's libggml.
+// tools/oracle/mul_mat_vectors.sh builds and runs it from
+// scripts/oracle.sh. By hand:
+//   O=target/oracle/$(cat tools/llama_cpp_pin)
+//   cc -O2 -std=c11 tools/ggml_mul_mat_vectors.c -I$O/src/ggml/include
+//      -L$O/build/bin -lggml -lggml-base -lggml-cpu -Wl,-rpath,$O/build/bin -o /tmp/mmv
+//
+// One line group per case: `<type> rows=R cols=C n=N <op>`, then the
+// output's f32 bits, N columns of R. The weight sits where llama.cpp
+// puts one: in the CPU's first extra buffer type that supports the op
+// (CPU_REPACK), else in plain memory. So a case takes the kernel
+// llama.cpp takes for that type, row count and batch, on one thread.
+//
+// Every input is drawn from one LCG that restarts at each weight:
+// arbitrary code bytes, f16 scales drawn as bits (no rounding to agree
+// on), activations in [-2, 2).
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ggml.h"
+#include "ggml-alloc.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
+
+#define MAX_N 6
+
+static uint32_t st;
+static uint32_t next(void) { st = st * 1664525u + 1013904223u; return st >> 8; }
+static float rnd(void) { return ((float) next() / 16777216.0f - 0.5f) * 4.0f; }
+
+struct kind {
+    enum ggml_type type;
+    int scale_at[2]; // byte offsets of the block's f16 fields, -1 for none
+};
+
+static const struct kind kinds[] = {
+    { GGML_TYPE_Q2_K, { 80, 82 } },
+    { GGML_TYPE_Q3_K, { 108, -1 } },
+    { GGML_TYPE_Q4_K, { 0, 2 } },
+    { GGML_TYPE_Q5_K, { 0, 2 } },
+    { GGML_TYPE_Q6_K, { 208, -1 } },
+    { GGML_TYPE_Q4_1, { 0, 2 } },
+    { GGML_TYPE_Q5_0, { 0, -1 } },
+    { GGML_TYPE_Q5_1, { 0, 2 } },
+};
+
+static void fill(const struct kind * k, uint8_t * w, size_t n_blocks) {
+    const size_t bytes = ggml_type_size(k->type);
+    for (size_t b = 0; b < n_blocks; b++, w += bytes) {
+        for (size_t i = 0; i < bytes; i++) w[i] = (uint8_t) next();
+        for (int f = 0; f < 2; f++) {
+            if (k->scale_at[f] < 0) continue;
+            // 2^-8 to 2^-6, either sign for the second field.
+            uint16_t h = (uint16_t) (0x1c00 + next() % 0x0800);
+            if (f == 1 && (next() & 1)) h |= 0x8000;
+            memcpy(w + k->scale_at[f], &h, 2);
+        }
+    }
+}
+
+static struct ggml_tensor * product(struct ggml_context * ctx, struct ggml_tensor * w,
+                                    struct ggml_tensor * x, struct ggml_tensor * ids) {
+    return ids ? ggml_mul_mat_id(ctx, w, x, ids) : ggml_mul_mat(ctx, w, x);
+}
+
+static void run(const struct kind * k, int rows, int cols, int n, bool routed) {
+    st = 12345u + 7u * (uint32_t) k->type + 1000u * (uint32_t) rows + (uint32_t) cols;
+    const size_t nbytes = ggml_row_size(k->type, cols) * rows;
+    uint8_t * data = malloc(nbytes);
+    fill(k, data, nbytes / ggml_type_size(k->type));
+    float * xs = malloc(sizeof(float) * cols * MAX_N);
+    for (int i = 0; i < cols * MAX_N; i++) xs[i] = rnd();
+
+    ggml_backend_t cpu = ggml_backend_cpu_init();
+    ggml_backend_cpu_set_n_threads(cpu, 1);
+    ggml_backend_dev_t dev = ggml_backend_get_device(cpu);
+    struct ggml_init_params ip = { 1 << 20, NULL, true };
+    struct ggml_context * wctx = ggml_init(ip);
+    struct ggml_context * ctx = ggml_init(ip);
+    struct ggml_tensor * w = ggml_new_tensor_3d(wctx, k->type, cols, rows, routed ? 2 : 1);
+    struct ggml_tensor * x = routed ? ggml_new_tensor_3d(ctx, GGML_TYPE_F32, cols, 1, n)
+                                    : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, cols, n);
+    struct ggml_tensor * ids = routed ? ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, n) : NULL;
+    struct ggml_tensor * out = product(ctx, w, x, ids);
+
+    // llama.cpp's weight_buft_supported over make_cpu_buft_list.
+    ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+    ggml_backend_dev_get_extra_bufts_t extra = (ggml_backend_dev_get_extra_bufts_t)
+        ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_get_extra_bufts");
+    for (ggml_backend_buffer_type_t * b = extra ? extra(dev) : NULL; b && *b; b++) {
+        w->buffer = ggml_backend_buft_alloc_buffer(*b, 0);
+        const bool ok = ggml_backend_dev_supports_op(dev, out);
+        ggml_backend_buffer_free(w->buffer);
+        w->buffer = NULL;
+        if (ok) { buft = *b; break; }
+    }
+    ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors_from_buft(wctx, buft);
+    ggml_backend_buffer_set_usage(wbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, cpu);
+    // A routed weight is two experts with the same rows: ggml repacks a
+    // 3D weight for ggml_mul_mat_id, and one expert would count as 2D.
+    uint8_t * all = malloc(nbytes * 2);
+    memcpy(all, data, nbytes);
+    memcpy(all + nbytes, data, nbytes);
+    ggml_backend_tensor_set(w, all, 0, nbytes * (routed ? 2 : 1));
+    free(all);
+    ggml_backend_tensor_set(x, xs, 0, sizeof(float) * cols * n);
+    if (ids) {
+        int32_t zero[MAX_N] = { 0 };
+        ggml_backend_tensor_set(ids, zero, 0, sizeof(int32_t) * n);
+    }
+    struct ggml_context * gctx = ggml_init((struct ggml_init_params) { 1 << 20, NULL, true });
+    struct ggml_cgraph * gf = ggml_new_graph(gctx);
+    ggml_build_forward_expand(gf, out);
+    if (ggml_backend_graph_compute(cpu, gf) != GGML_STATUS_SUCCESS) {
+        fprintf(stderr, "%s: compute failed\n", ggml_type_name(k->type));
+        exit(1);
+    }
+    printf("%s rows=%d cols=%d n=%d %s\n", ggml_type_name(k->type), rows, cols, n,
+           routed ? "mul_mat_id" : "mul_mat");
+    uint32_t * bits = malloc(sizeof(uint32_t) * rows * n);
+    ggml_backend_tensor_get(out, bits, 0, sizeof(uint32_t) * rows * n);
+    for (int i = 0; i < rows * n; i++) {
+        printf("0x%08x%c", bits[i], (i % 8 == 7 || i + 1 == rows * n) ? '\n' : ' ');
+    }
+    fprintf(stderr, "%s rows=%d n=%d: %s\n", ggml_type_name(k->type), rows, n, ggml_backend_buft_name(buft));
+    free(bits);
+    ggml_backend_buffer_free(buf);
+    ggml_backend_buffer_free(wbuf);
+    ggml_free(gctx);
+    ggml_free(ctx);
+    ggml_free(wctx);
+    ggml_backend_free(cpu);
+    free(xs);
+    free(data);
+}
+
+int main(void) {
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        // Three super-blocks (24 blocks of 32): an odd count of one and
+        // an even count of the other. Rows a multiple of 8 and not; a
+        // batch of one, a full quad and a quad with a rest.
+        const int rows[] = { 8, 11 };
+        for (int r = 0; r < 2; r++) {
+            run(&kinds[i], rows[r], 768, 1, false);
+            run(&kinds[i], rows[r], 768, MAX_N, false);
+        }
+        // An odd count of 32-element blocks, for the kinds that have it.
+        if (ggml_blck_size(kinds[i].type) == 32) run(&kinds[i], 11, 224, MAX_N, false);
+        // A routed expert (ggml_mul_mat_id): never the GEMM.
+        run(&kinds[i], 8, 768, MAX_N, true);
+    }
+    return 0;
+}

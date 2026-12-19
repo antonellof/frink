@@ -21,6 +21,8 @@ pub use host_pin::{host_backend_pinned, pin_host_backend, HostScope};
 #[cfg(test)]
 mod bf16_tests;
 pub mod hadamard;
+#[cfg(test)]
+mod libggml_tests;
 pub mod lora;
 mod repack_cache;
 mod unpacked;
@@ -402,9 +404,9 @@ pub fn cpu_int_dot_kind_supported(kind: QuantKind, cols: usize) -> bool {
 /// accumulator once a super-block, the GEMV once a sub-block (Q4_K,
 /// Q5_K), or rounds the product before adding it (Q6_K). Where frink's
 /// matvec IS the `×4` GEMM at width one ([`frink_quant::x4_gemm_serves_matvec`],
-/// x86 AVX2, whose GEMV and GEMM share one order) the partial quad stays
-/// on the GEMM, so a decode row keeps the bits of its prefill twin
-/// either way (#838).
+/// x86 AVX2) the partial quad stays on that kernel, which itself takes
+/// the GEMV's order below a full quad
+/// ([`frink_quant::gemm_q4_kx8_group_x4_on`]).
 pub(crate) fn partial_quad_takes_gemv(n: usize, interleave: usize) -> bool {
     n < frink_quant::Q8K_ACTS_X4_NC && !frink_quant::x4_gemm_serves_matvec(interleave)
 }
@@ -609,33 +611,40 @@ pub unsafe fn default_cpu_int_dot_on() {
     }
 }
 
-/// Whether the Q5_K batched matmul takes the Kx8 path: every aarch64
-/// host (the i8mm quad GEMM, the width-4 `sdot` GEMM, or the scalar Kx8
-/// body, as the Q4_K arm takes it unconditionally), and any other host
-/// whose `x4` GEMM has a SIMD kernel at this width (AVX2 since #159).
-/// The matvec asks the same question, so a decode token runs the
-/// kernel family its prefill twin runs (#721).
+/// Whether a Q4_K weight of `rows` rows is packed into `×8` row groups.
+/// The matvec and the batch ask this one question, so a decode token and
+/// its prefill twin read the same layout (#721).
 ///
-/// Asked of the kernels rather than the architecture alone: this read
-/// `cfg!(target_arch = "aarch64")` alone until 2026-09-15, which sent
-/// every x86 Q5_K prefill through the per-row GEMM -- 44.2 against
-/// llama.cpp's 378.7 tok/s on Llama-3.2-1B Q5_K_M (8.56x) on a Ryzen
-/// 5950X, beside Q4_K and Q6_K at 1.19x on the same host, because those
-/// two arms asked the kernels and this one asked the architecture. With
-/// the predicate: 417.1 tok/s, 0.91x. Phi-4-mini's `attn_qkv` is Q5_K
-/// too.
+/// On x86 it is ggml's own rule (`ggml_repack_get_optimal_repack_type`):
+/// `q4_K_8x8` needs AVX2 and a row count eight divides; any other weight
+/// runs `ggml_vec_dot_q4_K_q8_K` for every cell, and so does every weight
+/// without AVX2 (#895). On aarch64 every weight is packed as far as its
+/// rows go round, which ADR 0009 lists.
 #[inline]
-fn q5k_batch_takes_kx8(interleave: usize) -> bool {
-    cfg!(target_arch = "aarch64") || frink_quant::q5_kx8_gemm_uses_acts_x4(interleave)
+fn q4k_takes_kx8(rows: usize) -> bool {
+    cfg!(target_arch = "aarch64")
+        || (frink_quant::AccelX4::detect() == frink_quant::AccelX4::Avx2
+            && rows.is_multiple_of(frink_quant::Q4_KX8_NROWS))
 }
 
-/// Whether the Q6_K batched matmul takes the Kx8 path: only where the
-/// `×4` GEMM has a SIMD kernel, because the scalar Kx8 GEMM measured
-/// slower than the per-row NEON dot on Phi `ffn_down`. The matvec asks
-/// the same question, so a decode token runs the kernel family its
-/// prefill twin runs (#721).
+/// Whether a Q5_K weight takes the Kx8 path, matvec and batch alike:
+/// aarch64 only (the i8mm quad GEMM, the width-4 `sdot` GEMM, or the
+/// scalar Kx8 body). The pin has no x86 repack for Q5_K, so there a batch
+/// of any size is `ggml_vec_dot_q5_K_q8_K` per cell
+/// ([`frink_quant::kquant_vec_dot`]). From 2026-09-15 to #895 x86 took a
+/// Kx8 GEMM of frink's own here, faster than ggml's path and in an f32
+/// order no ggml build has.
 #[inline]
-fn q6k_batch_takes_kx8(interleave: usize) -> bool {
+fn q5k_takes_kx8() -> bool {
+    cfg!(target_arch = "aarch64")
+}
+
+/// Whether a Q6_K weight takes the Kx8 path, matvec and batch alike: only
+/// where the `×4` GEMM has a SIMD kernel, which is ARM i8mm. The scalar
+/// Kx8 GEMM measured slower than the per-row NEON dot on Phi `ffn_down`,
+/// and x86 is as [`q5k_takes_kx8`].
+#[inline]
+fn q6k_takes_kx8(interleave: usize) -> bool {
     frink_quant::q6_kx8_gemm_uses_acts_x4(interleave)
 }
 
@@ -1672,9 +1681,9 @@ impl WeightMatrix {
     ///   ([`frink_quant::x4_gemm_serves_matvec`], x86 AVX2) and the GEMV
     ///   otherwise, and the rows past the last group run the `vec_dot`
     ///   the batch's tail runs;
-    /// - where it does not (a Q5_K or Q6_K matrix on a host without the
-    ///   SIMD Kx8 GEMM, or fewer than eight rows), every row runs the
-    ///   batch's per-row kernel on a batch of one.
+    /// - where it does not ([`q4k_takes_kx8`] and its siblings, or fewer
+    ///   than eight rows), every row runs the batch's per-row kernel on a
+    ///   batch of one.
     fn kquant_matvec(
         out: &mut [f32],
         kind: QuantKind,
@@ -1688,7 +1697,7 @@ impl WeightMatrix {
             QuantKind::Q4K => (
                 frink_quant::q4_kx8_interleave(),
                 frink_quant::Q4_KX8_NROWS,
-                true,
+                q4k_takes_kx8(rows),
                 frink_quant::dot_q4_k_q8,
             ),
             QuantKind::Q5K => {
@@ -1696,7 +1705,7 @@ impl WeightMatrix {
                 (
                     interleave,
                     frink_quant::Q5_KX8_NROWS,
-                    q5k_batch_takes_kx8(interleave),
+                    q5k_takes_kx8(),
                     frink_quant::dot_q5_k_q8,
                 )
             }
@@ -1705,7 +1714,7 @@ impl WeightMatrix {
                 (
                     interleave,
                     frink_quant::Q6_KX8_NROWS,
-                    q6k_batch_takes_kx8(interleave),
+                    q6k_takes_kx8(interleave),
                     frink_quant::dot_q6_k_q8,
                 )
             }
@@ -1747,12 +1756,8 @@ impl WeightMatrix {
                 (QuantKind::Q4K, Some(t)) => frink_quant::gemm_q4_kx8_group_x4_on(
                     &packed, g, t, cols, interleave, accel, chunk,
                 ),
-                (QuantKind::Q5K, Some(t)) => frink_quant::gemm_q5_kx8_group_x4_on(
-                    &packed, g, t, cols, interleave, accel, chunk,
-                ),
-                (_, Some(t)) => frink_quant::gemm_q6_kx8_group_x4_on(
-                    &packed, g, t, cols, interleave, accel, chunk,
-                ),
+                // Q4_K is the only K-quant packed on x86, where the tile is.
+                (_, Some(_)) => unreachable!("{kind:?} is not packed for this host"),
                 (QuantKind::Q4K, None) => {
                     frink_quant::gemv_q4_kx8_group(&packed, g, act, cols, interleave, chunk)
                 }
@@ -1854,7 +1859,8 @@ impl WeightMatrix {
     /// [`Self::apply_batch_with_acts`] for a routed expert's tokens:
     /// `ggml_mul_mat_id`, which never calls llamafile, so an `F32` or
     /// `Bf16` expert takes its type's `vec_dot` for every cell whatever
-    /// the batch. Every other storage is
+    /// the batch, and never the repacked GEMM, so a Q4_K expert on x86
+    /// takes the GEMV's order for every token. Every other storage is
     /// [`Self::apply_batch_with_acts`].
     pub fn apply_batch_routed(
         &self,
@@ -1874,7 +1880,7 @@ impl WeightMatrix {
                 _ => Self::product_by_cell(t, x_batch, batch_size, crate::ggml_f32::vec_dot),
             };
         }
-        self.apply_batch_with_acts(x_batch, batch_size, shared)
+        self.apply_batch_as(x_batch, batch_size, shared, true)
     }
 
     pub fn apply_cpu(&self, x: &[f32]) -> Vec<f32> {
@@ -2231,7 +2237,10 @@ impl WeightMatrix {
                 return None;
             }
         }
-        let WeightMatrix::Quantized { cols, kind, .. } = self else {
+        let WeightMatrix::Quantized {
+            rows, cols, kind, ..
+        } = self
+        else {
             return None;
         };
         if !cpu_int_dot_enabled() || x_batch.len() != batch_size * cols {
@@ -2265,17 +2274,29 @@ impl WeightMatrix {
                         frink_quant::quantize_activations_q8_k(&x_batch[b * cols..(b + 1) * cols])
                     })
                     .collect();
-                // All three K-quants share the predicate and the quad
-                // width, so the set a Q4_K gate builds is exactly what a
-                // Q5_K or Q6_K sibling would have built for itself.
-                let tiles =
-                    if frink_quant::q4_kx8_gemm_uses_acts_x4(frink_quant::q4_kx8_interleave()) {
-                        acts.par_chunks(frink_quant::Q8K_ACTS_X4_NC)
-                            .map(|chunk| frink_quant::prepare_q8_k_acts_x4(chunk, cols))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                // All three K-quants share the quad's shape, so the set a
+                // Q4_K gate builds is exactly what a Q5_K or Q6_K sibling
+                // would have built for itself. A kind that reads no quad
+                // here builds none, and a sibling that does builds its own.
+                let uses_tiles = match kind {
+                    QuantKind::Q4K => {
+                        q4k_takes_kx8(*rows)
+                            && frink_quant::q4_kx8_gemm_uses_acts_x4(
+                                frink_quant::q4_kx8_interleave(),
+                            )
+                    }
+                    QuantKind::Q5K => {
+                        frink_quant::q5_kx8_gemm_uses_acts_x4(frink_quant::q5_kx8_interleave())
+                    }
+                    _ => q6k_takes_kx8(frink_quant::q6_kx8_interleave()),
+                };
+                let tiles = if uses_tiles {
+                    acts.par_chunks(frink_quant::Q8K_ACTS_X4_NC)
+                        .map(|chunk| frink_quant::prepare_q8_k_acts_x4(chunk, cols))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 Some(BatchActs::Q8K { acts, tiles, cols })
             }
             _ => None,
@@ -2341,6 +2362,18 @@ impl WeightMatrix {
         batch_size: usize,
         shared: Option<&BatchActs>,
     ) -> Vec<f32> {
+        self.apply_batch_as(x_batch, batch_size, shared, false)
+    }
+
+    /// [`Self::apply_batch_with_acts`], or with `routed` the same batch
+    /// as `ggml_mul_mat_id` computes it ([`Self::apply_batch_routed`]).
+    fn apply_batch_as(
+        &self,
+        x_batch: &[f32],
+        batch_size: usize,
+        shared: Option<&BatchActs>,
+        routed: bool,
+    ) -> Vec<f32> {
         let cols = self.cols();
         assert_eq!(
             x_batch.len(),
@@ -2352,13 +2385,13 @@ impl WeightMatrix {
         }
         crate::activation_tap::observe(self, x_batch, batch_size);
         if let WeightMatrix::Adapted { base, lora } = self {
-            let mut out = base.apply_batch_with_acts(x_batch, batch_size, shared);
+            let mut out = base.apply_batch_as(x_batch, batch_size, shared, routed);
             lora.add_batch_to(x_batch, batch_size, &mut out);
             return out;
         }
         if let WeightMatrix::Folded { base, fold } = self {
             let transformed = fold.transform_rows(x_batch, batch_size);
-            return base.apply_batch_with_acts(&transformed, batch_size, None);
+            return base.apply_batch_as(&transformed, batch_size, None, routed);
         }
 
         /// Raw pointer to this function's `[batch][rows]` output, shared
@@ -2822,7 +2855,11 @@ impl WeightMatrix {
                             let mut acts_owned = Vec::new();
                             let (acts, shared_tiles) =
                                 Self::q8k_acts(shared, x_batch, batch_size, cols, &mut acts_owned);
-                            let n_groups = *rows / frink_quant::Q4_KX8_NROWS;
+                            let n_groups = if q4k_takes_kx8(*rows) {
+                                *rows / frink_quant::Q4_KX8_NROWS
+                            } else {
+                                0
+                            };
                             if n_groups > 0 {
                                 let interleave = frink_quant::q4_kx8_interleave();
                                 let packed = get_or_repack_q4k(data, *rows, cols);
@@ -2880,6 +2917,16 @@ impl WeightMatrix {
                                                 frink_quant::gemm_q4_kx8_group(
                                                     &packed, g, chunk, cols, interleave, tile,
                                                 );
+                                            } else if routed && accel == frink_quant::AccelX4::Avx2
+                                            {
+                                                frink_quant::gemv_q4_kx8_group_x4_on(
+                                                    &packed,
+                                                    g,
+                                                    &act_tiles[t],
+                                                    cols,
+                                                    accel,
+                                                    tile,
+                                                );
                                             } else {
                                                 frink_quant::gemm_q4_kx8_group_x4_on(
                                                     &packed,
@@ -2936,20 +2983,8 @@ impl WeightMatrix {
                             let mut acts_owned = Vec::new();
                             let (acts, shared_tiles) =
                                 Self::q8k_acts(shared, x_batch, batch_size, cols, &mut acts_owned);
-                            // The Kx8 batch path: every aarch64 host (i8mm,
-                            // dotprod, or the scalar Kx8 body, as the Q4_K arm
-                            // takes it), and any other host whose `x4` GEMM
-                            // has a SIMD kernel at this width (AVX2 since
-                            // #159). This read `cfg!(target_arch = "aarch64")`
-                            // alone until 2026-09-15, which sent every x86
-                            // Q5_K prefill through the per-row GEMM below:
-                            // 44.2 against llama.cpp's 378.7 tok/s on
-                            // Llama-3.2-1B Q5_K_M (8.56x) on a Ryzen 5950X,
-                            // beside Q4_K at 1.19x and Q6_K at 1.19x on the
-                            // same host, because those two arms asked the
-                            // kernels and this one asked the architecture.
                             let interleave = frink_quant::q5_kx8_interleave();
-                            let use_kx8 = q5k_batch_takes_kx8(interleave);
+                            let use_kx8 = q5k_takes_kx8();
                             let n_groups = if use_kx8 {
                                 *rows / frink_quant::Q5_KX8_NROWS
                             } else {
@@ -3072,7 +3107,7 @@ impl WeightMatrix {
                             // than the per-row NEON dot on Phi ffn_down,
                             // so everything else keeps the row path).
                             let interleave = frink_quant::q6_kx8_interleave();
-                            let use_kx8 = q6k_batch_takes_kx8(interleave);
+                            let use_kx8 = q6k_takes_kx8(interleave);
                             let n_groups = if use_kx8 {
                                 *rows / frink_quant::Q6_KX8_NROWS
                             } else {
@@ -5612,27 +5647,27 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod int_dot_default_tests {
-    /// The Q5_K batch gate asks the kernels: wherever the Q5_K `x4`
-    /// GEMM has a SIMD kernel the Kx8 path is taken, whatever the
-    /// architecture. A `cfg!` alone here is the defect this test exists
-    /// for (8.56x on x86 prefill, 2026-09-15).
+    /// Which K-quants each host packs, as the pin's
+    /// `ggml_repack_get_optimal_repack_type` has it off ARM: Q4_K alone,
+    /// with AVX2, when eight divides the row count (#895).
     #[test]
-    fn the_q5k_batch_path_is_taken_wherever_its_simd_gemm_exists() {
-        let interleave = frink_quant::q5_kx8_interleave();
-        if frink_quant::q5_kx8_gemm_uses_acts_x4(interleave) {
-            assert!(super::q5k_batch_takes_kx8(interleave));
+    fn off_arm_only_a_q4_k_weight_of_whole_row_groups_is_packed() {
+        if cfg!(target_arch = "aarch64") {
+            assert!(super::q4k_takes_kx8(8) && super::q4k_takes_kx8(11));
+            assert!(super::q5k_takes_kx8());
+            return;
         }
-        // And on a host with no such kernel, the gate agrees with the
-        // Q4_K arm's rule, which is "aarch64 always".
-        assert!(super::q5k_batch_takes_kx8(interleave) || !cfg!(target_arch = "aarch64"));
+        let avx2 = frink_quant::AccelX4::detect() == frink_quant::AccelX4::Avx2;
+        assert_eq!(super::q4k_takes_kx8(16), avx2);
+        assert!(!super::q4k_takes_kx8(11));
+        assert!(!super::q5k_takes_kx8());
+        assert!(!super::q6k_takes_kx8(frink_quant::q6_kx8_interleave()));
     }
 
-    /// A matvec that runs the `×4` GEMM at width one is only the prefill
-    /// row's arithmetic if the batch runs that same GEMM, for every one
-    /// of the five interleaved kinds. The matvec's predicate and the five
-    /// batch predicates are separate functions, so this pins that they
-    /// agree: a kind whose batch fell back to a per-row path while its
-    /// matvec took the GEMM would split decode from prefill again (#721).
+    /// A matvec that runs the `×4` GEMM at width one needs the batch to
+    /// read the same packing, for every kind packed on such a host. The
+    /// matvec's predicate and the batch predicates are separate
+    /// functions, so this pins that they agree (#721).
     #[test]
     fn a_matvec_takes_the_x4_gemm_only_where_every_batch_arm_does() {
         for interleave in [4usize, 8] {
@@ -5642,12 +5677,6 @@ mod int_dot_default_tests {
             assert!(frink_quant::q8_0x4_gemm_uses_acts_x4(interleave), "Q8_0");
             assert!(frink_quant::q4_0x4_gemm_uses_acts_x4(interleave), "Q4_0");
             assert!(frink_quant::q4_kx8_gemm_uses_acts_x4(interleave), "Q4_K");
-            assert!(
-                super::q5k_batch_takes_kx8(interleave)
-                    && frink_quant::q5_kx8_gemm_uses_acts_x4(interleave),
-                "Q5_K"
-            );
-            assert!(super::q6k_batch_takes_kx8(interleave), "Q6_K");
         }
     }
 }

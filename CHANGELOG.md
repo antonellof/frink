@@ -351,6 +351,16 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **K-quant, Q4_1 and Q5_1 products on x86 add in ggml's order** (#895),
+  and Q5_1 on ARM. The integer sums were already exact; the f32 order was
+  frink's own, and the last bit it moved could turn a later int8
+  activation into another step: a Q4_1 test model read WRONG against
+  llama.cpp on x86, and a Q5_1 one DRIFT. Both now match with KL 0, and
+  Q2_K to Q6_K are bit-identical on the prompt. x86 hosts without AVX2
+  follow ggml's generic order. Q5_K and Q6_K prompts on AVX2 no longer use
+  frink's own eight-row kernel, which ggml has no counterpart for, so they
+  are slower than before.
+
 - **GGUF files that current llama.cpp writes load** (#891). Its C++
   writer, and so `llama-quantize`, stores every tensor with four
   dimensions, the missing ones as 1. frink took the count literally and

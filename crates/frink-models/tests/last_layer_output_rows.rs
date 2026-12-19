@@ -118,12 +118,10 @@ fn only_the_last_row_reaches_the_last_layers_ffn_when_only_its_logits_are_wanted
     }
 
     // Four tokens: in the whole batch the last row is in a GEMM quad,
-    // whose Q4_K block close under i8mm is not the GEMV's. Only a
-    // trimmed last layer gives it the GEMV, as libllama does. Without
-    // i8mm the portable GEMM is the GEMV per activation (`AccelX4`).
-    if cfg!(target_arch = "aarch64")
-        && frink_quant::AccelX4::detect() == frink_quant::AccelX4::NeonI8mm
-    {
+    // whose Q4_K block close under i8mm or AVX2 is not the GEMV's. Only
+    // a trimmed last layer gives it the GEMV, as libllama does. Without
+    // either the GEMV runs per activation (`AccelX4`).
+    if frink_quant::AccelX4::detect().is_simd() {
         let (every, last) = last_two_ways(&[1, 4, 7, 2]);
         assert!(
             every

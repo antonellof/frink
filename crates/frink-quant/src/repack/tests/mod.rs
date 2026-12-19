@@ -5,6 +5,7 @@
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 mod ggml_order;
+mod ggml_x86_order;
 mod q4_0x4;
 mod q4_kx8;
 mod q5_kx8;
