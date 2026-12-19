@@ -27,7 +27,7 @@ todos:
     content: "Every expert read runs on the store's reader pool (`expert_store/readers.rs`, `FRINK_EXPERT_READERS` threads, positional reads): an acquire submits all its misses before waiting on any, and `ExpertStore::prefetch` starts a top-k's reads right after the router (`MoeWeights::prefetch_experts`), taken over by the acquire, discarded with the handle when stale. Placement stays at the acquire, in key order, so tokens and logits are those of the one-thread load."
     status: completed
   - id: read-advice
-    content: "Superseded by uncached reads: expert reads bypass the page cache (`expert_store/range_file.rs`, `FRINK_EXPERT_IO`), so there is nothing to advise or drop. Where a filesystem refuses, Linux drops each read's pages."
+    content: "Superseded by uncached reads: expert reads bypass the page cache (`expert_store/range_file.rs`, `FRINK_EXPERT_IO`), so there is nothing to advise or drop. Where a filesystem refuses, Linux reads without read-ahead and drops each read's pages."
     status: completed
   - id: metal-mapping-keeps-the-experts-resident
     content: "Metal wraps only the ranges resident tensors use (`crates/frink-metal/src/weight_mmap.rs`): a streamed run leaves 6 of 1716 expert pages in core where one buffer over the file left all 1716. A file over `maxBufferLength` is split between tensors. See mmap below."

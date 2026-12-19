@@ -180,8 +180,9 @@ experts are resident or what is computed.
 
 Expert reads bypass the OS file cache (`O_DIRECT` on Linux, `F_NOCACHE`
 on macOS), so a read expert is in RAM once, in the store. A filesystem
-that refuses is read through the cache instead, with a line saying so;
-other systems always are. `FRINK_EXPERT_IO=cached` asks for the file
+that refuses is read through the cache instead, with a line saying so,
+and on Linux the pages of each read are dropped after it; other systems
+always read through it. `FRINK_EXPERT_IO=cached` asks for the file
 cache, which can pay when the checkpoint does fit in RAM. On Metal the
 streamed experts are left out of the buffers that map the checkpoint, so
 they stay out of the file cache there too, but for the pages they share

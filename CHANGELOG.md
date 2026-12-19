@@ -425,6 +425,11 @@ are the ones worth reading twice.
   answer, the prefix cache stored the logits from before the round as the
   ones after it, so a request that repeated that text exactly could start
   from the wrong token.
+- **Streamed experts stay out of the file cache where `O_DIRECT` is
+  refused (#935).** On Linux, a filesystem that refuses direct reads left
+  the pages the kernel read ahead of each expert or Engram row in the
+  cache, beside the copy in memory. The fallback now reads without
+  read-ahead. `FRINK_EXPERT_IO=cached` keeps it.
 - **Q4_K, Q5_K and Q6_K match libggml bit for bit on ARM for every row
   count and for routed experts** (#899). A weight whose rows eight does
   not divide ran frink's own order on its last rows (4 to 7 of 11 rows
