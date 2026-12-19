@@ -1,4 +1,5 @@
-//! One radix prefix cache per CALLER namespace.
+//! One radix prefix cache per namespace: a caller, a model and its LoRA
+//! scales ([`Scope`]).
 //!
 //! [`RadixCache`] walks one tree keyed by token ids, so every request
 //! that sends the same leading tokens is served the same pages. That
@@ -13,16 +14,26 @@
 //! the indices it stores stop lining up with the positions the caller
 //! adopts.
 //!
+//! The same holds for the weights. The tree lives as long as the server,
+//! and a page computed by another model, or under other LoRA scales, is
+//! another answer to the same tokens.
+//!
 //! # What is shared and what is not
 //!
 //! The PAGES are one pool. A namespace does not get its own memory,
 //! and eviction reaches across all of them, or one idle tenant could
 //! hold pages a busy one needs.
 //!
-//! What is not shared is the lookup: a salted request can only match
-//! nodes in its own tree, and the unsalted namespace (`None`) is its
-//! own tree too -- which is what every request got before the field
-//! existed.
+//! What is not shared is the lookup: a request can only match nodes in
+//! its own tree, and the unsalted namespace (`None`) is its own tree
+//! too.
+//!
+//! # When a model is swapped out
+//!
+//! No request to another model can match its pages, so the tree gives
+//! them back at once ([`SaltedRadix::retire`]). What a request is still
+//! reading goes with its last reader, and what such a request publishes
+//! when it ends is not taken.
 //!
 //! # Eviction is round-robin across namespaces, LRU inside one
 //!
@@ -37,7 +48,10 @@
 //! prefix, which is the noisy-neighbour problem `cache_salt` is meant
 //! to bound.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use frink_models::prefix_cache::Scope;
 
 use super::{NodeId, RadixCache};
 
@@ -46,14 +60,14 @@ use super::{NodeId, RadixCache};
 /// One value rather than two arguments, because a `NodeId` from one
 /// tree used against another names a different node and the error is
 /// silent: the lock would land on a stranger's prefix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handle {
-    pub salt: Option<u64>,
+    pub scope: Arc<Scope>,
     pub node: NodeId,
 }
 
 /// What a salted match found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaltedMatch {
     pub cached_len: usize,
     pub handle: Handle,
@@ -64,23 +78,29 @@ pub struct SaltedMatch {
 pub struct SaltedInsert {
     pub cached_len: usize,
     pub inserted_len: usize,
-    pub handle: Handle,
 }
 
-/// Per-caller radix prefix caches over one page pool.
+/// Radix prefix caches, one per [`Scope`], over one page pool.
 #[derive(Debug)]
 pub struct SaltedRadix {
     page_size: usize,
     /// Created on first use. A namespace nobody has sent a request
     /// under costs nothing, so a deployment with a salt per tenant
     /// pays for the tenants it has.
-    namespaces: HashMap<Option<u64>, RadixCache>,
+    /// One that has been evicted to nothing is dropped again, or every
+    /// LoRA scale a request ever asked for would leave a tree behind.
+    namespaces: HashMap<Arc<Scope>, RadixCache>,
     /// The order namespaces were first seen, so the round-robin below
     /// is reproducible rather than dependent on hash iteration order.
-    order: Vec<Option<u64>>,
+    order: Vec<Arc<Scope>>,
     /// Where the next eviction round starts, so two calls in a row do
     /// not both take from the same namespace.
     evict_cursor: usize,
+    /// Models that no longer serve ([`Decoder::instance`], never used
+    /// twice).
+    ///
+    /// [`Decoder::instance`]: frink_models::Decoder::instance
+    retired: HashSet<u64>,
 }
 
 impl SaltedRadix {
@@ -90,6 +110,7 @@ impl SaltedRadix {
             namespaces: HashMap::new(),
             order: Vec::new(),
             evict_cursor: 0,
+            retired: HashSet::new(),
         }
     }
 
@@ -97,62 +118,109 @@ impl SaltedRadix {
         self.page_size
     }
 
-    fn tree(&mut self, salt: Option<u64>) -> &mut RadixCache {
-        let page_size = self.page_size;
-        self.namespaces.entry(salt).or_insert_with(|| {
-            self.order.push(salt);
-            RadixCache::new(page_size)
-        })
+    fn tree(&mut self, scope: &Arc<Scope>) -> &mut RadixCache {
+        if !self.namespaces.contains_key(scope) {
+            self.order.push(Arc::clone(scope));
+            self.namespaces
+                .insert(Arc::clone(scope), RadixCache::new(self.page_size));
+        }
+        self.namespaces.get_mut(scope).expect("just inserted")
     }
 
     /// The longest already-computed prefix of `input_ids` IN THIS
-    /// CALLER'S namespace.
-    pub fn match_prefix(&mut self, salt: Option<u64>, input_ids: &[u32]) -> SaltedMatch {
-        let m = self.tree(salt).match_prefix(input_ids);
+    /// namespace.
+    pub fn match_prefix(&mut self, scope: &Arc<Scope>, input_ids: &[u32]) -> SaltedMatch {
+        let m = self.tree(scope).match_prefix(input_ids);
         SaltedMatch {
             cached_len: m.cached_len,
-            handle: Handle { salt, node: m.node },
+            handle: Handle {
+                scope: Arc::clone(scope),
+                node: m.node,
+            },
         }
     }
 
-    /// How much of `input_ids` this caller's namespace already holds,
-    /// without touching any tree.
+    /// How much of `input_ids` this namespace already holds, without
+    /// touching any tree.
     ///
     /// `&self`, deliberately: an admission policy ranks jobs it may
     /// not admit, and a peek that created a namespace would make the
-    /// map grow with every salt that was ever CONSIDERED. A namespace
+    /// map grow with every scope that was ever CONSIDERED. A namespace
     /// nobody has stored into holds nothing, which is the same answer.
-    pub fn cached_len(&self, salt: Option<u64>, input_ids: &[u32]) -> usize {
+    pub fn cached_len(&self, scope: &Arc<Scope>, input_ids: &[u32]) -> usize {
         self.namespaces
-            .get(&salt)
+            .get(scope)
             .map(|c| c.peek_cached_len(input_ids))
             .unwrap_or(0)
     }
 
+    /// Takes nothing from a retired model: a request that was still
+    /// running on it when it was swapped out.
     pub fn insert_prefix(
         &mut self,
-        salt: Option<u64>,
+        scope: &Arc<Scope>,
         input_ids: &[u32],
         indices: &[u32],
     ) -> SaltedInsert {
-        let r = self.tree(salt).insert_prefix(input_ids, indices);
+        if self.retired.contains(&scope.model) {
+            return SaltedInsert {
+                cached_len: 0,
+                inserted_len: 0,
+            };
+        }
+        let r = self.tree(scope).insert_prefix(input_ids, indices);
         SaltedInsert {
             cached_len: r.cached_len,
             inserted_len: r.inserted_len,
-            handle: Handle { salt, node: r.node },
         }
     }
 
-    pub fn matched_indices(&mut self, handle: Handle) -> Vec<u32> {
-        self.tree(handle.salt).matched_indices(handle.node)
+    pub fn matched_indices(&mut self, handle: &Handle) -> Vec<u32> {
+        self.tree(&handle.scope).matched_indices(handle.node)
     }
 
-    pub fn lock(&mut self, handle: Handle) {
-        self.tree(handle.salt).lock(handle.node);
+    pub fn lock(&mut self, handle: &Handle) {
+        self.tree(&handle.scope).lock(handle.node);
     }
 
-    pub fn unlock(&mut self, handle: Handle) {
-        self.tree(handle.salt).unlock(handle.node);
+    /// Returns what the tree gives up with it, one index per token: the
+    /// pages of a retired model that this was the last reader of. The
+    /// caller releases them, as it does [`Self::evict`]'s.
+    #[must_use = "the store still counts these pages as held"]
+    pub fn unlock(&mut self, handle: &Handle) -> Vec<u32> {
+        self.tree(&handle.scope).unlock(handle.node);
+        if self.retired.contains(&handle.scope.model) {
+            self.evict_retired()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// `model` no longer serves. Gives up its pages, one index per token,
+    /// but for those a request is reading ([`Self::unlock`]).
+    #[must_use = "the store still counts these pages as held"]
+    pub fn retire(&mut self, model: u64) -> Vec<u32> {
+        self.retired.insert(model);
+        self.evict_retired()
+    }
+
+    fn evict_retired(&mut self) -> Vec<u32> {
+        let mut freed = Vec::new();
+        for (scope, cache) in &mut self.namespaces {
+            if self.retired.contains(&scope.model) {
+                freed.extend(cache.evict(cache.evictable_size()));
+            }
+        }
+        self.drop_empty();
+        freed
+    }
+
+    /// Forgets the namespaces that hold nothing. A locked node has
+    /// tokens, so no [`Handle`] in use names one of them.
+    fn drop_empty(&mut self) {
+        self.namespaces.retain(|_, cache| cache.total_size() > 0);
+        let held = &self.namespaces;
+        self.order.retain(|scope| held.contains_key(scope));
     }
 
     /// Tokens held by nodes no request is reading, across every
@@ -179,6 +247,12 @@ impl SaltedRadix {
     /// than panicking, because with several trees the caller cannot
     /// check a per-namespace figure it never sees.
     pub fn evict(&mut self, size: usize) -> Vec<u32> {
+        let freed = self.evict_in_turn(size);
+        self.drop_empty();
+        freed
+    }
+
+    fn evict_in_turn(&mut self, size: usize) -> Vec<u32> {
         let mut freed = Vec::new();
         if size == 0 || self.order.is_empty() {
             return freed;
@@ -189,11 +263,11 @@ impl SaltedRadix {
         loop {
             let mut progress = false;
             for _ in 0..self.order.len() {
-                let salt = self.order[self.evict_cursor % self.order.len()];
+                let scope = &self.order[self.evict_cursor % self.order.len()];
                 self.evict_cursor = self.evict_cursor.wrapping_add(1);
                 let cache = self
                     .namespaces
-                    .get_mut(&salt)
+                    .get_mut(scope)
                     .expect("every ordered namespace exists");
                 if cache.evictable_size() == 0 {
                     continue;
@@ -221,6 +295,18 @@ mod tests {
 
     const PAGE: usize = 4;
 
+    /// One model's namespace for `salt`.
+    fn of(salt: Option<u64>) -> Arc<Scope> {
+        scope(salt, 1)
+    }
+
+    fn scope(salt: Option<u64>, model: u64) -> Arc<Scope> {
+        let mut scope = Scope::default();
+        scope.salt = salt;
+        scope.model = model;
+        Arc::new(scope)
+    }
+
     fn ids(n: usize) -> Vec<u32> {
         (0..n as u32).collect()
     }
@@ -237,20 +323,20 @@ mod tests {
         let mut cache = SaltedRadix::new(PAGE);
         let tokens = ids(8);
         let pages: Vec<u32> = vec![7; 8];
-        cache.insert_prefix(Some(1), &tokens, &pages);
+        cache.insert_prefix(&of(Some(1)), &tokens, &pages);
 
         assert_eq!(
-            cache.match_prefix(Some(1), &tokens).cached_len,
+            cache.match_prefix(&of(Some(1)), &tokens).cached_len,
             8,
             "a caller must match its own prefix"
         );
         assert_eq!(
-            cache.match_prefix(Some(2), &tokens).cached_len,
+            cache.match_prefix(&of(Some(2)), &tokens).cached_len,
             0,
             "a different salt was served the first caller's pages"
         );
         assert_eq!(
-            cache.match_prefix(None, &tokens).cached_len,
+            cache.match_prefix(&of(None), &tokens).cached_len,
             0,
             "an unsalted request was served a salted caller's pages"
         );
@@ -262,10 +348,10 @@ mod tests {
     fn the_shared_namespace_does_not_leak_into_a_salted_one() {
         let mut cache = SaltedRadix::new(PAGE);
         let tokens = ids(8);
-        cache.insert_prefix(None, &tokens, &[3; 8]);
-        assert_eq!(cache.match_prefix(None, &tokens).cached_len, 8);
+        cache.insert_prefix(&of(None), &tokens, &[3; 8]);
+        assert_eq!(cache.match_prefix(&of(None), &tokens).cached_len, 8);
         assert_eq!(
-            cache.match_prefix(Some(9), &tokens).cached_len,
+            cache.match_prefix(&of(Some(9)), &tokens).cached_len,
             0,
             "a salted caller matched the shared namespace"
         );
@@ -277,16 +363,16 @@ mod tests {
     fn a_lock_protects_the_namespace_it_matched_in() {
         let mut cache = SaltedRadix::new(PAGE);
         let tokens = ids(8);
-        cache.insert_prefix(Some(1), &tokens, &[1; 8]);
-        cache.insert_prefix(Some(2), &tokens, &[2; 8]);
+        cache.insert_prefix(&of(Some(1)), &tokens, &[1; 8]);
+        cache.insert_prefix(&of(Some(2)), &tokens, &[2; 8]);
         assert_eq!(cache.evictable_size(), 16, "two namespaces, eight each");
 
-        let m = cache.match_prefix(Some(1), &tokens);
-        cache.lock(m.handle);
+        let m = cache.match_prefix(&of(Some(1)), &tokens);
+        cache.lock(&m.handle);
         assert_eq!(cache.protected_size(), 8, "one namespace's worth is held");
         assert_eq!(cache.evictable_size(), 8, "the other is still evictable");
 
-        cache.unlock(m.handle);
+        assert!(cache.unlock(&m.handle).is_empty(), "the model still serves");
         assert_eq!(cache.protected_size(), 0);
         assert_eq!(cache.evictable_size(), 16);
     }
@@ -300,7 +386,7 @@ mod tests {
     fn eviction_reaches_across_namespaces() {
         let mut cache = SaltedRadix::new(PAGE);
         for salt in 0..4u64 {
-            cache.insert_prefix(Some(salt), &ids(8), &[salt as u32; 8]);
+            cache.insert_prefix(&of(Some(salt)), &ids(8), &[salt as u32; 8]);
         }
         assert_eq!(cache.evictable_size(), 32);
 
@@ -325,7 +411,7 @@ mod tests {
     #[test]
     fn asking_for_more_than_is_held_returns_what_there_is() {
         let mut cache = SaltedRadix::new(PAGE);
-        cache.insert_prefix(Some(1), &ids(8), &[1; 8]);
+        cache.insert_prefix(&of(Some(1)), &ids(8), &[1; 8]);
         let freed = cache.evict(1_000);
         assert_eq!(freed.len(), 8);
         assert_eq!(cache.evictable_size(), 0);
@@ -339,7 +425,67 @@ mod tests {
         let mut cache = SaltedRadix::new(PAGE);
         assert_eq!(cache.total_size(), 0);
         assert!(cache.evict(4).is_empty(), "nothing to evict yet");
-        cache.insert_prefix(Some(5), &ids(4), &[0; 4]);
+        cache.insert_prefix(&of(Some(5)), &ids(4), &[0; 4]);
         assert_eq!(cache.total_size(), 4);
+    }
+
+    /// **A swapped-out model's pages are given back, and no other's.**
+    ///
+    /// Sabotage: have `retire` return nothing, or drop the check in
+    /// `insert_prefix`; red.
+    #[test]
+    fn retiring_a_model_frees_its_pages_and_takes_no_more() {
+        let mut cache = SaltedRadix::new(PAGE);
+        let (old, new) = (scope(None, 1), scope(None, 2));
+        cache.insert_prefix(&old, &ids(8), &[1; 8]);
+        cache.insert_prefix(&scope(Some(7), 1), &ids(8), &[2; 8]);
+        cache.insert_prefix(&new, &ids(8), &[3; 8]);
+
+        let mut freed = cache.retire(1);
+        freed.sort_unstable();
+        assert_eq!(freed, [[1; 8], [2; 8]].concat(), "every salt of it");
+        assert_eq!(cache.cached_len(&new, &ids(8)), 8, "the new model's stay");
+
+        let late = cache.insert_prefix(&old, &ids(8), &[4; 8]);
+        assert_eq!((late.cached_len, late.inserted_len), (0, 0));
+        assert_eq!(cache.cached_len(&old, &ids(8)), 0);
+        assert_eq!(cache.total_size(), 8);
+        assert_eq!(cache.order, [new], "its trees are gone too");
+    }
+
+    /// Two requests read a retired model's prefix: the first to end gives
+    /// back what only it read, the last the rest.
+    ///
+    /// Sabotage: have `unlock` return nothing; red.
+    #[test]
+    fn a_retired_models_pages_go_with_their_last_reader() {
+        let mut cache = SaltedRadix::new(PAGE);
+        let old = scope(None, 1);
+        let pages: Vec<u32> = [[1; 4], [2; 4]].concat();
+        cache.insert_prefix(&old, &ids(4), &[1; 4]);
+        cache.insert_prefix(&old, &ids(8), &pages);
+        let long = cache.match_prefix(&old, &ids(8)).handle;
+        cache.lock(&long);
+        let short = cache.match_prefix(&old, &ids(4)).handle;
+        cache.lock(&short);
+
+        assert!(cache.retire(1).is_empty(), "both pages are being read");
+        assert_eq!(cache.unlock(&long), [2; 4], "only the first page is");
+        assert_eq!(cache.unlock(&short), [1; 4]);
+        assert_eq!((cache.total_size(), cache.order.len()), (0, 0));
+    }
+
+    /// A request names its own LoRA scales, so namespaces come and go
+    /// with them.
+    ///
+    /// Sabotage: drop `drop_empty` from `evict`; red.
+    #[test]
+    fn an_emptied_namespace_is_forgotten() {
+        let mut cache = SaltedRadix::new(PAGE);
+        for salt in 0..50 {
+            cache.insert_prefix(&of(Some(salt)), &ids(4), &[0; 4]);
+            assert_eq!(cache.evict(4).len(), 4);
+        }
+        assert_eq!((cache.order.len(), cache.namespaces.len()), (0, 0));
     }
 }

@@ -209,8 +209,14 @@ aggregate hit rate on `/v1/stats` or `/metrics` and no eviction knob:
 back pressure is the page store running out plus
 `FRINK_KV_POOL_QUEUE_TIMEOUT_MS`.
 
-A request that sends `cache_salt` gets its own tree (same page pool);
-eviction takes from each namespace in turn. This is a different
+A request that sends `cache_salt` gets its own tree (same page pool),
+and so does every model and set of LoRA scales, since a page answers
+only for the weights that computed it. Eviction takes from each tree in
+turn. A model swap frees the old model's pages at once, or, for a page a
+request is still reading, when that request ends. The store keeps the
+shape of the model the server started with, so `/admin/models/load`
+refuses a model that keeps KV rows of another width or type, or has more
+layers; its pages could not hold them. This is a different
 mechanism from `FRINK_PREFIX_CACHE_ENTRIES` (whole copied snapshots);
 the two cannot be on at once.
 

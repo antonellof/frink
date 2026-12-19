@@ -47,8 +47,8 @@ pub use key::{ImageId, ImageKey, PromptKey};
 /// Whose requests may use an entry, and which weights computed it.
 ///
 /// Both are exact: an entry of another scope is no match at all, not a
-/// shorter one.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// shorter one. The server's paged prefix tree is keyed by it too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Scope {
     /// Which caller's namespace this entry belongs to, or `None` for
     /// the shared one.
@@ -62,10 +62,11 @@ pub struct Scope {
     /// The loaded model ([`Decoder::instance`]), so a request still
     /// running on a model that has been swapped out cannot leave its KV
     /// for the next one.
-    model: u64,
+    pub model: u64,
     /// The LoRA scales it ran under, as `are_lora_equal` is asked before
-    /// llama-server reuses a slot's prompt.
-    lora: Vec<f32>,
+    /// llama-server reuses a slot's prompt. Their bits, so that a scope
+    /// can key a map.
+    lora: Vec<u32>,
 }
 
 impl Scope {
@@ -76,7 +77,12 @@ impl Scope {
         Scope {
             salt,
             model: decoder.instance(),
-            lora: lora.map_or_else(|| decoder.lora_scales(), <[f32]>::to_vec),
+            // `+ 0.0` makes one scale of 0 and -0.
+            lora: lora
+                .map_or_else(|| decoder.lora_scales(), <[f32]>::to_vec)
+                .into_iter()
+                .map(|scale| (scale + 0.0).to_bits())
+                .collect(),
         }
     }
 }
