@@ -59,7 +59,7 @@ pub use crate::decode_dense::{
 };
 pub(crate) use crate::dispatch::dispatch_counted;
 use crate::elem::{
-    encode_argmax, encode_f32_to_f16, encode_silu_mul, encode_vec_add, encode_vec_add_rows,
+    encode_argmax, encode_silu_mul, encode_vec_add, encode_vec_add_rows,
     warm_prefill_elem_pipelines,
 };
 use crate::embd::encode_get_rows;
@@ -1837,7 +1837,7 @@ impl MetalGraph {
         if let Some((k, v)) = params.layer.kv.own() {
             launches.extend([k, v]);
         }
-        // MoE layers take `mul_mm_id`, which compiles on first encode.
+        // A MoE layer's id kernels compile on first encode.
         if let Some((gate, up, down)) = params.layer.ffn.dense() {
             launches.extend([gate, up, down]);
         }
@@ -4519,7 +4519,7 @@ pub enum PrefillFfnMetal<'a> {
         up: MulMmSgLaunch<'a>,
         down: MulMmSgLaunch<'a>,
     },
-    /// Routed experts through `mul_mm_id` with the router and top-k run
+    /// Routed experts through the id kernels with the router and top-k run
     /// on the GPU, so the layer still adds no command buffer of its own.
     Moe(crate::gpu::PrefillMoeMetal<'a>),
 }
@@ -4896,17 +4896,6 @@ fn encode_prefill_dense_layer(
                 act.rms_norm(encoder, device, h_buf, ffn_nw, hidden_dim, rms_eps)?;
                 mrs.end_op(&[h_buf], &[half_act]);
             }
-        }
-        if ffn_is_moe {
-            mrs.begin_op(encoder, &[x2_buf], &[half_act]);
-            encode_f32_to_f16(
-                encoder,
-                device,
-                x2_buf,
-                half_act,
-                (batch * hidden_dim) as u32,
-            )?;
-            mrs.end_op(&[x2_buf], &[half_act]);
         }
     }
 

@@ -53,7 +53,9 @@
 //! does (a fresh command buffer/encoder every call, never stored).
 
 use crate::dispatch::dispatch_counted;
+use crate::few_row::IdPath;
 use crate::moe_ids::IdsBinding;
+use crate::moe_matmul::{encode_id_plane, Feed, IdPaths, IdSlots, Plane};
 use crate::resident_cache::{get_or_build, HostKey, Resident};
 use crate::timing::mm_timing_add;
 use crate::weight_mmap::{find_alias, AliasRegion};
@@ -3566,9 +3568,11 @@ MUL_MM_SG_ENTRY(iq4_xs_mul_mm_sg, IQ4XSDequant)
 // @FRINK_CODEBOOK4_ENTRIES@
 // @FRINK_GEN_ENTRIES@
 MUL_MM_ID_ENTRY(q4_0_mul_mm_id, Q4_0Dequant)
+MUL_MM_ID_ENTRY(q5_0_mul_mm_id, Q5_0Dequant)
 MUL_MM_ID_ENTRY(q4_k_mul_mm_id, Q4KDequant)
 MUL_MM_ID_ENTRY(q8_0_mul_mm_id, Q8_0Dequant)
 MUL_MM_ID_F16_ENTRY(q4_0_mul_mm_id_f16, Q4_0Dequant)
+MUL_MM_ID_F16_ENTRY(q5_0_mul_mm_id_f16, Q5_0Dequant)
 MUL_MM_ID_F16_ENTRY(q4_k_mul_mm_id_f16, Q4KDequant)
 MUL_MM_ID_F16_ENTRY(q8_0_mul_mm_id_f16, Q8_0Dequant)
 MUL_MM_ID_ENTRY(q5_k_mul_mm_id, Q5KDequant)
@@ -3962,6 +3966,7 @@ pub fn mul_mm_id_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
         "Q4_K" => Some(("q4_k_mul_mm_id", 144, 256)),
         "Q8_0" => Some(("q8_0_mul_mm_id", 34, 32)),
         "Q4_0" => Some(("q4_0_mul_mm_id", 18, 32)),
+        "Q5_0" => Some(("q5_0_mul_mm_id", 22, 32)),
         "Q2_K" => Some(("q2_k_mul_mm_id", 84, 256)),
         "Q3_K" => Some(("q3_k_mul_mm_id", 110, 256)),
         "IQ4_NL" => Some(("iq4_nl_mul_mm_id", 18, 32)),
@@ -3980,6 +3985,7 @@ pub fn mul_mm_id_f16_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
                 "q4_k_mul_mm_id" => "q4_k_mul_mm_id_f16",
                 "q8_0_mul_mm_id" => "q8_0_mul_mm_id_f16",
                 "q4_0_mul_mm_id" => "q4_0_mul_mm_id_f16",
+                "q5_0_mul_mm_id" => "q5_0_mul_mm_id_f16",
                 "q2_k_mul_mm_id" => "q2_k_mul_mm_id_f16",
                 "q3_k_mul_mm_id" => "q3_k_mul_mm_id_f16",
                 "iq4_nl_mul_mm_id" => "iq4_nl_mul_mm_id_f16",
@@ -4072,6 +4078,26 @@ pub(crate) fn encode_moe_mm_id_map0(
     );
     Ok(())
 }
+
+/// [`encode_mul_mm_id`] and its half-activation twin.
+pub(crate) type EncodeMulMmId = fn(
+    &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    &Retained<ProtocolObject<dyn MTLDevice>>,
+    &'static str,
+    &ResidentWeightBuffer,
+    u32,
+    &ProtocolObject<dyn MTLBuffer>,
+    &ProtocolObject<dyn MTLBuffer>,
+    &ProtocolObject<dyn MTLBuffer>,
+    &ProtocolObject<dyn MTLBuffer>,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+) -> Result<(), MetalError>;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_mul_mm_id_f16(
@@ -4265,14 +4291,16 @@ pub(crate) fn encode_moe_topk_softmax_batch(
 }
 
 /// Routed-expert FFN for one layer of the fused prefill stack: GPU router
-/// GEMM → top-k softmax → `mul_mm_id_map0` → indexed gate/up GEMM → SiLU
-/// mul → indexed down GEMM → weighted sum. Everything stays on device, so
+/// GEMM → top-k softmax → indexed gate/up matmul → SiLU mul → indexed
+/// down matmul → weighted sum, each matmul through the kernel
+/// [`crate::few_row::id_path`] names. Everything stays on device, so
 /// a MoE layer costs the same *zero* extra command buffers a dense layer
 /// does (llama.cpp `build_moe_ffn` shape).
 ///
 /// `x_f32` is the FFN-normed activation `[T, H]` (router input, kept f32
-/// because top-k is tie-sensitive); `x_f16` is the same rows in f16 (the
-/// expert GEMM input). `out` receives `[T, H]`.
+/// because top-k is tie-sensitive, and what the expert matvecs read);
+/// `x_half` is scratch of `[T, H]` halves the expert GEMMs' input is
+/// staged in. `out` receives `[T, H]`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_moe_prefill_ffn(
     encoder: &mut Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
@@ -4285,7 +4313,7 @@ pub(crate) fn encode_moe_prefill_ffn(
     router_w: &ResidentWeightBuffer,
     oai: Option<&crate::moe_oai::MoeOaiResident>,
     x_f32: &ProtocolObject<dyn MTLBuffer>,
-    x_f16: &ProtocolObject<dyn MTLBuffer>,
+    x_half: &ProtocolObject<dyn MTLBuffer>,
     out: &ProtocolObject<dyn MTLBuffer>,
     n_tokens: usize,
 ) -> Result<(), MetalError> {
@@ -4300,16 +4328,13 @@ pub(crate) fn encode_moe_prefill_ffn(
     let ffn = packed.ffn_rows;
     let n_slots = n_tokens * top_k;
 
-    let (gate_fn, gate_bb, gate_be) =
-        mul_mm_id_f16_meta(packed.gate_kind).ok_or(MetalError::CommandFailed)?;
-    let (up_fn, up_bb, up_be) =
-        mul_mm_id_f16_meta(packed.up_kind).ok_or(MetalError::CommandFailed)?;
-    let (down_fn, down_bb, down_be) =
-        mul_mm_id_f16_meta(packed.down_kind).ok_or(MetalError::CommandFailed)?;
-    let up_row_bytes = packed.up_row_bytes;
-    let gate_cols = ((packed.gate_row_bytes / gate_bb) * gate_be) as u32;
-    let up_cols = ((up_row_bytes / up_bb) * up_be) as u32;
-    let down_cols = ((packed.down_row_bytes / down_bb) * down_be) as u32;
+    let paths = IdPaths::of(
+        packed,
+        crate::few_row::IdOp {
+            tokens: n_tokens,
+            experts: n_router,
+        },
+    );
 
     moe_prefill_scratch_ex(
         device,
@@ -4344,6 +4369,7 @@ pub(crate) fn encode_moe_prefill_ffn(
         let up_buf = scratch.up.as_ref();
         let half_slots = scratch.half_in.as_ref();
         let expert_out = scratch.expert_out.as_ref();
+        let f32_slots = scratch.act.as_ref();
 
         spans.span(cmd_buf, encoder, "moe_router")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
@@ -4393,68 +4419,67 @@ pub(crate) fn encode_moe_prefill_ffn(
                 slots
             }
         };
-        spans.span(cmd_buf, encoder, "moe_id_map")?;
-        let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
-        mrs.begin_op(enc, &[plane_ids], &[tpe, mm_ids]);
-        encode_moe_mm_id_map0(
-            enc,
-            device,
-            plane_ids,
-            tpe,
-            mm_ids,
-            n_experts as u32,
-            n_tokens as u32,
+        if paths.any_gemm() {
+            spans.span(cmd_buf, encoder, "moe_id_map")?;
+            let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
+            mrs.begin_op(enc, &[plane_ids], &[tpe, mm_ids]);
+            encode_moe_mm_id_map0(
+                enc,
+                device,
+                plane_ids,
+                tpe,
+                mm_ids,
+                n_experts as u32,
+                n_tokens as u32,
+                top_k,
+            )?;
+            mrs.end_op(&[plane_ids], &[tpe, mm_ids]);
+        }
+        let slots = IdSlots {
+            n_tokens,
             top_k,
-        )?;
-        mrs.end_op(&[plane_ids], &[tpe, mm_ids]);
+            ids: plane_ids,
+            tiles: tpe,
+            lists: mm_ids,
+        };
 
         spans.span(cmd_buf, encoder, "moe_gate_up")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
-        mrs.begin_op(enc, &[x_f16, mm_ids, tpe], &[gate_buf, up_buf]);
-        encode_mul_mm_id_f16(
+        let (x, feed) = match paths.gate_up {
+            IdPath::Gemm => {
+                mrs.begin_op(enc, &[x_f32], &[x_half]);
+                let n = (n_tokens * hidden) as u32;
+                crate::elem::encode_f32_to_f16(enc, device, x_f32, x_half, n)?;
+                mrs.end_op(&[x_f32], &[x_half]);
+                (x_half, Feed::GemmHalf(x_half))
+            }
+            IdPath::PerSlot => (x_f32, Feed::PerSlot(x_f32)),
+        };
+        mrs.begin_op(enc, &[x, plane_ids, mm_ids, tpe], &[gate_buf, up_buf]);
+        encode_id_plane(
             enc,
             device,
-            gate_fn,
-            &bound.gate,
-            packed.gate_stride as u32,
-            x_f16,
+            packed,
+            bound,
+            Plane::Gate,
+            feed,
             gate_buf,
-            mm_ids,
-            tpe,
-            n_experts as u32,
-            n_tokens as u32,
-            top_k as u32,
-            ffn as u32,
-            gate_cols,
-            packed.gate_row_bytes as u32,
-            0,
+            &slots,
         )?;
-        encode_mul_mm_id_f16(
-            enc,
-            device,
-            up_fn,
-            &bound.up,
-            packed.up_stride as u32,
-            x_f16,
-            up_buf,
-            mm_ids,
-            tpe,
-            n_experts as u32,
-            n_tokens as u32,
-            top_k as u32,
-            ffn as u32,
-            up_cols,
-            up_row_bytes as u32,
-            0,
-        )?;
-        mrs.end_op(&[x_f16, mm_ids, tpe], &[gate_buf, up_buf]);
+        encode_id_plane(enc, device, packed, bound, Plane::Up, feed, up_buf, &slots)?;
+        mrs.end_op(&[x, plane_ids, mm_ids, tpe], &[gate_buf, up_buf]);
         spans.span(cmd_buf, encoder, "moe_act")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
-        // SwiGLU straight to f16 — the staging convert is folded in.
+        // SwiGLU straight into what `down` reads: half for the GEMM, the
+        // staging convert folded in, and f32 for the matvec.
         // gpt-oss's clamped form takes the expert biases with it.
+        let (act, down_feed) = match paths.down {
+            IdPath::Gemm => (half_slots, Feed::GemmHalf(half_slots)),
+            IdPath::PerSlot => (f32_slots, Feed::PerSlot(f32_slots)),
+        };
         match oai {
             Some(oai) => {
-                mrs.begin_op(enc, &[gate_buf, up_buf, route_ids], &[half_slots]);
+                mrs.begin_op(enc, &[gate_buf, up_buf, route_ids], &[act]);
                 crate::moe_oai::encode_swiglu_oai_id(
                     enc,
                     device,
@@ -4462,49 +4487,41 @@ pub(crate) fn encode_moe_prefill_ffn(
                     gate_buf,
                     up_buf,
                     IdsBinding::whole(route_ids),
-                    half_slots,
+                    act,
                     ffn,
                     n_slots,
-                    true,
+                    paths.down == IdPath::Gemm,
                 )?;
-                mrs.end_op(&[gate_buf, up_buf, route_ids], &[half_slots]);
+                mrs.end_op(&[gate_buf, up_buf, route_ids], &[act]);
             }
             None => {
-                mrs.begin_op(enc, &[gate_buf, up_buf], &[half_slots]);
-                crate::elem::encode_act_mul_f32_to_f16(
-                    enc,
-                    device,
-                    gate_buf,
-                    up_buf,
-                    half_slots,
-                    (n_slots * ffn) as u32,
-                    false,
-                )?;
-                mrs.end_op(&[gate_buf, up_buf], &[half_slots]);
+                mrs.begin_op(enc, &[gate_buf, up_buf], &[act]);
+                let n = (n_slots * ffn) as u32;
+                match paths.down {
+                    IdPath::Gemm => crate::elem::encode_act_mul_f32_to_f16(
+                        enc, device, gate_buf, up_buf, act, n, false,
+                    )?,
+                    IdPath::PerSlot => {
+                        crate::elem::encode_silu_mul(enc, device, gate_buf, up_buf, act, n)?
+                    }
+                }
+                mrs.end_op(&[gate_buf, up_buf], &[act]);
             }
         }
         spans.span(cmd_buf, encoder, "moe_down")?;
         let enc: &ProtocolObject<dyn MTLComputeCommandEncoder> = encoder;
-        mrs.begin_op(enc, &[half_slots, mm_ids, tpe], &[expert_out]);
-        encode_mul_mm_id_f16(
+        mrs.begin_op(enc, &[act, plane_ids, mm_ids, tpe], &[expert_out]);
+        encode_id_plane(
             enc,
             device,
-            down_fn,
-            &bound.down,
-            packed.down_stride as u32,
-            half_slots,
+            packed,
+            bound,
+            Plane::Down,
+            down_feed,
             expert_out,
-            mm_ids,
-            tpe,
-            n_experts as u32,
-            n_tokens as u32,
-            top_k as u32,
-            hidden as u32,
-            down_cols,
-            packed.down_row_bytes as u32,
-            1,
+            &slots,
         )?;
-        mrs.end_op(&[half_slots, mm_ids, tpe], &[expert_out]);
+        mrs.end_op(&[act, plane_ids, mm_ids, tpe], &[expert_out]);
         if let Some(oai) = oai {
             // `down`'s expert bias, before the routing weights scale it.
             mrs.begin_op(enc, &[expert_out, route_ids], &[expert_out]);
@@ -6250,6 +6267,11 @@ impl PrefillMoeMetal<'_> {
             // than 1024 slots keeps the stack off.
             && self.packed.n_experts <= 1024
             && self.router_w.len() == self.n_router_experts() * self.packed.hidden_rows
+            && moe_packed_mul_mv_id_supported(
+                self.packed.gate_kind,
+                self.packed.up_kind,
+                self.packed.down_kind,
+            )
             && mul_mm_id_f16_meta(self.packed.gate_kind).is_some()
             && mul_mm_id_f16_meta(self.packed.up_kind).is_some()
             && mul_mm_id_f16_meta(self.packed.down_kind).is_some()
@@ -6509,29 +6531,49 @@ pub(crate) fn encode_moe_down_id(
     Ok(())
 }
 
-/// Prefill map0: per-expert token/slot lists (llama `kernel_mul_mm_id_map0`).
-fn moe_mm_id_map0(
-    ids: &[i32],
-    n_tokens: usize,
-    top_k: usize,
-    n_experts: usize,
-) -> (Vec<Vec<(i32, i32)>>, usize) {
-    let mut per: Vec<Vec<(i32, i32)>> = vec![Vec::new(); n_experts];
-    let n_slots = n_tokens * top_k;
-    for (slot, &id) in ids.iter().take(n_slots).enumerate() {
-        let eid = id as usize;
-        if eid < n_experts {
-            let token = (slot / top_k) as i32;
-            per[eid].push((token, slot as i32));
+/// Prefill map0 on the host: each plane entry's slots, in order (llama
+/// `kernel_mul_mm_id_map0`).
+fn moe_mm_id_map0(ids: &[i32], n_tokens: usize, top_k: usize, n_experts: usize) -> Vec<Vec<i32>> {
+    let mut per: Vec<Vec<i32>> = vec![Vec::new(); n_experts];
+    for (slot, &id) in ids.iter().take(n_tokens * top_k).enumerate() {
+        if let Some(list) = per.get_mut(id as usize) {
+            list.push(slot as i32);
         }
     }
-    let max_batch = per.iter().map(|v| v.len()).max().unwrap_or(0);
-    (per, max_batch)
+    per
 }
 
-/// llama.cpp `ne21_mm_id_min` — prefer `mul_mm_id` when tokens-per-expert
-/// (after map0) can be large; gate on total prompt tokens as a proxy.
-pub(crate) const MOE_MM_ID_TOKEN_MIN: usize = 8;
+/// Writes [`moe_mm_id_map0`]'s lists as the GEMM reads them: the tile
+/// descriptors, and `n_tokens` slots an expert.
+fn write_mm_id_map0(
+    tpe: &ProtocolObject<dyn MTLBuffer>,
+    lists: &ProtocolObject<dyn MTLBuffer>,
+    per_expert: &[Vec<i32>],
+    n_tokens: usize,
+) {
+    let counts: Vec<u32> = per_expert.iter().map(|l| l.len() as u32).collect();
+    let tpe_host = mm_id_tiles(&counts);
+    let mut lists_host = vec![0i32; per_expert.len() * n_tokens];
+    for (row, list) in lists_host.chunks_exact_mut(n_tokens).zip(per_expert) {
+        row[..list.len()].copy_from_slice(list);
+    }
+    assert!(tpe_host.len() * 4 <= tpe.length() && lists_host.len() * 4 <= lists.length());
+    // SAFETY: both are shared buffers at least as long as what is copied
+    // (asserted), and no GPU work that reads them is in flight: the one
+    // launch that uses this scratch waits for its command buffer.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            tpe_host.as_ptr(),
+            tpe.contents().as_ptr() as *mut u32,
+            tpe_host.len(),
+        );
+        std::ptr::copy_nonoverlapping(
+            lists_host.as_ptr(),
+            lists.contents().as_ptr() as *mut i32,
+            lists_host.len(),
+        );
+    }
+}
 
 /// Reused MoE prefill scratch (avoids alloc+wait tax every layer).
 struct MoePrefillScratch {
@@ -7077,42 +7119,6 @@ pub(crate) fn encode_moe_weighted_sum_residual(
     Ok(())
 }
 
-/// Whether the fused `mul_mm_id` path can run this pack.
-///
-/// TWO conditions, and only the first used to be checked.
-///
-/// 1. Some expert has gathered at least [`MOE_MM_ID_TOKEN_MIN`] tokens
-///    (llama `ne21_mm_id_min`). Below that, a host loop over 64 sparse
-///    experts is slower than slot-parallel `mul_mv_id` -- OLMoE
-///    fair-chat regressed ~143 to 84 prompt/s when this was ignored.
-/// 2. `mul_mm_id_meta` has a kernel for all three planes. It knows
-///    Q4_0, Q8_0, Q4_K, Q2_K, Q3_K, IQ4_NL and MXFP4, and nothing else.
-///
-/// The second was missing, and the loader does not agree with it: the
-/// packed planes admit Q5_0, Q5_K, Q6_K and IQ4_XS as well, because
-/// `mapped_sg` gates on `mul_mm_sg_meta`, which covers all seven. So a
-/// Q6_K MoE checkpoint packed fine, ran fine while every expert stayed
-/// under eight tokens, and then failed with a bare
-/// `MetalError::CommandFailed` the moment one expert gathered eight --
-/// a prompt-length-dependent failure with nothing in it naming the
-/// quantization.
-///
-/// Falling back to `mul_mv_id` is the right answer rather than a
-/// refusal where that path has the kind (Q5_0; see
-/// `moe_packed_mul_mv_id_supported`): it is merely slower, so the
-/// checkpoint runs.
-pub(crate) fn moe_use_mm_id(
-    max_batch: usize,
-    gate_kind: &str,
-    up_kind: &str,
-    down_kind: &str,
-) -> bool {
-    max_batch >= MOE_MM_ID_TOKEN_MIN
-        && mul_mm_id_meta(gate_kind).is_some()
-        && mul_mm_id_meta(up_kind).is_some()
-        && mul_mm_id_meta(down_kind).is_some()
-}
-
 /// Whether the packed-id MoE matvec path (`mul_mv_id`) supports all
 /// three planes. The one predicate the decoder's prefill and decode
 /// fences and the decode stack's own check read.
@@ -7142,9 +7148,9 @@ pub(crate) fn moe_packed_mul_mv_id_missing(
 /// Prefill MoE FFN: packed-id experts over `n_tokens` positions in one CB.
 /// `x_batch` is `[T, H]`, `ids`/`route` are `[T, top_k]` (host-routed).
 ///
-/// When some expert has ≥[`MOE_MM_ID_TOKEN_MIN`] gathered tokens (llama
-/// `ne21_mm_id_min`), uses fused `mul_mm_id` (indexed GEMM, no gather/scatter);
-/// otherwise slot-parallel `mul_mv_id`.
+/// `op` is the whole batch this launch is part of, which is what decides
+/// each plane's kernel ([`crate::few_row::id_path`]): a streamed layer
+/// runs one batch in several launches, all on the same kernels.
 pub fn launch_moe_prefill_q4_0(
     x_batch: &[f32],
     n_tokens: usize,
@@ -7152,6 +7158,7 @@ pub fn launch_moe_prefill_q4_0(
     ids: &[i32],
     route: &[f32],
     top_k: usize,
+    op: crate::few_row::IdOp,
 ) -> Result<Vec<f32>, MetalError> {
     assert!(n_tokens > 0);
     assert!(top_k > 0 && top_k <= 8);
@@ -7164,13 +7171,8 @@ pub fn launch_moe_prefill_q4_0(
     let n_slots = n_tokens * top_k;
     let hidden = packed.hidden_rows;
     let ffn = packed.ffn_rows;
-    let (per_expert, max_batch) = moe_mm_id_map0(ids, n_tokens, top_k, packed.n_experts);
-    let use_mm_id = moe_use_mm_id(
-        max_batch,
-        packed.gate_kind,
-        packed.up_kind,
-        packed.down_kind,
-    );
+    assert!(op.tokens >= n_tokens, "a launch past its own batch");
+    let paths = IdPaths::of(packed, op);
 
     let x_buf = unsafe {
         device.newBufferWithBytes_length_options(
@@ -7213,163 +7215,78 @@ pub fn launch_moe_prefill_q4_0(
 
         let cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
 
-        if use_mm_id {
-            // Resolve weights and pipeline names before opening an encoder.
-            // `moe_packed_resident` can fail; creating the encoder first and
-            // then `?`-ing left it without `endEncoding`, which poisons the
-            // queue (`Command encoder released without endEncoding`) and
-            // makes every later layer report bare `CommandFailed`.
-            let bound = moe_packed_resident(device, packed)?;
-            let (gate_fn, gate_bb, gate_be) =
-                mul_mm_id_meta(packed.gate_kind).ok_or(MetalError::CommandFailed)?;
-            let (up_fn, up_bb, up_be) =
-                mul_mm_id_meta(packed.up_kind).ok_or(MetalError::CommandFailed)?;
-            let (down_fn, down_bb, down_be) =
-                mul_mm_id_meta(packed.down_kind).ok_or(MetalError::CommandFailed)?;
-            let hidden_u = hidden as u32;
-            let ffn_u = ffn as u32;
-            let top_k_u = top_k as u32;
-            let n_tokens_u = n_tokens as u32;
-            let n_experts_u = packed.n_experts as u32;
-            let gate_cols = ((packed.gate_row_bytes / gate_bb) * gate_be) as u32;
-            let up_row_bytes = packed.up_row_bytes;
-            let up_cols = ((up_row_bytes / up_bb) * up_be) as u32;
-            let down_cols = ((packed.down_row_bytes / down_bb) * down_be) as u32;
-
-            let counts: Vec<u32> = per_expert.iter().map(|l| l.len() as u32).collect();
-            let tpe_host = mm_id_tiles(&counts);
-            let mut ids_host = vec![0i32; packed.n_experts * n_tokens];
-            for (eid, list) in per_expert.iter().enumerate() {
-                for (i, &(_token, slot)) in list.iter().enumerate() {
-                    ids_host[eid * n_tokens + i] = slot;
-                }
+        // Resolve weights before opening an encoder: `?` past an open one
+        // leaves it without `endEncoding`, which poisons the queue and
+        // makes every later layer report a bare `CommandFailed`.
+        let bound = moe_packed_resident(device, packed)?;
+        if paths.any_gemm() {
+            write_mm_id_map0(
+                mm_id_tpe_buf,
+                mm_id_ids_buf,
+                &moe_mm_id_map0(ids, n_tokens, top_k, packed.n_experts),
+                n_tokens,
+            );
+        }
+        let slots = IdSlots {
+            n_tokens,
+            top_k,
+            ids: &ids_buf,
+            tiles: mm_id_tpe_buf,
+            lists: mm_id_ids_buf,
+        };
+        fn feed(path: IdPath, x: &ProtocolObject<dyn MTLBuffer>) -> Feed<'_> {
+            match path {
+                IdPath::Gemm => Feed::GemmF32(x),
+                IdPath::PerSlot => Feed::PerSlot(x),
             }
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    tpe_host.as_ptr(),
-                    mm_id_tpe_buf.contents().as_ptr() as *mut u32,
-                    tpe_host.len(),
-                );
-                std::ptr::copy_nonoverlapping(
-                    ids_host.as_ptr(),
-                    mm_id_ids_buf.contents().as_ptr() as *mut i32,
-                    ids_host.len(),
-                );
-            }
+        }
+        let gate_up = feed(paths.gate_up, &x_buf);
 
-            let encoder = cmd_buf
-                .computeCommandEncoder()
-                .ok_or(MetalError::CommandFailed)?;
-            let enc_result = (|| {
-                encode_mul_mm_id(
-                    &encoder,
-                    device,
-                    gate_fn,
-                    &bound.gate,
-                    packed.gate_stride as u32,
-                    &x_buf,
-                    gate_buf,
-                    mm_id_ids_buf,
-                    mm_id_tpe_buf,
-                    n_experts_u,
-                    n_tokens_u,
-                    top_k_u,
-                    ffn_u,
-                    gate_cols,
-                    packed.gate_row_bytes as u32,
-                    0,
+        let encoder = cmd_buf
+            .computeCommandEncoder()
+            .ok_or(MetalError::CommandFailed)?;
+        let enc_result = (|| {
+            for (plane, out) in [(Plane::Gate, gate_buf), (Plane::Up, up_buf)] {
+                encode_id_plane(
+                    &encoder, device, packed, &bound, plane, gate_up, out, &slots,
                 )?;
-                encode_mul_mm_id(
-                    &encoder,
-                    device,
-                    up_fn,
-                    &bound.up,
-                    packed.up_stride as u32,
-                    &x_buf,
-                    up_buf,
-                    mm_id_ids_buf,
-                    mm_id_tpe_buf,
-                    n_experts_u,
-                    n_tokens_u,
-                    top_k_u,
-                    ffn_u,
-                    up_cols,
-                    up_row_bytes as u32,
-                    0,
-                )?;
-                memory_barrier_resources(&encoder, &[gate_buf, up_buf]);
-                crate::elem::encode_silu_mul(
-                    &encoder,
-                    device,
-                    gate_buf,
-                    up_buf,
-                    act_buf,
-                    (n_slots * ffn) as u32,
-                )?;
-                memory_barrier_resources(&encoder, &[act_buf]);
-                encode_mul_mm_id(
-                    &encoder,
-                    device,
-                    down_fn,
-                    &bound.down,
-                    packed.down_stride as u32,
-                    act_buf,
-                    expert_out_buf,
-                    mm_id_ids_buf,
-                    mm_id_tpe_buf,
-                    n_experts_u,
-                    n_tokens_u,
-                    top_k_u,
-                    hidden_u,
-                    down_cols,
-                    packed.down_row_bytes as u32,
-                    1,
-                )?;
-                memory_barrier_resources(&encoder, &[expert_out_buf]);
-                encode_moe_prefill_weighted_sum(
-                    &encoder,
-                    device,
-                    expert_out_buf,
-                    &route_buf,
-                    out_buf,
-                    hidden_u,
-                    top_k_u,
-                    n_tokens_u,
-                )
-            })();
-            encoder.endEncoding();
-            enc_result?;
-            cmd_buf.commit();
-            crate::dispatch::wait_counted(&cmd_buf);
-        } else {
-            let mut encoder = cmd_buf
-                .computeCommandEncoder()
-                .ok_or(MetalError::CommandFailed)?;
-            let enc_result = encode_q4_0_moe_id(
-                &mut encoder,
-                &mut crate::kernel_timing::SpanClock::off(),
-                &cmd_buf,
+            }
+            memory_barrier_resources(&encoder, &[gate_buf, up_buf]);
+            crate::elem::encode_silu_mul(
+                &encoder,
                 device,
-                &x_buf,
-                packed,
-                IdsBinding::whole(&ids_buf),
-                &route_buf,
                 gate_buf,
                 up_buf,
                 act_buf,
+                (n_slots * ffn) as u32,
+            )?;
+            memory_barrier_resources(&encoder, &[act_buf]);
+            encode_id_plane(
+                &encoder,
+                device,
+                packed,
+                &bound,
+                Plane::Down,
+                feed(paths.down, act_buf),
                 expert_out_buf,
+                &slots,
+            )?;
+            memory_barrier_resources(&encoder, &[expert_out_buf]);
+            encode_moe_prefill_weighted_sum(
+                &encoder,
+                device,
+                expert_out_buf,
+                &route_buf,
                 out_buf,
+                hidden as u32,
                 top_k as u32,
                 n_tokens as u32,
-                false,
-                false,
-                None,
-            );
-            encoder.endEncoding();
-            enc_result?;
-            cmd_buf.commit();
-            crate::dispatch::wait_counted(&cmd_buf);
-        }
+            )
+        })();
+        encoder.endEncoding();
+        enc_result?;
+        cmd_buf.commit();
+        crate::dispatch::wait_counted(&cmd_buf);
 
         let ptr = out_buf.contents();
         Ok(unsafe {
@@ -8094,42 +8011,9 @@ pub fn launch_matvec_batch(
 mod tests {
     use super::*;
 
-    /// The loader packs more quant kinds into MoE planes than `mul_mm_id`
-    /// has kernels for. Batch size alone used to decide, so the
-    /// others failed with `CommandFailed` as soon as one expert
-    /// gathered eight tokens -- and stayed fine below that, which is
-    /// what made it a prompt-length-dependent failure rather than a
-    /// load error.
-    #[test]
-    fn a_pack_without_a_mul_mm_id_kernel_falls_back_instead_of_failing() {
-        let big = MOE_MM_ID_TOKEN_MIN;
-        for kind in [
-            "Q4_0", "Q8_0", "Q4_K", "Q2_K", "Q3_K", "IQ4_NL", "MXFP4", "Q5_K", "Q6_K", "IQ4_XS",
-        ] {
-            assert!(
-                moe_use_mm_id(big, kind, kind, kind),
-                "{kind} has a mul_mm_id kernel and should use it"
-            );
-        }
-        // The kind `mapped_sg` admits that `mul_mm_id_meta` does not
-        // know; with Q5_K, Q6_K and IQ4_XS it was the four that used to
-        // crash.
-        assert!(
-            !moe_use_mm_id(big, "Q5_0", "Q5_0", "Q5_0"),
-            "Q5_0 has no mul_mm_id kernel and must fall back to mul_mv_id"
-        );
-        // A pack is only as fused as its weakest plane: one unsupported
-        // kind is enough, whichever of the three it is.
-        assert!(!moe_use_mm_id(big, "Q5_0", "Q4_0", "Q4_0"));
-        assert!(!moe_use_mm_id(big, "Q4_0", "Q5_0", "Q4_0"));
-        assert!(!moe_use_mm_id(big, "Q4_0", "Q4_0", "Q5_0"));
-        // The batch-size rule still applies to a supported pack.
-        assert!(!moe_use_mm_id(
-            MOE_MM_ID_TOKEN_MIN - 1,
-            "Q4_0",
-            "Q4_0",
-            "Q4_0"
-        ));
+    /// A launch that is its whole batch.
+    fn whole_batch(tokens: usize, experts: usize) -> crate::few_row::IdOp {
+        crate::few_row::IdOp { tokens, experts }
     }
 
     fn real_q8_0_test_matrix(rows: usize, cols: usize) -> (Vec<u8>, Vec<f32>, Vec<f32>) {
@@ -8608,8 +8492,8 @@ mod tests {
         let ffn = 96;
         let n_experts = 4;
         let top_k = 2;
-        // ≥ MOE_MM_ID_TOKEN_MIN so this exercises fused `mul_mm_id`, not `mul_mv_id`.
-        let n_tokens = 16;
+        // Past `few_row::id_path`'s 32 tokens, so this runs `mul_mm_id`.
+        let n_tokens = 36;
         let gu_row_bytes = (hidden / frink_quant::Q4_0_BLOCK_ELEMS) * frink_quant::Q4_0_BLOCK_BYTES;
         let down_row_bytes = (ffn / frink_quant::Q4_0_BLOCK_ELEMS) * frink_quant::Q4_0_BLOCK_BYTES;
         let mut gate = Vec::new();
@@ -8678,8 +8562,16 @@ mod tests {
             }
             expected.extend_from_slice(&out_t);
         }
-        let got = launch_moe_prefill_q4_0(&x_batch, n_tokens, &packed, &ids, &route, top_k)
-            .expect("prefill MoE");
+        let got = launch_moe_prefill_q4_0(
+            &x_batch,
+            n_tokens,
+            &packed,
+            &ids,
+            &route,
+            top_k,
+            whole_batch(n_tokens, n_experts),
+        )
+        .expect("prefill MoE");
         assert_eq!(got.len(), expected.len());
         for (i, (&g, &w)) in got.iter().zip(&expected).enumerate() {
             let tol = 5e-3 * w.abs().max(1.0);
@@ -8783,8 +8675,16 @@ mod tests {
             }
             expected.extend_from_slice(&out_t);
         }
-        let got = launch_moe_prefill_q4_0(&x_batch, n_tokens, &packed, &ids, &route, top_k)
-            .expect("prefill mixed MoE");
+        let got = launch_moe_prefill_q4_0(
+            &x_batch,
+            n_tokens,
+            &packed,
+            &ids,
+            &route,
+            top_k,
+            whole_batch(n_tokens, n_experts),
+        )
+        .expect("prefill mixed MoE");
         assert_eq!(got.len(), expected.len());
         for (i, (&g, &w)) in got.iter().zip(&expected).enumerate() {
             assert_close_relative(g, w, i);
@@ -8863,8 +8763,16 @@ mod tests {
             }
         }
 
-        launch_moe_prefill_q4_0(&x_batch, n_tokens, &packed, &ids, &route, top_k)
-            .expect("Qwen-scale host-routed MoE prefill must not fail with CommandFailed");
+        launch_moe_prefill_q4_0(
+            &x_batch,
+            n_tokens,
+            &packed,
+            &ids,
+            &route,
+            top_k,
+            whole_batch(n_tokens, n_experts),
+        )
+        .expect("Qwen-scale host-routed MoE prefill must not fail with CommandFailed");
     }
 
     fn frink_core_silu(x: f32) -> f32 {
@@ -9105,162 +9013,159 @@ mod tests {
         let ffn = 96;
         let n_experts = 8;
         let top_k = 2;
-        let n_tokens = 24;
-        let gu_row_bytes = (hidden / frink_quant::Q4_0_BLOCK_ELEMS) * frink_quant::Q4_0_BLOCK_BYTES;
-        let down_row_bytes = (ffn / frink_quant::Q4_0_BLOCK_ELEMS) * frink_quant::Q4_0_BLOCK_BYTES;
-        let mut gate = Vec::new();
-        let mut up = Vec::new();
-        let mut down = Vec::new();
-        for e in 0..n_experts {
-            gate.extend(q4_matrix(ffn, hidden, (e * 3 + 1) as u8));
-            up.extend(q4_matrix(ffn, hidden, (e * 3 + 2) as u8));
-            down.extend(q4_matrix(hidden, ffn, (e * 3 + 3) as u8));
-        }
-        let gate_stride = ffn * gu_row_bytes;
-        let down_stride = hidden * down_row_bytes;
-        let packed = MoePackedQ4 {
-            gate: &gate,
-            up: &up,
-            down: &down,
-            gate_stride,
-            up_stride: gate_stride,
-            down_stride,
-            n_experts,
-            ffn_rows: ffn,
-            hidden_rows: hidden,
-            gate_row_bytes: gu_row_bytes,
-            up_row_bytes: gu_row_bytes,
-            down_row_bytes,
-            gate_kind: "Q4_0",
-            up_kind: "Q4_0",
-            down_kind: "Q4_0",
-        };
-        // Router rows are well separated so top-k never sits on a tie.
-        let router_w: Vec<f32> = (0..n_experts * hidden)
-            .map(|i| {
-                let e = i / hidden;
-                (((i % hidden) as f32 * 0.031).cos() + e as f32 * 0.17) * 0.5
-            })
-            .collect();
-        let x_batch: Vec<f32> = (0..n_tokens * hidden)
-            .map(|i| ((i as f32) * 0.0137).sin())
-            .collect();
-
-        let moe = PrefillMoeMetal {
-            router_w: &router_w,
-            top_k,
-            renormalize: false,
-            packed,
-            oai: None,
-            expert_slots: None,
-        };
-        assert!(moe.is_supported());
-
-        // CPU reference: f32 router GEMM, softmax top-k, expert SwiGLU.
-        let mut expected = Vec::with_capacity(n_tokens * hidden);
-        for t in 0..n_tokens {
-            let x = &x_batch[t * hidden..(t + 1) * hidden];
-            let logits: Vec<f32> = (0..n_experts)
-                .map(|e| {
-                    router_w[e * hidden..(e + 1) * hidden]
-                        .iter()
-                        .zip(x)
-                        .map(|(w, v)| w * v)
-                        .sum::<f32>()
+        // Both sides of `few_row::id_path`'s 32 tokens.
+        for (n_tokens, rel) in [(24, 1e-4), (40, 2e-2)] {
+            let gu_row_bytes =
+                (hidden / frink_quant::Q4_0_BLOCK_ELEMS) * frink_quant::Q4_0_BLOCK_BYTES;
+            let down_row_bytes =
+                (ffn / frink_quant::Q4_0_BLOCK_ELEMS) * frink_quant::Q4_0_BLOCK_BYTES;
+            let mut gate = Vec::new();
+            let mut up = Vec::new();
+            let mut down = Vec::new();
+            for e in 0..n_experts {
+                gate.extend(q4_matrix(ffn, hidden, (e * 3 + 1) as u8));
+                up.extend(q4_matrix(ffn, hidden, (e * 3 + 2) as u8));
+                down.extend(q4_matrix(hidden, ffn, (e * 3 + 3) as u8));
+            }
+            let gate_stride = ffn * gu_row_bytes;
+            let down_stride = hidden * down_row_bytes;
+            let packed = MoePackedQ4 {
+                gate: &gate,
+                up: &up,
+                down: &down,
+                gate_stride,
+                up_stride: gate_stride,
+                down_stride,
+                n_experts,
+                ffn_rows: ffn,
+                hidden_rows: hidden,
+                gate_row_bytes: gu_row_bytes,
+                up_row_bytes: gu_row_bytes,
+                down_row_bytes,
+                gate_kind: "Q4_0",
+                up_kind: "Q4_0",
+                down_kind: "Q4_0",
+            };
+            // Router rows are well separated so top-k never sits on a tie.
+            let router_w: Vec<f32> = (0..n_experts * hidden)
+                .map(|i| {
+                    let e = i / hidden;
+                    (((i % hidden) as f32 * 0.031).cos() + e as f32 * 0.17) * 0.5
                 })
                 .collect();
-            let mx = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            let exps: Vec<f32> = logits.iter().map(|l| (l - mx).exp()).collect();
-            let sum: f32 = exps.iter().sum();
-            let probs: Vec<f32> = exps.iter().map(|e| e / sum).collect();
-            let mut order: Vec<usize> = (0..n_experts).collect();
-            order.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
+            let x_batch: Vec<f32> = (0..n_tokens * hidden)
+                .map(|i| ((i as f32) * 0.0137).sin())
+                .collect();
 
-            let mut out_t = vec![0f32; hidden];
-            for &eid in &order[..top_k] {
-                let w = probs[eid];
-                let mut act = vec![0f32; ffn];
-                let g_base = eid * gate_stride;
-                let d_base = eid * down_stride;
-                for (r, slot) in act.iter_mut().enumerate() {
-                    let range = g_base + r * gu_row_bytes..g_base + (r + 1) * gu_row_bytes;
-                    let g = frink_quant::dot_q4_0_f32_scalar(&gate[range.clone()], x);
-                    let u = frink_quant::dot_q4_0_f32_scalar(&up[range], x);
-                    *slot = frink_core_silu(g) * u;
+            let moe = PrefillMoeMetal {
+                router_w: &router_w,
+                top_k,
+                renormalize: false,
+                packed,
+                oai: None,
+                expert_slots: None,
+            };
+            assert!(moe.is_supported());
+
+            // CPU reference: f32 router GEMM, softmax top-k, expert SwiGLU.
+            let mut expected = Vec::with_capacity(n_tokens * hidden);
+            for t in 0..n_tokens {
+                let x = &x_batch[t * hidden..(t + 1) * hidden];
+                let logits: Vec<f32> = (0..n_experts)
+                    .map(|e| {
+                        router_w[e * hidden..(e + 1) * hidden]
+                            .iter()
+                            .zip(x)
+                            .map(|(w, v)| w * v)
+                            .sum::<f32>()
+                    })
+                    .collect();
+                let mx = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                let exps: Vec<f32> = logits.iter().map(|l| (l - mx).exp()).collect();
+                let sum: f32 = exps.iter().sum();
+                let probs: Vec<f32> = exps.iter().map(|e| e / sum).collect();
+                let mut order: Vec<usize> = (0..n_experts).collect();
+                order.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
+
+                let mut out_t = vec![0f32; hidden];
+                for &eid in &order[..top_k] {
+                    let w = probs[eid];
+                    let mut act = vec![0f32; ffn];
+                    let g_base = eid * gate_stride;
+                    let d_base = eid * down_stride;
+                    for (r, slot) in act.iter_mut().enumerate() {
+                        let range = g_base + r * gu_row_bytes..g_base + (r + 1) * gu_row_bytes;
+                        let g = frink_quant::dot_q4_0_f32_scalar(&gate[range.clone()], x);
+                        let u = frink_quant::dot_q4_0_f32_scalar(&up[range], x);
+                        *slot = frink_core_silu(g) * u;
+                    }
+                    for (r, slot) in out_t.iter_mut().enumerate() {
+                        let range = d_base + r * down_row_bytes..d_base + (r + 1) * down_row_bytes;
+                        *slot += w * frink_quant::dot_q4_0_f32_scalar(&down[range], &act);
+                    }
                 }
-                for (r, slot) in out_t.iter_mut().enumerate() {
-                    let range = d_base + r * down_row_bytes..d_base + (r + 1) * down_row_bytes;
-                    *slot += w * frink_quant::dot_q4_0_f32_scalar(&down[range], &act);
-                }
+                expected.extend_from_slice(&out_t);
             }
-            expected.extend_from_slice(&out_t);
-        }
 
-        let shared = shared_metal().expect("metal device");
-        let device = &shared.device;
-        let queue = &shared.queue;
-        let mut x_owned = x_batch.clone();
-        let x_buf = unsafe {
-            device.newBufferWithBytes_length_options(
-                NonNull::new(x_owned.as_mut_ptr() as *mut _).unwrap(),
-                x_owned.len() * 4,
-                MTLResourceOptions::StorageModeShared,
-            )
-        }
-        .expect("x buffer");
-        let xh_buf = device
-            .newBufferWithLength_options(
-                n_tokens * hidden * 2,
-                MTLResourceOptions::StorageModeShared,
-            )
-            .expect("x f16 buffer");
-        let out_buf = device
-            .newBufferWithLength_options(
-                n_tokens * hidden * 4,
-                MTLResourceOptions::StorageModeShared,
-            )
-            .expect("out buffer");
-        let bound = moe_packed_resident(device, &moe.packed).expect("packed resident");
-        let router = resident_f32_matrix(device, &router_w).expect("router resident");
+            let shared = shared_metal().expect("metal device");
+            let device = &shared.device;
+            let queue = &shared.queue;
+            let mut x_owned = x_batch.clone();
+            let x_buf = unsafe {
+                device.newBufferWithBytes_length_options(
+                    NonNull::new(x_owned.as_mut_ptr() as *mut _).unwrap(),
+                    x_owned.len() * 4,
+                    MTLResourceOptions::StorageModeShared,
+                )
+            }
+            .expect("x buffer");
+            let xh_buf = device
+                .newBufferWithLength_options(
+                    n_tokens * hidden * 2,
+                    MTLResourceOptions::StorageModeShared,
+                )
+                .expect("x f16 buffer");
+            let out_buf = device
+                .newBufferWithLength_options(
+                    n_tokens * hidden * 4,
+                    MTLResourceOptions::StorageModeShared,
+                )
+                .expect("out buffer");
+            let bound = moe_packed_resident(device, &moe.packed).expect("packed resident");
+            let router = resident_f32_matrix(device, &router_w).expect("router resident");
 
-        let cmd_buf = queue.commandBuffer().expect("command buffer");
-        let mut encoder = compute_encoder_concurrent(&cmd_buf).expect("encoder");
-        crate::elem::encode_f32_to_f16(
-            &encoder,
-            device,
-            &x_buf,
-            &xh_buf,
-            (n_tokens * hidden) as u32,
-        )
-        .expect("f32->f16");
-        memory_barrier_buffers(&encoder);
-        encode_moe_prefill_ffn(
-            &mut encoder,
-            &mut crate::kernel_timing::SpanClock::begin(device, 0),
-            &cmd_buf,
-            &mut crate::mem_ranges::MemRanges::new(),
-            device,
-            &moe,
-            &bound,
-            &router,
-            None,
-            &x_buf,
-            &xh_buf,
-            &out_buf,
-            n_tokens,
-        )
-        .expect("moe prefill ffn");
-        encoder.endEncoding();
-        cmd_buf.commit();
-        crate::dispatch::wait_counted(&cmd_buf);
+            let cmd_buf = queue.commandBuffer().expect("command buffer");
+            let mut encoder = compute_encoder_concurrent(&cmd_buf).expect("encoder");
+            encode_moe_prefill_ffn(
+                &mut encoder,
+                &mut crate::kernel_timing::SpanClock::begin(device, 0),
+                &cmd_buf,
+                &mut crate::mem_ranges::MemRanges::new(),
+                device,
+                &moe,
+                &bound,
+                &router,
+                None,
+                &x_buf,
+                &xh_buf,
+                &out_buf,
+                n_tokens,
+            )
+            .expect("moe prefill ffn");
+            encoder.endEncoding();
+            cmd_buf.commit();
+            crate::dispatch::wait_counted(&cmd_buf);
 
-        let got = unsafe {
-            std::slice::from_raw_parts(out_buf.contents().as_ptr() as *const f32, n_tokens * hidden)
-        };
-        for (i, (&g, &w)) in got.iter().zip(&expected).enumerate() {
-            // f16 expert activations: looser than the f32-src1 path.
-            let tol = 2e-2 * w.abs().max(1.0);
-            assert!((g - w).abs() <= tol, "elem {i}: gpu={g} cpu={w} tol={tol}");
+            let got = unsafe {
+                std::slice::from_raw_parts(
+                    out_buf.contents().as_ptr() as *const f32,
+                    n_tokens * hidden,
+                )
+            };
+            for (i, (&g, &w)) in got.iter().zip(&expected).enumerate() {
+                let tol = rel * w.abs().max(1.0);
+                assert!((g - w).abs() <= tol, "elem {i}: gpu={g} cpu={w} tol={tol}");
+            }
         }
     }
 

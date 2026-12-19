@@ -13,6 +13,10 @@
 //! kernel by its own row count. Activations stay f32 wherever it can
 //! answer anything but the GEMM: [`stages_half`].
 //!
+//! [`id_path`] is the same choice for a routed matmul, whose rule is its
+//! own (`ggml_metal_op_mul_mat_id_use_mm`, #909); `crate::moe_matmul`
+//! encodes it.
+//!
 //! ggml folds a following residual ADD into the few-row store
 //! (`ggml-metal-fusion.cpp`). That is the same f32 sum then the same f32
 //! add, so it is a speed choice and is not ported.
@@ -176,6 +180,35 @@ fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> MatPath {
         MatPath::Gemm
     } else {
         MatPath::PerRow
+    }
+}
+
+/// What ggml-metal's rule for a routed matmul reads besides the weight
+/// rows: the whole batch's tokens and the layer's experts. A streamed
+/// layer runs a batch in several launches over a slab of fewer experts,
+/// and each launch still names the batch and the layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdOp {
+    pub tokens: usize,
+    pub experts: usize,
+}
+
+/// How a routed matmul runs (`GGML_OP_MUL_MAT_ID`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdPath {
+    /// The decode matvec once a slot, in f32 (`mul_mv_id`).
+    PerSlot,
+    /// The half-staged GEMM over each expert's slots (`mul_mm_id`).
+    Gemm,
+}
+
+/// `ggml_metal_op_mul_mat_id_use_mm` for weight rows `cols` wide. There
+/// is no few-row kernel for a routed matmul.
+pub(crate) fn id_path(cols: usize, op: IdOp) -> IdPath {
+    if cols >= 64 && op.experts <= 1024 && op.tokens >= 32 {
+        IdPath::Gemm
+    } else {
+        IdPath::PerSlot
     }
 }
 
@@ -368,4 +401,4 @@ pub(crate) fn encode_unless_gemm(
 const FEW_ROW_MSL: &str = include_str!("few_row.metal");
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

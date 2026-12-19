@@ -574,28 +574,49 @@ fn streamed_layers_take_the_slab_paths_on_metal() {
     // slots against a long prompt, whose every layer routes to more than
     // three of its eight experts. The host-routed launch cuts the batch
     // into chunks the slab can pin whole, each chunk its own launch.
-    let long: Vec<usize> = (0..LONG_PROMPT).map(|i| (i * 37 + 5) % N_VOCAB).collect();
-    let want_long = greedy_from(&resident, &long);
-    let three = 3.0 / (N_LAYER * N_EXPERT) as f64 + 1e-9;
-    let chunked = assert_budget_matches_on(
-        &path,
-        &want_long,
-        three,
-        Logits::Within(METAL_TOLERANCE),
-        &long,
-    );
-    let r = receipts_since(&chunked.d, chunked.at_load);
-    assert_eq!(
-        chunked.d.expert_store().and_then(|s| s.slot_count()),
-        Some(3)
-    );
-    assert_eq!(r.prefill_batches_chunked, N_LAYER as u64, "chunked: {r:?}");
-    assert!(
-        r.prefill_batch_launches > 2 * N_LAYER as u64,
-        "chunked: {r:?}"
-    );
-    assert_eq!(r.prefill_declined_layers, 0, "chunked: {r:?}");
-    assert_eq!(r.prefill_stack_layers, 0, "chunked: {r:?}");
+    for n_tokens in LONG_PROMPTS {
+        let long: Vec<usize> = (0..n_tokens).map(|i| (i * 37 + 5) % N_VOCAB).collect();
+        let want_long = greedy_from(&resident, &long);
+        let three = 3.0 / (N_LAYER * N_EXPERT) as f64 + 1e-9;
+        let chunked = assert_budget_matches_on(
+            &path,
+            &want_long,
+            three,
+            Logits::Within(METAL_TOLERANCE),
+            &long,
+        );
+        let r = receipts_since(&chunked.d, chunked.at_load);
+        assert_eq!(
+            chunked.d.expert_store().and_then(|s| s.slot_count()),
+            Some(3)
+        );
+        assert_eq!(r.prefill_batches_chunked, N_LAYER as u64, "chunked: {r:?}");
+        assert!(
+            r.prefill_batch_launches > 2 * N_LAYER as u64,
+            "chunked: {r:?}"
+        );
+        assert_eq!(r.prefill_declined_layers, 0, "chunked: {r:?}");
+        assert_eq!(r.prefill_stack_layers, 0, "chunked: {r:?}");
+
+        // The same host-routed launches over a slab that holds a whole
+        // layer, so uncut: the chunks must take the kernels the batch
+        // does, and a slot's answer does not depend on its neighbours.
+        //
+        // Sabotage: pass the chunk's own tokens as the launch's `IdOp`
+        // and 40 tokens differ, a chunk being under 32.
+        let total: usize = expert_bytes(&resident);
+        let budget = Some((total as f64 * FRACTIONS[1]) as u64);
+        let uncut = Decoder::from_gguf_with_expert_cache(&path, config(&path), budget)
+            .expect("one-layer streamed load");
+        let at_load = uncut.streamed_metal_receipts();
+        let whole = greedy_from(&uncut, &long);
+        let r = receipts_since(&uncut, at_load);
+        assert_eq!(r.prefill_batch_launches, N_LAYER as u64, "uncut: {r:?}");
+        assert!(
+            greedy_from(&chunked.d, &long).1[0] == whole.1[0],
+            "{n_tokens} tokens: a batch cut into chunks prefills differently from a whole one"
+        );
+    }
     std::fs::remove_file(&path).ok();
 }
 
@@ -613,6 +634,9 @@ fn receipts_since(d: &Decoder, at_load: Receipts) -> Receipts {
     }
 }
 
-/// A prompt long enough that one layer's routing spans most experts.
+/// Prompts long enough that one layer's routing spans most experts, on
+/// both sides of the 32 tokens where the id kernels change
+/// (`frink_metal::few_row`). Every chunk of the second is shorter than
+/// that and must still run the whole batch's kernel.
 #[cfg(feature = "metal")]
-const LONG_PROMPT: usize = 24;
+const LONG_PROMPTS: [usize; 2] = [24, 40];
