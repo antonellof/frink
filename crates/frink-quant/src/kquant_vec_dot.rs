@@ -1,6 +1,6 @@
-//! **`ggml_vec_dot_{q2,q3,q4,q5,q6}_K_q8_K` off ARM**: one K-quant row
-//! against Q8_K activations, in the f32 order of ggml's AVX2 body and of
-//! its generic C one (#895).
+//! **`ggml_vec_dot_{q2,q3,q4,q5,q6}_K_q8_K`**: one K-quant row against
+//! Q8_K activations, in the f32 order of ggml's AVX2 body and of its
+//! generic C one (#895), and of its NEON one for Q4_K to Q6_K (#899).
 //!
 //! The integer sums of these dots are exact, so two engines can only
 //! disagree in how the f32 scales meet them. ggml has two orders off ARM:
@@ -23,7 +23,11 @@
 //! Q2_K weight too (`q2_K_8x8_q8_K`), in an order frink does not have:
 //! frink runs this dot there, a deviation ADR 0009 lists.
 //!
-//! Both orders are written once as portable arithmetic, so every host
+//! On ARM the NEON bodies close a super-block once ([`neon_order`],
+//! #899): they serve a weight ggml does not repack, one whose rows eight
+//! does not divide, for one column and for many.
+//!
+//! The orders are written once as portable arithmetic, so every host
 //! tests them against libggml's own x86 answers
 //! ([`crate::ggml_vectors`]). The generic one is also the code an x86
 //! host without AVX2 runs; the AVX2 one is the twin of [`x86`].
@@ -308,29 +312,55 @@ pub(crate) fn q3_k_generic(row: &[u8], act: &Q8KActivations) -> f32 {
     generic_order::<Q3K>(row, act)
 }
 
-/// The order of frink's NEON dots of Q4_K to Q6_K, which is not ggml's:
-/// the min term comes off first, then each 64 elements (Q4_K, Q5_K) or
-/// the whole super-block (Q6_K) adds one unfused term.
+/// How a super-block of Q6_K meets the row's running sum on ARM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Q6KClose {
+    /// `d * isum` fused in: ggml's `vec_dot`, and its GEMM over a full
+    /// quad of activations.
+    Fused,
+    /// `d * isum` rounded, then added: ggml's GEMV, `8x4` and `8x8`.
+    Rounded,
+}
+
+/// One super-block closed as ggml's NEON `vec_dot` does, clang fusing
+/// `sumf -= dmin * mins` and `sumf += d * isum`. Its two-row i8mm body
+/// fuses the same two products, so it gives the same bits.
+#[inline(always)]
+pub(crate) fn close_q4_k(acc: f32, d: f32, dmin: f32, isum: i32, mins: i32) -> f32 {
+    d.mul_add(isum as f32, (-dmin).mul_add(mins as f32, acc))
+}
+
+/// `sumf += d * isum - dmin * mins`, of which clang fuses the first
+/// product into the rounded second, and adds the difference unfused.
+#[inline(always)]
+pub(crate) fn close_q5_k(acc: f32, d: f32, dmin: f32, isum: i32, mins: i32) -> f32 {
+    acc + d.mul_add(isum as f32, -(dmin * mins as f32))
+}
+
+#[inline(always)]
+pub(crate) fn close_q6_k(acc: f32, d: f32, isum: i32, close: Q6KClose) -> f32 {
+    match close {
+        Q6KClose::Fused => d.mul_add(isum as f32, acc),
+        Q6KClose::Rounded => acc + d * isum as f32,
+    }
+}
+
+/// ggml's NEON `vec_dot` of Q4_K to Q6_K: a super-block is two integers,
+/// closed once.
 #[cfg_attr(not(any(test, target_arch = "aarch64")), allow(dead_code))]
 fn neon_order<B: KBlock>(row: &[u8], act: &Q8KActivations) -> f32 {
     let mut acc = 0f32;
     for (p, q, bsums, yd) in blocks::<B>(row, act) {
-        let isum = |e0: usize, n: usize| -> i32 {
-            (e0..e0 + n)
-                .map(|e| (p.codes[e] as i32 - B::BIAS) * q[e] as i32)
-                .sum()
-        };
-        if B::MINS == Mins::None {
-            let sum: i32 = (0..16).map(|j| p.scales[j] * isum(16 * j, 16)).sum();
-            acc += p.d * yd * sum as f32;
-            continue;
-        }
+        let isum: i32 = (0..QK)
+            .map(|e| p.scales[e / 16] * (p.codes[e] as i32 - B::BIAS) * q[e] as i32)
+            .sum();
         let mins: i32 = (0..16).map(|j| p.mins[j] * bsums[j] as i32).sum();
-        acc -= p.dmin * yd * mins as f32;
-        for pair in 0..4 {
-            let term = |j: usize| p.scales[j] as f32 * isum(16 * j, 32) as f32;
-            acc += p.d * yd * (term(4 * pair) + term(4 * pair + 2));
-        }
+        let (d, dmin) = (p.d * yd, p.dmin * yd);
+        acc = match B::MINS {
+            Mins::None => close_q6_k(acc, d, isum, Q6KClose::Fused),
+            Mins::Scalar => close_q5_k(acc, d, dmin, isum, mins),
+            _ => close_q4_k(acc, d, dmin, isum, mins),
+        };
     }
     acc
 }

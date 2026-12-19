@@ -8,7 +8,7 @@
 #
 #   tools/oracle/mul_mat_vectors.sh <work-dir>
 #
-# aarch64 (Apple silicon)    -> aarch64.txt
+# aarch64 (Apple silicon)    -> aarch64.txt, aarch64_i8mm.txt
 # x86_64 (CI's oracle job)   -> x86_avx2.txt, x86_generic.txt
 #
 # The files are the harness's stdout, unedited (ADR 0011).
@@ -28,6 +28,21 @@ case "$(uname -m)" in
   arm64 | aarch64)
     harness "$WORK/build" "$WORK/mul_mat_vectors"
     "$WORK/mul_mat_vectors" > "$OUT/aarch64.txt"
+    # With i8mm ggml repacks into 8x8 and not 8x4, which adds in another
+    # order, so a host that has it is held to a build that does.
+    I8MM="$WORK/build-arm-i8mm"
+    if ! ls "$I8MM"/bin/libggml-cpu.* >/dev/null 2>&1; then
+      cmake -S "$WORK/src" -B "$I8MM" -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
+        -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF \
+        -DGGML_METAL=OFF -DGGML_BLAS=OFF -DGGML_NATIVE=OFF \
+        -DGGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm >/dev/null
+      cmake --build "$I8MM" --target ggml ggml-base ggml-cpu \
+        -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null
+    fi
+    harness "$I8MM" "$WORK/mul_mat_vectors_i8mm"
+    "$WORK/mul_mat_vectors_i8mm" > "$OUT/aarch64_i8mm.txt"
     ;;
   x86_64)
     harness "$WORK/build" "$WORK/mul_mat_vectors_avx2"

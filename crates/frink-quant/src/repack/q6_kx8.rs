@@ -232,7 +232,7 @@ pub fn gemm_q6_kx8_group(
             // and use [`gemm_q6_kx8_group_x4`] instead.
             let tile = prepare_q8_k_acts_x4(acts, n_cols);
             unsafe {
-                neon::gemm_q6_kx8_q8_k_neon_i8mm(slice, &tile, n_cols, out);
+                neon::gemm_q6_kx8_q8_k_neon_i8mm::<true>(slice, &tile, n_cols, out);
             }
             return;
         }
@@ -363,8 +363,35 @@ pub fn gemm_q6_kx8_group_x4_on(
     #[cfg(target_arch = "aarch64")]
     if accel == AccelX4::NeonI8mm {
         unsafe {
-            neon::gemm_q6_kx8_q8_k_neon_i8mm(slice, tile, n_cols, out);
+            neon::gemm_q6_kx8_q8_k_neon_i8mm::<true>(slice, tile, n_cols, out);
         }
+        return;
+    }
+    let _ = accel;
+    gemm_q6_kx8_acts_x4_scalar_8(slice, tile, n_cols, out);
+}
+
+/// The GEMV's answer for every activation of a quad, for a routed expert
+/// ([`super::gemv_q4_kx8_group_x4_on`] says why).
+pub fn gemv_q6_kx8_group_x4_on(
+    packed: &[u8],
+    group: usize,
+    tile: &Q8KActsX4,
+    n_cols: usize,
+    accel: AccelX4,
+    out: &mut [f32],
+) {
+    assert_eq!(out.len(), Q6_KX8_NROWS * tile.na);
+    assert!(n_cols.is_multiple_of(Q6_K_BLOCK_ELEMS));
+    let nb = n_cols / Q6_K_BLOCK_ELEMS;
+    assert_eq!(tile.n_blocks, nb);
+    let off = group * nb * Q6_KX8_BLOCK_BYTES;
+    let slice = &packed[off..off + nb * Q6_KX8_BLOCK_BYTES];
+    #[cfg(target_arch = "aarch64")]
+    if accel == AccelX4::NeonI8mm {
+        // SAFETY: `NeonI8mm` is only detected with i8mm; `slice` is one
+        // row-group and `tile` covers `n_cols` (asserted above).
+        unsafe { neon::gemm_q6_kx8_q8_k_neon_i8mm::<false>(slice, tile, n_cols, out) };
         return;
     }
     let _ = accel;
