@@ -466,6 +466,7 @@ mod tests {
         let attribution = Attribution {
             via_api_key: Some("key-deadbeef".to_string()),
             client: Some("frink-studio".to_string()),
+            priority_cap: Default::default(),
         };
         let e = entry(Record {
             request_id: "id",

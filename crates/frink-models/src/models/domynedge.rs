@@ -93,7 +93,7 @@ pub const FACTS: ArchFacts = ArchFacts {
         ..ArchFacts::DEFAULT.swa
     },
     topology: TopologyFacts {
-        reads_rope_pattern: true,
+        rope_pattern_read: crate::rope_layers::RopePatternRead::Array,
         per_layer_shapes: Some(SHAPES),
         ..ArchFacts::DEFAULT.topology
     },

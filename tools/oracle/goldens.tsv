@@ -90,6 +90,10 @@ lfm2_graphs.rs:LFM2MOE_GOLDEN logits $F/lfm2moe_tiny.gguf @GRAPH
 llama4_graphs.rs:L4_GOLDEN logits $F/llama4_tiny.gguf @GRAPH
 llama4_graphs.rs:L4_128E_GOLDEN logits $F/llama4_128e_tiny.gguf @GRAPH
 llama4_graphs.rs:L4_LONG_GOLDEN logits REF_N_CTX=8256 $F/llama4_tiny.gguf @LLAMA4_LONG
+llama4_graphs.rs:L4_PATTERN_GOLDEN logits $F/llama4_pattern_tiny.gguf @GRAPH
+llama4_graphs.rs:L4_PATTERN_LONG_GOLDEN logits REF_N_CTX=8256 $F/llama4_pattern_tiny.gguf @LLAMA4_LONG
+llama4_graphs.rs:L4_NOSWA_GOLDEN logits $F/llama4_noswa_tiny.gguf @GRAPH
+llama4_graphs.rs:L4_NOSWA_128E_GOLDEN logits $F/llama4_noswa_128e_tiny.gguf @GRAPH
 lora_graphs.rs:BASE_GOLDEN logits $F/lora_base_tiny.gguf @GRAPH
 lora_graphs.rs:A_GOLDEN logits --lora $F/lora_a_tiny.gguf $F/lora_base_tiny.gguf @GRAPH
 lora_graphs.rs:A_HALF_GOLDEN logits --lora $F/lora_a_tiny.gguf:0.5 $F/lora_base_tiny.gguf @GRAPH
@@ -249,6 +253,9 @@ fixtures/decode_steps/deepseek4_mxfp4.txt decode REF_DECODE_STEPS=32 $F/deepseek
 fixtures/dflash/dflash2_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash1_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_draft_tiny.gguf 4 4 @GRAPH
 fixtures/dflash/dflash2_swa_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_swa_draft_tiny.gguf 4 4 @GRAPH
+fixtures/dflash/dflash1_biased_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_biased_draft_tiny.gguf 4 4 @GRAPH
+fixtures/dflash/dflash1_gated_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash1_gated_draft_tiny.gguf 4 4 @GRAPH
+fixtures/dflash/dflash2_softcap_draft.txt dflash $F/dflash_target_tiny.gguf $F/dflash2_softcap_draft_tiny.gguf 4 4 @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_GOLDEN logits $F/qwen3_yarn_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_BETAS_GOLDEN logits $F/qwen3_yarn_betas_tiny.gguf @GRAPH
 yarn_keys_graphs.rs:QWEN3_YARN_EXT_GOLDEN logits $F/qwen3_yarn_ext_tiny.gguf @GRAPH

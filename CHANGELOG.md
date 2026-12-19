@@ -17,6 +17,13 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Several API keys, and a highest `priority` for each** (#880).
+  `--api-key` and `FRINK_API_KEY` take a comma-separated list,
+  `--api-key-file` takes one key per line with `#` comments, and they
+  add up, as in llama-server. `--api-key-max-priority`
+  (`FRINK_API_KEY_MAX_PRIORITY`) limits the `priority` each key may ask
+  for; a request above it is a 400. A key that holds a comma now needs
+  double quotes, and `FRINK_API_KEY` set to nothing is a startup error.
 - **Request `priority` in the continuous batcher (#541).** All three
   generation wires (`/v1/chat/completions`, `/v1/completions`,
   `/completion`) now parse and validate `priority` as a signed 32-bit
@@ -324,12 +331,19 @@ are the ones worth reading twice.
   (#841). They no longer refuse it. The embedding is still the
   fallback.
 - **A fused `qwen35moe` file loads** (#841), as `qwen35`'s did.
-- **A `llama4` file whose `attention.rope_pattern` is not the default
-  is refused by name** (#842). Upstream honours the key now, and frink
-  does not yet.
+- **`llama4` honours `attention.rope_pattern`, and a window of zero
+  loads** (#842), as upstream does now. The attention temperature and
+  the Q/K norm follow the layers the file names. A declared zero is full
+  attention on every layer, with no temperature. Both were refused.
 
 ### Fixed
 
+- **A DFlash draft with `attention.rope_pattern` or
+  `selector_softcap_after_correction` runs its own graph** (#843). Both
+  keys were ignored, so the draft proposed worse tokens. The output did
+  not change: the target checks every token. Drafts with attention
+  biases, a per-head gate, `fc_norm`, a GELU or no QK norm were refused
+  and load now.
 - **Sequences on one Metal model no longer change each other's answer**
   (#875). Silent wrong answers, in four forms:
   - The device KV was one set of buffers per model. A second sequence took

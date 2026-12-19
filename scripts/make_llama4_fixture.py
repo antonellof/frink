@@ -21,9 +21,10 @@ llama4.cpp`:
     moe_interleave`). A MoE layer routes SIGMOID with `norm_w = false`
     (`:228-230`) over `n_expert` experts and adds a shared expert
     sized `expert_feed_forward_length` (`:86-89,234-241`).
-  * `:111-112`: layer `i` rotates iff `(i + 1) % n_no_rope_layer_step
-    != 0` (4, or `n_layer` on the no-SWA branch); the NoPE layers get
-    the temperature instead (`:175-176`).
+  * `:26-30,153`: layer `i` rotates iff `attention.rope_pattern` says
+    so; without the key, iff `(i + 1) % 4 != 0`, or always on the no-SWA
+    branch. On the chunked branch the NoPE layers get the temperature
+    instead; on the no-SWA branch they get nothing (`:126-134`).
   * NOT in `llama4.cpp`: `llama-graph.cpp:1947` (`weight_before_ffn =
     arch == LLM_ARCH_LLAMA4`) multiplies the sigmoid weight into the
     expert's INPUT before `mul_mat_id` where every other graph
@@ -42,7 +43,12 @@ Variants:
   * default          16 experts (Scout's `use_kq_norm`), step 2, no window key
   * `--noswa`        `sliding_window 0` (what the converter writes when
                      every layer is full attention, `conversion/llama.py:
-                     391-394`): no chunking, RoPE everywhere, no temperature
+                     391-394`): no chunking, RoPE everywhere, no temperature.
+                     Heads of 8: libllama's flash attention asserts a Q row
+                     of a multiple of 16 bytes
+  * `--pattern`      `rope_pattern [1, 0, 1, 1]`: NoPE on a layer the
+                     default rotates, RoPE on the one it does not. With the
+                     window, the NoPE layer is a CHUNKED one
   * `--128e`         128 experts (Maverick): `use_kq_norm` off
   * `--dense`        no experts (MobileLLM's hparams type): a file
                      libllama REFUSES (`llama4.cpp:49-51`, "model cannot
@@ -51,7 +57,7 @@ Variants:
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_llama4_fixture.py OUT.gguf [--noswa | --128e | --dense] [--output]
+        python3 scripts/make_llama4_fixture.py OUT.gguf [--noswa] [--pattern] [--128e | --dense] [--output]
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 The golden logits that go with them are produced by llama.cpp itself
@@ -69,7 +75,6 @@ ARCH = "llama4"
 N_EMBD = 24
 N_HEAD = 4
 N_KV = 2
-HEAD_DIM = N_EMBD // N_HEAD
 N_FF = 40
 N_FF_EXP = 16
 N_VOCAB = 48
@@ -81,7 +86,10 @@ STEP = 2
 N_EXPERT_USED = 1
 
 
-def main(out_path: str, dense: bool, noswa: bool, experts: int, separate_output: bool) -> None:
+def main(
+    out_path: str, dense: bool, noswa: bool, experts: int, separate_output: bool, pattern: bool
+) -> None:
+    HEAD_DIM = 8 if noswa else N_EMBD // N_HEAD
     rng = np.random.default_rng(0x11A4)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -108,6 +116,8 @@ def main(out_path: str, dense: bool, noswa: bool, experts: int, separate_output:
     if noswa:
         # conversion/llama.py:391-394: every layer full attention.
         w.add_sliding_window(0)
+    if pattern:
+        w.add_rope_pattern([True, False, True, True])
     if not dense:
         w.add_expert_count(n_expert)
         w.add_expert_used_count(N_EXPERT_USED)
@@ -170,4 +180,5 @@ if __name__ == "__main__":
         "--noswa" in sys.argv[1:],
         128 if "--128e" in sys.argv[1:] else 16,
         "--output" in sys.argv[1:],
+        "--pattern" in sys.argv[1:],
     )

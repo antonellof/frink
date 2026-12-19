@@ -32,12 +32,16 @@
 //! REF_N_CTX=8256 /tmp/ref_logits crates/frink-models/tests/fixtures/llama4_tiny.gguf $(long_prompt)
 //! ```
 //!
-//! Two more fixtures are REFUSAL evidence: `--noswa` (the converter's
-//! `sliding_window 0` for an all-full-attention MobileLLM) makes
-//! libllama abort at `llama-graph.cpp:159` (`GGML_ASSERT(
-//! f_attn_temp_scale != 0.0f)`), and `--dense` (no experts) is refused
-//! by its loader (`llama4.cpp:49-51`, "model cannot have zero
-//! experts"). Both are refused by name here.
+//! Which layers rotate is the file's answer when it has
+//! `attention.rope_pattern` (`:30,153`, #842): `llama4_pattern` skips
+//! layer 1, a CHUNKED one, and rotates layer 3, the full one. A declared
+//! window of zero is the other branch (`:8-11`), no window and no
+//! temperature: `llama4_noswa` rotates every layer, and
+//! `llama4_noswa_128e` skips layer 1 with nothing in RoPE's place.
+//!
+//! `--dense` (no experts) is REFUSAL evidence: libllama's loader throws
+//! (`llama4.cpp:49-51`, "model cannot have zero experts"), and it is
+//! refused by name here.
 
 mod common;
 use common::{
@@ -51,6 +55,9 @@ use frink_moe::GatingFunction;
 
 const L4: &str = "llama4";
 const L4_128E: &str = "llama4_128e";
+const L4_PATTERN: &str = "llama4_pattern";
+const L4_NOSWA: &str = "llama4_noswa";
+const L4_NOSWA_128E: &str = "llama4_noswa_128e";
 
 const L4_GOLDEN: [f32; 48] = [
     -1.5475562,
@@ -154,6 +161,159 @@ const L4_128E_GOLDEN: [f32; 48] = [
     -0.24839129,
 ];
 
+const L4_PATTERN_GOLDEN: [f32; 48] = [
+    -0.37681848,
+    -0.431406,
+    1.3637769,
+    -2.388444,
+    1.5136715,
+    1.6546551,
+    -1.7833216,
+    0.8531872,
+    -0.7903464,
+    2.981962,
+    0.493868,
+    -4.030221,
+    0.86185265,
+    0.71730775,
+    0.11410779,
+    1.979742,
+    -0.43721294,
+    -0.060401715,
+    -1.5651127,
+    -1.9919356,
+    -1.284672,
+    -0.13821256,
+    -0.10441375,
+    -1.252005,
+    0.47666252,
+    1.6089929,
+    1.9215708,
+    0.98715746,
+    2.327729,
+    -1.4791731,
+    0.12046918,
+    -0.8708618,
+    0.29618287,
+    0.10818529,
+    1.2594688,
+    1.4282957,
+    -0.77979857,
+    -1.0263269,
+    -0.14948691,
+    0.7641733,
+    -0.11083996,
+    -2.0899937,
+    2.0833383,
+    -0.78473586,
+    -0.910492,
+    0.74456084,
+    1.8316324,
+    0.22857195,
+];
+
+const L4_NOSWA_GOLDEN: [f32; 48] = [
+    1.3499479,
+    1.0508735,
+    0.12546074,
+    0.43858105,
+    0.65021694,
+    -1.0118326,
+    -1.3187156,
+    1.277543,
+    -0.9652802,
+    -1.2196989,
+    0.59140086,
+    1.3226256,
+    -1.7296312,
+    -2.5244653,
+    -0.019084752,
+    -1.0753218,
+    1.973322,
+    0.6368168,
+    1.2637396,
+    -0.004821241,
+    -1.9882811,
+    0.5441184,
+    0.45416316,
+    -0.2980963,
+    0.20696825,
+    0.04318717,
+    -3.446681,
+    0.30724815,
+    0.16372806,
+    -2.1490846,
+    2.4174142,
+    0.29278186,
+    -0.7558897,
+    0.6444937,
+    -0.44567174,
+    -0.9952934,
+    -2.0250268,
+    -0.29268482,
+    -0.27529395,
+    1.2387503,
+    0.7922958,
+    -0.2540558,
+    -1.2197546,
+    0.070913404,
+    0.2960206,
+    0.4107437,
+    -3.5487466,
+    0.8209849,
+];
+
+const L4_NOSWA_128E_GOLDEN: [f32; 48] = [
+    -0.50696015,
+    -1.5990453,
+    2.781149,
+    2.0767176,
+    -1.1525139,
+    -0.002138704,
+    1.6501092,
+    -1.0826902,
+    -1.6925435,
+    0.050786555,
+    -2.2922032,
+    -2.4700422,
+    -0.6596051,
+    0.26368576,
+    1.1839094,
+    1.3265238,
+    0.8707243,
+    1.9305352,
+    1.7246485,
+    -1.0018337,
+    -1.4488217,
+    0.043781996,
+    -1.1283132,
+    1.2651807,
+    -0.83922505,
+    -0.4498196,
+    -1.1877184,
+    -0.45954537,
+    -0.71142787,
+    -0.31744844,
+    0.61051196,
+    1.138444,
+    2.6355581,
+    0.18545677,
+    0.23930967,
+    -0.10484034,
+    -0.71797836,
+    0.33499762,
+    -2.1185489,
+    -0.5670669,
+    1.9843166,
+    -3.252175,
+    0.1403333,
+    -2.0024366,
+    -1.0046751,
+    -0.27472687,
+    0.16405189,
+    -1.3679113,
+];
+
 fn decode(d: &Decoder) -> Vec<f32> {
     let mut kv = graph_caches(d);
     d.forward_batch_last(&GRAPH_PROMPT, 0, &mut kv)
@@ -181,7 +341,13 @@ fn llama4_128e_matches_llama_cpp_on_all_three_paths() {
 
 #[test]
 fn report_kl_against_llama_cpp() {
-    for (name, golden) in [(L4, &L4_GOLDEN), (L4_128E, &L4_128E_GOLDEN)] {
+    for (name, golden) in [
+        (L4, &L4_GOLDEN),
+        (L4_128E, &L4_128E_GOLDEN),
+        (L4_PATTERN, &L4_PATTERN_GOLDEN),
+        (L4_NOSWA, &L4_NOSWA_GOLDEN),
+        (L4_NOSWA_128E, &L4_NOSWA_128E_GOLDEN),
+    ] {
         let out = decode(&load_graph_fixture(name));
         println!(
             "{name}: KL(llama.cpp || frink) = {:.3e}, max |delta| = {:.3e}",
@@ -321,22 +487,61 @@ fn the_chunked_window_is_the_query_s_own_chunk() {
     );
 }
 
-/// Two shapes are refused by name: the converter's `sliding_window 0`,
-/// which libllama aborted on until `752103e9` and runs since (frink
-/// does not yet, #842; this fixture still aborts libllama on a 16-byte
-/// Q row assert), and a zero expert count (llama4.cpp:49-51 throws).
+/// `rope_pattern [1, 0, 1, 1]`: the file moves the NoPE layer off the
+/// full layer and onto a chunked one. Reading the default instead, or
+/// the window in its place, rotates both layers wrong.
 #[test]
-fn the_two_unserved_shapes_are_refused_by_name() {
-    for (name, needle) in [
-        ("llama4_noswa", "#842"),
-        ("llama4_dense", "cannot have zero"),
-    ] {
-        let file = frink_gguf::GgufFile::open(graph_fixture_path(name)).expect("opens");
-        let err = ModelConfig::from_gguf(&file).expect_err(name);
-        let msg = err.to_string();
-        assert!(msg.contains(needle), "{name}: {msg}");
-    }
+fn the_files_rope_pattern_decides_which_layers_rotate() {
+    assert_all_three_paths_match(L4_PATTERN, &L4_PATTERN_GOLDEN);
+    let mut d = load_graph_fixture(L4_PATTERN);
+    let c = &d.config;
+    let rotates: Vec<bool> = (0..4).map(|il| c.layer_rotates(il)).collect();
+    assert_eq!(rotates, [true, false, true, true]);
+    assert_eq!(c.layer_sliding_window(1), Some(8192), "NoPE and chunked");
+    assert_eq!(c.layer_sliding_window(3), None, "rotated and full");
+    d.config.rope_layers = frink_models::rope_layers::rope_layers("llama4", 4, true, 0);
+    let worst = worst_vs(&decode(&d), &L4_PATTERN_GOLDEN);
+    assert!(worst > 1e-2, "the default pattern not told apart: {worst}");
 }
+
+/// A declared window of zero (`llama4.cpp:8-11`): nothing is chunked,
+/// every layer rotates and is normed, and there is no temperature.
+#[test]
+fn a_zero_window_is_full_attention_with_rope_everywhere() {
+    assert_all_three_paths_match(L4_NOSWA, &L4_NOSWA_GOLDEN);
+    let mut d = load_graph_fixture(L4_NOSWA);
+    let c = &d.config;
+    assert_eq!((c.sliding_window, c.swa_chunked), (None, false));
+    assert_eq!(c.attn_temperature, None);
+    assert!((0..4).all(|il| c.layer_rotates(il)));
+    d.config.rope_layers = frink_models::rope_layers::rope_layers("llama4", 4, true, 0);
+    let worst = worst_vs(&decode(&d), &L4_NOSWA_GOLDEN);
+    assert!(worst > 1e-2, "the window branch not told apart: {worst}");
+}
+
+/// The zero window with a `rope_pattern` that skips layer 1: the layer
+/// gets neither RoPE nor a temperature (`:126-134`, the scale is 0).
+#[test]
+fn a_zero_window_still_honours_the_files_rope_pattern() {
+    assert_all_three_paths_match(L4_NOSWA_128E, &L4_NOSWA_128E_GOLDEN);
+    let mut d = load_graph_fixture(L4_NOSWA_128E);
+    assert_eq!(d.config.attn_temperature, None);
+    assert!(!d.config.layer_rotates(1) && d.config.layer_rotates(3));
+    d.config.rope_layers = frink_models::rope_layers::RopeLayers::All;
+    let worst = worst_vs(&decode(&d), &L4_NOSWA_128E_GOLDEN);
+    assert!(worst > 1e-2, "the NoPE layer not seen: {worst}");
+}
+
+/// llama4.cpp:49-51 throws on a zero expert count.
+#[test]
+fn a_file_with_no_experts_is_refused_by_name() {
+    let file = frink_gguf::GgufFile::open(graph_fixture_path("llama4_dense")).expect("opens");
+    let msg = ModelConfig::from_gguf(&file)
+        .expect_err("zero experts")
+        .to_string();
+    assert!(msg.contains("cannot have zero"), "{msg}");
+}
+
 const L4_LONG_GOLDEN: [f32; 48] = [
     -0.7119035,
     -0.3397321,
@@ -388,7 +593,58 @@ const L4_LONG_GOLDEN: [f32; 48] = [
     2.2151496,
 ];
 
-/// The prompt behind `L4_LONG_GOLDEN`: 8200 positions, so the last
+const L4_PATTERN_LONG_GOLDEN: [f32; 48] = [
+    -0.43885213,
+    -0.37958917,
+    -0.8243355,
+    1.0252897,
+    0.17609705,
+    -1.0084729,
+    -0.17079207,
+    1.576298,
+    -1.7940068,
+    0.7886257,
+    0.39522946,
+    -0.045915782,
+    -0.5593401,
+    1.2894616,
+    -0.8772246,
+    -0.7120743,
+    0.61012006,
+    -0.25230616,
+    0.49099734,
+    -0.9627868,
+    -1.0410991,
+    -0.4647501,
+    -1.1185904,
+    -1.30401,
+    0.3545754,
+    0.63464385,
+    0.3918147,
+    -1.0994942,
+    -0.00089401007,
+    -0.33318967,
+    0.74748755,
+    0.047226906,
+    2.3366086,
+    0.5623366,
+    2.1435878,
+    1.4557405,
+    -0.25710315,
+    -1.4320526,
+    -2.1599748,
+    1.1938378,
+    -1.0206778,
+    2.970387,
+    1.5050662,
+    -0.5115516,
+    0.8553655,
+    0.3888114,
+    2.5963535,
+    2.0165071,
+];
+
+/// The prompt behind the two `LONG` goldens: 8200 positions, so the last
 /// eight sit in the SECOND chunk (`8192..8199`, seeing 1 to 8 keys on
 /// the chunked layers and everything on the full one) and the
 /// temperature has stepped once (`floor((8191 + 1) / 8192) = 1`).
@@ -446,5 +702,29 @@ fn the_chunk_boundary_matches_llama_cpp_on_the_prefill_and_row_bodies() {
     assert!(
         worst > 1e-2,
         "a sliding window must not match the chunk: {worst}"
+    );
+}
+
+/// The temperature follows the file's NoPE layer (`:126-134,153`): at
+/// 8200 positions it has stepped, on layer 1 here, which is also
+/// chunked, and not on layer 3. Scaling nothing lands elsewhere.
+#[test]
+fn the_temperature_follows_the_files_nope_layer() {
+    let prompt = long_prompt();
+    let (inside, straddle) = prompt.split_at(8188);
+    let mut d = load_graph_fixture(L4_PATTERN);
+    let mut kv = graph_caches(&d);
+    d.forward_batch_last(inside, 0, &mut kv);
+    let mut unscaled = kv.clone();
+    let got = d.forward_batch_last(straddle, inside.len(), &mut kv);
+    let worst = worst_vs(&got, &L4_PATTERN_LONG_GOLDEN);
+    assert!(worst <= GRAPH_TOL, "prefill across the boundary: {worst}");
+
+    d.config.attn_temperature = None;
+    let got = d.forward_batch_last(straddle, inside.len(), &mut unscaled);
+    let worst = worst_vs(&got, &L4_PATTERN_LONG_GOLDEN);
+    assert!(
+        worst > 10.0 * GRAPH_TOL,
+        "the temperature not seen: {worst}"
     );
 }

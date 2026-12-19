@@ -84,8 +84,11 @@ deepseek2_yarn_v3_tiny                   match                        make_deeps
 deepseek_noshared_tiny                   both-fail                    make_deepseek_fixture.py OUT --no-shared-count  # refusal evidence: deepseek.cpp:7 reads expert_shared_count REQUIRED (#650)
 deepseek_noused_tiny                     both-fail                    make_deepseek_fixture.py OUT --zero-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0, deepseek.cpp:53-55 throws (#650)
 deepseek_tiny                            match                        make_deepseek_fixture.py OUT
+dflash1_biased_draft_tiny                both-fail                    make_dflash_fixture.py OUT --dflash1 --biased  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash1_draft_tiny                       both-fail                    make_dflash_fixture.py OUT --dflash1  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
+dflash1_gated_draft_tiny                 both-fail                    make_dflash_fixture.py OUT --dflash1 --gated  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash2_draft_tiny                       both-fail                    make_dflash_fixture.py OUT  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
+dflash2_softcap_draft_tiny               both-fail                    make_dflash_fixture.py OUT --softcap-after 5  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash2_swa_draft_tiny                   both-fail                    make_dflash_fixture.py OUT --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dflash_target_tiny                       match                        make_dflash_fixture.py OUT --target
 domynedge_norotswa_tiny                  both-fail                    make_domynedge_fixture.py OUT --no-rot-swa  # refusal evidence: domyn-edge.cpp:7 reads rope.dimension_count_swa with get_key (required) and throws
@@ -236,7 +239,9 @@ limite_taps3_tiny                        match                        make_limit
 limite_tiny                              match                        make_limite_fixture.py OUT
 llama4_128e_tiny                         match                        make_llama4_fixture.py OUT --128e --output
 llama4_dense_tiny                        both-fail                    make_llama4_fixture.py OUT --dense  # refusal evidence: llama.cpp throws on zero experts
-llama4_noswa_tiny                        both-fail                    make_llama4_fixture.py OUT --noswa  # refusal evidence: frink refuses a zero window (#842); libllama at 752103e9 runs that branch but aborts on this fixture's 16-byte Q row assert (ggml.c:5570)
+llama4_noswa_128e_tiny                   match                        make_llama4_fixture.py OUT --noswa --pattern --128e --output
+llama4_noswa_tiny                        match                        make_llama4_fixture.py OUT --noswa
+llama4_pattern_tiny                      match                        make_llama4_fixture.py OUT --pattern
 llama4_tiny                              match                        make_llama4_fixture.py OUT
 llama_biases_tiny                        match                        make_proj_bias_fixture.py llama OUT
 llama_embed_tiny                         refused                      make_proj_bias_fixture.py llama OUT --spelled llama-embed  # #421: libllama builds no output head for llama-embed (llama.cpp:238 skips it), so frink refuses it by name

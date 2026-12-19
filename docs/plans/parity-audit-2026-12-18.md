@@ -26,9 +26,9 @@ them a rename. Each new name is handled with the line that decides it:
 
 Five served paths changed upstream, and each is matched here: EXAONE-4's
 window, Spark-2.5's GELU, the Command-R and Cohere2 head, a fused
-`qwen35moe`, and two pre-tokenizers. One served change is guarded here
-and tracked as an issue: `llama4`'s `rope_pattern` (#842). DFlash
-drafts gained shapes that frink refuses (#843).
+`qwen35moe`, and two pre-tokenizers. One served change was guarded here
+and served after it: `llama4`'s `rope_pattern` (#842). DFlash
+drafts gained shapes that frink refused then and loads now (#843).
 
 ## 1. What the pin brought
 
@@ -125,11 +125,11 @@ changes that reach a served path:
 | `spark2-5.cpp:122` (upstream `c67eecf6`): `LLM_FFN_GELU_ERF` for `LLM_FFN_GELU` | `spark2_5` | fixed: `GluAct::GegluErf` over `frink_core::erf`, which ports musl's `erff`. The device kernels have no erf form and refuse it by name. `SPARK25_GOLDEN` moved by 3.3e-3 and `SPARK25_MODEL_ROPE_GOLDEN` by 9.2e-3 |
 | `cohere2.cpp:29-34`, `command-r.cpp:20-24` (upstream `5bc3f57a`): `output.weight` is `TENSOR_NOT_REQUIRED`, with the embedding as fallback | `cohere2`, `command-r` | fixed: `OutputHead::TiedFallback`. `command_r_decoy_output_tiny` went from both-fail to match, and has a libllama golden (`COMMAND_R_DECOY_OUTPUT_GOLDEN`) |
 | `qwen35moe.cpp` (upstream `1c22f13f`): the fused `attn_qkv_gate` / `ssm_beta_alpha` are read, as `qwen35`'s are | `qwen35moe` | fixed: `gdn_fused::FUSED_ARCHITECTURES` holds both. `qwen35moe_fused_tiny` went from both-fail to match |
-| `llama4.cpp:8-11,26-30,126-134,153` (upstream `e3473aa5`): `attention.rope_pattern` is read with `get_key_or_arr`, the zero window rotates every layer, and the temperature is built only with a NoPE layer | `llama4` | **#842**. A file whose pattern is not the window branch's default is refused by name (`models::llama4::load_checks`), and a file that restates it loads. The zero window stays refused |
+| `llama4.cpp:8-11,26-30,126-134,153` (upstream `e3473aa5`): `attention.rope_pattern` is read with `get_key_or_arr`, the zero window rotates every layer, and the temperature is built only with a NoPE layer | `llama4` | **#842**, served: the key is read with `get_key_or_arr`'s rules (`rope_layers::RopePatternRead::KeyOrArray`), the temperature follows the layers that do not rotate, and a zero window is full attention with neither window nor temperature |
 | `qwen35.cpp:40-48`, `qwen35moe.cpp:43-51` (upstream `04b24aa5`): a `d2t` draft-vocabulary trim | `qwen35*`, MTP contexts only (`ml.load_mtp`) | none: frink loads no MTP head |
 | `exaone.cpp:4-6`, `qwen.cpp:4-6`: `attention.layer_norm_epsilon` as the fallback for the RMS epsilon | `exaone`, `qwen` | none: the generic loader already falls back to it (`loader/model_config.rs`) |
 | `qwen3.cpp:81-124`: the ISWA input when any layer slides | `aion` only, since `qwen3` never sets a window | served as `aion` |
-| `dflash.cpp`: erf GELU for `gelu` (upstream `c67eecf6`), optional `fc_norm`, attention biases, an attention gate, and optional QK norms | DFlash drafts | **#843**. Each shape is refused (the loader reads every tensor or refuses), so no draft runs wrong |
+| `dflash.cpp`: erf GELU for `gelu` (upstream `c67eecf6`), optional `fc_norm`, attention biases, an attention gate, and optional QK norms | DFlash drafts | **#843**, served. Two keys had been ignored rather than refused, so a draft with either ran a different graph from `dflash.cpp` (worse drafts, the same output tokens): `attention.rope_pattern` (`:97`) and `selector_softcap_after_correction` (`:52`). Both are served too |
 
 ### 2.1 The generic builders
 
@@ -182,8 +182,8 @@ bench 20, and 119 server environment variables.
 | `spark2_5` erf GELU | yes | fixed |
 | `cohere2` / `command-r` optional `output.weight` | yes (over-refusal) | fixed |
 | fused `qwen35moe` | yes (over-refusal) | fixed |
-| `llama4` `attention.rope_pattern`, zero window | yes | #842, refused by name meanwhile |
-| DFlash draft shapes | drafts (over-refusal) | #843 |
+| `llama4` `attention.rope_pattern`, zero window | yes | fixed (#842) |
+| DFlash draft shapes | drafts (over-refusal) | fixed (#843) |
 | `bilge`, `qwen4` pre-tokenizers | new | served |
 | `aion` `RSTRIP` markers | new | served (`tokenizer::special`) |
 | five new architecture names | new | catalog rows (section 1.2) |
@@ -272,10 +272,11 @@ After the fixes, nothing differs:
 
   The new rows are `aion_tiny` (match), `aion_short_pattern_tiny`
   (both-fail) and `kolibri1_tiny` (match). `bienenelfe1_*` are the
-  three old `kolibri1_*` rows. `llama4_noswa_tiny` is still both-fail,
-  for a new reason: libllama at the pin runs the zero-window branch,
-  but aborts on this fixture at `ggml.c:5570` (the 16-byte Q row
-  assert in `sched_reserve`), and frink refuses that branch (#842).
+  three old `kolibri1_*` rows. `llama4_noswa_tiny` was still both-fail:
+  libllama at the pin runs the zero-window branch, but aborted on that
+  fixture's heads of 6 at `ggml.c:5570` (the 16-byte Q row assert in
+  `sched_reserve`). #842 gave it heads of 8 and it matches, as do the
+  two fixtures added with it.
 - **Pre-tokenizer splits.** `tools/oracle/regex_split.py` ran 3074
   cases per arm. 93 served pre-tokenizers have 0 differing chunks,
   including `bilge`, `qwen4` and `flint` under upstream's new handlers.
@@ -294,7 +295,5 @@ After the fixes, nothing differs:
 
 ## 5. Ranked, against the north star
 
-1. **#842** (`llama4` `rope_pattern` and the zero window): this is a
-   served architecture, and the stop-gap refuses files that libllama
-   now runs.
-2. **#843** (DFlash draft shapes): drafts only; no token changes.
+1. **#842** (`llama4` `rope_pattern` and the zero window): done.
+2. **#843** (DFlash draft shapes): done.

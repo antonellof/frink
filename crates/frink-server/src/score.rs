@@ -136,7 +136,7 @@ pub async fn score(
     headers: axum::http::HeaderMap,
     Json(req): Json<ScoreRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let call = Call::new(&headers);
+    let call = Call::new(&state, &headers);
     let result = score_inner(&state, req).await;
     // The encoder passes are real prompt tokens and there is no decode
     // loop, so the completion half is 0 rather than borrowing from the

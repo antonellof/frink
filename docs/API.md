@@ -55,11 +55,14 @@ server's own (`frink-server/src/conversations.rs`).
 
 ## Authentication
 
-Set `FRINK_API_KEY` and every route except `GET /health` needs the key,
+Set `FRINK_API_KEY` to one key or a comma-separated list, and every
+route except `GET /health` needs one of them,
 `/metrics` and `/cache/stats` included (a Prometheus scraper needs the
 header too). Both `Authorization: Bearer <key>` and `x-api-key: <key>`
 (what the Anthropic SDKs send) are read; if both are present,
-`Authorization` wins.
+`Authorization` wins. Every key opens every route, `/admin` included.
+`FRINK_API_KEY_MAX_PRIORITY` limits the `priority` each key may ask for
+([CONFIG.md](CONFIG.md#security-and-transport)).
 
 Request bodies are capped at axum's 2 MiB default; a larger body is a
 `413` before any handler sees it.
@@ -95,7 +98,7 @@ carries no keys decodes greedily.
 | `n` (>1) | On `/v1/completions` and chat: one prefill, KV forked per choice, `prompt_tokens` counts the prompt once. Choice `i` uses `seed + i`, so choice 0 equals the `n = 1` answer. Streamed on chat, choices are interleaved and each chunk carries its index. **501** on `/completion` |
 | `best_of` (>1) | Where `n` is served: generates `best_of` from one prefill and returns the `n` best by summed log-probability (not per-token mean), as upstream. `usage.completion_tokens` counts discards too. `best_of < n` is a 400 |
 | `cache_salt` | Every store. The caller's prefix-cache namespace; the contiguous cache, the response cache and the paged radix tree all key on it. Only its hash is kept. Absent, empty or whitespace is the shared namespace |
-| `priority` | All three generation wires. Signed 32-bit integer (`-2147483648..=2147483647`); non-integers and values outside that range are a **400** naming `priority` (never clamped). Higher values are admitted first and evicted last in the continuous batcher; absent or `null` is `0` (arrival order). Never changes the answer and is not part of the response cache key. **Client-chosen and not yet capped:** until per-API-key caps land in a follow-up, any client holding the API key can claim the top slot |
+| `priority` | All three generation wires. Signed 32-bit integer (`-2147483648..=2147483647`); non-integers and values outside that range are a **400** naming `priority` (never clamped). Higher values are admitted first and evicted last in the continuous batcher; absent or `null` is `0` (arrival order). Never changes the answer and is not part of the response cache key. Above the limit of the request's API key (`FRINK_API_KEY_MAX_PRIORITY`) it is a **400** naming `priority`, never lowered. Under a limit below `0`, a request without `priority` runs at the limit. With no limit set, any client with a key can claim the top slot |
 | `prompt_logprobs` | On `/v1/completions`: one entry per prompt token, the first `null`, each later one with a 1-based `rank`, scored from the plain softmax. Cap 5. On the paged store such a request skips the prefix tree. **501** on the other wires |
 | `logit_bias` | All three generation wires, in llama.cpp's two forms: an object `{"<key>": <bias>}` or an array of `[key, bias]` pairs. A key is a token id (an object key when `strtol` reads all of it) or text, tokenized without BOS or special tokens and biasing each of its tokens. A bias of `false` bans the token. Each entry is added in request order before sampling, so a token named twice gets both. A negative id or one past the vocabulary is skipped, as upstream. A numeric bias outside `-100..100` (llama.cpp has no limit), a `true` or string bias and a malformed pair are a **400** where upstream skips them. `{}`, `[]` and `null` accepted. Any value, `null` and `{}` included, replaces the server's `-l` list and the bans `--ignore-eos` adds, as upstream's handler clears that list first. Cannot lift a token a grammar (`json_object` included), `allowed_token_ids` or `bad_words` forbade |
 | `allowed_token_ids`, `bad_words` | All three generation wires, in the grammar's mask. `bad_words` works on tokens: a word's last token is forbidden only after the tokens before it, so it is exact only for the model's own tokenization. An empty `allowed_token_ids` is a **400** |
@@ -827,9 +830,9 @@ order, and the four-skip anti-starvation bound still wins over priority.
 When preemption is enabled (`FRINK_CB_PREEMPT_AFTER_TICKS`), eviction
 prefers the lowest-priority eligible decoding row (ties newest-first)
 and never evicts a row whose priority is strictly higher than the
-waiting request's. `priority` is client-chosen and not yet capped per
-API key: any client holding the server's key can send the highest value
-and claim the top slot until per-key caps land in a follow-up.
+waiting request's. `priority` is client-chosen, up to the limit
+`FRINK_API_KEY_MAX_PRIORITY` sets for the client's key; a key without a
+limit can claim the top slot.
 
 `-b N` / `--batch-size N` and `-ub N` / `--ubatch-size N` set the
 prefill chunk on both decode paths (`FRINK_CB_PREFILL_CHUNK` here,

@@ -28,6 +28,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::OnceLock;
 
+use crate::api_keys::PriorityCap;
 use axum::http::{header::AUTHORIZATION, HeaderMap};
 
 /// The header a client uses to name itself. Lowercase because that is
@@ -84,10 +85,25 @@ pub(crate) struct Attribution {
     pub(crate) via_api_key: Option<String>,
     /// The `X-Frink-Client` label, sanitized. A claim.
     pub(crate) client: Option<String>,
+    /// The highest `priority` the presented key may ask for.
+    pub(crate) priority_cap: PriorityCap,
 }
 
 impl Attribution {
-    pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
+    /// What `headers` say, with the limit the server sets on their key.
+    pub(crate) fn of(state: &crate::AppState, headers: &HeaderMap) -> Self {
+        let cap = state.api_keys.as_ref().and_then(|keys| {
+            // No key gets here unaccepted: `limits::require_api_key`
+            // runs first, off this same ring.
+            crate::limits::presented_key(headers).and_then(|key| keys.cap_of(key))
+        });
+        Attribution {
+            priority_cap: cap.unwrap_or_default(),
+            ..Self::from_headers(headers)
+        }
+    }
+
+    fn from_headers(headers: &HeaderMap) -> Self {
         let via_api_key = headers
             .get(AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -102,6 +118,7 @@ impl Attribution {
         Attribution {
             via_api_key,
             client,
+            priority_cap: PriorityCap::NONE,
         }
     }
 }
