@@ -16,19 +16,10 @@ use crate::penalty_window::PenaltyWindow;
 /// sampler looks at them.
 ///
 /// Its masks COMPOSE rather than exclude each other -- a masked logit
-/// stays masked, so the order they run in cannot matter: the reasoning
-/// budget, `allowed_token_ids` / `bad_words`, and grammar-constrained
-/// decoding ([`crate::grammar_sampler::GrammarSampler::mask_logits`]),
-/// which also serves `response_format: json_object`.
-///
-/// The signature returns nothing because the callback runs from inside
-/// the sampler, which has no error to return one through. A mask that
-/// CAN fail -- a grammar that dead-ends leaves every logit at `-inf`,
-/// and sampling from that is how an "impossible" request becomes
-/// arbitrary text with a 200 -- records its refusal in the closure's own
-/// captured state, and the decode loop reads it after the sample and
-/// throws the token away. `frink_server::sample_step::sample_next` is
-/// the one place that pairing lives.
+/// stays masked, so the order they run in cannot matter: `logit_bias`,
+/// the reasoning budget, and `allowed_token_ids` / `bad_words`. A
+/// grammar is not one of them: it runs after the draw
+/// ([`Sampler::sample_constrained`]).
 pub type LogitMask<'a> = &'a mut dyn FnMut(&mut [f32]);
 
 /// A small, seedable xorshift64* generator. Not cryptographically
@@ -113,7 +104,7 @@ impl Sampler {
     }
 
     /// Like [`Self::sample`], but optionally zeroes disallowed logits via
-    /// `mask` before argmax / nucleus sampling (used for JSON-object mode).
+    /// `mask` before argmax / nucleus sampling.
     pub fn sample_with_mask(
         &mut self,
         logits: &[f32],
@@ -173,7 +164,7 @@ impl Sampler {
     /// chain that keeps the argmax builds the full distribution,
     /// because there is nothing to report otherwise. Unset, every path
     /// is exactly what it was.
-    fn sample_inner(
+    pub(super) fn sample_inner(
         &mut self,
         logits: &[f32],
         params: &SamplingParams,

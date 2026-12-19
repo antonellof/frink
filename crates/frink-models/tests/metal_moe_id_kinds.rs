@@ -5,7 +5,7 @@
 //! kernel falls back to one matvec per expert instead of failing.
 //!
 //! The fused MoE kernels (`mul_mv_id` for decode and short prefills,
-//! `mul_mm_id` once an expert gathers eight tokens) had entries for
+//! `mul_mm_id` for the rest) had entries for
 //! Q4_0, Q5_0, Q4_K and Q8_0 only, and the loader packed no plane of
 //! these four kinds. A plain-SwiGLU MoE with such experts therefore ran
 //! one matvec per routed expert, three launches each, on every layer:
@@ -25,11 +25,11 @@
 //!   greedy tokens.
 //!
 //! The prefill runs the fused prefill stack, whose routed experts are
-//! the indexed GEMM `mul_mm_id` (f16 activations) at any prompt length;
-//! decode runs the fused MoE decode stack, whose experts are
-//! `mul_mv_id`. The f32-activation `mul_mm_id` the host-routed prefill
-//! takes past eight tokens an expert is held to the CPU in
-//! `frink_metal::moe_mv_id::tests`.
+//! `mul_mv_id` below 32 tokens and the indexed GEMM `mul_mm_id` (f16
+//! activations) from there (`frink_metal::few_row`, #909); decode runs
+//! the fused MoE decode stack, whose experts are `mul_mv_id`. The
+//! f32-activation `mul_mm_id` the host-routed prefill takes is held to
+//! the CPU in `frink_metal::moe_mv_id::tests`.
 //!
 //! `cargo test -p frink-models --features metal --test metal_moe_id_kinds -- --ignored --nocapture`
 

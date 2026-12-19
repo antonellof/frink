@@ -1,0 +1,324 @@
+{
+ "pieces": [
+  "<unk>",
+  "<s>",
+  "</s>",
+  "tok3",
+  "tok4",
+  "tok5",
+  "tok6",
+  "tok7",
+  "tok8",
+  "tok9",
+  "tok10",
+  "tok11",
+  "tok12",
+  "tok13",
+  "tok14",
+  "tok15",
+  "tok16",
+  "tok17",
+  "tok18",
+  "tok19",
+  "tok20",
+  "tok21",
+  "tok22",
+  "tok23",
+  "tok24",
+  "tok25",
+  "tok26",
+  "tok27",
+  "tok28",
+  "tok29",
+  "tok30",
+  "tok31",
+  "tok32",
+  "tok33",
+  "tok34",
+  "tok35",
+  "tok36",
+  "tok37",
+  "tok38",
+  "tok39",
+  "tok40",
+  "tok41",
+  "tok42",
+  "tok43"
+ ],
+ "eog": [
+  2
+ ],
+ "cases": [
+  {
+   "name": "top-k counts a refused token",
+   "outcomes": [
+    {
+     "token": 11,
+     "freq": 0.467,
+     "candidates": [
+      [
+       10,
+       0.5498340129852295
+      ],
+      [
+       11,
+       0.4501659870147705
+      ]
+     ]
+    },
+    {
+     "token": 11,
+     "freq": 0.322,
+     "candidates": [
+      [
+       11,
+       0.5986876487731934
+      ],
+      [
+       13,
+       0.40131232142448425
+      ]
+     ]
+    },
+    {
+     "token": 13,
+     "freq": 0.211,
+     "candidates": [
+      [
+       11,
+       0.5986876487731934
+      ],
+      [
+       13,
+       0.40131232142448425
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "top-p counts a refused token",
+   "outcomes": [
+    {
+     "token": 11,
+     "freq": 0.3875,
+     "candidates": [
+      [
+       10,
+       0.622459352016449
+      ],
+      [
+       11,
+       0.3775406777858734
+      ]
+     ]
+    },
+    {
+     "token": 11,
+     "freq": 0.40175,
+     "candidates": [
+      [
+       11,
+       0.6456562876701355
+      ],
+      [
+       13,
+       0.3543436825275421
+      ]
+     ]
+    },
+    {
+     "token": 13,
+     "freq": 0.21075,
+     "candidates": [
+      [
+       11,
+       0.6456562876701355
+      ],
+      [
+       13,
+       0.3543436825275421
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "min-p measures from a refused token",
+   "outcomes": [
+    {
+     "token": 11,
+     "freq": 0.3125,
+     "candidates": [
+      [
+       10,
+       0.548917829990387
+      ],
+      [
+       11,
+       0.2938145697116852
+      ],
+      [
+       12,
+       0.15726760029792786
+      ]
+     ]
+    },
+    {
+     "token": 11,
+     "freq": 0.54075,
+     "candidates": [
+      [
+       11,
+       0.7772998809814453
+      ],
+      [
+       13,
+       0.22270014882087708
+      ]
+     ]
+    },
+    {
+     "token": 13,
+     "freq": 0.14675,
+     "candidates": [
+      [
+       11,
+       0.7772998809814453
+      ],
+      [
+       13,
+       0.22270014882087708
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "every first choice is allowed",
+   "outcomes": [
+    {
+     "token": 11,
+     "freq": 0.6125,
+     "candidates": [
+      [
+       11,
+       0.622459352016449
+      ],
+      [
+       12,
+       0.3775406777858734
+      ]
+     ]
+    },
+    {
+     "token": 12,
+     "freq": 0.3875,
+     "candidates": [
+      [
+       11,
+       0.622459352016449
+      ],
+      [
+       12,
+       0.3775406777858734
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "every first choice is refused",
+   "outcomes": [
+    {
+     "token": 11,
+     "freq": 1.0,
+     "candidates": [
+      [
+       11,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a complete parse may only end",
+   "outcomes": [
+    {
+     "token": 2,
+     "freq": 0.3875,
+     "candidates": [
+      [
+       2,
+       0.3775406777858734
+      ],
+      [
+       10,
+       0.622459352016449
+      ]
+     ]
+    },
+    {
+     "token": 2,
+     "freq": 0.6125,
+     "candidates": [
+      [
+       2,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "an open parse may not end",
+   "outcomes": [
+    {
+     "token": 12,
+     "freq": 0.3875,
+     "candidates": [
+      [
+       2,
+       0.622459352016449
+      ],
+      [
+       12,
+       0.3775406777858734
+      ]
+     ]
+    },
+    {
+     "token": 12,
+     "freq": 0.6125,
+     "candidates": [
+      [
+       12,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "greedy, allowed",
+   "outcomes": [
+    {
+     "token": 11,
+     "freq": 1.0,
+     "candidates": []
+    }
+   ]
+  },
+  {
+   "name": "greedy, refused",
+   "outcomes": [
+    {
+     "token": 12,
+     "freq": 1.0,
+     "candidates": []
+    }
+   ]
+  }
+ ]
+}

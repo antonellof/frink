@@ -51,7 +51,10 @@ frink uses.
   `ggml_compute_forward_rms_norm_f32`'s arithmetic: squares summed in
   order in f64.
 - KV cache precision defaults to llama.cpp's (f16), and the sampler
-  chain runs in llama.cpp's order with its semantics.
+  chain runs in llama.cpp's order with its semantics. A grammar comes
+  after the draw, as in `common_sampler_sample`: the one token is
+  checked, and only a refusal masks the vocabulary and runs the chain
+  again (`frink_models::sampling::constrained`, #913).
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's
@@ -118,6 +121,9 @@ frink uses.
   (`ggml_f32::libggml_tests`). With them, the 32 prompts above are all
   bit-exact against a native libllama. Before, the product was one
   register for every shape and the softmax an f32 sum of libm `expf`s.
+  Every fixture with F32 weights takes the same product: with the default
+  cache and flash attention, 123 fixtures are bit-exact against that
+  libllama at 6 tokens and 137 at one, against 13 and 19 before.
 - `ggml_vec_mad_f32` is fused on arm64 and x86 alike (`ggml_f32::vec_mad`),
   unlike a running sum (below). Softplus is `log1pf(expf(x))`.
 - Off ARM, a Q2_K to Q6_K, Q4_1 or Q5_1 product adds as the host's ggml
@@ -162,8 +168,8 @@ frink uses.
   32 prompts over small Mixtral-shaped Q4_K, Q5_K, Q6_K and Q4_1 files
   are bit-exact (11 before, the worst 1.9e-2 off in a logit), and the
   other 12 were within 4.2e-7, the router's share (#918, below).
-  Qwen3-4B `Q4_K_M` is at KL 0 before and after. A DotProd-only host runs Q6_K through frink's
-  row kernel, which closes as `q6_K_8x4` does.
+  Qwen3-4B `Q4_K_M` is at KL 0 before and after. A DotProd-only host
+  runs Q6_K through frink's row kernel, which closes as `q6_K_8x4` does.
 - Q5_1 on ARM is ggml's NEON `ggml_vec_dot_q5_1_q8_1` (#895): blocks in
   pairs, a lane register and an `m * s` scalar for each parity
   (`frink_quant::q5_1_q8_1`).
@@ -275,7 +281,7 @@ enter: the pin gives the same logits at 64 and 512
 | CPU attention over an f32 cache (`--ctk f32 --ctv f32`) | casts K and V to f16 before flash attention; with `-fa off`, the non-flash graph over f32 | keeps them f32: Inkling 2 with the non-flash graph (`ggml_kq`, bit for bit against libllama with `-fa off`, the oracle's configuration), every other architecture with the f32 online kernel. An f32 half beside a half of another type is cast to f16 as llama.cpp casts it (`KvTypes::attention`, #788) | on InternVL3-1B Q8_0 text (22 tokens, 32 steps, one thread) KL 1.7e-3 at the first token and 1.3e-2 at worst against the flash-attention default, where the default f16 cache is at most 2.3e-12. A single step and a batch of one run two kernels here (online softmax, blocked), and differ by up to 1.0 in the logits on Qwen3-4B Q4_K_M; over f16 they are bit-equal (#908) |
 | RoPE with YaRN or an attention factor | `rope_yarn` mixes interpolated and extrapolated angles and scales cos and sin by `mscale` | per-band divisors (`yarn_freq_factors`) and a separate scale of Q and K; DeepSeek-V4 runs `rope_yarn` itself (`attention::Yarn`) | meant to be the same values in exact arithmetic. The last bit is enough to move an int8 activation by a step: with the divisors DeepSeek-V4's Q8_0 fixture was up to 4.2e-3 nats from libllama at one decode step, with `rope_yarn` KL 0. Not measured on the architectures that still use them |
 | Metal prefills of up to 16 tokens through the vision tower's GEMM (`frink_metal::vision`) | the few-row MMA kernels, as `frink_metal::few_row` runs them for every other matmul (#902) | the half-staged GEMM at any row count | not measured; a tower has more patches than that, so only its smallest batches differ |
-| Metal routed experts in a prefill of fewer than 32 tokens, or with weight rows under 64 wide (`mul_mm_id`) | `mul_mv_id` in f32 (`ggml_metal_op_mul_mat_id_use_mm`) | the half-staged `mul_mm_id` at any token count | not measured |
+| Inkling's routed experts on Metal in a prefill of 32 tokens or more (`frink_metal::inkling`) | `mul_mm_id`, half-staged, as every other routed layer here takes it (`frink_metal::few_row::id_path`, #909) | `mul_mv_id` in f32, since the engine runs a prompt token by token | against the exact product, about 1e-7 where `mul_mm_id` is about 3e-4 |
 | TQ1_0 and PTQ1_0 on Metal | no kernel for either at the pin | a matvec per row to 8 rows and the half-staged GEMM from 9: the rule ggml gives a kind without a few-row kernel | against the exact product at 4 to 8 rows, TQ1_0 8.4e-8 and PTQ1_0 2.7e-6 |
 | Q2_K products on AVX-512 | a weight whose rows eight divides is repacked (`q2_K_8x8_q8_K`, `ggml_cpu_has_avx512()`): whole quads of columns take a GEMM that fuses codes and mins into two accumulators twice a super-block, the rest and every routed token a GEMV that fuses once | `ggml_vec_dot_q2_K_q8_K`'s AVX2 order on every AVX2 host, which is ggml's there without AVX-512, and with it for any other row count | not measured: CI's oracle build has AVX-512 off |
 | K-quant and MXFP4 GEMMs, Q4_1 | the build's repack kernel (`q4_K_8x4` portable, `8x8` with i8mm), and Q4_1's `vec_dot` (two rows by two activations with i8mm) | ggml's ARM order for Q4_K, Q5_K, Q6_K and Q4_1 (#838): clang contracts `vmlaq_f32` and `vmlsq_f32` into fused instructions, so the Kx8 NEON kernels fuse where ggml's do (`repack/tests/ggml_order.rs` holds every GEMV and GEMM output to a twin of ggml's order, bit for bit), a partial quad takes the GEMV, Q8_1's `s` is the f16 of the f32 scale times the code sum, and Q4_1 runs ggml's one-row body for decode and its two-row SMMLA body for a batch whose rows and size are both even on an i8mm host (`frink_quant::q4_1_q8_1`) | pure Q4_K, Q5_K, Q6_K and Q4_1 Llama-3.2-1B on an M5 Max (i8mm) read MATCH at KL 0 against libllama at the pin built native, first token and 8 decode steps, at 6 and 8 prompt tokens (before #838: DRIFT, decode KL 1.2e-3 to 4.1e-3). Q8_0 rows are bit-identical, and so are Q2_K and Q3_K on ARM (`q2_k_block_close`, `q3_k_block_close`). Off ARM and for Q5_1, see #895 above. What remains: an x86 host with AVX and no AVX2 runs a third set of ggml bodies, where frink takes the generic order; an MXFP4 or IQ4_NL weight ggml does not repack, and Q5_0 on ARM, close blocks in frink's order, and so does a Q4_0 weight whose rows four does not divide (unmeasured); Q4_1's two-row body is per chunk in ggml, so a small matrix ggml re-chunks to an odd row count (`nchunk < 4 * nth`) takes the one-row body there and the two-row body here |

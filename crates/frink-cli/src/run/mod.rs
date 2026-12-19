@@ -159,23 +159,13 @@ impl TokenStep {
         let Some(grammar) = self.grammar.as_mut() else {
             return Ok(Some(self.sampler.sample(logits, sampling, history)));
         };
-        let mut refusal = None;
-        let mut outcome = frink_models::grammar_sampler::MaskOutcome::Allowed;
-        let next = {
-            let g = &*grammar;
-            let mut mask = |scores: &mut [f32]| match g.mask_logits(scores) {
-                Ok(o) => outcome = o,
-                Err(e) => refusal = Some(e),
-            };
-            self.sampler
-                .sample_with_mask(logits, sampling, history, Some(&mut mask))
-        };
-        if let Some(e) = refusal {
-            anyhow::bail!("grammar refused every continuation: {e}");
-        }
-        if outcome == frink_models::grammar_sampler::MaskOutcome::Complete {
+        let draw = self
+            .sampler
+            .sample_constrained(logits, sampling, history, &mut |_| {}, grammar, false)
+            .map_err(|e| anyhow::anyhow!("grammar refused every continuation: {e}"))?;
+        let frink_models::sampling::constrained::Draw::Token { id: next, .. } = draw else {
             return Ok(None);
-        }
+        };
         grammar.accept(next)?;
         Ok(Some(next))
     }
