@@ -196,7 +196,66 @@ pub fn check_available(device: OffloadDevice) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Check `device` is usable, then set the backend switches for it.
+/// The backends deciding `true` in this process, by [`OffloadDevice`]
+/// name. Asking fixes each answer for the life of the process.
+fn backends_on() -> Vec<OffloadDevice> {
+    #[allow(unused_mut)] // a build without a GPU backend pushes nothing
+    let mut on = Vec::new();
+    #[cfg(feature = "metal")]
+    if frink_core::weight_matrix::metal_dense_enabled() {
+        on.push(OffloadDevice::Metal);
+    }
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    if frink_core::weight_matrix::cuda_dense_enabled() {
+        on.push(OffloadDevice::Cuda);
+    }
+    #[cfg(feature = "vulkan")]
+    if frink_core::weight_matrix::vulkan_dense_enabled() {
+        on.push(OffloadDevice::Vulkan);
+    }
+    on
+}
+
+/// Why a process whose backends answer `on` is not running on `device`,
+/// or `None` when it is. `auto` names no device, so nothing contradicts
+/// it.
+fn conflict(device: OffloadDevice, on: &[OffloadDevice]) -> Option<String> {
+    let wanted: &[OffloadDevice] = match device {
+        OffloadDevice::Auto => return None,
+        OffloadDevice::None | OffloadDevice::Cpu => &[],
+        OffloadDevice::Metal => &[OffloadDevice::Metal],
+        OffloadDevice::Cuda | OffloadDevice::Rocm => &[OffloadDevice::Cuda],
+        OffloadDevice::Vulkan => &[OffloadDevice::Vulkan],
+    };
+    if on == wanted {
+        return None;
+    }
+    let names = |d: &[OffloadDevice]| match d {
+        [] => "the CPU".to_string(),
+        d => d
+            .iter()
+            .map(|d| d.as_str())
+            .collect::<Vec<_>>()
+            .join(" and "),
+    };
+    Some(format!(
+        "the device flags ask for {} but this process already settled on {}. The backend is \
+         decided once per process, and something asked for it before the flags were applied; \
+         refusing rather than running on the wrong device (#126, #872)",
+        names(wanted),
+        names(on)
+    ))
+}
+
+/// Check `device` is usable, set the backend switches for it, and check
+/// that they took.
+///
+/// The last step is the one that was missing. Each backend's answer is
+/// cached the first time anything asks, so a switch written after that is
+/// read by nobody: `frink bench` (#126) and then `frink run` (#872)
+/// registered the process, which asks, before they applied `-ngl 0`, and
+/// ran on Metal. Asking here fixes the answer while the switches are
+/// fresh, and refuses when it was already fixed to another.
 ///
 /// # Safety
 ///
@@ -217,6 +276,13 @@ pub unsafe fn select(device: OffloadDevice) -> anyhow::Result<()> {
                 unsafe { std::env::set_var(name, "1") }
             }
             None => {}
+        }
+    }
+    // `auto` is left unasked: its probe opens a device, and nothing it
+    // could answer contradicts the flags.
+    if device != OffloadDevice::Auto {
+        if let Some(why) = conflict(device, &backends_on()) {
+            anyhow::bail!(why);
         }
     }
     Ok(())
@@ -292,6 +358,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A switch written after the backend was decided changes nothing, so
+    /// a decision that differs from the flags must be refused, whichever
+    /// way it differs.
+    #[test]
+    fn a_backend_settled_before_the_flags_is_refused() {
+        use OffloadDevice::{Auto, Cpu, Cuda, Metal, None, Rocm, Vulkan};
+        for (device, on) in [
+            (None, &[][..]),
+            (Cpu, &[]),
+            (Metal, &[Metal]),
+            (Cuda, &[Cuda]),
+            (Rocm, &[Cuda]),
+            (Vulkan, &[Vulkan]),
+            (Auto, &[]),
+            (Auto, &[Metal]),
+        ] {
+            assert_eq!(conflict(device, on), Option::None, "{device} on {on:?}");
+        }
+        for (device, on) in [
+            (None, &[Metal][..]),
+            (Cpu, &[Vulkan]),
+            (Metal, &[]),
+            (Vulkan, &[Metal, Vulkan]),
+            (Cuda, &[Metal]),
+        ] {
+            assert!(conflict(device, on).is_some(), "{device} on {on:?}");
+        }
+        let why = conflict(None, &[Metal]).unwrap();
+        assert!(why.contains("the CPU") && why.contains("metal"), "{why}");
     }
 
     #[test]
