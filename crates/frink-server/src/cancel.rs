@@ -110,6 +110,14 @@ impl CancelToken {
         }
         hooks.push(Box::new(hook));
     }
+
+    /// Whether a hook is waiting. The batcher registers its own once the
+    /// job is sent, so a test can wait for the send itself.
+    #[cfg(test)]
+    pub(crate) fn has_hook(&self) -> bool {
+        let hooks = self.0.hooks.lock().unwrap_or_else(|p| p.into_inner());
+        !hooks.is_empty()
+    }
 }
 
 /// The live generations that can currently be cancelled by id.
