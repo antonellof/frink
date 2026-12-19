@@ -188,16 +188,18 @@ QK_SCALE = 0.1
 TEXT_SEEDS = {"mistral3": 0x91A0, "llama": 0x915B}
 
 
-def write_text(out_path, arch):
+def write_text(out_path, arch, owner="pixtral", seed=None, vocab=TEXT_VOCAB, plain=()):
     """`mistral3` or `llama` as `conversion/llama.py` writes them: NORM
-    RoPE, GQA, SwiGLU, an untied output head."""
-    rnd = rng_for(TEXT_SEEDS[arch])
+    RoPE, GQA, SwiGLU, an untied output head. `vocab` is the special
+    entries, control tokens but for the `plain` ones (another projector's
+    fixture script passes its own)."""
+    rnd = rng_for(TEXT_SEEDS[arch] if seed is None else seed)
     n_head, n_head_kv = 4, 2
     head_dim = N_EMBD_TEXT // n_head
     n_ff = 40
     n_layer = 2
     w = gguf.GGUFWriter(out_path, arch)
-    w.add_name(f"frink-pixtral-{arch}-text-fixture")
+    w.add_name(f"frink-{owner}-{arch}-text-fixture")
     w.add_block_count(n_layer)
     w.add_context_length(256)
     w.add_embedding_length(N_EMBD_TEXT)
@@ -208,7 +210,7 @@ def write_text(out_path, arch):
     w.add_layer_norm_rms_eps(1e-5)
     w.add_rope_freq_base(100.0 if arch == "mistral3" else 300.0)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
-    add_vocab(w)
+    add_vocab(w, vocab, plain)
 
     def norm_w(n):
         return (1.0 + rnd(n)).astype(np.float32)
@@ -230,13 +232,13 @@ def write_text(out_path, arch):
     finish(w, out_path)
 
 
-def add_vocab(w):
-    tokens = TEXT_VOCAB + [f"tok{i}" for i in range(len(TEXT_VOCAB), N_VOCAB)]
+def add_vocab(w, vocab, plain):
+    tokens = vocab + [f"tok{i}" for i in range(len(vocab), N_VOCAB)]
     w.add_tokenizer_model("llama")
     w.add_token_list(tokens)
     w.add_token_scores([0.0] * N_VOCAB)
-    types = [gguf.TokenType.CONTROL if i < len(TEXT_VOCAB) else gguf.TokenType.NORMAL
-             for i in range(N_VOCAB)]
+    types = [gguf.TokenType.CONTROL if t in vocab and t not in plain else gguf.TokenType.NORMAL
+             for t in tokens]
     types[0] = gguf.TokenType.UNKNOWN
     w.add_token_types([int(t) for t in types])
     w.add_unk_token_id(0)

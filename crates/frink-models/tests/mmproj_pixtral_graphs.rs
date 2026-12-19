@@ -36,14 +36,12 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm, refusal, variant, worst, TOL};
+use common::mmproj::{fixture, read_ppm, refusal, variant, whole, worst, TOL};
 use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{FfnOp, MmprojError, VisionTower};
 use frink_models::mmproj::ops::{Matrix, NormKind};
 use frink_models::mmproj::pixtral::PixtralVision;
-use frink_models::mmproj::preprocess::{
-    normalize, preprocess, resize_bicubic, Resize, SmartResize,
-};
+use frink_models::mmproj::preprocess::{normalize, resize_bicubic, Resize, SmartResize};
 use frink_models::mmproj::projector::Projector;
 
 include!("common/mmproj_pixtral_goldens.rs");
@@ -60,11 +58,11 @@ fn pixtral(path: impl AsRef<std::path::Path>) -> PixtralVision {
 
 fn encode(tower: &PixtralVision, image: &str) -> Vec<f32> {
     let hp = &tower.hparams;
-    let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
+    let img = whole(hp, image);
     let rows = tower.encode(&img).unwrap();
     assert_eq!(
         rows.len(),
-        tower.n_tokens(&img).unwrap() * tower.n_embd_out()
+        tower.n_tokens((img.width, img.height)).unwrap() * tower.n_embd_out()
     );
     rows
 }
@@ -145,9 +143,10 @@ fn the_pixtral_mmproj_loads_its_own_parts() {
     assert_eq!(tower.n_embd_out(), n_embd);
     assert_eq!(tower.img_break.len(), n_embd);
     let hp = tower.hparams.clone();
+    let markers = VisionTower::Pixtral(tower).image_markers();
     assert_eq!(
-        VisionTower::Pixtral(tower).image_markers(),
-        ("", "[IMG_END]")
+        (markers.begin, markers.end, markers.tiles),
+        ("", "[IMG_END]", None)
     );
 
     let twelve = pixtral(fixture(PIXTRAL12B));

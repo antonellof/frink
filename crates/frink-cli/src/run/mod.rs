@@ -686,7 +686,8 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     }
     crate::cli_output::print_prompt_echo(&mut io::stderr(), &args.prompt)?;
 
-    let (tokens, with_images) = prompt_tokens(media.as_ref(), &prompt, &tokenizer, &file, bos_id)?;
+    let (tokens, with_images) =
+        prompt_tokens(media.as_ref(), &prompt, &tokenizer, &file, bos_id, ctx_size)?;
     // Cache rows the prompt writes: an image's rows count, though they
     // advance the position by less.
     let prompt_rows = with_images.as_ref().map_or(tokens.len(), |t| t.rows);
@@ -694,11 +695,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         anyhow::bail!("prompt token {bad} outside vocab_size {vocab_size}");
     }
-    if prompt_rows >= ctx_size {
-        anyhow::bail!(
-            "prompt length {prompt_rows} >= context size {ctx_size}; raise -c or shorten prompt"
-        );
-    }
+    prompt::check_fits(prompt_rows, ctx_size)?;
 
     let room = ctx_size - prompt_rows;
     let max_new = if args.n_predict < 0 {

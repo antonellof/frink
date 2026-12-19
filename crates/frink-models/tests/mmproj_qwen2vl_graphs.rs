@@ -31,11 +31,10 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm, refusal, retyped_bf16, variant, worst, TOL};
+use common::mmproj::{fixture, refusal, retyped_bf16, variant, whole, worst, TOL};
 use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{MmprojError, VisionTower, WindowAttention};
 use frink_models::mmproj::ops::NormKind;
-use frink_models::mmproj::preprocess::preprocess;
 use frink_models::mmproj::projector::Projector;
 
 include!("common/mmproj_qwen2vl_goldens.rs");
@@ -50,7 +49,7 @@ fn qwen2vl(mmproj: &str) -> frink_models::mmproj::config::Qwen2VlVision {
 fn encode(mmproj: &str, image: &str) -> (Vec<f32>, (usize, usize)) {
     let tower = qwen2vl(mmproj);
     let hp = &tower.hparams;
-    let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
+    let img = whole(hp, image);
     let size = (img.width, img.height);
     (tower.encode(&img).unwrap(), size)
 }

@@ -110,7 +110,8 @@ fn metal_decodes_through_an_image_as_libmtmd_does() {
                     row += c.split(' ').count() - 1;
                 }
             }
-            assert_eq!(images_at.len(), images.len(), "{name}");
+            // An image is at least one chunk, a tiled one several.
+            assert!(images_at.len() >= images.len(), "{name}");
             for (l, cache) in got.kv.iter().enumerate() {
                 let width = cache.k_width();
                 let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
@@ -166,7 +167,7 @@ fn metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
     }
 }
 
-/// Pixtral's and LLaVA's image batches are causal on the device too: decoded
+/// Pixtral's, LLaVA's and Idefics3's image batches are causal on the device too: decoded
 /// non-causally, or scaled as Gemma's tokens, the image misses libmtmd
 /// by more than twice [`METAL_TOL`] with the host's encoder and by more
 /// than [`METAL_ENCODER_TOL`] with Metal's. Without this, a device arm
@@ -174,13 +175,13 @@ fn metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
 /// above wherever the rounding hid it.
 #[test]
 #[ignore = "needs Apple Metal GPU"]
-fn metal_pixtral_and_llava_rows_are_causal_and_unscaled() {
+fn metal_pixtral_llava_and_idefics3_rows_are_causal_and_unscaled() {
     if !metal_pinned() {
         return;
     }
     let floors = [2.0 * METAL_TOL, METAL_ENCODER_TOL];
     for ((how, serve, _), floor) in SERVES.into_iter().zip(floors) {
-        for name in ["pixtral_small", "llava_small"] {
+        for name in ["pixtral_small", "llava_small", "idefics3_large"] {
             let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
             let g = golden(name);
             for edit in [Edit::NonCausal, Edit::ScaledRows] {

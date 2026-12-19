@@ -122,6 +122,19 @@ impl ServerTokenizer {
         }
     }
 
+    /// libmtmd's `lookup_token`: the token whose own text is `text`. A
+    /// byte vocabulary has none of a projector's markers.
+    pub fn find_piece(&self, text: &str) -> Option<usize> {
+        match self {
+            ServerTokenizer::Bpe(t) => t.find_piece(text),
+            ServerTokenizer::Spm(t) => t.find_piece(text),
+            ServerTokenizer::Unigram(t) => t.find_piece(text),
+            ServerTokenizer::Plamo2(t) => t.find_piece(text),
+            ServerTokenizer::Byte => None,
+        }
+        .map(|id| id as usize)
+    }
+
     /// The text `ids` spell with every special token written out, as
     /// llama.cpp's `common_detokenize(ctx, tokens, true)` gives it: what
     /// llama-server echoes as `/completion`'s `prompt`. Unlike

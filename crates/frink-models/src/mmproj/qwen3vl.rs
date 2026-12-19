@@ -38,9 +38,10 @@ use super::ops::VisionRope;
 use super::preprocess::NormalizedImage;
 
 impl Qwen3VlVision {
-    /// The patch grid for a preprocessed image ([`PatchGrid::of`]).
-    pub fn grid(&self, img: &NormalizedImage) -> Result<PatchGrid, MmprojError> {
-        PatchGrid::of(img, self.hparams.patch_size)
+    /// The patch grid for a preprocessed image of `(width,
+    /// height)` ([`PatchGrid::of`]).
+    pub fn grid(&self, size: (usize, usize)) -> Result<PatchGrid, MmprojError> {
+        PatchGrid::of(size, self.hparams.patch_size)
     }
 
     /// The embeddings libmtmd's `mtmd_encode_chunk` produces for one
@@ -69,7 +70,7 @@ impl Qwen3VlVision {
         tap: &mut Tap,
     ) -> Result<Vec<f32>, MmprojError> {
         let hp = &self.hparams;
-        let grid = self.grid(img)?;
+        let grid = self.grid((img.width, img.height))?;
         let e = hp.n_embd;
 
         let mut inp = temporal_merge_patches(b, &self.patch, hp, img, &grid)?;

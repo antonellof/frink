@@ -13,17 +13,17 @@
 
 mod common;
 
-use common::mmproj::{fixture, q8_0_dequantized, read_ppm, worst, TOL};
+use common::mmproj::{fixture, parts, q8_0_dequantized, read_ppm, worst, TOL};
 use frink_models::mmproj::backend::{Host, Tap, VisionOps};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::metal::MetalOps;
-use frink_models::mmproj::preprocess::preprocess;
 
 include!("common/mmproj_qwen2vl_goldens.rs");
 include!("common/mmproj_qwen3vl_goldens.rs");
 include!("common/mmproj_gemma3_goldens.rs");
 include!("common/mmproj_pixtral_goldens.rs");
 include!("common/mmproj_llava_goldens.rs");
+include!("common/mmproj_idefics3_goldens.rs");
 
 /// The worst |Metal - libmtmd| any embedding value may show (values
 /// up to about 27).
@@ -101,7 +101,7 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 /// Gemma 3 ones, its six Pixtral ones and its six LLaVA ones: name,
 /// mmproj, image, libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 25] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 31] {
     [
         (
             "qwen2vl_small",
@@ -253,6 +253,42 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 25]
             "tall.ppm",
             &LLAVA_NORM_TALL_GOLDEN,
         ),
+        (
+            "idefics3_large",
+            "idefics3_mmproj_tiny.gguf",
+            "large.ppm",
+            &IDEFICS3_LARGE_GOLDEN,
+        ),
+        (
+            "idefics3_tall",
+            "idefics3_mmproj_tiny.gguf",
+            "tall.ppm",
+            &IDEFICS3_TALL_GOLDEN,
+        ),
+        (
+            "idefics3_strip",
+            "idefics3_mmproj_tiny.gguf",
+            "strip.ppm",
+            &IDEFICS3_STRIP_GOLDEN,
+        ),
+        (
+            "idefics3_f16",
+            "idefics3_mmproj_f16_tiny.gguf",
+            "small.ppm",
+            &IDEFICS3_F16_GOLDEN,
+        ),
+        (
+            "idefics3_noedge_small",
+            "idefics3_noedge_mmproj_tiny.gguf",
+            "small.ppm",
+            &IDEFICS3_NOEDGE_SMALL_GOLDEN,
+        ),
+        (
+            "idefics3_noedge_large",
+            "idefics3_noedge_mmproj_tiny.gguf",
+            "large.ppm",
+            &IDEFICS3_NOEDGE_LARGE_GOLDEN,
+        ),
     ]
 }
 
@@ -263,16 +299,13 @@ fn encode<B: VisionOps>(b: &mut B, mmproj: &str, image: &str) -> Vec<f32> {
 
 fn encode_file<B: VisionOps>(b: &mut B, mmproj: &std::path::Path, image: &str) -> Vec<f32> {
     let tower = VisionTower::open(mmproj).unwrap();
-    let hp = tower.hparams();
-    let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
-    match &tower {
-        VisionTower::Qwen2Vl(v) => v.encode_with(b, &img, &mut Tap::none()),
-        VisionTower::Qwen3Vl(v) => v.encode_with(b, &img, &mut Tap::none()),
-        VisionTower::Gemma3(v) => v.encode_with(b, &img, &mut Tap::none()),
-        VisionTower::Pixtral(v) => v.encode_with(b, &img, &mut Tap::none()),
-        VisionTower::Llava(v) => v.encode_with(b, &img, &mut Tap::none()),
-    }
-    .unwrap()
+    let mut parts = parts(tower.hparams(), image);
+    // In prompt order: a tiled image's overview comes after its tiles.
+    parts.rotate_left(1);
+    parts
+        .iter()
+        .flat_map(|img| tower.encode_with(b, img, &mut Tap::none()).unwrap())
+        .collect()
 }
 
 fn metal() -> Option<MetalOps> {
@@ -394,7 +427,12 @@ fn encoding_on_metal_runs_the_metal_encoder() {
     };
     for (name, mmproj, image, _) in goldens() {
         let tower = VisionTower::open(fixture(mmproj)).unwrap();
-        let on = |d| tower.encode_image_on(&read_ppm(image), d).unwrap().data;
+        let on = |d| -> Vec<f32> {
+            let parts = tower.encode_image_on(&read_ppm(image), d).unwrap();
+            let mut parts = parts.into_vec();
+            parts.rotate_left(1);
+            parts.into_iter().flat_map(|rows| rows.data).collect()
+        };
         let (gpu, cpu) = (on(EncoderDevice::Metal), on(EncoderDevice::Cpu));
         assert_eq!(
             gpu,

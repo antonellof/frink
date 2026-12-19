@@ -47,7 +47,8 @@ use common::mmproj::{fixture, read_ppm};
 use frink_models::decoder::{EmbdPositions, RowAttention, RowLayout};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, tokenize, Chunk, EncoderDevice, ImageRows, PromptText, DEFAULT_MEDIA_MARKER,
+    eval_chunks, tokenize, Chunk, ChunkRows, EncoderDevice, ImageRows, PromptText, TextVocab,
+    DEFAULT_MEDIA_MARKER,
 };
 use frink_models::tokenizer::{GgufSpmTokenizer, SpecialTokens};
 use frink_models::{Decoder, ModelConfig};
@@ -187,9 +188,9 @@ const HOST: Serve = Serve {
 
 fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve: Serve) -> Run {
     let tower = VisionTower::open(fixture(&format!("{mmproj}_tiny.gguf"))).unwrap();
-    // One encode per image, as libmtmd encodes them: no Qwen graph
-    // batches images (`support_batch` is false for them).
-    let rows = images
+    // One encode per image or tile, as libmtmd encodes them: no served
+    // graph batches images (`support_batch` is false for them).
+    let images = images
         .iter()
         .map(|image| {
             tower
@@ -204,6 +205,10 @@ fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve:
     let encode = |t: &str, s: SpecialTokens| -> Vec<usize> {
         tok.encode(t, s).into_iter().map(|i| i as usize).collect()
     };
+    let vocab = TextVocab {
+        encode: &encode,
+        find: &|t| tok.find_piece(t).map(|id| id as usize),
+    };
     let config = ModelConfig::from_gguf(&file).unwrap();
     let decoder: Decoder = common::load_decoder(&path, config);
     let bos = file
@@ -216,7 +221,7 @@ fn run(mmproj: &str, text: &str, images: &[&str], g: &Golden, edit: Edit, serve:
         first: bos.filter(|_| frink_models::tokenizer::should_add_bos_token(&file)),
         last: None,
     };
-    let chunks = tokenize(&prompt, rows, tower.image_markers(), &encode).unwrap();
+    let chunks = tokenize(&prompt, images, &tower.image_markers(), &vocab).unwrap();
     let lines = chunk_lines(&chunks, decoder.embedding_rows().unwrap().layout);
 
     let mut kv = common::graph_caches(&decoder);
@@ -368,7 +373,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 26] = [
+const GOLDENS: [GoldenRow; 30] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -493,6 +498,30 @@ const GOLDENS: [GoldenRow; 26] = [
         "llava_norm_small",
         "llava_norm_mmproj",
         "pixtral12b_text",
+        &["small"],
+    ),
+    (
+        "idefics3_large",
+        "idefics3_mmproj",
+        "idefics3_text",
+        &["large"],
+    ),
+    (
+        "idefics3_two_b5",
+        "idefics3_mmproj",
+        "idefics3_text",
+        &["tall", "small"],
+    ),
+    (
+        "idefics3_strip",
+        "idefics3_mmproj",
+        "idefics3_text",
+        &["strip"],
+    ),
+    (
+        "idefics3_noedge_small",
+        "idefics3_noedge_mmproj",
+        "idefics3_text",
         &["small"],
     ),
 ];
@@ -746,6 +775,54 @@ fn llava_with_a_normed_projector_decodes_through_an_image() {
 #[test]
 fn llava_rows_are_causal_and_unscaled() {
     for name in ["llava_small", "llava_two_b5", "llava_norm_small"] {
+        let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+        let g = golden(name);
+        for edit in [Edit::NonCausal, Edit::ScaledRows] {
+            let got = run(mmproj, text, images, &g, edit, HOST);
+            let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+            eprintln!("{name}: sabotage misses by {w}");
+            assert!(w > 4.0 * TOL, "{name}: a sabotaged rule misses by only {w}");
+        }
+    }
+}
+
+/// Idefics3 (SmolVLM; docs/plans/multimodal.md, step 7) through a `llama`
+/// text tower: one image is seven chunks, six tiles row by row (3 across,
+/// 2 down), each behind its row and column, a newline between the rows,
+/// and the overview last, causal, at text positions.
+///
+/// Sabotage: `overview_first: true`, or the tile's row and column
+/// swapped (`mmproj::markers`); red at the chunk lines.
+#[test]
+fn idefics3_decodes_through_an_image_of_seven_chunks() {
+    check_named("idefics3_large");
+}
+
+/// Two images in one prompt, 2 by 3 tiles and 3 by 2, in batches of
+/// five: each image's tiles keep their own grid and overview.
+#[test]
+fn idefics3_decodes_through_two_tiled_images_in_batches_of_five() {
+    check_named("idefics3_two_b5");
+}
+
+/// A very elongated image: one row of tiles, so no row end at all.
+#[test]
+fn idefics3_decodes_through_an_elongated_image() {
+    check_named("idefics3_strip");
+}
+
+/// An image that does not tile is still a 1 by 1 grid beside its
+/// overview.
+#[test]
+fn idefics3_decodes_through_an_image_of_one_tile() {
+    check_named("idefics3_noedge_small");
+}
+
+/// The rules Idefics3's decode keeps matter on these fixtures, as
+/// [`pixtral_rows_are_causal_and_unscaled`] has it for Pixtral's.
+#[test]
+fn idefics3_rows_are_causal_and_unscaled() {
+    for name in ["idefics3_large", "idefics3_two_b5"] {
         let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
         let g = golden(name);
         for edit in [Edit::NonCausal, Edit::ScaledRows] {

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use frink_gguf::{GgufFile, GgufValue, GgufWriter, TensorPlan};
-use frink_models::mmproj::config::{MmprojError, VisionTower};
-use frink_models::mmproj::preprocess::RgbImage;
+use frink_models::mmproj::config::{MmprojError, VisionHparams, VisionTower};
+use frink_models::mmproj::preprocess::{preprocess, NormalizedImage, RgbImage};
 
 /// Max |frink - libmtmd| over every embedding value, values of order 10.
 pub const TOL: f32 = 5e-3;
@@ -35,6 +35,21 @@ pub fn read_ppm(name: &str) -> RgbImage {
     assert_eq!((fields[0].as_str(), fields[3].as_str()), ("P6", "255"));
     let (w, h) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
     RgbImage::new(w, h, bytes[i + 1..].to_vec()).unwrap()
+}
+
+/// `image` as `tower`'s preprocessor leaves it, for a projector that
+/// takes an image whole.
+pub fn whole(hp: &VisionHparams, image: &str) -> NormalizedImage {
+    let mut parts = parts(hp, image);
+    assert_eq!(parts.len(), 1, "{image} was cut into tiles");
+    parts.remove(0)
+}
+
+/// Every part of `image`, the overview first.
+pub fn parts(hp: &VisionHparams, image: &str) -> Vec<NormalizedImage> {
+    preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std)
+        .unwrap()
+        .into_vec()
 }
 
 pub fn worst(got: &[f32], want: &[f32]) -> f32 {
