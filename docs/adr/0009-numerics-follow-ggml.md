@@ -51,7 +51,10 @@ frink uses.
   `ggml_compute_forward_rms_norm_f32`'s arithmetic: squares summed in
   order in f64.
 - KV cache precision defaults to llama.cpp's (f16), and the sampler
-  chain runs in llama.cpp's order with its semantics.
+  chain runs in llama.cpp's order with its semantics. A grammar comes
+  after the draw, as in `common_sampler_sample`: the one token is
+  checked, and only a refusal masks the vocabulary and runs the chain
+  again (`frink_models::sampling::constrained`, #913).
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's

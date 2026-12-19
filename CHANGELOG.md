@@ -371,6 +371,16 @@ are the ones worth reading twice.
 
 ### Changed
 
+- **A token under a grammar is drawn first and checked after** (#913),
+  as llama-server does it. frink used to mask the whole vocabulary
+  before every draw. Now the mask runs, and the token is drawn again,
+  only when the grammar refuses the first choice. **A seeded answer above
+  temperature 0 can change** under `grammar`, `json_schema`,
+  `json_object` or a tool call, because top-k, top-p and the other
+  samplers now choose before the grammar. At temperature 0 the answer
+  stays the same with the default samplers; XTC or typical-p can change
+  it. `logprobs` describe the draw that gave the token, so the grammar's
+  mask is in them only after a second draw. The CLI and the server share the code.
 - **A request with a grammar drafts** (#904): `grammar`, `json_schema`,
   `json_object`, a forced `tool_choice`, and the calls of `auto` tools, on
   the private loop and in the continuous batch, as in llama.cpp.

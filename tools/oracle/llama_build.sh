@@ -124,6 +124,9 @@ c++ -std=c++17 -O2 "$ROOT/tools/oracle/chat_render.cpp" \
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/chat_parse.cpp" \
   -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/vendor" \
   -L"$BUILD/bin" -lllama-common -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/chat_parse"
+c++ -std=c++17 -O2 -Wno-deprecated-declarations "$ROOT/tools/oracle/grammar_draw.cpp" \
+  -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/vendor" \
+  -L"$BUILD/bin" -lllama-common -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/grammar_draw"
 # DFlash drafting rounds (`tools/oracle/goldens.tsv`, kind `dflash`):
 # reads `src/llama-ext.h`, the speculative extension API.
 c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \

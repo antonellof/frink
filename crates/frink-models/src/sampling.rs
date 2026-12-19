@@ -21,6 +21,7 @@
 //! dependency tree the same minimal, pure-Rust shape as the rest of
 //! this crate.
 
+pub mod constrained;
 mod gguf_defaults;
 mod greedy_equivalence;
 pub mod logit_bias_arg;
