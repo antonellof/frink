@@ -2,7 +2,7 @@
 //! `ggml_top_k` compute them: a score per cached key, and the keys kept.
 //! DeepSeek-V4 scores compressed blocks with it, NemoChonk positions.
 
-use frink_core::ggml_f32::{contracted, vec_dot};
+use frink_core::ggml_f32::{running_sum, vec_dot};
 use frink_core::kv_store::KvBuf;
 use frink_core::par;
 
@@ -25,7 +25,7 @@ pub(crate) fn scores(
         let keys = keys.view().read(range, &mut scratch);
         for (s, k) in out.iter_mut().zip(keys.chunks_exact(hd)) {
             *s = q.chunks_exact(hd).zip(weights).fold(0.0, |sum, (q, &w)| {
-                contracted(vec_dot(q, k).max(0.0), w, sum)
+                running_sum(sum, vec_dot(q, k).max(0.0), w)
             });
         }
     });

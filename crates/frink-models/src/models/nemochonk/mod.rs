@@ -2,10 +2,10 @@
 //! at the pin (`752103e9`), on its own engine, on the host CPU.
 //!
 //! Nothing here is a generic-decoder row: the residual is three streams
-//! mixed by learned constants ([`streams`]), a layer's mixer is either a
-//! gated delta product ([`gdp`]) or multi-query attention with no
+//! mixed by learned constants (`streams`), a layer's mixer is either a
+//! gated delta product (`gdp`) or multi-query attention with no
 //! position encoding, over the positions a sparse indexer keeps
-//! ([`attend`]), and the routed experts work in a latent width and read
+//! (`attend`), and the routed experts work in a latent width and read
 //! the streams as they were before the mixer wrote ([`moe`]). One module
 //! per part, the layer walk in [`graph`], the keys and tensors in
 //! [`load`].
@@ -109,7 +109,7 @@ pub enum FfnBody {
     /// and the latent projection take BEFORE the mixer writes (`:262`).
     Experts {
         shortcut: streams::Read,
-        moe: moe::LatentMoe,
+        moe: Box<moe::LatentMoe>,
     },
 }
 
@@ -155,7 +155,7 @@ impl NemochonkEngine {
             Some(Ffn {
                 body: FfnBody::Experts { moe, .. },
                 ..
-            }) => Some(moe),
+            }) => Some(&**moe),
             _ => None,
         })
     }

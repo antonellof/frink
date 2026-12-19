@@ -16,6 +16,7 @@
 //! time an activation was added, six Metal launch sites had derived a
 //! `gelu: bool` as `!is_swiglu()` and would have run it as GELU.
 
+use frink_core::mamba2::softplus;
 use frink_core::matmul::{geglu, swiglu};
 
 /// Which gated activation an expert's `down(act(gate(x)) * up(x))` FFN
@@ -211,15 +212,6 @@ impl XieluParams {
             let min_x_eps = x.min(self.eps);
             (min_x_eps.exp_m1() - x) * self.alpha_n + self.beta * x
         }
-    }
-}
-
-/// `ggml_compute_softplus_f32`, ggml-impl.h:107-109.
-fn softplus(x: f32) -> f32 {
-    if x > 20.0 {
-        x
-    } else {
-        (1.0 + x.exp()).ln()
     }
 }
 

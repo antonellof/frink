@@ -326,11 +326,36 @@ pub fn contracted(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-/// `y[i] += x[i]*v`, each element one [`contracted`]: the per-element
-/// sums of ggml's hyper-connection ops (`ggml_dsv4_hc_pre`/`_post`),
-/// a term at a time.
+/// `sum + a*b` as one step of a running sum (`sum += a*b` in a loop) of
+/// ggml's CPU backend: `ggml_dsv4_hc_pre`/`_post` over the streams,
+/// `ggml_lightning_indexer` over the heads.
+///
+/// The reference's compilers build that loop differently: Apple clang
+/// fuses each step on arm64, GCC 13 on x86 (CI's oracle) rounds the
+/// product and adds it, with FMA enabled. So this is not [`contracted`],
+/// which GCC does apply to a single `a*b + c`, as in
+/// `ggml_dsv4_hc_comb`.
+#[inline]
+pub fn running_sum(sum: f32, a: f32, b: f32) -> f32 {
+    if cfg!(target_arch = "aarch64") {
+        a.mul_add(b, sum)
+    } else {
+        sum + a * b
+    }
+}
+
+/// `y[i] += x[i]*v`, each element one step of its own [`running_sum`].
 pub fn add_scaled(y: &mut [f32], x: &[f32], v: f32) {
     assert_eq!(y.len(), x.len(), "add_scaled: rows differ in width");
+    for (y, &x) in y.iter_mut().zip(x) {
+        *y = running_sum(*y, x, v);
+    }
+}
+
+/// `ggml_vec_mad_f32`: `y[i] += x[i]*v`, each element one [`contracted`].
+/// Not [`add_scaled`], whose products GCC rounds first on x86.
+pub fn vec_mad(y: &mut [f32], x: &[f32], v: f32) {
+    assert_eq!(y.len(), x.len(), "vec_mad: rows differ in width");
     #[cfg(target_arch = "x86_64")]
     {
         // Without the target feature every `mul_add` is a libm call.
@@ -343,7 +368,7 @@ pub fn add_scaled(y: &mut [f32], x: &[f32], v: f32) {
         if std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx") {
             // SAFETY: both features were just detected, the one
             // requirement `fused` has; its scalar twin is `contracted`
-            // (`add_scaled_is_contracted_element_by_element`).
+            // (`vec_mad_is_contracted_element_by_element`).
             unsafe { fused(y, x, v) };
             return;
         }
@@ -799,15 +824,29 @@ mod tests {
         }
     }
 
+    /// The two row updates differ where the reference's compilers do: a
+    /// `ggml_vec_mad_f32` is contracted on every host, and a running sum
+    /// is fused by clang on arm64 and rounded product first by GCC.
     #[test]
-    fn add_scaled_is_contracted_element_by_element() {
+    fn a_mad_is_contracted_and_a_running_sum_follows_the_compiler() {
         let x: Vec<f32> = (0..37).map(|i| (i as f32 * 0.37).sin()).collect();
         let y0: Vec<f32> = (0..37).map(|i| (i as f32 * 0.91).cos()).collect();
-        let mut y = y0.clone();
-        add_scaled(&mut y, &x, 0.333);
+        let (mut mad, mut sum) = (y0.clone(), y0.clone());
+        vec_mad(&mut mad, &x, 0.333);
+        add_scaled(&mut sum, &x, 0.333);
+        let mut apart = 0;
         for i in 0..37 {
-            assert_eq!(y[i].to_bits(), contracted(x[i], 0.333, y0[i]).to_bits());
+            let (fused, rounded) = (x[i].mul_add(0.333, y0[i]), y0[i] + x[i] * 0.333);
+            apart += usize::from(fused != rounded);
+            assert_eq!(mad[i].to_bits(), contracted(x[i], 0.333, y0[i]).to_bits());
+            let want = if cfg!(target_arch = "aarch64") {
+                fused
+            } else {
+                rounded
+            };
+            assert_eq!(sum[i].to_bits(), want.to_bits());
         }
+        assert!(apart > 0, "the two roundings never differed");
     }
 
     /// `soft_max_ext` with a mask and a sink: the mask cell added after

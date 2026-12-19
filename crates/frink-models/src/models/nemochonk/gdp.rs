@@ -8,7 +8,7 @@
 //! zero and are not kept here
 //! ([`frink_core::gdn::delta_product_step`]).
 
-use frink_core::gdn::{delta_product_step, l2_normalize, DeltaDims, HeadMap};
+use frink_core::gdn::{delta_product_step, gdn_l2_norm, DeltaDims, HeadMap};
 use frink_core::mamba2::{conv_rows, softplus};
 use frink_core::matmul::swiglu;
 use frink_core::recurrent_state::RecurrentState;
@@ -137,8 +137,10 @@ impl Gdp {
         {
             let (q, kv) = row.split_at_mut(h * D_KEY);
             let (k, v) = kv.split_at_mut(UPDATES * h * D_KEY);
-            for head in q.chunks_exact_mut(D_KEY).chain(k.chunks_exact_mut(D_KEY)) {
-                l2_normalize(head, L2_EPS);
+            for heads in [&mut *q, &mut *k] {
+                for head in heads.as_chunks_mut::<D_KEY>().0 {
+                    gdn_l2_norm(head, L2_EPS);
+                }
             }
             delta_product_step(
                 dims,

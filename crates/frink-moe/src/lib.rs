@@ -166,8 +166,7 @@ fn sigmoid(x: f32) -> f32 {
 /// ([`GatingFunction::SqrtSoftplus`]), with `ggml_compute_softplus_f32`'s
 /// softplus: `x` itself past 20, else `log1pf(expf(x))`.
 fn sqrt_softplus(x: f32) -> f32 {
-    let softplus = if x > 20.0 { x } else { x.exp().ln_1p() };
-    softplus.sqrt()
+    frink_core::mamba2::softplus(x).sqrt()
 }
 
 /// The combine weights of selected experts from their unbiased scores,
@@ -178,7 +177,7 @@ fn combine_weights(mut weights: Vec<f32>, norm_w: bool, w_scale: f32) -> Vec<f32
         // ggml clamps the divisor to the smallest normal f16 rather than
         // testing for zero (`ggml_clamp(..., 6.103515625e-5, INFINITY)`),
         // so a degenerate all-zero row yields zeros, not a uniform split.
-        let sum = weights.iter().sum::<f32>().max(6.103_515_6e-5);
+        let sum = frink_core::ggml_f32::vec_sum(&weights).max(6.103_515_6e-5);
         for w in weights.iter_mut() {
             *w /= sum;
         }
@@ -1482,6 +1481,24 @@ mod tests {
             softmax_decision.expert_ids,
             sqrtsoftplus_decision.expert_ids
         );
+    }
+
+    /// The divisor is `ggml_sum_rows`', not a running f32 sum: the two
+    /// round apart on some rows, and the ulp reaches every expert's
+    /// share (#885).
+    #[test]
+    fn the_weights_are_divided_by_ggmls_row_sum() {
+        let mut apart = 0;
+        for seed in 1..200u32 {
+            let row: Vec<f32> = (0..7)
+                .map(|i| ((seed * 31 + i * 17) as f32 * 0.377).sin().abs() + 0.01)
+                .collect();
+            let sum = frink_core::ggml_f32::vec_sum(&row);
+            let want: Vec<f32> = row.iter().map(|w| w / sum).collect();
+            assert_eq!(combine_weights(row.clone(), true, 1.0), want);
+            apart += usize::from(sum != row.iter().sum::<f32>());
+        }
+        assert!(apart > 0, "the two sums never differed");
     }
 
     #[test]

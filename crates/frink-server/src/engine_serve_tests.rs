@@ -126,7 +126,7 @@ async fn an_inkling_gguf_is_served_with_the_engines_own_tokens() {
 async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
     streams_and_serves_its_own_tokens(
         "deepseek4_q8",
-        |path, file, budget| model::load_deepseek4_checkpoint(path, file, budget),
+        model::load_deepseek4_checkpoint,
         Model::Deepseek4,
     )
     .await;
@@ -140,7 +140,7 @@ async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
 async fn a_nemochonk_gguf_is_served_with_the_engines_own_tokens() {
     streams_and_serves_its_own_tokens(
         "nemochonk_mxfp4",
-        |path, file, budget| model::load_nemochonk_checkpoint(path, file, budget),
+        model::load_nemochonk_checkpoint,
         Model::Nemochonk,
     )
     .await;

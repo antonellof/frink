@@ -419,7 +419,7 @@ pub fn load_nemochonk_engine(
             FfnKind::Dense { width } => Some(FfnBody::Dense(r.up_down("", d, width)?)),
             FfnKind::Experts { width, used } => Some(FfnBody::Experts {
                 shortcut: r.read("hc_moe_read", "ffn_pre_exp_norm", d)?,
-                moe: load_moe(&r, il, &hp, (width, used), &mut routed)?,
+                moe: Box::new(load_moe(&r, il, &hp, (width, used), &mut routed)?),
             }),
         };
         let ffn = match body {

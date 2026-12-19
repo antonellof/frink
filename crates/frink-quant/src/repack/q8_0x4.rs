@@ -31,6 +31,23 @@ pub fn q8_0x4_interleave() -> usize {
     preferred_interleave()
 }
 
+/// How many row groups of a `rows`-row Q8_0 weight run interleaved.
+///
+/// On ARM ggml repacks a Q8_0 weight only when four divides its row
+/// count (`ggml_repack_get_optimal_repack_type`), and the whole of any
+/// other one runs the plain product ([`crate::ggml_q8_0_mul_mat`]),
+/// whose f32 order is its own: so no groups there, not groups and a
+/// tail. On x86, where the pin repacks no Q8_0 weight, the interleaved
+/// cell has the plain one's bits and only the speed differs.
+#[inline]
+pub fn q8_0x4_groups(rows: usize) -> usize {
+    if cfg!(target_arch = "aarch64") && !rows.is_multiple_of(Q8_0X4_NROWS) {
+        0
+    } else {
+        rows / Q8_0X4_NROWS
+    }
+}
+
 /// Pack four canonical Q8_0 blocks (same column-block) into one
 /// `block_q8_0x4`. `interleave` is 4 (ARM 4x4) or 8 (4x8).
 pub fn make_block_q8_0x4(

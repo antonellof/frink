@@ -6,10 +6,10 @@
 //! multiplies by `{3}` and `{3, 3}` tensors. Both products go through
 //! `ggml_vec_dot_f32` (`tinyBLAS` wants four rows), whose three elements
 //! are its scalar tail: `fma(x2, w2, fma(x1, w1, x0 * w0))`. Here each
-//! stream is its own plane and [`add_scaled`] is that FMA, a term at a
+//! stream is its own plane and [`vec_mad`] is that FMA, a term at a
 //! time.
 
-use frink_core::ggml_f32::add_scaled;
+use frink_core::ggml_f32::vec_mad;
 use frink_core::matmul::rms_norm;
 use frink_core::par;
 
@@ -48,7 +48,7 @@ fn weighted(
         *o = x * weights[0];
     }
     for s in 1..N_STREAM {
-        add_scaled(out, &planes[s][at.clone()], weights[s]);
+        vec_mad(out, &planes[s][at.clone()], weights[s]);
     }
 }
 

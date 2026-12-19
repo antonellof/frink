@@ -47,10 +47,23 @@ indexer's keys are cached from the first position.
   pre-tokenizer, held to libllama's splits (`tools/oracle/regex_split.py`,
   3074 texts).
 
+**Bit for bit on arm64.** On an M5 Max every intermediate of the plain
+and the MXFP4 fixture equals libllama's on a 30-token prompt, with an f32
+and with an f16 cache. Getting there took four fixes outside the graph,
+each found by dumping every node: the delta net's key norm
+(`gdn_l2_norm`), softplus as `log1pf(expf(x))`, ggml's plain product for a
+Q8_0 weight of 2 or 6 rows, and its repacked cell for MXFP4 (ADR 0009). An
+ulp from any of them shows as nothing until an int8 activation rounds the
+other way, so the 6-token prompt matched before the fixes while others did
+not. `nemochonk_mxfp4_30` is a golden on one that did not: it goes red
+without the Q8_0 fix, and hides the other three, which unit tests hold.
+
 A position that no indexer head likes scores exactly 0, and the order of
 equal scores is open in `ggml_top_k` (ADR 0009). The first version of the
 fixtures had four indexer heads, hit such ties, and drifted from libllama
-from the first one on. The checked-in ones have sixteen.
+from the first one on. The checked-in ones have sixteen. A prompt that
+repeats with a short period can still tie: its positions get identical
+keys.
 
 ## What refuses
 
@@ -63,6 +76,11 @@ from the first one on. The checked-in ones have sixteen.
 - `--lora`, RoPE overrides, a `q8_0` cache, slots, a KV pool and the
   prefix cache, as on the other dedicated engines.
 - Images. llama.cpp has no projector for them at the pin.
+
+**Not parsed in replies yet.** The prompt is llama.cpp's, tool turns
+included, but the model answers with `[TOOL_CALLS]name[ARGS]{...}` and
+`[THINK]...[/THINK]`, and `frink-server` reads neither form: its Mistral
+parser expects the older JSON array. Both arrive as text in `content`.
 
 ## Memory, and how Flash would run
 
@@ -117,4 +135,6 @@ None of these is followed, and none should be before the pin moves.
 1. A real Nano file against libllama (the commands above).
 2. Metal kernels for the delta product and the masked attention, then
    CUDA.
-3. The MTP head as a draft, once the pin has PR 35052.
+3. The `[ARGS]` tool calls and `[THINK]` blocks in the server's reply
+   parsers.
+4. The MTP head as a draft, once the pin has PR 35052.

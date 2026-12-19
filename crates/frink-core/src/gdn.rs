@@ -28,7 +28,7 @@
 //! This file is the arithmetic only; `frink_models::gdn` owns the
 //! projections, the conv, the norms and the gates around it.
 
-use crate::ggml_f32::{add_scaled, vec_dot};
+use crate::ggml_f32::{vec_dot, vec_mad};
 
 /// How V head `h` finds its K head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,19 @@ pub fn l2_normalize(x: &mut [f32], eps: f32) {
     let scale = 1.0 / (sum as f32).sqrt().max(eps);
     for v in x.iter_mut() {
         *v *= scale;
+    }
+}
+
+/// `build_gdn_l2_norm` (`models.h:14`), what the pin's delta nets
+/// normalize a head's query and keys with: `ggml_rms_norm` at `eps / n`,
+/// then `ggml_scale` by `1/sqrt(n)`. So `eps` sits inside the root where
+/// [`l2_normalize`] clamps the divisor with it, and the two products
+/// round apart.
+pub fn gdn_l2_norm(x: &mut [f32], eps: f32) {
+    let n = x.len() as f32;
+    let (rms, unit) = (crate::matmul::rms_scale(x, eps / n), 1.0 / n.sqrt());
+    for v in x.iter_mut() {
+        *v = *v * rms * unit;
     }
 }
 
@@ -159,7 +172,7 @@ pub fn delta_product_step(
                 let kk = &k[(u * n_k_heads + kh) * s..][..s];
                 let want = v[(u * n_v_heads + h) * value_dim + j];
                 let d = (want - vec_dot(row, kk)) * beta[u * n_v_heads + h];
-                add_scaled(row, kk, d);
+                vec_mad(row, kk, d);
             }
             *o = vec_dot(row, qh) * scale;
         }
@@ -446,6 +459,21 @@ mod tests {
         let mut z = [0.0f32, 0.0];
         l2_normalize(&mut z, 1e-6);
         assert_eq!(z, [0.0, 0.0]);
+    }
+
+    /// `[3, 4]` at `eps = 11`: `x / sqrt(25 + 11)`, where the clamped
+    /// form divides by 11. And a zero head stays zero.
+    #[test]
+    fn the_delta_nets_norm_has_its_epsilon_inside_the_root() {
+        let mut v = [3.0f32, 4.0];
+        gdn_l2_norm(&mut v, 11.0);
+        assert!(
+            (v[0] - 0.5).abs() < 1e-6 && (v[1] - 4.0 / 6.0).abs() < 1e-6,
+            "{v:?}"
+        );
+        let mut z = [0.0f32; 4];
+        gdn_l2_norm(&mut z, 1e-6);
+        assert_eq!(z, [0.0; 4]);
     }
 
     /// `ops.cpp:4710` adds `(ggml_float)(xi * xi)`: each square rounded

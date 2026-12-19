@@ -32,7 +32,7 @@ pub fn softplus(x: f32) -> f32 {
     if x > 20.0 {
         x
     } else {
-        (1.0 + x.exp()).ln()
+        x.exp().ln_1p()
     }
 }
 
@@ -481,7 +481,9 @@ mod tests {
     fn softplus_is_ggml_s() {
         assert!((softplus(0.0) - 2f32.ln()).abs() < 1e-7);
         assert_eq!(softplus(25.0), 25.0);
-        assert!((softplus(-30.0)).abs() < 1e-6);
+        // `log1pf(expf(x))`: `logf(1 + expf(x))` is 0 here, because the
+        // sum rounds to 1, and an ulp off at many other points.
+        assert_eq!(softplus(-30.0), (-30f32).exp());
     }
 
     /// Two channels, taps `[1, 2, 3]` and `[0, 0, 1]`: the newest input
