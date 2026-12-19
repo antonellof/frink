@@ -324,6 +324,24 @@ mod decodes {
         );
     }
 
+    /// MiniCPM-V (step 7) through a `llama` text tower, on both engines:
+    /// the 2.6 markers over 3 by 2 slices, and over a sliced image beside
+    /// one that is its overview alone; 2.5's, and a file of each kind that
+    /// leaves the query count to its version.
+    ///
+    /// Sabotage: `MINICPMV_26` for version 2 (`mmproj::markers`); red.
+    #[test]
+    fn minicpmv_through_the_cli() {
+        let text = "minicpmv_text";
+        check("minicpmv26_grid", "minicpmv26_mmproj", text, "grid");
+        let two = &["tall", "small"];
+        check_images("minicpmv26_two_b5", "minicpmv26_mmproj", text, two, None);
+        check("minicpmv25_tall", "minicpmv25_mmproj", text, "tall");
+        let qwen3 = "minicpmv_text_qwen3";
+        check("minicpmv26_qwen3_grid", "minicpmv26_mmproj", qwen3, "grid");
+        check_images("minicpmv40_two", "minicpmv40_mmproj", text, two, None);
+    }
+
     /// An image's tiles count against the context: 63 image rows and
     /// their markers, 85 in all, are refused at `-c 85`, which leaves no
     /// room to generate, and served at `-c 86`, one token.

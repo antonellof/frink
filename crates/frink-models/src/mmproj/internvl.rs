@@ -164,6 +164,7 @@ pub(super) fn load_internvl(file: &GgufFile) -> Result<InternVlVision, MmprojErr
         &hp,
         TowerShape {
             class_token: true,
+            position_buckets: None,
             blocks: BlockShape {
                 fused_qkv: false,
                 qkv_bias_required: false,

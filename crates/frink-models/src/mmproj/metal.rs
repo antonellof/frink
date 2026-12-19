@@ -20,7 +20,7 @@ use frink_metal::vision::{
 use half::f16;
 
 use super::backend::VisionOps;
-use super::config::{MmprojError, Qkv, VisionHparams};
+use super::config::{MmprojError, Qkv};
 use super::ops::{Linear, Matrix, Norm, NormKind, RopePairs, VisionRope};
 
 fn device(e: MetalError) -> MmprojError {
@@ -200,14 +200,12 @@ impl VisionOps for MetalOps {
         q: &VisionBuf,
         k: &VisionBuf,
         v: &VisionBuf,
-        hp: &VisionHparams,
-        n: usize,
+        heads: (usize, usize),
+        (n_q, n_kv): (usize, usize),
         window_ends: Option<&[usize]>,
     ) -> Result<VisionBuf, MmprojError> {
-        let visible = visible_ranges(n, window_ends)?;
-        self.s
-            .attention(q, k, v, (hp.n_head, hp.d_head), &visible)
-            .map_err(device)
+        let visible = visible_ranges((n_q, n_kv), window_ends)?;
+        self.s.attention(q, k, v, heads, &visible).map_err(device)
     }
 
     fn add(&mut self, acc: &mut VisionBuf, x: &VisionBuf) -> Result<(), MmprojError> {
@@ -235,25 +233,26 @@ impl VisionOps for MetalOps {
     }
 }
 
-/// The keys `[lo, hi)` each of `n` queries sees: all of them, or the
-/// window (`ends`, ascending, the last `n`) the query is in. The same
-/// blocks `frink_core`'s `Visible::Blocks` gives the CPU kernels.
+/// The keys `[lo, hi)` of `n_kv` each of `n_q` queries sees: all of them,
+/// or the window (`ends`, ascending, the last `n_kv`, as many queries as
+/// keys) the query is in. The same blocks `frink_core`'s
+/// `Visible::Blocks` gives the CPU kernels.
 pub fn visible_ranges(
-    n: usize,
+    (n_q, n_kv): (usize, usize),
     window_ends: Option<&[usize]>,
 ) -> Result<Vec<(u32, u32)>, MmprojError> {
     let u = |v: usize| {
-        u32::try_from(v).map_err(|_| MmprojError::Device(format!("{n} tokens is past u32")))
+        u32::try_from(v).map_err(|_| MmprojError::Device(format!("{n_kv} tokens is past u32")))
     };
     let Some(ends) = window_ends else {
-        return Ok(vec![(0, u(n)?); n]);
+        return Ok(vec![(0, u(n_kv)?); n_q]);
     };
-    if ends.last() != Some(&n) || ends.windows(2).any(|w| w[0] >= w[1]) {
+    if n_q != n_kv || ends.last() != Some(&n_kv) || ends.windows(2).any(|w| w[0] >= w[1]) {
         return Err(MmprojError::Invalid(format!(
-            "attention windows ending at {ends:?} do not tile {n} tokens"
+            "attention windows ending at {ends:?} do not tile {n_kv} tokens for {n_q} queries"
         )));
     }
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(n_q);
     let mut lo = 0;
     for &hi in ends {
         out.extend(std::iter::repeat_n((u(lo)?, u(hi)?), hi - lo));
@@ -270,7 +269,7 @@ mod tests {
     /// nothing past it; no windows is every key for every query.
     #[test]
     fn each_query_sees_its_windows_keys() {
-        let r = visible_ranges(8, Some(&[4, 6, 8])).unwrap();
+        let r = visible_ranges((8, 8), Some(&[4, 6, 8])).unwrap();
         assert_eq!(
             r,
             [
@@ -284,8 +283,11 @@ mod tests {
                 (6, 8)
             ]
         );
-        assert_eq!(visible_ranges(3, None).unwrap(), [(0, 3); 3]);
-        assert!(visible_ranges(8, Some(&[4, 6])).is_err());
-        assert!(visible_ranges(8, Some(&[4, 4, 8])).is_err());
+        assert_eq!(visible_ranges((3, 3), None).unwrap(), [(0, 3); 3]);
+        // A resampler's queries each see every key, however many.
+        assert_eq!(visible_ranges((2, 5), None).unwrap(), [(0, 5); 2]);
+        assert!(visible_ranges((2, 5), Some(&[5])).is_err());
+        assert!(visible_ranges((8, 8), Some(&[4, 6])).is_err());
+        assert!(visible_ranges((8, 8), Some(&[4, 4, 8])).is_err());
     }
 }

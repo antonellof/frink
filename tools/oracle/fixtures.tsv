@@ -298,6 +298,11 @@ minicpm5_moe_tiny                        match                        make_minic
 minicpm_attention_scale_tiny             both-fail                    make_minicpm_fixture.py OUT --attention-scale  # libllama ee467158 aborts creating its context (the fused-op probe in llama_context::sched_reserve builds a flash-attention graph even with flash attention off): ggml.c:5531 asserts Q row strides are multiples of 16 bytes, which this fixture's head width is not; frink still refuses it by name
 minicpm_declared_tiny                    match                        make_minicpm_fixture.py OUT --declared
 minicpm_tiny                             match                        make_minicpm_fixture.py OUT
+minicpmv25_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT --v25  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+minicpmv26_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+minicpmv40_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT --v40  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+minicpmv_text_tiny                       match                        make_minicpmv_mmproj_fixture.py OUT --text
+minicpmv_text_qwen3_tiny                 match                        make_minicpmv_mmproj_fixture.py OUT --text-qwen3
 minimax_01_array_tiny                    match                        make_minimax_01_fixture.py OUT --array
 minimax_01_fused_qkv_tiny                match                        make_minimax_01_fixture.py OUT --fused-qkv
 minimax_01_output_tiny                   match                        make_minimax_01_fixture.py OUT --output

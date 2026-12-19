@@ -117,6 +117,17 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **MiniCPM-V images** (#407, multimodal step 7): the `resampler` mmproj
+  (MiniCPM-V 2.5, 2.6, 4.0 and 4.5, and MiniCPM-o's images) is served on
+  the CPU and on Metal, from `frink run --mmproj --image`, the server's
+  chat routes and the library, through `llama`, `qwen2` and `qwen3` text
+  towers; `qwen3` did not decode image rows before. It used to be refused.
+  An image is an overview and then slices that keep their own aspect, each
+  in the markers its version takes, and every slice is 64 or 96 rows
+  whatever its size. Four embedding and five decode goldens from libmtmd,
+  on synthetic fixtures, cover all six versions the pin takes.
+  MiniCPM-V 4.6 and 4.7 are other projectors, refused by name.
+
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
   `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
   from `frink run --mmproj --image`, the server's chat routes and the

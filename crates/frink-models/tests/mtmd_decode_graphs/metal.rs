@@ -167,7 +167,8 @@ fn metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
     }
 }
 
-/// Pixtral's, LLaVA's (1.5 and 1.6), Idefics3's and InternVL's image batches are causal on the device too: decoded
+/// Pixtral's, LLaVA's (1.5 and 1.6), Idefics3's, InternVL's
+/// and MiniCPM-V's image batches are causal on the device too: decoded
 /// non-causally, or scaled as Gemma's tokens, the image misses libmtmd
 /// by more than twice [`METAL_TOL`] with the host's encoder and by more
 /// than [`METAL_ENCODER_TOL`] with Metal's. Without this, a device arm
@@ -187,6 +188,7 @@ fn metal_text_position_rows_are_causal_and_unscaled() {
             "idefics3_large",
             "internvl_large",
             "llava16_large",
+            "minicpmv26_two_b5",
         ] {
             let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
             let g = golden(name);

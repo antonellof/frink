@@ -459,6 +459,16 @@ mod served {
         images: &["tall", "small"],
     };
 
+    /// Two images through the MiniCPM-V tower (step 7) and a `llama` text
+    /// tower: an overview and 1 by 2 slices in their markers, then an
+    /// overview alone in its own.
+    const MINICPMV: Case = Case {
+        golden: "minicpmv26_two_b5",
+        text: "minicpmv_text",
+        mmproj: "minicpmv26_mmproj",
+        images: &["tall", "small"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -636,6 +646,15 @@ mod served {
         every_chat_route_answers_libmtmds_tokens(INTERNVL).await;
     }
 
+    /// A sliced image and a whole one through the three routes.
+    ///
+    /// Sabotage: no markers around an overview alone (`Chunks::image`);
+    /// red.
+    #[tokio::test]
+    async fn minicpmv_images_reach_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(MINICPMV).await;
+    }
+
     /// An image's rows are counted before the encoder runs: a deployment
     /// whose context they fill refuses the request in `media::chunks`,
     /// with the refusal any prompt too long gets, rather than encoding
@@ -770,6 +789,15 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_internvl_images_reach_libmtmds_tokens_through_every_chat_route() {
         on_metal(INTERNVL).await;
+    }
+
+    /// [`minicpmv_images_reach_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_minicpmv_images_reach_libmtmds_tokens_through_every_chat_route() {
+        on_metal(MINICPMV).await;
     }
 
     #[cfg(feature = "metal")]

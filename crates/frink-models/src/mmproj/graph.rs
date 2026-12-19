@@ -217,7 +217,7 @@ impl VisionLayer {
             tap.emit(b, || format!("Qcur-{il}"), &q)?;
             tap.emit(b, || format!("Kcur-{il}"), &k)?;
         }
-        let kqv = b.attention(&q, &k, &v, hp, n, x.window_ends)?;
+        let kqv = b.attention(&q, &k, &v, (hp.n_head, hp.d_head), (n, n), x.window_ends)?;
         tap.emit(b, || format!("kqv_out-{il}"), &kqv)?;
         let mut cur = b.linear(&self.o, &kqv, n)?;
         if let Some(scale) = &self.ls1 {

@@ -13,7 +13,7 @@
 //! differently changes the pixels before any of this runs.
 
 use super::config::MmprojError;
-use super::tiles::{ImageParts, TileResize};
+use super::tiles::{ImageParts, TileResize, TileRule};
 
 /// An 8-bit RGB image, rows top to bottom, `[r, g, b]` per pixel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,17 +100,24 @@ impl SmartResize {
             h_bar = ceil_by(h * beta);
             w_bar = ceil_by(w * beta);
         }
-        if max_px > 0 && w_bar * h_bar > max_px {
-            // `limit_long_edge`: a thin image's short edge was raised to
-            // `align`, so cut the long one.
-            let long = max_px / w_bar.min(h_bar) / align * align;
-            if w_bar > h_bar {
-                w_bar = align.max(long);
-            } else {
-                h_bar = align.max(long);
-            }
+        if max_px > 0 {
+            (w_bar, h_bar) = limit_long_edge((w_bar, h_bar), align, max_px);
         }
         (w_bar as usize, h_bar as usize)
+    }
+}
+
+/// `img_tool::limit_long_edge`: a thin image's short edge was raised to
+/// `align`, so a size past `max_pixels` has its long one cut.
+pub(super) fn limit_long_edge((w, h): (i64, i64), align: i64, max_pixels: i64) -> (i64, i64) {
+    if w * h <= max_pixels {
+        return (w, h);
+    }
+    let long = align.max(max_pixels / w.min(h) / align * align);
+    if w > h {
+        (long, h)
+    } else {
+        (w, long)
     }
 }
 
@@ -137,16 +144,20 @@ pub enum Resize {
         /// `hparams.image_pad_color`.
         pad: [u8; 3],
     },
-    /// `mtmd_image_preprocessor_idefics3`, `_internvl` and `_llava_uhd`:
-    /// an overview and a grid of tiles.
+    /// `mtmd_image_preprocessor_idefics3`, `_internvl` and `_llava_uhd`
+    /// (LLaVA 1.6's and MiniCPM-V's): an overview and a grid of tiles.
     Tiles(TileResize),
 }
 
 impl Resize {
     /// The side of the square the tower reads, whole image or tile; 0
-    /// where the preprocessor sizes each image.
+    /// where the preprocessor sizes each image or tile.
     pub fn square_side(&self) -> usize {
         match self {
+            Self::Tiles(TileResize {
+                rule: TileRule::Uhd { .. },
+                ..
+            }) => 0,
             Self::Letterbox { side, .. } | Self::Tiles(TileResize { side, .. }) => *side,
             Self::Smart(_) | Self::SmartLetterbox(_) => 0,
         }
@@ -165,13 +176,12 @@ impl Resize {
             }
             Self::Letterbox { side, .. } => ImageParts::One((*side, *side)),
             Self::Tiles(tiles) => {
-                let tile = (tiles.side, tiles.side);
                 let Some(grid) = tiles.grid(width, height)? else {
-                    return Ok(ImageParts::One(tile));
+                    return Ok(ImageParts::One((tiles.side, tiles.side)));
                 };
                 ImageParts::Tiled {
-                    overview: tile,
-                    tiles: vec![tile; grid.cols * grid.rows],
+                    overview: grid.overview,
+                    tiles: vec![grid.tile; grid.cols * grid.rows],
                     cols: grid.cols,
                     rows: grid.rows,
                 }

@@ -1,6 +1,6 @@
 //! The projectors that cut an image into tiles, each tile an image chunk
-//! of its own (docs/plans/multimodal.md, step 7): Idefics3, InternVL and
-//! LLaVA 1.6.
+//! of its own (docs/plans/multimodal.md, step 7): Idefics3, InternVL,
+//! LLaVA 1.6 and MiniCPM-V.
 
 use super::*;
 
@@ -45,6 +45,9 @@ fn tiled_rows_are_causal_and_unscaled() {
         "idefics3_two_b5",
         "internvl_large",
         "llava16_large",
+        "minicpmv26_grid",
+        "minicpmv26_two_b5",
+        "minicpmv26_qwen3_grid",
     ] {
         let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
         let g = golden(name);
@@ -108,4 +111,49 @@ fn llava16_decodes_through_a_tiled_image_and_a_whole_one() {
 #[test]
 fn llava16_decodes_through_an_image_two_pinpoints_tie_on() {
     check_named("llava16_square");
+}
+
+/// MiniCPM-V 2.6's markers (version 3, which 4, 5, 6 and 100045 share): the
+/// overview in `<image>`, then six slices row by row, each in `<slice>`,
+/// and a newline between the two rows, causal, at text positions.
+///
+/// Sabotage: `overview_first: false`, or `row_end` after every slice
+/// (`mmproj::markers`); red at the chunk lines.
+#[test]
+fn minicpmv26_decodes_through_an_overview_and_six_slices() {
+    check_named("minicpmv26_grid");
+}
+
+/// A sliced image (1 by 2) and one that is its overview alone, which has
+/// the overview's markers all the same, in batches of five.
+#[test]
+fn minicpmv26_decodes_through_a_sliced_image_and_a_whole_one() {
+    check_named("minicpmv26_two_b5");
+}
+
+/// MiniCPM-Llama3-V 2.5's markers (version 2): each slice in `<image>`
+/// too, one `<slice>` around them all; and 96 queries, which the file
+/// does not say.
+///
+/// Sabotage: `MINICPMV_26` for version 2; red at the chunk lines.
+#[test]
+fn minicpmv25_decodes_with_its_own_markers_and_query_count() {
+    check_named("minicpmv25_tall");
+}
+
+/// MiniCPM-V 4.0 (version 5): 2.6's markers, and 64 queries, which the
+/// file does not say.
+#[test]
+fn minicpmv40_decodes_with_its_own_query_count() {
+    check_named("minicpmv40_two");
+}
+
+/// The same slices through `qwen3`, the text model of MiniCPM-V 4.5 and
+/// MiniCPM-o 4.5: rows at text positions, before its norm on Q and K.
+///
+/// Sabotage: `text_position_embedding_rows: None`
+/// (`crate::models::qwen3`); red, refused by name.
+#[test]
+fn minicpmv_slices_decode_through_qwen3() {
+    check_named("minicpmv26_qwen3_grid");
 }
