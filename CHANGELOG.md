@@ -88,8 +88,9 @@ are the ones worth reading twice.
   tiles and an overview, each encoded alone and placed behind the markers
   libmtmd writes. A prompt whose images do not fit the context is refused
   before any image is encoded, for every projector. Six embedding and
-  four decode goldens from libmtmd, on synthetic fixtures: no real
-  SmolVLM file has been run. LLaVA 1.6's tiles are still refused.
+  four decode goldens from libmtmd, on synthetic fixtures, and a real
+  SmolVLM-500M run against it: the same 48 tokens on the CPU; on Metal the
+  text parts at a near tie, from Q8_0 activation precision. LLaVA 1.6's tiles are still refused.
 
 - **LLaVA 1.5 images** (#407, multimodal step 7): the `mlp` mmproj is
   served on the CPU and on Metal, from `frink run --mmproj --image`, the

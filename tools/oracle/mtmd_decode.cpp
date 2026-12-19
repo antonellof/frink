@@ -32,7 +32,8 @@
 //
 // `REF_DECODE_STEPS=N` (default 32) and `MTMD_N_BATCH=B` (default 16,
 // below the large fixture image's 35 rows, so an image is decoded in
-// more than one batch) set the decode.
+// more than one batch) set the decode. `MTMD_N_CTX=C` (default 256, what
+// every golden uses) sizes the context: a real model's image needs more.
 //
 // The text context is the one every text golden here uses
 // (scripts/gptoss_reference_logits.cpp): F32 KV and flash attention
@@ -74,8 +75,9 @@ int main(int argc, char ** argv) {
     const char * prompt = argv[argc - 1];
     const int n_steps = env_int("REF_DECODE_STEPS", 32);
     const int n_batch = env_int("MTMD_N_BATCH", 16);
-    if (n_steps < 1 || n_batch < 1) {
-        std::fprintf(stderr, "REF_DECODE_STEPS and MTMD_N_BATCH must be positive\n");
+    const int n_ctx = env_int("MTMD_N_CTX", 256);
+    if (n_steps < 1 || n_batch < 1 || n_ctx < 1) {
+        std::fprintf(stderr, "REF_DECODE_STEPS, MTMD_N_BATCH and MTMD_N_CTX must be positive\n");
         return 2;
     }
     llama_log_set(quiet, nullptr);
@@ -92,7 +94,7 @@ int main(int argc, char ** argv) {
     }
 
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = 256;
+    cparams.n_ctx = n_ctx;
     cparams.n_batch = n_batch;
     cparams.n_ubatch = n_batch;
     cparams.no_perf = true;

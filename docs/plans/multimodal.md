@@ -1738,10 +1738,23 @@ decode, from the CLI, the server and the library, through a plain
 mmprojs are held to libmtmd; BF16 and Q8_0 blocks load through the
 readers the other towers use, with no Idefics3 golden of their own.
 
-**No real SmolVLM file has been run** (agents download no models). The
-run still to do, against `llama-mtmd-cli` built at the pin, with a model
-of upstream's own test (`ggml-org/SmolVLM-500M-Instruct-GGUF`,
-`tools/mtmd/tests.sh`):
+**A real SmolVLM has been run**: `ggml-org/SmolVLM-500M-Instruct-GGUF`
+(a model of upstream's own test, `tools/mtmd/tests.sh`), Q8_0 text and
+Q8_0 mmproj, one 996x1000 JPEG (five image chunks of 64 rows), 48 greedy
+tokens, against libmtmd + libllama at the pin on the CPU
+(`tools/oracle/mtmd_decode.cpp` with a larger `MTMD_N_CTX`):
+
+- The CPU, with an f32 and with an f16 KV, and the Metal encoder with the
+  decode on the CPU: the reference's text.
+- The decode on Metal, with either encoder, parts from it at generated
+  token 18, where the reference's top two are 0.037 apart, the closest of
+  the 48.
+- The cause is the precision of Q8_0 activations, not the image path.
+  `frink parity` on text alone (20 tokens, 32 steps) is at KL 0 on the
+  CPU, at worst 3.135e-3 on Metal, and at worst 3.112e-3 on the CPU with
+  `FRINK_CPU_INT_DOT=0`, at the same steps ([CLI](../CLI.md)).
+
+Still to do, against `llama-mtmd-cli` itself:
 
 ```bash
 llama-mtmd-cli -m SmolVLM-500M-Instruct-Q8_0.gguf \
@@ -1940,7 +1953,8 @@ counts that allow no grid.
 `scripts/make_internvl_mmproj_fixture.py`: tiles of 36 pixels in patches
 of 6, a shuffle of 2, at most 6 tiles, so nine rows a tile; with `--f16`
 and no tile counts; with `--qk-norm` and at least 2 tiles; and `--text`, a
-`qwen2` model with the markers. `large` is cut 3 across and 2 down, `tall`
+`qwen2` model with the markers. The tower's eps is 0.1, so that the
+projector norm's own 1e-5 shows. `large` is cut 3 across and 2 down, `tall`
 2 across and 3 down, `strip` (150x12) 5 by 1, or 3 by 2 from a least of 2,
 and `small` (31x19) is not cut. The text seed and the prompts were
 searched for, so that no decode step's top two logits are within 0.06 in
@@ -1965,9 +1979,9 @@ script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
   refusal above.
 - `tests/mtmd_decode_graphs.rs`: the four decodes on the host CPU, all 32
   greedy tokens equal, logits within 3.6e-6 of the same Mac's libmtmd.
-- On Metal (Apple GPU, `--ignored`): the tower within 2.3e-2 of libmtmd
-  (mean at most 2.9e-3); the decodes within 1.7e-3 with the host encoder
-  and 1.9e-2 with the Metal encoder, every token equal.
+- On Metal (Apple GPU, `--ignored`): the tower within 2.0e-2 of libmtmd
+  (mean at most 3.0e-3); the decodes within 1.9e-3 with the host encoder
+  and 1.5e-2 with the Metal encoder, every token equal.
 - `frink-cli`'s `internvl_through_the_cli` (the four decode goldens) and
   `frink-server`'s
   `internvl_images_reach_libmtmds_tokens_through_every_chat_route` (two
@@ -2012,9 +2026,10 @@ script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
 
   Gemma 3's image batches take the per-layer arm on Metal (the fused
   arms are causal) and the per-query host attention. Nothing here was
-  run on a real Gemma 3, Mistral Small, Pixtral 12B, LLaVA, SmolVLM or
-  InternVL file (agents download no models): a run of each with its mmproj
-  against `llama-mtmd-cli` at the pin is still to do.
+  run on a real Gemma 3, Mistral Small, Pixtral 12B, LLaVA or
+  InternVL file: a run of each with its mmproj against libmtmd at the pin
+  is still to do. SmolVLM's is recorded under "Step 7 as landed:
+  Idefics3".
 - **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`), still
   refused. The tower and the projector are 1.5's, and the chunks, the
   context check, the CLI and the server already take tiles. What is
