@@ -14,8 +14,8 @@ use frink_models::grammar::Grammar;
 use super::wire::Turn;
 use super::{compile, Forced, ToolSpec};
 use crate::output::{parse_output, OutputPosture};
-use crate::policy::parser::harmony;
 use crate::policy::parser::tool_call::{ToolCallParser, ToolSchema};
+use crate::policy::parser::{gemma, harmony};
 use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
 use crate::{ApiError, ToolDef, ToolFunctionDef};
 
@@ -23,6 +23,7 @@ use crate::{ApiError, ToolDef, ToolFunctionDef};
 fn prompt_of(format: ToolCallFormat) -> &'static str {
     match format {
         ToolCallFormat::GptOss => harmony::PROMPT,
+        ToolCallFormat::Gemma4 => gemma::PROMPT,
         _ => "",
     }
 }
@@ -556,7 +557,7 @@ fn a_json_argument_may_sit_on_its_own_line_and_still_arrive_typed() {
 /// nesting through a cycle, and a schema upstream cannot read.
 ///
 /// Sabotage: sort the properties by their bytes; write every key bare;
-/// red.
+/// read a list of types as its first; red.
 #[test]
 fn a_gemma_call_is_held_to_the_shape_of_its_arguments() {
     let calls = |schema: &serde_json::Value| {
@@ -617,6 +618,20 @@ fn a_gemma_call_is_held_to_the_shape_of_its_arguments() {
     assert!(!takes("tree:{kids:[{v:1},{kids:[]}],v:3}"));
     assert!(!takes("tree:3"));
 
+    let either = serde_json::json!({
+        "type": "object",
+        "properties": {"a": {
+            "type": ["object", "array"],
+            "properties": {"b": {"type": "string"}},
+            "required": ["b"],
+            "items": {"type": "string"},
+        }},
+        "required": ["a"],
+    });
+    let takes = calls(&either);
+    assert!(takes("a:{b:1}") && takes("a:[1,2]"));
+    assert!(!takes("a:{c:1}") && !takes("a:1"));
+
     for schema in [
         serde_json::json!({"type": "object", "properties": {"a": {"type": "banana"}}}),
         serde_json::json!({"type": "object", "properties": {"a": {"$ref": "#/nope"}}}),
@@ -643,7 +658,9 @@ fn a_gemma_turn_holds_one_call_unless_parallel() {
                 parallel,
                 bare_invoke: false,
             };
-            let grammar = compile(&offered, ToolCallFormat::Gemma4, turn).expect("a grammar");
+            let grammar = compile(&offered, ToolCallFormat::Gemma4, turn)
+                .and_then(|compiled| compiled.start(gemma::PROMPT))
+                .expect("a grammar");
             let whole = |pieces: &[&str]| feed(&grammar, pieces).unwrap_or(false);
             assert!(whole(&[call]));
             assert_eq!(whole(&[call, call]), parallel);

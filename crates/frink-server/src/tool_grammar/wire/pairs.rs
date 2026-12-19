@@ -20,12 +20,13 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use frink_models::grammar::json_schema::GrammarBuilder;
+use frink_models::grammar::json_schema::{GrammarBuilder, GrammarSize};
+use frink_models::grammar::SchemaError;
 
 use super::{parameters, Start, Turn};
 use crate::policy::parser::gemma;
 use crate::tool_grammar::exclude::{bind, text_excluding, text_until};
-use crate::tool_grammar::{escape, ToolSpec};
+use crate::tool_grammar::{escape, schema_refused, ToolSpec};
 use crate::ApiError;
 
 const CALLS: &str = "tool-calls-rest";
@@ -52,22 +53,25 @@ pub(super) fn pairs_root(
                 escape(gemma::CHANNEL_CLOSE)
             ),
         );
-        format!(r#"{thought}? "{open}" {CALLS}"#)
+        let start = escape(gemma::PROMPT);
+        format!(r#"("{start}")? {thought}? "{open}" {CALLS}"#)
     } else {
         text_until(builder, "trigger", &[(gemma::BLOCK_OPEN, CALLS)], true)?
     };
     value_rules(builder)?;
 
     let mut names = Vec::with_capacity(tools.len());
+    let mut size = GrammarSize::default();
     for (i, tool) in tools.iter().enumerate() {
-        let args = match Shapes::of(parameters(tool), &format!("tool-{i}-args")) {
+        let args = match Shapes::of(parameters(tool), &format!("tool-{i}-args"), &mut size) {
             Ok((args, rules)) => {
                 for (name, body) in rules {
                     bind(builder, &name, &body)?;
                 }
                 args
             }
-            Err(Unread(why)) => {
+            Err(Refusal::TooLarge(e)) => return Err(schema_refused(tool.name, &e)),
+            Err(Refusal::Unread(why)) => {
                 tracing::warn!(
                     "the calls of tool {:?} may hold any arguments: {why}",
                     tool.name
@@ -93,7 +97,7 @@ pub(super) fn pairs_root(
         String::new()
     };
     bind(builder, CALLS, &format!("{call}{more}"))?;
-    Ok((root, Start::FirstToken))
+    Ok((root, Start::Prompt(gemma::PROMPT)))
 }
 
 /// Any value, in Gemma's spelling.
@@ -128,13 +132,24 @@ fn value_rules(builder: &mut GrammarBuilder) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Why a schema is read as "any object", as upstream reads every schema
-/// its model of one (`common/json-schema.cpp`) has no node for.
+/// Why a schema has no rules.
 #[derive(Debug, PartialEq, Eq)]
-struct Unread(String);
+enum Refusal {
+    /// Read as "any object", as upstream reads every schema its model of
+    /// one (`common/json-schema.cpp`) has no node for.
+    Unread(String),
+    /// Past [`GrammarSize`]'s limits, which upstream does not have.
+    TooLarge(SchemaError),
+}
 
-fn unread<T>(why: impl Into<String>) -> Result<T, Unread> {
-    Err(Unread(why.into()))
+impl From<SchemaError> for Refusal {
+    fn from(e: SchemaError) -> Self {
+        Refusal::TooLarge(e)
+    }
+}
+
+fn unread<T>(why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal::Unread(why.into()))
 }
 
 /// `COMMON_RECURSIVE_LIMIT`.
@@ -166,17 +181,24 @@ struct Shapes<'a> {
     /// The rule of each target already written.
     named: BTreeMap<String, String>,
     rules: Vec<(String, String)>,
+    /// Of all the tools of the request.
+    size: &'a mut GrammarSize,
 }
 
 impl<'a> Shapes<'a> {
     /// The rule of the whole argument list, and the rules it needs.
-    fn of(schema: &'a Value, prefix: &'a str) -> Result<(String, Vec<(String, String)>), Unread> {
+    fn of(
+        schema: &'a Value,
+        prefix: &'a str,
+        size: &'a mut GrammarSize,
+    ) -> Result<(String, Vec<(String, String)>), Refusal> {
         let mut shapes = Shapes {
             root: schema,
             prefix,
             targets: BTreeMap::new(),
             named: BTreeMap::new(),
             rules: Vec::new(),
+            size,
         };
         let node = shapes.node(schema, 1)?;
         if !matches!(node, Node::Object { .. }) {
@@ -186,10 +208,23 @@ impl<'a> Shapes<'a> {
         Ok((rule, shapes.rules))
     }
 
-    fn node(&mut self, schema: &Value, depth: usize) -> Result<Node, Unread> {
+    fn node(&mut self, schema: &Value, depth: usize) -> Result<Node, Refusal> {
+        self.node_as(schema, None, depth)
+    }
+
+    /// The node of `schema` with `one_type` as its `"type"`, where
+    /// upstream copies the schema for each entry of a list of types.
+    fn node_as(
+        &mut self,
+        schema: &Value,
+        one_type: Option<&Value>,
+        depth: usize,
+    ) -> Result<Node, Refusal> {
+        self.size.node()?;
         if depth > DEPTH {
             return unread("its schema is nested too deep");
         }
+        let whole = schema;
         let schema = match schema {
             Value::Bool(true) => return Ok(Node::Value),
             Value::Object(schema) => schema,
@@ -203,13 +238,11 @@ impl<'a> Shapes<'a> {
                 return Ok(Node::AnyOf(self.nodes(any, depth)?));
             }
         }
-        let kind = match schema.get("type") {
+        let kind = match one_type.or_else(|| schema.get("type")) {
             Some(Value::Array(types)) => {
                 let mut any = Vec::with_capacity(types.len());
                 for one in types {
-                    let mut schema = schema.clone();
-                    schema.insert("type".to_string(), one.clone());
-                    any.push(self.node(&Value::Object(schema), depth + 1)?);
+                    any.push(self.node_as(whole, Some(one), depth + 1)?);
                 }
                 return match any.is_empty() {
                     true => unread("a \"type\" lists nothing"),
@@ -273,7 +306,7 @@ impl<'a> Shapes<'a> {
         }
     }
 
-    fn nodes(&mut self, schemas: &Value, depth: usize) -> Result<Vec<Node>, Unread> {
+    fn nodes(&mut self, schemas: &Value, depth: usize) -> Result<Vec<Node>, Refusal> {
         match schemas.as_array() {
             Some(schemas) if !schemas.is_empty() => {
                 schemas.iter().map(|s| self.node(s, depth + 1)).collect()
@@ -282,7 +315,7 @@ impl<'a> Shapes<'a> {
         }
     }
 
-    fn reference(&mut self, reference: &Value, depth: usize) -> Result<Node, Unread> {
+    fn reference(&mut self, reference: &Value, depth: usize) -> Result<Node, Refusal> {
         let Some(path) = reference.as_str().filter(|r| r.starts_with("#/")) else {
             return unread(format!("{reference} is no reference into the schema"));
         };
@@ -306,7 +339,7 @@ impl<'a> Shapes<'a> {
         Ok(Node::Ref(path.to_string()))
     }
 
-    fn object(&mut self, schema: &Map<String, Value>, depth: usize) -> Result<Node, Unread> {
+    fn object(&mut self, schema: &Map<String, Value>, depth: usize) -> Result<Node, Refusal> {
         let required: Vec<&str> = schema
             .get("required")
             .and_then(Value::as_array)
@@ -337,7 +370,7 @@ impl<'a> Shapes<'a> {
         Ok(Node::Object { properties, open })
     }
 
-    fn array(&mut self, schema: &Map<String, Value>, depth: usize) -> Result<Node, Unread> {
+    fn array(&mut self, schema: &Map<String, Value>, depth: usize) -> Result<Node, Refusal> {
         match schema.get("items").or_else(|| schema.get("prefixItems")) {
             Some(Value::Array(items)) => {
                 let items = items.iter().map(|item| self.node(item, depth + 1));
@@ -365,12 +398,14 @@ impl<'a> Shapes<'a> {
     }
 
     fn bound(&mut self, name: &str, body: String) -> String {
+        self.size.rule(name, &body);
         self.rules.push((name.to_string(), body));
         name.to_string()
     }
 
     /// What to write for a value of `node`, its own rules under `name`.
-    fn rule(&mut self, node: &Node, name: &str, depth: usize) -> Result<String, Unread> {
+    fn rule(&mut self, node: &Node, name: &str, depth: usize) -> Result<String, Refusal> {
+        self.size.check()?;
         if depth > DEPTH {
             return unread("its schema is nested too deep");
         }
@@ -441,7 +476,7 @@ impl<'a> Shapes<'a> {
         open: bool,
         name: &str,
         depth: usize,
-    ) -> Result<String, Unread> {
+    ) -> Result<String, Refusal> {
         let mut rest = if open {
             format!(r#"("," space {PAIR})*"#)
         } else {
@@ -495,7 +530,7 @@ fn key_rule(key: &str) -> String {
     format!(r#"({}) ":""#, any.join(" | "))
 }
 
-fn counts(schema: &Map<String, Value>, keys: [&str; 2]) -> Result<(), Unread> {
+fn counts(schema: &Map<String, Value>, keys: [&str; 2]) -> Result<(), Refusal> {
     for key in keys {
         if schema
             .get(key)
@@ -507,14 +542,14 @@ fn counts(schema: &Map<String, Value>, keys: [&str; 2]) -> Result<(), Unread> {
     Ok(())
 }
 
-fn text_limits(schema: &Map<String, Value>) -> Result<(), Unread> {
+fn text_limits(schema: &Map<String, Value>) -> Result<(), Refusal> {
     if schema.get("pattern").is_some_and(|p| !p.is_string()) {
         return unread("a \"pattern\" is no string");
     }
     counts(schema, ["minLength", "maxLength"])
 }
 
-fn no_text_format(schema: &Map<String, Value>) -> Result<Node, Unread> {
+fn no_text_format(schema: &Map<String, Value>) -> Result<Node, Refusal> {
     match schema.get("format") {
         Some(format) if !format.is_string() => unread("a \"format\" is no string"),
         _ => Ok(Node::Value),

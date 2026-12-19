@@ -55,6 +55,11 @@ impl GrammarSize {
     /// Counts one more schema, whose rules are yet to come.
     pub fn node(&mut self) -> Result<(), SchemaError> {
         self.nodes += 1;
+        self.check()
+    }
+
+    /// Whether it is still within the limits.
+    pub fn check(&self) -> Result<(), SchemaError> {
         if self.nodes > Self::MAX_NODES || self.text > Self::MAX_TEXT {
             return Err(SchemaError::TooLarge);
         }

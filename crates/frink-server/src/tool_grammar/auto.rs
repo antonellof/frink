@@ -226,6 +226,7 @@ mod tests {
     use crate::ChatCompletionRequest;
 
     const QWEN3: &str = include_str!("../../tests/llama_grammars/Qwen-Qwen3-0.6B.jinja");
+    const GEMMA4: &str = include_str!("../../tests/llama_grammars/google-gemma-4-31B-it.jinja");
     const CODER: &str = "{% if tools %}<tool_call>\n<function=f>\n<parameter=p>{% endif %}\
                          {% for m in messages %}{{ m.content }}{% endfor %}";
 
@@ -394,7 +395,9 @@ mod tests {
     /// names its tool, under `auto` as under a forced choice, and so are
     /// tools that are too much only together.
     ///
-    /// Sabotage: leave the `TOO_LARGE` arm out of `build`; red.
+    /// Sabotage: leave the `TOO_LARGE` arm out of `build`; give each Gemma 4
+    /// tool a size of its own; red. Do not take the counting out: the
+    /// deeper schema would use up the machine's memory.
     #[test]
     fn tools_that_make_too_large_a_grammar_are_refused_by_name() {
         let nested = |levels: usize| {
@@ -412,10 +415,11 @@ mod tests {
                 })
                 .collect()
         };
-        for choice in ["auto", "required"] {
+        let cases = [QWEN3, GEMMA4].map(|t| [(t, "auto"), (t, "required")]);
+        for (template, choice) in cases.into_iter().flatten() {
             let ask = |levels, count| {
                 let extra = json!({"tools": tools(levels, count), "tool_choice": choice});
-                params(QWEN3, extra)
+                params(template, extra)
             };
             assert!(ask(6, 2).expect("small enough").grammar.is_some());
             for (levels, count, named) in [(30, 1, "tool_0"), (10, 12, "tool_")] {

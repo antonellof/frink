@@ -28,6 +28,9 @@ pub(crate) const KEY_SEPARATOR: &str = ":";
 /// this way; a `"` is an ordinary character inside one.
 pub(crate) const QUOTE: &str = "<|\"|>";
 
+/// What opens the turn, at the end of the prompt.
+pub(crate) const PROMPT: &str = "<|turn>model\n";
+
 /// Around a thought.
 pub(crate) const CHANNEL_OPEN: &str = "<|channel>";
 pub(crate) const CHANNEL_CLOSE: &str = "<channel|>";

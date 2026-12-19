@@ -649,6 +649,11 @@ are the ones worth reading twice.
   the calls started over instead of reading what the message held, so the
   turn could end with the call half written. It now reads the continued
   text first, as llama.cpp's does.
+- **A forced Gemma 4 call can follow a continued thought** (#898). With a
+  thought to continue and a forced `tool_choice`, the model could not go
+  on with it: it had to open another or call at once. Where the continued
+  message already holds text, a forced call cannot follow, and the request
+  is a 400, as llama-server refuses it.
 
 ## [0.79.0] - 2026-12-12
 

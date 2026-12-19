@@ -1653,8 +1653,9 @@ llama.cpp's own rule:
 - A request that continues an assistant message goes on from where that
   message stops, as in llama-server: inside its thought, its text, or a
   call it has begun. This holds for the grammars that are not lazy
-  (Qwen3-Coder's and gpt-oss's), also under a forced `tool_choice`. When
-  no call can follow the continued text, the request is a 400.
+  (Qwen3-Coder's, gpt-oss's and Gemma 4's), also under a forced `tool_choice`. When
+  no call can follow the continued text, the request is a 400: on
+  Gemma 4 and gpt-oss a forced call cannot follow text.
 - A request with its own `grammar` or JSON `response_format` runs under
   that one. llama-server refuses a `grammar` beside `tools`.
 
