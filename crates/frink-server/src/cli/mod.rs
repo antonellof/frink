@@ -126,7 +126,8 @@ pub struct ServerArgs {
 
     /// The multimodal projector for `-m`, llama.cpp's `-mm` /
     /// `--mmproj`: an `image_url` part on the chat routes (and Responses'
-    /// `input_image`, Messages' `image`) is decoded through it. Sets
+    /// `input_image`, Messages' `image`) and `/completion`'s
+    /// `multimodal_data` are decoded through it. Sets
     /// `FRINK_MMPROJ_PATH`. CPU and Metal builds until the rest of the
     /// GPU step of docs/plans/multimodal.md, and refused at startup
     /// beside continuous batching, the KV pool, the paged store and a

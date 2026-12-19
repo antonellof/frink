@@ -98,6 +98,7 @@ async fn props_answers_in_upstreams_shape() {
         body["modalities"],
         json!({"vision": false, "video": false, "audio": false})
     );
+    assert_eq!(body["media_marker"], crate::media::server_marker());
     assert_eq!(body["endpoint_slots"], true);
     assert_eq!(body["endpoint_props"], false);
     assert_eq!(body["endpoint_metrics"], true);
@@ -116,7 +117,6 @@ async fn props_answers_in_upstreams_shape() {
 async fn a_field_frink_cannot_state_is_left_out() {
     let (_, body) = get_json_uri(&app(None), frink_api::routes::PROPS).await;
     for omitted in [
-        "media_marker",
         "ui_settings",
         "chat_template_caps",
         "chat_template_tool_use",

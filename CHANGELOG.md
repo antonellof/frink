@@ -138,6 +138,15 @@ are the ones worth reading twice.
   first three tokens on three of them, with the text llama.cpp's own Metal
   build gives.
   MiniCPM-V 4.6 and 4.7 are other projectors, refused by name.
+- **Images on the rest of the server's routes** (#407): in a Messages
+  `tool_result` (they were dropped) and in a Responses
+  `function_call_output` (the model was shown their JSON), and as
+  `multimodal_data` on `/completion` and `/completions`, with the marker
+  `/props` now reports as `media_marker` (`LLAMA_MEDIA_MARKER` sets it).
+  `/v1/messages/count_tokens` counts an image's rows without encoding
+  it. `/v1/completions` refuses `multimodal_data` by name, as it is not
+  read there in llama-server. Every golden the chat routes are held to
+  runs through these too, on the CPU and on Metal.
 
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
   `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
@@ -413,6 +422,15 @@ are the ones worth reading twice.
   `json_object`, a forced `tool_choice`, and the calls of `auto` tools, on
   the private loop and in the continuous batch, as in llama.cpp.
   `-md` with a grammar stays refused in `frink`.
+- **`/v1/messages/count_tokens` counts the BOS** (#407) on a model that
+  adds one. It was one token below the `usage.input_tokens` the same
+  body reported.
+- **A prompt whose media markers and images differ in number is a 400**
+  (#407), as in llama-server. It was a 501 on the chat routes, where a
+  template that drops or repeats a message's content causes it.
+- **A Responses message holding an image and a part that is neither text
+  nor an image is a 400** (#407), as in llama-server. The other part
+  used to be dropped.
 - **EXAONE-4 reads its window from the file at every size** (#841).
   This follows llama.cpp `752103e9`. A 64-layer file with no window
   key used to slide at a seeded 4096 and is dense now. A 30-layer

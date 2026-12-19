@@ -240,7 +240,7 @@ fields are in [`API.md`](API.md), switches in [`CONFIG.md`](CONFIG.md).
 | Surface | Notes |
 |---|---|
 | Chat completions, completions, tokenize / detokenize | SSE, optionally resumable (`id:` + `retry:` + `Last-Event-ID` replay, JSON polling fallback). `POST /v1/cancel` stops a generation by request id, since closing a resumable stream's socket does not |
-| Anthropic Messages | `POST /v1/messages` streaming and buffered (thinking and tool blocks, `ping` keepalive), plus `/v1/messages/count_tokens` |
+| Anthropic Messages | `POST /v1/messages` streaming and buffered (thinking and tool blocks, `ping` keepalive), images in a turn or a `tool_result`, plus `/v1/messages/count_tokens` |
 | Responses | `POST /v1/responses`, the surface `codex` speaks. No responses are stored, so the two lookups by id answer 404 |
 | Embeddings | A `bert`-tokenizer encoder (BGE / E5 / GTE class) can be the loaded model; the six generating routes then answer 501 naming the model. Pooling follows the file's `pooling_type` (NONE / MEAN / CLS / LAST; RANK refuses and belongs on `/v1/rerank`). A decoder GGUF pools mean/last (`llama-embed` refuses by name until checked). `FRINK_EMBEDDING_MODEL_PATH` runs an encoder beside a generative model |
 | Reranking | A `bert` checkpoint with a rank head (`cls`, `cls.output`, `cls.norm`, `classifier.output_labels`) serves `POST /v1/rerank` through the head, never a cosine. Order matches a HuggingFace reference on `ms-marco-MiniLM-L6-v2` (the document is segment 1). llama.cpp's converter drops `bert.pooler.dense`, so scores land near ±0.2 instead of ±11 (#82); `frink splice-pooler` restores it (every score within 0.051 of HuggingFace on four query sets). A file without the pooler still serves, tagged `frink_score_head: classifier(cls)` |

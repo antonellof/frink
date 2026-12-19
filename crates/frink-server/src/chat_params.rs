@@ -55,8 +55,8 @@ impl ChatCompletionRequest {
         else {
             return self.render_text(history, template, tools, kwargs, served_model);
         };
-        self.render_text(&history, template, tools, kwargs, served_model)
-            .map(|rendered| rendered.with_media(Some(media)))
+        let rendered = self.render_text(&history, template, tools, kwargs, served_model)?;
+        crate::media::attach(rendered, media)
     }
 
     fn render_text(

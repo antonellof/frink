@@ -765,8 +765,14 @@ qwen2-vl.gguf --mmproj mmproj.gguf`, then an `image_url` part on
 | no projector: "image input is not supported - hint: ... you may need to provide the mmproj" (a 500) | a 501 naming `--mmproj` |
 | a marker drawn per request, `<__media_` + random + `__>` (`get_media_marker(false)`, `:199`, `:1617`), so client text cannot spell one | `media::new_marker`, drawn from the standard library's randomly keyed hasher |
 | a message holding media is one string: parts joined with `"\n"`, none before or after a marker (`common/chat.cpp:170`, `concat_content_parts` at `:584`) | `media::join_parts` |
-| Responses: `input_text` a `text` part, `input_image` an `image_url` part whose URL is its `image_url` (`server-chat.cpp:97-117`) | the same for a message holding an `input_image` (`responses::input_parts`); other messages as before |
+| Responses: `input_text` a `text` part, `input_image` an `image_url` part whose URL is its `image_url`, any other part an error (`server-chat.cpp:97-117`; a `function_call_output`'s `output` list, `:230-250`) | the same for a message or an output holding an `input_image` (`responses::input_parts`); others as before |
 | Messages: an `image` block an `image_url` part, base64 as `data:<media_type>;base64,<data>` with `image/jpeg` when no type is named, a `url` source as it is, any other source nothing (`server-chat.cpp:461-485`) | the same (`anthropic::image_part`) |
+| Messages: a `tool_result`'s blocks kept as parts in order when one is an image, else its text in one string (`server-chat.cpp:496-590`) | the same (`anthropic::tool_result_parts`). On an assistant turn, which frink renders as prose, the images follow `Tool result:` in the turn |
+| `/completion`: `{"prompt_string", "multimodal_data"}`, each entry raw base64, the text split at the process's one marker (`tokenize_input_subprompt`, `server-common.cpp:1245`; `get_media_marker()`, `:199`, `LLAMA_MEDIA_MARKER` or drawn once; on `/props`) | `media::raw_prompt`, `media::server_marker`. A list of prompts stays refused |
+| `/v1/completions`: with a projector `prompt.get<std::string>()`, so an object is a type error and a marker in the string has no file; without one the key is refused (`handle_completions_impl`, `server-context.cpp:5591`) | a 400 naming `/completion` for the object, and for a marker when there is a projector |
+| as many markers as files, else `invalid_argument` (`tokenize_chat_prompt`, `:1207`); `/completion`'s own miscount is "Failed to tokenize prompt" | `media::check_markers`: the first message, a 400, on both, before a stream opens |
+| `count_tokens`: the chat prompt tokenized with placeholder bitmaps (`handle_count_tokens`, `server-context.cpp:7554`) | `media::prompt_size`, the chunks a decode plans before it encodes |
+| `n_predict: -1` runs to the end of the context, image rows counted | the ceiling minus `prompt_size`'s rows |
 | `handle_media` (`server-common.cpp:1387`): a URL starting `http` downloaded | refused (below) |
 | `file://` only under `--media-path`, after `fs_validate_filename(name, true)` (`common/common.cpp:824`), read from `media_path + name` | the same checks and messages |
 | `data:` split at `,` into exactly two parts, the head `data:image/`, `data:video/` or `data:audio/` and ending `base64`; the declared type is not checked against the bytes | the same; the decoder reads what the bytes are |
@@ -808,15 +814,12 @@ Refused by name, and why:
   cache of its own, its positions running behind its rows), and a
   projector whose rows are not the text model's width.
 - **Per request**: `truncate_prompt_tokens` and `prompt_logprobs` with
-  an image, and `count_tokens` with one (counting an image's rows means
-  encoding it).
+  an image.
 
 An image prompt skips the prefix cache and the response cache (its
 text carries a marker drawn for the request) and does not draft (a
 rejected draft is rolled back to a position, and after an image the
-positions run behind the rows), none of which changes its tokens. An
-image inside a Messages `tool_result` is still dropped with the rest of
-the result's non-text blocks.
+positions run behind the rows), none of which changes its tokens.
 
 ### Proof
 
@@ -826,7 +829,11 @@ content and nothing else, and sends the `qwen3vl_large` golden's image
 (`large.png`) as a `data:` URI between the golden's two pieces of text,
 through the HTTP layer of `/v1/chat/completions`, `/v1/messages` and
 `/v1/responses`. Each answers with the golden's 32 tokens and reports
-its 40 cache rows as the prompt. The URL rules, `base64_decode`,
+its 40 cache rows as the prompt. Every golden the chat routes are held
+to also goes through a `tool_result`, a `function_call_output` and
+`/completion`, to the same tokens and rows, and through `count_tokens`
+to the same rows (`media/tests/served/other_routes.rs`), on the CPU and
+on Metal. The URL rules, `base64_decode`,
 `fs_validate_filename`, the part joining and the startup refusals have
 their own tests.
 
@@ -2346,11 +2353,10 @@ them.
 
 ## What remains
 
-- **The rest of the server's media surface**: `prompt.multimodal_data`
-  on `/completion` and `/v1/completions`, images in a Messages
-  `tool_result`, `count_tokens` with an image, and an image prompt on
-  the batch scheduler, the KV pool or the paged store. A remote fetch
-  is not planned (step 5b says why).
+- **The rest of the server's media surface**: an image prompt on the
+  batch scheduler, the KV pool or the paged store, and images in a
+  list of `/completion` prompts (a list is refused whatever it holds).
+  A remote fetch is not planned (step 5b says why).
 - **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate
   row `b` at `start_pos + b` and take the KV row from the position, so
   those builds refuse to decode an image. Each needs step 6a's
