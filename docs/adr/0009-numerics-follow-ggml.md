@@ -148,9 +148,11 @@ frink uses.
   an f64 sum and the variance from squares closed a register at a time
   into an f64; a macOS build takes Accelerate's three routines for both.
   Each form (Accelerate, NEON, AVX2, SSE2) is held to libggml's answers
-  in the same files as the softmax; on ARM the default build's file has
-  Accelerate's and the i8mm one, built without it, NEON's. The decoders
-  used to sum both in f32. `cohere2` over an f16 cache showed it: on x86
+  in the same files as the softmax. On ARM, `aarch64.txt` comes from the
+  default build and has Accelerate's, and `aarch64_i8mm.txt` from one
+  with `GGML_ACCELERATE=OFF` and has NEON's; regenerate it only that way
+  (`tools/oracle/mul_mat_vectors.sh`). The decoders used to sum both in
+  f32. `cohere2` over an f16 cache showed it: on x86
   its prefill and its decode parted by 2.4e-4, where libllama's part by
   1.9e-7.
 - `ggml_vec_mad_f32` is fused on arm64 and x86 alike (`ggml_f32::vec_mad`),

@@ -11,6 +11,11 @@
 # aarch64 (Apple silicon)    -> aarch64.txt, aarch64_i8mm.txt
 # x86_64 (CI's oracle job)   -> x86_avx2.txt, x86_generic.txt
 #
+# aarch64.txt comes from the default build, with Accelerate.
+# aarch64_i8mm.txt comes from a build with GGML_ACCELERATE=OFF: never
+# regenerate it with Accelerate, or its ggml_norm cases stop being the
+# NEON form's and every_norm_is_its_builds_answer goes red.
+#
 # The files are the harness's stdout, unedited (ADR 0011).
 set -euo pipefail
 
