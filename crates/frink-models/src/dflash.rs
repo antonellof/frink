@@ -16,9 +16,10 @@
 //! of each block position ([`selector`]).
 //!
 //! What refuses by name rather than runs: the DSpark variants (a Markov
-//! head, or a DeepSeek-V4 backbone), LiLiCorr heads, reduced draft
-//! vocabularies (`d2t`), M-RoPE targets, attention sinks, per-layer
-//! output scales, rope frequency factors and non-SiLU activations.
+//! head, or a DeepSeek-V4 or Mistral Large 4 backbone), LiLiCorr heads,
+//! reduced draft vocabularies (`d2t`), M-RoPE targets, attention sinks,
+//! per-layer output scales, rope frequency factors, per-layer context
+//! mixes, a norm on the token embeddings and the `swigluoai` activation.
 //! Each is a different graph in `dflash.cpp`, and none has a fixture.
 
 mod config;

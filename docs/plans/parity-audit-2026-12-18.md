@@ -28,7 +28,7 @@ Five served paths changed upstream, and each is matched here: EXAONE-4's
 window, Spark-2.5's GELU, the Command-R and Cohere2 head, a fused
 `qwen35moe`, and two pre-tokenizers. One served change was guarded here
 and served after it: `llama4`'s `rope_pattern` (#842). DFlash
-drafts gained shapes that frink refuses (#843).
+drafts gained shapes that frink refused then and loads now (#843).
 
 ## 1. What the pin brought
 
@@ -129,7 +129,7 @@ changes that reach a served path:
 | `qwen35.cpp:40-48`, `qwen35moe.cpp:43-51` (upstream `04b24aa5`): a `d2t` draft-vocabulary trim | `qwen35*`, MTP contexts only (`ml.load_mtp`) | none: frink loads no MTP head |
 | `exaone.cpp:4-6`, `qwen.cpp:4-6`: `attention.layer_norm_epsilon` as the fallback for the RMS epsilon | `exaone`, `qwen` | none: the generic loader already falls back to it (`loader/model_config.rs`) |
 | `qwen3.cpp:81-124`: the ISWA input when any layer slides | `aion` only, since `qwen3` never sets a window | served as `aion` |
-| `dflash.cpp`: erf GELU for `gelu` (upstream `c67eecf6`), optional `fc_norm`, attention biases, an attention gate, and optional QK norms | DFlash drafts | **#843**. Each shape is refused (the loader reads every tensor or refuses), so no draft runs wrong |
+| `dflash.cpp`: erf GELU for `gelu` (upstream `c67eecf6`), optional `fc_norm`, attention biases, an attention gate, and optional QK norms | DFlash drafts | **#843**, served. Two keys had been ignored rather than refused, so a draft with either ran a different graph from `dflash.cpp` (worse drafts, the same output tokens): `attention.rope_pattern` (`:97`) and `selector_softcap_after_correction` (`:52`). Both are served too |
 
 ### 2.1 The generic builders
 
@@ -183,7 +183,7 @@ bench 20, and 119 server environment variables.
 | `cohere2` / `command-r` optional `output.weight` | yes (over-refusal) | fixed |
 | fused `qwen35moe` | yes (over-refusal) | fixed |
 | `llama4` `attention.rope_pattern`, zero window | yes | fixed (#842) |
-| DFlash draft shapes | drafts (over-refusal) | #843 |
+| DFlash draft shapes | drafts (over-refusal) | fixed (#843) |
 | `bilge`, `qwen4` pre-tokenizers | new | served |
 | `aion` `RSTRIP` markers | new | served (`tokenizer::special`) |
 | five new architecture names | new | catalog rows (section 1.2) |
@@ -296,4 +296,4 @@ After the fixes, nothing differs:
 ## 5. Ranked, against the north star
 
 1. **#842** (`llama4` `rope_pattern` and the zero window): done.
-2. **#843** (DFlash draft shapes): drafts only; no token changes.
+2. **#843** (DFlash draft shapes): done.

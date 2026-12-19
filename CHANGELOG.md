@@ -327,6 +327,12 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A DFlash draft with `attention.rope_pattern` or
+  `selector_softcap_after_correction` runs its own graph** (#843). Both
+  keys were ignored, so the draft proposed worse tokens. The output did
+  not change: the target checks every token. Drafts with attention
+  biases, a per-head gate, `fc_norm`, a GELU or no QK norm were refused
+  and load now.
 - **Sequences on one Metal model no longer change each other's answer**
   (#875). Silent wrong answers, in four forms:
   - The device KV was one set of buffers per model. A second sequence took
