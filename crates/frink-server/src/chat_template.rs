@@ -66,7 +66,7 @@ use crate::policy::effort::{
     Effort, ThinkGears,
 };
 use crate::policy::turn::probe_end_of_turn;
-use frink_models::chat_template::reshape::Reshape;
+use frink_models::chat_template::reshape::{Family, Reshape};
 use frink_models::chat_template::{
     BuiltinTemplate, ChatTemplate as JinjaTemplate, RenderOptions, TemplateError,
 };
@@ -269,10 +269,17 @@ impl PromptTemplate {
         let inkling = template
             .source()
             .is_some_and(crate::policy::parser::inkling::is_inkling_template);
+        let reshape = Reshape::for_template(&template, bos, eos);
         let (implied_reasoning, implied_tools) = if inkling {
             (
                 Some(crate::policy::parser::ReasoningFormat::Inkling),
                 Some(crate::policy::parser::ToolCallFormat::Inkling),
+            )
+        // So is Ministral 3, by the rule its messages are reshaped under.
+        } else if reshape.family == Some(Family::Ministral3) {
+            (
+                Some(crate::policy::parser::ReasoningFormat::Ministral3),
+                Some(crate::policy::parser::ToolCallFormat::Ministral3),
             )
         } else {
             (
@@ -280,7 +287,6 @@ impl PromptTemplate {
                 probe_implied_tool_format(&template, bos, eos),
             )
         };
-        let reshape = Reshape::for_template(&template, bos, eos);
         Self {
             inner: Arc::new(Inner {
                 // A terminator that IS the EOS adds nothing to the stop
@@ -323,16 +329,16 @@ impl PromptTemplate {
     /// agree about which family this is, and each used to ask the name
     /// on its own.
     ///
-    /// Inkling is the exception to name-first: its template selects it
-    /// in llama.cpp whatever the checkpoint is called, and no name-based
-    /// family reads its blocks.
+    /// Inkling and Ministral 3 are the exceptions to name-first: the
+    /// template selects them in llama.cpp whatever the checkpoint is
+    /// called, and no name-based family reads their markers.
     pub(crate) fn reasoning_format(
         &self,
         served_model: &str,
     ) -> Option<crate::policy::parser::ReasoningFormat> {
         use crate::policy::parser::ReasoningFormat;
         match self.inner.implied_reasoning {
-            Some(ReasoningFormat::Inkling) => Some(ReasoningFormat::Inkling),
+            own @ Some(ReasoningFormat::Inkling | ReasoningFormat::Ministral3) => own,
             implied => ReasoningFormat::infer(served_model).or(implied),
         }
     }

@@ -52,6 +52,7 @@
 //! (Apache-2.0); see `docs/THIRD_PARTY_NOTICES.md`.
 
 use super::inkling::Blocks;
+use super::ministral3::{self, is_c_space};
 
 /// How much text may be held after a mid-reasoning tool marker before
 /// it is committed as a real tool call.
@@ -90,6 +91,10 @@ pub enum ReasoningFormat {
     /// `<|end_message|>`. Chosen by the template's text, never the
     /// name; see [`super::inkling`], which this parser runs.
     Inkling,
+    /// Ministral 3's `[THINK]` / `[/THINK]`, which a `[TOOL_CALLS]` ends
+    /// as well. Chosen by the template's text, as in llama.cpp; see
+    /// [`super::ministral3`].
+    Ministral3,
 }
 
 /// What the template's generation prompt did with the reasoning block,
@@ -117,6 +122,7 @@ impl ReasoningFormat {
             ReasoningFormat::GptOss => "gpt_oss",
             ReasoningFormat::MuseGlimmer => "muse_glimmer",
             ReasoningFormat::Inkling => "inkling",
+            ReasoningFormat::Ministral3 => "ministral3",
         }
     }
 
@@ -131,6 +137,7 @@ impl ReasoningFormat {
             "gpt_oss" | "gpt-oss" => Some(ReasoningFormat::GptOss),
             "muse_glimmer" => Some(ReasoningFormat::MuseGlimmer),
             "inkling" => Some(ReasoningFormat::Inkling),
+            "ministral3" => Some(ReasoningFormat::Ministral3),
             _ => None,
         }
     }
@@ -275,7 +282,8 @@ impl ReasoningFormat {
             | ReasoningFormat::Think
             | ReasoningFormat::ThinkAlwaysOpen
             | ReasoningFormat::MiniMaxM3
-            | ReasoningFormat::Gemma4 => {
+            | ReasoningFormat::Gemma4
+            | ReasoningFormat::Ministral3 => {
                 let m = self.markers();
                 Some((m.start, m.end))
             }
@@ -309,30 +317,42 @@ impl ReasoningFormat {
                 // closes, so the reasoning parser has to know about it.
                 tool_start: Some("<｜DSML｜"),
                 always_open: true,
+                exact: false,
             },
             ReasoningFormat::Think => Markers {
                 start: "<think>",
                 end: "</think>",
                 tool_start: None,
                 always_open: false,
+                exact: false,
             },
             ReasoningFormat::ThinkAlwaysOpen => Markers {
                 start: "<think>",
                 end: "</think>",
                 tool_start: None,
                 always_open: true,
+                exact: false,
             },
             ReasoningFormat::MiniMaxM3 => Markers {
                 start: "<mm:think>",
                 end: "</mm:think>",
                 tool_start: Some("]<]minimax[>[<tool_call>"),
                 always_open: false,
+                exact: false,
+            },
+            ReasoningFormat::Ministral3 => Markers {
+                start: ministral3::THINK_OPEN,
+                end: ministral3::THINK_CLOSE,
+                tool_start: Some(ministral3::CALL_OPEN),
+                always_open: false,
+                exact: true,
             },
             ReasoningFormat::Gemma4 => Markers {
                 start: "<|channel>thought\n",
                 end: "<channel|>",
                 tool_start: None,
                 always_open: false,
+                exact: false,
             },
             // Not marker-delimited; see `HarmonyState`.
             ReasoningFormat::GptOss => Markers {
@@ -340,6 +360,7 @@ impl ReasoningFormat {
                 end: "",
                 tool_start: None,
                 always_open: false,
+                exact: false,
             },
             // Not marker-delimited either; see `AtemState`. The pair is
             // still filled in, because for a channel grammar
@@ -353,6 +374,7 @@ impl ReasoningFormat {
                 end: ATEM_MESSAGE,
                 tool_start: None,
                 always_open: false,
+                exact: false,
             },
             // Not a marker pair; see `super::inkling::Blocks`.
             ReasoningFormat::Inkling => Markers {
@@ -360,6 +382,7 @@ impl ReasoningFormat {
                 end: "",
                 tool_start: None,
                 always_open: false,
+                exact: false,
             },
         }
     }
@@ -573,6 +596,12 @@ struct Markers {
     /// Whether this family's template opens the reasoning block itself,
     /// so the model never emits the opening marker.
     always_open: bool,
+    /// Whether the family is read by upstream's hand-written grammar,
+    /// not the generated one ([`Phase`]): the opener must be the very
+    /// first byte, whitespace inside the block is the thought's, a
+    /// thought of nothing else is none, and whichever of the closer and
+    /// the tool opener comes first ends it.
+    exact: bool,
 }
 
 /// One increment's worth of split output. Either side may be empty.
@@ -745,6 +774,15 @@ impl ReasoningParser {
         Self::with_block(format, block, stream_reasoning)
     }
 
+    /// A parser for a reply that is all answer, with the whitespace
+    /// before it dropped: upstream's content rule when an
+    /// [`Markers::exact`] family's thought is kept in `content`.
+    pub(crate) fn answer_only(format: ReasoningFormat) -> Self {
+        let mut parser = Self::with_block(format, PromptBlock::Closed, true);
+        parser.phase = Phase::Content { begun: false };
+        parser
+    }
+
     /// A parser positioned where the generation prompt left the block.
     pub fn with_block(format: ReasoningFormat, block: PromptBlock, stream_reasoning: bool) -> Self {
         let markers = format.markers();
@@ -896,12 +934,20 @@ impl ReasoningParser {
         let held = std::mem::take(&mut self.buffer);
         let mut out = ReasoningDelta::default();
         match self.phase {
+            // Upstream's grammar drops an opener the reply ends in.
+            Phase::Head if self.markers.exact => {}
             // Whitespace, or a partial opener, that never became a
             // block: it was the answer.
             Phase::Head => out.content = held,
+            // Whitespace, and for an exact family perhaps a partial
+            // closer behind it, which makes it a thought.
+            Phase::Reasoning { begun: false } if !held.chars().all(is_c_space) => {
+                out.reasoning = held;
+            }
             // Only whitespace is ever left held here; it was the
             // marker's.
             Phase::Reasoning { begun: false } | Phase::Content { begun: false } => {}
+            Phase::Reasoning { begun: true } if self.markers.exact => out.reasoning = held,
             Phase::Reasoning { begun: true } => {
                 // A held run from a tool marker on is a tool call,
                 // whatever the block state said.
@@ -1136,7 +1182,12 @@ impl ReasoningParser {
         loop {
             match self.phase {
                 Phase::Head => {
-                    let body = self.buffer.trim_start();
+                    let exact = self.markers.exact;
+                    let body = if exact {
+                        self.buffer.as_str()
+                    } else {
+                        self.buffer.trim_start()
+                    };
                     if body.is_empty() || is_partial_prefix(body, self.markers.start) {
                         return out;
                     }
@@ -1146,13 +1197,18 @@ impl ReasoningParser {
                         self.phase = Phase::Reasoning { begun: false };
                     } else {
                         // No block: the output was the answer from its
-                        // first byte, leading whitespace included.
-                        self.phase = Phase::Content { begun: true };
+                        // first byte, leading whitespace included unless
+                        // the grammar skips it.
+                        self.phase = Phase::Content { begun: !exact };
                     }
                 }
                 Phase::Content { begun } => {
                     if !begun {
-                        let body = self.buffer.trim_start();
+                        let body = if self.markers.exact {
+                            self.buffer.trim_start_matches(is_c_space)
+                        } else {
+                            self.buffer.trim_start()
+                        };
                         if body.is_empty() {
                             self.buffer.clear();
                             return out;
@@ -1162,6 +1218,19 @@ impl ReasoningParser {
                     }
                     out.content.push_str(&std::mem::take(&mut self.buffer));
                     return out;
+                }
+                Phase::Reasoning { begun: false } if self.markers.exact => {
+                    let body = self.buffer.trim_start_matches(is_c_space);
+                    let ends = [Some(self.markers.end), self.markers.tool_start];
+                    let mut ends = ends.into_iter().flatten();
+                    if body.is_empty() || ends.clone().any(|end| is_partial_prefix(body, end)) {
+                        return out;
+                    }
+                    if ends.any(|end| body.starts_with(end)) {
+                        // Whitespace and nothing else is no thought.
+                        self.buffer = body.to_string();
+                    }
+                    self.phase = Phase::Reasoning { begun: true };
                 }
                 Phase::Reasoning { begun } => {
                     if !begun {
@@ -1200,6 +1269,20 @@ impl ReasoningParser {
             .markers
             .tool_start
             .and_then(|tool| self.buffer.find(tool));
+        if self.markers.exact {
+            let tool_first = tool_at.filter(|tool| end_at.is_none_or(|end| *tool < end));
+            if let Some(at) = tool_first.or(end_at) {
+                out.reasoning.push_str(&self.buffer[..at]);
+                let closer = if tool_first.is_some() {
+                    0
+                } else {
+                    self.markers.end.len()
+                };
+                self.buffer.drain(..at + closer);
+                self.phase = Phase::Content { begun: false };
+                return true;
+            }
+        }
         let closer = match (end_at, tool_at) {
             (Some(end), Some(tool))
                 if end < tool || end + self.markers.end.len() - tool <= TOOL_HOLD_MAX =>
@@ -1242,7 +1325,12 @@ impl ReasoningParser {
         // the whitespace before it: if a closer follows, that
         // whitespace is the closer's.
         let hold = self.trailing_partial_len();
-        let safe_end = self.buffer[..self.buffer.len() - hold].trim_end().len();
+        let decided = &self.buffer[..self.buffer.len() - hold];
+        let safe_end = if self.markers.exact {
+            decided.len()
+        } else {
+            decided.trim_end().len()
+        };
         out.reasoning.push_str(&self.buffer[..safe_end]);
         self.buffer.drain(..safe_end);
         false

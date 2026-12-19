@@ -15,7 +15,8 @@
 #    through llama.cpp's own chat code (tools/oracle/chat_render.cpp):
 #    regenerates the checked-in renders under
 #    crates/frink-server/tests/llama_renders, and runs the census over
-#    all of them;
+#    all of them. Regenerates llama.cpp's reading of the replies in
+#    crates/frink-server/tests/llama_replies (tools/oracle/chat_parse.cpp);
 # 6. regenerates libggml's q8_0 KV vectors for this host's ISAs
 #    (tools/oracle/kv_q8_vectors.sh: on x86 the AVX2 build and an
 #    SSE4.2-only one) under crates/frink-core/src/kv_q8/ggml_vectors,
@@ -95,13 +96,20 @@ python3 tools/oracle/chat_renders.py "$WORK/chat_render" "$WORK/src/models/templ
   "$WORK/chat_renders" --all || status=1
 FRINK_LLAMA_RENDERS="$WORK/chat_renders" \
   cargo test --release -p frink-server --lib llama_renders::census -- --ignored --nocapture || status=1
+REPLIES=crates/frink-server/tests/llama_replies
+for template in mistralai-NemoChonk; do
+  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+    < "$REPLIES/cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
+    cp "$WORK/replies.json" "$REPLIES/$template.json" ||
+    { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
+done
 bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 # frink against them on this image: the softcapped case also needs the
 # harness's libm (its tanhf), which only this host is sure to have.
 cargo test --release -p frink-core --lib kv_q8 -- --nocapture || status=1
 
 GOLDEN_DIRS=(crates/frink-models/tests crates/frink-server/tests/llama_renders
-  crates/frink-core/src/kv_q8/ggml_vectors)
+  crates/frink-server/tests/llama_replies crates/frink-core/src/kv_q8/ggml_vectors)
 
 changed="$(git status --porcelain -- "${GOLDEN_DIRS[@]}" | awk '{print $2}')"
 if [[ -n "$changed" ]]; then
@@ -119,7 +127,7 @@ if [[ "$REPORT_ONLY" == 1 && -n "$changed" ]]; then
   note "### frink against the regenerated goldens"
   note ""
   { cargo test --release -p frink-models --no-fail-fast 2>&1
-    cargo test --release -p frink-server --lib llama_renders 2>&1; } | tee "$WORK/test.log" >/dev/null || true
+    cargo test --release -p frink-server --lib -- llama_renders llama_replies 2>&1; } | tee "$WORK/test.log" >/dev/null || true
   grep -E "^test .* FAILED$" "$WORK/test.log" | sed 's/^/- /' | tee -a "$WORK/summary.md" || true
   note ""
 fi

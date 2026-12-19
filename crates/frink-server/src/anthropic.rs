@@ -76,7 +76,7 @@
 //! authoritative arguments before it closes. [`MessagesStream`] owns
 //! all of that and is driven from tests with no model and no socket.
 
-use crate::stream_events::{map_tool_event, with_keepalive};
+use crate::stream_events::{with_keepalive, ReplyReader};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1104,6 +1104,9 @@ impl crate::stream_events::StreamEvent for GenEvent {
     fn keepalive() -> Self {
         GenEvent::Keepalive
     }
+    fn reasoning(text: String) -> Self {
+        GenEvent::Reasoning(text)
+    }
     fn content(text: String) -> Self {
         GenEvent::Content(text)
     }
@@ -1654,8 +1657,7 @@ async fn messages_stream(
                 cancel_token.cancel();
             }
         };
-        let mut reasoning = posture.reasoning_parser();
-        let mut tools = (!offered.is_empty()).then(|| posture.tool_call_parser(&offered));
+        let mut reader = ReplyReader::new(&posture, &offered);
         let result = run_generation_emit(
             &model,
             crate::prompt_input::Prompt::Chat(&prompt),
@@ -1671,27 +1673,7 @@ async fn messages_stream(
                 if !overlap || chunk.is_empty() {
                     return;
                 }
-                let (thought, content) = match reasoning.as_mut() {
-                    Some(parser) => {
-                        let delta = parser.push(chunk);
-                        (delta.reasoning, delta.content)
-                    }
-                    None => (String::new(), chunk.to_string()),
-                };
-                if !thought.is_empty() {
-                    send(GenEvent::Reasoning(thought));
-                }
-                match tools.as_mut() {
-                    Some(parser) => {
-                        for event in parser.push(&content) {
-                            for mapped in map_tool_event(event) {
-                                send(mapped);
-                            }
-                        }
-                    }
-                    None if !content.is_empty() => send(GenEvent::Content(content)),
-                    None => {}
-                }
+                reader.push(chunk).into_iter().for_each(&send);
             },
         );
         match result {
@@ -1706,27 +1688,7 @@ async fn messages_stream(
                     .expect("a generation produces at least one choice");
                 let (finish, full_text) = (one.finish, one.text);
                 if overlap {
-                    // Both parsers may still be withholding a run that
-                    // could have become a marker and did not. It is
-                    // ordinary output; dropping it truncates every
-                    // answer whose tail looks like half a `</think>`.
-                    let tail = reasoning.as_mut().map(|p| p.flush()).unwrap_or_default();
-                    if !tail.reasoning.is_empty() {
-                        send(GenEvent::Reasoning(tail.reasoning));
-                    }
-                    match tools.as_mut() {
-                        Some(parser) => {
-                            let mut events = parser.push(&tail.content);
-                            events.extend(parser.finish());
-                            for event in events {
-                                for mapped in map_tool_event(event) {
-                                    send(mapped);
-                                }
-                            }
-                        }
-                        None if !tail.content.is_empty() => send(GenEvent::Content(tail.content)),
-                        None => {}
-                    }
+                    reader.finish().into_iter().for_each(&send);
                 } else {
                     let parsed = output::parse_output(&full_text, &offered, posture);
                     if let Some(thought) = parsed.reasoning.filter(|r| !r.is_empty()) {
@@ -1947,6 +1909,34 @@ fn countable_prompt(req: &CountTokensRequest) -> Result<Prepared, ApiError> {
         ));
     }
     Ok(prepared)
+}
+
+/// The frames this route streams for `turn`, a character at a time, as
+/// (event name, data).
+#[cfg(test)]
+pub(crate) fn frames_for(
+    turn: &str,
+    posture: &output::OutputPosture,
+    offered: &[ToolDef],
+    finish: &'static str,
+) -> Vec<(&'static str, Value)> {
+    let mut reader = ReplyReader::new(posture, offered);
+    let mut events: Vec<GenEvent> = turn
+        .chars()
+        .flat_map(|c| reader.push(&c.to_string()))
+        .collect();
+    events.extend(reader.finish::<GenEvent>());
+    events.push(GenEvent::Done {
+        finish,
+        matched_stop: None,
+        usage: Usage::new(0, 0),
+    });
+    let mut machine = MessagesStream::new("msg_test".to_string(), "m".to_string());
+    events
+        .into_iter()
+        .flat_map(|event| machine.push(event))
+        .map(|frame| (frame.name, frame.data))
+        .collect()
 }
 
 #[cfg(test)]
