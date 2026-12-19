@@ -31,7 +31,8 @@
 //! - The policy is hotness first, recency second. With an
 //!   [`ExpertHotness`] attached ([`ExpertStore::with_hotness`]), the
 //!   victim is the unpinned entry with the lowest score from real
-//!   routing selections (the decoder's fades with tokens routed), ties broken by least recent use, and a miss that is
+//!   routing selections (the decoder's fades with tokens routed), ties
+//!   broken by least recent use, and a miss that is
 //!   COLDER than every evictable entry is served without being
 //!   admitted, so one cold expert cannot push out a hot one. Without
 //!   it every expert reads as equally hot and the policy is plain LRU.
@@ -258,7 +259,8 @@ struct Inner {
     clock: u64,
     /// Slot mode only: slots no entry occupies.
     free_slots: Vec<u32>,
-    /// Reads a [`Prefetch`] started that no acquire has taken yet. A key is here or in `entries`, never both at
+    /// Reads a [`Prefetch`] started that no acquire has taken yet. A key
+    /// is here or in `entries`, never both at
     /// the start of a read, and an acquire that takes it removes it.
     in_flight: HashMap<ExpertKey, InFlight>,
     /// Sum of the lengths of the reads in `in_flight` that no prediction

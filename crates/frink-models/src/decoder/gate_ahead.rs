@@ -40,14 +40,14 @@ pub(crate) struct GateAhead<'a> {
 /// this prediction belongs to are not the ones decoding.
 pub(crate) fn device_decodes() -> bool {
     #[cfg(feature = "metal")]
-    if frink_core::metal_dense_enabled() {
-        return true;
-    }
+    let metal = frink_core::metal_dense_enabled();
+    #[cfg(not(feature = "metal"))]
+    let metal = false;
     #[cfg(any(feature = "cuda", feature = "rocm"))]
-    if frink_core::weight_matrix::cuda_dense_enabled() {
-        return true;
-    }
-    false
+    let cuda = frink_core::weight_matrix::cuda_dense_enabled();
+    #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+    let cuda = false;
+    metal || cuda
 }
 
 impl Decoder {
