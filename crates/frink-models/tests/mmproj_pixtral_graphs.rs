@@ -145,8 +145,8 @@ fn the_pixtral_mmproj_loads_its_own_parts() {
     let hp = tower.hparams.clone();
     let markers = VisionTower::Pixtral(tower).image_markers();
     assert_eq!(
-        (markers.begin, markers.end, markers.tiles),
-        ("", "[IMG_END]", None)
+        (markers.begin, markers.end, markers.tiles.is_none()),
+        ("", "[IMG_END]", true)
     );
 
     let twelve = pixtral(fixture(PIXTRAL12B));

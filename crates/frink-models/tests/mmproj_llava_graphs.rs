@@ -132,7 +132,10 @@ fn the_llava_mmproj_loads_its_own_parts() {
     let n_embd = text.metadata_u64("llama.embedding_length").unwrap() as usize;
     assert_eq!(tower.n_embd_out(), n_embd);
     let markers = VisionTower::Llava(tower).image_markers();
-    assert_eq!((markers.begin, markers.end, markers.tiles), ("", "", None));
+    assert_eq!(
+        (markers.begin, markers.end, markers.tiles.is_none()),
+        ("", "", true)
+    );
 
     let norm = llava(fixture(NORM));
     let hp = &norm.hparams;
