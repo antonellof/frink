@@ -934,6 +934,13 @@ impl ToolCallParser {
             self.emit_text(rest, &mut events);
             return events;
         }
+        // A format that streams its arguments has read all it can of
+        // `rest`: what is left is a call cut off before its tool was
+        // named. It is no call and no content, as in llama.cpp. Parsing
+        // it again would replay it through this function without end.
+        if self.format.streams_arguments() {
+            return events;
+        }
         // Llama 3 and Mistral have no closing marker, so their payload
         // is only parseable once the stream ends -- this is the only
         // point at which their calls can be emitted at all. Dropping
@@ -3247,6 +3254,47 @@ mod tests {
         let calls = calls_of(&events);
         assert_eq!(calls.len(), 1);
         serde_json::from_str::<Value>(&calls[0].2).expect("valid JSON despite truncation");
+    }
+
+    /// A reply may end at any character of a call. Before the tool is
+    /// named, the opener is neither a call nor content, as in llama.cpp;
+    /// and no cut, not even inside a value that quotes the opener, sends
+    /// the reader round in circles.
+    ///
+    /// Sabotage: take out the `streams_arguments` return in `read_end`;
+    /// the stack overflows.
+    #[test]
+    fn a_call_may_be_cut_at_any_character() {
+        for format in [
+            ToolCallFormat::Qwen3Coder,
+            ToolCallFormat::Glm47,
+            ToolCallFormat::MiniMax,
+            ToolCallFormat::DeepSeekV32,
+            ToolCallFormat::MiniMaxM3,
+        ] {
+            let opener = format.markers().open;
+            let wire = format!("Ok.{}", wire_for(format));
+            let named = wire.find("get_weather").unwrap() + "get_weather".len();
+            let quoting = wire.replace("Rome", &format!("Rome {opener}"));
+            for wire in [&wire, &quoting] {
+                for (at, _) in wire.char_indices() {
+                    let cut = &wire[..at];
+                    let (text, calls) = parser(format).parse_complete(cut);
+                    for width in [1, cut.len().max(1)] {
+                        let events = stream(&mut parser(format), cut, width);
+                        assert_eq!(calls_of(&events).len(), calls.len(), "{format:?} {cut:?}");
+                        assert_eq!(text_of(&events), text, "{format:?} {cut:?}");
+                    }
+                    if (3 + opener.len()..=named).contains(&at) {
+                        assert_eq!(
+                            (text.as_str(), calls.len()),
+                            ("Ok.", 0),
+                            "{format:?} {cut:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Llama 3 and Mistral have no closing marker, so the end of the
