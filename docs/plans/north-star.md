@@ -64,11 +64,11 @@ oracle makes each of these cheap to verify.
    largest first: the dot products that do not reduce in ggml's order
    yet. On ARM with i8mm, pure Q2_K to Q6_K, Q4_1 and Q8_0
    Llama-3.2-1B match libllama bit for bit on the CPU (#584, #838),
-   and on x86 every Q2_K to Q6_K, Q4_1 and Q5_1 product is libggml's,
-   with AVX2 and on SSE4.2 alone (#895). Left are x86 hosts with AVX and
-   no AVX2, ARM's Q4_K, Q5_K and Q6_K row dots, which a matrix takes on
-   rows past its last group of eight, and ARM's routed experts' full
-   quads of tokens.
+   and on x86 every Q2_K to Q6_K, Q4_1 and Q5_1 product is libggml's
+   in an AVX2 build without AVX-512 and in an SSE4.2 one (#895). Left are
+   Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and on ARM the row
+   dots of Q4_K, Q5_K and Q6_K, which a matrix takes on rows past its
+   last group of eight, and routed experts' full quads of tokens (#899).
 
 ### B. The reference
 

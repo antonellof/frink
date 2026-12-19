@@ -369,7 +369,8 @@ are the ones worth reading twice.
   activation into another step: a Q4_1 test model read WRONG against
   llama.cpp on x86, and a Q5_1 one DRIFT. Both now match with KL 0, and
   Q2_K to Q6_K are bit-identical on the prompt. x86 hosts without AVX2
-  follow ggml's generic order. Q5_K and Q6_K prompts on AVX2 no longer use
+  follow ggml's generic order. Not covered: Q2_K on AVX-512 and hosts
+  with AVX but no AVX2, where ggml runs other kernels (ADR 0009). Q5_K and Q6_K prompts on AVX2 no longer use
   frink's own eight-row kernel, which ggml has no counterpart for, so they
   are slower than before.
 - **A routed expert answers the same in decode and in a long prefill**

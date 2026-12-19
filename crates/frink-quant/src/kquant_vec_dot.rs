@@ -16,10 +16,12 @@
 //!   the min term off a scalar, and add the lanes to that scalar one by
 //!   one. Q2_K sums a super-block to two integers first.
 //!
-//! On x86 the pin repacks Q4_K only, and only a weight whose rows eight
-//! divides (`ggml_repack_get_optimal_repack_type`), and `tinyBLAS` takes
-//! none of these kinds there, so every other product is this dot, for one
-//! column and for many.
+//! On x86 without AVX-512 the pin repacks Q4_K only, and only a weight
+//! whose rows eight divides (`ggml_repack_get_optimal_repack_type`), and
+//! `tinyBLAS` takes none of these kinds there, so every other product is
+//! this dot, for one column and for many. With AVX-512 it repacks such a
+//! Q2_K weight too (`q2_K_8x8_q8_K`), in an order frink does not have:
+//! frink runs this dot there, a deviation ADR 0009 lists.
 //!
 //! Both orders are written once as portable arithmetic, so every host
 //! tests them against libggml's own x86 answers
