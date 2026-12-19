@@ -431,6 +431,12 @@ are the ones worth reading twice.
   loads** (#842), as upstream does now. The attention temperature and
   the Q/K norm follow the layers the file names. A declared zero is full
   attention on every layer, with no temperature. Both were refused.
+- **A JSON schema may make a grammar of at most 20,000 schemas and 16 MiB
+  of rules per request** (#939). Above that the request is a 400, which
+  names the tool where the schema is a tool's `parameters`. A `type` that
+  lists several types is converted once for each, so a schema of 1 KB with
+  16 such lists nested made 51 MB of grammar, and each further level
+  doubled it.
 
 ### Fixed
 

@@ -1568,6 +1568,10 @@ once per request and enforced per token by a stack machine.
 - Inside `json_schema`, an unknown member is a 400 naming it, and
   `strict: false` is a 400 (the schema is always enforced). An omitted
   `strict` is enforced.
+- A schema whose grammar would pass 20,000 schemas or 16 MiB of rules is a
+  400, here and in a tool's `parameters` (there with the tool's name and
+  the code `schema_too_large`, counted over all the tools). A `type` that
+  lists several types counts once for each, with all that is nested in it.
 - A schema the converter will not compile is a 400 naming the keyword
   and its subschema. This is stricter than llama.cpp, which drops
   untested keywords (`{"type": "string", "pattern": "^[a-z]+$"}`

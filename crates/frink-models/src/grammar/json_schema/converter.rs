@@ -34,6 +34,39 @@ pub(super) fn collapse_invalid(name: &str) -> String {
     out
 }
 
+/// How large the grammar of one request has become
+/// ([`super::GrammarBuilder::size`]).
+///
+/// A schema's grammar can be far larger than the schema: a list of types
+/// is converted once per type, so nested lists double it at every level
+/// (#939). llama.cpp has no limit here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GrammarSize {
+    /// Schemas converted, each as often as it was.
+    nodes: usize,
+    /// Bytes of the rules.
+    text: usize,
+}
+
+impl GrammarSize {
+    pub const MAX_NODES: usize = 20_000;
+    pub const MAX_TEXT: usize = 16 << 20;
+
+    /// Counts one more schema, whose rules are yet to come.
+    pub fn node(&mut self) -> Result<(), SchemaError> {
+        self.nodes += 1;
+        if self.nodes > Self::MAX_NODES || self.text > Self::MAX_TEXT {
+            return Err(SchemaError::TooLarge);
+        }
+        Ok(())
+    }
+
+    /// Counts a rule.
+    pub fn rule(&mut self, name: &str, body: &str) {
+        self.text += name.len() + body.len();
+    }
+}
+
 /// The rule table under construction.
 pub(super) struct Converter {
     /// A `BTreeMap` because upstream's is a `std::map`, and
@@ -42,6 +75,7 @@ pub(super) struct Converter {
     rules: BTreeMap<String, String>,
     refs: HashMap<String, JsonValue>,
     resolving: HashSet<String>,
+    pub(super) size: GrammarSize,
 }
 
 impl Converter {
@@ -52,6 +86,7 @@ impl Converter {
             rules,
             refs,
             resolving: HashSet::new(),
+            size: GrammarSize::default(),
         }
     }
 
@@ -87,6 +122,7 @@ impl Converter {
     /// lowest numeric suffix that is free or already holds this same body.
     pub(super) fn add_rule(&mut self, name: &str, rule: &str) -> String {
         let esc = collapse_invalid(name);
+        self.size.rule(&esc, rule);
         match self.rules.get(&esc) {
             None => {
                 self.rules.insert(esc.clone(), rule.to_string());
@@ -133,11 +169,22 @@ impl Converter {
 
     /// `visit`.
     pub(super) fn visit(&mut self, schema: &JsonValue, name: &str) -> Result<String, SchemaError> {
+        self.visit_as(schema, None, name)
+    }
+
+    /// `visit` of `schema` with `one_type` as its `"type"`.
+    fn visit_as(
+        &mut self,
+        schema: &JsonValue,
+        one_type: Option<&JsonValue>,
+        name: &str,
+    ) -> Result<String, SchemaError> {
+        self.size.node()?;
         let obj = schema.as_object().ok_or_else(|| SchemaError::NotAnObject {
             at: at(name),
             kind: schema.kind(),
         })?;
-        let selection = select(obj, schema, name)?;
+        let selection = select(obj, one_type, name)?;
         selection.check_unconsumed(obj, name)?;
 
         let rule_name = if is_reserved_name(name) {
@@ -154,11 +201,11 @@ impl Converter {
                 Ok(self.add_rule(&rule_name, &target))
             }
             Branch::Union(alts) => {
-                let body = self.union_rule(name, alts)?;
+                let body = self.union_rule(name, alts.iter().map(|alt| (alt, None)))?;
                 Ok(self.add_rule(&rule_name, &body))
             }
-            Branch::TypeUnion(copies) => {
-                let body = self.union_rule(name, &copies)?;
+            Branch::TypeUnion(types) => {
+                let body = self.union_rule(name, types.iter().map(|t| (schema, Some(t))))?;
                 Ok(self.add_rule(&rule_name, &body))
             }
             Branch::Const(value) => {
@@ -256,15 +303,19 @@ impl Converter {
     }
 
     /// `_generate_union_rule`.
-    fn union_rule(&mut self, name: &str, alts: &[JsonValue]) -> Result<String, SchemaError> {
-        let mut rules = Vec::with_capacity(alts.len());
-        for (i, alt) in alts.iter().enumerate() {
+    fn union_rule<'a>(
+        &mut self,
+        name: &str,
+        alts: impl Iterator<Item = (&'a JsonValue, Option<&'a JsonValue>)>,
+    ) -> Result<String, SchemaError> {
+        let mut rules = Vec::new();
+        for (i, (alt, one_type)) in alts.enumerate() {
             let sub_name = if name.is_empty() {
                 format!("alternative-{i}")
             } else {
                 format!("{name}-{i}")
             };
-            rules.push(self.visit(alt, &sub_name)?);
+            rules.push(self.visit_as(alt, one_type, &sub_name)?);
         }
         Ok(rules.join(" | "))
     }

@@ -224,7 +224,20 @@ fn escape(literal: &str) -> String {
         .replace('\n', r"\n")
 }
 
+/// The `code` of a request whose tools make too large a grammar. Under
+/// `auto` every other schema refused here leaves the calls free; this one
+/// is the 400 a forced call gets.
+const TOO_LARGE: &str = "schema_too_large";
+
 fn schema_refused(tool: &str, err: &frink_models::grammar::SchemaError) -> ApiError {
+    if *err == frink_models::grammar::SchemaError::TooLarge {
+        let (status, Json(mut body)) = invalid(
+            format!("the \"parameters\" of tool {tool:?}: {err}"),
+            "tools",
+        );
+        body["error"]["code"] = TOO_LARGE.into();
+        return (status, Json(body));
+    }
     invalid(
         format!(
             "tool {tool:?} cannot be forced: its \"parameters\" schema does not convert to a \
