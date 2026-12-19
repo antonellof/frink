@@ -96,6 +96,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
+pub use converter::GrammarSize;
 pub use error::SchemaError;
 pub use value::JsonValue;
 
@@ -163,6 +164,18 @@ impl GrammarBuilder {
         }
     }
 
+    /// A builder whose rules count on top of `size`.
+    pub fn counting_from(size: GrammarSize) -> Self {
+        let mut builder = Self::new();
+        builder.conv.size = size;
+        builder
+    }
+
+    /// How large the grammar is so far.
+    pub fn size(&self) -> GrammarSize {
+        self.conv.size
+    }
+
     /// Compile `schema` into a rule named `name`, and return the name it
     /// actually got.
     ///
@@ -200,9 +213,10 @@ impl GrammarBuilder {
         self.conv.visit(&JsonValue::from(schema), name)
     }
 
-    /// Add a hand-written rule body, and return the name it got.
+    /// Add a hand-written rule body, and return the name it got. It counts
+    /// towards the size, which the next schema is held to.
     pub fn add_rule(&mut self, name: &str, body: &str) -> String {
-        self.conv.add_rule(name, body)
+        self.conv.insert_rule(name, body)
     }
 
     /// Emit the grammar text, checking it parses.

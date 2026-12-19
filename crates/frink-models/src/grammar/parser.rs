@@ -38,6 +38,10 @@ use super::utf8::{byte_at, decode_char};
 /// count and on the running product of nested repetitions.
 pub const MAX_REPETITION_THRESHOLD: u64 = 2000;
 
+/// How deep `(` may nest. The parser recurses for each, on text a client
+/// sends and on a server thread of 2 MiB of stack. llama.cpp has no limit.
+pub const MAX_NESTING: usize = 1000;
+
 /// Resolves the `<name>` form of a grammar token element to a token id.
 ///
 /// The `<[42]>` form needs no vocabulary. `<name>` does, and llama.cpp
@@ -90,6 +94,7 @@ pub fn parse_with_vocab(
     let mut p = Parser {
         src: src.as_bytes(),
         pos: 0,
+        groups: 0,
         vocab,
         out: ParsedGrammar::default(),
     };
@@ -100,6 +105,8 @@ pub fn parse_with_vocab(
 struct Parser<'a> {
     src: &'a [u8],
     pos: usize,
+    /// Groups open around `pos`.
+    groups: usize,
     vocab: Option<&'a dyn GrammarVocab>,
     out: ParsedGrammar,
 }
@@ -549,7 +556,15 @@ impl<'a> Parser<'a> {
                     self.parse_space(true);
                     let n_rules_before = self.out.symbol_ids.len() as u64;
                     let sub_rule_id = self.generate_symbol_id(rule_name);
+                    if self.groups == MAX_NESTING {
+                        return Err(GrammarError::NestedTooDeep {
+                            limit: MAX_NESTING,
+                            offset: self.pos,
+                        });
+                    }
+                    self.groups += 1;
                     self.parse_alternates(rule_name, sub_rule_id, true)?;
+                    self.groups -= 1;
                     n_prev_rules = (self.out.symbol_ids.len() as u64 - n_rules_before).max(1);
                     last_sym_start = rule.len();
                     rule.push(GrammarElement::new(GreType::RuleRef, sub_rule_id));

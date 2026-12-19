@@ -4,7 +4,7 @@
 //! seen, resolves the JSON pointer against the root and files the target
 //! under the ref string. Because the walk covers `$defs` and `definitions`
 //! like any other member, a ref chain inside them is found by the same
-//! pass. Recursion is not a problem for *this* half: nothing is expanded
+//! pass. A cycle is not a problem for *this* half: nothing is expanded
 //! here, only recorded. It is `Converter::resolve_ref` that has to break
 //! the cycle, and it does so with a "currently resolving" set.
 //!
@@ -19,23 +19,29 @@
 use super::error::SchemaError;
 use super::value::JsonValue;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Bytes the targets of one document's `$ref`s may hold together. Each is a
+/// copy, and one target has any number of spellings (`/0`, `/00`).
+const MAX_COPIED: usize = 16 << 20;
 
 /// Record every `$ref` in `root` against the subschema it points at.
-pub(super) fn collect(root: &JsonValue) -> Result<HashMap<String, JsonValue>, SchemaError> {
+pub(super) fn collect(root: &JsonValue) -> Result<HashMap<String, Arc<JsonValue>>, SchemaError> {
     let mut refs = HashMap::new();
-    walk(root, root, &mut refs)?;
+    walk(root, root, &mut refs, &mut 0)?;
     Ok(refs)
 }
 
 fn walk(
     root: &JsonValue,
     node: &JsonValue,
-    refs: &mut HashMap<String, JsonValue>,
+    refs: &mut HashMap<String, Arc<JsonValue>>,
+    copied: &mut usize,
 ) -> Result<(), SchemaError> {
     match node {
         JsonValue::Array(items) => {
             for item in items {
-                walk(root, item, refs)?;
+                walk(root, item, refs, copied)?;
             }
         }
         JsonValue::Object(entries) => {
@@ -49,11 +55,17 @@ fn walk(
                     })?;
                 if !refs.contains_key(reference) {
                     let target = resolve_pointer(root, reference)?;
-                    refs.insert(reference.to_string(), target);
+                    *copied += target.bytes();
+                    if *copied > MAX_COPIED {
+                        return Err(SchemaError::TooLarge {
+                            why: "its \"$ref\"s point at too much, each counted whole".to_string(),
+                        });
+                    }
+                    refs.insert(reference.to_string(), Arc::new(target.clone()));
                 }
             } else {
                 for (_, value) in entries {
-                    walk(root, value, refs)?;
+                    walk(root, value, refs, copied)?;
                 }
             }
         }
@@ -63,7 +75,7 @@ fn walk(
 }
 
 /// Follow a `#/`-rooted JSON pointer into `root`.
-fn resolve_pointer(root: &JsonValue, reference: &str) -> Result<JsonValue, SchemaError> {
+fn resolve_pointer<'a>(root: &'a JsonValue, reference: &str) -> Result<&'a JsonValue, SchemaError> {
     if !reference.starts_with("#/") {
         return Err(SchemaError::UnsupportedRef {
             reference: reference.to_string(),
@@ -82,7 +94,7 @@ fn resolve_pointer(root: &JsonValue, reference: &str) -> Result<JsonValue, Schem
             token,
         })?;
     }
-    Ok(target.clone())
+    Ok(target)
 }
 
 /// RFC 6901: `~1` is `/`, `~0` is `~`, in that order.

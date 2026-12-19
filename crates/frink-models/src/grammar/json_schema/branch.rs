@@ -17,6 +17,7 @@
 use super::error::{at, SchemaError};
 use super::primitives::{builtin, primitive};
 use super::value::JsonValue;
+use std::collections::HashSet;
 
 /// The branch `visit` takes, carrying the parts of the schema it needs.
 pub(super) enum Branch<'a> {
@@ -24,8 +25,8 @@ pub(super) enum Branch<'a> {
     Ref(&'a str),
     /// `oneOf` / `anyOf`.
     Union(&'a [JsonValue]),
-    /// `"type"` given as an array: one copy of the schema per type.
-    TypeUnion(Vec<JsonValue>),
+    /// `"type"` given as an array: the schema once per type.
+    TypeUnion(&'a [JsonValue]),
     /// `const`.
     Const(&'a JsonValue),
     /// `enum`.
@@ -120,7 +121,7 @@ pub(super) struct Selection<'a> {
     /// The schema's `"type"`, when it is a single type name. A keyword
     /// outside that type's scope is vacuous, not ignored.
     type_str: Option<&'a str>,
-    /// A `TypeUnion` hands every remaining keyword to its per-type copies,
+    /// A `TypeUnion` hands every remaining keyword to its per-type visits,
     /// which run this same check; refusing here would refuse twice and
     /// name the wrong schema.
     delegates: bool,
@@ -230,14 +231,16 @@ fn why(keyword: &str) -> &'static str {
     }
 }
 
-/// Choose the branch, in llama.cpp's `visit` order.
+/// Choose the branch, in llama.cpp's `visit` order. `one_type` stands in
+/// for the schema's `"type"`: upstream copies the schema for each entry of
+/// a list of them, which for a large schema is many large copies.
 pub(super) fn select<'a>(
     obj: &'a [(String, JsonValue)],
-    schema: &'a JsonValue,
+    one_type: Option<&'a JsonValue>,
     name: &str,
 ) -> Result<Selection<'a>, SchemaError> {
     let get = |k: &str| obj.iter().find(|(n, _)| n == k).map(|(_, v)| v);
-    let schema_type = get("type");
+    let schema_type = one_type.or_else(|| get("type"));
     let type_str = schema_type.and_then(JsonValue::as_str);
     let type_absent = schema_type.is_none();
     let format = match get("format") {
@@ -284,9 +287,8 @@ pub(super) fn select<'a>(
     }
 
     if let Some(types) = schema_type.and_then(JsonValue::as_array) {
-        let copies = types.iter().map(|t| with_type(obj, t)).collect();
         return Ok(Selection {
-            branch: Branch::TypeUnion(copies),
+            branch: Branch::TypeUnion(types),
             consumed: vec!["type"],
             type_str,
             delegates: true,
@@ -411,20 +413,9 @@ pub(super) fn select<'a>(
         Some(t) if primitive(t).is_some() => sel(Branch::Primitive(t), &["type"]),
         _ => Err(SchemaError::UnknownType {
             at: at(name),
-            found: schema.get("type").map(JsonValue::dump).unwrap_or_default(),
+            found: schema_type.map(JsonValue::dump).unwrap_or_default(),
         }),
     }
-}
-
-/// A copy of the schema with `"type"` replaced, keeping key order.
-fn with_type(obj: &[(String, JsonValue)], ty: &JsonValue) -> JsonValue {
-    let mut entries = obj.to_vec();
-    for slot in entries.iter_mut() {
-        if slot.0 == "type" {
-            slot.1 = ty.clone();
-        }
-    }
-    JsonValue::Object(entries)
 }
 
 /// `required`, validated. llama.cpp skips non-string entries and never
@@ -443,6 +434,7 @@ fn required_names(
         at: at(name),
         why: format!("expected an array, found {}", value.kind()),
     })?;
+    let declared: HashSet<&str> = properties.iter().map(|(k, _)| k.as_str()).collect();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let s = item.as_str().ok_or_else(|| SchemaError::BadValue {
@@ -450,7 +442,7 @@ fn required_names(
             at: at(name),
             why: format!("expected an array of strings, found a {}", item.kind()),
         })?;
-        if !properties.iter().any(|(k, _)| k == s) {
+        if !declared.contains(s) {
             return Err(SchemaError::BadValue {
                 keyword: "required".into(),
                 at: at(name),

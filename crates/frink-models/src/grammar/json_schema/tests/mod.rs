@@ -196,6 +196,7 @@ fn description_only_is_unconstrained() {
 }
 
 mod patterns;
+mod size;
 
 // -- string formats --------------------------------------------------
 
