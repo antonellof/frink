@@ -1904,8 +1904,8 @@ describes the picture.
   **The cause is not known.**
 - For scale: with the 640x488 image, libllama with an f16 KV is at most
   KL 5.0e-3 from itself with an f32 KV, and frink on the CPU at most
-  4.6e-3 from libllama. Its f16 run takes the reference's other text on
-  400x305.
+  4.6e-3 from libllama. On 400x305 libllama's own text changes with the
+  KV type, at the same token 25, and frink's is its f16 one.
 
 Still to do, against `llama-mtmd-cli` itself:
 
