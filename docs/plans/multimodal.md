@@ -1308,16 +1308,17 @@ and four decode goldens:
 
 Each golden's top two logits are at least 0.04 apart at every step
 in the oracle's answer, over the Metal encoder's rounding. The
-goldens committed are this Mac's oracle at the pin until CI's x86
-oracle rewrites them (ADR 0011).
+committed goldens are CI's x86 oracle's answer (ADR 0011), which moved
+this Mac's by 2.5e-5 to 1.95e-4 (embeddings) and 1.1e-4 to 1.7e-4
+(decode logits), every token and chunk line the same.
 
 ### Proof
 
-On the M5 Max (2026-12-19), against libmtmd + libllama built on this
-Mac at the pin.
+On the M5 Max (2026-12-19), against the committed (x86) goldens.
 
-- `tests/mmproj_gemma3_graphs.rs`: the four embeddings bit for bit
-  (max |delta| 0). Stretching the image to the square instead of
+- `tests/mmproj_gemma3_graphs.rs`: the four embeddings within 2.5e-5
+  to 1.94e-4 (bit for bit against libmtmd built on this Mac: the
+  spread is arm64 against x86). Stretching the image to the square instead of
   letterboxing it, or leaving the table out, misses by far more than
   the 5e-3 tolerance. `scale_factor` 4 written out is the default's
   answer, 2 pools to 8 by 8, and 3 is refused. Every refusal above
@@ -1333,7 +1334,7 @@ Mac at the pin.
   | golden | max \|delta\| over 32 steps | max KL | tokens |
   |---|---|---|---|
   | `gemma3_small` | 1.13e-3 | 7.0e-8 | MATCH |
-  | `gemma3_tall` | 1.23e-3 | 5.9e-8 | MATCH |
+  | `gemma3_tall` | 1.25e-3 | 6.0e-8 | MATCH |
   | `gemma3_large_b5` | 9.6e-4 | 4.1e-8 | MATCH |
   | `gemma3_two_b5` | 8.1e-4 | 3.1e-8 | MATCH |
 
@@ -1351,7 +1352,7 @@ Mac at the pin.
   (`keys_for_query`) turns them red too, and its unit test.
 - On Metal (`metal::metal_decodes_through_an_image_as_libmtmd_does`,
   now 17 goldens, every token libmtmd's): with the host encoder the
-  four Gemma 3 goldens' worst logit is 6.9e-4 to 1.35e-3, with the
+  four Gemma 3 goldens' worst logit is 6.9e-4 to 1.36e-3, with the
   Metal encoder 1.22e-3 to 1.62e-3 (the 17's worst stays 2.26e-2,
   `qwen2vl_two`). The three sabotages miss by 0.091, 0.46 and 0.13 on
   Metal, either encoder

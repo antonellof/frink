@@ -22,8 +22,9 @@ are the ones worth reading twice.
   the server's chat routes and the library. The SigLIP tower
   (`mmproj/gemma3.rs`: one patch convolution, the learned table,
   LayerNorm blocks with no rotation, the 4x4 average pool, the RMS
-  norm and the input projection) matches libmtmd's embeddings bit for
-  bit on the CPU, after the letterbox libmtmd draws (bilinear, centred
+  norm and the input projection) matches libmtmd's embeddings on the
+  CPU (bit for bit on arm64, within 2e-4 of CI's x86 goldens), after
+  the letterbox libmtmd draws (bilinear, centred
   on black). Its decode follows libmtmd's two Gemma rules, each a
   parameter of the one decode path rather than a copy: the rows at
   text positions, one per row and unscaled (positions follow the text
