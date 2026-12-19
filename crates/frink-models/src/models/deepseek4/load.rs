@@ -573,6 +573,28 @@ mod tests {
         }
     }
 
+    /// A header that counts an MTP block the file does not hold (the
+    /// converter drops it) has only decoder layers (`:12-18`).
+    #[test]
+    fn a_count_of_mtp_blocks_without_their_tensors_is_ignored() {
+        let open = |name: &str| {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+            ShardedGguf::open(format!("{dir}/{name}")).unwrap()
+        };
+        let file = open("deepseek4_tiny.gguf");
+        let counted = Edited {
+            file: &file,
+            edits: vec![(
+                "deepseek4.nextn_predict_layers".into(),
+                Some(GgufValue::U32(1)),
+            )],
+        };
+        let t = trunk(&counted).unwrap();
+        assert_eq!((t.n_layers, t.n_mtp_blocks), (t.block_count, 0));
+        let t = trunk(&open("deepseek4_mtp_tiny.gguf")).unwrap();
+        assert_eq!((t.n_layers, t.n_mtp_blocks), (t.block_count - 1, 1));
+    }
+
     /// Each value upstream asserts on, throws on or cannot run is refused
     /// with the key's own name, never read as something else.
     #[test]
