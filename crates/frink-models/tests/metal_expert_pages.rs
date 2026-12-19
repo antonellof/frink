@@ -141,13 +141,19 @@ fn a_streamed_run_leaves_the_expert_pages_out_of_core() {
             inside += pages.len();
             in_core += cached[*shard][pages].iter().filter(|&&c| c).count();
         }
+        let runs: Vec<String> = cached
+            .iter()
+            .enumerate()
+            .map(|(shard, c)| format!("{tag} shard {shard}: {}", cached_runs(&gguf, shard, c)))
+            .collect();
+        let runs = runs.join("\n");
         let stats = stats(&d);
         let shared: usize = stats.iter().map(|s| s.shared_pages).sum();
         eprintln!("{tag}: {in_core} of {inside} expert pages in core, {shared} shared; {stats:?}");
         assert!(inside > 1500, "{tag}: the fixture is too small to tell");
         assert!(
             in_core * 50 < inside,
-            "{tag}: {in_core} of {inside} expert pages are in core"
+            "{tag}: {in_core} of {inside} expert pages are in core; the cached runs:\n{runs}"
         );
         // A resident run between two streamed ones has two ends.
         assert!(
@@ -191,6 +197,38 @@ fn a_file_over_the_buffer_limit_is_split_and_answers_the_same() {
     let s = stats(&cut)[0];
     assert!(s.buffers > 4, "{s:?}");
     std::fs::remove_file(&path).ok();
+}
+
+/// The runs of cached pages of one shard, each with the tensors it lies
+/// in: `first+length [tensor, ...]`.
+fn cached_runs(gguf: &ShardedGguf, shard: usize, cached: &[bool]) -> String {
+    let page = page_size();
+    let mut tensors: Vec<(std::ops::Range<usize>, &str)> = gguf
+        .tensors()
+        .filter(|&(si, _)| si == shard)
+        .map(|(_, t)| {
+            (
+                gguf.tensor_mapped_range(&t.name).unwrap().1,
+                t.name.as_str(),
+            )
+        })
+        .collect();
+    tensors.sort_by_key(|(r, _)| r.start);
+    let mut out = Vec::new();
+    let mut at = 0;
+    for run in cached.chunk_by(|a, b| a == b) {
+        let bytes = at * page..(at + run.len()) * page;
+        if run[0] {
+            let names: Vec<&str> = tensors
+                .iter()
+                .filter(|(r, _)| r.start < bytes.end && bytes.start < r.end)
+                .map(|&(_, n)| n)
+                .collect();
+            out.push(format!("{at}+{} [{}]", run.len(), names.join(", ")));
+        }
+        at += run.len();
+    }
+    out.join("; ")
 }
 
 fn map(path: &PathBuf) -> (File, MmapHandle) {
