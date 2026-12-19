@@ -66,6 +66,8 @@ fn every_host_body_adds_in_the_layers_order() {
             let p = layer.moe.parallel.expect("every layer is parallel");
             assert_eq!(p.order, row.order, "{arch}");
         }
+        let dense = d.layers.iter().all(|l| l.moe.n_experts() <= 1);
+        assert_eq!(dense, arch != "cohere2moe", "{arch}");
         let mut answers = Vec::new();
         for order in [
             SumOrder::AttnThenFfn,
@@ -80,12 +82,26 @@ fn every_host_body_adds_in_the_layers_order() {
                 assert_eq!(got, first, "{arch} {order:?}: {body} against the row body");
             }
             // Two sequences in one step: each row adds its own
-            // attention.
-            let alone = |t| bits(&d.forward_token(t, 0, &mut graph_caches(&d)));
-            let mut kv = [graph_caches(&d), graph_caches(&d)];
-            let two = d.forward_multi_seq(&[7, 11], &[0, 0], &mut kv);
-            for (t, got) in [7, 11].into_iter().zip(&two) {
-                assert_eq!(bits(got), alone(t), "{arch} {order:?}: token {t} of two");
+            // attention, as in a step whose two rows are the same token.
+            // One token alone is no reference for two: from two columns
+            // on, an x86 host multiplies an F32 weight by `tinyBLAS`
+            // where one column takes `vec_dot`, as ggml does
+            // (`ggml_f32::takes_sgemm`), and the two round apart.
+            let step = |tokens: [usize; 2]| {
+                let mut kv = [graph_caches(&d), graph_caches(&d)];
+                d.forward_multi_seq(&tokens, &[0, 0], &mut kv)
+            };
+            let two = step([7, 11]);
+            for (i, t) in [7, 11].into_iter().enumerate() {
+                let at = format!("{arch} {order:?}: token {t} of two");
+                assert_eq!(bits(&two[i]), bits(&step([t, t])[i]), "{at}");
+                // In this layer's order, as the first of the batch
+                // body's two rows adds. Not for a mixture: that body
+                // runs the rows of one expert together, this one alone.
+                if dense {
+                    let batch = d.forward_batch(&[t, 7], 0, &mut graph_caches(&d));
+                    assert_eq!(bits(&two[i]), bits(&batch[0]), "{at}, batch body");
+                }
             }
             answers.push(first);
         }
