@@ -353,14 +353,21 @@ mod tests {
 
     #[test]
     fn a_lease_without_an_override_is_shared_and_restores_nothing() {
-        // Two shared leases coexist: the gate is a reader lock.
-        let a = LoraLease {
-            _guard: Guard::Read(GATE.read().unwrap()),
+        // Two shared leases coexist: the gate is a reader lock. Never a
+        // blocking second read on this thread: another test's writer
+        // queued between the two would wait for the first guard and the
+        // second read for the writer, and every test on the gate with them.
+        let lease = |guard| LoraLease {
+            _guard: Guard::Read(guard),
             restore: None,
         };
-        let b = LoraLease {
-            _guard: Guard::Read(GATE.read().unwrap()),
-            restore: None,
+        let (a, b) = loop {
+            let first = GATE.read().unwrap();
+            if let Ok(second) = GATE.try_read() {
+                break (lease(first), lease(second));
+            }
+            drop(first);
+            std::thread::yield_now();
         };
         // While either is held, the write side is not available.
         assert!(GATE.try_write().is_err());
