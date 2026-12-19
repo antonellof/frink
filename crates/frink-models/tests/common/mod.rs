@@ -161,6 +161,7 @@ pub const GRAPH_TOL: f32 = 3e-5;
 /// tokens (`qwen3next`, step 4), and on one without it all but the Mamba
 /// fixtures are at 0. Frink's worst under x86's rule is 1.8e-4, at that
 /// same step.
+#[allow(dead_code)] // not every test binary that shares this module asks
 pub fn row_against_batch_tol(n: usize, one_kernel: f32) -> f32 {
     if frink_core::ggml_f32::takes_sgemm(4, n, 4) {
         3e-4
