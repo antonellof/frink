@@ -5,7 +5,9 @@
 //!
 //! The arithmetic is the fused CPU ops' (`ggml_dsv4_hc_comb`, `_hc_pre`,
 //! `_hc_post`, `ggml-cpu/ops.cpp:11589-11908`), which upstream runs by
-//! default, each `a*b + c` contracted as the compiler contracts it.
+//! default, each `a*b + c` contracted as the compiler contracts it, and
+//! each running sum over the streams as it builds that loop
+//! ([`add_scaled`]).
 
 use frink_core::ggml_f32::{add_scaled, contracted};
 use frink_core::matmul::rms_scale;

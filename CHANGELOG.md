@@ -311,6 +311,10 @@ are the ones worth reading twice.
   step: `deepseek4_mxfp4` was 0.1 nats off in a 32-step decode from 64
   tokens. The oracle now runs these fixtures at 100 tokens too, in
   llama.cpp's default configuration.
+- **DeepSeek-V4 sums its streams and indexer heads as llama.cpp does on
+  x86** (#538): GCC rounds each product of those running sums where Apple
+  clang fuses it, and frink fused on both. A last bit on x86 hosts only,
+  which an int8 activation could turn into a whole step.
 - **`frink parity` honours `FRINK_CTK` and `FRINK_CTV` on DeepSeek-V4**; it
   compared an f16 cache with whatever the reference was told to use.
 - **`-dev none` and `-ngl 0` run on the CPU in `frink run`** (#872). On a

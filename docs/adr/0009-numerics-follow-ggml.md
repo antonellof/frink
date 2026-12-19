@@ -167,6 +167,12 @@ SSE3 body on such a host since #801, held to the same libggml.
 A scalar float loop (`ggml_ssm_conv`'s window, `ggml_vec_dot_f32`'s
 leftovers) contracts its remainder into an FMA only where the build
 targets FMA; a host without it adds every product unfused (#811).
+A running sum (`sum += a*b`) whose steps are separate scalar expressions is
+fused by Apple clang on arm64 and not by GCC 13 on x86, FMA or no FMA:
+`ggml_dsv4_hc_pre`/`_post` over the streams and `ggml_lightning_indexer`
+over the heads go through `frink_core::ggml_f32::running_sum`. Fusing on
+x86 too made `deepseek41_mxfp4_tiny` WRONG there (2.3e-2 nats) while every
+F32 fixture matched (#538).
 
 DeepSeek-V4.1's layers past the last owner of compressed rows run only the
 end of a `llama_decode`, so its logits depend on `-b`. frink follows the
@@ -181,6 +187,7 @@ enter: the pin gives the same logits at 64 and 512
 | CPU attention with sinks, or a chunked window, from 64 query rows, outside DeepSeek-V4 and V4.1 | the tiled f32 kernel | the per-query f32 online kernel | not measured on those. The DeepSeek engine runs the tiled kernel (`ggml_fa::tiled::attend_cells`): with the online one `deepseek41_mxfp4_tiny` was 0.44 nats from libllama at 64 tokens, an output difference of 1e-6 that the next int8 activation turned into a step |
 | CPU products of a quantized 3D weight, outside DeepSeek-V4 and V4.1 (the MLA `attn_k_b` and `attn_v_b` of `deepseek2` and its relatives) | ggml repacks 2D weights only, so these run the generic product: `tinyBLAS` from two columns where it has the type, else `vec_dot` | the kernels of a 2D weight | not measured on those. DeepSeek-V4's `attn_output_a` runs the generic product (`WeightMatrix::apply_unpacked`): with the repacked one `deepseek41_q8_tiny` was 6e-2 nats off at 99 tokens on an M5 Max, and is at KL 0 now. Its Q4_0 rows still take the 2D kernel |
 | CPU attention on AVX-512 | the one-chunk `ggml_vec_dot_f16_f32` in 16-lane registers | the one-chunk dot in AVX's 8-lane form | not measured: CI's oracle build has AVX-512 off. The tiled kernel's softmax is `ggml_vec_soft_max_f32` per ISA since #407 (`ggml_f32::vec_soft_max`: four lanes closed by `vaddvq_f32` on NEON, eight by `hsum8` on AVX2), where it had kept the NEON form on x86; `the_tiled_kernel_reproduces_libllamas_kqv_out_bit_for_bit` goes red with eight lanes on aarch64 |
+| CPU one-chunk flash attention on x86 (AVX2) | `ggml_compute_forward_flash_attn_ext_f16_one_chunk` as GCC 13 builds it | `ggml_fa`'s online kernel | under 64 query rows over an f16 cache, up to 1.7e-7 relative on a few output rows of the DeepSeek fixtures (20 tokens, GCC 13.3 build of the pin under QEMU); the cause is not found. No fixture's decode moves. Other architectures not measured |
 | CPU GeGLU | `GGML_GELU_FP16`: the gate rounded to f16 and looked up in a tanh-GELU table, `0` at or below -10 and the identity at or above 10, on every ISA | `x / (1 + exp(-2u))` through the `ggml_v_expf` polynomial on NEON, AVX2 and SSE2 (the last on x86_64 without AVX2, #733), the libm tanh form elsewhere | not measured; the rewrite is held to the f64 reference in `geglu_and_swiglu_are_no_less_accurate_than_the_libm_forms_they_replace` |
 | CPU SwiGLU | `ggml_v_silu` lanes (AVX-512, AVX2, SSE2 or NEON, per build) with `ggml_v_expf`'s overflow branch, and libm `expf` for the last `n mod lanes` elements | the same polynomial on NEON, AVX2 and SSE2, a two-sided clamp with a select in place of the overflow branch, and the tail computed as one lane of the body | not measured |
 | CPU BF16 matmuls on AVX-512 | `ggml_vec_dot_bf16` and the BF16 `tinyBLAS` in 16-lane registers, or `_mm512_dpbf16_ps` with AVX512-BF16 | the AVX2 forms (`frink_core::ggml_bf16`) that CI's oracle build runs | not measured |

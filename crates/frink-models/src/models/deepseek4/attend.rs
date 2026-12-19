@@ -288,9 +288,8 @@ mod tests {
 
     /// A batch that completes six blocks stores the keys of six batches of
     /// one. As one product of six columns they took ggml's `sgemm` cell,
-    /// which upstream's shape never reaches: CI's x86 read
-    /// `deepseek41_mxfp4_tiny` WRONG in decode, its BF16 keys a last bit off.
-    /// F32 has an `sgemm` on every ISA, so it shows here too.
+    /// which upstream's shape never reaches. F32 has an `sgemm` on every
+    /// ISA, so it shows here too.
     #[test]
     fn a_blocks_index_key_does_not_depend_on_its_neighbours() {
         let (cols, rows, n) = (256, 8, 6);
