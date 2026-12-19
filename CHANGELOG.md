@@ -427,6 +427,12 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A reply cut off before a tool call names its tool no longer aborts
+  the server** (#930). With Qwen3-Coder, GLM-4.6/4.7, MiniMax-M2 and
+  DeepSeek-V3.2 calls, a reply that ended between the call's opener and
+  the end of the tool's name (`max_tokens` is enough) overflowed the
+  stack. It is now no call, and the opener is not content, as in
+  llama.cpp.
 - **Routed experts on Metal follow ggml's rule for a short prefill**
   (#909). A prefill of fewer than 32 tokens, or over weight rows under
   64 wide, ran the GEMM that rounds weights and activations to half,
@@ -454,6 +460,15 @@ are the ones worth reading twice.
   answer, the prefix cache stored the logits from before the round as the
   ones after it, so a request that repeated that text exactly could start
   from the wrong token.
+- **Q4_K, Q5_K and Q6_K match libggml bit for bit on ARM for every row
+  count and for routed experts** (#899). A weight whose rows eight does
+  not divide ran frink's own order on its last rows (4 to 7 of 11 rows
+  of Q4_K and Q5_K, 3 of 11 of Q6_K, off in the last bits), and a routed
+  expert's full quad of tokens ran the GEMM where ggml runs the GEMV. A
+  routed Q4_1 batch on an i8mm host took the two-row body, which ggml
+  does not. A weight whose rows eight does not divide is no longer
+  repacked, as in ggml, so it runs the row dot throughout; that speed is
+  not measured yet.
 - **Short Metal prefills use ggml-metal's few-row kernels** (#902). A
   batch of 4 to 16 tokens ran the GEMM that rounds weights and
   activations to half, 1.7e-4 to 5.5e-4 off the exact product, where

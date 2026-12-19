@@ -631,41 +631,66 @@ pub unsafe fn default_cpu_int_dot_on() {
     }
 }
 
+/// Whether ggml repacks a Q4_K, Q5_K or Q6_K weight of `rows` rows on
+/// this ARM host (`ggml_repack_get_optimal_repack_type`): into `8x8` with
+/// i8mm, `8x4` with DotProd alone, and only where eight divides the rows.
+/// Any other weight runs its `vec_dot` for every cell (#899).
+#[inline]
+fn arm_repacks(rows: usize) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    return rows.is_multiple_of(frink_quant::Q4_KX8_NROWS)
+        && std::arch::is_aarch64_feature_detected!("dotprod");
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = rows;
+        false
+    }
+}
+
 /// Whether a Q4_K weight of `rows` rows is packed into `×8` row groups.
 /// The matvec and the batch ask this one question, so a decode token and
 /// its prefill twin read the same layout (#721).
 ///
-/// On x86 it is ggml's own rule (`ggml_repack_get_optimal_repack_type`):
-/// `q4_K_8x8` needs AVX2 and a row count eight divides; any other weight
-/// runs `ggml_vec_dot_q4_K_q8_K` for every cell, and so does every weight
-/// without AVX2 (#895). On aarch64 every weight is packed as far as its
-/// rows go round, which ADR 0009 lists.
+/// It is ggml's own rule on both architectures: [`arm_repacks`], and on
+/// x86 `q4_K_8x8` with AVX2 for a row count eight divides; any other
+/// weight runs `ggml_vec_dot_q4_K_q8_K` for every cell (#895).
 #[inline]
 fn q4k_takes_kx8(rows: usize) -> bool {
-    cfg!(target_arch = "aarch64")
+    arm_repacks(rows)
         || (frink_quant::AccelX4::detect() == frink_quant::AccelX4::Avx2
             && rows.is_multiple_of(frink_quant::Q4_KX8_NROWS))
 }
 
-/// Whether a Q5_K weight takes the Kx8 path, matvec and batch alike:
-/// aarch64 only (the i8mm quad GEMM, the width-4 `sdot` GEMM, or the
-/// scalar Kx8 body). The pin has no x86 repack for Q5_K, so there a batch
-/// of any size is `ggml_vec_dot_q5_K_q8_K` per cell
-/// ([`frink_quant::kquant_vec_dot`]). From 2026-09-15 to #895 x86 took a
-/// Kx8 GEMM of frink's own here, faster than ggml's path and in an f32
-/// order no ggml build has.
+/// Whether a Q5_K weight takes the Kx8 path, matvec and batch alike. The
+/// pin has no x86 repack for Q5_K, so there a batch of any size is
+/// `ggml_vec_dot_q5_K_q8_K` per cell ([`frink_quant::kquant_vec_dot`]).
+/// From 2026-09-15 to #895 x86 took a Kx8 GEMM of frink's own here,
+/// faster than ggml's path and in an f32 order no ggml build has.
 #[inline]
-fn q5k_takes_kx8() -> bool {
-    cfg!(target_arch = "aarch64")
+fn q5k_takes_kx8(rows: usize) -> bool {
+    arm_repacks(rows)
 }
 
 /// Whether a Q6_K weight takes the Kx8 path, matvec and batch alike: only
-/// where the `×4` GEMM has a SIMD kernel, which is ARM i8mm. The scalar
-/// Kx8 GEMM measured slower than the per-row NEON dot on Phi `ffn_down`,
-/// and x86 is as [`q5k_takes_kx8`].
+/// where the `×4` GEMM has a SIMD kernel, which is ARM i8mm. With DotProd
+/// alone ggml packs too (`8x4`), but the scalar Kx8 GEMM here measured
+/// slower than the per-row NEON dot on Phi `ffn_down`, so the row kernel
+/// runs and [`q6k_row_close`] gives it the packed kernels' f32 order.
 #[inline]
-fn q6k_takes_kx8(interleave: usize) -> bool {
-    frink_quant::q6_kx8_gemm_uses_acts_x4(interleave)
+fn q6k_takes_kx8(rows: usize, interleave: usize) -> bool {
+    arm_repacks(rows) && frink_quant::q6_kx8_gemm_uses_acts_x4(interleave)
+}
+
+/// How the Q6_K row kernel closes a super-block for `n` activations of a
+/// weight of `rows` rows: as ggml's GEMV where it would repack the weight
+/// and not call its GEMM, fused otherwise.
+#[inline]
+fn q6k_row_close(rows: usize, n: usize, routed: bool) -> frink_quant::Q6KClose {
+    if arm_repacks(rows) && (routed || n < frink_quant::Q8K_ACTS_X4_NC) {
+        frink_quant::Q6KClose::Rounded
+    } else {
+        frink_quant::Q6KClose::Fused
+    }
 }
 
 /// A batch of activations quantized once for reuse across several
@@ -1699,10 +1724,9 @@ impl WeightMatrix {
     /// - where the batch repacks into `×8` row groups, the groups run
     ///   the `×4` GEMM at width one if it also serves the matvec
     ///   ([`frink_quant::x4_gemm_serves_matvec`], x86 AVX2) and the GEMV
-    ///   otherwise, and the rows past the last group run the `vec_dot`
-    ///   the batch's tail runs;
-    /// - where it does not ([`q4k_takes_kx8`] and its siblings, or fewer
-    ///   than eight rows), every row runs the batch's per-row kernel on a
+    ///   otherwise;
+    /// - where it does not ([`q4k_takes_kx8`] and its siblings), every
+    ///   row runs the batch's per-row kernel on a
     ///   batch of one.
     fn kquant_matvec(
         out: &mut [f32],
@@ -1725,7 +1749,7 @@ impl WeightMatrix {
                 (
                     interleave,
                     frink_quant::Q5_KX8_NROWS,
-                    q5k_takes_kx8(),
+                    q5k_takes_kx8(rows),
                     frink_quant::dot_q5_k_q8,
                 )
             }
@@ -1734,7 +1758,7 @@ impl WeightMatrix {
                 (
                     interleave,
                     frink_quant::Q6_KX8_NROWS,
-                    q6k_takes_kx8(interleave),
+                    q6k_takes_kx8(rows, interleave),
                     frink_quant::dot_q6_k_q8,
                 )
             }
@@ -1751,7 +1775,12 @@ impl WeightMatrix {
                 let mut one = [0f32];
                 match kind {
                     QuantKind::Q5K => frink_quant::gemm_q5_k_q8_row(row(r), acts, &mut one),
-                    QuantKind::Q6K => frink_quant::gemm_q6_k_q8_row(row(r), acts, &mut one),
+                    QuantKind::Q6K => frink_quant::gemm_q6_k_q8_row(
+                        row(r),
+                        acts,
+                        q6k_row_close(rows, 1, false),
+                        &mut one,
+                    ),
                     _ => one[0] = row_dot(row(r), act),
                 }
                 *o = one[0];
@@ -1767,9 +1796,8 @@ impl WeightMatrix {
         let tile = frink_quant::x4_gemm_serves_matvec(interleave)
             .then(|| frink_quant::prepare_q8_k_acts_x4(std::slice::from_ref(act), cols));
         let accel = frink_quant::AccelX4::detect();
-        let (grouped, tail) = out.split_at_mut(n_groups * nrows);
         crate::par::chunks_mut(
-            grouped,
+            out,
             nrows,
             Self::min_rows_per_task(n_groups).max(1),
             |g, chunk| match (kind, &tile) {
@@ -1789,10 +1817,6 @@ impl WeightMatrix {
                 }
             },
         );
-        let first_tail = n_groups * nrows;
-        crate::par::items_mut(tail, Self::min_rows_per_task(tail.len()), |i, o| {
-            *o = row_dot(row(first_tail + i), act);
-        });
     }
 
     /// One row-group of a Kx8 matrix against each activation of a
@@ -1879,8 +1903,8 @@ impl WeightMatrix {
     /// [`Self::apply_batch_with_acts`] for a routed expert's tokens:
     /// `ggml_mul_mat_id`, which never calls llamafile, so an `F32` or
     /// `Bf16` expert takes its type's `vec_dot` for every cell whatever
-    /// the batch, and never the repacked GEMM, so a Q4_K expert on x86
-    /// takes the GEMV's order for every token. Every other storage is
+    /// the batch, and never the repacked GEMM, so a Q4_K, Q5_K or Q6_K
+    /// expert takes the GEMV's order for every token. Every other storage is
     /// [`Self::apply_batch_with_acts`].
     pub fn apply_batch_routed(
         &self,
@@ -2328,9 +2352,12 @@ impl WeightMatrix {
                             )
                     }
                     QuantKind::Q5K => {
-                        frink_quant::q5_kx8_gemm_uses_acts_x4(frink_quant::q5_kx8_interleave())
+                        q5k_takes_kx8(*rows)
+                            && frink_quant::q5_kx8_gemm_uses_acts_x4(
+                                frink_quant::q5_kx8_interleave(),
+                            )
                     }
-                    _ => q6k_takes_kx8(frink_quant::q6_kx8_interleave()),
+                    _ => q6k_takes_kx8(*rows, frink_quant::q6_kx8_interleave()),
                 };
                 let tiles = if uses_tiles {
                     acts.par_chunks(frink_quant::Q8K_ACTS_X4_NC)
@@ -2962,8 +2989,7 @@ impl WeightMatrix {
                                                 frink_quant::gemm_q4_kx8_group(
                                                     &packed, g, chunk, cols, interleave, tile,
                                                 );
-                                            } else if routed && accel == frink_quant::AccelX4::Avx2
-                                            {
+                                            } else if routed {
                                                 frink_quant::gemv_q4_kx8_group_x4_on(
                                                     &packed,
                                                     g,
@@ -2995,20 +3021,6 @@ impl WeightMatrix {
                                         }
                                     },
                                 );
-                                let data_slice = data.as_slice();
-                                let tail = *rows - n_groups * frink_quant::Q4_KX8_NROWS;
-                                crate::par::indices(tail, Self::min_rows_per_task(tail), |i| {
-                                    let r = n_groups * frink_quant::Q4_KX8_NROWS + i;
-                                    let row = &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                    for (b, act) in acts.iter().enumerate() {
-                                        unsafe {
-                                            out_w.set(
-                                                b * rows + r,
-                                                frink_quant::dot_q4_k_q8(row, act),
-                                            );
-                                        }
-                                    }
-                                });
                             } else {
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
                                     let row = &data.as_slice()[r * row_bytes..(r + 1) * row_bytes];
@@ -3029,7 +3041,7 @@ impl WeightMatrix {
                             let (acts, shared_tiles) =
                                 Self::q8k_acts(shared, x_batch, batch_size, cols, &mut acts_owned);
                             let interleave = frink_quant::q5_kx8_interleave();
-                            let use_kx8 = q5k_takes_kx8();
+                            let use_kx8 = q5k_takes_kx8(*rows);
                             let n_groups = if use_kx8 {
                                 *rows / frink_quant::Q5_KX8_NROWS
                             } else {
@@ -3087,6 +3099,15 @@ impl WeightMatrix {
                                                 frink_quant::gemm_q5_kx8_group(
                                                     &packed, g, chunk, cols, interleave, tile,
                                                 );
+                                            } else if routed {
+                                                frink_quant::gemv_q5_kx8_group_x4_on(
+                                                    &packed,
+                                                    g,
+                                                    &act_tiles[t],
+                                                    cols,
+                                                    accel,
+                                                    tile,
+                                                );
                                             } else {
                                                 frink_quant::gemm_q5_kx8_group_x4_on(
                                                     &packed,
@@ -3110,20 +3131,6 @@ impl WeightMatrix {
                                         }
                                     },
                                 );
-                                let data_slice = data.as_slice();
-                                let tail = *rows - n_groups * frink_quant::Q5_KX8_NROWS;
-                                crate::par::indices(tail, Self::min_rows_per_task(tail), |i| {
-                                    let r = n_groups * frink_quant::Q5_KX8_NROWS + i;
-                                    let row = &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                    for (b, act) in acts.iter().enumerate() {
-                                        unsafe {
-                                            out_w.set(
-                                                b * rows + r,
-                                                frink_quant::dot_q5_k_q8(row, act),
-                                            );
-                                        }
-                                    }
-                                });
                             } else {
                                 let data_slice = data.as_slice();
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
@@ -3152,7 +3159,7 @@ impl WeightMatrix {
                             // than the per-row NEON dot on Phi ffn_down,
                             // so everything else keeps the row path).
                             let interleave = frink_quant::q6_kx8_interleave();
-                            let use_kx8 = q6k_takes_kx8(interleave);
+                            let use_kx8 = q6k_takes_kx8(*rows, interleave);
                             let n_groups = if use_kx8 {
                                 *rows / frink_quant::Q6_KX8_NROWS
                             } else {
@@ -3200,6 +3207,15 @@ impl WeightMatrix {
                                                     interleave,
                                                     tile,
                                                 );
+                                            } else if routed {
+                                                frink_quant::gemv_q6_kx8_group_x4_on(
+                                                    &packed,
+                                                    g,
+                                                    &act_tiles[t],
+                                                    cols,
+                                                    accel,
+                                                    tile,
+                                                );
                                             } else {
                                                 frink_quant::gemm_q6_kx8_group_x4_on(
                                                     &packed,
@@ -3223,20 +3239,6 @@ impl WeightMatrix {
                                         }
                                     },
                                 );
-                                let data_slice = data.as_slice();
-                                let tail = *rows - n_groups * frink_quant::Q6_KX8_NROWS;
-                                crate::par::indices(tail, Self::min_rows_per_task(tail), |i| {
-                                    let r = n_groups * frink_quant::Q6_KX8_NROWS + i;
-                                    let row = &data_slice[r * row_bytes..(r + 1) * row_bytes];
-                                    for (b, act) in acts.iter().enumerate() {
-                                        unsafe {
-                                            out_w.set(
-                                                b * rows + r,
-                                                frink_quant::dot_q6_k_q8(row, act),
-                                            );
-                                        }
-                                    }
-                                });
                             } else {
                                 let data_slice = data.as_slice();
                                 crate::par::indices(*rows, Self::min_rows_per_task(*rows), |r| {
@@ -3245,7 +3247,12 @@ impl WeightMatrix {
                                     for (t, chunk) in acts.chunks(nc).enumerate() {
                                         let mut tmp = [0f32; frink_quant::Q6_K_GEMM_NC];
                                         let n = chunk.len();
-                                        frink_quant::gemm_q6_k_q8_row(row, chunk, &mut tmp[..n]);
+                                        frink_quant::gemm_q6_k_q8_row(
+                                            row,
+                                            chunk,
+                                            q6k_row_close(*rows, n, routed),
+                                            &mut tmp[..n],
+                                        );
                                         for (j, v) in tmp[..n].iter().enumerate() {
                                             unsafe {
                                                 out_w.set((t * nc + j) * rows + r, *v);
@@ -3285,7 +3292,10 @@ impl WeightMatrix {
                         // Q4_1, Q5_0, Q5_1 and IQ4_NL ([`q8_row_dot`]),
                         // the same shape over Q8_0-style activations.
                         k if cols.is_multiple_of(32) && q8_row_dot(k).is_some() => {
-                            let Some(dot) = q8_batch_row_dot(k, *rows, batch_size) else {
+                            // `ggml_mul_mat_id` multiplies one token at a
+                            // time, so never two by two.
+                            let columns = if routed { 1 } else { batch_size };
+                            let Some(dot) = q8_batch_row_dot(k, *rows, columns) else {
                                 unreachable!("guarded above")
                             };
                             let mut acts_owned = Vec::new();
@@ -5691,21 +5701,48 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod int_dot_default_tests {
+    /// Which of ggml's two closes stands in for `q6_K_8x4`. Only a host
+    /// with DotProd and no i8mm runs the row kernel on a repacked weight,
+    /// so the choice is asked directly; `frink-quant` holds each close to
+    /// libggml's answers.
+    #[test]
+    fn the_q6_k_row_kernel_is_rounded_only_where_ggml_runs_its_gemv() {
+        use frink_quant::Q6KClose::{Fused, Rounded};
+        let gemv = if super::arm_repacks(8) {
+            Rounded
+        } else {
+            Fused
+        };
+        for n in 1..4 {
+            assert_eq!(super::q6k_row_close(8, n, false), gemv, "{n} columns");
+        }
+        assert_eq!(super::q6k_row_close(8, 4, false), Fused, "a full quad");
+        assert_eq!(super::q6k_row_close(8, 4, true), gemv, "a routed quad");
+        for (n, routed) in [(1, false), (4, false), (4, true)] {
+            assert_eq!(super::q6k_row_close(11, n, routed), Fused, "not repacked");
+        }
+    }
+
     /// Which K-quants each host packs, as the pin's
     /// `ggml_repack_get_optimal_repack_type` has it off ARM: Q4_K alone,
     /// with AVX2, when eight divides the row count (#895).
     #[test]
     fn off_arm_only_a_q4_k_weight_of_whole_row_groups_is_packed() {
         if cfg!(target_arch = "aarch64") {
-            assert!(super::q4k_takes_kx8(8) && super::q4k_takes_kx8(11));
-            assert!(super::q5k_takes_kx8());
+            let packs = super::arm_repacks(8);
+            assert_eq!(
+                (super::q4k_takes_kx8(8), super::q5k_takes_kx8(8)),
+                (packs, packs)
+            );
+            assert!(!super::q4k_takes_kx8(11) && !super::q5k_takes_kx8(11));
+            assert!(!super::q6k_takes_kx8(11, 8));
             return;
         }
         let avx2 = frink_quant::AccelX4::detect() == frink_quant::AccelX4::Avx2;
         assert_eq!(super::q4k_takes_kx8(16), avx2);
         assert!(!super::q4k_takes_kx8(11));
-        assert!(!super::q5k_takes_kx8());
-        assert!(!super::q6k_takes_kx8(frink_quant::q6_kx8_interleave()));
+        assert!(!super::q5k_takes_kx8(8));
+        assert!(!super::q6k_takes_kx8(8, frink_quant::q6_kx8_interleave()));
     }
 
     /// A matvec that runs the `×4` GEMM at width one needs the batch to
