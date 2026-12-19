@@ -6,7 +6,7 @@ use super::*;
 /// *every* stack rejects it, so the reject set is intersected across
 /// stacks by feeding each stack the previous stack's rejects.
 fn upstream(
-    rules: &[GrammarRule],
+    rules: &Rules,
     stacks: &[GrammarStack],
     arena: &[Vec<u32>],
     candidates: &[Cand],
@@ -30,7 +30,7 @@ fn upstream(
 
 /// `llama_grammar_reject_candidates_for_stack`.
 fn upstream_for_stack(
-    rules: &[GrammarRule],
+    rules: &Rules,
     stack: &GrammarStack,
     arena: &[Vec<u32>],
     candidates: &[Cand],
@@ -107,13 +107,17 @@ fn upstream_for_stack(
     Ok(rejects)
 }
 
-fn both(g: &Grammar, pieces: &[Vec<u8>]) -> (Vec<usize>, Vec<usize>) {
+/// `None` if the mask is refused for its work.
+fn both(g: &Grammar, pieces: &[Vec<u8>]) -> Option<(Vec<usize>, Vec<usize>)> {
     let offered: Vec<Candidate<'_>> = pieces
         .iter()
         .enumerate()
         .map(|(i, p)| Candidate::new(i, i as u32, p))
         .collect();
-    let mut ours = reject_candidates(g, &offered).unwrap();
+    let mut ours = match reject_candidates(g, &offered) {
+        Err(GrammarError::TooManyStacks { .. }) => return None,
+        ours => ours.unwrap(),
+    };
     let mut arena = Vec::new();
     let mut cands = Vec::new();
     for c in &offered {
@@ -131,7 +135,7 @@ fn both(g: &Grammar, pieces: &[Vec<u8>]) -> (Vec<usize>, Vec<usize>) {
     let mut theirs: Vec<usize> = theirs.iter().map(|c| c.index).collect();
     ours.sort_unstable();
     theirs.sort_unstable();
-    (ours, theirs)
+    Some((ours, theirs))
 }
 
 /// The mask is llama.cpp's on random grammars, at each step of a text they
@@ -163,7 +167,7 @@ fn the_mask_is_what_llama_cpp_finds() {
             .wrapping_add(1442695040888963407);
         (state >> 33) as usize % n
     };
-    let (mut compared, mut mixed, mut halves) = (0, 0, 0);
+    let (mut compared, mut mixed, mut halves, mut refused) = (0, 0, 0, 0);
     for _ in 0..3_000 {
         let atoms = [
             "\"a\"",
@@ -173,6 +177,7 @@ fn the_mask_is_what_llama_cpp_finds() {
             "[a-c]",
             "[^a]",
             "[^bc]",
+            "[^a-bbc]",
             ".",
             "\"\u{e9}\"",
             "[\u{e8}-\u{ea}]",
@@ -200,7 +205,10 @@ fn the_mask_is_what_llama_cpp_finds() {
             continue;
         };
         for _ in 0..5 {
-            let (ours, theirs) = both(&g, &pieces);
+            let Some((ours, theirs)) = both(&g, &pieces) else {
+                refused += 1;
+                break;
+            };
             assert_eq!(ours, theirs, "{text}");
             compared += 1;
             mixed += usize::from(!ours.is_empty() && ours.len() < pieces.len());
@@ -220,7 +228,7 @@ fn the_mask_is_what_llama_cpp_finds() {
         }
     }
     assert!(
-        compared > 2_000 && mixed > 1_000 && halves > 100,
-        "{compared} masks, {mixed} of them mixed, {halves} in a character"
+        compared > 2_000 && mixed > 1_000 && halves > 100 && refused < 20,
+        "{compared} masks, {mixed} of them mixed, {halves} in a character, {refused} refused"
     );
 }

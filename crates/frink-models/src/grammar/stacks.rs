@@ -29,9 +29,20 @@ const LIMIT: usize = 16 << 20;
 
 const STACK: usize = 8;
 
+/// What text that is no token may spend for each character, beyond
+/// [`LIMIT`]. A client can send it at any length. The grammars of
+/// llama.cpp's tests and of ours spend 35 in the median and 708 at most.
+const CHARACTER: usize = 1 << 10;
+
 impl Budget {
     pub(crate) fn new() -> Self {
         Budget { left: LIMIT }
+    }
+
+    pub(crate) fn text(characters: usize) -> Self {
+        Budget {
+            left: LIMIT.saturating_add(characters.saturating_mul(CHARACTER)),
+        }
     }
 
     pub(crate) fn spend(&mut self, work: usize) -> Result<(), GrammarError> {
@@ -66,6 +77,11 @@ impl<'b> Step<'b> {
             reached: Vec::new(),
             budget,
         }
+    }
+
+    /// Work beside the stacks.
+    pub(crate) fn spend(&mut self, work: usize) -> Result<(), GrammarError> {
+        self.budget.spend(work)
     }
 
     /// A stack to expand.

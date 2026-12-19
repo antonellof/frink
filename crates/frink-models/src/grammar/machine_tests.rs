@@ -472,6 +472,12 @@ fn the_two_acceptance_paths_agree() {
     assert!(checked > 500, "only {checked} comparisons ran");
 }
 
+/// `text` a character at a time, as tokens would bring it, each with its own
+/// budget.
+fn read_on(g: &mut Grammar, text: &str) -> Result<(), GrammarError> {
+    text.chars().try_for_each(|c| g.accept_codepoint(c.into()))
+}
+
 const DOUBLES: &str = r#"root ::= "(" root "b" | "(" root "c" | "a""#;
 
 /// Two readings more for each `(`, none equal to another.
@@ -514,7 +520,7 @@ fn a_mask_that_reads_too_many_ways_ahead_is_stopped_by_name() {
 
     // Each look ahead is one the machine would take. Together they are not.
     let mut g = grammar(DOUBLES);
-    g.accept_str(&"(".repeat(14)).unwrap();
+    read_on(&mut g, &"(".repeat(14)).unwrap();
     let mask = |piece: &str| reject_candidates(&g, &[Candidate::new(0, 1, piece.as_bytes())]);
     assert_eq!(mask("((!").unwrap(), [0]);
     assert!(matches!(
@@ -522,7 +528,7 @@ fn a_mask_that_reads_too_many_ways_ahead_is_stopped_by_name() {
         Err(GrammarError::TooManyStacks { .. })
     ));
     let mut by_char = g.clone();
-    by_char.accept_str("(((").unwrap();
+    read_on(&mut by_char, "(((").unwrap();
 }
 
 /// Large grammars that are not ambiguous stay below the limits, and text
@@ -534,14 +540,13 @@ fn a_mask_that_reads_too_many_ways_ahead_is_stopped_by_name() {
 fn large_grammars_and_deep_groups_go_on() {
     let words: String = (0..50_000).map(|i| format!("\"word {i}\" | ")).collect();
     let mut g = grammar(&format!("root ::= {words}\"\""));
-    g.accept_str("word 49999").unwrap();
+    read_on(&mut g, "word 49999").unwrap();
     assert!(g.allows_eog());
 
     let n = 300;
     let (open, close) = ("(\"b\"? ".repeat(n), " \"c\")".repeat(n));
     let mut g = grammar(&format!("root ::= {open}\"a\"{close}"));
-    g.accept_str(&format!("{}a{}", "b".repeat(n), "c".repeat(n)))
-        .unwrap();
+    read_on(&mut g, &format!("{}a{}", "b".repeat(n), "c".repeat(n))).unwrap();
     assert!(g.allows_eog());
 }
 
@@ -603,7 +608,7 @@ fn a_whole_vocabulary_is_masked_for_many_stacks() {
 
     // As many stacks as this one can have and go on.
     let mut g = grammar(DOUBLES);
-    g.accept_str(&"(".repeat(12)).unwrap();
+    read_on(&mut g, &"(".repeat(12)).unwrap();
     let left = allowed(&g, &pieces).unwrap();
     assert!(left.contains(&"(((") && !left.contains(&"z(("), "{left:?}");
 }
@@ -637,7 +642,7 @@ fn the_characters_of_a_token_share_a_budget() {
     let refused = |r| matches!(r, Err(GrammarError::TooManyStacks { .. }));
 
     let mut by_char = g.clone();
-    by_char.accept_str("aaaaaaaaaaaa 1").unwrap();
+    read_on(&mut by_char, "aaaaaaaaaaaa 1").unwrap();
     assert!(g.clone().accept_token(0, b"aaaaaa").is_ok());
     assert!(refused(g.clone().accept_token(0, b"aaaaaaaaaaaa 1")));
 
@@ -646,4 +651,64 @@ fn the_characters_of_a_token_share_a_budget() {
     lazy.accept_token(0, b"aaaaaa").unwrap();
     lazy.accept_token(0, b"aaaaaa").unwrap();
     assert!(refused(lazy.accept_token(0, b" 1")));
+}
+
+/// [`DOUBLES`] after enough brackets for 24,576 stacks, with `last` as the
+/// third way to go on.
+fn doubled(last: &str) -> Grammar {
+    let mut g = grammar(&format!(
+        "root ::= \"(\" root \"b\" | \"(\" root \"c\" | last\nlast ::= {last}"
+    ));
+    read_on(&mut g, &"(".repeat(13)).unwrap();
+    g
+}
+
+/// A long literal is not walked for every stack that could begin it.
+///
+/// Sabotage: have `Rules::alternates` search the rule; the test does not
+/// end.
+#[test]
+fn a_long_alternate_costs_a_stack_no_more_than_a_short_one() {
+    let mut g = doubled(&format!("\"{}\"", "a".repeat(1_000_000)));
+    let offered = [Candidate::new(0, 1, b"("), Candidate::new(1, 2, b"z")];
+    assert_eq!(reject_candidates(&g, &offered).unwrap(), [1]);
+    g.accept_str("(a").unwrap();
+}
+
+/// Nor is a long character class, in a mask or for an accepted character.
+///
+/// Sabotage: do not keep the answers in `accept_chr`, or in `Tops::of`; the
+/// test does not end.
+#[test]
+fn a_long_class_is_read_once_for_all_its_stacks() {
+    let ranges: String = (0..200_000u32)
+        .map(|i| char::from_u32(0x10000 + 3 * i).unwrap())
+        .map(|c| format!("{c}-{c}"))
+        .collect();
+    let mut g = doubled(&format!("[{ranges}] | [^{ranges}z(]"));
+    let pieces = ["(", "z", "y", "\u{10003}", "\u{10004}"];
+    let offered: Vec<Candidate<'_>> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Candidate::new(i, i as u32, p.as_bytes()))
+        .collect();
+    assert_eq!(reject_candidates(&g, &offered).unwrap(), [1]);
+    g.accept_str("\u{10003}").unwrap();
+}
+
+/// Text of any length is read, and its work grows only with its length.
+///
+/// Sabotage: give each character a `Budget` of its own; red.
+#[test]
+fn the_characters_of_a_text_share_a_budget() {
+    let mut g = grammar("root ::= [a-z ]*");
+    g.accept_str(&"a b".repeat(100_000)).unwrap();
+
+    let many = format!("root ::= item*\nitem ::= {}", ["\"a\""; 5000].join(" | "));
+    let mut g = grammar(&many);
+    g.accept_str(&"a".repeat(100)).unwrap();
+    assert!(matches!(
+        g.accept_str(&"a".repeat(1000)),
+        Err(GrammarError::TooManyStacks { .. })
+    ));
 }

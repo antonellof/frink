@@ -16,18 +16,21 @@
 //!   and it is not dropped; it is the only thing that lets end-of-
 //!   generation be accepted (`allows_eog`).
 
+use std::collections::HashMap;
+
 use super::element::{GrammarElement, GrammarRule, GrammarStack, GreType, RulePos};
 use super::error::GrammarError;
 use super::lazy::{LazyState, LazyTriggers, TriggerStep};
 use super::left_recursion;
 use super::parser::{parse_with_vocab, GrammarVocab, ParsedGrammar};
+use super::rules::Rules;
 use super::stacks::{Budget, Step};
 use super::utf8::{decode_piece, PartialUtf8};
 
 /// A compiled grammar plus the live set of viable parse stacks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grammar {
-    rules: Vec<GrammarRule>,
+    rules: Rules,
     stacks: Vec<GrammarStack>,
     partial_utf8: PartialUtf8,
     /// Set by [`Grammar::into_lazy`]. `None` is llama.cpp's `lazy = false`:
@@ -112,26 +115,18 @@ impl Grammar {
         }
 
         left_recursion::refuse(&rules, &name_of)?;
+        let rules = Rules::new(rules);
 
         // Loop over the alternates of the start rule to build the initial
         // stacks.
         let mut budget = Budget::new();
         let mut step = Step::new(&mut budget);
-        let mut pos = RulePos::new(start_rule_index, 0);
-        loop {
+        for start in rules.alternates(start_rule_index) {
             let mut stack = GrammarStack::new();
-            if !elem(&rules, pos).is_end_of_sequence() {
-                stack.push(pos);
+            if !elem(&rules, start).is_end_of_sequence() {
+                stack.push(start);
             }
             advance_stack(&rules, stack, &mut step)?;
-            while !elem(&rules, pos).is_end_of_sequence() {
-                pos = pos.next();
-            }
-            if elem(&rules, pos).gtype == GreType::Alt {
-                pos = pos.next();
-            } else {
-                break;
-            }
         }
 
         let stacks = step.into_stacks();
@@ -190,7 +185,7 @@ impl Grammar {
     }
 
     /// The compiled rule table.
-    pub fn rules(&self) -> &[GrammarRule] {
+    pub(crate) fn rules(&self) -> &Rules {
         &self.rules
     }
 
@@ -267,9 +262,10 @@ impl Grammar {
     pub fn accept_bytes(&mut self, piece: &[u8]) -> Result<(), GrammarError> {
         let (code_points, partial) = decode_piece(piece, self.partial_utf8);
         // The vector is 0-terminated; the terminator is not a code point.
-        // Text can be of any length, so each character has its own budget.
-        for &cp in &code_points[..code_points.len() - 1] {
-            self.accept_codepoint(cp)?;
+        let chars = &code_points[..code_points.len() - 1];
+        let mut budget = Budget::text(chars.len());
+        for &cp in chars {
+            self.stacks = accept_chr(&self.rules, &self.stacks, cp, &mut budget)?;
         }
         self.partial_utf8 = partial;
         if self.stacks.is_empty() {
@@ -536,7 +532,7 @@ pub(crate) fn match_token(pos_elem: GrammarElement, token: u32) -> bool {
 /// `llama_grammar_advance_stack`: expand rule references until every
 /// resulting stack rests on something that consumes input.
 pub(crate) fn advance_stack(
-    rules: &[GrammarRule],
+    rules: &Rules,
     stack: GrammarStack,
     step: &mut Step<'_>,
 ) -> Result<(), GrammarError> {
@@ -554,22 +550,12 @@ pub(crate) fn advance_stack(
                 // The stack without its top, plus the continuation after
                 // this reference, plus the start of each alternate.
                 let rest = replace_top(rules, &stack, pos.next());
-                let mut subpos = RulePos::new(pos_elem.value, 0);
-                loop {
+                for start in rules.alternates(pos_elem.value) {
                     let mut next_stack = rest.clone();
-                    if !elem(rules, subpos).is_end_of_sequence() {
-                        next_stack.push(subpos);
+                    if !elem(rules, start).is_end_of_sequence() {
+                        next_stack.push(start);
                     }
                     step.push(next_stack)?;
-
-                    while !elem(rules, subpos).is_end_of_sequence() {
-                        subpos = subpos.next();
-                    }
-                    if elem(rules, subpos).gtype == GreType::Alt {
-                        subpos = subpos.next();
-                    } else {
-                        break;
-                    }
                 }
             }
             t if t.is_stack_terminal() => step.reach(stack),
@@ -599,17 +585,27 @@ pub(crate) fn replace_top(
     rest
 }
 
+/// Whether the character class at `pos` is a single element.
+pub(crate) fn is_one_element(rules: &[GrammarRule], pos: RulePos) -> bool {
+    !matches!(
+        elem(rules, pos.next()).gtype,
+        GreType::CharAlt | GreType::CharRngUpper
+    )
+}
+
 /// `llama_grammar_accept`: advance every stack over one code point.
 ///
 /// Stacks that cannot take the character are dropped; a stack resting on a
 /// token element is dropped too, since that consumes a whole token, never a
 /// character.
 fn accept_chr(
-    rules: &[GrammarRule],
+    rules: &Rules,
     stacks: &[GrammarStack],
     chr: u32,
     budget: &mut Budget,
 ) -> Result<Vec<GrammarStack>, GrammarError> {
+    // Many stacks can rest on one long class, which is read once for all.
+    let mut long_classes: HashMap<RulePos, (bool, RulePos)> = HashMap::new();
     let mut step = Step::new(budget);
     for stack in stacks {
         let Some(&pos) = stack.last() else {
@@ -618,7 +614,16 @@ fn accept_chr(
         if matches!(elem(rules, pos).gtype, GreType::Token | GreType::TokenNot) {
             continue;
         }
-        let (matched, after) = match_char(rules, pos, chr)?;
+        let (matched, after) = if is_one_element(rules, pos) {
+            match_char(rules, pos, chr)?
+        } else if let Some(&answer) = long_classes.get(&pos) {
+            answer
+        } else {
+            let answer = match_char(rules, pos, chr)?;
+            step.spend((answer.1.index - pos.index) as usize)?;
+            long_classes.insert(pos, answer);
+            answer
+        };
         if matched {
             advance_stack(rules, replace_top(rules, stack, after), &mut step)?;
         }

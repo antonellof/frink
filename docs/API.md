@@ -1797,7 +1797,7 @@ once per request and enforced per token by a stack machine.
   list again is fine.
 - Three more limits are frink's own, for a `grammar` as for a schema. The
   rules may unroll to 64 MiB, a repetition `{m,n}` being a rule for each
-  time. A left-recursive rule is refused also where only another rule
+  time; that is an object of some 250 strings with a `maxLength` of 1999. A left-recursive rule is refused also where only another rule
   makes it one. And a grammar may not leave too many ways open at once:
   alternates that begin alike and end differently multiply with the text.
   The last can end a reply that has begun, with `invalid_grammar`, and

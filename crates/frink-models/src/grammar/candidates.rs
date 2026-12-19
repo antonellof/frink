@@ -27,7 +27,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::element::{GrammarElement, GrammarRule, GrammarStack, GreType, RulePos};
 use super::error::GrammarError;
-use super::machine::{advance_stack, elem, match_char, match_partial_char, replace_top, Grammar};
+use super::machine::{
+    advance_stack, elem, is_one_element, match_char, match_partial_char, replace_top, Grammar,
+};
+use super::rules::Rules;
 use super::stacks::{Budget, Step};
 use super::utf8::{decode_piece, PartialUtf8};
 
@@ -149,7 +152,7 @@ pub fn accepts_token(grammar: &Grammar, id: u32, piece: &[u8]) -> Result<bool, G
 /// which stacks take it, so those advance together, and candidates whose
 /// characters the same stacks take go on as one.
 fn reject_over_stacks(
-    rules: &[GrammarRule],
+    rules: &Rules,
     stacks: &[GrammarStack],
     arena: &[Vec<u32>],
     candidates: &[Cand],
@@ -161,7 +164,7 @@ fn reject_over_stacks(
         ));
     }
     budget.spend(stacks.len() + candidates.len())?;
-    let tops = Tops::of(rules, stacks)?;
+    let tops = Tops::of(rules, stacks, budget)?;
 
     let mut rejects: Vec<Cand> = Vec::new();
     let mut by_char: HashMap<u32, Vec<Cand>> = HashMap::new();
@@ -184,8 +187,8 @@ fn reject_over_stacks(
     // finished parse or a token element takes no part of a character.
     for group in by_partial.into_values() {
         let mut fits = false;
-        for &(pos, _, _) in &tops.classes {
-            budget.spend(1)?;
+        for &(pos, len, _) in &tops.classes {
+            budget.spend(len as usize)?;
             if match_partial_char(rules, pos, group[0].partial_utf8)? {
                 fits = true;
                 break;
@@ -241,13 +244,19 @@ struct Tops<'a> {
 }
 
 impl<'a> Tops<'a> {
-    fn of(rules: &'a [GrammarRule], stacks: &'a [GrammarStack]) -> Result<Self, GrammarError> {
+    fn of(
+        rules: &'a [GrammarRule],
+        stacks: &'a [GrammarStack],
+        budget: &mut Budget,
+    ) -> Result<Self, GrammarError> {
         let mut tops = Tops {
             classes: Vec::new(),
             tokens: HashSet::new(),
             not_tokens: HashSet::new(),
         };
         let mut known: HashMap<&[GrammarElement], usize> = HashMap::new();
+        // Many stacks can rest on one long class, which is read once for all.
+        let mut long_classes: HashMap<RulePos, usize> = HashMap::new();
         for stack in stacks {
             // An empty stack is a finished parse, which takes no more.
             let Some(&pos) = stack.last() else {
@@ -262,6 +271,10 @@ impl<'a> Tops<'a> {
                     tops.not_tokens.insert(top.value);
                 }
                 _ => {
+                    if let Some(&at) = long_classes.get(&pos) {
+                        tops.classes[at].2.push(stack);
+                        continue;
+                    }
                     let (_, after) = match_char(rules, pos, 0)?;
                     let class = &rules[pos.rule as usize][pos.index as usize..after.index as usize];
                     let at = *known.entry(class).or_insert_with(|| {
@@ -270,6 +283,10 @@ impl<'a> Tops<'a> {
                         tops.classes.len() - 1
                     });
                     tops.classes[at].2.push(stack);
+                    if !is_one_element(rules, pos) {
+                        budget.spend((after.index - pos.index) as usize)?;
+                        long_classes.insert(pos, at);
+                    }
                 }
             }
         }
@@ -291,26 +308,54 @@ impl<'a> Tops<'a> {
     ) -> Result<Vec<Vec<usize>>, GrammarError> {
         let mut taken_by = vec![Vec::new(); chars.len()];
         for (i, &(pos, len, _)) in self.classes.iter().enumerate() {
-            // An exact character is looked up. A grammar may have thousands
-            // of those, the starts of its words, and few of the others.
-            let first = elem(rules, pos);
-            let looked_at = if len == 1 && first.gtype == GreType::Char {
-                match chars.binary_search(&first.value) {
-                    Ok(at) => at..at + 1,
-                    Err(_) => 0..0,
-                }
-            } else {
-                0..chars.len()
-            };
-            budget.spend(1 + looked_at.len() * len as usize)?;
-            for at in looked_at {
-                if match_char(rules, pos, chars[at])?.0 {
-                    taken_by[at].push(i);
-                }
+            let taken = chars_in_class(rules, pos, len, chars);
+            budget.spend(len as usize + taken.len())?;
+            for at in taken {
+                taken_by[at].push(i);
             }
         }
         Ok(taken_by)
     }
+}
+
+/// Where in `chars`, which are sorted, the class at `pos` finds a match:
+/// what `match_char` says of each, with every element of the class looked up
+/// once and not once for each character.
+fn chars_in_class(rules: &[GrammarRule], pos: RulePos, len: u32, chars: &[u32]) -> Vec<usize> {
+    let class = &rules[pos.rule as usize][pos.index as usize..(pos.index + len) as usize];
+    let mut listed: Vec<usize> = Vec::new();
+    let mut upto = 0;
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for (i, element) in class.iter().enumerate() {
+        match element.gtype {
+            GreType::CharRngUpper => continue,
+            GreType::CharAny => ranges.push((0, u32::MAX)),
+            _ => {
+                let upper = class.get(i + 1);
+                let upper = upper.filter(|next| next.gtype == GreType::CharRngUpper);
+                ranges.push((
+                    element.value,
+                    upper.map_or(element.value, |next| next.value),
+                ));
+            }
+        }
+    }
+    ranges.sort_unstable();
+    for (low, high) in ranges {
+        let from = chars.partition_point(|&c| c < low).max(upto);
+        let to = chars.partition_point(|&c| c <= high);
+        if from < to {
+            listed.extend(from..to);
+            upto = to;
+        }
+    }
+    if class[0].gtype != GreType::CharNot {
+        return listed;
+    }
+    let mut listed = listed.into_iter().peekable();
+    (0..chars.len())
+        .filter(|at| listed.next_if_eq(at).is_none())
+        .collect()
 }
 
 #[cfg(test)]
