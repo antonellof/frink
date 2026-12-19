@@ -997,8 +997,13 @@ caught.
 
 - `tests/mmproj_qwen2vl_graphs.rs`'s
   `the_q8_0_and_bf16_mmprojs_match_libmtmd`: max |delta| 0 on all four
-  on an M5 Max against the arm64 libmtmd at the pin, under the 5e-3
-  `TOL` (CI's x86 oracle owns the committed goldens). Sabotaged: the
+  on an M5 Max against the arm64 libmtmd at the pin. CI's x86 oracle,
+  which owns the committed goldens, agrees with arm64 within 2.3e-6 on
+  three and rewrote BF16 small (2.53e-4: x86 sums the BF16 products in
+  `tinyBLAS`'s f32 lanes where ARM's `vec_dot` sums in f64, and a
+  last-bit split that crosses a bf16 rounding boundary in a later
+  activation becomes a whole bf16 step), so on this host the test reads 0, 0,
+  2.53e-4 and 0 under the 5e-3 `TOL`. Sabotaged: the
   one-column `vec_dot` order in place of `tinyBLAS_Q0_ARM` (1.9e-6, so
   bit-exactness is what pins it on this host), the Q8_0 weights
   dequantized and multiplied in f32 (0.23), the BF16 activations left
