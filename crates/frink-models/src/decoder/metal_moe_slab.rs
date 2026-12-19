@@ -369,8 +369,14 @@ impl Decoder {
         route: &[f32],
         top_k: usize,
     ) -> Option<Vec<f32>> {
+        // The batch and the layer, not the chunk and the slab: every
+        // launch of a streamed layer runs the resident one's kernels.
+        let op = frink_metal::few_row::IdOp {
+            tokens: batch_size,
+            experts: layer.moe.n_experts(),
+        };
         let launch = |packed: &MoePackedQ4<'_>, x: &[f32], n: usize, ids: &[i32], route: &[f32]| {
-            frink_metal::gpu::launch_moe_prefill_q4_0(x, n, packed, ids, route, top_k)
+            frink_metal::gpu::launch_moe_prefill_q4_0(x, n, packed, ids, route, top_k, op)
                 .map_err(|e| eprintln!("frink: Metal MoE prefill failed, CPU fallback: {e}"))
                 .ok()
         };

@@ -1,9 +1,8 @@
 //! The id kernels against a CPU MoE FFN built from `frink_quant`'s
 //! dequant, on real hardware (`--ignored`), through the launch the
-//! decoder's prefill calls (`gpu::launch_moe_prefill_q4_0`). It takes
-//! `mul_mv_id` when no expert gathers `gpu::MOE_MM_ID_TOKEN_MIN` tokens
-//! and the indexed GEMM `mul_mm_id` otherwise, so each kind is run both
-//! ways, and the test asserts which one each case took.
+//! decoder's prefill calls (`gpu::launch_moe_prefill_q4_0`). Each
+//! kind runs on both sides of `few_row::id_path`'s 32 tokens, and the
+//! test asserts which kernel each case took.
 
 use super::*;
 use crate::gpu::{launch_moe_prefill_q4_0, mul_mm_id_meta, MoePackedQ4};
@@ -228,8 +227,7 @@ impl Pack {
 /// Routing for `n_tokens`: slot `k` of token `t` is expert
 /// `(t + 3k) % n_experts`, which reaches the first and the last expert,
 /// or (`crowd`) expert 0 for every token's first slot and one of the
-/// others for the rest, so expert 0 gathers `n_tokens` and the launch
-/// takes `mul_mm_id`. No token picks one expert twice.
+/// others for the rest, so expert 0 gathers `n_tokens`. No token picks one expert twice.
 fn routing(n_tokens: usize, top_k: usize, n_experts: usize, crowd: bool) -> (Vec<i32>, Vec<f32>) {
     let mut ids = Vec::new();
     let mut route = Vec::new();
@@ -252,8 +250,8 @@ fn routing(n_tokens: usize, top_k: usize, n_experts: usize, crowd: bool) -> (Vec
 }
 
 /// Each kind, at `(experts, ffn, hidden)` of odd block counts, through
-/// `mul_mv_id` (3 tokens, top-2, no expert past two tokens) and
-/// `mul_mm_id` (11 tokens, one expert gathering all 11). The bound is a
+/// `mul_mv_id` (3 tokens, and 31 with one expert gathering them all) and
+/// `mul_mm_id` (32 tokens). The bound is a
 /// fraction of the largest output: `mul_mv_id` is f32 throughout,
 /// `mul_mm_id` stages weights and activations as `half` (as ggml's
 /// does). Prints the worst error per kind and path.
@@ -278,26 +276,22 @@ fn id_kernels_match_the_cpu_moe_ffn() {
         let packed = pack.view(name);
         for (n_tokens, crowd, path, rel) in [
             (3usize, false, "mul_mv_id", 1e-5),
-            (11, true, "mul_mm_id", 2e-3),
+            (31, true, "mul_mv_id", 1e-5),
+            (32, true, "mul_mm_id", 2e-3),
         ] {
             let top_k = 2;
             let (ids, route) = routing(n_tokens, top_k, n_experts, crowd);
-            let max_batch = (0..n_experts as i32)
-                .map(|e| ids.iter().filter(|&&i| i == e).count())
-                .max()
-                .unwrap();
-            assert_eq!(
-                crate::gpu::moe_use_mm_id(max_batch, name, name, name),
-                crowd,
-                "{name}: the {path} case takes the other path ({max_batch} tokens on one expert, \
-                 threshold {})",
-                crate::gpu::MOE_MM_ID_TOKEN_MIN
-            );
+            let op = crate::few_row::IdOp {
+                tokens: n_tokens,
+                experts: n_experts,
+            };
+            let gemm = crate::few_row::id_path(hidden, op) == crate::few_row::IdPath::Gemm;
+            assert_eq!(gemm, path == "mul_mm_id", "{name} at {n_tokens} tokens");
             let x: Vec<f32> = (0..n_tokens * hidden)
                 .map(|i| ((i as f32) * 0.037).sin() * 0.5)
                 .collect();
             let want = pack.reference(name, &x, &ids, &route, top_k);
-            let got = launch_moe_prefill_q4_0(&x, n_tokens, &packed, &ids, &route, top_k)
+            let got = launch_moe_prefill_q4_0(&x, n_tokens, &packed, &ids, &route, top_k, op)
                 .unwrap_or_else(|e| panic!("{name} {path}: {e:?}"));
             assert_eq!(got.len(), want.len());
             let scale = want.iter().fold(0f64, |m, v| m.max(v.abs())).max(1e-6);

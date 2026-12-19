@@ -105,6 +105,8 @@ mod gen_kinds;
 #[cfg(feature = "metal")]
 mod iq_grids;
 
+#[cfg(feature = "metal")]
+mod moe_matmul;
 /// The MoE id matvecs generated from a kind's decode matvec `_impl`.
 #[cfg(feature = "metal")]
 mod moe_mv_id;

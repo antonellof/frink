@@ -192,8 +192,8 @@ pub struct PrefillFfn<'a> {
     pub routed: Option<PrefillRouted<'a>>,
 }
 
-/// The routed half of a prefill FFN: the experts through `mul_mm_id`
-/// as the dense prefill stack runs them
+/// The routed half of a prefill FFN: the experts through the id
+/// kernels as the dense prefill stack runs them
 /// (`crate::gpu::encode_moe_prefill_ffn`), and the shared expert's
 /// sigmoid gate.
 pub struct PrefillRouted<'a> {
@@ -704,14 +704,6 @@ pub(crate) fn encode_ffn_tail(
     let Some(r) = &f.routed else {
         return Ok(());
     };
-    let encoder = enc.span("pf_moe_in_f16")?;
-    crate::elem::encode_f32_to_f16(
-        encoder,
-        device,
-        b(slot::XN),
-        b(slot::XN16),
-        (rows * hidden) as u32,
-    )?;
     let bound = crate::gpu::moe_packed_resident(device, &r.moe.packed)?;
     let router_w = crate::gpu::resident_f32_matrix(device, r.moe.router_w)?;
     // Opens its own spans, one per part (`moe_router`, ...); the run's
