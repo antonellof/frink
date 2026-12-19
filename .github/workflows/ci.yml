@@ -28,7 +28,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --verbose
-      - run: cargo test --workspace --verbose
+      - run: cargo test --workspace --no-fail-fast
       # The runners are on UTC, where a wrong sign on the zone offset
       # cannot show. Chat templates stamp the date in local time, as
       # llama.cpp's do, so check the clock in a zone with an offset.
@@ -364,6 +364,11 @@ jobs:
             target/oracle/${{ steps.key.outputs.pin }}/build-x86-generic
           key: libllama-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.cc }}-${{ steps.key.outputs.pin }}-${{ hashFiles('tools/oracle/llama_build.sh', 'tools/oracle/kv_q8_vectors.sh') }}
       - run: bash scripts/oracle.sh
+      - name: TEMPORARY, reverted before review (#918), cohere2 node by node on x86
+        if: always()
+        run: |
+          bash tools/oracle/tmp_nodes.sh target/release/frink "target/oracle/${{ steps.key.outputs.pin }}/llama_logits" /tmp/nodes
+          for t in /tmp/nodes/*/table.txt; do echo "TABLE $t"; cat "$t"; done
       # The pre-tokenizer split oracle against this runner's libllama,
       # which links libstdc++: upstream runs two of its three split
       # engines through std::regex, so the macOS libc++ check alone
