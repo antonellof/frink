@@ -476,6 +476,14 @@ are the ones worth reading twice.
   does not. A weight whose rows eight does not divide is no longer
   repacked, as in ggml, so it runs the row dot throughout; that speed is
   not measured yet.
+- **gpt-oss and Solar Open replies no longer stop when the thought ends**
+  (#934). `<|end|>` closes the thought there, and llama.cpp takes it out
+  of its stop set when the vocabulary has the real turn enders. frink kept
+  it, in the CLI and the server, and the server also stopped on its text.
+  The rest of the stop set is now llama.cpp's too: `</s>` does not stop
+  Gemma 4, PLaMo or Beam; `<|eot|>` (Muse Spark), `<|ifm|im_end|>` (K2
+  Horizon), FLINT's role markers and the fill-in-the-middle pad,
+  repository and file-separator tokens do stop.
 - **Short Metal prefills use ggml-metal's few-row kernels** (#902). A
   batch of 4 to 16 tokens ran the GEMM that rounds weights and
   activations to half, 1.7e-4 to 5.5e-4 off the exact product, where

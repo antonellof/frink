@@ -55,7 +55,7 @@
 //! path that tokenizes chat here or whose checkpoints no fixture
 //! carries.
 
-use super::EOG_TOKEN_TEXTS;
+use super::eog::{self, EOG_TOKEN_TEXTS};
 
 /// Whether a literal special-token marker in the input (`<s>`,
 /// `<|im_end|>`, `[SEP]`) is carved out as the token it names or
@@ -247,27 +247,18 @@ impl SpecialTokenTable {
             }
         }
 
-        // `llama-vocab.cpp:2880-2912`: gpt-oss / solar-open render
-        // `<|end|>` as USER_DEFINED so it is parsed even as plain text.
-        let has = |t: &str| id_to_token.iter().any(|x| x == t);
-        if has("<|end|>")
-            && ((has("<|return|>") && has("<|call|>")) || (has("<|calls|>") && has("<|flush|>")))
-        {
+        // The two texts taken off the stop set again ([`eog::removed`]).
+        // gpt-oss and Solar Open render `<|end|>` as USER_DEFINED, so it
+        // is parsed even as plain text; `</s>` is NORMAL outright, so an
+        // UNUSED type in the file no longer silences it.
+        let vocab: Vec<(&str, u32)> = id_to_token.iter().map(String::as_str).zip(0..).collect();
+        for gone in eog::over(file, &vocab).1 {
             for (id, text) in id_to_token.iter().enumerate() {
-                if text == "<|end|>" {
-                    kinds[id] = Some(SpecialKind::UserDefined);
-                }
-            }
-        }
-        // `llama-vocab.cpp:2914-2937`: gemma-4 / paddleocr carry `</s>`
-        // as an ordinary word once `<|tool_response>` is present.
-        // Upstream sets the attribute to NORMAL outright, so an UNUSED
-        // type in the file no longer silences it.
-        if has("<|tool_response>") && has("</s>") {
-            for (id, text) in id_to_token.iter().enumerate() {
-                if text == "</s>" {
-                    kinds[id] = None;
-                    silent[id] = false;
+                if text == gone {
+                    (kinds[id], silent[id]) = match gone {
+                        "<|end|>" => (Some(SpecialKind::UserDefined), silent[id]),
+                        _ => (None, false),
+                    };
                 }
             }
         }

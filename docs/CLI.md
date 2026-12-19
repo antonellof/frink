@@ -410,7 +410,9 @@ asserts at most one leading BOS id on every local checkpoint.
 
 On the whole end-of-generation set: the `eos`/`eot`/`eom` metadata ids
 plus every vocabulary entry on llama.cpp's literal EOG list
-(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …), not
+(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …) and the
+fill-in-the-middle separators, less the two texts llama.cpp takes out
+([API.md](API.md#where-a-completion-stops)), not
 `tokenizer.ggml.eos_token_id` alone (a Llama-3 checkpoint's is
 `<|end_of_text|>` while its turns end with `<|eot_id|>`).
 `--ignore-eos` disables all of it. `frink-server` uses the same set.
