@@ -47,7 +47,10 @@ rewound: the engine takes tokens in order and has no prefix reuse.
   file equal to the plain one; a store of an eighth of the expert bytes
   equal to resident, to the bit.
 - `tests/deepseek4_int_dot.rs`: the MXFP4 fixture on the int-dot kernels
-  `frink` ships, resident and streamed.
+  `frink` ships, resident and streamed, from a six-token prompt. From 230
+  tokens libllama's own arm64 and x86 answers are 0.19 apart on this
+  fixture, because one activation rounding to the next int8 moves its
+  logits by 0.1; frink gives each host's answer on that host.
 - The oracle's `frink parity` on the four fixtures.
 
 Every named tensor of the prompt graph was compared with libllama's on an
