@@ -6,7 +6,7 @@
 //! norm and FFN halves, and splitting it would be a rewrite rather than
 //! a move.
 
-use frink_core::expert_store::ExpertKey;
+use frink_core::expert_store::{ExpertKey, RangeFile};
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::{GgufError, ShardedGguf};
@@ -921,16 +921,21 @@ impl Decoder {
         )?;
 
         // Second pass: attach the one shared store to every
-        // store-backed layer. Opening the shard files fresh (plain
-        // `File` handles for positional reads, not mmaps) keeps the
-        // stored experts' bytes out of the process's mapped footprint
-        // entirely.
+        // store-backed layer. Opening the shard files fresh
+        // (`RangeFile`, positional reads past the file cache, not
+        // mmaps) keeps the stored experts' bytes out of the process's
+        // mapped footprint and the page cache alike.
         if !store_segments.is_empty() {
             let budget = expert_cache_bytes
                 .expect("store_segments only populated when a cache budget is set")
                 as usize;
-            let files: Result<Vec<std::fs::File>, std::io::Error> =
-                file.shard_paths().iter().map(std::fs::File::open).collect();
+            let io = frink_core::expert_store::expert_io_from_env()
+                .map_err(LoadError::InvalidSetting)?;
+            let files: Result<Vec<RangeFile>, std::io::Error> = file
+                .shard_paths()
+                .iter()
+                .map(|path| RangeFile::open(path, io))
+                .collect();
             let files = files.map_err(GgufError::from)?;
             let readers = frink_core::expert_store::expert_readers_from_env()
                 .map_err(LoadError::InvalidSetting)?;

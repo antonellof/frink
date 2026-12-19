@@ -54,7 +54,8 @@
 //!   to a wrong answer or a deadlock.
 //! - Every read runs on the store's reader pool (`readers.rs`,
 //!   `FRINK_EXPERT_READERS` threads, started on the first miss), with
-//!   positional reads and outside the store lock. An acquire submits
+//!   positional reads that bypass the OS file cache ([`RangeFile`],
+//!   `FRINK_EXPERT_IO`) and outside the store lock. An acquire submits
 //!   all of its misses before it waits on any, so the misses of one
 //!   top-k are read at once rather than one after another. A reader
 //!   only fills a heap buffer; the acquiring thread then places the
@@ -96,6 +97,8 @@ pub use readers::{expert_readers_from_env, DEFAULT_EXPERT_READERS, MAX_EXPERT_RE
 use readers::{PendingRead, ReadPool};
 mod prefetch;
 pub use prefetch::Prefetch;
+mod range_file;
+pub use range_file::{expert_io_from_env, ExpertIo, RangeFile};
 
 /// Stable identity of one routed expert within a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
