@@ -95,8 +95,10 @@ are the ones worth reading twice.
   be refused. An image is cut into the grid of tiles that fits it best,
   with an overview after them, or taken whole when it is no larger than a
   tile. Six embedding and four decode goldens from libmtmd, on synthetic
-  fixtures: no real InternVL file has been run. The sizes over InternLM
-  text models refuse an image by name.
+  fixtures. On a real InternVL3-1B (Q8_0) the CPU encoder is libmtmd's
+  bit for bit; its `qwen2` text model drifts from libllama's (KL 3.4e-3 at
+  worst, without an image too), so some greedy texts part at a near tie.
+  The sizes over InternLM text models refuse an image by name.
 
 - **SmolVLM images** (#407, multimodal step 7): the `idefics3` mmproj
   (SmolVLM, SmolVLM2) is served on the CPU and on Metal, from

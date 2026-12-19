@@ -1874,10 +1874,40 @@ The sizes whose text model is InternLM (`internlm2`) are refused when
 the image reaches the text model, by that model's name: only `qwen2` is
 held to libmtmd here.
 
-**No real InternVL file has been run** (agents download no models). The
-run still to do, against `llama-mtmd-cli` built at the pin, with a model
-of upstream's own test (`ggml-org/InternVL3-1B-Instruct-GGUF`,
-`tools/mtmd/tests.sh`):
+**A real InternVL3 has been run**: `ggml-org/InternVL3-1B-Instruct-GGUF`
+(a model of upstream's own test, `tools/mtmd/tests.sh`), Q8_0 text and
+Q8_0 mmproj, upstream's `tools/mtmd/test-1.jpeg` as it is (640x488, four
+tiles and the overview), turned a quarter (the same count) and at
+400x305 (the overview alone), 48 greedy tokens, against libmtmd + libllama
+at the pin on the CPU, f32 KV:
+
+| run | 640x488 | 488x640 | 400x305 |
+|---|---|---|---|
+| CPU, f32 KV | same | same | parts at 25 (0.085) |
+| CPU, f16 KV | parts at 35 (0.119) | parts at 38 (0.005) | parts at 25 (0.085) |
+| Metal encoder, CPU decode, f16 KV | same | parts at 21 (0.155) | parts at 25 (0.085) |
+| CPU encoder, Metal decode | parts at 35 (0.119) | parts at 38 (0.005) | parts at 25 (0.085) |
+| Metal both | parts at 35 (0.119) | parts at 1 (0.082) | same |
+
+A cell that parts names the first generated token that differs, counted
+from 0, and how far apart the reference's top two are there. Every text
+describes the picture.
+
+- **The image path is exact on the real file.** The CPU encoder's rows
+  for 640x488, 1,146,880 values, are libmtmd's bit for bit.
+- **The `qwen2` text model is not, with no image in the prompt**:
+  `frink parity` on 20 text tokens and 32 steps, f32 KV, is KL 1.4e-3 at
+  the first token and 3.4e-3 at worst on the CPU, 3.5e-3 at worst on
+  Metal, and 3.6e-3 on the CPU with `FRINK_CPU_INT_DOT=0`. The CPU
+  numbers are the same on main without this projector. SmolVLM's `llama`
+  text is KL 0 there, so activation precision does not explain this one.
+  **The cause is not known.**
+- For scale: with the 640x488 image, libllama with an f16 KV is at most
+  KL 5.0e-3 from itself with an f32 KV, and frink on the CPU at most
+  4.6e-3 from libllama. Its f16 run takes the reference's other text on
+  400x305.
+
+Still to do, against `llama-mtmd-cli` itself:
 
 ```bash
 llama-mtmd-cli -m InternVL3-1B-Instruct-Q8_0.gguf \
@@ -1889,8 +1919,7 @@ frink -m InternVL3-1B-Instruct-Q8_0.gguf \
   -p "What is in this picture?" -n 64 --temp 0 --repeat-penalty 1.0
 ```
 
-Run the second with `-dev none` too, on an image wider than tall, on one
-taller than wide and on one under 448 pixels on both sides.
+Run the second with `-dev none` too.
 
 ### The encoder, as upstream builds it
 
@@ -1974,7 +2003,8 @@ script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
 
 - `tests/mmproj_internvl_graphs.rs`: all six embeddings, bit for bit
   against libmtmd built on the same Mac (the tolerance is the other
-  towers', for CI's x86 libmtmd); the class token's place, the shuffle's
+  towers', for CI's x86 libmtmd, which is at most
+  2.8e-3 off); the class token's place, the shuffle's
   order and the layer scales each shown to decide the rows; and every
   refusal above.
 - `tests/mtmd_decode_graphs.rs`: the four decodes on the host CPU, all 32
@@ -2026,10 +2056,11 @@ script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
 
   Gemma 3's image batches take the per-layer arm on Metal (the fused
   arms are causal) and the per-query host attention. Nothing here was
-  run on a real Gemma 3, Mistral Small, Pixtral 12B, LLaVA or
-  InternVL file: a run of each with its mmproj against libmtmd at the pin
-  is still to do. SmolVLM's is recorded under "Step 7 as landed:
-  Idefics3".
+  run on a real Gemma 3, Mistral Small, Pixtral 12B or LLaVA file: a run
+  of each with its mmproj against libmtmd at the pin is still to do.
+  SmolVLM's and InternVL3's are recorded under their "as landed".
+- **`qwen2` Q8_0 text on the CPU** is not KL 0 against libllama on
+  InternVL3-1B ("Step 7 as landed: InternVL"); the cause is to find.
 - **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`), still
   refused. The tower and the projector are 1.5's, and the chunks, the
   context check, the CLI and the server already take tiles. What is
