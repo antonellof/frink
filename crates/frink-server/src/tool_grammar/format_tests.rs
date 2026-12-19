@@ -19,13 +19,21 @@ use crate::policy::parser::tool_call::{ToolCallParser, ToolSchema};
 use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
 use crate::{ApiError, ToolDef, ToolFunctionDef};
 
+/// The generation prompt of a turn that continues nothing.
+fn prompt_of(format: ToolCallFormat) -> &'static str {
+    match format {
+        ToolCallFormat::GptOss => harmony::PROMPT,
+        _ => "",
+    }
+}
+
 /// [`build`] for a format alone: no template, one call.
 pub(super) fn build_one(
     forced: Forced<'_>,
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
 ) -> Result<std::sync::Arc<Grammar>, ApiError> {
-    super::build(forced, tools, format, None, false)
+    super::build(forced, tools, format, None, false, prompt_of(format))
 }
 
 /// Drive `text` through the grammar the way a decode loop would, one
@@ -717,7 +725,7 @@ fn an_m3_value_may_not_contain_the_namespace_that_starts_every_tag() {
 /// or in the channel, on either channel, with or without the hint.
 ///
 /// Sabotage: leave one of the two channels out of `harmony::CHANNELS`, or
-/// do not feed the prompt in `compile`; red.
+/// do not feed the prompt in `Compiled::start`; red.
 #[test]
 fn a_harmony_call_is_held_to_its_schema_wherever_its_header_names_it() {
     let schema = weather_schema();
@@ -735,6 +743,7 @@ fn a_harmony_call_is_held_to_its_schema_wherever_its_header_names_it() {
             bare_invoke: false,
         },
     )
+    .and_then(|compiled| compiled.start(harmony::PROMPT))
     .expect("a grammar");
     let thought = "<|channel|>analysis<|message|>Weather, to=functions.x?<|end|><|start|>assistant";
     let preamble = "<|channel|>commentary<|message|>I look.<|end|><|start|>assistant";

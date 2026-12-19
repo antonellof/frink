@@ -18,7 +18,8 @@
 //   chat_parse --grammars <template> <bos> <eos> < requests.json > grammars.json
 //
 // requests.json is {"tools": [...], "requests": [{"name", and optionally
-// "tools": [...], "tool_choice", "parallel_tool_calls"}]}. Each request,
+// "tools": [...], "tool_choice", "parallel_tool_calls", and an "assistant"
+// message to continue, in the mode "continue_final_message"}]}. Each request,
 // under tool_choice "auto" where it names none, gives the grammar
 // llama-server would sample with: `lazy`, its `triggers` and its GBNF
 // text, or the `error` the request is refused with. One that is not lazy
@@ -112,6 +113,16 @@ static common_json grammar_of(const common_chat_templates * tmpls, const common_
         inputs.tools               = common_chat_tools_parse_oaicompat(request.value("tools", spec.at("tools")));
         inputs.tool_choice         = common_chat_tool_choice_parse_oaicompat(
             request.value("tool_choice", common_json("auto")), inputs.tools);
+        if (request.contains("assistant")) {
+            auto message    = request.at("assistant");
+            message["role"] = "assistant";
+            auto messages   = common_json::array();
+            messages.push_back(message);
+            inputs.messages.push_back(common_chat_msgs_parse_oaicompat(messages).back());
+            inputs.add_generation_prompt  = false;
+            inputs.continue_final_message = common_chat_continuation_parse(
+                request.value("continue_final_message", common_json(true)));
+        }
         inputs.reasoning_format    = COMMON_REASONING_FORMAT_AUTO;
         inputs.parallel_tool_calls = request.value("parallel_tool_calls",
             common_chat_templates_get_caps(tmpls).at("supports_parallel_tool_calls").get<bool>());

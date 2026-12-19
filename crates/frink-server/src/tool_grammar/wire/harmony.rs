@@ -88,7 +88,7 @@ pub(super) fn harmony_root(
     }
     bind(builder, IN_ROLE, &in_role.join(" | "))?;
     bind(builder, IN_CHANNEL, &in_channel.join(" | "))?;
-    Ok((root, Start::After(harmony::PROMPT)))
+    Ok((root, Start::Prompt(harmony::PROMPT)))
 }
 
 /// Any thoughts and preambles, then the call. gpt-oss-20b sometimes

@@ -30,6 +30,8 @@ enum Outcome {
     Grammar(Box<Grammar>),
     Free,
     Refused,
+    /// No prompt for it: a continuation this server does not write.
+    Unserved(axum::http::StatusCode),
 }
 
 fn frink(source: &str, spec: &Value, request: &Value) -> Outcome {
@@ -39,16 +41,47 @@ fn frink(source: &str, spec: &Value, request: &Value) -> Outcome {
         "messages": [{"role": "user", "content": "Hi"}],
         "tools": request.get("tools").unwrap_or(&spec["tools"]),
     });
-    for key in ["parallel_tool_calls", "tool_choice"] {
+    for key in [
+        "parallel_tool_calls",
+        "tool_choice",
+        "continue_final_message",
+    ] {
         if let Some(value) = request.get(key) {
             body[key] = value.clone();
         }
     }
+    if let Some(message) = request.get("assistant") {
+        let mut message = message.clone();
+        message["role"] = json!("assistant");
+        body["messages"].as_array_mut().unwrap().push(message);
+    }
     let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
+    let kwargs = request.resolve_template_kwargs(&template);
+    let prompt = match request.render_prompt(
+        &request.messages,
+        &template,
+        &request.tools,
+        kwargs,
+        "oracle",
+    ) {
+        Ok(prompt) => prompt,
+        Err((status, _)) => return Outcome::Unserved(status),
+    };
+    sampled_under(&request, &template, prompt.generation_prompt())
+}
+
+/// What `request` is sampled under after a prompt that ends in
+/// `generation_prompt`.
+fn sampled_under(
+    request: &ChatCompletionRequest,
+    template: &PromptTemplate,
+    generation_prompt: &str,
+) -> Outcome {
     // A served name of no family: the template decides.
     match request.generation_params_for_template(
-        &template,
+        template,
         "oracle",
+        generation_prompt,
         crate::sampling_knobs::SamplerModel::absent(),
         crate::api_keys::PriorityCap::NONE,
     ) {
@@ -139,12 +172,21 @@ fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
         // The generation prompt, which is in a forced call's grammar.
         theirs
             .accept_str(golden["prompt"].as_str().unwrap())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("llama.cpp's grammar does not take its prompt: {e}"))?;
     }
     match first_disagreement(&ours, &theirs) {
         None => Ok(()),
         Some(at) => Err(at),
     }
+}
+
+/// Whether llama.cpp's grammar takes the generation prompt it is fed.
+fn takes_its_prompt(golden: &Value) -> bool {
+    let grammar = golden["grammar"].as_str().unwrap();
+    let mut grammar = Grammar::from_str_with_root(grammar, "root").unwrap();
+    golden["prompt"]
+        .as_str()
+        .is_none_or(|prompt| grammar.accept_str(prompt).is_ok())
 }
 
 /// Feeds the trigger to ours, as a turn that opens a call feeds it.
@@ -174,6 +216,9 @@ fn fire(ours: &mut Grammar, word: &str) -> Result<(), String> {
 fn judge(source: &str, spec: &Value, request: &Value, theirs: &Value) -> Result<(), String> {
     match (frink(source, spec, request), theirs["error"].as_str()) {
         (Outcome::Refused, Some(_)) => Ok(()),
+        (Outcome::Unserved(status), _) => Err(status.as_str().to_string()),
+        // It throws where its own grammar does not take its own prompt.
+        (Outcome::Refused, None) if !takes_its_prompt(theirs) => Ok(()),
         (Outcome::Refused, None) => Err("a 400 llama-server does not answer".to_string()),
         (_, Some(e)) => Err(format!("llama-server refuses: {e}")),
         (Outcome::Free, None) => Err("free".to_string()),
@@ -254,7 +299,10 @@ fn checked_in_grammars_match_libllama() {
 /// also takes a `<tool_call>` that starts no call, as the end of one
 /// text and the start of the next; its own parser then fails the reply.
 /// And its gpt-oss rule takes any offered tool where the choice names
-/// one; here only that one.
+/// one; here only that one. `501` is a continued message whose prompt this
+/// server does not write (`crate::continuation`): a thought for a template
+/// without one, and every gpt-oss reply
+/// ([`a_gpt_oss_call_is_held_to_where_a_continued_reply_stands`]).
 const DIFFER: &[&str] = &[
     "hermes/schema: integer range: free",
     "hermes/schema: unanchored pattern: free",
@@ -265,6 +313,12 @@ const DIFFER: &[&str] = &[
     "hermes/required: only one of the two waits for a trigger",
     "hermes/required, one call: only one of the two waits for a trigger",
     "hermes/named: only one of the two waits for a trigger",
+    "hermes/continue: thought: 501",
+    "hermes/continue: thought, required: 501",
+    "hermes/continue: answer, required: only one of the two waits for a trigger",
+    "hermes/continue: thought and answer: 501",
+    "hermes/continue: thought and answer, required: 501",
+    "hermes/continue: closed thought, required: 501",
     "ministral3/schema: integer range: free",
     "ministral3/schema: unanchored pattern: free",
     "ministral3/schema: broken pattern: free",
@@ -275,11 +329,21 @@ const DIFFER: &[&str] = &[
     "ministral3/required: only one of the two waits for a trigger",
     "ministral3/required, one call: only one of the two waits for a trigger",
     "ministral3/named: only one of the two waits for a trigger",
+    "ministral3/continue: thought, required: only one of the two waits for a trigger",
+    "ministral3/continue: answer, required: only one of the two waits for a trigger",
+    "ministral3/continue: thought and answer, required: only one of the two waits for a trigger",
+    "ministral3/continue: closed thought, required: only one of the two waits for a trigger",
     "qwen3-coder/schema: integer range: free",
+    "qwen3-coder/continue: thought: 501",
+    "qwen3-coder/continue: thought, required: 501",
+    "qwen3-coder/continue: thought and answer: 501",
+    "qwen3-coder/continue: thought and answer, required: 501",
+    "qwen3-coder/continue: closed thought, required: 501",
     "qwen3.5/schema: integer range: free",
-    r#"qwen3.5/required: "<tool_call>": only theirs takes ' '"#,
-    r#"qwen3.5/required, one call: "<tool_call>": only theirs takes ' '"#,
-    r#"qwen3.5/named: "<tool_call>": only theirs takes ' '"#,
+    "qwen3.5/required: \"<tool_call>\": only theirs takes ' '",
+    "qwen3.5/required, one call: \"<tool_call>\": only theirs takes ' '",
+    "qwen3.5/named: \"<tool_call>\": only theirs takes ' '",
+    "qwen3.5/continue: thought, required: \"<tool_call>\": only theirs takes ' '",
     "gpt-oss/schema: integer range: free",
     "gpt-oss/schema: unanchored pattern: free",
     "gpt-oss/schema: broken pattern: free",
@@ -287,7 +351,15 @@ const DIFFER: &[&str] = &[
     "gpt-oss/schema: allOf: free",
     "gpt-oss/schema: not: free",
     "gpt-oss/schema: not an object: free",
-    r#"gpt-oss/named: " to=functions.": only theirs takes 'g'"#,
+    "gpt-oss/named: \" to=functions.\": only theirs takes 'g'",
+    "gpt-oss/continue: thought: 501",
+    "gpt-oss/continue: thought, required: 501",
+    "gpt-oss/continue: answer: 501",
+    "gpt-oss/continue: answer, required: 501",
+    "gpt-oss/continue: thought and answer: 501",
+    "gpt-oss/continue: thought and answer, required: 501",
+    "gpt-oss/continue: closed thought, required: 501",
+    "gpt-oss/continue: inside a call: 501",
 ];
 
 /// The bundled templates whose `auto` calls llama-server constrains and
@@ -349,6 +421,53 @@ const FREE: &[&str] = &[
     "upstage-Solar-Open-100B",
 ];
 
+/// gpt-oss's grammar after each reply llama.cpp continues. This server
+/// refuses to write those prompts (`crate::continuation`), so they are
+/// given as the pin writes them.
+///
+/// Sabotage: in `Compiled::start`, feed the turn's opener alone; red.
+#[test]
+fn a_gpt_oss_call_is_held_to_where_a_continued_reply_stands() {
+    let spec: Value = serde_json::from_str(REQUESTS).unwrap();
+    let source = include_str!("../tests/llama_grammars/openai-gpt-oss-120b.jinja");
+    let golden: Value = serde_json::from_str(include_str!(
+        "../tests/llama_grammars/openai-gpt-oss-120b.json"
+    ))
+    .unwrap();
+    let template = PromptTemplate::as_served(source, "<s>", "</s>", Map::new());
+    let (mut alike, mut refused) = (0, 0);
+    for request in spec["requests"].as_array().unwrap() {
+        let case = request["name"].as_str().unwrap();
+        if request.get("assistant").is_none() {
+            continue;
+        }
+        let mut body = json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "tools": spec["tools"],
+        });
+        if let Some(choice) = request.get("tool_choice") {
+            body["tool_choice"] = choice.clone();
+        }
+        let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
+        let theirs = &golden[case];
+        let prompt = theirs["prompt"].as_str().unwrap();
+        match sampled_under(&request, &template, prompt) {
+            Outcome::Grammar(ours) => {
+                compare(&ours, theirs).unwrap_or_else(|e| panic!("{case}: {e}"));
+                alike += 1;
+            }
+            Outcome::Refused => {
+                assert!(!takes_its_prompt(theirs), "{case}");
+                refused += 1;
+            }
+            other => panic!("{case}: {other:?}"),
+        }
+    }
+    // An answer that has begun cannot be followed by a forced call.
+    assert_eq!((alike, refused), (5, 3));
+}
+
 /// Every template llama.cpp bundles, from `scripts/oracle.sh`'s
 /// grammars: constrained as llama-server constrains it, or in [`FREE`],
 /// or free on both sides.
@@ -380,6 +499,7 @@ fn census() {
             match (frink(&source, &spec, request), constrains) {
                 (Outcome::Free, false) => {}
                 (Outcome::Free, true) => free.push(name.to_string()),
+                (Outcome::Unserved(status), _) => wrong.push(format!("{name}/{case}: {status}")),
                 (Outcome::Refused, _) => wrong.push(format!("{name}/{case}: a 400")),
                 (Outcome::Grammar(g), _) => match compare(&g, theirs) {
                     Ok(()) => same += 1,
