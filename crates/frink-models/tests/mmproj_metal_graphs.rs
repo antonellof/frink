@@ -16,6 +16,7 @@ mod common;
 use common::mmproj::{fixture, parts, q8_0_dequantized, read_ppm, worst, TOL};
 use frink_models::mmproj::backend::{Host, Tap, VisionOps};
 use frink_models::mmproj::config::VisionTower;
+use frink_models::mmproj::decode::TileMarkers;
 use frink_models::mmproj::metal::MetalOps;
 
 include!("common/mmproj_qwen2vl_goldens.rs");
@@ -26,6 +27,8 @@ include!("common/mmproj_llava_goldens.rs");
 include!("common/mmproj_llava16_goldens.rs");
 include!("common/mmproj_idefics3_goldens.rs");
 include!("common/mmproj_internvl_goldens.rs");
+#[rustfmt::skip]
+include!("common/mmproj_minicpmv_goldens.rs");
 
 /// The worst |Metal - libmtmd| any embedding value may show (values
 /// up to about 27).
@@ -105,7 +108,7 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 /// (every tile and the overview): name, mmproj, image,
 /// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 41] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 45] {
     [
         (
             "qwen2vl_small",
@@ -353,6 +356,30 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 41]
             "strip.ppm",
             &INTERNVL_QKNORM_GOLDEN,
         ),
+        (
+            "minicpmv_grid",
+            "minicpmv26_mmproj_tiny.gguf",
+            "grid.ppm",
+            &MINICPMV_GRID_GOLDEN,
+        ),
+        (
+            "minicpmv_square",
+            "minicpmv26_mmproj_tiny.gguf",
+            "square.ppm",
+            &MINICPMV_SQUARE_GOLDEN,
+        ),
+        (
+            "minicpmv_thread",
+            "minicpmv26_mmproj_tiny.gguf",
+            "thread.ppm",
+            &MINICPMV_THREAD_GOLDEN,
+        ),
+        (
+            "minicpmv_small",
+            "minicpmv26_mmproj_tiny.gguf",
+            "small.ppm",
+            &MINICPMV_SMALL_GOLDEN,
+        ),
     ]
 }
 
@@ -361,12 +388,19 @@ fn encode<B: VisionOps>(b: &mut B, mmproj: &str, image: &str) -> Vec<f32> {
     encode_file(b, &fixture(mmproj), image)
 }
 
+/// An image's parts, the overview first, as the goldens hold them: where
+/// the projector's markers put the overview.
+fn in_prompt_order<T>(tower: &VisionTower, mut parts: Vec<T>) -> Vec<T> {
+    let overview_first = |t: TileMarkers| t.overview_first;
+    if !tower.image_markers().tiles.is_some_and(overview_first) {
+        parts.rotate_left(1);
+    }
+    parts
+}
+
 fn encode_file<B: VisionOps>(b: &mut B, mmproj: &std::path::Path, image: &str) -> Vec<f32> {
     let tower = VisionTower::open(mmproj).unwrap();
-    let mut parts = parts(tower.hparams(), image);
-    // In prompt order: a tiled image's overview comes after its tiles.
-    parts.rotate_left(1);
-    parts
+    in_prompt_order(&tower, parts(tower.hparams(), image))
         .iter()
         .flat_map(|img| tower.encode_with(b, img, &mut Tap::none()).unwrap())
         .collect()
@@ -493,9 +527,10 @@ fn encoding_on_metal_runs_the_metal_encoder() {
         let tower = VisionTower::open(fixture(mmproj)).unwrap();
         let on = |d| -> Vec<f32> {
             let parts = tower.encode_image_on(&read_ppm(image), d).unwrap();
-            let mut parts = parts.into_vec();
-            parts.rotate_left(1);
-            parts.into_iter().flat_map(|rows| rows.data).collect()
+            in_prompt_order(&tower, parts.into_vec())
+                .into_iter()
+                .flat_map(|rows| rows.data)
+                .collect()
         };
         let (gpu, cpu) = (on(EncoderDevice::Metal), on(EncoderDevice::Cpu));
         assert_eq!(

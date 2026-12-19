@@ -123,6 +123,22 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **MiniCPM-V images** (#407, multimodal step 7): the `resampler` mmproj
+  (MiniCPM-V 2.5, 2.6, 4.0 and 4.5, and MiniCPM-o's images) is served on
+  the CPU and on Metal, from `frink run --mmproj --image`, the server's
+  chat routes and the library, through `llama`, `qwen2` and `qwen3` text
+  towers; `qwen3` did not decode image rows before. It used to be refused.
+  An image is an overview and then slices that keep their own aspect, each
+  in the markers its version takes, and every slice is 64 or 96 rows
+  whatever its size. Four embedding and six decode goldens from libmtmd,
+  on synthetic fixtures, cover all six versions the pin takes. On a
+  real MiniCPM-V 4.0 (`Q4_K_M`), the one version run on a published file,
+  the CPU gives the 48 tokens of a one-thread, native-built libmtmd on five
+  images at KL 0, the encoder bit for bit. Metal parts from it within the
+  first three tokens on three of them, with the text llama.cpp's own Metal
+  build gives.
+  MiniCPM-V 4.6 and 4.7 are other projectors, refused by name.
+
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
   `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
   from `frink run --mmproj --image`, the server's chat routes and the
@@ -484,6 +500,14 @@ are the ones worth reading twice.
   does not. A weight whose rows eight does not divide is no longer
   repacked, as in ggml, so it runs the row dot throughout; that speed is
   not measured yet.
+- **gpt-oss and Solar Open replies no longer stop when the thought ends**
+  (#934). `<|end|>` closes the thought there, and llama.cpp takes it out
+  of its stop set when the vocabulary has the real turn enders. frink kept
+  it, in the CLI and the server, and the server also stopped on its text.
+  The rest of the stop set is now llama.cpp's too: `</s>` does not stop
+  Gemma 4, PLaMo or Beam; `<|eot|>` (Muse Spark), `<|ifm|im_end|>` (K2
+  Horizon), FLINT's role markers and the fill-in-the-middle pad,
+  repository and file-separator tokens do stop.
 - **Short Metal prefills use ggml-metal's few-row kernels** (#902). A
   batch of 4 to 16 tokens ran the GEMM that rounds weights and
   activations to half, 1.7e-4 to 5.5e-4 off the exact product, where

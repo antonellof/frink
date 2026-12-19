@@ -129,8 +129,11 @@ carries no keys decodes greedily.
 Besides `max_tokens` and `stop`, generation ends on any token in the
 checkpoint's end-of-generation set: the `eos`/`eot`/`eom` metadata ids
 plus every vocabulary entry on llama.cpp's literal EOG list
-(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …). Both decode
-paths use the same set. A Kimi K3 checkpoint keeps its vocabulary in
+(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …) and the
+fill-in-the-middle pad, repository and file-separator tokens. As in
+llama.cpp, `<|end|>` is not in it for gpt-oss and Solar Open, where it
+also closes the thought, nor `</s>` for Gemma 4, PLaMo and Beam, where it
+is an ordinary token. Both decode paths use the same set. A Kimi K3 checkpoint keeps its vocabulary in
 `tokenizer_config.json`, so its set comes from the special-token names
 and `[EOT]` ends a turn there too.
 
@@ -1250,7 +1253,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 
 `frink-server -m qwen2-vl.gguf --mmproj mmproj.gguf` decodes an image
 in a chat request through the Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Gemma 3,
-Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM) or InternVL projector, as llama-server does
+Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM), InternVL or MiniCPM-V projector, as llama-server does
 ([`plans/multimodal.md`](plans/multimodal.md), step 5b):
 
 ```json
@@ -1282,7 +1285,7 @@ Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM) or InternVL projector, as llama
   request, every part's file in one list). Each is encoded on its own
   and decoded at the running position, which it advances by its longer
   side (Qwen) or by its row count (Gemma 3, Pixtral, LLaVA).
-- Through SmolVLM's, InternVL's or LLaVA 1.6's projector one image is several: a grid of tiles and
+- Through SmolVLM's, InternVL's, LLaVA 1.6's or MiniCPM-V's projector one image is several: a grid of tiles and
   an overview, each with its own rows and markers, so a small picture can
   fill more than a thousand positions. A prompt whose images do not fit
   the context is refused as any prompt too long is, before an image is
@@ -1484,9 +1487,6 @@ a string value`, ...), then as a `/completion` request. Differences:
 - The dedicated engines (Kimi, MLA, Gemma-4, GLM-5.2) are a 501.
 - Repo-level context on a deployment where the model could not be priced
   is a 501.
-- llama.cpp also ends generation on the FIM pad, repo and file-separator
-  tokens; frink's end-of-generation set does not include them yet, on
-  any route.
 
 ## Server properties, `GET /props`
 

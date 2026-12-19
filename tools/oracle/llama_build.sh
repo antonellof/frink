@@ -13,6 +13,8 @@
 #                 one request, against libllama-common
 #   chat_parse    tools/oracle/chat_parse.cpp, llama-server's reading of a
 #                 model's reply, against libllama-common
+#   stop_ids      tools/oracle/stop_ids.cpp, the ids that end a generation in
+#                 a vocab-only GGUF
 #   mtmd_embd     tools/oracle/mtmd_embd.cpp, libmtmd's image embeddings for
 #                 one mmproj and one image (the multimodal oracle)
 #   mtmd_decode   tools/oracle/mtmd_decode.cpp, libmtmd + libllama's greedy
@@ -118,6 +120,9 @@ LLAMA_CPP_PREFIX="$BUILD" LLAMA_CPP_SOURCE="$SRC" LLAMA_LOGITS_OUT="$WORK/llama_
 c++ -std=c++17 -O2 "$ROOT/scripts/gptoss_reference_logits.cpp" \
   -I"$SRC/include" -I"$SRC/ggml/include" \
   -L"$BUILD/bin" -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/ref_logits"
+c++ -std=c++17 -O2 "$ROOT/tools/oracle/stop_ids.cpp" \
+  -I"$SRC/include" -I"$SRC/ggml/include" \
+  -L"$BUILD/bin" -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/stop_ids"
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/chat_render.cpp" \
   -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/vendor" \
   -L"$BUILD/bin" -lllama-common -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/chat_render"

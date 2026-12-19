@@ -861,9 +861,10 @@ impl VisionSession {
         )
     }
 
-    /// `softmax(Q K^T / sqrt(d_head)) V` for `visible.len()` tokens of
+    /// `softmax(Q K^T / sqrt(d_head)) V` for `visible.len()` queries of
     /// `n_head` heads, K and V cast to f16 first (`build_attn`), query
-    /// `t` seeing keys `[visible[t].0, visible[t].1)`.
+    /// `t` seeing keys `[visible[t].0, visible[t].1)` of the `k` and `v`
+    /// rows, as many as there are queries or not.
     pub fn attention(
         &mut self,
         q: &VisionBuf,
@@ -874,16 +875,20 @@ impl VisionSession {
     ) -> Result<VisionBuf, MetalError> {
         let n = visible.len();
         let width = n * n_head * d_head;
+        let kv_width = k.len;
+        let n_kv = kv_width / (n_head * d_head).max(1);
         assert!(
-            q.len == width && k.len == width && v.len == width,
+            q.len == width && kv_width == n_kv * n_head * d_head && v.len == kv_width,
             "vision attention: shapes"
         );
         assert!(
-            visible.iter().all(|&(lo, hi)| lo <= hi && hi as usize <= n),
+            visible
+                .iter()
+                .all(|&(lo, hi)| lo <= hi && hi as usize <= n_kv),
             "vision attention: a range past the keys"
         );
         let out = self.alloc(width)?;
-        if n == 0 {
+        if n == 0 || n_kv == 0 {
             return Ok(out);
         }
         let device = self.device().clone();
@@ -892,12 +897,12 @@ impl VisionSession {
                 .newBufferWithLength_options(len * 2, MTLResourceOptions::StorageModeShared)
                 .ok_or(MetalError::BufferAllocFailed)
         };
-        let (k_h, v_h) = (half(width)?, half(width)?);
+        let (k_h, v_h) = (half(kv_width)?, half(kv_width)?);
         let flat: Vec<u32> = visible.iter().flat_map(|&(lo, hi)| [lo, hi]).collect();
         let ranges = upload_u32(&device, &flat)?;
         let (enc, device) = self.encoder()?;
-        encode_f32_to_f16(&enc, &device, &k.buf, &k_h, width as u32)?;
-        encode_f32_to_f16(&enc, &device, &v.buf, &v_h, width as u32)?;
+        encode_f32_to_f16(&enc, &device, &k.buf, &k_h, kv_width as u32)?;
+        encode_f32_to_f16(&enc, &device, &v.buf, &v_h, kv_width as u32)?;
         encode_gqa_prefill(
             &enc,
             &device,

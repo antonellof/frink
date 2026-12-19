@@ -415,7 +415,9 @@ asserts at most one leading BOS id on every local checkpoint.
 
 On the whole end-of-generation set: the `eos`/`eot`/`eom` metadata ids
 plus every vocabulary entry on llama.cpp's literal EOG list
-(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …), not
+(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …) and the
+fill-in-the-middle separators, less the two texts llama.cpp takes out
+([API.md](API.md#where-a-completion-stops)), not
 `tokenizer.ggml.eos_token_id` alone (a Llama-3 checkpoint's is
 `<|end_of_text|>` while its turns end with `<|eot_id|>`).
 `--ignore-eos` disables all of it. `frink-server` uses the same set.
@@ -431,7 +433,8 @@ plus every vocabulary entry on llama.cpp's literal EOG list
 `--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
 `qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`
 (LLaVA 1.5 and 1.6, Yi-VL), `idefics3` (SmolVLM,
-SmolVLM2) and `internvl` (InternVL 2.5 and 3) are served, every other
+SmolVLM2), `internvl` (InternVL 2.5 and 3) and `resampler` (MiniCPM-V 2.5
+to 4.5, and MiniCPM-o's images) are served, every other
 projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
 keeps its comma). As in `llama-mtmd-cli`, a prompt without
@@ -448,7 +451,9 @@ LLaVA, one row per patch and no marker on either side). `idefics3` cuts
 each image into a grid of tiles and an overview, each encoded and
 decoded on its own behind the text that names its row and column;
 `internvl`, and `mlp` for a LLaVA 1.6, do the same with no text between
-them, and leave an image no larger than a tile whole. A
+them, and leave an image no larger than a tile whole; `resampler` has the
+overview first, slices that keep their own aspect, and each in the markers
+its version takes. A
 prompt whose images do not fit `-c` is refused before any is encoded. The prompt then goes through the chat
 template (or is taken raw under `--no-cnv`), is split at the markers,
 and its text is tokenized with special tokens parsed and BOS added as
