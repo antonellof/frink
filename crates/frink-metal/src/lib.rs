@@ -175,6 +175,11 @@ mod resident_cache;
 #[cfg(feature = "metal")]
 pub mod expert_slab;
 
+/// The byte ranges of a mapped checkpoint wrapped in no-copy buffers:
+/// what the GPU reads, without the experts a store streams.
+#[cfg(feature = "metal")]
+pub mod weight_mmap;
+
 #[cfg(feature = "metal")]
 pub mod greedy_fold;
 
