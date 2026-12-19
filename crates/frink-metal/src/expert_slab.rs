@@ -14,7 +14,7 @@
 //! contents, the CPU kernels read them from there, and its contents are
 //! registered with the weight cache's alias table so a GPU launch over
 //! a slice inside it binds this buffer at an offset instead of
-//! uploading anything (`gpu::register_owned_region`). The expert store
+//! uploading anything (`weight_mmap::register_owned_region`). The expert store
 //! counts the bytes; the weight cache charges zero for an alias.
 //!
 //! What it is NOT: a policy. Which expert lives in which slot, and when
@@ -31,7 +31,8 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
 
-use crate::gpu::{register_owned_region, shared_metal, unregister_owned_region, MetalError};
+use crate::gpu::{shared_metal, MetalError};
+use crate::weight_mmap::{register_owned_region, unregister_owned_region};
 
 static SLAB_BINDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

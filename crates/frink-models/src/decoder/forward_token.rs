@@ -1041,6 +1041,13 @@ impl Decoder {
                                                             layer.moe.record_activations(
                                                                 &decision.expert_ids,
                                                             );
+                                                            let _reads = self
+                                                                .overlap_streamed_reads(
+                                                                    l,
+                                                                    layer,
+                                                                    &decision.expert_ids,
+                                                                    &mut ahead,
+                                                                );
                                                             if let Some(()) = Self::try_metal_moe_experts_resident(
                                                             layer,
                                                             &decision,

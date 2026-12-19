@@ -127,7 +127,7 @@ default.
 | `FRINK_SSD_STREAMING` | `1`, stream MoE experts from disk; `0`, never. Unset decides at load; see [Expert streaming](#expert-streaming) |
 | `FRINK_EXPERT_READERS` | Threads that read streamed MoE experts from disk, 1 to 64 (default `8`). Any other value stops the load. See [Expert streaming](#expert-streaming) |
 | `FRINK_EXPERT_IO` | How streamed MoE experts are read: `direct` (default), past the OS file cache, or `cached`, through it. Any other value stops the load. See [Expert streaming](#expert-streaming) |
-| `FRINK_EXPERT_GATE_AHEAD` | `1`, guess the next layer's experts and start reading them a layer early (default `0`). CPU decode of a streamed GGUF model only: refused at load with a GPU backend on, for Kimi, or for DeepSeek-V4. Any other value stops the load. See [Expert streaming](#expert-streaming) |
+| `FRINK_EXPERT_GATE_AHEAD` | `1`, guess the next layer's experts and start reading them a layer early (default `0`). CPU and Metal decode of a streamed GGUF model only: refused at load with another GPU backend on, for Kimi, or for DeepSeek-V4. Any other value stops the load. See [Expert streaming](#expert-streaming) |
 | `FRINK_REPACK_CACHE_BYTES` | Bytes the interleaved-weight (`repack`) cache may retain, evicting least-recently-used. `0` disables it (every CPU matvec repacks per call). Unset: a quarter of available memory less the fit headroom and `FRINK_EXPERT_CACHE_BYTES` |
 | `FRINK_GPU_VRAM_BUDGET_BYTES` | Cap GPU-resident MoE experts (`0` = CPU experts on Metal). Refused at startup on Inkling 2, which places its own matvecs (`-ngl all` on Metal) and reads no budget, and on DeepSeek-V4, which runs on the CPU only |
 | `FRINK_DEVICE_BUDGET_BYTES` | Override the probed memory budget the pre-load KV check plans against (Metal `recommendedMaxWorkingSetSize` / free VRAM / host RAM minus a reserve). For container limits and shared GPUs |
@@ -177,8 +177,10 @@ on macOS), so a read expert is in RAM once, in the store. A filesystem
 that refuses is read through the cache instead, with a line saying so;
 other systems always are. `FRINK_EXPERT_IO=cached` asks for the file
 cache, which can pay when the checkpoint does fit in RAM. On Metal the
-checkpoint's mapping is still made resident whole, experts included, so
-the saving is the CPU's for now
+streamed experts are left out of the buffers that map the checkpoint, so
+they stay out of the file cache there too, but for the pages they share
+with a resident tensor; the line `frink: Metal maps N of the file's M
+bytes` counts both
 ([`plans/out-of-core-moe.md`](plans/out-of-core-moe.md)).
 
 `FRINK_EXPERT_GATE_AHEAD=1` runs each streamed layer's router once more,

@@ -213,6 +213,10 @@ jobs:
       # CPU (KNOWN_METAL_DIVERGENCES) and the dispatch-path checks. These
       # were never run here, which is how #630 grew to 25 rows.
       - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack --test mmproj_metal_graphs -- --ignored
+      # A streamed MoE on Metal (#406): its answers and launches, and by
+      # mincore that the streamed experts stay out of core. One test at a
+      # time, since they switch process-wide settings.
+      - run: cargo test --release -p frink-models --features metal --test out_of_core_moe --test metal_expert_pages -- --ignored --test-threads=1
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`
       # above): the CLI on `-dev metal -ngl all` against libmtmd's tokens,

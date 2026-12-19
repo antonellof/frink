@@ -6,7 +6,7 @@
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::quant_kind_for;
 use frink_core::weight_matrix::{WeightBytes, WeightMatrix};
-use frink_gguf::{GgmlType, GgufError, TensorInfo, TensorSource};
+use frink_gguf::{GgmlType, GgufError, MmapHandle, TensorInfo, TensorSource};
 use std::sync::Arc;
 
 use super::LoadError;
@@ -194,6 +194,17 @@ pub(crate) fn load_f32_vec(file: &impl TensorSource, name: &str) -> Result<Vec<f
     }
 }
 
+/// Says a tensor left mapped may be bound by the GPU, so Metal aliases
+/// its bytes in the file (`frink_metal::weight_mmap`). Every loader that
+/// builds a `WeightBytes::Mapped` matrix goes through here; a tensor it
+/// misses is copied on first use. Nothing to do on other backends.
+pub(crate) fn register_resident(mmap: &Arc<MmapHandle>, range: &std::ops::Range<usize>) {
+    #[cfg(feature = "metal")]
+    frink_metal::weight_mmap::register_weight_tensor(mmap, range.clone());
+    #[cfg(not(feature = "metal"))]
+    let _ = (mmap, range);
+}
+
 /// Loads a 2D weight matrix, keeping Q8_0/Q4_0 tensors quantized (raw
 /// bytes copied out, never dequantized) and only expanding truly F32
 /// tensors. This is the memory- and bandwidth-saving path: for a
@@ -270,8 +281,7 @@ pub(super) fn load_weight_matrix_unfolded(
         other => match quant_kind_for(other) {
             Some(kind) => {
                 let (mmap, range) = file.tensor_mapped_range(name)?;
-                #[cfg(feature = "metal")]
-                frink_metal::gpu::register_weight_mmap(Arc::clone(&mmap));
+                register_resident(&mmap, &range);
                 Ok(WeightMatrix::Quantized {
                     data: WeightBytes::Mapped { mmap, range },
                     rows,
@@ -333,8 +343,7 @@ pub(crate) fn split_expert_tensor(
         other => match quant_kind_for(other) {
             Some(kind) => {
                 let (mmap, full_range) = file.tensor_mapped_range(name)?;
-                #[cfg(feature = "metal")]
-                frink_metal::gpu::register_weight_mmap(Arc::clone(&mmap));
+                register_resident(&mmap, &full_range);
                 let bytes_per_expert = raw.len() / n_experts;
                 Ok((0..n_experts)
                     .map(|e| WeightMatrix::Quantized {

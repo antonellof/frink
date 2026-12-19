@@ -44,7 +44,7 @@ pub(crate) use rope_scaling::yarn_scaling_from_gguf;
 pub use tensor_audit::assert_every_tensor_consumed;
 pub(crate) use tensors::{
     find_info, load_f32_vec, load_f32_vec_optional, load_weight_matrix, plain_float_matrix,
-    slice_quantized_rows, split_expert_tensor, widen_plain_float,
+    register_resident, slice_quantized_rows, split_expert_tensor, widen_plain_float,
 };
 
 use frink_gguf::{GgmlType, GgufError};

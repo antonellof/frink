@@ -5,6 +5,11 @@
 use super::*;
 use std::path::PathBuf;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod page_cache;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use page_cache::{evict, pages_cached};
+
 /// A file under `target/` (a real disk, where `/tmp` may be tmpfs),
 /// removed on drop.
 struct TempFile(PathBuf);
@@ -144,46 +149,6 @@ fn an_unknown_io_mode_is_refused_not_defaulted() {
     }
 }
 
-/// Pages of `map` in the file cache.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn pages_cached(map: &memmap2::Mmap) -> (usize, usize) {
-    // SAFETY: no arguments beyond a constant name.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-    let mut state = vec![0u8; map.len().div_ceil(page)];
-    // SAFETY: `state` holds one byte per page of the live mapping.
-    let rc = unsafe {
-        libc::mincore(
-            map.as_ptr() as *mut libc::c_void,
-            map.len(),
-            state.as_mut_ptr().cast(),
-        )
-    };
-    assert_eq!(rc, 0, "mincore: {}", io::Error::last_os_error());
-    (state.iter().filter(|s| *s & 1 != 0).count(), state.len())
-}
-
-/// Evicts `path`'s clean pages.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn evict(path: &Path) {
-    let file = File::open(path).unwrap();
-    #[cfg(target_os = "linux")]
-    drop_pages(&file, 0, file.metadata().unwrap().len() as usize);
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: a read-only mapping of a file only this test writes.
-        let map = unsafe { memmap2::Mmap::map(&file) }.unwrap();
-        // SAFETY: the live mapping's own range; it was never written.
-        let rc = unsafe {
-            libc::msync(
-                map.as_ptr() as *mut libc::c_void,
-                map.len(),
-                libc::MS_INVALIDATE,
-            )
-        };
-        assert_eq!(rc, 0, "msync: {}", io::Error::last_os_error());
-    }
-}
-
 /// What step 1 of the Magnitude comparison is for: a cached read leaves
 /// the file in the page cache, an uncached one leaves nothing, and a page
 /// a mapping already faulted in stays there through an uncached read.
@@ -201,8 +166,10 @@ fn an_uncached_read_leaves_no_pages_in_the_file_cache() {
     let cached = RangeFile::open(&tmp.0, ExpertIo::Cached).unwrap();
     let mut got = vec![0u8; want.len()];
 
-    evict(&tmp.0);
-    let (left, pages) = pages_cached(&map);
+    evict(&file, &map);
+    let pages = pages_cached(&map).len();
+    let cached_now = || pages_cached(&map).into_iter().filter(|&c| c).count();
+    let left = cached_now();
     if left > 0 || !direct.is_direct() {
         eprintln!("skipped: {left}/{pages} pages stay cached on this filesystem");
         return;
@@ -213,16 +180,16 @@ fn an_uncached_read_leaves_no_pages_in_the_file_cache() {
         eprintln!("skipped: this filesystem refuses direct reads");
         return;
     }
-    assert_eq!(pages_cached(&map).0, 0, "an uncached read filled the cache");
+    assert_eq!(cached_now(), 0, "an uncached read filled the cache");
 
     // A page faulted in by a mapping is not evicted by reading past it.
     assert_eq!(map[0], want[0]);
-    let faulted = pages_cached(&map).0;
+    let faulted = cached_now();
     assert!(faulted > 0);
     direct.read_exact_at(&mut got, 0).unwrap();
-    assert!(pages_cached(&map).0 >= faulted);
+    assert!(cached_now() >= faulted);
 
     // The control: the same read through the cache fills it.
     cached.read_exact_at(&mut got, 0).unwrap();
-    assert_eq!(pages_cached(&map).0, pages);
+    assert_eq!(cached_now(), pages);
 }

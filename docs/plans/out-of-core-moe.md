@@ -30,10 +30,10 @@ todos:
     content: "Superseded by uncached reads: expert reads bypass the page cache (`expert_store/range_file.rs`, `FRINK_EXPERT_IO`), so there is nothing to advise or drop. Where a filesystem refuses, Linux drops each read's pages."
     status: completed
   - id: metal-mapping-keeps-the-experts-resident
-    content: "A Metal run wraps the whole mapped checkpoint in one `MTLBuffer` (`register_weight_mmap`), and the first launch that binds it faults in every page, the streamed experts' among them. Register only the ranges resident tensors use. Until then a Metal run holds the whole file however it streams; see mmap below."
-    status: pending
+    content: "Metal wraps only the ranges resident tensors use (`crates/frink-metal/src/weight_mmap.rs`): a streamed run leaves 6 of 1716 expert pages in core where one buffer over the file left all 1716. A file over `maxBufferLength` is split between tensors. See mmap below."
+    status: completed
   - id: priority-reads-and-gate-ahead
-    content: "The reader pool takes demand reads before speculative ones, promotes a confirmed guess and cancels an unstarted one; `FRINK_EXPERT_GATE_AHEAD=1` runs the next streamed layer's router on this layer's residual and reads its top-k speculatively, on the host decode bodies (`decoder/gate_ahead.rs`). Opt-in until measured. Remaining: the Metal launches, and a lead of two layers."
+    content: "The reader pool takes demand reads before speculative ones, promotes a confirmed guess and cancels an unstarted one; `FRINK_EXPERT_GATE_AHEAD=1` runs the next streamed layer's router on this layer's residual and reads its top-k speculatively, on the host decode bodies and Metal's host-routed arm (`decoder/gate_ahead.rs`). Opt-in until measured. Remaining: a lead of two layers."
     status: completed
   - id: prefill-is-a-different-problem-with-an-easier-answer
     content: "Decode prefetch is intra-layer: start reads right after the router and overlap the rest of the layer, and guess the next layer only as speculation (both done on the host bodies). The host's bucketed prefill reads one expert ahead of the bucket computing. Whole layers streamed double-buffered, through the existing unwired `ExpertCache::prefetch_prefill_layer`, remain."
@@ -146,7 +146,8 @@ already ships this, kept under `.scratch/ds4`.
   projection before lending the top-k; the host's bucketed prefill
   (`moe_ffn_batch`) reads the next bucket's expert while this one's
   GEMMs run. The Metal launches pin straight after routing, so there
-  they gain the parallel misses and no overlap. Evidence:
+  they gain the parallel misses, and overlap only with gate-ahead on
+  (below). Evidence:
   `expert_store/async_tests.rs` (parallel misses, a failed read, pins
   held while reads wait, an in-flight prefetch, no slot write under a
   lent slab, prefetch-then-acquire reads once), each sabotaged red, and
@@ -161,11 +162,31 @@ already ships this, kept under `.scratch/ds4`.
   without prediction at full, half, quarter and one-slot budgets, and
   the logits of every budget, host and Metal, hash to what they did
   before the change. Not measured (ADR 0006).
-- **Not done:** the Metal mapping that keeps the experts resident (see
-  mmap), overlap and prediction on the Metal launches, a shipped
-  hotlist, `--simulate-used-memory`, a run on Qwen1.5-MoE (shared
-  experts), a measurement of what step 2 bought (for a person, ADR
-  0006), and a run on a model that really exceeds RAM.
+- **Metal maps only what the GPU reads (2026-12-19).** The loader names
+  each tensor it leaves mapped and each one it streams;
+  `frink_metal::weight_mmap` wraps the first kind and leaves out the
+  second (see mmap). Evidence: `metal_expert_pages.rs` counts pages by
+  `mincore` after a streamed Metal run, on one file and on a split GGUF,
+  and holds a file cut into buffers to the logits of one buffer. Logits
+  and store counters at full, half, quarter and one-slot budgets and
+  resident, on three prompts, host and Metal, hash to what they did
+  before the change.
+- **Gate-ahead on Metal (2026-12-19).** Between a streamed layer's router
+  and its experts launch the Metal decode has no other work: a layer with
+  shared experts does not take that arm. So a prefetch of the chosen
+  experts alone would overlap nothing, and is not started. A guess does
+  have something to run behind: this layer's reads and experts launch,
+  then the next layer's attention launch. `Decoder::overlap_streamed_reads`
+  makes it on the host, from the residual `launch_moe_decode_pre` leaves
+  in shared memory, so it adds no command buffer for an F32 router.
+  `predicted_reads_change_nothing_on_metal` holds logits, misses per step
+  and every residency counter equal with and without it.
+- **Not done:** a shipped hotlist, `--simulate-used-memory`, a run on
+  Qwen1.5-MoE (shared experts), a measurement of what step 2 and
+  gate-ahead bought (for a person, ADR 0006), and a run on a model that
+  really exceeds RAM. The mapping no longer stands in its way on
+  Metal; nobody has tried it. It needs `FRINK_EXPERT_CACHE_BYTES` set:
+  without it `frink -m` refuses a file larger than free memory.
 
 ## What Magnitude does, and what frink takes from it
 
@@ -177,7 +198,7 @@ four ideas and no code. Paths on the left are under its `inference/`.
 |---|---|
 | Reads bypass the file cache, with a cached fallback that drops its pages (`docs/seismic/io.md`, `seismic/io/src/disk/`) | **Adopted.** `expert_store/range_file.rs`, one implementation for all three file sources. |
 | One scheduler orders reads by due, then deadline, then value, and cancels what nobody started (`seismic/io/src/scheduler/`) | **Two classes only.** `expert_store/readers.rs`: demand first in first out, then speculative; promotion and cancellation. One reader stays free for demand. No deadlines or values: one layer is guessed at a time, so there is no order to choose. |
-| At each streamed layer the GPU runs the routers of the next one and two layers on this layer's residual (`engine/kernels/kernels/routed.seismic`, `engine/executor/src/experts/interest.rs`, `watcher/prefetch.rs`) | **One layer ahead, on the host decode bodies, opt-in.** `decoder/gate_ahead.rs`. |
+| At each streamed layer the GPU runs the routers of the next one and two layers on this layer's residual (`engine/kernels/kernels/routed.seismic`, `engine/executor/src/experts/interest.rs`, `watcher/prefetch.rs`) | **One layer ahead, the router run on the host, opt-in.** `decoder/gate_ahead.rs`. |
 | Residency ranks by expected uses in the near future, calibrated per layer from recent routing (`engine/executor/src/experts/reuse.rs`) | **A fading count.** `routing_counts.rs`: 7/8 every 16 tokens. No calibration, priors or shadow caches. |
 | Reads are gated by a measured price per lead; an `io_uring` backend; a host tier under a VRAM bank; conversion on landing | **Not adopted.** The price needs measurements frink does not have, a second tier buys nothing on unified memory, and stock GGUF needs no conversion. |
 
@@ -199,6 +220,10 @@ forecast for a trained model):
 | quarter | 72 | 71 | 53 | 18 | 150 |
 | one slot | 72 | 48 | 41 | 7 | 221 |
 
+That is the host's. Metal at half and a quarter: 71 and 72 router runs,
+58 and 71 reads predicted, 42 and 53 used, 16 and 18 wasted. At the full
+budget its prefill has pinned every layer whole, so nothing is guessed.
+
 **To measure** (a person, quiet hardware, ADR 0006), with a checkpoint
 larger than RAM on a local NVMe drive and then one that fits:
 
@@ -209,12 +234,13 @@ for io in cached direct; do for ahead in 0 1; do
   FRINK_EXPERT_IO=$io FRINK_EXPERT_GATE_AHEAD=$ahead ./target/release/frink \
     -m model.gguf -f prompt.txt -n 128 --temp 0 --no-cnv -dev none
 done; done
-# Metal, where FRINK_EXPERT_GATE_AHEAD=1 is refused:
-for io in cached direct; do
+# Metal. The load says how much of the file it maps and in how many
+# buffers ("frink: Metal maps ..."); watch `memory_pressure` beside it.
+for io in cached direct; do for ahead in 0 1; do
   sudo purge
-  FRINK_EXPERT_IO=$io ./target/release/frink \
+  FRINK_EXPERT_IO=$io FRINK_EXPERT_GATE_AHEAD=$ahead ./target/release/frink \
     -m model.gguf -f prompt.txt -n 128 --temp 0 --no-cnv -ngl 99
-done
+done; done
 # What the guesses came to, from a server started with the same variables:
 curl -s localhost:8383/metrics | grep frink_expert_
 ```
@@ -274,8 +300,8 @@ ignore a mismatched one with a line saying so.
 
 ## mmap
 
-Free: demand paging, and on Metal the whole file aliased as one
-`MTLBuffer` (`newBufferWithBytesNoCopy`). Not free: control over
+Free: demand paging, and on Metal the file's own pages aliased by
+`MTLBuffer`s (`newBufferWithBytesNoCopy`). Not free: control over
 eviction order and readahead, and the page cache competes for the same
 RAM. Expert reads therefore go past it (`RangeFile`).
 
@@ -289,16 +315,40 @@ experts; pages wholly inside an expert tensor):
 |---|---|
 | host, `direct` | 6 of 1716, by readahead past the resident tensors |
 | host, `cached` | 1665 of 1716 |
-| Metal, `direct` | 1716 of 1716 |
+| Metal, `direct`, one buffer over the file (before) | 1716 of 1716 |
+| Metal, `direct`, resident ranges only | 6 of 1716 |
+| the same, the file split in two shards | 5 of 1716 |
 
-So on the host the mapping costs nothing: the loader never touches a
-streamed expert through it. On Metal it costs the whole file.
-`frink_metal::gpu::register_weight_mmap` wraps the entire mapping in one
-`MTLBuffer`, and the first launch that binds a resident tensor makes
-every page of that buffer resident. Nobody has run a model larger than
-memory on Metal, but with its whole file made resident there is no
-reason to expect it to work until only the resident ranges are
-registered; that is the next thing to do here.
+A no-copy `MTLBuffer` is resident as a unit: the first command buffer
+that binds it faults in every page under it, whatever the kernels read.
+`frink_metal::weight_mmap` therefore plans the buffers from what the
+loader says each tensor is for:
+
+- a file with nothing streamed that fits one buffer is wrapped whole, as
+  before and as llama.cpp does;
+- otherwise only registered tensors are wrapped, rounded out to VM pages,
+  those whose pages touch sharing a buffer. On the fixture that is
+  147 KB in 5 buffers, 4 of its 9 pages shared with an expert tensor. A
+  shared page cannot be avoided, since pages are what can be wrapped;
+  there are at most two per run of resident tensors, and the load line
+  counts them;
+- no buffer passes `MTLDevice.maxBufferLength`, and a tensor lies whole
+  in one buffer, because a kernel binds one. A single tensor over the
+  limit is named on stderr and not mapped.
+
+Each shard of a split GGUF is planned on its own. Every alias holds its
+mapping, and drops the buffer before it.
+
+**A file over `maxBufferLength`** (86.6 GB on a 128 GB M5 Max, where
+`recommendedMaxWorkingSetSize` is 115.4 GB) used to lose the mapping
+without a word: Metal returns nil one page past the limit, and each
+tensor was then copied into a buffer of its own on first use, so its
+bytes were held twice. Now it is split, streamed or not. The split was
+checked on a small file under a lowered limit, not on one that large.
+What has to fit the working set is the resident tensors, the slab and the
+KV cache; `frink -m` prices that sum against
+`recommendedMaxWorkingSetSize` before the load (`residency_report.rs`),
+warns when it is over, and refuses under `--strict-budget`.
 
 ## Cost, said before the run
 
@@ -332,11 +382,11 @@ and `test_moe_fixture`.
 2  unblock Metal                packed and prefill paths for streamed layers
 3  shrink the machine           --simulate-used-memory; makes the ratio testable
 
-then  metal mapping             register only resident ranges; > RAM on Metal needs it
+then  metal mapping             done: weight_mmap.rs wraps resident ranges only
       metal routing readback    done: moe_ids.rs
       async expert reads        done: a pread pool instead of one thread
       read advice               done: uncached reads instead
-      priorities, gate-ahead    done on the host, opt-in; Metal remains
+      priorities, gate-ahead    done, host and Metal, opt-in
       byte budget to slot count
       prefill double buffer     already built in frink-core, unwired
       shipped profile + runtime

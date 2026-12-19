@@ -28,6 +28,19 @@ are the ones worth reading twice.
   checkpoint has been run ([`docs/plans/deepseek4.md`](docs/plans/deepseek4.md)
   has the commands). Any `-ngl` above 0 is refused: there is no device
   path yet. `deepseek41` is still refused.
+- **Streamed experts stay out of core on Metal** (#406). A Metal run
+  wrapped the whole mapped checkpoint in one buffer, and binding it made
+  every page resident, the streamed experts' among them. Only the tensors
+  the GPU reads are wrapped now: after a streamed run of a small MoE, 6
+  of 1716 expert pages are in core, 1716 before. A file longer than
+  Metal's `maxBufferLength` is split across buffers; it used to lose the
+  mapping without a word, and every tensor was copied. A model with
+  nothing streamed that fits one buffer is mapped as before. Tokens and
+  logits are unchanged. Not measured, and not yet run on a model larger
+  than memory.
+- **`FRINK_EXPERT_GATE_AHEAD=1` works on the Metal decode** (#406), where
+  it was refused: the reads it guesses run behind this layer's experts
+  and the next layer's attention. Still off by default.
 
 - **Pixtral images** (#407, multimodal step 7): the `pixtral` mmproj
   (Mistral Small 3.1 and 3.2, Pixtral 12B) is served on the CPU and on

@@ -55,6 +55,7 @@ use crate::dispatch::dispatch_counted;
 use crate::moe_ids::IdsBinding;
 use crate::resident_cache::{get_or_build, HostKey, Resident};
 use crate::timing::mm_timing_add;
+use crate::weight_mmap::{find_alias, AliasRegion};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
@@ -5523,8 +5524,8 @@ pub(crate) fn warm_mul_mm_sg_pipeline(
 pub(crate) struct ResidentWeightBuffer {
     pub(crate) buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// Byte offset of the weight bytes within `buffer`. Non-zero only on
-    /// the zero-copy (`BytesNoCopy`) path, where the buffer wraps a whole
-    /// registered GGUF mmap and the tensor starts at this file offset.
+    /// the zero-copy (`BytesNoCopy`) path, where the buffer wraps pages of
+    /// a mapped checkpoint and the tensor starts this far into them.
     /// Copy-path buffers always have offset 0. Every kernel that binds
     /// this buffer at argument slot 0 must bind it at this offset.
     pub(crate) weight_offset: usize,
@@ -5536,11 +5537,9 @@ pub(crate) struct ResidentWeightBuffer {
     /// mmap-backed weights never hit that, but owned `WeightBytes` and
     /// short-lived test fixtures do. Checked on every cache hit.
     fingerprint: u64,
-    /// True when this entry aliases a registered mmap (see the lazy
-    /// fingerprint note in `resident_weight_buffer`).
-    mmap_backed: bool,
-    /// Keeps the registered mmap MTLBuffer entry alive for NoCopy aliases.
-    _keepalive: Option<Arc<ResidentMmapFile>>,
+    /// The region this entry aliases, whose mapping or slab it keeps
+    /// alive; `None` for a copy.
+    region: Option<Arc<AliasRegion>>,
 }
 
 /// Cheap content fingerprint: FNV-1a over at most 64 sampled 8-byte
@@ -5578,7 +5577,7 @@ unsafe impl Sync for ResidentWeightBuffer {}
 impl Resident for ResidentWeightBuffer {
     /// One proof per way this entry can have been built.
     ///
-    /// A `BytesNoCopy` alias holds an `Arc<ResidentMmapFile>`, and that
+    /// A `BytesNoCopy` alias holds an `Arc<AliasRegion>`, and that
     /// keepalive is what makes its address an identity: the mapping
     /// cannot be unmapped while the entry lives, so the kernel cannot
     /// reissue the range to a second file. There is also nothing to
@@ -5592,7 +5591,7 @@ impl Resident for ResidentWeightBuffer {
     /// the upload it skips costs. That is a weaker proof than
     /// [`ResidentF32Buffer`]'s, and saying so is the honest version.
     fn still_holds(&self, host: &[u8]) -> bool {
-        self.mmap_backed || self.fingerprint == weight_fingerprint(host)
+        self.region.is_some() || self.fingerprint == weight_fingerprint(host)
     }
 
     fn resident_bytes(&self) -> usize {
@@ -5617,170 +5616,35 @@ pub(crate) fn resident_weight_buffer(
     })
 }
 
-/// VM page size used for `BytesNoCopy` alignment. Apple Silicon uses
-/// 16 KiB pages; Intel Macs use 4 KiB. Over-aligning is never wrong (a
-/// 16 KiB boundary is also a 4 KiB boundary); under-aligning makes
-/// `newBufferWithBytesNoCopy` return nil, which we handle by falling
-/// back to a copy, so a mismatch degrades gracefully rather than crashing.
-#[cfg(target_arch = "aarch64")]
-const METAL_VM_PAGE: usize = 16384;
-#[cfg(not(target_arch = "aarch64"))]
-const METAL_VM_PAGE: usize = 4096;
-
-/// One MTLBuffer wrapping an entire GGUF mmap (page-aligned file image).
-/// Tensor slices reuse this buffer at `range.start` offsets — same
-/// residency model as llama.cpp's mmap-backed Metal buffers.
-struct ResidentMmapFile {
-    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
-    /// Keeps the underlying mapping alive for as long as any weight
-    /// buffer aliases it via `BytesNoCopy`. `None` for a region whose
-    /// memory `buffer` itself owns (an expert slot slab,
-    /// [`crate::expert_slab`]), where retaining the buffer is the
-    /// keepalive.
-    _mmap: Option<Arc<memmap2::Mmap>>,
-    base_ptr: usize,
-    len: usize,
-}
-
-// SAFETY: read-only MTLBuffer + immutable mmap, shared across threads
-// that each build their own command buffer (same as ResidentWeightBuffer).
-unsafe impl Send for ResidentMmapFile {}
-unsafe impl Sync for ResidentMmapFile {}
-
-type MmapFileCache = HashMap<usize, Arc<ResidentMmapFile>>;
-static MMAP_FILE_CACHE: Mutex<Option<MmapFileCache>> = Mutex::new(None);
-
-/// Register a GGUF mmap so later [`resident_weight_buffer`] calls whose
-/// slices sit inside it can alias the file with `BytesNoCopy` instead of
-/// copying. Safe to call multiple times for the same `Arc` (idempotent).
-/// Call from the loader when taking [`WeightBytes::Mapped`] views.
-pub fn register_weight_mmap(mmap: Arc<memmap2::Mmap>) {
-    if mmap.is_empty() {
-        return;
-    }
-    let key = mmap.as_ptr() as usize;
-    {
-        let guard = MMAP_FILE_CACHE.lock().unwrap();
-        if let Some(cache) = guard.as_ref() {
-            if cache.contains_key(&key) {
-                return;
-            }
-        }
-    }
-    let Ok(shared) = shared_metal() else {
-        return;
-    };
-    let device = &shared.device;
-    let base = mmap.as_ptr() as usize;
-    // mmap returns a page-aligned pointer; length must be a page multiple
-    // for BytesNoCopy — round the file length up within the mapping's
-    // VM region (the OS maps whole pages for the file).
-    let buf_len = mmap.len().div_ceil(METAL_VM_PAGE) * METAL_VM_PAGE;
-    // SAFETY: `mmap.as_ptr()` is page-aligned; `buf_len` is a page
-    // multiple covering only pages the kernel already mapped for this
-    // file. `_mmap` keepalive in ResidentMmapFile outlives the MTLBuffer.
-    // `None` deallocator => Metal does not free host memory.
-    let nocopy = unsafe {
-        device.newBufferWithBytesNoCopy_length_options_deallocator(
-            NonNull::new(base as *mut _).unwrap(),
-            buf_len,
-            MTLResourceOptions::StorageModeShared,
-            None,
-        )
-    };
-    let Some(buffer) = nocopy else {
-        return;
-    };
-    let entry = Arc::new(ResidentMmapFile {
-        buffer,
-        _mmap: Some(mmap),
-        base_ptr: base,
-        len: buf_len,
-    });
-    let mut guard = MMAP_FILE_CACHE.lock().unwrap();
-    let cache = guard.get_or_insert_with(HashMap::new);
-    cache.entry(key).or_insert(entry);
-}
-
-/// Registers a Shared buffer the process allocated (an expert slot
-/// slab) so a weight slice inside its contents aliases it exactly as a
-/// slice inside a registered GGUF mmap does: no copy, and no bytes
-/// charged to the weight cache. On unified memory that is what keeps
-/// the slab's bytes counted once, by the expert store that owns them.
-pub(crate) fn register_owned_region(
-    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
-    base_ptr: usize,
-    len: usize,
-) {
-    let entry = Arc::new(ResidentMmapFile {
-        buffer,
-        _mmap: None,
-        base_ptr,
-        len,
-    });
-    let mut guard = MMAP_FILE_CACHE.lock().unwrap();
-    guard
-        .get_or_insert_with(HashMap::new)
-        .insert(base_ptr, entry);
-}
-
-/// Undoes [`register_owned_region`], and drops the process-wide weight
-/// cache's aliases of it so they stop retaining the region's buffer.
-/// A thread-local mirror may still hold an alias until its thread
-/// exits; that keeps the memory allocated (so its address cannot be
-/// handed to anything else) and is never served for other bytes.
-pub(crate) fn unregister_owned_region(base_ptr: usize) {
-    let removed = {
-        let mut guard = MMAP_FILE_CACHE.lock().unwrap();
-        guard.as_mut().and_then(|c| c.remove(&base_ptr))
-    };
-    let Some(region) = removed else {
-        return;
-    };
+/// Drops the process-wide weight cache's aliases of `region`, for a
+/// region whose owner is giving its memory back.
+pub(crate) fn forget_aliases_of(region: &Arc<AliasRegion>) {
     if let Some(cache) = WEIGHT_CACHE.lock().unwrap().as_mut() {
-        cache.retain(|_, w| {
-            !w._keepalive
-                .as_ref()
-                .is_some_and(|k| Arc::ptr_eq(k, &region))
-        });
+        cache.retain(|_, w| !w.region.as_ref().is_some_and(|r| Arc::ptr_eq(r, region)));
     }
-}
-
-fn find_registered_mmap(weights: &[u8]) -> Option<(Arc<ResidentMmapFile>, usize)> {
-    let start = weights.as_ptr() as usize;
-    let end = start + weights.len();
-    let guard = MMAP_FILE_CACHE.lock().unwrap();
-    let cache = guard.as_ref()?;
-    for file in cache.values() {
-        if start >= file.base_ptr && end <= file.base_ptr + file.len {
-            return Some((file.clone(), start - file.base_ptr));
-        }
-    }
-    None
 }
 
 /// Build a resident weight buffer for `weights`.
 ///
-/// Prefer zero-copy: if the slice lives inside a mmap registered via
-/// [`register_weight_mmap`], alias that file's MTLBuffer at the tensor
-/// byte offset (no `to_vec` double). Owned / unregistered slices fall
-/// back to a Shared copy.
+/// Prefer zero-copy: a slice inside a tensor the loader registered
+/// ([`crate::weight_mmap`]), or inside an expert slab, aliases that
+/// region's MTLBuffer at its offset there (no `to_vec` double). Owned /
+/// unregistered slices fall back to a Shared copy.
 fn build_resident_weight_buffer(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     weights: &[u8],
 ) -> Result<ResidentWeightBuffer, MetalError> {
     if !weights.is_empty() {
-        if let Some((file, offset)) = find_registered_mmap(weights) {
-            if file._mmap.is_none() {
+        if let Some((region, offset)) = find_alias(device, weights) {
+            if region.is_owned() {
                 crate::expert_slab::note_slab_bind();
             }
             return Ok(ResidentWeightBuffer {
-                buffer: file.buffer.clone(),
+                buffer: region.buffer.clone(),
                 weight_offset: offset,
                 nbytes: 0,      // aliased: no cache-budget cost
-                fingerprint: 0, // unused: mmap ranges cannot alias
-                mmap_backed: true,
-                _keepalive: Some(file),
+                fingerprint: 0, // unused: an aliased address is an identity
+                region: Some(region),
             });
         }
     }
@@ -5800,8 +5664,7 @@ fn build_resident_weight_buffer(
         weight_offset: 0,
         nbytes: weights.len(),
         fingerprint: weight_fingerprint(weights),
-        mmap_backed: false,
-        _keepalive: None,
+        region: None,
     })
 }
 
@@ -5843,8 +5706,7 @@ pub(crate) fn resident_packed_weight_buffer(
             weight_offset: 0,
             nbytes: packed.len(),
             fingerprint: weight_fingerprint(host),
-            mmap_backed: false,
-            _keepalive: None,
+            region: None,
         })
     })
 }

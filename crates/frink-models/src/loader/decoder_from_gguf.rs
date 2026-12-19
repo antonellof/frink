@@ -852,7 +852,7 @@ impl Decoder {
         routed.attach(
             &file,
             &mut moes,
-            super::routed_experts::GateAhead::CpuBodies,
+            super::routed_experts::GateAhead::GenericBodies,
         )?;
 
         config.qk_norm_style = refined_qk_norm;

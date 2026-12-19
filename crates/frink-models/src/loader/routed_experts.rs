@@ -12,7 +12,9 @@ use frink_moe::ExpertWeights;
 
 use crate::decoder::{ExpertBacking, MoeWeights};
 
-use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLayout};
+use super::expert_source::{
+    note_streamed, stored_expert_specs, GgufExpertSource, StoredExpertLayout,
+};
 use super::expert_store_build::{build_expert_store, LayerActivationCounts};
 use super::tensors::split_expert_tensor;
 use super::LoadError;
@@ -21,8 +23,8 @@ use super::LoadError;
 /// it (`FRINK_EXPERT_GATE_AHEAD=1`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GateAhead {
-    /// The generic decoder: on its CPU decode bodies.
-    CpuBodies,
+    /// The generic decoder: on its CPU and Metal decode bodies.
+    GenericBodies,
     /// Not at all; the setting is refused naming this engine.
     Never(&'static str),
 }
@@ -66,6 +68,7 @@ impl RoutedExperts {
                 .collect::<Result<Vec<_>, _>>()?;
             // Any tensor the store cannot hold keeps the layer resident.
             if let Some(specs) = specs.into_iter().collect::<Option<Vec<_>>>() {
+                note_streamed(file, &names)?;
                 let [g, u, d] = &specs[..] else {
                     unreachable!("three names give three specs")
                 };
@@ -133,8 +136,8 @@ impl RoutedExperts {
         let refusal = match ahead {
             _ if !gate_ahead => None,
             GateAhead::Never(engine) => Some(format!("is not implemented for {engine}")),
-            GateAhead::CpuBodies => crate::decoder::gate_ahead::device_decodes().then(|| {
-                "reads ahead on the CPU decode bodies only, and a GPU backend is on".to_string()
+            GateAhead::GenericBodies => crate::decoder::gate_ahead::backend_cannot_read_ahead().then(|| {
+                "reads ahead on the CPU and Metal decode bodies only, and another GPU backend is on".to_string()
             }),
         };
         if let Some(why) = refusal {
