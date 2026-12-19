@@ -109,7 +109,8 @@ without a rental.
    the host bodies and, opt-in, a layer ahead of it on the host and on
    Metal. Metal maps only the tensors the GPU reads resident, in buffers
    within the device's limit, so streamed experts stay out of core there
-   too. Next: a run that really exceeds memory, and its measurement.
+   too. Streaming turns itself on when the weights do not fit. Next: a
+   run that really exceeds memory, and its measurement.
    DeepSeek-V4 and V4.1 stream their experts through the same store on
    the CPU, and V4.1 reads its Engram table from disk by the row; no real
    checkpoint has run.

@@ -119,8 +119,8 @@ Engram layers of about 384 million rows of 256 values, about 393 GB for both.
 `engram::Table` opens the file and reads each row a batch's hashes name with
 one positional read through `frink_core::expert_store::RangeFile`, the
 expert store's reader. The loader notes the tensor as streamed, so neither
-the mapping nor Metal's resident buffers touch it, and `bytes_read_by_row`
-takes it out of the memory-fit decision. (`frink inspect-plan` prices the
+the mapping nor Metal's resident buffers touch it, and `expert_fit::Weights`
+leaves it out of what has to fit in memory. (`frink inspect-plan` prices the
 generic decoder only, and refuses this architecture as it does `deepseek4`.)
 
 ### How it is held

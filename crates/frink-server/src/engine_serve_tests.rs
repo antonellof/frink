@@ -191,15 +191,6 @@ fn a_deepseek41_engine_takes_the_servers_logical_batch() {
     assert_eq!(loaded.engine.n_batch, 227);
 }
 
-/// What has to fit in memory is the file less the Engram table.
-#[test]
-fn the_engram_table_is_not_weight_that_must_fit() {
-    let path = fixture("deepseek41");
-    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
-    let on_disk = std::fs::metadata(&path).unwrap().len();
-    assert_eq!(model::weight_bytes(&file), on_disk - 546 * 32 * 4);
-}
-
 /// `n` > 1 on Inkling is refused by name: its state is not forkable
 /// into a second choice, as for every dedicated engine.
 #[tokio::test]

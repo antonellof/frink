@@ -477,21 +477,8 @@ fn seed_from_args(seed: i64) -> u64 {
 }
 
 /// Run llama.cpp-style GGUF completion.
-/// Loads a GGUF decoder, streaming experts when the weights will not
-/// fit in memory.
-///
-/// The CLI could not stream AT ALL before this: `from_gguf_with_expert_cache`
-/// was used only by `frink-server`, so `FRINK_SSD_STREAMING` and
-/// `FRINK_EXPERT_CACHE_BYTES` were silently ignored by `frink -m`.
-/// The CLI even printed advice to set the latter, for a feature it did
-/// not implement. That matters because running a model too big for the
-/// machine is the project's headline capability and the CLI is how
-/// people run models.
-///
-/// Same decision as the server: explicit settings win in both
-/// directions, an unknown amount of memory resolves to resident rather
-/// than guessing, and enabling it says so, because streaming is slower
-/// than resident and a slow run should never be a silent one.
+/// Loads a GGUF decoder, its experts streamed when
+/// [`expert_cache_budget`] says so.
 pub(crate) fn load_decoder_streaming_if_needed(
     path: &std::path::Path,
     file: &ShardedGguf,
@@ -501,65 +488,15 @@ pub(crate) fn load_decoder_streaming_if_needed(
     Ok(Decoder::from_gguf_with_expert_cache(path, config, budget)?)
 }
 
-/// The expert store's budget for `file`, `None` to load it resident:
-/// the decision above, for every engine that streams experts. The
-/// weights are every shard's bytes, less what is read row by row.
+/// The expert store's budget for `file`, `None` to load it resident: the
+/// server's decision too ([`frink_models::expert_fit`]).
 pub(crate) fn expert_cache_budget(file: &ShardedGguf) -> anyhow::Result<Option<u64>> {
-    let explicit = std::env::var("FRINK_EXPERT_CACHE_BYTES")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok());
-    let refused = matches!(
-        std::env::var("FRINK_SSD_STREAMING").ok().as_deref(),
-        Some("0") | Some("false") | Some("off")
-    );
-    let budget = if let Some(b) = explicit {
-        Some(b)
-    } else if refused {
-        None
-    } else {
-        let weights = file
-            .shard_paths()
-            .iter()
-            .filter_map(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len())
-            .sum::<u64>()
-            .saturating_sub(frink_models::bytes_read_by_row(file));
-        let available = frink_core::host_memory::available_bytes();
-        match frink_core::host_memory::plan_for(
-            weights,
-            available,
-            frink_core::host_memory::FIT_HEADROOM_BYTES,
-            /* floor = */ 2 * 1024 * 1024 * 1024,
-        ) {
-            frink_core::host_memory::FitPlan::Resident => None,
-            frink_core::host_memory::FitPlan::Stream { cache_bytes } => {
-                // REFUSE rather than stream. Expert streaming produces
-                // WRONG OUTPUT on real checkpoints: OLMoE-1B-7B Q4_0
-                // answers "Paris." resident and "amongst amongst, and
-                // of" streamed, deterministically, at temperature 0.
-                //
-                // The fixture test
-                // `store_backed_experts_produce_bit_identical_logits_to_resident`
-                // passes, so whatever differs is not exercised by it.
-                // Until that is understood, enabling this automatically
-                // would turn "your model does not fit" into "your model
-                // answers nonsense", which is far worse.
-                let gib = |b: u64| b as f64 / 1024.0 / 1024.0 / 1024.0;
-                anyhow::bail!(
-                    "this checkpoint is {:.1} GiB and only {:.1} GiB is available. Expert \
-                     streaming would fit it in about {:.1} GiB, but it currently produces \
-                     WRONG OUTPUT on real checkpoints and is not enabled automatically \
-                     for that reason. Use a smaller quantization, or set \
-                     FRINK_EXPERT_CACHE_BYTES explicitly to try streaming anyway and \
-                     compare the output against llama.cpp yourself.",
-                    gib(weights),
-                    available.map(gib).unwrap_or(0.0),
-                    gib(cache_bytes),
-                );
-            }
-        }
-    };
-    Ok(budget)
+    use frink_models::expert_fit::{expert_budget, Weights};
+    let budget = expert_budget(Weights::of(file)).map_err(anyhow::Error::msg)?;
+    if let Some(notice) = budget.notice {
+        eprintln!("frink: {notice}");
+    }
+    Ok(budget.cache_bytes)
 }
 
 pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {

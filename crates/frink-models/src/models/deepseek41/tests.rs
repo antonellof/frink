@@ -202,11 +202,8 @@ fn absent_parts_are_absent() {
 /// Only the Engram table stays on disk, and only in this architecture:
 /// Gemma-4 has a tensor of the same name and holds it in memory.
 #[test]
-fn only_the_engram_table_is_left_out_of_what_must_fit() {
-    let file = fixture();
-    let table = file.find_tensor(TABLE).unwrap().byte_len().unwrap() as u64;
-    assert_eq!(table, 546 * 32 * 4);
-    assert_eq!(bytes_read_by_row(&file), table);
+fn only_the_engram_table_is_read_by_row() {
+    assert!(is_read_by_row(DEEPSEEK41_ARCH, TABLE));
     assert!(!is_read_by_row("gemma4", TABLE));
     assert!(!is_read_by_row(DEEPSEEK41_ARCH, "token_embd.weight"));
 }

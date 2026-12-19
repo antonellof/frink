@@ -45,17 +45,6 @@ pub fn is_read_by_row(arch: &str, tensor: &str) -> bool {
     arch == DEEPSEEK41_ARCH && tensor == TABLE
 }
 
-/// The bytes of `file` that [`is_read_by_row`] leaves on disk: what a
-/// memory-fit decision takes off the checkpoint's size.
-pub fn bytes_read_by_row(file: &ShardedGguf) -> u64 {
-    let arch = file.metadata_str("general.architecture").unwrap_or("");
-    file.tensors()
-        .filter(|(_, t)| is_read_by_row(arch, &t.name))
-        .filter_map(|(_, t)| t.byte_len())
-        .map(|b| b as u64)
-        .sum()
-}
-
 fn no(why: impl Into<String>) -> LoadError {
     refuse(DEEPSEEK41_ARCH, why)
 }
