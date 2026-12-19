@@ -56,7 +56,7 @@ pub struct HcGates {
     pub comb: [f32; HC_MULT * HC_MULT],
 }
 
-fn sigmoid(x: f32) -> f32 {
+pub(crate) fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
@@ -146,17 +146,22 @@ impl HcHead {
         let m = mixes(&self.fun, streams, 1, p.rms_eps);
         let pre: [f32; HC_MULT] =
             std::array::from_fn(|i| sigmoid(m[i] * self.scale + self.base[i]) + p.eps);
-        // Upstream's fused op needs a layer number (`il >= 0`, `:291`), so
-        // the head's products and sums are ggml ops of their own.
-        let n_embd = streams.len() / HC_MULT;
-        (0..n_embd)
-            .map(|e| {
-                (1..HC_MULT).fold(streams[e] * pre[0], |sum, i| {
-                    sum + streams[i * n_embd + e] * pre[i]
-                })
-            })
-            .collect()
+        collapse(streams, &pre)
     }
+}
+
+/// `build_hc_pre` in front of the output norm, for one token. Upstream's
+/// fused op needs a layer number (`il >= 0`, `:291`), so here its products
+/// and sums are ggml ops of their own.
+pub fn collapse(streams: &[f32], pre: &[f32; HC_MULT]) -> Vec<f32> {
+    let n_embd = streams.len() / HC_MULT;
+    (0..n_embd)
+        .map(|e| {
+            (1..HC_MULT).fold(streams[e] * pre[0], |sum, i| {
+                sum + streams[i * n_embd + e] * pre[i]
+            })
+        })
+        .collect()
 }
 
 /// `ggml_dsv4_hc_pre` for one token: the streams weighted by `pre`, in

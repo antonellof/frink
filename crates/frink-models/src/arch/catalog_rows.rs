@@ -208,6 +208,12 @@ pub(super) const ROWS: &[ArchProfile] = &[
          generic GQA Decoder has no form of",
     ),
     ArchProfile::dedicated(
+        "deepseek41",
+        "use load_deepseek4_engine_from_path / ServedEngine::Deepseek4 (frink_models::models::\
+         deepseek41, on deepseek4's engine): compressed rows shared between layers and an \
+         Engram n-gram memory, which the generic GQA Decoder has no form of",
+    ),
+    ArchProfile::dedicated(
         "kimi-linear",
         "use frink_models::kimi_decoder / kimi_loader, not the generic GQA Decoder",
     ),
@@ -255,17 +261,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
          decoder here carries ONE residual stream",
     ),
     // Landed upstream after the 2026-09-19 pin (`5b59b83`), read on
-    // 2026-10-28 against `604cc430`. Both are `deepseek4`'s family
-    // or `glm-dsa`'s, so the generic decoder is not a candidate.
-    ArchProfile::dedicated(
-        "deepseek41",
-        "DeepSeek-V4.1-Flash: `deepseek4`'s CSA/HCA compressed attention and mHC residual \
-         streams (served on its own engine, `crate::models::deepseek4`) plus per-layer KV and top-k SOURCE layers \
-         (src/models/deepseek41.cpp:31-66, `attention.kv_source_layers`) and an Engram \
-         n-gram hash memory (`:84-149`, qwen4exp's PLE hash with one constant set per \
-         layer). It also changes `build_moe_ffn` for itself alone \
-         (llama-graph.cpp:2353-2358, `weights / (sum + 1e-20)` in place of the F16 clamp)",
-    ),
+    // 2026-10-28 against `604cc430`: `glm-dsa`'s family, so the generic
+    // decoder is not a candidate.
     ArchProfile::dedicated(
         "glm5-next",
         "GLM-5.3-Flash: a KDA (linear attention) and nope-MLA hybrid with a k-pool DSA \

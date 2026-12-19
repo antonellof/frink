@@ -8,9 +8,9 @@
 //! their experts from a token table ([`moe`]). One module per part, the
 //! layer walk in [`graph`], the keys and tensors in [`load`].
 //!
-//! `deepseek41` builds on this graph upstream. What it changes is data
-//! here: the compressors' [`compress::Geometry`], and who owns a
-//! layer's compressed rows ([`attend::LayerCache`]).
+//! `deepseek41` derives from this graph upstream and runs on this engine
+//! too. What it changes is data: the fields of [`Deepseek4Hparams`] that
+//! say so, read in [`super::deepseek41`], and its Engram layers.
 //!
 //! Plan and census: `docs/plans/deepseek4.md`. Evidence:
 //! `tests/deepseek4_graphs.rs` (libllama goldens at the pin) and the
@@ -18,11 +18,13 @@
 //! checkpoint has been run.
 
 mod attend;
-mod compress;
-mod graph;
-mod hc;
-mod load;
+mod cache;
+pub(super) mod compress;
+pub(super) mod graph;
+pub(super) mod hc;
+pub(super) mod load;
 mod moe;
+pub(super) mod select;
 
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
@@ -30,16 +32,27 @@ use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
 use crate::decoder::ExpertBacking;
 use crate::engine::Engine;
+use crate::models::deepseek41::engram::Engram;
+pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
+use frink_moe::WeightNorm;
 
 pub use load::load_deepseek4_engine;
 
-/// The architecture this engine serves.
+/// The architecture this engine is named for; it serves
+/// [`DEEPSEEK41_ARCH`] too.
 pub const DEEPSEEK4_ARCH: &str = "deepseek4";
 
-/// `deepseek4.*` as `load_arch_hparams` (`:11-74`) and the common loader
+/// Whether [`Deepseek4Engine`] runs `arch`.
+pub fn is_deepseek4_arch(arch: &str) -> bool {
+    [DEEPSEEK4_ARCH, DEEPSEEK41_ARCH].contains(&arch)
+}
+
+/// `deepseek4.*` (or `deepseek41.*`) as `load_arch_hparams` (`:11-74`) and the common loader
 /// read it.
 #[derive(Debug, Clone)]
 pub struct Deepseek4Hparams {
+    /// [`DEEPSEEK4_ARCH`] or [`DEEPSEEK41_ARCH`].
+    pub arch: &'static str,
     /// The trunk, without MTP blocks.
     pub n_layer: usize,
     pub n_embd: usize,
@@ -54,21 +67,31 @@ pub struct Deepseek4Hparams {
     pub index_heads: usize,
     pub index_head_dim: usize,
     pub index_top_k: usize,
-    /// The Hadamard block the indexer's Q and K are rotated by.
-    pub index_rotation: usize,
+    /// The Hadamard block the indexer's Q and K are rotated by;
+    /// `deepseek41` rotates neither.
+    pub index_rotation: Option<usize>,
+    /// Whether each head of Q is RMS-normed (not in `deepseek41`).
+    pub query_heads_normed: bool,
     pub n_expert: usize,
     pub n_expert_used: usize,
     /// Layer 0's `expert_feed_forward_length`, which upstream shapes
     /// every layer with.
     pub n_ff_exp: usize,
     pub n_expert_shared: usize,
-    pub expert_weights_norm: bool,
+    pub weight_norm: WeightNorm,
     pub expert_weights_scale: f32,
     pub n_hash_layers: usize,
     pub clamp_exp: Vec<f32>,
     pub clamp_shexp: Vec<f32>,
     /// `None` for an uncompressed layer.
-    pub geometry: Vec<Option<compress::Geometry>>,
+    pub history: Vec<Option<select::History>>,
+    pub candidates: Option<select::Candidates>,
+    /// The first layer that runs only the tokens the batch's last
+    /// position can see.
+    pub tail_start: Option<usize>,
+    /// Whether a sublayer's input is reduced with the previous sublayer's
+    /// gates, and the output with the last one's.
+    pub lagged_gates: bool,
     /// The rotation of a layer with no compressor: `rope.freq_base`,
     /// never scaled.
     pub rope_raw: attend::Rope,
@@ -91,24 +114,31 @@ pub struct Deepseek4Layer {
 pub struct Deepseek4Weights {
     pub tok_embd: WeightMatrix,
     pub layers: Vec<Deepseek4Layer>,
-    pub hc_head: hc::HcHead,
+    /// `None` where the gates are lagged.
+    pub hc_head: Option<hc::HcHead>,
+    pub engram: Option<Engram>,
     pub output_norm: Vec<f32>,
     pub output: WeightMatrix,
 }
 
-/// The DeepSeek-V4 engine.
+/// The DeepSeek-V4 engine, for `deepseek4` and `deepseek41`.
 pub struct Deepseek4Engine {
     pub hp: Deepseek4Hparams,
     pub weights: Deepseek4Weights,
     /// The K element width (`--ctk`, f16 by default as upstream). The
     /// compressor states are f32 whatever it is.
     pub kv_dtype: KvDtype,
+    /// What one `llama_decode` is given of a prompt (`-b`). `deepseek41`'s
+    /// answer depends on it: see [`Deepseek4Hparams::tail_start`].
+    pub n_batch: usize,
 }
 
 /// One sequence's history.
 pub struct Deepseek4State {
     n_past: usize,
-    layers: Vec<attend::LayerCache>,
+    layers: Vec<cache::LayerCache>,
+    /// The last tokens an Engram hash of the next one reads.
+    recent: Vec<usize>,
 }
 
 impl Deepseek4Engine {
@@ -125,6 +155,12 @@ impl Deepseek4Engine {
             })
     }
 
+    /// Rows of the Engram table read from disk so far, for a file that has
+    /// one.
+    pub fn engram_rows_read(&self) -> Option<u64> {
+        self.weights.engram.as_ref().map(|e| e.table.rows_read())
+    }
+
     /// Resolves every kernel the engine will take, before the registry is
     /// sealed. Call under a [`HostScope`]: the engine runs nowhere else.
     fn probe_kernels(&self) {
@@ -134,6 +170,9 @@ impl Deepseek4Engine {
         let w = &self.weights;
         w.tok_embd.probe_kernels("token_embd");
         w.output.probe_kernels("output");
+        for s in w.engram.iter().flat_map(|e| &e.sites) {
+            s.kv.probe_kernels("engram_kv");
+        }
         for l in &w.layers {
             let a = &l.attn;
             for (m, role) in [
@@ -167,8 +206,9 @@ impl Engine for Deepseek4Engine {
                 .weights
                 .layers
                 .iter()
-                .map(|l| attend::LayerCache::new(&l.attn, self.kv_dtype))
+                .map(|l| cache::LayerCache::new(&l.attn, self.kv_dtype))
                 .collect(),
+            recent: Vec::new(),
         }
     }
 
@@ -192,19 +232,25 @@ impl Engine for Deepseek4Engine {
         state: &mut Deepseek4State,
     ) -> Vec<f32> {
         let _host = HostScope::new();
-        graph::forward(self, &[token_id], pos, state, true)
+        graph::forward(self, &[token_id], pos, pos + 1, state, true)
     }
 
-    /// The prompt in llama.cpp's ubatches.
+    /// The prompt in llama.cpp's batches and ubatches, the last token's
+    /// logits the only ones asked for.
     fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Deepseek4State) -> Vec<f32> {
         let _host = HostScope::new();
-        let n_chunks = tokens.len().div_ceil(graph::N_UBATCH);
+        let end = start_pos + tokens.len();
+        let mut pos = start_pos;
         let mut last = Vec::new();
-        for (i, chunk) in tokens.chunks(graph::N_UBATCH).enumerate() {
-            let pos = start_pos + i * graph::N_UBATCH;
-            last = frink_core::par::decode_step(self.widest_layer_macs(), || {
-                graph::forward(self, chunk, pos, state, i + 1 == n_chunks)
-            });
+        for batch in tokens.chunks(self.n_batch.max(1)) {
+            let batch_end = pos + batch.len();
+            for chunk in batch.chunks(graph::N_UBATCH) {
+                let next = pos + chunk.len();
+                last = frink_core::par::decode_step(self.widest_layer_macs(), || {
+                    graph::forward(self, chunk, pos, batch_end, state, next == end)
+                });
+                pos = next;
+            }
         }
         last
     }

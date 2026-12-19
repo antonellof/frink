@@ -171,8 +171,8 @@ frink's own:
 | `--mtp` | Errors: MTP draft heads (`num_nextn_predict_layers`) are not loaded from GGUF yet |
 
 The dedicated engines (MLA, Gemma-4, GLM-5.2, Inkling 2,
-DeepSeek-V4) refuse `--lora`, `--model-draft` and the RoPE overrides by
-name. DeepSeek-V4 runs on the CPU only: `-ngl` above 0 and `-dev` naming
+DeepSeek-V4 and V4.1) refuse `--lora`, `--model-draft` and the RoPE overrides by
+name. DeepSeek-V4 and V4.1 run on the CPU only: `-ngl` above 0 and `-dev` naming
 a device are refused on every build.
 
 Generated text goes to stdout; load and throughput timings go to stderr
@@ -230,7 +230,7 @@ llama.cpp's CPU does (its tiled and split-KV paths take only K and V of
 one type). A `q8_0` half whose heads are not a whole number of
 32-element blocks is refused at load, in llama.cpp's words and naming
 the flag; the dedicated engines (Gemma-4, Inkling 2,
-DeepSeek-V4) refuse `q8_0` and
+DeepSeek-V4 and V4.1) refuse `q8_0` and
 a pair that differs by name, the MLA engine refuses a pair that differs
 as llama.cpp does, and slot files refuse a `q8_0` cache and a pair that
 differs. `q4_0` exists only in the Metal device store; on the CPU it

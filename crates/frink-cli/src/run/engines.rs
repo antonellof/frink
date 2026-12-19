@@ -40,7 +40,7 @@ pub(super) fn run_inkling2_infer(
     })
 }
 
-/// DeepSeek-V4 (`deepseek4`) via [`frink_models::Deepseek4Engine`], on
+/// DeepSeek-V4 and V4.1 (`deepseek4`, `deepseek41`) via [`frink_models::Deepseek4Engine`], on
 /// the host, its experts streamed when the budget says so.
 pub(super) fn run_deepseek4_infer(
     args: InferArgs,
@@ -593,7 +593,7 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
              or build with --features metal"
         );
     }
-    if arch == frink_models::DEEPSEEK4_ARCH && explicit_offload {
+    if frink_models::is_deepseek4_arch(arch) && explicit_offload {
         anyhow::bail!(
             "--n-gpu-layers: the {arch} engine runs on the host CPU only (no Metal, CUDA or \
              Vulkan path yet, #406); refusing rather than running every layer on the host. Pass \

@@ -27,6 +27,15 @@
 //
 // Prints one float per line, full precision, for the LAST position.
 //
+// `REF_LAST_ONLY=1` asks for the last position's logits alone, as
+// `llama-completion` does, where the default asks for every position's.
+// DeepSeek-V4.1 runs its last layers only for the tokens an asked-for
+// position can see, so there the two differ.
+//
+// `REF_BATCHES=a,b,...` decodes the prompt in batches of those sizes
+// (they must add up to it) instead of one, and `REF_N_UBATCH=N` sizes
+// the ubatch apart from the batch.
+//
 // `REF_DECODE_STEPS=N` switches to a GREEDY DECODE dump instead: the
 // prompt is still one batch, then the argmax is fed back N-1 times, each
 // as its OWN one-token `llama_decode`, so llama.cpp's single-token decode
@@ -106,7 +115,8 @@ int main(int argc, char ** argv) {
     const uint32_t n_ctx = n_ctx_env ? (uint32_t) atoi(n_ctx_env) : 128;
     cparams.n_ctx     = n_ctx;
     cparams.n_batch   = n_ctx;
-    cparams.n_ubatch  = n_ctx;
+    const char * n_ubatch_env = getenv("REF_N_UBATCH");
+    cparams.n_ubatch  = n_ubatch_env ? (uint32_t) atoi(n_ubatch_env) : n_ctx;
     cparams.no_perf   = true;
     // F32 KV. llama.cpp defaults to an F16 cache, which alone puts a
     // ~1e-4 floor under any comparison and would hide a real error of
@@ -131,25 +141,51 @@ int main(int argc, char ** argv) {
         }
     }
 
-    llama_batch batch = llama_batch_init((int32_t) toks.size(), 0, 1);
-    batch.n_tokens = (int32_t) toks.size();
-    for (size_t i = 0; i < toks.size(); ++i) {
-        batch.token[i]     = toks[i];
-        batch.pos[i]       = (llama_pos) i;
-        batch.n_seq_id[i]  = 1;
-        batch.seq_id[i][0] = 0;
-        batch.logits[i]    = 1;
+    const bool last_only = getenv("REF_LAST_ONLY") != nullptr;
+    const char * batches_env = getenv("REF_BATCHES");
+    std::vector<size_t> sizes;
+    size_t covered = 0;
+    for (const char * p = batches_env; p && *p;) {
+        char * end = nullptr;
+        const long v = strtol(p, &end, 10);
+        if (end == p || v < 1 || (*end != ',' && *end != '\0')) {
+            fprintf(stderr, "REF_BATCHES=%s is not a list of batch sizes\n", batches_env);
+            return 2;
+        }
+        sizes.push_back((size_t) v);
+        covered += (size_t) v;
+        p = *end ? end + 1 : end;
+    }
+    if (!batches_env) {
+        sizes.push_back(covered = toks.size());
+    }
+    if (covered != toks.size()) {
+        fprintf(stderr, "REF_BATCHES=%s covers %zu of %zu tokens\n", batches_env, covered, toks.size());
+        return 2;
     }
 
-    if (llama_decode(ctx, batch) != 0) {
-        fprintf(stderr, "llama_decode failed\n");
-        return 1;
+    llama_batch batch = llama_batch_init((int32_t) toks.size(), 0, 1);
+    size_t first = 0;
+    for (size_t size : sizes) {
+        batch.n_tokens = (int32_t) size;
+        for (size_t i = 0; i < size; ++i) {
+            batch.token[i]     = toks[first + i];
+            batch.pos[i]       = (llama_pos) (first + i);
+            batch.n_seq_id[i]  = 1;
+            batch.seq_id[i][0] = 0;
+            batch.logits[i]    = !last_only || first + i + 1 == toks.size();
+        }
+        if (llama_decode(ctx, batch) != 0) {
+            fprintf(stderr, "llama_decode failed\n");
+            return 1;
+        }
+        first += size;
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const int n_vocab = llama_vocab_n_tokens(vocab);
 
-    const float * logits = llama_get_logits_ith(ctx, (int32_t) toks.size() - 1);
+    const float * logits = llama_get_logits_ith(ctx, batch.n_tokens - 1);
     const char * steps_env = getenv("REF_DECODE_STEPS");
     if (steps_env) {
         const int n_steps = atoi(steps_env);

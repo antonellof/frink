@@ -196,7 +196,10 @@ pub use kv_budget::{
     KvShape, CTX_AUTO_GRANULARITY,
 };
 pub use loader::LoadError;
-pub use models::deepseek4::{Deepseek4Engine, Deepseek4Hparams, DEEPSEEK4_ARCH};
+pub use models::deepseek4::{
+    is_deepseek4_arch, Deepseek4Engine, Deepseek4Hparams, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
+};
+pub use models::deepseek41::bytes_read_by_row;
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
 pub use norm::NormOp;
 pub use penalty_window::PenaltyWindow;

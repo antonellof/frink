@@ -43,7 +43,7 @@ impl Moe {
                 SelectionRule::BiasAfterGating,
                 k,
                 GatingFunction::SqrtSoftplus,
-                hp.expert_weights_norm,
+                hp.weight_norm,
                 hp.expert_weights_scale,
             ),
             Selection::ByToken(table) => {
@@ -51,12 +51,7 @@ impl Moe {
                     .iter()
                     .map(|&e| e as usize)
                     .collect();
-                route_hash(
-                    &ids,
-                    logits,
-                    hp.expert_weights_norm,
-                    hp.expert_weights_scale,
-                )
+                route_hash(&ids, logits, hp.weight_norm, hp.expert_weights_scale)
             }
         }
     }

@@ -532,8 +532,13 @@ fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
                 cfg!(feature = "metal"),
             )?;
             let budget = expert_cache_bytes_for(weight_bytes(&file))?;
-            return load_deepseek4_checkpoint(path, &file, budget)
-                .map(|m| with(LoadedModel::Deepseek4(m)));
+            return load_deepseek4_checkpoint(
+                path,
+                &file,
+                budget,
+                crate::prefill_batch::logical_batch(),
+            )
+            .map(|m| with(LoadedModel::Deepseek4(m)));
         }
     }
     load_real_gguf_checkpoint(path, &file).map(|m| with(LoadedModel::Gguf(m)))
@@ -658,12 +663,13 @@ fn load_inkling2_checkpoint(
     Ok(loaded)
 }
 
-/// DeepSeek-V4, on the host, its experts streamed through a store of
+/// DeepSeek-V4 or V4.1, on the host, its experts streamed through a store of
 /// `budget` bytes when given.
 pub(crate) fn load_deepseek4_checkpoint(
     path: &str,
     file: &ShardedGguf,
     budget: Option<u64>,
+    n_batch: usize,
 ) -> anyhow::Result<EngineLoaded<Deepseek4Engine>> {
     let mut loaded = load_engine_checkpoint(
         path,
@@ -678,16 +684,21 @@ pub(crate) fn load_deepseek4_checkpoint(
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("DeepSeek-V4", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
+    // V4.1's last layers run only the end of a batch, so `-b` is part of
+    // the answer.
+    loaded.engine.n_batch = n_batch;
     Ok(loaded)
 }
 
-/// The checkpoint's bytes on disk, every shard's.
-fn weight_bytes(file: &ShardedGguf) -> u64 {
+/// The checkpoint's bytes on disk, every shard's, less the tensors that
+/// stay there (`deepseek41`'s Engram table, read row by row).
+pub(crate) fn weight_bytes(file: &ShardedGguf) -> u64 {
     file.shard_paths()
         .iter()
         .filter_map(|p| std::fs::metadata(p).ok())
         .map(|m| m.len())
-        .sum()
+        .sum::<u64>()
+        .saturating_sub(frink_models::bytes_read_by_row(file))
 }
 
 fn load_real_gguf_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<GgufLoaded> {

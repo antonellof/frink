@@ -124,11 +124,21 @@ async fn an_inkling_gguf_is_served_with_the_engines_own_tokens() {
 /// `model::load_gguf_file`, and the load is refused by the generic path.
 #[tokio::test]
 async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
+    served_with_the_engines_own_tokens("deepseek4_q8").await;
+}
+
+/// DeepSeek-V4.1 on the same engine, its Engram table on disk.
+#[tokio::test]
+async fn a_deepseek41_gguf_is_served_with_the_engines_own_tokens() {
+    served_with_the_engines_own_tokens("deepseek41_q8").await;
+}
+
+async fn served_with_the_engines_own_tokens(name: &str) {
     const N: usize = 6;
     let load = |budget| {
-        let path = fixture("deepseek4_q8");
+        let path = fixture(name);
         let file = frink_gguf::ShardedGguf::open(&path).unwrap();
-        model::load_deepseek4_checkpoint(&path, &file, budget).expect("the fixture loads")
+        model::load_deepseek4_checkpoint(&path, &file, budget, 2048).expect("the fixture loads")
     };
     let resident = load(None);
     let want = engine_greedy(&resident, "hi", N);
@@ -169,6 +179,25 @@ async fn a_deepseek4_gguf_is_served_with_the_engines_own_tokens() {
             "{budget:?}: {body}"
         );
     }
+}
+
+/// The server's logical batch reaches the engine: V4.1's answer depends
+/// on it.
+#[test]
+fn a_deepseek41_engine_takes_the_servers_logical_batch() {
+    let path = fixture("deepseek41_q8");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    let loaded = model::load_deepseek4_checkpoint(&path, &file, None, 227).unwrap();
+    assert_eq!(loaded.engine.n_batch, 227);
+}
+
+/// What has to fit in memory is the file less the Engram table.
+#[test]
+fn the_engram_table_is_not_weight_that_must_fit() {
+    let path = fixture("deepseek41");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    let on_disk = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(model::weight_bytes(&file), on_disk - 546 * 32 * 4);
 }
 
 /// `n` > 1 on Inkling is refused by name: its state is not forkable

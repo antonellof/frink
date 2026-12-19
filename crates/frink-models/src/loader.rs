@@ -35,6 +35,7 @@ pub(crate) mod routed_experts;
 mod tensor_audit;
 mod tensors;
 
+pub(crate) use expert_source::note_streamed;
 pub use expert_source::{GgufExpertSource, StoredExpertLayout, StoredMatrixSpec};
 #[cfg(feature = "metal")]
 pub(crate) use moe_planes::metal_packed_kind;
@@ -43,8 +44,9 @@ pub(crate) use moe_planes::{contiguous_plane, ExpertPlane};
 pub(crate) use rope_scaling::yarn_scaling_from_gguf;
 pub use tensor_audit::assert_every_tensor_consumed;
 pub(crate) use tensors::{
-    find_info, load_f32_vec, load_f32_vec_optional, load_weight_matrix, plain_float_matrix,
-    register_resident, slice_quantized_rows, split_expert_tensor, widen_plain_float,
+    dequant_bytes, find_info, load_f32_vec, load_f32_vec_optional, load_weight_matrix,
+    plain_float_matrix, register_resident, slice_quantized_rows, split_expert_tensor,
+    widen_plain_float,
 };
 
 use frink_gguf::{GgmlType, GgufError};

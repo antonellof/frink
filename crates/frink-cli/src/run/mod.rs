@@ -503,7 +503,7 @@ pub(crate) fn load_decoder_streaming_if_needed(
 
 /// The expert store's budget for `file`, `None` to load it resident:
 /// the decision above, for every engine that streams experts. The
-/// weights are every shard's bytes.
+/// weights are every shard's bytes, less what is read row by row.
 pub(crate) fn expert_cache_budget(file: &ShardedGguf) -> anyhow::Result<Option<u64>> {
     let explicit = std::env::var("FRINK_EXPERT_CACHE_BYTES")
         .ok()
@@ -522,7 +522,8 @@ pub(crate) fn expert_cache_budget(file: &ShardedGguf) -> anyhow::Result<Option<u
             .iter()
             .filter_map(|p| std::fs::metadata(p).ok())
             .map(|m| m.len())
-            .sum();
+            .sum::<u64>()
+            .saturating_sub(frink_models::bytes_read_by_row(file));
         let available = frink_core::host_memory::available_bytes();
         match frink_core::host_memory::plan_for(
             weights,

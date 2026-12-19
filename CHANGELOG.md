@@ -27,7 +27,18 @@ are the ones worth reading twice.
   `FRINK_EXPERT_CACHE_BYTES` bit for bit with resident. No real
   checkpoint has been run ([`docs/plans/deepseek4.md`](docs/plans/deepseek4.md)
   has the commands). Any `-ngl` above 0 is refused: there is no device
-  path yet. `deepseek41` is still refused.
+  path yet.
+- **DeepSeek-V4.1-Flash on the CPU** (`deepseek41`; #538, #406), on the
+  same engine; it used to be refused. Compressed blocks and selections
+  shared between layers, the candidate selection, lagged hyper-connection
+  gates and the Engram n-gram memory. The Engram table (about 393 GB in a
+  converted file) is never loaded: each row a token names is read from
+  disk, and the table is not counted as weights that must fit. Held to
+  libllama on three synthetic fixtures, first token and greedy decode, with
+  the prompt as one batch, token by token and split near its end, which are
+  three different answers for this model. `frink-server` passes `-b` to it
+  for that reason. No real checkpoint has been run
+  ([`docs/plans/deepseek4.md`](docs/plans/deepseek4.md#a-real-file)).
 - **Streamed experts stay out of core on Metal** (#406). A Metal run
   wrapped the whole mapped checkpoint in one buffer, and binding it made
   every page resident, the streamed experts' among them. Only the tensors
