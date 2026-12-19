@@ -59,6 +59,7 @@ Limits that affect model choice:
   fixture (`tests/decode_step_graphs.rs`, run by CI). `hrm_text` is
   listed in `KNOWN_METAL_DIVERGENCES`: it amplifies the half-staged
   GEMM's rounding as much as an f16 KV does on the CPU alone.
+  `llama_q3k` is listed where the tensor GEMM runs (#902).
 - A recurrent model gets no prefix-cache reuse, since its state cannot
   be truncated mid-sequence. It can be a speculation target (state
   checkpointed before each verify, replayed after a rejection) on the
