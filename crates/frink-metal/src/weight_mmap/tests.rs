@@ -1,5 +1,8 @@
 //! What gets wrapped, and that a lookup lands on the file's own bytes.
 
+// The plans here are lists of ranges, some of them one long.
+#![allow(clippy::single_range_in_vec_init)]
+
 use super::*;
 use crate::gpu::{resident_weight_buffer, shared_metal};
 

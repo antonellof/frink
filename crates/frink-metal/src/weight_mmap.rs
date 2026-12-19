@@ -213,8 +213,9 @@ fn plan_regions(
     max_buffer: usize,
 ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let up = |n: usize| n.div_ceil(VM_PAGE) * VM_PAGE;
-    if streamed.is_empty() && up(len) <= max_buffer {
-        return (vec![0..up(len)], Vec::new());
+    let whole = 0..up(len);
+    if streamed.is_empty() && whole.len() <= max_buffer {
+        return (vec![whole], Vec::new());
     }
     let mut sorted = tensors.to_vec();
     sorted.sort_unstable_by_key(|r| (r.start, r.end));

@@ -106,7 +106,7 @@ fn a_streamed_run_leaves_the_expert_pages_out_of_core() {
             write_split_fixture("pages-split", WIDE_FF).to_vec(),
         ),
     ] {
-        let maps: Vec<(File, MmapHandle)> = paths.iter().map(|p| map(p)).collect();
+        let maps: Vec<(File, MmapHandle)> = paths.iter().map(map).collect();
         for (file, map) in &maps {
             file.sync_all().unwrap();
             evict(file, map);
