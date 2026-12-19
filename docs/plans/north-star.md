@@ -69,6 +69,8 @@ oracle makes each of these cheap to verify.
    Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and on ARM the row
    dots of Q4_K, Q5_K and Q6_K, which a matrix takes on rows past its
    last group of eight, and routed experts' full quads of tokens (#899).
+   On Metal, prefills of 4 to 16 tokens take the half-staged GEMM where
+   ggml-metal runs its few-row kernels (#902).
 
 ### B. The reference
 

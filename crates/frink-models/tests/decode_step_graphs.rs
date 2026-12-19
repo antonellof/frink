@@ -727,7 +727,16 @@ mod metal {
     /// measured one differ in EITHER direction, so a fix has to remove
     /// its row and a new divergence cannot hide among the old ones.
     ///
-    /// `hrm_text` is the one row, and it is not a Metal fault. Its decode
+    /// `llama_q3k` IS a Metal gap (#902): 3.0e-1 at step 3 (measured
+    /// 2026-12-19, M5 Max). The prompt is 6 tokens, and from 4 the
+    /// prefill takes the half-staged GEMM, where ggml-metal runs its
+    /// few-row kernels up to 16 and is exact to f32 on Q3_K: layer 0's Q
+    /// projection is 5.1e-4 off the exact product here and 1.5e-7
+    /// there. With the prompt fed a token at a time, all 32 steps are
+    /// within 5.8e-5 of the CPU at the same f16 KV; the f16 KV itself
+    /// moves step 3 by 6.2e-2.
+    ///
+    /// `hrm_text` is the other row, and it is not a Metal fault. Its decode
     /// runs on the host (8 dispatches, all in the prefill GEMMs), and the
     /// model amplifies rounding: the CPU alone, with an f16 KV cache
     /// against its own f32 one, is 6.3e-2 apart at the prefill, past 0.2
@@ -754,7 +763,7 @@ mod metal {
     /// `minimax_m2`); and the host-attention device tail skipped the
     /// head-wise output gate (`laguna*`, `step35_noclamp`,
     /// `lfm3_no_post_norm`) and the loop norm (`nanbeige`).
-    pub const KNOWN_METAL_DIVERGENCES: &[&str] = &["hrm_text"];
+    pub const KNOWN_METAL_DIVERGENCES: &[&str] = &["hrm_text", "llama_q3k"];
 
     /// [`prefill_then_row`], with the resident f32 cache's `(hits,
     /// uploads)` during each row token: `counts[i]` is the token that
