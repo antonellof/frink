@@ -29,11 +29,11 @@ pub fn matmul_f32(a: &Tensor, b_t: &Tensor) -> Tensor {
     );
 
     let mut out = vec![0f32; m * n];
-    // The SIMD dot attention uses, resolved once: the single-accumulator
-    // loop this replaced could not be vectorised (a float sum cannot be
-    // reordered without fast-math) and was 12% of a Bonsai-2-27B decode
-    // step on two 48 x 5120 F32 projections per layer.
-    let dot = crate::attention::dot_f32_fn();
+    // The kernel `ggml_mul_mat` takes for this shape, in its own order of
+    // sums (#918), resolved once. Both are several lanes wide: a plain
+    // loop was 12% of a Bonsai-2-27B decode step on two 48 x 5120 F32
+    // projections per layer.
+    let dot = crate::ggml_f32::mul_mat_dot(n, m, k);
     if m == 1 {
         let a_row = a.row(0);
         crate::par::items_mut(&mut out, 1, |col, out_val| {
@@ -273,15 +273,11 @@ where
 pub fn layer_norm(x: &[f32], weight: &[f32], bias: &[f32], eps: f32) -> Vec<f32> {
     assert_eq!(x.len(), weight.len());
     assert_eq!(x.len(), bias.len());
-    let n = x.len() as f32;
-    let mean = x.iter().sum::<f32>() / n;
-    let var = x.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / n;
-    let inv_std = 1.0 / (var + eps).sqrt();
-    x.iter()
-        .zip(weight.iter())
-        .zip(bias.iter())
-        .map(|((v, w), b)| (v - mean) * inv_std * w + b)
-        .collect()
+    let mut out = crate::ggml_f32::norm(x, eps);
+    for ((o, w), b) in out.iter_mut().zip(weight).zip(bias) {
+        *o = *o * w + b;
+    }
+    out
 }
 
 /// SiLU / swish activation: x * sigmoid(x). Used by the SwiGLU-style

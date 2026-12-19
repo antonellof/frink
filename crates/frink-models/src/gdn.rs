@@ -1459,7 +1459,14 @@ mod tests {
     #[test]
     fn rows_and_one_at_a_time_agree_and_leave_the_same_state() {
         frink_core::weight_matrix::pin_host_backend();
-        let h = hp();
+        // No matrix has a multiple of 4 rows: ggml's F32 `tinyBLAS` takes
+        // those from two columns on, and a batch of them is not its rows
+        // one at a time to the bit (`ggml_f32::takes_sgemm`, #918).
+        let h = GdnHparams {
+            head_dim: 3,
+            n_v_heads: 3,
+            ..hp()
+        };
         let n_embd = 3;
         let mut seed = 5u32;
         let mut rnd = |n: usize| -> Vec<f32> {
@@ -1479,12 +1486,12 @@ mod tests {
             z_proj: mat(h.value_dim(), n_embd, rnd(h.value_dim() * n_embd)),
             conv1d: rnd(h.d_conv * h.conv_dim()).into(),
             dt_bias: rnd(h.n_v_heads).into(),
-            a: vec![-0.7, -1.2].into(),
+            a: vec![-0.7, -1.2, -0.4].into(),
             beta_alpha: BetaAlpha {
                 beta: mat(h.n_v_heads, n_embd, rnd(h.n_v_heads * n_embd)),
                 alpha: mat(h.n_v_heads, n_embd, rnd(h.n_v_heads * n_embd)),
             },
-            norm: vec![1.1, 0.9].into(),
+            norm: vec![1.1, 0.9, 1.2].into(),
             out_proj: mat(n_embd, h.value_dim(), rnd(n_embd * h.value_dim())),
         };
         let tokens: Vec<Vec<f32>> = (0..4).map(|_| rnd(n_embd)).collect();

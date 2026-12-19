@@ -158,6 +158,14 @@ pub enum GatingFunction {
     SqrtSoftplus,
 }
 
+/// `ggml_soft_max` over one token's scores, in ggml's order on this host
+/// (#918): the one softmax every routing rule here takes.
+fn softmax(scores: &[f32]) -> Vec<f32> {
+    let mut probs = scores.to_vec();
+    frink_core::ggml_f32::soft_max(&mut probs, 1.0);
+    probs
+}
+
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
@@ -392,12 +400,7 @@ pub fn route_top_k_grouped_biased(
     w_scale: f32,
 ) -> RoutingDecision {
     let probs: Vec<f32> = match gating {
-        GatingFunction::Softmax => {
-            let max = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            let exps: Vec<f32> = logits.iter().map(|&l| (l - max).exp()).collect();
-            let sum: f32 = exps.iter().sum();
-            exps.iter().map(|e| e / sum).collect()
-        }
+        GatingFunction::Softmax => softmax(logits),
         GatingFunction::Sigmoid => logits.iter().map(|&l| sigmoid(l)).collect(),
         GatingFunction::SqrtSoftplus => logits.iter().map(|&l| sqrt_softplus(l)).collect(),
     };
@@ -509,26 +512,16 @@ pub fn route_hash(
 /// choice: see `MoeLayerConfig::norm_topk_prob`'s doc comment for why
 /// OLMoE specifically needs `false`.
 pub fn route_top_k_softmax(logits: &[f32], k: usize, norm_topk_prob: bool) -> RoutingDecision {
-    let max = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-    let exps: Vec<f32> = logits.iter().map(|&l| (l - max).exp()).collect();
-    let sum: f32 = exps.iter().sum();
-    let probs: Vec<f32> = exps.iter().map(|e| e / sum).collect();
+    let probs = softmax(logits);
 
     let mut idx: Vec<usize> = (0..probs.len()).collect();
     idx.sort_unstable_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
     let top = &idx[..k.min(idx.len())];
 
-    let mut weights: Vec<f32> = top.iter().map(|&i| probs[i]).collect();
-    if norm_topk_prob {
-        let top_sum: f32 = weights.iter().sum();
-        for w in weights.iter_mut() {
-            *w /= top_sum;
-        }
-    }
-
+    let scores = top.iter().map(|&i| probs[i]).collect();
     RoutingDecision {
         expert_ids: top.to_vec(),
-        weights,
+        weights: combine_weights(scores, norm_topk_prob.into(), 1.0),
     }
 }
 
@@ -959,18 +952,9 @@ pub fn route_top_k_softmax_weight(logits: &[f32], k: usize) -> RoutingDecision {
     let top = &idx[..k.min(idx.len())];
 
     let selected: Vec<f32> = top.iter().map(|&i| logits[i]).collect();
-    let max = selected.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let exps: Vec<f32> = selected.iter().map(|&l| (l - max).exp()).collect();
-    let sum: f32 = exps.iter().sum();
-    let weights = if sum > 0.0 {
-        exps.iter().map(|&e| e / sum).collect()
-    } else {
-        exps
-    };
-
     RoutingDecision {
         expert_ids: top.to_vec(),
-        weights,
+        weights: softmax(&selected),
     }
 }
 
@@ -1326,6 +1310,46 @@ mod tests {
             let sum: f32 = decision.weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-5, "k={k} sum={sum}");
         }
+    }
+
+    /// Every softmax rule takes `ggml_soft_max`'s bits (#918; the routine
+    /// itself is held to libggml in `frink_core::ggml_f32`), which an f32
+    /// sum of libm `exp`s is not.
+    #[test]
+    fn every_softmax_rule_weighs_experts_with_ggmls_softmax() {
+        let mut naive_differs = false;
+        for seed in 0..64 {
+            let logits: Vec<f32> = (0..6)
+                .map(|e| ((seed * 6 + e) as f32).sin() * 4.0)
+                .collect();
+            let soft = |scores: &[f32]| {
+                let mut p = scores.to_vec();
+                frink_core::ggml_f32::soft_max(&mut p, 1.0);
+                p
+            };
+            let probs = soft(&logits);
+            let sum: f32 = logits.iter().map(|l| l.exp()).sum();
+            naive_differs |= logits.iter().zip(&probs).any(|(l, p)| l.exp() / sum != *p);
+            let flat = route_top_k(&logits, 2, GatingFunction::Softmax, false);
+            let rule = SelectionRule::BiasAfterGating;
+            let gating = GatingFunction::Softmax;
+            let grouped =
+                route_top_k_grouped_biased(&logits, None, rule, 3, 2, 2, gating, false, 1.0);
+            for d in [flat, grouped] {
+                for (e, w) in d.expert_ids.iter().zip(&d.weights) {
+                    assert_eq!(w.to_bits(), probs[*e].to_bits(), "seed {seed}");
+                }
+            }
+            let normed = route_top_k(&logits, 2, GatingFunction::Softmax, true);
+            let picked: Vec<f32> = normed.expert_ids.iter().map(|&e| probs[e]).collect();
+            let total = frink_core::ggml_f32::vec_sum(&picked);
+            let want: Vec<f32> = picked.iter().map(|p| p / total).collect();
+            assert_eq!(normed.weights, want, "seed {seed}");
+            let after = route_top_k_softmax_weight(&logits, 5);
+            let winners: Vec<f32> = after.expert_ids.iter().map(|&e| logits[e]).collect();
+            assert_eq!(after.weights, soft(&winners), "seed {seed}");
+        }
+        assert!(naive_differs, "no seed separates the two softmaxes");
     }
 
     /// `norm_topk_prob: false` -- OLMoE's real convention (see

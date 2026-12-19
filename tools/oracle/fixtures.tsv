@@ -388,6 +388,7 @@ qwen3_yarn_ext0_tiny                     match                        make_qwen3
 qwen3_yarn_ext_tiny                      match                        make_qwen3_yarn_fixture.py OUT --yarn-ext
 qwen3_yarn_noorig_tiny                   match                        make_qwen3_yarn_fixture.py OUT --yarn-noorig
 qwen3_yarn_tiny                          match                        make_qwen3_yarn_fixture.py OUT --yarn
+qwen2moe_tiny                            match                        make_qwen3moe_fixture.py OUT --qwen2moe
 qwen3moe_tiny                            match                        make_qwen3moe_fixture.py OUT
 qwen3next_tiny                           match                        make_qwen35_fixture.py OUT --next
 qwen3vl_mmproj_tiny                      both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen3vl  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)

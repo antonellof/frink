@@ -13,7 +13,7 @@ use half::f16;
 
 use frink_core::attention::ggml_fa::dot_f16_f32;
 use frink_core::attention::{ggml_sin_cos, rope_rotate};
-use frink_core::ggml_f32::{mul_mat_col, sgemm_dot, takes_sgemm, v_expf};
+use frink_core::ggml_f32::{mul_mat_col, norm, sgemm_dot, takes_sgemm, v_expf};
 
 /// A weight matrix as the file stores it, `rows x cols` row-major
 /// (ggml's `ne = [cols, rows]`).
@@ -259,7 +259,7 @@ impl Norm {
         let mut out = Vec::with_capacity(x.len());
         for row in x.chunks_exact(width) {
             let mut y = match kind {
-                NormKind::Layer => ggml_norm(row, eps),
+                NormKind::Layer => norm(row, eps),
                 NormKind::Rms => {
                     // `memcpy` then `ggml_vec_scale_f32`: one product per
                     // element, as the fused `x * scale * w` rounds it.
@@ -280,123 +280,6 @@ impl Norm {
             out.extend(y);
         }
         out
-    }
-}
-
-/// `ggml_compute_forward_norm_f32` over one row: the mean
-/// (`ggml_vec_sum_f32`), the deviations `x - mean`, their mean square,
-/// `scale = 1.0f / sqrtf(var + eps)`, each deviation times `scale`.
-///
-/// ggml takes two forms. Built with Accelerate (every macOS build: the
-/// default `GGML_ACCELERATE`) the sum is `vDSP_sve`, the deviations
-/// `vDSP_vsadd` of `-mean` and the variance `vDSP_measqv`, whose
-/// summation order Apple does not publish; frink calls the same three
-/// routines there ([`accelerate_norm`]). Elsewhere the sum is in f64 and
-/// the variance is `ggml_vec_cvar_f32` ([`portable_norm`]).
-pub fn ggml_norm(x: &[f32], eps: f32) -> Vec<f32> {
-    #[cfg(target_os = "macos")]
-    {
-        accelerate_norm(x, eps)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        portable_norm(x, eps)
-    }
-}
-
-/// The tail shared by both forms: `1/sqrtf(var + eps)` times each
-/// deviation (`ggml_vec_scale_f32`, one product per element).
-fn scaled(y: Vec<f32>, variance: f32, eps: f32) -> Vec<f32> {
-    let scale = 1.0 / (variance + eps).sqrt();
-    y.into_iter().map(|v| v * scale).collect()
-}
-
-/// ggml's `ggml_norm` with Accelerate: `vDSP_sve`, `vDSP_vsadd`,
-/// `vDSP_measqv`, called by name. The scalar twin is [`portable_norm`]
-/// (`accelerate_norm_is_the_portable_norm_up_to_summation_order`).
-#[cfg(target_os = "macos")]
-pub fn accelerate_norm(x: &[f32], eps: f32) -> Vec<f32> {
-    #[link(name = "Accelerate", kind = "framework")]
-    unsafe extern "C" {
-        fn vDSP_vsadd(a: *const f32, ia: isize, b: *const f32, c: *mut f32, ic: isize, n: usize);
-        fn vDSP_measqv(a: *const f32, ia: isize, c: *mut f32, n: usize);
-    }
-    let n = x.len();
-    let neg_mean = -(frink_core::ggml_f32::vec_sum(x) / n as f32);
-    let mut y = vec![0f32; n];
-    // SAFETY: `x` and `y` each hold `n` floats at stride 1, `neg_mean`
-    // is one float; vDSP_vsadd writes `y` only.
-    unsafe { vDSP_vsadd(x.as_ptr(), 1, &neg_mean, y.as_mut_ptr(), 1, n) };
-    let mut variance = 0f32;
-    // SAFETY: `y` holds `n` floats at stride 1, `variance` is one float.
-    unsafe { vDSP_measqv(y.as_ptr(), 1, &mut variance, n) };
-    scaled(y, variance, eps)
-}
-
-/// ggml's `ggml_norm` without Accelerate: the mean from an f64 sum, the
-/// variance through `ggml_vec_cvar_f32`'s form for this ISA: eight
-/// lanes closed by `hsum` on AVX2 with FMA, four on NEON
-/// (`vaddvq_f32`) and on SSE2 (`movehl`, `movehdup`), each group's sum
-/// added into an f64, the rest one by one in f64, divided by `n` in f64.
-pub fn portable_norm(x: &[f32], eps: f32) -> Vec<f32> {
-    let n = x.len();
-    let sum = x.iter().map(|&v| f64::from(v)).sum::<f64>() as f32;
-    let mean = sum / n as f32;
-    let y: Vec<f32> = x.iter().map(|v| v - mean).collect();
-    let sq = |v: &f32| v * v;
-    let mut acc = 0f64;
-    let mut i = 0;
-    let lanes = cvar_lanes();
-    while n - i >= lanes {
-        let g: Vec<f32> = y[i..i + lanes].iter().map(sq).collect();
-        let s = match lanes {
-            8 => {
-                // `_mm256_extractf128_ps(val, 1) + low`, `movehl`, `movehdup`.
-                let t = [g[4] + g[0], g[5] + g[1], g[6] + g[2], g[7] + g[3]];
-                (t[0] + t[2]) + (t[1] + t[3])
-            }
-            // SSE2 under AVX: `movehl`, then `movehdup`.
-            _ if x86_avx() => (g[0] + g[2]) + (g[1] + g[3]),
-            // NEON's `vaddvq_f32`, and plain SSE2's shuffle form.
-            _ => (g[0] + g[1]) + (g[2] + g[3]),
-        };
-        acc += f64::from(s);
-        i += lanes;
-    }
-    for v in &y[i..] {
-        acc += f64::from(v * v);
-    }
-    scaled(y, (acc / n as f64) as f32, eps)
-}
-
-fn x86_avx() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::is_x86_feature_detected!("avx")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
-}
-
-/// The lanes `ggml_vec_cvar_f32` groups: 8 with AVX2 and FMA, 4 with
-/// NEON or SSE2, none elsewhere (`n` would mean "all scalar").
-fn cvar_lanes() -> usize {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
-            return 8;
-        }
-        4
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        4
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        usize::MAX
     }
 }
 
@@ -681,27 +564,6 @@ mod tests {
         }
     }
 
-    /// The Accelerate norm and its scalar twin compute the same
-    /// function: they may differ only in summation order, so by a few
-    /// f32 ulps of the normalised values.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn accelerate_norm_is_the_portable_norm_up_to_summation_order() {
-        for n in [1usize, 3, 4, 7, 32, 33, 1280] {
-            let x: Vec<f32> = (0..n)
-                .map(|i| (i as f32 * 0.913).sin() * 7.0 + 3.0)
-                .collect();
-            let a = accelerate_norm(&x, 1e-6);
-            let p = portable_norm(&x, 1e-6);
-            for (u, v) in a.iter().zip(&p) {
-                assert!(
-                    (u - v).abs() <= 4.0 * f32::EPSILON * v.abs().max(1.0),
-                    "n={n}: {u} {v}"
-                );
-            }
-        }
-    }
-
     /// `vfmaq_f16` rounds once per step in f16, so a long f16 product
     /// loses what an f32 accumulator keeps: 2048 + 1 + 1 stays 2048 in
     /// f16 lanes, and the widened dot sees 2050.
@@ -722,7 +584,7 @@ mod tests {
     #[test]
     fn layer_norm_centres_scales_then_applies_weight_and_bias() {
         let x = [1.0f32, 2.0, 3.0, 4.0, 10.0];
-        let y = ggml_norm(&x, 0.0);
+        let y = norm(&x, 0.0);
         let mean: f32 = y.iter().sum::<f32>() / 5.0;
         let var: f32 = y.iter().map(|v| v * v).sum::<f32>() / 5.0;
         assert!(mean.abs() < 1e-6 && (var - 1.0).abs() < 1e-5);

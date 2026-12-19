@@ -615,6 +615,18 @@ impl Decoder {
                             plan,
                         )
                     })
+                    .or_else(|| {
+                        Self::moe_ffn_few_rows(
+                            layer_idx,
+                            layer,
+                            &normed2_batch,
+                            routed_batch,
+                            &router_logits_batch,
+                            batch_size,
+                            config,
+                            plan,
+                        )
+                    })
             }
         };
 

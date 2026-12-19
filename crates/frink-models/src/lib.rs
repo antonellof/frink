@@ -143,6 +143,7 @@ pub(crate) mod sampler_chain;
 pub mod sampler_order;
 pub mod sampling;
 pub mod scalar_multipliers;
+pub mod shared_gate;
 pub mod shortconv;
 pub mod skip_stream;
 pub mod slot_bank;

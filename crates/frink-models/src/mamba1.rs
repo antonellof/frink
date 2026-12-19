@@ -413,7 +413,10 @@ mod tests {
     /// state.
     #[test]
     fn rows_and_one_at_a_time_agree_and_leave_the_same_state() {
-        let h = hp();
+        // No matrix has a multiple of 4 rows: ggml's F32 `tinyBLAS` takes
+        // those from two columns on, and a batch of them is not its rows
+        // one at a time to the bit (`ggml_f32::takes_sgemm`, #918).
+        let h = Mamba1Hparams { d_inner: 5, ..hp() };
         let n_embd = 3;
         let mut seed = 11u32;
         let mut rnd = |n: usize| -> Vec<f32> {

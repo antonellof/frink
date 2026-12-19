@@ -17,7 +17,6 @@ use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::NemochonkHparams;
-use crate::mmproj::ops::ggml_norm;
 use crate::models::deepseek4::graph::mul_mat;
 use crate::sparse_index;
 
@@ -33,7 +32,7 @@ impl LayerNorm {
     fn rows(&self, x: &[f32], eps: f32) -> Vec<f32> {
         x.chunks_exact(self.weight.len())
             .flat_map(|row| {
-                let mut y = ggml_norm(row, eps);
+                let mut y = frink_core::ggml_f32::norm(row, eps);
                 for ((y, w), b) in y.iter_mut().zip(&self.weight).zip(&self.bias) {
                     *y = *y * w + b;
                 }

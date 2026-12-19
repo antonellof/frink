@@ -132,6 +132,51 @@ frink uses.
   NEON, and that kernel fuses one whole integer sum a block
   (`frink_quant::q8_lut_repacked`). Before #885 frink ran row groups and
   a tail for the first, and its own closing for the second.
+- A MoE router's scores and weights are ggml's bits on the CPU (#918).
+  An F32 weight's product takes the kernel `ggml_mul_mat` picks for its
+  shape and build (`ggml_f32::mul_mat_dot`): `tinyBLAS`, one register of
+  fused lanes, from two columns on x86 with AVX and from four on ARM
+  without i8mm or SVE; else `ggml_vec_dot_f32`, four registers. So where
+  `tinyBLAS` fits (a weight of a multiple of 4 rows), a prompt batch is
+  not its tokens one at a time to the bit, in ggml and here: in libggml's
+  AVX2 answers, 7 of 8 rows of one weight differ between 1 and 3 columns,
+  and none of 11 do. A test that holds the two runs equal uses other
+  shapes. The shared experts and a latent layer's projections are batch
+  products from 2 tokens on, as in ggml's graph
+  (`Decoder::moe_ffn_few_rows`); under 32 tokens they used to run one row
+  at a time. The softmax is `ggml_soft_max`, whose groups close in one
+  order per ISA: eight lanes on AVX2, four on NEON, and on SSE2 four
+  whose `ggml_v_expf` is unfused. Both are held to libggml's answers for
+  four builds (`ggml_f32::libggml_tests`). With them, the 32 prompts
+  above are all bit-exact against a native libllama. Before, the
+  product was one register for every shape and the softmax an f32 sum
+  of libm `expf`s.
+  Every fixture with F32 weights takes the same product: with it and the
+  LayerNorm below, under the default cache and flash attention, 131
+  fixtures are bit-exact against that libllama at 6 tokens and 146 at
+  one, against 13 and 19 before.
+- On x86 with AVX but no FMA (Sandy and Ivy Bridge) the eight-lane F32
+  and BF16 kernels round each product before adding it, as the pin's
+  `madd` and `GGML_F32x8_FMA` do without `__FMA__`. No libggml answer
+  holds this: it is written from the source (#918).
+- A shared expert's gate is ggml's on the CPU (`frink_models::shared_gate`,
+  #918): `ggml_vec_dot_f32` for the logit, then the graph's own sigmoid,
+  `ggml_sigmoid` everywhere but `qwen2moe`, which divides `ggml_silu(x)`
+  by `x`. `qwen2moe_tiny` is bit-exact against a native libllama with the
+  default cache and flash attention. At a logit of exactly 0 that division
+  is NaN in ggml; frink keeps the limit, one half.
+- A LayerNorm is `ggml_norm` on the CPU (`frink_core::ggml_f32::norm`,
+  #918), in every decoder, encoder and vision tower. The mean comes from
+  an f64 sum and the variance from squares closed a register at a time
+  into an f64; a macOS build takes Accelerate's three routines for both.
+  Each form (Accelerate, NEON, AVX2, SSE2) is held to libggml's answers
+  in the same files as the softmax. On ARM, `aarch64.txt` comes from the
+  default build and has Accelerate's, and `aarch64_i8mm.txt` from one
+  with `GGML_ACCELERATE=OFF` and has NEON's; regenerate it only that way
+  (`tools/oracle/mul_mat_vectors.sh`). The decoders used to sum both in
+  f32. `cohere2` over an f16 cache showed it: on x86
+  its prefill and its decode parted by 2.4e-4, where libllama's part by
+  1.9e-7.
 - `ggml_vec_mad_f32` is fused on arm64 and x86 alike (`ggml_f32::vec_mad`),
   unlike a running sum (below). Softplus is `log1pf(expf(x))`.
 - Off ARM, a Q2_K to Q6_K, Q4_1 or Q5_1 product adds as the host's ggml
@@ -175,7 +220,7 @@ frink uses.
   Q5_K in different orders. Against a native libllama on an M5 Max, 20 of
   32 prompts over small Mixtral-shaped Q4_K, Q5_K, Q6_K and Q4_1 files
   are bit-exact (11 before, the worst 1.9e-2 off in a logit), and the
-  other 12 are within 4.2e-7, which is the router's (#918).
+  other 12 were within 4.2e-7, the router's share (#918, below).
   Qwen3-4B `Q4_K_M` is at KL 0 before and after. A DotProd-only host
   runs Q6_K through frink's row kernel, which closes as `q6_K_8x4` does.
 - Q5_1 on ARM is ggml's NEON `ggml_vec_dot_q5_1_q8_1` (#895): blocks in
@@ -301,8 +346,10 @@ enter: the pin gives the same logits at 64 and 512
 | Image decoding (`frink_models::mmproj::image`, #407) | `mtmd_helper_bitmap_init_from_buf` decodes with Wuffs' drop-in for `stbi_load_from_memory`: a JPEG whose entropy-coded data is corrupt is decoded anyway, to whatever its damaged blocks give; a progressive JPEG whose scans leave AC bits unsent gets libjpeg-turbo's block smoothing | `zune-jpeg` in strict mode: a corrupt entropy stream is refused (rarely it decodes to other bytes); no block smoothing | every committed fixture (21 files: PNG in every colour type and depth, Adam7, palettes and tRNS keys; JPEG baseline 4:4:4, 4:2:2, 4:2:0, progressive, greyscale, restart markers) gives Wuffs' bytes exactly (`tests/image_decode.rs`), and so did 60 more `cjpeg` files at qualities 100 to 30 in every sampling factor libjpeg-turbo writes (2x2, 2x1, 1x2, 4x1, 1x4, 4x2, 1x1), baseline and progressive, RGB-model, float DCT and smoothed, on an M5 Max through both `zune-jpeg`'s NEON and scalar paths (its AVX2 path is CI's). Of 12 single-bit flips in JPEG entropy data, 5 decoded to Wuffs' bytes, 2 were refused by both, 4 Wuffs decoded and frink refused, and 1 both decoded to different bytes; 6 flips in a PNG gave Wuffs' bytes (both ignore checksums); files cut short are refused by both, but for a PNG cut inside its IEND chunk, which both decode alike. Block smoothing only acts on a progressive file whose scans never complete; `cjpeg`'s never do that, and it is not measured |
 | Ties in the DSA lightning indexer's top-k (`glm-dsa`, `deepseek4`, `deepseek41`, whose candidate runs are chosen the same way, `nemochonk`) | `ggml_top_k` orders tied scores as `std::partial_sort` leaves them, which the C++ standard does not specify | keeps the lower position | a key every indexer head scores below zero scores exactly 0. On a two-head synthetic fixture such a tie fell on the top-k boundary at position 20 and the engines kept different keys (that step's logits moved 3.7); the checked fixtures use eight heads, where no tie reaches the boundary (#660). On `deepseek4_q8_tiny` with an f16 cache the first such tie falls at position 200 of a 290-step decode (3.2e-2 nats at that step); with llama.cpp's choice made there, every step is KL 0. `deepseek4_tiny` has one at step 8 from 80 tokens (1.3e-2 nats at worst) and three from 137 (2.0e-2). `deepseek41`'s first fixture, with eight heads, tied among the candidate runs (logits moved 14); the checked one has sixteen heads of both signs, and none of its 2282 choices ties at the cut. The `nemochonk` fixtures use sixteen heads for the same reason: with four, the first tie fell at position 21. A tie need not be at 0: on `nemochonk_mxfp4_tiny` a 230-token prompt that repeats every 45 tokens gives two positions the same key, and over an f16 cache 61 of its 878 choices in four steps tie at the cut; the first token is 5.2e-3 nats off and the worst of 32 steps 2.0e-2. Four random prompts of 60 to 230 tokens never tie. The real Nano file (4 indexer heads, top-k 2048) ties at 0 on a 2,786-token prompt: in one of its eight attention blocks, 152 of 738 choosing rows, up to 162 positions chosen otherwise, for 1.1e-4 nats on the first token and 7.9e-4 at worst over 8 steps; with libc++'s `std::partial_sort` order in a scratch build every step is KL 0 (#885) |
 | One golden for every host | libllama's own answers differ by host where an int8 step amplifies a kernel's summation order: on the usual 6-token prompt, `nemochonk_mxfp4_tiny`'s x86 and arm64 decodes agree to 4.8e-7 for three steps, part by 0.12 at step 3 and choose another token at step 16 | each host's own kernels, so frink follows the libllama beside it | on that prompt frink equals an x86 AVX2 build of the pin bit for bit over all 32 steps (both under emulation). `tools/oracle/parity.py` compares the prompt with the host's own libllama; the golden is taken on one of the 153 in 200 random prompts where the two hosts agree over 32 steps (#885) |
-| F32 weights outside routed experts and the dedicated engines (`matmul_f32`) | `tinyBLAS` where it takes the shape, else `ggml_vec_dot_f32` | the attention code's SIMD dot (`dot_f32_fn`) for one row and for a batch | found on `qwen3next_tiny`, whose routed experts ran ggml's dot in a batch of 32 tokens or more and this one otherwise; they run ggml's always now. For the generic decoder's MoE router it is worth 1e-7 to 4e-7 in the logits of small Mixtral-shaped files against an i8mm build, together with the row below (#918); other uses were not measured (#885) |
-| The generic decoder's softmax router (`frink_moe::route_top_k_softmax`) | `ggml_soft_max`: `ggml_v_expf` for whole groups, an f64 sum, a multiply by its reciprocal | libm `exp`, an f32 sum, a division | with both rows changed, 32 of 32 such prompts are bit-exact, against 20 as it stands (#918) |
-| `tinyBLAS` on an ARM host with i8mm or SVE | never: `ggml-cpu.c` undefines `GGML_USE_LLAMAFILE` in such a build, so F32, F16, BF16 and Q8_0 products are `vec_dot`s or repacked kernels | the default Apple build's choice on every ARM host (the `takes_sgemm` functions), which is what CI's oracle runs | found on the router's F32 product (#918); the other kinds were not measured |
-| The gated delta net's key norm outside `nemochonk` (Qwen3.5, Qwen3-Next, KDA) | `build_gdn_l2_norm` at the pin: `ggml_rms_norm` at `eps / n`, then a scale by `1/sqrt(n)`, so `eps` is inside the root | `x / max(norm, eps)` (`frink_core::gdn::l2_normalize`), the host's and Metal's alike; `nemochonk` runs the pin's form (`gdn_l2_norm`) | on `nemochonk_mxfp4_tiny`, with its first types, the older form moved 418 of 768 key values by up to 6e-8 and two thirds of the delta output by an ulp. Not measured on the architectures that still use it (#885) |
+| BF16, F16 and Q8_0 `tinyBLAS` on an ARM host with i8mm or SVE | never: `ggml-cpu.c` undefines `GGML_USE_LLAMAFILE` in such a build, so these products are `vec_dot`s or repacked kernels | the default Apple build's choice on every ARM host (`ggml_q8_0_mul_mat::takes_sgemm`, the vision tower's `HalfTinyBlas`), which is what CI's oracle runs. F32 products follow the host (`ggml_f32::takes_sgemm`, #918), and no ARM build has a BF16 arm | not measured |
+| `ggml_soft_max` and `ggml_vec_dot_f32` on AVX-512 and SVE, `ggml_norm` on AVX-512 | sixteen lanes, or the SVE vector length, with the last scores under a predicate; `ggml_norm`'s variance in sixteen lanes with AVX512F and AVX512DQ (its ARM form is NEON on SVE builds too) | the AVX2 and NEON forms (`ggml_f32::SoftMaxBody`) | not measured: no build here has either |
+| The gated delta net's key norm outside `nemochonk` (Qwen3.5, Qwen3-Next, KDA) | `build_gdn_l2_norm` at the pin: `ggml_rms_norm` at `eps / n`, then a scale by `1/sqrt(n)`, so `eps` is inside the root | `x / max(norm, eps)` (`frink_core::gdn::l2_normalize`), the host's and Metal's alike; `nemochonk` runs the pin's form (`gdn_l2_norm`) | on `nemochonk_mxfp4_tiny`, with its first types, the older form moved 418 of 768 key values by up to 6e-8 and two thirds of the delta output by an ulp. On `qwen35_tiny` it moves every query and key value of the first layer, by up to 1.6e-6. With this and the row below in the pin's form, the `qwen35` fixtures are bit-exact at 1 and 6 tokens against a native libllama on an M5 Max, where they are up to 6.4e-4 off in a logit; either alone leaves up to 6.7e-4 (#885, #927) |
+| CPU dense FFN of a 2 or 3 token prefill, and every FFN of a continuous batch or verify block | one batch product from 2 rows, so `tinyBLAS` for an F32 weight where it fits and the repacked GEMM for a K-quant from 4 rows | row by row (`dense_ffn_batch`'s floor of 4, `BatchedFfnKernels::PerRow`), so the one-column kernels | not measured. The floors are speed choices, so changing them needs a benchmark (#928) |
+| The three-term sum of a parallel-residual layer | `(ffn + x) + attn` in `cohere2`, `command-r`, `cohere2moe` and `gptneox`, `(attn + ffn) + x` in `falcon`, `phi2` and `plamo`, `ffn + (attn + x)` in `stablelm` | `(x + attn) + ffn` for all of them | `l_out-0` of `cohere2_tiny` is 4.5e-8 off, its logits' KL 1.2e-13 at 6 tokens. The host bodies add attention before the FFN runs (#932) |
+| The gated delta net's SiLU (`frink_models::gdn::silu`), on the conv output and the `z` gate | `ggml_vec_silu_f32`: `ggml_v_silu` for whole groups of lanes, libm `expf` for the last few values | `x / (1 + exp(-x))` through libm for every value | on `qwen35_tiny`'s first layer, 20 of 64 conv outputs by up to 1.2e-7, the first node that differs from libllama there; its effect on the logits is in the row above. The Mamba blocks have the same libm form, not measured (#927) |
 | `deepseek41`'s indexer scores over an f32 cache (`--ctk f32`) | with flash attention off, separate `mul_mat`, `relu` and `ggml_sum_rows` nodes | the fused `ggml_lightning_indexer` fold, which llama.cpp runs over its default f16 cache | the f32-cache goldens, which take the unfused nodes, match bit for bit over 32 steps on an M5 Max, so no selection there depended on it |
