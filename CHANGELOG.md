@@ -31,7 +31,7 @@ are the ones worth reading twice.
   decode needed no new rule: the rows at text positions, unscaled,
   causal, `[IMG_END]` after. `pixtral` used to be refused; Ministral 3
   (`mistral3` with an attention temperature) still refuses an image by
-  name. Five embedding goldens and five decode goldens from libmtmd +
+  name. Six embedding goldens and five decode goldens from libmtmd +
   libllama, one at `n_batch` 5, one with two images, one without the
   merger.
 

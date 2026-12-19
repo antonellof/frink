@@ -7,11 +7,18 @@
 //!
 //! | golden | image | what it isolates |
 //! |---|---|---|
-//! | `PIXTRAL_SMALL_GOLDEN` | 31x19 | boxed to 32x16, the image 27x16 two columns in; 4 by 2 merged tokens, one break |
-//! | `PIXTRAL_LARGE_GOLDEN` | 105x68 | boxed to 104x72 (`std::round` of 8.5 is 9); 13 by 9, eight breaks |
-//! | `PIXTRAL_TALL_GOLDEN` | 40x95 | taller than wide, boxed to 40x96; 5 by 12, eleven breaks |
+//! | `PIXTRAL_SMALL_GOLDEN` | 31x19 | scaled up to the 8-token floor, boxed to 40x30, the image 40x25 two rows down; 4 by 3 merged tokens, two breaks |
+//! | `PIXTRAL_LARGE_GOLDEN` | 105x68 | boxed to 110x70 (`std::round` of 10.5 is 11, half-to-even 10); 11 by 7, six breaks |
+//! | `PIXTRAL_TALL_GOLDEN` | 40x95 | taller than wide, boxed to 40x100; 4 by 10, nine breaks |
 //! | `PIXTRAL_F16_GOLDEN` | 105x68 | the tower as `--outtype f16` writes it (patch kernel and merger F16 too) |
-//! | `PIXTRAL12B_SMALL_GOLDEN` | 31x19 | Pixtral 12B's shape: no merger, boxed to 32x20 (align 4); 8 by 5 patches, four breaks |
+//! | `PIXTRAL12B_SMALL_GOLDEN` | 31x19 | Pixtral 12B's shape: no merger, boxed to 30x20 (align 5); 6 by 4 patches, three breaks |
+//! | `PIXTRAL12B_TALL_GOLDEN` | 40x95 | no merger; 8 by 19 patches, 18 breaks |
+//!
+//! The patch is 5, so the im2col row (75) is not a multiple of 8: at one,
+//! an F16 patch kernel takes ARM's FP16 `tinyBLAS` (accumulating in f16)
+//! where x86 takes the f32 one, and the F16 golden would be one ISA's
+//! answer (docs/plans/multimodal.md, step 1; a patch of 4 moved it by
+//! 4.3e-2 between the two).
 //!
 //! All through the 2D RoPE blocks (RMS norms, the SiLU-gated FFN), the
 //! patch merger where the file has one, the GELU projector and the
@@ -100,17 +107,16 @@ fn the_f16_tower_matches_libmtmd() {
 }
 
 /// Pixtral 12B's shape: no patch merger, so every patch is a token, and
-/// the projector's biases. (Its tall image, 263 rows, is a const over
-/// clippy's `large_const_arrays` line; the merger's tall golden holds
-/// the rope on a grid taller than wide.)
+/// the projector's biases.
 #[test]
 fn the_tower_without_a_merger_matches_libmtmd() {
     check(PIXTRAL12B, "small.ppm", &PIXTRAL12B_SMALL_GOLDEN);
+    check(PIXTRAL12B, "tall.ppm", &PIXTRAL12B_TALL_GOLDEN);
 }
 
 /// What the loader read: RMS norms and the gated SiLU FFN, the merge
 /// and the preprocessor's box (`set_limit_image_tokens(8, 1024)` over
-/// patches of 4 merged by 2, `std::round`, the image letterboxed into
+/// patches of 5 merged by 2, `std::round`, the image letterboxed into
 /// it), the merger, and rows of the text model's width (`mm.2`'s
 /// `ne[1]`). Without a merger the merge is 1 and the box's side 4.
 #[test]
@@ -121,11 +127,11 @@ fn the_pixtral_mmproj_loads_its_own_parts() {
         (hp.projector, hp.norm, hp.ffn_op, hp.window, hp.n_merge),
         (Projector::Pixtral, NormKind::Rms, FfnOp::Silu, None, 2)
     );
-    let pa = 4 * 4 * 2 * 2;
+    let pa = 5 * 5 * 2 * 2;
     assert_eq!(
         hp.resize,
         Resize::SmartLetterbox(SmartResize {
-            align: 8,
+            align: 10,
             min_pixels: 8 * pa,
             max_pixels: 1024 * pa,
             round_half_even: false,
@@ -153,7 +159,7 @@ fn the_pixtral_mmproj_loads_its_own_parts() {
     };
     assert_eq!(
         (b.align, b.min_pixels, b.max_pixels),
-        (4, 8 * 16, 1024 * 16)
+        (5, 8 * 25, 1024 * 25)
     );
     assert_eq!(hp.eps, 1e-5);
 }
@@ -166,7 +172,7 @@ fn the_letterbox_into_the_box_decides_the_rows() {
     let tower = pixtral(fixture(PIXTRAL));
     let hp = &tower.hparams;
     let stretched = normalize(
-        &resize_bicubic(&read_ppm("small.ppm"), 32, 16),
+        &resize_bicubic(&read_ppm("small.ppm"), 40, 30),
         hp.image_mean,
         hp.image_std,
     );

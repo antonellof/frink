@@ -41,19 +41,20 @@ What makes the candidate forms differ:
   * mean and std differ per channel, so a swapped mean and std, or
     swapped channels, moves every pixel;
   * the preprocessor sizes each image to a multiple of `patch * merge`
-    (8) with `std::round` (105x68 is 104x72, where Qwen's half to even
-    gives 104x64) within `[8, 1024]` tokens, then letterboxes the image
+    (10) with `std::round` (105x68 is 110x70, where Qwen's half to even
+    gives 100x70) within `[8, 1024]` tokens, then letterboxes the image
     into that box with the bicubic filter (`PAD_CEIL`, the default the
-    Pixtral arm leaves): 31x19 into 32x16 is a 27x16 image two columns
-    in, so a stretch to the box gives other pixels;
+    Pixtral arm leaves): 31x19 into 40x30 is a 40x25 image two rows
+    down, so a stretch to the box gives other pixels;
   * no image is square and the head is 16 wide, so the 2D RoPE's row
     and column, its pair layout (adjacent pairs, two NORM ropes) and its
     interleaved frequencies each move the answer;
-  * the merger's windows are 2x2 over grids of 8x4, 26x18 and 10x24
+  * the merger's windows are 2x2 over grids of 8x6, 22x14 and 8x20
     patches, so a patch-major unfold or a column-major window moves it,
-    and the `[IMG_BREAK]` rows sit between merged rows of 4, 13 and 5;
-  * a patch of 4 makes the im2col row 48 long, not a multiple of 32
-    (the Metal GEMM's K block).
+    and the `[IMG_BREAK]` rows sit between merged rows of 4, 11 and 4;
+  * a patch of 5 makes the im2col row 75 long: not a multiple of 32 (the
+    Metal GEMM's K block), nor of 8, where an F16 patch kernel takes
+    ARM's FP16 `tinyBLAS` and the golden is one ISA's answer only.
 
 The merger and the projector's weights keep their gain near 1 (step 3:
 the GELU's f16 table turns a large input's spread into a large output
@@ -78,7 +79,7 @@ import numpy as np
 
 import gguf
 
-PATCH = 4
+PATCH = 5
 MERGE = 2
 # Only the warmup reads it for Pixtral: the preprocessor sizes each image.
 IMAGE_SIZE = 64
@@ -87,6 +88,9 @@ N_HEAD = 2
 N_FF = 48
 N_LAYER = 2
 EPS = 1e-5
+# The vision blocks' Q and K: softer than Gemma's 0.8, whose sharp attention
+# amplified the Metal encoder's half rounding past its bound on the tall image.
+VISION_QK_SCALE = 0.5
 # The text model's width: what `mm.2` writes.
 N_EMBD_TEXT = 24
 IMAGE_MEAN = [0.48, 0.46, 0.41]
@@ -147,8 +151,8 @@ def write_mmproj(out_path, f16=False, merger=True):
     for il in range(N_LAYER):
         p = f"v.blk.{il}."
         vec(p + "ln1.weight", norm_w(N_EMBD))
-        mat(p + "attn_q.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
-        mat(p + "attn_k.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
+        mat(p + "attn_q.weight", rnd(N_EMBD, N_EMBD, scale=VISION_QK_SCALE))
+        mat(p + "attn_k.weight", rnd(N_EMBD, N_EMBD, scale=VISION_QK_SCALE))
         mat(p + "attn_v.weight", rnd(N_EMBD, N_EMBD))
         mat(p + "attn_out.weight", rnd(N_EMBD, N_EMBD))
         vec(p + "ln2.weight", norm_w(N_EMBD))
@@ -162,7 +166,10 @@ def write_mmproj(out_path, f16=False, merger=True):
         mat("mm.patch_merger.weight",
             rnd(N_EMBD, N_EMBD * MERGE * MERGE, scale=1.0 / np.sqrt(N_EMBD * MERGE * MERGE)))
     # `LlavaMultiModalProjector`: linear_1 [text, vision], linear_2 [text, text].
-    mat("mm.1.weight", rnd(N_EMBD_TEXT, mm_in, scale=0.18))
+    # Without the merger's RMS norm the blocks' rows reach `mm.1` at their
+    # own scale, larger than a normed row: half the gain keeps the rows
+    # near the merged tower's.
+    mat("mm.1.weight", rnd(N_EMBD_TEXT, mm_in, scale=0.18 if merger else 0.09))
     mat("mm.2.weight", rnd(N_EMBD_TEXT, N_EMBD_TEXT, scale=0.2))
     if not merger:
         vec("mm.1.bias", rnd(N_EMBD_TEXT, scale=0.2))
@@ -171,12 +178,14 @@ def write_mmproj(out_path, f16=False, merger=True):
     finish(w, out_path)
 
 
-# The head's scale and the text models' seeds: chosen so that no step of
-# any decode golden has its top two logits within 0.04 of each other (the
-# Metal encoder's rounding moves the logits by up to 0.03).
-OUTPUT_SCALE = 0.4
+# The head's scale is the other fixtures' (the Metal decode bounds are
+# absolute). Q and K are small: at 0.4 the attention was sharp enough that
+# the Metal encoder's rounding moved a logit by most of one. The seeds were
+# searched so that no step of any decode golden has its top two logits
+# within 0.05 of each other, three times the Metal encoder's worst move.
+OUTPUT_SCALE = 0.25
 QK_SCALE = 0.1
-TEXT_SEEDS = {"mistral3": 0x922F, "llama": 0x9159}
+TEXT_SEEDS = {"mistral3": 0x91A0, "llama": 0x915B}
 
 
 def write_text(out_path, arch):

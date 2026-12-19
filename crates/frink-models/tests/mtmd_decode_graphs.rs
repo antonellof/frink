@@ -637,21 +637,21 @@ fn gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
 }
 
 /// Pixtral (docs/plans/multimodal.md, step 7) through Mistral Small
-/// 3.1's `mistral3` text tower: no marker before the image, its 9 rows
-/// (4 by 2 merged tokens and one `[IMG_BREAK]`) at text positions 2 to
-/// 10, `[IMG_END]` after (`mtmd.cpp:1210-1219`), decoded causally.
+/// 3.1's `mistral3` text tower: no marker before the image, its 14 rows
+/// (4 by 3 merged tokens and two `[IMG_BREAK]`s) at text positions 2 to
+/// 15, `[IMG_END]` after (`mtmd.cpp:1210-1219`), decoded causally.
 #[test]
 fn pixtral_decodes_through_an_image_at_text_positions() {
     check_named("pixtral_small");
 }
 
-/// The image taller than wide: 5 by 12 merged tokens, eleven breaks.
+/// The image taller than wide: 4 by 10 merged tokens, nine breaks.
 #[test]
 fn pixtral_decodes_through_a_tall_image() {
     check_named("pixtral_tall");
 }
 
-/// The large image's 125 rows in batches of five, each causal.
+/// The large image's 83 rows in batches of five, each causal.
 #[test]
 fn pixtral_decodes_an_image_in_batches_of_five() {
     check_named("pixtral_large_b5");
@@ -664,8 +664,8 @@ fn pixtral_decodes_through_two_images_in_batches_of_five() {
     check_named("pixtral_two_b5");
 }
 
-/// Pixtral 12B through its `llama` text tower: no merger, 8 by 5
-/// patches and four breaks.
+/// Pixtral 12B through its `llama` text tower: no merger, 6 by 4
+/// patches and three breaks.
 #[test]
 fn pixtral12b_decodes_through_an_image_on_the_llama_tower() {
     check_named("pixtral12b_small");

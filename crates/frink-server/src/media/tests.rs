@@ -411,7 +411,7 @@ mod served {
     };
 
     /// One tall image through the Pixtral tower (step 7) and Mistral
-    /// Small 3.1's `mistral3` text tower: 71 rows (5 by 12 merged tokens,
+    /// Small 3.1's `mistral3` text tower: 49 rows (4 by 10 merged tokens,
     /// an `[IMG_BREAK]` after each row of them but the last), nothing
     /// before them and `[IMG_END]` after, one position each, causal.
     const PIXTRAL: Case = Case {

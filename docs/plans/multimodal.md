@@ -1455,69 +1455,83 @@ golden holds that.
 ### Fixtures and the oracle
 
 `scripts/make_pixtral_mmproj_fixture.py` writes the tower in Mistral
-Small's shape (patches of 4, merge 2, two SiLU-gated blocks of width 32
+Small's shape (patches of 5, merge 2, two SiLU-gated blocks of width 32
 with heads of 16, a `pre_ln`, the merger, `mm.1` and `mm.2` without
 biases), with `--f16` the converter's mix (the patch kernel and the
 merger F16 too, `MmprojModel.tensor_force_quant`), with `--no-merger`
 Pixtral 12B's shape (merge 1, the projector's biases), and with `--text`
 and `--text-llama` the two text towers: two layers, GQA, NORM RoPE, an
 SPM vocabulary holding `[IMG_BREAK]` and `[IMG_END]`. The merger's and
-projector's gain is near 1, as step 3 explains. The text towers' Q and K
-are small (0.1) and the head is 0.4: with Q and K at 0.4 (and a head of
-1.0) the attention was sharp enough that the Metal encoder's rounding
-moved a logit by 0.9, where here it moves one by 1.5e-2. Each text fixture matches libllama
-on its own (`frink parity`: first token and 32 greedy steps MATCH, worst
-KL 6.9e-13 and 1.1e-12; `tools/oracle/fixtures.tsv`).
+projector's gain is near 1, as step 3 explains. Three choices came from
+measurements:
+
+- The patch is 5, so the im2col row (75) is not a multiple of 8. A first
+  cut used 4 (a row of 48): an F16 patch kernel, which the converter
+  always writes under `--outtype f16`, then takes ARM's FP16 `tinyBLAS`
+  (accumulating in f16) on a Mac and the f32 one on x86 (step 1, ADR
+  0009), and CI's x86 oracle put the F16 golden 4.3e-2 from this Mac's.
+  At 5 the align is 10, so 105 is a half step (10.5): `std::round` and
+  half-to-even part there.
+- The vision blocks' Q and K are at 0.5, not Gemma's 0.8: at 0.8 the
+  attention amplified the Metal encoder's half rounding to 0.135 on the
+  tall image, past its 0.12 bound. Pixtral 12B's `mm.1` is at half the
+  merged tower's gain, as its rows reach it without a norm.
+- The text towers' Q and K are 0.1 and the head 0.25, the other
+  fixtures' value: with Q and K at 0.4 the attention was sharp enough
+  that the Metal encoder's rounding moved a logit by most of one.
+
+Each text fixture matches libllama on its own (`frink parity`: first
+token and 32 greedy steps MATCH, worst KL 7.1e-13 and 2.8e-13;
+`tools/oracle/fixtures.tsv`).
 
 New goldens (`tools/oracle/goldens.tsv`): `PIXTRAL_SMALL`, `_LARGE`,
-`_TALL`, `_F16` and `PIXTRAL12B_SMALL` (kind `mtmd`,
+`_TALL`, `_F16`, `PIXTRAL12B_SMALL` and `PIXTRAL12B_TALL` (kind `mtmd`,
 `tests/common/mmproj_pixtral_goldens.rs`) and five decode goldens:
 
 | golden | images | `n_batch` | what it holds |
 |---|---|---|---|
-| `pixtral_small` | `small` (31 by 19, boxed to 32 by 16, the image 27 by 16 two columns in) | 16 | 4 by 2 merged tokens and a break, 9 rows at positions 2 to 10 |
-| `pixtral_tall` | `tall` (40 by 95, boxed to 40 by 96) | 16 | 5 by 12, eleven breaks: a grid taller than wide |
-| `pixtral_large_b5` | `large` (105 by 68, boxed to 104 by 72) | 5 | 13 by 9 and eight breaks, 125 rows over 25 causal batches |
+| `pixtral_small` | `small` (31 by 19, scaled up to the 8-token floor, boxed to 40 by 30, the image 40 by 25 two rows down) | 16 | 4 by 3 merged tokens and two breaks, 14 rows at positions 2 to 15 |
+| `pixtral_tall` | `tall` (40 by 95, boxed to 40 by 100) | 16 | 4 by 10, nine breaks: a grid taller than wide |
+| `pixtral_large_b5` | `large` (105 by 68, boxed to 110 by 70) | 5 | 11 by 7 and six breaks, 83 rows over 17 causal batches |
 | `pixtral_two_b5` | `tall`, `small`, `[IMG]` between | 5 | the second image as many positions past the first as it has rows |
-| `pixtral12b_small` | `small` (boxed to 32 by 20) | 16 | no merger: 8 by 5 patches and four breaks through the `llama` tower |
+| `pixtral12b_small` | `small` (boxed to 30 by 20) | 16 | no merger: 6 by 4 patches and three breaks through the `llama` tower |
 
-The text towers' seeds were chosen so that each golden's top two logits
-are at least 0.084 apart at every step in the oracle's answer, over five
-times the Metal encoder's worst. Pixtral 12B's tall image (263 rows) is
-not a golden: its 6312 values are a const over clippy's
-`large_const_arrays` line (goldens.py rewrites `const` arrays only), and
-it would not fit the decode oracle's 256-position context.
+`PIXTRAL12B_TALL` (8 by 19 patches, 170 rows) has no decode golden of
+its own. The text towers' seeds were chosen so that each golden's top
+two logits are at least 0.059 apart at every step in the oracle's
+answer, over three times the Metal encoder's worst.
 
 ### Proof
 
 On the M5 Max (2026-12-19), against goldens from libmtmd + libllama
 built on this Mac at the pin.
 
-- `tests/mmproj_pixtral_graphs.rs`: the five embeddings bit for bit.
-  The image stretched to its box instead of letterboxed misses by 2.56.
+- `tests/mmproj_pixtral_graphs.rs`: the six embeddings bit for bit.
+  The image stretched to its box instead of letterboxed misses by 2.44.
   Every refusal above is reached by an edited copy of the fixture; a
   missing `[IMG_BREAK]` row or input norm, or a merge of 0, is invalid.
   Sabotaged: Qwen's rope (`VisionRope::new`) in place of `two_d` (every
-  golden red, 2.7 to 18.6 off), the column scale left at 1 (five red),
+  golden red, 2.7 to 5.8 off), the column scale left at 1 (every golden
+  red, 2.6 to 5.3 off),
   the unfold patch-major (every merger golden red, and its unit test), a
   break after the last row too (every golden red, and its unit test),
   half-to-even rounding (`large` and the F16 golden red, and the loader
   test).
 - `tests/mtmd_decode_graphs.rs`, on the host: every chunk line, `n_past`
-  and all 32 tokens exactly, the logits within 2.1e-6 to 5.2e-6, max KL
-  2.7e-12. `pixtral_rows_are_causal_and_unscaled`: the image decoded
-  non-causally misses by 0.075 to 0.43 on the first logits, its rows
-  scaled by `sqrt(n_embd)` by 0.29 to 1.41. Sabotaged:
+  and all 32 tokens exactly, the logits within 1.7e-6 to 3.3e-6, max KL
+  7.6e-13. `pixtral_rows_are_causal_and_unscaled`: the image decoded
+  non-causally misses by 0.16 to 1.0 on the first logits, its rows
+  scaled by `sqrt(n_embd)` by 1.23 to 1.35. Sabotaged:
   `decode_attention` answering `NonCausal` for Pixtral turns all five
   goldens red.
 - On Metal (`metal::metal_decodes_through_an_image_as_libmtmd_does`, now
   22 goldens, every token libmtmd's): with the host encoder the five
-  Pixtral goldens' worst logit is 2.8e-4 to 1.3e-3, with the Metal
-  encoder 5.1e-3 to 1.5e-2 (the 22's worst stays 2.26e-2,
-  `qwen2vl_two`). The two sabotages miss by 0.29 and 0.43 on Metal,
+  Pixtral goldens' worst logit is 4.0e-4 to 1.1e-3, with the Metal
+  encoder 5.4e-3 to 1.7e-2 (the 22's worst stays 2.26e-2,
+  `qwen2vl_two`). The two sabotages miss by 1.0 and 1.23 on Metal,
   either encoder (`metal_pixtral_rows_are_causal_and_unscaled`).
 - `tests/mmproj_metal_graphs.rs`: the Pixtral tower on Metal against
-  libmtmd, max 2.1e-2 to 8.4e-2, mean 2.5e-3 to 6.8e-3 over the five
+  libmtmd, max 8.0e-3 to 4.8e-2, mean 1.2e-3 to 3.7e-3 over the six
   goldens (Pixtral 12B's the widest: no merger, so every patch's rounding
   reaches the projector). `frink-metal`'s
   `the_vision_rope_turns_rows_then_columns` runs both layouts against an

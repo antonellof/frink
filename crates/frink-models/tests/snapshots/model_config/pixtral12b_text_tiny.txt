@@ -107,7 +107,7 @@ cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
 cfg.layer[1].cache_geometry: (2, 6, 6)
 decoder: LOADED
 dec.embedding: 48x24 F32 None
-dec.final_norm: Rms(len=24 sum=22.469356894493103 fnv=3420a45a4272d4d0)
+dec.final_norm: Rms(len=24 sum=23.389085054397583 fnv=10dcee967fc7b794)
 dec.output_head: 48x24 F32 None
 dec.lora_adapters: 0
 dec.layers: 2
@@ -115,17 +115,17 @@ dec.layer[0].attn.q_proj: 24x24 F32 None
 dec.layer[0].attn.k_proj: 12x24 F32 None
 dec.layer[0].attn.v_proj: 12x24 F32 None
 dec.layer[0].attn.o_proj: 24x24 F32 None
-dec.layer[0].attn.norm_weight: Rms(len=24 sum=25.711992263793945 fnv=76323d512d10b02e)
+dec.layer[0].attn.norm_weight: Rms(len=24 sum=24.008445858955383 fnv=42439d357b7510c7)
 dec.layer[0].moe.router: 1x24 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 40x24 F32 None up 40x24 F32 None down 24x40 F32 None])
-dec.layer[0].moe.norm_weight: Rms(len=24 sum=24.73898935317993 fnv=3dfca1412e42d3e6)
+dec.layer[0].moe.norm_weight: Rms(len=24 sum=25.596652686595917 fnv=139dd294b7e076ac)
 dec.layer[0].moe.activation_counts: len=1
 dec.layer[1].attn.q_proj: 24x24 F32 None
 dec.layer[1].attn.k_proj: 12x24 F32 None
 dec.layer[1].attn.v_proj: 12x24 F32 None
 dec.layer[1].attn.o_proj: 24x24 F32 None
-dec.layer[1].attn.norm_weight: Rms(len=24 sum=23.570792198181152 fnv=14e041b52ea4d2ee)
+dec.layer[1].attn.norm_weight: Rms(len=24 sum=23.158892035484314 fnv=0f8d1d8439744aa8)
 dec.layer[1].moe.router: 1x24 F32 None
 dec.layer[1].moe.experts: Resident(n=1 [gate 40x24 F32 None up 40x24 F32 None down 24x40 F32 None])
-dec.layer[1].moe.norm_weight: Rms(len=24 sum=24.770933210849762 fnv=f862e156f2d7914e)
+dec.layer[1].moe.norm_weight: Rms(len=24 sum=23.168306052684784 fnv=67a02265a22ac873)
 dec.layer[1].moe.activation_counts: len=1
