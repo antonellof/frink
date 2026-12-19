@@ -18,9 +18,9 @@ mod rope;
 
 pub(crate) use rope::rope_cache;
 pub use rope::{
-    apply_mrope, apply_rope, apply_rope_back, apply_rope_interleaved, apply_rope_interleaved_back,
-    apply_rope_interleaved_with_freq_factors, apply_rope_with_freq_factors, ggml_sin_cos,
-    rope_rotate,
+    apply_mrope, apply_rope, apply_rope_interleaved, apply_rope_interleaved_back,
+    apply_rope_interleaved_with_freq_factors, apply_rope_interleaved_yarn,
+    apply_rope_with_freq_factors, ggml_sin_cos, rope_rotate, Yarn,
 };
 
 /// SIMD `q·k` for one attention head. NEON (`vfmaq_f32`) / AVX2+FMA
@@ -4045,17 +4045,6 @@ mod tests {
             (norm_before - norm_after).abs() < 1e-4,
             "RoPE is a rotation and must preserve norm"
         );
-    }
-
-    #[test]
-    fn rope_back_inverts_rope() {
-        let original = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-        let mut v = original.clone();
-        apply_rope(&mut v, 11, 10000.0);
-        apply_rope_back(&mut v, 11, 10000.0);
-        for (a, b) in v.iter().zip(original.iter()) {
-            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
-        }
     }
 
     #[test]

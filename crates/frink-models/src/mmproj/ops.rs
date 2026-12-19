@@ -318,16 +318,11 @@ fn scaled(y: Vec<f32>, variance: f32, eps: f32) -> Vec<f32> {
 pub fn accelerate_norm(x: &[f32], eps: f32) -> Vec<f32> {
     #[link(name = "Accelerate", kind = "framework")]
     unsafe extern "C" {
-        fn vDSP_sve(a: *const f32, ia: isize, c: *mut f32, n: usize);
         fn vDSP_vsadd(a: *const f32, ia: isize, b: *const f32, c: *mut f32, ic: isize, n: usize);
         fn vDSP_measqv(a: *const f32, ia: isize, c: *mut f32, n: usize);
     }
     let n = x.len();
-    let mut sum = 0f32;
-    // SAFETY: `x` holds `n` floats at stride 1 and `sum` is one float;
-    // vDSP_sve reads the first and writes the second only.
-    unsafe { vDSP_sve(x.as_ptr(), 1, &mut sum, n) };
-    let neg_mean = -(sum / n as f32);
+    let neg_mean = -(frink_core::ggml_f32::vec_sum(x) / n as f32);
     let mut y = vec![0f32; n];
     // SAFETY: `x` and `y` each hold `n` floats at stride 1, `neg_mean`
     // is one float; vDSP_vsadd writes `y` only.

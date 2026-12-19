@@ -400,12 +400,6 @@ code and not the crate name.
 | `policy::outbox` | `python/freetoken/server/accounting.py` (stop receipts) |
 | `policy::footprint` | `python/freetoken/server/footprint.py` |
 
-**In `frink-models`:**
-
-| frink module | FreeToken source |
-|---|---|
-| `deepseek_v4_budget` | `python/freetoken/models/deepseek_v4/` (KV tier sizing, the compressor schedule) |
-
 **In `frink-cli`:**
 
 | frink module | FreeToken source |
@@ -425,6 +419,7 @@ than quietly dropping the rows:
 | `state_pool` | `python/freetoken/kvcache/linear_state_pool.py`, `attention/linear.py` | reachable only from `cache_manager` |
 | `cache_report` | `python/freetoken/cache_report.py` | rendered a `CacheGeometry` nothing built |
 | `supervisor` | `python/freetoken/daemon/serve_manager.py` | manages an engine child process; frink ships one binary |
+| `deepseek_v4_budget` | `python/freetoken/models/deepseek_v4/` (KV tier sizing, the compressor schedule) | only a synthetic decoder called it; the DeepSeek-V4 engine follows llama.cpp's cache |
 | `serving::admission` | `python/freetoken/scheduler/{prefill,decode,table}.py` | admission for the window and recurrent memory models, which the continuous batcher does not serve; it never had a caller |
 
 

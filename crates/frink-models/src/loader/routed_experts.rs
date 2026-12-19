@@ -1,0 +1,149 @@
+//! A model's routed experts, resident or behind the one expert store a
+//! streamed checkpoint shares across its layers: the two passes the
+//! generic loader and the dedicated engines' loaders both make, so a
+//! budget means the same thing whichever of them reads the file.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use frink_core::expert_store::ExpertKey;
+use frink_gguf::{GgufError, ShardedGguf};
+use frink_moe::ExpertWeights;
+
+use crate::decoder::{ExpertBacking, MoeWeights};
+
+use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLayout};
+use super::expert_store_build::{build_expert_store, LayerActivationCounts};
+use super::tensors::split_expert_tensor;
+use super::LoadError;
+
+/// Collects each routed layer as it loads ([`Self::load_layer`]), then
+/// attaches the shared store ([`Self::attach`]).
+pub(crate) struct RoutedExperts {
+    /// The store's byte budget; `None` keeps every expert resident.
+    budget: Option<u64>,
+    segments: HashMap<ExpertKey, [(usize, u64, usize); 3]>,
+    layouts: BTreeMap<usize, Vec<StoredExpertLayout>>,
+}
+
+impl RoutedExperts {
+    pub(crate) fn new(budget: Option<u64>) -> Self {
+        Self {
+            budget,
+            segments: HashMap::new(),
+            layouts: BTreeMap::new(),
+        }
+    }
+
+    /// Layer `l`'s experts from its `[gate, up, down]` tensors.
+    ///
+    /// With a budget they are left on disk when all three tensors are
+    /// quantized, and the answer is an empty placeholder that
+    /// [`Self::attach`] fills once every layer's segments are known; an
+    /// F32 or BF16 tensor keeps the layer resident (the store exists for
+    /// the quantized case).
+    pub(crate) fn load_layer(
+        &mut self,
+        file: &ShardedGguf,
+        l: usize,
+        names: [&str; 3],
+        n_experts: usize,
+    ) -> Result<ExpertBacking, LoadError> {
+        if self.budget.is_some() {
+            let specs = names
+                .iter()
+                .map(|name| stored_expert_specs(file, name, n_experts))
+                .collect::<Result<Vec<_>, _>>()?;
+            // Any tensor the store cannot hold keeps the layer resident.
+            if let Some(specs) = specs.into_iter().collect::<Option<Vec<_>>>() {
+                let [g, u, d] = &specs[..] else {
+                    unreachable!("three names give three specs")
+                };
+                let mut layouts = Vec::with_capacity(n_experts);
+                for e in 0..n_experts {
+                    let key = ExpertKey {
+                        layer: l as u32,
+                        expert: e as u32,
+                    };
+                    let segment = |t: &super::expert_source::StoredTensorSpecs| {
+                        (t.shard, t.per_expert[e].0, t.per_expert[e].1)
+                    };
+                    self.segments
+                        .insert(key, [segment(g), segment(u), segment(d)]);
+                    let (mut gate, mut up, mut down) = (g.spec, u.spec, d.spec);
+                    gate.offset = 0;
+                    up.offset = gate.len;
+                    down.offset = gate.len + up.len;
+                    layouts.push(StoredExpertLayout { gate, up, down });
+                }
+                self.layouts.insert(l, layouts);
+                return Ok(ExpertBacking::Resident(Vec::new()));
+            }
+        }
+        let [gates, ups, downs] = names.map(|name| split_expert_tensor(file, name, n_experts));
+        Ok(ExpertBacking::Resident(
+            gates?
+                .into_iter()
+                .zip(ups?)
+                .zip(downs?)
+                .map(|((gate, up), down)| ExpertWeights { gate, up, down })
+                .collect(),
+        ))
+    }
+
+    /// Attaches the one shared store to every layer [`Self::load_layer`]
+    /// left on disk; `moes[l]` is layer `l`. Opening the shard files
+    /// fresh (plain `File` handles for positional reads, not mmaps)
+    /// keeps the stored experts' bytes out of the process's mapped
+    /// footprint entirely.
+    pub(crate) fn attach(
+        self,
+        file: &ShardedGguf,
+        moes: &mut [&mut MoeWeights],
+    ) -> Result<(), LoadError> {
+        if self.segments.is_empty() {
+            return Ok(());
+        }
+        let budget = self
+            .budget
+            .expect("segments are only collected under a budget") as usize;
+        let files: Result<Vec<std::fs::File>, std::io::Error> =
+            file.shard_paths().iter().map(std::fs::File::open).collect();
+        let files = files.map_err(GgufError::from)?;
+        let readers = frink_core::expert_store::expert_readers_from_env()
+            .map_err(LoadError::InvalidSetting)?;
+        // The policy ranks by the counters these layers' routing bumps,
+        // so it reads the same `Arc`s rather than a copy.
+        let hotness = LayerActivationCounts::new(
+            moes.iter()
+                .enumerate()
+                .map(|(l, moe)| {
+                    self.layouts
+                        .contains_key(&l)
+                        .then(|| Arc::clone(&moe.activation_counts))
+                })
+                .collect(),
+        );
+        let all_layouts: Vec<&[StoredExpertLayout]> =
+            self.layouts.values().map(Vec::as_slice).collect();
+        let store = Arc::new(build_expert_store(
+            GgufExpertSource {
+                files,
+                segments: self.segments,
+            },
+            &all_layouts,
+            moes.len(),
+            budget,
+            hotness,
+            readers,
+        ));
+        for (l, layouts) in self.layouts {
+            moes[l].experts = ExpertBacking::Stored {
+                store: Arc::clone(&store),
+                layouts,
+                layer: l as u32,
+            };
+        }
+        Ok(())
+    }
+}

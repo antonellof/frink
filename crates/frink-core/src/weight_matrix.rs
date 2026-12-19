@@ -17,7 +17,7 @@ use crate::tensor::Tensor;
 
 pub mod gpu_backend;
 mod host_pin;
-pub use host_pin::{host_backend_pinned, pin_host_backend};
+pub use host_pin::{host_backend_pinned, pin_host_backend, HostScope};
 #[cfg(test)]
 mod bf16_tests;
 pub mod hadamard;
@@ -1814,8 +1814,20 @@ impl WeightMatrix {
     /// through `tinyBLAS` when `sgemm`, else `ggml_vec_dot_bf16`
     /// ([`crate::ggml_bf16`]). Returns `[batch, rows]`.
     fn bf16_product(t: &Tensor, x_batch: &[f32], batch_size: usize, sgemm: bool) -> Vec<f32> {
-        let (rows, cols) = (t.rows(), t.cols());
         let xr = crate::ggml_bf16::round_all(x_batch);
+        Self::product_by_cell(t, &xr, batch_size, |w, x| {
+            crate::ggml_bf16::cell(w, x, sgemm)
+        })
+    }
+
+    /// `[batch, rows]` of `cell(weight row, activation)`.
+    fn product_by_cell(
+        t: &Tensor,
+        x_batch: &[f32],
+        batch_size: usize,
+        cell: impl Fn(&[f32], &[f32]) -> f32 + Sync,
+    ) -> Vec<f32> {
+        let (rows, cols) = (t.rows(), t.cols());
         // `[rows, batch]`, so a task owns whole rows of the weight; the
         // transpose below is the `[batch, rows]` the callers read.
         let mut by_row = vec![0f32; rows * batch_size];
@@ -1823,7 +1835,7 @@ impl WeightMatrix {
             let min_len = Self::min_rows_per_task(rows) * batch_size;
             crate::par::items_mut(&mut by_row, min_len, |i, o| {
                 let (r, b) = (i / batch_size, i % batch_size);
-                *o = crate::ggml_bf16::cell(t.row(r), &xr[b * cols..(b + 1) * cols], sgemm);
+                *o = cell(t.row(r), &x_batch[b * cols..(b + 1) * cols]);
             });
         });
         if batch_size == 1 {
@@ -1839,23 +1851,27 @@ impl WeightMatrix {
     }
 
     /// [`Self::apply_batch_with_acts`] for a routed expert's tokens:
-    /// `ggml_mul_mat_id`, which never calls llamafile, so a `Bf16`
-    /// expert takes `ggml_vec_dot_bf16` for every cell whatever the
-    /// batch. Every other storage is [`Self::apply_batch_with_acts`].
+    /// `ggml_mul_mat_id`, which never calls llamafile, so an `F32` or
+    /// `Bf16` expert takes its type's `vec_dot` for every cell whatever
+    /// the batch. Every other storage is
+    /// [`Self::apply_batch_with_acts`].
     pub fn apply_batch_routed(
         &self,
         x_batch: &[f32],
         batch_size: usize,
         shared: Option<&BatchActs>,
     ) -> Vec<f32> {
-        if let WeightMatrix::Bf16(t) = self {
+        if let WeightMatrix::F32(t) | WeightMatrix::Bf16(t) = self {
             assert_eq!(
                 x_batch.len(),
                 batch_size * t.cols(),
                 "x_batch length must be batch_size * cols"
             );
             crate::activation_tap::observe(self, x_batch, batch_size);
-            return Self::bf16_product(t, x_batch, batch_size, false);
+            return match self {
+                WeightMatrix::Bf16(_) => Self::bf16_product(t, x_batch, batch_size, false),
+                _ => Self::product_by_cell(t, x_batch, batch_size, crate::ggml_f32::vec_dot),
+            };
         }
         self.apply_batch_with_acts(x_batch, batch_size, shared)
     }
@@ -5243,7 +5259,7 @@ pub(crate) mod tests {
         // and the assertions it guards. A device build would hand these
         // kinds to the GPU, and `quantize_batch_acts` would refuse.
         let _int_dot = ForceIntDot::new(true);
-        let _host = host_pin::ForceHost::new();
+        let _host = host_pin::HostScope::new();
         let rows = 24;
         let cols = 512;
         let batch_size = 7;

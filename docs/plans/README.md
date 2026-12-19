@@ -21,6 +21,9 @@ become ADRs and the plan is deleted; git history is the archive
   behaviour.
 - **[`out-of-core-moe.md`](out-of-core-moe.md)**, running a MoE whose
   weights exceed RAM (#406).
+- **[`deepseek4.md`](deepseek4.md)**, DeepSeek-V4 on its own engine
+  (#538, #406): the graph, how it is held to libllama, and what
+  `deepseek41` adds.
 - **[`amd.md`](amd.md)**, ROCm on RDNA and CDNA, the Ryzen AI NPU spike,
   and Vulkan for every Radeon (#494).
 - **[`multimodal.md`](multimodal.md)**, image input through an mmproj

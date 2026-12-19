@@ -25,10 +25,6 @@
 
 use crate::config::{KdaConfig, MlaConfig};
 use crate::decoder::Decoder;
-use crate::deepseek_v4_decoder::{
-    deepseek_v4_forward_token, DeepseekV4DecodeState, DeepseekV4DecoderConfig,
-    DeepseekV4DecoderWeights,
-};
 use crate::glm52_decoder::{
     glm52_forward_token, Glm52DecodeState, Glm52DecoderConfig, Glm52DecoderWeights,
 };
@@ -314,34 +310,6 @@ impl Engine for MlaEngine {
         }
         let final_normed = rms_norm(&hidden, &self.final_norm, self.rms_norm_eps);
         self.output_head.apply(&final_normed)
-    }
-}
-
-/// DeepSeek V4 synthetic stack behind [`Engine`]. Preset `deepseek_v4_pro`
-/// remains a sketch until a real GGUF loader + incremental DSV4 KV land.
-pub struct DeepseekV4Engine {
-    pub weights: DeepseekV4DecoderWeights,
-    pub cfg: DeepseekV4DecoderConfig,
-}
-
-impl Engine for DeepseekV4Engine {
-    type State = DeepseekV4DecodeState;
-
-    fn new_state(&self) -> DeepseekV4DecodeState {
-        DeepseekV4DecodeState::new(self.weights.embedding.shape[1])
-    }
-
-    fn vocab_size(&self) -> usize {
-        self.weights.output_head.rows()
-    }
-
-    fn forward_token_on_worker(
-        &self,
-        token_id: usize,
-        _pos: usize,
-        state: &mut Self::State,
-    ) -> Vec<f32> {
-        deepseek_v4_forward_token(&self.weights, &self.cfg, token_id, state)
     }
 }
 

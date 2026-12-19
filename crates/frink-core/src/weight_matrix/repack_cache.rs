@@ -862,7 +862,7 @@ mod tests {
     fn the_batch_path_answers_the_same_with_the_cache_full_and_disabled() {
         let _force = ForceIntDot::new(true);
         // A device build would take the GEMM off the host, past the cache.
-        let _host = super::super::host_pin::ForceHost::new();
+        let _host = super::super::host_pin::HostScope::new();
         // Two row-groups plus a tail, and a batch that straddles the
         // 4-wide activation quad, so the GEMM takes both its full-tile
         // and partial-tile paths under each budget.

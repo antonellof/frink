@@ -13,6 +13,7 @@ use crate::gemma4_gguf_loader;
 use crate::glm52_gguf_loader;
 use crate::loader::LoadError;
 use crate::mla_gguf_loader;
+use crate::models::deepseek4::{Deepseek4Engine, DEEPSEEK4_ARCH};
 use crate::models::inkling2::Inkling2Engine;
 use thiserror::Error;
 
@@ -45,6 +46,9 @@ pub enum SelectedEngineKind {
     /// Inkling 2 (`inkling2`, `inkling2_loop`): relative attention, short
     /// convolutions, attention over depth, and a looped core.
     Inkling2,
+    /// DeepSeek-V4 (`deepseek4`): hyper-connections, compressed sparse
+    /// attention, hash-routed first layers; host only.
+    Deepseek4,
 }
 
 /// Resolve which engine kind a GGUF `general.architecture` should use.
@@ -60,6 +64,9 @@ pub fn select_engine_kind(arch: &str) -> Result<SelectedEngineKind, EngineSelect
         }
         ArchPath::DedicatedOnly { .. } if is_inkling2_arch(arch) => {
             Ok(SelectedEngineKind::Inkling2)
+        }
+        ArchPath::DedicatedOnly { .. } if arch == DEEPSEEK4_ARCH => {
+            Ok(SelectedEngineKind::Deepseek4)
         }
         ArchPath::DedicatedOnly { reason } => match profile.family {
             DecoderFamily::Dedicated => Ok(SelectedEngineKind::DedicatedStack),
@@ -102,6 +109,10 @@ pub fn ensure_generic_decoder(arch: &str) -> Result<(), EngineSelectError> {
             arch.to_string(),
             "use load_inkling2_engine_from_path / ServedEngine::Inkling2 — not generic Decoder",
         )),
+        SelectedEngineKind::Deepseek4 => Err(EngineSelectError::DedicatedUnavailable(
+            arch.to_string(),
+            "use load_deepseek4_engine_from_path / ServedEngine::Deepseek4 — not generic Decoder",
+        )),
         SelectedEngineKind::RecurrentHybrid => {
             let _ = crate::recurrent_engine::RecurrentEngine::reject(arch);
             let _ = crate::hybrid_engine::HybridEngine::reject(arch);
@@ -131,6 +142,7 @@ pub enum ServedEngine {
     // variant, so inlining it would pad every `ServedEngine` to its size.
     Gemma4(Box<Gemma4Engine>),
     Inkling2(Box<Inkling2Engine>),
+    Deepseek4(Box<Deepseek4Engine>),
 }
 
 impl ServedEngine {
@@ -142,6 +154,7 @@ impl ServedEngine {
             Self::Mla(m) => Engine::vocab_size(m),
             Self::Gemma4(g) => Engine::vocab_size(g.as_ref()),
             Self::Inkling2(e) => Engine::vocab_size(e.as_ref()),
+            Self::Deepseek4(e) => Engine::vocab_size(e.as_ref()),
         }
     }
 }
@@ -164,6 +177,7 @@ pub fn load_mla_engine_from_path(path: &std::path::Path) -> Result<ServedEngine,
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not MLA",
                     SelectedEngineKind::Gemma4 => "gemma4 dedicated, not MLA",
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not MLA",
+                    SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not MLA",
                     SelectedEngineKind::Mla => unreachable!(),
                 },
             ));
@@ -242,6 +256,7 @@ pub fn load_glm52_engine_from_path(path: &std::path::Path) -> Result<ServedEngin
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not GLM DSA",
                     SelectedEngineKind::Gemma4 => "gemma4 dedicated, not GLM DSA",
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not GLM DSA",
+                    SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not GLM DSA",
                     SelectedEngineKind::DedicatedStack => unreachable!(),
                 },
             ));
@@ -285,6 +300,7 @@ pub fn load_gemma4_engine_from_path(path: &std::path::Path) -> Result<ServedEngi
                     SelectedEngineKind::RecurrentHybrid => "hybrid/recurrent, not Gemma4",
                     SelectedEngineKind::EncoderDecoder => "encoder-decoder, not Gemma4",
                     SelectedEngineKind::Inkling2 => "inkling2 dedicated, not Gemma4",
+                    SelectedEngineKind::Deepseek4 => "deepseek4 dedicated, not Gemma4",
                     SelectedEngineKind::Gemma4 => unreachable!(),
                 },
             ));
@@ -332,6 +348,21 @@ pub fn load_inkling2_engine_from_path(path: &std::path::Path) -> Result<ServedEn
         .and_then(|types| crate::engine_kv_dtype("Inkling 2", types))
         .map_err(|e| LoadError::UnsupportedFeature("inkling2".to_string(), e))?;
     Ok(ServedEngine::Inkling2(Box::new(engine)))
+}
+
+/// Open a `deepseek4` GGUF and build [`ServedEngine::Deepseek4`], its
+/// routed experts streamed through a store of `expert_cache_bytes` when
+/// given.
+pub fn load_deepseek4_engine_from_path(
+    path: &std::path::Path,
+    expert_cache_bytes: Option<u64>,
+) -> Result<ServedEngine, LoadError> {
+    let file = frink_gguf::ShardedGguf::open(path)?;
+    let mut engine = crate::models::deepseek4::load_deepseek4_engine(&file, expert_cache_bytes)?;
+    engine.kv_dtype = crate::host_kv_types_from_env(crate::BudgetBackend::Cpu)
+        .and_then(|types| crate::engine_kv_dtype("DeepSeek-V4", types))
+        .map_err(|e| LoadError::UnsupportedFeature(DEEPSEEK4_ARCH.to_string(), e))?;
+    Ok(ServedEngine::Deepseek4(Box::new(engine)))
 }
 
 #[cfg(test)]

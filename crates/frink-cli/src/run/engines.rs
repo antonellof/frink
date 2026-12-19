@@ -40,6 +40,28 @@ pub(super) fn run_inkling2_infer(
     })
 }
 
+/// DeepSeek-V4 (`deepseek4`) via [`frink_models::Deepseek4Engine`], on
+/// the host, its experts streamed when the budget says so.
+pub(super) fn run_deepseek4_infer(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+) -> anyhow::Result<()> {
+    let budget = super::expert_cache_budget(file)?;
+    run_token_engine(args, path, file, "DeepSeek-V4", |path, args| {
+        let served = frink_models::load_deepseek4_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Deepseek4(engine) = served else {
+            anyhow::bail!("expected ServedEngine::Deepseek4");
+        };
+        let mut engine = *engine;
+        engine.kv_dtype =
+            frink_models::engine_kv_dtype("DeepSeek-V4", super::host_kv_types_for(args)?)
+                .map_err(anyhow::Error::msg)?;
+        Ok(engine)
+    })
+}
+
 /// The run loop of an engine that takes its prompt through
 /// [`Engine::prefill`] and decodes token by token: one body for every
 /// such engine, `load` being the only part that differs.
@@ -569,6 +591,13 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
             "--n-gpu-layers: the {arch} engine's device path is Metal only (no CUDA or Vulkan \
              path yet, #693); refusing rather than running every layer on the host. Pass -ngl 0, \
              or build with --features metal"
+        );
+    }
+    if arch == frink_models::DEEPSEEK4_ARCH && explicit_offload {
+        anyhow::bail!(
+            "--n-gpu-layers: the {arch} engine runs on the host CPU only (no Metal, CUDA or \
+             Vulkan path yet, #406); refusing rather than running every layer on the host. Pass \
+             -ngl 0"
         );
     }
     if let GpuLayers::Count(n) = n_gpu_layers {

@@ -203,7 +203,9 @@ pub(super) const ROWS: &[ArchProfile] = &[
     // (`tests/glm4moe_graphs.rs`); see `AUDITED_GENERIC_GQA`.
     ArchProfile::dedicated(
         "deepseek4",
-        "DeepSeek V4 needs CSA/HCA + mHC assembly; generic GQA Decoder is not valid",
+        "use load_deepseek4_engine_from_path / ServedEngine::Deepseek4 (frink_models::models::\
+         deepseek4): compressed sparse attention and four residual streams, which the \
+         generic GQA Decoder has no form of",
     ),
     ArchProfile::dedicated(
         "kimi-linear",
@@ -258,7 +260,7 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::dedicated(
         "deepseek41",
         "DeepSeek-V4.1-Flash: `deepseek4`'s CSA/HCA compressed attention and mHC residual \
-         streams (refused above) plus per-layer KV and top-k SOURCE layers \
+         streams (served on its own engine, `crate::models::deepseek4`) plus per-layer KV and top-k SOURCE layers \
          (src/models/deepseek41.cpp:31-66, `attention.kv_source_layers`) and an Engram \
          n-gram hash memory (`:84-149`, qwen4exp's PLE hash with one constant set per \
          layer). It also changes `build_moe_ffn` for itself alone \

@@ -6,17 +6,15 @@
 //! norm and FFN halves, and splitting it would be a rewrite rather than
 //! a move.
 
-use frink_core::expert_store::ExpertKey;
 use frink_core::tensor::Tensor;
 use frink_core::weight_matrix::WeightMatrix;
-use frink_gguf::{GgufError, ShardedGguf};
+use frink_gguf::ShardedGguf;
 use frink_moe::ExpertWeights;
 
 use crate::config::ModelConfig;
 use crate::decoder::{AttnWeights, Decoder, ExpertBacking, LayerWeights, MoeWeights};
 use crate::norm::NormOp;
 
-use super::expert_source::{stored_expert_specs, GgufExpertSource, StoredExpertLayout};
 use super::layer_parts::{
     check_distinct_k_norm, check_k_norm_width, load_attn_sinks, load_dense_expert,
     load_gpt_oss_layer,
@@ -25,9 +23,7 @@ use super::model_config::metadata_u64_any;
 #[cfg(feature = "metal")]
 use super::moe_planes::try_build_moe_packed_q4_planes;
 use super::tensor_audit::assert_every_tensor_consumed;
-use super::tensors::{
-    load_f32_vec, load_f32_vec_optional, load_weight_matrix, split_expert_tensor,
-};
+use super::tensors::{load_f32_vec, load_f32_vec_optional, load_weight_matrix};
 use super::LoadError;
 
 impl Decoder {
@@ -122,9 +118,7 @@ impl Decoder {
         // One store for the whole model (keys are (layer, expert)),
         // built up-front with every stored expert's segments; created
         // only when the cache is enabled AND some layer can use it.
-        let mut store_segments: std::collections::HashMap<ExpertKey, [(usize, u64, usize); 3]> =
-            std::collections::HashMap::new();
-        let mut stored_layouts: Vec<Option<Vec<StoredExpertLayout>>> = Vec::new();
+        let mut routed = super::routed_experts::RoutedExperts::new(expert_cache_bytes);
 
         // Loaded like any other weight matrix: a quantized embedding
         // table stays quantized (zero-copy mmap) and token lookup
@@ -502,86 +496,17 @@ impl Decoder {
             let experts: ExpertBacking = if is_dense_layer {
                 ExpertBacking::Resident(vec![load_dense_expert(&file, l, &config, shape.ffn_dim)?])
             } else {
-                // Try store-backed layouts first when the cache is
-                // enabled; fall back to resident when any of the three
-                // tensors isn't a supported quantized dtype.
-                let stored = if expert_cache_bytes.is_some() {
-                    let g = stored_expert_specs(&file, &routed_gate_name, n_experts)?;
-                    let u = stored_expert_specs(
-                        &file,
+                routed.load_layer(
+                    &file,
+                    l,
+                    [
+                        &routed_gate_name,
                         &format!("blk.{l}.ffn_up_exps.weight"),
-                        n_experts,
-                    )?;
-                    let d = stored_expert_specs(
-                        &file,
                         &format!("blk.{l}.ffn_down_exps.weight"),
-                        n_experts,
-                    )?;
-                    match (g, u, d) {
-                        (Some(gt), Some(ut), Some(dt)) => {
-                            let mut layouts = Vec::with_capacity(n_experts);
-                            for e in 0..n_experts {
-                                let key = ExpertKey {
-                                    layer: l as u32,
-                                    expert: e as u32,
-                                };
-                                store_segments.insert(
-                                    key,
-                                    [
-                                        (gt.shard, gt.per_expert[e].0, gt.per_expert[e].1),
-                                        (ut.shard, ut.per_expert[e].0, ut.per_expert[e].1),
-                                        (dt.shard, dt.per_expert[e].0, dt.per_expert[e].1),
-                                    ],
-                                );
-                                let mut gate = gt.spec;
-                                let mut up = ut.spec;
-                                let mut down = dt.spec;
-                                gate.offset = 0;
-                                up.offset = gate.len;
-                                down.offset = gate.len + up.len;
-                                layouts.push(StoredExpertLayout { gate, up, down });
-                            }
-                            Some(layouts)
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                match stored {
-                    Some(layouts) => {
-                        // Placeholder; the shared store is attached in a
-                        // second pass below once every layer's segments
-                        // are collected.
-                        stored_layouts.push(Some(layouts));
-                        ExpertBacking::Resident(Vec::new())
-                    }
-                    None => {
-                        let gates = split_expert_tensor(&file, &routed_gate_name, n_experts)?;
-                        let ups = split_expert_tensor(
-                            &file,
-                            &format!("blk.{l}.ffn_up_exps.weight"),
-                            n_experts,
-                        )?;
-                        let downs = split_expert_tensor(
-                            &file,
-                            &format!("blk.{l}.ffn_down_exps.weight"),
-                            n_experts,
-                        )?;
-                        ExpertBacking::Resident(
-                            gates
-                                .into_iter()
-                                .zip(ups)
-                                .zip(downs)
-                                .map(|((gate, up), down)| ExpertWeights { gate, up, down })
-                                .collect(),
-                        )
-                    }
-                }
+                    ],
+                    n_experts,
+                )?
             };
-            if stored_layouts.len() < layers.len() + 1 {
-                stored_layouts.push(None);
-            }
 
             let mut shared_experts: Vec<ExpertWeights> =
                 if config.moe.n_shared_experts > 0 && !is_dense_layer {
@@ -920,57 +845,9 @@ impl Decoder {
             output_head.rows(),
         )?;
 
-        // Second pass: attach the one shared store to every
-        // store-backed layer. Opening the shard files fresh (plain
-        // `File` handles for positional reads, not mmaps) keeps the
-        // stored experts' bytes out of the process's mapped footprint
-        // entirely.
-        if !store_segments.is_empty() {
-            let budget = expert_cache_bytes
-                .expect("store_segments only populated when a cache budget is set")
-                as usize;
-            let files: Result<Vec<std::fs::File>, std::io::Error> =
-                file.shard_paths().iter().map(std::fs::File::open).collect();
-            let files = files.map_err(GgufError::from)?;
-            let readers = frink_core::expert_store::expert_readers_from_env()
-                .map_err(LoadError::InvalidSetting)?;
-            // The policy ranks by the counters these layers' routing
-            // bumps, so it reads the same `Arc`s rather than a copy.
-            let hotness = super::expert_store_build::LayerActivationCounts::new(
-                layers
-                    .iter()
-                    .enumerate()
-                    .map(|(l, layer)| {
-                        stored_layouts
-                            .get(l)
-                            .is_some_and(Option::is_some)
-                            .then(|| std::sync::Arc::clone(&layer.moe.activation_counts))
-                    })
-                    .collect(),
-            );
-            let all_layouts: Vec<&[StoredExpertLayout]> =
-                stored_layouts.iter().flatten().map(Vec::as_slice).collect();
-            let store = std::sync::Arc::new(super::expert_store_build::build_expert_store(
-                GgufExpertSource {
-                    files,
-                    segments: store_segments,
-                },
-                &all_layouts,
-                layers.len(),
-                budget,
-                hotness,
-                readers,
-            ));
-            for (l, layer) in layers.iter_mut().enumerate() {
-                if let Some(layouts) = stored_layouts.get_mut(l).and_then(Option::take) {
-                    layer.moe.experts = ExpertBacking::Stored {
-                        store: std::sync::Arc::clone(&store),
-                        layouts,
-                        layer: l as u32,
-                    };
-                }
-            }
-        }
+        // Second pass: the one shared store, on every store-backed layer.
+        let mut moes: Vec<&mut MoeWeights> = layers.iter_mut().map(|l| &mut l.moe).collect();
+        routed.attach(&file, &mut moes)?;
 
         config.qk_norm_style = refined_qk_norm;
 

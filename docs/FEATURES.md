@@ -39,8 +39,8 @@ CPU is behind on prefill, and CUDA is behind on both.
 | Quantization beyond llama.cpp's | PrismML `PTQ1_0` with a folded Hadamard rotation, verified on the real Ternary-Bonsai-2-27B checkpoint |
 
 GLM-5.2, Kimi and DeepSeek-V4 have not run end to end on a real
-checkpoint, so they are not in the table. GLM-5.2 matches libllama on
-synthetic files shaped like the converter's; the other two have
+checkpoint, so they are not in the table. GLM-5.2 and DeepSeek-V4 match
+libllama on synthetic files shaped like the converter's; Kimi has
 loaders and primitives only.
 
 Limits that affect model choice:
@@ -301,7 +301,7 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 | Elastic VRAM re-allocation without restart | **Partial.** `POST /v1/cache/rebuild` re-splits KV pool geometry at runtime. Moving bytes between an expert cache and KV is not implemented. |
 | MXFP4 / BF16 | **Yes**, executable. GGUF-block MXFP4 has Metal and CUDA matvec and GEMM kernels; the safetensors two-buffer form is CPU-only. |
 | NVFP4 / FP8 | **Refused by name, not executed.** NVFP4 is recognized and sized by `frink-gguf` (tag 40) and has no execution path. FP8 is only a KV cache wire (`--ctk fp8`), not a weight format. |
-| DeepSeek-V4-Flash, GLM-5.2, Kimi K3 | **Not run on a real checkpoint.** GLM-5.2 matches libllama on converter-shaped synthetic files; DeepSeek-V4-Flash and Kimi K3 have loaders and primitives only. |
+| DeepSeek-V4-Flash, GLM-5.2, Kimi K3 | **Not run on a real checkpoint.** GLM-5.2 and DeepSeek-V4 match libllama on converter-shaped synthetic files; Kimi K3 has loaders and primitives only. |
 | OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in twelve wire formats. |
 | NVIDIA RTX 30/40/50 | **Runs, correct, behind, and the published receipts are stale.** Receipts on an RTX 3060 and an RTX 3090 (0.17.1 and 0.21.0) and an L40S (0.59.0); correct by `frink verify` and `frink parity`. The RTX receipts read 22x to 43x on prefill and predate the resident prefill and the tensor-core GEMM; the ledger marks every CUDA row stale. The last RTX 3090 prefill number measured after those landed is 4.2x (1932 tok/s against ~8,200), not a receipt. No GPU in CI, and no receipt on this build. |
 
@@ -335,7 +335,6 @@ budget.
 | `maintenance` | whether a request, a cache rebuild or a stop may proceed right now | `POST /v1/cache/rebuild` and `POST /v1/admin/prepare-stop` |
 | `pool_budget` | whether a live re-split fits its floors and byte budget, before anything is freed | `POST /v1/cache/rebuild`, which refuses a KV target over `FRINK_KV_BYTE_BUDGET` |
 | `rebuild` · `outbox` · `footprint` | whether a re-split rolls back, what a stop receipt is worth, what this process really occupies | the same two admin endpoints |
-| `deepseek_v4_budget` | per-layer KV tier sizing, and which compressor each layer runs (none / CSA / HCA) | the DeepSeek-V4 decoder |
 | `bench_profile` · `bench_client` | when a measured bandwidth profile may be trusted, and what a serving benchmark may report | `frink bench-bw` and `frink serve-bench` |
 
 ### Complete, tested, and waiting for a consumer
