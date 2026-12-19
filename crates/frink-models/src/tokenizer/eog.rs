@@ -67,6 +67,13 @@ const FIM: [(&str, &[&str]); 3] = [
     ),
 ];
 
+/// The metadata keys of the other ids that end a generation.
+const NAMED: [&str; 3] = [
+    "tokenizer.ggml.eos_token_id",
+    "tokenizer.ggml.eot_token_id",
+    "tokenizer.ggml.eom_token_id",
+];
+
 /// The texts on the list that do not end a generation in a vocabulary:
 /// `<|end|>` where harmony's or Solar Open's own enders are there, and
 /// `</s>` where it is an ordinary token. `stops` is whether a text is in
@@ -86,14 +93,24 @@ pub(super) fn removed(
     out
 }
 
-/// The set over `vocab`, with `known` ids the file names itself.
+/// The set over `vocab`, and the listed texts that are no stop here
+/// ([`removed`]), whose token types change with it. `id_at` is the id the
+/// file gives one of the special tokens by its metadata key, if it has
+/// one.
 pub(super) fn ids<'a>(
     vocab: impl IntoIterator<Item = (&'a str, u32)>,
-    known: impl IntoIterator<Item = u32>,
+    id_at: impl Fn(&str) -> Option<u32>,
     flint: bool,
 ) -> (HashSet<u32>, Vec<&'static str>) {
     let vocab: Vec<(&str, u32)> = vocab.into_iter().collect();
-    let mut out: HashSet<u32> = known.into_iter().collect();
+    let fim = FIM.iter().filter_map(|(key, texts)| {
+        id_at(key).or_else(|| {
+            let found = vocab.iter().find(|(text, _)| texts.contains(text))?;
+            Some(found.1)
+        })
+    });
+    let named = NAMED.iter().filter_map(|key| id_at(key));
+    let mut out: HashSet<u32> = fim.chain(named).collect();
     let listed =
         |text: &str| EOG_TOKEN_TEXTS.contains(&text) || (flint && FLINT_TEXTS.contains(&text));
     out.extend(
@@ -142,25 +159,14 @@ pub fn eog_token_ids(file: &impl frink_gguf::TensorSource) -> HashSet<u32> {
 }
 
 /// [`eog_token_ids`] for a caller that has read the vocabulary.
-/// Also the listed texts that are no stop here ([`removed`]), whose
-/// token types change with it.
 pub(super) fn over(
     file: &impl frink_gguf::TensorSource,
     vocab: &[(&str, u32)],
 ) -> (HashSet<u32>, Vec<&'static str>) {
     let id_at = |key: &str| file.metadata_u64(key).and_then(|id| u32::try_from(id).ok());
-    let fim = FIM.iter().filter_map(|(key, texts)| {
-        id_at(key).or_else(|| {
-            let found = vocab.iter().find(|(text, _)| texts.contains(text))?;
-            Some(found.1)
-        })
-    });
-    let named = ["eos", "eot", "eom"]
-        .iter()
-        .filter_map(|name| id_at(&format!("tokenizer.ggml.{name}_token_id")));
     let flint = matches!(
         file.metadata("tokenizer.ggml.pre"),
         Some(frink_gguf::GgufValue::String(pre)) if pre == "flint"
     );
-    ids(vocab.iter().copied(), fim.chain(named), flint)
+    ids(vocab.iter().copied(), id_at, flint)
 }

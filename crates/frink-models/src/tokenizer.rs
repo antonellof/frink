@@ -185,11 +185,11 @@ impl StopTokens {
 
     /// For checkpoints whose vocabulary is not GGUF metadata — Kimi K3
     /// ships a `tokenizer_config.json` with a name→id special-token map.
-    /// Folds in every entry whose *text* is on llama.cpp's EOG list, so
-    /// `[EOT]` stops a turn there exactly as it does in a GGUF.
+    /// The same rule by text ([`eog`]), so `[EOT]` stops a turn there
+    /// exactly as it does in a GGUF.
     pub fn from_special_tokens<'a>(specials: impl IntoIterator<Item = (&'a str, u32)>) -> Self {
         Self {
-            ids: eog::ids(specials, [], false).0,
+            ids: eog::ids(specials, |_| None, false).0,
         }
     }
 
@@ -1796,6 +1796,8 @@ mod eog_tests {
         let harmony = [("<|end|>", 5), ("<|return|>", 6), ("<|call|>", 7)];
         assert_eq!(stops(&harmony), [6, 7]);
         assert_eq!(stops(&harmony[..2]), [5, 6]);
+        let kimi = [("[EOT]", 5), ("[PAD]", 6), ("<|im_user|>", 7)];
+        assert_eq!(stops(&kimi), [5, 6]);
     }
 
     /// gemma-4 ends on `<turn|>`; both it and `<eos>` are in llama.cpp's
