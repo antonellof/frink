@@ -254,6 +254,15 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **`-dev none` and `-ngl 0` run on the CPU in `frink run`** (#872). On a
+  build with a GPU backend the process recorded its device before it read
+  the flags, and the answer is kept for the life of the process: Q, K and
+  V were projected on Metal and the attention ran on the host. Any timing
+  of `frink -m ... -ngl 0` on a Metal build was not a CPU timing. `frink
+  bench` had the same fault until #126 and is not affected, nor is `frink
+  serve`. `quant-sensitivity`, which is CPU-only, had it too. A device
+  flag that arrives after the backend was settled on another device is
+  now refused by name instead of ignored.
 - **Pure Q4_K, Q5_K, Q6_K and Q4_1 match libllama bit for bit on ARM**
   (#838). They read DRIFT under `frink parity` on Llama-3.2-1B (decode
   KL 1.2e-3 to 4.1e-3) and now read KL 0, first token and decode. The

@@ -547,13 +547,25 @@ pub(crate) fn load_decoder_streaming_if_needed(
     Ok(Decoder::from_gguf_with_expert_cache(path, config, budget)?)
 }
 
+/// Checks the flags and applies the ones the process is started with: the
+/// device, the thread pools, the cache types. `main` calls it before the
+/// process registers itself, because registering asks for the backend and
+/// the answer is cached (#872).
+pub fn apply_flags(args: &mut InferArgs) -> anyhow::Result<()> {
+    if args.list_devices {
+        return Ok(());
+    }
+    args.apply_llama_flags()?;
+    apply_backend_env(args)
+}
+
+/// Runs a completion. [`apply_flags`] has been called on `args`.
 pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     if args.list_devices {
         frink_models::devices::print_available_devices();
         return Ok(());
     }
     let mut args = args;
-    args.apply_llama_flags()?;
     // `-hf` resolves to a local path before anything else looks at
     // `--model`, so the rest of this function sees one kind of input.
     if let Some(spec) = args.hf_repo.clone() {
@@ -569,7 +581,6 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
              prompt-lookup speculative decoding remains available via `frink speculative`"
         );
     }
-    apply_backend_env(&args)?;
 
     let model = args
         .model
