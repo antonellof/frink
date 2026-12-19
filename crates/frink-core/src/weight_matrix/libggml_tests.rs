@@ -12,9 +12,9 @@ mod ggml_vectors;
 use ggml_vectors::{cases, Case};
 
 /// The kinds whose products are libggml's on this host, and the vectors
-/// of the libggml build that answers for it. On aarch64 that is Q5_1
-/// and the two K-quants without a repacked kernel; ADR 0009 lists the
-/// others. An x86 host with AVX and no AVX2 runs a ggml body frink has
+/// of the libggml build that answers for it. On aarch64 that is every
+/// kind but Q5_0 (ADR 0009), each held to the build with this host's
+/// repack: `8x8` with i8mm, `8x4` with DotProd alone. An x86 host with AVX and no AVX2 runs a ggml body frink has
 /// not, and one with AVX-512 is held here to the AVX2 build's answers,
 /// which for Q2_K are not its own ggml's (ADR 0009).
 fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
@@ -37,9 +37,26 @@ fn vectors_for_this_host() -> Option<(&'static str, &'static [QuantKind])> {
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        let arm = &[QuantKind::Q2K, QuantKind::Q3K, QuantKind::Q5_1];
         let _ = (X86, ggml_vectors::X86_AVX2, ggml_vectors::X86_GENERIC);
-        cfg!(target_arch = "aarch64").then_some((ggml_vectors::AARCH64, arm))
+        #[cfg(target_arch = "aarch64")]
+        {
+            let arm: &[QuantKind] = &[
+                QuantKind::Q2K,
+                QuantKind::Q3K,
+                QuantKind::Q4K,
+                QuantKind::Q5K,
+                QuantKind::Q6K,
+                QuantKind::Q4_1,
+                QuantKind::Q5_1,
+            ];
+            if std::arch::is_aarch64_feature_detected!("i8mm") {
+                return Some((ggml_vectors::AARCH64_I8MM, arm));
+            }
+            if std::arch::is_aarch64_feature_detected!("dotprod") {
+                return Some((ggml_vectors::AARCH64, arm));
+            }
+        }
+        None
     }
 }
 

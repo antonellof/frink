@@ -1,5 +1,5 @@
 use super::*;
-use crate::ggml_vectors::{cases, Case, X86_AVX2, X86_GENERIC};
+use crate::ggml_vectors::{cases, Case, AARCH64, AARCH64_I8MM, X86_AVX2, X86_GENERIC};
 use crate::quantize_activations_q8_k;
 
 type Dot = fn(&[u8], &Q8KActivations) -> f32;
@@ -45,6 +45,75 @@ fn the_generic_order_is_libggmls_answer_bit_for_bit() {
     check(X86_GENERIC, "q4_K", all, generic_order::<Q4K>);
     check(X86_GENERIC, "q5_K", all, generic_order::<Q5K>);
     check(X86_GENERIC, "q6_K", all, generic_order::<Q6K>);
+}
+
+/// The NEON close is libggml's answer in both ARM builds, for the rows
+/// neither repacks: one row at a time, and with i8mm two by two.
+#[test]
+fn the_neon_order_is_libggmls_answer_bit_for_bit() {
+    let unpacked = |c: &Case| !c.rows.is_multiple_of(8);
+    for file in [AARCH64, AARCH64_I8MM] {
+        check(file, "q4_K", unpacked, neon_order::<Q4K>);
+        check(file, "q5_K", unpacked, neon_order::<Q5K>);
+        check(file, "q6_K", unpacked, neon_order::<Q6K>);
+        assert!(
+            cases(file).iter().any(|c| c.rows == 10),
+            "no even row count"
+        );
+    }
+}
+
+/// What an aarch64 host dispatches to, SIMD or not, is libggml's answer.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn this_arm_hosts_dots_are_libggmls() {
+    let unpacked = |c: &Case| !c.rows.is_multiple_of(8);
+    for (kind, dot) in [
+        ("q4_K", crate::dot_q4_k_q8 as Dot),
+        ("q5_K", crate::dot_q5_k_q8),
+        ("q6_K", crate::dot_q6_k_q8),
+    ] {
+        check(AARCH64, kind, unpacked, dot);
+    }
+}
+
+/// The Q6_K row kernel stands in for ggml's `8x4` kernels on a host with
+/// DotProd and no i8mm: rounded for a matvec, a batch's rest and a routed
+/// token, fused for a full quad.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_q6_k_row_kernel_closes_as_the_packed_kernels_do() {
+    let mut told_apart = false;
+    for c in cases(AARCH64) {
+        if c.kind != "q6_K" || !c.rows.is_multiple_of(8) {
+            continue;
+        }
+        let acts: Vec<_> = (0..c.n)
+            .map(|a| quantize_activations_q8_k(c.act(a)))
+            .collect();
+        for (t, quad) in acts.chunks(crate::Q6_K_GEMM_NC).enumerate() {
+            let full = quad.len() == crate::Q6_K_GEMM_NC && !c.routed;
+            let (close, other) = if full {
+                (Q6KClose::Fused, Q6KClose::Rounded)
+            } else {
+                (Q6KClose::Rounded, Q6KClose::Fused)
+            };
+            for r in 0..c.rows {
+                let run = |close| {
+                    let mut out = vec![0f32; quad.len()];
+                    crate::gemm_q6_k_q8_row(c.row(r), quad, close, &mut out);
+                    out
+                };
+                let (got, wrong) = (run(close), run(other));
+                for (j, v) in got.iter().enumerate() {
+                    let a = t * crate::Q6_K_GEMM_NC + j;
+                    assert_eq!(v.to_bits(), c.out[a * c.rows + r], "{c}: row {r} act {a}");
+                    told_apart |= v.to_bits() != wrong[j].to_bits();
+                }
+            }
+        }
+    }
+    assert!(told_apart, "no cell separates the two closes");
 }
 
 /// What an x86 host dispatches to is libggml's answer for that host:

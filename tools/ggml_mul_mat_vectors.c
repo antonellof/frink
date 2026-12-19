@@ -151,6 +151,12 @@ int main(void) {
         }
         // An odd count of 32-element blocks, for the kinds that have it.
         if (ggml_blck_size(kinds[i].type) == 32) run(&kinds[i], 11, 224, MAX_N, false);
+#if defined(__aarch64__)
+        // Rows two divides and eight does not, by an even batch: with i8mm
+        // ggml multiplies two rows by two columns (`nrc == 2`). Off ARM no
+        // kind has such a body.
+        run(&kinds[i], 10, 768, MAX_N, false);
+#endif
         // A routed expert (ggml_mul_mat_id): never the GEMM.
         run(&kinds[i], 8, 768, MAX_N, true);
     }
