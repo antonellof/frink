@@ -75,6 +75,9 @@ pub(crate) fn spread_logits(vocab: usize) -> Vec<f32> {
 /// has already been through [`apply_history_penalties`], and a device
 /// argmax over raw logits has not. Reading one predicate for both was
 /// GitHub issue #170 -- see [`greedy_equivalence`].
+///
+/// Read off the logits, never off the probabilities: two logits that
+/// differ in their last bits can have equal probabilities.
 fn greedy_choice(
     scores: Vec<f32>,
     params: &SamplingParams,
@@ -84,7 +87,7 @@ fn greedy_choice(
     if params.chain_keeps_the_argmax() {
         return argmax(&scores);
     }
-    argmax(&filtered_distribution(scores, params, history, xtc_roll))
+    run_chain(&scores, params, history, xtc_roll).top()
 }
 
 /// The **exact** distribution [`Sampler::sample`] draws from for these
@@ -133,7 +136,7 @@ pub fn sampling_distribution(
         }
         return probs;
     }
-    filtered_distribution(scores, params, history, xtc_roll)
+    filtered_distribution(&scores, params, history, xtc_roll)
 }
 
 /// Shared tail of [`Sampler::sample_with_mask`] and
@@ -183,13 +186,22 @@ pub fn sampling_distribution(
 /// of steps frink implements, there is no arm here that means "asked
 /// for, silently not done".
 fn filtered_distribution(
-    scores: Vec<f32>,
+    scores: &[f32],
     params: &SamplingParams,
     history: PenaltyWindow<'_>,
     xtc_roll: Option<f32>,
 ) -> Vec<f32> {
-    let vocab = scores.len();
-    let mut candidates = Candidates::new(&scores);
+    run_chain(scores, params, history, xtc_roll).into_distribution(scores.len())
+}
+
+/// The candidates the chain leaves.
+fn run_chain(
+    scores: &[f32],
+    params: &SamplingParams,
+    history: PenaltyWindow<'_>,
+    xtc_roll: Option<f32>,
+) -> Candidates {
+    let mut candidates = Candidates::new(scores);
     for &step in params.sampler_order.steps() {
         match step {
             // Already applied to `scores`, before the candidate list
@@ -219,16 +231,20 @@ fn filtered_distribution(
             ),
         }
     }
-    candidates.into_distribution(vocab)
+    candidates
 }
 
-fn argmax(logits: &[f32]) -> usize {
-    logits
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(i, _)| i)
-        .unwrap_or(0)
+/// The first maximum: a later equal value does not replace it, as in
+/// `llama_sampler_greedy_apply` (`src/llama-sampler.cpp:1054`) and the
+/// Metal fold's `argmax_f32`. `Iterator::max_by` keeps the last.
+pub fn argmax(logits: &[f32]) -> usize {
+    let mut best = 0;
+    for (i, &v) in logits.iter().enumerate() {
+        if v > logits[best] {
+            best = i;
+        }
+    }
+    best
 }
 
 #[cfg(test)]

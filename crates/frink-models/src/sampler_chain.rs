@@ -72,6 +72,11 @@ impl Candidates {
         self.ids.len()
     }
 
+    /// The likeliest candidate, the lowest id on a tie.
+    pub(crate) fn top(&self) -> usize {
+        self.ids.first().copied().unwrap_or(0)
+    }
+
     /// Keep only the first `n` candidates.
     fn truncate(&mut self, n: usize) {
         self.ids.truncate(n);

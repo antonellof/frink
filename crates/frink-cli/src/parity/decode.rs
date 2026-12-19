@@ -44,6 +44,7 @@ use super::calibration::Band;
 use super::quant::DominantQuant;
 use super::verdict::{compare, Verdict};
 use anyhow::Context;
+use frink_models::sampling::argmax;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -73,7 +74,7 @@ pub(super) fn judge_steps(
     quant: &DominantQuant,
 ) -> Vec<Step> {
     let primary = &references[0];
-    let fed: Vec<usize> = primary.iter().map(|r| first_argmax(r)).collect();
+    let fed: Vec<usize> = primary.iter().map(|r| argmax(r)).collect();
     let comparable: Vec<&Vec<Vec<f32>>> = references
         .iter()
         .filter(|r| r.len() == primary.len() && r[0].len() == primary[0].len())
@@ -85,7 +86,7 @@ pub(super) fn judge_steps(
             // Row `i` of a reference that was fed `fed[..i]`.
             let rows: Vec<&[f32]> = comparable
                 .iter()
-                .filter(|r| (0..i).all(|j| first_argmax(&r[j]) == fed[j]))
+                .filter(|r| (0..i).all(|j| argmax(&r[j]) == fed[j]))
                 .map(|r| r[i].as_slice())
                 .collect();
             let band = Band::measure(&rows, f, quant);
@@ -156,18 +157,6 @@ fn reference_rows(
     Ok(floats.chunks(n_vocab).map(<[f32]>::to_vec).collect())
 }
 
-/// The first maximum, as the dumper's own argmax picks it: a tie must
-/// resolve to the same token on both sides of the comparison.
-fn first_argmax(row: &[f32]) -> usize {
-    let mut best = 0;
-    for (i, &v) in row.iter().enumerate() {
-        if v > row[best] {
-            best = i;
-        }
-    }
-    best
-}
-
 /// Runs the decode comparison and prints one line per step plus a
 /// verdict line. Returns the worst step's verdict.
 ///
@@ -193,10 +182,7 @@ pub(super) fn run(
         }
     }
     let reference = &references[0];
-    let fed: Vec<usize> = reference[..steps - 1]
-        .iter()
-        .map(|r| first_argmax(r))
-        .collect();
+    let fed: Vec<usize> = reference[..steps - 1].iter().map(|r| argmax(r)).collect();
     let prompt: Vec<usize> = prompt.iter().map(|&t| t as usize).collect();
     let frink = crate::verify_engine::teacher_forced_logits(model, &prompt, &fed)
         .context("frink teacher-forced decode")?;
@@ -368,6 +354,6 @@ mod tests {
 
     #[test]
     fn a_tie_resolves_to_the_first_maximum_like_the_dumper() {
-        assert_eq!(first_argmax(&[1.0, 3.0, 3.0]), 1);
+        assert_eq!(argmax(&[1.0, 3.0, 3.0]), 1);
     }
 }
