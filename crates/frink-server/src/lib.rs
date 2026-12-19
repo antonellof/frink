@@ -3103,6 +3103,7 @@ async fn chat_completions_full(
     let mut params = req.generation_params_for_template(
         &template,
         active.name(),
+        prompt.generation_prompt(),
         active.sampler_model(),
         attribution.priority_cap,
     )?;
@@ -3310,6 +3311,7 @@ async fn chat_completions_stream(
     let mut params = req.generation_params_for_template(
         &template,
         active.name(),
+        prompt.generation_prompt(),
         active.sampler_model(),
         attribution.priority_cap,
     )?;
@@ -10036,6 +10038,7 @@ pub(crate) mod tests {
             .generation_params_for_template(
                 &graded_template(),
                 "Qwen3-8B",
+                "",
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -10213,6 +10216,7 @@ pub(crate) mod tests {
                 .generation_params_for_template(
                     &graded_template(),
                     "Qwen3-8B",
+                    "",
                     crate::sampling_knobs::SamplerModel::absent(),
                     crate::api_keys::PriorityCap::NONE,
                 )
@@ -10254,6 +10258,7 @@ pub(crate) mod tests {
             let params = match req.generation_params_for_template(
                 &graded_template(),
                 "Qwen3-8B",
+                "",
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             ) {
@@ -10316,6 +10321,7 @@ pub(crate) mod tests {
         let (status, Json(body)) = match req.generation_params_for_template(
             &graded_template(),
             "muse-glimmer-8b",
+            "",
             crate::sampling_knobs::SamplerModel::absent(),
             crate::api_keys::PriorityCap::NONE,
         ) {
@@ -10341,6 +10347,7 @@ pub(crate) mod tests {
             .generation_params_for_template(
                 &graded_template(),
                 "gemma-4-E2B-it",
+                "",
                 crate::sampling_knobs::SamplerModel::absent(),
                 crate::api_keys::PriorityCap::NONE,
             )
@@ -11059,6 +11066,7 @@ pub(crate) mod tests {
         let Err((status, Json(body))) = req.generation_params_for_template(
             &harmony,
             "gpt-oss-20b",
+            "",
             crate::sampling_knobs::SamplerModel::absent(),
             crate::api_keys::PriorityCap::NONE,
         ) else {

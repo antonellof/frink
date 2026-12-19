@@ -328,9 +328,9 @@ fn extract_tool_calls(
     // bare `{"name": …, "parameters": {…}}`. Gating on markers alone
     // returned every such call to the client as prose.
     let bare_llama_call = native == ToolCallFormat::Llama3 && text.trim_start().starts_with('{');
-    // muse-glimmer names the tool in a channel's header, before any
-    // marker, and its reader decides what is text.
-    let channels = native == ToolCallFormat::MuseGlimmer;
+    // These name the tool in a channel's header, and their readers decide
+    // what is text.
+    let channels = matches!(native, ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss);
     if tools.is_empty()
         || !(bare_llama_call || channels || ToolCallParser::text_may_contain_call(text))
     {

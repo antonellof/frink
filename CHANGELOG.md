@@ -68,6 +68,14 @@ are the ones worth reading twice.
   document, is now a 400 there, as in llama-server, and such a request no
   longer drafts. The other families are unchanged and listed in
   `docs/API.md`.
+- **gpt-oss's tool calls under `tool_choice: "auto"` match their schema**
+  (#898), under llama.cpp's own grammar, which a forced `tool_choice` now
+  uses too. The template selects the format, so a gpt-oss file served
+  under any name has its thought and its calls read. A call that names
+  its function in the role header, or on the `analysis` channel, is now
+  read; the first came back without the call and the second as thought.
+  Arguments stream as they arrive, spaced as the model wrote them. A turn
+  returns one call, and nothing after it or after the final message.
 - **Tool calls and reasoning of Ministral 3 and Mistral 5** (#885):
   `[TOOL_CALLS]name[ARGS]{...}` comes back as tool calls and
   `[THINK]...[/THINK]` as reasoning, whole and streamed, on chat
@@ -700,6 +708,11 @@ are the ones worth reading twice.
   runs ggml's one-row and two-row ARM bodies where ggml does; and a
   prompt whose last logits alone are wanted runs the last layer's FFN
   on that row only, as llama.cpp's `inp_out_ids` gather does.
+- **A continued Qwen3-Coder reply that stops inside a tool call goes on
+  with that call** (#898). With an assistant message last, the grammar of
+  the calls started over instead of reading what the message held, so the
+  turn could end with the call half written. It now reads the continued
+  text first, as llama.cpp's does.
 
 ## [0.79.0] - 2026-12-12
 

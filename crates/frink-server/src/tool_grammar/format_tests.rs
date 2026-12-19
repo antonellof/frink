@@ -11,11 +11,21 @@
 
 use frink_models::grammar::Grammar;
 
-use super::{Forced, ToolSpec};
+use super::wire::Turn;
+use super::{compile, Forced, ToolSpec};
 use crate::output::{parse_output, OutputPosture};
+use crate::policy::parser::harmony;
 use crate::policy::parser::tool_call::{ToolCallParser, ToolSchema};
 use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
 use crate::{ApiError, ToolDef, ToolFunctionDef};
+
+/// The generation prompt of a turn that continues nothing.
+fn prompt_of(format: ToolCallFormat) -> &'static str {
+    match format {
+        ToolCallFormat::GptOss => harmony::PROMPT,
+        _ => "",
+    }
+}
 
 /// [`build`] for a format alone: no template, one call.
 pub(super) fn build_one(
@@ -23,7 +33,7 @@ pub(super) fn build_one(
     tools: &[ToolSpec<'_>],
     format: ToolCallFormat,
 ) -> Result<std::sync::Arc<Grammar>, ApiError> {
-    super::build(forced, tools, format, None, false)
+    super::build(forced, tools, format, None, false, prompt_of(format))
 }
 
 /// Drive `text` through the grammar the way a decode loop would, one
@@ -156,13 +166,13 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 
         // gpt-oss. `common_chat_params_init_gpt_oss` writes the same
         // header -- `<|channel|>(commentary|analysis) to=functions.NAME
-        // [<|constrain|>TYPE] <|message|>ARGS` -- and ends the call with
-        // `<|call|>`.
+        // [<|constrain|>TYPE] <|message|>ARGS` -- and leaves the
+        // `<|call|>` after it, which ends the turn, to the model.
         ToolCallFormat::GptOss => Some(Sample {
             model: "gpt-oss-20b",
-            prose: "Let me look that up. ",
+            prose: "<|channel|>analysis<|message|>Let me look that up.<|end|><|start|>assistant",
             call: "<|channel|>commentary to=functions.get_weather <|constrain|>json\
-                   <|message|>{\"city\": \"Rome\", \"days\": 3}<|call|>",
+                   <|message|>{\"city\": \"Rome\", \"days\": 3}",
             near_miss: "<|channel|>commentary to=functions.get_weather<|message|>{\"days\"",
         }),
 
@@ -334,14 +344,18 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
         let (_, calls) = native.parse_complete(sample.call);
         assert_eq!(calls.len(), 1, "{format:?} should read back one call");
         assert_eq!(calls[0].name, "get_weather", "{format:?}");
-        assert_eq!(calls[0].arguments, EXPECTED_ARGUMENTS, "{format:?}");
+        // gpt-oss's are handed on as the model spaced them.
+        let spelled = |arguments: &str| arguments.replace(": ", ":").replace(", ", ",");
+        let read = spelled(&calls[0].arguments);
+        assert_eq!(read, EXPECTED_ARGUMENTS, "{format:?}");
 
         // And so does the whole response path, from the served model's
         // name onward.
         let parsed = parse_output(&format!("{}{}", sample.prose, sample.call), &defs, posture);
         assert_eq!(parsed.calls.len(), 1, "{format:?} through parse_output");
         assert_eq!(parsed.calls[0].name, "get_weather", "{format:?}");
-        assert_eq!(parsed.calls[0].arguments, EXPECTED_ARGUMENTS, "{format:?}");
+        let read = spelled(&parsed.calls[0].arguments);
+        assert_eq!(read, EXPECTED_ARGUMENTS, "{format:?}");
 
         // A near miss is refused rather than served.
         assert!(
@@ -375,16 +389,18 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
         };
 
         let any = build_one(Forced::Any, &offered, format).expect("a grammar");
-        // Qwen3-Coder's scans the prose itself.
-        assert_eq!(
-            any.is_awaiting_trigger(),
-            format != ToolCallFormat::Qwen3Coder,
-            "{format:?}"
-        );
+        // These two scan the prose themselves.
+        let eager = matches!(format, ToolCallFormat::Qwen3Coder | ToolCallFormat::GptOss);
+        assert_eq!(any.is_awaiting_trigger(), !eager, "{format:?}");
         assert!(!any.allows_eog(), "{format:?}: nothing has been called yet");
         let mut prose = (*any).clone();
+        // Free text in gpt-oss is a whole message.
+        let text = match format {
+            ToolCallFormat::GptOss => sample.prose,
+            _ => "I do not think a tool is needed here.",
+        };
         prose
-            .accept_token(0, b"I do not think a tool is needed here.")
+            .accept_token(0, text.as_bytes())
             .expect("prose before the trigger is free");
         assert!(
             !prose.allows_eog(),
@@ -704,39 +720,56 @@ fn an_m3_value_may_not_contain_the_namespace_that_starts_every_tag() {
     }
 }
 
-/// gpt-oss opens its reasoning on the same marker its calls use, so the
-/// trigger must be the RECIPIENT and not the channel: a grammar switched
-/// on by `<|channel|>` would force a tool call inside the model's own
-/// analysis.
+/// gpt-oss under both choices, from where its prompt ends: the thought
+/// and a preamble are free, and a call may name its function in the role
+/// or in the channel, on either channel, with or without the hint.
+///
+/// Sabotage: leave one of the two channels out of `harmony::CHANNELS`, or
+/// do not feed the prompt in `Compiled::start`; red.
 #[test]
-fn the_harmony_trigger_does_not_fire_on_a_reasoning_channel() {
+fn a_harmony_call_is_held_to_its_schema_wherever_its_header_names_it() {
     let schema = weather_schema();
     let offered = [ToolSpec {
         name: "get_weather",
         parameters: Some(&schema),
     }];
-    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::GptOss).expect("a grammar");
-
-    let mut g = (*grammar).clone();
-    g.accept_token(
-        0,
-        "<|channel|>analysis<|message|>The user wants weather.<|end|>".as_bytes(),
+    let forced = build_one(Forced::Any, &offered, ToolCallFormat::GptOss).expect("a grammar");
+    let auto = compile(
+        &offered,
+        ToolCallFormat::GptOss,
+        Turn {
+            forced: false,
+            parallel: true,
+            bare_invoke: false,
+        },
     )
-    .expect("an analysis channel must stay unconstrained");
-    assert!(
-        g.is_awaiting_trigger(),
-        "a reasoning channel must not switch the grammar on"
-    );
-    assert!(
-        !g.allows_eog(),
-        "and the turn still may not end without a call"
-    );
-    g.accept_token(
-        1,
-        "<|start|>assistant<|channel|>commentary to=functions.get_weather\
-         <|message|>{\"city\": \"Rome\"}<|call|>"
-            .as_bytes(),
-    )
-    .expect("the call that follows is legal");
-    assert!(g.allows_eog(), "the call completes the turn");
+    .and_then(|compiled| compiled.start(harmony::PROMPT))
+    .expect("a grammar");
+    let thought = "<|channel|>analysis<|message|>Weather, to=functions.x?<|end|><|start|>assistant";
+    let preamble = "<|channel|>commentary<|message|>I look.<|end|><|start|>assistant";
+    let answer = "<|channel|>final<|message|>It is sunny.";
+    for (grammar, is_forced) in [(&forced, true), (&auto, false)] {
+        assert!(!grammar.is_lazy());
+        assert_eq!(grammar.allows_eog(), !is_forced);
+        let whole = |pieces: &[&str]| feed(grammar, pieces).unwrap_or(false);
+        assert_eq!(whole(&[thought, answer]), !is_forced);
+        assert!(!whole(&[thought]) || !is_forced);
+        for hint in ["", " json", " <|constrain|>json"] {
+            for channel in harmony::CHANNELS {
+                let to = "to=functions.get_weather";
+                for header in [
+                    format!(" {to}<|channel|>{channel}{hint}<|message|>"),
+                    format!("<|channel|>{channel} {to}{hint}<|message|>"),
+                ] {
+                    let args = "{\"city\": \"Rome\", \"days\": 3}";
+                    assert!(whole(&[&header, args]), "{header}");
+                    assert!(whole(&[thought, preamble, &header, args]), "{header}");
+                    assert!(!whole(&[&header, "{\"city\": \"Rome\""]));
+                    assert!(feed(grammar, &[&header, "{\"days\""]).is_err());
+                    assert!(feed(grammar, &[&header, args, "<|start|>"]).is_err());
+                }
+            }
+        }
+        assert!(feed(grammar, &[thought, " to=functions.delete"]).is_err());
+    }
 }

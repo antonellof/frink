@@ -3,13 +3,14 @@
 //! llama-server builds the tool-call grammar for `auto` too: the turn is
 //! free text until the family's call marker, and from there a call is
 //! complete and matches its tool's schema. Most families run it lazily
-//! (`grammar_lazy`); Qwen3-Coder's scans the free text itself. What the
+//! (`grammar_lazy`); Qwen3-Coder's and gpt-oss's scan the free text
+//! themselves. What the
 //! marker is and how calls repeat is a fact about the TEMPLATE, so it is
 //! read off one here ([`AutoCalls::of`]), as upstream's template analysis
 //! does.
 //!
-//! Three families have their upstream rule: Hermes/Qwen JSON blocks,
-//! Ministral 3, and Qwen3-Coder's tags. Every other one samples its calls
+//! Four families have their upstream rule: Hermes/Qwen JSON blocks,
+//! Ministral 3, Qwen3-Coder's tags, and gpt-oss's messages. Every other one samples its calls
 //! freely under `auto`, and `docs/API.md` lists why.
 //! `crate::llama_grammars` holds both the rules and the list to libllama's
 //! own answer for every template llama.cpp bundles.
@@ -96,7 +97,8 @@ impl AutoCalls {
             Some(after[at..].to_string())
         };
         let framed = match format {
-            ToolCallFormat::Ministral3 => true,
+            // Told by the template's text alone.
+            ToolCallFormat::Ministral3 | ToolCallFormat::GptOss => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => turn(1).is_some_and(|text| is_hermes_block(&text)),
             _ => false,
@@ -170,6 +172,7 @@ pub(crate) fn build(
     auto: AutoCalls,
     tools: &[ToolSpec<'_>],
     parallel: bool,
+    prompt: &str,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
     // One size for all of them, so that this stops where `compile` does.
     let mut size = GrammarSize::default();
@@ -196,7 +199,7 @@ pub(crate) fn build(
         bare_invoke: auto.bare_invoke,
     };
     match compile(tools, auto.format, turn) {
-        Ok(grammar) => Ok(Some(grammar)),
+        Ok(grammar) => grammar.start(prompt).map(Some),
         Err(defect @ (StatusCode::INTERNAL_SERVER_ERROR, _)) => Err(defect),
         Err((status, axum::Json(why))) if why["error"]["code"] == TOO_LARGE => {
             Err((status, axum::Json(why)))
@@ -244,6 +247,7 @@ mod tests {
         request.generation_params_for_template(
             &PromptTemplate::as_served(source, "<s>", "</s>", serde_json::Map::new()),
             "m",
+            "",
             crate::sampling_knobs::SamplerModel::absent(),
             crate::api_keys::PriorityCap::NONE,
         )

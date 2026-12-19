@@ -78,6 +78,30 @@
       "output": "<|channel|>analysis<|message|>Hm<|end|><|start|>assistant<|channel|>commentary to=functions.put <|constrain|>json<|message|>{\"text\": \"a \\\"q\\\"\\n\", \"ok\": true, \"obj\": {\"a\": \"x\", \"b\": [1, 2]}}<|call|>"
     },
     {
+      "name": "gpt-oss, function in the role",
+      "template": "openai-gpt-oss-120b",
+      "format": "gpt_oss",
+      "reasoning": "gpt_oss",
+      "prompt": "<|start|>assistant",
+      "output": "<|channel|>analysis<|message|>Hm.<|end|><|start|>assistant to=functions.put<|channel|>commentary json<|message|>{\"text\": \"a b\", \"ok\": true}"
+    },
+    {
+      "name": "gpt-oss, call first",
+      "template": "openai-gpt-oss-120b",
+      "format": "gpt_oss",
+      "reasoning": "gpt_oss",
+      "prompt": "<|start|>assistant",
+      "output": " to=functions.put<|channel|>analysis <|constrain|>json<|message|>{\"text\": \"a\"}"
+    },
+    {
+      "name": "gpt-oss, stray commentary",
+      "template": "openai-gpt-oss-120b",
+      "format": "gpt_oss",
+      "reasoning": "gpt_oss",
+      "prompt": "<|start|>assistant",
+      "output": "<|channel|>commentary to=assistant<|channel|>analysis<|message|>Hm.<|end|><|start|>assistant<|channel|>final<|message|>Hi."
+    },
+    {
       "name": "gemma4",
       "template": "google-gemma-4-31B-it",
       "format": "gemma4",

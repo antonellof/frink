@@ -284,6 +284,14 @@ impl PromptTemplate {
                 Some(crate::policy::parser::ReasoningFormat::Ministral3),
                 Some(crate::policy::parser::ToolCallFormat::Ministral3),
             )
+        } else if template
+            .source()
+            .is_some_and(crate::policy::parser::harmony::is_harmony_template)
+        {
+            (
+                Some(crate::policy::parser::ReasoningFormat::GptOss),
+                Some(crate::policy::parser::ToolCallFormat::GptOss),
+            )
         } else {
             use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
             let tools = probe_implied_tool_format(&template, bos, eos).or_else(|| {
@@ -362,7 +370,7 @@ impl PromptTemplate {
     /// agree about which family this is, and each used to ask the name
     /// on its own.
     ///
-    /// Inkling and Ministral 3 are the exceptions to name-first: the
+    /// Inkling, Ministral 3 and gpt-oss are the exceptions to name-first: the
     /// template selects them in llama.cpp whatever the checkpoint is
     /// called, and no name-based family reads their markers.
     pub(crate) fn reasoning_format(
@@ -374,6 +382,7 @@ impl PromptTemplate {
             own @ Some(
                 ReasoningFormat::Inkling
                 | ReasoningFormat::Ministral3
+                | ReasoningFormat::GptOss
                 | ReasoningFormat::Qwen3Coder,
             ) => own,
             implied => ReasoningFormat::infer(served_model).or(implied),

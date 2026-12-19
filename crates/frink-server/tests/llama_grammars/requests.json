@@ -874,6 +874,64 @@
           }
         }
       ]
+    },
+    {
+      "name": "continue: thought",
+      "assistant": {
+        "reasoning_content": "Hm. Let",
+        "content": ""
+      }
+    },
+    {
+      "name": "continue: thought, required",
+      "tool_choice": "required",
+      "assistant": {
+        "reasoning_content": "Hm. Let",
+        "content": ""
+      }
+    },
+    {
+      "name": "continue: answer",
+      "assistant": {
+        "content": "Let me"
+      }
+    },
+    {
+      "name": "continue: answer, required",
+      "tool_choice": "required",
+      "assistant": {
+        "content": "Let me"
+      }
+    },
+    {
+      "name": "continue: thought and answer",
+      "assistant": {
+        "reasoning_content": "Hm.",
+        "content": "Let me"
+      }
+    },
+    {
+      "name": "continue: thought and answer, required",
+      "tool_choice": "required",
+      "assistant": {
+        "reasoning_content": "Hm.",
+        "content": "Let me"
+      }
+    },
+    {
+      "name": "continue: closed thought, required",
+      "tool_choice": "required",
+      "assistant": {
+        "reasoning_content": "Hm.",
+        "content": ""
+      },
+      "continue_final_message": "content"
+    },
+    {
+      "name": "continue: inside a call",
+      "assistant": {
+        "content": "Let me <tool_call>\n<function=pi"
+      }
     }
   ]
 }

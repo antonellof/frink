@@ -77,6 +77,12 @@ frink uses.
   whole at `</atem:invoke>`, not at the tag around it; and a first
   `<|channel|>` of gpt-oss that is cut in two, which is one token, stays
   text.
+- gpt-oss's tool calls run under llama.cpp's grammar and are read as its
+  parser reads them (#898), with two deviations. A named `tool_choice`
+  allows only that tool, where llama.cpp's rule takes any offered one.
+  And a reply its parser fails comes back without a call: one to a tool
+  that was not offered is dropped, a message to another recipient or one
+  with no channel is text.
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's

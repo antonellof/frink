@@ -73,6 +73,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
+use crate::policy::parser::harmony;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::ministral3;
 use crate::policy::parser::reasoning::{
@@ -195,40 +196,6 @@ pub const TOOL_MARKERS: [&str; 13] = [
     "<atem:function_calls>",
     inkling::TOOL_JSON,
 ];
-
-/// gpt-oss's harmony framing, which is not a marker pair and so has no
-/// [`Markers`] entry: a call is a CHANNEL whose header is addressed to a
-/// function, and `<|channel|>` on its own opens an ordinary message.
-///
-/// These are the literals [`ToolCallParser::parse_harmony`] reads a call
-/// with, and they are `pub(crate)` because
-/// [`crate::tool_grammar`] WRITES a forced call from the same ones.
-/// Spelling a marker twice, once to read and once to write, is how the
-/// two halves drift.
-pub(crate) mod harmony {
-    /// Opens a channel header.
-    pub(crate) const CHANNEL_OPEN: &str = "<|channel|>";
-    /// Ends the header and opens the message body.
-    pub(crate) const MESSAGE_OPEN: &str = "<|message|>";
-    /// Ends a message body that is a tool call.
-    pub(crate) const CALL_CLOSE: &str = "<|call|>";
-    /// Every marker that ends a message body. `<|start|>` is here
-    /// because a model that forgets to close one starts the next.
-    pub(crate) const BODY_ENDS: [&str; 4] = ["<|end|>", "<|return|>", CALL_CLOSE, "<|start|>"];
-    /// The header token that addresses a message, and the namespace a
-    /// tool lives in. A header token spelled `to=functions.NAME` is what
-    /// makes a channel a call.
-    pub(crate) const RECIPIENT_KEY: &str = "to=";
-    pub(crate) const FUNCTION_NAMESPACE: &str = "functions.";
-    /// The optional constrain hint the harmony spec allows in a header
-    /// between the recipient and the message.
-    pub(crate) const CONSTRAIN: &str = "<|constrain|>";
-    /// The channels a call is written on. `parse_harmony` accepts any
-    /// channel whose header addresses a function; these two are the ones
-    /// the checkpoint is trained to use, per llama.cpp's
-    /// `common_chat_params_init_gpt_oss`.
-    pub(crate) const CHANNELS: [&str; 2] = ["commentary", "analysis"];
-}
 
 /// Gemma 4's own call syntax, which is neither JSON nor XML-ish.
 ///
@@ -401,6 +368,7 @@ impl ToolCallFormat {
                 | ToolCallFormat::MiniMax
                 | ToolCallFormat::Glm47
                 | ToolCallFormat::MuseGlimmer
+                | ToolCallFormat::GptOss
                 | ToolCallFormat::Ministral3
         )
     }
@@ -706,6 +674,8 @@ pub struct ToolCallParser {
     inkling: Calls,
     /// Ministral 3 only: the call reader.
     ministral3: ministral3::Calls,
+    /// gpt-oss only: the call reader.
+    harmony: harmony::Calls,
     /// `parallel_tool_calls: false`: no event of a call after the first.
     one_call: bool,
     /// [`Self::finish`] was called: nothing more arrives.
@@ -771,6 +741,7 @@ impl ToolCallParser {
             held_bare: false,
             inkling: Calls::default(),
             ministral3: ministral3::Calls::default(),
+            harmony: harmony::Calls::default(),
             one_call: false,
             ended: false,
             recipient: None,
@@ -835,7 +806,11 @@ impl ToolCallParser {
         // classifies text as well as calls, and a `to=self` body with
         // no ATEM block in it would otherwise be handed to the client
         // as the answer.
-        if self.format == ToolCallFormat::MuseGlimmer || self.format.reads_whole_reply() {
+        if matches!(
+            self.format,
+            ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss
+        ) || self.format.reads_whole_reply()
+        {
             return self.replay_streaming(text);
         }
         if !self.has_tool_call(text) {
@@ -843,13 +818,15 @@ impl ToolCallParser {
         }
         match self.format {
             ToolCallFormat::MiniMaxM3 => self.parse_m3(text),
-            ToolCallFormat::MuseGlimmer | ToolCallFormat::Inkling | ToolCallFormat::Ministral3 => {
+            ToolCallFormat::MuseGlimmer
+            | ToolCallFormat::GptOss
+            | ToolCallFormat::Inkling
+            | ToolCallFormat::Ministral3 => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
             ToolCallFormat::Llama3 => self.parse_bare_json(text, "<|python_tag|>"),
             ToolCallFormat::Mistral => self.parse_mistral(text),
-            ToolCallFormat::GptOss => self.parse_harmony(text),
             ToolCallFormat::Gemma4 => self.parse_gemma(text),
             ToolCallFormat::Glm47 => self.parse_glm(text),
             ToolCallFormat::Qwen3Coder | ToolCallFormat::MiniMax | ToolCallFormat::DeepSeekV32 => {
@@ -890,6 +867,12 @@ impl ToolCallParser {
                 let names = self.tools.keys().map(String::as_str);
                 self.ministral3.push(&chunk, names, &mut events);
             }
+            ToolCallFormat::GptOss => {
+                let chunk = std::mem::take(&mut self.buffer);
+                let tools = &self.tools;
+                let offered = |name: &str| tools.contains_key(name);
+                self.harmony.push(&chunk, offered, &mut events);
+            }
             _ => self.drain_steps(&mut events),
         }
         events
@@ -921,6 +904,10 @@ impl ToolCallParser {
         let mut events = Vec::new();
         if self.format == ToolCallFormat::Ministral3 {
             self.ministral3.finish(&mut events);
+            return events;
+        }
+        if self.format == ToolCallFormat::GptOss {
+            self.harmony.finish(&mut events);
             return events;
         }
         if self.format == ToolCallFormat::MuseGlimmer {
@@ -1460,66 +1447,6 @@ impl ToolCallParser {
                 calls.push(call);
             }
         }
-        (normal, calls)
-    }
-
-    /// gpt-oss: a commentary channel addressed to a function, whose
-    /// message body is the arguments JSON.
-    fn parse_harmony(&self, text: &str) -> (String, Vec<ToolCall>) {
-        let mut normal = String::new();
-        let mut calls = Vec::new();
-        let mut cursor = 0usize;
-        while let Some(channel) = text[cursor..]
-            .find(harmony::CHANNEL_OPEN)
-            .map(|i| i + cursor)
-        {
-            let header_start = channel + harmony::CHANNEL_OPEN.len();
-            let Some(message) = text[header_start..]
-                .find(harmony::MESSAGE_OPEN)
-                .map(|i| i + header_start)
-            else {
-                break;
-            };
-            let header = &text[header_start..message];
-            let body_start = message + harmony::MESSAGE_OPEN.len();
-            let (end, matched) = harmony::BODY_ENDS
-                .iter()
-                .filter_map(|marker| {
-                    text[body_start..]
-                        .find(marker)
-                        .map(|i| (i + body_start, *marker))
-                })
-                .min_by_key(|(index, _)| *index)
-                .map(|(index, marker)| (index, Some(marker)))
-                .unwrap_or((text.len(), None));
-
-            if let Some(name) = header.split_whitespace().find_map(|token| {
-                token
-                    .strip_prefix(harmony::RECIPIENT_KEY)?
-                    .strip_prefix(harmony::FUNCTION_NAMESPACE)
-            }) {
-                normal.push_str(&text[cursor..channel]);
-                let body = &text[body_start..end];
-                let arguments = match matched {
-                    Some(_) => normalize_arguments(body),
-                    None => cut::harmony_arguments(body),
-                };
-                if self.known(name) {
-                    calls.push(ToolCall {
-                        index: calls.len(),
-                        name: name.to_string(),
-                        arguments,
-                    });
-                }
-            } else {
-                normal.push_str(&text[cursor..end]);
-            }
-            cursor = match matched {
-                Some(marker) => end + marker.len(),
-                None => text.len(),
-            };
-        }
-        normal.push_str(&text[cursor..]);
         (normal, calls)
     }
 
@@ -3058,7 +2985,7 @@ mod tests {
         );
         assert!(text.is_empty(), "{text:?}");
         assert_eq!(calls[0].name, "get_weather");
-        assert_eq!(calls[0].arguments, r#"{"city":"Rome"}"#);
+        assert_eq!(calls[0].arguments, r#"{"city": "Rome"}"#);
     }
 
     #[test]
