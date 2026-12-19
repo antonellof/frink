@@ -30,8 +30,9 @@ enum Outcome {
     Grammar(Box<Grammar>),
     Free,
     Refused,
-    /// No prompt for it: a continuation this server does not write.
-    Unserved(axum::http::StatusCode),
+    /// No prompt for it, with the error: a continuation this server does not
+    /// write, or a template it does not render.
+    Unserved(axum::http::StatusCode, String),
 }
 
 fn frink(source: &str, spec: &Value, request: &Value) -> Outcome {
@@ -65,7 +66,10 @@ fn frink(source: &str, spec: &Value, request: &Value) -> Outcome {
         "oracle",
     ) {
         Ok(prompt) => prompt,
-        Err((status, _)) => return Outcome::Unserved(status),
+        Err((status, body)) => {
+            let message = body.0["error"]["message"].as_str().unwrap_or_default();
+            return Outcome::Unserved(status, message.to_string());
+        }
     };
     sampled_under(&request, &template, prompt.generation_prompt())
 }
@@ -216,7 +220,7 @@ fn fire(ours: &mut Grammar, word: &str) -> Result<(), String> {
 fn judge(source: &str, spec: &Value, request: &Value, theirs: &Value) -> Result<(), String> {
     match (frink(source, spec, request), theirs["error"].as_str()) {
         (Outcome::Refused, Some(_)) => Ok(()),
-        (Outcome::Unserved(status), _) => Err(status.as_str().to_string()),
+        (Outcome::Unserved(status, _), _) => Err(status.as_str().to_string()),
         // It throws where its own grammar does not take its own prompt.
         (Outcome::Refused, None) if !takes_its_prompt(theirs) => Ok(()),
         (Outcome::Refused, None) => Err("a 400 llama-server does not answer".to_string()),
@@ -362,6 +366,28 @@ const DIFFER: &[&str] = &[
     "gpt-oss/continue: inside a call: 501",
 ];
 
+/// The bundled templates llama-server renders and constrains, and this
+/// server refuses with a 400 before any grammar: the deviation
+/// `docs/CLI.md` lists (#522).
+const UNRENDERED: &[(&str, &str)] = &[
+    (
+        "CohereForAI-c4ai-command-r-plus-tool_use",
+        "+ operator on unsupported types string and undefined",
+    ),
+    (
+        "fireworks-ai-llama-3-firefunction-v2",
+        "+ operator on unsupported types string and undefined",
+    ),
+];
+
+/// Text-to-speech templates, which neither side renders for a chat.
+const BOTH_REFUSE: &[&str] = &[
+    "MiniMaxAI-MiniMax-Music3-tts",
+    "Zyphra-ZONOS3-Mini-tts",
+    "hexgrad-Kokoro-82M-tts",
+    "n4ze3m-tiny-voca-tts",
+];
+
 /// The bundled templates whose `auto` calls llama-server constrains and
 /// this server does not. `docs/API.md` says why, by family.
 const FREE: &[&str] = &[
@@ -369,7 +395,6 @@ const FREE: &[&str] = &[
     "Apriel-1.6-15b-Thinker-fixed",
     "ByteDance-Seed-OSS",
     "Cohere2MoE",
-    "CohereForAI-c4ai-command-r-plus-tool_use",
     "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
     "GLM-4.6",
     "GLM-4.7-Flash",
@@ -395,7 +420,6 @@ const FREE: &[&str] = &[
     "deepseek-ai-DeepSeek-V3.2",
     "deepseek-ai-DeepSeek-V4-Flash-0731",
     "deepseek-ai-DeepSeek-V4",
-    "fireworks-ai-llama-3-firefunction-v2",
     "google-gemma-4-31B-it",
     "inclusionai-ling-3.0-flash",
     "llama-cpp-deepseek-r1",
@@ -469,8 +493,8 @@ fn a_gpt_oss_call_is_held_to_where_a_continued_reply_stands() {
 }
 
 /// Every template llama.cpp bundles, from `scripts/oracle.sh`'s
-/// grammars: constrained as llama-server constrains it, or in [`FREE`],
-/// or free on both sides.
+/// grammars: constrained as llama-server constrains it, in [`FREE`], free
+/// on both sides, in [`UNRENDERED`], or refused by both.
 #[test]
 #[ignore = "needs FRINK_LLAMA_GRAMMARS, the grammars scripts/oracle.sh records from the pin"]
 fn census() {
@@ -479,6 +503,7 @@ fn census() {
     );
     let spec: Value = serde_json::from_str(REQUESTS).unwrap();
     let (mut same, mut free, mut wrong) = (0, Vec::new(), Vec::new());
+    let (mut unrendered, mut both_refuse) = (Vec::new(), Vec::new());
     let mut paths: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -499,7 +524,13 @@ fn census() {
             match (frink(&source, &spec, request), constrains) {
                 (Outcome::Free, false) => {}
                 (Outcome::Free, true) => free.push(name.to_string()),
-                (Outcome::Unserved(status), _) => wrong.push(format!("{name}/{case}: {status}")),
+                (Outcome::Unserved(_, error), true) => unrendered.push((name.to_string(), error)),
+                (Outcome::Unserved(..), false) if theirs["error"].is_string() => {
+                    both_refuse.push(name.to_string())
+                }
+                (Outcome::Unserved(status, error), false) => {
+                    wrong.push(format!("{name}/{case}: {status}, {error}"))
+                }
                 (Outcome::Refused, _) => wrong.push(format!("{name}/{case}: a 400")),
                 (Outcome::Grammar(g), _) => match compare(&g, theirs) {
                     Ok(()) => same += 1,
@@ -509,7 +540,17 @@ fn census() {
         }
     }
     free.dedup();
+    unrendered.dedup();
+    both_refuse.dedup();
     println!("{same} requests constrained alike; free here: {free:#?}");
+    println!("both refuse: {both_refuse:#?}; refused here alone: {unrendered:#?}");
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert_eq!(free, FREE, "{free:#?}");
+    assert_eq!(both_refuse, BOTH_REFUSE, "{both_refuse:#?}");
+    let rows: Vec<&str> = unrendered.iter().map(|(name, _)| name.as_str()).collect();
+    let expected: Vec<&str> = UNRENDERED.iter().map(|(name, _)| *name).collect();
+    assert_eq!(rows, expected, "{unrendered:#?}");
+    for ((name, error), (_, reason)) in unrendered.iter().zip(UNRENDERED) {
+        assert!(error.contains(reason), "{name}: {error}");
+    }
 }
