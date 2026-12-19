@@ -422,15 +422,6 @@ are the ones worth reading twice.
   `json_object`, a forced `tool_choice`, and the calls of `auto` tools, on
   the private loop and in the continuous batch, as in llama.cpp.
   `-md` with a grammar stays refused in `frink`.
-- **`/v1/messages/count_tokens` counts the BOS** (#407) on a model that
-  adds one. It was one token below the `usage.input_tokens` the same
-  body reported.
-- **A prompt whose media markers and images differ in number is a 400**
-  (#407), as in llama-server. It was a 501 on the chat routes, where a
-  template that drops or repeats a message's content causes it.
-- **A Responses message holding an image and a part that is neither text
-  nor an image is a 400** (#407), as in llama-server. The other part
-  used to be dropped.
 - **EXAONE-4 reads its window from the file at every size** (#841).
   This follows llama.cpp `752103e9`. A 64-layer file with no window
   key used to slide at a seeded 4096 and is dense now. A 30-layer
@@ -449,6 +440,15 @@ are the ones worth reading twice.
   loads** (#842), as upstream does now. The attention temperature and
   the Q/K norm follow the layers the file names. A declared zero is full
   attention on every layer, with no temperature. Both were refused.
+- **`/v1/messages/count_tokens` counts the BOS** (#407) on a model that
+  adds one. It was one token below the `usage.input_tokens` the same
+  body reported.
+- **A prompt whose media markers and images differ in number is a 400**
+  (#407), as in llama-server. It was a 501 on the chat routes, where a
+  template that drops or repeats a message's content causes it.
+- **A Responses message holding an image and a part that is neither text
+  nor an image is a 400** (#407), as in llama-server. The other part
+  used to be dropped.
 
 ### Fixed
 
