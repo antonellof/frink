@@ -273,15 +273,11 @@ where
 pub fn layer_norm(x: &[f32], weight: &[f32], bias: &[f32], eps: f32) -> Vec<f32> {
     assert_eq!(x.len(), weight.len());
     assert_eq!(x.len(), bias.len());
-    let n = x.len() as f32;
-    let mean = x.iter().sum::<f32>() / n;
-    let var = x.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / n;
-    let inv_std = 1.0 / (var + eps).sqrt();
-    x.iter()
-        .zip(weight.iter())
-        .zip(bias.iter())
-        .map(|((v, w), b)| (v - mean) * inv_std * w + b)
-        .collect()
+    let mut out = crate::ggml_f32::norm(x, eps);
+    for ((o, w), b) in out.iter_mut().zip(weight).zip(bias) {
+        *o = *o * w + b;
+    }
+    out
 }
 
 /// SiLU / swish activation: x * sigmoid(x). Used by the SwiGLU-style

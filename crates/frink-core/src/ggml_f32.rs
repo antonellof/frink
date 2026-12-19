@@ -670,6 +670,9 @@ pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<&[f32]>, sink: Optio
     }
 }
 
+mod norm;
+pub use norm::norm;
+
 #[cfg(test)]
 mod libggml_tests;
 #[cfg(test)]

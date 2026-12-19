@@ -149,24 +149,25 @@ static void run(const struct kind * k, int rows, int cols, int n, bool routed) {
     free(data);
 }
 
-// ggml_soft_max over one row of n scores in [-8, 8), the router's.
-static void soft_max(int n) {
+// One row of n values through ggml_soft_max (scores in [-8, 8), the
+// router's) or ggml_norm (in [-7, 9), eps 1e-5: a mean to take off).
+static void one_row(bool norm, int n) {
     st = 777u + (uint32_t) n;
     ggml_backend_t cpu = ggml_backend_cpu_init();
     ggml_backend_cpu_set_n_threads(cpu, 1);
     struct ggml_context * ctx = ggml_init((struct ggml_init_params) { 1 << 20, NULL, true });
     struct ggml_tensor * x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
-    struct ggml_tensor * out = ggml_soft_max(ctx, x);
+    struct ggml_tensor * out = norm ? ggml_norm(ctx, x, 1e-5f) : ggml_soft_max(ctx, x);
     ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, cpu);
     float xs[256];
-    for (int i = 0; i < n; i++) xs[i] = rnd() * 4.0f;
+    for (int i = 0; i < n; i++) xs[i] = rnd() * 4.0f + (norm ? 1.0f : 0.0f);
     ggml_backend_tensor_set(x, xs, 0, sizeof(float) * n);
     struct ggml_cgraph * gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, out);
     if (ggml_backend_graph_compute(cpu, gf) != GGML_STATUS_SUCCESS) exit(1);
     uint32_t bits[256];
     ggml_backend_tensor_get(out, bits, 0, sizeof(uint32_t) * n);
-    printf("soft_max n=%d\n", n);
+    printf("%s n=%d\n", norm ? "norm" : "soft_max", n);
     for (int i = 0; i < n; i++) printf("0x%08x%c", bits[i], (i % 8 == 7 || i + 1 == n) ? '\n' : ' ');
     ggml_backend_buffer_free(buf);
     ggml_free(ctx);
@@ -210,6 +211,9 @@ int main(void) {
     // 16 and 40 round to another answer if eight lanes close in another
     // order; 8, 64 and 128 do not.
     const int scores[] = { 4, 5, 8, 12, 15, 64, 128, 16, 40 };
-    for (size_t i = 0; i < sizeof(scores) / sizeof(scores[0]); i++) soft_max(scores[i]);
+    for (size_t i = 0; i < sizeof(scores) / sizeof(scores[0]); i++) one_row(false, scores[i]);
+    // LayerNorm: whole groups of eight, of four only, and a tail.
+    const int norms[] = { 5, 8, 12, 15, 32, 40, 64, 100, 128, 250 };
+    for (size_t i = 0; i < sizeof(norms) / sizeof(norms[0]); i++) one_row(true, norms[i]);
     return 0;
 }

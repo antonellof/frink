@@ -142,6 +142,14 @@ frink uses.
   by `x`. `qwen2moe_tiny` is bit-exact against a native libllama with the
   default cache and flash attention. At a logit of exactly 0 that division
   is NaN in ggml; frink keeps the limit, one half.
+- A LayerNorm is `ggml_norm` on the CPU (`frink_core::ggml_f32::norm`,
+  #918), in every decoder, encoder and vision tower. The mean comes from
+  an f64 sum and the variance from squares closed a register at a time
+  into an f64; a macOS build takes Accelerate's three routines for both.
+  It is held to libggml's answers in the same files as the softmax. The
+  decoders used to sum both in f32. `cohere2` over an f16 cache showed
+  it: on x86 its prefill and its decode parted by 2.4e-4, where
+  libllama's part by 1.9e-7.
 - `ggml_vec_mad_f32` is fused on arm64 and x86 alike (`ggml_f32::vec_mad`),
   unlike a running sum (below). Softplus is `log1pf(expf(x))`.
 - Off ARM, a Q2_K to Q6_K, Q4_1 or Q5_1 product adds as the host's ggml
@@ -314,5 +322,6 @@ enter: the pin gives the same logits at 64 and 512
 | `ggml_soft_max` and `ggml_vec_dot_f32` on AVX-512 and SVE | sixteen lanes, or the SVE vector length, with the last scores under a predicate | the AVX2 and NEON forms (`ggml_f32::SoftMaxBody`) | not measured: no build here has either |
 | The gated delta net's key norm outside `nemochonk` (Qwen3.5, Qwen3-Next, KDA) | `build_gdn_l2_norm` at the pin: `ggml_rms_norm` at `eps / n`, then a scale by `1/sqrt(n)`, so `eps` is inside the root | `x / max(norm, eps)` (`frink_core::gdn::l2_normalize`), the host's and Metal's alike; `nemochonk` runs the pin's form (`gdn_l2_norm`) | on `nemochonk_mxfp4_tiny`, with its first types, the older form moved 418 of 768 key values by up to 6e-8 and two thirds of the delta output by an ulp. On `qwen35_tiny` it moves every query and key value of the first layer, by up to 1.6e-6. With this and the row below in the pin's form, the `qwen35` fixtures are bit-exact at 1 and 6 tokens against a native libllama on an M5 Max, where they are up to 6.4e-4 off in a logit; either alone leaves up to 6.7e-4 (#885, #927) |
 | CPU dense FFN of a 2 or 3 token prefill, and every FFN of a continuous batch or verify block | one batch product from 2 rows, so `tinyBLAS` for an F32 weight where it fits and the repacked GEMM for a K-quant from 4 rows | row by row (`dense_ffn_batch`'s floor of 4, `BatchedFfnKernels::PerRow`), so the one-column kernels | not measured. The floors are speed choices, so changing them needs a benchmark (#928) |
+| The three-term sum of a parallel-residual layer | `(ffn + x) + attn` in `cohere2`, `command-r`, `cohere2moe` and `gptneox`, `(attn + ffn) + x` in `falcon` and `phi2`, `ffn + (attn + x)` in `stablelm` | `(x + attn) + ffn` for all of them | `l_out-0` of `cohere2_tiny` is 4.5e-8 off, its logits' KL 1.2e-13 at 6 tokens. The host bodies add attention before the FFN runs (#932) |
 | The gated delta net's SiLU (`frink_models::gdn::silu`), on the conv output and the `z` gate | `ggml_vec_silu_f32`: `ggml_v_silu` for whole groups of lanes, libm `expf` for the last few values | `x / (1 + exp(-x))` through libm for every value | on `qwen35_tiny`'s first layer, 20 of 64 conv outputs by up to 1.2e-7, the first node that differs from libllama there; its effect on the logits is in the row above. The Mamba blocks have the same libm form, not measured (#927) |
 | `deepseek41`'s indexer scores over an f32 cache (`--ctk f32`) | with flash attention off, separate `mul_mat`, `relu` and `ggml_sum_rows` nodes | the fused `ggml_lightning_indexer` fold, which llama.cpp runs over its default f16 cache | the f32-cache goldens, which take the unfused nodes, match bit for bit over 32 steps on an M5 Max, so no selection there depended on it |

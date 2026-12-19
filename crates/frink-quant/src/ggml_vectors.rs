@@ -1,5 +1,5 @@
 //! libggml's own answers at the pin for quantized and F32 CPU matmuls
-//! and for `ggml_soft_max`, as f32 bits (#895, #918). `tools/ggml_mul_mat_vectors.c` draws each weight and its
+//! and for `ggml_soft_max` and `ggml_norm`, as f32 bits (#895, #918). `tools/ggml_mul_mat_vectors.c` draws each weight and its
 //! activations from one LCG and runs `ggml_mul_mat` or
 //! `ggml_mul_mat_id` on one thread, the weight in the buffer llama.cpp
 //! would put it in, so a case takes the kernel llama.cpp takes.
@@ -88,30 +88,41 @@ fn unit(draw: u32) -> f32 {
     (draw as f32 / 16777216.0 - 0.5) * 4.0
 }
 
-/// `ggml_soft_max`'s cases in one file: the scores, redrawn, and
-/// libggml's probabilities as f32 bits.
-#[allow(dead_code)] // read by frink-core's tests
-pub(crate) fn soft_max_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
+/// One op's one-row cases in a file: the inputs, redrawn, and
+/// libggml's outputs as f32 bits.
+fn row_cases(text: &str, op: &str, shift: f32) -> Vec<(Vec<f32>, Vec<u32>)> {
     let mut cases: Vec<(Vec<f32>, Vec<u32>)> = Vec::new();
-    for group in text.split("soft_max n=").skip(1) {
+    for group in text.split(&format!("\n{op} n=")).skip(1) {
         let mut lines = group.lines();
         let n: usize = lines.next().unwrap().parse().unwrap();
         let mut st = 777 + n as u32;
-        let scores = (0..n).map(|_| {
+        let values = (0..n).map(|_| {
             st = st.wrapping_mul(1664525).wrapping_add(1013904223);
-            unit(st >> 8) * 4.0
+            unit(st >> 8) * 4.0 + shift
         });
-        let scores = scores.collect();
+        let values = values.collect();
         let bits: Vec<u32> = lines
             .take_while(|l| l.starts_with("0x"))
             .flat_map(|l| l.split(' '))
             .map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap())
             .collect();
-        assert_eq!(bits.len(), n, "soft_max n={n}");
-        cases.push((scores, bits));
+        assert_eq!(bits.len(), n, "{op} n={n}");
+        cases.push((values, bits));
     }
-    assert!(!cases.is_empty(), "no soft_max case in the file");
+    assert!(!cases.is_empty(), "no {op} case in the file");
     cases
+}
+
+/// `ggml_soft_max`'s cases: scores and probabilities.
+#[allow(dead_code)] // read by frink-core's tests
+pub(crate) fn soft_max_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
+    row_cases(text, "soft_max", 0.0)
+}
+
+/// `ggml_norm`'s cases, with an epsilon of 1e-5.
+#[allow(dead_code)] // as above
+pub(crate) fn norm_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
+    row_cases(text, "norm", 1.0)
 }
 
 /// The harness's inputs for one weight shape, and the parsed header.
@@ -164,7 +175,7 @@ fn draw(header: &str) -> Case {
 /// Every case of one file.
 pub(crate) fn cases(text: &str) -> Vec<Case> {
     let mut cases: Vec<Case> = Vec::new();
-    // The softmaxes come last ([`soft_max_cases`]).
+    // The one-row ops come last ([`row_cases`]).
     for line in text.lines().take_while(|l| !l.starts_with("soft_max")) {
         if line.starts_with("0x") {
             let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
