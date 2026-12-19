@@ -47,7 +47,11 @@ pub(crate) fn device_decodes() -> bool {
     let cuda = frink_core::weight_matrix::cuda_dense_enabled();
     #[cfg(not(any(feature = "cuda", feature = "rocm")))]
     let cuda = false;
-    metal || cuda
+    #[cfg(feature = "vulkan")]
+    let vulkan = frink_core::weight_matrix::vulkan_dense_enabled();
+    #[cfg(not(feature = "vulkan"))]
+    let vulkan = false;
+    metal || cuda || vulkan
 }
 
 impl Decoder {
