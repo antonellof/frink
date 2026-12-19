@@ -39,6 +39,7 @@ mod batching;
 mod cancel;
 mod growth;
 mod preempt;
+mod priority;
 mod queue;
 mod radix;
 mod recompute;
@@ -54,6 +55,7 @@ fn tiny_decoder() -> Arc<Decoder> {
 
 fn greedy_params(max_tokens: usize, seed: u64) -> GenerationParams {
     GenerationParams {
+        priority: None,
         cache_salt: None,
         prompt_logprobs: None,
         wants_logprobs: false,

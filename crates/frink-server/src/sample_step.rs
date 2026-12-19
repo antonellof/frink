@@ -437,6 +437,7 @@ mod tests {
 
     pub(super) fn params(temperature: f32) -> GenerationParams {
         GenerationParams {
+            priority: None,
             cache_salt: None,
             prompt_logprobs: None,
             wants_logprobs: false,

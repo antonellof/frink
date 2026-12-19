@@ -17,6 +17,21 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Request `priority` in the continuous batcher (#541).** All three
+  generation wires (`/v1/chat/completions`, `/v1/completions`,
+  `/completion`) now parse and validate `priority` as a signed 32-bit
+  integer (`-2147483648..=2147483647`), rejecting non-integers and
+  out-of-range values with a `400` naming `priority` (never clamped,
+  ADR 0002). Absent or `null` is `0` (arrival order). In the continuous
+  batcher, `priority` is the primary axis for admission ahead of cache
+  depth inside the existing eight-job window and four-skip
+  anti-starvation bound, and orders preemption via the shared
+  `eviction_order` (lowest-priority eligible row first, ties newest
+  first; `make_room` never evicts a row with strictly higher priority
+  than the waiting request). It never alters the answer and is excluded
+  from the response cache key. The value is client-chosen and not yet
+  capped per API key; multi-key caps are a follow-up.
+
 - **A MoE larger than memory streams by itself** (#406). `frink` refused
   to load one and the server loaded it resident with an error, both
   saying that streaming gives wrong output. That bug was fixed on
