@@ -863,12 +863,7 @@ fn main() -> anyhow::Result<()> {
             for pos in 0..steps {
                 let token = pos % vocab;
                 let logits = decoder.forward_token(token, pos, &mut caches);
-                let argmax = logits
-                    .iter()
-                    .enumerate()
-                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-                    .map(|(i, _)| i)
-                    .unwrap();
+                let argmax = frink_models::sampling::argmax(&logits);
                 let all_finite = logits.iter().all(|v| v.is_finite());
                 println!("  step {pos}: token_in={token} argmax_out={argmax} finite={all_finite}");
                 if !all_finite {

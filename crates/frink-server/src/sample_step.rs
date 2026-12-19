@@ -148,13 +148,14 @@ pub(crate) fn sample_next(
     // means (#73).
     let window = PenaltyWindow::new(prompt, history);
     if !params.needs_vocab_logits() {
-        let (id, probs) = state
-            .sampler
-            .sample_reporting(logits, &params.sampling, window, None);
-        return Ok(Step::Token {
-            id,
-            probs: params.wants_logprobs.then_some(probs).flatten(),
-        });
+        let (id, probs) = state.sampler.sample_reporting(
+            logits,
+            &params.sampling,
+            window,
+            None,
+            params.wants_logprobs,
+        );
+        return Ok(Step::Token { id, probs });
     }
     // A backend that folded lm_head+argmax onto the device returns one
     // element holding the chosen id, not a vocabulary, and masking it
@@ -247,8 +248,13 @@ pub(crate) fn sample_next(
     };
     let drawn = match grammar.as_ref() {
         None => {
-            let (id, probs) =
-                sampler.sample_reporting(logits, &params.sampling, window, Some(&mut before));
+            let (id, probs) = sampler.sample_reporting(
+                logits,
+                &params.sampling,
+                window,
+                Some(&mut before),
+                params.wants_logprobs,
+            );
             Draw::Token { id, probs }
         }
         // The grammar, and where the gate puts it, is asked after the
@@ -264,7 +270,7 @@ pub(crate) fn sample_next(
                     gate: &gate,
                     lead_extras: &lead_extras,
                 },
-                true,
+                params.wants_logprobs,
             )
             .map_err(|e| DecodeError::GrammarConstraint {
                 detail: e.to_string(),
@@ -335,7 +341,7 @@ pub(crate) fn sample_next(
         // The distribution of the draw that gave the token: the
         // grammar's mask is in it only when the first choice was
         // refused ([`Draw::Token`]).
-        probs: params.wants_logprobs.then_some(drawn_probs).flatten(),
+        probs: drawn_probs,
     })
 }
 

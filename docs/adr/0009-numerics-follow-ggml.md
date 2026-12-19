@@ -55,6 +55,12 @@ frink uses.
   after the draw, as in `common_sampler_sample`: the one token is
   checked, and only a refusal masks the vocabulary and runs the chain
   again (`frink_models::sampling::constrained`, #913).
+- At temperature 0 the first of equal maxima wins, on the CPU and in the
+  Metal fold, as in `llama_sampler_greedy_apply`
+  (`frink_models::sampling::argmax`, #914). With a top-k below the
+  vocabulary size, llama.cpp leaves the order of a tie to
+  `std::partial_sort`, which does not define it; frink still takes the
+  first.
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's

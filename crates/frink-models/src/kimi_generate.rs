@@ -166,8 +166,8 @@ mod tests {
         let kda_head_dim = 3;
         let dense_intermediate = 5;
         // Exactly the tiny vocab's size (every one of the 256 single
-        // bytes) -- whichever index argmax picks (including tie-break
-        // behavior, which favors the last index among equal logits),
+        // bytes) -- whichever index argmax picks (a tie goes to the first
+        // index),
         // it must be a real vocab entry that decodes back to a byte.
         let vocab_size = 256;
 
@@ -384,9 +384,7 @@ mod tests {
         // large positive constant -- since embedding is nonzero and
         // residual connections carry it through even with every other
         // weight zeroed out, this makes greedy argmax deterministically
-        // pick WINNER_ID regardless of any tie-breaking rule (avoids
-        // relying on the all-zero-logits case, where `max_by` breaks
-        // ties toward the *last* index, not token 0).
+        // pick WINNER_ID regardless of any tie-breaking rule .
         let output_head_data: Vec<f32> = (0..vocab_size * hidden_dim)
             .map(|i| {
                 if i / hidden_dim == WINNER_ID as usize {

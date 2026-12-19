@@ -319,6 +319,26 @@
      "candidates": []
     }
    ]
+  },
+  {
+   "name": "greedy, six tied",
+   "outcomes": [
+    {
+     "token": 5,
+     "freq": 1.0,
+     "candidates": []
+    }
+   ]
+  },
+  {
+   "name": "greedy, tied after a refusal",
+   "outcomes": [
+    {
+     "token": 11,
+     "freq": 1.0,
+     "candidates": []
+    }
+   ]
   }
  ]
 }
