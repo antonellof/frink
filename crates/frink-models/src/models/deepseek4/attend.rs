@@ -110,6 +110,22 @@ fn compress(
     c.push(state, batch.start_pos, &kv, &score, rms_eps)
 }
 
+/// The index key of each pooled block, before its rotation:
+/// `indexer.attn_k`, then `indexer.k_norm`. Upstream's latent is
+/// `[n_embd_head, 1, n_blocks]`, a column of its own per block, so however
+/// many a batch completes ggml multiplies them one at a time.
+fn project_keys(
+    k: &WeightMatrix,
+    norm: &[f32],
+    blocks: &[(usize, Vec<f32>)],
+    rms_eps: f32,
+) -> Vec<(usize, Vec<f32>)> {
+    blocks
+        .iter()
+        .map(|(pos, latent)| (*pos, rms_norm(&mul_mat(k, latent, 1), norm, rms_eps)))
+        .collect()
+}
+
 impl Attention {
     /// Stores the blocks `batch` completes, and their index keys.
     fn store_blocks(
@@ -133,16 +149,7 @@ impl Attention {
                 let state = state.expect("a compressed index key has a compressor state");
                 compress(c, state, batch, eps)
             }
-            Some(IndexKeys::Projected { k, norm }) => {
-                let latent: Vec<f32> = blocks.iter().flat_map(|b| b.1.iter().copied()).collect();
-                let keys = mul_mat(k, &latent, blocks.len());
-                let keys = keys.chunks_exact(norm.len());
-                blocks
-                    .iter()
-                    .zip(keys)
-                    .map(|(b, key)| (b.0, rms_norm(key, norm, eps)))
-                    .collect()
-            }
+            Some(IndexKeys::Projected { k, norm }) => project_keys(k, norm, &blocks, eps),
         };
         for (pos, mut row) in blocks {
             rope.apply(&mut row, pos);
@@ -277,6 +284,40 @@ impl Attention {
 mod tests {
     use super::*;
     use frink_core::attention::YarnScaling;
+    use frink_core::tensor::Tensor;
+
+    /// A batch that completes six blocks stores the keys of six batches of
+    /// one. As one product of six columns they took ggml's `sgemm` cell,
+    /// which upstream's shape never reaches: CI's x86 read
+    /// `deepseek41_mxfp4_tiny` WRONG in decode, its BF16 keys a last bit off.
+    /// F32 has an `sgemm` on every ISA, so it shows here too.
+    #[test]
+    fn a_blocks_index_key_does_not_depend_on_its_neighbours() {
+        let (cols, rows, n) = (256, 8, 6);
+        let wave = |len: usize, step: f32| -> Vec<f32> {
+            (0..len).map(|i| (i as f32 * step).sin() * 1.7).collect()
+        };
+        let norm = vec![1.0; rows];
+        let mut cells_apart = false;
+        for seed in 1..8 {
+            let w = wave(rows * cols, 0.37 * seed as f32);
+            let k = WeightMatrix::F32(Tensor::new(w, vec![rows, cols]));
+            let latent = wave(n * cols, 0.11 * seed as f32);
+            let blocks: Vec<(usize, Vec<f32>)> = latent
+                .chunks_exact(cols)
+                .enumerate()
+                .map(|(i, b)| (2 * i, b.to_vec()))
+                .collect();
+            let one_by_one: Vec<_> = blocks
+                .chunks(1)
+                .flat_map(|b| project_keys(&k, &norm, b, 1e-6))
+                .collect();
+            assert_eq!(project_keys(&k, &norm, &blocks, 1e-6), one_by_one);
+            let singly: Vec<f32> = blocks.iter().flat_map(|b| mul_mat(&k, &b.1, 1)).collect();
+            cells_apart |= mul_mat(&k, &latent, n) != singly;
+        }
+        assert!(cells_apart, "the two products tell apart");
+    }
 
     #[test]
     fn undo_is_the_inverse_rotation_of_the_trailing_channels_only() {

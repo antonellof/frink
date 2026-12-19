@@ -104,7 +104,7 @@ The same engine (`Deepseek4Engine`), with the differences read as data in
 |---|---|---|
 | Compressors | ratio 2 without overlap, and ratio 1, which has no gate: the row is the projected token. No `ape` | `compress::Geometry::plain` |
 | Sources | only `attention.kv_source_layers` own compressed rows and only `attention.indexer.source_layers` score them; every other layer uses the latest source's at or before it | `select::{History, Selections}` |
-| Index key | projected from the pooled block before its rotation (`indexer.attn_k`, `indexer.k_norm`); there is no second compressor | `attend::IndexKeys::Projected` |
+| Index key | projected from the pooled block before its rotation (`indexer.attn_k`, `indexer.k_norm`), each block a product of one column however many a batch completes; there is no second compressor | `attend::IndexKeys::Projected` |
 | Candidates | `candidate_source_layer` also ranks runs of `candidate_block_size` rows by their best score and keeps `candidate_top_k_blocks` of them, the newest always; later sources score inside those | `select::Candidates` |
 | Engram | on `ple.layers`, rolling hashes of the last 2 to `ple.ngram_size` tokens (through `engram.token_map`) name rows of one table; their projection, gated per stream, is added to the four streams | `engram.rs` |
 | Hyper-connections | a sublayer is reduced with the pre gates of the one before it (the first reads stream 0), the output with the last one's; no `output_hc_*` | `Deepseek4Hparams::lagged_gates` |
@@ -135,7 +135,8 @@ generic decoder only, and refuses this architecture as it does `deepseek4`.)
   decode from 6 and from 230 tokens, the long prompt as one batch, token by
   token and as `227,3`, which are three different answers; batches that
   must not change the answer; a small expert store equal to resident, to
-  the bit. On arm64 every step is bit for bit.
+  the bit. The goldens are CI's x86 answers; on arm64 frink is within
+  5e-5 of them, as libllama's own arm64 build is.
 - `tests/deepseek41_engram_table.rs`: the fixture with its table spread over
   a 2 GiB hole gives the same logits to the bit; loading reads no row and
   leaves no page of the table in core, and a prompt and 8 decode steps leave

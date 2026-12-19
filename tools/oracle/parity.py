@@ -92,7 +92,10 @@ def observe(frink, dumper, path, long=False):
     if prefill and decode and prefill.group(1) == "MATCH" and decode.group(1) == "MATCH":
         return "match", ""
     if prefill:
-        return f"prefill={prefill.group(1)},decode={decode.group(1) if decode else 'none'}", ""
+        steps = [" ".join(s.split()) for s in re.findall(r"^ *(step +\d+ .*)$", out, re.M)]
+        worst = re.findall(r"worst KL\S* \S+", out)
+        return (f"prefill={prefill.group(1)},decode={decode.group(1) if decode else 'none'}",
+                "; ".join(worst + steps[:6]))
     last = out.strip().splitlines()[-1] if out.strip() else f"exit {p.returncode}"
     ref_failed = "reference dumper failed" in out or "reference decode failed" in out
     frink_failed = "frink prefill" in out or "frink teacher-forced" in out
