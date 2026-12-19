@@ -1,7 +1,7 @@
 //! One image cut into several, as libmtmd's slicing preprocessors do it
 //! at the pin (`mtmd_image_preproc_out` with `grid_x` and `grid_y` set,
-//! `tools/mtmd/mtmd-image.cpp`), and the tiling that has a user here:
-//! Idefics3's ([`TileResize`], `mtmd_image_preprocessor_idefics3`).
+//! `tools/mtmd/mtmd-image.cpp`), and the tilings that have a
+//! user here: Idefics3's and InternVL's ([`TileResize`]).
 //!
 //! A projector that takes an image whole leaves [`ImageParts::One`]; one
 //! that tiles leaves an overview and a grid of tiles, each of which the
@@ -13,7 +13,7 @@
 //! grid is computed and checked before anything is allocated
 //! ([`TileResize::grid`]).
 
-use super::config::{refused, MmprojError};
+use super::config::{invalid, refused, MmprojError};
 use super::image::MAX_PIXELS;
 use super::preprocess::{letterbox, resize_pillow, Resample, RgbImage, SmartResize};
 
@@ -72,17 +72,29 @@ impl<T> ImageParts<T> {
 /// range (max 65536)").
 pub const MAX_RESIZE_SIDE: usize = 65536;
 
-/// `mtmd_image_preprocessor_idefics3`: square tiles of `side`, plus the
-/// whole image at one tile's size.
+/// How a tiling preprocessor chooses its grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileRule {
+    /// `clip.vision.preproc_image_size` (Idefics3): the longer side every
+    /// image is scaled to, up or down, before it is cut.
+    LongestEdge(usize),
+    /// Idefics3 converted before that key existed: the image cut at
+    /// about its own size, each side rounded to whole tiles.
+    Nearest,
+    /// `mtmd_image_preprocessor_internvl`: an image no side of which is
+    /// over a tile's is not cut at all; any other takes, of the grids
+    /// of `min` to `max` tiles ([`grid_candidates`]), the one that keeps
+    /// the most of its pixels and then wastes the least.
+    BestOf { min: usize, max: usize },
+}
+
+/// Square tiles of `side`, plus the whole image at one tile's size
+/// (`mtmd_image_preprocessor_idefics3` and `_internvl`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileResize {
     /// `clip.vision.image_size`.
     pub side: usize,
-    /// `clip.vision.preproc_image_size`: the longer side every image is
-    /// scaled to, up or down, before it is cut. `None` for a file
-    /// converted before the key existed, whose images are cut at about
-    /// their own size.
-    pub longest_edge: Option<usize>,
+    pub rule: TileRule,
 }
 
 /// The sizes an image passes through.
@@ -94,15 +106,51 @@ pub struct TileGrid {
     pub rows: usize,
 }
 
+/// `set_internvl_dhr_res_candidates` (`mtmd-model.cpp:4906`): the grids,
+/// `(columns, rows)`, in its order, which decides a tie. A `min` above 1
+/// bounds each side from below too, not only the product.
+pub fn grid_candidates(min: usize, max: usize) -> impl Iterator<Item = (usize, usize)> {
+    (min.max(1)..=max).flat_map(move |cols| {
+        let lo = min.div_ceil(cols).max(min);
+        (lo..=max / cols).map(move |rows| (cols, rows))
+    })
+}
+
+/// `select_best_resolution` (`mtmd-image.cpp`) over
+/// [`grid_candidates`], in its f32 and truncating arithmetic: an image so
+/// thin that it scales to no pixels in any of them takes the smallest.
+/// `None` when there is no candidate.
+fn best_grid(
+    (width, height): (usize, usize),
+    side: usize,
+    (min, max): (usize, usize),
+) -> Option<(usize, usize)> {
+    let mut best = None;
+    let (mut most_kept, mut least_wasted) = (0, i64::MAX);
+    for (cols, rows) in grid_candidates(min, max) {
+        let (cw, ch) = (cols * side, rows * side);
+        let scale = (cw as f32 / width as f32).min(ch as f32 / height as f32);
+        let scaled = |v: usize| (v as f32 * scale) as i64;
+        let kept = (scaled(width) * scaled(height)).min((width * height) as i64);
+        let wasted = (cw * ch) as i64 - kept;
+        if kept > most_kept || (kept == most_kept && wasted < least_wasted) {
+            (most_kept, least_wasted) = (kept, wasted);
+            best = Some((cols, rows));
+        }
+    }
+    best
+}
+
 impl TileResize {
-    /// The grid for a `width` by `height` image, refused when a side of
+    /// The grid for a `width` by `height` image, `None` for one that is
+    /// taken whole, as its overview alone; refused when a side of
     /// it would be 0 or over [`MAX_RESIZE_SIDE`] (upstream throws on
     /// either) or when the tiles together would hold more pixels than
     /// the largest image frink decodes ([`MAX_PIXELS`]).
-    pub fn grid(&self, width: usize, height: usize) -> Result<TileGrid, MmprojError> {
+    pub fn grid(&self, width: usize, height: usize) -> Result<Option<TileGrid>, MmprojError> {
         let side = self.side;
-        let (resized, (w, h)) = match self.longest_edge {
-            Some(longest) => {
+        let (resized, (w, h)) = match self.rule {
+            TileRule::LongestEdge(longest) => {
                 // `(int) (longest_edge / aspect_ratio)` in f64, then up
                 // to the next even number.
                 let aspect = width as f64 / height as f64;
@@ -117,7 +165,7 @@ impl TileResize {
                 };
                 (Some((w, h)), (w, h))
             }
-            None => {
+            TileRule::Nearest => {
                 // `calc_size_preserved_ratio` with no pixel limits: each
                 // side rounded to whole tiles, at least one.
                 let target = SmartResize {
@@ -128,6 +176,14 @@ impl TileResize {
                 }
                 .target(width, height);
                 (None, target)
+            }
+            TileRule::BestOf { .. } if width <= side && height <= side => return Ok(None),
+            TileRule::BestOf { min, max } => {
+                let (cols, rows) =
+                    best_grid((width, height), side, (min, max)).ok_or_else(|| {
+                        invalid(format!("no grid of {min} to {max} tiles a side fits"))
+                    })?;
+                (None, (cols * side, rows * side))
             }
         };
         if w == 0 || h == 0 || w > MAX_RESIZE_SIDE || h > MAX_RESIZE_SIDE {
@@ -148,11 +204,11 @@ impl TileResize {
                  pixels a side and {MAX_PIXELS} in all"
             )));
         }
-        Ok(TileGrid {
+        Ok(Some(TileGrid {
             resized,
             cols,
             rows,
-        })
+        }))
     }
 
     /// The overview and the tiles.
@@ -164,7 +220,10 @@ impl TileResize {
     /// the tiles cut from it letterboxed on black, both bicubic.
     pub fn cut(&self, img: &RgbImage) -> Result<ImageParts<RgbImage>, MmprojError> {
         let side = self.side;
-        let grid = self.grid(img.width, img.height)?;
+        let Some(grid) = self.grid(img.width, img.height)? else {
+            let whole = resize_pillow(img, side, side, Resample::Bicubic);
+            return Ok(ImageParts::One(whole));
+        };
         let (w, h) = (grid.cols * side, grid.rows * side);
         let (overview, refined) = match grid.resized {
             Some((rw, rh)) => {
@@ -211,12 +270,12 @@ mod tests {
     fn cut(longest_edge: Option<usize>) -> TileResize {
         TileResize {
             side: 20,
-            longest_edge,
+            rule: longest_edge.map_or(TileRule::Nearest, TileRule::LongestEdge),
         }
     }
 
     fn cols_rows(t: TileResize, w: usize, h: usize) -> (usize, usize) {
-        let g = t.grid(w, h).unwrap();
+        let g = t.grid(w, h).unwrap().unwrap();
         (g.cols, g.rows)
     }
 
@@ -228,8 +287,8 @@ mod tests {
     #[test]
     fn every_image_is_scaled_to_the_longest_edge_and_cut_into_whole_tiles() {
         let t = cut(Some(60));
-        assert_eq!(t.grid(105, 68).unwrap().resized, Some((60, 38)));
-        assert_eq!(t.grid(400, 100).unwrap().resized, Some((60, 16)));
+        assert_eq!(t.grid(105, 68).unwrap().unwrap().resized, Some((60, 38)));
+        assert_eq!(t.grid(400, 100).unwrap().unwrap().resized, Some((60, 16)));
         assert_eq!(cols_rows(t, 105, 68), (3, 2));
         assert_eq!(cols_rows(t, 68, 105), (2, 3));
         assert_eq!(cols_rows(t, 3, 2), (3, 2));
@@ -244,7 +303,7 @@ mod tests {
         let t = cut(None);
         assert_eq!(cols_rows(t, 105, 68), (5, 3));
         assert_eq!(cols_rows(t, 31, 9), (2, 1));
-        assert_eq!(t.grid(31, 9).unwrap().resized, None);
+        assert_eq!(t.grid(31, 9).unwrap().unwrap().resized, None);
     }
 
     /// Nothing a file or an image says reaches an allocation unchecked:
@@ -268,7 +327,7 @@ mod tests {
         // The last whole tile would pass the side limit.
         let t = TileResize {
             side: 1000,
-            longest_edge: Some(65536),
+            rule: TileRule::LongestEdge(65536),
         };
         assert!(refusal(t, 1000, 1).contains("66x1 tiles"));
     }
@@ -282,7 +341,7 @@ mod tests {
     fn tiles_are_cut_row_by_row() {
         let t = TileResize {
             side: 2,
-            longest_edge: Some(6),
+            rule: TileRule::LongestEdge(6),
         };
         let data = (0..6 * 4u8).flat_map(|i| [i, 100 + i, 200]).collect();
         let img = RgbImage::new(6, 4, data).unwrap();
@@ -297,5 +356,58 @@ mod tests {
         assert_eq!(red(&tiles[0]), [0, 1, 6, 7]);
         assert_eq!(red(&tiles[1]), [2, 3, 8, 9]);
         assert_eq!(red(&tiles[3]), [12, 13, 18, 19]);
+    }
+
+    /// InternVL's grids in upstream's order, columns first. From a least
+    /// of 2 neither side is ever 1, so (2, 3) has no grid at all.
+    ///
+    /// Sabotage: bound `rows` by `min.div_ceil(cols)` alone.
+    #[test]
+    fn the_grids_are_upstreams_in_its_order() {
+        let grids = |min, max| grid_candidates(min, max).collect::<Vec<_>>();
+        assert_eq!(
+            grids(1, 4),
+            [
+                (1, 1),
+                (1, 2),
+                (1, 3),
+                (1, 4),
+                (2, 1),
+                (2, 2),
+                (3, 1),
+                (4, 1)
+            ]
+        );
+        assert_eq!(grids(2, 6), [(2, 2), (2, 3), (3, 2)]);
+        assert_eq!(grids(2, 3), []);
+        assert_eq!(grids(1, 12).len(), 35);
+    }
+
+    /// The grid keeps the most of the image's own pixels, then wastes the
+    /// least; an image within one tile is not cut, one past it by a pixel
+    /// is; and one too thin to scale to a pixel takes the smallest grid,
+    /// as upstream's comparison leaves it.
+    ///
+    /// Sabotage: the tie decided for the larger grid (`>` for `<`).
+    #[test]
+    fn the_best_grid_keeps_the_most_pixels_and_wastes_the_least() {
+        let t = TileResize {
+            side: 20,
+            rule: TileRule::BestOf { min: 1, max: 6 },
+        };
+        assert_eq!(t.grid(20, 20).unwrap(), None);
+        assert_eq!(t.grid(3, 20).unwrap(), None);
+        // Wider than a tile by a pixel: two tiles keep every pixel, and
+        // four would too, wasting more.
+        assert_eq!(cols_rows(t, 21, 20), (2, 1));
+        assert_eq!(cols_rows(t, 60, 40), (3, 2));
+        assert_eq!(cols_rows(t, 40, 60), (2, 3));
+        assert_eq!(cols_rows(t, 24, 6), (2, 1));
+        assert_eq!(cols_rows(t, 1000, 1), (1, 1));
+        let t = TileResize {
+            side: 20,
+            rule: TileRule::BestOf { min: 2, max: 6 },
+        };
+        assert_eq!(cols_rows(t, 120, 6), (3, 2));
     }
 }

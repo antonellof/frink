@@ -207,6 +207,10 @@ deepseek4_mxfp4_tiny                     match                        make_deeps
 deepseek4_q8_tiny                        match                        make_deepseek4_fixture.py OUT --q8
 deepseek4_tiny                           match                        make_deepseek4_fixture.py OUT
 internlm2_tiny                           match                        make_internlm2_fixture.py OUT
+internvl_mmproj_f16_tiny                 both-fail                    make_internvl_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+internvl_mmproj_tiny                     both-fail                    make_internvl_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+internvl_qknorm_mmproj_tiny              both-fail                    make_internvl_mmproj_fixture.py OUT --qk-norm  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+internvl_text_tiny                       match                        make_internvl_mmproj_fixture.py OUT --text
 jais2_tiny                               match                        make_proj_bias_fixture.py jais2 OUT
 jais_tiny                                match                        make_alibi_fixture.py OUT --arch jais
 jamba_tiny                               match                        make_mamba_fixture.py OUT

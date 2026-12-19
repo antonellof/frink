@@ -31,7 +31,7 @@ use frink_models::mmproj::idefics3::Idefics3Vision;
 use frink_models::mmproj::ops::{Matrix, NormKind};
 use frink_models::mmproj::preprocess::Resize;
 use frink_models::mmproj::projector::Projector;
-use frink_models::mmproj::tiles::TileResize;
+use frink_models::mmproj::tiles::{TileResize, TileRule};
 
 include!("common/mmproj_idefics3_goldens.rs");
 
@@ -115,18 +115,16 @@ fn the_idefics3_mmproj_loads_its_own_parts() {
     assert_eq!(hp.projector, Projector::Idefics3);
     assert_eq!((hp.norm, hp.ffn_op), (NormKind::Layer, FfnOp::Gelu));
     assert_eq!((hp.n_merge, tower.side(), tower.n_tokens()), (2, 6, 9));
-    let tiles = |longest_edge| {
-        Resize::Tiles(TileResize {
-            side: 36,
-            longest_edge,
-        })
-    };
-    assert_eq!(hp.resize, tiles(Some(108)));
-    assert_eq!(idefics3(fixture(NOEDGE)).hparams.resize, tiles(None));
+    let tiles = |rule| Resize::Tiles(TileResize { side: 36, rule });
+    assert_eq!(hp.resize, tiles(TileRule::LongestEdge(108)));
+    assert_eq!(
+        idefics3(fixture(NOEDGE)).hparams.resize,
+        tiles(TileRule::Nearest)
+    );
     // Written as 0 the key means what its absence does
     // (`image_longest_edge > 0`).
     let zero = with_key(IDEFICS3, "edge0", EDGE_KEY, Some(0));
-    assert_eq!(zero.hparams.resize, tiles(None));
+    assert_eq!(zero.hparams.resize, tiles(TileRule::Nearest));
     let text = frink_gguf::GgufFile::open(fixture("idefics3_text_tiny.gguf")).unwrap();
     let n_embd = text.metadata_u64("llama.embedding_length").unwrap() as usize;
     assert_eq!(tower.n_embd_out(), n_embd);

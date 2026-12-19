@@ -105,6 +105,8 @@ pub trait VisionOps {
     fn add(&mut self, acc: &mut Self::Act, x: &Self::Act) -> Result<(), MmprojError>;
     /// `x[r] += bias` for every row of `bias.len()`.
     fn add_rows(&mut self, x: &mut Self::Act, bias: &[f32]) -> Result<(), MmprojError>;
+    /// `x[r] *= scale` for every row (`ggml_mul` by a vector).
+    fn mul_rows(&mut self, x: &mut Self::Act, scale: &[f32]) -> Result<(), MmprojError>;
     /// `ggml_gelu`, in place.
     fn gelu(&mut self, x: &mut Self::Act) -> Result<(), MmprojError>;
     /// `ggml_gelu_quick` over rows of `width`, in place.
@@ -287,6 +289,15 @@ impl VisionOps for Host {
         for row in x.chunks_exact_mut(bias.len()) {
             for (v, b) in row.iter_mut().zip(bias) {
                 *v += b;
+            }
+        }
+        Ok(())
+    }
+
+    fn mul_rows(&mut self, x: &mut Vec<f32>, scale: &[f32]) -> Result<(), MmprojError> {
+        for row in x.chunks_exact_mut(scale.len()) {
+            for (v, s) in row.iter_mut().zip(scale) {
+                *v *= s;
             }
         }
         Ok(())

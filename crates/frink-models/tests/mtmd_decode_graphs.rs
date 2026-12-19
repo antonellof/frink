@@ -373,7 +373,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 30] = [
+const GOLDENS: [GoldenRow; 34] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -523,6 +523,30 @@ const GOLDENS: [GoldenRow; 30] = [
         "idefics3_noedge_mmproj",
         "idefics3_text",
         &["small"],
+    ),
+    (
+        "internvl_large",
+        "internvl_mmproj",
+        "internvl_text",
+        &["large"],
+    ),
+    (
+        "internvl_two_b5",
+        "internvl_mmproj",
+        "internvl_text",
+        &["tall", "small"],
+    ),
+    (
+        "internvl_small",
+        "internvl_mmproj",
+        "internvl_text",
+        &["small"],
+    ),
+    (
+        "internvl_qknorm_strip",
+        "internvl_qknorm_mmproj",
+        "internvl_text",
+        &["strip"],
     ),
 ];
 
@@ -818,11 +842,11 @@ fn idefics3_decodes_through_an_image_of_one_tile() {
     check_named("idefics3_noedge_small");
 }
 
-/// The rules Idefics3's decode keeps matter on these fixtures, as
+/// The rules Idefics3's and InternVL's decodes keep matter on these fixtures, as
 /// [`pixtral_rows_are_causal_and_unscaled`] has it for Pixtral's.
 #[test]
-fn idefics3_rows_are_causal_and_unscaled() {
-    for name in ["idefics3_large", "idefics3_two_b5"] {
+fn tiled_rows_are_causal_and_unscaled() {
+    for name in ["idefics3_large", "idefics3_two_b5", "internvl_large"] {
         let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
         let g = golden(name);
         for edit in [Edit::NonCausal, Edit::ScaledRows] {
@@ -832,6 +856,34 @@ fn idefics3_rows_are_causal_and_unscaled() {
             assert!(w > 4.0 * TOL, "{name}: a sabotaged rule misses by only {w}");
         }
     }
+}
+
+/// InternVL (docs/plans/multimodal.md, step 7) through a `qwen2` text
+/// tower: `<img>`, six tiles row by row and the overview with no token
+/// between them, `</img>`, causal, at text positions.
+///
+/// Sabotage: `overview_first: true` (`mmproj::markers`): the chunks are
+/// the same size, so the logits go red, not the chunk lines.
+#[test]
+fn internvl_decodes_through_seven_chunks_with_nothing_between() {
+    check_named("internvl_large");
+}
+
+/// A tiled image (2 by 3) and one that is its overview alone, in one
+/// prompt, in batches of five.
+#[test]
+fn internvl_decodes_through_a_tiled_image_and_a_whole_one() {
+    check_named("internvl_two_b5");
+}
+
+#[test]
+fn internvl_decodes_through_an_image_within_one_tile() {
+    check_named("internvl_small");
+}
+
+#[test]
+fn internvl_with_normed_q_and_k_decodes_through_an_elongated_image() {
+    check_named("internvl_qknorm_strip");
 }
 
 /// Where the text resumes after each image decides every later image's

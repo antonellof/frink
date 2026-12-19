@@ -293,6 +293,25 @@ mod decodes {
         );
     }
 
+    /// InternVL (step 7) through a `qwen2` text tower, on both engines:
+    /// 3 by 2 tiles and the overview between `<img>` and `</img>`, a tiled
+    /// image beside one taken whole, and the tower that norms Q and K.
+    ///
+    /// Sabotage: the overview first (`mmproj::markers`); red.
+    #[test]
+    fn internvl_through_the_cli() {
+        let (mmproj, text) = ("internvl_mmproj", "internvl_text");
+        check("internvl_large", mmproj, text, "large");
+        check_images("internvl_two_b5", mmproj, text, &["tall", "small"], None);
+        check("internvl_small", mmproj, text, "small");
+        check(
+            "internvl_qknorm_strip",
+            "internvl_qknorm_mmproj",
+            text,
+            "strip",
+        );
+    }
+
     /// An image's tiles count against the context: 63 image rows and
     /// their markers, 85 in all, are refused at `-c 85`, which leaves no
     /// room to generate, and served at `-c 86`, one token.

@@ -11,7 +11,8 @@
 //! (`models/qwen3vl.cpp`), Gemma 3 and Idefics3 by SigLIP's
 //! (`models/siglip.cpp`),
 //! Pixtral by its own (`models/pixtral.cpp`) and `mlp` by LLaVA's
-//! (`models/llava.cpp`); `lightonocr`, which shares Pixtral's graph
+//! (`models/llava.cpp`) and `internvl` by its own
+//! (`models/internvl.cpp`); `lightonocr`, which shares Pixtral's graph
 //! upstream, and `ldp`, `ldpv2` and `adapter`, which share LLaVA's, are
 //! other projectors and stay refused.
 //! The other Gemma projectors (`gemma3nv`, `gemma4v`, ...) are other
@@ -140,6 +141,7 @@ pub const SERVED: &[&str] = &[
     PIXTRAL,
     MLP,
     IDEFICS3,
+    INTERNVL,
 ];
 
 /// Qwen2-VL's merger (`PROJECTOR_TYPE_QWEN2VL`, `models/qwen2vl.cpp`).
@@ -171,6 +173,11 @@ pub const MLP: &str = "mlp";
 /// SmolVLM2.
 pub const IDEFICS3: &str = "idefics3";
 
+/// InternVL's ViT, pixel shuffle, MLP and tiles
+/// (`PROJECTOR_TYPE_INTERNVL`, `models/internvl.cpp`): InternVL 2.5 and
+/// 3.
+pub const INTERNVL: &str = "internvl";
+
 /// The projector a served string selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Projector {
@@ -189,6 +196,8 @@ pub enum Projector {
     Mlp,
     /// `idefics3`: [`crate::mmproj::idefics3`].
     Idefics3,
+    /// `internvl`: [`crate::mmproj::internvl`].
+    InternVl,
 }
 
 impl Projector {
@@ -202,6 +211,7 @@ impl Projector {
             Self::Pixtral => PIXTRAL,
             Self::Mlp => MLP,
             Self::Idefics3 => IDEFICS3,
+            Self::InternVl => INTERNVL,
         }
     }
 }
@@ -228,6 +238,7 @@ pub fn classify(projector_type: &str) -> ProjectorVerdict {
         PIXTRAL => ProjectorVerdict::Served(Projector::Pixtral),
         MLP => ProjectorVerdict::Served(Projector::Mlp),
         IDEFICS3 => ProjectorVerdict::Served(Projector::Idefics3),
+        INTERNVL => ProjectorVerdict::Served(Projector::InternVl),
         other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
             ProjectorVerdict::Refused(other.to_string())
         }

@@ -4,12 +4,13 @@
 //! What exists (steps 1 to 8): the Qwen2-VL vision tower
 //! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters), the
 //! Qwen3-VL one (`qwen3vl_merger`), Gemma 3's (`gemma3`, step 7),
-//! Pixtral's (`pixtral`, step 7), LLaVA 1.5's (`mlp`, step 7) and
-//! Idefics3's (`idefics3`, SmolVLM, step 7) loaded ([`config`],
-//! [`gemma3`], [`pixtral`], [`llava`], [`idefics3`]), their image
+//! Pixtral's (`pixtral`, step 7), LLaVA 1.5's (`mlp`, step 7),
+//! Idefics3's (`idefics3`, SmolVLM, step 7) and InternVL's (`internvl`,
+//! step 7) loaded ([`config`], [`gemma3`], [`pixtral`], [`llava`],
+//! [`idefics3`], [`internvl`]), their image
 //! preprocessing ([`preprocess`], and [`tiles`] where one image becomes
 //! several) and their encoders ([`qwen2vl`], [`qwen3vl`], [`gemma3`],
-//! [`pixtral`], [`llava`], [`idefics3`], built from the shared blocks of
+//! [`pixtral`], [`llava`], [`idefics3`], [`internvl`], built from the shared blocks of
 //! [`graph`] and [`siglip`]), written once
 //! against [`backend::VisionOps`] and run on the host CPU
 //! ([`backend::Host`]) or on Metal (`metal`, on a Metal build), where
@@ -17,7 +18,8 @@
 //! to libmtmd's image embeddings. Every other projector type is refused
 //! by name ([`projector`]). [`decode`] tokenizes a prompt around an
 //! image, with the text [`markers`] gives each projector, and decodes it
-//! through the `qwen2vl`, `qwen3vl`, `gemma3`, `mistral3` or `llama` text
+//! through the `qwen2vl`, `qwen3vl`, `gemma3`, `mistral3`, `llama` or
+//! `qwen2` text
 //! tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
 //! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
 //! server's chat routes reach all of it, and a companion mmproj found
@@ -31,6 +33,7 @@ pub mod gemma3;
 pub mod graph;
 pub mod idefics3;
 pub mod image;
+pub mod internvl;
 pub mod llava;
 pub mod markers;
 #[cfg(feature = "metal")]

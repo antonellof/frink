@@ -18,12 +18,13 @@
 
 use super::backend::{Host, Tap, VisionOps};
 use super::config::{invalid, refused, square_grid, Arm, MmprojError, VisionHparams};
+use super::graph::pixel_shuffle;
 use super::ops::{Linear, NormKind};
 use super::preprocess::{NormalizedImage, Resize};
 use super::projector::Projector;
 use super::reader::{u32_key, Reader};
 use super::siglip::{self, Siglip};
-use super::tiles::{TileResize, MAX_RESIZE_SIDE};
+use super::tiles::{TileResize, TileRule, MAX_RESIZE_SIDE};
 
 use frink_gguf::{GgufFile, TensorSource};
 
@@ -81,25 +82,6 @@ impl Idefics3Vision {
     }
 }
 
-/// `build_patch_merge_permute` (`mtmd-graph.cpp:718`) over a `side` by
-/// `side` grid of rows of `e` that blocks of `s` tile: one row per
-/// block, blocks in raster order, each its patches' rows end to end in
-/// raster order inside the block.
-pub fn pixel_shuffle(grid: &[f32], side: usize, s: usize, e: usize) -> Vec<f32> {
-    let blocks = side / s;
-    let mut out = Vec::with_capacity(grid.len());
-    for by in 0..blocks {
-        for bx in 0..blocks {
-            for y in by * s..(by + 1) * s {
-                // The block's patches in one row of the grid are
-                // contiguous.
-                out.extend_from_slice(&grid[(y * side + bx * s) * e..][..s * e]);
-            }
-        }
-    }
-    out
-}
-
 /// The Idefics3 arm of `load_hparams` (`mtmd-model.cpp:437`): the
 /// shuffle's factor from `clip.vision.projector.scale_factor`, and the
 /// tiling preprocessor with `clip.vision.preproc_image_size` as its
@@ -138,7 +120,7 @@ pub(super) fn arm(
         n_merge,
         resize: Resize::Tiles(TileResize {
             side: image_size,
-            longest_edge,
+            rule: longest_edge.map_or(TileRule::Nearest, TileRule::LongestEdge),
         }),
     })
 }
@@ -150,7 +132,7 @@ pub(super) fn load_idefics3(file: &GgufFile) -> Result<Idefics3Vision, MmprojErr
     let projector = Projector::Idefics3;
     let hp = super::config::hparams(file, projector)?;
     let mut r = Reader::new(file);
-    let tower = siglip::load(&mut r, &hp)?;
+    let tower = siglip::load(&mut r, &hp, siglip::SIGLIP)?;
     let name = "mm.model.fc.weight";
     let rows = r.dim(name, 1)?;
     let fc = Linear {
@@ -163,24 +145,4 @@ pub(super) fn load_idefics3(file: &GgufFile) -> Result<Idefics3Vision, MmprojErr
         tower,
         fc,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A 4x4 grid of two channels, in blocks of 2: the first block is
-    /// patches 0, 1, 4, 5 in that order with each patch's channels
-    /// together, the second 2, 3, 6, 7.
-    ///
-    /// Sabotage: read a block column by column (0, 4, 1, 5).
-    #[test]
-    fn a_block_is_its_patches_end_to_end_in_raster_order() {
-        let grid: Vec<f32> = (0..16).flat_map(|v| [v as f32, 100.0 + v as f32]).collect();
-        let out = pixel_shuffle(&grid, 4, 2, 2);
-        assert_eq!(out.len(), grid.len());
-        assert_eq!(out[..8], [0.0, 100.0, 1.0, 101.0, 4.0, 104.0, 5.0, 105.0]);
-        assert_eq!(out[8..16], [2.0, 102.0, 3.0, 103.0, 6.0, 106.0, 7.0, 107.0]);
-        assert_eq!(out[16], 8.0, "the third block starts the second row");
-    }
 }

@@ -137,8 +137,8 @@ pub enum Resize {
         /// `hparams.image_pad_color`.
         pad: [u8; 3],
     },
-    /// `mtmd_image_preprocessor_idefics3`: an overview and a grid of
-    /// tiles.
+    /// `mtmd_image_preprocessor_idefics3` and `_internvl`: an overview
+    /// and a grid of tiles.
     Tiles(TileResize),
 }
 
@@ -165,8 +165,10 @@ impl Resize {
             }
             Self::Letterbox { side, .. } => ImageParts::One((side, side)),
             Self::Tiles(tiles) => {
-                let grid = tiles.grid(width, height)?;
                 let tile = (tiles.side, tiles.side);
+                let Some(grid) = tiles.grid(width, height)? else {
+                    return Ok(ImageParts::One(tile));
+                };
                 ImageParts::Tiled {
                     overview: tile,
                     tiles: vec![tile; grid.cols * grid.rows],

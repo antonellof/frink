@@ -306,6 +306,7 @@ pub(super) fn load_llava(file: &GgufFile) -> Result<LlavaVision, MmprojError> {
             fused_qkv: false,
             qkv_bias_required: false,
             legacy_ffn_swap: true,
+            qk_norm_and_layer_scale: false,
         },
     )?;
     layers.truncate(run);

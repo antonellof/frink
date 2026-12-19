@@ -16,7 +16,7 @@
 //!
 //! Listed with `llama` under the same evidence (`crate::models::llama`).
 
-use super::facts::{ArchFacts, TensorFacts};
+use super::facts::{ArchFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
@@ -25,6 +25,15 @@ pub const FACTS: ArchFacts = ArchFacts {
     tensors: TensorFacts {
         output_bias: Some(Presence::Optional),
         ..ArchFacts::DEFAULT.tensors
+    },
+    topology: TopologyFacts {
+        // An InternVL image (a NEOX rope is `MTMD_POS_TYPE_NORMAL`).
+        // `build_inp_embd(model.tok_embd)` scales nothing; an embedding
+        // row enters as it is.
+        text_position_embedding_rows: Some(
+            "src/models/qwen2.cpp:62; llama-graph.cpp:3021-3045; tools/mtmd/mtmd.cpp:917-933",
+        ),
+        ..ArchFacts::DEFAULT.topology
     },
     ..ArchFacts::DEFAULT
 };

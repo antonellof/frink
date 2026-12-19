@@ -441,6 +441,15 @@ mod served {
         images: &["tall", "small"],
     };
 
+    /// Two images through the InternVL tower (step 7) and a `qwen2` text
+    /// tower: 2 by 3 tiles and their overview, then one within a tile.
+    const INTERNVL: Case = Case {
+        golden: "internvl_two_b5",
+        text: "internvl_text",
+        mmproj: "internvl_mmproj",
+        images: &["tall", "small"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -602,6 +611,14 @@ mod served {
         every_chat_route_answers_libmtmds_tokens(IDEFICS3).await;
     }
 
+    /// A tiled image and a whole one through the three routes.
+    ///
+    /// Sabotage: `</img>` dropped (`mmproj::markers`); red.
+    #[tokio::test]
+    async fn internvl_images_reach_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(INTERNVL).await;
+    }
+
     /// An image's rows are counted before the encoder runs: a deployment
     /// whose context they fill refuses the request in `media::chunks`,
     /// with the refusal any prompt too long gets, rather than encoding
@@ -718,6 +735,15 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_idefics3_images_reach_libmtmds_tokens_through_every_chat_route() {
         on_metal(IDEFICS3).await;
+    }
+
+    /// [`internvl_images_reach_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_internvl_images_reach_libmtmds_tokens_through_every_chat_route() {
+        on_metal(INTERNVL).await;
     }
 
     #[cfg(feature = "metal")]

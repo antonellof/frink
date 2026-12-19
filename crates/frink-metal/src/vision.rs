@@ -150,6 +150,20 @@ kernel void vision_gelu_quick_f32(
     }
 }
 
+// `x[r] *= scale` for every row of `width`: `ggml_mul` by a broadcast
+// vector (a ViT's layer scale), in place.
+kernel void vision_mul_rows_f32(
+    device float* x [[buffer(0)]],
+    constant uint& n [[buffer(1)]],
+    device const float* scale [[buffer(2)]],
+    constant uint& width [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        x[i] *= scale[i % width];
+    }
+}
+
 // Rows of `cols` as half rows of `padded`, the tail zero: a GEMM's
 // half activations (`kernel_mul_mm`'s tile rounds them to half anyway).
 // With `bf16`, each value is first rounded to bf16 as
@@ -592,6 +606,15 @@ impl VisionSession {
         encode_vec_add_rows(&enc, &device, &x.buf, &b_buf, bias.len() as u32, rows)
     }
 
+    /// `x[r] *= scale` for every row of `scale.len()`.
+    pub fn mul_rows(&mut self, x: &VisionBuf, scale: &[f32]) -> Result<(), MetalError> {
+        assert!(
+            !scale.is_empty() && x.len.is_multiple_of(scale.len()),
+            "vision mul_rows: rows"
+        );
+        self.in_place("vision_mul_rows_f32", x, Some(scale))
+    }
+
     /// `build_norm`: rows of `width` normalised, times `w`, plus `b`.
     pub fn norm(
         &mut self,
@@ -697,14 +720,24 @@ impl VisionSession {
         Ok(out)
     }
 
-    fn unary(&mut self, name: &'static str, x: &VisionBuf) -> Result<(), MetalError> {
+    /// The kernel `name` over every element of `x`, in place, with the
+    /// vector each row takes when it reads one.
+    fn in_place(
+        &mut self,
+        name: &'static str,
+        x: &VisionBuf,
+        row: Option<&[f32]>,
+    ) -> Result<(), MetalError> {
         if x.len == 0 {
             return Ok(());
         }
         let (enc, device) = self.encoder()?;
         let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, name)?;
+        let row_buf = row.map(|r| upload_f32(&device, r)).transpose()?;
         enc.setComputePipelineState(&pipe.0);
-        // SAFETY: as in `rows_to_f16`.
+        // SAFETY: as in `rows_to_f16`; the kernels that read buffers 2
+        // and 3 are called with `row`, whose length is the width bound
+        // beside it.
         unsafe {
             enc.setBuffer_offset_atIndex(Some(&x.buf), 0, 0);
             let mut n_u = x.len as u32;
@@ -713,6 +746,15 @@ impl VisionSession {
                 4,
                 1,
             );
+            if let (Some(buf), Some(r)) = (&row_buf, row) {
+                enc.setBuffer_offset_atIndex(Some(buf), 0, 2);
+                let mut width = r.len() as u32;
+                enc.setBytes_length_atIndex(
+                    NonNull::new(&mut width as *mut u32 as *mut _).unwrap(),
+                    4,
+                    3,
+                );
+            }
         }
         dispatch_counted(
             &enc,
@@ -732,12 +774,12 @@ impl VisionSession {
 
     /// `ggml_gelu`, in place.
     pub fn gelu(&mut self, x: &VisionBuf) -> Result<(), MetalError> {
-        self.unary("vision_gelu_f32", x)
+        self.in_place("vision_gelu_f32", x, None)
     }
 
     /// `ggml_gelu_quick`, in place.
     pub fn gelu_quick(&mut self, x: &VisionBuf) -> Result<(), MetalError> {
-        self.unary("vision_gelu_quick_f32", x)
+        self.in_place("vision_gelu_quick_f32", x, None)
     }
 
     /// `ggml_swiglu_split(gate, up)`: `silu(gate) * up`.

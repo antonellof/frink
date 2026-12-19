@@ -92,9 +92,11 @@ most used community ones), and by what each adds:
 4. **`idefics3`** (SmolVLM, SmolVLM2; text `llama`): the SigLIP tower
    Gemma 3 uses, with a pixel shuffle and image tiling. Landed (below),
    the first projector whose image is several chunks.
-5. **`internvl`** (InternVL 2.5 and 3; text `qwen2`), **`minicpmv`**
-   (MiniCPM-V 2.6 and 4; text `qwen2`): each a dynamic tiling scheme
-   of its own.
+5. **`internvl`** (InternVL 2.5 and 3; text `qwen2`): the same ViT with
+   a class token and layer scales, and a grid of tiles chosen per image.
+   Landed (below).
+6. **`minicpmv`** (MiniCPM-V 2.6 and 4; text `qwen2`): a dynamic tiling
+   scheme of its own.
 
 ## Steps
 
@@ -123,7 +125,7 @@ most used community ones), and by what each adds:
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them
    ("After Qwen" above): Gemma 3 first, then Pixtral, LLaVA 1.5 and,
-   with images cut into tiles, Idefics3 (all landed, below).
+   with images cut into tiles, Idefics3 and InternVL (all landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -131,8 +133,8 @@ most used community ones), and by what each adds:
 ## What is refused
 
 Every projector string the pin names, other than `qwen2vl_merger`,
-`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp` and
-`idefics3`, is refused with that string and this file named
+`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`,
+`idefics3` and `internvl`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
@@ -141,7 +143,7 @@ string. A string the pin does not name is refused as unknown.
 
 `ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
-`ultravox`, `internvl`, `llama4`, `qwen2a`,
+`ultravox`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
 `qwen2.5o`, `voxtral`, `voxtral_rt`, `meralion`, `musicflamingo`,
 `lfm2`, `lfm3vl`, `d1omni_v`, `kimivl`, `paddleocr`, `lightonocr`,
@@ -242,7 +244,8 @@ class token. `v.class_embd`, the patch bias, `v.pre_ln`, `v.post_ln` and
 the blocks' biases are optional. A feature layer past `block_count` is
 invalid.
 
-Within an `idefics3` file: see "Step 7 as landed: Idefics3".
+Within an `idefics3` file: see "Step 7 as landed: Idefics3". Within an
+`internvl` file: see "Step 7 as landed: InternVL".
 
 ## Step 1 as landed
 
@@ -1735,10 +1738,23 @@ decode, from the CLI, the server and the library, through a plain
 mmprojs are held to libmtmd; BF16 and Q8_0 blocks load through the
 readers the other towers use, with no Idefics3 golden of their own.
 
-**No real SmolVLM file has been run** (agents download no models). The
-run still to do, against `llama-mtmd-cli` built at the pin, with a model
-of upstream's own test (`ggml-org/SmolVLM-500M-Instruct-GGUF`,
-`tools/mtmd/tests.sh`):
+**A real SmolVLM has been run**: `ggml-org/SmolVLM-500M-Instruct-GGUF`
+(a model of upstream's own test, `tools/mtmd/tests.sh`), Q8_0 text and
+Q8_0 mmproj, one 996x1000 JPEG (five image chunks of 64 rows), 48 greedy
+tokens, against libmtmd + libllama at the pin on the CPU
+(`tools/oracle/mtmd_decode.cpp` with a larger `MTMD_N_CTX`):
+
+- The CPU, with an f32 and with an f16 KV, and the Metal encoder with the
+  decode on the CPU: the reference's text.
+- The decode on Metal, with either encoder, parts from it at generated
+  token 18, where the reference's top two are 0.037 apart, the closest of
+  the 48.
+- The cause is the precision of Q8_0 activations, not the image path.
+  `frink parity` on text alone (20 tokens, 32 steps) is at KL 0 on the
+  CPU, at worst 3.135e-3 on Metal, and at worst 3.112e-3 on the CPU with
+  `FRINK_CPU_INT_DOT=0`, at the same steps ([CLI](../CLI.md)).
+
+Still to do, against `llama-mtmd-cli` itself:
 
 ```bash
 llama-mtmd-cli -m SmolVLM-500M-Instruct-Q8_0.gguf \
@@ -1846,6 +1862,172 @@ and 7.2e-5 (decode logits), every token and chunk line the same.
   as one row, the plan's grid swapped, the pixel bound loosened, the
   markers looked up among special tokens only, each refusal removed.
 
+## Step 7 as landed: InternVL
+
+The `internvl` projector is served on the CPU and on Metal, encoder and
+decode, from the CLI, the server and the library, through a `qwen2` text
+model: InternVL 2.5 and 3. F32 and F16 mmprojs are held to libmtmd; BF16
+and Q8_0 blocks load through the readers the other towers use, with no
+InternVL golden of their own.
+
+The sizes whose text model is InternLM (`internlm2`) are refused when
+the image reaches the text model, by that model's name: only `qwen2` is
+held to libmtmd here.
+
+**A real InternVL3 has been run**: `ggml-org/InternVL3-1B-Instruct-GGUF`
+(a model of upstream's own test, `tools/mtmd/tests.sh`), Q8_0 text and
+Q8_0 mmproj, 48 greedy tokens, against libmtmd + libllama at the pin on
+the CPU. The images are upstream's `tools/mtmd/test-1.jpeg` as it is
+(640x488, four tiles and the overview), turned a quarter (the same
+count), and at 400x305 (the overview alone). Both engines run llama.cpp's
+defaults: f16 KV, flash attention
+(`MTMD_CTK=f16 MTMD_CTV=f16 MTMD_FLASH_ATTN=1 MTMD_N_BATCH=512
+MTMD_N_CTX=4096` for `tools/oracle/mtmd_decode.cpp`).
+
+**On the CPU frink is libllama on one thread**: all 48 tokens of all three
+images, every step within KL 5.4e-12, and the encoder's rows (2,523,136
+values) bit for bit.
+
+libllama's own text changes with its thread count, since from 512 cells up
+it merges one accumulator per thread (split-KV, ADR 0009): between one
+thread (`MTMD_THREADS=1`) and its default four it is up to KL 7.4e-3 from
+itself. So each run is held to both; a cell names the first generated
+token that differs, counted from 0, and how far apart the reference's top
+two are there:
+
+| run | reference | 640x488 | 488x640 | 400x305 |
+|---|---|---|---|---|
+| libllama, 4 threads | 1 thread | 35 (0.017) | 38 (0.100) | 15 (0.017) |
+| CPU | 1 thread | same | same | same |
+| CPU | 4 threads | 35 (0.068) | 38 (0.038) | 15 (0.032) |
+| Metal encoder, CPU decode | 1 thread | 35 (0.017) | 21 (0.024) | same |
+| Metal encoder, CPU decode | 4 threads | same | 21 (0.020) | 15 (0.032) |
+| CPU encoder, Metal decode | 1 thread | same | 46 (0.045) | same |
+| CPU encoder, Metal decode | 4 threads | 35 (0.068) | 38 (0.038) | 15 (0.032) |
+| Metal both | 1 thread | same | 1 (0.019) | 25 (0.098) |
+| Metal both | 4 threads | 35 (0.068) | 1 (0.153) | 15 (0.032) |
+
+Metal multiplies f32 activations where the CPU rounds them to Q8_0
+([CLI](../CLI.md)). That alone, on the CPU with `FRINK_CPU_INT_DOT=0`,
+moves the first token of 488x640 by KL 9.2e-3.
+
+An f32 KV is not a like-for-like comparison: libllama casts it to f16
+before flash attention and frink keeps it f32 (ADR 0009), which on this
+model moves frink's text decode by up to KL 1.3e-2.
+
+Still to do, against `llama-mtmd-cli` itself:
+
+```bash
+llama-mtmd-cli -m InternVL3-1B-Instruct-Q8_0.gguf \
+  --mmproj mmproj-InternVL3-1B-Instruct-Q8_0.gguf --image cat.png \
+  -p "What is in this picture?" -n 64 --temp 0
+
+frink -m InternVL3-1B-Instruct-Q8_0.gguf \
+  --mmproj mmproj-InternVL3-1B-Instruct-Q8_0.gguf --image cat.png \
+  -p "What is in this picture?" -n 64 --temp 0 --repeat-penalty 1.0
+```
+
+Run the second with `-dev none` too.
+
+### The encoder, as upstream builds it
+
+`mtmd_graph_internvl` (`models/internvl.cpp`) is the `build_inp` and
+`build_vit` SigLIP uses, so the tower is `mmproj/siglip.rs` with a class
+token, and the arm is `mmproj/internvl.rs`:
+
+| upstream | frink |
+|---|---|
+| `ggml_concat(cls, inp, 1)`: the class token in FRONT of the patches (LLaVA's graph puts it after them), each row its own position, row 0 dropped after the blocks | `Siglip::class_embd` |
+| `ls1` and `ls2`, what a block's attention and FFN output are multiplied by | `VisionLayer::{ls1, ls2}`, `VisionOps::mul_rows` |
+| `attn_q_norm` and `attn_k_norm` over a whole row, in the 6B ViT | `VisionLayer::{q_norm, k_norm}` |
+| RMS norms when the tower is 3200 wide and 45 blocks deep (the 6B ViT of the 26B, 38B and 78B models), LayerNorm otherwise | `internvl::norm_kind` |
+| a reshape and `permute(0, 2, 1, 3)`, twice | `graph::pixel_shuffle`, Idefics3's |
+| `mm.model.mlp.0`, a LayerNorm with eps 1e-5 whatever the tower's; `.1`, GELU, `.3` | `InternVlVision::{norm, mlp}` |
+
+**The pixel shuffle is Idefics3's.** This plan said InternVL's was of
+another order. The two graphs spell it differently, and on the square
+grid both give each block's patches end to end, row by row, the blocks in
+raster order: one function serves both, bit for bit.
+
+`mtmd_image_preprocessor_internvl` (`mtmd-image.cpp:1482`) is
+`llava_uhd`'s with a list of grids:
+
+- An image with no side over `image_size` is not cut. It is the overview
+  alone, STRETCHED to the square: one chunk.
+- Any other is cut by the grid, of `preproc_min_tiles` to
+  `preproc_max_tiles` (1 and 12 when the file has neither), that keeps
+  the most of its own pixels and then wastes the least
+  (`select_best_resolution`); the image is letterboxed into it on black,
+  bicubic, and cut row by row. The overview is added even when the grid
+  is a single tile.
+- `set_internvl_dhr_res_candidates` bounds each SIDE of a grid by the
+  least number of tiles, not only the product: from a least of 2 there is
+  no 1 by N grid.
+
+### The decode
+
+Causal, at text positions, unscaled. `<img>`, the tiles row by row, the
+overview, `</img>`, with no token between two of them.
+
+`llama-mtmd-cli` and llama-server may put several tiles in one encoder
+graph (`support_batch`); `mtmd_helper_eval_chunks`, which the goldens run,
+and frink encode them one at a time. Each tile attends to itself only, so
+the rows are the same up to rounding. That batched path was read, not run.
+
+### What is refused
+
+An FFN that is not the ungated GELU, a fused QKV, a Q or K norm as long as
+one head, a `scale_factor` that does not tile the patch grid, a
+non-empty `image_grid_pinpoints` (the common loader would put those grids
+in front), a `preproc_max_tiles` whose largest grid passes 65536 pixels a
+side or 2^26 in all, and any tensor the tower does not consume, by name.
+Invalid, as upstream fails on them: no class token, a position table
+without its row, a missing `mm.model.mlp` weight or bias, and tile
+counts that allow no grid.
+
+### Fixtures and the oracle
+
+`scripts/make_internvl_mmproj_fixture.py`: tiles of 36 pixels in patches
+of 6, a shuffle of 2, at most 6 tiles, so nine rows a tile; with `--f16`
+and no tile counts; with `--qk-norm` and at least 2 tiles; and `--text`, a
+`qwen2` model with the markers. The tower's eps is 0.1, so that the
+projector norm's own 1e-5 shows. `large` is cut 3 across and 2 down, `tall`
+2 across and 3 down, `strip` (150x12) 5 by 1, or 3 by 2 from a least of 2,
+and `small` (31x19) is not cut. The text seed and the prompts were
+searched for, so that no decode step's top two logits are within 0.06 in
+libmtmd's answer.
+
+New goldens (`tools/oracle/goldens.tsv`): six embeddings
+(`tests/common/mmproj_internvl_goldens.rs`) and four decodes,
+`internvl_large`, `internvl_two_b5` (a tiled image and a whole one,
+`n_batch` 5), `internvl_small` and `internvl_qknorm_strip`.
+
+**The 6B ViT has no golden in the repository.** libmtmd knows it only by
+its real width and depth, and the smallest such file is 25 MB. The
+script's `--6b` writes one, and `mtmd_embd` on it was compared by hand
+(below).
+
+### Proof
+
+- `tests/mmproj_internvl_graphs.rs`: all six embeddings, bit for bit
+  against libmtmd built on the same Mac (the tolerance is the other
+  towers', for CI's x86 libmtmd, which is at most
+  2.8e-3 off); the class token's place, the shuffle's
+  order and the layer scales each shown to decide the rows; and every
+  refusal above.
+- `tests/mtmd_decode_graphs.rs`: the four decodes on the host CPU, all 32
+  greedy tokens equal, logits within 3.6e-6 of the same Mac's libmtmd.
+- On Metal (Apple GPU, `--ignored`): the tower within 2.0e-2 of libmtmd
+  (mean at most 3.0e-3); the decodes within 1.9e-3 with the host encoder
+  and 1.5e-2 with the Metal encoder, every token equal.
+- `frink-cli`'s `internvl_through_the_cli` (the four decode goldens) and
+  `frink-server`'s
+  `internvl_images_reach_libmtmds_tokens_through_every_chat_route` (two
+  images, three routes), each also on Metal.
+- The 6B tower by hand, once, on a `--6b` file with `large` and `small`:
+  bit for bit on the CPU, within 4.8e-3 on Metal. In CI only the rule
+  that picks the RMS norm is tested.
+
 ## What remains
 
 - **The rest of the server's media surface**: `prompt.multimodal_data`
@@ -1870,15 +2052,7 @@ and 7.2e-5 (decode logits), every token and chunk line the same.
   measured for speed (ADR 0006).
 - **Step 7**, the other projectors, in the order "After Qwen" ranks
   them. An image may now be several chunks ("Step 7 as landed: tiled
-  images"), which is what the next two needed first. What each still
-  needs, read at the pin:
-  - **`internvl`** (text `qwen2`): its own preprocessor, the tiles and
-    then the overview, the grid chosen from `image_res_candidates`; a
-    ViT with a class token and, in the 6B, an RMS norm; a pixel shuffle
-    of another order than Idefics3's (a reshape and a permute, twice);
-    LayerNorm (1e-5), then a two-layer GELU MLP (`mm.0`, `mm.1`,
-    `mm.3`). Its graph is in `support_batch`, so upstream may encode
-    several tiles at once.
+  images"). What the next ones still need, read at the pin:
   - **`minicpmv`** (text `qwen2`): the overview first, then a grid
     chosen per image (`get_best_grid`, up to `max_slice_nums`), and the
     two slice templates (`<image>`, `</image>`, `<slice>`, `</slice>`,
@@ -1890,9 +2064,9 @@ and 7.2e-5 (decode logits), every token and chunk line the same.
 
   Gemma 3's image batches take the per-layer arm on Metal (the fused
   arms are causal) and the per-query host attention. Nothing here was
-  run on a real Gemma 3, Mistral Small, Pixtral 12B, LLaVA or SmolVLM
-  file (agents download no models): a run of each with its mmproj
-  against `llama-mtmd-cli` at the pin is still to do.
+  run on a real Gemma 3, Mistral Small, Pixtral 12B or LLaVA file: a run
+  of each with its mmproj against libmtmd at the pin is still to do.
+  SmolVLM's and InternVL3's are recorded under their "as landed".
 - **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`), still
   refused. The tower and the projector are 1.5's, and the chunks, the
   context check, the CLI and the server already take tiles. What is
