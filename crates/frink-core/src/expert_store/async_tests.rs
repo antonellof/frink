@@ -279,6 +279,117 @@ fn a_prefetch_holds_no_more_than_the_budget_in_flight() {
     }
 }
 
+/// Every reader busy with a guess is not a deadlock: the acquire's reads
+/// run next, ahead of the guesses still queued, the queued guess it
+/// claims among them. Dropping the handle then cancels the guess nobody
+/// started, which is never read, and counts the one that ran as wasted.
+#[test]
+fn an_acquire_overtakes_queued_guesses_and_the_rest_are_cancelled() {
+    let (stuck, right, wrong, other) = (key(0, 0), key(0, 1), key(0, 2), key(0, 3));
+    let src = Scripted {
+        held: [stuck].into_iter().collect(),
+        ..Scripted::new(64)
+    };
+    let s = ExpertStore::new(src, 1 << 20).with_readers(1);
+    let guesses = s.prefetch_predicted(&[stuck, wrong, right]);
+    assert_eq!(guesses.started(), 3);
+    s.source.wait_inside(1);
+    std::thread::scope(|t| {
+        // Dropped at the scope's end, after the acquire claimed `right`.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let store = &s;
+        t.spawn(move || tx.send(store.acquire_many(&[other, right]).unwrap()));
+        // Both keys are claimed and queued before the reader is let go.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.stats().misses < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        drop(guesses);
+        s.source.open();
+        let leases = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the acquire never finished");
+        for (k, l) in [other, right].iter().zip(&leases) {
+            assert_eq!(l.bytes(), expected_bytes(*k, 64), "{k:?}");
+            assert_eq!(s.source.reads_of(*k), 1, "{k:?}");
+        }
+    });
+    assert_eq!(s.source.reads_of(wrong), 0, "a cancelled guess was read");
+    let st = s.stats();
+    assert_eq!(
+        (
+            st.predicted,
+            st.predicted_used,
+            st.predicted_wasted,
+            st.predicted_cancelled
+        ),
+        (3, 1, 1, 1)
+    );
+    assert_eq!((st.prefetched, st.prefetch_discarded), (0, 0));
+    assert!(!s.is_resident(stuck), "a wasted guess was admitted");
+}
+
+/// The router confirms one guess of two: its prefetch takes that read
+/// over, so the prediction's handle can drop before the acquire and
+/// still leave the confirmed read running, read once.
+#[test]
+fn a_confirmed_guess_outlives_the_prediction_that_started_it() {
+    let (right, wrong) = (key(1, 0), key(1, 1));
+    let src = Scripted {
+        held: [right, wrong].into_iter().collect(),
+        ..Scripted::new(64)
+    };
+    let s = ExpertStore::new(src, 1 << 20).with_readers(4);
+    let guesses = s.prefetch_predicted(&[right, wrong]);
+    s.source.wait_inside(2);
+    let chosen = s.prefetch(&[right]);
+    drop(guesses);
+    s.source.open();
+    assert_eq!(chosen.started(), 0, "the guess is reading it already");
+    assert_eq!(s.acquire(right).unwrap().bytes(), expected_bytes(right, 64));
+    drop(chosen);
+    assert_eq!(s.source.reads_of(right), 1, "a confirmed guess read twice");
+    let st = s.stats();
+    assert_eq!((st.predicted, st.predicted_used), (2, 1));
+    assert_eq!((st.predicted_wasted, st.predicted_cancelled), (1, 0));
+    assert!(s.inner.lock().unwrap().in_flight.is_empty());
+}
+
+/// Guesses are bounded by a quarter of the budget, counted until their
+/// buffers are gone (a guess dropped while it reads still holds one),
+/// and apart from the chosen experts' bound, so a guess never costs a
+/// chosen expert its early read.
+#[test]
+fn guesses_have_their_own_byte_bound_and_a_dropped_one_counts_until_it_ends() {
+    let src = Scripted {
+        held: [key(2, 0)].into_iter().collect(),
+        ..Scripted::new(100)
+    };
+    let s = ExpertStore::new(src, 800);
+    let keys: Vec<ExpertKey> = (0..8).map(|e| key(2, e)).collect();
+    let guesses = s.prefetch_predicted(&keys);
+    let layer3: Vec<ExpertKey> = (0..8).map(|e| key(3, e)).collect();
+    let chosen = s.prefetch(&layer3);
+    s.source.wait_inside(1);
+    let started = (guesses.started(), chosen.started());
+    drop(guesses);
+    let still_held = s.predicted_bytes.load(Ordering::Relaxed);
+    // Opened before asserting, so a red run fails rather than hangs.
+    s.source.open();
+    assert_eq!(started.0, 2, "a quarter of 800 is two of 100");
+    assert_eq!(started.1, 8, "guesses took the chosen reads' room");
+    assert!(still_held >= 100, "a running guess was not counted");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.predicted_bytes.load(Ordering::Relaxed) > 0 {
+        assert!(Instant::now() < deadline, "a dropped guess stayed charged");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // A budget too small for a quarter of it still admits one guess.
+    let small = ExpertStore::new(Scripted::new(100), 100);
+    assert_eq!(small.prefetch_predicted(&keys).started(), 1);
+}
+
 /// Host slots that record a write landing while the slab is lent.
 struct WatchedSlots {
     inner: HostSlotSlab,
