@@ -4,13 +4,13 @@
 
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
-use frink_gguf::{ShardedGguf, TensorSource};
+use frink_gguf::{GgmlType, ShardedGguf, TensorSource};
 use frink_moe::SelectionRule;
 
 use super::attend::{Attention, Indexer, LayerNorm};
 use super::gdp::{channels, Gdp, D_CONV, D_KEY, D_VALUE, UPDATES};
 use super::moe::{LatentMoe, UpDown};
-use super::streams::{Read, Site, N_STREAM};
+use super::streams::{Read, Site, Stored, Weights, N_STREAM};
 use super::{
     Ffn, FfnBody, FfnKind, LayerKind, Mixer, NemochonkEngine, NemochonkHparams, NemochonkLayer,
     NemochonkWeights, NEMOCHONK_ARCH,
@@ -260,33 +260,62 @@ impl Reader<'_> {
         load_weight_matrix(self.file, &name)
     }
 
-    /// `name` in full, its suffix included.
-    fn vec(&self, name: &str, dims: &[usize]) -> Result<Vec<f32>, LoadError> {
+    /// The values of `name`, its suffix included, and their stored type,
+    /// one of `types`. Another is refused: ggml's answer depends on it.
+    fn typed(
+        &self,
+        name: &str,
+        dims: &[usize],
+        types: &[GgmlType],
+    ) -> Result<(Vec<f32>, GgmlType), LoadError> {
         let name = format!("{}{name}", self.prefix);
         check_shape(self.file, &name, dims)?;
-        load_f32_vec(self.file, &name)
+        match self.file.find_tensor(&name).map(|t| t.dtype) {
+            Some(t) if !types.contains(&t) => Err(LoadError::UnsupportedDtype(name, t)),
+            t => Ok((load_f32_vec(self.file, &name)?, t.unwrap_or(GgmlType::F32))),
+        }
     }
 
-    fn stream_weights(&self, name: &str) -> Result<[f32; N_STREAM], LoadError> {
-        let v = self.vec(&format!("{name}.weight"), &[N_STREAM])?;
-        Ok(std::array::from_fn(|s| v[s]))
+    /// A tensor the graph multiplies or adds element by element, or
+    /// convolves with. The pin has no kernel for an F32 operand beside
+    /// anything but F32 there (`binary_op`, `ggml_ssm_conv`).
+    fn vec(&self, name: &str, dims: &[usize]) -> Result<Vec<f32>, LoadError> {
+        Ok(self.typed(name, dims, &[GgmlType::F32])?.0)
+    }
+
+    /// A matrix over the streams, which `ggml_mul_mat` takes in the type
+    /// the file stores.
+    fn over_streams<const R: usize>(
+        &self,
+        name: &str,
+        dims: &[usize],
+    ) -> Result<Weights<R>, LoadError> {
+        let types = [GgmlType::F32, GgmlType::BF16];
+        let (v, dtype) = self.typed(&format!("{name}.weight"), dims, &types)?;
+        Ok(Weights {
+            rows: std::array::from_fn(|r| std::array::from_fn(|s| v[r * N_STREAM + s])),
+            stored: if dtype == GgmlType::BF16 {
+                Stored::Bf16
+            } else {
+                Stored::F32
+            },
+        })
     }
 
     /// `weights` and the RMS norm after the read.
     fn read(&self, weights: &str, norm: &str, n_embd: usize) -> Result<Read, LoadError> {
         Ok(Read {
-            weights: self.stream_weights(weights)?,
+            weights: self.over_streams(weights, &[N_STREAM])?,
             norm: self.vec(&format!("{norm}.weight"), &[n_embd])?,
         })
     }
 
     /// `hc_{site}_{read,write,mix}` and `{site}_norm`.
     fn site(&self, site: &str, n_embd: usize) -> Result<Site, LoadError> {
-        let mix = self.vec(&format!("hc_{site}_mix.weight"), &[N_STREAM, N_STREAM])?;
         Ok(Site {
             read: self.read(&format!("hc_{site}_read"), &format!("{site}_norm"), n_embd)?,
-            write: self.stream_weights(&format!("hc_{site}_write"))?,
-            mix: std::array::from_fn(|dst| std::array::from_fn(|src| mix[dst * N_STREAM + src])),
+            write: self.over_streams(&format!("hc_{site}_write"), &[N_STREAM])?,
+            mix: self.over_streams(&format!("hc_{site}_mix"), &[N_STREAM, N_STREAM])?,
         })
     }
 
@@ -513,6 +542,61 @@ mod tests {
         let both = Some(Array([96, 64, 0, 64, 96].map(U32).to_vec()));
         let hp = read(&open("nemochonk_tiny"), &[("feed_forward_length", both)]).unwrap();
         assert_eq!(hp.layers[1].ffn, FfnKind::Experts { width: 64, used: 2 });
+    }
+
+    /// The fixture with `tensor` declared `dtype`. Only a type no wider
+    /// than the stored one: the bytes stay where they are.
+    fn retyped(tensor: &str, dtype: u32) -> Result<NemochonkEngine, LoadError> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let mut bytes = std::fs::read(format!("{dir}/nemochonk_tiny.gguf")).unwrap();
+        let name = tensor.as_bytes();
+        let entry = [&(name.len() as u64).to_le_bytes(), name].concat();
+        let at = bytes
+            .windows(entry.len())
+            .position(|w| w == entry)
+            .expect("the fixture has the tensor")
+            + entry.len();
+        let dims = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let at = at + 4 + dims * 8;
+        assert_eq!(bytes[at..at + 4], 0u32.to_le_bytes(), "stored as F32");
+        bytes[at..at + 4].copy_from_slice(&dtype.to_le_bytes());
+        let path = std::env::temp_dir().join(format!(
+            "frink_nemochonk_{}_{tensor}_{dtype}.gguf",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        let loaded = ShardedGguf::open(&path)
+            .map_err(LoadError::from)
+            .and_then(|file| load_nemochonk_engine(&file, None));
+        std::fs::remove_file(&path).unwrap();
+        loaded
+    }
+
+    /// ggml multiplies by a tensor in the type the file stores, so a type
+    /// whose product is not reproduced is refused, not widened: a stream
+    /// matrix is F32 or BF16, an elementwise operand F32.
+    #[test]
+    fn a_stored_type_the_graph_does_not_reproduce_is_refused_by_name() {
+        const F16: u32 = 1;
+        const BF16: u32 = 30;
+        for (tensor, dtype) in [
+            ("blk.0.hc_attn_mix.weight", F16),
+            ("blk.0.hc_attn_write.weight", F16),
+            ("hc_head_read.weight", F16),
+            ("blk.0.attn_norm.weight", BF16),
+            ("blk.0.ssm_conv1d.weight", BF16),
+            ("blk.0.ssm_a.weight", BF16),
+            ("blk.1.indexer.k_norm.bias", BF16),
+            ("blk.1.exp_probs_b.bias", BF16),
+        ] {
+            let Err(LoadError::UnsupportedDtype(name, _)) = retyped(tensor, dtype) else {
+                panic!("{tensor} as type {dtype} is not refused by its type");
+            };
+            assert_eq!(name, tensor);
+        }
+        for tensor in ["blk.0.hc_attn_mix.weight", "blk.1.hc_moe_read.weight"] {
+            assert!(retyped(tensor, BF16).is_ok(), "{tensor} as BF16 loads");
+        }
     }
 
     /// Every throw of `load_arch_hparams`, by the name of what is wrong.

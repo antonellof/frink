@@ -5,6 +5,10 @@
 //!
 //! A binary of its own, holding one test, because `FRINK_CPU_INT_DOT` is
 //! read once per process (`streaming_int_dot.rs`).
+//!
+//! The prompt is one whose 32 steps libllama's x86 and arm64 kernels
+//! answer alike; on the usual six tokens they part at step 3 (ADR 0009),
+//! and `tools/oracle/parity.py` holds frink to each host's own there.
 
 mod common;
 use common::engine_golden::assert_engine_matches_golden;
@@ -21,7 +25,7 @@ fn mxfp4_experts_match_llama_cpp_resident_and_streamed() {
         assert_engine_matches_golden(
             &load("nemochonk_mxfp4", budget),
             "nemochonk_mxfp4",
-            &common::GRAPH_PROMPT,
+            &[36, 39, 28, 16, 12, 11],
             &[6],
             2e-4,
         );

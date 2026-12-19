@@ -19,9 +19,9 @@ An outcome is one of:
   skip        not run: the row's comment says why
   <verdict>   anything else, e.g. `prefill=DRIFT,decode=MATCH`
 
-`nemochonk_mxfp4_tiny` runs once more on `ULP_PROMPT`, where libllama's
-own x86 and arm64 answers part (ADR 0009), so no golden can hold it: it is
-compared with the libllama of the host this runs on.
+libllama's own x86 and arm64 answers part on `nemochonk_mxfp4_tiny` here
+(ADR 0009), so no golden can hold that row: every row is compared with the
+libllama of the host this runs on.
 
 The fixtures of `LONG` run a second time, 100 tokens in llama.cpp's own
 default configuration (an f16 cache, flash attention) on one thread, whose
@@ -52,11 +52,8 @@ LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
         "deepseek41_q8_tiny", "deepseek41_mxfp4_tiny", "deepseek41_tiny",
         "nemochonk_tiny", "nemochonk_logit_tiny", "nemochonk_mxfp4_tiny")
 LONG_PROMPT = ",".join(str(3 + (i * 7919 + 13) % 45) for i in range(100))
-ULP_PROMPT = ("28,24,42,40,47,7,34,18,43,44,21,43,4,29,43,12,43,28,20,14,7,41,3,25,19,29,"
-              "46,37,22,12")
 # (fixture, prompt, llama.cpp's default configuration, label)
 EXTRA = [(name, LONG_PROMPT, True, "100 tokens, f16") for name in LONG]
-EXTRA.append(("nemochonk_mxfp4_tiny", ULP_PROMPT, False, "30 tokens"))
 
 
 def expectations():

@@ -7,13 +7,14 @@ against `src/models/nemochonk.cpp`, `delta-net-base.cpp`,
 `llama-graph.cpp` and `conversion/nemochonk.py` at the pin (`752103e9`).
 
 **State.** Served as a text model on the host CPU, held to libllama on
-four synthetic fixtures. **No real checkpoint has been run.**
+four synthetic fixtures and compared with it on the real Nano file
+([below](#on-the-real-nano-file)). Flash has not been run.
 
 ## What the graph needs
 
 | Part | Upstream | Here (`frink_models::models::nemochonk`) |
 |---|---|---|
-| Residual | three streams per token. A sublayer reads `sum(read[s] * stream[s])` under an RMS norm and writes `mix @ streams + write x out`. The weights are numbers in the file, the same for every token, so this is not `deepseek4`'s hyper-connection, which computes its gates from the streams | `streams.rs` |
+| Residual | three streams per token. A sublayer reads `sum(read[s] * stream[s])` under an RMS norm and writes `mix @ streams + write x out`. The weights are numbers in the file, the same for every token, so this is not `deepseek4`'s hyper-connection, which computes its gates from the streams. The product follows the stored type: the converter leaves the mixes BF16, and ggml then rounds the streams to bf16 on every write | `streams.rs` |
 | Recurrent layers (`head_count_kv` 0) | a gated delta product: a 4-tap convolution over the projected queries, keys and values, SiLU, then three updates of one fast-weight state per token. The decay applies before the first update, clamped to `ssm.decay_min` when that is negative, and the query reads after the last. Keys are 128 wide and values 64, padded with zeros into a square state. The output is gated first and normed per head after | `gdp.rs`, over `frink_core::gdn::delta_product_step` |
 | Attention layers (`head_count_kv` 1) | many query heads over one K and V head, no position encoding, over the `indexer.top_k` positions a lightning indexer keeps | `attend.rs`, over `sparse_index.rs` |
 | FFN | `relu(16 * tanh(x / 16))^2`, ungated, in the dense FFN, the shared expert and the routed experts. The bound is soft: it bends every positive activation, not only those past 16 | `moe.rs`, `GluAct::ReluSqrTanh` |
@@ -47,18 +48,20 @@ indexer's keys are cached from the first position.
   pre-tokenizer, held to libllama's splits (`tools/oracle/regex_split.py`,
   3074 texts).
 
-**Bit for bit on arm64.** On an M5 Max every intermediate of the plain
-and the MXFP4 fixture equals libllama's on a 30-token prompt, with an
-f32 and with an f16 cache. Getting there took four fixes outside the
-graph, each found by dumping every node: the delta net's key norm
-(`gdn_l2_norm`), softplus as `log1pf(expf(x))`, ggml's plain product for
-a Q8_0 weight of 2 or 6 rows, and its repacked cell for MXFP4 (ADR
-0009). An ulp from any of them shows as nothing until an int8 activation
-rounds the other way, so the 6-token prompt matched before the fixes
-while others did not. `tools/oracle/parity.py` runs one that did not
-(`ULP_PROMPT`). It is compared with the libllama of the host, not with a
-golden, because libllama's x86 and arm64 Q8_0 kernels add in different
-orders and part on it (ADR 0009). Unit tests hold each fix.
+**Roundings.** On an M5 Max every intermediate of the plain and the MXFP4
+fixture equalled libllama's on a 30-token prompt, with an f32 and with an
+f16 cache. Getting there took four fixes outside the graph, each found by
+dumping every node: the delta net's key norm (`gdn_l2_norm`), softplus as
+`log1pf(expf(x))`, ggml's plain product for a Q8_0 weight of 2 or 6 rows,
+and its repacked cell for MXFP4 (ADR 0009). An ulp from any of them shows
+as nothing until an int8 activation rounds the other way. The fifth, the
+product of a BF16 mix, came from the real file
+([below](#on-the-real-nano-file)), after which the MXFP4 fixture took that
+file's types. Unit tests hold each fix.
+
+For the same reason libllama's x86 and arm64 builds part on the MXFP4
+fixture, so `tools/oracle/parity.py` compares it with the libllama of the
+host, and its golden is on a prompt where the two agree (ADR 0009).
 
 A position that no indexer head likes scores exactly 0, and the order of
 equal scores is open in `ggml_top_k` (ADR 0009). The first version of the
@@ -73,6 +76,9 @@ keys.
   the file sizes an allocation; and grouped expert routing.
 - A file that holds the MTP head alone. Drafting with the head is not
   served (`--model-draft` is refused).
+- A stream matrix stored as anything but F32 or BF16, and any tensor used
+  element by element (norms, biases, the convolution) that is not F32:
+  ggml's product depends on the stored type, or has no kernel for it.
 - Any offload: `-ngl` above 0, `-ngl all`, `-dev` naming a device. There
   is no device path yet.
 - `--lora`, RoPE overrides, a `q8_0` cache, slots, a KV pool and the
@@ -114,20 +120,49 @@ The delta state is `group_count * 64 * 128` floats per recurrent layer
 whatever the context; attention layers keep one K and one V head, and
 the indexer's key, per position.
 
-## Checking a real checkpoint
+## On the real Nano file
 
-Nobody has done this. With a Nano file on a fast local disk:
+`NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (53 GB) on an arm64 Mac,
+`frink parity` against libllama at the pin. These come from a scratch
+build: this engine at `d0d01eb9`, the GGUF parser fix of #891 (on main
+since #892; the file does not load without it) and a trial patch of the
+BF16 mix product. They are to be repeated on the final code.
+
+| Prompt | Cache | Greedy steps | First token, KL | Worst step, KL | Verdict |
+|---|---|---|---|---|---|
+| 6 tokens | f16 | 16 | 0 | 0 | MATCH |
+| 6 tokens | f32 | 8 | 4.383e-4 | 1.433e-3 | DRIFT |
+| 480 tokens, libllama on one thread | f16 | 4 | 0 | 0 | MATCH |
+| 1,835 tokens, libllama on one thread | f16 | 4 | 0 | 0 | MATCH |
+| 2,786 tokens, past `indexer.top_k` | f16 | 8 | 1.074e-4 | 7.713e-4 | MATCH, same top-1, top-10 overlap 10/10 |
+
+The tokenizer matches on all 23 cases, with and without `parse_special`.
+"The capital of France is" continues " Paris. It is the largest city in",
+with the experts streamed through an 8 GB cache.
+
+Two of these are unexplained. The f32 cache may be ADR 0009's f32-cache
+deviation; it was not isolated on this model. The long prompt is inside
+the limit but not bit for bit as the shorter ones are. It ran on libllama's
+default threads, so either the thread count its split-KV attention follows
+(ADR 0009) or the indexer's choice causes that; which one is open.
+
+The first run of the 6-token prompt was DRIFT, 2.341e-3 nats on the first
+token and 2.558e-3 at worst. The file stores `hc_*_mix` as BF16, whose product
+rounds the streams too; frink widened the mixes and took the F32 product.
+Every fixture stored them as F32, so none could show it.
+`nemochonk_mxfp4_tiny` now carries the real file's types.
+
+Not run: the final code, x86, and Flash. To repeat or extend it:
 
 ```bash
-frink inspect NemoChonk-Nano-95B-A7B.gguf
-frink parity -m NemoChonk-Nano-95B-A7B.gguf --decode-steps 16 \
+frink parity -m NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf --decode-steps 16 \
   --dumper target/llama_logits --dumper target/llama_logits_scratch
-FRINK_EXPERT_CACHE_BYTES=16000000000 frink -m NemoChonk-Nano-95B-A7B.gguf \
+FRINK_EXPERT_CACHE_BYTES=8000000000 frink \
+  -m NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf \
   -p "The capital of France is" -n 32 --temp 0 --no-cnv -ngl 0
 ```
 
-Use a prompt longer than the file's `attention.indexer.top_k` for one of
-the parity runs (`--prompt-tokens`), or the indexer never chooses.
+`--prompt-tokens` sets a longer prompt for `parity`.
 
 ## Upstream after the pin
 
@@ -141,7 +176,8 @@ None of these is followed, and none should be before the pin moves.
 
 ## Next
 
-1. A real Nano file against libllama (the commands above).
+1. Repeat the Nano runs on the final code, and find what parts the long
+   prompt and the f32 cache from libllama.
 2. Metal kernels for the delta product and the masked attention, then
    CUDA.
 3. The `[ARGS]` tool calls and `[THINK]` blocks in the server's reply

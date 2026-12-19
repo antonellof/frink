@@ -60,9 +60,9 @@ are the ones worth reading twice.
   fixtures, first token and 32-step greedy decode, with the router bias
   on the score and on the logit; experts stream bit for bit with
   resident. The `tekken-num3` pre-tokenizer its vocabulary names is
-  served too. No real checkpoint has been run
-  ([`docs/plans/nemochonk.md`](docs/plans/nemochonk.md) has the
-  commands). Any `-ngl` above 0 is refused, and so is an MTP head on its
+  served too. The real Nano file matches with the default
+  f16 cache; Flash has not been run
+  ([`docs/plans/nemochonk.md`](docs/plans/nemochonk.md)). Any `-ngl` above 0 is refused, and so is an MTP head on its
   own.
 - **DeepSeek-V4 on the CPU** (`deepseek4`; #538, #406), on its own engine
   (`frink_models::models::deepseek4`), from `frink run`, `frink serve`,
@@ -350,6 +350,11 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A routed expert answers the same in decode and in a long prefill**
+  (#885). From 32 tokens the host groups a batch by expert. There an F32
+  expert took ggml's dot and in decode another one, and a token's outputs
+  were added in expert-id order, not in the order it ranked them as ggml
+  does. Both now follow ggml.
 - **Last-bit differences from ggml on the CPU (#885).** Each is an ulp
   that an int8 activation quantizer now and then turned into a whole
   step. On ARM a Q8_0 weight whose rows four does not divide runs ggml's

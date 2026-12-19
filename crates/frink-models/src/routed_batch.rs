@@ -1,6 +1,8 @@
 //! A routed layer's experts over a whole ubatch (`build_moe_ffn` after the
 //! selection), for the dedicated engines: each expert runs once over the
-//! tokens that chose it, resident or streamed.
+//! tokens that chose it, resident or streamed. [`sum_by_rank`] is the
+//! decoder's grouped path's too (`moe_ffn_batch`), and [`run_expert`] its
+//! row body's for a plain-float expert (`cpu_moe_serial_experts`).
 
 use std::collections::BTreeMap;
 
@@ -52,28 +54,55 @@ pub(crate) fn run(
         });
     }
     drop(prefetch);
-    let mut out = vec![0f32; routes.len() * d];
-    for ((sum, each), route) in out
-        .chunks_exact_mut(d)
-        .zip(each.chunks_exact((k * d).max(1)))
-        .zip(routes)
-    {
-        for (rank, (y, w)) in each.chunks_exact(d).zip(&route.weights).enumerate() {
+    sum_by_rank(&each, routes.iter().map(|r| r.weights.as_slice()), d)
+}
+
+/// Per token, the weighted sum of its experts' outputs in the order it
+/// ranked them, as `build_moe_ffn` adds the rows of `ffn_moe_weighted`.
+/// `each` holds one `width`-wide output per entry of `weights`, token by
+/// token. The order is part of the answer: f32 sums round by it.
+pub(crate) fn sum_by_rank<'a>(
+    each: &[f32],
+    weights: impl ExactSizeIterator<Item = &'a [f32]>,
+    width: usize,
+) -> Vec<f32> {
+    let mut out = vec![0f32; weights.len() * width];
+    let mut outputs = each.chunks_exact(width);
+    for (sum, weights) in out.chunks_exact_mut(width).zip(weights) {
+        for (rank, (w, y)) in weights.iter().zip(&mut outputs).enumerate() {
             for (s, y) in sum.iter_mut().zip(y) {
                 *s = if rank == 0 { y * w } else { *s + y * w };
             }
         }
     }
+    assert!(outputs.next().is_none(), "one output per weight");
     out
 }
 
 /// One expert over `n` rows (`ggml_mul_mat_id`). An ungated one never
 /// multiplies by its gate.
-fn run_expert(e: &ExpertWeights, act: GluAct, xs: &[f32], n: usize) -> Vec<f32> {
+pub(crate) fn run_expert(e: &ExpertWeights, act: GluAct, xs: &[f32], n: usize) -> Vec<f32> {
     let up = e.up.apply_batch_routed(xs, n, None);
     let mid = match act.ungated() {
         Some(act) => act.apply(&up),
         None => act.apply(&e.gate.apply_batch_routed(xs, n, None), &up),
     };
     e.down.apply_batch_routed(&mid, n, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(1e8 - 1e8) + 1` is 1 and `(1 + 1e8) - 1e8` is 0: the sum follows
+    /// the token's ranking, and a token may rank fewer experts than its
+    /// neighbour. The decoder's grouped path added in expert-id order
+    /// (#885).
+    #[test]
+    fn a_tokens_outputs_are_added_in_the_order_it_ranked_them() {
+        let each = [1e8, 2.0, -1e8, 4.0, 1.0, 8.0, 5.0, 6.0];
+        let weights: [&[f32]; 2] = [&[1.0, 1.0, 1.0], &[0.5]];
+        let got = sum_by_rank(&each, weights.into_iter(), 2);
+        assert_eq!(got, [1.0, 14.0, 2.5, 3.0]);
+    }
 }

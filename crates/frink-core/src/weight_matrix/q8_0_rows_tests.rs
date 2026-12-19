@@ -32,6 +32,9 @@ fn weight(rows: usize) -> WeightMatrix {
 #[test]
 fn a_weight_of_six_rows_runs_the_plain_product() {
     let _g = ForceIntDot::new(true);
+    // A Metal build sends a batch to the GPU, whose kernel does not
+    // quantize the activations; the plain product is the CPU's.
+    let _host = super::HostScope::new();
     let (rows, n) = (6, 5);
     let w = weight(rows);
     let WeightMatrix::Quantized { data, .. } = &w else {

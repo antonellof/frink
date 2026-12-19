@@ -25,9 +25,9 @@ made visible, so a wrong form moves the logits:
     to the logits instead of the scores and leaves the weights
     unnormalised.
 
-`--mxfp4` writes the file as the converter does: experts MXFP4, the
-projections and the embedding Q8_0, the convolution and the
-mixes F32. `--mtp` appends the MTP block behind the same weights: the
+`--mxfp4` writes the types of the converter's own file: experts MXFP4, the
+projections and the embedding Q8_0, the mixes and `indexer.proj` BF16, the
+rest F32. `--mtp` appends the MTP block behind the same weights: the
 text graph does not run it, so its logits are the plain fixture's.
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
@@ -73,6 +73,7 @@ BLOCKS = [
 MTP_BLOCK = (False, 0, 64, 2)
 
 Q8 = gguf.GGMLQuantizationType.Q8_0
+BF16 = gguf.GGMLQuantizationType.BF16
 MXFP4 = gguf.GGMLQuantizationType.MXFP4
 
 
@@ -101,6 +102,14 @@ def main(out_path: str, logit: bool, mxfp4: bool, mtp: bool) -> None:
     def proj(name: str, arr: np.ndarray) -> None:
         if mxfp4 and arr.shape[-1] % 32 == 0:
             w.add_tensor(name, gguf.quants.quantize(arr, Q8), raw_dtype=Q8)
+        else:
+            w.add_tensor(name, arr)
+
+    def bf16(name: str, arr: np.ndarray) -> None:
+        # What the converter leaves in BF16: ggml rounds the other operand
+        # of such a product too.
+        if mxfp4:
+            w.add_tensor(name, gguf.quants.quantize(arr, BF16), raw_dtype=BF16)
         else:
             w.add_tensor(name, arr)
 
@@ -170,7 +179,7 @@ def main(out_path: str, logit: bool, mxfp4: bool, mtp: bool) -> None:
             put(p + f"hc_{name}_read.weight", (0.6 + rnd(STREAMS, s=0.4)).astype(np.float32))
             put(p + f"hc_{name}_write.weight", (0.7 + rnd(STREAMS, s=0.4)).astype(np.float32))
             mix = np.diag(0.8 + rnd(STREAMS, s=0.1)) + rnd(STREAMS, STREAMS, s=0.12)
-            put(p + f"hc_{name}_mix.weight", mix.astype(np.float32))
+            bf16(p + f"hc_{name}_mix.weight", mix.astype(np.float32))
 
         put(p + "attn_norm.weight", near_one(N_EMBD))
         if not draft:
@@ -205,7 +214,7 @@ def main(out_path: str, logit: bool, mxfp4: bool, mtp: bool) -> None:
             put(p + "indexer.k_norm.bias", rnd(IDX_DIM, s=0.3))
             proj(p + "indexer.attn_q_b.weight", rnd(IDX_HEADS * IDX_DIM, N_EMBD))
             proj(p + "indexer.attn_k.weight", rnd(IDX_DIM, N_EMBD))
-            proj(p + "indexer.proj.weight", rnd(IDX_HEADS, N_EMBD, s=0.5))
+            bf16(p + "indexer.proj.weight", rnd(IDX_HEADS, N_EMBD, s=0.5))
 
         if not n_ff and not n_ff_exp:
             continue
