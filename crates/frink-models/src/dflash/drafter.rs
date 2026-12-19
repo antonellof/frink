@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::decoder::Decoder;
-use crate::speculative::{DraftBlock, Drafter};
+use crate::speculative::Drafter;
 
 use super::config::DFlashError;
 use super::forward::{ContextKv, DFlashDraft};
@@ -128,20 +128,14 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
 }
 
 impl<T: Deref<Target = Decoder>> Drafter for DFlashDrafter<T> {
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> DraftBlock {
+    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
         let Some(&anchor) = history.last() else {
-            return DraftBlock::default();
+            return Vec::new();
         };
-        // The walk is an argmax, so the token drawn at each position is
-        // certain given the block: a point mass is the draft's honest
-        // distribution, and `accept_or_resample` stays lossless at any
-        // temperature.
-        let tokens = self
-            .draft_block(anchor, max_len)
+        self.draft_block(anchor, max_len)
             .into_iter()
             .map(|(t, _)| t)
-            .collect();
-        DraftBlock::deterministic(tokens)
+            .collect()
     }
 
     fn target_layers(&self) -> &[usize] {

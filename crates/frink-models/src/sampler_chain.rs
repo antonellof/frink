@@ -77,6 +77,12 @@ impl Candidates {
         self.ids.first().copied().unwrap_or(0)
     }
 
+    /// The probability of [`Self::top`] among the live candidates.
+    pub(crate) fn top_probability(&mut self) -> f32 {
+        self.softmax();
+        self.probs.first().copied().unwrap_or(0.0)
+    }
+
     /// Keep only the first `n` candidates.
     fn truncate(&mut self, n: usize) {
         self.ids.truncate(n);

@@ -759,8 +759,8 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
     crate::cli_output::warm_up(&decoder, args.warmup_enabled());
 
     // Speculative decoding with a real draft model, when `-d` names
-    // one. The verification rule lives in `frink_models::speculative`
-    // and is lossless at every temperature; this is only the wiring.
+    // one. The loop is `frink_models::speculative`'s and every token is
+    // a draw of `step`, as below; this is only the wiring.
     if let Some(draft_path) = speculation_draft(&args)? {
         return run_infer_speculative(
             &args,
@@ -770,7 +770,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
             &tokens,
             max_new,
             &sampling,
-            seed,
+            step,
             &stop_tokens,
             &mut caches,
         );
@@ -834,8 +834,8 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
 
 /// `frink run` with a draft model, llama.cpp's `-md`.
 ///
-/// The verification rule lives in `frink_models::speculative` and is
-/// lossless at every temperature, not only at `--temp 0`. Nothing here
+/// The loop lives in `frink_models::speculative`, and every token is a
+/// draw of the plain loop's [`TokenStep`]. Nothing here
 /// re-implements it: this function loads the second checkpoint, refuses
 /// The draft model speculation runs with, or `None` when it is off:
 /// `--spec-type` as llama.cpp reads it, every type it names that frink
@@ -878,41 +878,14 @@ fn run_infer_speculative(
     tokens: &[usize],
     max_new: usize,
     sampling: &frink_models::sampling::SamplingParams,
-    seed: u64,
+    mut step: TokenStep,
     stop_tokens: &frink_models::tokenizer::StopTokens,
     caches: &mut [KvCache],
 ) -> anyhow::Result<()> {
-    // A grammar masks the candidate set per token. Speculation compares
-    // the drafter's probability for a token against the target's for
-    // the same token, and neither of those distributions is the masked
-    // one, so running both would either break the constraint or break
-    // losslessness. Refused by name rather than silently dropping one
-    // of the two, which is the failure this engine exists not to have:
-    // a grammar that is accepted and not applied is served with a 200
-    // and read as compliance.
-    if args.grammar_source()?.is_some() {
-        anyhow::bail!(
-            "--model-draft cannot be combined with --grammar / --grammar-file / --json-schema \
-             yet: constrained decoding masks the candidate set per token, and the speculative \
-             rejection rule compares unmasked draft and target probabilities, so the two \
-             together would either drop the constraint or stop being lossless. Run with one or \
-             the other"
-        );
-    }
-    // The same shape as the grammar above: the rejection rule compares
-    // the drafter's and the target's distributions, and neither is the
-    // biased one.
-    if !args.logit_bias.is_empty() {
-        anyhow::bail!(
-            "--model-draft cannot be combined with --logit-bias yet: the speculative rejection \
-             rule compares unbiased draft and target probabilities, so the bias would be \
-             dropped or the decoding would stop being lossless. Run with one or the other"
-        );
-    }
     if tokens.is_empty() {
         anyhow::bail!("--model-draft needs a prompt to continue");
     }
-    use frink_models::speculative::{Drafter, MinDraft};
+    use frink_models::speculative::{Drafter, Drawn, MinDraft};
     // llama.cpp infers the type from the draft file when none is given
     // (`common_speculative_types_from_model`); a type that disagrees
     // with the file is refused rather than overridden.
@@ -956,15 +929,11 @@ fn run_infer_speculative(
         eprintln!("frink: draft model {draft_path}");
 
         // Refused at construction when the vocabularies differ. The two
-        // models must number their tokens identically or the rejection
-        // rule is comparing probabilities of different tokens, which
-        // produces fluent text with a plausible accept rate and no error
-        // at all.
+        // models must number their tokens identically, or the draft
+        // reads and proposes other tokens than the target.
         model_drafter = frink_models::DraftModelSpeculator::from_weights(
             &model_weights,
             &decoder.config,
-            sampling.clone(),
-            seed,
             args.draft_max,
             args.draft_p_min,
         )?;
@@ -994,39 +963,27 @@ fn run_infer_speculative(
 
     let mut stdout = io::stdout().lock();
     let decode_t = Instant::now();
-    let mut emitted = 0usize;
-    let mut write_err = None;
-
-    let result = frink_models::speculative::speculative_decode_observed(
+    let result = frink_models::speculative::speculative_decode_drawn(
         decoder,
         tokens,
+        0,
         caches,
+        max_new,
         &mut drafter,
-        &mut |token| {
-            if !args.ignore_eos && stop_tokens.contains(token) {
-                return false;
+        |row, window| -> anyhow::Result<Drawn> {
+            let Some(next) = step.next(row, sampling, window)? else {
+                // The grammar is satisfied and permits nothing further.
+                return Ok(Drawn::Ended(None));
+            };
+            if !args.ignore_eos && stop_tokens.contains(next) {
+                return Ok(Drawn::Ended(Some(next)));
             }
-            let piece = tokenizer.decode(&[token]);
-            if let Err(e) = stdout
-                .write_all(piece.as_bytes())
-                .and_then(|()| stdout.flush())
-            {
-                write_err = Some(e);
-                return false;
-            }
-            emitted += 1;
-            true
+            stdout.write_all(tokenizer.decode(&[next]).as_bytes())?;
+            stdout.flush()?;
+            Ok(Drawn::Live(next))
         },
-        &frink_models::speculative::SpeculativeOptions {
-            max_new_tokens: max_new,
-            start_pos: 0,
-            sampling: sampling.clone(),
-            seed,
-        },
-    );
-    if let Some(e) = write_err {
-        return Err(e.into());
-    }
+    )?;
+    let emitted = result.tokens_generated;
     let decode_secs = decode_t.elapsed().as_secs_f64();
     writeln!(stdout)?;
 

@@ -393,10 +393,19 @@ are the ones worth reading twice.
   stays the same with the default samplers; XTC or typical-p can change
   it. `logprobs` describe the draw that gave the token, so the grammar's
   mask is in them only after a second draw. The CLI and the server share the code.
+- **`frink -md` takes a grammar and `--logit-bias`** (#912), as
+  llama-cli does: `--grammar`, `--grammar-file`, `-j` and `-l` used to be
+  refused beside it. A draft is now kept when it equals the sampler's own
+  draw, llama.cpp's default rule, instead of by rejection sampling. **A
+  seeded `-md` answer above temperature 0 changes**: it is now the answer
+  the same seed gives without `-md`. An autoregressive draft proposes its
+  likeliest token, in `frink-server` too, where it was sampled before; the
+  server's answers do not change. `accept_or_resample`, `DraftDist` and
+  `DraftBlock` are gone from `frink-models`, and `Drafter::propose`
+  returns the tokens.
 - **A request with a grammar drafts** (#904): `grammar`, `json_schema`,
   `json_object`, a forced `tool_choice`, and the calls of `auto` tools, on
   the private loop and in the continuous batch, as in llama.cpp.
-  `-md` with a grammar stays refused in `frink`.
 - **EXAONE-4 reads its window from the file at every size** (#841).
   This follows llama.cpp `752103e9`. A 64-layer file with no window
   key used to slide at a seeded 4096 and is dense now. A 30-layer

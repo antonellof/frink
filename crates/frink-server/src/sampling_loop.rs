@@ -13,9 +13,9 @@
 //! reason -- a second sampler would be two structures that must agree
 //! about what the model said.
 
+use frink_models::speculative::{accept_draft, Accepted};
 use frink_models::tokenizer::StopTokens;
 
-use crate::choice_stream::Drawn;
 use crate::generate::{DecodeError, FinishReason, GenerationParams};
 
 /// One `(token id, distribution it was drawn from)` per KEPT token.
@@ -132,50 +132,27 @@ fn speculate(
     };
     debug_assert_eq!(rows.len(), draft.len(), "one logit row per drafted token");
 
-    // Verification by AGREEMENT, one row at a time, as llama.cpp's
-    // `common_sampler_sample_and_accept_n` does it: draw from the row,
-    // commit the draw, and go on to the next row only while the draw
-    // equals the draft. The token committed is always the sampler's, so
-    // a wrong draft costs time and not correctness, and the sampler and
-    // the grammar only ever see tokens of the answer: there is nothing
-    // in them to roll back, for an eager, lazy or held grammar alike.
+    // Verified by agreement (`accept_draft`): every token is a draw of
+    // `ChoiceStream::draw`, so a wrong draft costs time and not
+    // correctness, and the sampler and the grammar only ever see tokens
+    // of the answer, for an eager, lazy or held grammar alike.
     //
     // The rows are a block's, though, and where the backend uses
     // another kernel for a batch they need not have the bits of single
     // steps (ADR 0009, #905): a near tie can go the other way, as in
     // llama.cpp.
-    let mut row = std::mem::take(&mut choice.logits);
-    let mut rows = rows.into_iter();
-    let mut drafts = draft.iter().copied();
-    let mut accepted = 0;
-    // Drafts that stay in the store: the accepted ones, less one the
-    // answer ended on, which an ordinary step would not have fed.
-    let mut kept = 0;
-    let corrective = loop {
-        let wanted = drafts.next();
-        match choice.draw(&row, ctx, decode_one, emit)? {
-            Drawn::Live(t) if wanted == Some(t) => {
-                accepted += 1;
-                kept += 1;
-                row = rows.next().expect("one row per drafted token");
-            }
-            // The draw that disagreed, or the free one after a block
-            // that was right throughout.
-            Drawn::Live(t) => break Some(t),
-            Drawn::Ended(t) => {
-                accepted += usize::from(t.is_some() && t == wanted);
-                break None;
-            }
-        }
-    };
-    engine.observe(accepted, draft.len());
+    let mut rows = rows;
+    rows.insert(0, std::mem::take(&mut choice.logits));
+    let Accepted { agreed, kept, next } =
+        accept_draft(&draft, |i| choice.draw(&rows[i], ctx, decode_one, emit))?;
+    engine.observe(agreed, draft.len());
     choice.pos += kept;
     // The other drafts wrote rows that describe a prefix that never
     // happened.
     if kept < draft.len() {
         engine.truncate(choice.pos);
     }
-    choice.logits = match corrective {
+    choice.logits = match next {
         Some(t) => {
             let logits = engine.step(t, choice.pos);
             choice.pos += 1;
@@ -184,7 +161,7 @@ fn speculate(
         // The row the last draw was made from, as after an ordinary
         // step: the prefix cache stores it as the prediction that
         // follows the rows it stores.
-        None => row,
+        None => rows.swap_remove(kept),
     };
     Ok(true)
 }

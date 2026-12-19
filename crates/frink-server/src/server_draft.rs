@@ -68,16 +68,11 @@ impl ServerDraft {
     pub(crate) fn speculator(
         &self,
         target: &frink_models::ModelConfig,
-        sampling: frink_models::sampling::SamplingParams,
-        seed: u64,
     ) -> Option<frink_models::DraftModelSpeculator> {
         let DraftKind::Model(weights) = &self.kind else {
             return None;
         };
-        frink_models::DraftModelSpeculator::from_weights(
-            weights, target, sampling, seed, self.max, self.p_min,
-        )
-        .ok()
+        frink_models::DraftModelSpeculator::from_weights(weights, target, self.max, self.p_min).ok()
     }
 
     /// One request's DFlash drafter, empty until the prompt's features
@@ -111,12 +106,7 @@ impl ServerDraft {
         };
         let target = &target.config;
         let mut drafter = frink_models::DraftModelSpeculator::from_weights(
-            weights,
-            target,
-            frink_models::sampling::SamplingParams::default(),
-            0,
-            self.max,
-            self.p_min,
+            weights, target, self.max, self.p_min,
         )?;
         let _ = drafter.propose(&[0], &[], 1);
         if !drafter.keeps_host_kv() {
@@ -375,7 +365,7 @@ mod tests {
             .expect("configured");
         assert!(matches!(draft.kind, DraftKind::DFlash(_)));
         assert!(draft.dflash(&t).is_some());
-        assert!(draft.speculator(&t.config, Default::default(), 0).is_none());
+        assert!(draft.speculator(&t.config).is_none());
         let refused = format!("{:#}", configured(true, false).err().expect("refused"));
         assert!(refused.contains("FRINK_PREFIX_CACHE_ENTRIES"), "{refused}");
         let refused = format!("{:#}", configured(false, true).err().expect("refused"));

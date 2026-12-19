@@ -282,8 +282,7 @@ parser reads it, so `15043 + 1.5` and trailing text after the number
 parse too, and is added to the logits before the penalties, where
 upstream's chain puts it. Biases on one id add; an id outside the
 vocabulary moves nothing, as upstream. A `nan` or `+inf` bias and a
-hexadecimal number are refused, where upstream accepts them; it is also
-refused with `--model-draft`.
+hexadecimal number are refused, where upstream accepts them.
 
 llama.cpp's negative values parse: `--seed -1`, `--top-nsigma -1`,
 `--dry-penalty-last-n -1`, `--dynatemp-range -1`. They were refused as
@@ -291,8 +290,14 @@ an unknown flag `-1` before.
 
 **Speculative decoding.** `-md` / `-d` / `--model-draft FILE` loads a
 smaller GGUF of the same family and tokenizer that proposes tokens; the
-target verifies them in one batched pass. The output is exactly what
-the target would write alone, at every temperature.
+target verifies them in one batched pass. A proposal is kept only when
+it is the token the target's own sampler draws there, as in llama.cpp, so
+a seed gives the text it gives without `-md`, at every temperature and
+under `--grammar`, `--grammar-file`, `-j` and `--logit-bias`. A near tie
+can still turn, as on the server
+([`API.md`](API.md#speculative-decoding)). An autoregressive draft
+proposes its likeliest token. llama.cpp's other mode, which samples the
+draft and verifies it by rejection, is not implemented.
 
 `--spec-draft-n-max` (default 3, as upstream) sets tokens proposed per
 verification step, `--spec-draft-n-min` (default 0) drops a shorter
@@ -314,8 +319,8 @@ biases, a per-head attention gate, `fc_norm`, either GELU,
 `attention.rope_pattern`, and no QK norm.
 
 A target with recurrent (Mamba) layers is served (its caches are
-checkpointed around each verify batch). `-md` is refused with
-`--grammar` / `--grammar-file` / `-j`, without a prompt, when the draft
+checkpointed around each verify batch). `-md` is refused without a
+prompt, when the draft
 has recurrent layers, and when an autoregressive drafter's KV would
 live on the device (a Metal or CUDA drafter; `--device cpu` runs it).
 `frink-server` takes `-md` too, and drafts by prompt lookup without it

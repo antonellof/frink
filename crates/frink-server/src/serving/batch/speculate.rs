@@ -24,7 +24,6 @@ use frink_models::dflash::DFlashDrafter;
 use frink_models::speculative::{Drafter, PromptLookupSpeculator};
 use frink_models::{Decoder, DraftModelSpeculator};
 
-use crate::generate::GenerationParams;
 use crate::sampling_loop::{DEFAULT_DRAFT_MAX, DRAFT_NGRAM};
 use crate::server_draft::ServerDraft;
 
@@ -50,11 +49,7 @@ impl RowDrafter {
     /// recurrent target, whose batched state has no checkpoint. A
     /// grammar drafts, as on the private loop: [`settle`] commits one
     /// draw at a time, so the grammar only sees tokens of the answer.
-    pub(super) fn for_row(
-        draft: Option<&ServerDraft>,
-        decoder: &Arc<Decoder>,
-        params: &GenerationParams,
-    ) -> Option<Self> {
+    pub(super) fn for_row(draft: Option<&ServerDraft>, decoder: &Arc<Decoder>) -> Option<Self> {
         if decoder.config.has_recurrent_layers() {
             return None;
         }
@@ -63,7 +58,7 @@ impl RowDrafter {
         }
         match draft {
             Some(d) => d
-                .speculator(&decoder.config, params.sampling.clone(), params.seed)
+                .speculator(&decoder.config)
                 .map(|s| RowDrafter::Model(Box::new(s), d.max)),
             None => Some(RowDrafter::Lookup(PromptLookupSpeculator::new(
                 DRAFT_NGRAM,
@@ -122,7 +117,7 @@ impl RowDrafter {
                 let mut sequence = Vec::with_capacity(prompt.len() + generated.len());
                 sequence.extend_from_slice(prompt);
                 sequence.extend_from_slice(generated);
-                d.propose(&sequence, &[], max).tokens().to_vec()
+                d.propose(&sequence, &[], max)
             }
         };
         block.truncate(max);

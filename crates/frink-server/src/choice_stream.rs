@@ -18,23 +18,13 @@ use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, FinishReason, GenerationParams};
 use crate::sampling_loop::PerTokenProbs;
+use frink_models::speculative::Drawn;
 
 /// What a committed token means for the rest of the completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Committed {
     Continue,
     Stopped(FinishReason),
-}
-
-/// What one [`ChoiceStream::draw`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Drawn {
-    /// Committed this token; the answer goes on and the token still has
-    /// to be fed, unless a draft already was.
-    Live(usize),
-    /// The answer is finished: on this token, or with none because the
-    /// grammar's parse is complete. The token is not fed.
-    Ended(Option<usize>),
 }
 
 /// The request-wide facts every step reads and none of them changes.
