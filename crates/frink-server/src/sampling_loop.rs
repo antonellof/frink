@@ -311,9 +311,10 @@ pub(crate) struct VerifiedBlock {
 /// non-speculative loop uses -- and accept a drafted token if and only
 /// if it EQUALS that draw. The token emitted is always the sampler's,
 /// never the draft's, so a wrong draft costs time and not correctness.
-/// The rows it draws from are a block's, though, and on ARM a K-quant
-/// block of four or more tokens does not have the bits of single steps
-/// (ADR 0009, #905): a near tie can go the other way, as in llama.cpp.
+/// The rows it draws from are a block's, though, and where the backend
+/// uses another kernel for a batch they need not have the bits of single
+/// steps (ADR 0009, #905): a near tie can go the other way, as in
+/// llama.cpp.
 ///
 /// Agreement with the sampler holds by construction rather than by
 /// proof. There is no `p(x)`/`q(x)` bookkeeping that could be subtly
