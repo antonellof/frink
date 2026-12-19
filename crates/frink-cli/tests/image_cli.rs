@@ -59,7 +59,11 @@ fn frink_on(engine: Engine, args: &[&str]) -> Output {
     cmd.arg("--allow-multiple-instances")
         .env("FRINK_CUDA", "0")
         .env("FRINK_VULKAN", "0")
-        .env("FRINK_QUIET", "1");
+        .env("FRINK_QUIET", "1")
+        // The fixtures are kilobytes, but the fit check keeps 4 GiB of
+        // headroom, and CI's Mac runner has less free than that: it
+        // would refuse them as too big. These runs never stream.
+        .env("FRINK_SSD_STREAMING", "0");
     match engine {
         Engine::Host => {
             cmd.env("FRINK_METAL", "0");
