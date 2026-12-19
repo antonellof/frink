@@ -34,6 +34,7 @@
 
 mod admin;
 mod anthropic;
+mod api_keys;
 mod apply_template;
 mod attribution;
 mod best_of;
@@ -657,6 +658,9 @@ pub(crate) struct AppState {
     /// `action=erase` can empty that slot and no other
     /// ([`slots::SlotRecords`]).
     pub(crate) slot_records: slots::SlotRecords,
+    /// The keys a request must present one of, the same ring
+    /// [`limits::require_api_key`] checks. `None`: no key is needed.
+    pub(crate) api_keys: Option<Arc<api_keys::KeyRing>>,
 }
 
 /// How long a memory reading is served before it is taken again.
@@ -2957,7 +2961,7 @@ async fn chat_completions(
     headers: axum::http::HeaderMap,
     Json(req): Json<ChatCompletionRequest>,
 ) -> Response {
-    let attribution = attribution::Attribution::from_headers(&headers);
+    let attribution = attribution::Attribution::of(&state, &headers);
     state
         .requests_total
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3065,8 +3069,12 @@ async fn chat_completions_full(
     // completion (#35). It also means an unparseable grammar is a 400
     // for the second caller too, rather than a 200 carrying prose
     // generated under no grammar at all.
-    let mut params =
-        req.generation_params_for_template(&template, active.name(), active.sampler_model())?;
+    let mut params = req.generation_params_for_template(
+        &template,
+        active.name(),
+        active.sampler_model(),
+        attribution.priority_cap,
+    )?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
     let fixed_seed = active.sampler_model().request.fixed_seed(req.seed);
     // A prompt holding an image is keyed by nothing: its text carries a
@@ -3268,8 +3276,12 @@ async fn chat_completions_stream(
     let batcher = active.batcher.clone();
     let ceiling = active.ceiling.clone();
     let metal_private_decode_gate = state.metal_private_decode_gate.clone();
-    let mut params =
-        req.generation_params_for_template(&template, active.name(), active.sampler_model())?;
+    let mut params = req.generation_params_for_template(
+        &template,
+        active.name(),
+        active.sampler_model(),
+        attribution.priority_cap,
+    )?;
     params.lora = lora::resolve_request(active.generative()?, req.lora.as_deref())?;
     // A client reading `choices[].index` asked for the choices
     // together, so they are decoded a token at a time rather than one
@@ -4293,6 +4305,8 @@ fn build_app_state(
         footprint: Mutex::new(crate::policy::footprint::ProbeCache::new(FOOTPRINT_TTL_MS)),
         started_unix: unix_now(),
         slot_records: slots::SlotRecords::default(),
+        // `run` sets the server's, read before the model loads.
+        api_keys: None,
     }
 }
 
@@ -4563,12 +4577,14 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
     // address that doesn't even parse as loopback is treated the same
     // as a confirmed non-loopback one.
     let addr = std::env::var("FRINK_ADDR").unwrap_or_else(|_| "127.0.0.1:8383".to_string());
-    let api_key_configured = std::env::var("FRINK_API_KEY").is_ok();
+    let api_keys = api_keys::KeyRing::from_env()
+        .map_err(anyhow::Error::msg)?
+        .map(Arc::new);
     let allow_unauthenticated_remote = std::env::var("FRINK_ALLOW_UNAUTHENTICATED_REMOTE")
         .map(|v| v == "1")
         .unwrap_or(false);
     if let Err(msg) =
-        security::check_bind_authorization(&addr, api_key_configured, allow_unauthenticated_remote)
+        security::check_bind_authorization(&addr, api_keys.is_some(), allow_unauthenticated_remote)
     {
         anyhow::bail!(msg);
     }
@@ -5111,7 +5127,7 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
         },
     )?;
 
-    let state = Arc::new(build_app_state(
+    let mut state = build_app_state(
         StartupModels {
             loaded,
             embedding: embedding_model,
@@ -5124,7 +5140,9 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
         enable_cb,
         mcp,
         detection,
-    ));
+    );
+    state.api_keys = api_keys.clone();
+    let state = Arc::new(state);
 
     // Paths come from `frink_api::routes` rather than string literals
     // so the UI, `frink chat` and this router cannot disagree about
@@ -5143,13 +5161,10 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
     // route_layer (not layer) so these apply only to the routes above,
     // never to /health, which stays reachable for liveness/readiness
     // probes regardless of auth or rate-limit configuration.
-    if let Ok(key) = std::env::var("FRINK_API_KEY") {
-        tracing::info!("API key auth enabled");
-        let auth = limits::AuthConfig {
-            api_key: Arc::new(key),
-        };
+    if let Some(keys) = api_keys {
+        tracing::info!("API key auth enabled ({} keys)", keys.len());
         protected = protected.route_layer(axum::middleware::from_fn_with_state(
-            auth,
+            keys,
             limits::require_api_key,
         ));
     }
@@ -5526,6 +5541,7 @@ pub(crate) mod tests {
             footprint: Mutex::new(crate::policy::footprint::ProbeCache::new(FOOTPRINT_TTL_MS)),
             started_unix: unix_now(),
             slot_records: slots::SlotRecords::default(),
+            api_keys: None,
         }
     }
 
@@ -5940,7 +5956,7 @@ pub(crate) mod tests {
     /// POSTs with caller-supplied headers, so the attribution tests
     /// exercise the same header parsing a real client's request goes
     /// through rather than calling `Attribution::from_headers` twice.
-    async fn post_json_with_headers(
+    pub(crate) async fn post_json_with_headers(
         app: &Router,
         uri: &str,
         body: serde_json::Value,
@@ -9749,7 +9765,9 @@ pub(crate) mod tests {
     fn is_cacheable_true_for_greedy_or_seeded_requests() {
         let cacheable = |body: &serde_json::Value, model: crate::sampling_knobs::SamplerModel| {
             let req: ChatCompletionRequest = serde_json::from_value(body.clone()).unwrap();
-            let params = req.generation_params(model).expect("params");
+            let params = req
+                .generation_params(model, crate::api_keys::PriorityCap::NONE)
+                .expect("params");
             req.is_cacheable(&params, model.request.fixed_seed(req.seed))
         };
         let absent = crate::sampling_knobs::SamplerModel::absent;
@@ -9879,6 +9897,7 @@ pub(crate) mod tests {
                 &graded_template(),
                 "Qwen3-8B",
                 crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
             )
             .expect("compiles");
         assert_eq!(params.max_tokens, 11);
@@ -10004,7 +10023,10 @@ pub(crate) mod tests {
         req.validate_supported_fields()
             .expect("a valid grammar is a valid request");
         let params = req
-            .generation_params(crate::sampling_knobs::SamplerModel::absent())
+            .generation_params(
+                crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
+            )
             .expect("a valid grammar compiles at params time too");
         assert!(
             params.grammar.is_some(),
@@ -10021,7 +10043,10 @@ pub(crate) mod tests {
             "messages": [{"role": "user", "content": "hi"}],
         }));
         assert!(plain
-            .generation_params(crate::sampling_knobs::SamplerModel::absent())
+            .generation_params(
+                crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE
+            )
             .unwrap()
             .grammar
             .is_none());
@@ -10053,6 +10078,7 @@ pub(crate) mod tests {
                     &graded_template(),
                     "Qwen3-8B",
                     crate::sampling_knobs::SamplerModel::absent(),
+                    crate::api_keys::PriorityCap::NONE,
                 )
                 .unwrap_or_else(|e| panic!("{choice} compiles: {e:?}"));
             let grammar = params
@@ -10093,6 +10119,7 @@ pub(crate) mod tests {
                 &graded_template(),
                 "Qwen3-8B",
                 crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
             ) {
                 Ok(p) => p,
                 Err((status, _)) => panic!("{choice} has no constraint to compile: {status}"),
@@ -10154,6 +10181,7 @@ pub(crate) mod tests {
             &graded_template(),
             "muse-glimmer-8b",
             crate::sampling_knobs::SamplerModel::absent(),
+            crate::api_keys::PriorityCap::NONE,
         ) {
             Err(e) => e,
             Ok(_) => panic!("a muse_glimmer call's boundary is a channel, not a marker"),
@@ -10178,6 +10206,7 @@ pub(crate) mod tests {
                 &graded_template(),
                 "gemma-4-E2B-it",
                 crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
             )
             .expect("a gemma4 forced tool_choice is served");
         assert!(
@@ -10201,8 +10230,11 @@ pub(crate) mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["param"], "grammar");
         assert!(
-            req.generation_params(crate::sampling_knobs::SamplerModel::absent())
-                .is_err(),
+            req.generation_params(
+                crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE
+            )
+            .is_err(),
             "and again at params time"
         );
     }
@@ -10226,7 +10258,10 @@ pub(crate) mod tests {
         req.validate_supported_fields()
             .expect("a boolean schema converts");
         let params = req
-            .generation_params(crate::sampling_knobs::SamplerModel::absent())
+            .generation_params(
+                crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
+            )
             .expect("and compiles");
         let grammar = params.grammar.expect("the schema is the grammar");
         let mut g = (*grammar).clone();
@@ -10259,8 +10294,11 @@ pub(crate) mod tests {
             "the refusal must name the keyword: {body}"
         );
         assert!(
-            req.generation_params(crate::sampling_knobs::SamplerModel::absent())
-                .is_err(),
+            req.generation_params(
+                crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE
+            )
+            .is_err(),
             "and again at params time"
         );
     }
@@ -10354,7 +10392,10 @@ pub(crate) mod tests {
         let key_for = |body: serde_json::Value| {
             let req = chat_request(body);
             let params = req
-                .generation_params(crate::sampling_knobs::SamplerModel::absent())
+                .generation_params(
+                    crate::sampling_knobs::SamplerModel::absent(),
+                    crate::api_keys::PriorityCap::NONE,
+                )
                 .expect("params");
             req.cache_key("prompt", &params, req.seed)
         };
@@ -10401,7 +10442,10 @@ pub(crate) mod tests {
         let key_for = |body: serde_json::Value| {
             let req = chat_request(body);
             let params = req
-                .generation_params(crate::sampling_knobs::SamplerModel::absent())
+                .generation_params(
+                    crate::sampling_knobs::SamplerModel::absent(),
+                    crate::api_keys::PriorityCap::NONE,
+                )
                 .expect("params");
             req.cache_key("prompt", &params, req.seed)
         };
@@ -10880,6 +10924,7 @@ pub(crate) mod tests {
             &harmony,
             "gpt-oss-20b",
             crate::sampling_knobs::SamplerModel::absent(),
+            crate::api_keys::PriorityCap::NONE,
         ) else {
             panic!("harmony has no marker pair to keep in content");
         };

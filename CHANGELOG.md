@@ -17,6 +17,13 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Several API keys, and a highest `priority` for each** (#880).
+  `--api-key` and `FRINK_API_KEY` take a comma-separated list,
+  `--api-key-file` takes one key per line with `#` comments, and they
+  add up, as in llama-server. `--api-key-max-priority`
+  (`FRINK_API_KEY_MAX_PRIORITY`) limits the `priority` each key may ask
+  for; a request above it is a 400. A key that holds a comma now needs
+  double quotes, and `FRINK_API_KEY` set to nothing is a startup error.
 - **Request `priority` in the continuous batcher (#541).** All three
   generation wires (`/v1/chat/completions`, `/v1/completions`,
   `/completion`) now parse and validate `priority` as a signed 32-bit
@@ -334,14 +341,19 @@ are the ones worth reading twice.
 
 - **Last-bit differences from ggml on the CPU (#885).** Each is an ulp
   that an int8 activation quantizer now and then turned into a whole
-  step, up to 0.9 nats in a greedy decode of a small MXFP4 fixture. On
-  ARM a Q8_0 weight whose rows four does not divide runs ggml's plain
+  step. On ARM a Q8_0 weight whose rows four does not divide runs ggml's plain
   product. An MXFP4 or IQ4_NL weight that ggml repacks (rows in eights on
   AVX2, in fours on NEON) closes its blocks as that kernel does. Softplus
   is `log1pf(expf(x))`, and normalised expert weights are summed as
   `ggml_sum_rows` does. DeepSeek-V4's hyper-connections and lightning
   indexer round each product first on x86, as GCC builds them.
 
+- **A DFlash draft with `attention.rope_pattern` or
+  `selector_softcap_after_correction` runs its own graph** (#843). Both
+  keys were ignored, so the draft proposed worse tokens. The output did
+  not change: the target checks every token. Drafts with attention
+  biases, a per-head gate, `fc_norm`, a GELU or no QK norm were refused
+  and load now.
 - **Sequences on one Metal model no longer change each other's answer**
   (#875). Silent wrong answers, in four forms:
   - The device KV was one set of buffers per model. A second sequence took

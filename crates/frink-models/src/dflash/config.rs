@@ -3,6 +3,7 @@
 //! not build.
 
 use frink_gguf::{GgufValue, TensorSource};
+use frink_moe::GluAct;
 
 use super::DFLASH_ARCH;
 
@@ -67,6 +68,16 @@ pub struct DFlashConfig {
     pub value_scale: Option<f32>,
     pub logit_scale: Option<f32>,
     pub final_logit_softcap: Option<f32>,
+    /// `selector_softcap_after_correction`: the softcap bounds the
+    /// selector's scores rather than the logits they start from
+    /// (`dflash2.cpp:180`).
+    pub softcap_scores: bool,
+    /// The gated FFN's activation (`hidden_activation`,
+    /// `dflash.cpp:14-26`).
+    pub act: GluAct,
+    /// Which layers rotate (`attention.rope_pattern`, `:97`; all of them
+    /// without the key).
+    pub rope_layers: Vec<bool>,
 }
 
 fn key(name: &str) -> String {
@@ -116,14 +127,22 @@ impl DFlashConfig {
         if file.metadata("lilicorr.hidden_size").is_some() {
             return Err(DFlashError::Unsupported("a LiLiCorr draft".into()));
         }
-        // dflash.cpp:15-21: GELU is the only other activation.
-        if let Some(act) = file.metadata_str(&key("hidden_activation")) {
-            if act != "silu" {
-                return Err(DFlashError::Unsupported(format!(
-                    "a draft with the {act} activation"
-                )));
-            }
+        // dflash.cpp:87: a Mistral Large 4 backbone.
+        if file.metadata(&key("attention.kv_lora_rank")).is_some() {
+            return Err(DFlashError::Unsupported(
+                "a DSpark draft with a Mistral Large 4 backbone".into(),
+            ));
         }
+        let act = match file.metadata_str(&key("hidden_activation")) {
+            None | Some("silu") => GluAct::Swiglu,
+            Some("gelu") => GluAct::GegluErf,
+            Some("gelu_pytorch_tanh") => GluAct::Geglu,
+            Some(other) => {
+                return Err(DFlashError::Unsupported(format!(
+                    "a draft with the {other} activation"
+                )))
+            }
+        };
         // dflash.cpp:29 and llama-model.cpp:3670: sections make it M-RoPE.
         if u64_array(file, &key("rope.dimension_sections"))
             .is_some_and(|s| s.iter().any(|&v| v != 0))
@@ -205,6 +224,16 @@ impl DFlashConfig {
             },
         };
 
+        let rope_layers = crate::rope_layers::read_rope_mask(
+            file,
+            DFLASH_ARCH,
+            &key("attention.rope_pattern"),
+            crate::rope_layers::RopePatternRead::KeyOrArray,
+            n_layer,
+            n_layer,
+        )?
+        .map_or_else(|| vec![true; n_layer], |mask| mask.to_vec());
+
         let causal = file
             .metadata_bool(&key("attention.causal"))
             .unwrap_or(false);
@@ -240,6 +269,11 @@ impl DFlashConfig {
             value_scale: nonzero(opt_f32(file, "attention.value_scale")),
             logit_scale: nonzero(opt_f32(file, "logit_scale")),
             final_logit_softcap: opt_f32(file, "final_logit_softcapping").filter(|&x| x > 0.0),
+            softcap_scores: file
+                .metadata_bool(&key("selector_softcap_after_correction"))
+                .unwrap_or(false),
+            act,
+            rope_layers,
         })
     }
 

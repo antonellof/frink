@@ -308,7 +308,10 @@ other upstream type is refused by name. A DFlash draft reads the
 target's residual stream and drafts a whole block in one pass;
 `--spec-draft-n-max` is clamped to its trained block minus one. Refused:
 a draft whose widths, token table or target layers do not fit the
-target, and the DSpark, LiLiCorr and reduced-vocabulary variants.
+target, and the DSpark, LiLiCorr and reduced-vocabulary variants. The
+optional parts of a draft are read when the file has them: attention
+biases, a per-head attention gate, `fc_norm`, either GELU,
+`attention.rope_pattern`, and no QK norm.
 
 A target with recurrent (Mamba) layers is served (its caches are
 checkpointed around each verify batch). `-md` is refused with
@@ -1240,7 +1243,11 @@ frink's own behaviour:
 
 - `--port 0` asks the kernel for a free port and announces it on stdout
   ([Running under a supervisor](#running-under-a-supervisor)).
-- `--api-key` also gates `/admin`. An empty `--api-key-file` is refused.
+- `--api-key` also gates `/admin`. It takes a comma-separated list and
+  repeats, and `--api-key-file` (one key per line, `#` for comments)
+  adds to it, as in llama-server. A file with no key is refused.
+- `--api-key-max-priority` limits the request `priority` of each key
+  (`FRINK_API_KEY_MAX_PRIORITY` in [CONFIG.md](CONFIG.md)).
 - `--slot-save-path` is refused at startup when it is not a directory.
   Slots restore into the prefix cache, so `FRINK_PREFIX_CACHE_ENTRIES`
   must be set too.
