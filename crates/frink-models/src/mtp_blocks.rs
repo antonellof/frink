@@ -91,6 +91,7 @@ pub const NEXTN_READERS: &[(&str, &str)] = &[
     ("glm5-next", "src/models/glm5-next.cpp:76"),
     ("hy-v3", "src/models/hy-v3.cpp:74"),
     ("mistral4", "src/models/models.h:1624 (deepseek2.cpp:88)"),
+    ("nemochonk", "src/models/nemochonk.cpp:102"),
 ];
 
 /// Does `arch`'s graph subtract `nextn_predict_layers` from its layer
@@ -387,7 +388,7 @@ mod tests {
             .filter(|d| d.facts.topology.reads_nextn)
             .map(|d| d.names.len())
             .sum::<usize>();
-        assert_eq!(NEXTN_READERS.len() + moved, 25, "measured at 604cc430");
+        assert_eq!(NEXTN_READERS.len() + moved, 26, "measured at 752103e9");
     }
 
     /// Exactly the skipped range, and only `blk.` names.

@@ -47,7 +47,9 @@ impl RoutedExperts {
         }
     }
 
-    /// Layer `l`'s experts from its `[gate, up, down]` tensors.
+    /// Layer `l`'s experts from its `[gate, up, down]` tensors. Ungated
+    /// experts name their `up` tensor as the gate; a stored one then
+    /// reads and holds those bytes once.
     ///
     /// With a budget they are left on disk when all three tensors are
     /// quantized, and the answer is an empty placeholder that
@@ -72,6 +74,7 @@ impl RoutedExperts {
                 let [g, u, d] = &specs[..] else {
                     unreachable!("three names give three specs")
                 };
+                let aliased = names[0] == names[1];
                 let mut layouts = Vec::with_capacity(n_experts);
                 for e in 0..n_experts {
                     let key = ExpertKey {
@@ -81,12 +84,16 @@ impl RoutedExperts {
                     let segment = |t: &super::expert_source::StoredTensorSpecs| {
                         (t.shard, t.per_expert[e].0, t.per_expert[e].1)
                     };
+                    let mut gate_segment = segment(g);
+                    if aliased {
+                        gate_segment.2 = 0;
+                    }
                     self.segments
-                        .insert(key, [segment(g), segment(u), segment(d)]);
+                        .insert(key, [gate_segment, segment(u), segment(d)]);
                     let (mut gate, mut up, mut down) = (g.spec, u.spec, d.spec);
                     gate.offset = 0;
-                    up.offset = gate.len;
-                    down.offset = gate.len + up.len;
+                    up.offset = gate_segment.2;
+                    down.offset = up.offset + up.len;
                     layouts.push(StoredExpertLayout { gate, up, down });
                 }
                 self.layouts.insert(l, layouts);
@@ -105,14 +112,15 @@ impl RoutedExperts {
     }
 
     /// Attaches the one shared store to every layer [`Self::load_layer`]
-    /// left on disk; `moes[l]` is layer `l`. Opening the shard files
+    /// left on disk; `moes[l]` is layer `l`, `None` where it routes
+    /// nothing. Opening the shard files
     /// fresh ([`RangeFile`], positional reads past the file cache, not
     /// mmaps) keeps the stored experts' bytes out of the process's
     /// mapped footprint and the page cache alike.
     pub(crate) fn attach(
         self,
         file: &ShardedGguf,
-        moes: &mut [&mut MoeWeights],
+        moes: &mut [Option<&mut MoeWeights>],
         ahead: GateAhead,
     ) -> Result<(), LoadError> {
         if self.segments.is_empty() {
@@ -151,9 +159,8 @@ impl RoutedExperts {
             moes.iter()
                 .enumerate()
                 .map(|(l, moe)| {
-                    self.layouts
-                        .contains_key(&l)
-                        .then(|| Arc::clone(&moe.activation_counts))
+                    let moe = moe.as_ref().filter(|_| self.layouts.contains_key(&l))?;
+                    Some(Arc::clone(&moe.activation_counts))
                 })
                 .collect(),
         );
@@ -172,7 +179,8 @@ impl RoutedExperts {
         ));
         store.set_gate_ahead(gate_ahead);
         for (l, layouts) in self.layouts {
-            moes[l].experts = ExpertBacking::Stored {
+            let moe = moes[l].as_mut().expect("a layer that loaded experts");
+            moe.experts = ExpertBacking::Stored {
                 store: Arc::clone(&store),
                 layouts,
                 layer: l as u32,

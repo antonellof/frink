@@ -39,9 +39,11 @@ CPU is behind on prefill, and CUDA is behind on both.
 | Hugging Face directories | `-m <dir>` reads `config.json` + safetensors + `tokenizer.json` or a SentencePiece `tokenizer.model` as the GGUF llama.cpp's converter writes, byte for byte: BF16 and F16 Qwen2, Qwen3 and Llama (Mistral through the same converter class, llama3 RoPE included) today, everything else refused by name ([`MODELS.md`](MODELS.md#hugging-face-directories)). Quantized safetensors (FP8, GPTQ, AWQ) are not read yet (#539) |
 | Quantization beyond llama.cpp's | PrismML `PTQ1_0` with a folded Hadamard rotation, verified on the real Ternary-Bonsai-2-27B checkpoint |
 
-GLM-5.2, Kimi, DeepSeek-V4 and V4.1 have not run end to end on a real
-checkpoint, so they are not in the table. GLM-5.2, DeepSeek-V4 and V4.1 match
-libllama on synthetic files shaped like the converter's; Kimi has
+Mistral 5 Nano matches libllama on its real file with the default f16 cache
+([`plans/nemochonk.md`](plans/nemochonk.md#on-the-real-nano-file)) and has no
+measured speed, so it is not in the table. GLM-5.2, Kimi, DeepSeek-V4 and V4.1
+have not run end to end on a real checkpoint, so they are not either. All but
+Kimi match libllama on synthetic files shaped like the converter's; Kimi has
 loaders and primitives only.
 
 Limits that affect model choice:
@@ -58,6 +60,7 @@ Limits that affect model choice:
   fixture (`tests/decode_step_graphs.rs`, run by CI). `hrm_text` is
   listed in `KNOWN_METAL_DIVERGENCES`: it amplifies the half-staged
   GEMM's rounding as much as an f16 KV does on the CPU alone.
+  `llama_q3k` is listed where the tensor GEMM runs (#902).
 - A recurrent model gets no prefix-cache reuse, since its state cannot
   be truncated mid-sequence. It can be a speculation target (state
   checkpointed before each verify, replayed after a rejection) on the
@@ -103,7 +106,9 @@ host cache, which stays the authority. A layer it does not serve
 8 taps, a delta-net head wider than 256, or an attention layer under
 `--ctk f32`) runs on the host with its matvecs offloaded, as does every
 layer of a model with any other recurrent block (a short convolution, Mamba) or with
-attention at other head counts.
+attention at other head counts. The output head is not in the stack: a
+quantized one is a matvec with a submission of its own, so such a model
+waits twice per token.
 
 It is held to the CPU and llama.cpp's decode goldens on lavapipe
 (`decode_step_graphs::vulkan_decode_matches_cpu_and_llama_cpp`). The
@@ -261,10 +266,10 @@ has the isolation model and its limits.
 | Logprobs | On completions (parallel arrays with `text_offset`) and chat (`content[]`), over the distribution sampled from; removed candidates are omitted. `prompt_logprobs` uses the plain softmax. `return_tokens_as_token_ids` spells tokens by id |
 | `skip_special_tokens: false` | Keeps the end-of-generation token in text and `usage`; a `stop_token_ids` entry is excluded as a stop string is |
 | `echo`, `truncate_prompt_tokens`, `cache_salt` | `echo` returns prompt plus completion with logprobs over both. Truncation keeps the last `k` tokens before prefill. `cache_salt` namespaces the contiguous cache, the response cache and the radix tree |
-| Grammar | llama.cpp's `grammar`, OpenAI's `response_format: json_schema`, the bare `json_schema` on `/completion`, a forced `tool_choice` and `response_format: json_object` (the schema `{"type": "object"}`, as llama.cpp does) all compile to one GBNF stack machine, on chat and completions and all three decode paths. Two constraints in one request are refused |
+| Grammar | llama.cpp's `grammar`, OpenAI's `response_format: json_schema`, the bare `json_schema` on `/completion`, a forced `tool_choice`, a tool call under `auto` on Hermes/Qwen and Ministral 3 templates, and `response_format: json_object` (the schema `{"type": "object"}`, as llama.cpp does) all compile to one GBNF stack machine, on chat and completions and all three decode paths. Two constraints in one request are refused |
 | Reasoning | `reasoning_content` streams separately. `reasoning_budget_tokens` / `thinking_budget_tokens` (`thinking.budget_tokens`, `--reasoning-budget N`) force the closing tag after N tokens (after `reasoning_budget_message` when one is sent); matches llama.cpp token for token on DeepSeek-R1-Distill at temperature 0. `reasoning_format: "none"` keeps the thought in `content` |
 | `continue_final_message` | A trailing assistant message is continued, its thought re-opened. On by default as in llama.cpp; `false` or `--no-prefill-assistant` turns it off |
-| Tool calls | Twelve wire formats: the family's own, then the prompt-engineered one, every call in a response. Five stream arguments as deltas |
+| Tool calls | Each family's own wire format, then the prompt-engineered one, every call in a response; [`API.md`](API.md#tool-call-formats) lists them and which stream arguments as deltas. Ministral 3 and Mistral 5 replies are held to llama.cpp's own parse |
 | Chat templates | The checkpoint's `tokenizer.chat_template` is evaluated, with `chat_template_kwargs` and `reasoning_effort` (passed to the template as sent, as llama-server) |
 
 ### Scheduling and KV
@@ -304,7 +309,7 @@ pinned by `crates/frink-server/tests/documented_capabilities.rs`.
 | MXFP4 / BF16 | **Yes**, executable. GGUF-block MXFP4 has Metal and CUDA matvec and GEMM kernels; the safetensors two-buffer form is CPU-only. |
 | NVFP4 / FP8 | **Refused by name, not executed.** NVFP4 is recognized and sized by `frink-gguf` (tag 40) and has no execution path. FP8 is only a KV cache wire (`--ctk fp8`), not a weight format. |
 | DeepSeek-V4-Flash, V4.1-Flash, GLM-5.2, Kimi K3 | **Not run on a real checkpoint.** GLM-5.2, DeepSeek-V4 and V4.1 match libllama on converter-shaped synthetic files; Kimi K3 has loaders and primitives only. |
-| OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in twelve wire formats. |
+| OpenAI + Anthropic compatible APIs | **Yes**, both, plus Responses. Tool calls parsed in each family's own wire format. |
 | NVIDIA RTX 30/40/50 | **Runs, correct, behind, and the published receipts are stale.** Receipts on an RTX 3060 and an RTX 3090 (0.17.1 and 0.21.0) and an L40S (0.59.0); correct by `frink verify` and `frink parity`. The RTX receipts read 22x to 43x on prefill and predate the resident prefill and the tensor-core GEMM; the ledger marks every CUDA row stale. The last RTX 3090 prefill number measured after those landed is 4.2x (1932 tok/s against ~8,200), not a receipt. No GPU in CI, and no receipt on this build. |
 
 Frink also runs on Apple Metal, where it is fastest. The largest gap is

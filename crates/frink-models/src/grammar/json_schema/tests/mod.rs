@@ -457,7 +457,7 @@ fn empty_object_variants() {
     check(
         r##"{"type": "object", "additionalProperties": false}"##,
         r##"
-        root ::= "{" space  space "}"
+        root ::= "{" space "}"
         space ::= | " " | "\n"{1,2} [ \t]{0,20}
         "##,
     );

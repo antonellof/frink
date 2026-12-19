@@ -233,6 +233,7 @@ fn forced_logits(
             select_engine_kind(arch),
             Ok(SelectedEngineKind::Inkling2
                 | SelectedEngineKind::Deepseek4
+                | SelectedEngineKind::Nemochonk
                 | SelectedEngineKind::Mla)
         );
     if !rope.is_empty() && dedicated {
@@ -278,6 +279,16 @@ fn forced_logits(
             .and_then(|types| frink_models::engine_kv_dtype("DeepSeek-V4", types))
             .map_err(anyhow::Error::msg)?;
         return Ok(engine_rows(&engine, prompt, forced));
+    }
+    // And Mistral 5.
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Nemochonk)) {
+        let budget = crate::run::expert_cache_budget(file)?;
+        let served = frink_models::load_nemochonk_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Nemochonk(engine) = served else {
+            anyhow::bail!("expected NemochonkEngine for a nemochonk checkpoint");
+        };
+        return Ok(engine_rows(engine.as_ref(), prompt, forced));
     }
     // The MLA engine (`deepseek2` / `mistral4` / `plm`) has one body,
     // token by token, so its prefill is a decode loop; the distribution

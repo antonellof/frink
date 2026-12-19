@@ -66,7 +66,11 @@ mod limits;
 pub mod llama_env;
 mod llama_error;
 #[cfg(test)]
+mod llama_grammars;
+#[cfg(test)]
 mod llama_renders;
+#[cfg(test)]
+mod llama_replies;
 mod loaded;
 mod logit_bias;
 mod logprobs;
@@ -139,7 +143,8 @@ use frink_models::kimi_tokenizer::KimiTokenizer;
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::{SpecialTokens, StopTokens};
 use frink_models::{
-    Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, PrefixCache,
+    Decoder, Deepseek4Engine, Gemma4Engine, Inkling2Engine, KimiEngine, MlaEngine, NemochonkEngine,
+    PrefixCache,
 };
 #[cfg(test)]
 use generate::FinishReason;
@@ -167,6 +172,7 @@ pub(crate) enum Model {
     Glm52(EngineModel<frink_models::Glm52Engine>),
     Inkling2(EngineModel<Inkling2Engine>),
     Deepseek4(EngineModel<Deepseek4Engine>),
+    Nemochonk(EngineModel<NemochonkEngine>),
 }
 
 pub(crate) struct GgufModel {
@@ -242,6 +248,7 @@ impl Model {
             Model::Glm52(m) => ModelView::Engine(m.view()),
             Model::Inkling2(m) => ModelView::Engine(m.view()),
             Model::Deepseek4(m) => ModelView::Engine(m.view()),
+            Model::Nemochonk(m) => ModelView::Engine(m.view()),
         }
     }
 
@@ -298,6 +305,7 @@ impl Model {
             ModelView::Kimi(m) => m.engine.weights.expert_store_stats(),
             ModelView::Engine(_) => match self {
                 Model::Deepseek4(m) => m.engine.expert_store().map(|s| s.stats()),
+                Model::Nemochonk(m) => m.engine.expert_store().map(|s| s.stats()),
                 _ => None,
             },
         }
@@ -2489,6 +2497,12 @@ fn run_generation_emit(
         resolved.stop_token_ids = crate::stop::resolve_stop_tokens(&resolved.stop, |text| {
             model.encode(text, SpecialTokens::Parse)
         });
+        // A lazy grammar's trigger words, some of which are one token of
+        // this vocabulary.
+        if let Some(grammar) = resolved.grammar.as_mut().filter(|g| g.is_lazy()) {
+            Arc::make_mut(grammar)
+                .resolve_trigger_words(|text| model.encode(text, SpecialTokens::Parse));
+        }
         // `bad_words` are STRINGS on the wire and TOKENS at the
         // sampler, and this is the one layer that has both the request
         // and the model's tokenizer. Same seam, same reason, as the
@@ -2636,6 +2650,7 @@ fn run_generation_emit(
         Model::Glm52(m) => on_engine!(m, m.bos_id),
         Model::Inkling2(m) => on_engine!(m, m.bos_id),
         Model::Deepseek4(m) => on_engine!(m, m.bos_id),
+        Model::Nemochonk(m) => on_engine!(m, m.bos_id),
     };
 
     let mut full = chunks[0].concat();
@@ -2775,8 +2790,7 @@ fn template_error_response(err: frink_models::chat_template::TemplateError) -> A
     )
 }
 
-/// Real, disclosed approach for tool-calling without grammar-
-/// constrained decoding (which doesn't exist in this server):
+/// Tool-calling for a template that does not render `tools` itself:
 /// describe each tool in plain text and ask the
 /// model to wrap a call in a literal `<tool_call>{...}</tool_call>`
 /// marker, then reuse the existing stop-sequence machinery (see
@@ -2784,9 +2798,9 @@ fn template_error_response(err: frink_models::chat_template::TemplateError) -> A
 /// generation right after it, and parse the captured text for that
 /// marker afterward (`output::parse_output`, which also accepts the
 /// format the served checkpoint's own family emits). This is
-/// stop-bounded,
-/// prompt-engineered JSON extraction, not enforced-valid-JSON output --
-/// a real limitation, not overclaimed.
+/// stop-bounded, prompt-engineered JSON extraction: under `auto` such a
+/// template has no grammar (`crate::tool_grammar::auto`), in llama.cpp
+/// either.
 fn tool_preamble(tools: &[ToolDef]) -> String {
     let mut out = String::from(
         "You can call tools to help answer the user. To call a tool, respond with \
@@ -2822,23 +2836,10 @@ fn tool_preamble(tools: &[ToolDef]) -> String {
 fn tool_call_deltas(
     events: Vec<crate::policy::parser::ToolCallEvent>,
     opened: &std::cell::Cell<usize>,
-    one_call: bool,
 ) -> (String, Vec<ToolCallDelta>) {
     let mut text = String::new();
     let mut deltas = Vec::new();
     for event in events {
-        // `parallel_tool_calls: false`: a call after the first is not
-        // sent, as the whole-answer parse drops it
-        // (`output::OutputPosture::one_call`).
-        let beyond_first = match &event {
-            crate::policy::parser::ToolCallEvent::CallStart { index, .. }
-            | crate::policy::parser::ToolCallEvent::CallArguments { index, .. }
-            | crate::policy::parser::ToolCallEvent::CallEnd { index, .. } => *index > 0,
-            crate::policy::parser::ToolCallEvent::Text(_) => false,
-        };
-        if one_call && beyond_first {
-            continue;
-        }
         match event {
             crate::policy::parser::ToolCallEvent::Text(chunk) => text.push_str(&chunk),
             crate::policy::parser::ToolCallEvent::CallStart { index, name } => {
@@ -2890,7 +2891,9 @@ fn build_response_message(
         return (
             ChatCompletionResponseMessage {
                 role: "assistant",
-                content: None,
+                // The text before the calls, which the stream sends too
+                // and llama-server returns.
+                content: (!parsed.content.is_empty()).then_some(parsed.content),
                 reasoning_content: parsed.reasoning,
                 tool_calls: Some(calls),
             },
@@ -3375,7 +3378,6 @@ async fn chat_completions_stream(
                         crate::chat_stream_choice::ChoiceEmitter::new(
                             posture.reasoning_parser(),
                             tools_active.then(|| posture.tool_call_parser(&offered_tools)),
-                            posture.is_one_call(),
                         )
                     })
                     .collect(),
@@ -3555,9 +3557,8 @@ async fn chat_completions_stream(
                                     index,
                                     delta: ChatCompletionChunkDelta {
                                         role: Some("assistant"),
-                                        content: (!parsed.content.is_empty()
-                                            && tool_calls.is_empty())
-                                        .then(|| parsed.content.clone()),
+                                        content: (!parsed.content.is_empty())
+                                            .then(|| parsed.content.clone()),
                                         reasoning_content: parsed.reasoning.clone(),
                                         tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
                                     },
@@ -4058,6 +4059,11 @@ pub(crate) fn activate_loaded_model(
             None,
             None,
         ),
+        model::LoadedModel::Nemochonk(m) => (
+            Loaded::Generative(Arc::new(Model::Nemochonk(m))),
+            None,
+            None,
+        ),
         // No batcher and no ceiling, and neither is an omission: an
         // encoder has no decode step to share between requests and no
         // KV cache to price a context against. Handing it either would
@@ -4133,6 +4139,7 @@ fn dedicated_engine_name(loaded: &model::LoadedModel) -> Option<&'static str> {
         model::LoadedModel::Glm52(_) => Some("GLM-5.2"),
         model::LoadedModel::Inkling2(_) => Some("Inkling 2"),
         model::LoadedModel::Deepseek4(_) => Some("DeepSeek-V4"),
+        model::LoadedModel::Nemochonk(_) => Some("NemoChonk"),
     }
 }
 
@@ -4631,6 +4638,16 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
                 "resident"
             }
         ),
+        model::LoadedModel::Nemochonk(m) => tracing::info!(
+            "loaded NemoChonk GGUF '{}' (tokenizer={}, experts {})",
+            m.name,
+            m.tokenizer.kind(),
+            if m.engine.expert_store().is_some() {
+                "streamed"
+            } else {
+                "resident"
+            }
+        ),
         // `model::load_encoder_checkpoint` has already logged the
         // dimensions, the pooling rule and which endpoint serves it.
         model::LoadedModel::Encoder(_) => {}
@@ -4700,6 +4717,11 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
             model::LoadedModel::Deepseek4(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the DeepSeek-V4 \
                  engine, which runs on the host CPU only (#406). Unset it; \
+                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
+            ),
+            model::LoadedModel::Nemochonk(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \
+                 engine, which runs on the host CPU only (#538). Unset it; \
                  FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
             ),
             model::LoadedModel::Encoder(_) => {
@@ -4823,6 +4845,7 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
                 | model::LoadedModel::Glm52(_)
                 | model::LoadedModel::Inkling2(_)
                 | model::LoadedModel::Deepseek4(_)
+                | model::LoadedModel::Nemochonk(_)
                 | model::LoadedModel::Encoder(_) => {
                     panic!(
                         "FRINK_KV_BYTE_BUDGET requires a GGUF decoder model \
@@ -9015,11 +9038,11 @@ pub(crate) mod tests {
         let mut text = String::new();
         for piece in wire.as_bytes().chunks(7) {
             let chunk = String::from_utf8_lossy(piece).into_owned();
-            let (more_text, more) = tool_call_deltas(parser.push(&chunk), &opened, false);
+            let (more_text, more) = tool_call_deltas(parser.push(&chunk), &opened);
             text.push_str(&more_text);
             deltas.extend(more);
         }
-        let (more_text, more) = tool_call_deltas(parser.finish(), &opened, false);
+        let (more_text, more) = tool_call_deltas(parser.finish(), &opened);
         text.push_str(&more_text);
         deltas.extend(more);
 
@@ -9068,10 +9091,10 @@ pub(crate) mod tests {
         let mut text = String::new();
         for piece in wire.as_bytes().chunks(5) {
             let chunk = String::from_utf8_lossy(piece).into_owned();
-            let (more, _) = tool_call_deltas(parser.push(&chunk), &opened, false);
+            let (more, _) = tool_call_deltas(parser.push(&chunk), &opened);
             text.push_str(&more);
         }
-        let (more, _) = tool_call_deltas(parser.finish(), &opened, false);
+        let (more, _) = tool_call_deltas(parser.finish(), &opened);
         text.push_str(&more);
 
         assert_eq!(opened.get(), 1);
@@ -9947,37 +9970,33 @@ pub(crate) mod tests {
     }
 
     /// `parallel_tool_calls: false` on the stream: the second call's
-    /// events are not sent, and the first call and the text are.
+    /// events are not sent, and the first call and the text are. The
+    /// parser every route streams through drops them, so the Responses
+    /// and Messages streams keep the rule too.
     #[test]
     fn a_stream_with_one_call_sends_only_the_first() {
-        use crate::policy::parser::ToolCallEvent as E;
-        let events = || {
-            vec![
-                E::Text("ok ".into()),
-                E::CallStart {
-                    index: 0,
-                    name: "f".into(),
-                },
-                E::CallArguments {
-                    index: 0,
-                    fragment: "{}".into(),
-                },
-                E::CallStart {
-                    index: 1,
-                    name: "g".into(),
-                },
-                E::CallArguments {
-                    index: 1,
-                    fragment: "{}".into(),
-                },
-            ]
-        };
-        let opened = std::cell::Cell::new(0);
-        let (text, both) = tool_call_deltas(events(), &opened, false);
-        assert_eq!((text.as_str(), both.len(), opened.get()), ("ok ", 4, 2));
-        let opened = std::cell::Cell::new(0);
-        let (text, one) = tool_call_deltas(events(), &opened, true);
-        assert_eq!((text.as_str(), one.len(), opened.get()), ("ok ", 2, 1));
+        let text = "ok <tool_call>{\"name\": \"f\"}</tool_call>\
+                    <tool_call>{\"name\": \"g\"}</tool_call>";
+        let tools: Vec<ToolDef> = serde_json::from_value(serde_json::json!([
+            {"type": "function", "function": {"name": "f"}},
+            {"type": "function", "function": {"name": "g"}},
+        ]))
+        .unwrap();
+        for (one, calls) in [(false, 2), (true, 1)] {
+            let posture = output::OutputPosture::resolve_full(
+                None,
+                crate::policy::parser::ToolCallFormat::Qwen25,
+                "",
+            )
+            .one_call(one);
+            let opened = std::cell::Cell::new(0);
+            let (sent, deltas) =
+                tool_call_deltas(posture.tool_call_parser(&tools).push(text), &opened);
+            assert_eq!(
+                (sent.as_str(), deltas.len(), opened.get()),
+                ("ok ", 2 * calls, calls)
+            );
+        }
     }
 
     /// The wire field reaches the sampler, compiled.
@@ -10872,7 +10891,7 @@ pub(crate) mod tests {
             "<|im_start|>assistant\n<think>\n",
         );
         let mut emitter =
-            crate::chat_stream_choice::ChoiceEmitter::new(posture.reasoning_parser(), None, false);
+            crate::chat_stream_choice::ChoiceEmitter::new(posture.reasoning_parser(), None);
         let mut content = String::new();
         for chunk in ["hmm", "\n</thi", "nk>\nok"] {
             let delta = emitter.push(chunk);

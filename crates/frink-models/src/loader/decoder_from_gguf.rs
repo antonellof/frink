@@ -848,7 +848,8 @@ impl Decoder {
         )?;
 
         // Second pass: the one shared store, on every store-backed layer.
-        let mut moes: Vec<&mut MoeWeights> = layers.iter_mut().map(|l| &mut l.moe).collect();
+        let mut moes: Vec<Option<&mut MoeWeights>> =
+            layers.iter_mut().map(|l| Some(&mut l.moe)).collect();
         routed.attach(
             &file,
             &mut moes,

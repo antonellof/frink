@@ -564,6 +564,26 @@ fn decode_equals_prefill_over_the_generated_sequence() {
     );
 }
 
+/// A position's logits do not depend on how many tokens follow it in the
+/// batch. From 32 tokens the host runs a routed layer expert by expert
+/// (`moe_ffn_batch`), with ggml's `vec_dot` for an F32 expert where the
+/// row body ran another dot: `qwen3next` sat 3.4e-5 from its decode on
+/// x86 at one position of a 37-token batch, 4.8e-7 in one of 24. The rows
+/// are equal, not close (#885).
+#[test]
+fn a_longer_batch_leaves_the_rows_before_it_alone() {
+    const SHORT: usize = 31;
+    let sequence: Vec<usize> = (0..40).map(|i| 3 + (i * 7919 + 13) % 29).collect();
+    for name in ["qwen3next", "qwen3moe", "bienenelfe1"] {
+        let d = load_graph_fixture(name);
+        let run = |n: usize| d.forward_batch(&sequence[..n], 0, &mut d.config.new_kv_caches());
+        let (short, long) = (run(SHORT), run(sequence.len()));
+        for (i, (a, b)) in short.iter().zip(&long).enumerate() {
+            assert_eq!(a, b, "{name}: position {i}");
+        }
+    }
+}
+
 /// The Metal golden mode's decode half: EVERY graph fixture, 32 greedy
 /// steps on Metal against the same steps on the CPU, and against
 /// llama.cpp for the fixtures that have a decode golden.
@@ -707,7 +727,10 @@ mod metal {
     /// measured one differ in EITHER direction, so a fix has to remove
     /// its row and a new divergence cannot hide among the old ones.
     ///
-    /// `hrm_text` is the one row, and it is not a Metal fault. Its decode
+    /// [`KNOWN_METAL_TENSOR_DIVERGENCES`] adds the rows that hold only
+    /// where the tensor GEMM runs.
+    ///
+    /// `hrm_text` is the row here, and it is not a Metal fault. Its decode
     /// runs on the host (8 dispatches, all in the prefill GEMMs), and the
     /// model amplifies rounding: the CPU alone, with an f16 KV cache
     /// against its own f32 one, is 6.3e-2 apart at the prefill, past 0.2
@@ -735,6 +758,37 @@ mod metal {
     /// head-wise output gate (`laguna*`, `step35_noclamp`,
     /// `lfm3_no_post_norm`) and the loop norm (`nanbeige`).
     pub const KNOWN_METAL_DIVERGENCES: &[&str] = &["hrm_text"];
+
+    /// The rows that diverge only where the prefill runs the tensor GEMM
+    /// (`frink_metal::has_tensor`), and must agree where it runs the
+    /// simdgroup one.
+    ///
+    /// `llama_q3k` is a Metal gap on both (#902), and only the tensor
+    /// kernels take it past the tolerance: 3.04e-1 with them (M5 Max),
+    /// 1.70e-1 with the simdgroup ones (the same M5 Max under
+    /// `FRINK_METAL_TENSOR=0`, and CI's Mac; measured 2026-12-19). The
+    /// prompt is 6 tokens, and from 4 the prefill takes the half-staged
+    /// GEMM, where ggml-metal runs its few-row kernels up to 16 and is
+    /// exact to f32 on Q3_K: layer 0's Q projection is 5.1e-4 off the
+    /// exact product with the tensor GEMM, 3.0e-4 with the simdgroup
+    /// one and 1.5e-7 there. With the prompt fed a token at a time, all
+    /// 32 steps are within 5.8e-5 of the CPU at the same f16 KV; the f16
+    /// KV itself moves step 3 by 6.2e-2.
+    pub const KNOWN_METAL_TENSOR_DIVERGENCES: &[&str] = &["llama_q3k"];
+
+    /// The rows this process's GPU must show, no more and no fewer.
+    fn known_divergences() -> std::collections::BTreeSet<&'static str> {
+        let tensor: &[&str] = if frink_metal::has_tensor() {
+            KNOWN_METAL_TENSOR_DIVERGENCES
+        } else {
+            &[]
+        };
+        KNOWN_METAL_DIVERGENCES
+            .iter()
+            .chain(tensor)
+            .copied()
+            .collect()
+    }
 
     /// [`prefill_then_row`], with the resident f32 cache's `(hits,
     /// uploads)` during each row token: `counts[i]` is the token that
@@ -914,15 +968,16 @@ mod metal {
             on_host.len(),
             on_host
         );
-        let known: std::collections::BTreeSet<&str> =
-            KNOWN_METAL_DIVERGENCES.iter().copied().collect();
+        let known = known_divergences();
         let new: Vec<_> = diverged.difference(&known).collect();
         let fixed: Vec<_> = known.difference(&diverged).collect();
         assert!(
             new.is_empty() && fixed.is_empty(),
-            "Metal decode against the CPU's: NEW divergences {new:?} (see the \
-             `metal-decode diverges` lines), and listed ones that now agree {fixed:?} \
-             (delete their rows from KNOWN_METAL_DIVERGENCES)"
+            "Metal decode against the CPU's (tensor GEMM: {}): NEW divergences {new:?} (see \
+             the `metal-decode diverges` lines), and listed ones that now agree {fixed:?} \
+             (delete their rows from KNOWN_METAL_DIVERGENCES or \
+             KNOWN_METAL_TENSOR_DIVERGENCES)",
+            frink_metal::has_tensor()
         );
     }
 }

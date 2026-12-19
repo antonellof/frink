@@ -345,6 +345,9 @@ impl Converter {
             optional_props.push("*".to_string());
         }
 
+        if required_props.is_empty() && optional_props.is_empty() {
+            return Ok("\"{\" space \"}\"".to_string());
+        }
         let mut rule = String::from("\"{\" space ");
         for (i, key) in required_props.iter().enumerate() {
             if i > 0 {

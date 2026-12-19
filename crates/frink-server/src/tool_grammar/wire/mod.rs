@@ -1,7 +1,7 @@
 //! One root rule per wire format, derived from the description the
 //! PARSER reads that format with.
 //!
-//! # Why this is not a table of twelve framings
+//! # Why this is not a table of framings
 //!
 //! `policy::parser::tool_call` already knows how every family spells a
 //! call, as `Markers`: the block markers, the invoke and parameter
@@ -26,6 +26,7 @@
 //! | [`Shape::Elements`] | qwen3_coder, glm47, minimax, deepseekv32, minimax_m3 | an invoke element holding one element per argument |
 //! | [`Shape::Harmony`] | gpt_oss | a channel header addressed to `functions.<name>`, then JSON |
 //! | [`Shape::Pairs`] | gemma4 | a name, then `k:v` pairs in gemma's own quoting |
+//! | [`Shape::Named`] | ministral3 | the opener, the name, `[ARGS]`, then JSON |
 //! | [`Shape::Inkling`] | inkling | the call marker, then `{"name": …, "args": …}` and the block closer |
 //!
 //! One module per shape, beside this one. What each does about a
@@ -35,7 +36,10 @@ mod elements;
 mod harmony;
 mod inkling;
 mod json;
+mod named;
 mod pairs;
+
+pub(super) use json::HERMES_AUTO_OPEN;
 
 use serde_json::Value;
 
@@ -45,6 +49,17 @@ use frink_models::grammar::LazyTriggers;
 use super::{escape, internal, invalid, unsupported, ToolSpec};
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
+
+/// What the request lets a turn do with its calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// A forced `tool_choice`: one call, and no end before it begins.
+    Forced,
+    /// `tool_choice: "auto"`: upstream's own lazy rule for the family, in
+    /// a turn that may end without a call. `parallel` is
+    /// `parallel_tool_calls`.
+    Auto { parallel: bool },
+}
 
 /// What kind of root rule a format's calls need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +76,8 @@ enum Shape {
     /// in gemma's own quoting, which is neither JSON nor an element
     /// grammar.
     Pairs,
+    /// Ministral 3's `[TOOL_CALLS]NAME[ARGS]{…}`.
+    Named,
     /// Inkling's call block: the marker, the JSON naming the tool, the
     /// block's closer.
     Inkling,
@@ -68,7 +85,7 @@ enum Shape {
 
 /// The shape a format's root rule takes, or the refusal naming it.
 ///
-/// Exhaustive on purpose: a thirteenth wire format must decide what a
+/// Exhaustive on purpose: a new wire format must decide what a
 /// forced call in it looks like, or say why it cannot, before this
 /// compiles.
 fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
@@ -91,6 +108,7 @@ fn shape(format: ToolCallFormat) -> Result<Shape, ApiError> {
         ToolCallFormat::GptOss => Ok(Shape::Harmony),
         ToolCallFormat::Gemma4 => Ok(Shape::Pairs),
         ToolCallFormat::Inkling => Ok(Shape::Inkling),
+        ToolCallFormat::Ministral3 => Ok(Shape::Named),
         // The one that stays refused, for a reason about the format
         // rather than about effort.
         ToolCallFormat::MuseGlimmer => Err(refused(
@@ -119,12 +137,27 @@ pub(super) fn build_root(
     builder: &mut GrammarBuilder,
     format: ToolCallFormat,
     tools: &[ToolSpec<'_>],
+    turn: Turn,
 ) -> Result<(String, LazyTriggers), ApiError> {
-    match shape(format)? {
+    let shape = shape(format)?;
+    if let Turn::Auto { parallel } = turn {
+        return match shape {
+            Shape::Json { array: false } if format == ToolCallFormat::Qwen25 => {
+                json::hermes_auto_root(builder, tools, parallel)
+            }
+            Shape::Named => named::named_root(builder, tools, turn),
+            _ => Err(internal(format!(
+                "{} has no tool_choice \"auto\" grammar",
+                format.as_str()
+            ))),
+        };
+    }
+    match shape {
         Shape::Json { array } => json::json_root(builder, format, tools, array),
         Shape::Elements => elements::elements_root(builder, format, tools),
         Shape::Harmony => harmony::harmony_root(builder, tools),
         Shape::Pairs => pairs::pairs_root(builder, format, tools),
+        Shape::Named => named::named_root(builder, tools, turn),
         Shape::Inkling => inkling::inkling_root(builder, tools),
     }
 }
@@ -149,10 +182,23 @@ pub(super) fn trigger(open: &str) -> Result<LazyTriggers, ApiError> {
         .map(LazyTriggers::mandatory)
 }
 
-/// The tool's `parameters`, or the schema of a call that takes none.
+/// The trigger under `tool_choice: "auto"`: the turn may end without it,
+/// and a marker the vocabulary has one token for is that token.
+pub(super) fn auto_trigger(open: &str) -> Result<LazyTriggers, ApiError> {
+    LazyTriggers::new()
+        .with_vocab_word(open)
+        .map_err(|e| internal(format!("tool-call trigger does not compile: {e}")))
+}
+
+/// The tool's `parameters`, or the schema of a call that takes none:
+/// absent, null and `{}` all mean that (`common_chat_tool_parameters`,
+/// `common/chat.cpp`).
 pub(super) fn parameters<'a>(tool: &ToolSpec<'a>) -> &'a Value {
     static EMPTY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    tool.parameters.unwrap_or_else(|| {
+    let stated = tool
+        .parameters
+        .filter(|p| !p.is_null() && p.as_object().is_none_or(|o| !o.is_empty()));
+    stated.unwrap_or_else(|| {
         EMPTY.get_or_init(|| {
             serde_json::json!({
                 "type": "object",

@@ -1,0 +1,777 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "get_weather",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "days": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "ping",
+        "description": "ping",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    }
+  ],
+  "requests": [
+    {
+      "name": "default"
+    },
+    {
+      "name": "parallel",
+      "parallel_tool_calls": true
+    },
+    {
+      "name": "one call",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "schema: no parameters",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f"
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: empty",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {}
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: object only",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: closed object",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "a"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: open object",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "a"
+              ],
+              "additionalProperties": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: scalars",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "number"
+                },
+                "b": {
+                  "type": "boolean"
+                },
+                "c": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: all optional",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                },
+                "b": {
+                  "type": "integer"
+                },
+                "c": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: enum",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "enum": [
+                    "x",
+                    "y z"
+                  ]
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: const",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "const": "x"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: array",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: bounded array",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "minItems": 1,
+                  "maxItems": 3
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: nested",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "object",
+                  "properties": {
+                    "b": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "b"
+                  ]
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: anyOf",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: type list",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: untyped property",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "description": "anything"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: integer range",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: string length",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: described",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "description": "d",
+                  "title": "t",
+                  "default": "z"
+                }
+              },
+              "required": [
+                "a"
+              ],
+              "title": "T",
+              "description": "D",
+              "$schema": "http://json-schema.org/draft-07/schema#"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: local ref",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/n"
+                }
+              },
+              "required": [
+                "a"
+              ],
+              "$defs": {
+                "n": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: pattern",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "pattern": "^[a-c]{2}$"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: unanchored pattern",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "pattern": "abc"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: broken pattern",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "pattern": "^(a"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: email format",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "format": "email"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: date format",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "format": "date"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: allOf",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "allOf": [
+                {
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: not",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "not": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: dangling ref",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "$ref": "#/nope"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: remote ref",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "$ref": "https://example.com/x.json"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: unknown type",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "banana"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: unknown property type",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "any"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: not an object",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

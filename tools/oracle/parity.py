@@ -19,6 +19,10 @@ An outcome is one of:
   skip        not run: the row's comment says why
   <verdict>   anything else, e.g. `prefill=DRIFT,decode=MATCH`
 
+libllama's own x86 and arm64 answers part on `nemochonk_mxfp4_tiny` here
+(ADR 0009), so no golden can hold that row: every row is compared with the
+libllama of the host this runs on.
+
 The fixtures of `LONG` run a second time, 100 tokens in llama.cpp's own
 default configuration (an f16 cache, flash attention) on one thread, whose
 count llama.cpp's split-KV kernel follows, and that run must match too: from 64 tokens on ggml's CPU attention is another kernel, and
@@ -45,8 +49,11 @@ STEPS = "32"
 # Served by an engine whose Q8_0 and MXFP4 fixtures were WRONG from 64
 # tokens in this configuration and exact in the goldens'.
 LONG = ("deepseek4_q8_tiny", "deepseek4_mxfp4_tiny", "deepseek4_tiny",
-        "deepseek41_q8_tiny", "deepseek41_mxfp4_tiny", "deepseek41_tiny")
+        "deepseek41_q8_tiny", "deepseek41_mxfp4_tiny", "deepseek41_tiny",
+        "nemochonk_tiny", "nemochonk_logit_tiny", "nemochonk_mxfp4_tiny")
 LONG_PROMPT = ",".join(str(3 + (i * 7919 + 13) % 45) for i in range(100))
+# (fixture, prompt, llama.cpp's default configuration, label)
+EXTRA = [(name, LONG_PROMPT, True, "100 tokens, f16") for name in LONG]
 
 
 def expectations():
@@ -60,8 +67,7 @@ def expectations():
     return rows
 
 
-def observe(frink, dumper, path, long=False):
-    prompt = LONG_PROMPT if long else GRAPH_PROMPT
+def observe(frink, dumper, path, prompt=GRAPH_PROMPT, default_config=False):
     cmd = [frink, "parity", "-m", path, "--dumper", dumper, "--tokens", prompt,
            "--decode-steps", STEPS]
     # The goldens' configuration on both sides: f32 K/V (FRINK_CTK sets
@@ -70,7 +76,7 @@ def observe(frink, dumper, path, long=False):
     # f16. Either alone moves llama.cpp's own answer on these fixtures by
     # more than the MATCH line.
     env = dict(os.environ, FRINK_METAL="0", FRINK_CUDA="0")
-    if long:
+    if default_config:
         env.update(LLAMA_LOGITS_THREADS="1")
     else:
         env.update(FRINK_CTK="f32", FRINK_CTV="f32", LLAMA_LOGITS_FLASH_ATTN="0")
@@ -144,12 +150,13 @@ def main():
         bad += not ok
         rows.append(f"| `{name}` | {got} | {want} | {'' if ok else 'DIFFERS'} {why} |")
         print(f"fixture {'ok  ' if ok else 'FAIL'} {name}: {got} (expected {want}) {why}", flush=True)
-    for name in () if a.observe else LONG:
-        got, why = observe(a.frink, a.dumper, os.path.join(FIXTURES, name + ".gguf"), long=True)
+    for name, prompt, default_config, label in () if a.observe else EXTRA:
+        got, why = observe(a.frink, a.dumper, os.path.join(FIXTURES, name + ".gguf"), prompt,
+                           default_config)
         ok = got == "match"
         bad += not ok
-        rows.append(f"| `{name}`, 100 tokens, f16 | {got} | match | {'' if ok else 'DIFFERS'} {why} |")
-        print(f"fixture {'ok  ' if ok else 'FAIL'} {name} (long): {got} (expected match) {why}", flush=True)
+        rows.append(f"| `{name}`, {label} | {got} | match | {'' if ok else 'DIFFERS'} {why} |")
+        print(f"fixture {'ok  ' if ok else 'FAIL'} {name} ({label}): {got} (expected match) {why}", flush=True)
     for name in stale:
         bad += 1
         print(f"fixture FAIL {name}: listed in {MANIFEST} but no such fixture")

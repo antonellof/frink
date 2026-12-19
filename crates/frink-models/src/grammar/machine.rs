@@ -159,6 +159,14 @@ impl Grammar {
         Ok(self)
     }
 
+    /// [`LazyTriggers::resolve_words`] for a lazy grammar that has seen no
+    /// token yet; nothing for any other.
+    pub fn resolve_trigger_words(&mut self, encode: impl Fn(&str) -> Vec<usize>) {
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.resolve_words(encode);
+        }
+    }
+
     /// Whether this grammar waits for a trigger before it constrains.
     pub fn is_lazy(&self) -> bool {
         self.lazy.is_some()

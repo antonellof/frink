@@ -21,7 +21,9 @@ them a rename. Each new name is handled with the line that decides it:
 
 - `aion` is served.
 - `kolibri1` is `bienenelfe1` now, and both spellings load.
-- `nemochonk` is refused.
+- `nemochonk` was refused in this audit. It has run on its own engine
+  since #885 ([`nemochonk.md`](nemochonk.md)); the counts below are the
+  audit's.
 - `clef2` and `cohere_asr_v2` are deferred.
 
 Five served paths changed upstream, and each is matched here: EXAONE-4's
@@ -56,7 +58,7 @@ builds the same model for both.
 |---|---|---|
 | `aion` | served (`crate::models::aion`) | `llama_model_aion : llama_model_qwen3` (`models.h:627-631`). The window (`aion.cpp:5`), one flag per layer (`:7-12`) and the sliding layers' RoPE base (`:15`) are all REQUIRED. The sliding layers rotate with YaRN off (`:20-31`), so a file declaring a scaling is refused by name. Its chat markers are `RSTRIP` (`llama-vocab.cpp:3562-3567`) |
 | `bienenelfe1` | served, `kolibri1` kept as an alias | `kolibri1.cpp` renamed, line for line (`bienenelfe1.cpp`); `conversion/bienenelfe1.py` writes the new name |
-| `nemochonk` | dedicated, refused | three hyper-connection residual streams (`nemochonk.cpp:17,87-114`), Householder gated delta-product recurrent layers (`:25,121,236`), MQA under a sparse indexer mask (`:292`), a latent MoE with a `relu_clamp` and a router bias on the logits (`:26-33,299-300`), an MTP head |
+| `nemochonk` | dedicated, refused then, served since (#885) | three hyper-connection residual streams (`nemochonk.cpp:17,87-114`), Householder gated delta-product recurrent layers (`:25,121,236`), MQA under a sparse indexer mask (`:292`), a latent MoE with a `relu_clamp` and a router bias on the logits (`:26-33,299-300`), an MTP head |
 | `clef2` | deferred (scoring) | `clef`'s decision head over `qwen4exp`'s trunk (`clef2.cpp:3-18,90`, `models.h:3334`) |
 | `cohere_asr_v2` | deferred (audio) | a speech recogniser whose encoder input mtmd builds (`cohere-asr-v2.cpp:3-4,59-66`) |
 
@@ -283,7 +285,7 @@ After the fixes, nothing differs:
   12 are refused by name on both sides: `domyn-small`, `gemma4`,
   `granite-embed-multi-311m`, `k2-horizon`, `mmbert`,
   `nemotron-3.5-embed`, `raon`, `sarvam-moe`, `soprano`,
-  `tekken-num3`, `whitespace` and `zonos3`.
+  `tekken-num3` (served since, #885), `whitespace` and `zonos3`.
 - **Chat renders.** 87 templates x 13 requests were rendered by
   libllama, and 71 of those were refused by libllama itself. Of the
   1131 prompts, 21 differ, and every one is tagged:

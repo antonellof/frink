@@ -32,8 +32,14 @@ pub struct StoredExpertLayout {
 }
 
 impl StoredExpertLayout {
+    /// The buffer one expert takes. The gate of an ungated expert is
+    /// its `up` range over again and adds nothing.
     pub fn total_bytes(&self) -> usize {
-        self.gate.len + self.up.len + self.down.len
+        [self.gate, self.up, self.down]
+            .iter()
+            .map(|m| m.offset + m.len)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Builds temporary zero-copy `WeightMatrix` views over a leased

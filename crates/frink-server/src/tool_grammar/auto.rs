@@ -1,0 +1,282 @@
+//! The grammar of a turn under `tool_choice: "auto"`.
+//!
+//! llama-server builds the tool-call grammar for `auto` too, and runs it
+//! lazily (`grammar_lazy`): the turn is free text until the family's call
+//! marker, and from there a call is complete and matches its tool's
+//! schema. What the marker is and how calls repeat is a fact about the
+//! TEMPLATE, so it is read off one here ([`AutoCalls::of`]), as upstream's
+//! template analysis does.
+//!
+//! Two families have their upstream rule: Hermes/Qwen JSON blocks, and
+//! Ministral 3. Every other one samples its calls freely under `auto`,
+//! and `docs/API.md` lists why. `crate::llama_grammars` holds both the
+//! rules and the list to libllama's own answer for every template
+//! llama.cpp bundles.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use frink_models::chat_template::TemplateError;
+use frink_models::grammar::json_schema::GrammarBuilder;
+use frink_models::grammar::{Grammar, SchemaError};
+use serde_json::{json, Value};
+
+use super::wire::{parameters, Turn, HERMES_AUTO_OPEN};
+use super::{compile, invalid, ToolSpec};
+use crate::policy::parser::ToolCallFormat;
+use crate::ApiError;
+
+/// A template whose `auto` rule this server has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AutoCalls {
+    format: ToolCallFormat,
+    /// What an absent `parallel_tool_calls` means: whether the template
+    /// renders a second call of one turn
+    /// (`supports_parallel_tool_calls`, `common/jinja/caps.cpp`).
+    parallel: bool,
+}
+
+const PROBE_TOOLS: [&str; 2] = ["frink_probe_a", "frink_probe_b"];
+
+impl AutoCalls {
+    /// The rule for a template read in `format`. `render` renders a
+    /// conversation with these tools offered and no generation prompt.
+    pub(crate) fn of(
+        format: Option<ToolCallFormat>,
+        render: impl Fn(&[Value], &[Value]) -> Result<String, TemplateError>,
+    ) -> Option<Self> {
+        let format = format?;
+        let turn = |calls: usize| {
+            let names = &PROBE_TOOLS[..calls];
+            let calls: Vec<Value> = names
+                .iter()
+                .map(|name| {
+                    json!({
+                        "id": "frinkcall",
+                        "type": "function",
+                        "function": {"name": name, "arguments": {"probe": "x"}},
+                    })
+                })
+                .collect();
+            let tools: Vec<Value> = PROBE_TOOLS
+                .iter()
+                .map(|name| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "description": "No-op probe tool.",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {"probe": {"type": "string"}},
+                            },
+                        },
+                    })
+                })
+                .collect();
+            let user = json!({"role": "user", "content": "probe"});
+            let before = render(std::slice::from_ref(&user), &tools).ok()?;
+            let call = json!({"role": "assistant", "content": "", "tool_calls": calls});
+            let after = render(&[user, call], &tools).ok()?;
+            // What the call added: the tools' own listing names them too.
+            let same = before
+                .bytes()
+                .zip(after.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let at = (0..=same).rev().find(|&i| after.is_char_boundary(i))?;
+            Some(after[at..].to_string())
+        };
+        let framed = match format {
+            ToolCallFormat::Ministral3 => true,
+            ToolCallFormat::Qwen25 => turn(1).is_some_and(|text| is_hermes_block(&text)),
+            _ => false,
+        };
+        framed.then(|| AutoCalls {
+            format,
+            parallel: turn(2).is_some_and(|text| text.contains(PROBE_TOOLS[1])),
+        })
+    }
+
+    /// Whether this turn may hold several calls.
+    pub(crate) fn parallel(self, requested: Option<bool>) -> bool {
+        requested.unwrap_or(self.parallel)
+    }
+}
+
+/// `<tool_call>\n{"name": …, "arguments": …}` and the block's closer.
+fn is_hermes_block(text: &str) -> bool {
+    let Some((_, body)) = text.split_once(HERMES_AUTO_OPEN) else {
+        return false;
+    };
+    let Some((body, _)) = body.split_once(ToolCallFormat::Qwen25.markers().close) else {
+        return false;
+    };
+    let body = body.trim();
+    body.starts_with("{\"name\"")
+        && serde_json::from_str::<Value>(body).is_ok_and(|call| {
+            call.as_object().is_some_and(|o| o.len() == 2)
+                && call["name"] == PROBE_TOOLS[0]
+                && call["arguments"]["probe"] == "x"
+        })
+}
+
+/// Whether llama.cpp's converter stops at this too. It knows no remote
+/// document, no pointer to nothing and no other type; a keyword it has
+/// no rule for, it leaves out of the grammar.
+fn refused_upstream(e: &SchemaError) -> bool {
+    match e {
+        SchemaError::RefNotFound { .. } | SchemaError::UnknownType { .. } => true,
+        SchemaError::UnsupportedRef { reference } => !reference.starts_with('#'),
+        _ => false,
+    }
+}
+
+/// The lazy grammar for `tools` in a turn that may end without a call.
+///
+/// `None` samples the call freely, for tools upstream can write a rule
+/// for and this server cannot: its schema converter refuses keywords
+/// llama.cpp's drops. A schema llama.cpp refuses as well is the 400
+/// llama-server answers with.
+pub(crate) fn build(
+    auto: AutoCalls,
+    tools: &[ToolSpec<'_>],
+    parallel: bool,
+) -> Result<Option<Arc<Grammar>>, ApiError> {
+    for tool in tools {
+        match GrammarBuilder::new().add_schema_value("parameters", parameters(tool)) {
+            Err(e) if refused_upstream(&e) => {
+                return Err(invalid(
+                    format!(
+                        "the \"parameters\" of tool {:?} are not a schema: {e}",
+                        tool.name
+                    ),
+                    "tools",
+                ));
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    match compile(tools, auto.format, Turn::Auto { parallel }) {
+        Ok(grammar) => Ok(Some(grammar)),
+        Err(defect @ (StatusCode::INTERNAL_SERVER_ERROR, _)) => Err(defect),
+        Err((_, axum::Json(why))) => {
+            tracing::warn!(
+                "tool calls of this request are sampled without a grammar: {}",
+                why["error"]["message"].as_str().unwrap_or_default()
+            );
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_template::PromptTemplate;
+    use crate::generate::GenerationParams;
+    use crate::grammar_request::GrammarType;
+    use crate::tool_grammar::format_tests::feed;
+    use crate::ChatCompletionRequest;
+
+    const QWEN3: &str = include_str!("../../tests/llama_grammars/Qwen-Qwen3-0.6B.jinja");
+    const CODER: &str = "{% if tools %}<tool_call>\n<function=f>\n<parameter=p>{% endif %}\
+                         {% for m in messages %}{{ m.content }}{% endfor %}";
+
+    fn params(source: &str, extra: Value) -> Result<GenerationParams, ApiError> {
+        let mut body = json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {
+                "name": "get_weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                },
+            }}],
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
+        request.generation_params_for_template(
+            &PromptTemplate::as_served(source, "<s>", "</s>", serde_json::Map::new()),
+            "m",
+            crate::sampling_knobs::SamplerModel::absent(),
+            crate::api_keys::PriorityCap::NONE,
+        )
+    }
+
+    const CALL: &str =
+        "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Rome\"}}\n</tool_call>";
+
+    /// A turn with no call ends as it always did, and one with a call
+    /// may only write what the schema allows, then end or call again.
+    #[test]
+    fn an_auto_turn_may_end_without_a_call_and_holds_a_call_to_its_schema() {
+        for extra in [json!({}), json!({"tool_choice": "auto"})] {
+            let params = params(QWEN3, extra).unwrap();
+            assert_eq!(params.grammar_type, GrammarType::ToolCalls);
+            let grammar = params.grammar.unwrap();
+            assert!(grammar.allows_eog());
+            assert!(feed(&grammar, &["The sea is ", "{\"wide\"}."]).unwrap());
+            assert!(feed(&grammar, &["Sure.\n", CALL]).unwrap());
+            assert!(feed(&grammar, &[CALL, "\n", CALL]).unwrap());
+            assert!(feed(&grammar, &[CALL, "\nDone."]).is_err());
+            let head = "<tool_call>\n{\"name\": \"";
+            assert!(feed(&grammar, &[head, "delete_file"]).is_err());
+            assert!(feed(&grammar, &[head, "get_weather\", \"arguments\": {}"]).is_err());
+            // Ending inside the call is what the grammar forbids.
+            assert!(!feed(&grammar, &[head]).unwrap());
+        }
+    }
+
+    /// The `</tool_call>` stop ends a turn at its first call, so it goes
+    /// where the grammar lets a second one follow, and only there. The
+    /// caller's own stop strings stay.
+    #[test]
+    fn the_closing_marker_stops_a_turn_only_when_one_call_is_all_it_may_hold() {
+        let stops = |source: &str, extra: Value| params(source, extra).unwrap().stop;
+        let marker = "</tool_call>".to_string();
+        assert!(!stops(QWEN3, json!({})).contains(&marker));
+        assert!(stops(QWEN3, json!({"parallel_tool_calls": false})).contains(&marker));
+        assert!(stops(QWEN3, json!({"stop": [marker]})).contains(&marker));
+        assert!(stops(QWEN3, json!({"stop": ["END"]})).contains(&"END".to_string()));
+        assert!(stops(CODER, json!({})).contains(&marker));
+    }
+
+    /// Nothing else gains a grammar: no tools in use, a template of a
+    /// family without its rule here, or a request with a constraint of
+    /// its own.
+    #[test]
+    fn only_tools_in_use_on_a_known_template_bring_the_grammar() {
+        let grammar = |source: &str, extra: Value| params(source, extra).unwrap().grammar;
+        assert!(grammar(QWEN3, json!({"tool_choice": "none"})).is_none());
+        assert!(grammar(QWEN3, json!({"tools": []})).is_none());
+        assert!(grammar(CODER, json!({})).is_none());
+        let own = params(QWEN3, json!({"grammar": "root ::= \"a\""})).unwrap();
+        assert_eq!(own.grammar_type, GrammarType::User);
+        let json_mode = params(QWEN3, json!({"response_format": {"type": "json_object"}})).unwrap();
+        assert_eq!(json_mode.grammar_type, GrammarType::OutputFormat);
+    }
+
+    /// A schema only this server cannot convert leaves the call free, and
+    /// the stop string with it; one llama-server refuses is a 400.
+    #[test]
+    fn a_schema_is_refused_only_where_llama_server_refuses_it() {
+        let with = |schema: Value| {
+            params(
+                QWEN3,
+                json!({"tools": [{"type": "function",
+                                  "function": {"name": "f", "parameters": schema}}]}),
+            )
+        };
+        let free = with(json!({"allOf": [{"type": "object"}]})).unwrap();
+        assert!(free.grammar.is_none());
+        assert!(free.stop.contains(&"</tool_call>".to_string()));
+        let (status, axum::Json(body)) = with(json!({"type": "banana"})).err().unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["param"], "tools");
+    }
+}

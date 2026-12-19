@@ -1,5 +1,5 @@
-//! One table, walked by every test here: for each of the twelve wire
-//! formats this server parses, either a forced call it can WRITE and
+//! One table, walked by every test here: for each of the
+//! wire formats this server parses, either a forced call it can WRITE and
 //! read back, or the refusal that names the format.
 //!
 //! The table is the third structure on purpose. [`super::wire`] derives
@@ -71,9 +71,9 @@ struct Sample {
     near_miss: &'static str,
 }
 
-/// The twelve formats, and what a forced call in each looks like.
+/// The formats, and what a forced call in each looks like.
 ///
-/// Exhaustive with no `_` arm: a thirteenth wire format has to be given a
+/// Exhaustive with no `_` arm: a new wire format has to be given a
 /// sample here, or declared unforceable, before this compiles.
 fn sample(format: ToolCallFormat) -> Option<Sample> {
     match format {
@@ -202,6 +202,15 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
                         {\"name\":\"get_weather\",\"args\":{\"days\"",
         }),
 
+        // Ministral 3, as `common/parsers/ministral3.cpp` reads a call.
+        // Sabotage: leave `[ARGS]` out in `wire::named`; red.
+        ToolCallFormat::Ministral3 => Some(Sample {
+            model: "Mistral-5",
+            prose: "[THINK]They want the weather.[/THINK]Let me look that up. ",
+            call: "[TOOL_CALLS]get_weather[ARGS]{\"city\":\"Rome\",\"days\":3}",
+            near_miss: "[TOOL_CALLS]get_weather[ARGS]{\"days\"",
+        }),
+
         // The one that refuses. See `wire::shape` for the reason.
         ToolCallFormat::MuseGlimmer => None,
     }
@@ -210,7 +219,7 @@ fn sample(format: ToolCallFormat) -> Option<Sample> {
 /// Every variant of [`ToolCallFormat`], so the tests below walk all of
 /// them. `sample` is the exhaustive match that makes a new one visible;
 /// this list is what makes it TESTED.
-const EVERY_FORMAT: [ToolCallFormat; 12] = [
+const EVERY_FORMAT: [ToolCallFormat; 13] = [
     ToolCallFormat::Qwen25,
     ToolCallFormat::Llama3,
     ToolCallFormat::Mistral,
@@ -223,6 +232,7 @@ const EVERY_FORMAT: [ToolCallFormat; 12] = [
     ToolCallFormat::Gemma4,
     ToolCallFormat::MuseGlimmer,
     ToolCallFormat::Inkling,
+    ToolCallFormat::Ministral3,
 ];
 
 fn tool_defs() -> Vec<ToolDef> {
@@ -277,9 +287,15 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
         };
 
         // The served model name is what picks the format when the
-        // template names none; Inkling's template always does.
-        let posture = if format == ToolCallFormat::Inkling {
-            OutputPosture::resolve_full(Some(ReasoningFormat::Inkling), format, "")
+        // template names none; the templates of the two families read by
+        // upstream's own grammar always do.
+        let own = match format {
+            ToolCallFormat::Inkling => Some(ReasoningFormat::Inkling),
+            ToolCallFormat::Ministral3 => Some(ReasoningFormat::Ministral3),
+            _ => None,
+        };
+        let posture = if own.is_some() {
+            OutputPosture::resolve_full(own, format, "")
         } else {
             assert_eq!(
                 ToolCallFormat::infer(sample.model),

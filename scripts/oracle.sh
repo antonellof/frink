@@ -15,11 +15,16 @@
 #    through llama.cpp's own chat code (tools/oracle/chat_render.cpp):
 #    regenerates the checked-in renders under
 #    crates/frink-server/tests/llama_renders, and runs the census over
-#    all of them;
+#    all of them. Regenerates llama.cpp's reading of the replies in
+#    crates/frink-server/tests/llama_replies (tools/oracle/chat_parse.cpp),
+#    and the grammars it samples tool calls with, under
+#    crates/frink-server/tests/llama_grammars;
 # 6. regenerates libggml's q8_0 KV vectors for this host's ISAs
 #    (tools/oracle/kv_q8_vectors.sh: on x86 the AVX2 build and an
 #    SSE4.2-only one) under crates/frink-core/src/kv_q8/ggml_vectors,
-#    and runs frink_core::kv_q8's tests against them on this host;
+#    and runs frink_core::kv_q8's tests against them on this host; and
+#    the same for its quantized matmuls (tools/oracle/mul_mat_vectors.sh,
+#    crates/frink-quant/src/ggml_vectors);
 # 7. fails if 2, 3, 5 or 6 changed a tracked file or 4, 5 or 6 found an
 #    unexpected outcome. A golden is a cache of the oracle's answer: when this
 #    fails on a diff, the diff IS the new answer, and committing it is
@@ -95,13 +100,38 @@ python3 tools/oracle/chat_renders.py "$WORK/chat_render" "$WORK/src/models/templ
   "$WORK/chat_renders" --all || status=1
 FRINK_LLAMA_RENDERS="$WORK/chat_renders" \
   cargo test --release -p frink-server --lib llama_renders::census -- --ignored --nocapture || status=1
+REPLIES=crates/frink-server/tests/llama_replies
+for template in mistralai-NemoChonk; do
+  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+    < "$REPLIES/cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
+    cp "$WORK/replies.json" "$REPLIES/$template.json" ||
+    { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
+done
+# The grammar llama-server samples a tool_choice "auto" turn with: every
+# bundled template's for the census, two of them checked in.
+GRAMMARS=crates/frink-server/tests/llama_grammars
+rm -rf "$WORK/chat_grammars" && mkdir "$WORK/chat_grammars"
+for path in "$WORK"/src/models/templates/*.jinja; do
+  template="$(basename "$path" .jinja)"
+  cp "$path" "$WORK/chat_grammars/"
+  "$WORK/chat_parse" --grammars "$path" '<s>' '</s>' < "$GRAMMARS/requests.json" \
+    > "$WORK/chat_grammars/$template.json" 2> "$WORK/chat_parse.log" ||
+    { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
+done
+cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B.json,Qwen-Qwen3-0.6B.jinja,mistralai-NemoChonk.json} \
+  "$GRAMMARS/" || status=1
+FRINK_LLAMA_GRAMMARS="$WORK/chat_grammars" \
+  cargo test --release -p frink-server --lib llama_grammars::census -- --ignored --nocapture || status=1
 bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 # frink against them on this image: the softcapped case also needs the
 # harness's libm (its tanhf), which only this host is sure to have.
 cargo test --release -p frink-core --lib kv_q8 -- --nocapture || status=1
+bash tools/oracle/mul_mat_vectors.sh "$WORK" || status=1
+cargo test --release -p frink-quant -p frink-core --lib libggml || status=1
 
 GOLDEN_DIRS=(crates/frink-models/tests crates/frink-server/tests/llama_renders
-  crates/frink-core/src/kv_q8/ggml_vectors)
+  crates/frink-server/tests/llama_replies crates/frink-server/tests/llama_grammars
+  crates/frink-core/src/kv_q8/ggml_vectors crates/frink-quant/src/ggml_vectors)
 
 changed="$(git status --porcelain -- "${GOLDEN_DIRS[@]}" | awk '{print $2}')"
 if [[ -n "$changed" ]]; then
@@ -119,7 +149,7 @@ if [[ "$REPORT_ONLY" == 1 && -n "$changed" ]]; then
   note "### frink against the regenerated goldens"
   note ""
   { cargo test --release -p frink-models --no-fail-fast 2>&1
-    cargo test --release -p frink-server --lib llama_renders 2>&1; } | tee "$WORK/test.log" >/dev/null || true
+    cargo test --release -p frink-server --lib -- llama_renders llama_replies 2>&1; } | tee "$WORK/test.log" >/dev/null || true
   grep -E "^test .* FAILED$" "$WORK/test.log" | sed 's/^/- /' | tee -a "$WORK/summary.md" || true
   note ""
 fi

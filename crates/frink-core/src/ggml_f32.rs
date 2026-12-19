@@ -50,10 +50,32 @@ pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
     match F32Body::host() {
         F32Body::Neon => vec_dot_neon(x, y),
-        F32Body::Avx => vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, loop_contracts()),
+        F32Body::Avx => vec_dot_avx(x, y),
         F32Body::Sse3 => vec_dot_sse3(x, y),
         F32Body::Scalar => x.iter().zip(y).map(|(a, b)| f64::from(a * b)).sum::<f64>() as f32,
     }
+}
+
+/// [`vec_dot_lanes`] over AVX's eight lanes, compiled for FMA where the
+/// host has it: without the target feature every `mul_add` is a libm
+/// call. The same arithmetic either way.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn vec_dot_avx(x: &[f32], y: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "fma,avx")]
+        fn fused(x: &[f32], y: &[f32]) -> f32 {
+            vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, true)
+        }
+        if loop_contracts() {
+            // SAFETY: `loop_contracts` is the FMA probe on x86, and this
+            // body runs only where AVX was detected (`F32Body::host`),
+            // the two features `fused` needs. Its scalar twin is the
+            // call below, the same generic body.
+            return unsafe { fused(x, y) };
+        }
+    }
+    vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, loop_contracts())
 }
 
 /// The body the host's ggml builds `ggml_vec_dot_f32` with: its
@@ -160,6 +182,7 @@ fn hadd8_any(l: &[f32]) -> f32 {
 /// The `GGML_SIMD` body: `ARR` (4) registers of `EPR` fused lanes per
 /// `4 * EPR`-element step, `x[0] += x[2]; x[1] += x[3]; x[0] += x[1]`,
 /// the register closed by `close`, then the unfused leftovers.
+#[inline(always)] // into a caller's target features
 fn vec_dot_lanes<const EPR: usize>(
     x: &[f32],
     y: &[f32],
@@ -175,6 +198,7 @@ fn vec_dot_lanes<const EPR: usize>(
 /// step, folded to one as `x[0] += x[2]; x[1] += x[3]; x[0] += x[1]`;
 /// with the count of elements they cover. The body both
 /// `ggml_vec_dot_f32` and `ggml_vec_dot_bf16` (`ggml_bf16`) run on AVX2.
+#[inline(always)]
 pub(crate) fn lanes<const EPR: usize>(x: &[f32], y: &[f32]) -> ([f32; EPR], usize) {
     const ARR: usize = 4;
     let step = ARR * EPR;
@@ -254,6 +278,7 @@ const LOOP_VF: usize = 4;
 /// `ee467158` on Apple silicon (a 4-element row sums unfused, a
 /// 2-element one fused), on x86 under GCC (#759), and on x86 without
 /// FMA, where nothing contracts (the qemu Nehalem job, #811).
+#[inline(always)]
 fn tail(mut sumf: f32, x: &[f32], y: &[f32], vf: usize, fused: bool) -> f32 {
     let split = x.len() - x.len() % vf;
     for (a, b) in x[..split].iter().zip(&y[..split]) {
@@ -322,6 +347,32 @@ pub fn running_sum(sum: f32, a: f32, b: f32) -> f32 {
 /// `y[i] += x[i]*v`, each element one step of its own [`running_sum`].
 pub fn add_scaled(y: &mut [f32], x: &[f32], v: f32) {
     assert_eq!(y.len(), x.len(), "add_scaled: rows differ in width");
+    for (y, &x) in y.iter_mut().zip(x) {
+        *y = running_sum(*y, x, v);
+    }
+}
+
+/// `ggml_vec_mad_f32`: `y[i] += x[i]*v`, each element one [`contracted`].
+/// Not [`add_scaled`], whose products GCC rounds first on x86.
+pub fn vec_mad(y: &mut [f32], x: &[f32], v: f32) {
+    assert_eq!(y.len(), x.len(), "vec_mad: rows differ in width");
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Without the target feature every `mul_add` is a libm call.
+        #[target_feature(enable = "fma,avx")]
+        fn fused(y: &mut [f32], x: &[f32], v: f32) {
+            for (y, &x) in y.iter_mut().zip(x) {
+                *y = x.mul_add(v, *y);
+            }
+        }
+        if std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx") {
+            // SAFETY: both features were just detected, the one
+            // requirement `fused` has; its scalar twin is `contracted`
+            // (`vec_mad_is_contracted_element_by_element`).
+            unsafe { fused(y, x, v) };
+            return;
+        }
+    }
     for (y, &x) in y.iter_mut().zip(x) {
         *y = running_sum(*y, x, v);
     }
@@ -773,26 +824,29 @@ mod tests {
         }
     }
 
-    /// Fused on arm64, rounded twice on x86, on a row where the two
-    /// differ. It fused on both: libllama's hyper-connection streams were
-    /// a last bit away on CI's x86, and the int8 experts of
-    /// `deepseek41_mxfp4_tiny` turned that into a WRONG decode.
+    /// The two row updates differ where the reference's compilers do: a
+    /// `ggml_vec_mad_f32` is contracted on every host, and a running sum
+    /// is fused by clang on arm64 and rounded product first by GCC.
     #[test]
-    fn add_scaled_fuses_only_where_the_reference_does() {
+    fn a_mad_is_contracted_and_a_running_sum_follows_the_compiler() {
         let x: Vec<f32> = (0..37).map(|i| (i as f32 * 0.37).sin()).collect();
         let y0: Vec<f32> = (0..37).map(|i| (i as f32 * 0.91).cos()).collect();
-        let mut y = y0.clone();
-        add_scaled(&mut y, &x, 0.333);
-        let terms = || x.iter().zip(&y0);
-        let fused: Vec<f32> = terms().map(|(x, y)| x.mul_add(0.333, *y)).collect();
-        let rounded: Vec<f32> = terms().map(|(x, y)| y + x * 0.333).collect();
-        assert_ne!(fused, rounded, "the row tells the two apart");
-        let want = if cfg!(target_arch = "aarch64") {
-            fused
-        } else {
-            rounded
-        };
-        assert_eq!(y, want);
+        let (mut mad, mut sum) = (y0.clone(), y0.clone());
+        vec_mad(&mut mad, &x, 0.333);
+        add_scaled(&mut sum, &x, 0.333);
+        let mut apart = 0;
+        for i in 0..37 {
+            let (fused, rounded) = (x[i].mul_add(0.333, y0[i]), y0[i] + x[i] * 0.333);
+            apart += usize::from(fused != rounded);
+            assert_eq!(mad[i].to_bits(), contracted(x[i], 0.333, y0[i]).to_bits());
+            let want = if cfg!(target_arch = "aarch64") {
+                fused
+            } else {
+                rounded
+            };
+            assert_eq!(sum[i].to_bits(), want.to_bits());
+        }
+        assert!(apart > 0, "the two roundings never differed");
     }
 
     /// `soft_max_ext` with a mask and a sink: the mask cell added after

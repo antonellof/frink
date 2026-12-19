@@ -52,6 +52,35 @@ are the ones worth reading twice.
   `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
   cannot parse; it ignored both. A model of kilobytes is no longer
   refused on a host with under 4 GiB free (#863).
+- **Tool calls under `tool_choice: "auto"` match their schema** (#898),
+  on Hermes/Qwen and Ministral 3 / Mistral 5 templates. From the call's
+  marker on, the reply is held to the offered names and to the tool's
+  `parameters`, by the lazy grammar llama-server uses; a turn without a
+  call is untouched. These templates now return every call of a turn:
+  the server used to stop at the first `</tool_call>`. A `parameters`
+  schema with an unknown `type`, or a `$ref` to nothing or to another
+  document, is now a 400 there, as in llama-server, and such a request no
+  longer drafts. The other families are unchanged and listed in
+  `docs/API.md`.
+- **Tool calls and reasoning of Ministral 3 and Mistral 5** (#885):
+  `[TOOL_CALLS]name[ARGS]{...}` comes back as tool calls and
+  `[THINK]...[/THINK]` as reasoning, whole and streamed, on chat
+  completions, Responses and Messages; a forced `tool_choice` works too.
+  Both used to arrive as text. The template selects the family, and the
+  parse is held to llama.cpp's own
+  ([`docs/API.md`](docs/API.md#ministral-3-and-mistral-5)).
+- **Mistral 5 Nano and Flash on the CPU** (`nemochonk`; #885, #538), on
+  its own engine (`frink_models::models::nemochonk`), from `frink run`,
+  `frink serve` and `frink parity`: three residual streams, gated
+  delta-product layers, attention under a lightning indexer, and latent
+  experts. It used to be refused. Held to libllama on four synthetic
+  fixtures, first token and 32-step greedy decode, with the router bias
+  on the score and on the logit; experts stream bit for bit with
+  resident. The `tekken-num3` pre-tokenizer its vocabulary names is
+  served too. The real Nano file matches with the default
+  f16 cache; Flash has not been run
+  ([`docs/plans/nemochonk.md`](docs/plans/nemochonk.md)). Any `-ngl` above 0 is refused, and so is an MTP head on its
+  own.
 - **DeepSeek-V4 on the CPU** (`deepseek4`; #538, #406), on its own engine
   (`frink_models::models::deepseek4`), from `frink run`, `frink serve`,
   `frink verify` and `frink parity`: hyper-connection streams, the raw
@@ -363,6 +392,40 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Several calls in one Hermes block were all dropped.** `<tool_call>`
+  with `{…}, {…}` inside, which llama.cpp's grammar allows, is now read
+  as that many calls.
+- **A tool whose `parameters` is `{}` or null takes no arguments**, as in
+  llama.cpp, also under a forced `tool_choice`; it took any JSON value.
+- **K-quant, Q4_1 and Q5_1 products on x86 add in ggml's order** (#895),
+  and Q5_1 on ARM. The integer sums were already exact; the f32 order was
+  frink's own, and the last bit it moved could turn a later int8
+  activation into another step: a Q4_1 test model read WRONG against
+  llama.cpp on x86, and a Q5_1 one DRIFT. Both now match with KL 0, and
+  Q2_K to Q6_K are bit-identical on the prompt. x86 hosts without AVX2
+  follow ggml's generic order. Not covered: Q2_K on AVX-512 and hosts
+  with AVX but no AVX2, where ggml runs other kernels (ADR 0009). Q5_K and Q6_K prompts on AVX2 no longer use
+  frink's own eight-row kernel, which ggml has no counterpart for, so they
+  are slower than before.
+- The text a model writes before its tool calls is returned in `content`
+  on a whole chat completion, as llama-server returns it and as the
+  stream already did. It was dropped.
+- `parallel_tool_calls: false` (`disable_parallel_tool_use` on Messages)
+  holds on the Responses and Messages streams. They sent every call; the
+  whole answers and the chat stream sent one.
+- **A routed expert answers the same in decode and in a long prefill**
+  (#885). From 32 tokens the host groups a batch by expert. There an F32
+  expert took ggml's dot and in decode another one, and a token's outputs
+  were added in expert-id order, not in the order it ranked them as ggml
+  does. Both now follow ggml.
+- **Last-bit differences from ggml on the CPU (#885).** Each is an ulp
+  that an int8 activation quantizer now and then turned into a whole
+  step. On ARM a Q8_0 weight whose rows four does not divide runs ggml's
+  plain product, and so does every Q8_0 weight on x86 without AVX2. An
+  MXFP4 or IQ4_NL weight that ggml repacks (rows in eights on
+  AVX2, in fours on NEON) closes its blocks as that kernel does. Softplus
+  is `log1pf(expf(x))`, and normalised expert weights are summed as
+  `ggml_sum_rows` does.
 - **GGUF files that current llama.cpp writes load** (#891). Its C++
   writer, and so `llama-quantize`, stores every tensor with four
   dimensions, the missing ones as 1. frink took the count literally and

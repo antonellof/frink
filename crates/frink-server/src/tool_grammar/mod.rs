@@ -1,5 +1,5 @@
 //! The grammar behind `tool_choice: "required"` and a named
-//! `tool_choice`.
+//! `tool_choice`. `auto`'s, which a turn may ignore, is [`auto`].
 //!
 //! Both used to be a 501 naming this file's absence: without a grammar,
 //! "the model MUST call a tool" can only be asked for in the prompt, and
@@ -41,12 +41,13 @@
 //! one to write it, is this repo's dominant bug shape, and it decays into
 //! a 200 whose forced call this server cannot parse.
 //!
-//! Eleven of the twelve formats this server parses can be forced: the
+//! Every format this server parses but one can be forced: the
 //! three whose payload is a JSON object behind a marker (hermes/qwen2.5,
 //! llama3, mistral), the five element grammars (qwen3_coder, glm47,
 //! minimax, deepseekv32, minimax_m3), gemma4's pair list, gpt-oss's
-//! harmony channel, and inkling's call block. The remaining one -- muse_glimmer -- is refused BY
-//! FORMAT NAME with the reason, in [`wire`]'s `shape`. A forced call
+//! harmony channel, ministral3's named call, and inkling's call block.
+//! The remaining one -- muse_glimmer -- is refused BY FORMAT NAME with
+//! the reason, in [`wire`]'s `shape`. A forced call
 //! served with a 200 that does not parse is worse than the 501, because
 //! the caller stops checking.
 //!
@@ -86,6 +87,7 @@
 //! `<function=` instead would fire only after the name it introduces had
 //! already been sampled unconstrained.
 
+pub(crate) mod auto;
 pub(super) mod exclude;
 mod wire;
 
@@ -126,12 +128,20 @@ pub(crate) fn build(
     format: ToolCallFormat,
 ) -> Result<Arc<Grammar>, ApiError> {
     let chosen = select(forced, tools)?;
-    for tool in &chosen {
+    compile(&chosen, format, wire::Turn::Forced)
+}
+
+/// The lazy grammar over `tools`, in the rule `turn` asks of `format`.
+fn compile(
+    tools: &[ToolSpec<'_>],
+    format: ToolCallFormat,
+    turn: wire::Turn,
+) -> Result<Arc<Grammar>, ApiError> {
+    for tool in tools {
         check_name(tool.name)?;
     }
-
     let mut builder = GrammarBuilder::new();
-    let (root, triggers) = wire::build_root(&mut builder, format, &chosen)?;
+    let (root, triggers) = wire::build_root(&mut builder, format, tools, turn)?;
     builder.add_rule("root", &root);
 
     let text = builder.finish().map_err(|e| {
@@ -189,11 +199,14 @@ fn check_name(name: &str) -> Result<(), ApiError> {
     ))
 }
 
-/// GBNF literal escaping, for the fixed markers above. They contain no
-/// quotes or backslashes today; this is here so that adding one that
-/// does cannot quietly emit a grammar that does not parse.
+/// GBNF literal escaping, for the fixed markers above. One holds a
+/// newline; none holds a quote or a backslash today, and one that does
+/// cannot quietly emit a grammar that does not parse.
 fn escape(literal: &str) -> String {
-    literal.replace('\\', r"\\").replace('"', "\\\"")
+    literal
+        .replace('\\', r"\\")
+        .replace('"', "\\\"")
+        .replace('\n', r"\n")
 }
 
 fn schema_refused(tool: &str, err: &frink_models::grammar::SchemaError) -> ApiError {

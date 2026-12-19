@@ -1,5 +1,5 @@
-//! **Q4_1 x Q8_1 in ggml's ARM order**: `ggml_vec_dot_q4_1_q8_1` from
-//! `arch/arm/quants.c`, both of its bodies (#838).
+//! **Q4_1 x Q8_1**: `ggml_vec_dot_q4_1_q8_1`. On ARM, both bodies of
+//! `arch/arm/quants.c` (#838); off ARM, [`crate::q8_1_x86_order`] (#895).
 //!
 //! A Q4_1 block is `d * w + m` for 32 nibbles `w`, so its dot with a
 //! Q8_1 activation block is `d * y.d * sum(w * q) + m * y.s`, where
@@ -129,9 +129,8 @@ fn block_isum(x: &[u8], q: &[i8]) -> i32 {
 
 /// Q4_1 row x Q8_1 activations for one activation (`nrc == 1`).
 ///
-/// On aarch64 this is ggml's ARM body. Elsewhere it is the shared
-/// 32-element-block dot of [`crate::legacy_q8`], which ADR 0009 lists
-/// as its own order.
+/// On aarch64 this is ggml's ARM body, elsewhere its AVX2 or generic one
+/// ([`crate::q8_1_x86_order`]).
 pub fn dot_q4_1_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
@@ -144,7 +143,7 @@ pub fn dot_q4_1_q8(row_bytes: &[u8], act: &Q8Activations) -> f32 {
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
-        crate::legacy_q8::dot_q4_1_q8_legacy(row_bytes, act)
+        crate::q8_1_x86_order::dot::<crate::legacy_q8::Q4_1>(row_bytes, act)
     }
 }
 

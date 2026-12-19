@@ -189,6 +189,11 @@ mod dispatch;
 #[cfg(feature = "metal")]
 mod tensor_mm;
 
+/// The probe every kernel choice asks, for a test whose expected numbers
+/// depend on which GEMM ran.
+#[cfg(feature = "metal")]
+pub use tensor_mm::has_tensor;
+
 /// Prefill flash attention through the Metal 4 tensor API (M5).
 #[cfg(feature = "metal")]
 mod fa_tensor;

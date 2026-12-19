@@ -10,6 +10,7 @@
 //! | Hermes / Qwen2.5 | `<tool_call>{"name": …, "arguments": {…}}</tool_call>` |
 //! | Llama 3 | `<\|python_tag\|>{"name": …, "parameters": {…}}` |
 //! | Mistral | `[TOOL_CALLS] [{…}, {…}]` |
+//! | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}` |
 //! | Qwen3-Coder | `<tool_call><function=name><parameter=key>value</parameter></function></tool_call>` |
 //! | GLM-4.7 | `<tool_call>name\n<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` |
 //! | DeepSeek | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…` |
@@ -54,6 +55,7 @@
 //! fragments: each fragment is a literal continuation of the arguments
 //! JSON, so a client can concatenate them and parse the result. That
 //! matters for coding agents, whose arguments are whole files.
+//! Ministral 3's arguments are JSON already and stream as written.
 //!
 //! The JSON-payload families (Hermes, Llama 3, Mistral, gpt-oss,
 //! Gemma) are emitted whole, when their block completes. Their payload
@@ -70,6 +72,7 @@ use serde_json::{Map, Value};
 
 use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
+use crate::policy::parser::ministral3;
 use crate::policy::parser::reasoning::{
     atem_boundary, atem_hold_len, atem_marker_inside, atem_recipient, AtemBoundary,
     ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
@@ -82,7 +85,9 @@ pub struct ToolCall {
     pub index: usize,
     pub name: String,
     /// The arguments as a JSON object string, ready to hand to a
-    /// client. Always valid JSON, `{}` when the call took none.
+    /// client: valid JSON, `{}` when the call took none. The exception
+    /// is [`ToolCallFormat::Ministral3`], where a call cut off by the
+    /// end of the reply keeps what it had, as in llama.cpp.
     pub arguments: String,
 }
 
@@ -142,6 +147,9 @@ pub enum ToolCallFormat {
     Llama3,
     /// `[TOOL_CALLS] [ … ]`.
     Mistral,
+    /// `[TOOL_CALLS]name[ARGS]{…}`, read by [`super::ministral3`]. The
+    /// template selects it, as in llama.cpp; no name does.
+    Ministral3,
     /// `<function=`/`<parameter=` inside `<tool_call>`.
     Qwen3Coder,
     /// `<arg_key>`/`<arg_value>` inside `<tool_call>`.
@@ -269,6 +277,7 @@ impl ToolCallFormat {
             ToolCallFormat::Qwen25 => "qwen25",
             ToolCallFormat::Llama3 => "llama3",
             ToolCallFormat::Mistral => "mistral",
+            ToolCallFormat::Ministral3 => "ministral3",
             ToolCallFormat::Qwen3Coder => "qwen3_coder",
             ToolCallFormat::Glm47 => "glm47",
             ToolCallFormat::DeepSeekV32 => "deepseekv32",
@@ -286,6 +295,7 @@ impl ToolCallFormat {
             "qwen" | "qwen25" => Some(ToolCallFormat::Qwen25),
             "llama3" => Some(ToolCallFormat::Llama3),
             "mistral" => Some(ToolCallFormat::Mistral),
+            "ministral3" => Some(ToolCallFormat::Ministral3),
             "qwen3_coder" => Some(ToolCallFormat::Qwen3Coder),
             "glm47" => Some(ToolCallFormat::Glm47),
             "deepseekv32" => Some(ToolCallFormat::DeepSeekV32),
@@ -352,6 +362,7 @@ impl ToolCallFormat {
             }
             ToolCallFormat::Llama3 => Some("<|python_tag|>"),
             ToolCallFormat::Mistral => Some("[TOOL_CALLS]"),
+            ToolCallFormat::Ministral3 => Some(ministral3::CALL_OPEN),
             ToolCallFormat::DeepSeekV32 => Some("<｜DSML｜function_calls>"),
             ToolCallFormat::MiniMax => Some("<minimax:tool_call>"),
             ToolCallFormat::MiniMaxM3 => Some(M3_OPEN),
@@ -387,7 +398,16 @@ impl ToolCallFormat {
                 | ToolCallFormat::MiniMax
                 | ToolCallFormat::Glm47
                 | ToolCallFormat::MuseGlimmer
+                | ToolCallFormat::Ministral3
         )
+    }
+
+    /// Whether this format's reader is upstream's own grammar for the
+    /// family, held to libllama. It then reads every reply, a call or
+    /// not: it decides what is text, so its text is kept as written and
+    /// no other format is tried on the reply after it.
+    pub fn reads_whole_reply(self) -> bool {
+        matches!(self, ToolCallFormat::Inkling | ToolCallFormat::Ministral3)
     }
 
     /// Whether this format's parser has to be told where the turn
@@ -409,6 +429,9 @@ impl ToolCallFormat {
             ToolCallFormat::Qwen25 => Markers::block("<tool_call>", "</tool_call>"),
             ToolCallFormat::Llama3 => Markers::block("<|python_tag|>", ""),
             ToolCallFormat::Mistral => Markers::block("[TOOL_CALLS]", ""),
+            // The name and `[ARGS]` after the opener are
+            // `super::ministral3`'s.
+            ToolCallFormat::Ministral3 => Markers::block(ministral3::CALL_OPEN, ""),
             ToolCallFormat::Gemma4 => Markers::block(gemma::BLOCK_OPEN, gemma::BLOCK_CLOSE),
             ToolCallFormat::GptOss => Markers::block("<|channel|>", "<|call|>"),
             // The element grammar is scanned by `parse_m3` rather than
@@ -668,6 +691,10 @@ pub struct ToolCallParser {
     held_bare: bool,
     /// Inkling only: the call-block reader.
     inkling: Calls,
+    /// Ministral 3 only: the call reader.
+    ministral3: ministral3::Calls,
+    /// `parallel_tool_calls: false`: no event of a call after the first.
+    one_call: bool,
 }
 
 #[derive(Debug)]
@@ -725,7 +752,29 @@ impl ToolCallParser {
             bare_head: format == ToolCallFormat::Llama3,
             held_bare: false,
             inkling: Calls::default(),
+            ministral3: ministral3::Calls::default(),
+            one_call: false,
         }
+    }
+
+    /// `parallel_tool_calls: false`: at most one call comes out of
+    /// [`Self::push`] and [`Self::finish`].
+    pub fn one_call(mut self, one: bool) -> Self {
+        self.one_call = one;
+        self
+    }
+
+    /// Drops what [`Self::one_call`] rules out.
+    fn allowed(&self, mut events: Vec<ToolCallEvent>) -> Vec<ToolCallEvent> {
+        if self.one_call {
+            events.retain(|event| match event {
+                ToolCallEvent::Text(_) => true,
+                ToolCallEvent::CallStart { index, .. }
+                | ToolCallEvent::CallArguments { index, .. }
+                | ToolCallEvent::CallEnd { index, .. } => *index == 0,
+            });
+        }
+        events
     }
 
     pub fn format(&self) -> ToolCallFormat {
@@ -766,10 +815,7 @@ impl ToolCallParser {
         // classifies text as well as calls, and a `to=self` body with
         // no ATEM block in it would otherwise be handed to the client
         // as the answer.
-        if matches!(
-            self.format,
-            ToolCallFormat::MuseGlimmer | ToolCallFormat::Inkling
-        ) {
+        if self.format == ToolCallFormat::MuseGlimmer || self.format.reads_whole_reply() {
             return self.replay_streaming(text);
         }
         if !self.has_tool_call(text) {
@@ -777,7 +823,7 @@ impl ToolCallParser {
         }
         match self.format {
             ToolCallFormat::MiniMaxM3 => self.parse_m3(text),
-            ToolCallFormat::MuseGlimmer | ToolCallFormat::Inkling => {
+            ToolCallFormat::MuseGlimmer | ToolCallFormat::Inkling | ToolCallFormat::Ministral3 => {
                 unreachable!("handled above")
             }
             ToolCallFormat::Qwen25 => self.parse_json_blocks(text, "<tool_call>", "</tool_call>"),
@@ -795,6 +841,11 @@ impl ToolCallParser {
     /// Feed one increment and get the events it completed, in wire
     /// order.
     pub fn push(&mut self, chunk: &str) -> Vec<ToolCallEvent> {
+        let events = self.read(chunk);
+        self.allowed(events)
+    }
+
+    fn read(&mut self, chunk: &str) -> Vec<ToolCallEvent> {
         self.buffer.push_str(chunk);
         let mut events = Vec::new();
         if self.tools.is_empty() {
@@ -813,6 +864,11 @@ impl ToolCallParser {
                 let chunk = std::mem::take(&mut self.buffer);
                 let found = self.inkling.push(&chunk);
                 self.emit_inkling(found, &mut events);
+            }
+            ToolCallFormat::Ministral3 => {
+                let chunk = std::mem::take(&mut self.buffer);
+                let names = self.tools.keys().map(String::as_str);
+                self.ministral3.push(&chunk, names, &mut events);
             }
             _ => loop {
                 let progressed = if self.open.is_some() {
@@ -835,7 +891,16 @@ impl ToolCallParser {
     /// still concatenate to valid JSON. Silently dropping it would
     /// leave the client parsing an unterminated object forever.
     pub fn finish(&mut self) -> Vec<ToolCallEvent> {
+        let events = self.read_end();
+        self.allowed(events)
+    }
+
+    fn read_end(&mut self) -> Vec<ToolCallEvent> {
         let mut events = Vec::new();
+        if self.format == ToolCallFormat::Ministral3 {
+            self.ministral3.finish(&mut events);
+            return events;
+        }
         if self.format == ToolCallFormat::MuseGlimmer {
             self.finish_muse(&mut events);
             return events;
@@ -1274,16 +1339,14 @@ impl ToolCallParser {
                 // complete call is that call; anything else (a block
                 // truncated mid-JSON) stays text, as before.
                 let body = text[body_start..].trim();
-                match self.call_from_json(body, calls.len()) {
-                    Some(call) => calls.push(call),
-                    None => normal.push_str(&text[start..]),
+                match self.calls_from_list(body, calls.len()) {
+                    found if found.is_empty() => normal.push_str(&text[start..]),
+                    found => calls.extend(found),
                 }
                 cursor = text.len();
                 break;
             };
-            if let Some(call) = self.call_from_json(text[body_start..end].trim(), calls.len()) {
-                calls.push(call);
-            }
+            calls.extend(self.calls_from_list(text[body_start..end].trim(), calls.len()));
             cursor = end + close.len();
         }
         normal.push_str(&text[cursor..]);
@@ -1510,6 +1573,20 @@ impl ToolCallParser {
     fn call_from_json(&self, text: &str, index: usize) -> Option<ToolCall> {
         let value: Value = serde_json::from_str(text).ok()?;
         self.call_from_value(&value, index)
+    }
+
+    /// The calls of one block: an object, or several with commas between
+    /// them, which llama.cpp's grammar for these templates allows. A body
+    /// that is anything else holds none.
+    fn calls_from_list(&self, body: &str, first: usize) -> Vec<ToolCall> {
+        let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&format!("[{body}]")) else {
+            return Vec::new();
+        };
+        let mut calls = Vec::new();
+        for item in &items {
+            calls.extend(self.call_from_value(item, first + calls.len()));
+        }
+        calls
     }
 
     fn call_from_value(&self, value: &Value, index: usize) -> Option<ToolCall> {
