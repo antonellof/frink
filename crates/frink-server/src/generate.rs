@@ -1282,7 +1282,7 @@ impl Kv {
     /// reach, so it passed for the recurrent case it named.
     #[allow(
         dead_code,
-        reason = "called by the speculative loop; see sampling_loop::verify_block"
+        reason = "called by the speculative loop; see sampling_loop::speculate"
     )]
     fn step_batch(
         &mut self,
@@ -1331,7 +1331,7 @@ impl Kv {
     /// never have speculated -- [`Self::step_batch`] is the gate.
     #[allow(
         dead_code,
-        reason = "called by the speculative loop; see sampling_loop::verify_block"
+        reason = "called by the speculative loop; see sampling_loop::speculate"
     )]
     /// Through `Decoder::truncate_kv`, so the Metal arena rewinds with
     /// the host rows: rolling back only the host left the arena longer
@@ -2372,13 +2372,11 @@ pub fn generate<'p>(
     // A DFlash draft reads the target's layer inputs at every prompt
     // position, which only a fresh prefill computes: a restored prefix
     // brings K/V without them (the prefix cache is refused beside a
-    // DFlash draft at startup, so that is a drift), and a grammar turns
-    // speculation off below. `None` otherwise, and for every other
-    // drafter.
-    let mut dflash_base =
-        (restored.is_none() && params.grammar.is_none() && image_chunks.is_none())
-            .then(|| draft.and_then(|d| d.dflash(decoder)))
-            .flatten();
+    // DFlash draft at startup, so that is a drift). `None` otherwise,
+    // and for every other drafter.
+    let mut dflash_base = (restored.is_none() && image_chunks.is_none())
+        .then(|| draft.and_then(|d| d.dflash(decoder)))
+        .flatten();
 
     // One logit row per prompt position, only when the request asked
     // to score the prompt.
@@ -2574,16 +2572,14 @@ pub fn generate<'p>(
     // `Kv::step_batch` refuses the stores that cannot roll a rejected
     // draft back, which leaves this decision about the REQUEST alone.
     //
-    // A grammar is refused here rather than inside the loop: the
-    // verification draws through the same grammar machine, and a
-    // rejected block would leave it advanced over tokens that were
-    // never emitted. That is the one sampler feature the verify-by-
-    // agreement rule does not get for free, and refusing is honest
-    // where a silent fallback would not be.
-    // An image prompt drafts nothing either: a rejected draft is rolled
+    // A grammar drafts like any other request, as in llama.cpp: a round
+    // commits one draw at a time, so the grammar only sees tokens of
+    // the answer (`sampling_loop::speculate`).
+    //
+    // An image prompt drafts nothing: a rejected draft is rolled
     // back by truncating the cache to a POSITION, and after an image the
     // positions run behind the rows.
-    let draft_max = if params.grammar.is_some() || image_chunks.is_some() {
+    let draft_max = if image_chunks.is_some() {
         0
     } else {
         draft.map_or(crate::sampling_loop::DEFAULT_DRAFT_MAX, |d| d.max)
@@ -3416,7 +3412,8 @@ mod tests {
         let mut sampled = greedy_params(20);
         sampled.sampling.temperature = 0.8;
         sampled.seed = 7;
-        for params in [greedy_params(20), sampled] {
+        let constrained = with_test_grammar(greedy_params(20), r"root ::= [^C]+");
+        for params in [greedy_params(20), sampled, constrained] {
             let (plain, plain_finish, _) = run(&params, None);
             let (drafted, drafted_finish, usage) = run(&params, Some(&draft));
             assert_eq!(drafted, plain, "a drafter changed the answer");
@@ -3426,6 +3423,14 @@ mod tests {
                 "the draft model was never accepted, so this proves nothing: {usage:?}"
             );
         }
+    }
+
+    /// `p` under a grammar that binds from the first token.
+    fn with_test_grammar(mut p: GenerationParams, src: &str) -> GenerationParams {
+        p.grammar = Some(std::sync::Arc::new(
+            frink_models::grammar::Grammar::from_str_with_root(src, "root").expect("parses"),
+        ));
+        p
     }
 
     /// A recurrent target speculates too: the default prompt-lookup
@@ -3456,48 +3461,61 @@ mod tests {
             let prompt: String = prompt_ids.iter().map(|&b| b as u8 as char).collect();
             let n = 64;
 
-            let mut caches = decoder.config.new_kv_caches();
-            let mut logits = decoder
-                .forward_batch(&prompt_ids, 0, &mut caches)
-                .pop()
-                .expect("a row");
-            let mut plain = Vec::new();
-            for pos in (prompt_ids.len()..).take(n) {
-                let t = logits
-                    .iter()
-                    .enumerate()
-                    .max_by(|a, b| a.1.total_cmp(b.1))
-                    .expect("a vocabulary")
-                    .0;
-                plain.push(t);
-                logits = decoder.forward_token(t, pos, &mut caches);
-            }
-            let want = ServerTokenizer::Byte.decode(&plain);
+            // Without a grammar, and with one that forbids tokens the
+            // model would draw: its parse has to come through every
+            // restore and replay.
+            let free = greedy_params(n);
+            let constrained = with_test_grammar(free.clone(), r"root ::= [^\x1a]+");
+            let mut answers = Vec::new();
+            for params in [free, constrained] {
+                let mut caches = decoder.config.new_kv_caches();
+                let logits = decoder
+                    .forward_batch(&prompt_ids, 0, &mut caches)
+                    .pop()
+                    .expect("a row");
+                let mut want = String::new();
+                crate::sampling_loop::sample_until_stop(
+                    logits,
+                    prompt_ids.len(),
+                    &prompt_ids,
+                    &StopTokens::default(),
+                    &params,
+                    |ids| ServerTokenizer::Byte.decode_bytes(ids),
+                    &mut |t: usize, pos: usize| decoder.forward_token(t, pos, &mut caches),
+                    |s| want.push_str(s),
+                    &|id| ServerTokenizer::Byte.decode(&[id]),
+                    0,
+                )
+                .expect("plain decoding");
 
-            let mut text = String::new();
-            let (_finish, _rows, _ids, _truncated, usage) = generate(
-                &decoder,
-                &ServerTokenizer::Byte,
-                &StopTokens::default(),
-                None,
-                &prompt,
-                &greedy_params(n),
-                None,
-                None,
-                None,
-                None,
-                None,
-                |_, s| text.push_str(s),
-            )
-            .expect("generates");
-            assert_eq!(text, want, "{name}: speculation changed the answer");
-            let drafted = usage.draft_tokens.unwrap_or(0);
-            let accepted = usage.accepted_draft_tokens.unwrap_or(0);
-            assert!(
-                accepted > 0 && drafted > accepted,
-                "{name}: no block was both accepted from and rejected, so the replay \
-                 never ran: {usage:?}"
-            );
+                let mut text = String::new();
+                let (_finish, _rows, _ids, _truncated, usage) = generate(
+                    &decoder,
+                    &ServerTokenizer::Byte,
+                    &StopTokens::default(),
+                    None,
+                    &prompt,
+                    &params,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    |_, s| text.push_str(s),
+                )
+                .expect("generates");
+                let label = format!("{name}, grammar: {}", params.grammar.is_some());
+                assert_eq!(text, want, "{label}: speculation changed the answer");
+                let drafted = usage.draft_tokens.unwrap_or(0);
+                let accepted = usage.accepted_draft_tokens.unwrap_or(0);
+                assert!(
+                    accepted > 0 && drafted > accepted,
+                    "{label}: no block was both accepted from and rejected, so the replay \
+                     never ran: {usage:?}"
+                );
+                answers.push(text);
+            }
+            assert_ne!(answers[0], answers[1], "{name}: the grammar never bound");
         }
     }
 
@@ -3554,7 +3572,8 @@ mod tests {
         let mut sampled = greedy_params(40);
         sampled.sampling.temperature = 0.8;
         sampled.seed = 7;
-        for params in [greedy_params(40), sampled] {
+        let constrained = with_test_grammar(greedy_params(40), r"root ::= [^\x05\x10]+");
+        for params in [greedy_params(40), sampled, constrained] {
             let (plain, plain_finish, plain_usage) = run(&params, None);
             let (drafted, drafted_finish, usage) = run(&params, Some(&draft));
             assert_eq!(drafted, plain, "a DFlash draft changed the answer");

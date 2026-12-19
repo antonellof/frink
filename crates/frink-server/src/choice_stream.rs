@@ -26,6 +26,17 @@ pub(crate) enum Committed {
     Stopped(FinishReason),
 }
 
+/// What one [`ChoiceStream::draw`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drawn {
+    /// Committed this token; the answer goes on and the token still has
+    /// to be fed, unless a draft already was.
+    Live(usize),
+    /// The answer is finished: on this token, or with none because the
+    /// grammar's parse is complete. The token is not fed.
+    Ended(Option<usize>),
+}
+
 /// The request-wide facts every step reads and none of them changes.
 ///
 /// One value rather than four arguments repeated at each call, and
@@ -81,21 +92,6 @@ impl ChoiceStream {
             pos,
             done: false,
         }
-    }
-
-    /// The three things the speculative verifier needs, as ONE split
-    /// borrow.
-    ///
-    /// It draws a whole block against this stream's sampler state and
-    /// must leave it where an ordinary draw would have, so the state
-    /// goes out by mutable reference rather than being copied. The
-    /// history is a CLONE because the verifier's own walk appends to
-    /// it while `commit` is what really appends here; one clone per
-    /// BLOCK, not per token.
-    pub(crate) fn verify_inputs(
-        &mut self,
-    ) -> (&mut crate::sample_step::SampleState, &[f32], Vec<usize>) {
-        (&mut self.state, &self.logits, self.generated_ids.clone())
     }
 
     /// Ends this completion for `reason`, so no later step runs.
@@ -193,21 +189,23 @@ impl ChoiceStream {
         }
     }
 
-    /// Draws one token, commits it, and feeds it forward.
+    /// Draws one token from `row` and commits it.
     ///
-    /// The whole of the ordinary decode step, so a caller that wants a
-    /// different ORDER of completions does not get a different set of
-    /// stop rules with it.
-    pub(crate) fn step(
+    /// The ordinary step and a speculative round both call this, so a
+    /// drafted token meets the same sampler, grammar and stop rules, in
+    /// the same order, as one that was not. Nothing is drawn after the
+    /// token that ended the answer: a grammar asked for one more could
+    /// refuse, and turn a finished answer into an error.
+    pub(crate) fn draw(
         &mut self,
+        row: &[f32],
         ctx: &StepContext<'_>,
-        engine: &mut dyn crate::sampling_loop::DecodeEngine,
         decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>,
         emit: &mut impl FnMut(&str),
-    ) -> Result<(), DecodeError> {
+    ) -> Result<Drawn, DecodeError> {
         let (next, next_probs) = match crate::sample_step::sample_next(
             &mut self.state,
-            &self.logits,
+            row,
             ctx.params,
             ctx.prompt_ids,
             &self.generated_ids,
@@ -222,7 +220,7 @@ impl ChoiceStream {
             // the model.
             crate::sample_step::Step::GrammarComplete => {
                 self.stop(FinishReason::Stop);
-                return Ok(());
+                return Ok(Drawn::Ended(None));
             }
         };
         match self.commit(next, ctx, decode_one, emit) {
@@ -233,14 +231,36 @@ impl ChoiceStream {
                 if let Some(p) = next_probs {
                     self.per_token_probs.push((next, p));
                 }
+                Ok(Drawn::Live(next))
             }
             Committed::Stopped(reason) => {
                 self.stop(reason);
-                return Ok(());
+                Ok(Drawn::Ended(Some(next)))
             }
         }
-        self.logits = engine.step(next, self.pos);
-        self.pos += 1;
+    }
+
+    /// Draws one token, commits it, and feeds it forward.
+    ///
+    /// The whole of the ordinary decode step, so a caller that wants a
+    /// different ORDER of completions does not get a different set of
+    /// stop rules with it.
+    pub(crate) fn step(
+        &mut self,
+        ctx: &StepContext<'_>,
+        engine: &mut dyn crate::sampling_loop::DecodeEngine,
+        decode_one: &mut impl FnMut(&[usize]) -> Vec<u8>,
+        emit: &mut impl FnMut(&str),
+    ) -> Result<(), DecodeError> {
+        let row = std::mem::take(&mut self.logits);
+        self.logits = match self.draw(&row, ctx, decode_one, emit)? {
+            Drawn::Live(next) => {
+                let logits = engine.step(next, self.pos);
+                self.pos += 1;
+                logits
+            }
+            Drawn::Ended(_) => row,
+        };
         Ok(())
     }
 
