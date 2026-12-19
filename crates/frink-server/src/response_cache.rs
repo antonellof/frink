@@ -178,6 +178,11 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // or written to this cache -- so keying it would add a field
         // that is always false to every key.
         interleave_choices: _,
+        // NOT KEYED. Scheduling priority decides admission and
+        // preemption order, never what tokens come back: keying it
+        // would split the cache by priority and miss on the
+        // high-priority traffic the cache is built to serve.
+        priority: _,
         // NOT KEYED. Whether a caller asked to SEE the per-token
         // distribution does not change which tokens come back: the
         // flag only decides whether the sampler reports the vector it
@@ -631,6 +636,7 @@ mod tests {
     /// field at its do-nothing value.
     fn params() -> GenerationParams {
         GenerationParams {
+            priority: None,
             cache_salt: None,
             prompt_logprobs: None,
             wants_logprobs: false,
@@ -951,5 +957,14 @@ mod tests {
         let b = key("goodbye");
         assert_eq!(a1.digest(), a2.digest());
         assert_ne!(a1.digest(), b.digest());
+    }
+
+    #[test]
+    fn priority_does_not_split_the_cache_key() {
+        let default = key_under("hello", |p| p.priority = None);
+        let low = key_under("hello", |p| p.priority = Some(-5));
+        let high = key_under("hello", |p| p.priority = Some(10));
+        assert_eq!(default, low);
+        assert_eq!(default, high);
     }
 }

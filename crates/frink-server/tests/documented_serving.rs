@@ -109,7 +109,7 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/frink-server/src/serving/batch/preempt.rs",
-        131,
+        145,
         "fn make_room",
     ),
     (

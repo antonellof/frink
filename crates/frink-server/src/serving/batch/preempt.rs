@@ -104,27 +104,41 @@ impl Slot {
     }
 }
 
-/// The rows preemption may evict, in the order it evicts them: most
-/// recently admitted first, skipping any it may not evict at all.
+/// The rows preemption may evict, in the order it evicts them: lowest
+/// priority first (absent is `0`), breaking ties most recently admitted
+/// first, skipping any row it may not evict at all.
 ///
 /// One order for both reasons to evict: making room for a job that has
 /// waited ([`make_room`]) and a row that cannot get the KV its next step
 /// writes (`super::growth::reserve_step`). Two orders would let the
-/// same pressure evict different rows depending on how it arose.
+/// same pressure evict different rows depending on how it arose. When no
+/// request sets `priority`, every row is `0` and the stable sort leaves
+/// the newest-first order unchanged.
 pub(super) fn eviction_order(rows: &Rows) -> Vec<super::row::Uid> {
-    rows.order
+    let mut candidates: Vec<(super::row::Uid, i32)> = rows
+        .order
         .iter()
         .rev()
-        .copied()
-        .filter(|&uid| rows.get(uid).is_some_and(Slot::preemptible))
-        .collect()
+        .filter_map(|&uid| {
+            let slot = rows.get(uid)?;
+            slot.preemptible()
+                .then_some((uid, slot.params.priority.unwrap_or(0)))
+        })
+        .collect();
+    candidates.sort_by_key(|&(_, priority)| priority);
+    candidates.into_iter().map(|(uid, _)| uid).collect()
 }
 
-/// Evicts the most recently admitted decoding rows until `head` fits
-/// under both caps, and returns the jobs that continue them, newest
-/// first. Evicts nothing, and returns an empty list, when preemption is
-/// off, when `head` has not waited long enough, or when every eligible
-/// row together would still not make room.
+/// Evicts decoding rows until `head` fits under both caps, and returns
+/// the jobs that continue them, in eviction order (lowest priority
+/// first, ties newest first). Evicts nothing, and returns an empty
+/// list, when preemption is off, when `head` has not waited long
+/// enough, or when every eligible row together would still not make
+/// room.
+///
+/// A row whose priority is strictly higher than `head`'s is never
+/// evicted for `head`. With no `priority` set anywhere, every row and
+/// waiter is `0` and this is the pre-priority newest-first order.
 ///
 /// `prefilling` is the number of prompts in flight that are not in
 /// `rows`: they hold a sequence slot and cannot be evicted.
@@ -142,6 +156,7 @@ pub(super) fn make_room(
     if head.waited < after {
         return Vec::new();
     }
+    let head_priority = head.params.priority.unwrap_or(0);
     let fits = |free: usize, seats: usize| {
         seats < config.max_seqs && (budget.total.is_none() || head_blocks <= free)
     };
@@ -152,8 +167,14 @@ pub(super) fn make_room(
         if fits(free, seats) {
             break;
         }
+        let Some(slot) = rows.get(uid) else {
+            continue;
+        };
+        if slot.params.priority.unwrap_or(0) > head_priority {
+            continue;
+        }
         victims.push(uid);
-        free += rows.get(uid).map_or(0, |slot| slot.blocks);
+        free += slot.blocks;
         seats -= 1;
     }
     // All or nothing: evicting rows that still do not make room would

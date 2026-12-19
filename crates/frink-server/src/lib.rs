@@ -5305,6 +5305,7 @@ pub(crate) mod tests {
 
     pub(crate) fn greedy_params(max_tokens: usize) -> GenerationParams {
         GenerationParams {
+            priority: None,
             cache_salt: None,
             prompt_logprobs: None,
             wants_logprobs: false,
@@ -7055,6 +7056,7 @@ pub(crate) mod tests {
             ("prompt_embeds", serde_json::json!("AA==")),
             ("skip_special_tokens", serde_json::json!(false)),
             ("return_tokens_as_token_ids", serde_json::json!(true)),
+            ("priority", serde_json::json!(5)),
         ];
         for (field, value) in fields {
             for (uri, base) in [
@@ -7115,15 +7117,11 @@ pub(crate) mod tests {
                     assert_eq!(status, StatusCode::OK, "{uri} refused `{field}`: {answer}");
                     continue;
                 }
-                // `truncate_prompt_tokens` is served on every wire that
-                // tokenizes a prompt here, which is all three.
-                if field == "truncate_prompt_tokens" {
+                // `truncate_prompt_tokens` and `priority` are served on
+                // every generation wire.
+                if field == "truncate_prompt_tokens" || field == "priority" {
                     let (status, answer) = post_json_uri(&app, uri, body).await;
-                    assert_eq!(
-                        status,
-                        StatusCode::OK,
-                        "{uri} refused `truncate_prompt_tokens`: {answer}"
-                    );
+                    assert_eq!(status, StatusCode::OK, "{uri} refused `{field}`: {answer}");
                     continue;
                 }
                 if (field == "n" || field == "best_of")
@@ -7158,6 +7156,80 @@ pub(crate) mod tests {
                         .as_str()
                         .is_some_and(|m| m.contains(field)),
                     "{uri} refused `{field}` without naming it: {answer}"
+                );
+            }
+        }
+    }
+
+    /// Out-of-range and non-integer `priority` values are rejected with
+    /// 400 naming `priority` on all three generation wires (ADR 0002),
+    /// while valid values are accepted and never change the answer.
+    #[tokio::test]
+    async fn priority_validation_agrees_across_all_three_wires() {
+        let app = test_app();
+        let routes = [
+            (
+                frink_api::routes::V1_CHAT_COMPLETIONS,
+                serde_json::json!({
+                    "model": "x",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 2
+                }),
+            ),
+            (
+                frink_api::routes::V1_COMPLETIONS,
+                serde_json::json!({"prompt": "hi", "max_tokens": 2}),
+            ),
+            (
+                frink_api::routes::COMPLETION,
+                serde_json::json!({"prompt": "hi", "n_predict": 2}),
+            ),
+        ];
+        for (uri, base) in routes {
+            let (base_status, base_answer) = post_json_uri(&app, uri, base.clone()).await;
+            assert_eq!(base_status, StatusCode::OK, "{uri} baseline failed");
+
+            let mut with_prio = base.clone();
+            with_prio["priority"] = serde_json::json!(7);
+            let (ok_status, prio_answer) = post_json_uri(&app, uri, with_prio).await;
+            assert_eq!(
+                ok_status,
+                StatusCode::OK,
+                "{uri} rejected valid priority: {prio_answer}"
+            );
+            if uri == frink_api::routes::COMPLETION {
+                assert_eq!(prio_answer["content"], base_answer["content"]);
+            } else if uri == frink_api::routes::V1_COMPLETIONS {
+                assert_eq!(
+                    prio_answer["choices"][0]["text"],
+                    base_answer["choices"][0]["text"]
+                );
+            } else {
+                assert_eq!(
+                    prio_answer["choices"][0]["message"]["content"],
+                    base_answer["choices"][0]["message"]["content"]
+                );
+            }
+
+            for bad in [
+                serde_json::json!(i64::from(i32::MAX) + 1),
+                serde_json::json!(i64::from(i32::MIN) - 1),
+                serde_json::json!(1.5),
+                serde_json::json!("high"),
+            ] {
+                let mut body = base.clone();
+                body["priority"] = bad.clone();
+                let (status, answer) = post_json_uri(&app, uri, body).await;
+                assert_eq!(
+                    status,
+                    StatusCode::BAD_REQUEST,
+                    "{uri} did not return 400 for priority={bad}: {answer}"
+                );
+                assert!(
+                    answer["error"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("priority")),
+                    "{uri} 400 for priority={bad} did not name `priority`: {answer}"
                 );
             }
         }

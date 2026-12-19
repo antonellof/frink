@@ -1581,6 +1581,16 @@ pub struct GenerationParams {
     /// speculation with it, because the order it collects in cannot be
     /// observed.
     pub interleave_choices: bool,
+    /// Advisory scheduling priority for the continuous batcher: higher
+    /// values are admitted ahead of lower ones, and preemption evicts
+    /// lower-priority rows first without evicting any row above the
+    /// waiting request's priority.
+    ///
+    /// Never changes what comes back -- no token, text or timing is
+    /// derived from it -- so it rides here beside `interleave_choices`
+    /// and is ignored by the private decode loop. `None` means the
+    /// caller said nothing (`0`, arrival order).
+    pub priority: Option<i32>,
     /// Whether this request will READ the per-token distribution.
     ///
     /// A flag rather than "report always", because reporting costs the
@@ -3618,6 +3628,7 @@ mod tests {
 
     pub(super) fn greedy_params(max_tokens: usize) -> GenerationParams {
         GenerationParams {
+            priority: None,
             cache_salt: None,
             prompt_logprobs: None,
             wants_logprobs: false,
@@ -4016,6 +4027,7 @@ mod tests {
             None,
             &prompt,
             &GenerationParams {
+                priority: None,
                 cache_salt: None,
                 prompt_logprobs: None,
                 wants_logprobs: false,
@@ -4190,6 +4202,7 @@ mod tests {
 
     fn scripted_params(max_tokens: usize) -> GenerationParams {
         GenerationParams {
+            priority: None,
             cache_salt: None,
             prompt_logprobs: None,
             wants_logprobs: false,
@@ -4501,6 +4514,7 @@ mod tests {
             None,
             &prompt,
             &GenerationParams {
+                priority: None,
                 cache_salt: None,
                 prompt_logprobs: None,
                 wants_logprobs: false,
