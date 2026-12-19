@@ -418,8 +418,8 @@ plus every vocabulary entry on llama.cpp's literal EOG list
 ```
 
 `--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
-`qwen2.5vl_merger` and `qwen3vl_merger` are served, every other
-projector is refused by name. `--image FILE` is repeatable and each
+`qwen2.5vl_merger`, `qwen3vl_merger` and `gemma3` are served, every
+other projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
 keeps its comma). As in `llama-mtmd-cli`, a prompt without
 `<__media__>` gets one in front per image; a prompt that holds the
@@ -427,13 +427,15 @@ markers places the images there, in the order given (a marker count
 that is not the image count is refused). Any number of images, as
 upstream: `--image a.png --image b.png,c.png` is three. Each image is
 encoded on its own and decoded at the running position, which it
-advances by its longer side. The prompt then goes through the chat
+advances by its longer side (Qwen, M-RoPE) or by its row count
+(Gemma 3, whose image rows are also decoded with causal attention
+off, as libmtmd decodes them). The prompt then goes through the chat
 template (or is taken raw under `--no-cnv`), is split at the markers,
 and its text is tokenized with special tokens parsed and BOS added as
 `mtmd_tokenize` adds it: in front, even when the template printed one,
-as llama.cpp does. An image's rows fill the cache but advance the
-position by its longer side (M-RoPE), and the timing line's prompt
-count is cache rows.
+as llama.cpp does. Under M-RoPE an image's rows fill the cache but
+advance the position by its longer side only, and the timing line's
+prompt count is cache rows.
 
 Images are PNG or JPEG, decoded to the bytes llama.cpp's decoder
 (Wuffs) gives. Refused by name: GIF, BMP, Netpbm, TGA, WebP, video,

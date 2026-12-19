@@ -7,6 +7,10 @@
 //!   (`case 62`, [`attention_scale_override`]).
 //! - The softcap, GeGLU and the embedding scale come from the Gemma
 //!   family in the catalog row.
+//! - **Image rows** (docs/plans/multimodal.md, step 7): a Gemma 3
+//!   mmproj's rows are decoded at text positions, unscaled (the
+//!   `sqrt(n_embd)` scale is the token lookup's), and libmtmd decodes
+//!   them with causal attention off (`crate::decoder` `embd_rows`).
 //!
 //! Evidence: the Gemma-3-1B row in `benchmarks/suite.json`.
 //!
@@ -18,7 +22,7 @@
 //!
 //! Listed with `llama` under the same evidence (`crate::models::llama`).
 
-use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts};
+use super::facts::{ArchFacts, HparamRules, ScalingFacts, SwaFacts, TopologyFacts};
 use super::ModelDef;
 use crate::arch::{ArchProfile, DecoderFamily, MemoryKind, QkNormStyle};
 use crate::capability::SwaPattern;
@@ -52,6 +56,16 @@ pub const FACTS: ArchFacts = ArchFacts {
     rules: HparamRules {
         attention_scale_override,
         ..HparamRules::LEGACY
+    },
+    topology: TopologyFacts {
+        // A Gemma 3 image (`mtmd.cpp:917-933`: a NEOX rope is
+        // `MTMD_POS_TYPE_NORMAL`). `build_inp_embd(tok_embd,
+        // sqrtf(n_embd))` (`gemma3.cpp:88`) scales token rows only
+        // (`llama-graph.cpp:3021-3045`); an embedding row enters as it is.
+        text_position_embedding_rows: Some(
+            "src/models/gemma3.cpp:88; llama-graph.cpp:3021-3045; tools/mtmd/mtmd.cpp:917-933",
+        ),
+        ..ArchFacts::DEFAULT.topology
     },
     ..ArchFacts::DEFAULT
 };

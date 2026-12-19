@@ -64,6 +64,35 @@ embedding resized per image, and deepstack features fed into the text
 model's layers; it is its own tower here, built from the same blocks
 (step 3, landed).
 
+### After Qwen (step 7)
+
+The projectors whose text model frink already serves, ranked by the
+models that ship an mmproj for them (ggml-org's own conversions and the
+most used community ones), and by what each adds:
+
+1. **`gemma3`** (Gemma 3 4B, 12B and 27B; text `gemma3`). Landed
+   (below). Gemma 3 is the most used open vision model family after
+   Qwen-VL, every size ships an mmproj, and its text tower already
+   runs here. Its graph is the smallest left (`models/siglip.cpp`: a
+   SigLIP ViT with no rotation and no windows, an average pool, an RMS
+   norm and one matrix), and its decode is where the next projectors
+   part from Qwen: rows at text positions, one per row, decoded with
+   causal attention off (`mtmd_decode_use_non_causal`, which Gemma 4's
+   towers share). Landing those two rules here is what later Gemma
+   towers reuse.
+2. **`pixtral`** (Mistral Small 3.1 and 3.2, Pixtral 12B; text
+   `mistral3` and `llama`). A 2D RoPE ViT at the image's own aspect,
+   `[IMG_BREAK]` rows between image rows, a patch merger. Next.
+3. **`mlp`** (LLaVA 1.5 and 1.6 and their fine-tunes; text `llama`).
+   The oldest and most fine-tuned family, but its users have largely
+   moved to the two above; CLIP with a class token and LLaVA-1.6's
+   any-resolution tiles.
+4. **`idefics3`** (SmolVLM, SmolVLM2; text `llama`): the SigLIP tower
+   Gemma 3 just landed, with a pixel shuffle and image tiling.
+5. **`internvl`** (InternVL 2.5 and 3; text `qwen2`), **`minicpmv`**
+   (MiniCPM-V 2.6 and 4; text `qwen2`): each a dynamic tiling scheme
+   of its own.
+
 ## Steps
 
 1. **The Qwen2-VL vision tower, held to libmtmd (this step, #407).**
@@ -89,7 +118,8 @@ model's layers; it is its own tower here, built from the same blocks
    bodies, Metal first (6a, landed, below), then CUDA, ROCm and Vulkan;
    then the vision encoder on the GPU, Metal first (6b, landed, below),
    then CUDA, each against the CPU encoder.
-7. **The other projectors**, ranked by the models that use them.
+7. **The other projectors**, ranked by the models that use them
+   ("After Qwen" above): Gemma 3 first (landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -97,14 +127,14 @@ model's layers; it is its own tower here, built from the same blocks
 ## What is refused
 
 Every projector string the pin names, other than `qwen2vl_merger`,
-`qwen2.5vl_merger` and `qwen3vl_merger`, is refused with that string and this file named
+`qwen2.5vl_merger`, `qwen3vl_merger` and `gemma3`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
 Omni file also carries the audio tower, and it stays refused by its own
 string. A string the pin does not name is refused as unknown.
 
-`mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3`, `gemma3nv`,
+`mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
 `idefics3`, `pixtral`, `ultravox`, `internvl`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
@@ -155,6 +185,20 @@ required (the graph asserts both), the table F32 (`ggml_interpolate`
 takes nothing else) and square. `clip.vision.is_deepstack_layers` is
 dead upstream (libmtmd finds deepstack blocks by their tensors) and
 stays dead.
+
+Within a `gemma3` file: the block FFN must be the ungated GELU the
+converter writes (`clip.use_gelu`; neither key or `use_silu` are
+refused by name, and so is an `ffn_gate`), the Q, K and V must be
+split (a fused `attn_qkv` is refused by name), grouped K/V heads, a
+class embedding and a second patch kernel are refused, and so is a
+`clip.vision.projector.scale_factor` that does not tile the patch grid
+(upstream's pool would drop the patches past the last whole window
+while its token count still counts them). `mm.input_projection.weight`
+must be F32 or F16 (the converter pins it to F16; any other type is
+refused by name), and it and `mm.soft_emb_norm.weight` are required, as
+upstream requires them. The patch bias, the position table, `pre_ln`,
+`post_ln` and every block's biases are optional, as upstream's loader
+reads them. Any tensor the tower does not consume is refused.
 
 ## Step 1 as landed
 
@@ -1183,6 +1227,149 @@ the table shows is the arm64 against x86 spread.
   stop there). `several_image_parts_share_the_requests_marker_in_order`
   holds one marker per request and the part order across messages.
 
+## Step 7 as landed: Gemma 3
+
+`frink -m gemma-3-4b-it.gguf --mmproj mmproj-gemma-3-4b-it-f16.gguf
+--image cat.png -p "..."`, and the same projector on the server: the
+`gemma3` projector is served on the CPU and on Metal, encoder and
+decode. F32 and F16 mmprojs are held to libmtmd; the blocks load BF16
+and Q8_0 through the readers the Qwen towers use, with no Gemma 3
+golden of their own, and the input projection is F32 or F16, as the
+converter writes it. Why Gemma 3 first: "After Qwen" above.
+
+### The encoder, as upstream builds it
+
+`mtmd_graph_siglip` (`models/siglip.cpp:3-37`) over the shared ViT
+(`mtmd-graph.cpp:107`, `build_vit`), in its own file here
+(`mmproj/gemma3.rs`) over the blocks the Qwen towers use:
+
+| upstream | frink |
+|---|---|
+| `build_inp` (`mtmd-graph.cpp:342`): one convolution of the patch kernel over the image, raster order, plus `v.patch_embd.bias` when present | `graph::conv_patches`, the convolution the Qwen towers' temporal pair is built from, with the identity order; the bias optional |
+| the learned table `v.position_embd.weight` added as it is (Gemma 3 is not among the projectors that resize it, `siglip.cpp:6-8`) | added as it is, `side * side` rows required when present |
+| `build_vit` with `NORM_TYPE_NORMAL`: optional `pre_ln`; per block LayerNorm, split Q, K and V with optional biases, no rotation (`rope` is null for siglip), attention at `1/sqrt(d_head)` over every patch, the output projection, LayerNorm, the ungated FFN `hparams.ffn_op` (`FFN_GELU`, `clip.use_gelu`, which the converter always writes, `conversion/gemma.py:273`); optional `post_ln` | `graph::block` with `BlockInputs { rope: None, window_ends: None }` (the Qwen towers pass their rotation; a block with no rotation taps `Qcur`/`Kcur` where the rotated ones would be), `BlockFfn::Gelu` |
+| `GGML_ASSERT(n_patches_x == n_patches_y)`, then `ggml_pool_2d(AVG, n_merge)` over the `side x side` grid (`siglip.cpp:18-30`): the f32 CPU kernel sums each window's rows, then its columns, and divides by `k * k`; the output raster order | `gemma3::avg_pool`, the same sums in the same order, on the host on either backend |
+| `ggml_rms_norm(eps)` times `mm.soft_emb_norm.weight` (the converter stores `1 + w`) | `NormKind::Rms` with that weight |
+| `ggml_mul_mat(cont(transpose(mm.input_projection.weight)), cur)`: the weight is `[n_embd_text, n_embd]` in ggml order, so its transpose is the projection; an F16 weight rounds the activation to f16 on the CPU (`vec_dot_type`) | the weight transposed at load into a `Linear` of `n_embd_text` rows, F32 or F16, through the same `Matrix` products |
+| `n_merge` 4, or `clip.vision.projector.scale_factor` when present (`mtmd-model.cpp:651-660`; the converter writes it only when it is not 4, `conversion/gemma.py:275-283`); `n_mmproj_embd` the input projection's `ne[0]` (`mtmd-model.cpp:5542-5544`) | the same, and `side % n_merge != 0` refused (above) |
+
+Preprocessing is `mtmd_image_preprocessor_fixed_size`
+(`mtmd-image.cpp:848-860`, chosen at `mtmd.cpp:1192-1199`): the image
+letterboxed into the `image_size` square, `RESIZE_ALGO_BILINEAR`
+(`mtmd-model.cpp:658`), `PAD_CEIL`: scale by `min(side / w, side / h)`
+in f32, each side `ceil` of its product capped at the square, the
+Pillow bilinear filter (support 1, `1 - |x|`), centred on black at
+`((side - w') / 2, (side - h') / 2)`. `preprocess::Resize::Letterbox`
+is that, sharing the Qwen towers' Pillow resampler (`Resample::Bilinear`
+beside their `Bicubic`).
+
+### The decode rules
+
+Two rules part Gemma 3's decode from Qwen's. Each is a parameter of
+the one decode path (ADR 0004): `decoder::RowLayout` and
+`decoder::RowAttention` on `mmproj::decode::eval_chunks`,
+`Decoder::forward_embd_batch` and the 6a device arms.
+
+| upstream | frink |
+|---|---|
+| positions follow the TEXT model's rope type, not the projector (`mtmd.cpp:917-933`): a NEOX `gemma3` text model is `MTMD_POS_TYPE_NORMAL`, so image row `i` at `p0` is at `p0 + i` in every stream and the image advances `n_past` by its row count (`mtmd_image_tokens_get_n_pos`); the dumper's `chunk image` line prints the rows twice where M-RoPE prints the grid | `Decoder::embedding_rows()` answers `RowLayout::Text` for a model whose facts say so (`TopologyFacts::text_position_embedding_rows`, set on `gemma3` only, citing `gemma3.cpp:88`); each batch is `EmbdPositions::Run(n_past + i * n_batch)`; `ImageRows::n_pos(Text)` is `n_tokens`, so no position lag |
+| the image rows are not scaled: `build_inp_embd` multiplies the token lookup by `sqrt(n_embd)` and leaves `ubatch.embd` alone (`llama-graph.cpp:3021-3045`) | the rows reach the first block as they are; the `embedding_scale` refusal stays for M-RoPE rows only |
+| `mtmd_decode_use_non_causal` is true for `gemma3` (`mtmd.cpp:4955-4975`), so `mtmd_helper_eval_chunk_single` sets `llama_set_causal_attn(false)` around each image batch and back after (`mtmd-helper.cpp:88-104,171-172`) | `VisionTower::decode_attention()` answers `RowAttention::NonCausal` for Gemma 3 and `Causal` for the Qwen towers; `ImageRows.attention` carries it to every batch |
+| with causal attention off, a query sees every cached cell of its sequence, the batch's later rows included; the sliding window still hides a cell `n_swa` or more positions behind (`llama-kv-cache.cpp:1716-1880`, `llama_hparams::is_masked_swa`, `llama-hparams.h:573-585`); each batch is one `llama_decode`, so batch `k` sees itself and batches `0..k`, never `k + 1` | the host: `BatchRows::keys_for_query` gives query `b` the batch's end and a window widened by the rows ahead of it (the blocked attention declines a non-causal batch); Metal: `frink_metal::attn::BatchAttention::NonCausal` hands `launch_prefill_attn_block` per-query key ranges (`non_causal_ranges`), and the one-command-buffer layer and the fused dense stack decline a non-causal batch, so it runs on the per-layer arm |
+| the markers are `<start_of_image>` and `<end_of_image>` (`mtmd.cpp:1195-1197`) | `VisionTower::image_markers` |
+
+A chunked window (`swa_chunked`, Llama 4) and ALiBi with a non-causal
+batch are refused by name: neither is reachable from a served
+projector, and neither mask is built for it.
+
+### Fixtures and the oracle
+
+`scripts/make_gemma3_mmproj_fixture.py` writes the tower (patches of 6
+over a 96 square: 16 by 16 patches, pooled by the default 4 to 16 rows
+of 24; two blocks of width 32 with every bias, a `post_ln`, the table)
+in F32 and with `--f16` the converter's mix, and with `--text` a
+three-layer `gemma3` text model whose sliding window of 4 (layers 0
+and 2) is shorter than the image, so the window and the non-causal
+mask meet inside it. The merger's gain is near 1, as step 3 explains.
+The text fixture matches libllama on its own (`frink parity`: first
+token and 32 greedy steps MATCH, worst KL 6.8e-8;
+`tools/oracle/fixtures.tsv`).
+
+New goldens (`tools/oracle/goldens.tsv`): `GEMMA3_SMALL`, `_LARGE`,
+`_TALL` and `_F16` (kind `mtmd`, `tests/common/mmproj_gemma3_goldens.rs`)
+and four decode goldens:
+
+| golden | images | `n_batch` | what it holds |
+|---|---|---|---|
+| `gemma3_small` | `small` (31 by 19, letterboxed with 18 and 19 black rows) | 16 | the image in one batch, all of it visible to every row within the window |
+| `gemma3_tall` | `tall` (40 by 95, letterboxed across) | 16 | the only image whose tokens change with the markers swapped |
+| `gemma3_large_b5` | `large` | 5 | four batches, each non-causal within itself and causal across |
+| `gemma3_two_b5` | `tall`, `small`, text between | 5 | the second image at the first's start plus its 16 rows plus the text |
+
+Each golden's top two logits are at least 0.04 apart at every step
+in the oracle's answer, over the Metal encoder's rounding. The
+goldens committed are this Mac's oracle at the pin until CI's x86
+oracle rewrites them (ADR 0011).
+
+### Proof
+
+On the M5 Max (2026-12-19), against libmtmd + libllama built on this
+Mac at the pin.
+
+- `tests/mmproj_gemma3_graphs.rs`: the four embeddings bit for bit
+  (max |delta| 0). Stretching the image to the square instead of
+  letterboxing it, or leaving the table out, misses by far more than
+  the 5e-3 tolerance. `scale_factor` 4 written out is the default's
+  answer, 2 pools to 8 by 8, and 3 is refused. Every refusal above
+  is reached by an edited copy of the fixture; a missing input
+  projection or norm is invalid. Sabotaged: the pool dividing by
+  `k * k + 1` (its unit test and every golden red), the letterbox one
+  row lower (`small`, `large` and the F16 golden red; `tall` fills the
+  square's height, so it has no vertical offset to get wrong), the
+  tiling refusal removed (red).
+- `tests/mtmd_decode_graphs.rs`, on the host: every chunk line,
+  `n_past` and all 32 tokens exactly, and the logits:
+
+  | golden | max \|delta\| over 32 steps | max KL | tokens |
+  |---|---|---|---|
+  | `gemma3_small` | 1.13e-3 | 7.0e-8 | MATCH |
+  | `gemma3_tall` | 1.23e-3 | 5.9e-8 | MATCH |
+  | `gemma3_large_b5` | 9.6e-4 | 4.1e-8 | MATCH |
+  | `gemma3_two_b5` | 8.1e-4 | 3.1e-8 | MATCH |
+
+  The spread is the text tower's, not the image's: the text fixture
+  alone moves 6e-4 against libllama (the CPU GeGLU row of ADR 0009,
+  ggml's f16 table against frink's tanh form; Gemma-1's fixture shows
+  1e-4 and Gemma 4's 1.4e-3 on the same check), where the Qwen text
+  towers, with no GELU, agree to 1e-6.
+  `gemma3_rows_are_non_causal_unscaled_and_one_position_each`: the
+  image decoded causally misses by 0.031 to 0.091 on the first logits,
+  its rows scaled by `sqrt(n_embd)` by 0.46 to 0.56, and the text
+  resumed at the pooled side by 0.13 to 0.44. Sabotaged:
+  `decode_attention` answering `Causal` for Gemma 3 turns all four
+  goldens red; the non-causal window one key wider
+  (`keys_for_query`) turns them red too, and its unit test.
+- On Metal (`metal::metal_decodes_through_an_image_as_libmtmd_does`,
+  now 17 goldens, every token libmtmd's): with the host encoder the
+  four Gemma 3 goldens' worst logit is 6.9e-4 to 1.35e-3, with the
+  Metal encoder 1.22e-3 to 1.62e-3 (the 17's worst stays 2.26e-2,
+  `qwen2vl_two`). The three sabotages miss by 0.091, 0.46 and 0.13 on
+  Metal, either encoder
+  (`metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each`).
+  Sabotaged: `BatchRows::metal_attention` answering `Causal`; red at
+  `gemma3_small` step 0 (0.091). `frink-metal`'s
+  `a_non_causal_query_sees_the_whole_batch_within_its_window` holds
+  the ranges (a window one key wider: red).
+- `tests/mmproj_metal_graphs.rs`: the Gemma 3 tower on Metal against
+  libmtmd, max 4.7e-3 to 7.3e-3, mean 6.6e-4 to 1.2e-3 over the four
+  goldens, and `encode_image_on(Metal)` is the Metal encoder's answer.
+- `frink-cli`'s `tests/image_cli.rs` (`gemma3_small`, `gemma3_tall`)
+  and `frink-server`'s `a_gemma3_image_reaches_libmtmds_tokens_through_every_chat_route`
+  (`gemma3_tall`, all three chat routes), on the host and on Metal:
+  libmtmd's 32 tokens. Greedy tokens alone do not tell the attention
+  rule apart on these fixtures (a causal image keeps every argmax);
+  they hold the wiring. Sabotaged: the two markers swapped; red.
+
 ## What remains
 
 - **The rest of the server's media surface**: `prompt.multimodal_data`
@@ -1205,4 +1392,9 @@ the table shows is the arm64 against x86 spread.
   attention kernel takes head widths of 80 or 72 or a per-query key
   range. The four new kernels are untuned, and nothing here was
   measured for speed (ADR 0006).
-- **Step 7**, the other projectors.
+- **Step 7**, the other projectors, in the order "After Qwen" ranks
+  them: `pixtral` next. Gemma 3's image batches take the per-layer
+  arm on Metal (the fused arms are causal) and the per-query host
+  attention, and nothing here was run on a real Gemma 3 file (agents
+  download no models): a run of `gemma-3-4b-it` with its mmproj
+  against `llama-mtmd-cli` at the pin is still to do.

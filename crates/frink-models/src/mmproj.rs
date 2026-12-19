@@ -1,18 +1,19 @@
 //! Multimodal projectors (`mmproj-*.gguf`), issue #407: the plan is
 //! docs/plans/multimodal.md.
 //!
-//! What exists (steps 1 to 6b): the Qwen2-VL vision tower
-//! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters) and the
-//! Qwen3-VL one (`qwen3vl_merger`) loaded ([`config`]), their image
-//! preprocessing ([`preprocess`]) and their encoders ([`qwen2vl`],
-//! [`qwen3vl`], built from the shared blocks of [`graph`]), written once
+//! What exists (steps 1 to 8): the Qwen2-VL vision tower
+//! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters), the
+//! Qwen3-VL one (`qwen3vl_merger`) and Gemma 3's (`gemma3`, step 7)
+//! loaded ([`config`], [`gemma3`]), their image preprocessing
+//! ([`preprocess`]) and their encoders ([`qwen2vl`], [`qwen3vl`],
+//! [`gemma3`], built from the shared blocks of [`graph`]), written once
 //! against [`backend::VisionOps`] and run on the host CPU
 //! ([`backend::Host`]) or on Metal (`metal`, on a Metal build), where
 //! [`placement`] puts them as llama.cpp's `--mmproj-offload` does; held
 //! to libmtmd's image embeddings. Every other projector type is refused
 //! by name ([`projector`]). [`decode`] tokenizes a prompt around an
-//! image and decodes it through the `qwen2vl` or `qwen3vl` text tower,
-//! held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
+//! image and decodes it through the `qwen2vl`, `qwen3vl` or `gemma3`
+//! text tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
 //! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
 //! server's chat routes reach all of it, and a companion mmproj found
 //! beside a model without `--mmproj` is only reported
@@ -21,6 +22,7 @@
 pub mod backend;
 pub mod config;
 pub mod decode;
+pub mod gemma3;
 pub mod graph;
 pub mod image;
 #[cfg(feature = "metal")]
@@ -31,6 +33,7 @@ pub mod preprocess;
 pub mod projector;
 pub mod qwen2vl;
 pub mod qwen3vl;
+mod reader;
 
 use std::path::{Path, PathBuf};
 

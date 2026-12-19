@@ -142,6 +142,10 @@ impl Decoder {
         metal_kvs: Option<&[frink_metal::attn::MetalKvBuffers]>,
     ) -> Option<usize> {
         let metal_kvs = metal_kvs?;
+        // The fused stack attends causally.
+        if rows.non_causal() {
+            return None;
+        }
         let start_pos = rows.start_pos();
         let mut run = 0usize;
         for li in start..self.layers.len() {

@@ -1,0 +1,175 @@
+fixture: crates/frink-models/tests/fixtures/gemma3_text_tiny.gguf
+config: ModelConfig {
+    name: "frink-gemma3-text-fixture",
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
+    n_layers: 3,
+    n_mtp_blocks: 0,
+    hidden_dim: 24,
+    n_heads: 2,
+    n_kv_heads: 1,
+    head_dim: 12,
+    v_head_dim: None,
+    head_dims_swa: None,
+    vocab_size: 48,
+    rope_theta: 100.0,
+    rms_norm_eps: 1e-6,
+    post_norm_eps: 1e-6,
+    norm_function: Rms,
+    moe: MoeLayerConfig {
+        n_experts: 1,
+        n_experts_active: 1,
+        n_shared_experts: 0,
+        hidden_dim: 24,
+        expert_ffn_dim: 40,
+        gating: Softmax,
+        norm_topk_prob: true,
+        expert_group_count: None,
+        expert_group_used_count: None,
+        selection: BiasAfterGating,
+        expert_weights_scale: 1.0,
+        routed_weight_before_ffn: false,
+    },
+    attention: Gqa,
+    sliding_window: Some(
+        4,
+    ),
+    n_dense_leading_layers: 0,
+    moe_interleave_step: None,
+    moe_latent: None,
+    expert_ffn_per_layer: None,
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
+    value_experts: None,
+    mudd: None,
+    adapter_switch: None,
+    rope_freqs: None,
+    rope_freqs_long: None,
+    rope_freqs_short: None,
+    rope_orig_ctx: Some(
+        256,
+    ),
+    rope_dim: None,
+    rope_dim_swa: None,
+    rope_attn_factor: 1.0,
+    rope_layout: Neox,
+    qk_norm_style: PerHead,
+    swa_layers: Period {
+        period: 2,
+        dense_first: false,
+    },
+    rope_layers: All,
+    layer_shapes: Uniform,
+    attn_logit_softcap: None,
+    final_logit_softcap: Some(
+        Tanh(
+            30.0,
+        ),
+    ),
+    embedding_scale: Some(
+        4.8989797,
+    ),
+    residual_scale: None,
+    normed_residual_scale: None,
+    residual_form: Sum,
+    logit_multiplier: None,
+    attention_scale: None,
+    clamp_kqv: None,
+    attn_temperature: None,
+    mrope: None,
+    text_position_embedding_rows: true,
+    router_input: NormedFfnInput,
+    block_sub_norms: false,
+    parallel_residual: false,
+    learned_positions: false,
+    attn_value_scale: None,
+    alibi_max_bias: None,
+    layer_loops: None,
+    skip_stream: false,
+    parallel_ssm: false,
+    swa_chunked: false,
+    weightless_qk_norm: Off,
+    rope_theta_swa: Some(
+        1000.0,
+    ),
+    ffn_activation: Gelu,
+    best_effort_fields: [
+        "none -- every field above was read directly from this file's own GGUF metadata",
+    ],
+}
+cfg.layer[0].sliding_window: Some(4)
+cfg.layer[0].rope: Some(theta=1000.0 rot_dim=None freq_factors=None)
+cfg.layer[0].rotates: true
+cfg.layer[0].rope_theta: Some(1000.0)
+cfg.layer[0].attention_kind: Gqa
+cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 40 }
+cfg.layer[0].ffn_acts: LayerFfnActs { routed: Geglu, dense: Geglu }
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[0].cache_geometry: (1, 12, 12)
+cfg.layer[1].rope: Some(theta=100.0 rot_dim=None freq_factors=None)
+cfg.layer[1].rotates: true
+cfg.layer[1].rope_theta: Some(100.0)
+cfg.layer[1].attention_kind: Gqa
+cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 40 }
+cfg.layer[1].ffn_acts: LayerFfnActs { routed: Geglu, dense: Geglu }
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[1].cache_geometry: (1, 12, 12)
+cfg.layer[2].sliding_window: Some(4)
+cfg.layer[2].rope: Some(theta=1000.0 rot_dim=None freq_factors=None)
+cfg.layer[2].rotates: true
+cfg.layer[2].rope_theta: Some(1000.0)
+cfg.layer[2].attention_kind: Gqa
+cfg.layer[2].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 1 }, ffn_dim: 40 }
+cfg.layer[2].ffn_acts: LayerFfnActs { routed: Geglu, dense: Geglu }
+cfg.layer[2].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[2].cache_geometry: (1, 12, 12)
+decoder: LOADED
+dec.embedding: 48x24 F32 None
+dec.final_norm: Rms(len=24 sum=21.096007823944092 fnv=c4095dacacfb524a)
+dec.output_head: 48x24 F32 None
+dec.lora_adapters: 0
+dec.layers: 3
+dec.layer[0].attn.q_proj: 24x24 F32 None
+dec.layer[0].attn.k_proj: 12x24 F32 None
+dec.layer[0].attn.v_proj: 12x24 F32 None
+dec.layer[0].attn.o_proj: 24x24 F32 None
+dec.layer[0].attn.norm_weight: Rms(len=24 sum=24.4530411362648 fnv=a74aa02776cfaa92)
+dec.layer[0].attn.q_norm: len=12 sum=11.41871440410614 fnv=343fc1048434736a
+dec.layer[0].attn.k_norm: len=12 sum=12.533144354820251 fnv=aaf212eb4322fd7f
+dec.layer[0].attn.post_attn_norm: len=24 sum=21.601915180683136 fnv=b07ef928d4145af5
+dec.layer[0].attn.post_ffn_norm: len=24 sum=22.932577252388 fnv=25b470b651795383
+dec.layer[0].moe.router: 1x24 F32 None
+dec.layer[0].moe.experts: Resident(n=1 [gate 40x24 F32 None up 40x24 F32 None down 24x40 F32 None])
+dec.layer[0].moe.norm_weight: Rms(len=24 sum=23.964111268520355 fnv=15742b59179124e9)
+dec.layer[0].moe.activation_counts: len=1
+dec.layer[1].attn.q_proj: 24x24 F32 None
+dec.layer[1].attn.k_proj: 12x24 F32 None
+dec.layer[1].attn.v_proj: 12x24 F32 None
+dec.layer[1].attn.o_proj: 24x24 F32 None
+dec.layer[1].attn.norm_weight: Rms(len=24 sum=22.869703888893127 fnv=9f6f944541b38714)
+dec.layer[1].attn.q_norm: len=12 sum=10.688750505447388 fnv=4d7a3b35628958de
+dec.layer[1].attn.k_norm: len=12 sum=13.756457507610321 fnv=9c57f9c53aa6e0cf
+dec.layer[1].attn.post_attn_norm: len=24 sum=24.381430447101593 fnv=1b940b2308ef6bc1
+dec.layer[1].attn.post_ffn_norm: len=24 sum=22.75568002462387 fnv=c093e94055dc2865
+dec.layer[1].moe.router: 1x24 F32 None
+dec.layer[1].moe.experts: Resident(n=1 [gate 40x24 F32 None up 40x24 F32 None down 24x40 F32 None])
+dec.layer[1].moe.norm_weight: Rms(len=24 sum=25.47487962245941 fnv=9eb88bb85bd252aa)
+dec.layer[1].moe.activation_counts: len=1
+dec.layer[2].attn.q_proj: 24x24 F32 None
+dec.layer[2].attn.k_proj: 12x24 F32 None
+dec.layer[2].attn.v_proj: 12x24 F32 None
+dec.layer[2].attn.o_proj: 24x24 F32 None
+dec.layer[2].attn.norm_weight: Rms(len=24 sum=25.31166970729828 fnv=10d094c632693525)
+dec.layer[2].attn.q_norm: len=12 sum=11.284039318561554 fnv=0e4760074588608b
+dec.layer[2].attn.k_norm: len=12 sum=12.44666463136673 fnv=9ddc6172ea681c95
+dec.layer[2].attn.post_attn_norm: len=24 sum=22.91652488708496 fnv=f5d240d43839cb1e
+dec.layer[2].attn.post_ffn_norm: len=24 sum=23.874847650527954 fnv=be719a8ff19dad71
+dec.layer[2].moe.router: 1x24 F32 None
+dec.layer[2].moe.experts: Resident(n=1 [gate 40x24 F32 None up 40x24 F32 None down 24x40 F32 None])
+dec.layer[2].moe.norm_weight: Rms(len=24 sum=24.929429829120636 fnv=9f6a197097f179cf)
+dec.layer[2].moe.activation_counts: len=1

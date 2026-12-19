@@ -1562,6 +1562,7 @@ impl ModelConfig {
             clamp_kqv,
             attn_temperature,
             mrope,
+            text_position_embedding_rows: facts.topology.text_position_embedding_rows.is_some(),
             logit_multiplier: multipliers.logit_multiplier,
             attention_scale,
             rope_attn_factor,

@@ -432,15 +432,19 @@ impl Decoder {
 
     /// Decodes one batch of embedding rows (an image's, from an mmproj)
     /// in place of token ids, as `llama_decode` decodes a batch of
-    /// `embd`: `rows` holds `pos.len()` rows of
-    /// [`Self::embedding_row_width`] floats, and row `b` is at the four
-    /// position streams `pos[b]` (`[t, h, w, e]`, `MTMD_POS_TYPE_MROPE`).
-    /// Each row is pushed to `kv_caches` after the ones already there,
-    /// and attends causally over them (`super::embd_rows`). No logits:
-    /// `mtmd_helper_decode_image_chunk` asks for none.
+    /// `embd`: `rows` holds rows of [`Self::embedding_row_width`] floats
+    /// at `pos`, in the layout the model takes
+    /// ([`Self::embedding_rows`]): row `b` at the four position streams
+    /// `pos[b]` (`[t, h, w, e]`, `MTMD_POS_TYPE_MROPE`), or at `start + b`
+    /// (`MTMD_POS_TYPE_NORMAL`). Each row is pushed to `kv_caches` after
+    /// the ones already there, and attends over them and, as `attention`
+    /// says, the rows before it in the batch or every row of the batch
+    /// (`super::embd_rows`). No logits: `mtmd_helper_decode_image_chunk`
+    /// asks for none.
     ///
-    /// The rows' RoPE positions are not their cache rows: an image of
-    /// `nx * ny` rows advances the text position by `max(nx, ny)`. The
+    /// At M-RoPE streams the rows' RoPE positions are not their cache
+    /// rows: an image of `nx * ny` rows advances the text position by
+    /// `max(nx, ny)`. The
     /// caller tracks the position (`crate::mmproj::decode`); every other
     /// entry point here rotates a token at the `pos` or `start_pos` it
     /// is given and attends over the cache's rows, which is what a token
@@ -457,10 +461,11 @@ impl Decoder {
     pub fn forward_embd_batch(
         &self,
         rows: &[f32],
-        pos: &[[usize; 4]],
+        pos: super::EmbdPositions<'_>,
+        attention: super::RowAttention,
         kv_caches: &mut [KvCache],
     ) -> Result<(), String> {
-        let rows = self.embd_rows(rows, pos)?;
+        let rows = self.embd_rows(rows, pos, attention)?;
         par::on_workers(move || {
             let mut no_taps = super::layer_taps::LayerTaps::new(&[]);
             self.forward_hidden_batch_tapped(

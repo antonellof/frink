@@ -216,6 +216,20 @@ mod decodes {
         );
     }
 
+    /// Gemma 3 (step 7): the image between `<start_of_image>` and
+    /// `<end_of_image>`, at text positions, decoded with causal attention
+    /// off, on both engines. Greedy tokens alone do not tell the
+    /// attention rule apart on these fixtures (a causal image moves the
+    /// logits by 0.09 and keeps every argmax); the logit goldens
+    /// (`mtmd_decode_graphs`) hold it. This holds the CLI's wiring.
+    ///
+    /// Sabotage: Gemma 3's two markers swapped (`image_markers`); red.
+    #[test]
+    fn gemma3_through_the_cli() {
+        check("gemma3_small", "gemma3_mmproj", "gemma3_text", "small");
+        check("gemma3_tall", "gemma3_mmproj", "gemma3_text", "tall");
+    }
+
     /// Several images, `--image` repeated and comma-separated at once
     /// (`common/arg.cpp:2650` appends every value of every occurrence):
     /// two with text between them, the tall one first; three, the prompt

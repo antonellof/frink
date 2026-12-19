@@ -508,6 +508,11 @@ pub struct ModelConfig {
     /// wide) embedding rows are decoded at all
     /// (`Decoder::forward_embd_batch`).
     pub mrope: Option<crate::mrope::MropeRotation>,
+    /// Whether embedding rows are decoded at text positions, one per
+    /// row (`crate::models::facts::TopologyFacts::
+    /// text_position_embedding_rows`): libmtmd's `MTMD_POS_TYPE_NORMAL`,
+    /// a Gemma 3 image's rows through the `gemma3` text tower.
+    pub text_position_embedding_rows: bool,
     /// WHICH TENSOR THE MoE ROUTER READS -- the normed FFN input for
     /// every graph but one, the raw layer input for `smallthinker`
     /// (`smallthinker.cpp:111`). See [`crate::router_input`] for the
@@ -1151,6 +1156,7 @@ pub fn glm_5_2() -> ModelConfig {
         clamp_kqv: None,
         attn_temperature: None,
         mrope: None,
+        text_position_embedding_rows: false,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1265,6 +1271,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         clamp_kqv: None,
         attn_temperature: None,
         mrope: None,
+        text_position_embedding_rows: false,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1411,6 +1418,7 @@ pub fn kimi_k3() -> ModelConfig {
         clamp_kqv: None,
         attn_temperature: None,
         mrope: None,
+        text_position_embedding_rows: false,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1503,6 +1511,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         clamp_kqv: None,
         attn_temperature: None,
         mrope: None,
+        text_position_embedding_rows: false,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1590,6 +1599,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         clamp_kqv: None,
         attn_temperature: None,
         mrope: None,
+        text_position_embedding_rows: false,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,
@@ -1680,6 +1690,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         clamp_kqv: None,
         attn_temperature: None,
         mrope: None,
+        text_position_embedding_rows: false,
         router_input: crate::router_input::RouterInput::NormedFfnInput,
         block_sub_norms: false,
         parallel_residual: false,

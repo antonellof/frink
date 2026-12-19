@@ -317,6 +317,13 @@ pub struct TopologyFacts {
     /// the tensors are dead, and a file carrying the tensors is refused as
     /// unread.
     pub mudd: Option<&'static str>,
+    /// `embd_rows`: the lines where the graph takes an embedding row as
+    /// its layer-0 input at a text position (an image's, through
+    /// `mtmd_helper_eval_chunks` under `MTMD_POS_TYPE_NORMAL`), and what
+    /// it does to a row that it does not do to a token. `None`: frink
+    /// decodes no embedding rows through this graph, unless its M-RoPE
+    /// row admits them (`crate::mrope::EmbeddingRowsRule`).
+    pub text_position_embedding_rows: Option<&'static str>,
 }
 
 /// Decoder tensor-table rows (`Decoder::from_gguf`, canonical name).
@@ -660,6 +667,7 @@ impl ArchFacts {
             residual_form: crate::residual_form::ResidualForm::Sum,
             adapter_switch: None,
             mudd: None,
+            text_position_embedding_rows: None,
         },
         tensors: TensorFacts {
             gpt_oss_layers: false,
@@ -844,6 +852,8 @@ impl ArchFacts {
                 adapter_switch: None,
                 // No table: `limite` is in `crate::models`.
                 mudd: None,
+                // No table: `gemma3` is in `crate::models`.
+                text_position_embedding_rows: None,
             },
             tensors: TensorFacts {
                 // No table: `gpt-oss` states it in `crate::models::gpt_oss`.

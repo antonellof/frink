@@ -539,8 +539,8 @@ pub(crate) fn prompt_chunks(
 /// where the vocabulary adds one, each image encoded by `tower`.
 ///
 /// No EOS at the end: the server's text prompts get none either
-/// (`prompt_input::Prompt::tokens`), and the Qwen-VL vocabularies add
-/// none.
+/// (`prompt_input::Prompt::tokens`), and neither the Qwen-VL nor the
+/// Gemma 3 vocabularies add one.
 pub(crate) fn chunks(
     tower: &VisionTower,
     tokenizer: &crate::ServerTokenizer,

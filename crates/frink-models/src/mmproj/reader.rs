@@ -1,0 +1,277 @@
+//! Reading an mmproj's keys and tensors: the `clip.*` key getters
+//! `load_hparams` uses, and [`Reader`], which takes the `v.*` / `mm.*`
+//! tensors in the types the encoders run and remembers which, so a
+//! tensor no graph reads is refused by name. Shared by every tower's
+//! loader ([`super::config`], [`super::gemma3`]).
+
+use half::f16;
+
+use frink_gguf::{GgmlType, GgufFile, GgufValue, TensorSource};
+
+use super::config::{invalid, refused, MergerMlp, MmprojError};
+use super::ops::{Linear, Matrix, Norm};
+
+pub(super) fn u32_key(file: &impl TensorSource, key: &str) -> Result<Option<usize>, MmprojError> {
+    match file.metadata(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(|n| Some(n as usize))
+            .ok_or_else(|| invalid(format!("{key} is not an integer"))),
+    }
+}
+
+pub(super) fn required_u32(file: &impl TensorSource, key: &str) -> Result<usize, MmprojError> {
+    u32_key(file, key)?.ok_or_else(|| invalid(format!("missing key {key}")))
+}
+
+pub(super) fn f32_array(file: &impl TensorSource, key: &str) -> Result<Vec<f32>, MmprojError> {
+    match file.metadata(key) {
+        None => Ok(Vec::new()),
+        Some(GgufValue::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_f32()
+                    .ok_or_else(|| invalid(format!("{key} holds a non-float")))
+            })
+            .collect(),
+        Some(_) => Err(invalid(format!("{key} is not an array"))),
+    }
+}
+
+/// Reads tensors and remembers which, so the ones nobody read can be
+/// refused by name.
+pub(super) struct Reader<'a> {
+    file: &'a GgufFile,
+    taken: std::collections::BTreeSet<String>,
+}
+
+/// A tensor as stored: its ggml shape (`ne`), type and bytes.
+pub(super) type RawTensor<'a> = (Vec<usize>, GgmlType, &'a [u8]);
+
+impl<'a> Reader<'a> {
+    pub(super) fn new(file: &'a GgufFile) -> Self {
+        Self {
+            file,
+            taken: Default::default(),
+        }
+    }
+
+    pub(super) fn has(&self, name: &str) -> bool {
+        self.file.find_tensor(name).is_some()
+    }
+
+    /// A tensor's ggml shape (`ne`) and raw bytes, if present.
+    pub(super) fn raw(&mut self, name: &str) -> Result<Option<RawTensor<'a>>, MmprojError> {
+        let Some(info) = self.file.find_tensor(name) else {
+            return Ok(None);
+        };
+        self.taken.insert(name.to_string());
+        let shape = info.shape.iter().map(|&d| d as usize).collect();
+        Ok(Some((shape, info.dtype, self.file.tensor_bytes(name)?)))
+    }
+
+    pub(super) fn vector(
+        &mut self,
+        name: &str,
+        len: usize,
+    ) -> Result<Option<Vec<f32>>, MmprojError> {
+        let Some((shape, dtype, raw)) = self.raw(name)? else {
+            return Ok(None);
+        };
+        if shape.iter().product::<usize>() != len {
+            return Err(invalid(format!(
+                "{name} has shape {shape:?}, expected {len} elements"
+            )));
+        }
+        match dtype {
+            GgmlType::F32 => Ok(Some(
+                raw.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
+                    .collect(),
+            )),
+            other => Err(refused(format!("mmproj vector {name} stored as {other:?}"))),
+        }
+    }
+
+    pub(super) fn required_vector(
+        &mut self,
+        name: &str,
+        len: usize,
+    ) -> Result<Vec<f32>, MmprojError> {
+        self.vector(name, len)?
+            .ok_or_else(|| invalid(format!("missing tensor {name}")))
+    }
+
+    /// A `[rows, cols]` matrix (ggml `ne = [cols, rows, ...]`, the
+    /// trailing dims folded into the rows' width when `cols` asks).
+    pub(super) fn matrix(
+        &mut self,
+        name: &str,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Option<Matrix>, MmprojError> {
+        let Some((shape, dtype, raw)) = self.raw(name)? else {
+            return Ok(None);
+        };
+        let n: usize = shape.iter().product();
+        if n != rows * cols || shape.last() != Some(&rows) {
+            return Err(invalid(format!(
+                "{name} has shape {shape:?}, expected {rows} rows of {cols}"
+            )));
+        }
+        match dtype {
+            GgmlType::F32 => Ok(Some(Matrix::F32 {
+                rows,
+                cols,
+                data: raw
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
+                    .collect(),
+            })),
+            GgmlType::F16 => Ok(Some(Matrix::F16 {
+                rows,
+                cols,
+                data: raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f16::from_le_bytes(*c))
+                    .collect(),
+            })),
+            // A bf16 is an f32's top sixteen bits: widened exactly.
+            GgmlType::BF16 => Ok(Some(Matrix::Bf16 {
+                rows,
+                cols,
+                data: raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_bits(u32::from(u16::from_le_bytes(*c)) << 16))
+                    .collect(),
+            })),
+            GgmlType::Q8_0 => {
+                let blocks = cols / frink_quant::Q8_0_BLOCK_ELEMS;
+                if !cols.is_multiple_of(frink_quant::Q8_0_BLOCK_ELEMS)
+                    || raw.len() != rows * blocks * frink_quant::Q8_0_BLOCK_BYTES
+                {
+                    return Err(invalid(format!(
+                        "{name} is Q8_0 with rows of {cols}, not whole 32-value blocks"
+                    )));
+                }
+                Ok(Some(Matrix::Q8_0 {
+                    rows,
+                    cols,
+                    data: raw.to_vec(),
+                }))
+            }
+            other => Err(refused(format!("mmproj weight {name} stored as {other:?}"))),
+        }
+    }
+
+    /// A patch kernel: `ggml_conv_2d`'s im2col is F16 for an F16 or F32
+    /// kernel and F32 for a BF16 one, and nothing multiplies an F16
+    /// im2col by a Q8_0 kernel. The converter writes F32 or F16 whatever
+    /// the `--outtype` (`MmprojModel.tensor_force_quant`), so those two
+    /// are what is built; a BF16 kernel is a graph not built, refused by
+    /// name, and so is a Q8_0 one (only a patch of 32 even has whole
+    /// Q8_0 rows; any other is an invalid file before this).
+    pub(super) fn patch_kernel(
+        &mut self,
+        name: &str,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Matrix, MmprojError> {
+        let m = self.required_matrix(name, rows, cols)?;
+        match m {
+            Matrix::F32 { .. } | Matrix::F16 { .. } => Ok(m),
+            Matrix::Bf16 { .. } | Matrix::Q8_0 { .. } => Err(refused(format!(
+                "mmproj patch kernel {name} stored as {}",
+                m.type_name()
+            ))),
+        }
+    }
+
+    pub(super) fn required_matrix(
+        &mut self,
+        name: &str,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Matrix, MmprojError> {
+        self.matrix(name, rows, cols)?
+            .ok_or_else(|| invalid(format!("missing tensor {name}")))
+    }
+
+    pub(super) fn norm(&mut self, prefix: &str, n: usize) -> Result<Norm, MmprojError> {
+        Ok(Norm {
+            w: self.vector(&format!("{prefix}.weight"), n)?,
+            b: self.vector(&format!("{prefix}.bias"), n)?,
+        })
+    }
+}
+
+impl Reader<'_> {
+    /// `name` with an optional bias of `rows`, required when `bias_required`
+    /// (`ggml_add(build_mm(w, cur), b)` with no null check).
+    pub(super) fn linear(
+        &mut self,
+        name: &str,
+        rows: usize,
+        cols: usize,
+        bias_required: bool,
+    ) -> Result<Linear, MmprojError> {
+        let w = self.required_matrix(&format!("{name}.weight"), rows, cols)?;
+        let bias = format!("{name}.bias");
+        let b = if bias_required {
+            Some(self.required_vector(&bias, rows)?)
+        } else {
+            self.vector(&bias, rows)?
+        };
+        Ok(Linear { w, b })
+    }
+
+    /// A tensor's `ne[dim]`, for a width the file decides.
+    pub(super) fn dim(&self, name: &str, dim: usize) -> Result<usize, MmprojError> {
+        self.file
+            .find_tensor(name)
+            .and_then(|t| t.shape.get(dim).copied())
+            .map(|d| d as usize)
+            .ok_or_else(|| invalid(format!("missing tensor {name}")))
+    }
+
+    /// A GELU merger MLP (`build_ffn(.., FFN_GELU)` with both biases)
+    /// from `in_w` wide to whatever `fc2` writes.
+    pub(super) fn merger(
+        &mut self,
+        fc1: &str,
+        fc2: &str,
+        in_w: usize,
+    ) -> Result<MergerMlp, MmprojError> {
+        let hidden = self.dim(&format!("{fc1}.weight"), 1)?;
+        let out = self.dim(&format!("{fc2}.weight"), 1)?;
+        Ok(MergerMlp {
+            fc1: self.linear(fc1, hidden, in_w, true)?,
+            fc2: self.linear(fc2, out, hidden, true)?,
+        })
+    }
+
+    /// Every tensor nobody read is a weight this graph would not place:
+    /// refused by name. Upstream ignores most of them; a weight we
+    /// cannot place is a model we do not know.
+    pub(super) fn refuse_unread(&self, name: &str) -> Result<(), MmprojError> {
+        match self
+            .file
+            .tensors
+            .iter()
+            .map(|t| t.name.as_str())
+            .find(|n| !self.taken.contains(*n))
+        {
+            Some(extra) => Err(refused(format!("{name} with tensor {extra}"))),
+            None => Ok(()),
+        }
+    }
+}

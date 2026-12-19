@@ -1,7 +1,9 @@
-//! Image preprocessing for the Qwen-VL family, as libmtmd does it at
-//! the pin (`tools/mtmd/mtmd-image.cpp`): `smart_resize`'s target size,
-//! Pillow's bicubic resampling on the 8-bit RGB image, then the f32
-//! image `(v / 255 - mean[c]) / std[c]`.
+//! Image preprocessing as libmtmd does it at the pin
+//! (`tools/mtmd/mtmd-image.cpp`): a target size ([`Resize`]: Qwen-VL's
+//! `smart_resize`, or Gemma 3's fixed square with the image letterboxed
+//! into it), Pillow's resampling on the 8-bit RGB image (bicubic for
+//! Qwen-VL, bilinear for Gemma 3), then the f32 image
+//! `(v / 255 - mean[c]) / std[c]`.
 //!
 //! The input is an already decoded, interleaved RGB buffer. Decoding
 //! PNG or JPEG is a later step (docs/plans/multimodal.md): llama-server
@@ -99,19 +101,63 @@ impl SmartResize {
     }
 }
 
+/// How a preprocessor sizes the image before normalising it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resize {
+    /// `mtmd_image_preprocessor_dyn_size` (Qwen-VL): resize with the
+    /// bicubic filter to [`SmartResize::target`], no padding.
+    Smart(SmartResize),
+    /// `mtmd_image_preprocessor_fixed_size` with Gemma 3's
+    /// `RESIZE_ALGO_BILINEAR` and the defaults `PAD_CEIL` and black: the
+    /// image scaled with the bilinear filter to fit a `side` square, its
+    /// aspect kept, and centred on black ([`letterbox`]).
+    Letterbox { side: usize },
+}
+
 /// Pillow's fixed-point precision (`PRECISION_BITS`): 32 - 8 - 2.
 const PRECISION_BITS: u32 = 22;
 
-/// Pillow's bicubic filter, `a = -0.5`, support 2.
-fn bicubic(x: f64) -> f64 {
-    let x = x.abs();
-    let a = -0.5;
-    if x < 1.0 {
-        ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
-    } else if x < 2.0 {
-        (((x - 5.0) * x + 8.0) * x - 4.0) * a
-    } else {
-        0.0
+/// The resampling filter (`resize_algo`): the two libmtmd's served
+/// preprocessors use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resample {
+    /// `RESIZE_ALGO_BILINEAR`: the triangle, support 1.
+    Bilinear,
+    /// `RESIZE_ALGO_BICUBIC`: Pillow's cubic, `a = -0.5`, support 2.
+    Bicubic,
+}
+
+impl Resample {
+    /// `filter_support`.
+    fn support(self) -> f64 {
+        match self {
+            Self::Bilinear => 1.0,
+            Self::Bicubic => 2.0,
+        }
+    }
+
+    /// `resample_filter`: the weight at distance `x`.
+    fn weight(self, x: f64) -> f64 {
+        let x = x.abs();
+        match self {
+            Self::Bilinear => {
+                if x < 1.0 {
+                    1.0 - x
+                } else {
+                    0.0
+                }
+            }
+            Self::Bicubic => {
+                let a = -0.5;
+                if x < 1.0 {
+                    ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
+                } else if x < 2.0 {
+                    (((x - 5.0) * x + 8.0) * x - 4.0) * a
+                } else {
+                    0.0
+                }
+            }
+        }
     }
 }
 
@@ -123,10 +169,10 @@ struct Filter {
     weights: Vec<i32>,
 }
 
-fn precompute(in_size: usize, out_size: usize) -> Filter {
+fn precompute(in_size: usize, out_size: usize, filter: Resample) -> Filter {
     let scale = in_size as f64 / out_size as f64;
     let filterscale = scale.max(1.0);
-    let support = 2.0 * filterscale;
+    let support = filter.support() * filterscale;
     let ksize = support.ceil() as usize * 2 + 1;
     let mut pre = vec![0f64; out_size * ksize];
     let mut bounds = Vec::with_capacity(out_size);
@@ -139,7 +185,7 @@ fn precompute(in_size: usize, out_size: usize) -> Filter {
         let row = &mut pre[xx * ksize..(xx + 1) * ksize];
         let mut ww = 0.0;
         for (x, w) in row.iter_mut().enumerate().take(xmax) {
-            *w = bicubic((x as f64 + xmin as f64 - center + 0.5) * ss);
+            *w = filter.weight((x as f64 + xmin as f64 - center + 0.5) * ss);
             ww += *w;
         }
         if ww != 0.0 {
@@ -165,8 +211,8 @@ fn clip8(v: i32) -> u8 {
     v.clamp(0, 255) as u8
 }
 
-fn horizontal(src: &[u8], in_w: usize, h: usize, out_w: usize) -> Vec<u8> {
-    let f = precompute(in_w, out_w);
+fn horizontal(src: &[u8], in_w: usize, h: usize, out_w: usize, filter: Resample) -> Vec<u8> {
+    let f = precompute(in_w, out_w, filter);
     let mut out = vec![0u8; out_w * h * 3];
     for yy in 0..h {
         let row = &src[yy * in_w * 3..(yy + 1) * in_w * 3];
@@ -188,8 +234,8 @@ fn horizontal(src: &[u8], in_w: usize, h: usize, out_w: usize) -> Vec<u8> {
     out
 }
 
-fn vertical(src: &[u8], w: usize, in_h: usize, out_h: usize) -> Vec<u8> {
-    let f = precompute(in_h, out_h);
+fn vertical(src: &[u8], w: usize, in_h: usize, out_h: usize, filter: Resample) -> Vec<u8> {
+    let f = precompute(in_h, out_h, filter);
     let row_elems = w * 3;
     let mut out = vec![0u8; row_elems * out_h];
     let mut acc = vec![0i32; row_elems];
@@ -210,22 +256,55 @@ fn vertical(src: &[u8], w: usize, in_h: usize, out_h: usize) -> Vec<u8> {
     out
 }
 
-/// `img_tool::resize` with `PAD_NONE` and `RESIZE_ALGO_BICUBIC`:
-/// Pillow's separable resampling, horizontal pass first, a pass skipped
-/// when its side is unchanged.
-pub fn resize_bicubic(img: &RgbImage, width: usize, height: usize) -> RgbImage {
+/// `img_tool::resize_pillow`: Pillow's separable resampling,
+/// horizontal pass first, a pass skipped when its side is unchanged.
+pub fn resize_pillow(img: &RgbImage, width: usize, height: usize, filter: Resample) -> RgbImage {
     let mut data = img.data.clone();
     let (mut w, h) = (img.width, img.height);
     if width != w {
-        data = horizontal(&data, w, h, width);
+        data = horizontal(&data, w, h, width, filter);
         w = width;
     }
     if height != h {
-        data = vertical(&data, w, h, height);
+        data = vertical(&data, w, h, height, filter);
     }
     RgbImage {
         width,
         height,
+        data,
+    }
+}
+
+/// `img_tool::resize` with `PAD_NONE` and `RESIZE_ALGO_BICUBIC`.
+pub fn resize_bicubic(img: &RgbImage, width: usize, height: usize) -> RgbImage {
+    resize_pillow(img, width, height, Resample::Bicubic)
+}
+
+/// `img_tool::resize` to a `side` square with `PAD_CEIL`, black and
+/// `RESIZE_ALGO_BILINEAR` (`mtmd-image.cpp:98-150`): an image already
+/// that size is copied; otherwise `scale = min(side / w, side / h)` in
+/// f32, each side `min(ceil(w * scale), side)`, resampled to that, and
+/// placed at `((side - new_w) / 2, (side - new_h) / 2)` on black.
+pub fn letterbox(img: &RgbImage, side: usize) -> RgbImage {
+    if img.width == side && img.height == side {
+        return img.clone();
+    }
+    let t = side as f32;
+    let scale = (t / img.width as f32).min(t / img.height as f32);
+    // `static_cast<int>(std::ceil(...))`, then `std::min` with the side.
+    let fit = |n: usize| ((n as f32 * scale).ceil() as usize).min(side);
+    let (new_w, new_h) = (fit(img.width), fit(img.height));
+    let resized = resize_pillow(img, new_w, new_h, Resample::Bilinear);
+    let (ox, oy) = ((side - new_w) / 2, (side - new_h) / 2);
+    let mut data = vec![0u8; side * side * 3];
+    for y in 0..new_h {
+        let src = &resized.data[y * new_w * 3..(y + 1) * new_w * 3];
+        let at = ((y + oy) * side + ox) * 3;
+        data[at..at + new_w * 3].copy_from_slice(src);
+    }
+    RgbImage {
+        width: side,
+        height: side,
         data,
     }
 }
@@ -247,16 +326,22 @@ pub fn normalize(img: &RgbImage, mean: [f32; 3], std: [f32; 3]) -> NormalizedIma
     }
 }
 
-/// The dyn-size preprocessor (`mtmd_image_preprocessor_dyn_size`):
-/// resize to [`SmartResize::target`], then normalise.
+/// The projector's preprocessor: resized as [`Resize`] says, then
+/// normalised.
 pub fn preprocess(
     img: &RgbImage,
-    resize: SmartResize,
+    resize: Resize,
     mean: [f32; 3],
     std: [f32; 3],
 ) -> NormalizedImage {
-    let (w, h) = resize.target(img.width, img.height);
-    normalize(&resize_bicubic(img, w, h), mean, std)
+    let sized = match resize {
+        Resize::Smart(smart) => {
+            let (w, h) = smart.target(img.width, img.height);
+            resize_bicubic(img, w, h)
+        }
+        Resize::Letterbox { side } => letterbox(img, side),
+    };
+    normalize(&sized, mean, std)
 }
 
 #[cfg(test)]
@@ -320,6 +405,47 @@ mod tests {
         assert_eq!(r[0], 0);
         assert_eq!(r[14], 255);
         assert!(r.iter().any(|&v| v > 0 && v < 255), "{r:?}");
+    }
+
+    /// Pillow's triangle filter: upsampling a two-pixel row by two puts
+    /// each output a quarter and three quarters of the way between its
+    /// neighbours (the bicubic filter would overshoot instead), and the
+    /// edges clamp to the nearest pixel.
+    #[test]
+    fn the_bilinear_filter_interpolates_linearly() {
+        let img = RgbImage::new(2, 1, vec![0, 0, 0, 200, 200, 200]).unwrap();
+        let up = resize_pillow(&img, 4, 1, Resample::Bilinear);
+        let r: Vec<u8> = up.data.chunks(3).map(|p| p[0]).collect();
+        assert_eq!(r, [0, 50, 150, 200]);
+    }
+
+    /// A 4x2 image into a 6x6 square: scaled by 1.5 to 6x3, centred with
+    /// one black row above (`(6 - 3) / 2 = 1`, truncated) and two below.
+    /// A taller image is centred across instead, and a square of the
+    /// right size is copied.
+    #[test]
+    fn letterboxing_keeps_the_aspect_and_centres_on_black() {
+        let img = RgbImage::new(4, 2, [90u8, 90, 90].repeat(8)).unwrap();
+        let out = letterbox(&img, 6);
+        let rows: Vec<Vec<u8>> = out
+            .data
+            .chunks(18)
+            .map(|row| row.chunks(3).map(|p| p[0]).collect())
+            .collect();
+        assert_eq!(rows[0], [0; 6]);
+        for row in &rows[1..4] {
+            assert_eq!(row, &[90; 6]);
+        }
+        assert_eq!(rows[4], [0; 6]);
+        assert_eq!(rows[5], [0; 6]);
+
+        let tall = RgbImage::new(2, 4, [90u8, 90, 90].repeat(8)).unwrap();
+        let out = letterbox(&tall, 6);
+        let first: Vec<u8> = out.data[..18].chunks(3).map(|p| p[0]).collect();
+        assert_eq!(first, [0, 90, 90, 90, 0, 0]);
+
+        let square = RgbImage::new(6, 6, (0..108).map(|v| v as u8).collect()).unwrap();
+        assert_eq!(letterbox(&square, 6), square);
     }
 
     /// Each channel takes its own mean and std, in that order.

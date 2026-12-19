@@ -81,6 +81,7 @@ use crate::config::ModelConfig;
 use crate::norm::NormOp;
 
 pub(crate) use attn_block::KvStep;
+pub use embd_rows::{EmbdPositions, EmbeddingRowSpec, RowAttention, RowLayout};
 pub use kv_window::{KvWindowPolicy, KV_WINDOW_ENV};
 pub use layer_taps::{LayerTapError, TappedBatch};
 pub use multi_seq::{LaneRows, MultiSeqKv};

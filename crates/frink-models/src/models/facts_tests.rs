@@ -339,6 +339,9 @@ fn the_facts_agree_with_every_public_lookup() {
                 adapter_switch: def.and_then(|f| f.topology.adapter_switch),
                 // No legacy table: only a definition states it.
                 mudd: def.and_then(|f| f.topology.mudd),
+                // No legacy table: only a definition states it.
+                text_position_embedding_rows: def
+                    .and_then(|f| f.topology.text_position_embedding_rows),
             },
             tensors: TensorFacts {
                 gpt_oss_layers: name == "gpt-oss",

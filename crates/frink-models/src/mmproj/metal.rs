@@ -1,9 +1,9 @@
 //! The vision encoder's ops on Metal (docs/plans/multimodal.md, step
-//! 6b): [`VisionOps`] over `frink_metal::vision`, so the Qwen-VL graphs
+//! 6b): [`VisionOps`] over `frink_metal::vision`, so the vision graphs
 //! run on the device as written ([`super::backend`]). The whole tower
 //! is one command buffer; the host reads back the window order's
-//! permutation (Qwen2.5-VL), the deepstack rows (Qwen3-VL) and the
-//! answer.
+//! permutation (Qwen2.5-VL), the deepstack rows (Qwen3-VL), the grid
+//! Gemma 3 pools, and the answer.
 //!
 //! The arithmetic is ggml-metal's, not ggml CPU's: the GEMM stages both
 //! sides as half (`kernel_mul_mm`), GELU is the tanh form in f32 rather
@@ -18,7 +18,6 @@ use half::f16;
 
 use super::backend::VisionOps;
 use super::config::{MmprojError, Qkv, VisionHparams};
-use super::graph::PatchGrid;
 use super::ops::{Linear, Matrix, Norm, NormKind, VisionRope};
 
 fn device(e: MetalError) -> MmprojError {
@@ -88,33 +87,38 @@ impl VisionOps for MetalOps {
         self.read(&x)
     }
 
-    /// `im2col`'s rows put in the merge order on the host (the product
-    /// is row by row, so the order can come first), then the two
-    /// halves' products on the device and their sum.
+    /// `im2col`'s rows put in `order` on the host (the product is row by
+    /// row, so the order can come first), then each kernel's product on
+    /// the device and their sum.
     fn patches(
         &mut self,
-        patch: &[Matrix; 2],
+        kernels: &[Matrix],
         cols: &[f16],
         k: usize,
-        grid: &PatchGrid,
+        order: &[usize],
     ) -> Result<VisionBuf, MmprojError> {
-        let n = grid.n_patches();
-        let mut merged = Vec::with_capacity(n * k);
-        for t in 0..n {
-            let (py, px) = grid.patch_of(t);
-            let at = (py * grid.nx + px) * k;
-            merged.extend(cols[at..at + k].iter().map(|v| v.to_f32()));
+        let Some(first) = kernels.first() else {
+            return Err(MmprojError::Invalid(
+                "a patch embedding with no kernel".into(),
+            ));
+        };
+        let n = order.len();
+        let mut ordered = Vec::with_capacity(n * k);
+        for &at in order {
+            ordered.extend(cols[at * k..(at + 1) * k].iter().map(|v| v.to_f32()));
         }
-        let x = self.s.upload(&merged).map_err(device)?;
-        let e = patch[0].rows();
+        let x = self.s.upload(&ordered).map_err(device)?;
+        let e = first.rows();
         let conv = |s: &mut VisionSession, m: &Matrix| {
             s.matmul(weight_rows(m, 0, e), e, k, None, &x, n)
                 .map_err(device)
         };
-        let c0 = conv(&mut self.s, &patch[0])?;
-        let c1 = conv(&mut self.s, &patch[1])?;
-        self.s.add(&c0, &c1).map_err(device)?;
-        Ok(c0)
+        let sum = conv(&mut self.s, first)?;
+        for m in &kernels[1..] {
+            let c = conv(&mut self.s, m)?;
+            self.s.add(&sum, &c).map_err(device)?;
+        }
+        Ok(sum)
     }
 
     fn norm(

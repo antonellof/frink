@@ -88,8 +88,7 @@ impl Qwen3VlVision {
         let inputs = BlockInputs {
             hp,
             n: grid.n_patches(),
-            rope: &rope,
-            table: &table,
+            rope: Some((&rope, &table)),
             window_ends: None,
         };
 

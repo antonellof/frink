@@ -533,7 +533,7 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
     if mmproj.is_some() || !image.is_empty() {
         anyhow::bail!(
             "--mmproj / --image: the {arch} engine has no multimodal projector (image input is \
-             served for the Qwen-VL text towers on the generic decoder, \
+             served for the Qwen-VL and Gemma 3 text towers on the generic decoder, \
              docs/plans/multimodal.md); refusing rather than dropping the image"
         );
     }

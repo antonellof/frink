@@ -129,8 +129,11 @@ without a rental.
     URIs or `file://` under `--media-path` (5b). Step 6a decodes
     through an image on Metal's device bodies, and 6b runs the vision
     encoder on Metal (`--mmproj-offload`, on by default); step 8 takes
-    any number of images per prompt, on the CPU and Metal. CUDA, ROCm
-    and Vulkan decoding, then a CUDA encoder, are next (step 6).
+    any number of images per prompt, on the CPU and Metal. Step 7's
+    first projector after Qwen is Gemma 3 (`gemma3`: rows at text
+    positions, decoded with causal attention off), on the CPU and
+    Metal; `pixtral` is next. CUDA, ROCm and Vulkan decoding, then a
+    CUDA encoder, are the rest of step 6.
 
 10b. **Audio** (#855): speech input and text-to-speech, both through
     `libmtmd` as llama.cpp serves them (`llama-tts`, `/tts`,

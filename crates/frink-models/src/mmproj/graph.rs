@@ -1,12 +1,14 @@
-//! The blocks the Qwen-VL vision graphs share, as `mtmd-graph.cpp`
-//! builds them for both `models/qwen2vl.cpp` and `models/qwen3vl.cpp`
-//! at the pin: the temporal-merge patch embedding and its 2x2 merge
-//! order (`build_inp_temporal_merge`), one ViT block (`build_norm`,
-//! `build_attn`, `build_ffn`), the merger MLP, and
+//! The blocks the vision graphs share, as `mtmd-graph.cpp` builds them
+//! for `models/qwen2vl.cpp`, `models/qwen3vl.cpp` and
+//! `models/siglip.cpp` at the pin: the patch embedding
+//! (`build_inp_temporal_merge`'s two kernels and 2x2 merge order, or
+//! `build_inp`'s one kernel in raster order), one ViT block
+//! (`build_norm`, `build_attn`, `build_ffn`), the merger MLP, and
 //! `resize_position_embeddings`. Each tower's file
-//! ([`super::qwen2vl`], [`super::qwen3vl`]) is the order its upstream
-//! graph calls them in; a difference between the towers is a parameter
-//! here ([`Qkv`], [`BlockFfn`], the mask), never a second copy.
+//! ([`super::qwen2vl`], [`super::qwen3vl`], [`super::gemma3`]) is the
+//! order its upstream graph calls them in; a difference between the
+//! towers is a parameter here ([`Qkv`], [`BlockFfn`], the mask, the
+//! rotation), never a second copy.
 
 use half::f16;
 
@@ -96,12 +98,31 @@ pub fn temporal_merge_patches<B: VisionOps>(
     img: &NormalizedImage,
     grid: &PatchGrid,
 ) -> Result<B::Act, MmprojError> {
-    let p = hp.patch_size;
+    let order: Vec<usize> = (0..grid.n_patches())
+        .map(|t| {
+            let (py, px) = grid.patch_of(t);
+            py * grid.nx + px
+        })
+        .collect();
+    conv_patches(b, patch, hp.patch_size, img, (grid.nx, grid.ny), &order)
+}
+
+/// `ggml_conv_2d` with a stride of its kernel's side over `img`, for
+/// `nx` by `ny` patches: `im2col`'s rows in raster order (channel,
+/// kernel row, column, each rounded to f16), each kernel's product
+/// summed, rows put in `order` ([`VisionOps::patches`]).
+pub fn conv_patches<B: VisionOps>(
+    b: &mut B,
+    kernels: &[Matrix],
+    p: usize,
+    img: &NormalizedImage,
+    (nx, ny): (usize, usize),
+    order: &[usize],
+) -> Result<B::Act, MmprojError> {
     let k = 3 * p * p;
-    // `im2col`'s rows in raster order: channel, kernel row, column.
-    let mut cols = Vec::with_capacity(grid.n_patches() * k);
-    for py in 0..grid.ny {
-        for px in 0..grid.nx {
+    let mut cols = Vec::with_capacity(nx * ny * k);
+    for py in 0..ny {
+        for px in 0..nx {
             for c in 0..3 {
                 for ky in 0..p {
                     for kx in 0..p {
@@ -112,7 +133,7 @@ pub fn temporal_merge_patches<B: VisionOps>(
             }
         }
     }
-    b.patches(patch, &cols, k, grid)
+    b.patches(kernels, &cols, k, order)
 }
 
 /// `resize_position_embeddings(GGML_SCALE_MODE_BILINEAR |
@@ -142,21 +163,25 @@ pub struct BlockInputs<'a, R> {
     pub hp: &'a VisionHparams,
     /// Tokens.
     pub n: usize,
-    pub rope: &'a VisionRope,
-    /// The tokens' angles ([`VisionOps::rope_table`] of [`rope_positions`]).
-    pub table: &'a R,
+    /// The vision M-RoPE and the tokens' angles ([`VisionOps::rope_table`]
+    /// of [`rope_positions`]), or `None` where the graph turns nothing
+    /// (`build_vit`'s `add_pos` null: Gemma 3, whose positions are its
+    /// learned table).
+    pub rope: Option<(&'a VisionRope, &'a R)>,
     /// Where each attention window ends, `None` for full attention.
     pub window_ends: Option<&'a [usize]>,
 }
 
 impl VisionLayer {
-    /// One ViT block as both Qwen-VL graphs build it, `inp_l` in and the
-    /// block's output (`layer_out-<il>`) back:
+    /// One ViT block as `build_vit` builds it for the Qwen-VL graphs and
+    /// SigLIP's, `inp_l` in and the block's output (`layer_out-<il>`)
+    /// back:
     ///
     /// ```text
     /// cur   = ln1(inp_l)
     /// Q,K,V = W cur + b (three products, or one viewed three ways)
     /// cur   = attn_out(softmax(rope(Q) rope(K)^T / sqrt(d_head) + mask) V) + inp_l
+    ///         (Gemma 3: no rope)
     /// out   = cur + ffn_down(act(ffn_up(ln2(cur))))   (2.5: gated)
     /// ```
     ///
@@ -175,10 +200,15 @@ impl VisionLayer {
         let cur = b.norm(&self.ln1, inp_l, e, hp.eps, hp.norm)?;
         tap.emit(b, || format!("ln1-{il}"), &cur)?;
         let [mut q, mut k, v] = b.qkv(&self.qkv, &cur, n, attn_w)?;
-        b.rotate(&mut q, hp.n_head, x.rope, x.table)?;
-        b.rotate(&mut k, hp.n_head, x.rope, x.table)?;
-        tap.emit(b, || format!("Qcur_rope-{il}"), &q)?;
-        tap.emit(b, || format!("Kcur_rope-{il}"), &k)?;
+        if let Some((rope, table)) = x.rope {
+            b.rotate(&mut q, hp.n_head, rope, table)?;
+            b.rotate(&mut k, hp.n_head, rope, table)?;
+            tap.emit(b, || format!("Qcur_rope-{il}"), &q)?;
+            tap.emit(b, || format!("Kcur_rope-{il}"), &k)?;
+        } else {
+            tap.emit(b, || format!("Qcur-{il}"), &q)?;
+            tap.emit(b, || format!("Kcur-{il}"), &k)?;
+        }
         let kqv = b.attention(&q, &k, &v, hp, n, x.window_ends)?;
         tap.emit(b, || format!("kqv_out-{il}"), &kqv)?;
         let mut cur = b.linear(&self.o, &kqv, n)?;

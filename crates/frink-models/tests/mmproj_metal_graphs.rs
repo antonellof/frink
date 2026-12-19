@@ -21,6 +21,7 @@ use frink_models::mmproj::preprocess::preprocess;
 
 include!("common/mmproj_qwen2vl_goldens.rs");
 include!("common/mmproj_qwen3vl_goldens.rs");
+include!("common/mmproj_gemma3_goldens.rs");
 
 /// The worst |Metal - libmtmd| any embedding value may show (values
 /// up to about 27).
@@ -94,10 +95,10 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
     (sum / got.len() as f64) as f32
 }
 
-/// The seven step 1 to 3 goldens and the two BF16 ones: name, mmproj,
-/// image, libmtmd's rows. The Q8_0 tower is held another way
-/// ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 9] {
+/// The seven step 1 to 3 goldens, the two BF16 ones and step 7's four
+/// Gemma 3 ones: name, mmproj, image, libmtmd's rows. The Q8_0 tower is
+/// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 13] {
     [
         (
             "qwen2vl_small",
@@ -153,6 +154,30 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 9] 
             "large.ppm",
             &QWEN3VL_LARGE_GOLDEN,
         ),
+        (
+            "gemma3_small",
+            "gemma3_mmproj_tiny.gguf",
+            "small.ppm",
+            &GEMMA3_SMALL_GOLDEN,
+        ),
+        (
+            "gemma3_large",
+            "gemma3_mmproj_tiny.gguf",
+            "large.ppm",
+            &GEMMA3_LARGE_GOLDEN,
+        ),
+        (
+            "gemma3_tall",
+            "gemma3_mmproj_tiny.gguf",
+            "tall.ppm",
+            &GEMMA3_TALL_GOLDEN,
+        ),
+        (
+            "gemma3_f16",
+            "gemma3_mmproj_f16_tiny.gguf",
+            "large.ppm",
+            &GEMMA3_F16_GOLDEN,
+        ),
     ]
 }
 
@@ -168,6 +193,7 @@ fn encode_file<B: VisionOps>(b: &mut B, mmproj: &std::path::Path, image: &str) -
     match &tower {
         VisionTower::Qwen2Vl(v) => v.encode_with(b, &img, &mut Tap::none()),
         VisionTower::Qwen3Vl(v) => v.encode_with(b, &img, &mut Tap::none()),
+        VisionTower::Gemma3(v) => v.encode_with(b, &img, &mut Tap::none()),
     }
     .unwrap()
 }
