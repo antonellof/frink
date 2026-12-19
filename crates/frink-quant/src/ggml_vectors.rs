@@ -12,7 +12,8 @@
 //! |---|---|
 //! | `x86_avx2.txt` | the oracle's x86-64 build (AVX2, FMA, F16C), CI |
 //! | `x86_generic.txt` | SSE4.2 only (a Nehalem), CI |
-//! | `aarch64.txt` | the oracle's build on Apple silicon (NEON, DotProd) |
+//! | `aarch64.txt` | the oracle's build on Apple silicon (NEON, DotProd: the `8x4` repack) |
+//! | `aarch64_i8mm.txt` | the same with i8mm (the `8x8` repack, and two-row `vec_dot`s) |
 //!
 //! frink-core's matmul tests compile this file too, by path.
 
@@ -20,6 +21,8 @@ pub(crate) const X86_AVX2: &str = include_str!("ggml_vectors/x86_avx2.txt");
 pub(crate) const X86_GENERIC: &str = include_str!("ggml_vectors/x86_generic.txt");
 #[allow(dead_code)] // read where the host is aarch64
 pub(crate) const AARCH64: &str = include_str!("ggml_vectors/aarch64.txt");
+#[allow(dead_code)] // as above
+pub(crate) const AARCH64_I8MM: &str = include_str!("ggml_vectors/aarch64_i8mm.txt");
 
 /// The kinds the harness draws: name, block bytes, elements, and the
 /// offsets of the block's f16 fields, in its own table's order.
