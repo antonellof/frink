@@ -153,6 +153,11 @@ are the ones worth reading twice.
   private loop. It was refused at startup. The KV pool, the paged store
   and a draft model still are. A full queue refuses an image request
   before its image is encoded.
+- **Images in the prefix cache** (#407): with
+  `FRINK_PREFIX_CACHE_ENTRIES` set, a follow-up turn neither encodes nor
+  prefills again the images the turn before it held. An image is known by
+  its file's SHA-256, as in llama-server. Without the setting every turn
+  still encodes them (#940). `/slots` refuses a prompt with images.
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
   `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
   from `frink run --mmproj --image`, the server's chat routes and the
@@ -445,6 +450,11 @@ are the ones worth reading twice.
   stays the same with the default samplers; XTC or typical-p can change
   it. `logprobs` describe the draw that gave the token, so the grammar's
   mask is in them only after a second draw. The CLI and the server share the code.
+- **Slot files saved by earlier versions no longer load** (#407): save
+  them again. The file format is now version 2, which names the LoRA
+  adapters and scales the slot was computed under, and a restore under
+  any others is refused. A version 1 file cannot say whether an adapter
+  was applied, so it is refused by its version.
 - **`frink -md` takes a grammar and `--logit-bias`** (#912), as
   llama-cli does: `--grammar`, `--grammar-file`, `-j` and `-l` used to be
   refused beside it. A draft is now kept when it equals the sampler's own
@@ -503,6 +513,14 @@ are the ones worth reading twice.
   DeepSeek-V3.2 calls, a reply that ended between the call's opener and
   the end of the tool's name (`max_tokens` is enough) overflowed the
   stack. It is now no call, as in llama.cpp.
+- **The prefix cache no longer answers from other weights** (#407). With
+  `FRINK_PREFIX_CACHE_ENTRIES` set, a prompt asked again after
+  `/admin/models/load` swapped the model, or with another `lora`, could
+  reuse the KV the old weights had computed and answer wrongly with no
+  error. An entry now serves only the model and LoRA scales that computed
+  it, as in llama-server, and a swap empties the cache. A slot file is
+  held to its LoRA adapters too, and a save no longer runs under the
+  scales of a request beside it.
 - **Routed experts on Metal follow ggml's rule for a short prefill**
   (#909). A prefill of fewer than 32 tokens, or over weight rows under
   64 wide, ran the GEMM that rounds weights and activations to half,

@@ -26,14 +26,14 @@ fn prompts_encode_one_at_a_time_in_order() {
         for i in 0..8 {
             let (turns, inside, order) = (&turns, &inside, &order);
             s.spawn(move || {
-                let done = in_turn(turns, (), 1, None, |_| {
+                let done = in_turn(turns, (), None, |_| {
                     let others = inside.fetch_add(1, Ordering::SeqCst);
                     order.lock().unwrap().push((i, others));
                     std::thread::sleep(Duration::from_millis(5));
                     inside.fetch_sub(1, Ordering::SeqCst);
                     Ok(Vec::new())
                 });
-                assert!(matches!(done, Ok(ImagePrompt::Chunks(..))));
+                assert!(matches!(done, Ok(Some(_))));
             });
             // One more in line before the next comes.
             until("it is in line", || {

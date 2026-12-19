@@ -16,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use frink_models::mmproj::config::{MmprojError, VisionTower};
 use frink_models::mmproj::decode::Chunk;
 
-use super::{projector_error, ImagePrompt};
+use super::projector_error;
 use crate::cancel::CancelToken;
 use crate::generate::DecodeError;
 
@@ -119,23 +119,23 @@ impl EncodeTurns {
     }
 }
 
-/// Runs `encode` in turn for a prompt of `rows` rows that was admitted
-/// as `seat`, handing the seat on with the chunks. Every other way out,
-/// an unwind included, drops it, and with it the queue slot it holds.
+/// Runs `encode` in turn for a prompt that was admitted as `seat`,
+/// handing the seat on with the chunks; `None` when the request was
+/// cancelled first. Every other way out, an unwind included, drops the
+/// seat, and with it the queue slot it holds.
 pub(super) fn in_turn<T>(
     turns: &EncodeTurns,
     seat: T,
-    rows: usize,
     cancel: Option<&CancelToken>,
     encode: impl FnOnce(&dyn Fn() -> bool) -> Result<Vec<Chunk>, MmprojError>,
-) -> Result<ImagePrompt<T>, DecodeError> {
+) -> Result<Option<(Vec<Chunk>, T)>, DecodeError> {
     let stopped = || cancel.is_some_and(CancelToken::is_cancelled);
     let Some(_turn) = turns.wait(cancel) else {
-        return Ok(ImagePrompt::Cancelled { rows });
+        return Ok(None);
     };
     match encode(&stopped) {
-        Ok(chunks) => Ok(ImagePrompt::Chunks(chunks.into(), seat)),
-        Err(MmprojError::Stopped) => Ok(ImagePrompt::Cancelled { rows }),
+        Ok(chunks) => Ok(Some((chunks, seat))),
+        Err(MmprojError::Stopped) => Ok(None),
         Err(e) => Err(projector_error(e)),
     }
 }

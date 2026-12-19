@@ -250,6 +250,7 @@ impl Decoder {
             metal_hybrid: std::sync::Mutex::new(None),
             kv_window: KvWindowPolicy::from_env(),
             lora_adapters: Vec::new(),
+            instance: Default::default(),
         }
     }
 }

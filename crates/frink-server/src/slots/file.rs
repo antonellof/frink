@@ -44,20 +44,23 @@ use super::identity::SlotIdentity;
 const MAGIC: &[u8; 8] = b"FRXSLOT1";
 
 /// Layout version written by this build.
-pub(crate) const SLOT_FORMAT_VERSION: u32 = 1;
+///
+/// Version 1 did not name the LoRA adapters. It is not read: whether one
+/// was applied when it was written cannot be known.
+pub(crate) const SLOT_FORMAT_VERSION: u32 = 2;
 
 /// Versions this build can read. Explicit rather than `<=
 /// SLOT_FORMAT_VERSION` so dropping an old layout is a deliberate edit
 /// and not an accident of arithmetic.
-pub(crate) const READABLE_FORMAT_VERSIONS: &[u32] = &[1];
+pub(crate) const READABLE_FORMAT_VERSIONS: &[u32] = &[2];
 
 /// magic + version + header_len + body_len + digest.
 const PREFIX_LEN: usize = 8 + 4 + 4 + 8 + 32;
 
-/// Fixed u32 fields in the header, before the two variable-length
+/// Fixed u32 fields in the header, before the three variable-length
 /// strings: n_layers, n_kv_heads, head_dim, dtype, positions, n_prompt,
-/// n_logits, model_name_len, fingerprint_len.
-const HEADER_FIELDS: usize = 9;
+/// n_logits, model_name_len, fingerprint_len, adapters_len.
+const HEADER_FIELDS: usize = 10;
 
 /// Tag for the STORE's KV element type, which the identity check holds
 /// against the serving model's (`ModelConfig::kv_dtype`). The body is
@@ -119,7 +122,10 @@ pub(crate) enum SlotFormatError {
     TooShort { len: usize },
     #[error("not a frink slot file: bad magic")]
     BadMagic,
-    #[error("slot file format version {found}, and this build reads {readable:?}")]
+    #[error(
+        "slot file format version {found}, and this build reads {readable:?}: save the slot \
+         again (version 1 does not say which LoRA adapters computed it)"
+    )]
     UnsupportedVersion { found: u32, readable: Vec<u32> },
     #[error(
         "slot file declares {declared} bytes of header+body but only {available} follow the \
@@ -183,11 +189,13 @@ pub(crate) fn encode(identity: &SlotIdentity, payload: &SlotPayload) -> Vec<u8> 
         payload.pending_logits.len() as u32,
         identity.model_name.len() as u32,
         identity.fingerprint.len() as u32,
+        identity.adapters.len() as u32,
     ] {
         header.extend_from_slice(&value.to_le_bytes());
     }
     header.extend_from_slice(identity.model_name.as_bytes());
     header.extend_from_slice(identity.fingerprint.as_bytes());
+    header.extend_from_slice(identity.adapters.as_bytes());
 
     let mut body = Vec::new();
     for &token in &payload.tokens {
@@ -279,6 +287,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<UnverifiedSlot, SlotFormatError> {
     let n_logits = field(6);
     let name_len = field(7);
     let fingerprint_len = field(8);
+    let adapters_len = field(9);
 
     let dtype = match dtype_tag {
         DTYPE_F32 => KvDtype::F32,
@@ -298,22 +307,22 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<UnverifiedSlot, SlotFormatError> {
     let strings = &header[HEADER_FIELDS * 4..];
     let split = name_len
         .checked_add(fingerprint_len)
+        .and_then(|n| n.checked_add(adapters_len))
         .ok_or(SlotFormatError::HeaderStringsOverrun("lengths overflow"))?;
     if split != strings.len() {
         return Err(SlotFormatError::HeaderStringsOverrun(
-            "model name + fingerprint do not fill the header",
+            "model name, fingerprint and adapters do not fill the header",
         ));
     }
-    let model_name = std::str::from_utf8(&strings[..name_len])
-        .map_err(|_| SlotFormatError::NotUtf8 {
-            field: "model name",
-        })?
-        .to_string();
-    let fingerprint = std::str::from_utf8(&strings[name_len..])
-        .map_err(|_| SlotFormatError::NotUtf8 {
-            field: "fingerprint",
-        })?
-        .to_string();
+    let (name, rest) = strings.split_at(name_len);
+    let (fingerprint, adapters) = rest.split_at(fingerprint_len);
+    let text = |bytes: &[u8], field| {
+        let text = std::str::from_utf8(bytes).map_err(|_| SlotFormatError::NotUtf8 { field })?;
+        Ok(text.to_string())
+    };
+    let model_name = text(name, "model name")?;
+    let fingerprint = text(fingerprint, "fingerprint")?;
+    let adapters = text(adapters, "LoRA adapters")?;
 
     // Check 2: the header must describe exactly the floats that follow.
     // Checked arithmetic throughout, and an EXACT equality rather than
@@ -380,6 +389,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<UnverifiedSlot, SlotFormatError> {
             head_dim,
             dtype,
             fingerprint,
+            adapters,
         },
         payload: SlotPayload {
             tokens,
@@ -420,6 +430,7 @@ mod tests {
             head_dim: 3,
             dtype: KvDtype::F32,
             fingerprint: "deadbeef".to_string(),
+            adapters: "cafe@0.5".to_string(),
         }
     }
 
@@ -532,6 +543,15 @@ mod tests {
             decode(&bytes),
             Err(SlotFormatError::BodyLengthDisagrees { .. })
         ));
+    }
+
+    /// A file from before adapters were recorded.
+    #[test]
+    fn a_version_1_file_is_refused_and_says_to_save_again() {
+        let mut bytes = encode(&identity(), &payload());
+        bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let refusal = decode(&bytes).err().unwrap().to_string();
+        assert!(refusal.contains("save the slot again"), "{refusal}");
     }
 
     /// An unreadable version is refused rather than guessed at. A v2

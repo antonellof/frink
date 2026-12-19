@@ -62,15 +62,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use frink_core::cache::KvCache;
+use frink_models::decoder::RowLayout;
 use frink_models::mmproj::config::{MmprojError, VisionTower};
-use frink_models::mmproj::cursor::CacheRows;
+use frink_models::mmproj::cursor::Cursor;
 use frink_models::mmproj::decode::{
-    eval_chunks, image_backend_refusal, prompt_rows, text_tokens, tokenize, Chunk, EncoderDevice,
-    Evaluated, PlannedPart, PromptText, TextVocab,
+    after_rows, eval_chunks, image_backend_refusal, prompt_key, prompt_rows, text_tokens, tokenize,
+    Chunk, EncoderDevice, Evaluated, PlannedPart, PromptText, TextVocab,
 };
 use frink_models::mmproj::image::{decode_image, ImageError};
+use frink_models::mmproj::preprocess::RgbImage;
 use frink_models::tokenizer::SpecialTokens;
-use frink_models::Decoder;
+use frink_models::{Decoder, HeldPrefix, ImageId, PromptKey};
 
 pub(crate) use encode::ImageEncoder;
 
@@ -327,7 +329,7 @@ pub(crate) fn take_images(
                         })?;
                     let bytes = load_url(url, media_path)?;
                     images.push(
-                        decode_image(&bytes).map_err(|e| {
+                        LoadedImage::decode(&bytes).map_err(|e| {
                             image_error(e, "image_url", "messages.content.image_url")
                         })?,
                     );
@@ -355,7 +357,7 @@ pub(crate) fn take_images(
         }
         message.content = Some(MessageContent::Text(join_parts(&pieces)));
     }
-    Ok(Some((out, RequestMedia { marker, images })))
+    Ok(Some((out, RequestMedia::new(marker, images))))
 }
 
 /// `concat_content_parts`: parts joined with `"\n"`, none before or
@@ -414,7 +416,7 @@ pub(crate) fn attach(
     check_markers(
         rendered.text(),
         &media.marker,
-        media.images.len(),
+        media.images().len(),
         "messages",
     )?;
     Ok(rendered.with_media(Some(media)))
@@ -449,14 +451,11 @@ pub(crate) fn raw_prompt(
                     PARAM,
                 )
             })?;
-            decode_image(&base64_decode(entry)).map_err(|e| image_error(e, PARAM, PARAM))
+            LoadedImage::decode(&base64_decode(entry)).map_err(|e| image_error(e, PARAM, PARAM))
         })
         .collect::<Result<Vec<_>, _>>()?;
     check_markers(text, server_marker(), images.len(), PARAM)?;
-    let media = RequestMedia {
-        marker: server_marker().to_string(),
-        images,
-    };
+    let media = RequestMedia::new(server_marker().to_string(), images);
     Ok(RenderedPrompt::new(text.to_string(), 0).with_media(Some(media)))
 }
 
@@ -599,11 +598,71 @@ fn validate_filename(name: &str) -> bool {
 // Decode side: the rendered prompt to chunks, and the prefill
 // ---------------------------------------------------------------------
 
+/// What the text model says about an image prompt.
+pub(crate) struct TextSide<'a> {
+    pub(crate) tokenizer: &'a crate::ServerTokenizer,
+    pub(crate) bos_id: Option<usize>,
+    layout: RowLayout,
+}
+
+impl<'a> TextSide<'a> {
+    /// Refused for a model that decodes no image rows.
+    pub(crate) fn of(
+        decoder: &Decoder,
+        tokenizer: &'a crate::ServerTokenizer,
+        bos_id: Option<usize>,
+    ) -> Result<Self, DecodeError> {
+        let spec = decoder.embedding_rows().map_err(DecodeError::Unsupported)?;
+        Ok(TextSide {
+            tokenizer,
+            bos_id,
+            layout: spec.layout,
+        })
+    }
+}
+
+/// A request's image, decoded, and the file it came from.
+pub(crate) struct LoadedImage {
+    pixels: RgbImage,
+    file: ImageId,
+}
+
+impl LoadedImage {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, ImageError> {
+        use sha2::Digest;
+        Ok(LoadedImage {
+            pixels: decode_image(bytes)?,
+            // SHA-256 as upstream, "to prevent cache poisoning": a client
+            // that could make two files collide would be answered about
+            // the other one.
+            file: ImageId(sha2::Sha256::digest(bytes).into()),
+        })
+    }
+
+    pub(crate) fn into_parts(self) -> (RgbImage, ImageId) {
+        (self.pixels, self.file)
+    }
+}
+
+/// An image prompt ready to decode.
+#[derive(Debug)]
+pub(crate) struct MediaPrompt {
+    /// Its text's ids, BOS included.
+    pub(crate) ids: Vec<usize>,
+    /// What its KV is stored under, and how many rows it has in all.
+    pub(crate) key: PromptKey,
+    /// Where the decode starts: past what `held` holds.
+    pub(crate) start: Cursor,
+    held: Option<HeldPrefix>,
+    /// From `start` on.
+    pub(crate) chunks: Arc<[Chunk]>,
+}
+
 /// What [`prompt_chunks`] made of a prompt admitted as `T`.
 pub(crate) enum ImagePrompt<T> {
     /// It holds no image.
     None,
-    Chunks(Arc<[Chunk]>, T),
+    Ready(MediaPrompt, T),
     /// Cancelled before its images were encoded, its admission given back; `rows` is what the
     /// prompt would have held.
     Cancelled {
@@ -617,7 +676,7 @@ pub(crate) fn prompt_chunks<T>(
     model: &crate::Model,
     prompt: Prompt<'_>,
     cancel: Option<&CancelToken>,
-    admit: impl FnOnce(CacheRows) -> Result<T, DecodeError>,
+    admit: impl FnOnce(&PromptKey) -> Result<(T, Option<HeldPrefix>), DecodeError>,
 ) -> Result<ImagePrompt<T>, DecodeError> {
     let Prompt::Chat(rendered) = prompt else {
         return Ok(ImagePrompt::None);
@@ -628,8 +687,7 @@ pub(crate) fn prompt_chunks<T>(
     let (m, encoder) = projector(model)?;
     chunks(
         encoder,
-        &m.tokenizer,
-        m.bos_id,
+        &TextSide::of(&m.decoder, &m.tokenizer, m.bos_id)?,
         rendered,
         media,
         cancel,
@@ -695,30 +753,55 @@ pub(crate) fn prompt_size(
 /// `tokenize_chat_prompt` with a projector: the render split at its
 /// marker, text tokenized with special tokens parsed and BOS in front
 /// where the vocabulary adds one, each image cut as `tower` cuts it and
-/// its parts encoded. `admit` is given the prompt's rows before any image
-/// is resized or encoded, and may refuse it: a small image may be dozens
-/// of tiles, and upstream sets no limit on how many images one request
-/// holds. What it returns is held through the encode, which waits its
-/// turn ([`encode`]), and handed on with the chunks.
+/// its parts encoded. `admit` is given the prompt before any image is
+/// resized or encoded, and may refuse it: a small image may be dozens of
+/// tiles, and upstream sets no limit on how many images one request
+/// holds. It returns what the request holds through the encode, which
+/// waits its turn ([`encode`]), and the stored prefix it starts from: an
+/// image inside that prefix is not encoded at all.
 ///
 /// No EOS at the end: the server's text prompts get none either
 /// (`prompt_input::Prompt::tokens`), and neither the Qwen-VL nor the
 /// Gemma 3 vocabularies add one.
 pub(crate) fn chunks<T>(
     encoder: &ImageEncoder,
-    tokenizer: &crate::ServerTokenizer,
-    bos_id: Option<usize>,
+    text: &TextSide<'_>,
     rendered: &RenderedPrompt,
     media: &RequestMedia,
     cancel: Option<&CancelToken>,
-    admit: impl FnOnce(CacheRows) -> Result<T, DecodeError>,
+    admit: impl FnOnce(&PromptKey) -> Result<(T, Option<HeldPrefix>), DecodeError>,
 ) -> Result<ImagePrompt<T>, DecodeError> {
     let tower = &encoder.tower;
-    let chunks = planned(tower, tokenizer, bos_id, rendered, media)?;
-    let rows = prompt_rows(&chunks);
-    let seat = admit(CacheRows(rows))?;
-    encode::in_turn(&encoder.turns, seat, rows, cancel, |stopped| {
-        tower.encode_chunks(chunks, &media.images, encoder_device(), stopped)
+    let chunks = planned(tower, text.tokenizer, text.bos_id, rendered, media)?;
+    let key = prompt_key(&chunks, media.files());
+    let ids = text_tokens(&chunks);
+    let (seat, held) = admit(&key)?;
+    let start = held.as_ref().map_or_else(Cursor::default, |held| {
+        key.cursor_at(held.resume(), text.layout)
+    });
+    let chunks = after_rows(chunks, start.rows);
+    // Without one there is nothing to wait for.
+    let has_image = chunks.iter().any(|c| matches!(c, Chunk::Image(_)));
+    let encode = |stopped: &dyn Fn() -> bool| {
+        tower.encode_chunks(chunks, media.images(), encoder_device(), stopped)
+    };
+    let encoded = if has_image {
+        encode::in_turn(&encoder.turns, seat, cancel, encode)?
+    } else {
+        Some((encode(&|| false).map_err(projector_error)?, seat))
+    };
+    Ok(match encoded {
+        Some((chunks, seat)) => ImagePrompt::Ready(
+            MediaPrompt {
+                ids,
+                key,
+                start,
+                held,
+                chunks: chunks.into(),
+            },
+            seat,
+        ),
+        None => ImagePrompt::Cancelled { rows: key.rows().0 },
     })
 }
 
@@ -735,7 +818,7 @@ fn planned(
     rendered: &RenderedPrompt,
     media: &RequestMedia,
 ) -> Result<Vec<Chunk<PlannedPart>>, DecodeError> {
-    let images = tower.plan(&media.images).map_err(projector_error)?;
+    let images = tower.plan(media.images()).map_err(projector_error)?;
     let text = PromptText {
         text: rendered.text(),
         marker: &media.marker,
@@ -750,18 +833,26 @@ fn planned(
     tokenize(&text, images, &tower.image_markers(), &vocab).map_err(DecodeError::Unsupported)
 }
 
-/// `mtmd_helper_eval_chunks` from position 0 into fresh caches, at the
-/// server's `n_batch` (`-b`). Returns the caches, the last token's
-/// logits and the position the next token goes at.
+/// `mtmd_helper_eval_chunks` from where `prompt` starts, into a copy of
+/// the prefix it holds or fresh caches, at the server's `n_batch` (`-b`).
+/// Returns the caches, the last token's logits and the position the next
+/// token goes at.
 pub(crate) fn prefill(
     decoder: &Decoder,
-    chunks: &[Chunk],
+    prompt: &MediaPrompt,
 ) -> Result<(Vec<KvCache>, Vec<f32>, usize), DecodeError> {
-    let mut caches = decoder.config.new_kv_caches();
+    let mut caches = match &prompt.held {
+        Some(held) => held.restore(),
+        None => decoder.config.new_kv_caches(),
+    };
+    let start = prompt.start.next.0;
+    if let Some(logits) = prompt.held.as_ref().and_then(HeldPrefix::pending_logits) {
+        return Ok((caches, logits.clone(), start));
+    }
     let Evaluated { logits, n_past } = eval_chunks(
         decoder,
-        chunks,
-        0,
+        &prompt.chunks,
+        start,
         crate::prefill_batch::logical_batch(),
         &mut caches,
     )

@@ -223,7 +223,7 @@ pub struct KvCache {
     /// an image's `nx * ny` rows advance the position by `max(nx, ny)`
     /// (docs/plans/multimodal.md). Zero for every sequence without
     /// embedding rows. See `cache/position_lag.rs`.
-    position_lag: usize,
+    lag: position_lag::Lag,
     /// The capacity (in positions) this cache was pre-allocated for,
     /// if any. `None` for caches built with `new` or `with_pool`.
     planned_capacity: Option<usize>,
@@ -286,7 +286,7 @@ impl Clone for KvCache {
             v: self.v.clone(),
             positions: self.positions,
             // Carried: the clone's rows are the same sequence's.
-            position_lag: self.position_lag,
+            lag: self.lag.clone(),
             planned_capacity: self.planned_capacity,
             pool_state: None,
             // Carried, not reset: a clone of a cache that has already
@@ -435,7 +435,7 @@ impl KvCache {
             k: KvBuf::new(KvDtype::F32),
             v: KvBuf::new(KvDtype::F32),
             positions: 0,
-            position_lag: 0,
+            lag: position_lag::Lag::default(),
             planned_capacity: None,
             pool_state: None,
             window: None,
@@ -474,7 +474,7 @@ impl KvCache {
             k: KvBuf::with_capacity(KvDtype::F32, max_seq_len * n_kv_heads * head_dim),
             v: KvBuf::with_capacity(KvDtype::F32, max_seq_len * n_kv_heads * v_head_dim),
             positions: 0,
-            position_lag: 0,
+            lag: position_lag::Lag::default(),
             planned_capacity: Some(max_seq_len),
             pool_state: None,
             window: None,
@@ -549,7 +549,7 @@ impl KvCache {
                 blocks_needed * block_size * n_kv_heads * v_head_dim,
             ),
             positions: 0,
-            position_lag: 0,
+            lag: position_lag::Lag::default(),
             planned_capacity: None,
             pool_state: Some(PooledState {
                 pool,
@@ -738,7 +738,7 @@ impl KvCache {
         self.k.clear();
         self.v.clear();
         self.positions = 0;
-        self.position_lag = 0;
+        self.lag.cut_to(0);
         self.recurrent = None;
     }
 
@@ -854,6 +854,7 @@ impl KvCache {
         self.k.truncate(keep_rows * self.k_width());
         self.v.truncate(keep_rows * self.v_width());
         self.positions = new_seq_len;
+        self.lag.cut_to(new_seq_len);
     }
 
     /// Tells this cache it may drop rows that have fallen behind

@@ -33,15 +33,23 @@
 //! reference-counts pages, and which needs a serving path that reads
 //! paged KV before it can be wired in.
 
+mod key;
+
+use std::sync::Arc;
+
 use frink_core::cache::KvCache;
 
-/// A stored snapshot: the tokens processed so far, the resulting
-/// per-layer KV cache state, and the logits that predict the token
-/// immediately after `tokens` (needed so a request that matches this
-/// prefix *exactly* -- no new tokens at all -- doesn't need any
-/// computation to know what to generate next).
-#[derive(Clone)]
-struct StoredPrefix {
+use crate::mmproj::cursor::CacheRows;
+use crate::Decoder;
+
+pub use key::{ImageId, ImageKey, PromptKey};
+
+/// Whose requests may use an entry, and which weights computed it.
+///
+/// Both are exact: an entry of another scope is no match at all, not a
+/// shorter one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scope {
     /// Which caller's namespace this entry belongs to, or `None` for
     /// the shared one.
     ///
@@ -50,9 +58,40 @@ struct StoredPrefix {
     /// cached prefix. That is not a performance question, it is an
     /// isolation one: `cache_salt` names a namespace, and an entry
     /// stored under one is invisible to every other.
-    salt: Option<u64>,
-    tokens: Vec<usize>,
-    kv_caches: Vec<KvCache>,
+    pub salt: Option<u64>,
+    /// The loaded model ([`Decoder::instance`]), so a request still
+    /// running on a model that has been swapped out cannot leave its KV
+    /// for the next one.
+    model: u64,
+    /// The LoRA scales it ran under, as `are_lora_equal` is asked before
+    /// llama-server reuses a slot's prompt.
+    lora: Vec<f32>,
+}
+
+impl Scope {
+    /// Of a request to `decoder` that runs under the scales `lora`, or
+    /// under the applied ones for `None`: asked then while the request
+    /// keeps them from changing.
+    pub fn of(decoder: &Decoder, lora: Option<&[f32]>, salt: Option<u64>) -> Self {
+        Scope {
+            salt,
+            model: decoder.instance(),
+            lora: lora.map_or_else(|| decoder.lora_scales(), <[f32]>::to_vec),
+        }
+    }
+}
+
+/// A stored snapshot: the tokens processed so far, the resulting
+/// per-layer KV cache state, and the logits that predict the token
+/// immediately after `tokens` (needed so a request that matches this
+/// prefix *exactly* -- no new tokens at all -- doesn't need any
+/// computation to know what to generate next).
+struct StoredPrefix {
+    scope: Scope,
+    key: PromptKey,
+    /// Shared with the requests that matched it ([`HeldPrefix`]), which
+    /// copy it when they run and not while they wait.
+    kv_caches: Arc<Vec<KvCache>>,
     /// `None` when the request that stored this never had a full row:
     /// a greedy Metal decode folds the last projection into an argmax
     /// and downloads one id. Its KV is as good as any other's; only an
@@ -99,6 +138,61 @@ pub struct PrefixMatch {
     pub pending_logits: Option<Vec<f32>>,
 }
 
+/// A stored prefix a request may start from, held without the cache's
+/// lock and without copying its KV, so a request can look before it
+/// encodes its images and then wait for the encoder.
+///
+/// Held, it outlives its entry's eviction.
+#[derive(Clone)]
+pub struct HeldPrefix {
+    kv_caches: Arc<Vec<KvCache>>,
+    /// The leading rows shared with the entry.
+    matched: CacheRows,
+    /// The rows to start from: `matched`, or one token less when the
+    /// prompt ends there and nothing says what comes next.
+    resume: CacheRows,
+    /// What the entry says comes after it, when all of it matched.
+    pending_logits: Option<Vec<f32>>,
+    /// Whether the prompt ends at `matched` too.
+    whole_prompt: bool,
+}
+
+/// The counts and not the rows.
+impl std::fmt::Debug for HeldPrefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldPrefix")
+            .field("matched", &self.matched)
+            .field("resume", &self.resume)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HeldPrefix {
+    pub fn resume(&self) -> CacheRows {
+        self.resume
+    }
+
+    /// The logits after [`Self::resume`], `Some` only when the prompt
+    /// ends there.
+    pub fn pending_logits(&self) -> Option<&Vec<f32>> {
+        self.pending_logits.as_ref().filter(|_| self.whole_prompt)
+    }
+
+    /// A copy of the KV of the first [`Self::resume`] rows, a sequence of
+    /// its own.
+    pub fn restore(&self) -> Vec<KvCache> {
+        self.cut_to(self.resume)
+    }
+
+    fn cut_to(&self, rows: CacheRows) -> Vec<KvCache> {
+        let mut kv_caches = (*self.kv_caches).clone();
+        for cache in kv_caches.iter_mut() {
+            cache.truncate(rows.0);
+        }
+        kv_caches
+    }
+}
+
 impl PrefixCache {
     pub fn new(max_entries: usize) -> Self {
         PrefixCache {
@@ -134,8 +228,9 @@ impl PrefixCache {
     /// slot can have written.
     pub fn remove(&mut self, tokens: &[usize]) -> bool {
         let before = self.entries.len();
+        let key = PromptKey::from(tokens);
         self.entries
-            .retain(|e| !(e.salt.is_none() && e.tokens == tokens));
+            .retain(|e| !(e.scope.salt.is_none() && e.key == key));
         self.entries.len() != before
     }
 
@@ -147,88 +242,97 @@ impl PrefixCache {
     /// truncated to the matching length before being handed back, so
     /// the caller never sees state from a divergent continuation).
     pub fn find_longest_prefix(&mut self, tokens: &[usize]) -> PrefixMatch {
-        self.find_longest_prefix_salted(tokens, None)
+        self.find_longest_prefix_scoped(&tokens.into(), &Scope::default())
     }
 
-    /// The same, scoped to a caller's namespace.
+    /// The same, scoped to a caller's namespace and the weights in use.
     ///
-    /// An entry stored under a different salt is not a shorter match,
+    /// An entry stored under a different scope is not a shorter match,
     /// it is NO match: the whole point is that the two callers cannot
     /// see each other's prefixes, so a partial overlap must not be
     /// reused either.
-    pub fn find_longest_prefix_salted(
-        &mut self,
-        tokens: &[usize],
-        salt: Option<u64>,
-    ) -> PrefixMatch {
-        let mut best: Option<(usize, usize)> = None; // (matched_len, index)
+    pub fn find_longest_prefix_scoped(&mut self, key: &PromptKey, scope: &Scope) -> PrefixMatch {
+        match self.hold_longest_prefix(key, scope) {
+            Some(held) => PrefixMatch {
+                matched_len: held.matched.0,
+                kv_caches: Some(held.cut_to(held.matched)),
+                pending_logits: held.pending_logits,
+            },
+            None => PrefixMatch {
+                matched_len: 0,
+                kv_caches: None,
+                pending_logits: None,
+            },
+        }
+    }
+
+    /// The one lookup, copying nothing: see [`HeldPrefix`].
+    pub fn hold_longest_prefix(&mut self, key: &PromptKey, scope: &Scope) -> Option<HeldPrefix> {
+        let query = key.rows();
+        let mut best: Option<(CacheRows, CacheRows, usize)> = None; // (matched, resume, index)
         for (i, entry) in self.entries.iter().enumerate() {
-            if entry.salt != salt {
+            if entry.scope != *scope {
                 continue;
             }
-            let common = common_prefix_len(&entry.tokens, tokens);
-            if common == 0 || best.is_some_and(|(len, _)| common <= len) {
+            let common = entry.key.common_rows(key);
+            if common.0 == 0 || best.is_some_and(|(rows, ..)| common <= rows) {
                 continue;
             }
+            // When the match covers the whole query but not the whole
+            // entry (or the entry stored none), there are no logits for
+            // that position: the request runs its last token again.
+            let backs_off =
+                common == query && (common < entry.key.rows() || entry.pending_logits.is_none());
+            let resume = if backs_off {
+                key.rows_before_last_token(common)
+            } else {
+                Some(common)
+            };
             // A windowed entry (#61) is reusable only as far back as its
-            // caches can still truncate. See `reusable_at`.
-            if !reusable_at(entry, common, tokens.len()) {
+            // caches can still truncate (`KvCache::can_truncate_to`,
+            // which is where a windowed cache says it no longer holds
+            // what the next query reads). Asked here, for the position
+            // the request will start from, so a lookup that answered yes
+            // and a restore that could not truncate cannot disagree.
+            let Some(resume) = resume.filter(|at| reusable_at(entry, *at)) else {
                 self.refused_windowed += 1;
                 continue;
-            }
-            best = Some((common, i));
+            };
+            best = Some((common, resume, i));
         }
-
-        match best {
-            Some((matched_len, index)) => {
-                self.hits_count += 1;
-                self.hits_positions_reused += matched_len as u64;
-                // A HIT is what makes an entry worth keeping, so this
-                // is where recency has to be recorded. Without it the
-                // policy degenerates to first-in-first-out, and the one
-                // entry a prefix cache exists for -- a shared system
-                // prompt every request starts with -- is evicted as
-                // soon as `max_entries` newer prompts arrive, however
-                // often it is being reused.
-                self.clock += 1;
-                self.entries[index].last_used = self.clock;
-                let entry = &self.entries[index];
-
-                let mut kv_caches = entry.kv_caches.clone();
-                for cache in kv_caches.iter_mut() {
-                    cache.truncate(matched_len);
-                }
-
-                // The stored pending_logits predict the token
-                // immediately after entry.tokens' FULL length. They're
-                // only valid to hand back if the match covers that
-                // entire stored sequence (matched_len ==
-                // entry.tokens.len()); a partial match into the middle
-                // of a longer stored sequence means the caller is
-                // asking about position `matched_len`, not
-                // `entry.tokens.len()`, and reusing the stored logits
-                // there would silently answer the wrong question.
-                let pending_logits = if matched_len == entry.tokens.len() {
-                    entry.pending_logits.clone()
-                } else {
-                    None
-                };
-
-                PrefixMatch {
-                    matched_len,
-                    kv_caches: Some(kv_caches),
-                    pending_logits,
-                }
-            }
-            None => {
-                self.misses_count += 1;
-                PrefixMatch {
-                    matched_len: 0,
-                    kv_caches: None,
-                    pending_logits: None,
-                }
-            }
-        }
+        let Some((matched, resume, index)) = best else {
+            self.misses_count += 1;
+            return None;
+        };
+        self.hits_count += 1;
+        self.hits_positions_reused += matched.0 as u64;
+        // A HIT is what makes an entry worth keeping, so this
+        // is where recency has to be recorded. Without it the
+        // policy degenerates to first-in-first-out, and the one
+        // entry a prefix cache exists for -- a shared system
+        // prompt every request starts with -- is evicted as
+        // soon as `max_entries` newer prompts arrive, however
+        // often it is being reused.
+        self.clock += 1;
+        self.entries[index].last_used = self.clock;
+        let entry = &self.entries[index];
+        Some(HeldPrefix {
+            kv_caches: Arc::clone(&entry.kv_caches),
+            matched,
+            resume,
+            // The stored pending_logits predict the token
+            // immediately after the entry's FULL length. They're
+            // only valid to hand back if the match covers that
+            // entire stored sequence; a partial match into the middle
+            // of a longer stored sequence means the caller is
+            // asking about position `matched`, and reusing the stored
+            // logits there would silently answer the wrong question.
+            pending_logits: entry
+                .pending_logits
+                .clone()
+                .filter(|_| matched == entry.key.rows()),
+            whole_prompt: matched == query,
+        })
     }
 
     /// Stores a snapshot for `tokens` (all tokens processed so far,
@@ -259,31 +363,22 @@ impl PrefixCache {
     /// `truncate` to the common length of a partial match has no
     /// answer for it (`KvCache::can_truncate_to`).
     pub fn store(&mut self, tokens: Vec<usize>, kv_caches: Vec<KvCache>, pending_logits: Vec<f32>) {
-        self.store_salted(tokens, kv_caches, pending_logits, None)
+        let scope = Scope::default();
+        self.store_scoped(tokens.into(), kv_caches, Some(pending_logits), scope)
     }
 
-    /// The same, into a caller's namespace.
-    pub fn store_salted(
+    /// The same, for one scope's requests.
+    ///
+    /// `pending_logits` is `None` for a request that has no logit row to
+    /// leave: its KV is stored all the same, and a later query matching
+    /// all of it backs off one position to recompute the logits there,
+    /// as one matching a strict prefix of a longer entry already does.
+    pub fn store_scoped(
         &mut self,
-        tokens: Vec<usize>,
-        kv_caches: Vec<KvCache>,
-        pending_logits: Vec<f32>,
-        salt: Option<u64>,
-    ) {
-        self.store_maybe_logits(tokens, kv_caches, Some(pending_logits), salt);
-    }
-
-    /// [`Self::store_salted`] for a request that has no logit row to
-    /// leave (`None`): its KV is stored all the same, and a later query
-    /// matching all of it backs off one position to recompute the
-    /// logits there, as one matching a strict prefix of a longer entry
-    /// already does.
-    pub fn store_maybe_logits(
-        &mut self,
-        tokens: Vec<usize>,
+        key: PromptKey,
         kv_caches: Vec<KvCache>,
         pending_logits: Option<Vec<f32>>,
-        salt: Option<u64>,
+        scope: Scope,
     ) {
         if kv_caches.iter().any(|c| c.recurrent.is_some()) {
             return;
@@ -304,10 +399,10 @@ impl PrefixCache {
         }
         self.clock += 1;
         self.entries.push(StoredPrefix {
-            salt,
+            scope,
             last_used: self.clock,
-            tokens,
-            kv_caches,
+            key,
+            kv_caches: Arc::new(kv_caches),
             pending_logits,
         });
     }
@@ -334,36 +429,21 @@ pub struct PrefixCacheStats {
     pub refused_windowed: u64,
 }
 
-/// Whether `entry` can be handed back for a query of `query_len` tokens
-/// that shares its first `matched_len`.
-///
-/// Every cache must truncate to `matched_len` (`KvCache::can_truncate_to`,
-/// which is where a windowed cache says it no longer holds what the next
-/// query reads). And when the match covers the whole query but not the
-/// whole entry (or the entry stored none), the caller has no stored
-/// logits for that position and backs off one more to recompute them
-/// (`frink-server::generate`'s restore), so that position must be
-/// reachable too. Asking here keeps the refusal in one place: a lookup
-/// that answered yes and a restore that then could not truncate would be
-/// two structures disagreeing about one cache.
-fn reusable_at(entry: &StoredPrefix, matched_len: usize, query_len: usize) -> bool {
-    let backs_off = matched_len == query_len
-        && (matched_len < entry.tokens.len() || entry.pending_logits.is_none());
-    let target = if backs_off {
-        matched_len - 1
-    } else {
-        matched_len
-    };
-    entry.kv_caches.iter().all(|c| c.can_truncate_to(target))
-}
-
-fn common_prefix_len(a: &[usize], b: &[usize]) -> usize {
-    a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
+/// Whether every cache of `entry` can be cut back to `rows`.
+fn reusable_at(entry: &StoredPrefix, rows: CacheRows) -> bool {
+    entry.kv_caches.iter().all(|c| c.can_truncate_to(rows.0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn salted(salt: Option<u64>) -> Scope {
+        Scope {
+            salt,
+            ..Scope::default()
+        }
+    }
 
     fn dummy_cache(seq_len: usize) -> KvCache {
         let mut cache = KvCache::new(1, 1);
@@ -382,7 +462,12 @@ mod tests {
         let mut cache = PrefixCache::new(8);
         cache.store(slot.clone(), vec![dummy_cache(3)], vec![0.5]);
         cache.store(longer.clone(), vec![dummy_cache(4)], vec![0.5]);
-        cache.store_salted(slot.clone(), vec![dummy_cache(3)], vec![0.5], Some(7));
+        cache.store_scoped(
+            slot.clone().into(),
+            vec![dummy_cache(3)],
+            Some(vec![0.5]),
+            salted(Some(7)),
+        );
 
         assert!(cache.remove(&slot));
         assert_eq!(cache.stats().entries, 2);
@@ -393,7 +478,9 @@ mod tests {
             "the longer entry survives"
         );
         assert_eq!(
-            cache.find_longest_prefix_salted(&slot, Some(7)).matched_len,
+            cache
+                .find_longest_prefix_scoped(&slot.as_slice().into(), &salted(Some(7)))
+                .matched_len,
             3,
             "the salted entry survives"
         );
@@ -546,23 +633,21 @@ mod tests {
     #[test]
     fn a_windowed_entry_is_refused_when_the_restore_would_back_off_past_it() {
         let stored: Vec<usize> = (0..64).collect();
-        let entry = StoredPrefix {
-            salt: None,
-            tokens: stored.clone(),
-            kv_caches: vec![windowed_cache(64, 8)],
-            pending_logits: Some(vec![0.5]),
-            last_used: 0,
-        };
-        let limit = entry.kv_caches[0].rollback_limit();
+        let kv = windowed_cache(64, 8);
         let deepest = (0..=64usize)
-            .find(|&n| entry.kv_caches[0].can_truncate_to(n))
+            .find(|&n| kv.can_truncate_to(n))
             .expect("the cache can truncate to its own length");
-        assert!(64 - deepest >= limit.min(64));
+        assert!(64 - deepest >= kv.rollback_limit().min(64));
+        let mut cache = PrefixCache::new(2);
+        cache.store(stored.clone(), vec![kv], vec![0.5]);
         // A query ending exactly at the deepest reachable match backs
         // off one more, which is out of reach.
-        assert!(!reusable_at(&entry, deepest, deepest));
+        let query = &stored[..deepest];
+        assert_eq!(cache.find_longest_prefix(query).matched_len, 0);
+        assert_eq!(cache.stats().refused_windowed, 1);
         // The same match inside a longer query does not back off.
-        assert!(reusable_at(&entry, deepest, deepest + 3));
+        let longer = [query, &[900, 901, 902]].concat();
+        assert_eq!(cache.find_longest_prefix(&longer).matched_len, deepest);
     }
 
     #[test]
@@ -577,7 +662,12 @@ mod tests {
     #[test]
     fn an_entry_stored_without_logits_is_reused_and_never_answers_for_them() {
         let mut cache = PrefixCache::new(4);
-        cache.store_maybe_logits(vec![1, 2, 3], vec![dummy_cache(3)], None, None);
+        cache.store_scoped(
+            vec![1, 2, 3].into(),
+            vec![dummy_cache(3)],
+            None,
+            Scope::default(),
+        );
 
         // An exact repeat gets the KV but no logits: the caller backs
         // off one position and recomputes them.
@@ -647,16 +737,21 @@ mod tests {
     fn a_salted_entry_is_invisible_to_every_other_salt() {
         let mut cache = PrefixCache::new(8);
         let tokens = vec![1usize, 2, 3, 4];
-        cache.store_salted(tokens.clone(), vec![dummy_cache(4)], vec![0.0; 4], Some(7));
+        cache.store_scoped(
+            tokens.clone().into(),
+            vec![dummy_cache(4)],
+            Some(vec![0.0; 4]),
+            salted(Some(7)),
+        );
 
         // The same prompt under another salt: no reuse.
-        let other = cache.find_longest_prefix_salted(&tokens, Some(9));
+        let other = cache.find_longest_prefix_scoped(&tokens.as_slice().into(), &salted(Some(9)));
         assert_eq!(other.matched_len, 0, "a different caller reused the prefix");
         // And under none.
-        let shared = cache.find_longest_prefix_salted(&tokens, None);
+        let shared = cache.find_longest_prefix_scoped(&tokens.as_slice().into(), &salted(None));
         assert_eq!(shared.matched_len, 0, "the shared namespace reused it");
         // The owner still gets it.
-        let mine = cache.find_longest_prefix_salted(&tokens, Some(7));
+        let mine = cache.find_longest_prefix_scoped(&tokens.as_slice().into(), &salted(Some(7)));
         assert_eq!(mine.matched_len, 4, "the owner lost its own prefix");
     }
 
@@ -666,18 +761,23 @@ mod tests {
     fn a_partial_overlap_across_salts_is_still_no_match() {
         let mut cache = PrefixCache::new(8);
         let stored = vec![1usize, 2, 3, 4];
-        cache.store_salted(stored.clone(), vec![dummy_cache(4)], vec![0.0; 4], Some(1));
+        cache.store_scoped(
+            stored.clone().into(),
+            vec![dummy_cache(4)],
+            Some(vec![0.0; 4]),
+            salted(Some(1)),
+        );
         let overlapping = vec![1usize, 2, 9, 9];
         assert_eq!(
             cache
-                .find_longest_prefix_salted(&overlapping, Some(2))
+                .find_longest_prefix_scoped(&overlapping.as_slice().into(), &salted(Some(2)))
                 .matched_len,
             0,
             "two leading tokens leaked across a salt boundary"
         );
         assert_eq!(
             cache
-                .find_longest_prefix_salted(&overlapping, Some(1))
+                .find_longest_prefix_scoped(&overlapping.as_slice().into(), &salted(Some(1)))
                 .matched_len,
             2,
             "the owner lost its own partial match"
@@ -825,5 +925,63 @@ mod tests {
                 assert!((a - b).abs() < 1e-3);
             }
         }
+    }
+
+    /// KV another model computed, or this one under other LoRA scales, is
+    /// no match, whatever the tokens.
+    ///
+    /// Sabotage: leave `model` or `lora` out of `Scope::of`; red.
+    #[test]
+    fn an_entry_is_only_offered_to_the_weights_that_computed_it() {
+        let config = crate::ModelConfig {
+            hidden_dim: 8,
+            n_heads: 2,
+            n_kv_heads: 2,
+            head_dim: 4,
+            n_layers: 1,
+            vocab_size: 8,
+            ..crate::config::glm_5_2()
+        };
+        let (a, b) = (
+            Decoder::new_random_small(config.clone(), 1, 8),
+            Decoder::new_random_small(config, 1, 8),
+        );
+        let key = PromptKey::from(vec![1, 2, 3]);
+        let mut cache = PrefixCache::new(4);
+        let stored = Scope::of(&a, Some(&[1.0, 0.0]), None);
+        cache.store_scoped(key.clone(), vec![dummy_cache(3)], None, stored);
+        let mut rows = |scope| cache.find_longest_prefix_scoped(&key, &scope).matched_len;
+        assert_eq!(rows(Scope::of(&a, Some(&[1.0, 0.0]), None)), 3);
+        assert_eq!(rows(Scope::of(&b, Some(&[1.0, 0.0]), None)), 0);
+        assert_eq!(rows(Scope::of(&a, Some(&[0.5, 0.0]), None)), 0);
+        assert_eq!(rows(Scope::of(&a, None, None)), 0);
+    }
+
+    /// What a lookup holds outlives its entry, and its copy is cut to
+    /// where the request starts.
+    #[test]
+    fn a_held_prefix_outlives_its_entry() {
+        let mut cache = PrefixCache::new(1);
+        cache.store(vec![1, 2, 3, 4], vec![dummy_cache(4)], vec![0.5]);
+        let query = PromptKey::from(vec![1, 2, 3]);
+        let held = cache
+            .hold_longest_prefix(&query, &Scope::default())
+            .unwrap();
+        cache.store(vec![9], vec![dummy_cache(1)], vec![0.5]);
+        // All of the query matched and nothing says what follows it, so
+        // its last token runs again.
+        assert_eq!(held.resume(), CacheRows(2));
+        assert!(held.pending_logits().is_none());
+        assert_eq!(held.restore()[0].positions(), 2);
+
+        // An entry's logits follow its last row: they answer a prompt
+        // that ends there, and not one that goes on.
+        let mut held = |query: &[usize]| {
+            let held = cache.hold_longest_prefix(&query.into(), &Scope::default());
+            let held = held.unwrap();
+            (held.resume(), held.pending_logits().cloned())
+        };
+        assert_eq!(held(&[9]), (CacheRows(1), Some(vec![0.5])));
+        assert_eq!(held(&[9, 10]), (CacheRows(1), None));
     }
 }

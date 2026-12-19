@@ -209,7 +209,9 @@ pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
 pub use norm::NormOp;
 pub use penalty_window::PenaltyWindow;
 pub use pooling::{l2_normalize, pool, PoolingError, PoolingType};
-pub use prefix_cache::{PrefixCache, PrefixCacheStats, PrefixMatch};
+pub use prefix_cache::{
+    HeldPrefix, ImageId, ImageKey, PrefixCache, PrefixCacheStats, PrefixMatch, PromptKey, Scope,
+};
 pub use rank_head::{load_rank_head, RankHead};
 pub use rerank_pooler::{splice_pooler, SpliceError, SplicedPooler};
 pub use sampler_order::{ChainStep, SamplerName, SamplerOrder, SamplerOrderError};
