@@ -2278,7 +2278,27 @@ which decodes image rows since this step).
 
 ### Proof
 
-Pending CI's x86 goldens.
+On an M5 Max (2026-12-19). The goldens are CI's x86 oracle's answer (ADR
+0011), which moved this Mac's by up to 2.9e-4 in the embeddings it was
+compared on and 1.2e-4 in the decode logits, no token or chunk line among
+them.
+
+- `tests/mmproj_minicpmv_graphs.rs`: all four embeddings bit for bit
+  against libmtmd built on this Mac, and within 5e-3 of CI's. The nearest
+  row of the position table instead of the floor, the patch's own index,
+  one query for all and a wrong norm each miss by 2.8 or more. Adding the
+  positions to the values as well as the keys turns the embeddings and the
+  decodes red.
+- `tests/mtmd_decode_graphs/tiled.rs`: the six decodes on the host CPU,
+  every chunk line, `n_past` and all 32 greedy tokens equal, the logits
+  within 1.2e-4.
+- On Metal (`--ignored`), with the tensor API's kernels and with
+  `FRINK_METAL_TENSOR=0`: the tower within 4.2e-3 of libmtmd (mean at most
+  5.8e-4); the decodes within 1.5e-3 with the host encoder and 2.3e-3 with
+  the Metal encoder, every token equal.
+- `frink-cli`'s `minicpmv_through_the_cli` (the six decode goldens) and
+  `frink-server`'s MiniCPM-V case through every chat route, each also on
+  Metal.
 
 ## What remains
 
