@@ -138,9 +138,10 @@ generic decoder only, and refuses this architecture as it does `deepseek4`.)
   the bit. The goldens are CI's x86 answers; on arm64 frink is within
   5e-5 of them, as libllama's own arm64 build is.
 - `tests/deepseek41_engram_table.rs`: the fixture with its table spread over
-  a 2 GiB hole gives the same logits to the bit; loading reads no row and
-  leaves no page of the table in core, and a prompt and 8 decode steps leave
-  no more than the pages of the rows that exist.
+  a 2 GiB hole gives the same logits to the bit; loading reads no row, and
+  neither it nor a prompt and 8 decode steps leave a page of the table in
+  core. Its file is in a hidden directory: Spotlight reads the last MiB of a
+  new file through the page cache, which is 64 pages of the table (#935).
 - `models/deepseek41/tests.rs`: every header upstream throws on, refused by
   its key.
 - The oracle's `frink parity` on the F32, Q8_0 and MXFP4 fixtures, at 6

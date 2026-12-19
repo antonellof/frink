@@ -11,13 +11,17 @@ mod page_cache;
 use page_cache::{evict, pages_cached};
 
 /// A file under `target/` (a real disk, where `/tmp` may be tmpfs),
-/// removed on drop.
+/// removed on drop. In a hidden directory, which Spotlight does not
+/// index: on macOS it reads the first and last MiB of a new file through
+/// the page cache (#893, #935).
 struct TempFile(PathBuf);
 
 impl TempFile {
     fn new(tag: &str, bytes: &[u8]) -> Self {
         let exe = std::env::current_exe().expect("the test binary has a path");
-        let path = exe.with_file_name(format!("range_file_{tag}-{}.bin", std::process::id()));
+        let dir = exe.with_file_name(".unindexed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("range_file_{tag}-{}.bin", std::process::id()));
         let mut f = File::create(&path).unwrap();
         io::Write::write_all(&mut f, bytes).unwrap();
         f.sync_all().unwrap();
