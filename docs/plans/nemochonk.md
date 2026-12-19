@@ -85,10 +85,27 @@ keys.
   prefix cache, as on the other dedicated engines.
 - Images. llama.cpp has no projector for them at the pin.
 
-**Not parsed in replies yet.** The prompt is llama.cpp's, tool turns
-included, but the model answers with `[TOOL_CALLS]name[ARGS]{...}` and
-`[THINK]...[/THINK]`, and `frink-server` reads neither form: its Mistral
-parser expects the older JSON array. Both arrive as text in `content`.
+## Replies
+
+`frink-server` reads `[TOOL_CALLS]name[ARGS]{...}` as tool calls and
+`[THINK]...[/THINK]` as reasoning on its three chat routes, as
+`common/parsers/ministral3.cpp` does; the rules are in
+[`API.md`](../API.md#ministral-3-and-mistral-5). The oracle is
+llama.cpp's own chat code: `tools/oracle/chat_parse.cpp` reads the
+outputs in `crates/frink-server/tests/llama_replies/cases.json`, whole
+and a character at a time, and `frink-server`'s `llama_replies` tests
+hold both answers at every cut of the text.
+
+On the real Nano file, at temperature 0 on `/v1/chat/completions`, a
+request with one tool came back as a thought and one call, and a streamed
+question as a thought and an answer. Put back between their markers, the
+streamed parts equal the text the model wrote, byte for byte.
+
+Found on the way: the pinned parser never refuses a reply. Its grammar
+has no end anchor, so text between two calls silently loses the second
+call. llama-server does not meet this, because a grammar constrains its
+output from `[TOOL_CALLS]` on even under `tool_choice: "auto"`. Here the
+grammar runs only for a forced `tool_choice`.
 
 ## Memory, and how Flash would run
 
@@ -175,6 +192,4 @@ None of these is followed, and none should be before the pin moves.
 
 1. Metal kernels for the delta product and the masked attention, then
    CUDA.
-2. The `[ARGS]` tool calls and `[THINK]` blocks in the server's reply
-   parsers.
-3. The MTP head as a draft, once the pin has PR 35052.
+2. The MTP head as a draft, once the pin has PR 35052.

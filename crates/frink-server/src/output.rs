@@ -201,6 +201,7 @@ impl OutputPosture {
     }
 
     /// Whether at most one call may come back.
+    #[cfg(test)]
     pub(crate) fn is_one_call(&self) -> bool {
         self.one_call
     }
@@ -214,6 +215,11 @@ impl OutputPosture {
 
     /// A parser positioned where this request's prompt left the model.
     pub(crate) fn reasoning_parser(&self) -> Option<ReasoningReader> {
+        if let (Some(format @ ReasoningFormat::Ministral3), Some("")) =
+            (self.reasoning, self.verbatim.as_deref())
+        {
+            return Some(ReasoningReader::Split(ReasoningParser::answer_only(format)));
+        }
         if let Some(prefix) = &self.verbatim {
             return Some(ReasoningReader::Verbatim(prefix.clone()));
         }
@@ -226,7 +232,7 @@ impl OutputPosture {
     }
 
     pub(crate) fn tool_call_parser(&self, tools: &[ToolDef]) -> ToolCallParser {
-        ToolCallParser::new(self.tools, tool_schemas(tools))
+        ToolCallParser::new(self.tools, tool_schemas(tools)).one_call(self.one_call)
     }
 }
 
@@ -327,17 +333,18 @@ fn extract_tool_calls(
     }
     let schemas = tool_schemas(tools);
     let mut formats = vec![native];
-    // Inkling's template reads the tools itself, so no preamble asked
-    // for the Hermes marker, and upstream's grammar has no such rule.
-    if !matches!(native, ToolCallFormat::Qwen25 | ToolCallFormat::Inkling) {
+    // Such a family's template reads the tools itself, so no preamble
+    // asked for the Hermes marker, and upstream's grammar has no such
+    // rule.
+    if native != ToolCallFormat::Qwen25 && !native.reads_whole_reply() {
         formats.push(ToolCallFormat::Qwen25);
     }
     for format in formats {
         let parser = ToolCallParser::new(format, schemas.clone());
         let (content, calls) = parser.parse_complete(text);
-        if !calls.is_empty() {
-            // Upstream keeps an Inkling text block as written.
-            let content = if native == ToolCallFormat::Inkling {
+        if !calls.is_empty() || native.reads_whole_reply() {
+            // Upstream keeps such a family's text as written.
+            let content = if native.reads_whole_reply() {
                 content
             } else {
                 content.trim().to_string()

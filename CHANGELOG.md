@@ -52,6 +52,13 @@ are the ones worth reading twice.
   `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
   cannot parse; it ignored both. A model of kilobytes is no longer
   refused on a host with under 4 GiB free (#863).
+- **Tool calls and reasoning of Ministral 3 and Mistral 5** (#885):
+  `[TOOL_CALLS]name[ARGS]{...}` comes back as tool calls and
+  `[THINK]...[/THINK]` as reasoning, whole and streamed, on chat
+  completions, Responses and Messages; a forced `tool_choice` works too.
+  Both used to arrive as text. The template selects the family, and the
+  parse is held to llama.cpp's own
+  ([`docs/API.md`](docs/API.md#ministral-3-and-mistral-5)).
 - **Mistral 5 Nano and Flash on the CPU** (`nemochonk`; #885, #538), on
   its own engine (`frink_models::models::nemochonk`), from `frink run`,
   `frink serve` and `frink parity`: three residual streams, gated
@@ -363,6 +370,12 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- The text a model writes before its tool calls is returned in `content`
+  on a whole chat completion, as llama-server returns it and as the
+  stream already did. It was dropped.
+- `parallel_tool_calls: false` (`disable_parallel_tool_use` on Messages)
+  holds on the Responses and Messages streams. They sent every call; the
+  whole answers and the chat stream sent one.
 - **A routed expert answers the same in decode and in a long prefill**
   (#885). From 32 tokens the host groups a batch by expert. There an F32
   expert took ggml's dot and in decode another one, and a token's outputs

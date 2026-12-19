@@ -67,6 +67,8 @@ pub mod llama_env;
 mod llama_error;
 #[cfg(test)]
 mod llama_renders;
+#[cfg(test)]
+mod llama_replies;
 mod loaded;
 mod logit_bias;
 mod logprobs;
@@ -2827,23 +2829,10 @@ fn tool_preamble(tools: &[ToolDef]) -> String {
 fn tool_call_deltas(
     events: Vec<crate::policy::parser::ToolCallEvent>,
     opened: &std::cell::Cell<usize>,
-    one_call: bool,
 ) -> (String, Vec<ToolCallDelta>) {
     let mut text = String::new();
     let mut deltas = Vec::new();
     for event in events {
-        // `parallel_tool_calls: false`: a call after the first is not
-        // sent, as the whole-answer parse drops it
-        // (`output::OutputPosture::one_call`).
-        let beyond_first = match &event {
-            crate::policy::parser::ToolCallEvent::CallStart { index, .. }
-            | crate::policy::parser::ToolCallEvent::CallArguments { index, .. }
-            | crate::policy::parser::ToolCallEvent::CallEnd { index, .. } => *index > 0,
-            crate::policy::parser::ToolCallEvent::Text(_) => false,
-        };
-        if one_call && beyond_first {
-            continue;
-        }
         match event {
             crate::policy::parser::ToolCallEvent::Text(chunk) => text.push_str(&chunk),
             crate::policy::parser::ToolCallEvent::CallStart { index, name } => {
@@ -2895,7 +2884,9 @@ fn build_response_message(
         return (
             ChatCompletionResponseMessage {
                 role: "assistant",
-                content: None,
+                // The text before the calls, which the stream sends too
+                // and llama-server returns.
+                content: (!parsed.content.is_empty()).then_some(parsed.content),
                 reasoning_content: parsed.reasoning,
                 tool_calls: Some(calls),
             },
@@ -3380,7 +3371,6 @@ async fn chat_completions_stream(
                         crate::chat_stream_choice::ChoiceEmitter::new(
                             posture.reasoning_parser(),
                             tools_active.then(|| posture.tool_call_parser(&offered_tools)),
-                            posture.is_one_call(),
                         )
                     })
                     .collect(),
@@ -3560,9 +3550,8 @@ async fn chat_completions_stream(
                                     index,
                                     delta: ChatCompletionChunkDelta {
                                         role: Some("assistant"),
-                                        content: (!parsed.content.is_empty()
-                                            && tool_calls.is_empty())
-                                        .then(|| parsed.content.clone()),
+                                        content: (!parsed.content.is_empty())
+                                            .then(|| parsed.content.clone()),
                                         reasoning_content: parsed.reasoning.clone(),
                                         tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
                                     },
@@ -9042,11 +9031,11 @@ pub(crate) mod tests {
         let mut text = String::new();
         for piece in wire.as_bytes().chunks(7) {
             let chunk = String::from_utf8_lossy(piece).into_owned();
-            let (more_text, more) = tool_call_deltas(parser.push(&chunk), &opened, false);
+            let (more_text, more) = tool_call_deltas(parser.push(&chunk), &opened);
             text.push_str(&more_text);
             deltas.extend(more);
         }
-        let (more_text, more) = tool_call_deltas(parser.finish(), &opened, false);
+        let (more_text, more) = tool_call_deltas(parser.finish(), &opened);
         text.push_str(&more_text);
         deltas.extend(more);
 
@@ -9095,10 +9084,10 @@ pub(crate) mod tests {
         let mut text = String::new();
         for piece in wire.as_bytes().chunks(5) {
             let chunk = String::from_utf8_lossy(piece).into_owned();
-            let (more, _) = tool_call_deltas(parser.push(&chunk), &opened, false);
+            let (more, _) = tool_call_deltas(parser.push(&chunk), &opened);
             text.push_str(&more);
         }
-        let (more, _) = tool_call_deltas(parser.finish(), &opened, false);
+        let (more, _) = tool_call_deltas(parser.finish(), &opened);
         text.push_str(&more);
 
         assert_eq!(opened.get(), 1);
@@ -9974,37 +9963,33 @@ pub(crate) mod tests {
     }
 
     /// `parallel_tool_calls: false` on the stream: the second call's
-    /// events are not sent, and the first call and the text are.
+    /// events are not sent, and the first call and the text are. The
+    /// parser every route streams through drops them, so the Responses
+    /// and Messages streams keep the rule too.
     #[test]
     fn a_stream_with_one_call_sends_only_the_first() {
-        use crate::policy::parser::ToolCallEvent as E;
-        let events = || {
-            vec![
-                E::Text("ok ".into()),
-                E::CallStart {
-                    index: 0,
-                    name: "f".into(),
-                },
-                E::CallArguments {
-                    index: 0,
-                    fragment: "{}".into(),
-                },
-                E::CallStart {
-                    index: 1,
-                    name: "g".into(),
-                },
-                E::CallArguments {
-                    index: 1,
-                    fragment: "{}".into(),
-                },
-            ]
-        };
-        let opened = std::cell::Cell::new(0);
-        let (text, both) = tool_call_deltas(events(), &opened, false);
-        assert_eq!((text.as_str(), both.len(), opened.get()), ("ok ", 4, 2));
-        let opened = std::cell::Cell::new(0);
-        let (text, one) = tool_call_deltas(events(), &opened, true);
-        assert_eq!((text.as_str(), one.len(), opened.get()), ("ok ", 2, 1));
+        let text = "ok <tool_call>{\"name\": \"f\"}</tool_call>\
+                    <tool_call>{\"name\": \"g\"}</tool_call>";
+        let tools: Vec<ToolDef> = serde_json::from_value(serde_json::json!([
+            {"type": "function", "function": {"name": "f"}},
+            {"type": "function", "function": {"name": "g"}},
+        ]))
+        .unwrap();
+        for (one, calls) in [(false, 2), (true, 1)] {
+            let posture = output::OutputPosture::resolve_full(
+                None,
+                crate::policy::parser::ToolCallFormat::Qwen25,
+                "",
+            )
+            .one_call(one);
+            let opened = std::cell::Cell::new(0);
+            let (sent, deltas) =
+                tool_call_deltas(posture.tool_call_parser(&tools).push(text), &opened);
+            assert_eq!(
+                (sent.as_str(), deltas.len(), opened.get()),
+                ("ok ", 2 * calls, calls)
+            );
+        }
     }
 
     /// The wire field reaches the sampler, compiled.
@@ -10899,7 +10884,7 @@ pub(crate) mod tests {
             "<|im_start|>assistant\n<think>\n",
         );
         let mut emitter =
-            crate::chat_stream_choice::ChoiceEmitter::new(posture.reasoning_parser(), None, false);
+            crate::chat_stream_choice::ChoiceEmitter::new(posture.reasoning_parser(), None);
         let mut content = String::new();
         for chunk in ["hmm", "\n</thi", "nk>\nok"] {
             let delta = emitter.push(chunk);

@@ -1,0 +1,151 @@
+// The oracle's reply parse: what llama-server's chat code at the pin
+// (common/chat.cpp, common_chat_session) makes of a model's output, with
+// no model loaded.
+//
+//   chat_parse <template> <bos> <eos> < cases.json > replies.json
+//
+// cases.json is {"tools": [...], "cases": [{"name", "output", and
+// optionally "tools": false, "tool_choice", "parallel_tool_calls",
+// "reasoning_format"}]}. Each case is read the two ways the server reads
+// a reply: `whole` is the parse of the finished text (finish()), and
+// `streamed` is the sum of the deltas a client gets when the text
+// arrives one character at a time (feed(), then finish(), through
+// common_chat_msg_diff::compute_diffs as tools/server/server-task.cpp
+// does). `error` beside either is what the server answers with instead:
+// a stream whose finished parse has fewer calls than it already sent
+// throws there.
+//
+// llama.cpp logs to stdout, so stdout is pointed at stderr until the
+// answer is written.
+#include "chat.h"
+#include "common.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <exception>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <unistd.h>
+
+static common_json message(const common_chat_msg & msg) {
+    common_json out   = common_json::object();
+    out["reasoning"]  = msg.reasoning_content;
+    out["content"]    = msg.content;
+    common_json calls = common_json::array();
+    for (const auto & call : msg.tool_calls) {
+        common_json one   = common_json::object();
+        one["name"]       = call.name;
+        one["arguments"]  = call.arguments;
+        calls.push_back(one);
+    }
+    out["calls"] = calls;
+    return out;
+}
+
+// The first line of what was thrown: the rest quotes the message.
+static common_json failure(const std::exception & e) {
+    const std::string what  = e.what();
+    common_json       error = common_json::object();
+    error["error"]          = what.substr(0, what.find('\n'));
+    return error;
+}
+
+static size_t char_len(unsigned char lead) {
+    return lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+}
+
+int main(int argc, char ** argv) {
+    if (argc != 4) {
+        fprintf(stderr, "usage: %s <template> <bos> <eos> < cases.json\n", argv[0]);
+        return 2;
+    }
+    const int answer = dup(STDOUT_FILENO);
+    dup2(STDERR_FILENO, STDOUT_FILENO);
+
+    try {
+        std::ifstream     file(argv[1], std::ios::binary);
+        const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        if (source.empty()) {
+            fprintf(stderr, "chat_parse: cannot read %s\n", argv[1]);
+            return 1;
+        }
+        const std::string text((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>());
+        common_json       spec  = common_json::parse(text);
+        auto              tmpls = common_chat_templates_init(/* model= */ nullptr, source, argv[2], argv[3]);
+
+        common_json replies = common_json::object();
+        for (const auto & test : spec.at("cases")) {
+            common_chat_templates_inputs inputs;
+            common_json                  user = common_json::object();
+            user["role"]                      = "user";
+            user["content"]                   = "Hi";
+            common_json messages              = common_json::array();
+            messages.push_back(user);
+            inputs.messages = common_chat_msgs_parse_oaicompat(messages);
+            if (test.value("tools", true)) {
+                inputs.tools = common_chat_tools_parse_oaicompat(spec.at("tools"));
+            }
+            inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(
+                test.value("tool_choice", common_json("auto")), inputs.tools);
+            inputs.parallel_tool_calls   = test.value("parallel_tool_calls", true);
+            inputs.add_generation_prompt = true;
+            inputs.enable_thinking       = true;
+            inputs.reasoning_format =
+                common_reasoning_format_from_name(test.value("reasoning_format", std::string("auto")));
+
+            const std::string output = test.at("output").get<std::string>();
+            common_json       reply  = common_json::object();
+            {
+                common_chat_session session(tmpls.get(), nullptr, inputs, common_chat_session_params());
+                try {
+                    reply["whole"] = message(session.finish(common_chat_input(output)));
+                } catch (const std::exception & e) {
+                    reply["whole"] = failure(e);
+                }
+            }
+            {
+                common_chat_session session(tmpls.get(), nullptr, inputs, common_chat_session_params());
+                common_chat_msg     sent;
+                common_chat_msg     last;
+                const auto          send = [&](const common_chat_msg & now) {
+                    for (const auto & diff : common_chat_msg_diff::compute_diffs(last, now)) {
+                        sent.reasoning_content += diff.reasoning_content_delta;
+                        sent.content += diff.content_delta;
+                        if (diff.tool_call_index != std::string::npos) {
+                            sent.tool_calls.resize(std::max(sent.tool_calls.size(), diff.tool_call_index + 1));
+                            auto & call = sent.tool_calls[diff.tool_call_index];
+                            call.name += diff.tool_call_delta.name;
+                            call.arguments += diff.tool_call_delta.arguments;
+                        }
+                    }
+                    last = now;
+                };
+                try {
+                    for (size_t at = 0; at < output.size();) {
+                        const size_t len = char_len((unsigned char) output[at]);
+                        send(session.feed(common_chat_input(output.substr(at, len))));
+                        at += len;
+                    }
+                    send(session.finish(common_chat_input("")));
+                    reply["streamed"] = message(sent);
+                } catch (const std::exception & e) {
+                    reply["streamed"]          = message(sent);
+                    reply["streamed"]["error"] = failure(e)["error"];
+                }
+            }
+            replies[test.at("name").get<std::string>()] = reply;
+        }
+        const std::string out = replies.dump(2) + "\n";
+        FILE *            f   = fdopen(answer, "wb");
+        if (f == nullptr || fwrite(out.data(), 1, out.size(), f) != out.size() || fclose(f) != 0) {
+            fprintf(stderr, "chat_parse: cannot write the answer\n");
+            return 1;
+        }
+    } catch (const std::exception & e) {
+        fprintf(stderr, "chat_parse: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}

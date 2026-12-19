@@ -1053,7 +1053,8 @@ answer's own leading (when no block came first) and trailing whitespace
 is kept.
 
 The family comes from the served model's name, else from the chat
-template. A model for which neither implies a family gets no reasoning
+template; for Inkling and Ministral 3 the template decides whatever the
+name. A model for which neither implies a family gets no reasoning
 parser, so a literal `<think>` in its output stays in `content`. A
 request's `reasoning_format: "none"` turns the split off for that
 request (see the request field table).
@@ -1106,6 +1107,43 @@ GGUF is served on its own engine, on the CPU or Metal (see
 [`MODELS.md`](MODELS.md)); `n` > 1 is refused there by name, as on every
 dedicated engine.
 
+### Ministral 3 and Mistral 5
+
+Ministral 3, Magistral, Devstral Small, Mistral Large 3 and Mistral 5 think between
+`[THINK]` and `[/THINK]` and call tools as `[TOOL_CALLS]name[ARGS]{...}`,
+one call after the other. The family is chosen by the chat template's
+text, as llama.cpp chooses it: `[SYSTEM_PROMPT]`, `[TOOL_CALLS]` and
+`[ARGS]` in the source and no `[CALL_ID]`. A reply is read as
+`common/parsers/ministral3.cpp` reads it, on `/v1/chat/completions`,
+`/v1/responses` and `/v1/messages`, whole and streamed:
+
+- A thought is read only when `[THINK]` is the first byte of the reply.
+  It ends at `[/THINK]` or at `[TOOL_CALLS]`, whichever comes first, so a
+  `[TOOL_CALLS]` quoted in a thought ends it. Whitespace inside the
+  markers is kept; a thought of nothing else is none. Whitespace before
+  the answer is dropped, after it kept.
+- Text is everything up to the first `[TOOL_CALLS]`, and comes back
+  beside the calls. A marker inside an argument string is part of the
+  string.
+- The reply ends at the first byte that does not fit: text or whitespace
+  after a call, a tool the request did not offer, a call with no
+  `[ARGS]`, arguments that are not JSON. What follows is dropped, not
+  delivered, and the calls before it stand.
+- A call cut off by `max_tokens` keeps the arguments it has, so they may
+  not be valid JSON (`{"city": "Ro`), and the reply says `length`. On a
+  whole `/v1/messages` answer, whose `input` is an object, they are `{}`.
+  A call cut before its `[ARGS]` is dropped.
+- Arguments stream as they are written. If they then turn out not to be
+  JSON, the whole answer drops the call, but a stream has sent its start:
+  the client is left with arguments that do not parse. llama-server ends
+  such a stream with an error when the reply also had text, a thought or
+  an earlier call.
+- With `reasoning_format: "none"` the thought stays in `content` with its
+  markers.
+
+Mistral Small 3.2 writes a `[CALL_ID]` between the name and `[ARGS]`.
+That is another format, which is not read.
+
 ### Replaying it
 
 `reasoning_content` (alias `reasoning`) is accepted on request
@@ -1153,6 +1191,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Hermes / Qwen2.5 | `<tool_call>{"name": …, "arguments": {…}}</tool_call>` |
 | Llama 3 | `<\|python_tag\|>{"name": …, "parameters": {…}}`, or the same object bare. A bare turn that opens with `{` is read as a call; one naming no offered tool is returned as text |
 | Mistral | `[TOOL_CALLS] [{…}]` |
+| Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
 | Qwen3-Coder | `<function=name><parameter=key>value</parameter></function>` |
 | GLM-4.7 | `<arg_key>k</arg_key><arg_value>v</arg_value>` |
 | DeepSeek | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…` |
@@ -1165,8 +1204,10 @@ implies, resolved the same way on `/v1/chat/completions`,
 
 - Every call is returned, with ids `call_0`, `call_1`, …; correlate by
   index.
-- On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax
-  and muse-glimmer stream arguments as deltas: the first delta carries
+- Text before the calls comes back in `content`, whole and streamed;
+  the field is left out when there was none.
+- On the private decode path, Qwen3-Coder, GLM-4.7, DeepSeek, MiniMax,
+  muse-glimmer and Ministral 3 stream arguments as deltas: the first delta carries
   `index`, `id`, `type` and `function.name` with empty arguments, later
   ones only more `function.arguments` text. Concatenate in `index`
   order and parse. `/v1/messages` streams `content_block_start` with a
@@ -1567,6 +1608,7 @@ a call runs to `max_tokens` and finishes `"length"`.
 | Shape | Formats | Root rule |
 |---|---|---|
 | JSON payload | Hermes/Qwen2.5, Llama 3, Mistral | a marker, a JSON object naming the tool, a closing marker |
+| Named | `ministral3` | `[TOOL_CALLS]NAME[ARGS]`, then JSON |
 | Elements | `qwen3_coder`, `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
 | Harmony | `gpt_oss` | a channel header addressed to `functions.<name>`, then JSON |
 | Pairs | `gemma4` | `call:NAME{k:v,k:v}`, the values in Gemma's own quoting |

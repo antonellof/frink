@@ -1,11 +1,11 @@
-//! The two rules the Responses and Anthropic streams share, held in
+//! The three rules the Responses and Anthropic streams share, held in
 //! one place.
 //!
 //! Both protocols carry their own `GenEvent`, and they genuinely
 //! differ: Anthropic's `Done` reports the client's own matched stop
 //! sequence and its `Failed` carries a `StatusCode`, where the
 //! Responses one carries a static error code. So the thing to share is
-//! not the type -- it is the two rules that were written twice against
+//! not the type -- it is the rules that were written twice against
 //! it, and that a reader would have to diff two files to confirm still
 //! agree.
 //!
@@ -21,6 +21,11 @@
 //! "the model is producing text" starts a text block for a message
 //! that has none. Two copies of that rule is two chances for one
 //! protocol to keep it and the other to lose it.
+//!
+//! # One reading of a reply
+//!
+//! [`ReplyReader`] is the reasoning split feeding the tool-call parser,
+//! the loop both routes run over the generated pieces.
 //!
 //! # The keepalive, and why the receiver rides in the state
 //!
@@ -44,10 +49,71 @@ use futures_util::Stream;
 pub(crate) trait StreamEvent: Send + 'static {
     /// Injected by [`with_keepalive`], never by a generator.
     fn keepalive() -> Self;
+    fn reasoning(text: String) -> Self;
     fn content(text: String) -> Self;
     fn call_start(index: usize, name: String) -> Self;
     fn call_arguments(index: usize, fragment: String) -> Self;
     fn call_end(index: usize, arguments: String) -> Self;
+}
+
+/// One streamed reply's parsers, from the posture its request resolved.
+pub(crate) struct ReplyReader {
+    reasoning: Option<crate::output::ReasoningReader>,
+    tools: Option<crate::policy::parser::ToolCallParser>,
+}
+
+impl ReplyReader {
+    /// `offered` is empty when the request has no live tools.
+    pub(crate) fn new(posture: &crate::output::OutputPosture, offered: &[crate::ToolDef]) -> Self {
+        ReplyReader {
+            reasoning: posture.reasoning_parser(),
+            tools: (!offered.is_empty()).then(|| posture.tool_call_parser(offered)),
+        }
+    }
+
+    /// One generated piece, as protocol events.
+    pub(crate) fn push<E: StreamEvent>(&mut self, chunk: &str) -> Vec<E> {
+        let delta = match self.reasoning.as_mut() {
+            Some(parser) => parser.push(chunk),
+            None => crate::policy::parser::reasoning::ReasoningDelta {
+                reasoning: String::new(),
+                content: chunk.to_string(),
+            },
+        };
+        self.events(delta, false)
+    }
+
+    /// Whatever both parsers still withhold when the reply ends. A run
+    /// that could have become a marker and did not is ordinary output;
+    /// dropping it truncates every answer whose tail looks like half a
+    /// `</think>`.
+    pub(crate) fn finish<E: StreamEvent>(&mut self) -> Vec<E> {
+        let tail = self.reasoning.as_mut().map(|p| p.flush());
+        self.events(tail.unwrap_or_default(), true)
+    }
+
+    fn events<E: StreamEvent>(
+        &mut self,
+        delta: crate::policy::parser::reasoning::ReasoningDelta,
+        at_end: bool,
+    ) -> Vec<E> {
+        let mut out = Vec::new();
+        if !delta.reasoning.is_empty() {
+            out.push(E::reasoning(delta.reasoning));
+        }
+        match self.tools.as_mut() {
+            Some(parser) => {
+                let mut events = parser.push(&delta.content);
+                if at_end {
+                    events.extend(parser.finish());
+                }
+                out.extend(events.into_iter().flat_map(map_tool_event));
+            }
+            None if !delta.content.is_empty() => out.push(E::content(delta.content)),
+            None => {}
+        }
+        out
+    }
 }
 
 /// Maps one parser event to zero or more protocol events.
@@ -103,6 +169,7 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Ev {
         Keepalive,
+        Reasoning(String),
         Content(String),
         CallStart(usize, String),
         CallArguments(usize, String),
@@ -112,6 +179,9 @@ mod tests {
     impl StreamEvent for Ev {
         fn keepalive() -> Self {
             Ev::Keepalive
+        }
+        fn reasoning(text: String) -> Self {
+            Ev::Reasoning(text)
         }
         fn content(text: String) -> Self {
             Ev::Content(text)
