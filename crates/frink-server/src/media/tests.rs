@@ -1,7 +1,7 @@
 //! `crate::media`: the URL rules held to `handle_media`, the part
 //! joining held to `concat_content_parts`, the startup refusals, and (on
 //! CPU builds) an image sent as a `data:` URI through the HTTP layer of
-//! all three chat routes, against libmtmd + libllama's tokens.
+//! every route that takes one, against libmtmd + libllama's tokens.
 
 use std::path::{Path, PathBuf};
 
@@ -367,6 +367,8 @@ mod served {
     use crate::tests::{get_json_uri, post_json_uri, test_app_with_state, test_state};
     use crate::{chat_template, GgufModel, Model};
 
+    mod other_routes;
+
     /// A libmtmd golden (`frink-models/tests/fixtures/mtmd_decode/`,
     /// `tools/oracle/mtmd_decode.cpp`): its text model and projector
     /// fixtures, and the PNG of each of its images in prompt order. Its
@@ -502,6 +504,12 @@ mod served {
     /// content and nothing else, so the prompt the decode sees is the
     /// golden's.
     fn app(case: Case) -> (axum::Router, String) {
+        let content = "{% for m in messages %}{{ m['content'] }}{% endfor %}";
+        app_with(case, content, None)
+    }
+
+    /// [`app`] with another template, and a context of `limit` tokens.
+    fn app_with(case: Case, template: &str, limit: Option<usize>) -> (axum::Router, String) {
         let Ok(crate::model::Checkpoint {
             model: crate::model::LoadedModel::Gguf(g),
             ..
@@ -515,6 +523,7 @@ mod served {
         let tower = VisionTower::open(fixture(&format!("{}_tiny.gguf", case.mmproj))).unwrap();
         let (_, tokens, _) = golden(case);
         let want = g.tokenizer.decode(&tokens);
+        let shape = frink_models::KvShape::host(&g.decoder.config);
         let model = Model::Gguf(GgufModel {
             decoder: Arc::new(g.decoder),
             tokenizer: Arc::new(g.tokenizer),
@@ -522,15 +531,14 @@ mod served {
             bos_id: g.bos_id,
             facts: g.facts,
             is_synthetic: false,
-            chat_template: chat_template::PromptTemplate::from_source(
-                Some("{% for m in messages %}{{ m['content'] }}{% endfor %}"),
-                None,
-                None,
-            ),
+            chat_template: chat_template::PromptTemplate::from_source(Some(template), None, None),
             draft: None,
             mmproj: Some(Arc::new(tower)),
         });
-        let state = test_state(model, ResponseCache::new(4, Duration::from_secs(60)));
+        let mut state = test_state(model, ResponseCache::new(4, Duration::from_secs(60)));
+        let active = state.active.get_mut().unwrap().as_mut().unwrap();
+        Arc::get_mut(active).unwrap().ceiling =
+            limit.map(|limit| Arc::new(crate::budget::ContextCeiling::new(Some(limit), shape)));
         (test_app_with_state(Arc::new(state)), want)
     }
 
@@ -574,7 +582,7 @@ mod served {
     /// `generate::generate`); the tokens go wrong.
     #[tokio::test]
     async fn an_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(ONE).await;
+        every_route_answers_libmtmds_tokens(ONE).await;
     }
 
     /// Two images in one request, through the three routes: libmtmd's
@@ -585,7 +593,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn several_images_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(TWO).await;
+        every_route_answers_libmtmds_tokens(TWO).await;
     }
 
     /// A Gemma 3 image through the three routes: the server's prompt
@@ -596,7 +604,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn a_gemma3_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(GEMMA3).await;
+        every_route_answers_libmtmds_tokens(GEMMA3).await;
     }
 
     /// A Pixtral image through the three routes: the tower's one marker
@@ -606,7 +614,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(PIXTRAL).await;
+        every_route_answers_libmtmds_tokens(PIXTRAL).await;
     }
 
     /// A LLaVA image through the three routes: no marker around it, and
@@ -616,7 +624,7 @@ mod served {
     /// the tokens go wrong.
     #[tokio::test]
     async fn a_llava_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(LLAVA).await;
+        every_route_answers_libmtmds_tokens(LLAVA).await;
     }
 
     /// LLaVA 1.6's tiles through the three routes.
@@ -624,7 +632,7 @@ mod served {
     /// Sabotage: the overview before the tiles (`mmproj::markers`); red.
     #[tokio::test]
     async fn llava16_tiles_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(LLAVA16).await;
+        every_route_answers_libmtmds_tokens(LLAVA16).await;
     }
 
     /// Two tiled images in one request through the three routes: each
@@ -635,7 +643,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn idefics3_images_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(IDEFICS3).await;
+        every_route_answers_libmtmds_tokens(IDEFICS3).await;
     }
 
     /// A tiled image and a whole one through the three routes.
@@ -643,7 +651,7 @@ mod served {
     /// Sabotage: `</img>` dropped (`mmproj::markers`); red.
     #[tokio::test]
     async fn internvl_images_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(INTERNVL).await;
+        every_route_answers_libmtmds_tokens(INTERNVL).await;
     }
 
     /// A sliced image and a whole one through the three routes.
@@ -652,7 +660,7 @@ mod served {
     /// red.
     #[tokio::test]
     async fn minicpmv_images_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(MINICPMV).await;
+        every_route_answers_libmtmds_tokens(MINICPMV).await;
     }
 
     /// An image's rows are counted before the encoder runs: a deployment
@@ -821,14 +829,14 @@ mod served {
             "a process started without --no-mmproj-offload encodes on Metal"
         );
         let before = frink_metal::metal_encode_stats().dispatches;
-        every_chat_route_answers_libmtmds_tokens(case).await;
+        every_route_answers_libmtmds_tokens(case).await;
         assert!(
             frink_metal::metal_encode_stats().dispatches > before,
             "no Metal dispatch was encoded, so this run proves nothing about Metal"
         );
     }
 
-    async fn every_chat_route_answers_libmtmds_tokens(case: Case) {
+    async fn every_route_answers_libmtmds_tokens(case: Case) {
         let (app, want) = app(case);
         let (_, _, rows) = golden(case);
         let parts = parts(case);
@@ -897,27 +905,7 @@ mod served {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["output"][0]["content"][0]["text"], want, "{body}");
         assert_eq!(body["usage"]["input_tokens"], rows, "{body}");
-    }
 
-    /// `count_tokens` cannot count an image's rows without encoding
-    /// it, so it refuses one by name rather than counting its marker.
-    #[tokio::test]
-    async fn count_tokens_refuses_an_image_by_name() {
-        let (app, _) = app(ONE);
-        let data = png_data_uri("large");
-        let (status, body) = post_json_uri(
-            &app,
-            "/v1/messages/count_tokens",
-            json!({"model": "m", "messages": [{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                    "data": data.trim_start_matches("data:image/png;base64,")}},
-            ]}]}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
-        assert!(
-            body.to_string().contains("count_tokens with an image"),
-            "{body}"
-        );
+        other_routes::answer_libmtmds_tokens(&app, case, &want, rows).await;
     }
 }

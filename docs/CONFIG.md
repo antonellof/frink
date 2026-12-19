@@ -26,6 +26,7 @@ are declared on; see [CLI.md](CLI.md#server-flags).
 | `FRINK_MODEL_DIR` | Extra directory `GET /admin/models` scans and `POST /admin/download` writes into. Default: the directory holding `FRINK_MODEL_PATH`; with neither, downloads are refused (`412`) |
 | `FRINK_MMPROJ_PATH` | The multimodal projector for the model, what `-mm` / `--mmproj` sets. Checked against the startup model at startup and refused by name where it cannot serve ([API.md](API.md#image-input)) |
 | `FRINK_MEDIA_PATH` | The directory a `file://` image URL is read from, what `--media-path` sets. Unset, `file://` is refused |
+| `LLAMA_MEDIA_MARKER` | llama-server's own variable, read the same way: the marker a `/completion` `prompt_string` holds where each `multimodal_data` image goes. Unset or empty, one is drawn per process; `/props` reports it as `media_marker` ([API.md](API.md#image-input)) |
 | `FRINK_MODEL_NAME` | The model name in `/v1/models` and every response's `model` field. Same as `--alias` |
 | `FRINK_ADDR` | Bind address, e.g. `127.0.0.1:8383`. `--host` / `--port` win over it |
 | `FRINK_LORA` | Comma-separated `path:scale` LoRA specs, what `--lora` / `--lora-scaled` set. Applied at every model load, hot-swaps included, or the checkpoint is refused by name |
@@ -180,8 +181,9 @@ experts are resident or what is computed.
 
 Expert reads bypass the OS file cache (`O_DIRECT` on Linux, `F_NOCACHE`
 on macOS), so a read expert is in RAM once, in the store. A filesystem
-that refuses is read through the cache instead, with a line saying so;
-other systems always are. `FRINK_EXPERT_IO=cached` asks for the file
+that refuses is read through the cache instead, with a line saying so,
+and on Linux the pages of each read are dropped after it; other systems
+always read through it. `FRINK_EXPERT_IO=cached` asks for the file
 cache, which can pay when the checkpoint does fit in RAM. On Metal the
 streamed experts are left out of the buffers that map the checkpoint, so
 they stay out of the file cache there too, but for the pages they share

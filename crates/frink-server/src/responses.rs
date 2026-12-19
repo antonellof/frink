@@ -399,6 +399,7 @@ fn convert_input_item(item: &Value) -> Vec<Turn> {
         "function_call_output" => vec![Turn {
             role: "tool".to_string(),
             content: Some(stringify(item.get("output"))),
+            parts: input_parts(item.get("output")),
             tool_call_id: Some(
                 item.get("call_id")
                     .and_then(Value::as_str)
@@ -510,10 +511,13 @@ fn input_text(content: Option<&Value>) -> String {
 }
 
 /// A part list holding an `input_image`, as the parts llama-server makes
-/// of it (`server-chat.cpp:97-117`): each text part (by the same rule as
-/// [`input_text`]) a `text` part, each `input_image` an `image_url` part
-/// whose URL is its `image_url` string. `None` for any content without
-/// an image, which [`input_text`] renders as before.
+/// of it (a message's content, `server-chat.cpp:97-117`, and a
+/// `function_call_output`'s output, `:230-250`): each text part (by the
+/// same rule as [`input_text`]) a `text` part, each `input_image` an
+/// `image_url` part whose URL is its `image_url` string. Any other part
+/// keeps its type, which `crate::media` refuses by name, as upstream
+/// refuses an `input_file`. `None` for any content without an image,
+/// which the caller renders as before.
 fn input_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
     let parts = content?.as_array()?;
     let is_image = |p: &Value| p.get("type").and_then(Value::as_str) == Some("input_image");
@@ -523,22 +527,24 @@ fn input_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
     Some(
         parts
             .iter()
-            .filter_map(|part| {
+            .map(|part| {
                 if is_image(part) {
                     let url = part.get("image_url").and_then(Value::as_str);
-                    return Some(crate::ContentPart::image_url(url.map(str::to_string)));
+                    return crate::ContentPart::image_url(url.map(str::to_string));
                 }
-                let text = input_text(Some(&Value::Array(vec![part.clone()])));
-                let textual = match part {
-                    Value::Object(map) => {
-                        matches!(
-                            map.get("type").and_then(Value::as_str),
-                            Some("input_text" | "output_text" | "text")
-                        ) || map.contains_key("text")
+                if let Value::Object(map) = part {
+                    let kind = map.get("type").and_then(Value::as_str).unwrap_or_default();
+                    let textual = matches!(kind, "input_text" | "output_text" | "text")
+                        || map.contains_key("text");
+                    if !textual {
+                        return crate::ContentPart {
+                            kind: kind.to_string(),
+                            text: None,
+                            image_url: None,
+                        };
                     }
-                    _ => true,
-                };
-                textual.then(|| crate::ContentPart::text(text))
+                }
+                crate::ContentPart::text(input_text(Some(&Value::Array(vec![part.clone()]))))
             })
             .collect(),
     )
@@ -2185,6 +2191,32 @@ mod tests {
                        "output": {"temp": 20}}],
         }));
         assert_eq!(text_of(&chat.messages[0]), r#"{"temp":20}"#);
+    }
+
+    /// An output holding an `input_image` is parts in order, as a
+    /// message's is (`server-chat.cpp:230-250`), and a part that is
+    /// neither text nor an image keeps its type for `crate::media` to
+    /// refuse.
+    ///
+    /// Sabotage: leave `parts` off `function_call_output`; the output is
+    /// its JSON.
+    #[test]
+    fn an_image_in_a_function_call_output_is_a_part() {
+        let chat = converted(json!({
+            "model": "m",
+            "input": [{"type": "function_call_output", "call_id": "c", "output": [
+                {"type": "input_text", "text": "a"},
+                {"type": "input_image", "image_url": "data:image/png;base64,QUJD"},
+                {"type": "input_file", "file_id": "f"},
+            ]}],
+        }));
+        assert_eq!(chat.messages[0].role, "tool");
+        assert_eq!(chat.messages[0].tool_call_id.as_deref(), Some("c"));
+        let Some(MessageContent::Parts(parts)) = &chat.messages[0].content else {
+            panic!("an output holding an image is parts");
+        };
+        let kinds: Vec<&str> = parts.iter().map(|p| p.kind.as_str()).collect();
+        assert_eq!(kinds, ["text", "image_url", "input_file"]);
     }
 
     /// Responses tools are flat; chat tools are nested. Both convert,

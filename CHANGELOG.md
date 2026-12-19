@@ -146,6 +146,15 @@ are the ones worth reading twice.
   first three tokens on three of them, with the text llama.cpp's own Metal
   build gives.
   MiniCPM-V 4.6 and 4.7 are other projectors, refused by name.
+- **Images on the rest of the server's routes** (#407): in a Messages
+  `tool_result` (they were dropped) and in a Responses
+  `function_call_output` (the model was shown their JSON), and as
+  `multimodal_data` on `/completion` and `/completions`, with the marker
+  `/props` now reports as `media_marker` (`LLAMA_MEDIA_MARKER` sets it).
+  `/v1/messages/count_tokens` counts an image's rows without encoding
+  it. `/v1/completions` refuses `multimodal_data` by name, as it is not
+  read there in llama-server. Every golden the chat routes are held to
+  runs through these too, on the CPU and on Metal.
 
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
   `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
@@ -460,6 +469,15 @@ are the ones worth reading twice.
   loads** (#842), as upstream does now. The attention temperature and
   the Q/K norm follow the layers the file names. A declared zero is full
   attention on every layer, with no temperature. Both were refused.
+- **`/v1/messages/count_tokens` counts the BOS** (#407) on a model that
+  adds one. It was one token below the `usage.input_tokens` the same
+  body reported.
+- **A prompt whose media markers and images differ in number is a 400**
+  (#407), as in llama-server. It was a 501 on the chat routes, where a
+  template that drops or repeats a message's content causes it.
+- **A Responses message holding an image and a part that is neither text
+  nor an image is a 400** (#407), as in llama-server. The other part
+  used to be dropped.
 
 ### Fixed
 
@@ -546,6 +564,11 @@ are the ones worth reading twice.
 - `parallel_tool_calls: false` (`disable_parallel_tool_use` on Messages)
   holds on the Responses and Messages streams. They sent every call; the
   whole answers and the chat stream sent one.
+- **Streamed experts stay out of the file cache where `O_DIRECT` is
+  refused (#935).** On Linux, a filesystem that refuses direct reads left
+  the pages the kernel read ahead of each expert or Engram row in the
+  cache, beside the copy in memory. The fallback now reads without
+  read-ahead. `FRINK_EXPERT_IO=cached` keeps it.
 - **A routed expert answers the same in decode and in a long prefill**
   (#885). From 32 tokens the host groups a batch by expert. There an F32
   expert took ggml's dot and in decode another one, and a token's outputs
