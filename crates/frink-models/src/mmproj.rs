@@ -4,7 +4,7 @@
 //! What exists (steps 1 to 8): the Qwen2-VL vision tower
 //! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters), the
 //! Qwen3-VL one (`qwen3vl_merger`), Gemma 3's (`gemma3`, step 7),
-//! Pixtral's (`pixtral`, step 7), LLaVA 1.5's (`mlp`, step 7),
+//! Pixtral's (`pixtral`, step 7), LLaVA 1.5's and 1.6's (`mlp`, step 7),
 //! Idefics3's (`idefics3`, SmolVLM, step 7) and InternVL's (`internvl`,
 //! step 7) loaded ([`config`], [`gemma3`], [`pixtral`], [`llava`],
 //! [`idefics3`], [`internvl`]), their image

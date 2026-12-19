@@ -115,7 +115,7 @@ impl SmartResize {
 }
 
 /// How a preprocessor sizes the image before normalising it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resize {
     /// `mtmd_image_preprocessor_dyn_size` with `PAD_NONE` (Qwen-VL):
     /// resize with the bicubic filter to [`SmartResize::target`].
@@ -137,8 +137,8 @@ pub enum Resize {
         /// `hparams.image_pad_color`.
         pad: [u8; 3],
     },
-    /// `mtmd_image_preprocessor_idefics3` and `_internvl`: an overview
-    /// and a grid of tiles.
+    /// `mtmd_image_preprocessor_idefics3`, `_internvl` and `_llava_uhd`:
+    /// an overview and a grid of tiles.
     Tiles(TileResize),
 }
 
@@ -146,8 +146,8 @@ impl Resize {
     /// The side of the square the tower reads, whole image or tile; 0
     /// where the preprocessor sizes each image.
     pub fn square_side(&self) -> usize {
-        match *self {
-            Self::Letterbox { side, .. } | Self::Tiles(TileResize { side, .. }) => side,
+        match self {
+            Self::Letterbox { side, .. } | Self::Tiles(TileResize { side, .. }) => *side,
             Self::Smart(_) | Self::SmartLetterbox(_) => 0,
         }
     }
@@ -159,11 +159,11 @@ impl Resize {
         width: usize,
         height: usize,
     ) -> Result<ImageParts<(usize, usize)>, MmprojError> {
-        Ok(match *self {
+        Ok(match self {
             Self::Smart(smart) | Self::SmartLetterbox(smart) => {
                 ImageParts::One(smart.target(width, height))
             }
-            Self::Letterbox { side, .. } => ImageParts::One((side, side)),
+            Self::Letterbox { side, .. } => ImageParts::One((*side, *side)),
             Self::Tiles(tiles) => {
                 let tile = (tiles.side, tiles.side);
                 let Some(grid) = tiles.grid(width, height)? else {
@@ -182,7 +182,7 @@ impl Resize {
     /// `img` as the tower reads it, before normalising: resized, or cut
     /// into an overview and tiles.
     pub fn apply(&self, img: &RgbImage) -> Result<ImageParts<RgbImage>, MmprojError> {
-        Ok(ImageParts::One(match *self {
+        Ok(ImageParts::One(match self {
             Self::Smart(smart) => {
                 let (w, h) = smart.target(img.width, img.height);
                 resize_bicubic(img, w, h)
@@ -193,7 +193,7 @@ impl Resize {
                 Resample::Bicubic,
                 [0; 3],
             ),
-            Self::Letterbox { side, filter, pad } => letterbox(img, (side, side), filter, pad),
+            Self::Letterbox { side, filter, pad } => letterbox(img, (*side, *side), *filter, *pad),
             Self::Tiles(tiles) => return tiles.cut(img),
         }))
     }
@@ -439,7 +439,7 @@ pub fn normalize(img: &RgbImage, mean: [f32; 3], std: [f32; 3]) -> NormalizedIma
 /// normalised.
 pub fn preprocess(
     img: &RgbImage,
-    resize: Resize,
+    resize: &Resize,
     mean: [f32; 3],
     std: [f32; 3],
 ) -> Result<ImageParts<NormalizedImage>, MmprojError> {

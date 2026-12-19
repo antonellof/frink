@@ -23,6 +23,7 @@ include!("common/mmproj_qwen3vl_goldens.rs");
 include!("common/mmproj_gemma3_goldens.rs");
 include!("common/mmproj_pixtral_goldens.rs");
 include!("common/mmproj_llava_goldens.rs");
+include!("common/mmproj_llava16_goldens.rs");
 include!("common/mmproj_idefics3_goldens.rs");
 include!("common/mmproj_internvl_goldens.rs");
 
@@ -100,10 +101,11 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 
 /// The seven step 1 to 3 goldens, the two BF16 ones, step 7's four
 /// Gemma 3 ones, its six Pixtral ones, its six LLaVA ones, its six
-/// Idefics3 ones and its six InternVL ones (every tile and the overview): name, mmproj, image,
+/// Idefics3 ones, its six InternVL ones and its four LLaVA 1.6 ones
+/// (every tile and the overview): name, mmproj, image,
 /// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 37] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 41] {
     [
         (
             "qwen2vl_small",
@@ -254,6 +256,30 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 37]
             "llava_norm_mmproj_tiny.gguf",
             "tall.ppm",
             &LLAVA_NORM_TALL_GOLDEN,
+        ),
+        (
+            "llava16_large",
+            "llava16_mmproj_tiny.gguf",
+            "large.ppm",
+            &LLAVA16_LARGE_GOLDEN,
+        ),
+        (
+            "llava16_strip",
+            "llava16_mmproj_tiny.gguf",
+            "strip.ppm",
+            &LLAVA16_STRIP_GOLDEN,
+        ),
+        (
+            "llava16_square",
+            "llava16_mmproj_tiny.gguf",
+            "square.ppm",
+            &LLAVA16_SQUARE_GOLDEN,
+        ),
+        (
+            "llava16_small",
+            "llava16_mmproj_tiny.gguf",
+            "small.ppm",
+            &LLAVA16_SMALL_GOLDEN,
         ),
         (
             "idefics3_large",
