@@ -745,3 +745,109 @@ fn logit_bias_runs_before_the_penalties() {
         .expect("no grammar");
     assert_eq!(next, Some(1));
 }
+
+/// `-md` beside `--grammar` and `--logit-bias` (#912): the drafted run is
+/// the plain run, token for token, because both draw with the same
+/// [`TokenStep`], and the grammar ends both.
+///
+/// Sabotage: draw twice for a draft that was refused; red.
+#[test]
+fn a_draft_changes_nothing_under_a_grammar_or_a_bias() {
+    use super::TokenStep;
+    use frink_models::sampling::{Sampler, SamplingParams};
+    use frink_models::speculative::{speculative_decode_drawn, Drafter, Drawn};
+    use frink_models::PenaltyWindow;
+
+    const VOCAB: usize = 32;
+    const EOG: usize = 31;
+    let entries = |flags: &[&str]| {
+        let parse = frink_models::sampling::logit_bias_arg::parse_entry;
+        flags.iter().map(|f| parse(f).unwrap()).collect::<Vec<_>>()
+    };
+    let letter = |id: usize| vec![b'a' + (id % 26) as u8];
+    let decoder = frink_models::Decoder::new_random_small(
+        frink_models::config::test_dense_fixture(),
+        2,
+        VOCAB,
+    );
+    let prompt = [1usize, 2, 3, 1, 2];
+
+    /// Drafts a known answer, wrong at every third token.
+    struct Mostly(Vec<usize>);
+    impl Drafter for Mostly {
+        fn propose(&mut self, history: &[usize], _hidden: &[f32], max: usize) -> Vec<usize> {
+            (history.len()..self.0.len())
+                .take(max.min(4))
+                .map(|i| (self.0[i] + usize::from(i % 3 == 0)) % VOCAB)
+                .collect()
+        }
+    }
+
+    let (mut agreed, mut refused, mut finished) = (0, 0, 0);
+    for grammar in [None, Some("root ::= [a-e] [f-m]{2,9} \"z\"")] {
+        for bias in [&[][..], &["7+2", "9-inf"]] {
+            for (temperature, seed) in [(0.0, 0), (1.0, 1), (1.0, 2), (1.5, 3)] {
+                let sampling = SamplingParams {
+                    temperature,
+                    ..SamplingParams::default()
+                };
+                let step = || {
+                    let grammar = grammar.map(|text| {
+                        frink_models::grammar_sampler::GrammarSampler::new(
+                            frink_models::grammar::Grammar::from_str_with_root(text, "root")
+                                .unwrap(),
+                            VOCAB,
+                            letter,
+                            |id| id == EOG,
+                        )
+                    });
+                    TokenStep::new(Sampler::new(seed), grammar).with_logit_bias(entries(bias))
+                };
+                let max_new = 14;
+
+                let mut plain = Vec::new();
+                let mut kv = decoder.config.new_kv_caches();
+                let mut row = decoder.forward_batch_last(&prompt, 0, &mut kv);
+                let mut draw = step();
+                while plain.len() < max_new {
+                    let window = PenaltyWindow::new(&prompt, &plain);
+                    let Some(next) = draw.next(&row, &sampling, window).unwrap() else {
+                        break;
+                    };
+                    if next == EOG {
+                        break;
+                    }
+                    row = decoder.forward_token(next, prompt.len() + plain.len(), &mut kv);
+                    plain.push(next);
+                }
+                finished += usize::from(plain.len() < max_new);
+
+                let mut draw = step();
+                let out = speculative_decode_drawn(
+                    &decoder,
+                    &prompt,
+                    0,
+                    &mut decoder.config.new_kv_caches(),
+                    max_new,
+                    &mut Mostly(prompt.iter().chain(&plain).copied().collect()),
+                    |row, window| -> anyhow::Result<Drawn> {
+                        Ok(match draw.next(row, &sampling, window)? {
+                            None => Drawn::Ended(None),
+                            Some(EOG) => Drawn::Ended(Some(EOG)),
+                            Some(next) => Drawn::Live(next),
+                        })
+                    },
+                )
+                .unwrap();
+                let case = format!("{grammar:?} {bias:?} t={temperature} seed={seed}");
+                assert_eq!(out.generated_tokens, plain, "{case}");
+                agreed += out.accepted_tokens;
+                refused += out.drafted_tokens - out.accepted_tokens;
+            }
+        }
+    }
+    assert!(
+        agreed > 20 && refused > 20 && finished > 0,
+        "{agreed} agreed, {refused} refused, {finished} finished"
+    );
+}

@@ -2010,7 +2010,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
                 let mut sequence = Vec::with_capacity(prompt.len() + history.len());
                 sequence.extend_from_slice(prompt);
                 sequence.extend_from_slice(history);
-                d.propose(&sequence, &[], max).tokens().to_vec()
+                d.propose(&sequence, &[], max)
             }
             // The anchor is the last committed token, already fed: the
             // draft reads the context BEFORE it, as llama.cpp's does.
@@ -2757,11 +2757,7 @@ pub fn generate<'p>(
                             .as_ref()
                             .map(|base| ServerDrafter::DFlash(Box::new(base.clone()))),
                         Some(d) => d
-                            .speculator(
-                                &decoder.config,
-                                choice_params.sampling.clone(),
-                                choice_params.seed,
-                            )
+                            .speculator(&decoder.config)
                             .map(|s| ServerDrafter::Model(Box::new(s))),
                         None => Some(ServerDrafter::Lookup(
                             frink_models::speculative::PromptLookupSpeculator::new(
@@ -3388,8 +3384,10 @@ mod tests {
     /// costs and not the answer. The control is the same request drafted
     /// by prompt lookup, which is lossless too, over a prompt it finds no
     /// match in, so any acceptance here is the model's. The drafter is
-    /// the target's own weights, so a greedy request accepts every
-    /// draft, and a sampled one is held to the same text.
+    /// the target's own weights and drafts their argmax, so a greedy
+    /// request accepts every draft. A sampled one accepts some, at a
+    /// temperature low enough for these flat random rows, and is held to
+    /// the same text.
     #[test]
     fn a_draft_model_changes_the_forward_count_and_not_the_answer() {
         let decoder = small_decoder();
@@ -3421,7 +3419,7 @@ mod tests {
             (text, finish[0].0.clone(), usage)
         };
         let mut sampled = greedy_params(20);
-        sampled.sampling.temperature = 0.8;
+        sampled.sampling.temperature = 0.1;
         sampled.seed = 7;
         let constrained = with_test_grammar(greedy_params(20), r"root ::= [^C]+");
         for params in [greedy_params(20), sampled, constrained] {
@@ -3433,6 +3431,12 @@ mod tests {
                 usage.accepted_draft_tokens.is_some_and(|a| a > 0),
                 "the draft model was never accepted, so this proves nothing: {usage:?}"
             );
+            if params.sampling.temperature > 0.0 {
+                assert!(
+                    usage.accepted_draft_tokens < usage.draft_tokens,
+                    "every draft was the draw, so sampling was not tested: {usage:?}"
+                );
+            }
         }
     }
 

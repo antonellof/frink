@@ -9,11 +9,9 @@
 //! penalty in [`crate::dry`], the three history penalties in
 //! [`penalties`], the parameters in [`params`].
 //!
-//! `crate::speculative` verifies draft tokens against
-//! [`sampling_distribution`] -- the exact distribution [`Sampler`]
-//! draws from for a given `SamplingParams` -- so speculation is
-//! lossless with respect to whatever sampling configuration the caller
-//! asked for, rather than only at temperature 0.
+//! `crate::speculative` keeps a draft only when it equals what
+//! [`Sampler`] draws, so speculation gives the answer of the same
+//! sampler without it.
 //!
 //! No external `rand` dependency: a small xorshift64* generator (the
 //! same algorithm `Decoder::new_random_small`'s test-only `Lcg` already
@@ -100,18 +98,8 @@ fn greedy_choice(
 /// filtered", which described the pre-2026-09-01 pipeline and omitted
 /// min-p entirely.
 ///
-/// This is what makes lossless speculative verification possible. The
-/// speculative-sampling rejection rule compares `p_target(x)` against
-/// the draft's `q(x)`, and "the target's probability" is meaningless
-/// unless it is the probability the *configured sampler* would actually
-/// have used -- a rule that compared against the raw softmax while the
-/// server sampled with `top_p = 0.9` would be lossless with respect to
-/// a model nobody is running.
-///
 /// Greedy (`temperature <= 0.0`) is a distribution too: the point mass
-/// on the token [`greedy_choice`] would pick. Returning it as one rather
-/// than as a special case is why the same verification code is correct
-/// at every temperature.
+/// on the token [`greedy_choice`] would pick.
 ///
 /// `xtc_roll` is [`Sampler::xtc_roll`]'s answer, and it is a REQUIRED
 /// argument rather than something this function draws or defaults,
@@ -163,9 +151,7 @@ pub fn sampling_distribution(
 /// DIFFERENT candidate sets for the same flags.
 ///
 /// Both callers go through here rather than each running their own
-/// chain, because a difference between the two is exactly the kind of
-/// silent non-losslessness speculative verification is supposed to rule
-/// out.
+/// chain, so the distribution is the one the sampler draws from.
 ///
 /// The filters themselves live in [`crate::sampler_chain`], which models
 /// the shrinking candidate list llama.cpp passes down the chain --

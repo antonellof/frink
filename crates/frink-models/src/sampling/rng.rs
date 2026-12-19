@@ -64,8 +64,8 @@ impl Sampler {
     /// (`llama_sample_xtc_apply` draws from its own `std::mt19937`,
     /// `src/llama-sampler.cpp:2146`), which is why the chain below takes
     /// the roll as an argument instead of owning an RNG: the chain is
-    /// also what `sampling_distribution` runs for speculative
-    /// verification, and a filter that drew its own randomness there
+    /// also what `sampling_distribution` runs, and a filter that drew its
+    /// own randomness there
     /// would make "the distribution the sampler draws from" a different
     /// distribution every time it was asked.
     ///
@@ -225,12 +225,6 @@ impl Sampler {
 
     /// Draws one index from an already-normalised distribution.
     ///
-    /// Split out of [`Self::sample_with_mask`] so speculative decoding
-    /// can sample from a distribution it had to compute anyway (the
-    /// rejection rule needs `p_target` itself, not just a draw from it)
-    /// and still go through *exactly* the same draw as ordinary
-    /// sampling. Two separate copies of this loop would be two chances
-    /// to be subtly non-lossless.
     pub fn sample_from(&mut self, probs: &[f32]) -> usize {
         let draw = self.next_f32();
         let mut cumulative = 0.0f32;

@@ -214,8 +214,8 @@ pub use rerank_pooler::{splice_pooler, SpliceError, SplicedPooler};
 pub use sampler_order::{ChainStep, SamplerName, SamplerOrder, SamplerOrderError};
 pub use sampling::{sampling_distribution, Sampler, SamplingParams};
 pub use speculative::{
-    accept_or_resample, speculative_decode, speculative_decode_with, DraftBlock, DraftDist,
-    Drafter, PromptLookupSpeculator, SpeculativeDecodeResult, SpeculativeOptions,
+    speculative_decode, speculative_decode_with, Drafter, PromptLookupSpeculator,
+    SpeculativeDecodeResult, SpeculativeOptions,
 };
 pub use tensor_role::TensorRole;
 pub use tokenizer::{

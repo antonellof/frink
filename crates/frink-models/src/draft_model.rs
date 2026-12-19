@@ -1,8 +1,8 @@
 //! A second, smaller GGUF used as the drafter for speculative decoding.
 //!
 //! [`crate::speculative`] already had the half that is hard to get
-//! right: the rejection rule, which makes speculation lossless at every
-//! temperature rather than only at `--temp 0`. What it did not have was
+//! right: the verification, which leaves the answer the target's own at
+//! every temperature. What it did not have was
 //! a drafter worth running. The only implementation in the tree is
 //! [`crate::speculative::PromptLookupSpeculator`], an n-gram match over
 //! the history with no model at all. It is free, and it helps on
@@ -52,20 +52,16 @@ use std::sync::Arc;
 
 use crate::config::ModelConfig;
 use crate::decoder::Decoder;
-use crate::penalty_window::PenaltyWindow;
-use crate::sampling::{sampling_distribution, Sampler, SamplingParams};
-use crate::speculative::{DraftBlock, DraftDist, Drafter};
+use crate::sampler_chain::Candidates;
+use crate::speculative::Drafter;
 use frink_core::cache::KvCache;
 
 /// The draft and target checkpoints do not agree about token ids.
 ///
-/// This is the failure that costs a day, because it does not look like
-/// a failure. The rejection rule compares the drafter's `q(x)` with the
-/// target's `p(x)` at the same index `x`. If the two checkpoints number
-/// their vocabularies differently, those are probabilities of different
-/// tokens, the rule is comparing unrelated numbers, and the output is
-/// no longer the target's distribution. What comes out is fluent text,
-/// with no error and a plausible-looking accept rate.
+/// A draft is accepted when its id equals the target's own draw. If the
+/// two checkpoints number their vocabularies differently, the same id is
+/// another token: the drafter reads a context it does not know, and
+/// nearly every draft is a forward paid for nothing, with no error.
 ///
 /// So it is refused at construction, which per this repo's rule is
 /// coverage rather than a defect: a partly-implemented thing must stop
@@ -80,11 +76,9 @@ use frink_core::cache::KvCache;
 pub enum VocabMismatch {
     #[error(
         "draft and target checkpoints disagree about vocabulary size ({draft} vs {target}), so a \
-         draft token id does not name the same token in both. Speculative decoding compares the \
-         drafter's probability for a token id against the target's probability for that same id, \
-         which would be comparing unrelated tokens: the result would not be the target's \
-         distribution, and it would look exactly like text that is. Use a draft model from the \
-         same family and tokenizer as the target"
+         draft token id does not name the same token in both, and the drafter would be reading \
+         and proposing other tokens than the target. Use a draft model from the same family and \
+         tokenizer as the target"
     )]
     Size { draft: usize, target: usize },
 }
@@ -146,8 +140,6 @@ pub struct DraftModelSpeculator {
     /// recomputed against the history handed to `propose`, so a
     /// rejected block cannot leave it overstating what is committed.
     synced: usize,
-    sampling: SamplingParams,
-    rng: Sampler,
     /// Positions whose draft probability fell below this stop the
     /// block. A drafter that is guessing is worse than no drafter: the
     /// target pays for the position either way, and a rejection also
@@ -188,16 +180,12 @@ impl DraftModelSpeculator {
     pub fn new(
         decoder: Decoder,
         target_config: &ModelConfig,
-        sampling: SamplingParams,
-        seed: u64,
         max_draft: usize,
         min_prob: f32,
     ) -> Result<Self, VocabMismatch> {
         Self::from_weights(
             &DraftWeights::new(decoder),
             target_config,
-            sampling,
-            seed,
             max_draft,
             min_prob,
         )
@@ -208,8 +196,6 @@ impl DraftModelSpeculator {
     pub fn from_weights(
         weights: &DraftWeights,
         target_config: &ModelConfig,
-        sampling: SamplingParams,
-        seed: u64,
         max_draft: usize,
         min_prob: f32,
     ) -> Result<Self, VocabMismatch> {
@@ -227,8 +213,6 @@ impl DraftModelSpeculator {
             decoder,
             kv_caches,
             synced: 0,
-            sampling,
-            rng: Sampler::new(seed),
             min_prob,
             max_draft,
         })
@@ -296,58 +280,38 @@ impl DraftModelSpeculator {
     }
 }
 
+/// Candidates the confidence of a draft is taken over: llama.cpp's draft
+/// sampler is top-k alone, at 10 (`common/speculative.cpp`).
+const DRAFT_TOP_K: usize = 10;
+
 impl Drafter for DraftModelSpeculator {
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> DraftBlock {
+    /// The draft's likeliest tokens, as llama.cpp drafts: whatever the
+    /// target samples with, its likeliest token is the one most often
+    /// drawn, and only a draft equal to the draw is kept.
+    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
         let budget = max_len.min(self.max_draft);
         if budget == 0 || history.is_empty() {
-            return DraftBlock::empty();
+            return Vec::new();
         }
 
         let mut logits = self.sync(history);
-
         let mut tokens = Vec::with_capacity(budget);
-        let mut dists = Vec::with_capacity(budget);
-
         for _ in 0..budget {
-            // `history` is everything the target has committed --
-            // prompt included -- and `tokens` is what this block has
-            // proposed on top of it, so the drafter's penalties see the
-            // same sequence the target's would. The block used to clone
-            // `history` per call to concatenate the two; the window
-            // borrows both halves instead.
-            // The XTC roll comes off THIS drafter's own stream, so the
-            // distribution reported as `q` below is the one the token
-            // was actually drawn from even when XTC is configured.
-            let xtc_roll = self.rng.xtc_roll(&self.sampling);
-            let probs = sampling_distribution(
-                &logits,
-                &self.sampling,
-                PenaltyWindow::new(history, &tokens),
-                xtc_roll,
-            );
-            let token = self.rng.sample_from(&probs);
-
-            // `q` MUST be the distribution this token was actually
-            // sampled from, truncation and all, or the rejection rule
-            // is corrected against a lie. `sampling_distribution`
-            // returns exactly that, so it is what gets reported.
-            let dist = DraftDist::from_dense(&probs);
-            let q = dist.prob(token);
-            if q < self.min_prob {
+            let mut candidates = Candidates::new(&logits);
+            candidates.top_k(DRAFT_TOP_K);
+            if candidates.top_probability() < self.min_prob {
                 // Stop before committing this token, so the cache is
                 // not advanced over a position nobody drafted.
                 break;
             }
-
+            let token = candidates.top();
             tokens.push(token);
-            dists.push(dist);
 
             let pos = self.synced;
             logits = self.decoder.forward_token(token, pos, &mut self.kv_caches);
             self.synced += 1;
         }
-
-        DraftBlock::new(tokens, dists)
+        tokens
     }
 }
 
@@ -363,34 +327,23 @@ mod tests {
             c
         };
         let decoder = Decoder::new_random_small(test_dense_fixture(), 2, vocab);
-        DraftModelSpeculator::new(
-            decoder,
-            &target,
-            SamplingParams::default(),
-            7,
-            max_draft,
-            min_prob,
-        )
-        .expect("matching vocabularies")
+        DraftModelSpeculator::new(decoder, &target, max_draft, min_prob)
+            .expect("matching vocabularies")
     }
 
     /// A draft model whose vocabulary differs from the target's is
     /// refused at construction, not accepted and corrected later.
     ///
-    /// There is nothing to correct. The rejection rule compares the
-    /// drafter's probability for token id `x` against the target's
-    /// probability for token id `x`; if the two checkpoints number
-    /// their vocabularies differently those are different tokens, and
-    /// the output is no longer the target's distribution while looking
-    /// exactly like text that is. Fluent, plausible accept rate, no
-    /// error. That is the one failure this engine refuses to serve.
+    /// There is nothing to correct: the drafter would read and propose
+    /// other tokens than the target, and nearly every draft would be a
+    /// forward paid for nothing, with no error.
     #[test]
     fn a_draft_model_with_a_different_vocabulary_is_refused_by_name() {
         let mut target = test_dense_fixture();
         target.vocab_size = 64;
         let decoder = Decoder::new_random_small(test_dense_fixture(), 2, 32);
 
-        let err = DraftModelSpeculator::new(decoder, &target, SamplingParams::default(), 0, 4, 0.0)
+        let err = DraftModelSpeculator::new(decoder, &target, 4, 0.0)
             .err()
             .expect("32 != 64");
 
@@ -409,22 +362,31 @@ mod tests {
         assert!(msg.contains("same family and tokenizer"), "{msg}");
     }
 
-    /// The drafter proposes a block and reports one distribution per
-    /// token, which is what the rejection rule needs to run at all.
+    /// The block is the draft's greedy continuation, and it ends where
+    /// the draft's confidence over its ten best falls under `min_prob`.
+    ///
+    /// Sabotage: take the confidence over the whole vocabulary; red.
     #[test]
-    fn a_block_carries_one_honest_distribution_per_drafted_token() {
-        let mut d = drafter(32, 4, 0.0);
-        let block = d.propose(&[1, 2, 3], &[], 4);
-
-        assert_eq!(block.len(), 4, "the whole budget was drafted");
-        assert_eq!(block.tokens().len(), block.dists().len());
-        for (token, dist) in block.tokens().iter().zip(block.dists()) {
-            // `q(x)` for the token actually sampled must be nonzero:
-            // the rule divides by it.
-            assert!(
-                dist.prob(*token) > 0.0,
-                "a drafter must report the distribution it sampled from"
-            );
+    fn a_block_is_the_greedy_continuation_while_the_draft_is_confident() {
+        let prompt = [1usize, 2, 3];
+        let plain = Decoder::new_random_small(test_dense_fixture(), 2, 32);
+        let mut kv = plain.config.new_kv_caches();
+        let mut row = plain.forward_batch(&prompt, 0, &mut kv).pop().unwrap();
+        let (mut greedy, mut confidence) = (Vec::new(), Vec::new());
+        for pos in (prompt.len()..).take(4) {
+            let mut best: Vec<usize> = (0..row.len()).collect();
+            best.sort_by(|&a, &b| row[b].total_cmp(&row[a]));
+            let top = row[best[0]];
+            let mass: f32 = best[..10].iter().map(|&i| (row[i] - top).exp()).sum();
+            greedy.push(best[0]);
+            confidence.push(1.0 / mass);
+            row = plain.forward_token(best[0], pos, &mut kv);
+        }
+        assert_eq!(drafter(32, 4, 0.0).propose(&prompt, &[], 4), greedy);
+        for floor in confidence.iter().flat_map(|c| [c * 0.999, c * 1.001]) {
+            let sure = confidence.iter().take_while(|c| **c >= floor).count();
+            let block = drafter(32, 4, floor).propose(&prompt, &[], 4);
+            assert_eq!(block, greedy[..sure], "floor {floor} of {confidence:?}");
         }
     }
 
@@ -452,7 +414,7 @@ mod tests {
 
         // The target accepted exactly one of them, so the caller's
         // history grew by one, not by four.
-        d.propose(&[1, 2, 3, block.tokens()[0]], &[], 4);
+        d.propose(&[1, 2, 3, block[0]], &[], 4);
 
         assert_eq!(
             d.kv_caches[0].positions(),
@@ -520,9 +482,9 @@ mod tests {
     /// checkable exactly: token for token against a plain
     /// `forward_token` loop over an identically seeded target.
     ///
-    /// This is the test that catches a desynchronised draft cache, a
-    /// dishonest `q`, or an off-by-one in the block, because all three
-    /// change the output rather than announcing themselves. A drafter
+    /// This is the test that catches an off-by-one in the block or the
+    /// rollback, because both change the output rather than announcing
+    /// themselves. A drafter
     /// is allowed to be bad; it is not allowed to be consulted in a way
     /// that changes the answer.
     ///
@@ -545,9 +507,8 @@ mod tests {
         // A different model, not a copy of the target: two layers
         // rather than four, so it disagrees constantly.
         let draft = Decoder::new_random_small(cfg.clone(), 2, vocab);
-        let mut drafter =
-            DraftModelSpeculator::new(draft, &target.config, SamplingParams::default(), 11, 4, 0.0)
-                .expect("matching vocabularies");
+        let mut drafter = DraftModelSpeculator::new(draft, &target.config, 4, 0.0)
+            .expect("matching vocabularies");
 
         let result = speculative_decode(&target, &prompt, max_new, &mut caches, &mut drafter);
 
@@ -574,60 +535,5 @@ mod tests {
             result.generated_tokens, greedy,
             "a draft model may make decoding faster and may not make it different"
         );
-    }
-
-    /// **`q` must be the distribution the token was really sampled
-    /// from**, at every temperature.
-    ///
-    /// The rejection rule accepts with probability `min(1, p(x)/q(x))`
-    /// and resamples from `max(0, p - q)`. A drafter that overstates
-    /// its own confidence, reporting a point mass for a token it
-    /// actually drew from a spread distribution, makes `p/q` too small:
-    /// tokens get rejected that should have been accepted, and the
-    /// residual it resamples from is not the right residual. The output
-    /// stops being the target's distribution.
-    ///
-    /// This cannot be caught at temperature 0, where the true
-    /// distribution IS a point mass and a dishonest report is
-    /// accidentally correct. That is exactly why this test sets a
-    /// temperature: a suite that only checks greedy decoding will pass
-    /// a drafter that lies.
-    #[test]
-    fn the_reported_distribution_is_the_one_sampled_from_at_temperature() {
-        let target = {
-            let mut c = test_dense_fixture();
-            c.vocab_size = 32;
-            c
-        };
-        let decoder = Decoder::new_random_small(test_dense_fixture(), 2, 32);
-        let sampling = SamplingParams {
-            temperature: 1.0,
-            ..SamplingParams::default()
-        };
-        let mut d = DraftModelSpeculator::new(decoder, &target, sampling.clone(), 3, 4, 0.0)
-            .expect("matching vocabularies");
-
-        let block = d.propose(&[1, 2, 3], &[], 4);
-        assert_eq!(block.len(), 4);
-
-        let spread = block.dists().iter().any(|dist| dist.support().len() > 1);
-        assert!(
-            spread,
-            "at temperature 1.0 a real model's draft distribution is not a point mass;              if it were, this test could not tell an honest report from a lie"
-        );
-
-        for (token, dist) in block.tokens().iter().zip(block.dists()) {
-            let q = dist.prob(*token);
-            assert!(q > 0.0, "the sampled token must be in its own support");
-            assert!(
-                q < 1.0,
-                "a spread distribution reported as certainty is the lie this test exists for"
-            );
-            let total: f32 = dist.support().iter().map(|&(_, p)| p).sum();
-            assert!(
-                (total - 1.0).abs() < 1e-4,
-                "a reported distribution must be normalised, got {total}"
-            );
-        }
     }
 }

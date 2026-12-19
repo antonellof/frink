@@ -9,7 +9,7 @@ mod common;
 
 use common::{graph_caches, load_graph_fixture, GRAPH_PROMPT};
 use frink_models::sampling::SamplingParams;
-use frink_models::speculative::{speculative_decode_with, DraftBlock, Drafter, SpeculativeOptions};
+use frink_models::speculative::{speculative_decode_with, Drafter, SpeculativeOptions};
 use frink_models::Decoder;
 
 /// Proposes `right` tokens of the known greedy answer and then one
@@ -22,7 +22,7 @@ struct Scripted {
 }
 
 impl Drafter for Scripted {
-    fn propose(&mut self, history: &[usize], _hidden: &[f32], max_len: usize) -> DraftBlock {
+    fn propose(&mut self, history: &[usize], _hidden: &[f32], max_len: usize) -> Vec<usize> {
         let next = history.len();
         let mut tokens: Vec<usize> = self
             .answer
@@ -35,7 +35,7 @@ impl Drafter for Scripted {
             tokens.push((want + 1) % self.vocab);
         }
         tokens.truncate(max_len);
-        DraftBlock::deterministic(tokens)
+        tokens
     }
 }
 

@@ -438,13 +438,7 @@ pub(super) fn worker_loop(
             if prefill.drafter.is_none() {
                 let drafter = config
                     .speculate
-                    .then(|| {
-                        super::speculate::RowDrafter::for_row(
-                            draft.as_ref(),
-                            &decoder,
-                            &prefill.params,
-                        )
-                    })
+                    .then(|| super::speculate::RowDrafter::for_row(draft.as_ref(), &decoder))
                     .flatten();
                 if let Some(layers) = drafter.as_ref().and_then(|d| d.target_layers()) {
                     prefill.state.tap(layers);
