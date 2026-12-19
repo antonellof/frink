@@ -1124,9 +1124,10 @@ three-image prompt tried had a gap of 1e-4 at step 9).
 
 ### Proof
 
-On the M5 Max (2026-12-19), against libmtmd + libllama built there at
-the pin. CI's x86 oracle owns the committed goldens and will move them
-by up to about 1e-3, as it did step 4b's.
+On the M5 Max (2026-12-19). The committed goldens are CI's x86 oracle's
+answer (ADR 0011); against libmtmd + libllama built on this Mac at the
+pin, the host decode matched within 4e-6 on every new golden, so what
+the table shows is the arm64 against x86 spread.
 
 - `tests/mtmd_decode_graphs.rs`, on the host: every chunk line (each
   image's grid, rows, `n_pos` and first position), `n_past` and all 32
@@ -1134,11 +1135,11 @@ by up to about 1e-3, as it did step 4b's.
 
   | golden | max \|delta\| over 32 steps | max KL | tokens |
   |---|---|---|---|
-  | `qwen2vl_two` | 2.3e-6 | 5.2e-13 | MATCH |
-  | `qwen25vl_adjacent` | 3.8e-6 | 1.0e-12 | MATCH |
-  | `qwen3vl_three` | 2.9e-6 | 3.4e-13 | MATCH |
-  | `qwen3vl_three_b5` | 2.6e-6 | 3.2e-13 | MATCH |
-  | `qwen3vl_same_adjacent` | 2.4e-6 | 3.1e-13 | MATCH |
+  | `qwen2vl_two` | 1.4e-4 | 1.3e-9 | MATCH |
+  | `qwen25vl_adjacent` | 8.4e-4 | 6.1e-8 | MATCH |
+  | `qwen3vl_three` | 6.1e-4 | 3.3e-8 | MATCH |
+  | `qwen3vl_three_b5` | 6.1e-4 | 3.3e-8 | MATCH |
+  | `qwen3vl_same_adjacent` | 6.6e-4 | 2.7e-8 | MATCH |
 
   `a_later_image_starts_after_the_earlier_ones_longer_side`: the text
   resumed `nx * ny` or `nx` past each image misses by 0.71 to 1.56 on
@@ -1148,10 +1149,10 @@ by up to about 1e-3, as it did step 4b's.
   turns both adjacent goldens red.
 - On Metal (`metal::metal_decodes_through_an_image_as_libmtmd_does`,
   now 13 goldens; every token libmtmd's): with the host encoder, the
-  new goldens' worst logit is 9.6e-4 to 4.0e-3 (the 13: worst 4.2e-3,
-  p50 1.9e-3, under `METAL_TOL` 1e-2); with the Metal encoder 7.7e-3 to
-  2.26e-2 (the 13: worst 2.26e-2, `qwen2vl_two`, p50 1.21e-2, max KL
-  8.1e-5, under `METAL_ENCODER_TOL` 3e-2). Every image's rows are
+  new goldens' worst logit is 1.1e-3 to 4.4e-3 (the 13: worst 4.4e-3,
+  `qwen25vl_adjacent`, p50 1.9e-3, under `METAL_TOL` 1e-2); with the
+  Metal encoder the 13's worst is 2.26e-2 (`qwen2vl_two`, p50 1.21e-2,
+  under `METAL_ENCODER_TOL` 3e-2). Every image's rows are
   placeholders in every layer's host cache, so the device served each
   one. With `resume_at` called after the first image only, the text
   after the second image is declined and the placeholder check goes
