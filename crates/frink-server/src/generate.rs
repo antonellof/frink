@@ -2593,7 +2593,11 @@ pub fn generate<'p>(
         // in the response saying so.
         match &mut kv {
             Kv::Contiguous(caches) => {
-                forks = (1..n).map(|_| Kv::Contiguous(caches.clone())).collect();
+                forks = decoder
+                    .fork_kv(caches, n - 1)
+                    .into_iter()
+                    .map(Kv::Contiguous)
+                    .collect();
             }
             Kv::Paged(lease) => {
                 // Copy-on-write: the full pages are shared and only the

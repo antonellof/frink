@@ -1,11 +1,139 @@
-//! The device KV mirror the Metal attention reads, and keeping the host
+//! The device KV the fused Metal attention reads, and keeping the host
 //! KV cache in step with it.
+//!
+//! # Whose it is
+//!
+//! The sequence's. Its buffers (the ARENA, one per layer) are held by
+//! the sequence's own caches (`KvCache::metal_arena`) and lent to each
+//! forward by [`Decoder::with_metal_arena`]. They hold rows nothing else
+//! holds: a fused prefill leaves the host placeholders, and a fused
+//! decode step pushes nothing to it.
+//!
+//! They used to hang off the `Decoder`, one set for every sequence it
+//! served, behind a mutex held for the whole step. Both halves were
+//! wrong once two sequences were alive at a time (#875). A sequence that
+//! came back to the arena after another had used it was re-uploaded from
+//! its own placeholders, so it attended over zeros, with no threads
+//! involved. And a step waiting inside a rayon region under that mutex
+//! could be handed another sequence's whole step by the same worker,
+//! which then locked the mutex its own thread held.
 
 use frink_core::cache::KvCache;
 
 use super::Decoder;
 
+/// One sequence's device KV as a forward borrows it: `None` until a
+/// fused launch needs it, and after a failed one gave it up.
+#[cfg(feature = "metal")]
+pub(super) type MetalArena = Option<Vec<frink_metal::attn::MetalKvBuffers>>;
+/// Nothing, on a build without Metal.
+#[cfg(not(feature = "metal"))]
+pub(super) type MetalArena = ();
+
+/// What a forward needs of the arena ([`Decoder::ensure_metal_arena`]).
+#[cfg(feature = "metal")]
+pub(super) struct ArenaNeed {
+    pub(super) layers: usize,
+    pub(super) n_kv_heads: usize,
+    pub(super) head_dim: usize,
+    /// Rows every layer must have room for when this forward returns.
+    pub(super) rows: usize,
+}
+
+#[cfg(feature = "metal")]
+impl ArenaNeed {
+    /// Rows past this forward's that a build leaves room for, and the
+    /// least it allocates.
+    const SLACK: usize = 256;
+    const FLOOR: usize = 512;
+
+    /// The capacity to build at, in place of one of `outgrown` rows.
+    ///
+    /// Doubles, up to what the host cache was itself planned for: each
+    /// sequence grows its own arena, and a fixed step would copy a long
+    /// generation's whole history every 256 tokens.
+    fn capacity(&self, outgrown: usize, planned: Option<usize>) -> usize {
+        let doubled = outgrown.saturating_mul(2);
+        self.rows
+            .saturating_add(Self::SLACK)
+            .max(Self::FLOOR)
+            .max(planned.map_or(doubled, |p| doubled.min(p)))
+    }
+}
+
 impl Decoder {
+    /// Runs `forward` with the sequence's device KV in hand, and gives it
+    /// back to the sequence afterwards.
+    ///
+    /// Lent out rather than borrowed in place because a forward writes
+    /// the caches and the arena side by side. The arena is the caller's
+    /// `&mut` the whole time, so no other sequence can reach it and there
+    /// is no lock to hold across the forward's parallel regions.
+    pub(super) fn with_metal_arena<T>(
+        kv_caches: &mut [KvCache],
+        forward: impl FnOnce(&mut [KvCache], &mut MetalArena) -> T,
+    ) -> T {
+        #[cfg(feature = "metal")]
+        {
+            let mut arena = kv_caches.first_mut().and_then(|c| c.metal_arena.take());
+            let out = forward(kv_caches, &mut arena);
+            if let Some(first) = kv_caches.first_mut() {
+                first.metal_arena = arena;
+            }
+            out
+        }
+        #[cfg(not(feature = "metal"))]
+        forward(kv_caches, &mut ())
+    }
+
+    /// Makes `arena` hold `kv_caches`' rows with room for `need.rows`,
+    /// building or growing it as needed, and leaves it `None` when the
+    /// device has no room (the host bodies then serve the forward).
+    ///
+    /// `stale` is the caller's own length check: which layers do not hold
+    /// the rows its forward continues from. Those are rebuilt from the
+    /// host, which is the authority for a layer the device is not ahead
+    /// of. A layer that does hold them keeps them: the host may lag after
+    /// a fused decode, or hold placeholders after a fused prefill.
+    #[cfg(feature = "metal")]
+    pub(super) fn ensure_metal_arena(
+        arena: &mut MetalArena,
+        kv_caches: &mut [KvCache],
+        need: ArenaNeed,
+        stale: impl Fn(&frink_metal::attn::MetalKvBuffers, &KvCache) -> bool,
+    ) {
+        let mut outgrown = 0;
+        if let Some(v) = arena.as_mut().filter(|v| v.len() == need.layers) {
+            let capacity = v.iter().map(|m| m.capacity()).min().unwrap_or(0);
+            if capacity >= need.rows && Self::resync_stale_metal_layers(v, kv_caches, stale).is_ok()
+            {
+                return;
+            }
+            // Rows only the device holds, before its buffers go.
+            for (m, c) in v.iter_mut().zip(kv_caches.iter_mut()) {
+                if Self::arena_mirrors(m, c) {
+                    Self::catch_up_host_kv_from_metal(m, c);
+                }
+            }
+            outgrown = capacity;
+        }
+        let planned = kv_caches.first().and_then(KvCache::capacity_positions);
+        let cap = need.capacity(outgrown, planned);
+        *arena = (0..need.layers)
+            .zip(kv_caches.iter())
+            .map(|(_, c)| {
+                let mut m = frink_metal::attn::MetalKvBuffers::with_capacity(
+                    need.n_kv_heads,
+                    need.head_dim,
+                    cap,
+                )?;
+                Self::upload_arena_layer(&mut m, c)?;
+                Ok(m)
+            })
+            .collect::<Result<Vec<_>, frink_metal::gpu::MetalError>>()
+            .ok();
+    }
+
     /// Advance the host [`KvCache`] over the positions a Metal prefill
     /// kernel just wrote to the device.
     ///
@@ -147,14 +275,12 @@ impl Decoder {
 
     /// Whether the arena layer `mkv` holds rows of `cache`'s sequence.
     ///
-    /// The arena (`Decoder::metal_attn_kv`) is ONE set of buffers for
-    /// every sequence the model serves, so before a forward trusts it
-    /// for the caches in hand it has to be theirs. Every sync check
-    /// used to compare only a length, and under continuous batching two
-    /// prompts whose chunked prefills interleave reach the same length:
-    /// the second chunk of one attended over the other's keys and
-    /// answered fluently from a prompt it was never given (#691's test
-    /// found it through a paged prefix of the last prompt's length).
+    /// The arena travels with one layer's cache and mirrors every
+    /// layer's, so a caller that replaced a cache inside the set (a
+    /// restored prefix, a fork) holds an arena that is not that cache's.
+    /// A length cannot say so: two sequences with as many rows pass it
+    /// for each other (#691's test found that, when the arena was the
+    /// decoder's and every sequence used it).
     /// Whether it holds ALL of them is each caller's length check.
     #[cfg(feature = "metal")]
     pub(super) fn arena_mirrors(mkv: &frink_metal::attn::MetalKvBuffers, cache: &KvCache) -> bool {
@@ -176,47 +302,53 @@ impl Decoder {
         Ok(())
     }
 
-    /// Pull every layer's Metal-ahead suffix into `kv_caches` (prefix-cache
-    /// Poison-tolerant lock for the shared Metal KV arena. A panicked
-    /// holder must not permanently brick every later decode.
-    #[cfg(feature = "metal")]
-    pub(super) fn lock_metal_attn_kv(
-        mutex: &std::sync::Mutex<Option<Vec<frink_metal::attn::MetalKvBuffers>>>,
-    ) -> std::sync::MutexGuard<'_, Option<Vec<frink_metal::attn::MetalKvBuffers>>> {
-        mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// True once a fused Metal attention launch has allocated this
-    /// decoder's per-layer Metal KV, i.e. once a token has actually been
-    /// served by a fused launch rather than by the host bodies.
+    /// Whether a fused Metal launch has served this sequence, rather than
+    /// the host bodies.
     ///
     /// For tests that switch Metal ON and need to know whether the
     /// switch reached a kernel: a model the eligibility predicates keep
     /// on the host answers `false` forever, and a test asserting logits
     /// alone could not tell that from a launch that happened to agree.
     #[cfg(feature = "metal")]
-    pub fn metal_attn_kv_allocated(&self) -> bool {
-        Self::lock_metal_attn_kv(&self.metal_attn_kv).is_some()
+    pub fn metal_attn_kv_allocated(kv_caches: &[KvCache]) -> bool {
+        kv_caches.first().is_some_and(|c| c.metal_arena.is_some())
     }
 
-    /// store, continuous-batch / CPU readers). Safe no-op without Metal KV.
+    /// Pull every layer's Metal-ahead suffix into `kv_caches`, for a
+    /// reader of the host rows (the prefix cache, a slot file). A no-op
+    /// for a sequence the device never served.
     #[cfg(feature = "metal")]
     pub fn sync_metal_attn_kv_to_host(&self, kv_caches: &mut [KvCache]) {
         assert_eq!(kv_caches.len(), self.config.kv_layer_count());
-        let mut guard = Self::lock_metal_attn_kv(&self.metal_attn_kv);
-        let Some(metal_kvs) = guard.as_mut() else {
-            return;
-        };
-        if metal_kvs.len() != kv_caches.len() {
-            return;
-        }
-        for (mkv, cache) in metal_kvs.iter_mut().zip(kv_caches.iter_mut()) {
-            // Another sequence's rows are not this cache's to receive.
-            if Self::arena_mirrors(mkv, cache) {
-                Self::catch_up_host_kv_from_metal(mkv, cache);
+        Self::with_metal_arena(kv_caches, |kv_caches, arena| {
+            for (mkv, cache) in arena.iter_mut().flatten().zip(kv_caches.iter_mut()) {
+                if Self::arena_mirrors(mkv, cache) {
+                    Self::catch_up_host_kv_from_metal(mkv, cache);
+                }
             }
+        });
+    }
+
+    /// `n` new sequences that go on from where `kv_caches` is.
+    ///
+    /// Not `kv_caches.to_vec()`: a cache's clone copies its host rows, and
+    /// after a fused Metal prefill those are placeholders. Choices 2 to
+    /// `n` of one request continued from an all-zero prompt that way.
+    pub fn fork_kv(&self, kv_caches: &mut [KvCache], n: usize) -> Vec<Vec<KvCache>> {
+        #[cfg(feature = "metal")]
+        self.sync_metal_attn_kv_to_host(kv_caches);
+        vec![kv_caches.to_vec(); n]
+    }
+
+    /// Ends the device's part in a sequence: [`Self::sync_metal_attn_kv_to_host`],
+    /// then the buffers freed. For caches that outlive their decode (a
+    /// stored prefix) or go on without the fused stacks (the batched
+    /// step), which would otherwise hold a second copy of their KV.
+    #[cfg(feature = "metal")]
+    pub fn retire_metal_attn_kv(&self, kv_caches: &mut [KvCache]) {
+        if Self::metal_attn_kv_allocated(kv_caches) {
+            self.sync_metal_attn_kv_to_host(kv_caches);
+            kv_caches[0].metal_arena = None;
         }
     }
 }

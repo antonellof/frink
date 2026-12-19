@@ -293,6 +293,25 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Sequences on one Metal model no longer change each other's answer**
+  (#875). Silent wrong answers, in four forms:
+  - The device KV was one set of buffers per model. A second sequence took
+    it, and the first came back to rows uploaded from host placeholders,
+    all zero. In `frink serve` at its defaults an `/v1/embeddings` request
+    beside a generation reached it (generations already took turns): the
+    completion came back as other text, or both requests hung on a mutex
+    held across a wait on the CPU pool. Each sequence now owns its
+    device KV.
+  - `n > 1` without a prefix cache: every choice but the first went on
+    from an all-zero prompt, on the server's private loop.
+  - With `FRINK_EXPERT_GATE_AHEAD=1`, a streamed MoE decode beside another
+    MoE decode could go on from the other one's hidden state.
+  - A prompt prefilled in chunks (`-b`, `-ub`, `FRINK_CHUNKED_PREFILL`)
+    lost the rows before the chunk that outgrew the device KV. One
+    sequence was enough.
+
+  A lone sequence prefilled whole answers bit for bit as before. The
+  device KV is allocated per sequence, where one set was reused.
 - **`sqrtsoftplus` and hash routing normalise as ggml does**: the
   selected weights are divided by their sum clamped at 6.1e-5, for one
   expert too; they were divided by `sum + 1e-20`, and left alone with one.

@@ -59,8 +59,11 @@ impl Decoder {
     /// Metal's host-routed MoE arm, between a streamed layer's router
     /// and its experts launch: starts reading the experts the router
     /// CHOSE, lets go of the guesses it did not confirm, and guesses the
-    /// next layer's on the residual `launch_moe_decode_pre` left on the
-    /// device. Hold the returned reads until the experts are acquired.
+    /// next layer's on the residual `launch_moe_decode_pre` left in
+    /// `step`. The guess routes in a parallel region, in which this
+    /// worker may run another sequence's whole decode step, so anything
+    /// the experts launch still needs has to be in a value this step
+    /// owns and never in a thread's or the process's (#875). Hold the returned reads until the experts are acquired.
     ///
     /// `None`, having done nothing, unless gate-ahead is on: the acquire
     /// that follows starts the same reads at once, so without a guess to
@@ -68,6 +71,7 @@ impl Decoder {
     #[cfg(feature = "metal")]
     pub(super) fn overlap_streamed_reads<'a>(
         &'a self,
+        step: &frink_metal::attn::MoeDecodeStep,
         layer_idx: usize,
         layer: &'a super::LayerWeights,
         chosen: &[usize],
@@ -84,8 +88,7 @@ impl Decoder {
         // the wrong ones only.
         let reads = layer.moe.prefetch_experts(chosen);
         drop(guessed);
-        let residual = frink_metal::attn::moe_decode_take_hidden()?;
-        ahead.next = self.read_ahead_of_router(layer_idx, &residual);
+        ahead.next = self.read_ahead_of_router(layer_idx, &step.hidden());
         reads
     }
 
