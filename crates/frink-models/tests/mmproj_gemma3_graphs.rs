@@ -108,7 +108,14 @@ fn the_gemma3_mmproj_loads_its_own_parts() {
         (hp.projector, hp.norm, hp.ffn_op, hp.window, hp.n_merge),
         (Projector::Gemma3, NormKind::Layer, FfnOp::Gelu, None, 4)
     );
-    assert_eq!(hp.resize, Resize::Letterbox { side: 96 });
+    assert_eq!(
+        hp.resize,
+        Resize::Letterbox {
+            side: 96,
+            filter: Resample::Bilinear,
+            pad: [0; 3],
+        }
+    );
     assert_eq!((tower.side(), tower.pooled_side()), (16, 4));
     assert!(tower.patch_bias.is_some() && tower.pos_embd.is_some());
     assert!(tower.pre_ln.is_none() && tower.post_ln.is_some());

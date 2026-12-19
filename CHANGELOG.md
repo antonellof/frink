@@ -42,6 +42,21 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **LLaVA 1.5 images** (#407, multimodal step 7): the `mlp` mmproj is
+  served on the CPU and on Metal, from `frink run --mmproj --image`, the
+  server's chat routes and the library, through the `llama` text tower.
+  The tower (`mmproj/llava.rs`: CLIP with its class token, or a
+  SigLIP-like one without, the blocks below the file's feature layer,
+  the activation it names, the two-layer GELU projector, and Yi-VL's
+  normed one when the file has `mm.3`) matches libmtmd's embeddings on
+  the CPU, after the preprocessing libmtmd does (the image letterboxed
+  into the square on CLIP's mean colour, bicubic). `mlp` used to be
+  refused. LLaVA 1.6 (`clip.vision.image_grid_pinpoints`) and several
+  stacked feature layers still are, by name. libmtmd puts the class token
+  after the patches and drops the first patch, unlike the Hugging Face
+  model; frink follows libmtmd. Six embedding goldens and four decode
+  goldens, on synthetic fixtures: no real LLaVA file has been run.
+
 - **Pixtral images** (#407, multimodal step 7): the `pixtral` mmproj
   (Mistral Small 3.1 and 3.2, Pixtral 12B) is served on the CPU and on
   Metal, from `frink run --mmproj --image`, the server's chat routes
