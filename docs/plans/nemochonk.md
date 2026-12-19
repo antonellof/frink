@@ -106,45 +106,42 @@ attention has 16 query heads of 256. The router bias goes on the score,
 there is no `ssm.decay_min`, and the `hc_*_mix` matrices are BF16.
 
 Four indexer heads make exact ties at score 0 likely (see above). They
-matter only when the 2048th best score is itself 0, so a first difference
-from libllama just past 2048 tokens should be checked for one before
-anything else.
-
-Flash does not fit in 128 GB. Everything but the experts stays in
-memory, and the experts come from disk through the store of
-[`out-of-core-moe.md`](out-of-core-moe.md), which turns itself on when
-the weights do not fit. `FRINK_EXPERT_CACHE_BYTES` sets its size. An
-expert has no gate tensor, so a slot holds its up and down matrices
-only. Streaming is slower than memory, and no speed has been measured.
-The delta state is `group_count * 64 * 128` floats per recurrent layer
-whatever the context; attention layers keep one K and one V head, and
-the indexer's key, per position.
+matter only when the 2048th best score is itself 0, which happens on the
+real file ([below](#on-the-real-nano-file)).
 
 ## On the real Nano file
 
 `NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (53 GB) on an arm64 Mac,
-`frink parity` against libllama at the pin. These come from a scratch
-build: this engine at `d0d01eb9`, the GGUF parser fix of #891 (on main
-since #892; the file does not load without it) and a trial patch of the
-BF16 mix product. They are to be repeated on the final code.
+`frink parity` against libllama at the pin. "Branch" is this code at
+`49b7edb6`. "Scratch" is an earlier build: the engine at `d0d01eb9`, the
+GGUF parser fix of #892, without which the file does not load, and a
+trial patch of the BF16 mix product.
 
-| Prompt | Cache | Greedy steps | First token, KL | Worst step, KL | Verdict |
-|---|---|---|---|---|---|
-| 6 tokens | f16 | 16 | 0 | 0 | MATCH |
-| 6 tokens | f32 | 8 | 4.383e-4 | 1.433e-3 | DRIFT |
-| 480 tokens, libllama on one thread | f16 | 4 | 0 | 0 | MATCH |
-| 1,835 tokens, libllama on one thread | f16 | 4 | 0 | 0 | MATCH |
-| 2,786 tokens, past `indexer.top_k` | f16 | 8 | 1.074e-4 | 7.713e-4 | MATCH, same top-1, top-10 overlap 10/10 |
+| Prompt | Build | Cache | libllama's threads | Greedy steps | First token, KL | Worst step, KL | Verdict |
+|---|---|---|---|---|---|---|---|
+| 6 tokens | branch | f16 | default | 16 | 0 | 0 | MATCH |
+| 480 tokens | scratch | f16 | one | 4 | 0 | 0 | MATCH |
+| 1,835 tokens | scratch | f16 | one | 4 | 0 | 0 | MATCH |
+| 2,786 tokens, past `indexer.top_k` | branch, and scratch | f16 | one | 8 | 1.074e-4 | 7.900e-4 | MATCH |
+| 2,786 tokens | scratch | f16 | default | 8 | 1.074e-4 | 7.713e-4 | MATCH, top-10 overlap 10/10 |
+| 6 tokens | scratch | f32 | default | 8 | 4.383e-4 | 1.433e-3 | DRIFT |
 
 The tokenizer matches on all 23 cases, with and without `parse_special`.
 "The capital of France is" continues " Paris. It is the largest city in",
 with the experts streamed through an 8 GB cache.
 
-Two of these are unexplained. The f32 cache may be ADR 0009's f32-cache
-deviation; it was not isolated on this model. The long prompt is inside
-the limit but not bit for bit as the shorter ones are. It ran on libllama's
-default threads, so either the thread count its split-KV attention follows
-(ADR 0009) or the indexer's choice causes that; which one is open.
+**The long prompt's gap is tied indexer choices and nothing else.** In one
+of the eight attention blocks (22) the score at the cut is exactly 0 in 152
+of 738 choosing rows, with more zeros than fit. frink keeps the lower
+positions and libllama what `std::partial_sort` leaves, up to 162 positions
+apart. A scratch build with libc++'s order is KL 0 on the first token and
+all 8 steps. frink keeps its rule, because the C++ standard leaves that
+order open (ADR 0009).
+
+**The f32 cache's gap is the listed deviation.** libllama casts an f32
+cache to f16 before flash attention, so its logits with the two caches are
+byte-identical on this model; frink keeps f32 (ADR 0009). That row compares
+frink's f32 with libllama's f16.
 
 The first run of the 6-token prompt was DRIFT, 2.341e-3 nats on the first
 token and 2.558e-3 at worst. The file stores `hc_*_mix` as BF16, whose product
@@ -152,7 +149,7 @@ rounds the streams too; frink widened the mixes and took the F32 product.
 Every fixture stored them as F32, so none could show it.
 `nemochonk_mxfp4_tiny` now carries the real file's types.
 
-Not run: the final code, x86, and Flash. To repeat or extend it:
+Not run on x86, and Flash not at all. To repeat or extend it:
 
 ```bash
 frink parity -m NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf --decode-steps 16 \
@@ -176,10 +173,8 @@ None of these is followed, and none should be before the pin moves.
 
 ## Next
 
-1. Repeat the Nano runs on the final code, and find what parts the long
-   prompt and the f32 cache from libllama.
-2. Metal kernels for the delta product and the masked attention, then
+1. Metal kernels for the delta product and the masked attention, then
    CUDA.
-3. The `[ARGS]` tool calls and `[THINK]` blocks in the server's reply
+2. The `[ARGS]` tool calls and `[THINK]` blocks in the server's reply
    parsers.
-4. The MTP head as a draft, once the pin has PR 35052.
+3. The MTP head as a draft, once the pin has PR 35052.
