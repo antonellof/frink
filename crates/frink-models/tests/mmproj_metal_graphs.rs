@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm, worst, TOL};
+use common::mmproj::{fixture, q8_0_dequantized, read_ppm, worst, TOL};
 use frink_models::mmproj::backend::{Host, Tap, VisionOps};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::metal::MetalOps;
@@ -61,6 +61,29 @@ const METAL_TOL: f32 = 0.12;
 /// averages down, a changed op shifts every value. See [`METAL_TOL`].
 const METAL_MEAN_TOL: f32 = 0.015;
 
+/// [`METAL_TOL`] for a BF16 tower, wider because the tower is: ggml
+/// rounds every activation to bf16 before a BF16 product (on the CPU's
+/// `vec_dot_type` and in ggml-metal's bfloat tile alike), so where
+/// upstream rounding moves a value across a bf16 rounding boundary the
+/// product moves by a whole bf16 step, 2^-8 relative, eight times
+/// half's. Measured on the CPU encoder alone, the same 5e-4 relative
+/// nudge to every pixel moves the F32 tower's embeddings by mean
+/// 5.3e-3 (small) and 6.7e-3 (large), what Metal's rounding moves them
+/// by, and the BF16 tower's by 1.9e-2 and 2.2e-2 (max 7.7e-2, 0.14).
+/// Metal against libmtmd, same host as [`METAL_TOL`]:
+///
+/// | golden | max | mean |
+/// |---|---|---|
+/// | qwen2vl_bf16_small | 6.15e-2 | 1.48e-2 |
+/// | qwen2vl_bf16_large | 1.03e-1 | 2.16e-2 |
+///
+/// The bounds are 1.5 times the worst of those; an activation left at
+/// f32 for the bfloat tile misses them (see `docs/plans/multimodal.md`).
+const METAL_BF16_TOL: f32 = 0.16;
+
+/// [`METAL_MEAN_TOL`] for a BF16 tower; see [`METAL_BF16_TOL`].
+const METAL_BF16_MEAN_TOL: f32 = 0.033;
+
 fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
     assert_eq!(got.len(), want.len(), "row count");
     let sum: f64 = got
@@ -71,8 +94,10 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
     (sum / got.len() as f64) as f32
 }
 
-/// The seven step 1 to 3 goldens: name, mmproj, image, libmtmd's rows.
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 7] {
+/// The seven step 1 to 3 goldens and the two BF16 ones: name, mmproj,
+/// image, libmtmd's rows. The Q8_0 tower is held another way
+/// ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 9] {
     [
         (
             "qwen2vl_small",
@@ -91,6 +116,18 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 7] 
             "qwen2vl_mmproj_f16_tiny.gguf",
             "small.ppm",
             &QWEN2VL_F16_GOLDEN,
+        ),
+        (
+            "qwen2vl_bf16_small",
+            "qwen2vl_mmproj_bf16_tiny.gguf",
+            "small.ppm",
+            &QWEN2VL_BF16_SMALL_GOLDEN,
+        ),
+        (
+            "qwen2vl_bf16_large",
+            "qwen2vl_mmproj_bf16_tiny.gguf",
+            "large.ppm",
+            &QWEN2VL_BF16_LARGE_GOLDEN,
         ),
         (
             "qwen25vl_wide",
@@ -121,7 +158,11 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 7] 
 
 /// `mmproj`'s tower on `b`, for `image`.
 fn encode<B: VisionOps>(b: &mut B, mmproj: &str, image: &str) -> Vec<f32> {
-    let tower = VisionTower::open(fixture(mmproj)).unwrap();
+    encode_file(b, &fixture(mmproj), image)
+}
+
+fn encode_file<B: VisionOps>(b: &mut B, mmproj: &std::path::Path, image: &str) -> Vec<f32> {
+    let tower = VisionTower::open(mmproj).unwrap();
     let hp = tower.hparams();
     let img = preprocess(&read_ppm(image), hp.resize, hp.image_mean, hp.image_std);
     match &tower {
@@ -150,6 +191,11 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
     };
     let mut spread = Vec::new();
     for (name, mmproj, image, golden) in goldens() {
+        let (max_tol, mean_tol) = if mmproj.contains("bf16") {
+            (METAL_BF16_TOL, METAL_BF16_MEAN_TOL)
+        } else {
+            (METAL_TOL, METAL_MEAN_TOL)
+        };
         let gpu = encode(&mut ops, mmproj, image);
         let cpu = encode(&mut Host, mmproj, image);
         let (vs_golden, vs_cpu) = (worst(&gpu, golden), worst(&gpu, &cpu));
@@ -162,16 +208,16 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
             "{name}: the CPU encoder left libmtmd"
         );
         assert!(
-            vs_golden <= METAL_TOL,
-            "{name}: max |metal - libmtmd| {vs_golden:e} over {METAL_TOL:e}"
+            vs_golden <= max_tol,
+            "{name}: max |metal - libmtmd| {vs_golden:e} over {max_tol:e}"
         );
         assert!(
-            vs_cpu <= METAL_TOL,
-            "{name}: max |metal - cpu| {vs_cpu:e} over {METAL_TOL:e}"
+            vs_cpu <= max_tol,
+            "{name}: max |metal - cpu| {vs_cpu:e} over {max_tol:e}"
         );
         assert!(
-            mean <= METAL_MEAN_TOL,
-            "{name}: mean |metal - libmtmd| {mean:e} over {METAL_MEAN_TOL:e}"
+            mean <= mean_tol,
+            "{name}: mean |metal - libmtmd| {mean:e} over {mean_tol:e}"
         );
         spread.push(vs_golden);
     }
@@ -182,6 +228,54 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         spread[spread.len() / 2],
         spread.len()
     );
+}
+
+/// The Q8_0 tower on Metal is ggml-metal's: `kernel_mul_mm_q8_0_f32`
+/// stages each weight as `half(q * d)` and the activation as half, and
+/// never quantizes the activation to Q8_0 the way the CPU backend does
+/// (`vec_dot_type`). So libmtmd's Q8_0 golden, a CPU answer, is not
+/// what ggml-metal computes: the activation quantization alone moves
+/// it by 0.24 to 0.57 (max) and 0.06 to 0.08 (mean) here, more than any op this
+/// test could miss. What ggml-metal computes is its F32 product over
+/// the dequantized weights, value for value: so the Q8_0 tower is held
+/// bit for bit to the same tower with every Q8_0 weight stored as the
+/// F32 it holds, and that tower, on Metal, to the CPU encoder within
+/// [`METAL_TOL`], as every F32 golden is.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_q8_0_tower_on_metal_is_its_dequantized_f32_tower() {
+    let Some(mut ops) = metal() else {
+        return;
+    };
+    let q8 = fixture("qwen2vl_mmproj_q8_0_tiny.gguf");
+    let f32s = q8_0_dequantized("qwen2vl_mmproj_q8_0_tiny.gguf", "q8_0_dequantized");
+    for (image, golden) in [
+        ("small.ppm", &QWEN2VL_Q8_0_SMALL_GOLDEN[..]),
+        ("large.ppm", &QWEN2VL_Q8_0_LARGE_GOLDEN[..]),
+    ] {
+        let gpu = encode_file(&mut ops, &q8, image);
+        assert_eq!(
+            gpu,
+            encode_file(&mut ops, &f32s, image),
+            "{image}: the Q8_0 GEMM is not its dequantized F32 one"
+        );
+        let cpu = encode_file(&mut Host, &f32s, image);
+        let (vs_cpu, mean) = (worst(&gpu, &cpu), mean_abs(&gpu, &cpu));
+        eprintln!(
+            "q8_0 {image}: |metal - cpu(dequantized)| max {vs_cpu:.3e} mean {mean:.3e}, \
+             |metal - libmtmd(q8_0, cpu)| max {:.3e} mean {:.3e}",
+            worst(&gpu, golden),
+            mean_abs(&gpu, golden)
+        );
+        assert!(
+            vs_cpu <= METAL_TOL,
+            "{image}: max {vs_cpu:e} over {METAL_TOL:e}"
+        );
+        assert!(
+            mean <= METAL_MEAN_TOL,
+            "{image}: mean {mean:e} over {METAL_MEAN_TOL:e}"
+        );
+    }
 }
 
 /// `encode_image_on(Metal)`, the call `frink run` and the server make,

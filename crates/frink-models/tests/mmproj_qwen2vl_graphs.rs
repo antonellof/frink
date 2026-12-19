@@ -12,6 +12,8 @@
 //! | `QWEN2VL_SMALL_GOLDEN` | F32 | 31x19 | smart_resize's minimum branch (Pillow bicubic upsampling to 48x36), 8x6 patches, 12 tokens |
 //! | `QWEN2VL_LARGE_GOLDEN` | F32 | 105x68 | the maximum branch (`clip.vision.image_max_pixels`, the widened downsampling filter to 84x60), 14x10 patches, 35 tokens, the tiled flash-attention kernel (140 query rows) |
 //! | `QWEN2VL_F16_GOLDEN` | F16 | 31x19 | F16 weights: an F16 patch kernel through im2col (`ggml_vec_dot_f16_f32` on ARM, f32 `tinyBLAS` on x86) and F16 projections |
+//! | `QWEN2VL_Q8_0_SMALL_GOLDEN`, `_LARGE_` | Q8_0 | both | the converter's `--outtype q8_0`: Q8_0 projections over activations quantized to Q8_0 (`tinyBLAS_Q0_ARM` on ARM, `tinyBLAS_Q0_AVX` on x86), an F16 `ffn_down` (a row of 48 is no whole Q8_0 block), F32 patch kernels |
+//! | `QWEN2VL_BF16_SMALL_GOLDEN`, `_LARGE_` | BF16 | both | `--outtype bf16`: BF16 projections over activations rounded to bf16 (`ggml_vec_dot_bf16` on ARM, BF16 `tinyBLAS` on x86), F32 patch kernels |
 //! | `QWEN25VL_WIDE_GOLDEN` | 2.5, F32 | 170x60 | Qwen2.5-VL at 168x56: 12x4 patches (48 rows, the one-chunk kernel under a window mask), merged 6x2, two windows (4x2, and 2x2 clipped by the edge); RMS norms, the SwiGLU FFN, layers 0 and 2 windowed and 1 full |
 //! | `QWEN25VL_GRID_GOLDEN` | 2.5, F32 | 165x143 | 168x140: 12x10 patches (120 rows, the tiled kernel), merged 6x5, four windows clipped on both edges, so the gather and its inverse are far from the identity |
 //!
@@ -29,7 +31,7 @@
 
 mod common;
 
-use common::mmproj::{fixture, read_ppm, refusal, variant, worst, TOL};
+use common::mmproj::{fixture, read_ppm, refusal, retyped_bf16, variant, worst, TOL};
 use frink_gguf::GgufValue;
 use frink_models::mmproj::config::{MmprojError, VisionTower, WindowAttention};
 use frink_models::mmproj::ops::NormKind;
@@ -79,6 +81,88 @@ fn the_f16_mmproj_matches_libmtmd() {
     let (got, _) = encode("qwen2vl_mmproj_f16_tiny.gguf", "small.ppm");
     let d = worst(&got, &QWEN2VL_F16_GOLDEN);
     assert!(d <= TOL, "max |delta| {d:e} over {TOL:e}");
+}
+
+/// Q8_0 and BF16 weights, as the converter writes them under
+/// `--outtype q8_0` and `--outtype bf16`: the same weights as the F32
+/// file, so each golden is a fixture whose only change is the type,
+/// and an encoder that multiplied the widened weights in f32 would miss
+/// them by about 0.2 (libmtmd's F32 answer is that far from both).
+#[test]
+fn the_q8_0_and_bf16_mmprojs_match_libmtmd() {
+    for (mmproj, image, golden) in [
+        (
+            "qwen2vl_mmproj_q8_0_tiny.gguf",
+            "small.ppm",
+            &QWEN2VL_Q8_0_SMALL_GOLDEN[..],
+        ),
+        (
+            "qwen2vl_mmproj_q8_0_tiny.gguf",
+            "large.ppm",
+            &QWEN2VL_Q8_0_LARGE_GOLDEN[..],
+        ),
+        (
+            "qwen2vl_mmproj_bf16_tiny.gguf",
+            "small.ppm",
+            &QWEN2VL_BF16_SMALL_GOLDEN[..],
+        ),
+        (
+            "qwen2vl_mmproj_bf16_tiny.gguf",
+            "large.ppm",
+            &QWEN2VL_BF16_LARGE_GOLDEN[..],
+        ),
+    ] {
+        let (got, _) = encode(mmproj, image);
+        let d = worst(&got, golden);
+        eprintln!("{mmproj} {image}: max |delta| {d:e}");
+        assert!(d <= TOL, "{mmproj} {image}: max |delta| {d:e} over {TOL:e}");
+    }
+}
+
+/// The weights load in the types the files hold: Q8_0 where a row is
+/// whole blocks and F16 where it is not, BF16 throughout, and the patch
+/// kernels F32 in both (the converter's `tensor_force_quant`). A BF16
+/// patch kernel is a graph not built (`ggml_conv_2d` takes an F32
+/// im2col for it) and is refused by name.
+#[test]
+fn q8_0_and_bf16_weights_load_as_stored_and_patch_kernels_stay_float() {
+    use frink_models::mmproj::ops::Matrix;
+    let kind = Matrix::type_name;
+    let q8 = qwen2vl("qwen2vl_mmproj_q8_0_tiny.gguf");
+    let l = &q8.layers[0];
+    assert_eq!(
+        (
+            kind(&q8.patch[0]),
+            kind(&l.o.w),
+            kind(&l.up.w),
+            kind(&l.down.w)
+        ),
+        ("F32", "Q8_0", "Q8_0", "F16")
+    );
+    assert_eq!(kind(&q8.merger.fc2.w), "Q8_0");
+    let bf = qwen2vl("qwen2vl_mmproj_bf16_tiny.gguf");
+    let l = &bf.layers[1];
+    assert_eq!(
+        (
+            kind(&bf.patch[1]),
+            kind(&l.o.w),
+            kind(&l.down.w),
+            kind(&bf.merger.fc1.w)
+        ),
+        ("F32", "BF16", "BF16", "BF16")
+    );
+
+    // The BF16 file with its first patch kernel stored as BF16.
+    let patch = "v.patch_embd.weight";
+    let msg = refusal(retyped_bf16(
+        "qwen2vl_mmproj_bf16_tiny.gguf",
+        "bf16patch",
+        patch,
+    ));
+    assert!(
+        msg.contains(&format!("patch kernel {patch} stored as BF16")),
+        "{msg}"
+    );
 }
 
 /// The embedding width is the text model's `n_embd`: libmtmd refuses a

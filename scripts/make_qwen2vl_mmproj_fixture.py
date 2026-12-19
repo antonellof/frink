@@ -5,6 +5,8 @@ mmproj (`clip.projector_type = qwen2vl_merger`), a Qwen2.5-VL one
 models mtmd pairs them with, and the test images.
 
     PYTHONPATH=/path/to/llama.cpp/gguf-py python3 scripts/make_qwen2vl_mmproj_fixture.py OUT.gguf [--f16]
+    ... OUT.gguf --q8_0                            # the same tower as --outtype q8_0 writes it
+    ... OUT.gguf --bf16                            # the same tower as --outtype bf16 writes it
     ... OUT.gguf --qwen25vl                        # the Qwen2.5-VL mmproj
     ... OUT.gguf --qwen3vl                         # the Qwen3-VL mmproj
     ... OUT.gguf --projector qwen2.5o              # the refused negative fixture
@@ -145,12 +147,37 @@ def rng_for(seed):
     return rnd
 
 
-def write_mmproj(out_path, projector, f16):
+# What `convert_hf_to_gguf.py --outtype` writes for each type it is
+# given, read off `conversion/base.py` at the pin: the file type, and
+# the type a 2-D weight is stored in.
+FTYPES = {
+    "f32": (gguf.LlamaFileType.ALL_F32, gguf.GGMLQuantizationType.F32),
+    "f16": (gguf.LlamaFileType.MOSTLY_F16, gguf.GGMLQuantizationType.F16),
+    "q8_0": (gguf.LlamaFileType.MOSTLY_Q8_0, gguf.GGMLQuantizationType.Q8_0),
+    "bf16": (gguf.LlamaFileType.MOSTLY_BF16, gguf.GGMLQuantizationType.BF16),
+}
+
+
+def write_mmproj(out_path, projector, ftype="f32"):
+    """The Qwen2-VL tower in `ftype`. The weights are drawn the same
+    for every type (one seed, one order), so the F16, Q8_0 and BF16
+    files are the F32 one stored as the converter stores it:
+
+      * 1-D tensors stay F32 (`n_dims <= 1`);
+      * the patch kernels are F16 under F16 and F32 under every other
+        type (`MmprojModel.tensor_force_quant`: im2col cannot take a
+        Q8_0 or BF16 kernel);
+      * a weight Q8_0 cannot hold (a row of 48, not whole 32-wide
+        blocks: `ffn_down`) falls back to F16 (`gguf.QuantError`), so
+        the Q8_0 file has F32, F16 and Q8_0 tensors, as a real one
+        with such a width does.
+    """
     rnd = rng_for(0x51C0)
+    file_type, weight_type = FTYPES[ftype]
     w = gguf.GGUFWriter(out_path, "clip")
     w.add_type(gguf.GGUFType.MMPROJ)
     w.add_name("frink-qwen2vl-mmproj-fixture")
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_F16 if f16 else gguf.LlamaFileType.ALL_F32)
+    w.add_file_type(file_type)
     w.add_clip_has_vision_encoder(True)
     w.add_clip_projector_type(projector)
     w.add_vision_projection_dim(N_EMBD_TEXT)
@@ -165,17 +192,30 @@ def write_mmproj(out_path, projector, f16):
     w.add_vision_image_std(IMAGE_STD)
     w.add_vision_max_pixels(MAX_PIXELS)
 
-    # The converter keeps 1-D tensors F32 and writes 2-D ones (and the
-    # patch kernels, `tensor_force_quant`) as F16 under --outtype f16.
+    def store(name, data, qtype):
+        if qtype == gguf.GGMLQuantizationType.F32:
+            w.add_tensor(name, data)
+        elif qtype == gguf.GGMLQuantizationType.F16:
+            w.add_tensor(name, data.astype(np.float16))
+        else:
+            try:
+                w.add_tensor(name, gguf.quants.quantize(data, qtype), raw_dtype=qtype)
+            except gguf.quants.QuantError:
+                store(name, data, gguf.GGMLQuantizationType.F16)
+
     def mat(name, data):
-        w.add_tensor(name, data.astype(np.float16) if f16 else data)
+        store(name, data, weight_type)
+
+    def patch(name, data):
+        f16 = weight_type == gguf.GGMLQuantizationType.F16
+        store(name, data, gguf.GGMLQuantizationType.F16 if f16 else gguf.GGMLQuantizationType.F32)
 
     def vec(name, data):
         w.add_tensor(name, data)
 
     # [c_out, c_in, kh, kw]: ggml's conv kernel ne = [kw, kh, c_in, c_out].
-    mat("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
-    mat("v.patch_embd.weight.1", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
+    patch("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
+    patch("v.patch_embd.weight.1", rnd(N_EMBD, 3, PATCH, PATCH, scale=0.5))
     for il in range(N_LAYER):
         p = f"v.blk.{il}."
         vec(p + "ln1.weight", (1.0 + rnd(N_EMBD)).astype(np.float32))
@@ -536,7 +576,8 @@ def main(argv):
     projector = "qwen2vl_merger"
     if "--projector" in argv:
         projector = argv[argv.index("--projector") + 1]
-    write_mmproj(out, projector, "--f16" in argv)
+    ftype = next((t for t in ("f16", "q8_0", "bf16") if f"--{t}" in argv), "f32")
+    write_mmproj(out, projector, ftype)
 
 
 if __name__ == "__main__":

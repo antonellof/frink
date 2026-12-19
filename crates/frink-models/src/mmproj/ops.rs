@@ -28,37 +28,83 @@ pub enum Matrix {
         cols: usize,
         data: Vec<f16>,
     },
+    /// BF16, each value held as the f32 it widens to (exact: a bf16 is
+    /// an f32's top sixteen bits), as `frink_core::ggml_bf16` takes it.
+    Bf16 {
+        rows: usize,
+        cols: usize,
+        data: Vec<f32>,
+    },
+    /// Q8_0 blocks as the file stores them, `cols / 32` blocks a row.
+    Q8_0 {
+        rows: usize,
+        cols: usize,
+        data: Vec<u8>,
+    },
 }
 
 impl Matrix {
     pub fn rows(&self) -> usize {
         match self {
-            Self::F32 { rows, .. } | Self::F16 { rows, .. } => *rows,
+            Self::F32 { rows, .. }
+            | Self::F16 { rows, .. }
+            | Self::Bf16 { rows, .. }
+            | Self::Q8_0 { rows, .. } => *rows,
         }
     }
 
     pub fn cols(&self) -> usize {
         match self {
-            Self::F32 { cols, .. } | Self::F16 { cols, .. } => *cols,
+            Self::F32 { cols, .. }
+            | Self::F16 { cols, .. }
+            | Self::Bf16 { cols, .. }
+            | Self::Q8_0 { cols, .. } => *cols,
+        }
+    }
+
+    /// The GGUF type name it was stored as.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::F32 { .. } => "F32",
+            Self::F16 { .. } => "F16",
+            Self::Bf16 { .. } => "BF16",
+            Self::Q8_0 { .. } => "Q8_0",
         }
     }
 
     /// `ggml_mul_mat(self, x)` for `n` columns of `x` (each `cols`
-    /// long, contiguous): returns `n` rows of `rows`. An F32 weight
-    /// takes `tinyBLAS` or the F32 `vec_dot` by ggml's rule
-    /// ([`mul_mat_col`]); an F16 one [`mul_mat_f16`].
+    /// long, contiguous): returns `n` rows of `rows`, each cell rounded
+    /// as ggml's CPU backend rounds it for this type and batch width
+    /// (ADR 0009):
+    ///
+    /// - F32: `tinyBLAS` or the F32 `vec_dot` by ggml's rule
+    ///   ([`mul_mat_col`]);
+    /// - F16: [`mul_mat_f16`];
+    /// - BF16: each column rounded to bf16 (`vec_dot_type` BF16), then
+    ///   `tinyBLAS` on x86 or `ggml_vec_dot_bf16`
+    ///   ([`frink_core::ggml_bf16::mul_mat_col`]);
+    /// - Q8_0: each column quantized to Q8_0 (`vec_dot_type` Q8_0), then
+    ///   `tinyBLAS_Q0` from two columns or `ggml_vec_dot_q8_0_q8_0`
+    ///   ([`frink_quant::ggml_q8_0_mul_mat::mul_mat_col`]).
     pub fn mul(&self, x: &[f32], n: usize) -> Vec<f32> {
         let k = self.cols();
         assert_eq!(x.len(), n * k, "mul_mat: input is not n columns of k");
-        match self {
-            Self::F32 { data, .. } => {
-                let mut out = Vec::with_capacity(n * self.rows());
-                for col in x.chunks_exact(k) {
-                    out.extend(mul_mat_col(data, k, col, n));
-                }
-                out
+        let per_column = |f: &dyn Fn(&[f32]) -> Vec<f32>| {
+            let mut out = Vec::with_capacity(n * self.rows());
+            for col in x.chunks_exact(k) {
+                out.extend(f(col));
             }
+            out
+        };
+        match self {
+            Self::F32 { data, .. } => per_column(&|col| mul_mat_col(data, k, col, n)),
             Self::F16 { data, .. } => mul_mat_f16(data, k, Cols::F32(x), n),
+            Self::Bf16 { data, .. } => {
+                per_column(&|col| frink_core::ggml_bf16::mul_mat_col(data, k, col, n))
+            }
+            Self::Q8_0 { data, .. } => {
+                per_column(&|col| frink_quant::ggml_q8_0_mul_mat::mul_mat_col(data, k, col, n))
+            }
         }
     }
 }

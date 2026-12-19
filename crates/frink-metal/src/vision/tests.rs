@@ -115,6 +115,70 @@ fn a_product_of_any_width_is_the_half_staged_sum() {
     }
 }
 
+/// A BF16 or Q8_0 weight in the half-staged GEMM, at whole and ragged
+/// widths, against ggml-metal's tile in f64:
+///
+/// - Q8_0 (`kernel_mul_mm_q8_0_f32`): each weight `half(q * d)`, the
+///   activation half, NOT quantized to Q8_0 as the CPU's is;
+/// - BF16 (`kernel_mul_mm_bf16_f32`, bfloat tiles): the weight's bf16
+///   and the activation rounded to bf16 (to nearest even), here staged
+///   through half, which holds both exactly.
+///
+/// An activation left at f32 (rounded to half only) misses the BF16
+/// reference by a few hundredths at these widths; a weight past half's
+/// range is refused, not staged as infinity.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn a_bf16_or_q8_0_product_is_ggml_metals_tile() {
+    let Some(mut s) = session() else {
+        return;
+    };
+    let bf16 = |v: f32| f32::from_bits(v.to_bits() & 0xffff_0000);
+    let bf16_rne = |v: f32| half::bf16::from_f32(v).to_f32();
+    for (rows, cols, n) in [(70usize, 128usize, 37usize), (64, 588, 33), (24, 96, 1)] {
+        let w = values(rows * cols, rows as u32 + 3, 0.8);
+        let x = values(n * cols, cols as u32 + 5, 6.0);
+        let xb = s.upload(&x).unwrap();
+        let reference = |wv: &dyn Fn(usize) -> f64, xv: &dyn Fn(f32) -> f64| {
+            let mut want = vec![0f64; n * rows];
+            for t in 0..n {
+                for r in 0..rows {
+                    want[t * rows + r] = (0..cols)
+                        .map(|c| wv(r * cols + c) * xv(x[t * cols + c]))
+                        .sum();
+                }
+            }
+            want
+        };
+
+        let wb: Vec<f32> = w.iter().map(|v| bf16(*v)).collect();
+        let got = s
+            .matmul(VisionWeight::Bf16(&wb), rows, cols, None, &xb, n)
+            .unwrap();
+        let want = reference(&|i| f64::from(wb[i]), &|v| f64::from(bf16_rne(v)));
+        let d = max_diff(&s.read(&got).unwrap(), &want);
+        assert!(d <= 2e-3, "BF16 {rows}x{cols} by {n}: max diff {d}");
+
+        if cols.is_multiple_of(32) {
+            let q = frink_quant::quantize_q8_0(&w);
+            let wq = frink_quant::dequant_q8_0(&q).unwrap();
+            let got = s
+                .matmul(VisionWeight::Q8_0(&q), rows, cols, None, &xb, n)
+                .unwrap();
+            let want = reference(&|i| half(wq[i]), &half);
+            let d = max_diff(&s.read(&got).unwrap(), &want);
+            assert!(d <= 2e-3, "Q8_0 {rows}x{cols} by {n}: max diff {d}");
+        }
+    }
+
+    let mut big = values(32 * 32, 1, 0.8);
+    big[5] = 70000.0;
+    let xb = s.upload(&values(32, 2, 1.0)).unwrap();
+    assert!(s
+        .matmul(VisionWeight::Bf16(&big), 32, 32, None, &xb, 1)
+        .is_err());
+}
+
 /// `ggml_norm` then `build_norm`'s weight and bias, with and without
 /// each: the mean is taken out before the variance (a one-pass
 /// `E[x^2] - E[x]^2` loses digits on rows with a large mean, which this

@@ -35,6 +35,7 @@ pub use iq_q8k::{
     dot_iq2_xxs_q8_k_scalar, dot_iq3_s_q8_k, dot_iq3_s_q8_k_scalar, dot_iq3_xxs_q8_k,
     dot_iq3_xxs_q8_k_scalar, dot_tq1_0_q8_k, dot_tq1_0_q8_k_scalar,
 };
+pub mod ggml_q8_0_mul_mat;
 pub mod ggml_x86_q8_0;
 pub use ggml_x86_q8_0::dot_q8_0_q8_avx2_order;
 pub mod legacy_q8;

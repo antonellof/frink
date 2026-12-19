@@ -45,6 +45,12 @@ fn weight_rows(m: &Matrix, r0: usize, rows: usize) -> VisionWeight<'_> {
     match m {
         Matrix::F32 { data, .. } => VisionWeight::F32(&data[span]),
         Matrix::F16 { data, .. } => VisionWeight::F16(&data[span]),
+        Matrix::Bf16 { data, .. } => VisionWeight::Bf16(&data[span]),
+        Matrix::Q8_0 { data, .. } => {
+            // Q8_0 rows are whole blocks, so a row span is a byte span.
+            let row_bytes = cols / frink_quant::Q8_0_BLOCK_ELEMS * frink_quant::Q8_0_BLOCK_BYTES;
+            VisionWeight::Q8_0(&data[r0 * row_bytes..(r0 + rows) * row_bytes])
+        }
     }
 }
 

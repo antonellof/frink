@@ -17,6 +17,18 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Q8_0 and BF16 mmprojs** (#407): a projector written with
+  `--outtype q8_0` or `--outtype bf16` loads and encodes instead of
+  being refused, on the CPU and on Metal. The CPU follows ggml's forms:
+  BF16 activations rounded to bf16 into `frink_core::ggml_bf16`'s
+  product, Q8_0 activations quantized to Q8_0 into `dot_q8_0_q8` or,
+  from two columns on aarch64, `tinyBLAS_Q0_ARM`'s cell
+  (`frink_quant::ggml_q8_0_mul_mat`, new). Four libmtmd goldens over
+  two new fixtures; arm64 matches them bit for bit. Metal runs the
+  existing Q8_0 GEMM on the file's blocks and a new BF16 GEMM, and an
+  F16 weight now stays half on the device instead of being widened to
+  f32 (half the memory, the same bits). A BF16 or Q8_0 patch kernel,
+  which no converter writes, is refused by name.
 - **The vision encoder on Metal** (#407, multimodal step 6b): a Metal
   build encodes an image on the device, the Qwen2-VL, Qwen2.5-VL and
   Qwen3-VL towers in one command buffer, through the CPU encoder's own
