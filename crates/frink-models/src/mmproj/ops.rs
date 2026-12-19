@@ -1,6 +1,7 @@
 //! The ggml CPU operations a Qwen-VL vision tower runs, in ggml's
 //! arithmetic (ADR 0009): what `ggml_norm`, `ggml_rms_norm`, `ggml_gelu`,
-//! `ggml_gelu_quick`, `ggml_rope_multi` (vision mode) and
+//! `ggml_gelu_quick`, `ggml_rope_multi` (vision mode), Pixtral's 2D
+//! `ggml_rope_ext` pair and
 //! `ggml_mul_mat` compute at the pin, one function each.
 //!
 //! Each names the upstream routine it follows, per ISA where ggml's
@@ -457,33 +458,75 @@ pub fn gelu_quick_row(row: &mut [f32]) {
     }
 }
 
-/// `ggml_rope_multi(x, pos, NULL, d/2, {d/4; 4}, GGML_ROPE_TYPE_VISION,
-/// base 10000, freq_scale 1, ext 0, attn_factor 1)` for one head of
-/// width `d` at position `(y, x)`: the CPU's `ggml_mrope_cache_init`
-/// with independent sections, then `rotate_pairs(d, d/2)`.
+/// Which pairs of a head a band of [`VisionRope`] turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RopePairs {
+    /// Band `i` turns `(v[i], v[i + d/2])`: `ggml_rope_multi`'s vision
+    /// mode (Qwen-VL).
+    SplitHalf,
+    /// Band `i` turns `(v[2i], v[2i + 1])`: two `GGML_ROPE_TYPE_NORMAL`
+    /// ropes of `d/2` dims each, the second at offset `d/2` (Pixtral's
+    /// `build_rope_2d`).
+    Adjacent,
+}
+
+/// A vision tower's 2D rotation of one head of width `d` at patch
+/// position `(y, x)`: bands `0..d/4` turn by the row `y`, bands
+/// `d/4..d/2` by the column `x`, each half's angle starting again at its
+/// position and multiplied by `10000^(-2/(d/2))` (computed in f32,
+/// `powf`) once per band, then the column's angle times `freq_scale_x`.
+/// Two upstream forms, one table:
 ///
-/// Bands `0..d/4` turn by `y`, bands `d/4..d/2` by `x`, each section's
-/// angle starting again at its position and multiplied by
-/// `10000^(-2/(d/2))` (computed in f32, `powf`) once per band. Band `i`
-/// rotates the pair `(v[i], v[i + d/2])`.
+/// - [`Self::new`], Qwen-VL: `ggml_rope_multi(x, pos, NULL, d/2,
+///   {d/4; 4}, GGML_ROPE_TYPE_VISION, base 10000, freq_scale 1)`, the
+///   CPU's `ggml_mrope_cache_init` with independent sections, then
+///   `rotate_pairs(d, d/2)` ([`RopePairs::SplitHalf`]).
+/// - [`Self::two_d`], Pixtral: `build_rope_2d(cur, pos_h, pos_w, 10000,
+///   interleave_freq = true)` (`mtmd-graph.cpp:631-679`), two NORM
+///   ropes of `n_dims = d/2`, the first over dims `[0, d/2)` by the
+///   row, the second at offset `d/2` by the column with `freq_scale =
+///   powf(10000, -2/d)`; each is `ggml_rope_cache_init` (`theta *=
+///   theta_scale` per pair) and `rope_yarn`'s `freq_scale * theta`
+///   ([`RopePairs::Adjacent`]).
 #[derive(Debug, Clone)]
 pub struct VisionRope {
     d: usize,
     theta_scale: f32,
+    /// The column half's `freq_scale` (1 for Qwen-VL).
+    freq_scale_x: f32,
+    pairs: RopePairs,
 }
 
 impl VisionRope {
+    /// Qwen-VL's vision M-RoPE.
     pub fn new(d_head: usize) -> Self {
         let n_dims = d_head / 2;
         Self {
             d: d_head,
             theta_scale: 10000f32.powf(-2.0 / n_dims as f32),
+            freq_scale_x: 1.0,
+            pairs: RopePairs::SplitHalf,
+        }
+    }
+
+    /// Pixtral's 2D RoPE with interleaved frequencies: the row takes the
+    /// even frequencies of a `d`-wide NORM rope, the column the odd ones.
+    pub fn two_d(d_head: usize) -> Self {
+        Self {
+            freq_scale_x: 10000f32.powf(-2.0 / d_head as f32),
+            pairs: RopePairs::Adjacent,
+            ..Self::new(d_head)
         }
     }
 
     /// The head width it turns.
     pub fn d_head(&self) -> usize {
         self.d
+    }
+
+    /// Which pairs a band turns.
+    pub fn pairs(&self) -> RopePairs {
+        self.pairs
     }
 
     /// The `(cos, sin)` per band for position `(y, x)`.
@@ -497,7 +540,13 @@ impl VisionRope {
             } else if band == quarter {
                 theta_h = x as f32;
             }
-            let theta = if band < quarter { theta_t } else { theta_h };
+            // `rope_yarn`: `theta_interp = freq_scale * theta_extrap`, and
+            // a scale of 1 is exact.
+            let theta = if band < quarter {
+                theta_t
+            } else {
+                self.freq_scale_x * theta_h
+            };
             let (sin, cos) = ggml_sin_cos(theta);
             out.push((cos, sin));
             theta_t *= self.theta_scale;
@@ -510,9 +559,13 @@ impl VisionRope {
     pub fn rotate(&self, head: &mut [f32], cache: &[(f32, f32)]) {
         let half = self.d / 2;
         for (i, &(cos, sin)) in cache.iter().enumerate() {
-            let (a, b) = rope_rotate(head[i], head[i + half], cos, sin);
-            head[i] = a;
-            head[i + half] = b;
+            let (ia, ib) = match self.pairs {
+                RopePairs::SplitHalf => (i, i + half),
+                RopePairs::Adjacent => (2 * i, 2 * i + 1),
+            };
+            let (a, b) = rope_rotate(head[ia], head[ib], cos, sin);
+            head[ia] = a;
+            head[ib] = b;
         }
     }
 }
@@ -737,6 +790,33 @@ mod tests {
             .iter()
             .enumerate()
             .all(|(i, v)| i == 0 || i == 8 || *v == 0.0));
+    }
+
+    /// Pixtral's 2D RoPE (`build_rope_2d`, `interleave_freq`): the row's
+    /// bands take the even frequencies of a 16-wide NORM rope, the
+    /// column's the odd ones (`freq_scale = 10000^(-2/16)`), and each band
+    /// turns the adjacent pair `(2i, 2i + 1)`. Qwen's form (no column
+    /// scale, pairs `i` and `i + d/2`) moves these values.
+    #[test]
+    fn the_two_d_rope_gives_the_column_the_odd_frequencies_on_adjacent_pairs() {
+        let rope = VisionRope::two_d(16);
+        let c = rope.cache(3, 5);
+        assert_eq!(c[0], (3f32.cos(), 3f32.sin()));
+        let col0 = 5.0 * 10000f32.powf(-2.0 / 16.0);
+        assert!((c[4].1 - col0.sin()).abs() < 1e-7, "{:?}", c[4]);
+        let row1 = 3.0 * 10000f32.powf(-4.0 / 16.0);
+        assert!((c[1].1 - row1.sin()).abs() < 1e-7, "{:?}", c[1]);
+
+        // Only the pair (8, 9) is non-zero: band 4, turned by the column.
+        let mut head = vec![0f32; 16];
+        head[8] = 1.0;
+        rope.rotate(&mut head, &c);
+        assert!((head[8] - col0.cos()).abs() < 1e-7);
+        assert!((head[9] - col0.sin()).abs() < 1e-7);
+        assert!(head
+            .iter()
+            .enumerate()
+            .all(|(i, v)| i == 8 || i == 9 || *v == 0.0));
     }
 
     /// An F16 matrix multiplies as its exact f32 widening does, up to the

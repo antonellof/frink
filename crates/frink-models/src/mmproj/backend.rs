@@ -1,9 +1,10 @@
 //! Where a vision tower's ops run (docs/plans/multimodal.md, step 6b).
 //!
 //! The vision graphs ([`super::graph`], [`super::qwen2vl`],
-//! [`super::qwen3vl`], [`super::gemma3`]) are written once, against
-//! [`VisionOps`]: the order of the blocks, what feeds what, the window
-//! order, the deepstack taps and Gemma 3's pool are theirs, and a
+//! [`super::qwen3vl`], [`super::gemma3`], [`super::pixtral`]) are
+//! written once, against [`VisionOps`]: the order of the blocks, what
+//! feeds what, the window order, the deepstack taps, Gemma 3's pool and
+//! Pixtral's merger and row breaks are theirs, and a
 //! backend supplies only the ops (ADR 0004). [`Host`] is the CPU encoder of steps 1 to 3, each op the
 //! ggml CPU arithmetic of [`super::ops`], so its answer is what it was
 //! before the graph took a backend; `super::metal`'s is the device's.
@@ -11,7 +12,8 @@
 //! An activation stays where its backend keeps it ([`VisionOps::Act`]):
 //! on Metal the whole tower is encoded into one command buffer, and the
 //! host reads only the permutations (Qwen2.5-VL's window order, the
-//! deepstack concatenation), Gemma 3's pooled grid and the answer.
+//! deepstack concatenation), Gemma 3's pooled grid, Pixtral's normed
+//! grid (for its merger's im2col) and the answer.
 
 use half::f16;
 
@@ -29,7 +31,8 @@ use super::graph::PatchGrid;
 pub trait VisionOps {
     /// Rows of floats, wherever this backend keeps them.
     type Act;
-    /// One image's M-RoPE angles, built once and read by every block.
+    /// One image's 2D rope angles (Qwen-VL's M-RoPE, Pixtral's 2D
+    /// RoPE), built once and read by every block.
     type Rope;
 
     /// Host rows to an activation.
@@ -72,7 +75,7 @@ pub trait VisionOps {
         n: usize,
         width: usize,
     ) -> Result<[Self::Act; 3], MmprojError>;
-    /// The M-RoPE angles of tokens at patch `(row, column)` positions.
+    /// The rope angles of tokens at patch `(row, column)` positions.
     fn rope_table(
         &mut self,
         rope: &VisionRope,

@@ -1175,8 +1175,8 @@ implies, resolved the same way on `/v1/chat/completions`,
 ## Image input
 
 `frink-server -m qwen2-vl.gguf --mmproj mmproj.gguf` decodes an image
-in a chat request through the Qwen2-VL, Qwen2.5-VL, Qwen3-VL or
-Gemma 3 projector, as llama-server does
+in a chat request through the Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Gemma 3
+or Pixtral projector, as llama-server does
 ([`plans/multimodal.md`](plans/multimodal.md), step 5b):
 
 ```json
@@ -1207,7 +1207,7 @@ Gemma 3 projector, as llama-server does
   no limit on the count, as llama-server takes them (one marker per
   request, every part's file in one list). Each is encoded on its own
   and decoded at the running position, which it advances by its longer
-  side (Qwen) or by its row count (Gemma 3).
+  side (Qwen) or by its row count (Gemma 3, Pixtral).
 - `usage.prompt_tokens` counts every image's rows in the cache.
   `/props` reports `modalities.vision: true`.
 - On a Metal build the vision encoder runs on Metal, as

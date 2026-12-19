@@ -1,9 +1,10 @@
 //! Image preprocessing as libmtmd does it at the pin
 //! (`tools/mtmd/mtmd-image.cpp`): a target size ([`Resize`]: Qwen-VL's
-//! `smart_resize`, or Gemma 3's fixed square with the image letterboxed
-//! into it), Pillow's resampling on the 8-bit RGB image (bicubic for
-//! Qwen-VL, bilinear for Gemma 3), then the f32 image
-//! `(v / 255 - mean[c]) / std[c]`.
+//! `smart_resize`, Pixtral's `smart_resize` box with the image
+//! letterboxed into it, or Gemma 3's fixed square with the image
+//! letterboxed into it), Pillow's resampling on the 8-bit RGB image
+//! (bicubic for Qwen-VL and Pixtral, bilinear for Gemma 3), then the
+//! f32 image `(v / 255 - mean[c]) / std[c]`.
 //!
 //! The input is an already decoded, interleaved RGB buffer. Decoding
 //! PNG or JPEG is a later step (docs/plans/multimodal.md): llama-server
@@ -53,25 +54,33 @@ pub struct NormalizedImage {
     pub data: Vec<f32>,
 }
 
-/// `smart_resize`'s options (`calc_size_opt`), for the Qwen-VL arm:
-/// no `longest_edge`, Python's `round` (half to even).
+/// `smart_resize`'s options (`calc_size_opt`) with no `longest_edge`,
+/// for `mtmd_image_preprocessor_dyn_size` (Qwen-VL, Pixtral).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SmartResize {
     /// `patch_size * n_merge`: both sides end a multiple of it.
     pub align: usize,
     pub min_pixels: usize,
     pub max_pixels: usize,
+    /// `hparams.image_round_half_even`: Python's `round` (half to even,
+    /// `std::nearbyint`) where the arm sets it (Qwen-VL), else
+    /// `std::round` (half away from zero; Pixtral, `mtmd-model.h:93`).
+    pub round_half_even: bool,
 }
 
 impl SmartResize {
-    /// `img_tool::calc_size_preserved_ratio` with `longest_edge = 0`
-    /// and `round_half_even = true`, then `limit_long_edge`. Returns
-    /// `(width, height)`. The arithmetic is f32 where upstream's is.
+    /// `img_tool::calc_size_preserved_ratio` with `longest_edge = 0`,
+    /// then `limit_long_edge`. Returns `(width, height)`. The arithmetic
+    /// is f32 where upstream's is.
     pub fn target(&self, width: usize, height: usize) -> (usize, usize) {
         let f = self.align as f32;
         let align = self.align as i64;
-        // `static_cast<int>(std::nearbyint(x / f)) * f`.
-        let round_by = |x: f32| (x / f).round_ties_even() as i64 * align;
+        // `static_cast<int>(even ? std::nearbyint(q) : std::round(q)) * f`.
+        let even = self.round_half_even;
+        let round_by = |x: f32| {
+            let q = x / f;
+            (if even { q.round_ties_even() } else { q.round() }) as i64 * align
+        };
         let ceil_by = |x: f32| (x / f).ceil() as i64 * align;
         let floor_by = |x: f32| (x / f).floor() as i64 * align;
         let (w, h) = (width as f32, height as f32);
@@ -104,9 +113,15 @@ impl SmartResize {
 /// How a preprocessor sizes the image before normalising it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resize {
-    /// `mtmd_image_preprocessor_dyn_size` (Qwen-VL): resize with the
-    /// bicubic filter to [`SmartResize::target`], no padding.
+    /// `mtmd_image_preprocessor_dyn_size` with `PAD_NONE` (Qwen-VL):
+    /// resize with the bicubic filter to [`SmartResize::target`].
     Smart(SmartResize),
+    /// `mtmd_image_preprocessor_dyn_size` with the default `PAD_CEIL`
+    /// and black (Pixtral, whose arm sets `PAD_NONE` only for the
+    /// longest-edge preprocessor, `mtmd-model.cpp:496-528`): the image
+    /// scaled with the bicubic filter to fit the [`SmartResize::target`]
+    /// box, its aspect kept, and centred on black ([`letterbox`]).
+    SmartLetterbox(SmartResize),
     /// `mtmd_image_preprocessor_fixed_size` with Gemma 3's
     /// `RESIZE_ALGO_BILINEAR` and the defaults `PAD_CEIL` and black: the
     /// image scaled with the bilinear filter to fit a `side` square, its
@@ -280,31 +295,31 @@ pub fn resize_bicubic(img: &RgbImage, width: usize, height: usize) -> RgbImage {
     resize_pillow(img, width, height, Resample::Bicubic)
 }
 
-/// `img_tool::resize` to a `side` square with `PAD_CEIL`, black and
-/// `RESIZE_ALGO_BILINEAR` (`mtmd-image.cpp:98-150`): an image already
-/// that size is copied; otherwise `scale = min(side / w, side / h)` in
-/// f32, each side `min(ceil(w * scale), side)`, resampled to that, and
-/// placed at `((side - new_w) / 2, (side - new_h) / 2)` on black.
-pub fn letterbox(img: &RgbImage, side: usize) -> RgbImage {
-    if img.width == side && img.height == side {
+/// `img_tool::resize` to `(width, height)` with `PAD_CEIL` and black
+/// (`mtmd-image.cpp:98-150`): an image already that size is copied;
+/// otherwise `scale = min(width / w, height / h)` in f32, each side
+/// `min(ceil(w * scale), width)` (and `height`), resampled to that with
+/// `filter`, and placed at `((width - new_w) / 2, (height - new_h) /
+/// 2)` on black.
+pub fn letterbox(img: &RgbImage, (width, height): (usize, usize), filter: Resample) -> RgbImage {
+    if img.width == width && img.height == height {
         return img.clone();
     }
-    let t = side as f32;
-    let scale = (t / img.width as f32).min(t / img.height as f32);
+    let scale = (width as f32 / img.width as f32).min(height as f32 / img.height as f32);
     // `static_cast<int>(std::ceil(...))`, then `std::min` with the side.
-    let fit = |n: usize| ((n as f32 * scale).ceil() as usize).min(side);
-    let (new_w, new_h) = (fit(img.width), fit(img.height));
-    let resized = resize_pillow(img, new_w, new_h, Resample::Bilinear);
-    let (ox, oy) = ((side - new_w) / 2, (side - new_h) / 2);
-    let mut data = vec![0u8; side * side * 3];
+    let fit = |n: usize, side: usize| ((n as f32 * scale).ceil() as usize).min(side);
+    let (new_w, new_h) = (fit(img.width, width), fit(img.height, height));
+    let resized = resize_pillow(img, new_w, new_h, filter);
+    let (ox, oy) = ((width - new_w) / 2, (height - new_h) / 2);
+    let mut data = vec![0u8; width * height * 3];
     for y in 0..new_h {
         let src = &resized.data[y * new_w * 3..(y + 1) * new_w * 3];
-        let at = ((y + oy) * side + ox) * 3;
+        let at = ((y + oy) * width + ox) * 3;
         data[at..at + new_w * 3].copy_from_slice(src);
     }
     RgbImage {
-        width: side,
-        height: side,
+        width,
+        height,
         data,
     }
 }
@@ -339,7 +354,10 @@ pub fn preprocess(
             let (w, h) = smart.target(img.width, img.height);
             resize_bicubic(img, w, h)
         }
-        Resize::Letterbox { side } => letterbox(img, side),
+        Resize::SmartLetterbox(smart) => {
+            letterbox(img, smart.target(img.width, img.height), Resample::Bicubic)
+        }
+        Resize::Letterbox { side } => letterbox(img, (side, side), Resample::Bilinear),
     };
     normalize(&sized, mean, std)
 }
@@ -353,6 +371,7 @@ mod tests {
         align: 28,
         min_pixels: 0,
         max_pixels: 2116 * 28 * 28,
+        round_half_even: true,
     };
 
     /// `smart_resize`'s three branches and its rounding: Python's
@@ -367,6 +386,7 @@ mod tests {
             align: 8,
             min_pixels: 512,
             max_pixels: 2560,
+            round_half_even: true,
         };
         assert_eq!(tiny.target(21, 13), (32, 24));
         // Above the maximum: scaled down, each side floored.
@@ -374,6 +394,25 @@ mod tests {
         // A thin strip: the short side is raised to `align`, and
         // `limit_long_edge` cuts the long one back under the maximum.
         assert_eq!(tiny.target(1000, 1), (320, 8));
+    }
+
+    /// Pixtral's arm leaves `image_round_half_even` false, so a side at
+    /// a half step rounds away from zero (`std::round`): 68 / 8 = 8.5
+    /// is 72, where Qwen-VL's half to even gives 64.
+    #[test]
+    fn without_half_to_even_a_half_step_rounds_up() {
+        let pixtral = SmartResize {
+            align: 8,
+            min_pixels: 512,
+            max_pixels: 65536,
+            round_half_even: false,
+        };
+        assert_eq!(pixtral.target(105, 68), (104, 72));
+        let even = SmartResize {
+            round_half_even: true,
+            ..pixtral
+        };
+        assert_eq!(even.target(105, 68), (104, 64));
     }
 
     /// An unchanged size is a copy, and a constant image stays constant
@@ -426,7 +465,7 @@ mod tests {
     #[test]
     fn letterboxing_keeps_the_aspect_and_centres_on_black() {
         let img = RgbImage::new(4, 2, [90u8, 90, 90].repeat(8)).unwrap();
-        let out = letterbox(&img, 6);
+        let out = letterbox(&img, (6, 6), Resample::Bilinear);
         let rows: Vec<Vec<u8>> = out
             .data
             .chunks(18)
@@ -440,12 +479,23 @@ mod tests {
         assert_eq!(rows[5], [0; 6]);
 
         let tall = RgbImage::new(2, 4, [90u8, 90, 90].repeat(8)).unwrap();
-        let out = letterbox(&tall, 6);
+        let out = letterbox(&tall, (6, 6), Resample::Bilinear);
         let first: Vec<u8> = out.data[..18].chunks(3).map(|p| p[0]).collect();
         assert_eq!(first, [0, 90, 90, 90, 0, 0]);
 
         let square = RgbImage::new(6, 6, (0..108).map(|v| v as u8).collect()).unwrap();
-        assert_eq!(letterbox(&square, 6), square);
+        assert_eq!(letterbox(&square, (6, 6), Resample::Bilinear), square);
+
+        // Into a box that is not square (Pixtral's): a 31x19 image into
+        // 32x16 is scaled by 16/19 to 27x16 (the height's `ceil` capped
+        // at the box) and centred two columns in.
+        let img = RgbImage::new(31, 19, [90u8, 90, 90].repeat(31 * 19)).unwrap();
+        let out = letterbox(&img, (32, 16), Resample::Bicubic);
+        assert_eq!((out.width, out.height), (32, 16));
+        let row: Vec<u8> = out.data[..32 * 3].chunks(3).map(|p| p[0]).collect();
+        assert_eq!(&row[..2], &[0, 0]);
+        assert!(row[2..29].iter().all(|&v| v == 90), "{row:?}");
+        assert_eq!(&row[29..], &[0, 0, 0]);
     }
 
     /// Each channel takes its own mean and std, in that order.

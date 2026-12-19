@@ -3,17 +3,18 @@
 //!
 //! What exists (steps 1 to 8): the Qwen2-VL vision tower
 //! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters), the
-//! Qwen3-VL one (`qwen3vl_merger`) and Gemma 3's (`gemma3`, step 7)
-//! loaded ([`config`], [`gemma3`]), their image preprocessing
-//! ([`preprocess`]) and their encoders ([`qwen2vl`], [`qwen3vl`],
-//! [`gemma3`], built from the shared blocks of [`graph`]), written once
+//! Qwen3-VL one (`qwen3vl_merger`), Gemma 3's (`gemma3`, step 7) and
+//! Pixtral's (`pixtral`, step 7) loaded ([`config`], [`gemma3`],
+//! [`pixtral`]), their image preprocessing ([`preprocess`]) and their
+//! encoders ([`qwen2vl`], [`qwen3vl`], [`gemma3`], [`pixtral`], built
+//! from the shared blocks of [`graph`]), written once
 //! against [`backend::VisionOps`] and run on the host CPU
 //! ([`backend::Host`]) or on Metal (`metal`, on a Metal build), where
 //! [`placement`] puts them as llama.cpp's `--mmproj-offload` does; held
 //! to libmtmd's image embeddings. Every other projector type is refused
 //! by name ([`projector`]). [`decode`] tokenizes a prompt around an
-//! image and decodes it through the `qwen2vl`, `qwen3vl` or `gemma3`
-//! text tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
+//! image and decodes it through the `qwen2vl`, `qwen3vl`, `gemma3`,
+//! `mistral3` or `llama` text tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
 //! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
 //! server's chat routes reach all of it, and a companion mmproj found
 //! beside a model without `--mmproj` is only reported
@@ -28,6 +29,7 @@ pub mod image;
 #[cfg(feature = "metal")]
 pub mod metal;
 pub mod ops;
+pub mod pixtral;
 pub mod placement;
 pub mod preprocess;
 pub mod projector;

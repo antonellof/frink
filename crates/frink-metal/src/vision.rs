@@ -13,7 +13,7 @@
 //! | RMS norm | `rms_norm_f32` |
 //! | SwiGLU | `silu_mul_f32` |
 //! | K and V to f16 | `f32_to_f16` |
-//! | the vision M-RoPE | `rope_neox_pairs` over four position streams, a per-band divisor restarting each section's exponent ([`VisionSession::rope_table`]) |
+//! | the vision M-RoPE (Qwen-VL), Pixtral's 2D RoPE | `rope_neox_pairs` or `rope_norm_pairs` over four position streams, a per-band divisor setting each band's exponent ([`VisionSession::rope_table`], [`VisionRopeLayout`]) |
 //! | attention, whole or block-diagonal | `gqa_prefill`, its keys per query from `AttnMask::visible` |
 //!
 //! and four small kernels where none fits: LayerNorm, GELU and quick
@@ -293,32 +293,64 @@ pub enum VisionNorm {
     Rms,
 }
 
-/// The vision M-RoPE of one image's tokens, uploaded once and read by
+/// The vision rotation of one image's tokens, uploaded once and read by
 /// every block ([`VisionSession::rope_table`]).
 pub struct VisionRopeTable {
     pos: Retained<ProtocolObject<dyn MTLBuffer>>,
     band_stream: Retained<ProtocolObject<dyn MTLBuffer>>,
     divisors: Retained<ProtocolObject<dyn MTLBuffer>>,
+    layout: VisionRopeLayout,
     n_tokens: usize,
     d_head: usize,
 }
 
-/// The vision M-RoPE's frequency base (`ggml_rope_multi` with
-/// `GGML_ROPE_TYPE_VISION`, base 10000).
+/// The vision ropes' frequency base (`ggml_rope_multi` with
+/// `GGML_ROPE_TYPE_VISION`, and Pixtral's `build_rope_2d`: base 10000).
 const VISION_ROPE_BASE: f32 = 10000.0;
 
-/// The per-band divisors that turn the NEOX kernel's angle into the
-/// vision M-RoPE's: band `i` of `d/2` is `pos / 10000^(2i/d)` there,
-/// and the vision rule restarts the exponent in each quarter of the
-/// head, `pos / 10000^(4 (i mod d/4) / d)` (`ggml_mrope_cache_init`
-/// with `is_vision`, `theta_scale = 10000^(-2/(d/2))`). The divisor is
-/// the ratio of the two, `10000^((4 (i mod d/4) - 2i) / d)`, computed
-/// in f64.
-pub fn vision_rope_divisors(d_head: usize) -> Vec<f32> {
-    let quarter = d_head / 4;
+/// Which 2D rotation a vision tower applies. Both turn bands `0..d/4`
+/// by the patch row and bands `d/4..d/2` by the column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisionRopeLayout {
+    /// Qwen-VL's vision M-RoPE: band `i` turns the pair `(i, i + d/2)`
+    /// at `pos / 10000^(4 (i mod d/4) / d)`, each section's exponent
+    /// restarting at 0 (`ggml_mrope_cache_init` with `is_vision`).
+    Mrope,
+    /// Pixtral's 2D RoPE (`build_rope_2d` with `interleave_freq`): band
+    /// `i` turns the pair `(2i, 2i + 1)`, the row's bands at the even
+    /// exponents `4i / d` and the column's at the odd `(4 (i - d/4) + 2)
+    /// / d`.
+    TwoD,
+}
+
+impl VisionRopeLayout {
+    fn kernel(self) -> MetalRopeLayout {
+        match self {
+            Self::Mrope => MetalRopeLayout::Neox,
+            Self::TwoD => MetalRopeLayout::Norm,
+        }
+    }
+
+    /// Band `i`'s exponent numerator: the band turns at `pos /
+    /// 10000^(e / d)`.
+    fn exponent(self, i: usize, d_head: usize) -> usize {
+        let quarter = d_head / 4;
+        match self {
+            Self::Mrope => 4 * (i % quarter),
+            Self::TwoD => 4 * (i % quarter) + if i < quarter { 0 } else { 2 },
+        }
+    }
+}
+
+/// The per-band divisors that turn the rope kernel's angle into the
+/// layout's: the kernel turns band `i` of `d/2` at `pos / 10000^(2i/d)`,
+/// and the layout wants `pos / 10000^(e_i / d)`
+/// ([`VisionRopeLayout::exponent`]). The divisor is the ratio of the
+/// two, `10000^((e_i - 2i) / d)`, computed in f64.
+pub fn vision_rope_divisors(d_head: usize, layout: VisionRopeLayout) -> Vec<f32> {
     (0..d_head / 2)
         .map(|i| {
-            let e = (4.0 * (i % quarter) as f64 - 2.0 * i as f64) / d_head as f64;
+            let e = (layout.exponent(i, d_head) as f64 - 2.0 * i as f64) / d_head as f64;
             f64::from(VISION_ROPE_BASE).powf(e) as f32
         })
         .collect()
@@ -720,14 +752,15 @@ impl VisionSession {
         Ok(out)
     }
 
-    /// The vision M-RoPE table for tokens at patch `(row, column)`
+    /// The vision rope table for tokens at patch `(row, column)`
     /// positions, heads of `d_head`: the row turns bands `0..d/4`, the
-    /// column bands `d/4..d/2`, each section's exponent from 0
-    /// ([`vision_rope_divisors`]), pairs `(i, i + d/2)`.
+    /// column bands `d/4..d/2`, at the exponents and on the pairs
+    /// `layout` says ([`vision_rope_divisors`]).
     pub fn rope_table(
         &mut self,
         positions: &[(usize, usize)],
         d_head: usize,
+        layout: VisionRopeLayout,
     ) -> Result<VisionRopeTable, MetalError> {
         assert!(
             d_head >= 4 && d_head.is_multiple_of(4),
@@ -746,7 +779,8 @@ impl VisionSession {
         Ok(VisionRopeTable {
             pos: upload_u32(&device, &pos)?,
             band_stream: upload_u32(&device, &bands)?,
-            divisors: upload_f32(&device, &vision_rope_divisors(d_head))?,
+            divisors: upload_f32(&device, &vision_rope_divisors(d_head, layout))?,
+            layout,
             n_tokens: positions.len(),
             d_head,
         })
@@ -771,7 +805,7 @@ impl VisionSession {
         encode_rope_batch(
             &enc,
             &device,
-            MetalRope::new(MetalRopeLayout::Neox),
+            MetalRope::new(table.layout.kernel()),
             &x.buf,
             n_head as u32,
             table.d_head as u32,

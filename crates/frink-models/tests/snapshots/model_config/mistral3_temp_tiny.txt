@@ -79,7 +79,7 @@ config: ModelConfig {
         },
     ),
     mrope: None,
-    text_position_embedding_rows: false,
+    text_position_embedding_rows: true,
     router_input: NormedFfnInput,
     block_sub_norms: false,
     parallel_residual: false,

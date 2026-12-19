@@ -6,10 +6,12 @@
 //! `clip.projector_type`, falling back to `clip.vision.projector_type`
 //! for a file with mixed modalities, and throws on a string not in the
 //! table; `qwen2.5o` is renamed to `qwen2.5vl_merger` for the vision
-//! tower. Four of them are served ([`SERVED`]): two by one tower
+//! tower. Five of them are served ([`SERVED`]): two by one tower
 //! (`models/qwen2vl.cpp` builds both upstream), Qwen3-VL by its own
-//! (`models/qwen3vl.cpp`) and Gemma 3 by SigLIP's (`models/siglip.cpp`);
-//! the other Gemma projectors (`gemma3nv`, `gemma4v`, ...) are other
+//! (`models/qwen3vl.cpp`), Gemma 3 by SigLIP's (`models/siglip.cpp`) and
+//! Pixtral by its own (`models/pixtral.cpp`); `lightonocr`, which
+//! shares Pixtral's graph upstream, is another model and stays refused.
+//! The other Gemma projectors (`gemma3nv`, `gemma4v`, ...) are other
 //! graphs and stay refused. docs/plans/multimodal.md
 //! says in which order the others are meant to follow. `qwen2.5o`
 //! (Qwen2.5-Omni, whose file also carries an audio tower) stays refused
@@ -127,7 +129,13 @@ pub const UPSTREAM_PROJECTOR_TYPES: &[&str] = &[
 
 /// The projector types this build encodes, by the plan's order
 /// (docs/plans/multimodal.md, "Which projector first").
-pub const SERVED: &[&str] = &[QWEN2VL_MERGER, QWEN25VL_MERGER, QWEN3VL_MERGER, GEMMA3];
+pub const SERVED: &[&str] = &[
+    QWEN2VL_MERGER,
+    QWEN25VL_MERGER,
+    QWEN3VL_MERGER,
+    GEMMA3,
+    PIXTRAL,
+];
 
 /// Qwen2-VL's merger (`PROJECTOR_TYPE_QWEN2VL`, `models/qwen2vl.cpp`).
 pub const QWEN2VL_MERGER: &str = "qwen2vl_merger";
@@ -143,6 +151,11 @@ pub const QWEN3VL_MERGER: &str = "qwen3vl_merger";
 /// (`PROJECTOR_TYPE_GEMMA3`, `models/siglip.cpp`).
 pub const GEMMA3: &str = "gemma3";
 
+/// Pixtral's 2D-RoPE tower, patch merger and `[IMG_BREAK]` rows
+/// (`PROJECTOR_TYPE_PIXTRAL`, `models/pixtral.cpp`): Pixtral 12B and
+/// Mistral Small 3.1 and 3.2.
+pub const PIXTRAL: &str = "pixtral";
+
 /// The projector a served string selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Projector {
@@ -155,6 +168,8 @@ pub enum Projector {
     Qwen3Vl,
     /// `gemma3`: [`crate::mmproj::gemma3`].
     Gemma3,
+    /// `pixtral`: [`crate::mmproj::pixtral`].
+    Pixtral,
 }
 
 impl Projector {
@@ -165,6 +180,7 @@ impl Projector {
             Self::Qwen25Vl => QWEN25VL_MERGER,
             Self::Qwen3Vl => QWEN3VL_MERGER,
             Self::Gemma3 => GEMMA3,
+            Self::Pixtral => PIXTRAL,
         }
     }
 }
@@ -188,6 +204,7 @@ pub fn classify(projector_type: &str) -> ProjectorVerdict {
         QWEN25VL_MERGER => ProjectorVerdict::Served(Projector::Qwen25Vl),
         QWEN3VL_MERGER => ProjectorVerdict::Served(Projector::Qwen3Vl),
         GEMMA3 => ProjectorVerdict::Served(Projector::Gemma3),
+        PIXTRAL => ProjectorVerdict::Served(Projector::Pixtral),
         other if UPSTREAM_PROJECTOR_TYPES.contains(&other) => {
             ProjectorVerdict::Refused(other.to_string())
         }
@@ -241,6 +258,7 @@ mod tests {
             "gemma3nv",
             "gemma4v",
             "gemma4uv",
+            "lightonocr",
         ] {
             assert_eq!(
                 classify(sibling),

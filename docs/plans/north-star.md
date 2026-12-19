@@ -131,8 +131,9 @@ without a rental.
     encoder on Metal (`--mmproj-offload`, on by default); step 8 takes
     any number of images per prompt, on the CPU and Metal. Step 7's
     first projector after Qwen is Gemma 3 (`gemma3`: rows at text
-    positions, decoded with causal attention off), on the CPU and
-    Metal; `pixtral` is next. CUDA, ROCm and Vulkan decoding, then a
+    positions, decoded with causal attention off), then Pixtral
+    (`pixtral`: Mistral Small 3.1 and 3.2, Pixtral 12B), both on the CPU
+    and Metal; `mlp` is next. CUDA, ROCm and Vulkan decoding, then a
     CUDA encoder, are the rest of step 6.
 
 10b. **Audio** (#855): speech input and text-to-speech, both through

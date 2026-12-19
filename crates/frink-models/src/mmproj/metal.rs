@@ -3,7 +3,7 @@
 //! run on the device as written ([`super::backend`]). The whole tower
 //! is one command buffer; the host reads back the window order's
 //! permutation (Qwen2.5-VL), the deepstack rows (Qwen3-VL), the grid
-//! Gemma 3 pools, and the answer.
+//! Gemma 3 pools, the grid Pixtral's merger unfolds, and the answer.
 //!
 //! The arithmetic is ggml-metal's, not ggml CPU's: the GEMM stages both
 //! sides as half (`kernel_mul_mm`), GELU is the tanh form in f32 rather
@@ -13,12 +13,14 @@
 //! (`tests/mmproj_metal_graphs.rs`).
 
 use frink_metal::gpu::MetalError;
-use frink_metal::vision::{VisionBuf, VisionNorm, VisionRopeTable, VisionSession, VisionWeight};
+use frink_metal::vision::{
+    VisionBuf, VisionNorm, VisionRopeLayout, VisionRopeTable, VisionSession, VisionWeight,
+};
 use half::f16;
 
 use super::backend::VisionOps;
 use super::config::{MmprojError, Qkv, VisionHparams};
-use super::ops::{Linear, Matrix, Norm, NormKind, VisionRope};
+use super::ops::{Linear, Matrix, Norm, NormKind, RopePairs, VisionRope};
 
 fn device(e: MetalError) -> MmprojError {
     MmprojError::Device(e.to_string())
@@ -171,7 +173,13 @@ impl VisionOps for MetalOps {
         rope: &VisionRope,
         positions: &[(usize, usize)],
     ) -> Result<VisionRopeTable, MmprojError> {
-        self.s.rope_table(positions, rope.d_head()).map_err(device)
+        let layout = match rope.pairs() {
+            RopePairs::SplitHalf => VisionRopeLayout::Mrope,
+            RopePairs::Adjacent => VisionRopeLayout::TwoD,
+        };
+        self.s
+            .rope_table(positions, rope.d_head(), layout)
+            .map_err(device)
     }
 
     fn rotate(

@@ -145,6 +145,9 @@ enum Edit {
     /// The image's rows scaled by `sqrt(n_embd)`, as Gemma's token
     /// lookup scales a token's row (`gemma3.cpp:88`).
     ScaledRows,
+    /// The image's batches decoded non-causally, as a projector inside
+    /// `mtmd_decode_use_non_causal` would have them.
+    NonCausal,
 }
 
 /// How the 32 greedy tokens after the prompt are decoded.
@@ -267,6 +270,7 @@ fn eval_by_hand(
                 let layout = decoder.embedding_rows().unwrap().layout;
                 let attention = match edit {
                     Edit::Causal => RowAttention::Causal,
+                    Edit::NonCausal => RowAttention::NonCausal,
                     _ => img.attention,
                 };
                 let scale = (img.width as f32).sqrt();
@@ -364,7 +368,7 @@ type GoldenRow = (
 const THREE: &[&str] = &["tall", "large", "small"];
 
 /// Every golden.
-const GOLDENS: [GoldenRow; 17] = [
+const GOLDENS: [GoldenRow; 22] = [
     (
         "qwen2vl_small",
         "qwen2vl_mmproj",
@@ -446,6 +450,31 @@ const GOLDENS: [GoldenRow; 17] = [
         "gemma3_mmproj",
         "gemma3_text",
         &["tall", "small"],
+    ),
+    (
+        "pixtral_small",
+        "pixtral_mmproj",
+        "pixtral_text",
+        &["small"],
+    ),
+    ("pixtral_tall", "pixtral_mmproj", "pixtral_text", &["tall"]),
+    (
+        "pixtral_large_b5",
+        "pixtral_mmproj",
+        "pixtral_text",
+        &["large"],
+    ),
+    (
+        "pixtral_two_b5",
+        "pixtral_mmproj",
+        "pixtral_text",
+        &["tall", "small"],
+    ),
+    (
+        "pixtral12b_small",
+        "pixtral12b_mmproj",
+        "pixtral12b_text",
+        &["small"],
     ),
 ];
 
@@ -607,6 +636,62 @@ fn gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
     }
 }
 
+/// Pixtral (docs/plans/multimodal.md, step 7) through Mistral Small
+/// 3.1's `mistral3` text tower: no marker before the image, its 14 rows
+/// (4 by 3 merged tokens and two `[IMG_BREAK]`s) at text positions 2 to
+/// 15, `[IMG_END]` after (`mtmd.cpp:1210-1219`), decoded causally.
+#[test]
+fn pixtral_decodes_through_an_image_at_text_positions() {
+    check_named("pixtral_small");
+}
+
+/// The image taller than wide: 4 by 10 merged tokens, nine breaks.
+#[test]
+fn pixtral_decodes_through_a_tall_image() {
+    check_named("pixtral_tall");
+}
+
+/// The large image's 83 rows in batches of five, each causal.
+#[test]
+fn pixtral_decodes_an_image_in_batches_of_five() {
+    check_named("pixtral_large_b5");
+}
+
+/// Two images, `[IMG]` between: the second starts as many positions past
+/// the first as the first has rows.
+#[test]
+fn pixtral_decodes_through_two_images_in_batches_of_five() {
+    check_named("pixtral_two_b5");
+}
+
+/// Pixtral 12B through its `llama` text tower: no merger, 6 by 4
+/// patches and three breaks.
+#[test]
+fn pixtral12b_decodes_through_an_image_on_the_llama_tower() {
+    check_named("pixtral12b_small");
+}
+
+/// The rules Pixtral's decode keeps matter on these fixtures: the image
+/// decoded non-causally (Gemma 3's rule), or its rows scaled as Gemma's
+/// token lookup scales a token's, each miss libmtmd by far more than
+/// [`TOL`].
+///
+/// Sabotage: `VisionTower::decode_attention` answering `NonCausal` for
+/// Pixtral turns every `pixtral*` golden red at step 0.
+#[test]
+fn pixtral_rows_are_causal_and_unscaled() {
+    for name in ["pixtral_small", "pixtral_two_b5", "pixtral12b_small"] {
+        let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+        let g = golden(name);
+        for edit in [Edit::NonCausal, Edit::ScaledRows] {
+            let got = run(mmproj, text, images, &g, edit, HOST);
+            let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+            eprintln!("{name}: sabotage misses by {w}");
+            assert!(w > 4.0 * TOL, "{name}: a sabotaged rule misses by only {w}");
+        }
+    }
+}
+
 /// Where the text resumes after each image decides every later image's
 /// positions and every later token's: the text resumed `nx * ny` on, or
 /// `nx` on, misses libmtmd by far more than [`TOL`] on the goldens with
@@ -677,221 +762,6 @@ fn rows_of_the_wrong_width_are_refused() {
     assert!(err.contains("not this model's"), "{err}");
 }
 
-/// The Metal bodies through an image (docs/plans/multimodal.md, step
-/// 6a): the image's rows rotated on the device at their own four
-/// streams, the deepstack adds between device runs, and the text after
-/// the image at positions behind its rows, then 32 tokens through the
-/// row body as `frink run` decodes them.
 #[cfg(feature = "metal")]
-mod metal {
-    use super::*;
-
-    /// The worst |Metal - libllama| logit any step may show.
-    ///
-    /// The goldens' f32 KV against Metal's f16 store, and the prefill
-    /// GEMM staging both operands as `half` (`decode_step_graphs`'s
-    /// `METAL_DECODE_TOL` says where that rounding comes from), on top of
-    /// the mmproj's own spread ([`TOL`]). Measured on the M5 Max
-    /// (2026-12-19): worst 4.2e-3 over the eight goldens and 32 steps
-    /// (`qwen25vl_wide`), p50 1.9e-3, every token libmtmd's. Twice
-    /// [`TOL`]: the position sabotages below miss by more than twice it.
-    const METAL_TOL: f32 = 2.0 * TOL;
-
-    /// [`METAL_TOL`] with the encoder on Metal too (step 6b): the image
-    /// rows then carry the Metal encoder's own spread
-    /// (`tests/mmproj_metal_graphs.rs`, worst 8.5e-2 on an embedding
-    /// value), which the text tower carries into the logits. Measured on
-    /// the M5 Max (2026-12-19): worst 2.02e-2 over the eight goldens and
-    /// 32 steps (`qwen3vl_large`), p50 1.50e-2, max KL 2.8e-5, every
-    /// token libmtmd's. 1.5 times the worst; the position sabotages
-    /// below miss by 4.1e-2 and more.
-    const METAL_ENCODER_TOL: f32 = 0.03;
-
-    /// The two ways a Metal build serves an image, each with its bound:
-    /// the encoder on the host (`--no-mmproj-offload`, step 6a's
-    /// evidence) and on Metal (`--mmproj-offload`, the default), the
-    /// decode through the row body as `frink run` and the server decode.
-    const SERVES: [(&str, Serve, f32); 2] = [
-        (
-            "cpu encoder",
-            Serve {
-                encoder: EncoderDevice::Cpu,
-                decode: Decode::Token,
-            },
-            METAL_TOL,
-        ),
-        (
-            "metal encoder",
-            Serve {
-                encoder: EncoderDevice::Metal,
-                decode: Decode::Token,
-            },
-            METAL_ENCODER_TOL,
-        ),
-    ];
-
-    fn metal_pinned() -> bool {
-        if frink_metal::gpu::probe().is_none() {
-            eprintln!("skip: no Metal GPU detected");
-            return false;
-        }
-        common::pin_backend(common::Backend::Metal);
-        true
-    }
-
-    /// Every golden on Metal, with the encoder on the host and on the
-    /// device ([`SERVES`]): the chunks, the position and the 32 tokens
-    /// exactly, the logits within [`METAL_TOL`] and
-    /// [`METAL_ENCODER_TOL`].
-    ///
-    /// And that the device served the image: a Metal prefill leaves the
-    /// rows it wrote as placeholders in the host cache (zeros,
-    /// `advance_host_kv_after_metal_prefill`), where the host body
-    /// pushes the real ones. Every layer's image rows being zero on the
-    /// host is the device arms having taken the embedding batches rather
-    /// than declining them to the host.
-    ///
-    /// Sabotage: drop `cache.resume_at(n_past)` from `eval_chunks`. Every
-    /// device check then reads the text after the image as a different
-    /// sequence and declines it, the host body takes those tokens and
-    /// pulls the image's rows down from the device first, and the
-    /// placeholder check goes red at layer 0.
-    ///
-    /// And with `resume_at` called after the first image only, the lag
-    /// stays the first image's: the text after the second image is read
-    /// as another sequence, and `qwen2vl_two`'s placeholder check goes
-    /// red at layer 0.
-    #[test]
-    #[ignore = "needs Apple Metal GPU"]
-    fn metal_decodes_through_an_image_as_libmtmd_does() {
-        if !metal_pinned() {
-            return;
-        }
-        frink_models::set_metal_greedy_argmax(false);
-        for (how, serve, tol) in SERVES {
-            let mut spread = Vec::new();
-            for (name, mmproj, text, images) in GOLDENS {
-                let ((worst, _), got) = check_run(name, mmproj, text, images, tol, serve);
-                spread.push(worst);
-                let g = golden(name);
-                // An image line's third number is its rows.
-                let image_rows = |line: &str| -> Option<usize> {
-                    line.strip_prefix("image ")?.split(' ').nth(2)?.parse().ok()
-                };
-                // Every image's cache rows: a text chunk takes one row
-                // per token, an image one per merged token.
-                let mut images_at = Vec::new();
-                let mut row = 0;
-                for c in &g.chunks {
-                    if let Some(n) = image_rows(c) {
-                        images_at.push(row..row + n);
-                        row += n;
-                    } else {
-                        row += c.split(' ').count() - 1;
-                    }
-                }
-                assert_eq!(images_at.len(), images.len(), "{name}");
-                for (l, cache) in got.kv.iter().enumerate() {
-                    let width = cache.k_width();
-                    let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
-                    for (i, at) in images_at.iter().enumerate() {
-                        let rows = &k[at.start * width..at.end * width];
-                        assert!(
-                            rows.iter().all(|&v| v == 0.0),
-                            "{name}: layer {l}'s rows for image {i} are real on the host, so \
-                             the host body served them and not the Metal arms"
-                        );
-                    }
-                }
-            }
-            spread.sort_by(f32::total_cmp);
-            eprintln!(
-                "metal-mtmd ({how}): worst {:.3e}, p50 {:.3e} over {} goldens",
-                spread[spread.len() - 1],
-                spread[spread.len() / 2],
-                spread.len()
-            );
-        }
-    }
-
-    /// Gemma 3's image batches are non-causal on the device too: decoded
-    /// causally, scaled as tokens, or with the text resumed `nx` on, the
-    /// image misses libmtmd by more than twice [`METAL_TOL`] with the
-    /// host's encoder and by more than [`METAL_ENCODER_TOL`] with
-    /// Metal's. Without this, a per-layer launch that dropped its
-    /// visible ranges (attending causally) would pass the test above
-    /// wherever the rounding hid it.
-    ///
-    /// Sabotage: `BatchRows::metal_attention` answering `Causal`; the
-    /// test above goes red at `gemma3_small` step 0 (0.09 off).
-    #[test]
-    #[ignore = "needs Apple Metal GPU"]
-    fn metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
-        if !metal_pinned() {
-            return;
-        }
-        let floors = [2.0 * METAL_TOL, METAL_ENCODER_TOL];
-        for ((how, serve, _), floor) in SERVES.into_iter().zip(floors) {
-            let name = "gemma3_small";
-            let g = golden(name);
-            for edit in [Edit::Causal, Edit::ScaledRows, Edit::AdvanceByNx] {
-                let got = run("gemma3_mmproj", "gemma3_text", &["small"], &g, edit, serve);
-                let w = common::worst_vs(&got.logits[0], &g.logits[0]);
-                eprintln!("{name} ({how}): Metal sabotage misses by {w}");
-                assert!(
-                    w > floor,
-                    "{name} ({how}): a sabotaged rule misses by only {w} on Metal"
-                );
-            }
-        }
-    }
-
-    /// The image's positions decide the answer on the device too: its
-    /// rows' `y` and `x` swapped, or taken at text positions, or (with
-    /// several images) the text resumed `nx * ny` or `nx` past each, miss
-    /// libmtmd by more than twice [`METAL_TOL`] with the host's
-    /// encoder, and by more than [`METAL_ENCODER_TOL`] with Metal's.
-    /// Without this, a Metal kernel that rotated every embedding row at
-    /// `t` (the text run) would pass the test above wherever f16
-    /// rounding hid it.
-    #[test]
-    #[ignore = "needs Apple Metal GPU"]
-    fn metal_image_positions_are_not_interchangeable() {
-        if !metal_pinned() {
-            return;
-        }
-        let floors = [2.0 * METAL_TOL, METAL_ENCODER_TOL];
-        for ((how, serve, _), floor) in SERVES.into_iter().zip(floors) {
-            for (name, mmproj, text) in [
-                ("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text"),
-                ("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text"),
-            ] {
-                let g = golden(name);
-                for edit in [Edit::SwapXy, Edit::FlatPositions] {
-                    let got = run(mmproj, text, &["large"], &g, edit, serve);
-                    let w = common::worst_vs(&got.logits[0], &g.logits[0]);
-                    eprintln!("{name} ({how}): Metal sabotage misses by {w}");
-                    assert!(
-                        w > floor,
-                        "{name} ({how}): a sabotaged position rule misses by only {w} on Metal"
-                    );
-                }
-            }
-            // Several images: the text resumed anywhere but `max(nx,
-            // ny)` past each image moves every later image and token.
-            for name in ["qwen2vl_two", "qwen3vl_three"] {
-                let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
-                let g = golden(name);
-                for edit in [Edit::AdvanceByRows, Edit::AdvanceByNx] {
-                    let got = run(mmproj, text, images, &g, edit, serve);
-                    let w = common::worst_vs(&got.logits[0], &g.logits[0]);
-                    eprintln!("{name} ({how}): Metal advance sabotage misses by {w}");
-                    assert!(
-                        w > floor,
-                        "{name} ({how}): a sabotaged advance misses by only {w} on Metal"
-                    );
-                }
-            }
-        }
-    }
-}
+#[path = "mtmd_decode_graphs/metal.rs"]
+mod metal;

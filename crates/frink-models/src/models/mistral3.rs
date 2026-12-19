@@ -33,7 +33,7 @@
 //! apply at all -- `crate::yarn_magnitude`, evidenced on two more
 //! fixtures with the factor at 4. NORM RoPE, `1/sqrt(head_dim)`.
 
-use super::facts::{ArchFacts, ScalingFacts, TensorFacts};
+use super::facts::{ArchFacts, ScalingFacts, TensorFacts, TopologyFacts};
 use super::ModelDef;
 use crate::arch::ArchProfile;
 use crate::proj_bias::Presence;
@@ -51,6 +51,18 @@ pub const FACTS: ArchFacts = ArchFacts {
         attn_out_bias: Some(Presence::Optional),
         ffn_bias: Some((Presence::Optional, true)),
         ..ArchFacts::DEFAULT.tensors
+    },
+    topology: TopologyFacts {
+        // A Mistral Small 3.1 or 3.2 image (`mtmd.cpp:917-933`: a NORM
+        // rope is `MTMD_POS_TYPE_NORMAL`). `build_inp_embd(model.tok_embd)`
+        // (`mistral3.cpp:137`) scales nothing; an embedding row enters as
+        // it is. The per-position attention temperature
+        // (`mistral3.cpp:143-145`) would turn the rows' queries too;
+        // `Decoder::embd_rows` refuses it until a golden holds it.
+        text_position_embedding_rows: Some(
+            "src/models/mistral3.cpp:137; llama-graph.cpp:3021-3045; tools/mtmd/mtmd.cpp:917-933",
+        ),
+        ..ArchFacts::DEFAULT.topology
     },
     ..ArchFacts::DEFAULT
 };

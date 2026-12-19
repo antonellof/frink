@@ -410,6 +410,17 @@ mod served {
         images: &["tall"],
     };
 
+    /// One tall image through the Pixtral tower (step 7) and Mistral
+    /// Small 3.1's `mistral3` text tower: 49 rows (4 by 10 merged tokens,
+    /// an `[IMG_BREAK]` after each row of them but the last), nothing
+    /// before them and `[IMG_END]` after, one position each, causal.
+    const PIXTRAL: Case = Case {
+        golden: "pixtral_tall",
+        text: "pixtral_text",
+        mmproj: "pixtral_mmproj",
+        images: &["tall"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -540,6 +551,16 @@ mod served {
         every_chat_route_answers_libmtmds_tokens(GEMMA3).await;
     }
 
+    /// A Pixtral image through the three routes: the tower's one marker
+    /// after the image, and the text resuming one position per row.
+    ///
+    /// Sabotage: Pixtral's end marker dropped (`image_markers`); the
+    /// tokens go wrong.
+    #[tokio::test]
+    async fn a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(PIXTRAL).await;
+    }
+
     /// The same three routes with the Metal decode switched on as `-ngl`
     /// switches it on (`FRINK_METAL`, `FRINK_METAL_ATTN`), which a plain
     /// test process leaves off, the encoder on Metal as
@@ -581,6 +602,15 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_a_gemma3_image_reaches_libmtmds_tokens_through_every_chat_route() {
         on_metal(GEMMA3).await;
+    }
+
+    /// [`a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal: the image's causal batches through the device arms.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        on_metal(PIXTRAL).await;
     }
 
     #[cfg(feature = "metal")]

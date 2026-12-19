@@ -4,8 +4,8 @@
 //! at `752103e9`), docs/plans/multimodal.md step 4. The CLI's
 //! `--image` and the server's media parts reach it (step 5); the host and
 //! Metal bodies decode it (steps 4b and 6a). Any number of images, as
-//! upstream (step 8), through the Qwen-VL text towers and Gemma 3's
-//! (step 7).
+//! upstream (step 8), through the Qwen-VL text towers, Gemma 3's and
+//! Pixtral's (`mistral3`, `llama`; step 7).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -13,7 +13,8 @@
 //!   (`split_text`, empty pieces dropped). Each text piece is tokenized
 //!   on its own (`add_special = false`); an image becomes the
 //!   projector's begin marker (tokenized with special tokens parsed),
-//!   the image chunk, and its end marker, the markers joining the
+//!   the image chunk, and its end marker (Pixtral has no begin marker
+//!   and `[IMG_END]` after), the markers joining the
 //!   neighbouring text chunks. BOS goes in front of the first chunk
 //!   (`add_special` and the vocabulary's `add_bos`), EOS at the end.
 //! - **Positions.** A text token takes the next position. How an image
@@ -92,26 +93,31 @@ impl VisionTower {
             Self::Qwen2Vl(v) => &v.hparams,
             Self::Qwen3Vl(v) => &v.hparams,
             Self::Gemma3(v) => &v.hparams,
+            Self::Pixtral(v) => &v.hparams,
         }
     }
 
     /// The text around an image (`img_beg`, `img_end`,
     /// `mtmd.cpp:1120-1136`, `:1192-1199`): `<|vision_start|>` and
     /// `<|vision_end|>` for all three Qwen-VL mergers,
-    /// `<start_of_image>` and `<end_of_image>` for Gemma 3.
+    /// `<start_of_image>` and `<end_of_image>` for Gemma 3, nothing and
+    /// `[IMG_END]` for Pixtral (`mtmd.cpp:1210-1219`; an empty marker
+    /// adds no text).
     pub fn image_markers(&self) -> (&'static str, &'static str) {
         match self {
             Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => ("<|vision_start|>", "<|vision_end|>"),
             Self::Gemma3(_) => ("<start_of_image>", "<end_of_image>"),
+            Self::Pixtral(_) => ("", "[IMG_END]"),
         }
     }
 
     /// `mtmd_decode_use_non_causal` (`mtmd.cpp:4955-4975`): whether
     /// `mtmd_helper_eval_chunks` turns causal attention off around this
-    /// projector's image batches. Gemma 3's; no Qwen-VL merger's.
+    /// projector's image batches. Gemma 3's; no Qwen-VL merger's, nor
+    /// Pixtral's.
     pub fn decode_attention(&self) -> RowAttention {
         match self {
-            Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => RowAttention::Causal,
+            Self::Qwen2Vl(_) | Self::Qwen3Vl(_) | Self::Pixtral(_) => RowAttention::Causal,
             Self::Gemma3(_) => RowAttention::NonCausal,
         }
     }
@@ -123,6 +129,7 @@ impl VisionTower {
             Self::Qwen2Vl(v) => v.n_embd_out(),
             Self::Qwen3Vl(v) => v.n_embd_out(),
             Self::Gemma3(v) => v.n_embd_out(),
+            Self::Pixtral(v) => v.n_embd_out(),
         }
     }
 
@@ -143,10 +150,14 @@ impl VisionTower {
         let hp = self.hparams();
         let img = preprocess(img, hp.resize, hp.image_mean, hp.image_std);
         // The output grid: Qwen-VL's merged 2x2 blocks, Gemma 3's pool.
+        // Pixtral's rows are not a grid (an `[IMG_BREAK]` after each row
+        // of merged tokens): `n_output_tokens_x` is every row and `_y` 1
+        // (`mtmd-model.cpp:5026-5068`, the default arms).
         let (nx, ny) = match self {
             Self::Qwen2Vl(v) => v.grid(&img).map(|g| (g.nx / 2, g.ny / 2))?,
             Self::Qwen3Vl(v) => v.grid(&img).map(|g| (g.nx / 2, g.ny / 2))?,
             Self::Gemma3(v) => (v.pooled_side(), v.pooled_side()),
+            Self::Pixtral(v) => (v.n_tokens(&img)?, 1),
         };
         let data = match device {
             EncoderDevice::Cpu => self.encode_with(&mut Host, &img)?,
@@ -179,6 +190,7 @@ impl VisionTower {
             Self::Qwen2Vl(v) => v.encode_with(b, img, &mut Tap::none()),
             Self::Qwen3Vl(v) => v.encode_with(b, img, &mut Tap::none()),
             Self::Gemma3(v) => v.encode_with(b, img, &mut Tap::none()),
+            Self::Pixtral(v) => v.encode_with(b, img, &mut Tap::none()),
         }
     }
 }

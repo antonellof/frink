@@ -82,7 +82,8 @@ most used community ones), and by what each adds:
    towers reuse.
 2. **`pixtral`** (Mistral Small 3.1 and 3.2, Pixtral 12B; text
    `mistral3` and `llama`). A 2D RoPE ViT at the image's own aspect,
-   `[IMG_BREAK]` rows between image rows, a patch merger. Next.
+   `[IMG_BREAK]` rows between image rows, a patch merger. Landed
+   (below).
 3. **`mlp`** (LLaVA 1.5 and 1.6 and their fine-tunes; text `llama`).
    The oldest and most fine-tuned family, but its users have largely
    moved to the two above; CLIP with a class token and LLaVA-1.6's
@@ -119,7 +120,8 @@ most used community ones), and by what each adds:
    then the vision encoder on the GPU, Metal first (6b, landed, below),
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them
-   ("After Qwen" above): Gemma 3 first (landed, below).
+   ("After Qwen" above): Gemma 3 first, then Pixtral (both landed,
+   below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -127,7 +129,7 @@ most used community ones), and by what each adds:
 ## What is refused
 
 Every projector string the pin names, other than `qwen2vl_merger`,
-`qwen2.5vl_merger`, `qwen3vl_merger` and `gemma3`, is refused with that string and this file named
+`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3` and `pixtral`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
@@ -136,7 +138,7 @@ string. A string the pin does not name is refused as unknown.
 
 `mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
-`idefics3`, `pixtral`, `ultravox`, `internvl`, `llama4`, `qwen2a`,
+`idefics3`, `ultravox`, `internvl`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
 `qwen2.5o`, `voxtral`, `voxtral_rt`, `meralion`, `musicflamingo`,
 `lfm2`, `lfm3vl`, `d1omni_v`, `kimivl`, `paddleocr`, `lightonocr`,
@@ -199,6 +201,26 @@ refused by name), and it and `mm.soft_emb_norm.weight` are required, as
 upstream requires them. The patch bias, the position table, `pre_ln`,
 `post_ln` and every block's biases are optional, as upstream's loader
 reads them. Any tensor the tower does not consume is refused.
+
+Within a `pixtral` file: the block FFN must be the SiLU-gated one the
+converter writes (`clip.use_silu` and an `ffn_gate` in every block;
+`use_gelu`, neither key, or a block without its gate are refused by
+name), the Q, K and V split (a fused `attn_qkv` is refused), no grouped
+K/V heads, no class embedding, no position table (the graph adds none:
+an unread tensor), and the head width a multiple of 4 (two NORM ropes of
+`d_head / 2`). `clip.vision.preproc_image_size` selects upstream's
+longest-edge preprocessor (`mtmd-model.cpp:510-518`, written only by the
+Nemotron embedding conversion) and is refused by name. A
+`clip.vision.spatial_merge_size` above 1 without `mm.patch_merger.weight`
+is refused (upstream's graph would emit every patch while its token
+count divides by the merge), and a merge of 0 is invalid. With the
+merger, `mm.input_norm.weight` is required (the graph multiplies by it
+unchecked); `v.token_embd.img_break`, `mm.1.weight` and `mm.2.weight`
+are required, as upstream requires them; `v.patch_embd.bias`,
+`v.pre_ln`, `v.post_ln`, every block's biases and the `mm.1` and `mm.2`
+biases are optional, as upstream reads them. Any tensor the tower does
+not consume (`mm.patch_merger.bias`, which the loader never reads) is
+refused.
 
 ## Step 1 as landed
 
@@ -1272,7 +1294,7 @@ the one decode path (ADR 0004): `decoder::RowLayout` and
 
 | upstream | frink |
 |---|---|
-| positions follow the TEXT model's rope type, not the projector (`mtmd.cpp:917-933`): a NEOX `gemma3` text model is `MTMD_POS_TYPE_NORMAL`, so image row `i` at `p0` is at `p0 + i` in every stream and the image advances `n_past` by its row count (`mtmd_image_tokens_get_n_pos`); the dumper's `chunk image` line prints the rows twice where M-RoPE prints the grid | `Decoder::embedding_rows()` answers `RowLayout::Text` for a model whose facts say so (`TopologyFacts::text_position_embedding_rows`, set on `gemma3` only, citing `gemma3.cpp:88`); each batch is `EmbdPositions::Run(n_past + i * n_batch)`; `ImageRows::n_pos(Text)` is `n_tokens`, so no position lag |
+| positions follow the TEXT model's rope type, not the projector (`mtmd.cpp:917-933`): a NEOX `gemma3` text model is `MTMD_POS_TYPE_NORMAL`, so image row `i` at `p0` is at `p0 + i` in every stream and the image advances `n_past` by its row count (`mtmd_image_tokens_get_n_pos`); the dumper's `chunk image` line prints the rows twice where M-RoPE prints the grid | `Decoder::embedding_rows()` answers `RowLayout::Text` for a model whose facts say so (`TopologyFacts::text_position_embedding_rows`, set on `gemma3`, citing `gemma3.cpp:88`, and since Pixtral on `llama` and `mistral3`); each batch is `EmbdPositions::Run(n_past + i * n_batch)`; `ImageRows::n_pos(Text)` is `n_tokens`, so no position lag |
 | the image rows are not scaled: `build_inp_embd` multiplies the token lookup by `sqrt(n_embd)` and leaves `ubatch.embd` alone (`llama-graph.cpp:3021-3045`) | the rows reach the first block as they are; the `embedding_scale` refusal stays for M-RoPE rows only |
 | `mtmd_decode_use_non_causal` is true for `gemma3` (`mtmd.cpp:4955-4975`), so `mtmd_helper_eval_chunk_single` sets `llama_set_causal_attn(false)` around each image batch and back after (`mtmd-helper.cpp:88-104,171-172`) | `VisionTower::decode_attention()` answers `RowAttention::NonCausal` for Gemma 3 and `Causal` for the Qwen towers; `ImageRows.attention` carries it to every batch |
 | with causal attention off, a query sees every cached cell of its sequence, the batch's later rows included; the sliding window still hides a cell `n_swa` or more positions behind (`llama-kv-cache.cpp:1716-1880`, `llama_hparams::is_masked_swa`, `llama-hparams.h:573-585`); each batch is one `llama_decode`, so batch `k` sees itself and batches `0..k`, never `k + 1` | the host: `BatchRows::keys_for_query` gives query `b` the batch's end and a window widened by the rows ahead of it (the blocked attention declines a non-causal batch); Metal: `frink_metal::attn::BatchAttention::NonCausal` hands `launch_prefill_attn_block` per-query key ranges (`non_causal_ranges`), and the one-command-buffer layer and the fused dense stack decline a non-causal batch, so it runs on the per-layer arm |
@@ -1371,6 +1393,161 @@ On the M5 Max (2026-12-19), against the committed (x86) goldens.
   rule apart on these fixtures (a causal image keeps every argmax);
   they hold the wiring. Sabotaged: the two markers swapped; red.
 
+## Step 7 as landed: Pixtral
+
+`frink -m Mistral-Small-3.1-24B-Instruct-2503-Q4_K_M.gguf --mmproj
+mmproj-Mistral-Small-3.1-24B-Instruct-2503-f16.gguf --image cat.png -p
+"..."`, Pixtral 12B the same way, and the same projector on the server:
+the `pixtral` projector is served on the CPU and on Metal, encoder and
+decode, with Mistral Small's patch merger and without it (Pixtral 12B).
+F32 and F16 mmprojs are held to libmtmd; the blocks load BF16 and Q8_0
+through the readers the other towers use, with no Pixtral golden of
+their own. Both text towers were already served: Mistral Small 3.1 and
+3.2 convert to `mistral3` (`conversion/mistral3.py:15-34`), Pixtral 12B
+to `llama` (`conversion/__init__.py:212`).
+
+### The encoder, as upstream builds it
+
+`mtmd_graph_pixtral` (`models/pixtral.cpp:1-90`) over the shared ViT,
+in its own file here (`mmproj/pixtral.rs`) over the blocks the other
+towers use:
+
+| upstream | frink |
+|---|---|
+| `build_inp` (`mtmd-graph.cpp:342`): the patch convolution, raster order, plus `v.patch_embd.bias` when present; no position table | `graph::conv_patches` with the identity order, the bias optional |
+| `build_vit(NORM_TYPE_RMS, hparams.ffn_op)`: optional `pre_ln`, per block RMS norm, split Q, K and V with optional biases, the 2D RoPE on Q and K, attention over every patch, RMS norm, `build_ffn` with the gate (`FFN_SILU`, `clip.use_silu`, which the converter writes for `hidden_act = silu`, `conversion/llava.py`); Pixtral is not in the legacy up/down swap (`mtmd-model.cpp:1838-1853`) | `graph::block` with `BlockInputs { rope: Some(..), window_ends: None }`, `BlockFfn::SwiGlu` |
+| `build_rope_2d(pos_h, pos_w, 10000, interleave_freq = true)` (`mtmd-graph.cpp:631-679`): two NORM `ggml_rope_ext` of `d_head / 2` dims, the first over dims `[0, d/2)` by the patch row, the second at offset `d/2` by the column with `freq_scale = powf(10000, -2/d)`; on the CPU each is `ggml_rope_cache_init` (`theta *= theta_scale` per pair) and `rope_yarn`'s `freq_scale * theta`, pairs `(2i, 2i + 1)`. So band `i` of the row half turns at `10000^(-4i/d)`, band `j` of the column half at `10000^(-(4j+2)/d)` | `ops::VisionRope::two_d`: Qwen's table with a column scale and `RopePairs::Adjacent` (one rotation type, two parameters, ADR 0004); on Metal `VisionRopeLayout::TwoD` builds the divisors and runs the NORM kernel where Qwen runs NEOX |
+| with `mm.patch_merger.weight` (`pixtral.cpp:40-62`): `ggml_rms_norm(eps)` times `mm.input_norm.weight`, the grid viewed `[n_embd, px, py]` and permuted to an `n_embd`-channel image, `ggml_im2col` with an `n_merge` kernel at stride `n_merge` (each merged token its window's values channel-major, `c * m * m + ky * m + kx`), then the merger's product | `PatchMerger`: the norm on the backend, the grid read back, `pixtral::unfold` (a gather, so exact on either backend), the product on the backend |
+| `build_ffn(mm.1, mm.2, FFN_GELU)`, each bias optional (`LlavaMultiModalProjector`) | `MergerMlp` with optional biases |
+| `[IMG_BREAK]` (`v.token_embd.img_break`) concatenated after every row of merged tokens, the last row's cut off (`pixtral.cpp:65-84`): `nx * ny + ny - 1` rows (`mtmd-model.cpp:5231-5241`) | `pixtral::with_breaks`, on the host after the read-back |
+| `n_merge` from `clip.vision.spatial_merge_size`, 1 when absent (`mtmd-model.cpp:496-528`); `n_mmproj_embd` is `mm.2`'s `ne[1]` (`mtmd-model.cpp:5502`) | the same |
+
+Preprocessing is `mtmd_image_preprocessor_dyn_size`
+(`mtmd-image.cpp:867-891`): `calc_size_preserved_ratio`
+(`mtmd-image.cpp:192-233`) sizes the image to a multiple of
+`patch * n_merge` within `set_limit_image_tokens(8, 1024)` and
+`set_default_max_patches` (`mtmd-model.h:272-315`), each side by
+`std::round` (`image_round_half_even` stays false for Pixtral, where
+Qwen's arm sets it: 105 by 68 is 104 by 72 here, 104 by 64 under
+half-to-even), then `img_tool::resize` with the default `PAD_CEIL`
+(`mtmd-image.cpp:98-150`) letterboxes the image into that box, bicubic,
+centred on black. `preprocess::Resize::SmartLetterbox` is that: Qwen's
+`SmartResize` (with the rounding now a field, `round_half_even`) and
+Gemma's letterbox, generalised to a box that is not square.
+
+### The decode
+
+No rule of its own. A `mistral3` or `llama` text model ropes NORM, so
+the rows are `MTMD_POS_TYPE_NORMAL` (`mtmd.cpp:917-933`), one position
+each, the image advancing `n_past` by its row count;
+`build_inp_embd(model.tok_embd)` (`mistral3.cpp:137`, `llama.cpp:108`)
+scales nothing; `mtmd_decode_use_non_causal` (`mtmd.cpp:4955-4975`) does
+not name Pixtral, so the batches are causal; and the markers are none
+before the image and `[IMG_END]` after (`mtmd.cpp:1210-1219`). So
+`text_position_embedding_rows` is now set on `llama` and `mistral3`
+(their facts cite those lines), and `VisionTower` answers `Causal` and
+`("", "[IMG_END]")` for Pixtral; an empty marker adds no text. A
+`mistral3` file with `attention.temperature_scale` (Ministral 3,
+`conversion/mistral3.py:27-33`) refuses embedding rows by name, as
+before: the temperature would turn the image rows' queries too, and no
+golden holds that.
+
+### Fixtures and the oracle
+
+`scripts/make_pixtral_mmproj_fixture.py` writes the tower in Mistral
+Small's shape (patches of 5, merge 2, two SiLU-gated blocks of width 32
+with heads of 16, a `pre_ln`, the merger, `mm.1` and `mm.2` without
+biases), with `--f16` the converter's mix (the patch kernel and the
+merger F16 too, `MmprojModel.tensor_force_quant`), with `--no-merger`
+Pixtral 12B's shape (merge 1, the projector's biases), and with `--text`
+and `--text-llama` the two text towers: two layers, GQA, NORM RoPE, an
+SPM vocabulary holding `[IMG_BREAK]` and `[IMG_END]`. The merger's and
+projector's gain is near 1, as step 3 explains. Three choices came from
+measurements:
+
+- The patch is 5, so the im2col row (75) is not a multiple of 8. A first
+  cut used 4 (a row of 48): an F16 patch kernel, which the converter
+  always writes under `--outtype f16`, then takes ARM's FP16 `tinyBLAS`
+  (accumulating in f16) on a Mac and the f32 one on x86 (step 1, ADR
+  0009), and CI's x86 oracle put the F16 golden 4.3e-2 from this Mac's.
+  At 5 the align is 10, so 105 is a half step (10.5): `std::round` and
+  half-to-even part there.
+- The vision blocks' Q and K are at 0.5, not Gemma's 0.8: at 0.8 the
+  attention amplified the Metal encoder's half rounding to 0.135 on the
+  tall image, past its 0.12 bound. Pixtral 12B's `mm.1` is at half the
+  merged tower's gain, as its rows reach it without a norm.
+- The text towers' Q and K are 0.1 and the head 0.25, the other
+  fixtures' value: with Q and K at 0.4 the attention was sharp enough
+  that the Metal encoder's rounding moved a logit by most of one.
+
+Each text fixture matches libllama on its own (`frink parity`: first
+token and 32 greedy steps MATCH, worst KL 7.1e-13 and 2.8e-13;
+`tools/oracle/fixtures.tsv`).
+
+New goldens (`tools/oracle/goldens.tsv`): `PIXTRAL_SMALL`, `_LARGE`,
+`_TALL`, `_F16`, `PIXTRAL12B_SMALL` and `PIXTRAL12B_TALL` (kind `mtmd`,
+`tests/common/mmproj_pixtral_goldens.rs`) and five decode goldens:
+
+| golden | images | `n_batch` | what it holds |
+|---|---|---|---|
+| `pixtral_small` | `small` (31 by 19, scaled up to the 8-token floor, boxed to 40 by 30, the image 40 by 25 two rows down) | 16 | 4 by 3 merged tokens and two breaks, 14 rows at positions 2 to 15 |
+| `pixtral_tall` | `tall` (40 by 95, boxed to 40 by 100) | 16 | 4 by 10, nine breaks: a grid taller than wide |
+| `pixtral_large_b5` | `large` (105 by 68, boxed to 110 by 70) | 5 | 11 by 7 and six breaks, 83 rows over 17 causal batches |
+| `pixtral_two_b5` | `tall`, `small`, `[IMG]` between | 5 | the second image as many positions past the first as it has rows |
+| `pixtral12b_small` | `small` (boxed to 30 by 20) | 16 | no merger: 6 by 4 patches and three breaks through the `llama` tower |
+
+`PIXTRAL12B_TALL` (8 by 19 patches, 170 rows) has no decode golden of
+its own. The text towers' seeds were chosen so that each golden's top
+two logits are at least 0.059 apart at every step in the oracle's
+answer, over three times the Metal encoder's worst. The committed
+goldens are CI's x86 oracle's answer (ADR 0011), which moved this Mac's
+by 5.1e-4 to 3.6e-3 (embeddings) and 7.6e-5 to 6.4e-4 (decode logits),
+every token and chunk line the same.
+
+### Proof
+
+On the M5 Max (2026-12-19), against the committed (x86) goldens.
+
+- `tests/mmproj_pixtral_graphs.rs`: the six embeddings within 5.1e-4 to
+  3.6e-3 (`PIXTRAL12B_TALL` the widest, under the 5e-3 tolerance), and
+  bit for bit against libmtmd built on this Mac: the spread is arm64
+  against x86.
+  The image stretched to its box instead of letterboxed misses by 2.44.
+  Every refusal above is reached by an edited copy of the fixture; a
+  missing `[IMG_BREAK]` row or input norm, or a merge of 0, is invalid.
+  Sabotaged: Qwen's rope (`VisionRope::new`) in place of `two_d` (every
+  golden red, 2.7 to 5.8 off), the column scale left at 1 (every golden
+  red, 2.6 to 5.3 off),
+  the unfold patch-major (every merger golden red, and its unit test), a
+  break after the last row too (every golden red, and its unit test),
+  half-to-even rounding (`large` and the F16 golden red, and the loader
+  test).
+- `tests/mtmd_decode_graphs.rs`, on the host: every chunk line, `n_past`
+  and all 32 tokens exactly, the logits within 7.6e-5 to 6.4e-4, max KL
+  3.4e-8 (3.3e-6 and 7.6e-13 against this Mac's libllama). `pixtral_rows_are_causal_and_unscaled`: the image decoded
+  non-causally misses by 0.16 to 1.0 on the first logits, its rows
+  scaled by `sqrt(n_embd)` by 1.23 to 1.35. Sabotaged:
+  `decode_attention` answering `NonCausal` for Pixtral turns all five
+  goldens red.
+- On Metal (`metal::metal_decodes_through_an_image_as_libmtmd_does`, now
+  22 goldens, every token libmtmd's): with the host encoder the five
+  Pixtral goldens' worst logit is 4.8e-4 to 1.2e-3, with the Metal
+  encoder 5.5e-3 to 1.7e-2 (the 22's worst stays 2.26e-2,
+  `qwen2vl_two`). The two sabotages miss by 1.0 and 1.23 on Metal,
+  either encoder (`metal_pixtral_rows_are_causal_and_unscaled`).
+- `tests/mmproj_metal_graphs.rs`: the Pixtral tower on Metal against
+  libmtmd, max 8.0e-3 to 4.8e-2, mean 1.2e-3 to 3.7e-3 over the six
+  goldens (Pixtral 12B's the widest: no merger, so every patch's rounding
+  reaches the projector). `frink-metal`'s
+  `the_vision_rope_turns_rows_then_columns` runs both layouts against an
+  f64 reference, and `the_two_d_rope_divisors_interleave_the_frequencies`
+  holds the divisors.
+- `frink-cli`'s `tests/image_cli.rs` (`pixtral_tall`,
+  `pixtral12b_small`) and `frink-server`'s
+  `a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route`
+  (`pixtral_tall`), on the host and on Metal: libmtmd's 32 tokens.
+  Sabotaged: the end marker dropped; red.
+
 ## What remains
 
 - **The rest of the server's media surface**: `prompt.multimodal_data`
@@ -1394,8 +1571,16 @@ On the M5 Max (2026-12-19), against the committed (x86) goldens.
   range. The four new kernels are untuned, and nothing here was
   measured for speed (ADR 0006).
 - **Step 7**, the other projectors, in the order "After Qwen" ranks
-  them: `pixtral` next. Gemma 3's image batches take the per-layer
-  arm on Metal (the fused arms are causal) and the per-query host
-  attention, and nothing here was run on a real Gemma 3 file (agents
-  download no models): a run of `gemma-3-4b-it` with its mmproj
-  against `llama-mtmd-cli` at the pin is still to do.
+  them: `mlp` next. `lightonocr` builds Pixtral's graph
+  (`mtmd-graph.cpp:778`) with the longest-edge preprocessor and its own
+  markers, both refused today. Gemma 3's image batches take the
+  per-layer arm on Metal (the fused arms are causal) and the per-query
+  host attention. Nothing here was run on a real Gemma 3, Mistral Small
+  or Pixtral 12B file (agents download no models): a run of each with
+  its mmproj against `llama-mtmd-cli` at the pin is still to do.
+- **Pixtral's leftovers.** Ministral 3 (`mistral3` with
+  `attention.temperature_scale`) refuses an image: the per-position
+  temperature on the image rows' queries needs a golden of its own.
+  The longest-edge preprocessor (`clip.vision.preproc_image_size`) is
+  refused. On Metal the merger's unfold and the `[IMG_BREAK]` rows run
+  on the host between device runs.
