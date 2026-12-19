@@ -1,9 +1,9 @@
 //! Image preprocessing as libmtmd does it at the pin
 //! (`tools/mtmd/mtmd-image.cpp`): a target size ([`Resize`]: Qwen-VL's
 //! `smart_resize`, Pixtral's `smart_resize` box with the image
-//! letterboxed into it, or Gemma 3's fixed square with the image
-//! letterboxed into it), Pillow's resampling on the 8-bit RGB image
-//! (bicubic for Qwen-VL and Pixtral, bilinear for Gemma 3), then the
+//! letterboxed into it, or Gemma 3's and LLaVA's fixed square with the
+//! image letterboxed into it), Pillow's resampling on the 8-bit RGB image
+//! (bicubic, but bilinear for Gemma 3), then the
 //! f32 image `(v / 255 - mean[c]) / std[c]`.
 //!
 //! The input is an already decoded, interleaved RGB buffer. Decoding
@@ -122,11 +122,28 @@ pub enum Resize {
     /// scaled with the bicubic filter to fit the [`SmartResize::target`]
     /// box, its aspect kept, and centred on black ([`letterbox`]).
     SmartLetterbox(SmartResize),
-    /// `mtmd_image_preprocessor_fixed_size` with Gemma 3's
-    /// `RESIZE_ALGO_BILINEAR` and the defaults `PAD_CEIL` and black: the
-    /// image scaled with the bilinear filter to fit a `side` square, its
-    /// aspect kept, and centred on black ([`letterbox`]).
-    Letterbox { side: usize },
+    /// `mtmd_image_preprocessor_fixed_size` with the default `PAD_CEIL`:
+    /// the image scaled with `filter` to fit a `side` square, its aspect
+    /// kept, and centred on `pad` ([`letterbox`]). Gemma 3 takes
+    /// `RESIZE_ALGO_BILINEAR` on black, LLaVA the default bicubic on
+    /// CLIP's mean colour.
+    Letterbox {
+        side: usize,
+        filter: Resample,
+        /// `hparams.image_pad_color`.
+        pad: [u8; 3],
+    },
+}
+
+impl Resize {
+    /// The side of the one square every image becomes, 0 where the
+    /// preprocessor sizes each image.
+    pub fn square_side(&self) -> usize {
+        match *self {
+            Self::Letterbox { side, .. } => side,
+            Self::Smart(_) | Self::SmartLetterbox(_) => 0,
+        }
+    }
 }
 
 /// Pillow's fixed-point precision (`PRECISION_BITS`): 32 - 8 - 2.
@@ -295,13 +312,18 @@ pub fn resize_bicubic(img: &RgbImage, width: usize, height: usize) -> RgbImage {
     resize_pillow(img, width, height, Resample::Bicubic)
 }
 
-/// `img_tool::resize` to `(width, height)` with `PAD_CEIL` and black
+/// `img_tool::resize` to `(width, height)` with `PAD_CEIL` and `pad`
 /// (`mtmd-image.cpp:98-150`): an image already that size is copied;
 /// otherwise `scale = min(width / w, height / h)` in f32, each side
 /// `min(ceil(w * scale), width)` (and `height`), resampled to that with
 /// `filter`, and placed at `((width - new_w) / 2, (height - new_h) /
-/// 2)` on black.
-pub fn letterbox(img: &RgbImage, (width, height): (usize, usize), filter: Resample) -> RgbImage {
+/// 2)` on `pad`.
+pub fn letterbox(
+    img: &RgbImage,
+    (width, height): (usize, usize),
+    filter: Resample,
+    pad: [u8; 3],
+) -> RgbImage {
     if img.width == width && img.height == height {
         return img.clone();
     }
@@ -311,7 +333,7 @@ pub fn letterbox(img: &RgbImage, (width, height): (usize, usize), filter: Resamp
     let (new_w, new_h) = (fit(img.width, width), fit(img.height, height));
     let resized = resize_pillow(img, new_w, new_h, filter);
     let (ox, oy) = ((width - new_w) / 2, (height - new_h) / 2);
-    let mut data = vec![0u8; width * height * 3];
+    let mut data = pad.repeat(width * height);
     for y in 0..new_h {
         let src = &resized.data[y * new_w * 3..(y + 1) * new_w * 3];
         let at = ((y + oy) * width + ox) * 3;
@@ -354,10 +376,13 @@ pub fn preprocess(
             let (w, h) = smart.target(img.width, img.height);
             resize_bicubic(img, w, h)
         }
-        Resize::SmartLetterbox(smart) => {
-            letterbox(img, smart.target(img.width, img.height), Resample::Bicubic)
-        }
-        Resize::Letterbox { side } => letterbox(img, (side, side), Resample::Bilinear),
+        Resize::SmartLetterbox(smart) => letterbox(
+            img,
+            smart.target(img.width, img.height),
+            Resample::Bicubic,
+            [0; 3],
+        ),
+        Resize::Letterbox { side, filter, pad } => letterbox(img, (side, side), filter, pad),
     };
     normalize(&sized, mean, std)
 }
@@ -465,7 +490,7 @@ mod tests {
     #[test]
     fn letterboxing_keeps_the_aspect_and_centres_on_black() {
         let img = RgbImage::new(4, 2, [90u8, 90, 90].repeat(8)).unwrap();
-        let out = letterbox(&img, (6, 6), Resample::Bilinear);
+        let out = letterbox(&img, (6, 6), Resample::Bilinear, [0; 3]);
         let rows: Vec<Vec<u8>> = out
             .data
             .chunks(18)
@@ -479,18 +504,25 @@ mod tests {
         assert_eq!(rows[5], [0; 6]);
 
         let tall = RgbImage::new(2, 4, [90u8, 90, 90].repeat(8)).unwrap();
-        let out = letterbox(&tall, (6, 6), Resample::Bilinear);
+        let out = letterbox(&tall, (6, 6), Resample::Bilinear, [0; 3]);
         let first: Vec<u8> = out.data[..18].chunks(3).map(|p| p[0]).collect();
         assert_eq!(first, [0, 90, 90, 90, 0, 0]);
 
         let square = RgbImage::new(6, 6, (0..108).map(|v| v as u8).collect()).unwrap();
-        assert_eq!(letterbox(&square, (6, 6), Resample::Bilinear), square);
+        assert_eq!(
+            letterbox(&square, (6, 6), Resample::Bilinear, [0; 3]),
+            square
+        );
+
+        // The pad is the caller's colour, per channel (LLaVA's).
+        let out = letterbox(&tall, (6, 6), Resample::Bicubic, [122, 116, 104]);
+        assert_eq!(out.data[..6], [122, 116, 104, 90, 90, 90]);
 
         // Into a box that is not square (Pixtral's): a 31x19 image into
         // 32x16 is scaled by 16/19 to 27x16 (the height's `ceil` capped
         // at the box) and centred two columns in.
         let img = RgbImage::new(31, 19, [90u8, 90, 90].repeat(31 * 19)).unwrap();
-        let out = letterbox(&img, (32, 16), Resample::Bicubic);
+        let out = letterbox(&img, (32, 16), Resample::Bicubic, [0; 3]);
         assert_eq!((out.width, out.height), (32, 16));
         let row: Vec<u8> = out.data[..32 * 3].chunks(3).map(|p| p[0]).collect();
         assert_eq!(&row[..2], &[0, 0]);

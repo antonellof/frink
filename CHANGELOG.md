@@ -32,6 +32,19 @@ are the ones worth reading twice.
   from the response cache key. The value is client-chosen and not yet
   capped per API key; multi-key caps are a follow-up.
 
+- **A MoE larger than memory streams by itself** (#406). `frink` refused
+  to load one and the server loaded it resident with an error, both
+  saying that streaming gives wrong output. That bug was fixed on
+  2026-08-28 (#388) and the refusal outlived it. Now the experts stream
+  when the weights do not fit, through a cache sized to what the resident
+  tensors leave, and both say so. On OLMoE-1B-7B Q4_0, the model that had
+  the bug, 64 greedy tokens streamed at 2 GiB and 512 MiB are the
+  resident run's on the CPU and on Metal. A model without experts that
+  does not fit loads with a warning, as in llama.cpp, instead of being
+  told that streaming would help. `frink` now honours
+  `FRINK_SSD_STREAMING=1`, and refuses a `FRINK_EXPERT_CACHE_BYTES` it
+  cannot parse; it ignored both. A model of kilobytes is no longer
+  refused on a host with under 4 GiB free (#863).
 - **DeepSeek-V4 on the CPU** (`deepseek4`; #538, #406), on its own engine
   (`frink_models::models::deepseek4`), from `frink run`, `frink serve`,
   `frink verify` and `frink parity`: hyper-connection streams, the raw
@@ -56,6 +69,21 @@ are the ones worth reading twice.
 - **`FRINK_EXPERT_GATE_AHEAD=1` works on the Metal decode** (#406), where
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
+
+- **LLaVA 1.5 images** (#407, multimodal step 7): the `mlp` mmproj is
+  served on the CPU and on Metal, from `frink run --mmproj --image`, the
+  server's chat routes and the library, through the `llama` text tower.
+  The tower (`mmproj/llava.rs`: CLIP with its class token, or a
+  SigLIP-like one without, the blocks below the file's feature layer,
+  the activation it names, the two-layer GELU projector, and Yi-VL's
+  normed one when the file has `mm.3`) matches libmtmd's embeddings on
+  the CPU (bit for bit on arm64, within 2.6e-3 of CI's x86 goldens), after the preprocessing libmtmd does (the image letterboxed
+  into the square on CLIP's mean colour, bicubic). `mlp` used to be
+  refused. LLaVA 1.6 (`clip.vision.image_grid_pinpoints`) and several
+  stacked feature layers still are, by name. libmtmd puts the class token
+  after the patches and drops the first patch, unlike the Hugging Face
+  model; frink follows libmtmd. Six embedding goldens and four decode
+  goldens, on synthetic fixtures: no real LLaVA file has been run.
 
 - **Pixtral images** (#407, multimodal step 7): the `pixtral` mmproj
   (Mistral Small 3.1 and 3.2, Pixtral 12B) is served on the CPU and on

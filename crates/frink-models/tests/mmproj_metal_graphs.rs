@@ -23,6 +23,7 @@ include!("common/mmproj_qwen2vl_goldens.rs");
 include!("common/mmproj_qwen3vl_goldens.rs");
 include!("common/mmproj_gemma3_goldens.rs");
 include!("common/mmproj_pixtral_goldens.rs");
+include!("common/mmproj_llava_goldens.rs");
 
 /// The worst |Metal - libmtmd| any embedding value may show (values
 /// up to about 27).
@@ -97,10 +98,10 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 }
 
 /// The seven step 1 to 3 goldens, the two BF16 ones, step 7's four
-/// Gemma 3 ones and its six Pixtral ones: name, mmproj, image,
-/// libmtmd's rows. The Q8_0 tower is
+/// Gemma 3 ones, its six Pixtral ones and its six LLaVA ones: name,
+/// mmproj, image, libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 19] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 25] {
     [
         (
             "qwen2vl_small",
@@ -216,6 +217,42 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 19]
             "tall.ppm",
             &PIXTRAL12B_TALL_GOLDEN,
         ),
+        (
+            "llava_small",
+            "llava_mmproj_tiny.gguf",
+            "small.ppm",
+            &LLAVA_SMALL_GOLDEN,
+        ),
+        (
+            "llava_large",
+            "llava_mmproj_tiny.gguf",
+            "large.ppm",
+            &LLAVA_LARGE_GOLDEN,
+        ),
+        (
+            "llava_tall",
+            "llava_mmproj_tiny.gguf",
+            "tall.ppm",
+            &LLAVA_TALL_GOLDEN,
+        ),
+        (
+            "llava_f16",
+            "llava_mmproj_f16_tiny.gguf",
+            "large.ppm",
+            &LLAVA_F16_GOLDEN,
+        ),
+        (
+            "llava_norm_small",
+            "llava_norm_mmproj_tiny.gguf",
+            "small.ppm",
+            &LLAVA_NORM_SMALL_GOLDEN,
+        ),
+        (
+            "llava_norm_tall",
+            "llava_norm_mmproj_tiny.gguf",
+            "tall.ppm",
+            &LLAVA_NORM_TALL_GOLDEN,
+        ),
     ]
 }
 
@@ -233,6 +270,7 @@ fn encode_file<B: VisionOps>(b: &mut B, mmproj: &std::path::Path, image: &str) -
         VisionTower::Qwen3Vl(v) => v.encode_with(b, &img, &mut Tap::none()),
         VisionTower::Gemma3(v) => v.encode_with(b, &img, &mut Tap::none()),
         VisionTower::Pixtral(v) => v.encode_with(b, &img, &mut Tap::none()),
+        VisionTower::Llava(v) => v.encode_with(b, &img, &mut Tap::none()),
     }
     .unwrap()
 }

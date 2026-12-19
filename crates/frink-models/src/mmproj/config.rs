@@ -15,7 +15,8 @@
 //! `models/siglip.cpp`) has its own tower and loader in
 //! [`super::gemma3`], over the same hyperparameters ([`hparams`]'s
 //! Gemma 3 arm) and tensor reader ([`super::reader`]); `pixtral`
-//! (`models/pixtral.cpp`) likewise in [`super::pixtral`].
+//! (`models/pixtral.cpp`) likewise in [`super::pixtral`], and `mlp`
+//! (LLaVA 1.5, `models/llava.cpp`) in [`super::llava`].
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
@@ -24,8 +25,8 @@
 //! Gemma 3, GQA), a weight in a type other than F32,
 //! F16, BF16 or Q8_0 (a patch kernel other than F32 or F16), or a
 //! tensor the graph would read and this build would not. Keys that are dead for
-//! the served projectors upstream stay dead here (`image_grid_pinpoints`,
-//! `mm_patch_merge_type`, `max_slice_nums`, the MiniCPM-V keys, and for
+//! the served projectors upstream stay dead here (`image_grid_pinpoints`
+//! for all but `mlp`, `mm_patch_merge_type`, `max_slice_nums`, the MiniCPM-V keys, and for
 //! Qwen2.5-VL `clip.vision.window_size` and `wa_layer_indexes`, which
 //! its loader never reads): upstream validates two of them for every
 //! projector, and so does this loader.
@@ -35,9 +36,9 @@ use std::path::Path;
 use frink_gguf::{GgufFile, GgufValue, TensorSource};
 
 use super::ops::{Linear, Matrix, Norm, NormKind};
-use super::preprocess::{Resize, SmartResize};
+use super::preprocess::{Resample, Resize, SmartResize};
 use super::projector::{classify, Projector, ProjectorVerdict};
-use super::reader::{f32_array, required_u32, u32_key, Reader};
+use super::reader::{f32_array, required_u32, u32_key, BlockShape, Reader};
 
 /// Where the plan for everything refused here lives.
 pub const PLAN_DOC: &str = "docs/plans/multimodal.md";
@@ -112,7 +113,7 @@ pub struct VisionHparams {
     /// Which served projector the file names.
     pub projector: Projector,
     /// `NORM_TYPE_RMS` for Qwen2.5-VL and Pixtral, `NORM_TYPE_NORMAL`
-    /// for Qwen2-VL, Qwen3-VL and Gemma 3: the graph picks it by
+    /// for Qwen2-VL, Qwen3-VL, Gemma 3 and LLaVA: the graph picks it by
     /// projector, not by a key.
     pub norm: NormKind,
     /// `Some` when the file's `n_wa_pattern` is above 0 (Qwen2.5-VL).
@@ -126,7 +127,7 @@ pub struct VisionHparams {
     pub eps: f32,
     pub patch_size: usize,
     /// Qwen-VL's 2x2 merge (2), Gemma 3's pool side, or Pixtral's
-    /// `spatial_merge_size` (1 when absent: no patch merger).
+    /// `spatial_merge_size` (1 when absent: no patch merger); 1 for LLaVA.
     pub n_merge: usize,
     pub image_mean: [f32; 3],
     pub image_std: [f32; 3],
@@ -135,7 +136,7 @@ pub struct VisionHparams {
     /// after `set_limit_image_tokens(8, 4096)`, the file's optional pixel
     /// keys and `set_default_max_tokens(46*46)`; for Pixtral the same box
     /// after `set_limit_image_tokens(8, 1024)`, the image letterboxed
-    /// into it; for Gemma 3 the image letterboxed into
+    /// into it; for Gemma 3 and LLaVA the image letterboxed into
     /// `clip.vision.image_size`.
     pub resize: Resize,
 }
@@ -293,6 +294,8 @@ pub enum VisionTower {
     Gemma3(super::gemma3::Gemma3Vision),
     /// `pixtral` ([`super::pixtral`]).
     Pixtral(super::pixtral::PixtralVision),
+    /// `mlp` ([`super::llava`]).
+    Llava(super::llava::LlavaVision),
 }
 
 impl VisionTower {
@@ -309,6 +312,7 @@ impl VisionTower {
             Projector::Qwen3Vl => Ok(Self::Qwen3Vl(load_qwen3vl(file)?)),
             Projector::Gemma3 => Ok(Self::Gemma3(super::gemma3::load_gemma3(file)?)),
             Projector::Pixtral => Ok(Self::Pixtral(super::pixtral::load_pixtral(file)?)),
+            Projector::Mlp => Ok(Self::Llava(super::llava::load_llava(file)?)),
         }
     }
 }
@@ -368,7 +372,8 @@ pub(super) fn hparams(
         return Err(invalid("vision head width 0"));
     }
 
-    // Dead for these projectors, validated for all as upstream does.
+    // Dead for every projector but `mlp` (whose arm reads them),
+    // validated for all as upstream does.
     if let Some(GgufValue::Array(p)) = file.metadata("clip.vision.image_grid_pinpoints") {
         if p.len() % 2 != 0 {
             return Err(invalid(
@@ -386,22 +391,26 @@ pub(super) fn hparams(
 
     let use_gelu = file.metadata_bool("clip.use_gelu").unwrap_or(false);
     let use_silu = file.metadata_bool("clip.use_silu").unwrap_or(false);
-    // Each projector's converter writes one FFN; the others are graphs
+    // Each projector's converter writes one FFN, but for `mlp`, whose
+    // script writes the activation the checkpoint names (CLIP's quick
+    // GELU, or `gelu`); the others are graphs
     // this build does not run (a GELU-gated or quick-GELU-gated 2.5, a
     // GELU or SiLU Qwen2-VL, a quick-GELU or SiLU Qwen3-VL or Gemma 3).
     let ffn_op = match (projector, use_gelu, use_silu) {
         (_, true, true) => return Err(invalid("both use_gelu and use_silu are set to true")),
-        (Projector::Qwen2Vl, false, false) => FfnOp::GeluQuick,
+        (Projector::Qwen2Vl | Projector::Mlp, false, false) => FfnOp::GeluQuick,
         (Projector::Qwen25Vl | Projector::Pixtral, false, true) => FfnOp::Silu,
-        (Projector::Qwen3Vl | Projector::Gemma3, true, false) => FfnOp::Gelu,
+        (Projector::Qwen3Vl | Projector::Gemma3 | Projector::Mlp, true, false) => FfnOp::Gelu,
         (Projector::Qwen3Vl | Projector::Gemma3, false, false) => {
             return Err(refused(format!(
                 "{name} without clip.use_gelu (an FFN_GELU_QUICK block FFN)"
             )))
         }
-        (Projector::Qwen3Vl | Projector::Gemma3 | Projector::Qwen2Vl, false, true) => {
-            return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)")))
-        }
+        (
+            Projector::Qwen3Vl | Projector::Gemma3 | Projector::Qwen2Vl | Projector::Mlp,
+            false,
+            true,
+        ) => return Err(refused(format!("{name} with clip.use_silu (FFN_SILU)"))),
         (Projector::Qwen2Vl | Projector::Qwen25Vl | Projector::Pixtral, true, false) => {
             return Err(refused(format!("{name} with clip.use_gelu (FFN_GELU)")))
         }
@@ -428,6 +437,7 @@ pub(super) fn hparams(
         }
         Projector::Gemma3 => gemma3_arm(file, image_size, patch_size)?,
         Projector::Pixtral => super::pixtral::arm(file, patch_size, d_head)?,
+        Projector::Mlp => super::llava::arm(file, image_size, patch_size)?,
     };
 
     Ok(VisionHparams {
@@ -579,7 +589,11 @@ fn gemma3_arm(
         norm: NormKind::Layer,
         window: None,
         n_merge,
-        resize: Resize::Letterbox { side: image_size },
+        resize: Resize::Letterbox {
+            side: image_size,
+            filter: Resample::Bilinear,
+            pad: [0; 3],
+        },
     })
 }
 
@@ -602,7 +616,6 @@ struct TowerParts {
 fn load_tower(r: &mut Reader, hp: &VisionHparams) -> Result<TowerParts, MmprojError> {
     let name = hp.projector.name();
     let (e, p) = (hp.n_embd, hp.patch_size);
-    let attn = hp.n_head * hp.d_head;
     let fused = hp.projector == Projector::Qwen3Vl;
 
     if r.has("v.class_embd") {
@@ -623,77 +636,16 @@ fn load_tower(r: &mut Reader, hp: &VisionHparams) -> Result<TowerParts, MmprojEr
         .then(|| r.norm("v.post_ln", e))
         .transpose()?;
 
-    let mut layers = Vec::with_capacity(hp.n_layer);
-    for il in 0..hp.n_layer {
-        let b = format!("v.blk.{il}");
-        let fused_name = format!("{b}.attn_qkv.weight");
-        match (fused, r.has(&fused_name)) {
-            (false, true) => {
-                return Err(refused(format!(
-                    "{name} with a fused QKV projection ({fused_name})"
-                )));
-            }
-            (true, false) => {
-                return Err(invalid(format!("missing tensor {fused_name}")));
-            }
-            (false, false) | (true, true) => {}
-        }
-        let gate_name = format!("{b}.ffn_gate.weight");
-        match (hp.ffn_op, r.has(&gate_name)) {
-            (FfnOp::GeluQuick | FfnOp::Gelu, true) => {
-                return Err(refused(format!("{name} with a gated FFN ({gate_name})")));
-            }
-            (FfnOp::Silu, false) => {
-                return Err(refused(format!(
-                    "{name} without {gate_name} (an ungated FFN_SILU)"
-                )));
-            }
-            (FfnOp::GeluQuick | FfnOp::Gelu, false) | (FfnOp::Silu, true) => {}
-        }
-        let ln1 = r.norm(&format!("{b}.ln1"), e)?;
-        // `ggml_add(build_mm(q_w, cur), q_b)`: the bias is not optional
-        // (nor `qkv_b` in Qwen3-VL's graph).
-        let qkv = if fused {
-            Qkv::Fused(r.linear(&format!("{b}.attn_qkv"), 3 * attn, e, true)?)
-        } else {
-            Qkv::Split {
-                q: r.linear(&format!("{b}.attn_q"), attn, e, true)?,
-                k: r.linear(&format!("{b}.attn_k"), attn, e, true)?,
-                v: r.linear(&format!("{b}.attn_v"), attn, e, true)?,
-            }
-        };
-        let o = r.linear(&format!("{b}.attn_out"), e, attn, false)?;
-        let ln2 = r.norm(&format!("{b}.ln2"), e)?;
-        // The legacy naming swap: upstream swaps up and down (and their
-        // biases) when `ffn_down`'s `ne[0]` is `n_embd`, for Qwen2-VL
-        // and 2.5 only.
-        let swapped = !fused
-            && r.dim(&format!("{b}.ffn_down.weight"), 0).ok() == Some(e)
-            && r.has(&format!("{b}.ffn_up.weight"));
-        let (up_name, down_name) = if swapped {
-            ("ffn_down", "ffn_up")
-        } else {
-            ("ffn_up", "ffn_down")
-        };
-        let up = r.linear(&format!("{b}.{up_name}"), hp.n_ff, e, false)?;
-        let down = r.linear(&format!("{b}.{down_name}"), e, hp.n_ff, false)?;
-        let ffn = match hp.ffn_op {
-            FfnOp::GeluQuick => BlockFfn::GeluQuick,
-            FfnOp::Gelu => BlockFfn::Gelu,
-            FfnOp::Silu => BlockFfn::SwiGlu {
-                gate: r.linear(&format!("{b}.ffn_gate"), hp.n_ff, e, false)?,
-            },
-        };
-        layers.push(VisionLayer {
-            ln1,
-            qkv,
-            o,
-            ln2,
-            up,
-            ffn,
-            down,
-        });
-    }
+    // `ggml_add(build_mm(q_w, cur), q_b)`: the bias is not optional (nor
+    // `qkv_b` in Qwen3-VL's graph).
+    let layers = r.vit_blocks(
+        hp,
+        BlockShape {
+            fused_qkv: fused,
+            qkv_bias_required: true,
+            legacy_ffn_swap: !fused,
+        },
+    )?;
 
     // The merger MLP: `mm.0` reads 2x2 merged patches (`4 * n_embd`),
     // `mm.2` writes the text model's width; both widths are the files'.

@@ -421,6 +421,16 @@ mod served {
         images: &["tall"],
     };
 
+    /// One small image through the LLaVA tower (step 7) and a `llama`
+    /// text tower: 64 rows, one per patch of the padded square, with no
+    /// marker on either side, one position each, causal.
+    const LLAVA: Case = Case {
+        golden: "llava_small",
+        text: "pixtral12b_text",
+        mmproj: "llava_mmproj",
+        images: &["small"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -561,6 +571,16 @@ mod served {
         every_chat_route_answers_libmtmds_tokens(PIXTRAL).await;
     }
 
+    /// A LLaVA image through the three routes: no marker around it, and
+    /// the text resuming one position per row.
+    ///
+    /// Sabotage: Pixtral's end marker given to LLaVA (`image_markers`);
+    /// the tokens go wrong.
+    #[tokio::test]
+    async fn a_llava_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        every_chat_route_answers_libmtmds_tokens(LLAVA).await;
+    }
+
     /// The same three routes with the Metal decode switched on as `-ngl`
     /// switches it on (`FRINK_METAL`, `FRINK_METAL_ATTN`), which a plain
     /// test process leaves off, the encoder on Metal as
@@ -611,6 +631,15 @@ mod served {
     #[ignore = "needs an Apple Metal GPU"]
     async fn on_metal_a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route() {
         on_metal(PIXTRAL).await;
+    }
+
+    /// [`a_llava_image_reaches_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal: the image's causal batches through the device arms.
+    #[cfg(feature = "metal")]
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_a_llava_image_reaches_libmtmds_tokens_through_every_chat_route() {
+        on_metal(LLAVA).await;
     }
 
     #[cfg(feature = "metal")]

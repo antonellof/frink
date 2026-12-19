@@ -29,14 +29,12 @@
 //! read back for that pool and the rest runs on the device.
 
 use super::backend::{Host, Tap, VisionOps};
-use super::config::{
-    invalid, refused, BlockFfn, FfnOp, MmprojError, Qkv, VisionHparams, VisionLayer,
-};
+use super::config::{invalid, refused, MmprojError, VisionHparams, VisionLayer};
 use super::graph::{conv_patches, BlockInputs};
 use super::ops::{Linear, Matrix, Norm, NormKind};
 use super::preprocess::NormalizedImage;
 use super::projector::Projector;
-use super::reader::Reader;
+use super::reader::{BlockShape, Reader};
 
 use frink_gguf::{GgmlType, GgufFile};
 use half::f16;
@@ -72,10 +70,7 @@ impl Gemma3Vision {
 
     /// Patches a side of the square image.
     pub fn side(&self) -> usize {
-        match self.hparams.resize {
-            super::preprocess::Resize::Letterbox { side } => side / self.hparams.patch_size,
-            super::preprocess::Resize::Smart(_) | super::preprocess::Resize::SmartLetterbox(_) => 0,
-        }
+        self.hparams.resize.square_side() / self.hparams.patch_size
     }
 
     /// Tokens a side after the pool: an image is `pooled_side()^2` rows.
@@ -203,7 +198,6 @@ pub(super) fn load_gemma3(file: &GgufFile) -> Result<Gemma3Vision, MmprojError> 
     let name = projector.name();
     let hp = super::config::hparams(file, projector)?;
     let (e, p) = (hp.n_embd, hp.patch_size);
-    let attn = hp.n_head * hp.d_head;
     let mut r = Reader::new(file);
 
     if r.has("v.class_embd") {
@@ -211,10 +205,7 @@ pub(super) fn load_gemma3(file: &GgufFile) -> Result<Gemma3Vision, MmprojError> 
     }
     let patch = r.patch_kernel("v.patch_embd.weight", e, 3 * p * p)?;
     let patch_bias = r.vector("v.patch_embd.bias", e)?;
-    let side = match hp.resize {
-        super::preprocess::Resize::Letterbox { side } => side / p,
-        super::preprocess::Resize::Smart(_) | super::preprocess::Resize::SmartLetterbox(_) => 0,
-    };
+    let side = hp.resize.square_side() / p;
     // `ggml_add(inp, learned_pos_embd)`: one row per patch of the square
     // (siglip.cpp resizes it only for LFM2, D1Omni and Phi-4).
     let pos_embd = r.vector("v.position_embd.weight", side * side * e)?;
@@ -227,53 +218,16 @@ pub(super) fn load_gemma3(file: &GgufFile) -> Result<Gemma3Vision, MmprojError> 
         .then(|| r.norm("v.post_ln", e))
         .transpose()?;
 
-    let mut layers = Vec::with_capacity(hp.n_layer);
-    for il in 0..hp.n_layer {
-        let b = format!("v.blk.{il}");
-        let fused = format!("{b}.attn_qkv.weight");
-        if r.has(&fused) {
-            return Err(refused(format!(
-                "{name} with a fused QKV projection ({fused})"
-            )));
-        }
-        let gate = format!("{b}.ffn_gate.weight");
-        if r.has(&gate) {
-            return Err(refused(format!("{name} with a gated FFN ({gate})")));
-        }
-        let ln1 = r.norm(&format!("{b}.ln1"), e)?;
-        // `build_vit` adds each of `q_b`, `k_b`, `v_b`, `o_b` only when
-        // present.
-        let qkv = Qkv::Split {
-            q: r.linear(&format!("{b}.attn_q"), attn, e, false)?,
-            k: r.linear(&format!("{b}.attn_k"), attn, e, false)?,
-            v: r.linear(&format!("{b}.attn_v"), attn, e, false)?,
-        };
-        let o = r.linear(&format!("{b}.attn_out"), e, attn, false)?;
-        let ln2 = r.norm(&format!("{b}.ln2"), e)?;
-        // The legacy naming swap lists Gemma 3 (`mtmd-model.cpp:1836`):
-        // up and down (and their biases) trade places when `ffn_down`'s
-        // `ne[0]` is `n_embd`.
-        let swapped = r.dim(&format!("{b}.ffn_down.weight"), 0).ok() == Some(e)
-            && r.has(&format!("{b}.ffn_up.weight"));
-        let (up_name, down_name) = if swapped {
-            ("ffn_down", "ffn_up")
-        } else {
-            ("ffn_up", "ffn_down")
-        };
-        let up = r.linear(&format!("{b}.{up_name}"), hp.n_ff, e, false)?;
-        let down = r.linear(&format!("{b}.{down_name}"), e, hp.n_ff, false)?;
-        // `hparams` admits only `clip.use_gelu` for Gemma 3.
-        debug_assert_eq!(hp.ffn_op, FfnOp::Gelu);
-        layers.push(VisionLayer {
-            ln1,
-            qkv,
-            o,
-            ln2,
-            up,
-            ffn: BlockFfn::Gelu,
-            down,
-        });
-    }
+    // `build_vit` adds each of `q_b`, `k_b`, `v_b`, `o_b` only when
+    // present; the legacy naming swap lists Gemma 3.
+    let layers = r.vit_blocks(
+        &hp,
+        BlockShape {
+            fused_qkv: false,
+            qkv_bias_required: false,
+            legacy_ffn_swap: true,
+        },
+    )?;
 
     let soft_emb_norm = Norm {
         w: Some(r.required_vector("mm.soft_emb_norm.weight", e)?),

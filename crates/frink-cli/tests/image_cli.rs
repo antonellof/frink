@@ -62,11 +62,7 @@ fn frink_on(engine: Engine, args: &[&str]) -> Output {
     cmd.arg("--allow-multiple-instances")
         .env("FRINK_CUDA", "0")
         .env("FRINK_VULKAN", "0")
-        .env("FRINK_QUIET", "1")
-        // The fixtures are kilobytes, but the fit check keeps 4 GiB of
-        // headroom, and CI's Mac runner has less free than that: it
-        // would refuse them as too big. These runs never stream.
-        .env("FRINK_SSD_STREAMING", "0");
+        .env("FRINK_QUIET", "1");
     match engine {
         Engine::Host => {
             cmd.env("FRINK_METAL", "0").arg("--no-mmproj-offload");
@@ -243,6 +239,33 @@ mod decodes {
         check(
             "pixtral12b_small",
             "pixtral12b_mmproj",
+            "pixtral12b_text",
+            "small",
+        );
+    }
+
+    /// LLaVA (step 7): the image's rows with no marker on either side,
+    /// at text positions, causal, through a `llama` text tower, on both
+    /// engines: LLaVA 1.5's shape, two images with nothing between them,
+    /// and Yi-VL's normed projector.
+    ///
+    /// Sabotage: Pixtral's end marker given to LLaVA (`image_markers`);
+    /// red.
+    #[test]
+    fn llava_through_the_cli() {
+        check("llava_small", "llava_mmproj", "pixtral12b_text", "small");
+        // The one whose tokens an extra marker changes.
+        check("llava_large_b5", "llava_mmproj", "pixtral12b_text", "large");
+        check_images(
+            "llava_two_b5",
+            "llava_mmproj",
+            "pixtral12b_text",
+            &["tall", "small"],
+            None,
+        );
+        check(
+            "llava_norm_small",
+            "llava_norm_mmproj",
             "pixtral12b_text",
             "small",
         );

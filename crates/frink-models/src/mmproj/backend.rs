@@ -1,7 +1,7 @@
 //! Where a vision tower's ops run (docs/plans/multimodal.md, step 6b).
 //!
 //! The vision graphs ([`super::graph`], [`super::qwen2vl`],
-//! [`super::qwen3vl`], [`super::gemma3`], [`super::pixtral`]) are
+//! [`super::qwen3vl`], [`super::gemma3`], [`super::pixtral`], [`super::llava`]) are
 //! written once, against [`VisionOps`]: the order of the blocks, what
 //! feeds what, the window order, the deepstack taps, Gemma 3's pool and
 //! Pixtral's merger and row breaks are theirs, and a
@@ -13,7 +13,8 @@
 //! on Metal the whole tower is encoded into one command buffer, and the
 //! host reads only the permutations (Qwen2.5-VL's window order, the
 //! deepstack concatenation), Gemma 3's pooled grid, Pixtral's normed
-//! grid (for its merger's im2col) and the answer.
+//! grid (for its merger's im2col), LLaVA's rows where the class row joins
+//! and where the projector's are picked, and the answer.
 
 use half::f16;
 

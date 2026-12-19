@@ -86,8 +86,9 @@ most used community ones), and by what each adds:
    (below).
 3. **`mlp`** (LLaVA 1.5 and 1.6 and their fine-tunes; text `llama`).
    The oldest and most fine-tuned family, but its users have largely
-   moved to the two above; CLIP with a class token and LLaVA-1.6's
-   any-resolution tiles.
+   moved to the two above; CLIP with a class token. LLaVA 1.5 and Yi-VL
+   landed (below); LLaVA 1.6's any-resolution tiles are refused ("What
+   remains").
 4. **`idefics3`** (SmolVLM, SmolVLM2; text `llama`): the SigLIP tower
    Gemma 3 just landed, with a pixel shuffle and image tiling.
 5. **`internvl`** (InternVL 2.5 and 3; text `qwen2`), **`minicpmv`**
@@ -120,8 +121,8 @@ most used community ones), and by what each adds:
    then the vision encoder on the GPU, Metal first (6b, landed, below),
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them
-   ("After Qwen" above): Gemma 3 first, then Pixtral (both landed,
-   below).
+   ("After Qwen" above): Gemma 3 first, then Pixtral, then LLaVA 1.5
+   (all landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -129,14 +130,15 @@ most used community ones), and by what each adds:
 ## What is refused
 
 Every projector string the pin names, other than `qwen2vl_merger`,
-`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3` and `pixtral`, is refused with that string and this file named
+`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral` and `mlp`, is
+refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
 Omni file also carries the audio tower, and it stays refused by its own
 string. A string the pin does not name is refused as unknown.
 
-`mlp`, `ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
+`ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
 `idefics3`, `ultravox`, `internvl`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
@@ -221,6 +223,23 @@ are required, as upstream requires them; `v.patch_embd.bias`,
 biases are optional, as upstream reads them. Any tensor the tower does
 not consume (`mm.patch_merger.bias`, which the loader never reads) is
 refused.
+
+Within an `mlp` file: a `clip.vision.image_grid_pinpoints` that is not
+empty (LLaVA 1.6's tiles), more than one `clip.vision.feature_layer`
+(upstream stacks their hidden states side by side, Granite Vision's
+form), `clip.use_silu`, an `ffn_gate`, a fused `attn_qkv`, grouped K/V
+heads and a second patch kernel are refused by name, and so is any
+tensor the tower does not consume: `v.image_newline` among them (the
+loader reads it and no `mlp` graph uses it), and the script's own
+spelling, `model.image_newline`. With `mm.3.weight` in the file the
+projector is Yi-VL's (`PROJECTOR_TYPE_MLP_NORM`, which has no string of
+its own) and `mm.0`, `mm.1`, `mm.3` and `mm.4` are required, weight and
+bias; without it `mm.0` and `mm.2` are, as upstream requires them. The
+position table is required (the graph adds it unchecked), F32, F16 or
+BF16 (`ggml_get_rows` widens it), with a row per patch and one for the
+class token. `v.class_embd`, the patch bias, `v.pre_ln`, `v.post_ln` and
+the blocks' biases are optional. A feature layer past `block_count` is
+invalid.
 
 ## Step 1 as landed
 
@@ -1534,7 +1553,7 @@ On the M5 Max (2026-12-19), against the committed (x86) goldens.
   Pixtral goldens' worst logit is 4.8e-4 to 1.2e-3, with the Metal
   encoder 5.5e-3 to 1.7e-2 (the 22's worst stays 2.26e-2,
   `qwen2vl_two`). The two sabotages miss by 1.0 and 1.23 on Metal,
-  either encoder (`metal_pixtral_rows_are_causal_and_unscaled`).
+  either encoder (`metal_pixtral_and_llava_rows_are_causal_and_unscaled`).
 - `tests/mmproj_metal_graphs.rs`: the Pixtral tower on Metal against
   libmtmd, max 8.0e-3 to 4.8e-2, mean 1.2e-3 to 3.7e-3 over the six
   goldens (Pixtral 12B's the widest: no merger, so every patch's rounding
@@ -1547,6 +1566,125 @@ On the M5 Max (2026-12-19), against the committed (x86) goldens.
   `a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route`
   (`pixtral_tall`), on the host and on Metal: libmtmd's 32 tokens.
   Sabotaged: the end marker dropped; red.
+
+## Step 7 as landed: LLaVA 1.5
+
+The `mlp` projector is served on the CPU and on Metal, encoder and
+decode, from the CLI, the server and the library: LLaVA 1.5, and Yi-VL's
+normed form of the same type. F32 and F16 mmprojs are held to libmtmd;
+the blocks load BF16 and Q8_0 through the readers the other towers use,
+with no LLaVA golden of their own. The text model is a plain `llama`,
+already served through embedding rows for Pixtral 12B.
+
+**No real LLaVA file has been run** (agents download no models). The run
+still to do, against `llama-mtmd-cli` built at the pin, with the files of
+upstream's own test (`second-state/Llava-v1.5-7B-GGUF`, `tools/mtmd/tests.sh`):
+
+```bash
+llama-mtmd-cli -m llava-v1.5-7b-Q4_K_M.gguf \
+  --mmproj llava-v1.5-7b-mmproj-model-f16.gguf --image cat.png \
+  --chat-template vicuna -p "What is in this picture?" -n 64 --temp 0
+
+frink -m llava-v1.5-7b-Q4_K_M.gguf \
+  --mmproj llava-v1.5-7b-mmproj-model-f16.gguf --image cat.png \
+  --no-cnv --repeat-penalty 1.0 -n 64 --temp 0 \
+  -p $'USER: <__media__>What is in this picture?\nASSISTANT:'
+```
+
+The GGUF carries no chat template and frink takes no built-in template
+name but `chatml`, so the second command passes what `vicuna` renders.
+
+### The encoder, as upstream builds it
+
+`mtmd_graph_llava` (`models/llava.cpp`), in its own file here
+(`mmproj/llava.rs`) over the blocks the other towers use:
+
+| upstream | frink |
+|---|---|
+| `build_inp`: the patch convolution, raster order, plus `v.patch_embd.bias` when present; the square need not be a multiple of the patch (the convolution drops the rest) | `graph::conv_patches`, `LlavaVision::side` |
+| `ggml_concat(inp, class_embedding, 1)` when the file has `v.class_embd`: the class token AFTER the patches | the rows read back, the class row appended |
+| `+ ggml_get_rows(position_embeddings, 0..n_pos)` | the table, widened to f32 when the script wrote it F16 (`Reader::row_table`) |
+| `max_feature_layer` (`llava.cpp:11-32`): the deepest of `clip.vision.feature_layer`, counted in blocks run, or `n_layer - 1` when the key is absent: the last block is skipped | `llava::blocks_to_run`; the skipped blocks are read and dropped |
+| per block: LayerNorm, split Q, K and V with optional biases, no rotation, `build_ffn` ungated with `FFN_GELU` (`clip.use_gelu`) or `FFN_GELU_QUICK` (neither key, CLIP's) | `VisionLayer::forward`, `BlockFfn::{Gelu, GeluQuick}` |
+| the legacy swap of `ffn_up` and `ffn_down`, which lists `mlp` (the script names `fc1` `ffn_down`) | `BlockShape::legacy_ffn_swap` |
+| `post_ln` when present, then `ggml_get_rows(embeddings, patches)` with `patches[i] = i + 1` when there is a class token (`mtmd-subcontext.cpp:2107-2114`) | the rows read back, the first dropped |
+| `mm.0`, `ggml_gelu`, `mm.2`; or, with `mm.3.weight` (`PROJECTOR_TYPE_MLP_NORM`), `mm.0`, LayerNorm `mm.1`, GELU, `mm.3`, LayerNorm `mm.4` | `LlavaProjector` |
+
+**The class token is not where the Hugging Face model has it.** There it
+is row 0 and the projector takes rows 1 on, every patch. At the pin it is
+the last row, and the selection still skips row 0: the first patch never
+reaches the text model, the class row does, in the last place, and each
+patch is added the position of the one before it (patch `i` takes table
+row `i`, which the checkpoint trained as patch `i - 1`'s, row 0 being the
+class token's). This was read in the graph and then confirmed on the
+fixture: frink's rows in that order equal libmtmd's bit for bit, and the
+Hugging Face positions miss by 4.6. frink follows libmtmd (ADR 0001); it
+is not a deviation, but it is what to look at first if a real LLaVA
+answers worse than its Hugging Face original in both engines.
+
+Preprocessing is `mtmd_image_preprocessor_fixed_size`, Gemma 3's, with
+the defaults `PAD_CEIL` and bicubic and the pad colour (122, 116, 104)
+the `mlp` arm sets (`mtmd-model.cpp:297-316`): `Resize::Letterbox` now
+carries its filter and pad colour.
+
+The block loader is now one function (`Reader::vit_blocks`, with a
+`BlockShape` for the fused QKV, the required biases and the legacy swap)
+where the Qwen, Gemma 3 and Pixtral loaders each had a loop of their own.
+
+### The decode
+
+No rule of its own: rows at text positions, one each, unscaled
+(`MTMD_POS_TYPE_NORMAL`, `llama` ropes NORM), causal
+(`mtmd_decode_use_non_causal` does not name it), and no marker on either
+side (`mtmd.cpp:1053-1067`). So two images with no text between them are
+two image chunks with nothing at all between.
+
+### Fixtures and the oracle
+
+`scripts/make_llava_mmproj_fixture.py` writes LLaVA 1.5's shape (class
+token, `pre_ln`, quick GELU, the swapped FFN names, `feature_layer = [3]`
+of 3 blocks, 65 rows), the same with `--f16` as the script writes it by
+default, and with `--norm` Yi-VL's projector over the opposite of each
+option (no class token, a patch bias, a `post_ln`, GELU, no
+`feature_layer`, a 40-pixel square in patches of 6). The text model is
+Pixtral 12B's `llama` fixture. Seeds were searched for, so that no decode
+step's top two logits are within 0.06 in libmtmd's answer.
+
+New goldens (`tools/oracle/goldens.tsv`): `LLAVA_SMALL`, `_LARGE`,
+`_TALL`, `_F16`, `LLAVA_NORM_SMALL` and `LLAVA_NORM_TALL` (kind `mtmd`,
+`tests/common/mmproj_llava_goldens.rs`) and four decode goldens:
+`llava_small`, `llava_large_b5` (`n_batch` 5), `llava_two_b5` (`tall`,
+`small`, adjacent, the prompt opening on them) and `llava_norm_small`.
+
+### Proof
+
+On an M5 Max (2026-12-19). The committed goldens are CI's x86 oracle's
+answer (ADR 0011), which rewrote this Mac's by up to 2.6e-3 (embeddings)
+and 2.9e-4 (decode logits), every token and chunk line the same.
+
+- `tests/mmproj_llava_graphs.rs`: all six embeddings within 2.6e-3, and
+  bit for bit against libmtmd built on this Mac. The
+  image stretched to the square misses by 5.4, padded with black by 6.8,
+  resampled bilinearly by 2.2, the last block skipped by 3.6.
+- `tests/mtmd_decode_graphs.rs`, on the host: every chunk line, `n_past`
+  and all 32 tokens exactly, the logits within 2.9e-4, max KL 7.2e-9
+  (3.7e-6 and 8.2e-13 against this Mac's libmtmd).
+  Decoded non-causally the image misses by 0.026 to 0.24 on the first
+  logits, scaled by `sqrt(n_embd)` by 0.88 to 1.09.
+- On Metal, every token libmtmd's: the four goldens' worst logit is
+  6.6e-4 with the host encoder and 6.7e-3 with the Metal encoder; the
+  tower alone (`tests/mmproj_metal_graphs.rs`) is within max 2.8e-2,
+  mean 3.0e-3 of libmtmd.
+- `frink-cli`'s `llava_through_the_cli` (all four decode goldens) and `frink-server`'s
+  `a_llava_image_reaches_libmtmds_tokens_through_every_chat_route`, on
+  the host and on Metal: libmtmd's 32 tokens.
+- Sabotaged, each red: row 0 kept and the class row dropped (the Hugging
+  Face selection), the feature layer ignored, the last block not skipped,
+  a black pad, the bilinear filter, `mm.1`'s norm dropped, the legacy FFN
+  swap off, an F16 position table misread, causal attention off, each
+  refusal removed. An `[IMG_END]` after the image reds the chunk lines and
+  the server's test, but of the greedy tokens only `llava_large_b5`'s,
+  which is why the CLI test runs that one.
 
 ## What remains
 
@@ -1571,13 +1709,35 @@ On the M5 Max (2026-12-19), against the committed (x86) goldens.
   range. The four new kernels are untuned, and nothing here was
   measured for speed (ADR 0006).
 - **Step 7**, the other projectors, in the order "After Qwen" ranks
-  them: `mlp` next. `lightonocr` builds Pixtral's graph
+  them: `idefics3` next. What it can take from here: the fixed-size
+  letterbox with its filter and pad colour, the split-QKV block loader
+  (`Reader::vit_blocks`) and the SigLIP tower; it adds a pixel shuffle
+  and tiles, so the several-chunks-per-image work below comes first.
+  `internvl` and `minicpmv` need the same tiling. `lightonocr` builds Pixtral's graph
   (`mtmd-graph.cpp:778`) with the longest-edge preprocessor and its own
   markers, both refused today. Gemma 3's image batches take the
   per-layer arm on Metal (the fused arms are causal) and the per-query
-  host attention. Nothing here was run on a real Gemma 3, Mistral Small
-  or Pixtral 12B file (agents download no models): a run of each with
+  host attention. Nothing here was run on a real Gemma 3, Mistral Small,
+  Pixtral 12B or LLaVA file (agents download no models): a run of each with
   its mmproj against `llama-mtmd-cli` at the pin is still to do.
+- **LLaVA 1.6** (`mlp` with `clip.vision.image_grid_pinpoints`). The
+  tower and the projector are 1.5's; what is missing is one image
+  becoming several. It needs, from `mtmd_image_preprocessor_llava_uhd`
+  (`mtmd-image.cpp:605-735`): the overview, the whole image STRETCHED to
+  the square (`image_pad_ov` is `PAD_NONE`), alone when neither side is
+  over `image_size`; otherwise also `select_best_resolution` over the
+  pinpoints, the image letterboxed into that size (bicubic, on black, not
+  CLIP's mean: the arm sets the refined pad colour only in the branch
+  without pinpoints), and its crops of `image_size` in raster order. Each
+  is encoded on its own and is an image chunk of its own, the overview
+  first, with no token between them: libmtmd adds no `image_newline` and
+  unpads nothing, unlike the Hugging Face model. Here,
+  `encode_image_on` returns one `ImageRows` per image, and `tokenize`,
+  the CLI and the server count one per marker: they would take a list
+  per image. `idefics3`, `internvl` and `minicpmv` need the same change,
+  with markers between the tiles. An image with no side over
+  `image_size` would already be one chunk, but a file that served some
+  images and refused others is worse than a refusal at load.
 - **Pixtral's leftovers.** Ministral 3 (`mistral3` with
   `attention.temperature_scale`) refuses an image: the per-position
   temperature on the image rows' queries needs a golden of its own.

@@ -9,8 +9,9 @@
 //! behind `FRINK_EXPERT_CACHE_BYTES` or `FRINK_SSD_STREAMING=1`, which
 //! defaults the cache to 2 GiB), each proven bit-identical to its
 //! resident path on the committed fixtures at generous, quarter and
-//! smaller-than-one-expert budgets. Without the opt-in, experts load
-//! resident (mmap) exactly as before. Reference clone: `.scratch/ds4`
+//! smaller-than-one-expert budgets. With neither set, the binaries
+//! stream a GGUF that does not fit in memory
+//! (`frink_models::expert_fit`) and load any other resident (mmap). Reference clone: `.scratch/ds4`
 //! (gitignored).
 //!
 //! Design:

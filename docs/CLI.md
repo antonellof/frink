@@ -421,7 +421,8 @@ plus every vocabulary entry on llama.cpp's literal EOG list
 ```
 
 `--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
-`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3` and `pixtral` are served, every
+`qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral` and `mlp`
+(LLaVA 1.5, Yi-VL; not LLaVA 1.6's tiles) are served, every
 other projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
 keeps its comma). As in `llama-mtmd-cli`, a prompt without
@@ -433,7 +434,8 @@ encoded on its own and decoded at the running position, which it
 advances by its longer side (Qwen, M-RoPE) or by its row count
 (Gemma 3, whose image rows are also decoded with causal attention
 off, as libmtmd decodes them; Pixtral, whose rows include an
-`[IMG_BREAK]` after each row of the image, and `[IMG_END]` after it). The prompt then goes through the chat
+`[IMG_BREAK]` after each row of the image, and `[IMG_END]` after it;
+LLaVA, one row per patch and no marker on either side). The prompt then goes through the chat
 template (or is taken raw under `--no-cnv`), is split at the markers,
 and its text is tokenized with special tokens parsed and BOS added as
 `mtmd_tokenize` adds it: in front, even when the template printed one,

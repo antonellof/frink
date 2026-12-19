@@ -166,7 +166,7 @@ fn metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
     }
 }
 
-/// Pixtral's image batches are causal on the device too: decoded
+/// Pixtral's and LLaVA's image batches are causal on the device too: decoded
 /// non-causally, or scaled as Gemma's tokens, the image misses libmtmd
 /// by more than twice [`METAL_TOL`] with the host's encoder and by more
 /// than [`METAL_ENCODER_TOL`] with Metal's. Without this, a device arm
@@ -174,29 +174,24 @@ fn metal_gemma3_rows_are_non_causal_unscaled_and_one_position_each() {
 /// above wherever the rounding hid it.
 #[test]
 #[ignore = "needs Apple Metal GPU"]
-fn metal_pixtral_rows_are_causal_and_unscaled() {
+fn metal_pixtral_and_llava_rows_are_causal_and_unscaled() {
     if !metal_pinned() {
         return;
     }
     let floors = [2.0 * METAL_TOL, METAL_ENCODER_TOL];
     for ((how, serve, _), floor) in SERVES.into_iter().zip(floors) {
-        let name = "pixtral_small";
-        let g = golden(name);
-        for edit in [Edit::NonCausal, Edit::ScaledRows] {
-            let got = run(
-                "pixtral_mmproj",
-                "pixtral_text",
-                &["small"],
-                &g,
-                edit,
-                serve,
-            );
-            let w = common::worst_vs(&got.logits[0], &g.logits[0]);
-            eprintln!("{name} ({how}): Metal sabotage misses by {w}");
-            assert!(
-                w > floor,
-                "{name} ({how}): a sabotaged rule misses by only {w} on Metal"
-            );
+        for name in ["pixtral_small", "llava_small"] {
+            let (_, mmproj, text, images) = GOLDENS.iter().find(|g| g.0 == name).unwrap();
+            let g = golden(name);
+            for edit in [Edit::NonCausal, Edit::ScaledRows] {
+                let got = run(mmproj, text, images, &g, edit, serve);
+                let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+                eprintln!("{name} ({how}): Metal sabotage misses by {w}");
+                assert!(
+                    w > floor,
+                    "{name} ({how}): a sabotaged rule misses by only {w} on Metal"
+                );
+            }
         }
     }
 }

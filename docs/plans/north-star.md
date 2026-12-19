@@ -109,7 +109,8 @@ without a rental.
    the host bodies and, opt-in, a layer ahead of it on the host and on
    Metal. Metal maps only the tensors the GPU reads resident, in buffers
    within the device's limit, so streamed experts stay out of core there
-   too. Next: a run that really exceeds memory, and its measurement.
+   too. Streaming turns itself on when the weights do not fit. Next: a
+   run that really exceeds memory, and its measurement.
    DeepSeek-V4 (`deepseek4`) streams its experts through the same store
    on the CPU; no real checkpoint has run.
 
@@ -138,8 +139,9 @@ without a rental.
     any number of images per prompt, on the CPU and Metal. Step 7's
     first projector after Qwen is Gemma 3 (`gemma3`: rows at text
     positions, decoded with causal attention off), then Pixtral
-    (`pixtral`: Mistral Small 3.1 and 3.2, Pixtral 12B), both on the CPU
-    and Metal; `mlp` is next. CUDA, ROCm and Vulkan decoding, then a
+    (`pixtral`: Mistral Small 3.1 and 3.2, Pixtral 12B), then LLaVA 1.5
+    (`mlp`, Yi-VL's normed form included), all on the CPU and Metal;
+    LLaVA 1.6's tiles are refused and `idefics3` is next. CUDA, ROCm and Vulkan decoding, then a
     CUDA encoder, are the rest of step 6.
 
 10b. **Audio** (#855): speech input and text-to-speech, both through

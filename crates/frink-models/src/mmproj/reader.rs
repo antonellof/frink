@@ -8,7 +8,9 @@ use half::f16;
 
 use frink_gguf::{GgmlType, GgufFile, GgufValue, TensorSource};
 
-use super::config::{invalid, refused, MergerMlp, MmprojError};
+use super::config::{
+    invalid, refused, BlockFfn, FfnOp, MergerMlp, MmprojError, Qkv, VisionHparams, VisionLayer,
+};
 use super::ops::{Linear, Matrix, Norm};
 
 pub(super) fn u32_key(file: &impl TensorSource, key: &str) -> Result<Option<usize>, MmprojError> {
@@ -37,6 +39,19 @@ pub(super) fn f32_array(file: &impl TensorSource, key: &str) -> Result<Vec<f32>,
             .collect(),
         Some(_) => Err(invalid(format!("{key} is not an array"))),
     }
+}
+
+/// How a tower's graph reads its blocks, where the towers differ.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BlockShape {
+    /// `attn_qkv` (Qwen3-VL) rather than `attn_q`, `attn_k`, `attn_v`.
+    pub(super) fused_qkv: bool,
+    /// Whether the graph adds the Q, K and V biases with no null check
+    /// (the Qwen-VL graphs) or only when present (`build_vit`, LLaVA's).
+    pub(super) qkv_bias_required: bool,
+    /// Whether the projector is in the legacy `ffn_up` / `ffn_down`
+    /// swap's list (`is_ffn_swapped`, `mtmd-model.cpp:1836-1853`).
+    pub(super) legacy_ffn_swap: bool,
 }
 
 /// Reads tensors and remembers which, so the ones nobody read can be
@@ -215,6 +230,32 @@ impl<'a> Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// A norm whose weight and bias the loader both requires.
+    pub(super) fn required_norm(&mut self, prefix: &str, n: usize) -> Result<Norm, MmprojError> {
+        Ok(Norm {
+            w: Some(self.required_vector(&format!("{prefix}.weight"), n)?),
+            b: Some(self.required_vector(&format!("{prefix}.bias"), n)?),
+        })
+    }
+
+    /// A table the graph takes rows of with `ggml_get_rows`, which
+    /// widens an F16 or BF16 one to f32 exactly: `rows` of `width`.
+    pub(super) fn row_table(
+        &mut self,
+        name: &str,
+        rows: usize,
+        width: usize,
+    ) -> Result<Vec<f32>, MmprojError> {
+        match self.required_matrix(name, rows, width)? {
+            Matrix::F32 { data, .. } | Matrix::Bf16 { data, .. } => Ok(data),
+            Matrix::F16 { data, .. } => Ok(data.iter().map(|v| v.to_f32()).collect()),
+            m @ Matrix::Q8_0 { .. } => Err(refused(format!(
+                "mmproj table {name} stored as {}",
+                m.type_name()
+            ))),
+        }
+    }
+
     /// `name` with an optional bias of `rows`, required when `bias_required`
     /// (`ggml_add(build_mm(w, cur), b)` with no null check).
     pub(super) fn linear(
@@ -257,6 +298,87 @@ impl Reader<'_> {
             fc1: self.linear(fc1, hidden, in_w, true)?,
             fc2: self.linear(fc2, out, hidden, true)?,
         })
+    }
+
+    /// Every ViT block the file declares (`v.blk.<il>.*`), as
+    /// `load_tensors` reads them for any tower, with the graph's own
+    /// requirements ([`BlockShape`], the FFN `hparams` admitted) made
+    /// load-time errors.
+    pub(super) fn vit_blocks(
+        &mut self,
+        hp: &VisionHparams,
+        shape: BlockShape,
+    ) -> Result<Vec<VisionLayer>, MmprojError> {
+        let name = hp.projector.name();
+        let (e, attn) = (hp.n_embd, hp.n_head * hp.d_head);
+        let BlockShape {
+            fused_qkv,
+            qkv_bias_required: bias,
+            legacy_ffn_swap,
+        } = shape;
+        let mut layers = Vec::with_capacity(hp.n_layer);
+        for il in 0..hp.n_layer {
+            let b = format!("v.blk.{il}");
+            let fused = format!("{b}.attn_qkv.weight");
+            if !fused_qkv && self.has(&fused) {
+                return Err(refused(format!(
+                    "{name} with a fused QKV projection ({fused})"
+                )));
+            }
+            let gate = format!("{b}.ffn_gate.weight");
+            match (hp.ffn_op, self.has(&gate)) {
+                (FfnOp::GeluQuick | FfnOp::Gelu, true) => {
+                    return Err(refused(format!("{name} with a gated FFN ({gate})")));
+                }
+                (FfnOp::Silu, false) => {
+                    return Err(refused(format!(
+                        "{name} without {gate} (an ungated FFN_SILU)"
+                    )));
+                }
+                (FfnOp::GeluQuick | FfnOp::Gelu, false) | (FfnOp::Silu, true) => {}
+            }
+            let ln1 = self.norm(&format!("{b}.ln1"), e)?;
+            let qkv = if fused_qkv {
+                Qkv::Fused(self.linear(&format!("{b}.attn_qkv"), 3 * attn, e, bias)?)
+            } else {
+                Qkv::Split {
+                    q: self.linear(&format!("{b}.attn_q"), attn, e, bias)?,
+                    k: self.linear(&format!("{b}.attn_k"), attn, e, bias)?,
+                    v: self.linear(&format!("{b}.attn_v"), attn, e, bias)?,
+                }
+            };
+            let o = self.linear(&format!("{b}.attn_out"), e, attn, false)?;
+            let ln2 = self.norm(&format!("{b}.ln2"), e)?;
+            // Up and down (and their biases) trade places when
+            // `ffn_down`'s `ne[0]` is `n_embd`.
+            let swapped = legacy_ffn_swap
+                && self.dim(&format!("{b}.ffn_down.weight"), 0).ok() == Some(e)
+                && self.has(&format!("{b}.ffn_up.weight"));
+            let (up_name, down_name) = if swapped {
+                ("ffn_down", "ffn_up")
+            } else {
+                ("ffn_up", "ffn_down")
+            };
+            let up = self.linear(&format!("{b}.{up_name}"), hp.n_ff, e, false)?;
+            let down = self.linear(&format!("{b}.{down_name}"), e, hp.n_ff, false)?;
+            let ffn = match hp.ffn_op {
+                FfnOp::GeluQuick => BlockFfn::GeluQuick,
+                FfnOp::Gelu => BlockFfn::Gelu,
+                FfnOp::Silu => BlockFfn::SwiGlu {
+                    gate: self.linear(&format!("{b}.ffn_gate"), hp.n_ff, e, false)?,
+                },
+            };
+            layers.push(VisionLayer {
+                ln1,
+                qkv,
+                o,
+                ln2,
+                up,
+                ffn,
+                down,
+            });
+        }
+        Ok(layers)
     }
 
     /// Every tensor nobody read is a weight this graph would not place:
