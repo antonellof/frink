@@ -530,7 +530,12 @@ pub(crate) async fn completion(
     crate::cache_admin::check_admission(&state)?;
     // llama.cpp mounts this handler at both `/completion` and
     // `/completions`; the ring records whichever the client called.
-    let arrival = Arrival::now(matched.as_ref(), &headers, frink_api::routes::COMPLETION);
+    let arrival = Arrival::now(
+        &state,
+        matched.as_ref(),
+        &headers,
+        frink_api::routes::COMPLETION,
+    );
 
     // Pinned once: this request decodes against exactly this checkpoint
     // even if `/admin/models/load` swaps another in halfway through.

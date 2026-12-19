@@ -184,8 +184,8 @@ DFlash drafts with it (#606, #608).
     drafter (#533), recurrent targets drafting in the batch (needs a
     batched checkpoint), and per-token recurrent snapshots so a partial
     accept does not replay.
-16. **Scheduling**: request priority landed (#541; per-API-key caps
-    follow once multiple keys exist). Preemption with lazy
+16. **Scheduling**: request priority landed (#541), with a limit per
+    API key (#880). Preemption with lazy
     KV growth was measured and stays opt-in (#761): it thrashes at the
     per-row cap and stalls ticks on re-prefill (serving-parity-audit).
 17. **Memory**: per-layer sliding-window eviction in the paged store,

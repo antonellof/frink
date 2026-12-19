@@ -317,7 +317,12 @@ pub(crate) async fn infill(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     crate::cache_admin::check_admission(&state)?;
-    let arrival = Arrival::now(matched.as_ref(), &headers, frink_api::routes::INFILL);
+    let arrival = Arrival::now(
+        &state,
+        matched.as_ref(),
+        &headers,
+        frink_api::routes::INFILL,
+    );
     let active = state.require_active()?;
     let handles = DecodeHandles::take(&state, &active)?;
     let model = handles.model();

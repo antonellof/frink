@@ -94,6 +94,7 @@ impl ChatCompletionRequest {
     pub(crate) fn generation_params(
         &self,
         model: crate::sampling_knobs::SamplerModel<'_>,
+        cap: crate::api_keys::PriorityCap,
     ) -> Result<GenerationParams, ApiError> {
         // The request's own constraint, else the server's `--grammar` /
         // `-j` (`crate::request_defaults`).
@@ -125,7 +126,7 @@ impl ChatCompletionRequest {
             interleave_choices: false,
             // Scheduling hint only: orders batcher admission and
             // preemption, never what comes back. `None` is arrival order.
-            priority: self.unimplemented.priority()?,
+            priority: self.unimplemented.priority(cap)?,
             // `allowed_token_ids` and `bad_words`, both steering the
             // draw. The bad words are still STRINGS here; the layer
             // with the tokenizer resolves them (`run_generation_emit`).
@@ -190,8 +191,9 @@ impl ChatCompletionRequest {
         template: &chat_template::PromptTemplate,
         served_model: &str,
         model: crate::sampling_knobs::SamplerModel<'_>,
+        cap: crate::api_keys::PriorityCap,
     ) -> Result<GenerationParams, ApiError> {
-        let mut params = self.generation_params(model)?;
+        let mut params = self.generation_params(model, cap)?;
         // The served model, not the request's `model` field -- see this
         // function's doc. Same name `OutputPosture::resolve` reads the
         // answer back with, so the count and the split cannot disagree
@@ -345,6 +347,7 @@ mod tests {
                 &template,
                 "Qwen3-8B",
                 crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
             )
             .expect("params");
         assert!(
@@ -357,6 +360,7 @@ mod tests {
                 &template,
                 "Llama-3.2-1B-Instruct",
                 crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
             )
             .expect("params");
         assert!(
@@ -393,6 +397,7 @@ mod tests {
                     &template,
                     "Qwen3-8B",
                     crate::sampling_knobs::SamplerModel::absent(),
+                    crate::api_keys::PriorityCap::NONE,
                 )
                 .expect("params")
         };
@@ -447,6 +452,7 @@ mod tests {
                 &template,
                 "oracle",
                 crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
             )
         };
         let forced = params(serde_json::json!({
@@ -598,6 +604,7 @@ mod tests {
                 &chat_template::PromptTemplate::plain(),
                 "DeepSeek-R1-Distill-Qwen-1.5B",
                 crate::sampling_knobs::SamplerModel::absent(),
+                crate::api_keys::PriorityCap::NONE,
             )
             .expect("params");
         assert!(
@@ -633,6 +640,7 @@ mod tests {
                     &template,
                     "DeepSeek-R1-Distill-Qwen-1.5B",
                     crate::sampling_knobs::SamplerModel::absent(),
+                    crate::api_keys::PriorityCap::NONE,
                 )
                 .expect("params");
             assert!(
@@ -662,6 +670,7 @@ mod tests {
                     &template,
                     "DeepSeek-R1-Distill-Qwen-1.5B",
                     crate::sampling_knobs::SamplerModel::absent(),
+                    crate::api_keys::PriorityCap::NONE,
                 )
                 .expect("params");
             assert!(
@@ -695,6 +704,7 @@ mod tests {
             &template,
             "gpt-oss-20b",
             crate::sampling_knobs::SamplerModel::absent(),
+            crate::api_keys::PriorityCap::NONE,
         ) else {
             panic!("harmony has no closer to force");
         };
@@ -707,6 +717,7 @@ mod tests {
             &template,
             "Llama-3.2-1B-Instruct",
             crate::sampling_knobs::SamplerModel::absent(),
+            crate::api_keys::PriorityCap::NONE,
         )
         .expect("no thought to bound");
     }

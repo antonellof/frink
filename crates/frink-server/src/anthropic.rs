@@ -1420,7 +1420,7 @@ pub async fn messages(
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let attribution = attribution::Attribution::from_headers(&headers);
+    let attribution = attribution::Attribution::of(&state, &headers);
     state
         .requests_total
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1535,8 +1535,12 @@ async fn messages_full(
     // The client's own list, kept apart from `params.stop`, which the
     // template adds its end-of-turn marker to. See `caller_stop`.
     let caller_stops = chat.stop_sequences();
-    let params =
-        chat.generation_params_for_template(&template, active.name(), active.sampler_model())?;
+    let params = chat.generation_params_for_template(
+        &template,
+        active.name(),
+        active.sampler_model(),
+        attribution.priority_cap,
+    )?;
 
     let produced = crate::decode_task::buffered(
         crate::decode_task::DecodeHandles::take(&state, &active).map_err(anthropic_shape)?,
@@ -1610,8 +1614,12 @@ async fn messages_stream(
     let posture = chat.posture_for(&active, &prompt);
     // See `messages_full`: the client's list, not the template's.
     let caller_stops = chat.stop_sequences();
-    let mut params =
-        chat.generation_params_for_template(&template, &served_model, active.sampler_model())?;
+    let mut params = chat.generation_params_for_template(
+        &template,
+        &served_model,
+        active.sampler_model(),
+        attribution.priority_cap,
+    )?;
 
     // The same two-tier cancellation the chat stream has: the guard
     // rides with the generation task and deregisters however that task
@@ -1835,7 +1843,7 @@ pub(crate) async fn count_tokens(
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let attribution = attribution::Attribution::from_headers(&headers);
+    let attribution = attribution::Attribution::of(&state, &headers);
     let started = std::time::Instant::now();
     let request_id = frink_api::next_request_id();
 

@@ -39,9 +39,8 @@
 //! (`GenerationParams::priority`) on all three generation wires and
 //! validated here so non-integer or out-of-range values fail by name
 //! (400, ADR 0002) rather than being clamped or dropped. The value is
-//! client-chosen and not yet capped per API key: until a follow-up adds
-//! multi-key caps, any client holding the server's key can claim the top
-//! slot. `cache_salt` is served too, with a reason worth writing down: it
+//! client-chosen, up to the limit of the request's API key
+//! (`crate::api_keys`). `cache_salt` is served too, with a reason worth writing down: it
 //! changes which prefix-cache entries a request may reuse, so a server
 //! that IGNORES it can serve one caller from another's cached prefix.
 //! frink's radix cache is keyed by token ids and shared across requests
@@ -59,6 +58,7 @@
 //! struct and not answered is an unused variable and
 //! `cargo clippy -- -D warnings` is a gate.
 
+use crate::api_keys::PriorityCap;
 use serde_json::Value;
 
 use crate::{unsupported_feature, ApiError};
@@ -144,9 +144,8 @@ pub(crate) struct UnimplementedFields {
     /// 400 naming `priority` rather than silently clamped (ADR 0002) or
     /// dying as an opaque serde error.
     ///
-    /// **Client-chosen and not yet capped:** until per-API-key caps land
-    /// in a follow-up, any client holding the server's API key can send
-    /// the highest value and claim the top slot.
+    /// Client-chosen, up to the limit of the request's API key
+    /// ([`PriorityCap`]).
     pub(crate) priority: Option<Value>,
     /// Include the model's end-of-generation token in the returned
     /// text. SERVED (`GenerationParams::keep_special_tokens`); `true`
@@ -194,8 +193,11 @@ impl UnimplementedFields {
     /// arrival order). Non-integer values and integers outside
     /// `i32::MIN..=i32::MAX` fail with a 400 naming `priority` rather
     /// than being clamped (ADR 0002).
-    pub(crate) fn priority(&self) -> Result<Option<i32>, ApiError> {
-        parse_priority(self.priority.as_ref())
+    ///
+    /// `cap` is the limit of the key the request came with; a priority
+    /// above it is a 400 as well ([`PriorityCap::admit`]).
+    pub(crate) fn priority(&self, cap: PriorityCap) -> Result<Option<i32>, ApiError> {
+        cap.admit(parse_priority(self.priority.as_ref())?)
     }
 
     /// The two steering fields as one mask, with the bad words still
@@ -538,10 +540,15 @@ mod tests {
     /// silently clamped (ADR 0002).
     #[test]
     fn priority_rejects_out_of_range_and_non_integer_values_by_name() {
-        assert_eq!(parse(serde_json::json!({})).priority().unwrap(), None);
+        assert_eq!(
+            parse(serde_json::json!({}))
+                .priority(PriorityCap::NONE)
+                .unwrap(),
+            None
+        );
         assert_eq!(
             parse(serde_json::json!({ "priority": null }))
-                .priority()
+                .priority(PriorityCap::NONE)
                 .unwrap(),
             None
         );
@@ -553,7 +560,7 @@ mod tests {
                     .is_ok(),
                 "priority {v} should be accepted"
             );
-            assert_eq!(fields.priority().unwrap(), Some(v));
+            assert_eq!(fields.priority(PriorityCap::NONE).unwrap(), Some(v));
         }
 
         let too_high = i64::from(i32::MAX) + 1;

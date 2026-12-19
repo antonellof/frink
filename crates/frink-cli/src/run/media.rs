@@ -48,42 +48,12 @@ use super::*;
 /// `llama-mtmd-cli` evaluates its chunks in. `frink run` has no `-b`.
 pub(super) const N_BATCH: usize = 2048;
 
-/// `parse_csv_row`: commas split fields, a field that starts with `"`
-/// is quoted (commas inside it kept, `""` an escaped quote), and a `"`
-/// inside an unquoted field is a literal.
-pub(super) fn parse_csv_row(input: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' if !in_quotes => {
-                if field.is_empty() {
-                    in_quotes = true;
-                } else {
-                    field.push('"');
-                }
-            }
-            '"' => {
-                if chars.peek() == Some(&'"') {
-                    field.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = false;
-                }
-            }
-            ',' if !in_quotes => fields.push(std::mem::take(&mut field)),
-            c => field.push(c),
-        }
-    }
-    fields.push(field);
-    fields
-}
-
 /// Every `--image` value, in order, split as upstream splits them.
 pub(super) fn image_paths(args: &InferArgs) -> Vec<String> {
-    args.image.iter().flat_map(|v| parse_csv_row(v)).collect()
+    args.image
+        .iter()
+        .flat_map(|v| frink_core::argv::parse_csv_row(v))
+        .collect()
 }
 
 /// The prompt with `llama-mtmd-cli`'s single-turn rule applied: one
@@ -238,18 +208,6 @@ pub(super) fn prefill(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `parse_csv_row` as `common/arg.cpp` writes it: a quoted field
-    /// keeps its commas and unescapes `""`; a quote inside an unquoted
-    /// field is a literal; an empty field stays.
-    #[test]
-    fn image_values_split_as_llama_cpp_splits_them() {
-        assert_eq!(parse_csv_row("a.png,b.jpg"), ["a.png", "b.jpg"]);
-        assert_eq!(parse_csv_row(r#""x,y.png",z.png"#), ["x,y.png", "z.png"]);
-        assert_eq!(parse_csv_row(r#""say ""hi"".png""#), [r#"say "hi".png"#]);
-        assert_eq!(parse_csv_row(r#"a"b.png"#), [r#"a"b.png"#]);
-        assert_eq!(parse_csv_row("a.png,"), ["a.png", ""]);
-    }
 
     /// `llama-mtmd-cli`: a marker per image in front of a prompt without
     /// one; a prompt that places its own marker is left as it is.

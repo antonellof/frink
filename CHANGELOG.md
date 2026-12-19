@@ -17,6 +17,13 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Several API keys, and a highest `priority` for each** (#880).
+  `--api-key` and `FRINK_API_KEY` take a comma-separated list,
+  `--api-key-file` takes one key per line with `#` comments, and they
+  add up, as in llama-server. `--api-key-max-priority`
+  (`FRINK_API_KEY_MAX_PRIORITY`) limits the `priority` each key may ask
+  for; a request above it is a 400. A key that holds a comma now needs
+  double quotes, and `FRINK_API_KEY` set to nothing is a startup error.
 - **Request `priority` in the continuous batcher (#541).** All three
   generation wires (`/v1/chat/completions`, `/v1/completions`,
   `/completion`) now parse and validate `priority` as a signed 32-bit

@@ -123,7 +123,7 @@ pub async fn embeddings(
     headers: axum::http::HeaderMap,
     Json(req): Json<EmbeddingsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let call = Call::new(&headers);
+    let call = Call::new(&state, &headers);
     let result = embeddings_inner(&state, req).await;
     // Embeddings *do* run the model, so the prompt tokens they paid for
     // are real prompt tokens and are recorded as such. There is no
