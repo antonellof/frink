@@ -1,0 +1,11 @@
+{"cases": [
+ {"name": "top-k counts a refused token", "grammar": "root ::= \"tok11\" | \"tok13\" | \"tok14\"", "accepted": [], "rest": -5, "logits": [[10, 2.0], [11, 1.8], [12, 1.6], [13, 1.4], [14, 1.2]], "top_k": 2},
+ {"name": "top-p counts a refused token", "grammar": "root ::= \"tok11\" | \"tok13\" | \"tok14\"", "accepted": [], "rest": -9, "logits": [[10, 2.0], [11, 1.5], [12, 1.0], [13, 0.9], [14, 0.8]], "top_p": 0.6},
+ {"name": "min-p measures from a refused token", "grammar": "root ::= \"tok11\" | \"tok13\" | \"tok14\"", "accepted": [], "rest": -9, "logits": [[10, 2.5], [11, 2.0], [12, 1.5], [13, 1.0], [14, 0.7]], "min_p": 0.35, "temperature": 0.8},
+ {"name": "every first choice is allowed", "grammar": "root ::= (\"tok11\" | \"tok12\")+", "accepted": [11], "rest": -20, "logits": [[11, 1.0], [12, 0.5]], "top_k": 2},
+ {"name": "every first choice is refused", "grammar": "root ::= \"tok11\" | \"tok12\"", "accepted": [], "rest": -5, "logits": [[10, 4.0], [11, 1.0], [12, 0.5]], "top_k": 1},
+ {"name": "a complete parse may only end", "grammar": "root ::= \"tok11\"", "accepted": [11], "rest": -5, "logits": [[10, 2.0], [2, 1.5], [11, 1.0]], "top_k": 2},
+ {"name": "an open parse may not end", "grammar": "root ::= \"tok11\" \"tok12\"", "accepted": [11], "rest": -5, "logits": [[2, 2.0], [12, 1.5], [11, 1.0]], "top_k": 2},
+ {"name": "greedy, allowed", "grammar": "root ::= \"tok11\" | \"tok12\"", "accepted": [], "rest": -5, "logits": [[10, 1.0], [11, 3.0], [12, 2.0]], "temperature": 0, "seeds": 8},
+ {"name": "greedy, refused", "grammar": "root ::= \"tok11\" | \"tok12\"", "accepted": [], "rest": -5, "logits": [[10, 4.0], [11, 2.0], [12, 3.0]], "temperature": 0, "seeds": 8}
+]}
