@@ -376,7 +376,7 @@ pub fn gemm_q4_kx8_group(
             // [`gemm_q4_kx8_group_x4`] for every row-group instead.
             let tile = prepare_q8_k_acts_x4(acts, n_cols);
             unsafe {
-                neon::gemm_q4_kx8_q8_k_neon_i8mm(slice, &tile, n_cols, out);
+                neon::gemm_q4_kx8_q8_k_neon_i8mm::<true>(slice, &tile, n_cols, out);
             }
             return;
         }
@@ -464,7 +464,7 @@ pub fn gemm_q4_kx8_group_x4_on(
     #[cfg(target_arch = "aarch64")]
     if accel == AccelX4::NeonI8mm {
         unsafe {
-            neon::gemm_q4_kx8_q8_k_neon_i8mm(slice, tile, n_cols, out);
+            neon::gemm_q4_kx8_q8_k_neon_i8mm::<true>(slice, tile, n_cols, out);
         }
         return;
     }
@@ -488,9 +488,9 @@ pub fn gemm_q4_kx8_group_x4_on(
 }
 
 /// The GEMV's answer for every activation of a quad: what ggml computes
-/// for a routed expert, whose `ggml_mul_mat_id` never calls the GEMM. On
-/// AVX2 it keeps the GEMM's speed and takes the GEMV's f32 order; the
-/// portable body is the GEMV per activation.
+/// for a routed expert, whose `ggml_mul_mat_id` never calls the GEMM. With
+/// AVX2 or i8mm it keeps the GEMM's speed and takes the GEMV's f32 order;
+/// the portable body is the GEMV per activation.
 pub fn gemv_q4_kx8_group_x4_on(
     packed: &[u8],
     group: usize,
@@ -505,6 +505,13 @@ pub fn gemv_q4_kx8_group_x4_on(
     assert_eq!(tile.n_blocks, nb);
     let off = group * nb * Q4_KX8_BLOCK_BYTES;
     let slice = &packed[off..off + nb * Q4_KX8_BLOCK_BYTES];
+    #[cfg(target_arch = "aarch64")]
+    if accel == AccelX4::NeonI8mm {
+        // SAFETY: `NeonI8mm` is only detected with i8mm; `slice` is one
+        // row-group and `tile` covers `n_cols` (asserted above).
+        unsafe { neon::gemm_q4_kx8_q8_k_neon_i8mm::<false>(slice, tile, n_cols, out) };
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     if accel == AccelX4::Avx2 {
         // SAFETY: as in `gemm_q4_kx8_group_x4_on`.

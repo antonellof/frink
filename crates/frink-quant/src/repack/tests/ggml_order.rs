@@ -353,3 +353,87 @@ fn every_kx8_gemm_output_closes_its_blocks_in_ggmls_neon_order() {
         "the fixture does not tell the fused close from the unfused one"
     );
 }
+
+/// A routed expert's quad: the i8mm GEMM's tiles closed in the GEMV's
+/// order, which is what `ggml_mul_mat_id` gives every token (#899), full
+/// quads and partial ones.
+#[test]
+fn a_routed_quad_closes_its_blocks_as_the_gemv_does() {
+    if !std::arch::is_aarch64_feature_detected!("i8mm") {
+        return;
+    }
+    for kind in [Kind::Q4K, Kind::Q5K, Kind::Q6K] {
+        let w = rows(kind, 0x99 + kind as u32);
+        let packed = pack(kind, &w, 8);
+        let mut told_apart = false;
+        for na in 1..=4 {
+            let acts = acts(na, 0x2468 + kind as u32);
+            let tile = prepare_q8_k_acts_x4(&acts, COLS);
+            for g in 0..ROWS / 8 {
+                let mut got = vec![0f32; 8 * na];
+                let run = match kind {
+                    Kind::Q4K => gemv_q4_kx8_group_x4_on,
+                    Kind::Q5K => gemv_q5_kx8_group_x4_on,
+                    Kind::Q6K => gemv_q6_kx8_group_x4_on,
+                };
+                run(&packed, g, &tile, COLS, AccelX4::NeonI8mm, &mut got);
+                for r8 in 0..8 {
+                    for (a, act) in acts.iter().enumerate() {
+                        let blocks = row_blocks(kind, &w, g * 8 + r8, act);
+                        let want = twin_gemv_8(kind, &blocks, act);
+                        let v = got[r8 * na + a];
+                        assert_eq!(
+                            v.to_bits(),
+                            want.to_bits(),
+                            "{kind:?} {na} acts, act {a} row {}",
+                            g * 8 + r8
+                        );
+                        told_apart |= want.to_bits() != twin_gemm_8(&blocks, act).to_bits();
+                    }
+                }
+            }
+        }
+        assert!(told_apart, "{kind:?}: no cell separates GEMV from GEMM");
+    }
+}
+
+/// The kernels of a DotProd-only host, whatever this one has, against
+/// libggml's build for it: ggml's `8x4` GEMV and GEMM.
+#[test]
+fn the_interleave_4_kernels_are_libggmls_answer_bit_for_bit() {
+    use crate::ggml_vectors::{cases, AARCH64};
+    if !std::arch::is_aarch64_feature_detected!("dotprod") {
+        return;
+    }
+    let mut seen = 0;
+    for c in cases(AARCH64) {
+        let q4 = c.kind == "q4_K";
+        if !(q4 || c.kind == "q5_K") || !c.rows.is_multiple_of(8) {
+            continue;
+        }
+        let packed = if q4 {
+            pack_q4_k_matrix_x8(&c.weight, c.rows, c.cols, 4)
+        } else {
+            pack_q5_k_matrix_x8(&c.weight, c.rows, c.cols, 4)
+        };
+        let acts: Vec<_> = (0..c.n)
+            .map(|a| quantize_activations_q8_k(c.act(a)))
+            .collect();
+        for (t, quad) in acts.chunks(4).enumerate() {
+            let mut got = vec![0f32; 8 * quad.len()];
+            if q4 {
+                gemm_q4_kx8_group(&packed, 0, quad, c.cols, 4, &mut got);
+            } else {
+                gemm_q5_kx8_group(&packed, 0, quad, c.cols, 4, &mut got);
+            }
+            for r in 0..8 {
+                for j in 0..quad.len() {
+                    let want = c.out[(t * 4 + j) * 8 + r];
+                    assert_eq!(got[r * quad.len() + j].to_bits(), want, "{c}: row {r}");
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(seen, 2 * (8 + 48 + 48));
+}
