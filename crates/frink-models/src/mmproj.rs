@@ -28,6 +28,7 @@
 
 pub mod backend;
 pub mod config;
+pub mod cursor;
 pub mod decode;
 pub mod gemma3;
 pub mod graph;

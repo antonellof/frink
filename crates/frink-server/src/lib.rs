@@ -188,7 +188,7 @@ pub(crate) struct GgufModel {
     draft: Option<server_draft::ServerDraft>,
     /// `--mmproj`, when this is the model it was checked against at
     /// startup (`media::projector_for`). `None` refuses an image.
-    mmproj: Option<Arc<frink_models::mmproj::config::VisionTower>>,
+    mmproj: Option<Arc<media::ImageEncoder>>,
 }
 
 pub(crate) struct KimiModel {
@@ -2468,13 +2468,26 @@ fn run_generation_emit(
     // the refusals around it are asked in one place (`crate::media`).
     let image_chunks = media::prompt_chunks(
         model,
-        continuous_batcher.is_some(),
         prompt,
-        media::Budget {
-            ceiling,
-            max_tokens: params.max_tokens,
+        params.cancel.as_ref(),
+        // Before its images are encoded: a place in the batch's queue, or
+        // the private loop's one refusal by size. `generate::generate`
+        // asks the ceiling again and clamps `max_tokens` by the answer.
+        |rows| match (continuous_batcher, ceiling) {
+            (Some(batcher), _) => batcher.reserve(rows, params.max_tokens).map(Some),
+            (None, Some(ceiling)) => ceiling.fit(rows.0, params.max_tokens).map(|_| None),
+            (None, None) => Ok(None),
         },
     )?;
+    let (image_chunks, mut seat) = match image_chunks {
+        media::ImagePrompt::None => (None, None),
+        media::ImagePrompt::Chunks(chunks, seat) => (Some(chunks), seat),
+        // Nothing was prefilled or generated for it, and its place in the
+        // queue is free again.
+        media::ImagePrompt::Cancelled { rows } => {
+            return Ok(generate::Generated::cancelled(rows, params.n))
+        }
+    };
     let prompt = match (&image_chunks, prompt) {
         (Some(chunks), prompt_input::Prompt::Chat(rendered)) => {
             prompt_input::Prompt::Media { rendered, chunks }
@@ -2571,22 +2584,27 @@ fn run_generation_emit(
     let (finishes, prompt_rows, prompt_ids, truncated_prompt, usage) = match model {
         Model::Gguf(m) => {
             if let Some(batcher) = continuous_batcher {
-                let tokens = prompt.tokens(m.tokenizer.as_ref(), m.bos_id);
-                let (finish, generated_ids, text, usage) = if synthetic {
-                    batcher.generate(tokens, params.clone(), m.stop_tokens.clone())?
-                } else {
-                    batcher.generate_streaming(
-                        tokens,
-                        params.clone(),
-                        m.stop_tokens.clone(),
-                        Some(|chunk: &str| {
-                            if !chunk.is_empty() {
-                                chunks[0].push(chunk.to_string());
-                                emit(0, chunk);
-                            }
-                        }),
-                    )?
+                let batched: serving::batch::BatchPrompt = match &image_chunks {
+                    Some(chunks) => Arc::clone(chunks).into(),
+                    None => prompt.tokens(m.tokenizer.as_ref(), m.bos_id).into(),
                 };
+                // An image prompt took its place before the encode.
+                let seat = match seat.take() {
+                    Some(seat) => seat,
+                    None => batcher.reserve(batched.rows(), params.max_tokens)?,
+                };
+                let (finish, generated_ids, text, usage) = batcher.generate_seated(
+                    seat,
+                    batched,
+                    params.clone(),
+                    m.stop_tokens.clone(),
+                    (!synthetic).then_some(|chunk: &str| {
+                        if !chunk.is_empty() {
+                            chunks[0].push(chunk.to_string());
+                            emit(0, chunk);
+                        }
+                    }),
+                )?;
                 if !text.is_empty() && chunks[0].is_empty() {
                     chunks[0].push(text);
                 }
@@ -3351,7 +3369,11 @@ async fn chat_completions_stream(
         usage: None,
     });
 
+    // A resumable stream's client may come back, so its going away stops
+    // nothing (see the emit closure below).
+    let gone = (!emitter.is_resumable()).then(|| cancel::cancel_when_gone(&tx, &cancel_token));
     tokio::task::spawn_blocking(move || {
+        let _gone = gone;
         // Held for the whole generation; dropping it is what takes the
         // id back out of the cancel registry.
         let _cancel_guard = cancel_guard;
@@ -5116,7 +5138,6 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
     media::install(
         &loaded,
         media::Conflicts {
-            continuous_batching: enable_cb,
             kv_pool: kv_pool.is_some(),
             paged_kv: paged_kv.is_some(),
             draft: draft.is_some(),

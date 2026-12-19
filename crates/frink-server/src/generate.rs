@@ -2162,6 +2162,25 @@ pub(crate) struct Generated {
     pub(crate) usage: Usage,
 }
 
+impl Generated {
+    /// What a request cancelled before its prompt of `rows` rows ran
+    /// answers with: `n` empty choices that say so.
+    pub(crate) fn cancelled(rows: usize, n: usize) -> Self {
+        let choice = || GeneratedChoice {
+            finish: FinishReason::Cancelled,
+            text: String::new(),
+            logprobs: Vec::new(),
+        };
+        Generated {
+            choices: std::iter::repeat_with(choice).take(n.max(1)).collect(),
+            prompt_rows: Vec::new(),
+            prompt_ids: Vec::new(),
+            truncated_prompt: None,
+            usage: Usage::new(rows, 0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GeneratedChoice {
     pub(crate) finish: FinishReason,

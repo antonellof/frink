@@ -298,8 +298,10 @@ async fn stream(
     // this is a data frame rather than an SSE comment.
     let keepalive = sse::keepalive_event(&partial_body(""));
 
+    let gone = crate::cancel::cancel_when_gone(&tx, &cancel_token);
     tokio::task::spawn_blocking(move || {
         let _cancel_guard = cancel_guard;
+        let _gone = gone;
         let orphan = sse::orphan_timeout_from_env();
         let send = |event: Event| {
             if sse::send_or_orphan(&tx, Ok(event), orphan).is_err() {

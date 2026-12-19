@@ -9,9 +9,11 @@
 //!
 //! Hence two tiers, both ending at the same flag:
 //!
-//! 1. **The socket.** The streaming handler now checks whether the SSE
-//!    receiver is still there. Once it is gone, the flag is set and the
-//!    decode loop stops at its next token.
+//! 1. **The socket.** A stream's receiver going away sets the flag
+//!    ([`cancel_when_gone`]), and so does a failed send; a buffered
+//!    request's handler being dropped sets it too ([`CancelOnDrop`]). The
+//!    decode loop stops at its next token, a batched row at its next
+//!    step, and an image not yet encoded is not.
 //! 2. **An explicit request.** `POST /v1/cancel` with the `request_id`
 //!    the server already stated on the first chunk. A browser can send
 //!    it with `keepalive: true` so it survives the page unload that
@@ -117,6 +119,60 @@ impl CancelToken {
     pub(crate) fn has_hook(&self) -> bool {
         let hooks = self.0.hooks.lock().unwrap_or_else(|p| p.into_inner());
         !hooks.is_empty()
+    }
+}
+
+/// Cancels its token when dropped, unless [`Self::disarm`]ed: held by a
+/// handler across the wait for a buffered answer, whose future is dropped
+/// when its client disconnects.
+pub(crate) struct CancelOnDrop(Option<CancelToken>);
+
+impl CancelOnDrop {
+    pub(crate) fn new(token: CancelToken) -> Self {
+        CancelOnDrop(Some(token))
+    }
+
+    /// The generation ended: there is nothing left to cancel.
+    pub(crate) fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = self.0.take() {
+            token.cancel();
+        }
+    }
+}
+
+/// Cancels `token` as soon as nobody can read `tx` any more, for as long
+/// as the returned watch is held.
+///
+/// A failed send says the same, but only when there is something to send:
+/// while an image is encoded, a prompt is prefilled or a job waits in the
+/// queue there is not. The generation holds the watch and drops it at its
+/// end, which also releases the watch's own sender, so the stream ends
+/// when the generation does.
+pub(crate) fn cancel_when_gone<T: Send + 'static>(
+    tx: &tokio::sync::mpsc::Sender<T>,
+    token: &CancelToken,
+) -> GoneWatch {
+    let (tx, token) = (tx.clone(), token.clone());
+    GoneWatch(
+        tokio::spawn(async move {
+            tx.closed().await;
+            token.cancel();
+        })
+        .abort_handle(),
+    )
+}
+
+pub(crate) struct GoneWatch(tokio::task::AbortHandle);
+
+impl Drop for GoneWatch {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -313,5 +369,41 @@ mod tests {
             !second.is_cancelled(),
             "cancelling one chat must not stop another"
         );
+    }
+
+    /// A stream whose reader goes away is cancelled with nothing being
+    /// sent, and one whose generation ended first is not.
+    ///
+    /// Sabotage: drop `token.cancel()` from the watch; the wait times out.
+    #[tokio::test]
+    async fn a_reader_that_goes_away_cancels_a_generation_that_sends_nothing() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<()>(1);
+        let token = CancelToken::new();
+        let (told, heard) = tokio::sync::oneshot::channel();
+        token.on_cancel(move || told.send(()).unwrap());
+        let _watch = cancel_when_gone(&tx, &token);
+        drop(rx);
+        tokio::time::timeout(std::time::Duration::from_secs(20), heard)
+            .await
+            .expect("never cancelled")
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+        let token = CancelToken::new();
+        let watch = cancel_when_gone(&tx, &token);
+        drop((watch, tx));
+        // The watch's own sender is gone too, or this would never end.
+        let end = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv());
+        assert!(end.await.expect("the stream never ended").is_none());
+        assert!(!token.is_cancelled());
+    }
+
+    #[test]
+    fn a_dropped_handler_cancels_and_a_finished_one_does_not() {
+        let token = CancelToken::new();
+        CancelOnDrop::new(token.clone()).disarm();
+        assert!(!token.is_cancelled());
+        drop(CancelOnDrop::new(token.clone()));
+        assert!(token.is_cancelled());
     }
 }

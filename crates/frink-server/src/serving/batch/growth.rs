@@ -23,12 +23,15 @@
 //! its blocks back, and is prefilled again from its tokens.
 //!
 //! **Why it terminates.** A row reserves lazily only while it can still
-//! be preempted: one evicted [`MAX_PREEMPTIONS`] times, or on a lease
-//! with a sliding window, is admitted with its whole answer and never
-//! faults. So a row that faults can always evict at least itself, each
+//! be preempted: one evicted [`MAX_PREEMPTIONS`] times, one on a lease
+//! with a sliding window, or one holding an image is admitted with its
+//! whole answer and never faults. So a row that faults can always evict
+//! at least itself, each
 //! fault evicts somebody, and each eviction spends one of a row's
 //! [`MAX_PREEMPTIONS`]. Past them every row holds its whole answer, and
 //! the batcher is the eager one, whose strict FIFO cannot starve.
+
+use frink_models::mmproj::cursor::CacheRows;
 
 use crate::generate::{DecodeError, PagedKvConfig};
 
@@ -61,7 +64,8 @@ impl Reservation {
     ///
     /// `slides` is whether this server's paged leases run a sliding
     /// window, which `preempt` refuses to evict: such a row could not
-    /// relieve a fault, so it never makes one.
+    /// relieve a fault, so it never makes one. Nor can a row holding an
+    /// image (`BatchPrompt::recomputable`).
     pub(super) fn for_job(
         job: &Job,
         budget: &BlockBudget,
@@ -69,7 +73,11 @@ impl Reservation {
         slides: bool,
     ) -> Self {
         let preemptions = job.answer.as_ref().map_or(0, |a| a.preemptions);
-        if config.preempt_after_ticks.is_none() || slides || preemptions >= MAX_PREEMPTIONS {
+        if config.preempt_after_ticks.is_none()
+            || slides
+            || preemptions >= MAX_PREEMPTIONS
+            || !job.prompt.recomputable()
+        {
             return Self::whole(job);
         }
         Reservation {
@@ -101,7 +109,7 @@ pub(super) fn leases_slide(decoder: &frink_models::Decoder, paged: Option<&Paged
 /// still runs one token (`PrefillState::over`).
 fn prefill_positions(job: &Job) -> usize {
     let generated = job.answer.as_ref().map_or(0, |a| a.generated_ids.len());
-    (job.prompt_tokens.len() + generated).max(1)
+    (job.prompt.rows().0 + generated).max(1)
 }
 
 impl Slot {
@@ -120,10 +128,11 @@ impl Slot {
         budgeted.min(paged)
     }
 
-    /// Takes what `positions` positions need: budget blocks first, then
+    /// Takes what `rows` rows need: budget blocks first, then
     /// the lease's pages. `false` when either is short, having taken
     /// nothing from the budget.
-    fn reserve_to(&mut self, positions: usize, budget: &BlockBudget) -> bool {
+    fn reserve_to(&mut self, rows: CacheRows, budget: &BlockBudget) -> bool {
+        let CacheRows(positions) = rows;
         if matches!(&self.kv, RowKv::Paged(lease) if lease.slides()) {
             return true;
         }
@@ -162,19 +171,19 @@ pub(super) fn reserve_step(rows: &mut Rows, budget: &BlockBudget) -> Vec<Job> {
     for uid in rows.ready() {
         // Gone when an older row's fault evicted it.
         while let Some(slot) = rows.get_mut(uid) {
-            // The token this step feeds is at `pos`.
-            let must = slot.pos + 1;
-            let want = must + slot.draft_room();
+            // The token this step feeds lands after the rows held.
+            let must = CacheRows(slot.at.rows.0 + 1);
+            let want = CacheRows(must.0 + slot.draft_room());
             if slot.reserve_to(want, budget) || slot.reserve_to(must, budget) {
                 break;
             }
             let Some(&victim) = eviction_order(rows).first() else {
                 // A row that grows can always be preempted, so it is a
-                // victim itself; one that cannot holds its whole answer
-                // and never gets here. Refused rather than run past its
-                // reservation, which on a paged store would write a page
-                // no lease records.
-                debug_assert!(false, "a row was short of KV with nothing to evict");
+                // victim itself; one that cannot (an image's, say) holds
+                // its whole answer and does not get here. Were one to,
+                // it ends with the pool's named refusal and the batch
+                // goes on: running past its reservation would, on a
+                // paged store, write a page no lease records.
                 if let Some(slot) = rows.get_mut(uid) {
                     slot.fail(DecodeError::KvPoolExhausted);
                 }

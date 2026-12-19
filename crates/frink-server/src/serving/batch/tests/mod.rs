@@ -14,6 +14,7 @@ use std::thread;
 
 use frink_core::cache::KvCache;
 use frink_models::config::test_dense_fixture;
+use frink_models::mmproj::cursor::Cursor;
 use frink_models::sampling::{Sampler, SamplingParams};
 use frink_models::tokenizer::StopTokens;
 use frink_models::Decoder;
@@ -29,6 +30,7 @@ use super::config::{BatcherConfig, BatcherEvent, DecodeFn, JobResult, DEFAULT_KV
 use super::counters::Counters;
 use super::growth::Reservation;
 use super::prefill::{Prefill, PrefillState};
+use super::prompt::BatchPrompt;
 use super::queue::{AbortId, AbortInbox, QueueGate};
 use super::row::{Job, RowKv, Rows, Slot};
 use super::status::{PoolUsage, PrefillSnapshot};
@@ -38,6 +40,7 @@ mod admission;
 mod batching;
 mod cancel;
 mod growth;
+mod images;
 mod preempt;
 mod priority;
 mod queue;
@@ -46,6 +49,9 @@ mod recompute;
 mod rows;
 mod speculate;
 mod status;
+
+/// Bounds an image only, so no text prompt reads it.
+const N_BATCH: usize = 2048;
 
 fn tiny_decoder() -> Arc<Decoder> {
     let cfg = test_dense_fixture();
@@ -157,9 +163,9 @@ fn test_slot(max_tokens: usize, seed: u64) -> (Slot, mpsc::Receiver<BatcherEvent
     let params = greedy_params(max_tokens, seed);
     (
         Slot {
-            prompt_ids: Vec::new(),
+            prompt: Vec::new().into(),
             kv: RowKv::Contiguous(Vec::new()),
-            pos: 0,
+            at: Cursor::default(),
             logits: Vec::new(),
             answer: Answer::fresh(&params, 0, None),
             max_tokens,
@@ -198,7 +204,7 @@ fn abortable_job(abort: AbortId, prompt: Vec<usize>) -> (Job, mpsc::Receiver<Bat
     let (tx, rx) = mpsc::channel();
     (
         Job {
-            prompt_tokens: prompt,
+            prompt: prompt.into(),
             params: greedy_params(4, 1),
             stop_tokens: StopTokens::from_eos(None),
             reply: tx,

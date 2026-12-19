@@ -18,6 +18,7 @@
 //! single step's where the backend uses another kernel for a batch
 //! (ADR 0009, #905).
 
+use frink_models::mmproj::cursor::CacheRows;
 use std::sync::Arc;
 
 use frink_models::dflash::DFlashDrafter;
@@ -151,12 +152,17 @@ pub(super) fn draft_block(slot: &mut Slot, decoder: &Decoder, capacity: usize) -
         RowKv::Paged(lease) if lease.can_roll_back(decoder) => usize::MAX,
         RowKv::Paged(_) => 0,
     };
-    let held = capacity.saturating_sub(slot.pos + 1);
+    let held = capacity.saturating_sub(slot.at.rows.0 + 1);
     let max = drafter.max_len().min(room).min(undoable).min(held);
     if max == 0 {
         return Vec::new();
     }
-    drafter.propose(&slot.prompt_ids, &slot.answer.generated_ids, slot.pos, max)
+    drafter.propose(
+        slot.prompt.ids(),
+        &slot.answer.generated_ids,
+        slot.at.next.0,
+        max,
+    )
 }
 
 /// Hands a DFlash row's drafter the layer inputs of the rows this
@@ -171,17 +177,17 @@ pub(super) fn observe_verify(slot: &mut Slot, pos: usize, features: &[Vec<f32>])
 /// rejection undid. A no-op for every other drafter.
 pub(super) fn forget_rejected(slot: &mut Slot) {
     if let Some(RowDrafter::DFlash(d)) = slot.drafter.as_mut() {
-        d.rollback(slot.pos);
+        d.rollback(slot.at.rows.0);
     }
 }
 
 /// Settles a row after the forward that fed its newest token and
-/// `draft` at `slot.pos`: `rows[i]` are the logits after the newest
+/// `draft` at `slot.at`: `rows[i]` are the logits after the newest
 /// token and the first `i` drafts.
 pub(super) fn settle(slot: &mut Slot, rows: &[Vec<f32>], draft: &[usize], decode: &DecodeFn) {
     debug_assert_eq!(rows.len(), draft.len() + 1, "one row per fed token");
     // The newest token, fed by this forward.
-    slot.pos += 1;
+    slot.at.advance_tokens(1);
     slot.answer.forwards += 1;
     slot.answer.drafted += draft.len();
     let accepted_before = slot.answer.accepted;
@@ -197,7 +203,7 @@ pub(super) fn settle(slot: &mut Slot, rows: &[Vec<f32>], draft: &[usize], decode
             // Its row is in the KV, written by this forward from the
             // same token.
             if slot.answer.generated_ids.len() > before {
-                slot.pos += 1;
+                slot.at.advance_tokens(1);
             }
         }
         if !live {
@@ -216,20 +222,20 @@ pub(super) fn settle(slot: &mut Slot, rows: &[Vec<f32>], draft: &[usize], decode
         .record(draft.len(), slot.answer.accepted - accepted_before);
     // Rows past the committed tokens describe drafts that never
     // happened; a published prefix must not contain them.
-    truncate(&mut slot.kv, slot.pos);
+    truncate(&mut slot.kv, slot.at.rows);
 }
 
-/// Drops every row past `len` positions.
-fn truncate(kv: &mut RowKv, len: usize) {
+/// Drops every row past the first `rows`.
+fn truncate(kv: &mut RowKv, rows: CacheRows) {
     match kv {
         RowKv::Contiguous(caches) => {
             for cache in caches {
-                cache.truncate(len);
+                cache.truncate(rows.0);
             }
         }
         RowKv::Paged(lease) => {
             for cache in lease.caches_mut() {
-                cache.truncate(len);
+                cache.truncate(rows.0);
             }
         }
     }

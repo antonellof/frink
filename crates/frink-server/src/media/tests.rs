@@ -256,7 +256,6 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     let mmproj = fixture("qwen3vl_mmproj_tiny.gguf");
     let loaded = crate::model::load_from_path(&text).unwrap().model;
     let none = || Conflicts {
-        continuous_batching: false,
         kv_pool: false,
         paged_kv: false,
         draft: false,
@@ -275,13 +274,6 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     assert!(check(&loaded, Some(&text), &mmproj, none()).is_ok());
     assert!(refusal(None, &mmproj, none()).contains("needs a model"));
     for (conflicts, needle) in [
-        (
-            Conflicts {
-                continuous_batching: true,
-                ..none()
-            },
-            "continuous batching",
-        ),
         (
             Conflicts {
                 kv_pool: true,
@@ -367,6 +359,7 @@ mod served {
     use crate::tests::{get_json_uri, post_json_uri, test_app_with_state, test_state};
     use crate::{chat_template, GgufModel, Model};
 
+    mod batched;
     mod other_routes;
 
     /// A libmtmd golden (`frink-models/tests/fixtures/mtmd_decode/`,
@@ -499,17 +492,24 @@ mod served {
         (field("prompt "), tokens, rows)
     }
 
+    const CONTENT: &str = "{% for m in messages %}{{ m['content'] }}{% endfor %}";
+
     /// The case's text model served as `main` serves it, with its
     /// projector and a template that renders each message's
     /// content and nothing else, so the prompt the decode sees is the
     /// golden's.
     fn app(case: Case) -> (axum::Router, String) {
-        let content = "{% for m in messages %}{{ m['content'] }}{% endfor %}";
-        app_with(case, content, None)
+        app_with(case, CONTENT, None)
     }
 
     /// [`app`] with another template, and a context of `limit` tokens.
     fn app_with(case: Case, template: &str, limit: Option<usize>) -> (axum::Router, String) {
+        let (state, want) = state_with(case, template, limit);
+        (test_app_with_state(Arc::new(state)), want)
+    }
+
+    /// What [`app_with`] serves from.
+    fn state_with(case: Case, template: &str, limit: Option<usize>) -> (crate::AppState, String) {
         let Ok(crate::model::Checkpoint {
             model: crate::model::LoadedModel::Gguf(g),
             ..
@@ -533,13 +533,13 @@ mod served {
             is_synthetic: false,
             chat_template: chat_template::PromptTemplate::from_source(Some(template), None, None),
             draft: None,
-            mmproj: Some(Arc::new(tower)),
+            mmproj: Some(Arc::new(crate::media::ImageEncoder::new(tower))),
         });
         let mut state = test_state(model, ResponseCache::new(4, Duration::from_secs(60)));
         let active = state.active.get_mut().unwrap().as_mut().unwrap();
         Arc::get_mut(active).unwrap().ceiling =
             limit.map(|limit| Arc::new(crate::budget::ContextCeiling::new(Some(limit), shape)));
-        (test_app_with_state(Arc::new(state)), want)
+        (state, want)
     }
 
     /// One content part of a golden's prompt.
@@ -668,7 +668,7 @@ mod served {
     /// with the refusal any prompt too long gets, rather than encoding
     /// fourteen tiles first.
     ///
-    /// Sabotage: drop the ceiling's question from `media::chunks`; the
+    /// Sabotage: ignore what `admit` answers in `media::chunks`; the
     /// tiles are encoded and the chunks come back.
     #[test]
     fn a_prompt_past_the_context_is_refused_before_its_tiles_are_encoded() {
@@ -680,6 +680,7 @@ mod served {
             panic!("the text fixture loads on the generic decoder");
         };
         let tower = VisionTower::open(fixture("idefics3_mmproj_tiny.gguf")).unwrap();
+        let encoder = crate::media::ImageEncoder::new(tower);
         let (prompt, _, rows) = golden(IDEFICS3);
         let images = IDEFICS3.images.iter().map(|name| {
             let png = std::fs::read(fixture(&format!("images/{name}.png"))).unwrap();
@@ -693,11 +694,14 @@ mod served {
         let shape = frink_models::KvShape::host(&g.decoder.config);
         let ask = |limit: usize| {
             let ceiling = crate::budget::ContextCeiling::new(Some(limit), shape);
-            let budget = crate::media::Budget {
-                ceiling: Some(&ceiling),
-                max_tokens: 8,
-            };
-            crate::media::chunks(&tower, &g.tokenizer, g.bos_id, &rendered, &media, budget)
+            let admit = |rows: CacheRows| ceiling.fit(rows.0, 8);
+            let (vocab, bos) = (&g.tokenizer, g.bos_id);
+            crate::media::chunks(&encoder, vocab, bos, &rendered, &media, None, admit).map(
+                |prompt| match prompt {
+                    crate::media::ImagePrompt::Chunks(chunks, _) => chunks,
+                    _ => panic!("an image prompt gives chunks"),
+                },
+            )
         };
         match ask(rows) {
             Err(DecodeError::KvBudgetExceeded {
@@ -808,11 +812,12 @@ mod served {
         on_metal(MINICPMV).await;
     }
 
+    /// Switches the Metal decode on, or says there is no GPU to.
     #[cfg(feature = "metal")]
-    async fn on_metal(case: Case) {
+    fn metal_on() -> bool {
         if frink_metal::gpu::probe().is_none() {
             eprintln!("skip: no Metal GPU detected");
-            return;
+            return false;
         }
         for (k, v) in [("FRINK_METAL", "1"), ("FRINK_METAL_ATTN", "1")] {
             if std::env::var(k).is_err() {
@@ -823,6 +828,14 @@ mod served {
             frink_core::metal_dense_enabled(),
             "Metal is off in this process; this run would test the CPU"
         );
+        true
+    }
+
+    #[cfg(feature = "metal")]
+    async fn on_metal(case: Case) {
+        if !metal_on() {
+            return;
+        }
         assert_eq!(
             crate::media::encoder_device(),
             frink_models::mmproj::decode::EncoderDevice::Metal,
@@ -837,7 +850,10 @@ mod served {
     }
 
     async fn every_route_answers_libmtmds_tokens(case: Case) {
-        let (app, want) = app(case);
+        every_route_of(app(case), case).await;
+    }
+
+    async fn every_route_of((app, want): (axum::Router, String), case: Case) {
         let (_, _, rows) = golden(case);
         let parts = parts(case);
         let chat: Vec<serde_json::Value> = parts

@@ -48,11 +48,12 @@
 
 use super::backend::{Host, Tap, VisionOps};
 use super::config::{MmprojError, VisionHparams, VisionTower};
+use super::cursor::{Batch, CacheRows, ChunkRun, Cursor, RopePos};
 pub use super::markers::{ImageMarkers, TileBegin, TileMarkers};
 pub use super::placement::EncoderDevice;
 use super::preprocess::{normalize, NormalizedImage, RgbImage};
 pub use super::tiles::ImageParts;
-use crate::decoder::{EmbdPositions, RowAttention, RowLayout};
+use crate::decoder::{RowAttention, RowLayout};
 use crate::tokenizer::SpecialTokens;
 use crate::Decoder;
 use frink_core::cache::KvCache;
@@ -204,11 +205,15 @@ impl VisionTower {
     /// [`Self::plan`] was given. Each is resized when its first part is
     /// reached and dropped after its last, so the prompt holds one
     /// image's pixels at a time.
+    ///
+    /// `stopped` is asked before each part, so a request nobody waits for
+    /// any more costs one part at most ([`MmprojError::Stopped`]).
     pub fn encode_chunks(
         &self,
         chunks: Vec<Chunk<PlannedPart>>,
         images: &[RgbImage],
         device: EncoderDevice,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<Vec<Chunk>, MmprojError> {
         self.on_device(device, |encode| {
             let mut current: Option<(usize, Vec<RgbImage>)> = None;
@@ -217,6 +222,9 @@ impl VisionTower {
                 out.push(match chunk {
                     Chunk::Text(ids) => Chunk::Text(ids),
                     Chunk::Image(planned) => {
+                        if stopped() {
+                            return Err(MmprojError::Stopped);
+                        }
                         if current.as_ref().is_none_or(|(i, _)| *i != planned.image) {
                             let parts = self.hparams().resize.apply(&images[planned.image])?;
                             current = Some((planned.image, parts.into_vec()));
@@ -582,7 +590,7 @@ pub struct Evaluated {
 /// each layer. One running position across every chunk: each image
 /// starts at it and advances it by its longer side
 /// (`mtmd-helper.cpp:146-149`, `:201-202`). After each image the caches
-/// are told where the text resumes ([`KvCache::resume_at`]), which
+/// are told where the text resumes ([`ChunkRun::decode_image`]), which
 /// sets the lag to every slot past that position, so after several
 /// images it is the sum of what each image's rows ran ahead (as
 /// llama-server's `server_tokens::pos_next` sums it): a device mirror
@@ -593,63 +601,40 @@ pub struct Evaluated {
 pub fn eval_chunks(
     decoder: &Decoder,
     chunks: &[Chunk],
-    mut n_past: usize,
+    n_past: usize,
     n_batch: usize,
     kv_caches: &mut [KvCache],
 ) -> Result<Evaluated, String> {
-    if let Some(why) = image_backend_refusal() {
-        return Err(why.into());
-    }
     if n_batch == 0 {
         return Err("n_batch must be positive".into());
     }
+    let mut run = ChunkRun::from_start(Cursor {
+        rows: CacheRows(kv_caches.first().map_or(0, KvCache::positions)),
+        next: RopePos(n_past),
+    });
     let mut logits = None;
-    for chunk in chunks {
-        match chunk {
-            Chunk::Text(ids) => {
-                for batch in ids.chunks(n_batch) {
-                    logits = Some(decoder.forward_batch_last(batch, n_past, kv_caches));
-                    n_past += batch.len();
-                }
+    while let Some(batch) = run.next(chunks, n_batch, n_batch) {
+        logits = match batch {
+            Batch::Text(ids) => {
+                let out = decoder.forward_batch_last(ids, run.at().next.0, kv_caches);
+                run.text_decoded(chunks, ids.len());
+                Some(out)
             }
-            Chunk::Image(image) => {
-                let spec = decoder.embedding_rows()?;
-                let width = spec.width;
-                if image.width != width || image.data.len() != image.n_tokens() * width {
-                    return Err(format!(
-                        "image rows of {} floats each ({} in all) for a text model whose \
-                         embedding rows are {width} wide: the mmproj is not this model's",
-                        image.width,
-                        image.data.len()
-                    ));
-                }
-                let batches = image.data.chunks(n_batch * width);
-                match spec.layout {
-                    RowLayout::Mrope => {
-                        let pos = image.positions(n_past);
-                        for (rows, pos) in batches.zip(pos.chunks(n_batch)) {
-                            let pos = EmbdPositions::Streams(pos);
-                            decoder.forward_embd_batch(rows, pos, image.attention, kv_caches)?;
-                        }
-                    }
-                    RowLayout::Text => {
-                        for (i, rows) in batches.enumerate() {
-                            let pos = EmbdPositions::Run(n_past + i * n_batch);
-                            decoder.forward_embd_batch(rows, pos, image.attention, kv_caches)?;
-                        }
-                    }
-                }
-                n_past += image.n_pos(spec.layout);
-                for cache in kv_caches.iter_mut() {
-                    cache.resume_at(n_past);
-                }
-                logits = None;
+            Batch::Image(slice) => {
+                run.decode_image(decoder, chunks, slice, false, kv_caches)?;
+                None
             }
-        }
+        };
     }
-    let logits = logits.ok_or("the prompt ends with an image: no token to take logits from")?;
-    Ok(Evaluated { logits, n_past })
+    Ok(Evaluated {
+        logits: logits.ok_or(ENDS_WITH_AN_IMAGE)?,
+        n_past: run.at().next.0,
+    })
 }
+
+/// Why a prompt whose last chunk is an image has no answer: only a token
+/// has logits.
+pub const ENDS_WITH_AN_IMAGE: &str = "the prompt ends with an image: no token to take logits from";
 
 #[cfg(test)]
 mod tests {
