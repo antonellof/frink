@@ -47,7 +47,7 @@ use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::{ModelConfig, RopeLayout};
 use frink_models::loader::LoadError;
 use frink_models::norm::NormOp;
-use frink_models::parallel_residual::ParallelNorm;
+use frink_models::parallel_residual::{ParallelLayer, ParallelNorm, SumOrder};
 use frink_models::Decoder;
 
 const COMMAND_R: &str = "command_r";
@@ -219,7 +219,10 @@ fn the_loaded_layers_are_the_graph() {
         (d.embedding.rows(), d.embedding.cols())
     );
     for layer in &d.layers {
-        assert_eq!(layer.moe.parallel, Some(ParallelNorm::SharedNorm));
+        assert_eq!(
+            layer.moe.parallel.map(|p| p.norm),
+            Some(ParallelNorm::SharedNorm)
+        );
         assert!(matches!(layer.attn.norm_weight, NormOp::LayerNorm(_)));
         assert!(matches!(layer.moe.norm_weight, NormOp::None));
         assert!(layer.attn.q_norm.is_none() && layer.attn.k_norm.is_none());
@@ -295,7 +298,10 @@ fn each_seam_is_visible_in_the_logits() {
     let worst = worst_vs(&decode(&d), &COMMAND_R_GOLDEN);
     assert!(worst > 1e-2, "the parallel residual not seen: {worst}");
     for l in d.layers.iter_mut() {
-        l.moe.parallel = Some(ParallelNorm::SharedNorm);
+        l.moe.parallel = Some(ParallelLayer {
+            norm: ParallelNorm::SharedNorm,
+            order: SumOrder::FfnThenAttn,
+        });
     }
 
     let saved = d.config.logit_multiplier.take();

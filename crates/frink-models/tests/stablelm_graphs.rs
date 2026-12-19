@@ -64,7 +64,7 @@ use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::{ModelConfig, RopeLayout};
 use frink_models::loader::LoadError;
 use frink_models::norm::NormOp;
-use frink_models::parallel_residual::{layer_is_parallel, layer_parallel_norm, ParallelNorm};
+use frink_models::parallel_residual::{layer_is_parallel, parallel_layer, ParallelNorm};
 use frink_models::qk_layer_norm::uses_per_head_layer_norm_qk;
 use frink_models::{Decoder, FfnActivation};
 
@@ -282,7 +282,7 @@ fn the_parallel_residual_matches_llama_cpp() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(PARALLEL)).expect("fixture opens");
     assert!(file.find_tensor("blk.0.ffn_norm.weight").is_none());
     assert_eq!(
-        layer_parallel_norm(&file, STABLELM, 0),
+        parallel_layer(&file, STABLELM, 0).map(|p| p.norm),
         Some(ParallelNorm::SharedNorm)
     );
     assert!(worst_vs(&STABLELM_GOLDEN, &STABLELM_PARALLEL_GOLDEN) > 1.0);
@@ -290,7 +290,10 @@ fn the_parallel_residual_matches_llama_cpp() {
     let d = load_graph_fixture(PARALLEL);
     assert!(d.config.parallel_residual);
     for layer in &d.layers {
-        assert_eq!(layer.moe.parallel, Some(ParallelNorm::SharedNorm));
+        assert_eq!(
+            layer.moe.parallel.map(|p| p.norm),
+            Some(ParallelNorm::SharedNorm)
+        );
         assert!(matches!(layer.moe.norm_weight, NormOp::None));
         assert!(matches!(
             layer.attn.norm_weight,

@@ -350,7 +350,7 @@ fn the_layer_norm_bias_entry_is_backed_by_real_code() {
             // A shared-norm parallel layer (`falcon`-7B, `phi2`) has no
             // pre-FFN tensor and no pre-FFN norm: the FFN reads the
             // attention norm's output (`frink_models::parallel_residual`).
-            let pre_ffn_ok = match layer.moe.parallel {
+            let pre_ffn_ok = match layer.moe.parallel.map(|p| p.norm) {
                 Some(ParallelNorm::SharedNorm) => matches!(layer.moe.norm_weight, NormOp::None),
                 _ => matches!(layer.moe.norm_weight, NormOp::LayerNormBias { .. }),
             };

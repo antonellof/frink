@@ -128,7 +128,7 @@ dec.layer[0].attn.o_proj: 32x32 F32 None
 dec.layer[0].attn.norm_weight: LayerNorm(len=32 sum=30.420772671699524 fnv=078f7b93b7ba0d94)
 dec.layer[0].moe.router: 1x32 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
-dec.layer[0].moe.parallel: Some(SharedNorm)
+dec.layer[0].moe.parallel: Some(ParallelLayer { norm: SharedNorm, order: FfnThenAttn })
 dec.layer[0].moe.activation_counts: len=1
 dec.layer[1].attn.q_proj: 32x32 F32 None
 dec.layer[1].attn.k_proj: 16x32 F32 None
@@ -137,7 +137,7 @@ dec.layer[1].attn.o_proj: 32x32 F32 None
 dec.layer[1].attn.norm_weight: LayerNorm(len=32 sum=34.268896639347076 fnv=50bd6f5c074c7c2b)
 dec.layer[1].moe.router: 1x32 F32 None
 dec.layer[1].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
-dec.layer[1].moe.parallel: Some(SharedNorm)
+dec.layer[1].moe.parallel: Some(ParallelLayer { norm: SharedNorm, order: FfnThenAttn })
 dec.layer[1].moe.activation_counts: len=1
 dec.layer[2].attn.q_proj: 32x32 F32 None
 dec.layer[2].attn.k_proj: 16x32 F32 None
@@ -146,5 +146,5 @@ dec.layer[2].attn.o_proj: 32x32 F32 None
 dec.layer[2].attn.norm_weight: LayerNorm(len=32 sum=32.498425364494324 fnv=a536290935346f79)
 dec.layer[2].moe.router: 1x32 F32 None
 dec.layer[2].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
-dec.layer[2].moe.parallel: Some(SharedNorm)
+dec.layer[2].moe.parallel: Some(ParallelLayer { norm: SharedNorm, order: FfnThenAttn })
 dec.layer[2].moe.activation_counts: len=1

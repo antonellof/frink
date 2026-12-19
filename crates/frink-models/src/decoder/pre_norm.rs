@@ -110,6 +110,12 @@ mod tests {
             // records the layer's input and mixes earlier layers' into a
             // MUDD layer's (`crate::mudd`); a body that called the plain
             // seam would read the unmixed stream with no error.
+            // Attention's output is added by `Decoder::add_attention`,
+            // which a parallel layer's order needs (#932).
+            assert!(
+                name == "decoder/ffn_block.rs" || !flat.contains("Sublayer::Attention"),
+                "{name} adds attention to the stream by hand; call `Decoder::add_attention`"
+            );
             assert!(
                 !flat.contains("pre_norm_residual(&layer.attn.norm_weight"),
                 "{name} norms the attention input without `Decoder::attn_pre_norm`, \
