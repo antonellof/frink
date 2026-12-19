@@ -6,7 +6,7 @@ use crate::gpu::{mul_mm_sg_meta, resident_weight_buffer, shared_metal};
 use crate::k_quant_check::pseudo_bytes;
 use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
-type Dequant = fn(&[u8]) -> Result<Vec<f32>, frink_quant::QuantError>;
+pub(crate) type Dequant = fn(&[u8]) -> Result<Vec<f32>, frink_quant::QuantError>;
 
 fn f32_rows(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
     Ok(b.as_chunks::<4>()
@@ -64,8 +64,17 @@ fn q4_1_half_quotient(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
     Ok(w)
 }
 
+/// The weights `name`'s matvec reads, where they are not the batch's.
+pub(crate) fn matvec_dequant(name: &str, b: &[u8]) -> Option<Vec<f32>> {
+    match name {
+        "Q4_K" => frink_quant::dequant_q4_k(b).ok(),
+        "Q4_1" => frink_quant::dequant_q4_1(b).ok(),
+        _ => None,
+    }
+}
+
 /// Every kind with a GEMM, and F32.
-const ALL: [(&str, Dequant); 23] = [
+pub(crate) const ALL: [(&str, Dequant); 23] = [
     ("F32", f32_rows),
     ("Q4_0", frink_quant::dequant_q4_0),
     ("Q4_1", q4_1_half_quotient),
@@ -91,7 +100,7 @@ const ALL: [(&str, Dequant); 23] = [
     ("PTQ1_0", ptq1_0),
 ];
 
-fn geometry(name: &str) -> (&'static str, usize, usize) {
+pub(crate) fn geometry(name: &str) -> (&'static str, usize, usize) {
     match name {
         "F32" => ("f32_mul_mm_sg", 128, 32),
         _ => mul_mm_sg_meta(name).expect("a GEMM row"),
@@ -99,7 +108,7 @@ fn geometry(name: &str) -> (&'static str, usize, usize) {
 }
 
 /// `n` blocks of random codes under scales a quantizer writes.
-fn blocks(name: &str, seed: u32, n: usize) -> Vec<u8> {
+pub(crate) fn blocks(name: &str, seed: u32, n: usize) -> Vec<u8> {
     if crate::gen_kinds::by_name(name).is_some() {
         let mut w = crate::gen_kinds::test_blocks(name, seed, n);
         if name == "Q4_1" {
@@ -178,7 +187,7 @@ fn run(
     Ok(crate::elem::tests::read_f32(&out, rows * l.rows))
 }
 
-fn activations(seed: u32, n: usize) -> Vec<f32> {
+pub(crate) fn activations(seed: u32, n: usize) -> Vec<f32> {
     pseudo_bytes(seed, n * 4)
         .as_chunks::<4>()
         .0
@@ -189,7 +198,7 @@ fn activations(seed: u32, n: usize) -> Vec<f32> {
 
 /// The worst cell error as a fraction of its `sum |w x|`, and the L2
 /// error relative to the exact product's norm.
-fn errors(got: &[f32], w: &[f32], x: &[f32], cols: usize) -> (f64, f64) {
+pub(crate) fn errors(got: &[f32], w: &[f32], x: &[f32], cols: usize) -> (f64, f64) {
     let (mut worst, mut e2, mut n2) = (0f64, 0f64, 0f64);
     let mut cells = got.iter();
     for x in x.chunks_exact(cols) {
@@ -324,14 +333,8 @@ fn every_kind_matches_the_exact_product_at_2_to_17_rows() {
         for rows in 2..=17 {
             let x = activations(seed + 100 * rows as u32, rows * cols);
             let path = mat_path(&l, 0, rows);
-            // The matvec's own dequant, where it is not the batch's.
-            let exact;
-            let w = if name == "Q4_K" && path == MatPath::PerRow {
-                exact = frink_quant::dequant_q4_k(&weights).unwrap();
-                &exact
-            } else {
-                &w
-            };
+            let exact = matvec_dequant(name, &weights).filter(|_| path == MatPath::PerRow);
+            let w = exact.as_ref().unwrap_or(&w);
             let (worst, l2) = errors(&run(&l, &x, rows, path).unwrap(), w, &x, cols);
             let bound = if path == MatPath::Gemm {
                 1.0e-3

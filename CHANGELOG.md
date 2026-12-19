@@ -392,6 +392,14 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **Routed experts on Metal follow ggml's rule for a short prefill**
+  (#909). A prefill of fewer than 32 tokens, or over weight rows under
+  64 wide, ran the GEMM that rounds weights and activations to half,
+  1.8e-4 to 7.9e-4 off the exact product; it now runs `mul_mv_id` in
+  f32, as llama.cpp does, within 2.2e-7. Gate, up and down are judged
+  each by its own width, and a streamed layer by its whole batch, not
+  by the chunk a launch holds. `Q5_0` experts gain a `mul_mm_id`. The
+  speed of short MoE prefills is not measured yet.
 - **Short Metal prefills use ggml-metal's few-row kernels** (#902). A
   batch of 4 to 16 tokens ran the GEMM that rounds weights and
   activations to half, 1.7e-4 to 5.5e-4 off the exact product, where
@@ -399,8 +407,7 @@ are the ones worth reading twice.
   is now within 3.2e-7, under ggml's rule and per-kind minimum rows, and
   a batch of 2 or 3 tokens reaches the fused stacks too. Q4_0, Q4_1 and
   Q4_K batches round the high nibbles' `d / 16` to half, as ggml's
-  dequant does. Routed experts and the vision tower keep their present
-  GEMM (ADR 0009). The speed of short prefills is not measured yet.
+  dequant does. The vision tower keeps its present GEMM (ADR 0009). The speed of short prefills is not measured yet.
 - **Several calls in one Hermes block were all dropped.** `<tool_call>`
   with `{…}, {…}` inside, which llama.cpp's grammar allows, is now read
   as that many calls.

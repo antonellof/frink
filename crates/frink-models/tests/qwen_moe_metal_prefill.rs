@@ -33,6 +33,10 @@ fn qwen15_moe_layer3_q5_0_down_prefill_launch_succeeds() {
     let top_k = decoder.config.moe.n_experts_active;
     let n_tokens = 5usize;
     let n_experts = layer.moe.n_experts();
+    let op = frink_metal::few_row::IdOp {
+        tokens: n_tokens,
+        experts: n_experts,
+    };
     let x_batch: Vec<f32> = (0..n_tokens * hidden)
         .map(|i| ((i as f32) * 0.0013).sin())
         .collect();
@@ -44,7 +48,7 @@ fn qwen15_moe_layer3_q5_0_down_prefill_launch_succeeds() {
             route.push(1.0 / top_k as f32);
         }
     }
-    frink_metal::gpu::launch_moe_prefill_q4_0(&x_batch, n_tokens, &packed, &ids, &route, top_k)
+    frink_metal::gpu::launch_moe_prefill_q4_0(&x_batch, n_tokens, &packed, &ids, &route, top_k, op)
         .expect("Q5_0 down prefill");
 }
 
@@ -86,6 +90,10 @@ fn qwen15_moe_real_weights_prefill_launch_succeeds() {
     let top_k = decoder.config.moe.n_experts_active;
     let n_tokens = 5usize;
     let n_experts = layer.moe.n_experts();
+    let op = frink_metal::few_row::IdOp {
+        tokens: n_tokens,
+        experts: n_experts,
+    };
     let x_batch: Vec<f32> = (0..n_tokens * hidden)
         .map(|i| ((i as f32) * 0.0013).sin())
         .collect();
@@ -99,7 +107,7 @@ fn qwen15_moe_real_weights_prefill_launch_succeeds() {
     }
 
     match frink_metal::gpu::launch_moe_prefill_q4_0(
-        &x_batch, n_tokens, &packed, &ids, &route, top_k,
+        &x_batch, n_tokens, &packed, &ids, &route, top_k, op,
     ) {
         Ok(out) => assert_eq!(out.len(), n_tokens * hidden),
         Err(e) => panic!("launch_moe_prefill_q4_0 failed: {e:?}"),
