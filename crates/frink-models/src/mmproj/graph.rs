@@ -182,8 +182,10 @@ impl VisionLayer {
     /// cur   = ln1(inp_l)
     /// Q,K,V = W cur + b (three products, or one viewed three ways)
     /// cur   = attn_out(softmax(rope(Q) rope(K)^T / sqrt(d_head) + mask) V) + inp_l
-    ///         (Gemma 3: no rope)
-    /// out   = cur + ffn_down(act(ffn_up(ln2(cur))))   (2.5: gated)
+    ///         (Gemma 3: no rope; InternVL: each of Q, K normed, the
+    ///         product times ls1, where the file has them)
+    /// out   = cur + ffn_down(act(ffn_up(ln2(cur))))   (2.5: gated;
+    ///         InternVL: times ls2)
     /// ```
     ///
     /// `tap` receives each intermediate under libmtmd's name for it.
@@ -201,6 +203,11 @@ impl VisionLayer {
         let cur = b.norm(&self.ln1, inp_l, e, hp.eps, hp.norm)?;
         tap.emit(b, || format!("ln1-{il}"), &cur)?;
         let [mut q, mut k, v] = b.qkv(&self.qkv, &cur, n, attn_w)?;
+        for (x, norm) in [(&mut q, &self.q_norm), (&mut k, &self.k_norm)] {
+            if let Some(norm) = norm {
+                *x = b.norm(norm, x, attn_w, hp.eps, hp.norm)?;
+            }
+        }
         if let Some((rope, table)) = x.rope {
             b.rotate(&mut q, hp.n_head, rope, table)?;
             b.rotate(&mut k, hp.n_head, rope, table)?;
@@ -213,6 +220,9 @@ impl VisionLayer {
         let kqv = b.attention(&q, &k, &v, hp, n, x.window_ends)?;
         tap.emit(b, || format!("kqv_out-{il}"), &kqv)?;
         let mut cur = b.linear(&self.o, &kqv, n)?;
+        if let Some(scale) = &self.ls1 {
+            b.mul_rows(&mut cur, scale)?;
+        }
         b.add(&mut cur, inp_l)?;
         tap.emit(b, || format!("ffn_inp-{il}"), &cur)?;
 
@@ -227,11 +237,35 @@ impl VisionLayer {
                 ff = b.swiglu(&g, &ff)?;
             }
         }
-        let ff = b.linear(&self.down, &ff, n)?;
+        let mut ff = b.linear(&self.down, &ff, n)?;
+        if let Some(scale) = &self.ls2 {
+            b.mul_rows(&mut ff, scale)?;
+        }
         b.add(&mut cur, &ff)?;
         tap.emit(b, || format!("layer_out-{il}"), &cur)?;
         Ok(cur)
     }
+}
+
+/// `build_patch_merge_permute` (`mtmd-graph.cpp:718`) over a `side` by
+/// `side` grid of rows of `e` that blocks of `s` tile: one row per
+/// block, blocks in raster order, each its patches' rows end to end in
+/// raster order inside the block. InternVL's graph spells the same
+/// permutation as two reshapes and two `permute(0, 2, 1, 3)`
+/// (`models/internvl.cpp`): on the square grid both give these rows.
+pub fn pixel_shuffle(grid: &[f32], side: usize, s: usize, e: usize) -> Vec<f32> {
+    let blocks = side / s;
+    let mut out = Vec::with_capacity(grid.len());
+    for by in 0..blocks {
+        for bx in 0..blocks {
+            for y in by * s..(by + 1) * s {
+                // The block's patches in one row of the grid are
+                // contiguous.
+                out.extend_from_slice(&grid[(y * side + bx * s) * e..][..s * e]);
+            }
+        }
+    }
+    out
 }
 
 impl MergerMlp {
@@ -286,5 +320,20 @@ mod tests {
         let raster: Vec<f32> = (0..24).map(|i| i as f32).collect();
         let merged = g.to_merge_order(&raster, 1);
         assert_eq!(&merged[..8], &[0.0, 1.0, 6.0, 7.0, 2.0, 3.0, 8.0, 9.0]);
+    }
+
+    /// A 4x4 grid of two channels, in blocks of 2: the first block is
+    /// patches 0, 1, 4, 5 in that order with each patch's channels
+    /// together, the second 2, 3, 6, 7.
+    ///
+    /// Sabotage: read a block column by column (0, 4, 1, 5).
+    #[test]
+    fn a_block_is_its_patches_end_to_end_in_raster_order() {
+        let grid: Vec<f32> = (0..16).flat_map(|v| [v as f32, 100.0 + v as f32]).collect();
+        let out = pixel_shuffle(&grid, 4, 2, 2);
+        assert_eq!(out.len(), grid.len());
+        assert_eq!(out[..8], [0.0, 100.0, 1.0, 101.0, 4.0, 104.0, 5.0, 105.0]);
+        assert_eq!(out[8..16], [2.0, 102.0, 3.0, 103.0, 6.0, 106.0, 7.0, 107.0]);
+        assert_eq!(out[16], 8.0, "the third block starts the second row");
     }
 }

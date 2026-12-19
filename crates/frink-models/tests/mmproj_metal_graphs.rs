@@ -24,6 +24,7 @@ include!("common/mmproj_gemma3_goldens.rs");
 include!("common/mmproj_pixtral_goldens.rs");
 include!("common/mmproj_llava_goldens.rs");
 include!("common/mmproj_idefics3_goldens.rs");
+include!("common/mmproj_internvl_goldens.rs");
 
 /// The worst |Metal - libmtmd| any embedding value may show (values
 /// up to about 27).
@@ -98,11 +99,11 @@ fn mean_abs(got: &[f32], want: &[f32]) -> f32 {
 }
 
 /// The seven step 1 to 3 goldens, the two BF16 ones, step 7's four
-/// Gemma 3 ones, its six Pixtral ones, its six LLaVA ones and its six
-/// Idefics3 ones (every tile and the overview): name, mmproj, image,
+/// Gemma 3 ones, its six Pixtral ones, its six LLaVA ones, its six
+/// Idefics3 ones and its six InternVL ones (every tile and the overview): name, mmproj, image,
 /// libmtmd's rows. The Q8_0 tower is
 /// held another way ([`a_q8_0_tower_on_metal_is_its_dequantized_f32_tower`]).
-fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 31] {
+fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 37] {
     [
         (
             "qwen2vl_small",
@@ -289,6 +290,42 @@ fn goldens() -> [(&'static str, &'static str, &'static str, &'static [f32]); 31]
             "idefics3_noedge_mmproj_tiny.gguf",
             "large.ppm",
             &IDEFICS3_NOEDGE_LARGE_GOLDEN,
+        ),
+        (
+            "internvl_large",
+            "internvl_mmproj_tiny.gguf",
+            "large.ppm",
+            &INTERNVL_LARGE_GOLDEN,
+        ),
+        (
+            "internvl_tall",
+            "internvl_mmproj_tiny.gguf",
+            "tall.ppm",
+            &INTERNVL_TALL_GOLDEN,
+        ),
+        (
+            "internvl_strip",
+            "internvl_mmproj_tiny.gguf",
+            "strip.ppm",
+            &INTERNVL_STRIP_GOLDEN,
+        ),
+        (
+            "internvl_small",
+            "internvl_mmproj_tiny.gguf",
+            "small.ppm",
+            &INTERNVL_SMALL_GOLDEN,
+        ),
+        (
+            "internvl_f16",
+            "internvl_mmproj_f16_tiny.gguf",
+            "large.ppm",
+            &INTERNVL_F16_GOLDEN,
+        ),
+        (
+            "internvl_qknorm",
+            "internvl_qknorm_mmproj_tiny.gguf",
+            "strip.ppm",
+            &INTERNVL_QKNORM_GOLDEN,
         ),
     ]
 }

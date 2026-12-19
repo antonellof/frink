@@ -17,7 +17,8 @@
 //! Gemma 3 arm) and tensor reader ([`super::reader`]); `pixtral`
 //! (`models/pixtral.cpp`) likewise in [`super::pixtral`], and `mlp`
 //! (LLaVA 1.5, `models/llava.cpp`) in [`super::llava`], and `idefics3`
-//! (SigLIP again) in [`super::idefics3`].
+//! (SigLIP again) in [`super::idefics3`], and `internvl` in
+//! [`super::internvl`].
 //!
 //! Everything this build does not encode stops here, by name
 //! (ADR 0002): another projector type, a key that would change the
@@ -114,8 +115,9 @@ pub struct VisionHparams {
     /// Which served projector the file names.
     pub projector: Projector,
     /// `NORM_TYPE_RMS` for Qwen2.5-VL and Pixtral, `NORM_TYPE_NORMAL`
-    /// for Qwen2-VL, Qwen3-VL, Gemma 3, LLaVA and Idefics3: the graph picks it by
-    /// projector, not by a key.
+    /// for Qwen2-VL, Qwen3-VL, Gemma 3, LLaVA and Idefics3: the graph
+    /// picks it by projector, not by a key, and InternVL's by the
+    /// tower's size.
     pub norm: NormKind,
     /// `Some` when the file's `n_wa_pattern` is above 0 (Qwen2.5-VL).
     pub window: Option<WindowAttention>,
@@ -129,7 +131,7 @@ pub struct VisionHparams {
     pub patch_size: usize,
     /// Qwen-VL's 2x2 merge (2), Gemma 3's pool side, or Pixtral's
     /// `spatial_merge_size` (1 when absent: no patch merger), or
-    /// Idefics3's pixel shuffle factor; 1 for LLaVA.
+    /// Idefics3's and InternVL's pixel shuffle factor; 1 for LLaVA.
     pub n_merge: usize,
     pub image_mean: [f32; 3],
     pub image_std: [f32; 3],
@@ -139,7 +141,8 @@ pub struct VisionHparams {
     /// keys and `set_default_max_tokens(46*46)`; for Pixtral the same box
     /// after `set_limit_image_tokens(8, 1024)`, the image letterboxed
     /// into it; for Gemma 3 and LLaVA the image letterboxed into
-    /// `clip.vision.image_size`; for Idefics3 tiles of that size.
+    /// `clip.vision.image_size`; for Idefics3 and InternVL tiles of that
+    /// size.
     pub resize: Resize,
 }
 
@@ -195,7 +198,15 @@ impl Qkv {
 pub struct VisionLayer {
     pub ln1: Norm,
     pub qkv: Qkv,
+    /// `attn_q_norm` and `attn_k_norm`: InternVL's larger ViT normalises
+    /// Q and K, each over its whole row.
+    pub q_norm: Option<Norm>,
+    pub k_norm: Option<Norm>,
     pub o: Linear,
+    /// `ls1` and `ls2`: what the attention's and the FFN's output are
+    /// multiplied by before they are added back (InternVL).
+    pub ls1: Option<Vec<f32>>,
+    pub ls2: Option<Vec<f32>>,
     pub ln2: Norm,
     pub up: Linear,
     pub ffn: BlockFfn,
@@ -300,6 +311,8 @@ pub enum VisionTower {
     Llava(super::llava::LlavaVision),
     /// `idefics3` ([`super::idefics3`]).
     Idefics3(super::idefics3::Idefics3Vision),
+    /// `internvl` ([`super::internvl`]).
+    InternVl(super::internvl::InternVlVision),
 }
 
 impl VisionTower {
@@ -318,6 +331,7 @@ impl VisionTower {
             Projector::Pixtral => Ok(Self::Pixtral(super::pixtral::load_pixtral(file)?)),
             Projector::Mlp => Ok(Self::Llava(super::llava::load_llava(file)?)),
             Projector::Idefics3 => Ok(Self::Idefics3(super::idefics3::load_idefics3(file)?)),
+            Projector::InternVl => Ok(Self::InternVl(super::internvl::load_internvl(file)?)),
         }
     }
 }
@@ -418,11 +432,19 @@ pub(super) fn hparams(
         (Projector::Qwen2Vl | Projector::Mlp, false, false) => FfnOp::GeluQuick,
         (Projector::Qwen25Vl | Projector::Pixtral, false, true) => FfnOp::Silu,
         (
-            Projector::Qwen3Vl | Projector::Gemma3 | Projector::Idefics3 | Projector::Mlp,
+            Projector::Qwen3Vl
+            | Projector::Gemma3
+            | Projector::Idefics3
+            | Projector::InternVl
+            | Projector::Mlp,
             true,
             false,
         ) => FfnOp::Gelu,
-        (Projector::Qwen3Vl | Projector::Gemma3 | Projector::Idefics3, false, false) => {
+        (
+            Projector::Qwen3Vl | Projector::Gemma3 | Projector::Idefics3 | Projector::InternVl,
+            false,
+            false,
+        ) => {
             return Err(refused(format!(
                 "{name} without clip.use_gelu (an FFN_GELU_QUICK block FFN)"
             )))
@@ -431,6 +453,7 @@ pub(super) fn hparams(
             Projector::Qwen3Vl
             | Projector::Gemma3
             | Projector::Idefics3
+            | Projector::InternVl
             | Projector::Qwen2Vl
             | Projector::Mlp,
             false,
@@ -464,6 +487,9 @@ pub(super) fn hparams(
         Projector::Pixtral => super::pixtral::arm(file, patch_size, d_head)?,
         Projector::Mlp => super::llava::arm(file, image_size, patch_size)?,
         Projector::Idefics3 => super::idefics3::arm(file, image_size, patch_size)?,
+        Projector::InternVl => {
+            super::internvl::arm(file, image_size, patch_size, (n_embd, n_layer))?
+        }
     };
     if arm.n_merge >= 65536 {
         return Err(invalid(format!(
@@ -696,6 +722,7 @@ fn load_tower(r: &mut Reader, hp: &VisionHparams) -> Result<TowerParts, MmprojEr
             fused_qkv: fused,
             qkv_bias_required: true,
             legacy_ffn_swap: !fused,
+            qk_norm_and_layer_scale: false,
         },
     )?;
 

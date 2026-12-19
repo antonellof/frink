@@ -5,8 +5,8 @@
 //! `--image` and the server's media parts reach it (step 5); the host and
 //! Metal bodies decode it (steps 4b and 6a). Any number of images, as
 //! upstream (step 8), through the Qwen-VL text towers, Gemma 3's,
-//! Pixtral's (`mistral3`, `llama`), LLaVA's and Idefics3's (`llama`;
-//! step 7).
+//! Pixtral's (`mistral3`, `llama`), LLaVA's and Idefics3's (`llama`)
+//! and InternVL's (`qwen2`; step 7).
 //!
 //! What upstream does, and what this mirrors:
 //!
@@ -104,20 +104,22 @@ impl VisionTower {
             Self::Pixtral(v) => &v.hparams,
             Self::Llava(v) => &v.hparams,
             Self::Idefics3(v) => &v.hparams,
+            Self::InternVl(v) => &v.hparams,
         }
     }
 
     /// `mtmd_decode_use_non_causal` (`mtmd.cpp:4955-4975`): whether
     /// `mtmd_helper_eval_chunks` turns causal attention off around this
     /// projector's image batches. Gemma 3's; no Qwen-VL merger's, nor
-    /// Pixtral's, nor LLaVA's, nor Idefics3's.
+    /// Pixtral's, nor LLaVA's, nor Idefics3's, nor InternVL's.
     pub fn decode_attention(&self) -> RowAttention {
         match self {
             Self::Qwen2Vl(_)
             | Self::Qwen3Vl(_)
             | Self::Pixtral(_)
             | Self::Llava(_)
-            | Self::Idefics3(_) => RowAttention::Causal,
+            | Self::Idefics3(_)
+            | Self::InternVl(_) => RowAttention::Causal,
             Self::Gemma3(_) => RowAttention::NonCausal,
         }
     }
@@ -132,6 +134,7 @@ impl VisionTower {
             Self::Pixtral(v) => v.n_embd_out(),
             Self::Llava(v) => v.n_embd_out(),
             Self::Idefics3(v) => v.n_embd_out(),
+            Self::InternVl(v) => v.n_embd_out(),
         }
     }
 
@@ -149,6 +152,7 @@ impl VisionTower {
             Self::Pixtral(v) => (v.n_tokens(size)?, 1),
             Self::Llava(v) => (v.side(), v.side()),
             Self::Idefics3(v) => (v.n_tokens(), 1),
+            Self::InternVl(v) => (v.n_tokens(), 1),
         })
     }
 
@@ -187,8 +191,10 @@ impl VisionTower {
     }
 
     /// A planned prompt's image chunks encoded on `device`, one at a time
-    /// and in order, as `mtmd_helper_eval_chunks` encodes them: no served
-    /// graph is in `support_batch`. `images` are the ones
+    /// and in order, as `mtmd_helper_eval_chunks` encodes them.
+    /// `llama-mtmd-cli` and llama-server put several tiles in one graph
+    /// where it takes a batch (InternVL's `support_batch`): the same
+    /// rows, each tile attending to itself. `images` are the ones
     /// [`Self::plan`] was given. Each is resized when its first part is
     /// reached and dropped after its last, so the prompt holds one
     /// image's pixels at a time.
@@ -279,6 +285,7 @@ impl VisionTower {
             Self::Pixtral(v) => v.encode_with(b, img, tap),
             Self::Llava(v) => v.encode_with(b, img, tap),
             Self::Idefics3(v) => v.encode_with(b, img, tap),
+            Self::InternVl(v) => v.encode_with(b, img, tap),
         }
     }
 }

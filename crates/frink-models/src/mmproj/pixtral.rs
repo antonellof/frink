@@ -325,6 +325,7 @@ pub(super) fn load_pixtral(file: &GgufFile) -> Result<PixtralVision, MmprojError
             fused_qkv: false,
             qkv_bias_required: false,
             legacy_ffn_swap: false,
+            qk_norm_and_layer_scale: false,
         },
     )?;
 

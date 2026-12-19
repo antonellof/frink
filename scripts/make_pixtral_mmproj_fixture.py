@@ -190,7 +190,8 @@ TEXT_SEEDS = {"mistral3": 0x91A0, "llama": 0x915B}
 
 def write_text(out_path, arch, owner="pixtral", seed=None, vocab=TEXT_VOCAB, plain=()):
     """`mistral3` or `llama` as `conversion/llama.py` writes them: NORM
-    RoPE, GQA, SwiGLU, an untied output head. `vocab` is the special
+    RoPE, GQA, SwiGLU, an untied output head; or `qwen2` as
+    `conversion/qwen.py` does, the same with Q/K/V biases. `vocab` is the special
     entries, control tokens but for the `plain` ones (another projector's
     fixture script passes its own)."""
     rnd = rng_for(TEXT_SEEDS[arch] if seed is None else seed)
@@ -222,6 +223,10 @@ def write_text(out_path, arch, owner="pixtral", seed=None, vocab=TEXT_VOCAB, pla
         w.add_tensor(p + "attn_q.weight", rnd(n_head * head_dim, N_EMBD_TEXT, scale=QK_SCALE))
         w.add_tensor(p + "attn_k.weight", rnd(n_head_kv * head_dim, N_EMBD_TEXT, scale=QK_SCALE))
         w.add_tensor(p + "attn_v.weight", rnd(n_head_kv * head_dim, N_EMBD_TEXT))
+        if arch == "qwen2":
+            w.add_tensor(p + "attn_q.bias", rnd(n_head * head_dim))
+            w.add_tensor(p + "attn_k.bias", rnd(n_head_kv * head_dim))
+            w.add_tensor(p + "attn_v.bias", rnd(n_head_kv * head_dim))
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD_TEXT, n_head * head_dim))
         w.add_tensor(p + "ffn_norm.weight", norm_w(N_EMBD_TEXT))
         w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, N_EMBD_TEXT))

@@ -52,6 +52,11 @@ pub(super) struct BlockShape {
     /// Whether the projector is in the legacy `ffn_up` / `ffn_down`
     /// swap's list (`is_ffn_swapped`, `mtmd-model.cpp:1836-1853`).
     pub(super) legacy_ffn_swap: bool,
+    /// Whether `attn_q_norm`, `attn_k_norm`, `ls1` and `ls2` are read
+    /// where the file has them (InternVL). `build_vit` applies them for
+    /// any projector; no other converter served here writes them, and a
+    /// file that has one is refused as a tensor nothing reads.
+    pub(super) qk_norm_and_layer_scale: bool,
 }
 
 /// Reads tensors and remembers which, so the ones nobody read can be
@@ -300,6 +305,23 @@ impl Reader<'_> {
         })
     }
 
+    /// InternVL's norm over a whole row of Q or K. `build_vit` also takes
+    /// one as long as a head, applied to each; no InternVL has that, and
+    /// it is refused.
+    fn qk_norm(&mut self, name: &str, hp: &VisionHparams) -> Result<Option<Norm>, MmprojError> {
+        if hp.n_head > 1 && self.dim(name, 0).ok() == Some(hp.d_head) {
+            return Err(refused(format!(
+                "{} with a norm per attention head ({name})",
+                hp.projector.name()
+            )));
+        }
+        let w = self.vector(name, hp.n_head * hp.d_head)?;
+        Ok(w.map(|w| Norm {
+            w: Some(w),
+            b: None,
+        }))
+    }
+
     /// Every ViT block the file declares (`v.blk.<il>.*`), as
     /// `load_tensors` reads them for any tower, with the graph's own
     /// requirements ([`BlockShape`], the FFN `hparams` admitted) made
@@ -315,6 +337,7 @@ impl Reader<'_> {
             fused_qkv,
             qkv_bias_required: bias,
             legacy_ffn_swap,
+            qk_norm_and_layer_scale: extras,
         } = shape;
         let mut layers = Vec::with_capacity(hp.n_layer);
         for il in 0..hp.n_layer {
@@ -347,6 +370,13 @@ impl Reader<'_> {
                     v: self.linear(&format!("{b}.attn_v"), attn, e, bias)?,
                 }
             };
+            let (mut q_norm, mut k_norm, mut ls1, mut ls2) = (None, None, None, None);
+            if extras {
+                q_norm = self.qk_norm(&format!("{b}.attn_q_norm.weight"), hp)?;
+                k_norm = self.qk_norm(&format!("{b}.attn_k_norm.weight"), hp)?;
+                ls1 = self.vector(&format!("{b}.ls1.weight"), e)?;
+                ls2 = self.vector(&format!("{b}.ls2.weight"), e)?;
+            }
             let o = self.linear(&format!("{b}.attn_out"), e, attn, false)?;
             let ln2 = self.norm(&format!("{b}.ln2"), e)?;
             // Up and down (and their biases) trade places when
@@ -371,7 +401,11 @@ impl Reader<'_> {
             layers.push(VisionLayer {
                 ln1,
                 qkv,
+                q_norm,
+                k_norm,
                 o,
+                ls1,
+                ls2,
                 ln2,
                 up,
                 ffn,

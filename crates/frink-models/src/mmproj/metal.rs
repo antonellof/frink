@@ -218,6 +218,10 @@ impl VisionOps for MetalOps {
         self.s.add_rows(x, bias).map_err(device)
     }
 
+    fn mul_rows(&mut self, x: &mut VisionBuf, scale: &[f32]) -> Result<(), MmprojError> {
+        self.s.mul_rows(x, scale).map_err(device)
+    }
+
     fn gelu(&mut self, x: &mut VisionBuf) -> Result<(), MmprojError> {
         self.s.gelu(x).map_err(device)
     }

@@ -63,14 +63,25 @@ const IDEFICS3: TileMarkers = TileMarkers {
     row_end: &["\n"],
 };
 
+/// InternVL: nothing between the parts (`mtmd.cpp:1251-1258` sets only
+/// the outer markers and `ov_img_first = false`).
+const INTERNVL: TileMarkers = TileMarkers {
+    overview_first: false,
+    overview_begin: &[],
+    overview_end: &[],
+    tile_begin: |_, _| String::new(),
+    row_end: &[],
+};
+
 impl VisionTower {
     /// The text around an image and its tiles: `<|vision_start|>` and
     /// `<|vision_end|>` for all three Qwen-VL mergers
     /// (`mtmd.cpp:1120-1136`), `<start_of_image>` and `<end_of_image>`
     /// for Gemma 3 (`:1192-1199`), nothing and `[IMG_END]` for Pixtral
     /// (`:1210-1219`; an empty marker adds no text), nothing at all for
-    /// LLaVA (`:1053-1067` sets neither), and for Idefics3 no outer
-    /// marker but its tiles' own.
+    /// LLaVA (`:1053-1067` sets neither), for Idefics3 no outer marker
+    /// but its tiles' own, and for InternVL `<img>` and `</img>` around
+    /// all of an image's parts.
     pub fn image_markers(&self) -> ImageMarkers {
         match self {
             Self::Qwen2Vl(_) | Self::Qwen3Vl(_) => {
@@ -82,6 +93,10 @@ impl VisionTower {
             Self::Idefics3(_) => ImageMarkers {
                 tiles: Some(IDEFICS3),
                 ..ImageMarkers::around("", "")
+            },
+            Self::InternVl(_) => ImageMarkers {
+                tiles: Some(INTERNVL),
+                ..ImageMarkers::around("<img>", "</img>")
             },
         }
     }

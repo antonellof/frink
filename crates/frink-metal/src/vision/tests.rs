@@ -257,6 +257,30 @@ fn layer_norm_is_ggml_norms_two_passes() {
     }
 }
 
+/// Every row times the same vector, at widths that are and are not a
+/// threadgroup's.
+///
+/// Sabotage: index the scale by `i / width`; red.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn rows_are_scaled_column_by_column() {
+    let Some(mut s) = session() else {
+        return;
+    };
+    for (width, rows) in [(5usize, 7usize), (256, 2), (1000, 3)] {
+        let x = values(width * rows, 21, 3.0);
+        let scale = values(width, 22, 1.0);
+        let buf = s.upload(&x).unwrap();
+        s.mul_rows(&buf, &scale).unwrap();
+        let want: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * scale[i % width])
+            .collect();
+        assert_eq!(s.read(&buf).unwrap(), want, "width {width}");
+    }
+}
+
 /// GELU in ggml-metal's tanh form and quick GELU, against the formulas
 /// in f64, over a range that reaches both tails.
 #[test]

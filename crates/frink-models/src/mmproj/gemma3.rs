@@ -137,7 +137,7 @@ pub(super) fn load_gemma3(file: &GgufFile) -> Result<Gemma3Vision, MmprojError> 
     let hp = super::config::hparams(file, projector)?;
     let e = hp.n_embd;
     let mut r = Reader::new(file);
-    let tower = siglip::load(&mut r, &hp)?;
+    let tower = siglip::load(&mut r, &hp, siglip::SIGLIP)?;
     let soft_emb_norm = Norm {
         w: Some(r.required_vector("mm.soft_emb_norm.weight", e)?),
         b: None,
