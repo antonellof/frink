@@ -523,7 +523,11 @@ fn the_slots_switch_and_spm_infill_parse_like_llama_server() {
 /// first, and the refused cases go red.
 #[test]
 fn an_offload_the_inkling_engine_cannot_do_is_refused() {
-    let ask = |layers, device| OffloadAsk { layers, device };
+    let ask = |layers, device| OffloadAsk {
+        layers,
+        device,
+        mmproj_offload: None,
+    };
     for arch in ["inkling2", "inkling2_loop"] {
         for metal_build in [false, true] {
             let mut refused = vec![
@@ -562,4 +566,44 @@ fn an_offload_the_inkling_engine_cannot_do_is_refused() {
     }
     refuse_offload_the_engine_cannot_do("llama", ask(None, Some(OffloadDevice::Cuda)), false)
         .expect("other architectures are not this check's business");
+}
+
+/// `--mmproj-offload` and its variable: on unless turned off, the last
+/// of the pair wins, and `LLAMA_ARG_MMPROJ_OFFLOAD=0` (or the `NO_`
+/// spelling) turns it off unless the command line turns it back on, as
+/// llama.cpp applies a variable before the command line.
+#[test]
+fn mmproj_offload_reads_its_flags_then_its_variable() {
+    let with_env = |argv: &[&str], var: Option<(&str, &str)>| {
+        let mut cmd = ServerArgs::command();
+        cmd.build();
+        let argv: Vec<String> = std::iter::once("frink-server")
+            .chain(argv.iter().copied())
+            .map(String::from)
+            .collect();
+        let argv = llama_style_argv(&cmd, argv, |k| {
+            var.filter(|(name, _)| *name == k)
+                .map(|(_, v)| v.to_string())
+        })
+        .unwrap();
+        mmproj_offload(&ServerArgs::try_parse_from(argv).unwrap())
+    };
+    assert_eq!(with_env(&[], None), None);
+    assert_eq!(with_env(&["--no-mmproj-offload"], None), Some(false));
+    assert_eq!(with_env(&["--mmproj-offload"], None), Some(true));
+    assert_eq!(
+        with_env(&["--mmproj-offload", "--no-mmproj-offload"], None),
+        Some(false)
+    );
+    let off = Some(("LLAMA_ARG_MMPROJ_OFFLOAD", "0"));
+    assert_eq!(with_env(&[], off), Some(false));
+    assert_eq!(with_env(&["--mmproj-offload"], off), Some(true));
+    assert_eq!(
+        with_env(&[], Some(("LLAMA_ARG_NO_MMPROJ_OFFLOAD", "1"))),
+        Some(false)
+    );
+    assert_eq!(
+        with_env(&[], Some(("LLAMA_ARG_MMPROJ_OFFLOAD", "on"))),
+        Some(true)
+    );
 }

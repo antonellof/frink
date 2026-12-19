@@ -17,6 +17,20 @@ are the ones worth reading twice.
 
 ### Added
 
+- **The vision encoder on Metal** (#407, multimodal step 6b): a Metal
+  build encodes an image on the device, the Qwen2-VL, Qwen2.5-VL and
+  Qwen3-VL towers in one command buffer, through the CPU encoder's own
+  graph (`mmproj::backend::VisionOps`, no second copy). Placement is
+  llama.cpp's: `--mmproj-offload` / `--no-mmproj-offload` on `frink
+  run` and the server (`LLAMA_ARG_MMPROJ_OFFLOAD`), on by default,
+  `-dev cpu` / `-dev none` keeping the encoder on the host and `-ngl`
+  not moving it. Existing kernels run the GEMMs (half-staged, any
+  width by zero padding), norms, SwiGLU, the vision M-RoPE (per-band
+  divisors over 6a's position streams) and attention (`gqa_prefill`
+  with a new per-query key range for Qwen2.5-VL's windows); LayerNorm,
+  GELU, quick GELU and a padding cast are new. Against the libmtmd
+  goldens: worst 8.5e-2 on values up to 27, mean at most 9.6e-3; the
+  decode goldens still give libmtmd's tokens (worst logit 2.0e-2).
 - **Image decoding on Metal** (#407, multimodal step 6a): a Metal
   build decodes through an image with `-ngl` on the CLI and the server
   instead of refusing it, and on the host with `-ngl 0`. The Metal

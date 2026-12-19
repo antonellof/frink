@@ -446,6 +446,10 @@ pub(super) fn refuse_what_dedicated_engines_ignore(
         file: _,
         mmproj,
         image,
+        // Where a projector's encoder runs: read only with `--mmproj`,
+        // which these engines refuse below.
+        mmproj_offload: _,
+        no_mmproj_offload: _,
         n_predict: _,
         ctx_size: _,
         strict_budget: _,

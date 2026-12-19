@@ -87,12 +87,32 @@ pub struct InferArgs {
     #[arg(long = "mmproj", visible_alias = "mm", value_name = "FILE")]
     pub mmproj: Option<String>,
 
+    /// Run the projector's encoder on the GPU, llama.cpp's
+    /// `--mmproj-offload` (`common/arg.cpp:2621`, the default). On a
+    /// Metal build it runs on Metal unless `-dev cpu` / `-dev none` keeps
+    /// it on the host; `-ngl` does not move it, as upstream.
+    #[arg(
+        long = "mmproj-offload",
+        overrides_with = "no_mmproj_offload",
+        default_value_t = false
+    )]
+    pub mmproj_offload: bool,
+
+    /// Run the projector's encoder on the CPU, llama.cpp's
+    /// `--no-mmproj-offload`.
+    #[arg(
+        long = "no-mmproj-offload",
+        overrides_with = "mmproj_offload",
+        default_value_t = false
+    )]
+    pub no_mmproj_offload: bool,
+
     /// An image for the prompt, llama.cpp's `--image` (`common/arg.cpp:2650`):
     /// repeatable, each value comma-separated as `parse_csv_row` splits
     /// it. A prompt without `<__media__>` gets one in front per image, as
     /// `llama-mtmd-cli` does. PNG and JPEG, decoded to libmtmd's bytes;
-    /// one image per prompt, CPU builds only, until the later steps of
-    /// docs/plans/multimodal.md. llama.cpp's `--audio` and `--video`
+    /// one image per prompt, on CPU and Metal builds, until the later
+    /// steps of docs/plans/multimodal.md. llama.cpp's `--audio` and `--video`
     /// (the same option upstream) are refused.
     #[arg(long = "image", value_name = "FILE", action = clap::ArgAction::Append)]
     pub image: Vec<String>,

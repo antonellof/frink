@@ -212,9 +212,10 @@ jobs:
       # The model-level Metal suites: a Metal decode that parts from the
       # CPU (KNOWN_METAL_DIVERGENCES) and the dispatch-path checks. These
       # were never run here, which is how #630 grew to 25 rows.
-      - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack -- --ignored
+      - run: cargo test --release -p frink-models --features metal --test decode_step_graphs --test clamped_swiglu_graphs --test metal_embd_gather --test metal_low_k_quant_decode --test metal_moe_id_kinds --test gptoss_metal_stack --test mtmd_decode_graphs --test metal_image_stack --test mmproj_metal_graphs -- --ignored
       # An image through the Metal decode (docs/plans/multimodal.md, step
-      # 6a): the CLI on `-dev metal -ngl all` against libmtmd's tokens,
+      # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`
+      # above): the CLI on `-dev metal -ngl all` against libmtmd's tokens,
       # and the chat routes with the device switched on.
       - run: cargo test -p frink-cli --features metal --test image_cli
       - run: cargo test -p frink-server --features metal on_metal_an_image -- --ignored

@@ -21,10 +21,12 @@ Two rules hold for every flag:
   a cluster of short options.
 - A flag frink accepts and cannot honour is an error, never ignored.
 
-Of llama.cpp's media flags, `frink run` takes `-mm`/`--mmproj` and
-`--image` ([Image input](#image-input)), and the server `-mm`/`--mmproj`
-and `--media-path` ([`API.md`](API.md#image-input)). The rest of the `mtmd` group
-(`--audio`, `--video`, `--mmproj-url`, `--mmproj-offload`,
+Of llama.cpp's media flags, `frink run` takes `-mm`/`--mmproj`,
+`--image` and `--mmproj-offload`/`--no-mmproj-offload`
+([Image input](#image-input)), and the server `-mm`/`--mmproj`,
+`--mmproj-offload`/`--no-mmproj-offload` and `--media-path`
+([`API.md`](API.md#image-input)). The rest of the `mtmd` group
+(`--audio`, `--video`, `--mmproj-url`, `-mmdev`/`--mmproj-device`,
 `--image-min-tokens`, ...) does not parse, and the error names
 [`plans/multimodal.md`](plans/multimodal.md) (#407; audio is #855).
 
@@ -46,7 +48,7 @@ flag of its tool.
 | Tool | Flag | frink | Why |
 |---|---|---|---|
 | cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; one image per prompt; decoded on the host, or on the device with `-ngl` on a Metal build; refused on a CUDA, ROCm or Vulkan build; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
-| server | `--mmproj` | CPU builds only; refused at startup beside `-cb`/`-np`, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. One image per request, and an `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | The GPU encoders are step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
+| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-cb`/`-np`, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. One image per request, and an `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
 | cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
@@ -437,8 +439,17 @@ a dedicated engine, a projector whose rows are not the model's width,
 and any image on a CUDA, ROCm or Vulkan build until their part of step
 6 of [`plans/multimodal.md`](plans/multimodal.md). A Metal build
 decodes the text tower through the image on the device with `-ngl`
-(on the host with `-ngl 0` or `-dev none`); the vision encoder runs on
-the CPU on every build. Given no `--mmproj`,
+(on the host with `-ngl 0` or `-dev none`).
+
+Where the vision encoder runs is llama.cpp's `--mmproj-offload`, on by
+default: on a Metal build it runs on Metal, and `--no-mmproj-offload`,
+`-dev cpu` or `-dev none` keep it on the CPU. `-ngl` does not move it,
+as upstream: `-ngl 0` decodes the text on the host and still encodes
+the image on the GPU. A CPU build encodes on the CPU. The run prints
+`frink: vision encoder on Metal` (or `CPU`) when it encodes an image.
+The Metal encoder's embeddings are the CPU's within the device's
+rounding ([`plans/multimodal.md`](plans/multimodal.md), step 6b).
+Given no `--mmproj`,
 an mmproj file beside the model is named on stderr, and the run is
 text only.
 
@@ -1185,8 +1196,8 @@ converted architecture, or a Kimi directory), `-hf` / `-hfr`
 `FRINK_CB_MAX_CONTEXT`), `--api-key`, `--api-key-file`, `-a` /
 `--alias`, `-ctk` / `--ctk` / `--cache-type-k`, `-ctv` / `--ctv` /
 `--cache-type-v`, `--host`, `--port`,
-`-mm` / `--mmproj`, `--media-path`,
-`-t` / `--threads`, `-dev` / `--device`, `--list-devices`, `-ngl` /
+`-mm` / `--mmproj`, `--mmproj-offload` / `--no-mmproj-offload`,
+`--media-path`, `-t` / `--threads`, `-dev` / `--device`, `--list-devices`, `-ngl` /
 `--n-gpu-layers`, `-cb` / `--cont-batching`, `-nocb` /
 `--no-cont-batching`, `-np` / `--parallel`, `-b` / `--batch-size`,
 `-ub` / `--ubatch-size`, `--slot-save-path DIR`, `--lora`,
@@ -1229,7 +1240,8 @@ frink's own behaviour:
   its prompt with and an image prompt is evaluated at (default 2048,
   llama.cpp's).
 - `--mmproj` sets `FRINK_MMPROJ_PATH` and is checked against the model
-  at startup; `--media-path` sets `FRINK_MEDIA_PATH` and is refused when
+  at startup; `--mmproj-offload` (`LLAMA_ARG_MMPROJ_OFFLOAD`) places
+  its encoder as `frink run` does, logged at startup; `--media-path` sets `FRINK_MEDIA_PATH` and is refused when
   it is not a directory. What an image request may hold is in
   [`API.md`](API.md#image-input).
 - `--chat-template` and `--chat-template-file` set

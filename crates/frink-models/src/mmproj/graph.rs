@@ -10,12 +10,9 @@
 
 use half::f16;
 
-use frink_core::attention::ggml_fa::bidirectional::bidirectional_attention;
-
+use super::backend::{Tap, VisionOps};
 use super::config::{BlockFfn, MergerMlp, MmprojError, PositionTable, VisionHparams, VisionLayer};
-use super::ops::{
-    gelu, gelu_quick_row, interpolate_bilinear_align_corners, mul_mat_f16, Cols, Matrix, VisionRope,
-};
+use super::ops::{interpolate_bilinear_align_corners, Matrix, VisionRope};
 use super::preprocess::NormalizedImage;
 
 #[cfg(doc)]
@@ -90,21 +87,19 @@ impl PatchGrid {
 /// permutation: `[n_patches, n_embd]` in token order.
 ///
 /// `ggml_conv_2d` is `im2col` into f16 (the image's values rounded to
-/// f16), then `ggml_mul_mat(im2col, kernel)`: an F16 `src0` of one row
-/// per patch against the kernel's `n_embd` columns ([`mul_mat_f16`]).
-/// The two halves are added (`ggml_add`).
-pub fn temporal_merge_patches(
+/// f16), then a product with each half of the kernel, the two added
+/// ([`VisionOps::patches`]).
+pub fn temporal_merge_patches<B: VisionOps>(
+    b: &mut B,
     patch: &[Matrix; 2],
     hp: &VisionHparams,
     img: &NormalizedImage,
     grid: &PatchGrid,
-) -> Vec<f32> {
+) -> Result<B::Act, MmprojError> {
     let p = hp.patch_size;
-    let e = hp.n_embd;
     let k = 3 * p * p;
-    let n_patches = grid.n_patches();
     // `im2col`'s rows in raster order: channel, kernel row, column.
-    let mut cols = Vec::with_capacity(n_patches * k);
+    let mut cols = Vec::with_capacity(grid.n_patches() * k);
     for py in 0..grid.ny {
         for px in 0..grid.nx {
             for c in 0..3 {
@@ -117,20 +112,7 @@ pub fn temporal_merge_patches(
             }
         }
     }
-    let conv = |m: &Matrix| match m {
-        Matrix::F32 { data, .. } => mul_mat_f16(&cols, k, Cols::F32(data), e),
-        Matrix::F16 { data, .. } => mul_mat_f16(&cols, k, Cols::F16(data), e),
-    };
-    let (c0, c1) = (conv(&patch[0]), conv(&patch[1]));
-    let mut out = vec![0f32; n_patches * e];
-    for t in 0..n_patches {
-        let (py, px) = grid.patch_of(t);
-        let at = py * grid.nx + px;
-        for oc in 0..e {
-            out[t * e + oc] = c0[oc * n_patches + at] + c1[oc * n_patches + at];
-        }
-    }
-    out
+    b.patches(patch, &cols, k, grid)
 }
 
 /// `resize_position_embeddings(GGML_SCALE_MODE_BILINEAR |
@@ -146,30 +128,23 @@ pub fn resize_position_embeddings(table: &PositionTable, grid: &PatchGrid, e: us
     interpolate_bilinear_align_corners(&table.data, (s, s), (grid.nx, grid.ny), e)
 }
 
-/// The vision M-RoPE angles of each encoder token: `source(t)` is the
-/// merge-order token whose patch token `t` is (the identity unless a
-/// window gather moved it).
-pub fn rope_caches(
-    rope: &VisionRope,
-    grid: &PatchGrid,
-    source: impl Fn(usize) -> usize,
-) -> Vec<Vec<(f32, f32)>> {
+/// Each encoder token's patch `(row, column)`, the vision M-RoPE's
+/// position: `source(t)` is the merge-order token whose patch token `t`
+/// is (the identity unless a window gather moved it).
+pub fn rope_positions(grid: &PatchGrid, source: impl Fn(usize) -> usize) -> Vec<(usize, usize)> {
     (0..grid.n_patches())
-        .map(|t| {
-            let (y, x) = grid.patch_of(source(t));
-            rope.cache(y, x)
-        })
+        .map(|t| grid.patch_of(source(t)))
         .collect()
 }
 
 /// What one block needs besides its weights.
-pub struct BlockInputs<'a> {
+pub struct BlockInputs<'a, R> {
     pub hp: &'a VisionHparams,
     /// Tokens.
     pub n: usize,
     pub rope: &'a VisionRope,
-    /// Per token, [`rope_caches`].
-    pub caches: &'a [Vec<(f32, f32)>],
+    /// The tokens' angles ([`VisionOps::rope_table`] of [`rope_positions`]).
+    pub table: &'a R,
     /// Where each attention window ends, `None` for full attention.
     pub window_ends: Option<&'a [usize]>,
 }
@@ -186,81 +161,59 @@ impl VisionLayer {
     /// ```
     ///
     /// `tap` receives each intermediate under libmtmd's name for it.
-    pub fn forward(
+    pub fn forward<B: VisionOps>(
         &self,
-        inp_l: &[f32],
-        x: &BlockInputs,
+        b: &mut B,
+        inp_l: &B::Act,
+        x: &BlockInputs<B::Rope>,
         il: usize,
-        tap: &mut dyn FnMut(&str, &[f32]),
-    ) -> Vec<f32> {
+        tap: &mut Tap,
+    ) -> Result<B::Act, MmprojError> {
         let hp = x.hp;
         let (e, n) = (hp.n_embd, x.n);
         let attn_w = hp.n_head * hp.d_head;
-        let cur = self.ln1.forward(inp_l, e, hp.eps, hp.norm);
-        tap(&format!("ln1-{il}"), &cur);
-        let [mut q, mut k, v] = self.qkv.forward(&cur, n, attn_w);
-        for (t, cache) in x.caches.iter().enumerate() {
-            for h in 0..hp.n_head {
-                let at = t * attn_w + h * hp.d_head;
-                x.rope.rotate(&mut q[at..at + hp.d_head], cache);
-                x.rope.rotate(&mut k[at..at + hp.d_head], cache);
-            }
-        }
-        tap(&format!("Qcur_rope-{il}"), &q);
-        tap(&format!("Kcur_rope-{il}"), &k);
-        let kqv = bidirectional_attention(
-            &q,
-            &k,
-            &v,
-            hp.n_head,
-            hp.d_head,
-            n,
-            hp.kq_scale(),
-            x.window_ends,
-        );
-        tap(&format!("kqv_out-{il}"), &kqv);
-        let mut cur = self.o.forward(&kqv, n);
-        for (c, r) in cur.iter_mut().zip(inp_l) {
-            *c += r;
-        }
-        tap(&format!("ffn_inp-{il}"), &cur);
+        let cur = b.norm(&self.ln1, inp_l, e, hp.eps, hp.norm)?;
+        tap.emit(b, || format!("ln1-{il}"), &cur)?;
+        let [mut q, mut k, v] = b.qkv(&self.qkv, &cur, n, attn_w)?;
+        b.rotate(&mut q, hp.n_head, x.rope, x.table)?;
+        b.rotate(&mut k, hp.n_head, x.rope, x.table)?;
+        tap.emit(b, || format!("Qcur_rope-{il}"), &q)?;
+        tap.emit(b, || format!("Kcur_rope-{il}"), &k)?;
+        let kqv = b.attention(&q, &k, &v, hp, n, x.window_ends)?;
+        tap.emit(b, || format!("kqv_out-{il}"), &kqv)?;
+        let mut cur = b.linear(&self.o, &kqv, n)?;
+        b.add(&mut cur, inp_l)?;
+        tap.emit(b, || format!("ffn_inp-{il}"), &cur)?;
 
-        let normed = self.ln2.forward(&cur, e, hp.eps, hp.norm);
-        let mut ff = self.up.forward(&normed, n);
+        let normed = b.norm(&self.ln2, &cur, e, hp.eps, hp.norm)?;
+        let mut ff = b.linear(&self.up, &normed, n)?;
         match &self.ffn {
-            BlockFfn::GeluQuick => {
-                for row in ff.chunks_exact_mut(self.up.w.rows()) {
-                    gelu_quick_row(row);
-                }
-            }
-            BlockFfn::Gelu => {
-                for v in &mut ff {
-                    *v = gelu(*v);
-                }
-            }
-            // `ggml_swiglu_split(gate, up)`: `silu(gate) * up` with
-            // ggml's vector `ggml_v_silu` per ISA.
+            BlockFfn::GeluQuick => b.gelu_quick(&mut ff, self.up.w.rows())?,
+            BlockFfn::Gelu => b.gelu(&mut ff)?,
+            // `ggml_swiglu_split(gate, up)`: `silu(gate) * up`.
             BlockFfn::SwiGlu { gate } => {
-                ff = frink_core::matmul::swiglu(&gate.forward(&normed, n), &ff);
+                let g = b.linear(gate, &normed, n)?;
+                ff = b.swiglu(&g, &ff)?;
             }
         }
-        let ff = self.down.forward(&ff, n);
-        for (r, f) in cur.iter_mut().zip(&ff) {
-            *r += f;
-        }
-        tap(&format!("layer_out-{il}"), &cur);
-        cur
+        let ff = b.linear(&self.down, &ff, n)?;
+        b.add(&mut cur, &ff)?;
+        tap.emit(b, || format!("layer_out-{il}"), &cur)?;
+        Ok(cur)
     }
 }
 
 impl MergerMlp {
     /// `fc2(gelu(fc1(x)))` over `m` rows, each bias added.
-    pub fn forward(&self, x: &[f32], m: usize) -> Vec<f32> {
-        let mut hidden = self.fc1.forward(x, m);
-        for v in &mut hidden {
-            *v = gelu(*v);
-        }
-        self.fc2.forward(&hidden, m)
+    pub fn forward<B: VisionOps>(
+        &self,
+        b: &mut B,
+        x: &B::Act,
+        m: usize,
+    ) -> Result<B::Act, MmprojError> {
+        let mut hidden = b.linear(&self.fc1, x, m)?;
+        b.gelu(&mut hidden)?;
+        b.linear(&self.fc2, &hidden, m)
     }
 }
 

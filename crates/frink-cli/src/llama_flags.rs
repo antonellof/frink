@@ -46,16 +46,18 @@ const TABLE: &str = include_str!("../tests/llama_cpp_flags.txt");
 /// 188 to 194. Multimodal step 5 accepted `-mm`/`--mmproj` and listed
 /// `--image` as different (its row also spells `--audio` and `--video`,
 /// which stay refused): 129 to 127. Step 5b accepted `-mm`/`--mmproj`
-/// and `--media-path` on the server: 194 to 192.
-const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 127), ("server", 192), ("bench", 20)];
+/// and `--media-path` on the server: 194 to 192. Step 6b accepted
+/// `--mmproj-offload`/`--no-mmproj-offload` on both: 127 to 126 and
+/// 192 to 191.
+const PINNED_NOT_ACCEPTED: &[(&str, usize)] = &[("cli", 126), ("server", 191), ("bench", 20)];
 
 /// `LLAMA_ARG_*` variables on llama-server flags that frink-server does
 /// not read. Same ratchet.
 #[cfg(feature = "serve")]
 /// 116 until the `ee467158` pin brought five new server variables;
 /// 113 until `752103e9` brought the six above. 118 since step 5b read
-/// `LLAMA_ARG_MMPROJ`.
-const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 118;
+/// `LLAMA_ARG_MMPROJ`, 117 since step 6b read `LLAMA_ARG_MMPROJ_OFFLOAD`.
+const PINNED_SERVER_ENV_NOT_ACCEPTED: usize = 117;
 
 #[derive(Debug)]
 struct Row {

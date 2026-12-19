@@ -1,0 +1,767 @@
+//! A vision encoder's ops on the device (docs/plans/multimodal.md, step
+//! 6b): what `frink_models::mmproj`'s Qwen-VL graph asks of a backend,
+//! encoded into one command buffer that runs until the host reads a
+//! result back.
+//!
+//! The graph stays in `frink_models::mmproj` (ADR 0004); this module is
+//! its Metal ops, each one an existing kernel where one fits (ADR 0010):
+//!
+//! | op | kernel |
+//! |---|---|
+//! | a weight times a batch | `f32_mul_mm_sg_f16` (`kernel_mul_mm_f32_f32`'s staging: both sides rounded to half, f32 accumulation), any width ([`VisionSession::matmul`]) |
+//! | a bias, a residual | `vec_add_f32` |
+//! | RMS norm | `rms_norm_f32` |
+//! | SwiGLU | `silu_mul_f32` |
+//! | K and V to f16 | `f32_to_f16` |
+//! | the vision M-RoPE | `rope_neox_pairs` over four position streams, a per-band divisor restarting each section's exponent ([`VisionSession::rope_table`]) |
+//! | attention, whole or block-diagonal | `gqa_prefill`, its keys per query from `AttnMask::visible` |
+//!
+//! and four small kernels where none fits: LayerNorm, GELU and quick
+//! GELU, each ggml-metal's at the pin (`kernel_norm_f32`,
+//! `unary.metal`'s `OP_UNARY_NUM_GELU` and `_GELU_QUICK`), and the GEMM
+//! input's conversion to half rows padded to the GEMM's 32-wide blocks.
+//!
+//! # Widths the GEMM does not tile
+//!
+//! The simdgroup GEMM reads K in blocks of 32 with no bounds check, and
+//! real vision towers have K = 588 (a 14-pixel patch's im2col row) and
+//! 3420 (Qwen2.5-VL's FFN). ggml-metal zero-fills the tail
+//! (`FC_mul_mm_bc_inp`); here the weight is uploaded with its rows
+//! padded by zeros once ([`crate::gpu::resident_packed_weight_buffer`])
+//! and the activations are padded as they are converted to half. A zero
+//! times a zero adds nothing, so the product is the one an unpadded
+//! kernel would give.
+
+use crate::attn::{alloc_f32_buffer, encode_gqa_prefill, upload_f32, AttnMask, PrefillAttnKernel};
+use crate::dispatch::{dispatch_counted, wait_counted};
+use crate::elem::{encode_f32_to_f16, encode_silu_mul, encode_vec_add, encode_vec_add_rows};
+use crate::gpu::{
+    encode_mul_mm_sg_f16, ensure_pipeline, resident_packed_weight_buffer, resident_weight_buffer,
+    shared_metal, MetalError, MulMmSgLaunch, SharedMetal,
+};
+use crate::moe_slot_map::upload_u32;
+use crate::norm::encode_rms_norm_batch;
+use crate::rope::{encode_rope_batch, MetalRope, MetalRopeLayout};
+use crate::rope_positions::EncodedPositions;
+use half::f16;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{
+    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLDevice, MTLResourceOptions, MTLSize,
+};
+use std::ptr::NonNull;
+use std::sync::Arc;
+
+/// The GEMM's K block.
+const K_BLOCK: usize = 32;
+
+const VISION_KERNEL_SRC: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+// The sum of `v` over the threadgroup, through `scratch` (one float per
+// simdgroup). Every thread gets the total.
+inline float tg_sum(float v, threadgroup float* scratch, uint tg, uint sgitg, uint tiisg) {
+    v = simd_sum(v);
+    if (tiisg == 0u) {
+        scratch[sgitg] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint nsg = (tg + 31u) / 32u;
+    float t = tiisg < nsg ? scratch[tiisg] : 0.0f;
+    t = simd_sum(t);
+    // The next call writes `scratch` again: every thread has read it.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return t;
+}
+
+// ggml-metal `kernel_norm_f32` (norm.metal at the pin), one row a
+// threadgroup: the mean, the deviations, their mean square, `1/sqrt(var
+// + eps)`, then `build_norm`'s weight (flags bit 0) and bias (bit 1).
+kernel void vision_layer_norm_f32(
+    device const float* x [[buffer(0)]],
+    device float* out [[buffer(1)]],
+    device const float* w [[buffer(2)]],
+    device const float* b [[buffer(3)]],
+    constant uint& n [[buffer(4)]],
+    constant float& eps [[buffer(5)]],
+    constant uint& flags [[buffer(6)]],
+    uint tid [[thread_position_in_threadgroup]],
+    uint tg [[threads_per_threadgroup]],
+    uint row [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint tiisg [[thread_index_in_simdgroup]],
+    threadgroup float* scratch [[threadgroup(0)]]
+) {
+    device const float* xr = x + (size_t)row * n;
+    device float* yr = out + (size_t)row * n;
+    float s = 0.0f;
+    for (uint i = tid; i < n; i += tg) {
+        s += xr[i];
+    }
+    const float mean = tg_sum(s, scratch, tg, sgitg, tiisg) / float(n);
+    float v = 0.0f;
+    for (uint i = tid; i < n; i += tg) {
+        const float d = xr[i] - mean;
+        yr[i] = d;
+        v += d * d;
+    }
+    const float variance = tg_sum(v, scratch, tg, sgitg, tiisg) / float(n);
+    const float scale = 1.0f / sqrt(variance + eps);
+    // Each thread rereads only the elements it wrote above.
+    for (uint i = tid; i < n; i += tg) {
+        float y = yr[i] * scale;
+        if ((flags & 1u) != 0u) {
+            y = y * w[i];
+        }
+        if ((flags & 2u) != 0u) {
+            y = y + b[i];
+        }
+        yr[i] = y;
+    }
+}
+
+constant float GELU_COEF_A = 0.044715f;
+constant float SQRT_2_OVER_PI = 0.79788456080286535587989211986876f;
+constant float GELU_QUICK_COEF = -1.702f;
+
+// `OP_UNARY_NUM_GELU` (unary.metal at the pin), in place.
+kernel void vision_gelu_f32(
+    device float* x [[buffer(0)]],
+    constant uint& n [[buffer(1)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        const float v = x[i];
+        x[i] = 0.5f * v * (1.0f + precise::tanh(SQRT_2_OVER_PI * v * (1.0f + GELU_COEF_A * v * v)));
+    }
+}
+
+// `OP_UNARY_NUM_GELU_QUICK` (unary.metal at the pin), in place.
+kernel void vision_gelu_quick_f32(
+    device float* x [[buffer(0)]],
+    constant uint& n [[buffer(1)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        const float v = x[i];
+        x[i] = v * (1.0f / (1.0f + exp(GELU_QUICK_COEF * v)));
+    }
+}
+
+// Rows of `cols` as half rows of `padded`, the tail zero: a GEMM's
+// half activations (`kernel_mul_mm`'s tile rounds them to half anyway).
+kernel void vision_rows_to_f16(
+    device const float* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& cols [[buffer(2)]],
+    constant uint& padded [[buffer(3)]],
+    constant uint& rows [[buffer(4)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    const uint c = gid.x;
+    const uint r = gid.y;
+    if (c < padded && r < rows) {
+        dst[(size_t)r * padded + c] = c < cols ? half(src[(size_t)r * cols + c]) : half(0.0f);
+    }
+}
+"#;
+
+/// An activation on the device: `len` floats in a shared buffer.
+pub struct VisionBuf {
+    buf: Retained<ProtocolObject<dyn MTLBuffer>>,
+    len: usize,
+}
+
+impl VisionBuf {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// A weight matrix as the host holds it, `rows x cols` row-major.
+#[derive(Clone, Copy)]
+pub enum VisionWeight<'a> {
+    F32(&'a [f32]),
+    F16(&'a [f16]),
+}
+
+impl VisionWeight<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::F32(w) => w.len(),
+            Self::F16(w) => w.len(),
+        }
+    }
+
+    /// The host bytes: the cache's key and fingerprint.
+    fn bytes(&self) -> &[u8] {
+        match self {
+            // SAFETY: an initialised `[f32]` or `[f16]` is
+            // `size_of_val` initialised bytes, and `u8` has no alignment
+            // requirement; the view borrows the slice.
+            Self::F32(w) => unsafe {
+                std::slice::from_raw_parts(w.as_ptr() as *const u8, std::mem::size_of_val(*w))
+            },
+            Self::F16(w) => unsafe {
+                std::slice::from_raw_parts(w.as_ptr() as *const u8, std::mem::size_of_val(*w))
+            },
+        }
+    }
+
+    /// Rows of `cols` as f32 rows of `padded`, the tail zero.
+    fn packed(&self, cols: usize, padded: usize) -> Vec<f32> {
+        let rows = self.len() / cols;
+        let mut out = vec![0f32; rows * padded];
+        for (r, dst) in out.chunks_exact_mut(padded).enumerate() {
+            let dst = &mut dst[..cols];
+            match self {
+                Self::F32(w) => dst.copy_from_slice(&w[r * cols..(r + 1) * cols]),
+                Self::F16(w) => {
+                    for (d, s) in dst.iter_mut().zip(&w[r * cols..(r + 1) * cols]) {
+                        *d = s.to_f32();
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Which normalisation [`VisionSession::norm`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisionNorm {
+    /// `ggml_norm`.
+    Layer,
+    /// `ggml_rms_norm`.
+    Rms,
+}
+
+/// The vision M-RoPE of one image's tokens, uploaded once and read by
+/// every block ([`VisionSession::rope_table`]).
+pub struct VisionRopeTable {
+    pos: Retained<ProtocolObject<dyn MTLBuffer>>,
+    band_stream: Retained<ProtocolObject<dyn MTLBuffer>>,
+    divisors: Retained<ProtocolObject<dyn MTLBuffer>>,
+    n_tokens: usize,
+    d_head: usize,
+}
+
+/// The vision M-RoPE's frequency base (`ggml_rope_multi` with
+/// `GGML_ROPE_TYPE_VISION`, base 10000).
+const VISION_ROPE_BASE: f32 = 10000.0;
+
+/// The per-band divisors that turn the NEOX kernel's angle into the
+/// vision M-RoPE's: band `i` of `d/2` is `pos / 10000^(2i/d)` there,
+/// and the vision rule restarts the exponent in each quarter of the
+/// head, `pos / 10000^(4 (i mod d/4) / d)` (`ggml_mrope_cache_init`
+/// with `is_vision`, `theta_scale = 10000^(-2/(d/2))`). The divisor is
+/// the ratio of the two, `10000^((4 (i mod d/4) - 2i) / d)`, computed
+/// in f64.
+pub fn vision_rope_divisors(d_head: usize) -> Vec<f32> {
+    let quarter = d_head / 4;
+    (0..d_head / 2)
+        .map(|i| {
+            let e = (4.0 * (i % quarter) as f64 - 2.0 * i as f64) / d_head as f64;
+            f64::from(VISION_ROPE_BASE).powf(e) as f32
+        })
+        .collect()
+}
+
+/// A command buffer the vision ops encode into, committed when the host
+/// reads a result ([`Self::read`]). One serial compute encoder: each
+/// dispatch sees the writes of the one before it.
+pub struct VisionSession {
+    shared: Arc<SharedMetal>,
+    pending: Option<(CommandBuffer, ComputeEncoder)>,
+}
+
+type CommandBuffer = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
+type ComputeEncoder = Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>;
+type Device = Retained<ProtocolObject<dyn MTLDevice>>;
+
+impl VisionSession {
+    pub fn new() -> Result<Self, MetalError> {
+        Ok(Self {
+            shared: shared_metal()?,
+            pending: None,
+        })
+    }
+
+    fn device(&self) -> &Device {
+        &self.shared.device
+    }
+
+    fn encoder(&mut self) -> Result<(ComputeEncoder, Device), MetalError> {
+        if self.pending.is_none() {
+            let cmd = self
+                .shared
+                .queue
+                .commandBuffer()
+                .ok_or(MetalError::CommandFailed)?;
+            let enc = cmd
+                .computeCommandEncoder()
+                .ok_or(MetalError::CommandFailed)?;
+            self.pending = Some((cmd, enc));
+        }
+        let (_, enc) = self.pending.as_ref().expect("just set");
+        Ok((enc.clone(), self.shared.device.clone()))
+    }
+
+    /// Commits what is encoded and waits for it.
+    fn flush(&mut self) {
+        if let Some((cmd, enc)) = self.pending.take() {
+            enc.endEncoding();
+            cmd.commit();
+            wait_counted(&cmd);
+        }
+    }
+
+    fn alloc(&self, n: usize) -> Result<VisionBuf, MetalError> {
+        Ok(VisionBuf {
+            buf: alloc_f32_buffer(self.device(), n.max(1))?,
+            len: n,
+        })
+    }
+
+    pub fn upload(&mut self, data: &[f32]) -> Result<VisionBuf, MetalError> {
+        let buf = if data.is_empty() {
+            alloc_f32_buffer(self.device(), 1)?
+        } else {
+            upload_f32(self.device(), data)?
+        };
+        Ok(VisionBuf {
+            buf,
+            len: data.len(),
+        })
+    }
+
+    /// `x` on the host, after everything encoded so far has run.
+    pub fn read(&mut self, x: &VisionBuf) -> Result<Vec<f32>, MetalError> {
+        self.flush();
+        let ptr = x.buf.contents();
+        // SAFETY: `x.buf` holds at least `x.len` f32s (every `VisionBuf`
+        // is allocated or uploaded at its length), and the command
+        // buffer that wrote it has completed.
+        Ok(unsafe { std::slice::from_raw_parts(ptr.as_ptr() as *const f32, x.len) }.to_vec())
+    }
+
+    /// `w x` for `n` rows of `x` (each `cols` wide): `n` rows of `rows`,
+    /// then `bias` added to each. `f32_mul_mm_sg_f16` for every weight
+    /// type, on `x` rounded to half: an F16 weight is widened to f32
+    /// once, which the GEMM rounds back to the same half in its tile
+    /// (ggml-metal's `kernel_mul_mm_f16_f32` stages the same values).
+    pub fn matmul(
+        &mut self,
+        w: VisionWeight<'_>,
+        rows: usize,
+        cols: usize,
+        bias: Option<&[f32]>,
+        x: &VisionBuf,
+        n: usize,
+    ) -> Result<VisionBuf, MetalError> {
+        assert_eq!(w.len(), rows * cols, "vision matmul: weight shape");
+        assert_eq!(
+            x.len,
+            n * cols,
+            "vision matmul: input is not n rows of cols"
+        );
+        if let Some(b) = bias {
+            assert_eq!(b.len(), rows, "vision matmul: bias width");
+        }
+        let out = self.alloc(n * rows)?;
+        if n == 0 || rows == 0 {
+            return Ok(out);
+        }
+        let padded = cols.next_multiple_of(K_BLOCK);
+        let device = self.device().clone();
+        let resident = match w {
+            VisionWeight::F32(_) if padded == cols => resident_weight_buffer(&device, w.bytes())?,
+            _ => resident_packed_weight_buffer(&device, w.bytes(), || w.packed(cols, padded))?,
+        };
+        let x_h = self.rows_to_f16(x, n, cols, padded)?;
+        let launch = MulMmSgLaunch {
+            weights: w.bytes(),
+            rows,
+            row_bytes: padded * 4,
+            fn_name: "f32_mul_mm_sg",
+            block_bytes: K_BLOCK * 4,
+            block_elems: K_BLOCK,
+        };
+        let (enc, device) = self.encoder()?;
+        encode_mul_mm_sg_f16(&enc, &device, &launch, &resident, &x_h, &out.buf, n)?;
+        if let Some(b) = bias {
+            let b_buf = upload_f32(&device, b)?;
+            encode_vec_add_rows(&enc, &device, &out.buf, &b_buf, rows as u32, n as u32)?;
+        }
+        Ok(out)
+    }
+
+    /// `x`'s `n` rows of `cols` as half rows of `padded`, the tail zero.
+    fn rows_to_f16(
+        &mut self,
+        x: &VisionBuf,
+        n: usize,
+        cols: usize,
+        padded: usize,
+    ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
+        let out = self
+            .device()
+            .newBufferWithLength_options(n * padded * 2, MTLResourceOptions::StorageModeShared)
+            .ok_or(MetalError::BufferAllocFailed)?;
+        let (enc, device) = self.encoder()?;
+        let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, "vision_rows_to_f16")?;
+        enc.setComputePipelineState(&pipe.0);
+        // SAFETY: the buffers outlive the command buffer (it retains
+        // them), and `setBytes` copies each local before returning.
+        unsafe {
+            enc.setBuffer_offset_atIndex(Some(&x.buf), 0, 0);
+            enc.setBuffer_offset_atIndex(Some(&out), 0, 1);
+            for (idx, mut v) in [(2usize, cols as u32), (3, padded as u32), (4, n as u32)] {
+                enc.setBytes_length_atIndex(
+                    NonNull::new(&mut v as *mut u32 as *mut _).unwrap(),
+                    4,
+                    idx,
+                );
+            }
+        }
+        dispatch_counted(
+            &enc,
+            MTLSize {
+                width: padded.div_ceil(K_BLOCK),
+                height: n,
+                depth: 1,
+            },
+            MTLSize {
+                width: K_BLOCK,
+                height: 1,
+                depth: 1,
+            },
+        );
+        Ok(out)
+    }
+
+    /// `acc += x`, element by element.
+    pub fn add(&mut self, acc: &VisionBuf, x: &VisionBuf) -> Result<(), MetalError> {
+        assert_eq!(acc.len, x.len, "vision add: lengths");
+        if acc.len == 0 {
+            return Ok(());
+        }
+        let (enc, device) = self.encoder()?;
+        encode_vec_add(&enc, &device, &acc.buf, &x.buf, acc.len as u32)
+    }
+
+    /// `x[r] += bias` for every row of `bias.len()`.
+    pub fn add_rows(&mut self, x: &VisionBuf, bias: &[f32]) -> Result<(), MetalError> {
+        assert!(
+            !bias.is_empty() && x.len.is_multiple_of(bias.len()),
+            "vision add_rows: rows"
+        );
+        let (enc, device) = self.encoder()?;
+        let b_buf = upload_f32(&device, bias)?;
+        let rows = (x.len / bias.len()) as u32;
+        encode_vec_add_rows(&enc, &device, &x.buf, &b_buf, bias.len() as u32, rows)
+    }
+
+    /// `build_norm`: rows of `width` normalised, times `w`, plus `b`.
+    pub fn norm(
+        &mut self,
+        kind: VisionNorm,
+        x: &VisionBuf,
+        width: usize,
+        eps: f32,
+        w: Option<&[f32]>,
+        b: Option<&[f32]>,
+    ) -> Result<VisionBuf, MetalError> {
+        assert!(
+            width > 0 && x.len.is_multiple_of(width),
+            "vision norm: rows of width"
+        );
+        let rows = x.len / width;
+        let out = self.alloc(x.len)?;
+        if rows == 0 {
+            return Ok(out);
+        }
+        let (enc, device) = self.encoder()?;
+        match kind {
+            VisionNorm::Rms => {
+                let ones;
+                let weight = match w {
+                    Some(w) => w,
+                    None => {
+                        ones = vec![1f32; width];
+                        &ones
+                    }
+                };
+                let w_buf = upload_f32(&device, weight)?;
+                encode_rms_norm_batch(
+                    &enc,
+                    &device,
+                    &x.buf,
+                    &w_buf,
+                    &out.buf,
+                    width as u32,
+                    rows as u32,
+                    eps,
+                )?;
+                if let Some(b) = b {
+                    let b_buf = upload_f32(&device, b)?;
+                    encode_vec_add_rows(
+                        &enc,
+                        &device,
+                        &out.buf,
+                        &b_buf,
+                        width as u32,
+                        rows as u32,
+                    )?;
+                }
+            }
+            VisionNorm::Layer => {
+                let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, "vision_layer_norm_f32")?;
+                let w_buf = w.map(|w| upload_f32(&device, w)).transpose()?;
+                let b_buf = b.map(|b| upload_f32(&device, b)).transpose()?;
+                let flags = u32::from(w.is_some()) | (u32::from(b.is_some()) << 1);
+                enc.setComputePipelineState(&pipe.0);
+                // SAFETY: as in `rows_to_f16`; an absent weight or bias
+                // binds `x`, which the kernel never reads for it.
+                unsafe {
+                    enc.setBuffer_offset_atIndex(Some(&x.buf), 0, 0);
+                    enc.setBuffer_offset_atIndex(Some(&out.buf), 0, 1);
+                    enc.setBuffer_offset_atIndex(Some(w_buf.as_deref().unwrap_or(&x.buf)), 0, 2);
+                    enc.setBuffer_offset_atIndex(Some(b_buf.as_deref().unwrap_or(&x.buf)), 0, 3);
+                    let mut n_u = width as u32;
+                    enc.setBytes_length_atIndex(
+                        NonNull::new(&mut n_u as *mut u32 as *mut _).unwrap(),
+                        4,
+                        4,
+                    );
+                    let mut eps_f = eps;
+                    enc.setBytes_length_atIndex(
+                        NonNull::new(&mut eps_f as *mut f32 as *mut _).unwrap(),
+                        4,
+                        5,
+                    );
+                    let mut fl = flags;
+                    enc.setBytes_length_atIndex(
+                        NonNull::new(&mut fl as *mut u32 as *mut _).unwrap(),
+                        4,
+                        6,
+                    );
+                    enc.setThreadgroupMemoryLength_atIndex(32 * 4, 0);
+                }
+                let tg = width.next_power_of_two().clamp(32, 256);
+                dispatch_counted(
+                    &enc,
+                    MTLSize {
+                        width: rows,
+                        height: 1,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: tg,
+                        height: 1,
+                        depth: 1,
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    fn unary(&mut self, name: &'static str, x: &VisionBuf) -> Result<(), MetalError> {
+        if x.len == 0 {
+            return Ok(());
+        }
+        let (enc, device) = self.encoder()?;
+        let pipe = ensure_pipeline(&device, VISION_KERNEL_SRC, name)?;
+        enc.setComputePipelineState(&pipe.0);
+        // SAFETY: as in `rows_to_f16`.
+        unsafe {
+            enc.setBuffer_offset_atIndex(Some(&x.buf), 0, 0);
+            let mut n_u = x.len as u32;
+            enc.setBytes_length_atIndex(
+                NonNull::new(&mut n_u as *mut u32 as *mut _).unwrap(),
+                4,
+                1,
+            );
+        }
+        dispatch_counted(
+            &enc,
+            MTLSize {
+                width: x.len.div_ceil(256),
+                height: 1,
+                depth: 1,
+            },
+            MTLSize {
+                width: 256,
+                height: 1,
+                depth: 1,
+            },
+        );
+        Ok(())
+    }
+
+    /// `ggml_gelu`, in place.
+    pub fn gelu(&mut self, x: &VisionBuf) -> Result<(), MetalError> {
+        self.unary("vision_gelu_f32", x)
+    }
+
+    /// `ggml_gelu_quick`, in place.
+    pub fn gelu_quick(&mut self, x: &VisionBuf) -> Result<(), MetalError> {
+        self.unary("vision_gelu_quick_f32", x)
+    }
+
+    /// `ggml_swiglu_split(gate, up)`: `silu(gate) * up`.
+    pub fn swiglu(&mut self, gate: &VisionBuf, up: &VisionBuf) -> Result<VisionBuf, MetalError> {
+        assert_eq!(gate.len, up.len, "vision swiglu: lengths");
+        let out = self.alloc(up.len)?;
+        if up.len == 0 {
+            return Ok(out);
+        }
+        let (enc, device) = self.encoder()?;
+        encode_silu_mul(&enc, &device, &gate.buf, &up.buf, &out.buf, up.len as u32)?;
+        Ok(out)
+    }
+
+    /// The vision M-RoPE table for tokens at patch `(row, column)`
+    /// positions, heads of `d_head`: the row turns bands `0..d/4`, the
+    /// column bands `d/4..d/2`, each section's exponent from 0
+    /// ([`vision_rope_divisors`]), pairs `(i, i + d/2)`.
+    pub fn rope_table(
+        &mut self,
+        positions: &[(usize, usize)],
+        d_head: usize,
+    ) -> Result<VisionRopeTable, MetalError> {
+        assert!(
+            d_head >= 4 && d_head.is_multiple_of(4),
+            "vision rope: a head of four sections"
+        );
+        let to_u32 = |v: usize| u32::try_from(v).map_err(|_| MetalError::CommandFailed);
+        let mut pos = Vec::with_capacity(positions.len() * 4);
+        for &(y, x) in positions {
+            pos.extend([0, to_u32(y)?, to_u32(x)?, 0]);
+        }
+        let quarter = d_head / 4;
+        let bands: Vec<u32> = (0..d_head / 2)
+            .map(|i| if i < quarter { 1 } else { 2 })
+            .collect();
+        let device = self.device().clone();
+        Ok(VisionRopeTable {
+            pos: upload_u32(&device, &pos)?,
+            band_stream: upload_u32(&device, &bands)?,
+            divisors: upload_f32(&device, &vision_rope_divisors(d_head))?,
+            n_tokens: positions.len(),
+            d_head,
+        })
+    }
+
+    /// Rotates `x` (`[token, head, d_head]`) in place by `table`.
+    pub fn rope(
+        &mut self,
+        x: &VisionBuf,
+        n_head: usize,
+        table: &VisionRopeTable,
+    ) -> Result<(), MetalError> {
+        assert_eq!(
+            x.len,
+            table.n_tokens * n_head * table.d_head,
+            "vision rope: shape"
+        );
+        if x.len == 0 {
+            return Ok(());
+        }
+        let (enc, device) = self.encoder()?;
+        encode_rope_batch(
+            &enc,
+            &device,
+            MetalRope::new(MetalRopeLayout::Neox),
+            &x.buf,
+            n_head as u32,
+            table.d_head as u32,
+            VISION_ROPE_BASE,
+            EncodedPositions::Streams {
+                pos: &table.pos,
+                band_stream: &table.band_stream,
+            },
+            table.n_tokens as u32,
+            Some(&table.divisors),
+        )
+    }
+
+    /// `softmax(Q K^T / sqrt(d_head)) V` for `visible.len()` tokens of
+    /// `n_head` heads, K and V cast to f16 first (`build_attn`), query
+    /// `t` seeing keys `[visible[t].0, visible[t].1)`.
+    pub fn attention(
+        &mut self,
+        q: &VisionBuf,
+        k: &VisionBuf,
+        v: &VisionBuf,
+        (n_head, d_head): (usize, usize),
+        visible: &[(u32, u32)],
+    ) -> Result<VisionBuf, MetalError> {
+        let n = visible.len();
+        let width = n * n_head * d_head;
+        assert!(
+            q.len == width && k.len == width && v.len == width,
+            "vision attention: shapes"
+        );
+        assert!(
+            visible.iter().all(|&(lo, hi)| lo <= hi && hi as usize <= n),
+            "vision attention: a range past the keys"
+        );
+        let out = self.alloc(width)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        let device = self.device().clone();
+        let half = |len: usize| {
+            device
+                .newBufferWithLength_options(len * 2, MTLResourceOptions::StorageModeShared)
+                .ok_or(MetalError::BufferAllocFailed)
+        };
+        let (k_h, v_h) = (half(width)?, half(width)?);
+        let flat: Vec<u32> = visible.iter().flat_map(|&(lo, hi)| [lo, hi]).collect();
+        let ranges = upload_u32(&device, &flat)?;
+        let (enc, device) = self.encoder()?;
+        encode_f32_to_f16(&enc, &device, &k.buf, &k_h, width as u32)?;
+        encode_f32_to_f16(&enc, &device, &v.buf, &v_h, width as u32)?;
+        encode_gqa_prefill(
+            &enc,
+            &device,
+            &q.buf,
+            &k_h,
+            &v_h,
+            &out.buf,
+            n_head as u32,
+            n_head as u32,
+            d_head as u32,
+            n as u32,
+            0,
+            None,
+            AttnMask {
+                sinks: None,
+                window: 0,
+                visible: Some(&ranges),
+            },
+            PrefillAttnKernel::Auto,
+            false,
+        )?;
+        Ok(out)
+    }
+}
+
+impl Drop for VisionSession {
+    /// Nothing encoded is left half-built: a dropped session still runs
+    /// what it encoded, so no buffer is freed under a live dispatch.
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests;

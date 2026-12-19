@@ -420,9 +420,10 @@ mod served {
 
     /// The same three routes with the Metal decode switched on as `-ngl`
     /// switches it on (`FRINK_METAL`, `FRINK_METAL_ATTN`), which a plain
-    /// test process leaves off, and a check that the GPU did the work:
-    /// the image's rows through the device arms and the text after them
-    /// at the positions the image left.
+    /// test process leaves off, the encoder on Metal as
+    /// `--mmproj-offload`'s default puts it (step 6b), and a check that
+    /// the GPU did the work: the image's rows through the device arms
+    /// and the text after them at the positions the image left.
     ///
     /// Sabotage: drop the cache's position lag from the device row
     /// (`Decoder::device_row`); the tokens go wrong.
@@ -442,6 +443,11 @@ mod served {
         assert!(
             frink_core::metal_dense_enabled(),
             "Metal is off in this process; this run would test the CPU"
+        );
+        assert_eq!(
+            crate::media::encoder_device(),
+            frink_models::mmproj::decode::EncoderDevice::Metal,
+            "a process started without --no-mmproj-offload encodes on Metal"
         );
         let before = frink_metal::metal_encode_stats().dispatches;
         every_chat_route_answers_libmtmds_tokens().await;

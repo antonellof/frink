@@ -1065,6 +1065,8 @@ kernel void gqa_prefill(
     device const float* sinks [[buffer(10)]],
     constant uint& has_sinks [[buffer(11)]],
     constant uint& window [[buffer(12)]],
+    device const uint2* visible [[buffer(13)]],
+    constant uint& has_visible [[buffer(14)]],
     uint2 tgpig [[threadgroup_position_in_grid]],
     uint2 tid_tg [[thread_position_in_threadgroup]],
     uint2 tg_size [[threads_per_threadgroup]],
@@ -1081,6 +1083,12 @@ kernel void gqa_prefill(
     if (causal_len == 0u) return;
     // Sliding window: the first key this query sees.
     uint kv_lo = (window > 0u && causal_len > window) ? causal_len - window : 0u;
+    // Keys `[visible[qi].x, visible[qi].y)` in place of the causal range
+    // (`AttnMask::visible`): a vision tower's full or windowed attention.
+    if (has_visible != 0u) {
+        kv_lo = visible[qi].x;
+        causal_len = visible[qi].y;
+    }
 
     threadgroup float* m_sh = shared;
     threadgroup float* s_sh = shared + tg;
@@ -2079,17 +2087,27 @@ pub(crate) struct AttnMask<'a> {
     /// Keys a query sees, itself included; 0 is full causal. llama's
     /// `LLAMA_SWA_TYPE_STANDARD`: query `p` sees keys `(p - window, p]`.
     pub window: u32,
+    /// Per query `qi`, the keys `[lo, hi)` it sees (a `uint2` each), in
+    /// place of the causal range and the window: a vision encoder's
+    /// bidirectional attention, whole or block-diagonal
+    /// (docs/plans/multimodal.md, step 6b). Only the per-thread
+    /// `gqa_prefill` kernel reads it, so [`encode_gqa_prefill`] serves a
+    /// mask that carries one with that kernel and refuses to name another.
+    pub visible: Option<&'a ProtocolObject<dyn MTLBuffer>>,
 }
 
 impl AttnMask<'_> {
     /// Sinks at buffer 10, their flag at 11, the window at 12: the
-    /// slots every prefill kernel declares.
+    /// slots every prefill kernel declares. The visible ranges at 13 and
+    /// their flag at 14, which only `gqa_prefill` declares (a slot a
+    /// kernel does not declare is bound and never read).
     pub(crate) fn bind(
         &self,
         encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
         dummy: &ProtocolObject<dyn MTLBuffer>,
     ) {
         bind_sinks(encoder, self.sinks, dummy, 10, 11);
+        bind_sinks(encoder, self.visible, dummy, 13, 14);
         let mut w = self.window;
         // SAFETY: as in `bind_sinks`.
         unsafe {
@@ -2689,7 +2707,7 @@ fn encode_gqa(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn encode_gqa_prefill(
+pub(crate) fn encode_gqa_prefill(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     q: &ProtocolObject<dyn MTLBuffer>,
@@ -2707,6 +2725,17 @@ fn encode_gqa_prefill(
     kv_dequantized: bool,
 ) -> Result<(), MetalError> {
     let softcap = attn_softcap.filter(|&c| c > 0.0).unwrap_or(0.0);
+    // Only `gqa_prefill` reads per-query ranges (`AttnMask::visible`):
+    // any other kernel would attend causally and answer fluently wrong.
+    let kernel = match (mask.visible.is_some(), kernel) {
+        (true, PrefillAttnKernel::Auto | PrefillAttnKernel::Legacy) => PrefillAttnKernel::Legacy,
+        (true, _) => {
+            return Err(MetalError::Unsupported(
+                "per-query key ranges on a kernel other than gqa_prefill",
+            ))
+        }
+        (false, k) => k,
+    };
     if kernel == PrefillAttnKernel::Tensor {
         return crate::fa_tensor::encode(
             encoder,
@@ -4983,6 +5012,7 @@ fn encode_prefill_dense_layer(
         AttnMask {
             sinks: resident.extras.sinks(),
             window: window_u32(layer.window),
+            visible: None,
         },
     )?;
 
@@ -5837,6 +5867,7 @@ pub fn launch_prefill_attn_block(
         AttnMask {
             sinks: None,
             window: window_u32(window),
+            visible: None,
         },
     );
     encoder.endEncoding();
@@ -6001,6 +6032,7 @@ pub fn launch_gqa_prefill_host_masked(
     let mask = AttnMask {
         sinks: sinks_buf.as_deref(),
         window: window_u32(window),
+        visible: None,
     };
 
     let cmd_buf = shared

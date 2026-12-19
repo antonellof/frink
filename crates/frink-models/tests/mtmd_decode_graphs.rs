@@ -33,7 +33,7 @@ mod common;
 use common::mmproj::{fixture, read_ppm};
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, tokenize, Chunk, ImageRows, PromptText, DEFAULT_MEDIA_MARKER,
+    eval_chunks, tokenize, Chunk, EncoderDevice, ImageRows, PromptText, DEFAULT_MEDIA_MARKER,
 };
 use frink_models::tokenizer::{GgufSpmTokenizer, SpecialTokens};
 use frink_models::{Decoder, ModelConfig};
@@ -130,10 +130,23 @@ struct Run {
     kv: Vec<frink_core::cache::KvCache>,
 }
 
-fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit, decode: Decode) -> Run {
+/// How a run is served: the encoder's device and the decode's body.
+#[derive(Clone, Copy)]
+struct Serve {
+    encoder: EncoderDevice,
+    decode: Decode,
+}
+
+/// libmtmd's own loop on the host: the CPU encoder, one-token batches.
+const HOST: Serve = Serve {
+    encoder: EncoderDevice::Cpu,
+    decode: Decode::Batch,
+};
+
+fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit, serve: Serve) -> Run {
     let tower = VisionTower::open(fixture(&format!("{mmproj}_tiny.gguf"))).unwrap();
     let rows = tower
-        .encode_image(&read_ppm(&format!("{image}.ppm")))
+        .encode_image_on(&read_ppm(&format!("{image}.ppm")), serve.encoder)
         .unwrap();
 
     let path = fixture(&format!("{text}_tiny.gguf"));
@@ -173,7 +186,7 @@ fn run(mmproj: &str, text: &str, image: &str, g: &Golden, edit: Edit, decode: De
         if tokens.len() == g.tokens.len() {
             break;
         }
-        logits.push(match decode {
+        logits.push(match serve.decode {
             Decode::Batch => decoder.forward_batch_last(&[next], pos, &mut kv),
             Decode::Token => decoder.forward_token(next, pos, &mut kv),
         });
@@ -232,7 +245,7 @@ fn eval_by_hand(
 /// The worst logit difference and KL over every step, after checking
 /// the chunks, the position and the tokens.
 fn check(name: &str, mmproj: &str, text: &str, image: &str) -> (f32, f64) {
-    check_run(name, mmproj, text, image, TOL, Decode::Batch).0
+    check_run(name, mmproj, text, image, TOL, HOST).0
 }
 
 /// [`check`] at `tol`, decoding by `decode`, with the run.
@@ -242,10 +255,10 @@ fn check_run(
     text: &str,
     image: &str,
     tol: f32,
-    decode: Decode,
+    serve: Serve,
 ) -> ((f32, f64), Run) {
     let g = golden(name);
-    let got = run(mmproj, text, image, &g, Edit::None, decode);
+    let got = run(mmproj, text, image, &g, Edit::None, serve);
     assert_eq!(got.chunks, g.chunks, "{name}: mtmd_tokenize's chunks");
     assert_eq!(
         got.n_past, g.n_past,
@@ -375,7 +388,7 @@ fn the_image_positions_are_not_interchangeable() {
     ] {
         let g = golden(name);
         for edit in [Edit::SwapXy, Edit::FlatPositions] {
-            let got = run(mmproj, text, "large", &g, edit, Decode::Batch);
+            let got = run(mmproj, text, "large", &g, edit, HOST);
             let w = common::worst_vs(&got.logits[0], &g.logits[0]);
             eprintln!("{name}: sabotage misses by {w}");
             assert!(
@@ -425,6 +438,39 @@ mod metal {
     /// [`TOL`]: the position sabotages below miss by more than twice it.
     const METAL_TOL: f32 = 2.0 * TOL;
 
+    /// [`METAL_TOL`] with the encoder on Metal too (step 6b): the image
+    /// rows then carry the Metal encoder's own spread
+    /// (`tests/mmproj_metal_graphs.rs`, worst 8.5e-2 on an embedding
+    /// value), which the text tower carries into the logits. Measured on
+    /// the M5 Max (2026-12-19): worst 2.02e-2 over the eight goldens and
+    /// 32 steps (`qwen3vl_large`), p50 1.50e-2, max KL 2.8e-5, every
+    /// token libmtmd's. 1.5 times the worst; the position sabotages
+    /// below miss by 4.1e-2 and more.
+    const METAL_ENCODER_TOL: f32 = 0.03;
+
+    /// The two ways a Metal build serves an image, each with its bound:
+    /// the encoder on the host (`--no-mmproj-offload`, step 6a's
+    /// evidence) and on Metal (`--mmproj-offload`, the default), the
+    /// decode through the row body as `frink run` and the server decode.
+    const SERVES: [(&str, Serve, f32); 2] = [
+        (
+            "cpu encoder",
+            Serve {
+                encoder: EncoderDevice::Cpu,
+                decode: Decode::Token,
+            },
+            METAL_TOL,
+        ),
+        (
+            "metal encoder",
+            Serve {
+                encoder: EncoderDevice::Metal,
+                decode: Decode::Token,
+            },
+            METAL_ENCODER_TOL,
+        ),
+    ];
+
     fn metal_pinned() -> bool {
         if frink_metal::gpu::probe().is_none() {
             eprintln!("skip: no Metal GPU detected");
@@ -434,8 +480,10 @@ mod metal {
         true
     }
 
-    /// Every golden on Metal: the chunks, the position and the 32
-    /// tokens exactly, the logits within [`METAL_TOL`].
+    /// Every golden on Metal, with the encoder on the host and on the
+    /// device ([`SERVES`]): the chunks, the position and the 32 tokens
+    /// exactly, the logits within [`METAL_TOL`] and
+    /// [`METAL_ENCODER_TOL`].
     ///
     /// And that the device served the image: a Metal prefill leaves the
     /// rows it wrote as placeholders in the host cache (zeros,
@@ -456,67 +504,75 @@ mod metal {
             return;
         }
         frink_models::set_metal_greedy_argmax(false);
-        let mut spread = Vec::new();
-        for (name, mmproj, text, image) in GOLDENS {
-            let ((worst, _), got) = check_run(name, mmproj, text, image, METAL_TOL, Decode::Token);
-            spread.push(worst);
-            let g = golden(name);
-            let image_rows = |line: &str| -> Option<(usize, usize)> {
-                let mut f = line.strip_prefix("image ")?.split(' ');
-                let (nx, ny): (usize, usize) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
-                Some((nx, ny))
-            };
-            let before: usize = g
-                .chunks
-                .iter()
-                .take_while(|c| c.starts_with("text"))
-                .map(|c| c.split(' ').count() - 1)
-                .sum();
-            let (nx, ny) = g.chunks.iter().find_map(|c| image_rows(c)).unwrap();
-            for (l, cache) in got.kv.iter().enumerate() {
-                let width = cache.k_width();
-                let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
-                let rows = &k[before * width..(before + nx * ny) * width];
-                assert!(
-                    rows.iter().all(|&v| v == 0.0),
-                    "{name}: layer {l}'s image rows are real on the host, so the host body \
+        for (how, serve, tol) in SERVES {
+            let mut spread = Vec::new();
+            for (name, mmproj, text, image) in GOLDENS {
+                let ((worst, _), got) = check_run(name, mmproj, text, image, tol, serve);
+                spread.push(worst);
+                let g = golden(name);
+                let image_rows = |line: &str| -> Option<(usize, usize)> {
+                    let mut f = line.strip_prefix("image ")?.split(' ');
+                    let (nx, ny): (usize, usize) =
+                        (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+                    Some((nx, ny))
+                };
+                let before: usize = g
+                    .chunks
+                    .iter()
+                    .take_while(|c| c.starts_with("text"))
+                    .map(|c| c.split(' ').count() - 1)
+                    .sum();
+                let (nx, ny) = g.chunks.iter().find_map(|c| image_rows(c)).unwrap();
+                for (l, cache) in got.kv.iter().enumerate() {
+                    let width = cache.k_width();
+                    let k = cache.k_rows().to_f32_cow_read_as(cache.types().k);
+                    let rows = &k[before * width..(before + nx * ny) * width];
+                    assert!(
+                        rows.iter().all(|&v| v == 0.0),
+                        "{name}: layer {l}'s image rows are real on the host, so the host body \
                      served them and not the Metal arms"
-                );
+                    );
+                }
             }
+            spread.sort_by(f32::total_cmp);
+            eprintln!(
+                "metal-mtmd ({how}): worst {:.3e}, p50 {:.3e} over {} goldens",
+                spread[spread.len() - 1],
+                spread[spread.len() / 2],
+                spread.len()
+            );
         }
-        spread.sort_by(f32::total_cmp);
-        eprintln!(
-            "metal-mtmd: worst {:.3e}, p50 {:.3e} over {} goldens",
-            spread[spread.len() - 1],
-            spread[spread.len() / 2],
-            spread.len()
-        );
     }
 
     /// The image's positions decide the answer on the device too: its
     /// rows' `y` and `x` swapped, or taken at text positions, miss
-    /// libmtmd by more than twice [`METAL_TOL`]. Without this, a Metal
-    /// kernel that rotated every embedding row at `t` (the text run)
-    /// would pass the test above wherever f16 rounding hid it.
+    /// libmtmd by more than twice [`METAL_TOL`] with the host's
+    /// encoder, and by more than [`METAL_ENCODER_TOL`] with Metal's.
+    /// Without this, a Metal kernel that rotated every embedding row at
+    /// `t` (the text run) would pass the test above wherever f16
+    /// rounding hid it.
     #[test]
     #[ignore = "needs Apple Metal GPU"]
     fn metal_image_positions_are_not_interchangeable() {
         if !metal_pinned() {
             return;
         }
-        for (name, mmproj, text) in [
-            ("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text"),
-            ("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text"),
-        ] {
-            let g = golden(name);
-            for edit in [Edit::SwapXy, Edit::FlatPositions] {
-                let got = run(mmproj, text, "large", &g, edit, Decode::Token);
-                let w = common::worst_vs(&got.logits[0], &g.logits[0]);
-                eprintln!("{name}: Metal sabotage misses by {w}");
-                assert!(
-                    w > 2.0 * METAL_TOL,
-                    "{name}: a sabotaged position rule misses by only {w} on Metal"
-                );
+        let floors = [2.0 * METAL_TOL, METAL_ENCODER_TOL];
+        for ((how, serve, _), floor) in SERVES.into_iter().zip(floors) {
+            for (name, mmproj, text) in [
+                ("qwen2vl_large", "qwen2vl_mmproj", "qwen2vl_text"),
+                ("qwen3vl_large", "qwen3vl_mmproj", "qwen3vl_text"),
+            ] {
+                let g = golden(name);
+                for edit in [Edit::SwapXy, Edit::FlatPositions] {
+                    let got = run(mmproj, text, "large", &g, edit, serve);
+                    let w = common::worst_vs(&got.logits[0], &g.logits[0]);
+                    eprintln!("{name} ({how}): Metal sabotage misses by {w}");
+                    assert!(
+                        w > floor,
+                        "{name} ({how}): a sabotaged position rule misses by only {w} on Metal"
+                    );
+                }
             }
         }
     }

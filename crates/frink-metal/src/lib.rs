@@ -132,6 +132,11 @@ mod fa_vec_decode;
 #[cfg(feature = "metal")]
 pub mod decode_dense;
 
+/// A vision encoder's ops on the device, one command buffer until the
+/// host reads (docs/plans/multimodal.md, step 6b).
+#[cfg(feature = "metal")]
+pub mod vision;
+
 /// LFM2's short convolution, a token mixer the dense decode stack runs
 /// in place of attention on a conv layer.
 #[cfg(feature = "metal")]

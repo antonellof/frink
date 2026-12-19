@@ -29,9 +29,10 @@
 //! hidden state after its own layer `j` (`src/models/qwen3vl.cpp`'s
 //! `deepstack_out`); that is the decode step's, not this file's.
 
+use super::backend::{Host, Tap, VisionOps};
 use super::config::{MmprojError, Qwen3VlVision};
 use super::graph::{
-    resize_position_embeddings, rope_caches, temporal_merge_patches, BlockInputs, PatchGrid,
+    resize_position_embeddings, rope_positions, temporal_merge_patches, BlockInputs, PatchGrid,
 };
 use super::ops::VisionRope;
 use super::preprocess::NormalizedImage;
@@ -43,9 +44,10 @@ impl Qwen3VlVision {
     }
 
     /// The embeddings libmtmd's `mtmd_encode_chunk` produces for one
-    /// image: [`PatchGrid::n_tokens`] rows of [`Self::n_embd_out`].
+    /// image: [`PatchGrid::n_tokens`] rows of [`Self::n_embd_out`], on
+    /// the host CPU.
     pub fn encode(&self, img: &NormalizedImage) -> Result<Vec<f32>, MmprojError> {
-        self.encode_tapped(img, &mut |_, _| {})
+        self.encode_with(&mut Host, img, &mut Tap::none())
     }
 
     /// [`Self::encode`], handing `tap` each intermediate under libmtmd's
@@ -56,33 +58,38 @@ impl Qwen3VlVision {
         img: &NormalizedImage,
         tap: &mut dyn FnMut(&str, &[f32]),
     ) -> Result<Vec<f32>, MmprojError> {
+        self.encode_with(&mut Host, img, &mut Tap::new(tap))
+    }
+
+    /// The tower on backend `b` ([`VisionOps`]).
+    pub fn encode_with<B: VisionOps>(
+        &self,
+        b: &mut B,
+        img: &NormalizedImage,
+        tap: &mut Tap,
+    ) -> Result<Vec<f32>, MmprojError> {
         let hp = &self.hparams;
         let grid = self.grid(img)?;
         let e = hp.n_embd;
 
-        let mut inp = temporal_merge_patches(&self.patch, hp, img, &grid);
-        for row in inp.chunks_exact_mut(e) {
-            for (v, b) in row.iter_mut().zip(&self.patch_bias) {
-                *v += b;
-            }
-        }
+        let mut inp = temporal_merge_patches(b, &self.patch, hp, img, &grid)?;
+        b.add_rows(&mut inp, &self.patch_bias)?;
         let pos = grid.to_merge_order(&resize_position_embeddings(&self.pos_embd, &grid, e), e);
-        for (v, p) in inp.iter_mut().zip(&pos) {
-            *v += p;
-        }
-        tap("inp_pos_emb", &inp);
+        let pos = b.upload(pos)?;
+        b.add(&mut inp, &pos)?;
+        tap.emit(b, || "inp_pos_emb".to_string(), &inp)?;
 
         let mut inp_l = match &self.pre_ln {
-            Some(ln) => ln.forward(&inp, e, hp.eps, hp.norm),
+            Some(ln) => b.norm(ln, &inp, e, hp.eps, hp.norm)?,
             None => inp,
         };
         let rope = VisionRope::new(hp.d_head);
-        let caches = rope_caches(&rope, &grid, |t| t);
+        let table = b.rope_table(&rope, &rope_positions(&grid, |t| t))?;
         let inputs = BlockInputs {
             hp,
             n: grid.n_patches(),
             rope: &rope,
-            caches: &caches,
+            table: &table,
             window_ends: None,
         };
 
@@ -93,17 +100,22 @@ impl Qwen3VlVision {
         let mut deepstack = self.deepstack.iter().peekable();
         let mut features = Vec::with_capacity(self.deepstack.len());
         for (il, layer) in self.layers.iter().enumerate() {
-            inp_l = layer.forward(&inp_l, &inputs, il, tap);
+            inp_l = layer.forward(b, &inp_l, &inputs, il, tap)?;
             if let Some(ds) = deepstack.next_if(|ds| ds.layer == il) {
-                let normed = ds.norm.forward(&inp_l, 4 * e, hp.eps, hp.norm);
-                features.push(ds.mlp.forward(&normed, m));
+                let normed = b.norm(&ds.norm, &inp_l, 4 * e, hp.eps, hp.norm)?;
+                features.push(ds.mlp.forward(b, &normed, m)?);
             }
         }
 
         if let Some(ln) = &self.post_ln {
-            inp_l = ln.forward(&inp_l, e, hp.eps, hp.norm);
+            inp_l = b.norm(ln, &inp_l, e, hp.eps, hp.norm)?;
         }
-        let main = self.merger.forward(&inp_l, m);
+        let main = self.merger.forward(b, &inp_l, m)?;
+        let main = b.download(main)?;
+        let features = features
+            .into_iter()
+            .map(|f| b.download(f))
+            .collect::<Result<Vec<_>, _>>()?;
 
         // `ggml_concat(embeddings, deepstack_features, 0)`: per merged
         // token, the main row, then each deepstack block's in order.

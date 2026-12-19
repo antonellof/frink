@@ -26,8 +26,10 @@
 //!   `mtmd_decode_use_non_causal`). Only the last text chunk's last
 //!   token has logits.
 
+use super::backend::{Host, Tap, VisionOps};
 use super::config::{MmprojError, VisionHparams, VisionTower};
-use super::preprocess::{preprocess, RgbImage};
+pub use super::placement::EncoderDevice;
+use super::preprocess::{preprocess, NormalizedImage, RgbImage};
 use crate::tokenizer::SpecialTokens;
 use crate::Decoder;
 use frink_core::cache::KvCache;
@@ -94,13 +96,35 @@ impl VisionTower {
     }
 
     /// One decoded RGB image to its rows: the projector's preprocessing
-    /// (`smart_resize`, Pillow's bicubic, mean and std), then the tower.
+    /// (`smart_resize`, Pillow's bicubic, mean and std), then the tower
+    /// on the host CPU.
     pub fn encode_image(&self, img: &RgbImage) -> Result<ImageRows, MmprojError> {
+        self.encode_image_on(img, EncoderDevice::Cpu)
+    }
+
+    /// [`Self::encode_image`] with the tower on `device`
+    /// ([`EncoderDevice::resolve`] is llama.cpp's choice of it).
+    pub fn encode_image_on(
+        &self,
+        img: &RgbImage,
+        device: EncoderDevice,
+    ) -> Result<ImageRows, MmprojError> {
         let hp = self.hparams();
         let img = preprocess(img, hp.resize, hp.image_mean, hp.image_std);
-        let (grid, data) = match self {
-            Self::Qwen2Vl(v) => (v.grid(&img)?, v.encode(&img)?),
-            Self::Qwen3Vl(v) => (v.grid(&img)?, v.encode(&img)?),
+        let grid = match self {
+            Self::Qwen2Vl(v) => v.grid(&img)?,
+            Self::Qwen3Vl(v) => v.grid(&img)?,
+        };
+        let data = match device {
+            EncoderDevice::Cpu => self.encode_with(&mut Host, &img)?,
+            #[cfg(feature = "metal")]
+            EncoderDevice::Metal => self.encode_with(&mut super::metal::MetalOps::new()?, &img)?,
+            #[cfg(not(feature = "metal"))]
+            EncoderDevice::Metal => {
+                return Err(MmprojError::Refused(
+                    "the vision encoder on Metal in a build without --features metal".into(),
+                ))
+            }
         };
         Ok(ImageRows {
             data,
@@ -108,6 +132,19 @@ impl VisionTower {
             nx: grid.nx / 2,
             ny: grid.ny / 2,
         })
+    }
+}
+
+impl VisionTower {
+    fn encode_with<B: VisionOps>(
+        &self,
+        b: &mut B,
+        img: &NormalizedImage,
+    ) -> Result<Vec<f32>, MmprojError> {
+        match self {
+            Self::Qwen2Vl(v) => v.encode_with(b, img, &mut Tap::none()),
+            Self::Qwen3Vl(v) => v.encode_with(b, img, &mut Tap::none()),
+        }
     }
 }
 

@@ -39,9 +39,12 @@
 //!   client sends the bytes as a `data:` URI. `docs/API.md` says so.
 //! - **One image per request**, until the oracle holds more.
 //! - **No audio or video** (#855).
-//! - **CPU builds only** until step 6, and only on the private decode
-//!   loop: `--mmproj` is refused at startup beside continuous
-//!   batching, the KV pool, the paged store and a draft model.
+//! - **CPU and Metal builds only** until the rest of step 6, and only
+//!   on the private decode loop: `--mmproj` is refused at startup
+//!   beside continuous batching, the KV pool, the paged store and a
+//!   draft model. On Metal the encoder runs on the device unless
+//!   `--no-mmproj-offload` or `-dev cpu` keeps it on the host
+//!   ([`encoder_device`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -49,7 +52,7 @@ use std::sync::{Arc, OnceLock};
 use frink_core::cache::KvCache;
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, image_backend_refusal, tokenize, Chunk, Evaluated, PromptText,
+    eval_chunks, image_backend_refusal, tokenize, Chunk, EncoderDevice, Evaluated, PromptText,
 };
 use frink_models::mmproj::image::{decode_image, ImageError};
 use frink_models::tokenizer::SpecialTokens;
@@ -107,8 +110,9 @@ pub(crate) fn install(
     let tower = check(loaded, model_path.as_deref(), &path, conflicts)?;
     let model_path = canonical(Path::new(&model_path.unwrap_or_default()));
     tracing::info!(
-        "multimodal projector {path}: image input on the chat routes for {}",
-        model_path.display()
+        "multimodal projector {path}: image input on the chat routes for {}, encoder on {}",
+        model_path.display(),
+        encoder_device().as_str()
     );
     PROJECTOR
         .set(Projector {
@@ -183,6 +187,17 @@ pub(crate) fn projector_for(path: Option<&str>) -> Option<Arc<VisionTower>> {
     let projector = PROJECTOR.get()?;
     let path = canonical(Path::new(path?));
     (path == projector.model_path).then(|| Arc::clone(&projector.tower))
+}
+
+/// Where a projector's encoder runs: `--mmproj-offload` and `-dev` as
+/// this process was started with them, read as `mtmd_select_device`
+/// reads them ([`EncoderDevice::resolve`]), once.
+pub(crate) fn encoder_device() -> EncoderDevice {
+    static ENCODER: OnceLock<EncoderDevice> = OnceLock::new();
+    *ENCODER.get_or_init(|| {
+        let ask = crate::cli::offload_ask();
+        EncoderDevice::resolve(ask.mmproj_offload.unwrap_or(true), ask.device)
+    })
 }
 
 /// `--media-path`, as the server reads it on every request.
@@ -536,7 +551,7 @@ pub(crate) fn chunks(
     let rows = media
         .images
         .iter()
-        .map(|img| tower.encode_image(img))
+        .map(|img| tower.encode_image_on(img, encoder_device()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| DecodeError::Unsupported(format!("the projector: {e}")))?;
     let text = PromptText {

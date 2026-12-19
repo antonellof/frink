@@ -87,8 +87,8 @@ model's layers; it is its own tower here, built from the same blocks
    with upstream's URL rules (5b, landed, below).
 6. **The GPU backends**: decoding through an image on the device
    bodies, Metal first (6a, landed, below), then CUDA, ROCm and Vulkan;
-   then the vision encoder on the GPU (Metal, CUDA), each against the
-   CPU encoder.
+   then the vision encoder on the GPU, Metal first (6b, landed, below),
+   then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them.
 
 ## What is refused
@@ -302,7 +302,7 @@ or `Qkv::Fused`, its FFN a `BlockFfn`), the GELU merger MLP and
 | `build_inp_temporal_merge` (both halves of the Conv3D), the 2x2 merge permutation, then `+ patch_bias` | `temporal_merge_patches`, then the bias per channel |
 | `resize_position_embeddings(BILINEAR \| ALIGN_CORNERS)`: the `(int) sqrt(ne[1])`-sided table as is when the patch grid is its square, else `ggml_interpolate` to `nx` by `ny` patches; F32 only | `graph::resize_position_embeddings`, `ops::interpolate_bilinear_align_corners`: step `(out-1)/(in-1)` in f32 (`out/in` when a side is 1), source `i / step` with no half-pixel offset, floor and neighbour clamped, weight clamped to [0, 1], the four taps contracted as clang does |
 | the resized table put in the merge order (`cont_4d`, `reshape_4d`, `permute(0, 2, 1, 3)`) and added after the bias | `PatchGrid::to_merge_order`, then added |
-| the vision M-RoPE still applied (`ggml_rope_multi`, `GGML_ROPE_TYPE_VISION`, sections of `d_head / 4`), positions written by the same input setter case as Qwen2-VL | the same `VisionRope` and `rope_caches`: the learned table is added once at the input, the rotation runs in every block |
+| the vision M-RoPE still applied (`ggml_rope_multi`, `GGML_ROPE_TYPE_VISION`, sections of `d_head / 4`), positions written by the same input setter case as Qwen2-VL | the same `VisionRope` and rope positions (`rope_positions`): the learned table is added once at the input, the rotation runs in every block |
 | `attn_qkv` + `qkv_b`, Q, K, V viewed at offsets 0, `n_embd`, `2 * n_embd` | `Qkv::Fused`, split per row; a file whose heads do not tile `n_embd` refused |
 | LayerNorm everywhere (`NORM_TYPE_NORMAL`), no `pre_ln` in the converter's output | `NormKind::Layer` |
 | `build_ffn(up, up_b, NULL, NULL, down, down_b, hparams.ffn_op)` with `FFN_GELU` from `clip.use_gelu`; Qwen3-VL is not in the legacy up/down swap | `BlockFfn::Gelu` (`ggml_gelu`, the f16 table); no swap |
@@ -736,8 +736,8 @@ An image decodes on a Metal build, on the device: `frink -m
 qwen3-vl.gguf --mmproj mmproj.gguf --image cat.png -ngl all`, and the
 server's chat routes the same. With `-ngl 0`, `-dev none` or layers
 left on the host, the host bodies of step 4b run, as on a CPU build.
-The vision encoder stays on the CPU (step 6 owns moving it); its rows
-are uploaded as the batch's input like a token's embedding.
+The vision encoder stayed on the CPU in this step (6b moved it); its
+rows are uploaded as the batch's input like a token's embedding.
 
 The position and row model. After an image the cache holds `nx * ny`
 rows where the position advanced by `max(nx, ny)`, so the rows run
@@ -810,6 +810,127 @@ ADR 0009 already lists:
 - The text suites (CI's Metal list, `decode_step_graphs` and the rest,
   and `frink-metal`'s own) print the same deltas as before the change.
 
+## Step 6b as landed
+
+The vision encoder runs on Metal on a Metal build: `frink -m
+qwen3-vl.gguf --mmproj mmproj.gguf --image cat.png` encodes the image on
+the device whatever `-ngl` says, and `--no-mmproj-offload` or `-dev cpu`
+keeps it on the host. `frink run` prints `frink: vision encoder on
+Metal` (or `CPU`) when it encodes an image; the server logs the same
+at startup.
+
+Placement is llama.cpp's (`common/arg.cpp:2621`, `:914`,
+`tools/mtmd/mtmd-subcontext.cpp:59` at the pin): `--mmproj-offload`
+(`LLAMA_ARG_MMPROJ_OFFLOAD` on the server) is on by default and
+`--no-mmproj-offload` turns it off; with it on, a `-dev` list names the
+projector's device and `-dev none` (frink's `cpu` too) turns the GPU
+off for it; with no `-dev`, `mtmd_select_device` takes the first GPU.
+`-ngl` is never read. `mmproj::placement::EncoderDevice::resolve` is
+that rule; `frink run` and the server both call it. A CUDA, ROCm or
+Vulkan build has no GPU encoder, and it does not decode an image either
+(6a), so there the question does not arise. `-mmdev` /
+`--mmproj-device` stays refused: frink has one device per build to
+name.
+
+The graph is the CPU encoder's, written once (ADR 0004):
+`mmproj::backend::VisionOps` is the ops a tower asks for (patch
+embedding, norm, linear, QKV, the M-RoPE table and rotation,
+attention, add, GELU, quick GELU, SwiGLU), and `graph.rs`, `qwen2vl.rs`
+and `qwen3vl.rs` are generic over it. `backend::Host` is the step 1 to
+3 arithmetic, call for call, so the CPU goldens still match bit for
+bit; `mmproj::metal::MetalOps` runs the same calls on the device. The
+whole tower is one command buffer (`frink_metal::vision::VisionSession`);
+the host reads back only what it permutes (Qwen2.5-VL's window order
+before the blocks and its inverse after the merger), the deepstack rows
+and the answer. Taps (`encode_tapped`) read back only when a tap is
+set.
+
+Each op is an existing `frink-metal` kernel where one fits (ADR 0010):
+
+| op | kernel |
+|---|---|
+| patch embedding, every linear, the fused QKV (as three row ranges) | `f32_mul_mm_sg_f16`, `kernel_mul_mm`'s staging: both sides half, f32 accumulation. The weight is uploaded once, F16 widened to f32 (the tile rounds it back to the same half) and every row zero-padded to a multiple of 32; the activations are converted to half rows padded the same way. A tower's K of 588 (a 14-pixel patch) or 3420 (Qwen2.5-VL's FFN) is no whole number of the GEMM's blocks, and ggml-metal zero-fills the same tail |
+| biases, residuals, the Qwen3-VL patch bias and position add | `vec_add_f32`, `vec_add_rows_f32` |
+| RMS norm (Qwen2.5-VL) | `rms_norm_f32` |
+| SwiGLU (Qwen2.5-VL) | `silu_mul_f32` |
+| the vision M-RoPE | `rope_neox_pairs` over 6a's four position streams: bands below `d/4` turn by the patch row, the rest by the column, and a per-band divisor `10000^((4 (i mod d/4) - 2i) / d)` restarts the second section's exponent as `ggml_mrope_cache_init` does for vision |
+| attention, whole or in windows | `gqa_prefill`, which takes any head width (80 for Qwen2-VL and 2.5-VL, 72 or 64 for Qwen3-VL), with a new per-query key range (`AttnMask::visible`): Qwen2.5-VL's block-diagonal windows are each query's `[start, end)`. K and V cast to f16 first (`build_attn`) |
+
+Four small kernels are new, each ggml-metal's at the pin: LayerNorm
+(`kernel_norm_f32`'s two passes, then weight and bias), GELU and quick
+GELU (`unary.metal`'s tanh and sigmoid forms, in f32: ggml-metal does
+not use the CPU's f16 table), and the half conversion with zero padding
+above.
+
+What real mmprojs ship: ggml-org's and Qwen's Qwen-VL projectors come
+in F32, F16, BF16 and Q8_0. The loader takes F32 and F16 (step 1), so
+the device does too; BF16 and Q8_0 are refused by name on every build,
+as before.
+
+### Proof
+
+On the M5 Max (2026-12-19). The libmtmd goldens are the CPU's (steps 1
+to 3); libmtmd's own Metal run is not an oracle here, so the bound is
+the device arithmetic's rounding, measured:
+
+- `tests/mmproj_metal_graphs.rs`'s
+  `every_golden_on_metal_is_libmtmds_within_rounding` (`#[ignore]`, in
+  CI's Metal job) encodes all seven step 1 to 3 goldens on Metal and
+  holds each to libmtmd and to the CPU encoder:
+
+  | golden | max \|Metal - libmtmd\| | mean |
+  |---|---|---|
+  | qwen2vl_small | 2.58e-2 | 5.31e-3 |
+  | qwen2vl_large | 4.00e-2 | 6.13e-3 |
+  | qwen2vl_f16 | 1.78e-2 | 4.18e-3 |
+  | qwen25vl_wide | 5.04e-2 | 7.88e-3 |
+  | qwen25vl_grid | 8.49e-2 | 9.60e-3 |
+  | qwen3vl_small | 1.88e-2 | 1.78e-3 |
+  | qwen3vl_large | 1.84e-2 | 1.80e-3 |
+
+  on values up to about 27, and against the CPU encoder the same to
+  three digits (the CPU is libmtmd bit for bit). The bounds are 0.12
+  on the max and 0.015 on the mean. Each sabotage misses them: GELU
+  without its cubic term (max 0.10 to 0.54, mean 0.020 to 0.043 on
+  every golden), the attention windows ignored (8.1), the M-RoPE's row
+  and column swapped (7.2), its per-section divisor dropped (6.6),
+  LayerNorm's bias dropped (5.5), quick GELU's 1.702 made 1 (0.73).
+  Where the distance comes from: the GEMM's half staging, which the
+  tower meets five times between the image and a row (half's relative
+  step is 2^-11), and GELU in f32 where the CPU looks it up in an f16
+  table.
+- `encoding_on_metal_runs_the_metal_encoder` holds that
+  `encode_image_on(Metal)`, the call `frink run` and the server make,
+  is the Metal encoder bit for bit and not the CPU's; routing it to
+  the host turns it red.
+- `frink-metal`'s `vision::tests` hold each op to a scalar twin in f64
+  (`#[ignore]`, in CI's `frink-metal --ignored` run): the GEMM at K of
+  108, 588, 128 and 32 against the half-staged sum (2e-3; F16 weights
+  give the F32 weights' bits), LayerNorm at widths 32 to 4304 on rows
+  with a mean of 40 (1e-4), GELU and quick GELU (2e-6), the vision
+  M-RoPE at head widths 16, 72 and 80 (1e-4) and the ranged attention
+  whole and in uneven windows at the same widths (1e-3). Sabotaged once
+  each: both pads non-zero, LayerNorm's bias, GELU's cubic term, the
+  rope's sections swapped or its divisor dropped, the key ranges
+  ignored.
+- The step 4b goldens through Metal: `tests/mtmd_decode_graphs.rs`'s
+  `metal_decodes_through_an_image_as_libmtmd_does` now runs every golden
+  twice, the encoder on the host (6a's bound, `METAL_TOL` 1e-2: worst
+  4.2e-3) and on Metal (`METAL_ENCODER_TOL` 3e-2: worst 2.02e-2, p50
+  1.50e-2, max KL 2.8e-5), every token libmtmd's both times;
+  `metal_image_positions_are_not_interchangeable` misses by 0.041 to
+  1.09 with either encoder. The rope sabotage above turns the Metal
+  encoder run red at the first step (1.75).
+- `frink-cli`'s `tests/image_cli.rs` runs the host engine with
+  `--no-mmproj-offload` and the Metal engine with the default, each
+  printing where it encoded and libmtmd's 32 tokens; the server's
+  `on_metal_an_image_reaches_libmtmds_tokens_through_every_chat_route`
+  encodes on Metal by the default. The flags are held by
+  `the_encoder_goes_where_mmproj_offload_and_dev_put_it`,
+  `mmproj_offload_reads_its_flags_then_its_variable` and
+  `the_encoder_goes_where_mtmd_select_device_puts_it`, each sabotaged
+  once.
+
 ## What remains
 
 - **More than one image** per prompt: the oracle (`mtmd_decode.cpp`)
@@ -822,7 +943,14 @@ ADR 0009 already lists:
 - **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate
   row `b` at `start_pos + b` and take the KV row from the position, so
   those builds refuse to decode an image. Each needs step 6a's
-  positions and rows and a run on its hardware. The vision encoder
-  runs on the CPU on every build; a GPU encoder is to be held to the
-  CPU encoder.
+  positions and rows and a run on its hardware, and a CUDA encoder
+  (`VisionOps` over its kernels) held to the CPU encoder as 6b holds
+  Metal's.
+- **The Metal encoder's leftovers.** BF16 and Q8_0 mmprojs (both ship)
+  need the CPU form and a golden first, then the device's. An F16
+  weight is resident widened to f32, twice its file size on the device.
+  Attention runs the scalar `gqa_prefill` kernel, since no simdgroup
+  attention kernel takes head widths of 80 or 72 or a per-query key
+  range. The four new kernels are untuned, and nothing here was
+  measured for speed (ADR 0006).
 - **Step 7**, the other projectors.

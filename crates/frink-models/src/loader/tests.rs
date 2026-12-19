@@ -120,7 +120,14 @@ fn build_metadata_gguf(kvs: &[(&str, Kv)]) -> Vec<u8> {
 }
 
 fn open_metadata_gguf(tag: &str, kvs: &[(&str, Kv)]) -> frink_gguf::GgufFile {
-    let tmp = std::env::temp_dir().join(format!("frink_test_meta_{tag}.gguf"));
+    // One file per call: tests that build the same arch run in parallel,
+    // and one removing the file another is about to open failed CI.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!(
+        "frink_test_meta_{tag}_{}_{n}.gguf",
+        std::process::id()
+    ));
     std::fs::write(&tmp, build_metadata_gguf(kvs)).unwrap();
     let file = frink_gguf::GgufFile::open(&tmp).expect("header-only file must parse");
     std::fs::remove_file(&tmp).ok();

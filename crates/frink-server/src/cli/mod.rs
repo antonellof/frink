@@ -114,11 +114,24 @@ pub struct ServerArgs {
     /// The multimodal projector for `-m`, llama.cpp's `-mm` /
     /// `--mmproj`: an `image_url` part on the chat routes (and Responses'
     /// `input_image`, Messages' `image`) is decoded through it. Sets
-    /// `FRINK_MMPROJ_PATH`. CPU builds only until the GPU step of
-    /// docs/plans/multimodal.md, and refused at startup beside
-    /// continuous batching, the KV pool, the paged store and a draft.
+    /// `FRINK_MMPROJ_PATH`. CPU and Metal builds until the rest of the
+    /// GPU step of docs/plans/multimodal.md, and refused at startup
+    /// beside continuous batching, the KV pool, the paged store and a
+    /// draft.
     #[arg(long = "mmproj", visible_alias = "mm", value_name = "FILE")]
     mmproj: Option<String>,
+
+    /// Run the projector's encoder on the GPU, llama.cpp's
+    /// `--mmproj-offload` (`LLAMA_ARG_MMPROJ_OFFLOAD`, the default). On
+    /// a Metal build it runs on Metal unless `-dev cpu` / `-dev none`
+    /// keeps it on the host; `-ngl` does not move it, as upstream.
+    #[arg(long = "mmproj-offload", overrides_with = "no_mmproj_offload")]
+    mmproj_offload: bool,
+
+    /// Run the projector's encoder on the CPU, llama.cpp's
+    /// `--no-mmproj-offload`.
+    #[arg(long = "no-mmproj-offload", overrides_with = "mmproj_offload")]
+    no_mmproj_offload: bool,
 
     /// The directory a `file://` image URL is read from, llama.cpp's
     /// `--media-path`. Unset, a `file://` URL is refused. Sets
@@ -570,6 +583,9 @@ fn model_layer_count(path: &str) -> Option<usize> {
 pub(crate) struct OffloadAsk {
     pub(crate) layers: Option<GpuLayers>,
     pub(crate) device: Option<OffloadDevice>,
+    /// `--mmproj-offload` / `--no-mmproj-offload`, `None` for neither
+    /// (on, upstream's default).
+    pub(crate) mmproj_offload: Option<bool>,
 }
 
 /// Set once by [`record_offload_ask`], from `run_server` alone: unset
@@ -584,7 +600,14 @@ pub(crate) fn record_offload_ask(args: &ServerArgs) {
     let _ = OFFLOAD_ASK.set(OffloadAsk {
         layers: args.n_gpu_layers,
         device: args.device,
+        mmproj_offload: mmproj_offload(args),
     });
+}
+
+/// `--mmproj-offload` / `--no-mmproj-offload` (and their variable):
+/// `None` when neither was given.
+pub(crate) fn mmproj_offload(args: &ServerArgs) -> Option<bool> {
+    frink_core::argv::flag_pair(args.mmproj_offload, args.no_mmproj_offload)
 }
 
 /// The offload this process was started with, for the model loader.
@@ -608,7 +631,7 @@ pub(crate) fn refuse_offload_the_engine_cannot_do(
     if !frink_models::INKLING2_ARCHES.contains(&arch) {
         return Ok(());
     }
-    let OffloadAsk { layers, device } = ask;
+    let OffloadAsk { layers, device, .. } = ask;
     let offload = layers.is_none_or(GpuLayers::offload_enabled);
     if offload
         && matches!(
