@@ -1,4 +1,4 @@
-//! The five AVX2 `×4` GEMMs against the scalar twins they replace.
+//! The three AVX2 `×4` GEMMs against the scalar twins they replace.
 //!
 //! Each kernel is held against `AccelX4::Portable` — the same
 //! `gemm_*_acts_x4_scalar_8` reference the NEON i8mm kernels are held
@@ -17,9 +17,7 @@
 
 use super::*;
 use crate::repack::*;
-use crate::{
-    Q4_0_BLOCK_ELEMS, Q4_K_BLOCK_ELEMS, Q5_K_BLOCK_ELEMS, Q6_K_BLOCK_ELEMS, Q8_0_BLOCK_ELEMS,
-};
+use crate::{Q4_0_BLOCK_ELEMS, Q4_K_BLOCK_ELEMS, Q8_0_BLOCK_ELEMS};
 
 /// True when this host runs the AVX2 kernels, and asserts that when it
 /// does, [`AccelX4::detect`] actually selects them — otherwise every test
@@ -73,8 +71,10 @@ impl Lcg {
 /// Measured over every shape below on a `linux/amd64` container with
 /// real AVX2 (2026-09-09); the per-kernel worst is printed by each test
 /// under `--nocapture`, so re-deriving this is a run rather than a
-/// guess. Worst across the five kernels was `5.6e-6 x RMS` (Q4_K on a
-/// random shape); the others sat between `1.1e-7` and `4.3e-6`.
+/// guess. Worst across the then five kernels was `5.6e-6 x RMS` (Q4_K on
+/// a random shape); the others sat between `1.1e-7` and `4.3e-6`. Q4_K's
+/// and Q8_0's bits are pinned separately (`super::ggml_x86_order` and
+/// the last test here).
 ///
 /// `1e-4` keeps an 18x margin over that while staying four orders of
 /// magnitude tighter than a lane error: a one-row shift in the Q5_K `qh`
@@ -102,7 +102,7 @@ fn assert_close(what: &str, got: &[f32], want: &[f32]) -> f32 {
     worst
 }
 
-/// One kernel's acceptance, written once and applied five times.
+/// One kernel's acceptance, written once and applied three times.
 ///
 /// `$gemm_on` is the hoisted-dispatch entry point, which takes the kernel
 /// choice rather than probing: passing `Avx2` and `Portable` to the same
@@ -252,36 +252,6 @@ avx2_kernel_tests!(
     nrows = Q4_0X4_NROWS,
     block_elems = Q4_0_BLOCK_ELEMS,
     gemm_nc = Q8K_ACTS_X4_NC,
-);
-
-avx2_kernel_tests!(
-    case = q6_kx8_case,
-    vs_portable = q6_kx8_avx2_gemm_matches_its_scalar_twin,
-    vs_gemv = q6_kx8_avx2_gemm_matches_its_scalar_twin_on_random_shapes,
-    synth = synth_q6_k_row,
-    pack = pack_q6_k_matrix_x8,
-    prepare = prepare_q8_k_acts_x4,
-    synth_acts = synth_q8_k_acts,
-    gemm_on = gemm_q6_kx8_group_x4_on,
-    gemv_group = gemv_q6_kx8_group,
-    nrows = Q6_KX8_NROWS,
-    block_elems = Q6_K_BLOCK_ELEMS,
-    gemm_nc = Q8K_ACTS_X4_NC,
-);
-
-avx2_kernel_tests!(
-    case = q5_kx8_case,
-    vs_portable = q5_kx8_avx2_gemm_matches_its_scalar_twin,
-    vs_gemv = q5_kx8_avx2_gemm_matches_its_scalar_twin_on_random_shapes,
-    synth = synth_q5_k_row,
-    pack = pack_q5_k_matrix_x8,
-    prepare = prepare_q8_k_acts_x4,
-    synth_acts = synth_q8_k_acts,
-    gemm_on = gemm_q5_kx8_group_x4_on,
-    gemv_group = gemv_q5_kx8_group,
-    nrows = Q5_KX8_NROWS,
-    block_elems = Q5_K_BLOCK_ELEMS,
-    gemm_nc = Q5_KX8_GEMM_NC,
 );
 
 /// The Q8_0 kernels are ggml's x86 order, so they are held to their

@@ -63,8 +63,14 @@ oracle makes each of these cheap to verify.
 2. **The listed numeric deviations** ([ADR 0009](../adr/0009-numerics-follow-ggml.md)),
    largest first: the dot products that do not reduce in ggml's order
    yet. On ARM with i8mm, pure Q2_K to Q6_K, Q4_1 and Q8_0
-   Llama-3.2-1B match libllama bit for bit on the CPU (#584, #838);
-   the AVX2 K-quant arms, Q5_1 and x86 Q4_1 keep their own order.
+   Llama-3.2-1B match libllama bit for bit on the CPU (#584, #838),
+   and on x86 every Q2_K to Q6_K, Q4_1 and Q5_1 product is libggml's
+   in an AVX2 build without AVX-512 and in an SSE4.2 one (#895). Left are
+   Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and on ARM the row
+   dots of Q4_K, Q5_K and Q6_K, which a matrix takes on rows past its
+   last group of eight, and routed experts' full quads of tokens (#899).
+   On Metal, prefills of 4 to 16 tokens take the half-staged GEMM where
+   ggml-metal runs its few-row kernels (#902).
 
 ### B. The reference
 

@@ -59,6 +59,7 @@ Limits that affect model choice:
   fixture (`tests/decode_step_graphs.rs`, run by CI). `hrm_text` is
   listed in `KNOWN_METAL_DIVERGENCES`: it amplifies the half-staged
   GEMM's rounding as much as an f16 KV does on the CPU alone.
+  `llama_q3k` is listed where the tensor GEMM runs (#902).
 - A recurrent model gets no prefix-cache reuse, since its state cannot
   be truncated mid-sequence. It can be a speculation target (state
   checkpointed before each verify, replayed after a rejection) on the
@@ -104,7 +105,9 @@ host cache, which stays the authority. A layer it does not serve
 8 taps, a delta-net head wider than 256, or an attention layer under
 `--ctk f32`) runs on the host with its matvecs offloaded, as does every
 layer of a model with any other recurrent block (a short convolution, Mamba) or with
-attention at other head counts.
+attention at other head counts. The output head is not in the stack: a
+quantized one is a matvec with a submission of its own, so such a model
+waits twice per token.
 
 It is held to the CPU and llama.cpp's decode goldens on lavapipe
 (`decode_step_graphs::vulkan_decode_matches_cpu_and_llama_cpp`). The

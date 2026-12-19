@@ -20,7 +20,9 @@
 # 6. regenerates libggml's q8_0 KV vectors for this host's ISAs
 #    (tools/oracle/kv_q8_vectors.sh: on x86 the AVX2 build and an
 #    SSE4.2-only one) under crates/frink-core/src/kv_q8/ggml_vectors,
-#    and runs frink_core::kv_q8's tests against them on this host;
+#    and runs frink_core::kv_q8's tests against them on this host; and
+#    the same for its quantized matmuls (tools/oracle/mul_mat_vectors.sh,
+#    crates/frink-quant/src/ggml_vectors);
 # 7. fails if 2, 3, 5 or 6 changed a tracked file or 4, 5 or 6 found an
 #    unexpected outcome. A golden is a cache of the oracle's answer: when this
 #    fails on a diff, the diff IS the new answer, and committing it is
@@ -107,9 +109,12 @@ bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 # frink against them on this image: the softcapped case also needs the
 # harness's libm (its tanhf), which only this host is sure to have.
 cargo test --release -p frink-core --lib kv_q8 -- --nocapture || status=1
+bash tools/oracle/mul_mat_vectors.sh "$WORK" || status=1
+cargo test --release -p frink-quant -p frink-core --lib libggml || status=1
 
 GOLDEN_DIRS=(crates/frink-models/tests crates/frink-server/tests/llama_renders
-  crates/frink-server/tests/llama_replies crates/frink-core/src/kv_q8/ggml_vectors)
+  crates/frink-server/tests/llama_replies crates/frink-core/src/kv_q8/ggml_vectors
+  crates/frink-quant/src/ggml_vectors)
 
 changed="$(git status --porcelain -- "${GOLDEN_DIRS[@]}" | awk '{print $2}')"
 if [[ -n "$changed" ]]; then
