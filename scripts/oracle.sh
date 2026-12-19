@@ -16,7 +16,9 @@
 #    regenerates the checked-in renders under
 #    crates/frink-server/tests/llama_renders, and runs the census over
 #    all of them. Regenerates llama.cpp's reading of the replies in
-#    crates/frink-server/tests/llama_replies (tools/oracle/chat_parse.cpp);
+#    crates/frink-server/tests/llama_replies (tools/oracle/chat_parse.cpp),
+#    and the grammars it samples tool calls with, under
+#    crates/frink-server/tests/llama_grammars;
 # 6. regenerates libggml's q8_0 KV vectors for this host's ISAs
 #    (tools/oracle/kv_q8_vectors.sh: on x86 the AVX2 build and an
 #    SSE4.2-only one) under crates/frink-core/src/kv_q8/ggml_vectors,
@@ -103,13 +105,29 @@ for template in mistralai-NemoChonk; do
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
+# The grammar llama-server samples a tool_choice "auto" turn with: every
+# bundled template's for the census, two of them checked in.
+GRAMMARS=crates/frink-server/tests/llama_grammars
+rm -rf "$WORK/chat_grammars" && mkdir "$WORK/chat_grammars"
+for path in "$WORK"/src/models/templates/*.jinja; do
+  template="$(basename "$path" .jinja)"
+  cp "$path" "$WORK/chat_grammars/"
+  "$WORK/chat_parse" --grammars "$path" '<s>' '</s>' < "$GRAMMARS/requests.json" \
+    > "$WORK/chat_grammars/$template.json" 2> "$WORK/chat_parse.log" ||
+    { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
+done
+cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B.json,Qwen-Qwen3-0.6B.jinja,mistralai-NemoChonk.json} \
+  "$GRAMMARS/" || status=1
+FRINK_LLAMA_GRAMMARS="$WORK/chat_grammars" \
+  cargo test --release -p frink-server --lib llama_grammars::census -- --ignored --nocapture || status=1
 bash tools/oracle/kv_q8_vectors.sh "$WORK" || status=1
 # frink against them on this image: the softcapped case also needs the
 # harness's libm (its tanhf), which only this host is sure to have.
 cargo test --release -p frink-core --lib kv_q8 -- --nocapture || status=1
 
 GOLDEN_DIRS=(crates/frink-models/tests crates/frink-server/tests/llama_renders
-  crates/frink-server/tests/llama_replies crates/frink-core/src/kv_q8/ggml_vectors)
+  crates/frink-server/tests/llama_replies crates/frink-server/tests/llama_grammars
+  crates/frink-core/src/kv_q8/ggml_vectors)
 
 changed="$(git status --porcelain -- "${GOLDEN_DIRS[@]}" | awk '{print $2}')"
 if [[ -n "$changed" ]]; then

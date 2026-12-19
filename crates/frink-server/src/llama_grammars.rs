@@ -1,0 +1,345 @@
+//! The grammar of a `tool_choice: "auto"` turn, held to llama-server's.
+//!
+//! `tools/oracle/chat_parse.cpp --grammars` records, for each request in
+//! `tests/llama_grammars/requests.json`, the grammar the pin samples a
+//! template's calls with: whether it is lazy, its triggers and its GBNF.
+//! Here the same request takes this server's path
+//! ([`ChatCompletionRequest::generation_params_for_template`]), and the
+//! two grammars are searched together: in every state a text leads to, both
+//! must allow the same next characters and agree on whether the turn may
+//! end ([`first_disagreement`]). Their rule names and layout may differ.
+//!
+//! [`checked_in_grammars_match_libllama`] runs on every PR, over goldens
+//! CI's oracle job regenerates. [`census`], ignored, asks every template
+//! llama.cpp bundles whether this server constrains it, and holds the
+//! templates it leaves free to [`FREE`].
+
+use frink_models::grammar::Grammar;
+use serde_json::{json, Map, Value};
+
+use crate::chat_template::PromptTemplate;
+use crate::ChatCompletionRequest;
+
+const REQUESTS: &str = include_str!("../tests/llama_grammars/requests.json");
+
+/// What one request's calls are sampled under.
+#[derive(Debug)]
+enum Outcome {
+    Grammar(Box<Grammar>),
+    Free,
+    Refused,
+}
+
+fn frink(source: &str, spec: &Value, request: &Value) -> Outcome {
+    let template = PromptTemplate::as_served(source, "<s>", "</s>", Map::new());
+    let mut body = json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "tools": request.get("tools").unwrap_or(&spec["tools"]),
+    });
+    if let Some(parallel) = request.get("parallel_tool_calls") {
+        body["parallel_tool_calls"] = parallel.clone();
+    }
+    let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
+    // A served name of no family: the template decides.
+    match request.generation_params_for_template(
+        &template,
+        "oracle",
+        crate::sampling_knobs::SamplerModel::absent(),
+        crate::api_keys::PriorityCap::NONE,
+    ) {
+        Ok(params) => match params.grammar {
+            Some(g) => Outcome::Grammar(Box::new((*g).clone())),
+            None => Outcome::Free,
+        },
+        Err((status, _)) => {
+            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+            Outcome::Refused
+        }
+    }
+}
+
+/// The characters tried in every state: printable ASCII, the whitespace
+/// the rules name, and two that only a string may hold or must refuse.
+fn alphabet() -> impl Iterator<Item = char> {
+    (' '..='~').chain(['\n', '\t', '\u{e9}', '\u{7f}'])
+}
+
+/// How many pairs of states one comparison visits at most. Only nested
+/// values have more: every other grammar here is searched to the end.
+const STATES: usize = 1500;
+
+fn takes(g: &Grammar, c: char) -> Option<Grammar> {
+    let mut next = g.clone();
+    next.accept_str(c.encode_utf8(&mut [0; 4])).ok()?;
+    (!next.is_dead()).then_some(next)
+}
+
+/// Visits the states `ours` and `theirs` reach on the same texts, the
+/// least nested first, and returns the first text after which they allow
+/// different characters or disagree about the end.
+fn first_disagreement(ours: &Grammar, theirs: &Grammar) -> Option<String> {
+    let key = |a: &Grammar, b: &Grammar| format!("{:?}|{:?}", a.stacks(), b.stacks());
+    let depth = |g: &Grammar| g.stacks().iter().map(|s| s.len()).max().unwrap_or(0);
+    let mut seen = std::collections::HashSet::from([key(ours, theirs)]);
+    let mut queue =
+        std::collections::BTreeMap::from([((0, 0), (ours.clone(), theirs.clone(), String::new()))]);
+    let mut ends = 0;
+    while let Some((_, (a, b, text))) = queue.pop_first() {
+        if a.allows_eog() != b.allows_eog() {
+            return Some(format!(
+                "{text:?}: end {} / {}",
+                a.allows_eog(),
+                b.allows_eog()
+            ));
+        }
+        ends += usize::from(a.allows_eog());
+        for c in alphabet() {
+            match (takes(&a, c), takes(&b, c)) {
+                (Some(x), Some(y)) => {
+                    if seen.len() < STATES && seen.insert(key(&x, &y)) {
+                        queue.insert((depth(&x), seen.len()), (x, y, format!("{text}{c}")));
+                    }
+                }
+                (None, None) => {}
+                (x, _) => {
+                    let who = if x.is_some() { "ours" } else { "theirs" };
+                    return Some(format!("{text:?}: only {who} takes {c:?}"));
+                }
+            }
+        }
+    }
+    (ends == 0).then(|| format!("no text ends within {STATES} states"))
+}
+
+/// Both grammars, with the trigger fed to ours, as a turn that opens a
+/// call feeds it.
+fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
+    if golden["lazy"] != json!(true) {
+        return Err("llama.cpp's grammar is not lazy".to_string());
+    }
+    let triggers = golden["triggers"].as_array().unwrap();
+    let [trigger] = &triggers[..] else {
+        return Err(format!("llama.cpp has {} triggers", triggers.len()));
+    };
+    let word = trigger["value"].as_str().unwrap();
+    if trigger["type"] != "word" {
+        return Err(format!("llama.cpp triggers on the pattern {word:?}"));
+    }
+    if !ours.is_awaiting_trigger() || !ours.allows_eog() {
+        return Err("the turn cannot end without a call".to_string());
+    }
+    let mut ours = ours.clone();
+    let (last, head) = word
+        .char_indices()
+        .next_back()
+        .map(|(i, _)| (&word[i..], &word[..i]))
+        .unwrap();
+    ours.accept_token(0, head.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if !ours.is_awaiting_trigger() {
+        return Err(format!("fires before {word:?} is complete"));
+    }
+    ours.accept_token(0, last.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if ours.is_awaiting_trigger() {
+        return Err(format!("does not fire on {word:?}"));
+    }
+    let mut theirs = Grammar::from_str_with_root(golden["grammar"].as_str().unwrap(), "root")
+        .map_err(|e| format!("llama.cpp's grammar does not parse here: {e}"))?;
+    theirs.accept_str(word).map_err(|e| e.to_string())?;
+    match first_disagreement(&ours, &theirs) {
+        None => Ok(()),
+        Some(at) => Err(at),
+    }
+}
+
+/// One request's outcome beside llama-server's, or how they differ.
+fn judge(source: &str, spec: &Value, request: &Value, theirs: &Value) -> Result<(), String> {
+    match (frink(source, spec, request), theirs["error"].as_str()) {
+        (Outcome::Refused, Some(_)) => Ok(()),
+        (Outcome::Refused, None) => Err("a 400 llama-server does not answer".to_string()),
+        (_, Some(e)) => Err(format!("llama-server refuses: {e}")),
+        (Outcome::Free, None) => Err("free".to_string()),
+        (Outcome::Grammar(g), None) => compare(&g, theirs),
+    }
+}
+
+/// Every request over the checked-in templates: the same grammar, a 400
+/// exactly where llama-server's is, and a call left free only for the
+/// schemas listed.
+#[test]
+fn checked_in_grammars_match_libllama() {
+    let spec: Value = serde_json::from_str(REQUESTS).unwrap();
+    let checked_in = [
+        (
+            include_str!("../tests/llama_grammars/Qwen-Qwen3-0.6B.jinja"),
+            include_str!("../tests/llama_grammars/Qwen-Qwen3-0.6B.json"),
+            "hermes",
+        ),
+        (
+            include_str!("../tests/llama_renders/mistralai-NemoChonk.jinja"),
+            include_str!("../tests/llama_grammars/mistralai-NemoChonk.json"),
+            "ministral3",
+        ),
+    ];
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let walks: Vec<_> = checked_in
+            .iter()
+            .flat_map(|(source, golden, name)| {
+                let golden: Value = serde_json::from_str(golden).unwrap();
+                spec["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|request| {
+                        let case = request["name"].as_str().unwrap();
+                        let (theirs, spec) = (golden[case].clone(), &spec);
+                        scope.spawn(move || {
+                            judge(source, spec, request, &theirs)
+                                .err()
+                                .map(|line| format!("{name}/{case}: {line}"))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        walks
+            .into_iter()
+            .filter_map(|w| w.join().unwrap())
+            .collect()
+    });
+    assert_eq!(wrong, DIFFER, "{wrong:#?}");
+}
+
+/// Tools whose calls stay free: `crate::grammar_request`'s converter
+/// refuses the keyword, where llama.cpp's has a rule for it (the range,
+/// `allOf`) or leaves it out of the grammar; and Ministral 3 arguments
+/// that are no object, which its reply parse cannot hand back.
+const DIFFER: &[&str] = &[
+    "hermes/schema: integer range: free",
+    "hermes/schema: unanchored pattern: free",
+    "hermes/schema: broken pattern: free",
+    "hermes/schema: email format: free",
+    "hermes/schema: allOf: free",
+    "hermes/schema: not: free",
+    "ministral3/schema: integer range: free",
+    "ministral3/schema: unanchored pattern: free",
+    "ministral3/schema: broken pattern: free",
+    "ministral3/schema: email format: free",
+    "ministral3/schema: allOf: free",
+    "ministral3/schema: not: free",
+    "ministral3/schema: not an object: free",
+];
+
+/// The bundled templates whose `auto` calls llama-server constrains and
+/// this server does not. `docs/API.md` says why, by family.
+const FREE: &[&str] = &[
+    "Apertus-8B-Instruct",
+    "Apriel-1.6-15b-Thinker-fixed",
+    "ByteDance-Seed-OSS",
+    "Cohere2MoE",
+    "CohereForAI-c4ai-command-r-plus-tool_use",
+    "CohereForAI-c4ai-command-r7b-12-2024-tool_use",
+    "GLM-4.6",
+    "GLM-4.7-Flash",
+    "GigaChat3-10B-A1.8B",
+    "GigaChat3.1-10B-A1.8B",
+    "IFM-K2-Horizon",
+    "KRAFTON-Raon-1-mini-preview",
+    "Kimi-K2-Instruct",
+    "Kimi-K2-Thinking",
+    "Kimi-K3",
+    "LFM2-8B-A1B",
+    "LFM2.5-8B-A1B",
+    "LFM2.5-Instruct",
+    "LFM2.5-VL",
+    "LFM3",
+    "MiniMax-M1",
+    "MiniMax-M2",
+    "MiniMax-M3",
+    "Mistral-Small-3.2-24B-Instruct-2506",
+    "NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+    "NVIDIA-Nemotron-Nano-v2",
+    "OVHaiLLM-Olala-v1.0-mini",
+    "Qwen3-Coder",
+    "Qwen3.5-4B",
+    "Qwen4-35B-A3B",
+    "Spark2.5",
+    "StepFun3.5-Flash",
+    "deepseek-ai-DeepSeek-R1-Distill-Qwen-32B",
+    "deepseek-ai-DeepSeek-V3.1",
+    "deepseek-ai-DeepSeek-V3.2",
+    "deepseek-ai-DeepSeek-V4-Flash-0731",
+    "deepseek-ai-DeepSeek-V4",
+    "fireworks-ai-llama-3-firefunction-v2",
+    "google-gemma-4-31B-it",
+    "inclusionai-ling-3.0-flash",
+    "llama-cpp-deepseek-r1",
+    "llm-jp-llm-jp-4.1-8b-thinking",
+    "meetkai-functionary-medium-v3.1",
+    "meetkai-functionary-medium-v3.2",
+    "meta-llama-Llama-3.1-8B-Instruct",
+    "meta-llama-Llama-3.2-3B-Instruct",
+    "meta-llama-Llama-3.3-70B-Instruct",
+    "mistralai-Mistral-Nemo-Instruct-2407",
+    "moonshotai-Kimi-K2",
+    "muse-glimmer",
+    "muse-spark",
+    "openai-gpt-oss-120b",
+    "openbmb-MiniCPM5-1B",
+    "poolside-Laguna-S-2.1",
+    "poolside-Laguna-XS-2.1",
+    "poolside-Laguna-XS.2",
+    "swiss-ai-Apertus-v1.5",
+    "tencent-Hy3",
+    "thinkingmachines-Inkling-2-Small",
+    "thinkingmachines-Inkling",
+    "unsloth-Apriel-1.5",
+    "upstage-Solar-Open-100B",
+];
+
+/// Every template llama.cpp bundles, from `scripts/oracle.sh`'s
+/// grammars: constrained as llama-server constrains it, or in [`FREE`],
+/// or free on both sides.
+#[test]
+#[ignore = "needs FRINK_LLAMA_GRAMMARS, the grammars scripts/oracle.sh records from the pin"]
+fn census() {
+    let dir = std::path::PathBuf::from(
+        std::env::var("FRINK_LLAMA_GRAMMARS").expect("FRINK_LLAMA_GRAMMARS: a directory"),
+    );
+    let spec: Value = serde_json::from_str(REQUESTS).unwrap();
+    let (mut same, mut free, mut wrong) = (0, Vec::new(), Vec::new());
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jinja"))
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no templates in {}", dir.display());
+    for path in &paths {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let source = std::fs::read_to_string(path).unwrap();
+        let golden: Value =
+            serde_json::from_str(&std::fs::read_to_string(path.with_extension("json")).unwrap())
+                .unwrap();
+        for request in &spec["requests"].as_array().unwrap()[..3] {
+            let case = request["name"].as_str().unwrap();
+            let theirs = &golden[case];
+            let constrains = theirs["grammar"].as_str().is_some_and(|g| !g.is_empty());
+            match (frink(&source, &spec, request), constrains) {
+                (Outcome::Free, false) => {}
+                (Outcome::Free, true) => free.push(name.to_string()),
+                (Outcome::Refused, _) => wrong.push(format!("{name}/{case}: a 400")),
+                (Outcome::Grammar(g), _) => match compare(&g, theirs) {
+                    Ok(()) => same += 1,
+                    Err(line) => wrong.push(format!("{name}/{case}: {line}")),
+                },
+            }
+        }
+    }
+    free.dedup();
+    println!("{same} requests constrained alike; free here: {free:#?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(free, FREE, "{free:#?}");
+}

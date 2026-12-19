@@ -280,3 +280,43 @@ fn the_other_two_streams_carry_the_same_calls() {
         assert_eq!(opened, calls);
     }
 }
+
+/// One Hermes block may hold several calls with commas between them:
+/// llama.cpp's grammar for these templates writes it, so it is read,
+/// whole and at every cut.
+#[test]
+fn a_hermes_block_with_several_calls_is_all_of_them() {
+    let source = include_str!("../tests/llama_grammars/Qwen-Qwen3-0.6B.jinja");
+    let template = PromptTemplate::as_served(source, "<|im_start|>", "<|im_end|>", Map::new());
+    let request: ChatCompletionRequest = serde_json::from_value(json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "tools": [{"type": "function", "function": {"name": "f"}},
+                  {"type": "function", "function": {"name": "g"}}],
+    }))
+    .unwrap();
+    let posture = request.output_posture(None, template.tool_call_format("m"), "");
+    let text = "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"a\": 1}}, \
+                {\"name\": \"g\", \"arguments\": {}}\n</tool_call>\n\
+                <tool_call>\n{\"name\": \"f\", \"arguments\": {}}\n</tool_call>";
+    let call = |name: &str, arguments: &str| Call {
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+    };
+    let calls = vec![call("f", "{\"a\":1}"), call("g", "{}"), call("f", "{}")];
+    let whole: Vec<Call> = parse_output(text, &request.tools, posture.clone())
+        .calls
+        .iter()
+        .map(|c| call(&c.name, &c.arguments))
+        .collect();
+    assert_eq!(whole, calls);
+    let read = (posture, request.tools.clone());
+    for at in 0..=text.len() {
+        let (head, tail) = text.split_at(at);
+        assert_eq!(
+            streamed(&read, [head, tail].into_iter()).calls,
+            calls,
+            "cut at {at}"
+        );
+    }
+}

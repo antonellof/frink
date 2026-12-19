@@ -250,6 +250,26 @@ impl ChatCompletionRequest {
                 template.tool_call_format(served_model),
             )?);
             params.grammar_type = grammar_request::GrammarType::ToolCalls;
+        } else if let (true, None, Some(auto)) =
+            (self.tools_active(), &params.grammar, template.auto_calls())
+        {
+            // `auto`, as llama-server runs it. A request that states a
+            // constraint of its own keeps that one.
+            let parallel = auto.parallel(self.parallel_tool_calls);
+            params.grammar = tool_grammar::auto::build(auto, &self.tool_specs(), parallel)?;
+            if params.grammar.is_some() {
+                params.grammar_type = grammar_request::GrammarType::ToolCalls;
+                if parallel {
+                    // The grammar ends a call; the stop string would end
+                    // the turn at the first one.
+                    params.stop = self.stop_sequences();
+                    if let Some(stop) = template.end_of_turn() {
+                        if !params.stop.iter().any(|s| s == stop) {
+                            params.stop.push(stop.to_string());
+                        }
+                    }
+                }
+            }
         }
         Ok(params)
     }

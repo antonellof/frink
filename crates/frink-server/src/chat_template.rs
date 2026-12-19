@@ -100,6 +100,9 @@ struct Inner {
     implied_reasoning: Option<crate::policy::parser::ReasoningFormat>,
     default_kwargs: Map<String, Value>,
     implied_tools: Option<crate::policy::parser::ToolCallFormat>,
+    /// The grammar rule this template's calls have under `tool_choice:
+    /// "auto"`, if this server has it.
+    auto_calls: Option<crate::tool_grammar::auto::AutoCalls>,
     /// Whether llama.cpp calls the template thinking-capable, which is
     /// `enable_thinking`'s value in every render unless the request or a
     /// flag sets it ([`JinjaTemplate::supports_thinking`]). Probed once,
@@ -287,6 +290,18 @@ impl PromptTemplate {
                 probe_implied_tool_format(&template, bos, eos),
             )
         };
+        let auto_calls =
+            crate::tool_grammar::auto::AutoCalls::of(implied_tools, |messages, tools| {
+                template.render(
+                    messages,
+                    &RenderOptions {
+                        bos_token: bos_token.clone(),
+                        eos_token: eos_token.clone(),
+                        tools: tools.to_vec(),
+                        ..Default::default()
+                    },
+                )
+            });
         Self {
             inner: Arc::new(Inner {
                 // A terminator that IS the EOS adds nothing to the stop
@@ -308,6 +323,7 @@ impl PromptTemplate {
                 handles_tools,
                 implied_reasoning,
                 implied_tools,
+                auto_calls,
                 default_kwargs,
                 supports_thinking,
                 reshape,
@@ -358,6 +374,12 @@ impl PromptTemplate {
         self.inner
             .implied_tools
             .unwrap_or_else(|| crate::policy::parser::ToolCallFormat::infer(served_model))
+    }
+
+    /// How this template's calls are constrained under `tool_choice:
+    /// "auto"`, or `None` where they are sampled freely.
+    pub(crate) fn auto_calls(&self) -> Option<crate::tool_grammar::auto::AutoCalls> {
+        self.inner.auto_calls
     }
 
     /// Short human-readable identity, for the load-time log line.

@@ -199,6 +199,9 @@ fn start_of_match(caps: &fancy_regex::Captures<'_>) -> usize {
 pub struct LazyTriggers {
     tokens: Vec<u32>,
     patterns: Vec<TriggerPattern>,
+    /// Words not yet matched against a vocabulary
+    /// ([`Self::with_vocab_word`]): each is in `patterns` too.
+    words: Vec<String>,
     mandatory: bool,
 }
 
@@ -262,6 +265,28 @@ impl LazyTriggers {
         self.patterns
             .push(TriggerPattern::new(&fancy_regex::escape(word))?);
         Ok(self)
+    }
+
+    /// [`Self::with_word`], for a word that becomes a trigger TOKEN when
+    /// the vocabulary spells it in one ([`Self::resolve_words`]):
+    /// `common_sampling_add_grammar_triggers` (`common/sampling.cpp`).
+    /// Until it is resolved it matches as text.
+    pub fn with_vocab_word(mut self, word: &str) -> Result<Self, GrammarError> {
+        self.words.push(word.to_string());
+        self.with_word(word)
+    }
+
+    /// Turn each [`Self::with_vocab_word`] that `encode` gives exactly one
+    /// token for into that token's trigger. The same characters written
+    /// as ordinary tokens then do not fire it.
+    pub fn resolve_words(&mut self, encode: impl Fn(&str) -> Vec<usize>) {
+        for word in std::mem::take(&mut self.words) {
+            let [id] = encode(&word)[..] else { continue };
+            let Ok(id) = u32::try_from(id) else { continue };
+            let escaped = fancy_regex::escape(&word);
+            self.patterns.retain(|p| p.pattern() != escaped);
+            self.tokens.push(id);
+        }
     }
 
     /// `COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL`: a regex that must match
@@ -353,6 +378,11 @@ impl LazyState {
         &self.triggers
     }
 
+    /// [`LazyTriggers::resolve_words`], before the first token.
+    pub fn resolve_words(&mut self, encode: impl Fn(&str) -> Vec<usize>) {
+        self.triggers.resolve_words(encode);
+    }
+
     /// Whether the generation may not end before a trigger fires. See
     /// [`LazyTriggers::mandatory`], which is not upstream.
     pub fn is_mandatory(&self) -> bool {
@@ -437,6 +467,33 @@ mod tests {
 
     fn triggers_with(pattern: &str) -> LazyState {
         LazyState::new(LazyTriggers::new().with_pattern(pattern).unwrap())
+    }
+
+    /// A word the vocabulary has one token for fires on that token and
+    /// not on its spelling; a word of several tokens stays text.
+    #[test]
+    fn a_vocab_word_is_a_token_trigger_only_when_it_is_one_token() {
+        let encode = |text: &str| match text {
+            "[CALL]" => vec![7],
+            _ => vec![1, 2],
+        };
+        let resolved = |word: &str| {
+            let mut s = LazyState::new(LazyTriggers::new().with_vocab_word(word).unwrap());
+            s.resolve_words(encode);
+            s
+        };
+        let mut one = resolved("[CALL]");
+        assert_eq!(one.observe(1, b"[CALL]").unwrap(), TriggerStep::Awaiting);
+        assert_eq!(
+            one.observe(7, b"[CALL]").unwrap(),
+            TriggerStep::Fired(vec![(7, b"[CALL]".to_vec())])
+        );
+        let mut two = resolved("<call>\n");
+        assert_eq!(two.observe(1, b"<call>").unwrap(), TriggerStep::Awaiting);
+        assert!(matches!(
+            two.observe(2, b"\n").unwrap(),
+            TriggerStep::Fired(_)
+        ));
     }
 
     /// The headline rule: a trigger is matched against the ACCUMULATED

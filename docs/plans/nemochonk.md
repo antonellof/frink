@@ -104,8 +104,9 @@ streamed parts equal the text the model wrote, byte for byte.
 Found on the way: the pinned parser never refuses a reply. Its grammar
 has no end anchor, so text between two calls silently loses the second
 call. llama-server does not meet this, because a grammar constrains its
-output from `[TOOL_CALLS]` on even under `tool_choice: "auto"`. Here the
-grammar runs only for a forced `tool_choice`.
+output from `[TOOL_CALLS]` on even under `tool_choice: "auto"`. So does
+frink-server (#898,
+[`API.md`](../API.md#tool-calls-under-auto)).
 
 ## Memory, and how Flash would run
 
