@@ -167,8 +167,9 @@ fn a_streamed_run_leaves_the_expert_pages_out_of_core() {
 
 /// A file over `maxBufferLength` used to be wrapped by no buffer, so
 /// every tensor was copied. Cut into buffers, it answers bit for bit
-/// what one buffer over the file does, resident and streamed. The cap
-/// stands in for the device's, which is tens of gigabytes.
+/// what one buffer over the file does. The cap stands in for the
+/// device's, which is tens of gigabytes. Nothing streamed: what streaming
+/// leaves of this fixture is runs of two pages, which no cap can cut.
 ///
 /// Sabotage: return `0` from `AliasRegion::offset_of` in
 /// `frink_metal::weight_mmap` and the logits differ.
@@ -177,27 +178,18 @@ fn a_streamed_run_leaves_the_expert_pages_out_of_core() {
 fn a_file_over_the_buffer_limit_is_split_and_answers_the_same() {
     let _one = metal_on();
     let path = write_fixture("limit", 256);
-    let load =
-        |budget| Decoder::from_gguf_with_expert_cache(&path, config(&path), budget).expect("load");
-    // The cap must hold the longest tensor the GPU binds: a 147 KB expert
-    // tensor when resident, a 9 KB projection when the experts stream.
-    for (budget, cap) in [(None, 256 << 10), (Some(1 << 20), 32 << 10)] {
-        let whole = load(budget);
-        let want = logits(&whole);
-        let uncut = stats(&whole)[0];
-        limit_weight_buffer_length(cap);
-        let cut = load(budget);
-        let got = logits(&cut);
-        limit_weight_buffer_length(usize::MAX);
-        assert!(
-            got == want,
-            "budget {budget:?}: the split changed the logits"
-        );
-        let s = stats(&cut)[0];
-        eprintln!("budget {budget:?}: {uncut:?} then {s:?}");
-        assert!(s.buffers > uncut.buffers, "{uncut:?} then {s:?}");
-        assert!(budget.is_some() || uncut.buffers == 1, "{uncut:?}");
-    }
+    let load = || Decoder::from_gguf(&path, config(&path)).expect("load");
+    let whole = load();
+    let want = logits(&whole);
+    assert_eq!(stats(&whole)[0].buffers, 1);
+    // Room for the longest tensor, 147 KB of experts.
+    limit_weight_buffer_length(256 << 10);
+    let cut = load();
+    let got = logits(&cut);
+    limit_weight_buffer_length(usize::MAX);
+    assert!(got == want, "the split changed the logits");
+    let s = stats(&cut)[0];
+    assert!(s.buffers > 4, "{s:?}");
     std::fs::remove_file(&path).ok();
 }
 

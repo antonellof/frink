@@ -320,9 +320,32 @@ fn a_streamed_host_prefill_reads_the_next_expert_ahead_and_answers_the_same() {
 #[test]
 fn predicted_reads_change_no_logit_and_no_residency_decision() {
     if cfg!(feature = "metal") {
-        return; // Host bodies only; a Metal build routes elsewhere.
+        return; // The Metal test below holds a Metal build.
     }
-    let path = write_fixture("gate-ahead");
+    assert_predictions_change_nothing("gate-ahead", false);
+}
+
+/// The same on Metal, where the guess is made on the residual
+/// `launch_moe_decode_pre` leaves on the device and its reads run behind
+/// the experts launch and the next layer's attention launch. The
+/// reference at each budget is the same budget without prediction: a
+/// streamed Metal run takes other kernels than a resident one.
+///
+/// Sabotage, each red: drop the `overlap_streamed_reads` call in
+/// `forward_token.rs` (nothing predicted), or acquire the guessed keys in
+/// `Decoder::read_ahead_of_router` (the store's counters differ).
+#[test]
+#[ignore = "needs a Metal device"]
+#[cfg(feature = "metal")]
+fn predicted_reads_change_nothing_on_metal() {
+    metal_on();
+    assert_predictions_change_nothing("gate-ahead-metal", true);
+}
+
+/// Runs every budget with gate-ahead off and on and holds the two equal
+/// in logits, misses per step and every residency counter.
+fn assert_predictions_change_nothing(tag: &str, metal: bool) {
+    let path = write_fixture(tag);
     let resident = Decoder::from_gguf(&path, config(&path)).expect("resident load");
     let want = greedy(&resident);
     let total = expert_bytes(&resident) as f64;
@@ -338,7 +361,10 @@ fn predicted_reads_change_no_logit_and_no_residency_decision() {
         };
         let (off, base) = run(false);
         let (on, st) = run(true);
-        assert_eq!(on.1, want.1, "fraction {fraction}: logits differ");
+        assert!(on.1 == off.1, "fraction {fraction}: a guess moved a logit");
+        if !metal {
+            assert_eq!(on.1, want.1, "fraction {fraction}: logits differ");
+        }
         assert_eq!(on.0, want.0);
         assert_eq!(on.2, off.2, "fraction {fraction}: misses per step differ");
         let decisions = |s: &frink_core::expert_store::ExpertStoreStats| {
@@ -353,7 +379,18 @@ fn predicted_reads_change_no_logit_and_no_residency_decision() {
             "fraction {fraction}: a prediction changed what was resident"
         );
         assert_eq!((base.predictions, base.predicted), (0, 0));
-        assert!(st.predicted > 0, "fraction {fraction}: nothing predicted");
+        if metal && fraction >= FRACTIONS[1] {
+            // Off, the Metal arm starts no read of its own. (One slot
+            // sends the prefill to the host body, which does.)
+            assert_eq!(base.prefetched, 0, "fraction {fraction}: {base:?}");
+        }
+        // A full budget's Metal prefill pins whole layers, which leaves
+        // the decode nothing to guess.
+        if metal && fraction == 1.0 {
+            assert_eq!(st.predictions, 0, "{st:?}");
+        } else {
+            assert!(st.predicted > 0, "fraction {fraction}: nothing predicted");
+        }
         assert_eq!(
             st.predicted,
             st.predicted_used + st.predicted_wasted + st.predicted_cancelled,
@@ -471,16 +508,6 @@ fn streamed_layers_take_the_slab_paths_on_metal() {
         want.1,
         "the resident Metal run must be bit-stable for a tolerance to mean anything"
     );
-
-    // Gate-ahead is the CPU bodies': asked for with Metal on, it is a
-    // load error and not a setting that silently does nothing.
-    // SAFETY: as in `metal_on`; unset again before the next load.
-    unsafe { std::env::set_var("FRINK_EXPERT_GATE_AHEAD", "1") };
-    let refused = Decoder::from_gguf_with_expert_cache(&path, config(&path), Some(1 << 30));
-    // SAFETY: as above.
-    unsafe { std::env::remove_var("FRINK_EXPERT_GATE_AHEAD") };
-    let refused = refused.err().expect("gate-ahead on Metal must be refused");
-    assert!(refused.to_string().contains("FRINK_EXPERT_GATE_AHEAD"));
 
     let d = Decoder::from_gguf_with_expert_cache(&path, config(&path), Some(1 << 30))
         .expect("full-budget streamed load");

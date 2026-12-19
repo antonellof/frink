@@ -942,10 +942,10 @@ impl Decoder {
                 .map_err(LoadError::InvalidSetting)?;
             let gate_ahead = frink_core::expert_store::gate_ahead_from_env()
                 .map_err(LoadError::InvalidSetting)?;
-            if gate_ahead && crate::decoder::gate_ahead::device_decodes() {
+            if gate_ahead && crate::decoder::gate_ahead::backend_cannot_read_ahead() {
                 return Err(LoadError::InvalidSetting(
-                    "FRINK_EXPERT_GATE_AHEAD=1 reads ahead on the CPU decode bodies only, and \
-                     a GPU backend is on"
+                    "FRINK_EXPERT_GATE_AHEAD=1 reads ahead on the CPU and Metal decode bodies \
+                     only, and another GPU backend is on"
                         .to_string(),
                 ));
             }
