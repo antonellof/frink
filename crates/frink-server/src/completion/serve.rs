@@ -75,6 +75,7 @@ pub(crate) struct Arrival {
 
 impl Arrival {
     pub(crate) fn now(
+        state: &AppState,
         matched: Option<&axum::extract::MatchedPath>,
         headers: &axum::http::HeaderMap,
         fallback: &str,
@@ -82,7 +83,7 @@ impl Arrival {
         Arrival {
             request_id: frink_api::next_request_id(),
             started: std::time::Instant::now(),
-            attribution: Attribution::from_headers(headers),
+            attribution: Attribution::of(state, headers),
             route: matched
                 .map(|m| m.as_str().to_string())
                 .unwrap_or_else(|| fallback.to_string()),
@@ -132,7 +133,9 @@ pub(crate) async fn serve(
         interleave_choices: false,
         // Scheduling hint only: orders batcher admission and preemption,
         // never what comes back. `None` is arrival order.
-        priority: req.unimplemented.priority()?,
+        priority: req
+            .unimplemented
+            .priority(arrival.attribution.priority_cap)?,
         // The request's own, else `-l` and `--ignore-eos`'s bans.
         logit_bias: defaults.request.logit_bias(
             req.logit_bias.as_ref(),

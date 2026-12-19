@@ -1243,7 +1243,11 @@ frink's own behaviour:
 
 - `--port 0` asks the kernel for a free port and announces it on stdout
   ([Running under a supervisor](#running-under-a-supervisor)).
-- `--api-key` also gates `/admin`. An empty `--api-key-file` is refused.
+- `--api-key` also gates `/admin`. It takes a comma-separated list and
+  repeats, and `--api-key-file` (one key per line, `#` for comments)
+  adds to it, as in llama-server. A file with no key is refused.
+- `--api-key-max-priority` limits the request `priority` of each key
+  (`FRINK_API_KEY_MAX_PRIORITY` in [CONFIG.md](CONFIG.md)).
 - `--slot-save-path` is refused at startup when it is not a directory.
   Slots restore into the prefix cache, so `FRINK_PREFIX_CACHE_ENTRIES`
   must be set too.
