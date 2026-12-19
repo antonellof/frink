@@ -71,9 +71,10 @@ frink uses.
   whitespace around a value that cannot be a string. Nothing of a value
   is streamed before its end is certain.
 - A reply cut off inside a tool call reads as in llama.cpp at every
-  character (#924), but for three cuts: where llama.cpp's tag ends with
+  character (#924), but for four cuts: where llama.cpp's tag ends with
   the newline after it, frink's has ended without it; a MiniMax-M2 key is
-  sent once its tag is whole, not once its name is; and a first
+  sent once its tag is whole, not once its name is; a muse-glimmer call is
+  whole at `</atem:invoke>`, not at the tag around it; and a first
   `<|channel|>` of gpt-oss that is cut in two, which is one token, stays
   text.
 - CPU attention over an f16 cache is ggml's flash attention for the

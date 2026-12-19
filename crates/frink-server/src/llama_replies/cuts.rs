@@ -93,9 +93,10 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
         let read = (posture, spec.tools.clone());
         let rows = goldens[&case.name].as_array().unwrap();
         let mut want = Reply::default();
+        // What was there before the key a cut ends in.
+        let mut before = Reply::default();
         for (at, row) in rows.iter().enumerate() {
             let row = row.as_array().unwrap();
-            let before = want.clone();
             let cut = &case.output[..row[0].as_u64().unwrap() as usize];
             // llama-server ends a turn of one call with an error where a
             // second begins. Here the first is the answer.
@@ -105,7 +106,14 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
                 assert_eq!(case.parallel_tool_calls, Some(false), "{}", case.name);
             }
             let last = want.clone();
-            if cut.ends_with('>') && case.output[cut.len()..].starts_with('\n') {
+            if !named_key(cut) {
+                before = want.clone();
+            }
+            if case.name == "muse-glimmer" && cut.contains("</atem:invoke>") {
+                // A whole call once its own tag closes; the pin waits for
+                // the one around it.
+                want = reply(rows.last().unwrap().as_array().unwrap());
+            } else if cut.ends_with('>') && case.output[cut.len()..].starts_with('\n') {
                 // The pin's tag ends with the newline after it. Here it
                 // has ended, as the pin sees it one character on.
                 let next = reply(rows[at + 1].as_array().unwrap());
@@ -114,7 +122,7 @@ fn a_reply_cut_off_anywhere_reads_as_llama_cpp_reads_it() {
             } else if case.name == "minimax" && named_key(cut) {
                 // The pin sends a key once its name is written, this
                 // server once its tag is.
-                want = before;
+                want = before.clone();
             } else if case.name == "gpt-oss" && "<|channel|".starts_with(cut) {
                 // Part of one token, so no real reply ends in it.
                 want.content = cut.to_string();
