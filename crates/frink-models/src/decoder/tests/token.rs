@@ -175,11 +175,7 @@ fn shared_expert_gate_scales_shared_output_by_sigmoid_of_the_gate_logit() {
         &decoder.layers[1].moe.shared_experts[0],
         decoder.config.layer_ffn_acts(1).dense,
     );
-    let gate_logit: f32 = gate_vec
-        .iter()
-        .zip(normed2.iter())
-        .map(|(g, x)| g * x)
-        .sum();
+    let gate_logit = frink_core::ggml_f32::vec_dot(&gate_vec, &normed2);
     let gate_value = 1.0 / (1.0 + (-gate_logit).exp());
     let expected_gated_shared: Vec<f32> = shared_out_raw.iter().map(|x| x * gate_value).collect();
 
@@ -200,7 +196,10 @@ fn shared_expert_gate_scales_shared_output_by_sigmoid_of_the_gate_logit() {
         None,
         &mut || {},
     );
-    decoder.layers[1].moe.shared_expert_gate = Some(gate_vec.into());
+    decoder.layers[1].moe.shared_expert_gate = Some(crate::shared_gate::SharedExpertGate {
+        row: gate_vec.into(),
+        form: crate::shared_gate::SharedGateForm::Sigmoid,
+    });
     let gated_total = Decoder::combine_ffn_outputs_for_position(
         1,
         &decoder.layers[1],

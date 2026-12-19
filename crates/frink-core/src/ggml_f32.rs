@@ -56,26 +56,27 @@ pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     }
 }
 
-/// [`vec_dot_lanes`] over AVX's eight lanes, compiled for FMA where the
-/// host has it: without the target feature every `mul_add` is a libm
-/// call. The same arithmetic either way.
+/// [`vec_dot_lanes`] over AVX's eight lanes: fused where the host has
+/// FMA, a product rounded and then added where it has not
+/// (`GGML_F32x8_FMA` without `__FMA__`: Sandy and Ivy Bridge).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 fn vec_dot_avx(x: &[f32], y: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     {
         #[target_feature(enable = "fma,avx")]
         fn fused(x: &[f32], y: &[f32]) -> f32 {
-            vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, true)
+            vec_dot_lanes::<8>(x, y, f32::mul_add, hadd8_any, LOOP_VF, true)
         }
         if loop_contracts() {
             // SAFETY: `loop_contracts` is the FMA probe on x86, and this
             // body runs only where AVX was detected (`F32Body::host`),
             // the two features `fused` needs. Its scalar twin is the
-            // call below, the same generic body.
+            // same generic body given `f32::mul_add`, not the unfused
+            // call below, which rounds apart.
             return unsafe { fused(x, y) };
         }
     }
-    vec_dot_lanes::<8>(x, y, hadd8_any, LOOP_VF, loop_contracts())
+    vec_dot_lanes::<8>(x, y, unfused, hadd8_any, LOOP_VF, false)
 }
 
 /// The body the host's ggml builds `ggml_vec_dot_f32` with: its
@@ -127,7 +128,7 @@ pub fn vec_dot_neon(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
     // Every arm64 build has FMA, so the tail contracts on any host
     // that emulates this form.
-    vec_dot_lanes::<4>(x, y, vaddvq_any, LOOP_VF, true)
+    vec_dot_lanes::<4>(x, y, f32::mul_add, vaddvq_any, LOOP_VF, true)
 }
 
 /// `ggml_vec_dot_f32`'s `GGML_SIMD` body on an SSE3 build without AVX
@@ -179,27 +180,39 @@ fn hadd8_any(l: &[f32]) -> f32 {
     hadd8(std::array::from_fn(|i| l[i]))
 }
 
-/// The `GGML_SIMD` body: `ARR` (4) registers of `EPR` fused lanes per
+/// `add(mul(a, b), c)`: the product rounded first, as a build without
+/// `__FMA__` spells its multiply-add.
+#[inline(always)]
+pub(crate) fn unfused(a: f32, b: f32, c: f32) -> f32 {
+    a * b + c
+}
+
+/// The `GGML_SIMD` body: `ARR` (4) registers of `EPR` `madd` lanes per
 /// `4 * EPR`-element step, `x[0] += x[2]; x[1] += x[3]; x[0] += x[1]`,
 /// the register closed by `close`, then the unfused leftovers.
 #[inline(always)] // into a caller's target features
 fn vec_dot_lanes<const EPR: usize>(
     x: &[f32],
     y: &[f32],
+    madd: impl Fn(f32, f32, f32) -> f32,
     close: fn(&[f32]) -> f32,
     vf: usize,
     fused: bool,
 ) -> f32 {
-    let (reg, np) = lanes::<EPR>(x, y);
+    let (reg, np) = lanes::<EPR>(x, y, madd);
     tail(close(&reg), &x[np..], &y[np..], vf, fused)
 }
 
-/// Four registers of `EPR` fused lanes over every whole `4 * EPR`-element
+/// Four registers of `EPR` `madd` lanes over every whole `4 * EPR`-element
 /// step, folded to one as `x[0] += x[2]; x[1] += x[3]; x[0] += x[1]`;
 /// with the count of elements they cover. The body both
 /// `ggml_vec_dot_f32` and `ggml_vec_dot_bf16` (`ggml_bf16`) run on AVX2.
 #[inline(always)]
-pub(crate) fn lanes<const EPR: usize>(x: &[f32], y: &[f32]) -> ([f32; EPR], usize) {
+pub(crate) fn lanes<const EPR: usize>(
+    x: &[f32],
+    y: &[f32],
+    madd: impl Fn(f32, f32, f32) -> f32,
+) -> ([f32; EPR], usize) {
     const ARR: usize = 4;
     let step = ARR * EPR;
     let np = x.len() - x.len() % step;
@@ -208,7 +221,7 @@ pub(crate) fn lanes<const EPR: usize>(x: &[f32], y: &[f32]) -> ([f32; EPR], usiz
         for (j, reg) in sum.iter_mut().enumerate() {
             for (l, lane) in reg.iter_mut().enumerate() {
                 let e = i + j * EPR + l;
-                *lane = x[e].mul_add(y[e], *lane);
+                *lane = madd(x[e], y[e], *lane);
             }
         }
     }
@@ -298,7 +311,7 @@ fn tail(mut sumf: f32, x: &[f32], y: &[f32], vf: usize, fused: bool) -> f32 {
 /// clang on arm64 always has FMA; GCC on x86 contracts only when the
 /// build targets FMA, which a host without it is not built for (#811).
 /// Probed once per process.
-fn loop_contracts() -> bool {
+pub(crate) fn loop_contracts() -> bool {
     static FUSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FUSED.get_or_init(|| {
         #[cfg(target_arch = "aarch64")]
@@ -378,8 +391,8 @@ pub fn vec_mad(y: &mut [f32], x: &[f32], v: f32) {
     }
 }
 
-/// One `tinyBLAS` cell: `KN` fused lanes over `KN`-element steps, then
-/// `hsum`. On x86 a remainder is loaded zero-padded and fused like a
+/// One `tinyBLAS` cell: `KN` lanes over `KN`-element steps, then `hsum`.
+/// The lanes are fused but on x86 without FMA (`madd`, `sgemm.cpp`). On x86 a remainder is loaded zero-padded and fused like a
 /// full step (`load_partial`); on NEON `tinyBLAS` refuses such a `k`
 /// ([`takes_sgemm`]).
 pub fn sgemm_dot(x: &[f32], y: &[f32]) -> f32 {
@@ -397,26 +410,27 @@ pub fn sgemm_dot(x: &[f32], y: &[f32]) -> f32 {
         {
             #[target_feature(enable = "fma,avx")]
             fn fused(x: &[f32], y: &[f32]) -> f32 {
-                sgemm_cell8(x, y)
+                sgemm_cell8(x, y, f32::mul_add)
             }
             if std::is_x86_feature_detected!("fma") {
                 // SAFETY: FMA was just detected, and it implies AVX. The
-                // scalar twin is the call below, the same body.
+                // scalar twin is the same body given `f32::mul_add`, not
+                // the unfused call below, which rounds apart.
                 return unsafe { fused(x, y) };
             }
         }
-        sgemm_cell8(x, y)
+        sgemm_cell8(x, y, unfused)
     }
 }
 
-/// [`sgemm_dot`]'s eight-lane cell, into a caller's target features:
-/// without FMA every `mul_add` is a libm call.
+/// [`sgemm_dot`]'s eight-lane cell with its `madd` given, into a
+/// caller's target features.
 #[inline(always)]
-fn sgemm_cell8(x: &[f32], y: &[f32]) -> f32 {
+fn sgemm_cell8(x: &[f32], y: &[f32], madd: impl Fn(f32, f32, f32) -> f32) -> f32 {
     let mut c = [0f32; 8];
     for (xs, ys) in x.chunks(8).zip(y.chunks(8)) {
         for (l, (a, b)) in xs.iter().zip(ys).enumerate() {
-            c[l] = a.mul_add(*b, c[l]);
+            c[l] = madd(*a, *b, c[l]);
         }
     }
     hsum8(c)

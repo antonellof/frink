@@ -349,7 +349,7 @@ fn moe_digest(p: &str, m: &MoeWeights, out: &mut String) {
     let _ = writeln!(
         out,
         "{p}.shared_expert_gate: {}",
-        opt_vec(shared_expert_gate)
+        opt_vec(&shared_expert_gate.as_ref().map(|g| g.row.clone()))
     );
     let _ = writeln!(out, "{p}.norm_weight: {}", norm(norm_weight));
     let _ = writeln!(out, "{p}.exp_probs_bias: {}", opt_vec(exp_probs_bias));

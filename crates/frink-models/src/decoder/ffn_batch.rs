@@ -80,11 +80,10 @@ impl Decoder {
             if let Some(n) = &layer.moe.expert_norms {
                 n.shared(&mut down);
             }
-            if let Some(gate_w) = &layer.moe.shared_expert_gate {
+            if let Some(gate) = &layer.moe.shared_expert_gate {
                 for b in 0..batch_size {
                     let x = &normed2_batch[b * hidden_dim..(b + 1) * hidden_dim];
-                    let logit: f32 = gate_w.iter().zip(x.iter()).map(|(g, v)| g * v).sum();
-                    let scale = 1.0 / (1.0 + (-logit).exp());
+                    let scale = gate.scale(x);
                     let out = &down[b * hidden_dim..(b + 1) * hidden_dim];
                     let row = &mut acc[b * hidden_dim..(b + 1) * hidden_dim];
                     for (a, &o) in row.iter_mut().zip(out.iter()) {
@@ -158,8 +157,7 @@ impl Decoder {
             }
         }
         if let Some(gate) = &layer.moe.shared_expert_gate {
-            let gate_logit: f32 = gate.iter().zip(normed2.iter()).map(|(g, x)| g * x).sum();
-            let gate_value = 1.0 / (1.0 + (-gate_logit).exp());
+            let gate_value = gate.scale(normed2);
             for out in shared_outputs.iter_mut() {
                 for x in out.iter_mut() {
                     *x *= gate_value;

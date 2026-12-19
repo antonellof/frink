@@ -685,7 +685,12 @@ impl Decoder {
                 router,
                 experts,
                 shared_experts,
-                shared_expert_gate: shared_expert_gate.map(Into::into),
+                shared_expert_gate: shared_expert_gate.map(|row| {
+                    crate::shared_gate::SharedExpertGate {
+                        row: row.into(),
+                        form: crate::shared_gate::SharedGateForm::for_architecture(&arch),
+                    }
+                }),
                 exp_probs_bias,
                 exps_norm,
                 latent,

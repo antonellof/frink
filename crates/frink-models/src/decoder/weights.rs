@@ -207,7 +207,10 @@ pub struct MoeWeights {
     /// not a `WeightMatrix`. `None` for every other architecture
     /// (DeepSeek-V3's shared experts, for one real confirmed contrast,
     /// add unconditionally with no gate at all).
-    pub shared_expert_gate: Option<std::sync::Arc<[f32]>>,
+    ///
+    /// The dot and each graph's spelling of the sigmoid are
+    /// `crate::shared_gate`'s.
+    pub shared_expert_gate: Option<crate::shared_gate::SharedExpertGate>,
     /// The PRE-FFN norm, or [`NormOp::None`] for the post-norm-only
     /// topology (`olmo2` / `exaone4`), which runs the FFN on the raw
     /// post-attention residual. See [`crate::norm`].

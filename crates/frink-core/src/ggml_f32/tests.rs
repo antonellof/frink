@@ -288,3 +288,38 @@ fn soft_max_ext_masks_and_takes_the_sink_into_max_and_sum() {
         }
     }
 }
+
+/// Both eight-lane kernels round the product first on x86 with AVX but
+/// no FMA: `-1` then `(1 + 2^-12)^2` into lane 0 is `2^-11` there and
+/// `2^-11 + 2^-24` fused. The host's own form is the one its ggml has.
+#[test]
+fn the_eight_lane_kernels_fuse_only_with_fma() {
+    let a = 1.0 + 2f32.powi(-12);
+    let (rounded, fused) = (2f32.powi(-11), 2f32.powi(-11) + 2f32.powi(-24));
+    // Lane 0 of the second step: element 8 of a cell, 32 of a dot.
+    let one = |n: usize, at: usize| {
+        let (mut x, mut y) = (vec![0f32; n], vec![0f32; n]);
+        (x[0], y[0]) = (1.0, -1.0);
+        (x[at], y[at]) = (a, a);
+        (x, y)
+    };
+    let (x, y) = one(16, 8);
+    assert_eq!(sgemm_cell8(&x, &y, f32::mul_add), fused);
+    assert_eq!(sgemm_cell8(&x, &y, unfused), rounded);
+    let (u, v) = one(64, 32);
+    let dot = |madd: fn(f32, f32, f32) -> f32| {
+        vec_dot_lanes::<8>(&u, &v, madd, hadd8_any, LOOP_VF, false)
+    };
+    assert_eq!(dot(f32::mul_add), fused);
+    assert_eq!(dot(unfused), rounded);
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx") {
+        let want = if std::is_x86_feature_detected!("fma") {
+            fused
+        } else {
+            rounded
+        };
+        assert_eq!(sgemm_dot(&x, &y), want);
+        assert_eq!(vec_dot(&u, &v), want);
+    }
+}

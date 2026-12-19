@@ -31,11 +31,16 @@ could get wrong:
   * `n_ff != n_ff_exp`. The expert FFNs must be sized from
     `expert_feed_forward_length`, never from `feed_forward_length`.
 
+`--qwen2moe` writes a `qwen2moe` (Qwen1.5-MoE, Qwen2-MoE) instead:
+`qwen2moe.cpp` has no QK norm and a square `attn_output`, biases Q, K
+and V, passes `norm_w = false`, and adds a shared expert whose output it
+scales by `silu(x) / x` of `ffn_gate_inp_shexp`'s logit (`:138-153`).
+
 Weights are pseudo-random from a fixed seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_qwen3moe_fixture.py OUT.gguf
+        python3 scripts/make_qwen3moe_fixture.py OUT.gguf [--qwen2moe]
 
 The golden logits that go with it are produced by llama.cpp itself
 (see `scripts/gptoss_reference_logits.cpp`), not by this script.
@@ -68,7 +73,12 @@ ROPE_BASE = 10000.0
 RMS_EPS = 1e-5
 
 
-def main(out_path: str) -> None:
+N_FF_SHEXP = 24
+
+
+def main(out_path: str, qwen2: bool) -> None:
+    arch = "qwen2moe" if qwen2 else ARCH
+    head_dim = N_EMBD // N_HEAD if qwen2 else HEAD_DIM
     rng = np.random.default_rng(0x93003)
 
     def rnd(*shape: int) -> np.ndarray:
@@ -77,22 +87,24 @@ def main(out_path: str) -> None:
         # dominated by catastrophic cancellation.
         return (rng.standard_normal(shape) * 0.25).astype(np.float32)
 
-    w = gguf.GGUFWriter(out_path, ARCH)
-    w.add_name("frink-qwen3moe-fixture")
+    w = gguf.GGUFWriter(out_path, arch)
+    w.add_name(f"frink-{arch}-fixture")
     w.add_block_count(N_LAYER)
     w.add_context_length(CTX)
     w.add_embedding_length(N_EMBD)
     w.add_feed_forward_length(N_FF)
     w.add_head_count(N_HEAD)
     w.add_head_count_kv(N_HEAD_KV)
-    w.add_key_length(HEAD_DIM)
-    w.add_value_length(HEAD_DIM)
+    w.add_key_length(head_dim)
+    w.add_value_length(head_dim)
     w.add_layer_norm_rms_eps(RMS_EPS)
     w.add_rope_freq_base(ROPE_BASE)
-    w.add_rope_dimension_count(HEAD_DIM)
+    w.add_rope_dimension_count(head_dim)
     w.add_expert_count(N_EXPERT)
     w.add_expert_used_count(N_EXPERT_USED)
     w.add_expert_feed_forward_length(N_FF_EXP)
+    if qwen2:
+        w.add_expert_shared_feed_forward_length(N_FF_SHEXP)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
 
     # Minimal SPM-flavoured vocab: llama.cpp needs tokens/scores/types to
@@ -113,8 +125,8 @@ def main(out_path: str) -> None:
     # ne = [n_embd, n_vocab] -> numpy [n_vocab, n_embd]
     w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
 
-    n_embd_q = N_HEAD * HEAD_DIM
-    n_embd_kv = N_HEAD_KV * HEAD_DIM
+    n_embd_q = N_HEAD * head_dim
+    n_embd_kv = N_HEAD_KV * head_dim
 
     for il in range(N_LAYER):
         p = f"blk.{il}."
@@ -125,8 +137,13 @@ def main(out_path: str) -> None:
         w.add_tensor(p + "attn_v.weight", rnd(n_embd_kv, N_EMBD))
         # Per-head RMSNorm weights: one `head_dim`-long vector shared by
         # every head, applied before RoPE.
-        w.add_tensor(p + "attn_q_norm.weight", rnd(HEAD_DIM))
-        w.add_tensor(p + "attn_k_norm.weight", rnd(HEAD_DIM))
+        if qwen2:
+            w.add_tensor(p + "attn_q.bias", rnd(n_embd_q))
+            w.add_tensor(p + "attn_k.bias", rnd(n_embd_kv))
+            w.add_tensor(p + "attn_v.bias", rnd(n_embd_kv))
+        else:
+            w.add_tensor(p + "attn_q_norm.weight", rnd(HEAD_DIM))
+            w.add_tensor(p + "attn_k_norm.weight", rnd(HEAD_DIM))
 
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, n_embd_q))
         w.add_tensor(p + "ffn_norm.weight", rnd(N_EMBD))
@@ -137,6 +154,11 @@ def main(out_path: str) -> None:
         w.add_tensor(p + "ffn_up_exps.weight", rnd(N_EXPERT, N_FF_EXP, N_EMBD))
         # down: ne = [n_ff_exp, n_embd, n_expert]
         w.add_tensor(p + "ffn_down_exps.weight", rnd(N_EXPERT, N_EMBD, N_FF_EXP))
+        if qwen2:
+            w.add_tensor(p + "ffn_gate_inp_shexp.weight", rnd(N_EMBD) * 4.0)
+            w.add_tensor(p + "ffn_gate_shexp.weight", rnd(N_FF_SHEXP, N_EMBD))
+            w.add_tensor(p + "ffn_up_shexp.weight", rnd(N_FF_SHEXP, N_EMBD))
+            w.add_tensor(p + "ffn_down_shexp.weight", rnd(N_EMBD, N_FF_SHEXP))
 
     w.add_tensor("output_norm.weight", rnd(N_EMBD))
     w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
@@ -149,4 +171,4 @@ def main(out_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "qwen3moe-fixture.gguf")
+    main(sys.argv[1], "--qwen2moe" in sys.argv[2:])
