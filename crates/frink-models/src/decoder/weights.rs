@@ -1,12 +1,11 @@
 //! The weights one decoder layer holds: attention, the FFN / MoE block,
 //! the per-layer bundle, and gpt-oss's side table.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use frink_core::weight_matrix::WeightMatrix;
 use frink_moe::{ExpertWeights, PlacementPlan};
 
 use crate::norm::NormOp;
+use crate::routing_counts::RoutingCounts;
 
 /// One layer's attention weights.
 ///
@@ -290,9 +289,10 @@ pub struct MoeWeights {
     /// experts for GPU residency instead of guessing by index.
     ///
     /// Shared (`Arc`) because a streamed layer's expert store ranks
-    /// eviction by these same counters (`loader::expert_store_build`),
-    /// and a second tally kept by the store could disagree with them.
-    pub activation_counts: std::sync::Arc<[AtomicU64]>,
+    /// eviction by the faded side of these same counters
+    /// (`loader::expert_store_build`), and a second tally kept by the
+    /// store could disagree with them.
+    pub activation_counts: std::sync::Arc<RoutingCounts>,
     /// Verified-at-load contiguous expert planes for Metal MoE
     /// (`mul_mm_sg` gather/id). Built in `loader` when every routed expert
     /// is mmap-backed with a simdgroup-GEMM quant (Q4_0 / Q4_K / Q8_0 / …)
@@ -529,11 +529,7 @@ impl MoeWeights {
     }
 
     pub(super) fn record_activations(&self, expert_ids: &[usize]) {
-        for &eid in expert_ids {
-            if let Some(counter) = self.activation_counts.get(eid) {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        self.activation_counts.record(expert_ids);
     }
 
     /// A real VRAM-budget-and-hotness-driven placement plan for this
@@ -546,11 +542,7 @@ impl MoeWeights {
         let sizes: Vec<usize> = (0..self.n_experts())
             .map(|e| self.expert_bytes(e))
             .collect();
-        let counts: Vec<u64> = self
-            .activation_counts
-            .iter()
-            .map(|c| c.load(Ordering::Relaxed))
-            .collect();
+        let counts = self.activation_counts.totals();
         let has_observations = counts.iter().any(|&c| c > 0);
         PlacementPlan::from_budget(
             &sizes,

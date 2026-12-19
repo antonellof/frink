@@ -295,8 +295,7 @@ fn dense_layer_fast_path_still_records_expert_zero_activations() {
     decoder.forward_token(1, 1, &mut caches);
     decoder.forward_token(2, 2, &mut caches);
 
-    let count =
-        decoder.layers[0].moe.activation_counts[0].load(std::sync::atomic::Ordering::Relaxed);
+    let count = decoder.layers[0].moe.activation_counts.totals()[0];
     assert_eq!(count, 3);
 }
 
@@ -320,11 +319,7 @@ fn placement_plan_reflects_real_observed_expert_activations() {
     }
 
     let layer0 = &decoder.layers[0].moe;
-    let counts: Vec<u64> = layer0
-        .activation_counts
-        .iter()
-        .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
-        .collect();
+    let counts = layer0.activation_counts.totals();
     let total: u64 = counts.iter().sum();
     assert_eq!(
         total,

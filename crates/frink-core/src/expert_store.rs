@@ -30,8 +30,8 @@
 //!   at all, is decided by the same code for both.
 //! - The policy is hotness first, recency second. With an
 //!   [`ExpertHotness`] attached ([`ExpertStore::with_hotness`]), the
-//!   victim is the unpinned entry with the fewest real routing
-//!   selections, ties broken by least recent use, and a miss that is
+//!   victim is the unpinned entry with the lowest score from real
+//!   routing selections (the decoder's fades with tokens routed), ties broken by least recent use, and a miss that is
 //!   COLDER than every evictable entry is served without being
 //!   admitted, so one cold expert cannot push out a hot one. Without
 //!   it every expert reads as equally hot and the policy is plain LRU.
@@ -128,8 +128,9 @@ pub trait ExpertSource: Send + Sync + 'static {
     fn read_expert(&self, key: ExpertKey) -> io::Result<Vec<u8>>;
 }
 
-/// How often each expert has been ROUTED to: the hotness the eviction
-/// policy ranks by. Implemented by whoever routes (the decoder's
+/// How hot each expert's ROUTING is, larger being hotter: what the
+/// eviction policy ranks by. The unit and how fast old selections fade
+/// are the implementor's. Implemented by whoever routes (the decoder's
 /// per-layer activation counters), so the store reads the one count
 /// the rest of the engine already keeps rather than a second tally of
 /// its own that could disagree with it.

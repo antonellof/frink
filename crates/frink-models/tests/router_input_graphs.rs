@@ -75,7 +75,6 @@ use frink_models::router_input::RouterInput;
 use frink_models::FfnActivation;
 use frink_moe::GatingFunction;
 use std::num::NonZeroUsize;
-use std::sync::atomic::Ordering;
 
 const WINDOWED: &str = "smallthinker";
 const NO_WINDOW: &str = "smallthinker_nowindow";
@@ -345,13 +344,7 @@ fn routing_on_the_normed_input_picks_different_experts_and_diverges_from_llama_c
     let counts = |d: &frink_models::Decoder| -> Vec<Vec<u64>> {
         d.layers
             .iter()
-            .map(|l| {
-                l.moe
-                    .activation_counts
-                    .iter()
-                    .map(|c| c.load(Ordering::Relaxed))
-                    .collect()
-            })
+            .map(|l| l.moe.activation_counts.totals())
             .collect()
     };
     let raw_counts = counts(&raw);

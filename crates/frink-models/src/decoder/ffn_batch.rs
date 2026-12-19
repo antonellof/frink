@@ -655,6 +655,7 @@ impl Decoder {
     /// `forward_token`'s MoE FFN block for one position: the dense
     /// fast path (see `is_dense_layer`) or the full router+combine path
     /// with the router computed inline via a single-position `apply`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_ffn_block(
         layer_idx: usize,
         layer: &LayerWeights,

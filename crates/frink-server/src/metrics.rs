@@ -88,8 +88,14 @@ pub(crate) async fn metrics(State(state): State<Arc<AppState>>) -> Response {
              frink_expert_cache_bytes_read_total {}\n\
              # HELP frink_expert_cache_resident_bytes Current expert-cache footprint in bytes.\n\
              # TYPE frink_expert_cache_resident_bytes gauge\n\
-             frink_expert_cache_resident_bytes {}\n",
+             frink_expert_cache_resident_bytes {}\n\
+             # HELP frink_expert_reads_predicted_total Expert reads started on a prediction, by what became of them.\n\
+             # TYPE frink_expert_reads_predicted_total counter\n\
+             frink_expert_reads_predicted_total{{outcome=\"used\"}} {}\n\
+             frink_expert_reads_predicted_total{{outcome=\"wasted\"}} {}\n\
+             frink_expert_reads_predicted_total{{outcome=\"cancelled\"}} {}\n",
             es.hits, es.misses, es.evictions, es.pass_throughs, es.bytes_read, es.resident_bytes,
+            es.predicted_used, es.predicted_wasted, es.predicted_cancelled,
         ),
         None => body,
     };

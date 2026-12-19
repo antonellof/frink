@@ -684,9 +684,11 @@ impl Decoder {
                 ExpertBacking::Resident(v) if v.is_empty() => n_experts,
                 other => other.n_experts(),
             };
-            let activation_counts = (0..n_for_counts)
-                .map(|_| std::sync::atomic::AtomicU64::new(0))
-                .collect();
+            let activation_counts = crate::routing_counts::RoutingCounts::new(
+                n_for_counts,
+                config.moe.n_experts_active,
+            )
+            .into();
             // Qwen2-MoE-specific real tensor (`blk.N.ffn_gate_inp_shexp.weight`,
             // real on-disk shape `[hidden_dim]`, confirmed against
             // llama.cpp's real `qwen2moe.cpp`) -- see

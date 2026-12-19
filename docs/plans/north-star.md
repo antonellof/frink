@@ -105,7 +105,9 @@ without a rental.
    [`out-of-core-moe.md`](out-of-core-moe.md)): streamed layers run the
    packed `mul_mv_id` decode and both Metal prefill MoE paths over the
    expert store's slot slab, and misses are read asynchronously on a
-   reader pool, prefetched after the router on the host bodies; a run
+   reader pool past the OS file cache, prefetched after the router on
+   the host bodies and, opt-in, a layer ahead of it. Next: stop Metal's
+   whole-file mapping from keeping the streamed experts resident. A run
    that really exceeds memory remains.
 
 ### D. Architectures
