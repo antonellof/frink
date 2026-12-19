@@ -125,7 +125,12 @@ are the ones worth reading twice.
   An image is an overview and then slices that keep their own aspect, each
   in the markers its version takes, and every slice is 64 or 96 rows
   whatever its size. Four embedding and six decode goldens from libmtmd,
-  on synthetic fixtures, cover all six versions the pin takes.
+  on synthetic fixtures, cover all six versions the pin takes. On a
+  real MiniCPM-V 4.0 (`Q4_K_M`), the one version run on a published file,
+  the CPU gives the 48 tokens of a one-thread, native-built libmtmd on five
+  images at KL 0, the encoder bit for bit. Metal parts from it within the
+  first three tokens on three of them, with the text llama.cpp's own Metal
+  build gives.
   MiniCPM-V 4.6 and 4.7 are other projectors, refused by name.
 
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with

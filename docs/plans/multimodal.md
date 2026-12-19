@@ -2189,8 +2189,52 @@ Two levels of evidence:
   as upstream's switch has them.
 - **Run on a real file**: version 5 only.
 
-The real run is in progress.
+**MiniCPM-V 4.0 has been run**: `openbmb/MiniCPM-V-4-gguf` at revision
+60090eec, the `Q4_K_M` text and F16 mmproj, 48 greedy tokens, on an M5 Max.
+Its mmproj says version 5 and states neither a query count nor
+`max_slice_nums`, so both defaults are exercised. The images are LLaVA 1.6's
+(above): 640x488 and 488x640 (two slices and the overview), 400x305 (the
+overview alone) and 900x250 (three), and the first scaled to 1280x976
+(six). Both engines run f16 KV and flash attention. The prompt is the
+file's own chat turn around `<__media__>\nWhat is in this picture?`.
 
+The references are libmtmd at the pin built NATIVE (`GGML_NATIVE=ON`), as
+a K-quant text model needs (ADR 0009, "Known deviations"). Text only, frink
+on the CPU is at KL 0 from it over three prompts of 6, 12 and 98 tokens.
+
+**On the CPU frink is native libmtmd on one thread**, on all five images:
+every text chunk and `n_past` equal, the encoder's rows (2,949,120 values)
+bit for bit, KL 0 at each of the 48 steps. libmtmd at four threads is up to
+KL 1.8e-2 from itself at one (split-KV, ADR 0009), and so is frink from it:
+its tokens part at 13 on 1280x976 and at 39 on 900x250, and nowhere on the
+other three. This run needs `FRINK_CPU_INT_DOT=1` in a test binary, which
+the CLI and the server set themselves: without it frink takes the float
+product and is up to KL 0.96 away.
+
+`llama-mtmd-cli`, native, gives the dumper's text on 640x488 and 400x305 at
+one and at four threads, and frink's CLI on the CPU gives it on 400x305.
+
+On Metal the text parts from the CPU reference early, and llama.cpp's own
+Metal build (`llama-mtmd-cli -ngl 99`) parts with it. Metal multiplies a
+K-quant by the float activations, where the CPU first rounds them to Q8_K;
+with that rounding off, frink's CPU parts at the same tokens on the first
+four rows below. A cell names the first generated token that differs,
+counted from 0, and how far apart the reference's top two are there:
+
+| Image | frink Metal, against 1 thread | against 4 threads | against llama.cpp Metal |
+|---|---|---|---|
+| 640x488 | 1 (0.290) | 1 (0.290) | same |
+| 488x640 | 2 (0.018) | 2 (0.018) | same |
+| 400x305 | 1 (0.218) | 1 (0.218) | same |
+| 1280x976 | 27 (0.0001) | 13 (0.140) | same as with its encoder on the CPU |
+| 900x250 | 43 (0.087) | 39 (0.170) | 43, with its encoder on the CPU |
+
+llama.cpp's Metal build gives two different texts on each of the last two
+images, one for each place its encoder runs. On 1280x976 frink has one of
+them. On 900x250 frink has neither: the build with its encoder on the CPU
+gives the one-thread reference's text, and frink leaves it at token 43.
+frink's own encoder was run on the CPU and the GPU for 640x488 and 400x305,
+with the same text from both.
 ### The preprocessor, as upstream builds it
 
 `mtmd_image_preprocessor_llava_uhd` without pinpoints
