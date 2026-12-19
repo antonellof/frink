@@ -1,4 +1,4 @@
-use super::{sdot, vmmla_s32};
+use super::{by_act, scales_by_act, sdot, vmmla_s32};
 use crate::repack::common::*;
 use crate::repack::q6_kx8::*;
 use crate::{Q8KActivations, Q6_K_BLOCK_ELEMS};
@@ -179,8 +179,13 @@ pub unsafe fn gemv_q6_kx8_q8_k_neon_8x8(
 /// `ggml_gemm_q6_K_8x8_q8_K` in `arch/arm/repack.cpp`). Q6_K has no
 /// mins: the -32 offset is folded into the i8 values before the MMLAs
 /// (63 - 32 fits i8), so there is no bias pass at all.
+///
+/// `GEMM_ORDER` closes a super-block as ggml's GEMM does, its whole
+/// integer sum fused in once. Without it the close is ggml's GEMV's
+/// (one product a super-block, rounded before it is added), for a
+/// routed expert, whose `ggml_mul_mat_id` never calls the GEMM (#899).
 #[target_feature(enable = "neon,i8mm")]
-pub unsafe fn gemm_q6_kx8_q8_k_neon_i8mm(
+pub unsafe fn gemm_q6_kx8_q8_k_neon_i8mm<const GEMM_ORDER: bool>(
     packed: &[u8],
     tile: &Q8KActsX4,
     n_cols: usize,
@@ -311,33 +316,15 @@ pub unsafe fn gemm_q6_kx8_q8_k_neon_i8mm(
             }
         }
 
-        for lane in acc.iter_mut() {
-            let aux = vzip_s32(vget_low_s32(*lane), vget_high_s32(*lane));
-            *lane = vcombine_s32(aux.0, aux.1);
-        }
-        let reorder_acc = [
-            vcombine_s32(vget_low_s32(acc[0]), vget_low_s32(acc[1])),
-            vcombine_s32(vget_low_s32(acc[2]), vget_low_s32(acc[3])),
-            vcombine_s32(vget_high_s32(acc[0]), vget_high_s32(acc[1])),
-            vcombine_s32(vget_high_s32(acc[2]), vget_high_s32(acc[3])),
-            vcombine_s32(vget_low_s32(acc[4]), vget_low_s32(acc[5])),
-            vcombine_s32(vget_low_s32(acc[6]), vget_low_s32(acc[7])),
-            vcombine_s32(vget_high_s32(acc[4]), vget_high_s32(acc[5])),
-            vcombine_s32(vget_high_s32(acc[6]), vget_high_s32(acc[7])),
-        ];
-
-        let mut d_arr = [0f32; 8];
-        for (j, slot) in d_arr.iter_mut().enumerate() {
-            *slot = f16_from_bytes(std::slice::from_raw_parts(blk.add(j * 2), 2));
-        }
-
-        for i in 0..na {
-            for j in 0..2 {
-                let q8_d = vdupq_n_f32(*tile.d.as_ptr().add(b * Q8_K_BLOCKLEN + i));
-                let scale = vmulq_f32(vld1q_f32(d_arr.as_ptr().add(j * 4)), q8_d);
-                let idx = 2 * i + j;
-                acc_f32[idx] = vfmaq_f32(acc_f32[idx], vcvtq_f32_s32(reorder_acc[idx]), scale);
-            }
+        let sums = by_act(acc);
+        let scale = scales_by_act(blk, tile.d.as_ptr().add(b * Q8_K_BLOCKLEN));
+        for idx in 0..2 * na {
+            let isum = vcvtq_f32_s32(sums[idx]);
+            acc_f32[idx] = if GEMM_ORDER {
+                vfmaq_f32(acc_f32[idx], isum, scale[idx])
+            } else {
+                vaddq_f32(acc_f32[idx], vmulq_f32(isum, scale[idx]))
+            };
         }
     }
 

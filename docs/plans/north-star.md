@@ -65,10 +65,11 @@ oracle makes each of these cheap to verify.
    yet. On ARM with i8mm, pure Q2_K to Q6_K, Q4_1 and Q8_0
    Llama-3.2-1B match libllama bit for bit on the CPU (#584, #838),
    and on x86 every Q2_K to Q6_K, Q4_1 and Q5_1 product is libggml's
-   in an AVX2 build without AVX-512 and in an SSE4.2 one (#895). Left are
-   Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and on ARM the row
-   dots of Q4_K, Q5_K and Q6_K, which a matrix takes on rows past its
-   last group of eight, and routed experts' full quads of tokens (#899).
+   in an AVX2 build without AVX-512 and in an SSE4.2 one (#895). On
+   ARM, with i8mm or DotProd alone, so is every Q2_K to Q6_K, Q4_1 and
+   Q5_1 product, whatever the row count and for routed experts too
+   (#899). Left are Q2_K on AVX-512, x86 hosts with AVX and no AVX2,
+   Q5_0 on ARM, and the MoE router's F32 product and softmax (#918).
    On Metal, a routed expert's prefill of fewer than 32 tokens and the
    vision tower's batches of up to 16 rows still take a half-staged GEMM
    where ggml-metal runs f32 kernels; every other matmul follows ggml's
