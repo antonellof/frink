@@ -647,7 +647,7 @@ pub(crate) fn refuse_offload_the_engine_cannot_do(
     let offload = layers.is_none_or(GpuLayers::offload_enabled);
     let explicit_layers = matches!(layers, Some(GpuLayers::All))
         || matches!(layers, Some(GpuLayers::Count(n)) if n > 0);
-    if arch == frink_models::DEEPSEEK4_ARCH {
+    if frink_models::is_deepseek4_arch(arch) {
         let names_a_device = offload && device.is_some_and(|d| d != OffloadDevice::Cpu);
         if explicit_layers || names_a_device {
             anyhow::bail!(

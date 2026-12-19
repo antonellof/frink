@@ -62,7 +62,18 @@ are the ones worth reading twice.
   `FRINK_EXPERT_CACHE_BYTES` bit for bit with resident. No real
   checkpoint has been run ([`docs/plans/deepseek4.md`](docs/plans/deepseek4.md)
   has the commands). Any `-ngl` above 0 is refused: there is no device
-  path yet. `deepseek41` is still refused.
+  path yet.
+- **DeepSeek-V4.1-Flash on the CPU** (`deepseek41`; #538, #406), on the
+  same engine; it used to be refused. Compressed blocks and selections
+  shared between layers, the candidate selection, lagged hyper-connection
+  gates and the Engram n-gram memory. The Engram table (about 393 GB in a
+  converted file) is never loaded: each row a token names is read from
+  disk, and the table is not counted as weights that must fit. Held to
+  libllama on three synthetic fixtures, first token and greedy decode, with
+  the prompt as one batch, token by token and split near its end, which are
+  three different answers for this model. `frink-server` passes `-b` to it
+  for that reason. No real checkpoint has been run
+  ([`docs/plans/deepseek4.md`](docs/plans/deepseek4.md#a-real-file)).
 - **Streamed experts stay out of core on Metal** (#406). A Metal run
   wrapped the whole mapped checkpoint in one buffer, and binding it made
   every page resident, the streamed experts' among them. Only the tensors
@@ -333,6 +344,19 @@ are the ones worth reading twice.
   refused such a file at its first matrix ("expected 2D"). Trailing 1s
   are now dropped as ggml reads them, and more than four dimensions are
   refused by name.
+- **DeepSeek-V4 prompts of 64 tokens and more follow llama.cpp's kernels**
+  (#538): the tiled flash attention, with its sinks, and the generic matrix
+  product for the grouped output projection, which ggml does not repack.
+  Each was a last bit, but a Q8_0 or MXFP4 file rounds it to a whole int8
+  step: `deepseek4_mxfp4` was 0.1 nats off in a 32-step decode from 64
+  tokens. The oracle now runs these fixtures at 100 tokens too, in
+  llama.cpp's default configuration.
+- **DeepSeek-V4 sums its streams and indexer heads as llama.cpp does on
+  x86** (#538): GCC rounds each product of those running sums where Apple
+  clang fuses it, and frink fused on both. A last bit on x86 hosts only,
+  which an int8 activation could turn into a whole step.
+- **`frink parity` honours `FRINK_CTK` and `FRINK_CTV` on DeepSeek-V4**; it
+  compared an f16 cache with whatever the reference was told to use.
 - **A DFlash draft with `attention.rope_pattern` or
   `selector_softcap_after_correction` runs its own graph** (#843). Both
   keys were ignored, so the draft proposed worse tokens. The output did

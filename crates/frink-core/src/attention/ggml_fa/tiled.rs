@@ -33,15 +33,18 @@
 //! sum closed four lanes at a time on NEON and eight on AVX2, as each
 //! build of ggml closes it (until #407 the NEON form ran on x86 too).
 //!
-//! # What it does not follow
+//! An attention sink is one more key with no value, weighed in after the
+//! last tile ([`Row::finish`]).
 //!
-//! Attention sinks take the per-query kernel, as they did before.
+//! [`tiled`] takes contiguous rows; [`attend_cells`] one query whose keys
+//! lie anywhere in the cache, with sinks (DeepSeek-V4's window and chosen
+//! blocks). Both are the same tile steps.
 
 use std::sync::OnceLock;
 
 use half::f16;
 
-use crate::ggml_f32::vec_soft_max;
+use crate::ggml_f32::{contracted, vec_soft_max};
 
 /// `GGML_FA_TILE_KV` (`ggml-cpu/common.h`).
 pub const GGML_FA_TILE_KV: usize = 64;
@@ -135,6 +138,149 @@ impl Visible<'_> {
     }
 }
 
+/// One query row's scores against a tile: `K` transposed, `[d][t]`.
+fn tile_scores(
+    kq: &mut [f32; GGML_FA_TILE_KV],
+    q: &[f32],
+    k_t: &[f32],
+    scale: f32,
+    softcap: Option<f32>,
+) {
+    kq.fill(0.0);
+    for (&qd, kd) in q.iter().zip(k_t.as_chunks::<GGML_FA_TILE_KV>().0) {
+        for (acc, &kv) in kq.iter_mut().zip(kd) {
+            *acc = kv.mul_add(qd, *acc);
+        }
+    }
+    for x in kq.iter_mut() {
+        *x *= scale;
+    }
+    if let Some(c) = softcap {
+        for x in kq.iter_mut() {
+            *x = x.tanh() * c;
+        }
+    }
+}
+
+/// One query row's online softmax between tiles: the maximum so far and
+/// the sum of its weights.
+#[derive(Clone, Copy)]
+struct Row {
+    m: f32,
+    s: f32,
+}
+
+impl Row {
+    const EMPTY: Self = Self {
+        m: f32::NEG_INFINITY,
+        s: 0.0,
+    };
+
+    /// Takes in a tile's masked scores, left as weights, and adds its
+    /// values (`v_t`, rows padded with zeros) to `out`.
+    fn add_tile(&mut self, kq: &mut [f32; GGML_FA_TILE_KV], v_t: &[f32], out: &mut [f32]) {
+        let tile_max = kq.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        if tile_max == f32::NEG_INFINITY {
+            return;
+        }
+        let m_new = self.m.max(tile_max);
+        if m_new > self.m {
+            let ms = (self.m - m_new).exp();
+            for o in out.iter_mut() {
+                *o *= ms;
+            }
+            self.s *= ms;
+        }
+        self.m = m_new;
+        self.s = (self.s as f64 + vec_soft_max(kq, m_new)) as f32;
+        for (&p, vt) in kq.iter().zip(v_t.chunks_exact(out.len())) {
+            for (o, &v) in out.iter_mut().zip(vt) {
+                *o = v.mul_add(p, *o);
+            }
+        }
+    }
+
+    /// Weighs the sink in and divides by the sum.
+    fn finish(mut self, sink: Option<f32>, out: &mut [f32]) {
+        if let Some(sink) = sink {
+            if sink > self.m {
+                let ms = (self.m - sink).exp();
+                for o in out.iter_mut() {
+                    *o *= ms;
+                }
+                self.s = contracted(self.s, ms, 1.0);
+            } else {
+                self.s += (sink - self.m).exp();
+            }
+        }
+        let inv = if self.s == 0.0 { 0.0 } else { 1.0 / self.s };
+        for o in out.iter_mut() {
+            *o *= inv;
+        }
+    }
+}
+
+/// One query over keys that are also its values, one KV head, `keys[i]`
+/// in cell `cells[i]` of the cache (ascending). Everything in a cell not
+/// named is masked.
+///
+/// A key's tile and its lane in it follow from its cell, and a tile with
+/// nothing visible is skipped, so the cells between cost nothing.
+pub fn attend_cells(
+    q: &[f32],
+    keys: &[f32],
+    cells: &[usize],
+    n_heads: usize,
+    sinks: &[f32],
+) -> Vec<f32> {
+    const TK: usize = GGML_FA_TILE_KV;
+    let hd = q.len() / n_heads;
+    assert_eq!(q.len(), n_heads * hd);
+    assert_eq!(keys.len(), cells.len() * hd);
+    assert_eq!(sinks.len(), n_heads, "attention sinks are per query head");
+    assert!(cells.is_sorted_by(|a, b| a < b), "cells ascend");
+    /// A tile's keys transposed, its values as rows, and what it holds.
+    struct Tile {
+        k_t: Vec<f32>,
+        v_t: Vec<f32>,
+        held: [bool; TK],
+    }
+    let mut tiles = Vec::new();
+    let mut row = 0;
+    for run in cells.chunk_by(|a, b| a / TK == b / TK) {
+        let mut tile = Tile {
+            k_t: vec![0.0; hd * TK],
+            v_t: vec![0.0; hd * TK],
+            held: [false; TK],
+        };
+        for cell in run {
+            let (t, key) = (cell % TK, &keys[row * hd..(row + 1) * hd]);
+            for (d, &x) in key.iter().enumerate() {
+                tile.k_t[d * TK + t] = x;
+            }
+            tile.v_t[t * hd..(t + 1) * hd].copy_from_slice(key);
+            tile.held[t] = true;
+            row += 1;
+        }
+        tiles.push(tile);
+    }
+    let (scale, _) = super::kq_scale(1.0 / (hd as f32).sqrt(), None);
+    let mut out = vec![0f32; q.len()];
+    crate::par::chunks_mut(&mut out, hd, 1, |h, out| {
+        let mut state = Row::EMPTY;
+        let mut kq = [0f32; TK];
+        for tile in &tiles {
+            tile_scores(&mut kq, &q[h * hd..(h + 1) * hd], &tile.k_t, scale, None);
+            for (x, held) in kq.iter_mut().zip(tile.held) {
+                *x = if held { *x + 0.0 } else { f32::NEG_INFINITY };
+            }
+            state.add_tile(&mut kq, &tile.v_t, out);
+        }
+        state.finish(Some(sinks[h]), out);
+    });
+    out
+}
+
 /// The tiled kernel over the rows [`Visible`] names. One body for the
 /// causal decoder prefill and the bidirectional vision encoder.
 #[allow(clippy::too_many_arguments)]
@@ -180,8 +326,7 @@ pub(crate) fn tiled(
             // The row's visible keys: `[lo, hi)`.
             let visible = |r: usize| visible_rows.range(b0 + r);
             let slope = alibi.map_or(1.0, |s| s[h]);
-            let mut m = [f32::NEG_INFINITY; TQ];
-            let mut s = [0f32; TQ];
+            let mut state = [Row::EMPTY; TQ];
             let mut vkq = vec![0f32; rows * vd];
             let mut kq = vec![[0f32; TK]; rows];
             // One past the last row any query of the tile sees.
@@ -207,21 +352,7 @@ pub(crate) fn tiled(
                 }
                 for (r, kq_r) in kq.iter_mut().enumerate() {
                     let qr = &q[(b0 + r) * q_stride + h * hd..][..hd];
-                    kq_r.fill(0.0);
-                    for (d, &qd) in qr.iter().enumerate() {
-                        let kd = &k_t[d * TK..(d + 1) * TK];
-                        for (acc, &kv) in kq_r.iter_mut().zip(kd) {
-                            *acc = kv.mul_add(qd, *acc);
-                        }
-                    }
-                    for x in kq_r.iter_mut() {
-                        *x *= scale;
-                    }
-                    if let Some(c) = softcap {
-                        for x in kq_r.iter_mut() {
-                            *x = x.tanh() * c;
-                        }
-                    }
+                    tile_scores(kq_r, qr, k_t, scale, softcap);
                     let (lo, hi) = visible(r);
                     for (t, x) in kq_r.iter_mut().enumerate() {
                         let pos = ic + t;
@@ -234,35 +365,11 @@ pub(crate) fn tiled(
                             *x + 0.0
                         };
                     }
-                    let tile_max = kq_r.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-                    if tile_max == f32::NEG_INFINITY {
-                        kq_r.fill(0.0);
-                        continue;
-                    }
-                    let m_new = m[r].max(tile_max);
-                    let out = &mut vkq[r * vd..(r + 1) * vd];
-                    if m_new > m[r] {
-                        let ms = (m[r] - m_new).exp();
-                        for o in out.iter_mut() {
-                            *o *= ms;
-                        }
-                        s[r] *= ms;
-                    }
-                    m[r] = m_new;
-                    s[r] = (s[r] as f64 + vec_soft_max(kq_r, m_new)) as f32;
-                    for (t, &p) in kq_r.iter().enumerate() {
-                        let vt = &v_t[t * vd..(t + 1) * vd];
-                        for (o, &v) in out.iter_mut().zip(vt) {
-                            *o = v.mul_add(p, *o);
-                        }
-                    }
+                    state[r].add_tile(kq_r, v_t, &mut vkq[r * vd..(r + 1) * vd]);
                 }
             }
-            for (r, out) in vkq.chunks_mut(vd).enumerate() {
-                let inv = if s[r] == 0.0 { 0.0 } else { 1.0 / s[r] };
-                for o in out.iter_mut() {
-                    *o *= inv;
-                }
+            for (state, out) in state.iter().zip(vkq.chunks_mut(vd)) {
+                state.finish(None, out);
             }
             let _ = parts[task].set(vkq);
         },
@@ -370,6 +477,59 @@ mod tests {
             for (x, n) in xs.iter().zip(&row) {
                 assert_eq!(v_expf(*x).to_bits(), n.to_bits(), "{x}");
             }
+        }
+    }
+
+    /// Naming every cell of the causal prefix is the contiguous kernel,
+    /// bit for bit; a sink is one more key of value zero.
+    #[test]
+    fn attending_by_cell_is_the_contiguous_kernel_and_a_sink_is_a_key_of_zeros() {
+        let (hd, heads, n) = (8, 2, 150);
+        let wave = |n: usize, f: f32| (0..n).map(|i| (i as f32 * f).sin()).collect::<Vec<_>>();
+        let (q, k) = (wave(n * heads * hd, 0.37), wave(n * hd, 0.73));
+        let window = Some(90);
+        let want = causal_gqa_attention_prefill_tiled(
+            &q, &k, &k, heads, 1, hd, hd, n, 0, None, window, None,
+        );
+        let never = [f32::NEG_INFINITY; 2];
+        for b in [0, 63, 64, 149] {
+            let q = &q[b * heads * hd..(b + 1) * heads * hd];
+            let cells: Vec<usize> = ((b + 1usize).saturating_sub(90)..=b).collect();
+            let keys = &k[cells[0] * hd..(b + 1) * hd];
+            let got = attend_cells(q, keys, &cells, heads, &never);
+            assert_eq!(got, want[b * heads * hd..(b + 1) * heads * hd], "query {b}");
+            for sink in [-3.0f32, 5.0] {
+                let sunk = attend_cells(q, keys, &cells, heads, &[sink; 2]);
+                for h in 0..heads {
+                    let q = &q[h * hd..(h + 1) * hd];
+                    let scores: Vec<f32> = keys
+                        .chunks_exact(hd)
+                        .map(|k| k.iter().zip(q).map(|(a, b)| a * b).sum::<f32>())
+                        .map(|s| (s / (hd as f32).sqrt()).exp())
+                        .collect();
+                    let sum: f32 = scores.iter().sum();
+                    let share = sum / (sum + sink.exp());
+                    for d in h * hd..(h + 1) * hd {
+                        assert!((sunk[d] - got[d] * share).abs() < 1e-5, "{sink} {d}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a key's cell puts it decides its lane and its tile, not what
+    /// it is worth: cells far apart give the packed answer to rounding.
+    #[test]
+    fn empty_cells_weigh_nothing() {
+        let (hd, n) = (8, 70);
+        let wave = |n: usize, f: f32| (0..n).map(|i| (i as f32 * f).sin()).collect::<Vec<_>>();
+        let (q, k) = (wave(hd, 0.37), wave(n * hd, 0.73));
+        let packed: Vec<usize> = (0..n).collect();
+        let spread: Vec<usize> = (0..n).map(|i| i * 13 + 5).collect();
+        let a = attend_cells(&q, &k, &packed, 1, &[0.5]);
+        let b = attend_cells(&q, &k, &spread, 1, &[0.5]);
+        for (a, b) in a.iter().zip(&b) {
+            assert!((a - b).abs() < 1e-6, "{a} {b}");
         }
     }
 
