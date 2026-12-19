@@ -31,6 +31,7 @@
 //! `none`.
 
 mod detokenize;
+mod eog;
 mod fim;
 mod kimi_k2_split;
 mod metaspace;
@@ -47,6 +48,7 @@ mod unicode_data;
 mod unigram;
 mod wordpiece;
 
+pub use eog::eog_token_ids;
 pub use fim::FimTokens;
 pub use plamo2::GgufPlamo2Tokenizer;
 use scored_vocab::ScoredVocab;
@@ -146,77 +148,6 @@ pub fn prepend_bos<T: Copy + PartialEq>(tokens: &mut Vec<T>, bos: Option<T>) {
     }
 }
 
-/// Token texts llama.cpp treats as end-of-generation regardless of what
-/// the metadata ids say (`llama-vocab.cpp`, the literal list right above
-/// its "sanity checks" block). Copied verbatim, including the comments
-/// naming which family each entry exists for, because the set is not
-/// derivable: it is a hand-maintained list of what real checkpoints ship.
-///
-/// Note `<|end|>` *is* here. The Unsloth study recorded in
-/// `4dc195e5:docs/plans/llama-cpp-parity-push.md` claimed gpt-oss's `<|end|>` must
-/// not be EOG or every reply truncates; llama.cpp's own source says
-/// otherwise, and llama.cpp serves gpt-oss. Following the reference
-/// implementation, and flagging the claim as contradicted.
-const EOG_TOKEN_TEXTS: &[&str] = &[
-    "<|eot_id|>",
-    "<|im_end|>",
-    "<|end|>",
-    "<|return|>", // o200k_harmony
-    "<|call|>",   // o200k_harmony
-    "<|flush|>",  // solar-open
-    "<|calls|>",  // solar-open
-    "<end_of_turn>",
-    "<|endoftext|>",
-    "</s>", // paddleocr
-    "<|eom_id|>",
-    "<EOT>",
-    "_<EOT>",
-    "[EOT]", // Kimi-K2
-    "[EOS]", // Kimi-K2
-    "<|end_of_text|>",
-    "<end_of_utterance>",    // smoldocling
-    "<eos>",                 // gemma4
-    "<turn|>",               // gemma4
-    "<|tool_response>",      // gemma4
-    "<｜end▁of▁sentence｜>", // deepseek-ocr
-    "[e~[",                  // minimax-m2/m3
-];
-
-/// Every token id that ends generation, not just `eos_token_id`.
-///
-/// A single EOS id is wrong for most modern chat checkpoints: Llama-3
-/// ends turns with `<|eot_id|>` while its `eos_token_id` is
-/// `<|end_of_text|>`, and gemma-4 ends with `<turn|>`. Stopping only on
-/// the metadata EOS means the model keeps generating past the end of its
-/// turn and starts a new one — the "it answers, then interviews itself"
-/// failure.
-///
-/// Mirrors llama.cpp: the literal-name list above, plus the
-/// `eos`/`eot`/`eom` metadata ids, which it folds in with a warning when
-/// they were not already caught by name.
-pub fn eog_token_ids(file: &impl frink_gguf::TensorSource) -> std::collections::HashSet<u32> {
-    let mut out = std::collections::HashSet::new();
-    for key in [
-        "tokenizer.ggml.eos_token_id",
-        "tokenizer.ggml.eot_token_id",
-        "tokenizer.ggml.eom_token_id",
-    ] {
-        if let Some(id) = file.metadata_u64(key) {
-            out.insert(id as u32);
-        }
-    }
-    if let Some(frink_gguf::GgufValue::Array(items)) = file.metadata("tokenizer.ggml.tokens") {
-        for (id, v) in items.iter().enumerate() {
-            if let frink_gguf::GgufValue::String(text) = v {
-                if EOG_TOKEN_TEXTS.contains(&text.as_str()) {
-                    out.insert(id as u32);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The set of token ids a decode loop must stop on, carried as one value
 /// so a caller cannot accidentally carry only half of it.
 ///
@@ -258,11 +189,7 @@ impl StopTokens {
     /// `[EOT]` stops a turn there exactly as it does in a GGUF.
     pub fn from_special_tokens<'a>(specials: impl IntoIterator<Item = (&'a str, u32)>) -> Self {
         Self {
-            ids: specials
-                .into_iter()
-                .filter(|(name, _)| EOG_TOKEN_TEXTS.contains(name))
-                .map(|(_, id)| id)
-                .collect(),
+            ids: eog::ids(specials, [], false).0,
         }
     }
 
@@ -1824,6 +1751,52 @@ mod eog_tests {
             !eog.contains(&0) && !eog.contains(&3),
             "ordinary tokens are not EOG"
         );
+    }
+
+    /// The stop set of a vocabulary per rule is libllama's
+    /// (`llama_vocab_is_eog` over every id, `tools/oracle/stop_ids.py`):
+    /// gpt-oss goes on after the `<|end|>` of its thought, and Phi stops
+    /// there.
+    ///
+    /// Sabotage: return nothing from `eog::removed`; drop the FIM ids.
+    #[test]
+    fn stop_sets_match_libllama() {
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let cases = read(include_str!("../tests/llama_stops/cases.json"));
+        let golden = read(include_str!("../tests/llama_stops/golden.json"));
+        let cases = cases.as_array().unwrap();
+        assert_eq!(cases.len(), golden.as_object().unwrap().len());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let tokens: Vec<&str> = case["tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap())
+                .collect();
+            let mut src = source(&tokens, &[]);
+            for (key, id) in case["ids"].as_object().unwrap() {
+                let id = GgufValue::U32(id.as_u64().unwrap() as u32);
+                src.0.insert(format!("tokenizer.ggml.{key}_token_id"), id);
+            }
+            if let Some(pre) = case["pre"].as_str() {
+                let pre = GgufValue::String(pre.to_string());
+                src.0.insert("tokenizer.ggml.pre".to_string(), pre);
+            }
+            let ours = StopTokens::from_gguf(&src).sorted_ids();
+            assert_eq!(serde_json::json!(ours), golden[name], "{name}");
+        }
+    }
+
+    /// The same removals for a vocabulary outside GGUF metadata.
+    #[test]
+    fn a_special_token_map_has_the_same_stops() {
+        let stops = |specials: &[(&str, u32)]| {
+            StopTokens::from_special_tokens(specials.iter().copied()).sorted_ids()
+        };
+        let harmony = [("<|end|>", 5), ("<|return|>", 6), ("<|call|>", 7)];
+        assert_eq!(stops(&harmony), [6, 7]);
+        assert_eq!(stops(&harmony[..2]), [5, 6]);
     }
 
     /// gemma-4 ends on `<turn|>`; both it and `<eos>` are in llama.cpp's

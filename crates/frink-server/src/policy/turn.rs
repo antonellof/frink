@@ -92,6 +92,7 @@ const MAX_MARKER: usize = 64;
 /// would pass on a gap that is not a delimiter at all.
 const ANSWER_A: &str = "frinkprobeanswerone";
 const ANSWER_B: &str = "frinkprobeanswerthealternateone";
+const THOUGHT: &str = "frinkprobethought";
 const USER_ONE: &str = "frinkprobequestionone";
 const USER_TWO: &str = "frinkprobequestiontwo";
 
@@ -118,13 +119,52 @@ where
     if first.is_empty() || first.len() > MAX_MARKER {
         return None;
     }
+    // A template may close the conversation's last answer with another
+    // marker, and then that is the one the model writes: gpt-oss ends a
+    // past turn with `<|end|>` and the last with `<|return|>`. The model
+    // also writes `<|end|>` after its thought, so stopping there loses
+    // the answer (#934). One that writes nothing there has not said.
+    let last = render(&[
+        json!({"role": "user", "content": USER_ONE}),
+        json!({"role": "assistant", "content": ANSWER_A}),
+    ])
+    .ok()?;
+    let tail = last[last.rfind(ANSWER_A)? + ANSWER_A.len()..].trim();
+    if !tail.is_empty() && !tail.starts_with(first.trim()) {
+        return None;
+    }
     if [ANSWER_A, ANSWER_B, USER_ONE, USER_TWO]
         .iter()
         .any(|p| first.contains(p))
     {
         return None;
     }
+    if closes_a_thought(&mut render, first.trim()) {
+        return None;
+    }
     Some(first)
+}
+
+/// Whether the template writes `marker` between an answer's thought and
+/// the answer, as Solar Open does with the `<|end|>` that also closes its
+/// turns: the model writes it there too.
+fn closes_a_thought<R>(render: &mut R, marker: &str) -> bool
+where
+    R: FnMut(&[Value]) -> Result<String, TemplateError>,
+{
+    let answer = json!({
+        "role": "assistant",
+        "content": ANSWER_A,
+        "reasoning_content": THOUGHT,
+        "reasoning": THOUGHT,
+        "thinking": THOUGHT,
+    });
+    let Ok(text) = render(&[json!({"role": "user", "content": USER_ONE}), answer]) else {
+        return false;
+    };
+    text.split_once(THOUGHT)
+        .and_then(|(_, rest)| rest.split_once(ANSWER_A))
+        .is_some_and(|(between, _)| between.contains(marker))
 }
 
 /// One pass of the derivation, for one assistant answer.
@@ -198,6 +238,67 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Solar Open closes the thought and the turn alike.
+    ///
+    /// Sabotage: return false from `closes_a_thought`.
+    #[test]
+    fn a_marker_that_also_closes_a_thought_is_no_stop() {
+        let render = |thought_end: &'static str| {
+            move |messages: &[Value]| {
+                let mut out = String::new();
+                for m in messages {
+                    if let Some(thought) = m["reasoning_content"].as_str() {
+                        out.push_str(&format!("<|think|>{thought}{thought_end}"));
+                    }
+                    out.push_str(&format!(
+                        "<|begin|>{}<|content|>{}<|end|>",
+                        m["role"].as_str().unwrap(),
+                        m["content"].as_str().unwrap()
+                    ));
+                }
+                Ok(out)
+            }
+        };
+        assert_eq!(probe_end_of_turn(render("<|end|>"), None), None);
+        let other = probe_end_of_turn(render("</think>"), None);
+        assert_eq!(other.as_deref(), Some("<|end|>"));
+    }
+
+    /// gpt-oss's own turns: `<|end|>` closes a past answer and a user,
+    /// `<|return|>` the last answer.
+    ///
+    /// Sabotage: drop the check of the last turn.
+    #[test]
+    fn a_marker_the_last_turn_does_not_end_with_is_no_stop() {
+        let render = |last: &'static str| {
+            move |messages: &[Value]| {
+                let mut out = String::new();
+                for (i, m) in messages.iter().enumerate() {
+                    let answer = m["role"] == "assistant";
+                    let end = if answer && i + 1 == messages.len() {
+                        last
+                    } else {
+                        "<|end|>"
+                    };
+                    out.push_str(&format!(
+                        "<|start|>{}<|message|>{}{end}",
+                        m["role"].as_str().unwrap(),
+                        m["content"].as_str().unwrap()
+                    ));
+                }
+                Ok(out)
+            }
+        };
+        assert_eq!(probe_end_of_turn(render("<|return|>"), None), None);
+        for same in ["<|end|>", "<|end|>\n", ""] {
+            assert_eq!(
+                probe_end_of_turn(render(same), None).as_deref(),
+                Some("<|end|>"),
+                "{same:?}"
+            );
+        }
+    }
 
     /// Render a conversation through a minimal `{prefix}{role}{infix}
     /// {content}{suffix}` template, which is the shape every ChatML-like

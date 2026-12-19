@@ -406,6 +406,14 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **gpt-oss and Solar Open replies no longer stop when the thought ends**
+  (#934). `<|end|>` closes the thought there, and llama.cpp takes it out
+  of its stop set when the vocabulary has the real turn enders. frink kept
+  it, in the CLI and the server, and the server also stopped on its text.
+  The rest of the stop set is now llama.cpp's too: `</s>` does not stop
+  Gemma 4, PLaMo or Beam; `<|eot|>` (Muse Spark), `<|ifm|im_end|>` (K2
+  Horizon), FLINT's role markers and the fill-in-the-middle pad,
+  repository and file-separator tokens do stop.
 - **Routed experts on Metal follow ggml's rule for a short prefill**
   (#909). A prefill of fewer than 32 tokens, or over weight rows under
   64 wide, ran the GEMM that rounds weights and activations to half,

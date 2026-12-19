@@ -129,8 +129,11 @@ carries no keys decodes greedily.
 Besides `max_tokens` and `stop`, generation ends on any token in the
 checkpoint's end-of-generation set: the `eos`/`eot`/`eom` metadata ids
 plus every vocabulary entry on llama.cpp's literal EOG list
-(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …). Both decode
-paths use the same set. A Kimi K3 checkpoint keeps its vocabulary in
+(`<|eot_id|>`, `<end_of_turn>`, `<|im_end|>`, `<turn|>`, …) and the
+fill-in-the-middle pad, repository and file-separator tokens. As in
+llama.cpp, `<|end|>` is not in it for gpt-oss and Solar Open, where it
+also closes the thought, nor `</s>` for Gemma 4, PLaMo and Beam, where it
+is an ordinary token. Both decode paths use the same set. A Kimi K3 checkpoint keeps its vocabulary in
 `tokenizer_config.json`, so its set comes from the special-token names
 and `[EOT]` ends a turn there too.
 
@@ -1471,9 +1474,6 @@ a string value`, ...), then as a `/completion` request. Differences:
 - The dedicated engines (Kimi, MLA, Gemma-4, GLM-5.2) are a 501.
 - Repo-level context on a deployment where the model could not be priced
   is a 501.
-- llama.cpp also ends generation on the FIM pad, repo and file-separator
-  tokens; frink's end-of-generation set does not include them yet, on
-  any route.
 
 ## Server properties, `GET /props`
 
