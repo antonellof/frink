@@ -49,7 +49,7 @@ are the ones worth reading twice.
   SigLIP-like one without, the blocks below the file's feature layer,
   the activation it names, the two-layer GELU projector, and Yi-VL's
   normed one when the file has `mm.3`) matches libmtmd's embeddings on
-  the CPU (bit for bit on arm64, within 1.6e-3 of CI's x86 goldens), after the preprocessing libmtmd does (the image letterboxed
+  the CPU (bit for bit on arm64, within 2.6e-3 of CI's x86 goldens), after the preprocessing libmtmd does (the image letterboxed
   into the square on CLIP's mean colour, bicubic). `mlp` used to be
   refused. LLaVA 1.6 (`clip.vision.image_grid_pinpoints`) and several
   stacked feature layers still are, by name. libmtmd puts the class token

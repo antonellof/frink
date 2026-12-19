@@ -1659,10 +1659,10 @@ New goldens (`tools/oracle/goldens.tsv`): `LLAVA_SMALL`, `_LARGE`,
 ### Proof
 
 On an M5 Max (2026-12-19). The committed goldens are CI's x86 oracle's
-answer (ADR 0011), which rewrote this Mac's by up to 1.6e-3 (embeddings)
+answer (ADR 0011), which rewrote this Mac's by up to 2.6e-3 (embeddings)
 and 2.9e-4 (decode logits), every token and chunk line the same.
 
-- `tests/mmproj_llava_graphs.rs`: all six embeddings within 1.6e-3, and
+- `tests/mmproj_llava_graphs.rs`: all six embeddings within 2.6e-3, and
   bit for bit against libmtmd built on this Mac. The
   image stretched to the square misses by 5.4, padded with black by 6.8,
   resampled bilinearly by 2.2, the last block skipped by 3.6.
