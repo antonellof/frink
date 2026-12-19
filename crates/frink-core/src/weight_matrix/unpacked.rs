@@ -149,7 +149,7 @@ mod tests {
             assert_eq!(bits(&t.apply_unpacked(&x, 1)), bits(&one));
             assert_eq!(bits(&t.apply_unpacked(&x, 93)), bits(&many));
         }
-        assert!(f32_apart, "the two F32 cells tell apart");
+        assert_eq!(f32_apart, ggml_f32::has_sgemm(), "the two F32 cells");
         assert_eq!(bf16_apart, cfg!(target_arch = "x86_64"));
     }
 }

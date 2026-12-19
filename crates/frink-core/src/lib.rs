@@ -46,6 +46,9 @@ pub mod expert_store;
 pub mod gdn;
 pub mod ggml_bf16;
 pub mod ggml_f32;
+#[cfg(test)]
+#[path = "../../frink-quant/src/ggml_vectors.rs"]
+mod ggml_vectors;
 pub mod lightning;
 
 /// The delta rule over a chunk of tokens: one state pass per chunk.

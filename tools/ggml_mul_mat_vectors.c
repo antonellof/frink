@@ -48,7 +48,17 @@ static const struct kind kinds[] = {
     { GGML_TYPE_Q5_1, { 0, 2 } },
 };
 
+// The MoE router's product: the values are drawn, not their bytes.
+static const struct kind f32_kind = { GGML_TYPE_F32, { -1, -1 } };
+
 static void fill(const struct kind * k, uint8_t * w, size_t n_blocks) {
+    if (k->type == GGML_TYPE_F32) {
+        for (size_t i = 0; i < n_blocks; i++) {
+            const float v = rnd();
+            memcpy(w + i * sizeof(float), &v, sizeof(float));
+        }
+        return;
+    }
     const size_t bytes = ggml_type_size(k->type);
     for (size_t b = 0; b < n_blocks; b++, w += bytes) {
         for (size_t i = 0; i < bytes; i++) w[i] = (uint8_t) next();
@@ -139,6 +149,30 @@ static void run(const struct kind * k, int rows, int cols, int n, bool routed) {
     free(data);
 }
 
+// ggml_soft_max over one row of n scores in [-8, 8), the router's.
+static void soft_max(int n) {
+    st = 777u + (uint32_t) n;
+    ggml_backend_t cpu = ggml_backend_cpu_init();
+    ggml_backend_cpu_set_n_threads(cpu, 1);
+    struct ggml_context * ctx = ggml_init((struct ggml_init_params) { 1 << 20, NULL, true });
+    struct ggml_tensor * x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+    struct ggml_tensor * out = ggml_soft_max(ctx, x);
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, cpu);
+    float xs[256];
+    for (int i = 0; i < n; i++) xs[i] = rnd() * 4.0f;
+    ggml_backend_tensor_set(x, xs, 0, sizeof(float) * n);
+    struct ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, out);
+    if (ggml_backend_graph_compute(cpu, gf) != GGML_STATUS_SUCCESS) exit(1);
+    uint32_t bits[256];
+    ggml_backend_tensor_get(out, bits, 0, sizeof(uint32_t) * n);
+    printf("soft_max n=%d\n", n);
+    for (int i = 0; i < n; i++) printf("0x%08x%c", bits[i], (i % 8 == 7 || i + 1 == n) ? '\n' : ' ');
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    ggml_backend_free(cpu);
+}
+
 int main(void) {
     for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
         // Three super-blocks (24 blocks of 32): an odd count of one and
@@ -160,5 +194,20 @@ int main(void) {
         // A routed expert (ggml_mul_mat_id): never the GEMM.
         run(&kinds[i], 8, 768, MAX_N, true);
     }
+    // F32 (#918): rows four divides and not, one column, three (tinyBLAS
+    // on x86, not on NEON) and six, and a width no lane count divides.
+    const int widths[] = { 768, 50 };
+    for (int c = 0; c < 2; c++) {
+        const int rows[] = { 8, 11 };
+        for (int r = 0; r < 2; r++) {
+            run(&f32_kind, rows[r], widths[c], 1, false);
+            run(&f32_kind, rows[r], widths[c], 3, false);
+            run(&f32_kind, rows[r], widths[c], MAX_N, false);
+        }
+        run(&f32_kind, 8, widths[c], MAX_N, true);
+    }
+    // Whole groups of eight, of four only, and scores past the last one.
+    const int scores[] = { 4, 5, 8, 12, 15, 64, 128 };
+    for (int i = 0; i < 7; i++) soft_max(scores[i]);
     return 0;
 }

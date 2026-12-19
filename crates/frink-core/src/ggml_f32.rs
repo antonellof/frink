@@ -393,14 +393,33 @@ pub fn sgemm_dot(x: &[f32], y: &[f32]) -> f32 {
         }
         vaddvq(c)
     } else {
-        let mut c = [0f32; 8];
-        for (xs, ys) in x.chunks(8).zip(y.chunks(8)) {
-            for (l, (a, b)) in xs.iter().zip(ys).enumerate() {
-                c[l] = a.mul_add(*b, c[l]);
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[target_feature(enable = "fma,avx")]
+            fn fused(x: &[f32], y: &[f32]) -> f32 {
+                sgemm_cell8(x, y)
+            }
+            if std::is_x86_feature_detected!("fma") {
+                // SAFETY: FMA was just detected, and it implies AVX. The
+                // scalar twin is the call below, the same body.
+                return unsafe { fused(x, y) };
             }
         }
-        hsum8(c)
+        sgemm_cell8(x, y)
     }
+}
+
+/// [`sgemm_dot`]'s eight-lane cell, into a caller's target features:
+/// without FMA every `mul_add` is a libm call.
+#[inline(always)]
+fn sgemm_cell8(x: &[f32], y: &[f32]) -> f32 {
+    let mut c = [0f32; 8];
+    for (xs, ys) in x.chunks(8).zip(y.chunks(8)) {
+        for (l, (a, b)) in xs.iter().zip(ys).enumerate() {
+            c[l] = a.mul_add(*b, c[l]);
+        }
+    }
+    hsum8(c)
 }
 
 /// `hsum(__m256)` (`sgemm.cpp`), and `ggml_vec_dot_bf16`'s AVX2 close
@@ -414,14 +433,47 @@ pub(crate) fn hsum8(c: [f32; 8]) -> f32 {
 /// Whether `ggml_mul_mat` of an `[k, m]` F32 tensor by a contiguous
 /// `[k, n]` F32 one goes to `tinyBLAS` (`llamafile_sgemm` and
 /// `tinyBLAS::matmul` at the pin): two columns or more, four on NEON,
-/// `k` whole steps on NEON, and `m` a multiple of 4.
+/// `k` whole steps on NEON, and `m` a multiple of 4. On x86 only a build
+/// with AVX has the F32 arm, and on ARM only one without i8mm and SVE:
+/// `ggml-cpu.c` undefines `GGML_USE_LLAMAFILE` for those two (#918).
 pub fn takes_sgemm(m: usize, n: usize, k: usize) -> bool {
+    has_sgemm() && fits_sgemm(m, n, k)
+}
+
+/// Whether the host's ggml build has an F32 `tinyBLAS` at all.
+pub(crate) fn has_sgemm() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        !std::arch::is_aarch64_feature_detected!("i8mm")
+            && !std::arch::is_aarch64_feature_detected!("sve")
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx")
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+/// The shapes this architecture's F32 `tinyBLAS` accepts.
+fn fits_sgemm(m: usize, n: usize, k: usize) -> bool {
     if cfg!(target_arch = "aarch64") {
         n >= 4 && k.is_multiple_of(4) && m.is_multiple_of(4)
-    } else if cfg!(target_arch = "x86_64") {
-        n >= 2 && m.is_multiple_of(4)
     } else {
-        false
+        n >= 2 && m.is_multiple_of(4)
+    }
+}
+
+/// The dot `ggml_mul_mat` computes each cell of an `[k, m]` by `[k, n]`
+/// F32 product with: [`sgemm_dot`] where [`takes_sgemm`], else
+/// [`vec_dot`].
+pub fn mul_mat_dot(m: usize, n: usize, k: usize) -> fn(&[f32], &[f32]) -> f32 {
+    if takes_sgemm(m, n, k) {
+        sgemm_dot
+    } else {
+        vec_dot
     }
 }
 
@@ -429,17 +481,8 @@ pub fn takes_sgemm(m: usize, n: usize, k: usize) -> bool {
 /// right-hand side: `a_rows` is the `[m, k]` left-hand side row-major.
 pub fn mul_mat_col(a_rows: &[f32], k: usize, b_col: &[f32], n: usize) -> Vec<f32> {
     let m = a_rows.len() / k;
-    let sgemm = takes_sgemm(m, n, k);
-    a_rows
-        .chunks_exact(k)
-        .map(|row| {
-            if sgemm {
-                sgemm_dot(row, b_col)
-            } else {
-                vec_dot(row, b_col)
-            }
-        })
-        .collect()
+    let dot = mul_mat_dot(m, n, k);
+    a_rows.chunks_exact(k).map(|row| dot(row, b_col)).collect()
 }
 
 /// `ggml_v_expf` one lane at a time, the NEON and AVX2 forms alike
@@ -448,19 +491,27 @@ pub fn mul_mat_col(a_rows: &[f32], k: usize, b_col: &[f32], n: usize) -> Vec<f32
 /// path: zero or infinity past `|n| > 192`, else `(s2 + s2*j) * s1`.
 /// A lane in the normal range rounds the same on either path.
 pub fn v_expf(x: f32) -> f32 {
+    v_expf_with(x, f32::mul_add)
+}
+
+/// [`v_expf`] with its `MADD` given: `_mm_fmadd_ps` in a build with FMA,
+/// a product rounded and then added in one without.
+#[inline(always)]
+fn v_expf_with(x: f32, madd: impl Fn(f32, f32, f32) -> f32) -> f32 {
     use crate::vexp::*;
-    let z = x.mul_add(EXP_LOG2E, EXP_SHIFT);
+    let z = madd(x, EXP_LOG2E, EXP_SHIFT);
     let n = z - EXP_SHIFT;
-    let b = (-n).mul_add(EXP_LN2_LO, (-n).mul_add(EXP_LN2_HI, x));
+    let b = madd(-n, EXP_LN2_LO, madd(-n, EXP_LN2_HI, x));
     let e = z.to_bits() << 23;
     let k = f32::from_bits(e.wrapping_add(1.0f32.to_bits()));
     let u = b * b;
-    let j = EXP_C4
-        .mul_add(b, EXP_C3)
-        .mul_add(u, EXP_C2.mul_add(b, EXP_C1))
-        .mul_add(u, EXP_C0 * b);
+    let j = madd(
+        madd(madd(EXP_C4, b, EXP_C3), u, madd(EXP_C2, b, EXP_C1)),
+        u,
+        EXP_C0 * b,
+    );
     if n.abs() <= 126.0 {
-        return j.mul_add(k, k);
+        return madd(j, k, k);
     }
     let d: u32 = if n <= 0.0 { 0x8200_0000 } else { 0 };
     let s1 = f32::from_bits(d.wrapping_add(0x7f00_0000));
@@ -468,51 +519,104 @@ pub fn v_expf(x: f32) -> f32 {
         return s1 * s1;
     }
     let s2 = f32::from_bits(e.wrapping_sub(d));
-    s2.mul_add(j, s2) * s1
+    madd(s2, j, s2) * s1
 }
 
-/// The lanes `ggml_vec_soft_max_f32` exponentiates together: four on
-/// NEON (closed by `vaddvq_f32`), eight on AVX2 + FMA (closed by
-/// `_mm256_extractf128_ps`, `movehl` and `movehdup`, [`hsum8`]'s
-/// order), none elsewhere.
-const SOFT_MAX_LANES: usize = if cfg!(target_arch = "aarch64") {
-    4
-} else if cfg!(target_arch = "x86_64") {
-    8
-} else {
-    0
-};
+/// The branch of `ggml_vec_soft_max_f32` a build takes: how many scores
+/// it exponentiates together, how a register closes, and whether
+/// `ggml_v_expf` is fused. (AVX-512 and SVE have branches of their own,
+/// which no host takes here; ADR 0009.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoftMaxBody {
+    /// Four fused lanes, `vaddvq_f32`.
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    Neon,
+    /// Eight fused lanes, [`hsum8`]'s order: AVX2 with FMA.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    Avx2,
+    /// Four lanes closed by `movehl` and `movehdup`: AVX without AVX2.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    Avx { fma: bool },
+    /// Four unfused lanes closed by neighbours, then `movehl`.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    Sse2,
+    /// `expf` for every score.
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    Scalar,
+}
+
+impl SoftMaxBody {
+    fn host() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let fma = std::is_x86_feature_detected!("fma");
+            if std::is_x86_feature_detected!("avx2") && fma {
+                SoftMaxBody::Avx2
+            } else if std::is_x86_feature_detected!("avx") {
+                SoftMaxBody::Avx { fma }
+            } else {
+                SoftMaxBody::Sse2
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        if cfg!(target_arch = "aarch64") {
+            SoftMaxBody::Neon
+        } else {
+            SoftMaxBody::Scalar
+        }
+    }
+}
 
 /// `ggml_vec_soft_max_f32(n, x, x, max)` (`vec.cpp`): each element
 /// becomes `exp(x - max)` in place and the sum is returned. Whole groups
-/// of [`SOFT_MAX_LANES`] go through [`v_expf`], each group closed as its
-/// ISA closes a register (`vaddvq_f32` on NEON, [`hsum8`] on AVX2) and
-/// added to an f64; the rest through libm `expf`, one by one. Both the
-/// row softmax and the tiled flash-attention kernel's tile softmax are
-/// this one routine upstream, and here.
+/// of the host's lanes ([`SoftMaxBody`]) go through [`v_expf`], each
+/// group's sum added to an f64; the rest through libm `expf`, one by
+/// one. Both the row softmax and the tiled flash-attention kernel's tile
+/// softmax are this one routine upstream, and here.
 pub fn vec_soft_max(x: &mut [f32], max: f32) -> f64 {
-    let mut sum = 0f64;
-    let mut i = 0;
-    if SOFT_MAX_LANES > 0 {
-        while i + SOFT_MAX_LANES <= x.len() {
-            let group = &mut x[i..i + SOFT_MAX_LANES];
-            for v in group.iter_mut() {
-                *v = v_expf(*v - max);
-            }
-            let s = if SOFT_MAX_LANES == 4 {
-                vaddvq([group[0], group[1], group[2], group[3]])
-            } else {
-                hsum8(std::array::from_fn(|l| group[l]))
-            };
-            sum += f64::from(s);
-            i += SOFT_MAX_LANES;
-        }
-    }
-    for v in &mut x[i..] {
+    vec_soft_max_as(SoftMaxBody::host(), x, max)
+}
+
+fn vec_soft_max_as(body: SoftMaxBody, x: &mut [f32], max: f32) -> f64 {
+    let unfused = |a: f32, b: f32, c: f32| a * b + c;
+    let movehl = |g: &[f32; 4]| (g[0] + g[2]) + (g[1] + g[3]);
+    let (sum, done) = match body {
+        SoftMaxBody::Neon => exp_groups(x, max, v_expf, |g: &[f32; 4]| vaddvq(*g)),
+        SoftMaxBody::Avx2 => exp_groups(x, max, v_expf, |g: &[f32; 8]| hsum8(*g)),
+        SoftMaxBody::Avx { fma: true } => exp_groups(x, max, v_expf, movehl),
+        SoftMaxBody::Avx { fma: false } => exp_groups(x, max, |v| v_expf_with(v, unfused), movehl),
+        SoftMaxBody::Sse2 => exp_groups(
+            x,
+            max,
+            |v| v_expf_with(v, unfused),
+            |g: &[f32; 4]| vaddvq(*g),
+        ),
+        SoftMaxBody::Scalar => (0.0, 0),
+    };
+    x[done..].iter_mut().fold(sum, |sum, v| {
         *v = (*v - max).exp();
-        sum += f64::from(*v);
+        sum + f64::from(*v)
+    })
+}
+
+/// The whole groups of `N` in `x`, exponentiated in place: the f64 sum of
+/// the groups' closes, and how many scores they cover.
+#[inline(always)]
+fn exp_groups<const N: usize>(
+    x: &mut [f32],
+    max: f32,
+    exp: impl Fn(f32) -> f32,
+    close: impl Fn(&[f32; N]) -> f32,
+) -> (f64, usize) {
+    let (groups, _) = x.as_chunks_mut::<N>();
+    let mut sum = 0f64;
+    for g in groups.iter_mut() {
+        for v in g.iter_mut() {
+            *v = exp(*v - max);
+        }
+        sum += f64::from(close(g));
     }
-    sum
+    (sum, groups.len() * N)
 }
 
 /// `ggml_soft_max_ext(x, NULL, scale, 0)` over one row: [`soft_max_ext`]
@@ -525,8 +629,7 @@ pub fn soft_max(x: &mut [f32], scale: f32) {
 /// over one row (`ggml_compute_forward_soft_max_f32`, `ops.cpp`): the
 /// row scaled, the mask cell added (`-inf` for a key the query does not
 /// see), its max (raised to the sink when there is one),
-/// `ggml_vec_soft_max_f32` (whole groups of [`SOFT_MAX_LANES`] through
-/// [`v_expf`], each group's sum added to an f64, `expf` for the rest),
+/// `ggml_vec_soft_max_f32` ([`vec_soft_max`]),
 /// `expf(sink - max)` added to the sum, then each term times
 /// `(float)(1.0/sum)`.
 pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<&[f32]>, sink: Option<f32>) {
@@ -554,353 +657,6 @@ pub fn soft_max_ext(x: &mut [f32], scale: f32, mask: Option<&[f32]>, sink: Optio
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Values whose products and sums round differently fused and
-    /// unfused, so each order below is told apart from the others.
-    fn rows(n: usize, seed: u32) -> (Vec<f32>, Vec<f32>) {
-        let x = (0..n)
-            .map(|i| ((i as u32 * 7 + seed) as f32 * 0.37).sin() * 1.7)
-            .collect();
-        let y = (0..n)
-            .map(|i| ((i as u32 * 3 + seed) as f32 * 0.11).cos() * 0.9)
-            .collect();
-        (x, y)
-    }
-
-    /// The SSE3 body accumulates unfused, in the registers and in the
-    /// leftovers: `-1` then `(1 + 2^-12)^2` into one lane is `2^-11`
-    /// with the product rounded first, `2^-11 + 2^-24` fused (the NEON
-    /// form). Element 32 is register 0, lane 0 of the second step; of
-    /// 33 elements it is the one leftover.
-    #[test]
-    fn the_sse3_body_and_its_leftovers_are_unfused() {
-        let a = 1.0 + 2f32.powi(-12);
-        for n in [64, 33] {
-            let mut x = vec![0f32; n];
-            let mut y = vec![0f32; n];
-            (x[0], y[0]) = (1.0, -1.0);
-            (x[32], y[32]) = (a, a);
-            assert_eq!(vec_dot_sse3(&x, &y), 2f32.powi(-11), "n = {n}");
-            assert_eq!(
-                vec_dot_neon(&x, &y),
-                2f32.powi(-11) + 2f32.powi(-24),
-                "n = {n}"
-            );
-        }
-    }
-
-    /// The leftover loop: the products of every whole group of
-    /// four (on x86 too: GCC, #759) added unfused in order, the rest fused
-    /// where the build has FMA (unfused without, #811). Measured: a
-    /// 4-wide `attn_rel_bias` row and an 8-wide head are unfused, a
-    /// 2-state depth mix fused (libllama `ee467158`, Apple silicon). The
-    /// SSE3 body, without FMA, adds them all unfused (#801).
-    #[test]
-    fn the_leftover_loop_is_unfused_by_groups_and_fused_after() {
-        for n in [1, 2, 3, 4, 6, 8, 12] {
-            let (x, y) = rows(n, n as u32);
-            let split = n - n % 4;
-            let mut want = 0f32;
-            for i in 0..split {
-                want += x[i] * y[i];
-            }
-            for i in split..n {
-                want = x[i].mul_add(y[i], want);
-            }
-            // A build without FMA contracts nothing (#811), and the SSE3
-            // body (x86 without AVX) adds every leftover unfused
-            // ([`vec_dot_sse3`], #801).
-            let unfused = x.iter().zip(&y).fold(0f32, |s, (a, b)| s + a * b);
-            let want_loop = if loop_contracts() { want } else { unfused };
-            let want_dot = if F32Body::host() == F32Body::Sse3 {
-                unfused
-            } else {
-                want_loop
-            };
-            assert_eq!(vec_dot(&x, &y).to_bits(), want_dot.to_bits(), "n = {n}");
-            assert_eq!(
-                scalar_loop_dot(&x, &y).to_bits(),
-                want_loop.to_bits(),
-                "n = {n}"
-            );
-        }
-        // The two halves must disagree somewhere, or this pins nothing.
-        let differs = (1..64u32).any(|s| {
-            let (x, y) = rows(4, s);
-            let fused = x.iter().zip(&y).fold(0f32, |a, (p, q)| p.mul_add(*q, a));
-            fused.to_bits() != scalar_loop_dot(&x, &y).to_bits()
-        });
-        assert!(differs);
-    }
-
-    /// The vector body on NEON: four registers of four fused lanes per
-    /// 16 elements, `x0 += x2; x1 += x3; x0 += x1`, then `vaddvq`.
-    #[cfg(target_arch = "aarch64")]
-    #[test]
-    fn the_neon_body_reduces_as_ggml_f32x4_reduce() {
-        let (x, y) = rows(32, 5);
-        let mut s = [[0f32; 4]; 4];
-        for i in (0..32).step_by(16) {
-            for (j, reg) in s.iter_mut().enumerate() {
-                for (l, lane) in reg.iter_mut().enumerate() {
-                    let e = i + 4 * j + l;
-                    *lane = x[e].mul_add(y[e], *lane);
-                }
-            }
-        }
-        let r: [f32; 4] = std::array::from_fn(|l| (s[0][l] + s[2][l]) + (s[1][l] + s[3][l]));
-        let want = (r[0] + r[1]) + (r[2] + r[3]);
-        assert_eq!(vec_dot(&x, &y).to_bits(), want.to_bits());
-    }
-
-    /// `tinyBLAS` on NEON: one register of fused lanes, then `vaddvq`.
-    #[cfg(target_arch = "aarch64")]
-    #[test]
-    fn a_tinyblas_cell_is_one_register_of_fused_lanes() {
-        let (x, y) = rows(32, 9);
-        let mut c = [0f32; 4];
-        for i in (0..32).step_by(4) {
-            for (l, lane) in c.iter_mut().enumerate() {
-                *lane = x[i + l].mul_add(y[i + l], *lane);
-            }
-        }
-        assert_eq!(
-            sgemm_dot(&x, &y).to_bits(),
-            ((c[0] + c[1]) + (c[2] + c[3])).to_bits()
-        );
-        let differs = (0..64u32).any(|s| {
-            let (x, y) = rows(32, s);
-            vec_dot(&x, &y) != sgemm_dot(&x, &y)
-        });
-        assert!(differs, "the two kernels must round differently somewhere");
-    }
-
-    /// `llamafile_sgemm` takes two columns or more (four on NEON), whole
-    /// `KN` steps on NEON, and rows in fours.
-    #[test]
-    fn tinyblas_takes_the_shapes_llamafile_accepts() {
-        assert!(
-            !takes_sgemm(128, 1, 2304),
-            "a decode token is ggml_vec_dot_f32"
-        );
-        if cfg!(target_arch = "aarch64") {
-            assert!(takes_sgemm(128, 5, 2304), "a 5-token prompt is tinyBLAS");
-            assert!(
-                !takes_sgemm(1025, 24, 16),
-                "m % 4 refused (the relative bias)"
-            );
-            assert!(!takes_sgemm(1, 32, 2), "k % 4 refused (the depth mix)");
-            assert!(
-                !takes_sgemm(128, 3, 2304),
-                "fewer than four columns refused"
-            );
-        }
-    }
-
-    /// `ggml_sum_rows` follows the host's ggml: `vDSP_sve` on macOS (at
-    /// eight elements lane `i % 4`, then `vaddvq`), an f64 loop elsewhere,
-    /// which is what CI's Linux oracle runs. The other lengths are sums
-    /// of every element once.
-    #[test]
-    fn vec_sum_follows_the_target_os() {
-        // Weights whose two sums round apart, so the test can tell them.
-        let (x, f64_sum, vdsp) = (0..256u32)
-            .map(|seed| {
-                let x: Vec<f32> = (0..8)
-                    .map(|i| 0.1 + ((i * 13 + seed) as f32 * 1.3).sin() * 0.07)
-                    .collect();
-                let f64_sum = x.iter().map(|&v| f64::from(v)).sum::<f64>() as f32;
-                let l: [f32; 4] = std::array::from_fn(|i| x[i] + x[i + 4]);
-                (x, f64_sum, (l[0] + l[1]) + (l[2] + l[3]))
-            })
-            .find(|(_, a, b)| a != b)
-            .expect("some eight weights sum differently in the two orders");
-        let want = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            vdsp
-        } else {
-            f64_sum
-        };
-        assert_eq!(vec_sum(&x).to_bits(), want.to_bits());
-        for n in [0, 1, 3, 6, 128, 131] {
-            let x: Vec<f32> = (0..n).map(|i| ((i * 37 + 5) as f32 * 0.7).sin()).collect();
-            let exact = x.iter().map(|&v| f64::from(v)).sum::<f64>() as f32;
-            assert!((vec_sum(&x) - exact).abs() < 1e-5, "{n} elements");
-        }
-    }
-
-    /// `ggml_mul_mat`'s kernel follows the shape: a prompt ubatch of five
-    /// tokens through a `[32, 4]` router takes `tinyBLAS` on NEON, a
-    /// decode token `ggml_vec_dot_f32`.
-    #[test]
-    fn mul_mat_col_takes_the_kernel_the_shape_selects() {
-        let (a, x) = (0..256u32)
-            .map(|seed| {
-                let (a, _) = rows(4 * 32, seed);
-                let (x, _) = rows(32, seed + 1);
-                (a, x)
-            })
-            .find(|(a, x)| {
-                a.as_chunks::<32>()
-                    .0
-                    .iter()
-                    .any(|r| vec_dot(r, x) != sgemm_dot(r, x))
-            })
-            .expect("the two kernels round apart somewhere");
-        let decode = mul_mat_col(&a, 32, &x, 1);
-        let prompt = mul_mat_col(&a, 32, &x, 5);
-        for (r, row) in a.as_chunks::<32>().0.iter().enumerate() {
-            assert_eq!(decode[r].to_bits(), vec_dot(row, &x).to_bits());
-            let want = if takes_sgemm(4, 5, 32) {
-                sgemm_dot(row, &x)
-            } else {
-                vec_dot(row, &x)
-            };
-            assert_eq!(prompt[r].to_bits(), want.to_bits());
-        }
-        if cfg!(target_arch = "aarch64") {
-            assert_ne!(decode, prompt);
-        }
-    }
-
-    #[test]
-    fn v_expf_is_expf_to_within_an_ulp() {
-        for i in -200..=0 {
-            let x = i as f32 * 0.37;
-            let (a, b) = (v_expf(x), x.exp());
-            assert!((a - b).abs() <= b * 2.0 * f32::EPSILON, "{x}: {a} vs {b}");
-        }
-    }
-
-    /// Groups of four through `ggml_v_expf` and `vaddvq` on NEON, the
-    /// rest through `expf`; the sum's reciprocal in f64.
-    #[test]
-    fn soft_max_takes_v_expf_for_whole_groups() {
-        let mut x = [1.0f32, 2.0, 3.0, 0.5, -1.0];
-        let mut want = x;
-        let scale = 0.7f32;
-        for v in want.iter_mut() {
-            *v *= scale;
-        }
-        let max = want.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let neon = cfg!(target_arch = "aarch64");
-        let mut sum = 0f64;
-        for (i, v) in want.iter_mut().enumerate() {
-            *v = if neon && i < 4 {
-                v_expf(*v - max)
-            } else {
-                (*v - max).exp()
-            };
-        }
-        if neon {
-            sum += f64::from((want[0] + want[1]) + (want[2] + want[3]));
-            sum += f64::from(want[4]);
-        } else {
-            sum = want.iter().map(|&v| f64::from(v)).sum();
-        }
-        let inv = (1.0 / sum) as f32;
-        for v in want.iter_mut() {
-            *v *= inv;
-        }
-        soft_max(&mut x, scale);
-        for (a, b) in x.iter().zip(&want) {
-            assert_eq!(a.to_bits(), b.to_bits());
-        }
-    }
-
-    /// Past the normal range `ggml_v_expf` takes its scaled path: a
-    /// masked cell's `-inf` is exactly 0 (not the NaN the fast path
-    /// makes of it), and an argument between `-126 ln 2` and `-192 ln 2`
-    /// is still close to `expf`.
-    #[test]
-    fn v_expf_takes_the_scaled_path_past_the_normal_range() {
-        assert_eq!(v_expf(f32::NEG_INFINITY).to_bits(), 0);
-        assert_eq!(v_expf(-200.0).to_bits(), 0);
-        for i in 0..40 {
-            let x = -88.0 - i as f32 * 0.37;
-            let (a, b) = (v_expf(x), x.exp());
-            assert!((a - b).abs() <= b * 1e-5 + 1e-44, "{x}: {a} vs {b}");
-        }
-    }
-
-    /// The two row updates differ where the reference's compilers do: a
-    /// `ggml_vec_mad_f32` is contracted on every host, and a running sum
-    /// is fused by clang on arm64 and rounded product first by GCC.
-    #[test]
-    fn a_mad_is_contracted_and_a_running_sum_follows_the_compiler() {
-        let x: Vec<f32> = (0..37).map(|i| (i as f32 * 0.37).sin()).collect();
-        let y0: Vec<f32> = (0..37).map(|i| (i as f32 * 0.91).cos()).collect();
-        let (mut mad, mut sum) = (y0.clone(), y0.clone());
-        vec_mad(&mut mad, &x, 0.333);
-        add_scaled(&mut sum, &x, 0.333);
-        let mut apart = 0;
-        for i in 0..37 {
-            let (fused, rounded) = (x[i].mul_add(0.333, y0[i]), y0[i] + x[i] * 0.333);
-            apart += usize::from(fused != rounded);
-            assert_eq!(mad[i].to_bits(), contracted(x[i], 0.333, y0[i]).to_bits());
-            let want = if cfg!(target_arch = "aarch64") {
-                fused
-            } else {
-                rounded
-            };
-            assert_eq!(sum[i].to_bits(), want.to_bits());
-        }
-        assert!(apart > 0, "the two roundings never differed");
-    }
-
-    /// `soft_max_ext` with a mask and a sink: the mask cell added after
-    /// the scale, a masked cell weighing exactly 0, the sink raising the
-    /// max and joining the sum through `expf`, and the groups of
-    /// [`SOFT_MAX_LANES`] through `ggml_v_expf`.
-    #[test]
-    fn soft_max_ext_masks_and_takes_the_sink_into_max_and_sum() {
-        let n = 21;
-        let x0: Vec<f32> = (0..n).map(|i| (i as f32 * 0.71).sin() * 3.0).collect();
-        let mask: Vec<f32> = (0..n)
-            .map(|i| {
-                if i % 5 == 3 {
-                    f32::NEG_INFINITY
-                } else {
-                    (i as f32 * 0.3).cos()
-                }
-            })
-            .collect();
-        let (scale, sink) = (0.37f32, 4.5f32);
-        let mut w: Vec<f32> = x0.iter().zip(&mask).map(|(v, m)| v * scale + m).collect();
-        let max = w.iter().copied().fold(sink, f32::max);
-        assert_eq!(max, sink, "the sink must be the max, or this pins nothing");
-        let mut sum = 0f64;
-        let lanes = SOFT_MAX_LANES.max(1);
-        let whole = if SOFT_MAX_LANES == 0 {
-            0
-        } else {
-            n - n % lanes
-        };
-        for g in w[..whole].chunks_mut(lanes) {
-            for v in g.iter_mut() {
-                *v = v_expf(*v - max);
-            }
-            sum += f64::from(if lanes == 4 {
-                vaddvq([g[0], g[1], g[2], g[3]])
-            } else {
-                hsum8(std::array::from_fn(|l| g[l]))
-            });
-        }
-        for v in &mut w[whole..] {
-            *v = (*v - max).exp();
-            sum += f64::from(*v);
-        }
-        sum += f64::from((sink - max).exp());
-        let inv = (1.0 / sum) as f32;
-        let want: Vec<f32> = w.iter().map(|v| v * inv).collect();
-        let mut got = x0.clone();
-        soft_max_ext(&mut got, scale, Some(&mask), Some(sink));
-        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
-            assert_eq!(a.to_bits(), b.to_bits(), "cell {i}");
-            if i % 5 == 3 {
-                assert_eq!(a.to_bits(), 0, "a masked cell weighs exactly 0");
-            }
-        }
-    }
-}
+mod libggml_tests;
+#[cfg(test)]
+mod tests;
