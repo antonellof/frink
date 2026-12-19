@@ -566,6 +566,9 @@ def main(argv):
         # 60x60, for LLaVA 1.6: it fits whole in two pinpoints of one
         # area, 72x108 and 108x72, so only their order decides.
         write_ppm(os.path.join(out, "square.ppm"), image(60, 60, 0x7777))
+        # 800x1, for MiniCPM-V: an overview and slices past the pixel cap,
+        # more patches across than the position table has columns.
+        write_ppm(os.path.join(out, "thread.ppm"), image(800, 1, 0x8888))
         return
     out = argv[0]
     rope = {}

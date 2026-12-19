@@ -5,22 +5,22 @@
 //! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters), the
 //! Qwen3-VL one (`qwen3vl_merger`), Gemma 3's (`gemma3`, step 7),
 //! Pixtral's (`pixtral`, step 7), LLaVA 1.5's and 1.6's (`mlp`, step 7),
-//! Idefics3's (`idefics3`, SmolVLM, step 7) and InternVL's (`internvl`,
-//! step 7) loaded ([`config`], [`gemma3`], [`pixtral`], [`llava`],
-//! [`idefics3`], [`internvl`]), their image
+//! Idefics3's (`idefics3`, SmolVLM, step 7), InternVL's (`internvl`,
+//! step 7) and MiniCPM-V's (`resampler`, step 7) loaded ([`config`],
+//! [`gemma3`], [`pixtral`], [`llava`], [`idefics3`], [`internvl`],
+//! [`minicpmv`]), their image
 //! preprocessing ([`preprocess`], and [`tiles`] where one image becomes
 //! several) and their encoders ([`qwen2vl`], [`qwen3vl`], [`gemma3`],
-//! [`pixtral`], [`llava`], [`idefics3`], [`internvl`], built from the shared blocks of
-//! [`graph`] and [`siglip`]), written once
+//! [`pixtral`], [`llava`], [`idefics3`], [`internvl`], [`minicpmv`],
+//! built from the shared blocks of [`graph`] and [`siglip`]), written once
 //! against [`backend::VisionOps`] and run on the host CPU
 //! ([`backend::Host`]) or on Metal (`metal`, on a Metal build), where
 //! [`placement`] puts them as llama.cpp's `--mmproj-offload` does; held
 //! to libmtmd's image embeddings. Every other projector type is refused
 //! by name ([`projector`]). [`decode`] tokenizes a prompt around an
 //! image, with the text [`markers`] gives each projector, and decodes it
-//! through the `qwen2vl`, `qwen3vl`, `gemma3`, `mistral3`, `llama` or
-//! `qwen2` text
-//! tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
+//! through the `qwen2vl`, `qwen3vl`, `gemma3`, `mistral3`, `llama`,
+//! `qwen2` or `qwen3` text tower, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
 //! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
 //! server's chat routes reach all of it, and a companion mmproj found
 //! beside a model without `--mmproj` is only reported
@@ -38,6 +38,7 @@ pub mod llava;
 pub mod markers;
 #[cfg(feature = "metal")]
 pub mod metal;
+pub mod minicpmv;
 pub mod ops;
 pub mod pixtral;
 pub mod placement;

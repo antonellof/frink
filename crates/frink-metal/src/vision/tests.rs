@@ -374,10 +374,17 @@ fn attention_sees_only_each_querys_keys() {
     let Some(mut s) = session() else {
         return;
     };
-    let (n, n_head) = (13usize, 2usize);
-    for d in [16usize, 72, 80] {
+    let n_head = 2usize;
+    // A resampler's queries (MiniCPM-V) are fewer than the patches or
+    // more: 6 over 130, 96 over 20.
+    let shapes = [(13usize, 13usize), (6, 130), (96, 20)];
+    for (d, (n, n_kv)) in [16usize, 72, 80, 128]
+        .into_iter()
+        .flat_map(|d| shapes.map(|s| (d, s)))
+    {
         let w = n * n_head * d;
-        let (q, k, v) = (values(w, 1, 2.0), values(w, 2, 2.0), values(w, 3, 2.0));
+        let kw = n_kv * n_head * d;
+        let (q, k, v) = (values(w, 1, 2.0), values(kw, 2, 2.0), values(kw, 3, 2.0));
         let windows: Vec<(u32, u32)> = (0..n as u32)
             .map(|t| match t {
                 0..=3 => (0, 4),
@@ -385,7 +392,7 @@ fn attention_sees_only_each_querys_keys() {
                 _ => (9, 13),
             })
             .collect();
-        for visible in [vec![(0u32, n as u32); n], windows] {
+        for visible in [vec![(0u32, n_kv as u32); n], windows] {
             let (qb, kb, vb) = (
                 s.upload(&q).unwrap(),
                 s.upload(&k).unwrap(),

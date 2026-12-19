@@ -188,26 +188,35 @@ QK_SCALE = 0.1
 TEXT_SEEDS = {"mistral3": 0x91A0, "llama": 0x915B}
 
 
-def write_text(out_path, arch, owner="pixtral", seed=None, vocab=TEXT_VOCAB, plain=()):
+def write_text(out_path, arch, owner="pixtral", seed=None, vocab=TEXT_VOCAB, plain=(),
+               n_embd=N_EMBD_TEXT, head_dim=None, n_ctx=256):
     """`mistral3` or `llama` as `conversion/llama.py` writes them: NORM
     RoPE, GQA, SwiGLU, an untied output head; or `qwen2` as
-    `conversion/qwen.py` does, the same with Q/K/V biases. `vocab` is the special
+    `conversion/qwen.py` does, the same with Q/K/V biases, or `qwen3`,
+    with none and a norm on each head's Q and K. `vocab` is the special
     entries, control tokens but for the `plain` ones (another projector's
-    fixture script passes its own)."""
+    fixture script passes its own). `head_dim` is written out when it is
+    not the width over the heads. A wider model's matrices are drawn smaller,
+    for the gain the default width has."""
     rnd = rng_for(TEXT_SEEDS[arch] if seed is None else seed)
     n_head, n_head_kv = 4, 2
-    head_dim = N_EMBD_TEXT // n_head
+    own_head_dim = head_dim is not None
+    head_dim = head_dim or n_embd // n_head
     n_ff = 40
+    gain = float(np.sqrt(N_EMBD_TEXT / n_embd))
     n_layer = 2
     w = gguf.GGUFWriter(out_path, arch)
     w.add_name(f"frink-{owner}-{arch}-text-fixture")
     w.add_block_count(n_layer)
-    w.add_context_length(256)
-    w.add_embedding_length(N_EMBD_TEXT)
+    w.add_context_length(n_ctx)
+    w.add_embedding_length(n_embd)
     w.add_feed_forward_length(n_ff)
     w.add_head_count(n_head)
     w.add_head_count_kv(n_head_kv)
     w.add_rope_dimension_count(head_dim)
+    if own_head_dim:
+        w.add_key_length(head_dim)
+        w.add_value_length(head_dim)
     w.add_layer_norm_rms_eps(1e-5)
     w.add_rope_freq_base(100.0 if arch == "mistral3" else 300.0)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
@@ -216,24 +225,27 @@ def write_text(out_path, arch, owner="pixtral", seed=None, vocab=TEXT_VOCAB, pla
     def norm_w(n):
         return (1.0 + rnd(n)).astype(np.float32)
 
-    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD_TEXT))
+    w.add_tensor("token_embd.weight", rnd(N_VOCAB, n_embd))
     for il in range(n_layer):
         p = f"blk.{il}."
-        w.add_tensor(p + "attn_norm.weight", norm_w(N_EMBD_TEXT))
-        w.add_tensor(p + "attn_q.weight", rnd(n_head * head_dim, N_EMBD_TEXT, scale=QK_SCALE))
-        w.add_tensor(p + "attn_k.weight", rnd(n_head_kv * head_dim, N_EMBD_TEXT, scale=QK_SCALE))
-        w.add_tensor(p + "attn_v.weight", rnd(n_head_kv * head_dim, N_EMBD_TEXT))
+        w.add_tensor(p + "attn_norm.weight", norm_w(n_embd))
+        w.add_tensor(p + "attn_q.weight", rnd(n_head * head_dim, n_embd, scale=QK_SCALE * gain))
+        w.add_tensor(p + "attn_k.weight", rnd(n_head_kv * head_dim, n_embd, scale=QK_SCALE * gain))
+        w.add_tensor(p + "attn_v.weight", rnd(n_head_kv * head_dim, n_embd, scale=0.25 * gain))
         if arch == "qwen2":
             w.add_tensor(p + "attn_q.bias", rnd(n_head * head_dim))
             w.add_tensor(p + "attn_k.bias", rnd(n_head_kv * head_dim))
             w.add_tensor(p + "attn_v.bias", rnd(n_head_kv * head_dim))
-        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD_TEXT, n_head * head_dim))
-        w.add_tensor(p + "ffn_norm.weight", norm_w(N_EMBD_TEXT))
-        w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, N_EMBD_TEXT))
-        w.add_tensor(p + "ffn_up.weight", rnd(n_ff, N_EMBD_TEXT))
-        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD_TEXT, n_ff))
-    w.add_tensor("output_norm.weight", norm_w(N_EMBD_TEXT))
-    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD_TEXT, scale=OUTPUT_SCALE))
+        if arch == "qwen3":
+            w.add_tensor(p + "attn_q_norm.weight", norm_w(head_dim))
+            w.add_tensor(p + "attn_k_norm.weight", norm_w(head_dim))
+        w.add_tensor(p + "attn_output.weight", rnd(n_embd, n_head * head_dim, scale=0.25 * gain))
+        w.add_tensor(p + "ffn_norm.weight", norm_w(n_embd))
+        w.add_tensor(p + "ffn_gate.weight", rnd(n_ff, n_embd, scale=0.25 * gain))
+        w.add_tensor(p + "ffn_up.weight", rnd(n_ff, n_embd, scale=0.25 * gain))
+        w.add_tensor(p + "ffn_down.weight", rnd(n_embd, n_ff, scale=0.25 * gain))
+    w.add_tensor("output_norm.weight", norm_w(n_embd))
+    w.add_tensor("output.weight", rnd(N_VOCAB, n_embd, scale=OUTPUT_SCALE * gain))
     finish(w, out_path)
 
 

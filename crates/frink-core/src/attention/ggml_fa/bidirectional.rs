@@ -21,15 +21,18 @@ use half::f16;
 use super::tiled::{self, Visible};
 use super::{F16Head, F16Ops, VRow};
 
-/// Bidirectional multi-head attention over `n` tokens, as ggml's CPU
+/// Bidirectional multi-head attention of `n_q` queries over `n_kv` keys,
+/// as ggml's CPU
 /// `ggml_flash_attn_ext(q, cast_f16(k), cast_f16(v), mask, scale)`
-/// computes it. `q`, `k` and `v` are `[n, n_heads, head_dim]` in f32;
-/// K and V are rounded to f16 here, as the graph's cast rounds them.
-/// Returns `[n, n_heads, head_dim]`.
+/// computes it. `q` is `[n_q, n_heads, head_dim]` in f32, `k` and `v`
+/// `[n_kv, n_heads, head_dim]`; K and V are rounded to f16 here, as the
+/// graph's cast rounds them. Returns `[n_q, n_heads, head_dim]`. The two
+/// counts are one for self-attention; a resampler's learned queries
+/// (MiniCPM-V) are their own count, and ggml picks the kernel by it.
 ///
 /// `windows` is the mask: `None` for a null one, or the ends of
-/// consecutive windows (strictly increasing, the last `n`), each token
-/// seeing the tokens of its own window only.
+/// consecutive windows (strictly increasing, the last `n_kv`, which is
+/// then `n_q` too), each token seeing the tokens of its own window only.
 #[allow(clippy::too_many_arguments)]
 pub fn bidirectional_attention(
     q: &[f32],
@@ -37,29 +40,30 @@ pub fn bidirectional_attention(
     v: &[f32],
     n_heads: usize,
     head_dim: usize,
-    n: usize,
+    (n_q, n_kv): (usize, usize),
     scale: f32,
     windows: Option<&[usize]>,
 ) -> Vec<f32> {
     let width = n_heads * head_dim;
-    assert_eq!(q.len(), n * width, "bidirectional_attention: Q shape");
-    assert_eq!(k.len(), n * width, "bidirectional_attention: K shape");
-    assert_eq!(v.len(), n * width, "bidirectional_attention: V shape");
+    assert_eq!(q.len(), n_q * width, "bidirectional_attention: Q shape");
+    assert_eq!(k.len(), n_kv * width, "bidirectional_attention: K shape");
+    assert_eq!(v.len(), n_kv * width, "bidirectional_attention: V shape");
     let visible = match windows {
-        None => Visible::All { n_kv: n },
+        None => Visible::All { n_kv },
         Some(ends) => {
             assert!(
-                ends.last() == Some(&n)
+                n_q == n_kv
+                    && ends.last() == Some(&n_kv)
                     && ends.first().is_some_and(|&e| e > 0)
                     && ends.windows(2).all(|w| w[0] < w[1]),
-                "bidirectional_attention: window ends must rise to {n}"
+                "bidirectional_attention: window ends must rise to {n_kv}, of {n_q} queries"
             );
             Visible::Blocks { ends }
         }
     };
     let k16: Vec<f16> = k.iter().map(|&x| f16::from_f32(x)).collect();
     let v16: Vec<f16> = v.iter().map(|&x| f16::from_f32(x)).collect();
-    if tiled::takes_tiled(n, head_dim) {
+    if tiled::takes_tiled(n_q, head_dim) {
         let kw: Vec<f32> = k16.iter().map(|x| x.to_f32()).collect();
         let vw: Vec<f32> = v16.iter().map(|x| x.to_f32()).collect();
         // The tiled kernel derives the scale from `head_dim`; a vision
@@ -70,12 +74,12 @@ pub fn bidirectional_attention(
             "the tiled kernel scales by 1/sqrt(head_dim)"
         );
         return tiled::tiled(
-            q, &kw, &vw, n_heads, n_heads, head_dim, head_dim, n, visible, None, None,
+            q, &kw, &vw, n_heads, n_heads, head_dim, head_dim, n_q, visible, None, None,
         );
     }
     let ops = F16Ops::host();
-    let mut out = vec![0f32; n * width];
-    for b in 0..n {
+    let mut out = vec![0f32; n_q * width];
+    for b in 0..n_q {
         for h in 0..n_heads {
             let off = |t: usize| t * width + h * head_dim;
             let qh = &q[off(b)..off(b) + head_dim];
@@ -167,7 +171,7 @@ mod tests {
         for n in [48, 140] {
             let (q, k, v) = inputs(n, nh * hd);
             let got =
-                bidirectional_attention(&q, &k, &v, nh, hd, n, 1.0 / (hd as f32).sqrt(), None);
+                bidirectional_attention(&q, &k, &v, nh, hd, (n, n), 1.0 / (hd as f32).sqrt(), None);
             let want = reference(&q, &k, &v, nh, hd, n);
             assert!(
                 worst(&got, &want) < 1e-5,
@@ -200,7 +204,7 @@ mod tests {
         ] {
             let (q, k, v) = inputs(n, nh * hd);
             let scale = 1.0 / (hd as f32).sqrt();
-            let got = bidirectional_attention(&q, &k, &v, nh, hd, n, scale, Some(&ends));
+            let got = bidirectional_attention(&q, &k, &v, nh, hd, (n, n), scale, Some(&ends));
             let want = reference_windowed(&q, &k, &v, nh, hd, n, &ends);
             assert!(
                 worst(&got, &want) < 1e-5,
@@ -212,6 +216,33 @@ mod tests {
         }
     }
 
+    /// A resampler's queries are not its keys: on both kernels (6 and 96
+    /// queries) over more keys and fewer than there are queries, each
+    /// query sees every key, which is the same rows as that query alone
+    /// among as many as there are keys.
+    ///
+    /// Sabotage: `n_kv: n_q` in `Visible::All`.
+    #[test]
+    fn the_queries_may_be_more_or_fewer_than_the_keys() {
+        let (nh, hd) = (2, 16);
+        let w = nh * hd;
+        let scale = 1.0 / (hd as f32).sqrt();
+        for (n_q, n_kv) in [(6usize, 130usize), (96, 130), (96, 20), (6, 3)] {
+            let n = n_q.max(n_kv);
+            let (q, k, v) = inputs(n, w);
+            let (q, k, v) = (&q[..n_q * w], &k[..n_kv * w], &v[..n_kv * w]);
+            let got = bidirectional_attention(q, k, v, nh, hd, (n_q, n_kv), scale, None);
+            assert_eq!(got.len(), n_q * w);
+            for b in 0..n_q {
+                // Query `b` repeated once per key: the square reference.
+                let row = &q[b * w..(b + 1) * w];
+                let want = reference(&row.repeat(n_kv), k, v, nh, hd, n_kv);
+                let off = worst(&got[b * w..(b + 1) * w], &want[..w]);
+                assert!(off < 1e-5, "{n_q} over {n_kv}, query {b}: {off}");
+            }
+        }
+    }
+
     /// One window covering every token is no mask at all, bit for bit:
     /// the mask adds 0 where it lets a key through.
     #[test]
@@ -220,8 +251,8 @@ mod tests {
         for n in [48, 140] {
             let (q, k, v) = inputs(n, nh * hd);
             let scale = 1.0 / (hd as f32).sqrt();
-            let none = bidirectional_attention(&q, &k, &v, nh, hd, n, scale, None);
-            let one = bidirectional_attention(&q, &k, &v, nh, hd, n, scale, Some(&[n]));
+            let none = bidirectional_attention(&q, &k, &v, nh, hd, (n, n), scale, None);
+            let one = bidirectional_attention(&q, &k, &v, nh, hd, (n, n), scale, Some(&[n]));
             assert_eq!(none, one, "n={n}");
         }
     }
