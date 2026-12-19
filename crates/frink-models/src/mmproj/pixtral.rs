@@ -35,14 +35,12 @@
 //! exact) and for the `[IMG_BREAK]` rows; the rest runs on the device.
 
 use super::backend::{Host, Tap, VisionOps};
-use super::config::{
-    invalid, refused, Arm, BlockFfn, FfnOp, MergerMlp, MmprojError, Qkv, VisionHparams, VisionLayer,
-};
+use super::config::{invalid, refused, Arm, MergerMlp, MmprojError, VisionHparams, VisionLayer};
 use super::graph::{conv_patches, BlockInputs};
 use super::ops::{Linear, Matrix, Norm, NormKind, VisionRope};
 use super::preprocess::{NormalizedImage, Resize, SmartResize};
 use super::projector::Projector;
-use super::reader::{u32_key, Reader};
+use super::reader::{u32_key, BlockShape, Reader};
 
 use frink_gguf::{GgufFile, TensorSource};
 
@@ -301,7 +299,6 @@ pub(super) fn load_pixtral(file: &GgufFile) -> Result<PixtralVision, MmprojError
     let name = projector.name();
     let hp = super::config::hparams(file, projector)?;
     let (e, p) = (hp.n_embd, hp.patch_size);
-    let attn = hp.n_head * hp.d_head;
     let mut r = Reader::new(file);
 
     if r.has("v.class_embd") {
@@ -319,48 +316,17 @@ pub(super) fn load_pixtral(file: &GgufFile) -> Result<PixtralVision, MmprojError
         .transpose()?;
 
     // `hparams` admits only `clip.use_silu` for Pixtral, which the
-    // converter writes for `hidden_act = silu`, with the gate.
-    debug_assert_eq!(hp.ffn_op, FfnOp::Silu);
-    let mut layers = Vec::with_capacity(hp.n_layer);
-    for il in 0..hp.n_layer {
-        let b = format!("v.blk.{il}");
-        let fused = format!("{b}.attn_qkv.weight");
-        if r.has(&fused) {
-            return Err(refused(format!(
-                "{name} with a fused QKV projection ({fused})"
-            )));
-        }
-        let gate = format!("{b}.ffn_gate");
-        if !r.has(&format!("{gate}.weight")) {
-            return Err(refused(format!(
-                "{name} without {gate}.weight (an ungated FFN_SILU)"
-            )));
-        }
-        let ln1 = r.norm(&format!("{b}.ln1"), e)?;
-        // `build_vit` adds each of `q_b`, `k_b`, `v_b`, `o_b` only when
-        // present; the converter writes none for Pixtral.
-        let qkv = Qkv::Split {
-            q: r.linear(&format!("{b}.attn_q"), attn, e, false)?,
-            k: r.linear(&format!("{b}.attn_k"), attn, e, false)?,
-            v: r.linear(&format!("{b}.attn_v"), attn, e, false)?,
-        };
-        let o = r.linear(&format!("{b}.attn_out"), e, attn, false)?;
-        let ln2 = r.norm(&format!("{b}.ln2"), e)?;
-        // Pixtral is not in the legacy up/down swap's list
-        // (`mtmd-model.cpp:1838-1853`).
-        let up = r.linear(&format!("{b}.ffn_up"), hp.n_ff, e, false)?;
-        let down = r.linear(&format!("{b}.ffn_down"), e, hp.n_ff, false)?;
-        let gate = r.linear(&gate, hp.n_ff, e, false)?;
-        layers.push(VisionLayer {
-            ln1,
-            qkv,
-            o,
-            ln2,
-            up,
-            ffn: BlockFfn::SwiGlu { gate },
-            down,
-        });
-    }
+    // converter writes for `hidden_act = silu`, with the gate, and no
+    // Q, K or V bias. Pixtral is not in the legacy up/down swap's list
+    // (`mtmd-model.cpp:1838-1853`).
+    let layers = r.vit_blocks(
+        &hp,
+        BlockShape {
+            fused_qkv: false,
+            qkv_bias_required: false,
+            legacy_ffn_swap: false,
+        },
+    )?;
 
     // `if (model.mm_patch_merger_w)`: the merger runs when its weight is
     // there, and then multiplies by `mm.input_norm.weight` unchecked. With

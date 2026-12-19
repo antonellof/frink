@@ -3,10 +3,10 @@
 //!
 //! What exists (steps 1 to 8): the Qwen2-VL vision tower
 //! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters), the
-//! Qwen3-VL one (`qwen3vl_merger`), Gemma 3's (`gemma3`, step 7) and
-//! Pixtral's (`pixtral`, step 7) loaded ([`config`], [`gemma3`],
-//! [`pixtral`]), their image preprocessing ([`preprocess`]) and their
-//! encoders ([`qwen2vl`], [`qwen3vl`], [`gemma3`], [`pixtral`], built
+//! Qwen3-VL one (`qwen3vl_merger`), Gemma 3's (`gemma3`, step 7),
+//! Pixtral's (`pixtral`, step 7) and LLaVA 1.5's (`mlp`, step 7) loaded
+//! ([`config`], [`gemma3`], [`pixtral`], [`llava`]), their image preprocessing ([`preprocess`]) and their
+//! encoders ([`qwen2vl`], [`qwen3vl`], [`gemma3`], [`pixtral`], [`llava`], built
 //! from the shared blocks of [`graph`]), written once
 //! against [`backend::VisionOps`] and run on the host CPU
 //! ([`backend::Host`]) or on Metal (`metal`, on a Metal build), where
@@ -26,6 +26,7 @@ pub mod decode;
 pub mod gemma3;
 pub mod graph;
 pub mod image;
+pub mod llava;
 #[cfg(feature = "metal")]
 pub mod metal;
 pub mod ops;
