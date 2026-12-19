@@ -1765,8 +1765,9 @@ impl ChatCompletionRequest {
     /// active -- reusing the existing stop-sequence machinery
     /// (`generate::generate`'s `earliest_stop_match`) to end generation
     /// right after a tool call's JSON body, rather than adding any new
-    /// decode-time logic. See `tool_preamble`'s doc comment for the
-    /// full real, disclosed approach.
+    /// decode-time logic. `chat_params` takes it out again where a turn
+    /// may hold more than one such tag (`stops_at_a_call`). See
+    /// `tool_preamble`'s doc comment for the full approach.
     fn effective_stop_sequences(&self) -> Vec<String> {
         let mut stop = self.stop_sequences();
         if self.tools_active() {

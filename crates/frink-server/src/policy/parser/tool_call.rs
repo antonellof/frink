@@ -88,9 +88,9 @@ pub struct ToolCall {
     pub index: usize,
     pub name: String,
     /// The arguments as a JSON object string, ready to hand to a
-    /// client: valid JSON, `{}` when the call took none. The exception
-    /// is [`ToolCallFormat::Ministral3`], where a call cut off by the
-    /// end of the reply keeps what it had, as in llama.cpp.
+    /// client: valid JSON, `{}` when the call took none. A call cut off
+    /// by the end of the reply keeps what it had, its JSON open, as in
+    /// llama.cpp (`cut.rs`).
     pub arguments: String,
 }
 
@@ -678,7 +678,7 @@ pub struct ToolCallParser {
     /// MiniMax-M3 only: whether the buffer's head is a wrapper that has
     /// opened and not closed. While it is, the buffer *keeps* the
     /// opener, so a stream that ends mid-block is still recognizable as
-    /// a block and its complete invokes can be salvaged.
+    /// a block and its invokes can be read.
     m3_in_block: bool,
     /// muse-glimmer only: whether this parser reads the raw turn, whose
     /// prompt ended inside a channel header.
@@ -1720,8 +1720,7 @@ impl ToolCallParser {
     ///
     /// While a wrapper is open the buffer *keeps* its opener, so a
     /// stream that stops mid-block is still recognizable as a block:
-    /// [`ToolCallParser::finish`] re-parses it and salvages every
-    /// invoke that did complete.
+    /// [`ToolCallParser::finish`] re-parses it, the cut invoke included.
     fn drain_m3(&mut self, events: &mut Vec<ToolCallEvent>) {
         while !self.buffer.is_empty() {
             if !self.m3_in_block {
@@ -1763,7 +1762,7 @@ impl ToolCallParser {
                         let (items, end, closer) = m3_scan_invoke_interior(body, body_at);
                         // Anything but a complete `</invoke>` means the
                         // call is still arriving (or was truncated, in
-                        // which case `finish` salvages it).
+                        // which case `finish` reads it).
                         (closer == Some(M3Closer::Invoke)).then_some(M3Step::Call {
                             name,
                             items,
@@ -1816,9 +1815,8 @@ impl ToolCallParser {
     /// Parse one wrapper interior, returning where it ended.
     ///
     /// A wrapper that never closes -- the shape a generation truncated
-    /// by `max_tokens` leaves -- still yields the invokes that did
-    /// complete, and a truncated trailing element still salvages its
-    /// complete siblings.
+    /// by `max_tokens` leaves -- still yields its invokes, the last one
+    /// with its arguments open where the reply stopped.
     fn parse_m3_block(&self, text: &str, from: usize, calls: &mut Vec<ToolCall>) -> usize {
         let mut pos = from;
         while pos < text.len() {
@@ -2084,7 +2082,8 @@ impl ToolCallParser {
         consumed
     }
 
-    /// Close a call the channel (or the stream) cut off mid-arguments.
+    /// Close a call whose channel ended mid-arguments. One the reply
+    /// itself ends in stays open (`end_cut_call`).
     ///
     /// Its `CallStart` has already gone out, so the client is holding a
     /// half-written arguments object. Closing it here is what keeps the
