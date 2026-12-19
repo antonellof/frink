@@ -1199,7 +1199,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | Llama 3 | `<\|python_tag\|>{"name": …, "parameters": {…}}`, or the same object bare. A bare turn that opens with `{` is read as a call; one naming no offered tool is returned as text |
 | Mistral | `[TOOL_CALLS] [{…}]` |
 | Ministral 3, Mistral 5 | `[TOOL_CALLS]name[ARGS]{…}`, see [above](#ministral-3-and-mistral-5) |
-| Qwen3-Coder | `<function=name><parameter=key>value</parameter></function>` |
+| Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3 | `<function=name><parameter=key>value</parameter></function>`, one tag per line; see [below](#qwen3-coder-calls) |
 | GLM-4.7 | `<arg_key>k</arg_key><arg_value>v</arg_value>` |
 | DeepSeek | `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…">…` |
 | MiniMax | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
@@ -1583,6 +1583,7 @@ as llama.cpp's do:
 | `response_format` (`json_schema`, `json_object`) | not applied; the turn may not end there | whitespace, then the schema |
 | forced `tool_choice` | not applied; the turn may not end there | applied (a `<tool_call>` written while thinking does not fire it) |
 | `tool_choice: auto` | not applied | applied from the call's marker on |
+| either one on a Qwen3-Coder template | applied: the thought is free text, and a `<tool_call>` ends it and starts the call | applied |
 | the caller's own `grammar` | applied | applied |
 
 A `response_format` follows llama.cpp's
@@ -1604,13 +1605,14 @@ after the reasoning split, not the thought.
 With `tools` and no `tool_choice` (or `"auto"`), llama-server samples
 freely until the family's call marker and under a grammar from there: the
 name is one that was offered, and the arguments are complete and match the
-tool's `parameters`. frink does the same on two families, with
+tool's `parameters`. frink does the same on three families, with
 llama.cpp's own rule:
 
 | Templates | The grammar starts at | Then |
 |---|---|---|
 | Hermes / Qwen (Qwen2.5, Qwen3, QwQ, Hermes, Granite 4, MiMo, Reka, Bielik) | `<tool_call>` and a newline | `{"name": …, "arguments": …}` and `</tool_call>`; more blocks may follow, and with `parallel_tool_calls` several objects in one block |
 | Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
+| Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
 
 - A turn without a call ends as before, and its text is unconstrained.
 - After a call only whitespace or another call may follow.
@@ -1630,8 +1632,7 @@ llama.cpp's own rule:
 Every other family samples its calls freely under `auto`, where
 llama-server constrains them:
 
-- Gemma 4, gpt-oss, Inkling, Muse Glimmer, Olala, and the Qwen3-Coder
-  format (also Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3): llama.cpp runs a
+- Gemma 4, gpt-oss, Inkling, Muse Glimmer and Olala: llama.cpp runs a
   grammar from the first token, with the free text written into it.
 - GLM, Ling 3, Laguna, Spark 2.5, MiniMax, DeepSeek, Hy3, Mistral Nemo
   and Mistral Small 3.2:
@@ -1642,11 +1643,46 @@ llama-server constrains them:
 - Templates whose calls frink does not read, such as Kimi, LFM2, Command R
   and Apertus.
 
-CI compares both rules with libllama's grammar for every template
+CI compares the three rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
+
+### Qwen3-Coder calls
+
+```text
+<tool_call>
+<function=get_weather>
+<parameter=city>
+Rome
+</parameter>
+</function>
+</tool_call>
+```
+
+One grammar, llama.cpp's, serves `auto`, `required` and a named
+`tool_choice`. It is not lazy: it runs from the first token and scans the
+free text itself, and only a forced choice keeps the turn from ending in
+that text.
+
+- The required arguments come first, in any order; above six, in the
+  schema's order. The optional ones follow in any order, and may repeat.
+- An argument that may be a string takes any text. Its `enum`, `const`,
+  `pattern` and length are **not enforced**, also under a forced
+  `tool_choice`, as in llama.cpp. Every other argument is JSON that
+  matches its schema.
+- The text of such an argument is read as JSON where its schema also
+  allows another type and the text is one (`3` for `["string",
+  "integer"]`), else as a string.
+- A value ends at a newline, `</parameter>` and a newline, so it may hold
+  `</parameter>` or `</tool_call>` as text. llama.cpp knows no other end.
+  **frink differs** for a call sampled without the grammar: if the reply
+  finishes without that ending, the value ends at its first
+  `</parameter>`. A stream sends nothing of a value until its end is
+  certain, so a value with a bare closing tag arrives when the reply
+  ends, and arguments already sent never change.
 
 ### Forced tool calls
 
+Every format but [Qwen3-Coder's](#qwen3-coder-calls) is described here.
 `tool_choice: "required"` and a named `tool_choice` use a lazy grammar
 built from the request's `tools`; each tool's `arguments` rule is its
 `parameters` schema compiled to GBNF, and a named choice narrows the
@@ -1663,7 +1699,7 @@ a call runs to `max_tokens` and finishes `"length"`.
 |---|---|---|
 | JSON payload | Hermes/Qwen2.5, Llama 3, Mistral | a marker, a JSON object naming the tool, a closing marker |
 | Named | `ministral3` | `[TOOL_CALLS]NAME[ARGS]`, then JSON |
-| Elements | `qwen3_coder`, `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
+| Elements | `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
 | Harmony | `gpt_oss` | a channel header addressed to `functions.<name>`, then JSON |
 | Pairs | `gemma4` | `call:NAME{k:v,k:v}`, the values in Gemma's own quoting |
 | Inkling | `inkling` | `<\|content_invoke_tool_json\|>{"name":"NAME","args":{…}}<\|end_message\|>`, triggered on the call marker so the header and name before it are free |

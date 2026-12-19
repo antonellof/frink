@@ -1,4 +1,6 @@
-//! The grammar of a `tool_choice: "auto"` turn, held to llama-server's.
+//! The grammar of a turn that may call tools, held to llama-server's:
+//! `tool_choice: "auto"`, and the forced ones of the requests that name
+//! one.
 //!
 //! `tools/oracle/chat_parse.cpp --grammars` records, for each request in
 //! `tests/llama_grammars/requests.json`, the grammar the pin samples a
@@ -37,8 +39,10 @@ fn frink(source: &str, spec: &Value, request: &Value) -> Outcome {
         "messages": [{"role": "user", "content": "Hi"}],
         "tools": request.get("tools").unwrap_or(&spec["tools"]),
     });
-    if let Some(parallel) = request.get("parallel_tool_calls") {
-        body["parallel_tool_calls"] = parallel.clone();
+    for key in ["parallel_tool_calls", "tool_choice"] {
+        if let Some(value) = request.get(key) {
+            body[key] = value.clone();
+        }
     }
     let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
     // A served name of no family: the template decides.
@@ -112,24 +116,42 @@ fn first_disagreement(ours: &Grammar, theirs: &Grammar) -> Option<String> {
     (ends == 0).then(|| format!("no text ends within {STATES} states"))
 }
 
-/// Both grammars, with the trigger fed to ours, as a turn that opens a
-/// call feeds it.
+/// Both grammars from where they start: the first character of the reply,
+/// or the call that the trigger opens.
 fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
-    if golden["lazy"] != json!(true) {
-        return Err("llama.cpp's grammar is not lazy".to_string());
-    }
     let triggers = golden["triggers"].as_array().unwrap();
-    let [trigger] = &triggers[..] else {
-        return Err(format!("llama.cpp has {} triggers", triggers.len()));
-    };
-    let word = trigger["value"].as_str().unwrap();
-    if trigger["type"] != "word" {
-        return Err(format!("llama.cpp triggers on the pattern {word:?}"));
+    let mut ours = ours.clone();
+    let mut theirs = Grammar::from_str_with_root(golden["grammar"].as_str().unwrap(), "root")
+        .map_err(|e| format!("llama.cpp's grammar does not parse here: {e}"))?;
+    if golden["lazy"] == json!(true) {
+        let [trigger] = &triggers[..] else {
+            return Err(format!("llama.cpp has {} triggers", triggers.len()));
+        };
+        let word = trigger["value"].as_str().unwrap();
+        if trigger["type"] != "word" {
+            return Err(format!("llama.cpp triggers on the pattern {word:?}"));
+        }
+        fire(&mut ours, word)?;
+        theirs.accept_str(word).map_err(|e| e.to_string())?;
+    } else if ours.is_lazy() || !triggers.is_empty() {
+        return Err("only one of the two waits for a trigger".to_string());
+    } else {
+        // The generation prompt, which is in a forced call's grammar.
+        theirs
+            .accept_str(golden["prompt"].as_str().unwrap())
+            .map_err(|e| e.to_string())?;
     }
+    match first_disagreement(&ours, &theirs) {
+        None => Ok(()),
+        Some(at) => Err(at),
+    }
+}
+
+/// Feeds the trigger to ours, as a turn that opens a call feeds it.
+fn fire(ours: &mut Grammar, word: &str) -> Result<(), String> {
     if !ours.is_awaiting_trigger() || !ours.allows_eog() {
         return Err("the turn cannot end without a call".to_string());
     }
-    let mut ours = ours.clone();
     let (last, head) = word
         .char_indices()
         .next_back()
@@ -145,13 +167,7 @@ fn compare(ours: &Grammar, golden: &Value) -> Result<(), String> {
     if ours.is_awaiting_trigger() {
         return Err(format!("does not fire on {word:?}"));
     }
-    let mut theirs = Grammar::from_str_with_root(golden["grammar"].as_str().unwrap(), "root")
-        .map_err(|e| format!("llama.cpp's grammar does not parse here: {e}"))?;
-    theirs.accept_str(word).map_err(|e| e.to_string())?;
-    match first_disagreement(&ours, &theirs) {
-        None => Ok(()),
-        Some(at) => Err(at),
-    }
+    Ok(())
 }
 
 /// One request's outcome beside llama-server's, or how they differ.
@@ -181,6 +197,16 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_renders/mistralai-NemoChonk.jinja"),
             include_str!("../tests/llama_grammars/mistralai-NemoChonk.json"),
             "ministral3",
+        ),
+        (
+            include_str!("../tests/llama_grammars/Qwen3-Coder.jinja"),
+            include_str!("../tests/llama_grammars/Qwen3-Coder.json"),
+            "qwen3-coder",
+        ),
+        (
+            include_str!("../tests/llama_grammars/Qwen3.5-4B.jinja"),
+            include_str!("../tests/llama_grammars/Qwen3.5-4B.json"),
+            "qwen3.5",
         ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
@@ -215,7 +241,12 @@ fn checked_in_grammars_match_libllama() {
 /// Tools whose calls stay free: `crate::grammar_request`'s converter
 /// refuses the keyword, where llama.cpp's has a rule for it (the range,
 /// `allOf`) or leaves it out of the grammar; and Ministral 3 arguments
-/// that are no object, which its reply parse cannot hand back.
+/// that are no object, which its reply parse cannot hand back. And the
+/// forced calls of the two lazy families, which wait for the call's
+/// marker here and run from the first token there
+/// (`crate::tool_grammar`). In an open thought llama.cpp's forced rule
+/// also takes a `<tool_call>` that starts no call, as the end of one
+/// text and the start of the next; its own parser then fails the reply.
 const DIFFER: &[&str] = &[
     "hermes/schema: integer range: free",
     "hermes/schema: unanchored pattern: free",
@@ -223,6 +254,9 @@ const DIFFER: &[&str] = &[
     "hermes/schema: email format: free",
     "hermes/schema: allOf: free",
     "hermes/schema: not: free",
+    "hermes/required: only one of the two waits for a trigger",
+    "hermes/required, one call: only one of the two waits for a trigger",
+    "hermes/named: only one of the two waits for a trigger",
     "ministral3/schema: integer range: free",
     "ministral3/schema: unanchored pattern: free",
     "ministral3/schema: broken pattern: free",
@@ -230,6 +264,14 @@ const DIFFER: &[&str] = &[
     "ministral3/schema: allOf: free",
     "ministral3/schema: not: free",
     "ministral3/schema: not an object: free",
+    "ministral3/required: only one of the two waits for a trigger",
+    "ministral3/required, one call: only one of the two waits for a trigger",
+    "ministral3/named: only one of the two waits for a trigger",
+    "qwen3-coder/schema: integer range: free",
+    "qwen3.5/schema: integer range: free",
+    r#"qwen3.5/required: "<tool_call>": only theirs takes ' '"#,
+    r#"qwen3.5/required, one call: "<tool_call>": only theirs takes ' '"#,
+    r#"qwen3.5/named: "<tool_call>": only theirs takes ' '"#,
 ];
 
 /// The bundled templates whose `auto` calls llama-server constrains and
@@ -246,7 +288,6 @@ const FREE: &[&str] = &[
     "GigaChat3-10B-A1.8B",
     "GigaChat3.1-10B-A1.8B",
     "IFM-K2-Horizon",
-    "KRAFTON-Raon-1-mini-preview",
     "Kimi-K2-Instruct",
     "Kimi-K2-Thinking",
     "Kimi-K3",
@@ -254,19 +295,13 @@ const FREE: &[&str] = &[
     "LFM2.5-8B-A1B",
     "LFM2.5-Instruct",
     "LFM2.5-VL",
-    "LFM3",
     "MiniMax-M1",
     "MiniMax-M2",
     "MiniMax-M3",
     "Mistral-Small-3.2-24B-Instruct-2506",
-    "NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
     "NVIDIA-Nemotron-Nano-v2",
     "OVHaiLLM-Olala-v1.0-mini",
-    "Qwen3-Coder",
-    "Qwen3.5-4B",
-    "Qwen4-35B-A3B",
     "Spark2.5",
-    "StepFun3.5-Flash",
     "deepseek-ai-DeepSeek-R1-Distill-Qwen-32B",
     "deepseek-ai-DeepSeek-V3.1",
     "deepseek-ai-DeepSeek-V3.2",

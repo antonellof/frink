@@ -59,6 +59,12 @@ fn agreement_fixtures() -> Vec<(ReasoningFormat, PromptBlock, String)> {
         (F::Think, Open, "no closer, trailing space \n"),
         (F::Think, Open, "   "),
         (F::Think, Closed, "\n<think>x</think>  Paris."),
+        (
+            F::Qwen3Coder,
+            Open,
+            "\nlook it up\n<tool_call>\n<function=f>\n<parameter=a>\n</think>\n</parameter>\n",
+        ),
+        (F::Qwen3Coder, Absent, "<think>a <tool_</think>\n\nhi"),
         (F::ThinkAlwaysOpen, Absent, "r é ü</think>\n\nçontent"),
         (
             F::DeepSeekV32,

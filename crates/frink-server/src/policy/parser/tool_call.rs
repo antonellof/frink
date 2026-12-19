@@ -77,6 +77,7 @@ use crate::policy::parser::reasoning::{
     atem_boundary, atem_hold_len, atem_marker_inside, atem_recipient, AtemBoundary,
     ATEM_CLOSING_TOKENS, ATEM_HEADER_SPAN, ATEM_MESSAGE, ATEM_START,
 };
+use crate::policy::parser::value_types::Types;
 
 /// One recognized call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,6 +457,7 @@ impl ToolCallFormat {
                 // `m3_typed_leaf` hands a declared string over verbatim
                 // and trims only before it parses a number, which is
                 // what `convert_declared` does for `TrimStyle::None`.
+                value_close: None,
                 trim_newlines: TrimStyle::None,
                 // An element the schema never mentioned reaches
                 // `parse_loose` there.
@@ -477,6 +479,7 @@ impl ToolCallFormat {
                     name: NameStyle::Attribute,
                     close: "</atem:parameter>",
                 }),
+                value_close: None,
                 // "spaces for string values are not stripped" is the
                 // chat template's own words.
                 trim_newlines: TrimStyle::None,
@@ -495,6 +498,7 @@ impl ToolCallFormat {
                     name: NameStyle::Bare,
                     close: "</parameter>",
                 }),
+                value_close: Some("\n</parameter>\n"),
                 trim_newlines: TrimStyle::One,
                 undeclared: Undeclared::Loose,
             },
@@ -511,6 +515,7 @@ impl ToolCallFormat {
                     name: NameStyle::Attribute,
                     close: "</parameter>",
                 }),
+                value_close: None,
                 trim_newlines: TrimStyle::All,
                 undeclared: Undeclared::Loose,
             },
@@ -527,6 +532,7 @@ impl ToolCallFormat {
                     name: NameStyle::Attribute,
                     close: "</｜DSML｜parameter>",
                 }),
+                value_close: None,
                 trim_newlines: TrimStyle::None,
                 undeclared: Undeclared::Loose,
             },
@@ -542,6 +548,7 @@ impl ToolCallFormat {
                     },
                     close: "</arg_value>",
                 }),
+                value_close: None,
                 trim_newlines: TrimStyle::All,
                 undeclared: Undeclared::Loose,
             },
@@ -621,6 +628,11 @@ pub(crate) struct Markers {
     pub(crate) close: &'static str,
     pub(crate) invoke: Option<TagGrammar>,
     pub(crate) param: Option<TagGrammar>,
+    /// What ends a value for certain, where that is more than
+    /// `param.close` alone. A value may then hold `param.close` as text,
+    /// so a bare one ends it only if the reply finishes without this
+    /// ([`ToolCallParser::value_end`]).
+    pub(crate) value_close: Option<&'static str>,
     pub(crate) trim_newlines: TrimStyle,
     pub(crate) undeclared: Undeclared,
 }
@@ -632,6 +644,7 @@ impl Markers {
             close,
             invoke: None,
             param: None,
+            value_close: None,
             trim_newlines: TrimStyle::None,
             undeclared: Undeclared::Loose,
         }
@@ -695,6 +708,8 @@ pub struct ToolCallParser {
     ministral3: ministral3::Calls,
     /// `parallel_tool_calls: false`: no event of a call after the first.
     one_call: bool,
+    /// [`Self::finish`] was called: nothing more arrives.
+    ended: bool,
 }
 
 #[derive(Debug)]
@@ -754,6 +769,7 @@ impl ToolCallParser {
             inkling: Calls::default(),
             ministral3: ministral3::Calls::default(),
             one_call: false,
+            ended: false,
         }
     }
 
@@ -870,18 +886,22 @@ impl ToolCallParser {
                 let names = self.tools.keys().map(String::as_str);
                 self.ministral3.push(&chunk, names, &mut events);
             }
-            _ => loop {
-                let progressed = if self.open.is_some() {
-                    self.step_open_call(&mut events)
-                } else {
-                    self.step_idle(&mut events)
-                };
-                if !progressed {
-                    break;
-                }
-            },
+            _ => self.drain_steps(&mut events),
         }
         events
+    }
+
+    fn drain_steps(&mut self, events: &mut Vec<ToolCallEvent>) {
+        loop {
+            let progressed = if self.open.is_some() {
+                self.step_open_call(events)
+            } else {
+                self.step_idle(events)
+            };
+            if !progressed {
+                break;
+            }
+        }
     }
 
     /// Release whatever is still buffered when the stream ends.
@@ -909,6 +929,10 @@ impl ToolCallParser {
             let found = self.inkling.finish();
             self.emit_inkling(found, &mut events);
             return events;
+        }
+        if self.markers.value_close.is_some() && self.open.is_some() {
+            self.ended = true;
+            self.drain_steps(&mut events);
         }
         if let Some(open) = self.open.take() {
             let arguments = close_ledger(&open);
@@ -1223,16 +1247,11 @@ impl ToolCallParser {
             Some(header) => header,
             None => return false,
         };
-        // The value runs to its closing tag; without one it is still
-        // arriving.
-        let Some(value_end) = self.buffer[value_start..]
-            .find(param.close)
-            .map(|i| i + value_start)
-        else {
+        let Some((value_end, next)) = self.value_end(value_start, param.close) else {
             return false;
         };
         let raw = self.buffer[value_start..value_end].to_string();
-        self.buffer.drain(..value_end + param.close.len());
+        self.buffer.drain(..next);
 
         let name = self.open.as_ref().expect("a call is open").name.clone();
         let value = self.convert_value(&name, &key, &raw, is_string_attr);
@@ -1251,6 +1270,30 @@ impl ToolCallParser {
         let index = self.open.as_ref().expect("a call is open").index;
         events.push(ToolCallEvent::CallArguments { index, fragment });
         true
+    }
+
+    /// Where the value at `start` ends and where the text after its
+    /// closing tag begins, or `None` while it is still arriving.
+    ///
+    /// Nothing of a value is sent before this answers, and with
+    /// [`Markers::value_close`] a bare `close` answers only once the
+    /// reply is over. So no text that arrives later can change arguments
+    /// a client already has.
+    fn value_end(&self, start: usize, close: &str) -> Option<(usize, usize)> {
+        let rest = &self.buffer[start..];
+        if let Some(full) = self.markers.value_close {
+            if let Some(at) = rest.find(full) {
+                // The newline before the tag stays with the value, whose
+                // [`TrimStyle`] takes it off as it does in the fallback.
+                let lead = full.find(close).expect("it holds the closing tag");
+                return Some((start + at + lead, start + at + full.len()));
+            }
+            if !self.ended {
+                return None;
+            }
+        }
+        let at = start + rest.find(close)?;
+        Some((at, at + close.len()))
     }
 
     /// Read a parameter opener at `start`: its key, whether the wire
@@ -1314,6 +1357,18 @@ impl ToolCallParser {
         };
         if wire_says_string {
             return Value::String(trimmed.to_string());
+        }
+        if self.format == ToolCallFormat::Qwen3Coder {
+            let declared = self.tools.get(tool).and_then(|t| {
+                let document = t.parameters.as_ref()?;
+                let property = document.get("properties")?.get(key)?;
+                Types::of(property, document).read(trimmed)
+            });
+            // Text its schema has no value for, which the grammar never
+            // writes, is read as the other families read theirs.
+            if let Some(value) = declared {
+                return value;
+            }
         }
         let declared = self.tools.get(tool).and_then(|t| t.parameter_type(key));
         if declared.is_none() && self.markers.undeclared == Undeclared::String {

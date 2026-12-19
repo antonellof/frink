@@ -1,14 +1,14 @@
 //! The grammar of a turn under `tool_choice: "auto"`.
 //!
-//! llama-server builds the tool-call grammar for `auto` too, and runs it
-//! lazily (`grammar_lazy`): the turn is free text until the family's call
-//! marker, and from there a call is complete and matches its tool's
-//! schema. What the marker is and how calls repeat is a fact about the
+//! llama-server builds the tool-call grammar for `auto` too: the turn is
+//! free text until the family's call marker, and from there a call is
+//! complete and matches its tool's schema. Most families run it lazily
+//! (`grammar_lazy`); Qwen3-Coder's scans the free text itself. What the marker is and how calls repeat is a fact about the
 //! TEMPLATE, so it is read off one here ([`AutoCalls::of`]), as upstream's
 //! template analysis does.
 //!
-//! Two families have their upstream rule: Hermes/Qwen JSON blocks, and
-//! Ministral 3. Every other one samples its calls freely under `auto`,
+//! Three families have their upstream rule: Hermes/Qwen JSON blocks,
+//! Ministral 3, and Qwen3-Coder's tags. Every other one samples its calls freely under `auto`,
 //! and `docs/API.md` lists why. `crate::llama_grammars` holds both the
 //! rules and the list to libllama's own answer for every template
 //! llama.cpp bundles.
@@ -34,15 +34,22 @@ pub(crate) struct AutoCalls {
     /// renders a second call of one turn
     /// (`supports_parallel_tool_calls`, `common/jinja/caps.cpp`).
     parallel: bool,
+    /// Qwen3-Coder only: the template has no `<think>`, and its model
+    /// sometimes writes `<function=NAME>` without the `<tool_call>`
+    /// before it, so that opens a call too (`is_qwen3_coder`,
+    /// `common/parsers/qwen3-coder.cpp`).
+    bare_invoke: bool,
 }
 
 const PROBE_TOOLS: [&str; 2] = ["frink_probe_a", "frink_probe_b"];
 
 impl AutoCalls {
     /// The rule for a template read in `format`. `render` renders a
-    /// conversation with these tools offered and no generation prompt.
+    /// conversation with these tools offered and no generation prompt,
+    /// and `source` is the template's text.
     pub(crate) fn of(
         format: Option<ToolCallFormat>,
+        source: &str,
         render: impl Fn(&[Value], &[Value]) -> Result<String, TemplateError>,
     ) -> Option<Self> {
         let format = format?;
@@ -89,19 +96,39 @@ impl AutoCalls {
         };
         let framed = match format {
             ToolCallFormat::Ministral3 => true,
+            ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => turn(1).is_some_and(|text| is_hermes_block(&text)),
             _ => false,
         };
         framed.then(|| AutoCalls {
             format,
             parallel: turn(2).is_some_and(|text| text.contains(PROBE_TOOLS[1])),
+            bare_invoke: format == ToolCallFormat::Qwen3Coder && !source.contains("<think>"),
         })
+    }
+
+    pub(crate) fn format(self) -> ToolCallFormat {
+        self.format
+    }
+
+    pub(crate) fn bare_invoke(self) -> bool {
+        self.bare_invoke
     }
 
     /// Whether this turn may hold several calls.
     pub(crate) fn parallel(self, requested: Option<bool>) -> bool {
         requested.unwrap_or(self.parallel)
     }
+}
+
+/// The templates upstream reads with its Qwen3-Coder parser
+/// (`common/chat.cpp`): the last test leaves out those that write no
+/// newline between the tags.
+pub(crate) fn is_coder_template(source: &str) -> bool {
+    ["<tool_call>", "<function=", "<parameter="]
+        .iter()
+        .all(|tag| source.contains(tag))
+        && !source.contains("'<tool_call><function=' ~ tool_call.name ~ '>'")
 }
 
 /// `<tool_call>\n{"name": …, "arguments": …}` and the block's closer.
@@ -132,7 +159,7 @@ fn refused_upstream(e: &SchemaError) -> bool {
     }
 }
 
-/// The lazy grammar for `tools` in a turn that may end without a call.
+/// The grammar for `tools` in a turn that may end without a call.
 ///
 /// `None` samples the call freely, for tools upstream can write a rule
 /// for and this server cannot: its schema converter refuses keywords
@@ -157,7 +184,12 @@ pub(crate) fn build(
             Ok(_) | Err(_) => {}
         }
     }
-    match compile(tools, auto.format, Turn::Auto { parallel }) {
+    let turn = Turn {
+        forced: false,
+        parallel,
+        bare_invoke: auto.bare_invoke,
+    };
+    match compile(tools, auto.format, turn) {
         Ok(grammar) => Ok(Some(grammar)),
         Err(defect @ (StatusCode::INTERNAL_SERVER_ERROR, _)) => Err(defect),
         Err((_, axum::Json(why))) => {
@@ -243,7 +275,54 @@ mod tests {
         assert!(stops(QWEN3, json!({"parallel_tool_calls": false})).contains(&marker));
         assert!(stops(QWEN3, json!({"stop": [marker]})).contains(&marker));
         assert!(stops(QWEN3, json!({"stop": ["END"]})).contains(&"END".to_string()));
-        assert!(stops(CODER, json!({})).contains(&marker));
+        // One of its arguments may hold the marker, so it never stops
+        // one of these.
+        for choice in ["auto", "required"] {
+            let one = json!({"tool_choice": choice, "parallel_tool_calls": false});
+            assert!(!stops(CODER, one).contains(&marker), "{choice}");
+        }
+    }
+
+    /// Qwen3-Coder's rule: free text until `<tool_call>`, or, without a
+    /// `<think>` in the template, until a tool's whole opener. One call
+    /// grammar for every `tool_choice`, which only decides whether the
+    /// turn may end in that text, and it runs inside a thought.
+    #[test]
+    fn a_coder_turn_is_free_text_until_a_call_under_every_choice() {
+        let body = "<function=get_weather>\n<parameter=city>\nRome\n</parameter>\n</function>\n</tool_call>";
+        let call = format!("<tool_call>\n{body}");
+        let thinker = format!("{CODER}<think>");
+        for (choice, forced) in [
+            (json!("auto"), false),
+            (json!("required"), true),
+            (
+                json!({"type": "function", "function": {"name": "get_weather"}}),
+                true,
+            ),
+        ] {
+            for (source, bare) in [(CODER, true), (thinker.as_str(), false)] {
+                let params = params(source, json!({"tool_choice": choice})).unwrap();
+                assert!(!params.constraint_waits_for_reasoning());
+                let g = params.grammar.unwrap();
+                let whole = |pieces: &[&str]| feed(&g, pieces).unwrap_or(false);
+                assert!(whole(&["#include <functional> ", &call]));
+                assert_eq!(whole(&["no call"]), !forced);
+                assert_eq!(feed(&g, &["x ", body, "\n."]).is_err(), bare);
+                assert!(feed(&g, &["<tool_call>\n<function=delete"]).is_err());
+            }
+        }
+        let calls = |extra: Value| {
+            let g = params(CODER, extra).unwrap().grammar.unwrap();
+            feed(&g, &[&call, "\n", &call]).unwrap_or(false)
+        };
+        for choice in ["auto", "required"] {
+            assert!(calls(
+                json!({"tool_choice": choice, "parallel_tool_calls": true})
+            ));
+            assert!(!calls(
+                json!({"tool_choice": choice, "parallel_tool_calls": false})
+            ));
+        }
     }
 
     /// Nothing else gains a grammar: no tools in use, a template of a
@@ -254,7 +333,8 @@ mod tests {
         let grammar = |source: &str, extra: Value| params(source, extra).unwrap().grammar;
         assert!(grammar(QWEN3, json!({"tool_choice": "none"})).is_none());
         assert!(grammar(QWEN3, json!({"tools": []})).is_none());
-        assert!(grammar(CODER, json!({})).is_none());
+        let minimax = "{% if tools %}<minimax:tool_call>{% endif %}";
+        assert!(grammar(minimax, json!({})).is_none());
         let own = params(QWEN3, json!({"grammar": "root ::= \"a\""})).unwrap();
         assert_eq!(own.grammar_type, GrammarType::User);
         let json_mode = params(QWEN3, json!({"response_format": {"type": "json_object"}})).unwrap();

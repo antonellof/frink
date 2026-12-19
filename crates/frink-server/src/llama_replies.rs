@@ -11,6 +11,8 @@
 //! goes through [`crate::output::parse_output`] whole and through the
 //! chat stream's [`ChoiceEmitter`] in pieces.
 
+mod coder;
+
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -71,10 +73,21 @@ fn expected(replies: &Map<String, Value>, case: &str, way: &str) -> Reply {
     serde_json::from_value(replies[case][way].clone()).unwrap_or_else(|e| panic!("{case}: {e}"))
 }
 
-/// The posture and the live tools of one case's request, as the routes
-/// resolve them.
 fn posture(spec: &Spec, case: &Case) -> (OutputPosture, Vec<ToolDef>) {
-    let template = PromptTemplate::as_served(TEMPLATE, "<s>", "</s>", Map::new());
+    // A served name of another family: the template decides.
+    posture_of(TEMPLATE, "qwen3-alias", "", spec, case)
+}
+
+/// The posture and the live tools of one case's request, as the routes
+/// resolve them for a template whose prompt ends in `generation_prompt`.
+fn posture_of(
+    source: &str,
+    served: &str,
+    generation_prompt: &str,
+    spec: &Spec,
+    case: &Case,
+) -> (OutputPosture, Vec<ToolDef>) {
+    let template = PromptTemplate::as_served(source, "<s>", "</s>", Map::new());
     let mut body = json!({"model": "m", "messages": [{"role": "user", "content": "Hi"}]});
     if case.tools {
         body["tools"] = json!(spec.tools);
@@ -89,11 +102,10 @@ fn posture(spec: &Spec, case: &Case) -> (OutputPosture, Vec<ToolDef>) {
         body["reasoning_format"] = json!(format);
     }
     let request: ChatCompletionRequest = serde_json::from_value(body).unwrap();
-    // A served name of another family: the template decides.
     let posture = request.output_posture(
-        template.reasoning_format("qwen3-alias"),
-        template.tool_call_format("qwen3-alias"),
-        "",
+        template.reasoning_format(served),
+        template.tool_call_format(served),
+        generation_prompt,
     );
     let tools = if request.tools_active() {
         request.tools.clone()

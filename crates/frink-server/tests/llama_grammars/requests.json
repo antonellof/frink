@@ -772,6 +772,108 @@
           }
         }
       ]
+    },
+    {
+      "name": "required",
+      "tool_choice": "required"
+    },
+    {
+      "name": "required, one call",
+      "tool_choice": "required",
+      "parallel_tool_calls": false
+    },
+    {
+      "name": "named",
+      "tool_choice": {
+        "type": "function",
+        "function": {
+          "name": "ping"
+        }
+      }
+    },
+    {
+      "name": "schema: three required",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "p0": {
+                  "type": "integer"
+                },
+                "p1": {
+                  "type": "integer"
+                },
+                "p2": {
+                  "type": "integer"
+                },
+                "o": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "p2",
+                "p1",
+                "p0"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "schema: seven required",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "description": "f",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "p0": {
+                  "type": "integer"
+                },
+                "p1": {
+                  "type": "integer"
+                },
+                "p2": {
+                  "type": "integer"
+                },
+                "p3": {
+                  "type": "integer"
+                },
+                "p4": {
+                  "type": "integer"
+                },
+                "p5": {
+                  "type": "integer"
+                },
+                "p6": {
+                  "type": "integer"
+                },
+                "o": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "p6",
+                "p5",
+                "p4",
+                "p3",
+                "p2",
+                "p1",
+                "p0"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

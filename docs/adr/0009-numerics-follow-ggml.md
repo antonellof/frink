@@ -61,6 +61,12 @@ frink uses.
   vocabulary size, llama.cpp leaves the order of a tie to
   `std::partial_sort`, which does not define it; frink still takes the
   first.
+- A Qwen3-Coder argument ends where llama.cpp's parser ends it, at a
+  newline, `</parameter>` and a newline (#898). One deviation, for calls
+  sampled without the grammar: when the reply finishes without that
+  ending, the value ends at its first `</parameter>`, where llama.cpp
+  takes the rest of the reply into the value or drops the call. Nothing
+  of a value is streamed before its end is certain.
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's

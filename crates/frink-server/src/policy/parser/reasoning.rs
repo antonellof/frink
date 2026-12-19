@@ -71,6 +71,10 @@ pub enum ReasoningFormat {
     DeepSeekV32,
     /// Plain `<think>` / `</think>`: Qwen3, GLM.
     Think,
+    /// [`Self::Think`] on a template with Qwen3-Coder's calls (Qwen3.5
+    /// and others): a `<tool_call>` ends the thought. The template
+    /// selects it.
+    Qwen3Coder,
     /// Plain `<think>` / `</think>`, but the template always opens the
     /// block.
     ThinkAlwaysOpen,
@@ -116,6 +120,7 @@ impl ReasoningFormat {
         match self {
             ReasoningFormat::DeepSeekV32 => "deepseekv32",
             ReasoningFormat::Think => "qwen3",
+            ReasoningFormat::Qwen3Coder => "qwen3_coder",
             ReasoningFormat::ThinkAlwaysOpen => "minimax",
             ReasoningFormat::MiniMaxM3 => "minimax_m3",
             ReasoningFormat::Gemma4 => "gemma4",
@@ -131,6 +136,7 @@ impl ReasoningFormat {
         match name {
             "deepseekv32" => Some(ReasoningFormat::DeepSeekV32),
             "qwen3" | "glm" => Some(ReasoningFormat::Think),
+            "qwen3_coder" => Some(ReasoningFormat::Qwen3Coder),
             "minimax" => Some(ReasoningFormat::ThinkAlwaysOpen),
             "minimax_m3" => Some(ReasoningFormat::MiniMaxM3),
             "gemma4" => Some(ReasoningFormat::Gemma4),
@@ -280,6 +286,7 @@ impl ReasoningFormat {
             ReasoningFormat::Inkling => None,
             ReasoningFormat::DeepSeekV32
             | ReasoningFormat::Think
+            | ReasoningFormat::Qwen3Coder
             | ReasoningFormat::ThinkAlwaysOpen
             | ReasoningFormat::MiniMaxM3
             | ReasoningFormat::Gemma4
@@ -317,6 +324,7 @@ impl ReasoningFormat {
                 // closes, so the reasoning parser has to know about it.
                 tool_start: Some("<｜DSML｜"),
                 always_open: true,
+                tool_ends: false,
                 exact: false,
             },
             ReasoningFormat::Think => Markers {
@@ -324,6 +332,15 @@ impl ReasoningFormat {
                 end: "</think>",
                 tool_start: None,
                 always_open: false,
+                tool_ends: false,
+                exact: false,
+            },
+            ReasoningFormat::Qwen3Coder => Markers {
+                start: "<think>",
+                end: "</think>",
+                tool_start: Some("<tool_call>"),
+                always_open: false,
+                tool_ends: true,
                 exact: false,
             },
             ReasoningFormat::ThinkAlwaysOpen => Markers {
@@ -331,6 +348,7 @@ impl ReasoningFormat {
                 end: "</think>",
                 tool_start: None,
                 always_open: true,
+                tool_ends: false,
                 exact: false,
             },
             ReasoningFormat::MiniMaxM3 => Markers {
@@ -338,6 +356,7 @@ impl ReasoningFormat {
                 end: "</mm:think>",
                 tool_start: Some("]<]minimax[>[<tool_call>"),
                 always_open: false,
+                tool_ends: false,
                 exact: false,
             },
             ReasoningFormat::Ministral3 => Markers {
@@ -345,6 +364,7 @@ impl ReasoningFormat {
                 end: ministral3::THINK_CLOSE,
                 tool_start: Some(ministral3::CALL_OPEN),
                 always_open: false,
+                tool_ends: true,
                 exact: true,
             },
             ReasoningFormat::Gemma4 => Markers {
@@ -352,6 +372,7 @@ impl ReasoningFormat {
                 end: "<channel|>",
                 tool_start: None,
                 always_open: false,
+                tool_ends: false,
                 exact: false,
             },
             // Not marker-delimited; see `HarmonyState`.
@@ -360,6 +381,7 @@ impl ReasoningFormat {
                 end: "",
                 tool_start: None,
                 always_open: false,
+                tool_ends: false,
                 exact: false,
             },
             // Not marker-delimited either; see `AtemState`. The pair is
@@ -374,6 +396,7 @@ impl ReasoningFormat {
                 end: ATEM_MESSAGE,
                 tool_start: None,
                 always_open: false,
+                tool_ends: false,
                 exact: false,
             },
             // Not a marker pair; see `super::inkling::Blocks`.
@@ -382,6 +405,7 @@ impl ReasoningFormat {
                 end: "",
                 tool_start: None,
                 always_open: false,
+                tool_ends: false,
                 exact: false,
             },
         }
@@ -596,11 +620,15 @@ struct Markers {
     /// Whether this family's template opens the reasoning block itself,
     /// so the model never emits the opening marker.
     always_open: bool,
+    /// Whether whichever of the closer and the tool opener comes first
+    /// ends the thought, as in the grammar the family's calls are
+    /// sampled under. Otherwise an opener that a closer follows soon was
+    /// quoted ([`ReasoningParser::scan_reasoning`]).
+    tool_ends: bool,
     /// Whether the family is read by upstream's hand-written grammar,
     /// not the generated one ([`Phase`]): the opener must be the very
-    /// first byte, whitespace inside the block is the thought's, a
-    /// thought of nothing else is none, and whichever of the closer and
-    /// the tool opener comes first ends it.
+    /// first byte, whitespace inside the block is the thought's, and a
+    /// thought of nothing else is none.
     exact: bool,
 }
 
@@ -1269,10 +1297,15 @@ impl ReasoningParser {
             .markers
             .tool_start
             .and_then(|tool| self.buffer.find(tool));
-        if self.markers.exact {
+        if self.markers.tool_ends {
             let tool_first = tool_at.filter(|tool| end_at.is_none_or(|end| *tool < end));
             if let Some(at) = tool_first.or(end_at) {
-                out.reasoning.push_str(&self.buffer[..at]);
+                let thought = &self.buffer[..at];
+                out.reasoning.push_str(if self.markers.exact {
+                    thought
+                } else {
+                    thought.trim_end()
+                });
                 let closer = if tool_first.is_some() {
                     0
                 } else {

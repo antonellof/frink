@@ -38,11 +38,12 @@ pub(super) fn named_root(
     }
     let call = builder.add_rule("tool-call", &alternatives.join(" | "));
     let one = format!(r#""{}" {call}"#, escape(CALL_OPEN));
-    Ok(match turn {
-        Turn::Forced => (one, trigger(CALL_OPEN)?),
-        Turn::Auto { parallel } => (
-            format!("({one}){}", if parallel { "*" } else { "?" }),
+    Ok(if turn.forced {
+        (one, trigger(CALL_OPEN)?)
+    } else {
+        (
+            format!("({one}){}", if turn.parallel { "*" } else { "?" }),
             auto_trigger(CALL_OPEN)?,
-        ),
+        )
     })
 }

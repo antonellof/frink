@@ -18,10 +18,12 @@
 //   chat_parse --grammars <template> <bos> <eos> < requests.json > grammars.json
 //
 // requests.json is {"tools": [...], "requests": [{"name", and optionally
-// "tools": [...], "parallel_tool_calls"}]}. Each request, under
-// tool_choice "auto", gives the grammar llama-server would sample with:
+// "tools": [...], "tool_choice", "parallel_tool_calls"}]}. Each request,
+// under tool_choice "auto" where it names none, gives the grammar llama-server would sample with:
 // `lazy`, its `triggers` and its GBNF text, or the `error` the request
-// is refused with. An absent "parallel_tool_calls" takes the template's
+// is refused with. One that is not lazy has the `prompt` as well, the
+// text of the generation prompt that common/sampling.cpp feeds it before
+// the first draw. An absent "parallel_tool_calls" takes the template's
 // own default, as tools/server/server-common.cpp does.
 //
 // llama.cpp logs to stdout, so stdout is pointed at stderr until the
@@ -83,7 +85,8 @@ static common_json grammar_of(const common_chat_templates * tmpls, const common_
     try {
         auto inputs                = one_turn();
         inputs.tools               = common_chat_tools_parse_oaicompat(request.value("tools", spec.at("tools")));
-        inputs.tool_choice         = COMMON_CHAT_TOOL_CHOICE_AUTO;
+        inputs.tool_choice         = common_chat_tool_choice_parse_oaicompat(
+            request.value("tool_choice", common_json("auto")), inputs.tools);
         inputs.reasoning_format    = COMMON_REASONING_FORMAT_AUTO;
         inputs.parallel_tool_calls = request.value("parallel_tool_calls",
             common_chat_templates_get_caps(tmpls).at("supports_parallel_tool_calls").get<bool>());
@@ -98,6 +101,9 @@ static common_json grammar_of(const common_chat_templates * tmpls, const common_
         out["lazy"]     = params.grammar_lazy;
         out["triggers"] = triggers;
         out["grammar"]  = params.grammar;
+        if (!params.grammar_lazy && !params.grammar.empty()) {
+            out["prompt"] = params.generation_prompt;
+        }
     } catch (const std::exception & e) {
         out = failure(e);
     }

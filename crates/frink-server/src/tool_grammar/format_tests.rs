@@ -11,11 +11,20 @@
 
 use frink_models::grammar::Grammar;
 
-use super::{build, Forced, ToolSpec};
+use super::{Forced, ToolSpec};
 use crate::output::{parse_output, OutputPosture};
 use crate::policy::parser::tool_call::{ToolCallParser, ToolSchema};
 use crate::policy::parser::{ReasoningFormat, ToolCallFormat};
-use crate::{ToolDef, ToolFunctionDef};
+use crate::{ApiError, ToolDef, ToolFunctionDef};
+
+/// [`build`] for a format alone: no template, one call.
+pub(super) fn build_one(
+    forced: Forced<'_>,
+    tools: &[ToolSpec<'_>],
+    format: ToolCallFormat,
+) -> Result<std::sync::Arc<Grammar>, ApiError> {
+    super::build(forced, tools, format, None, false)
+}
 
 /// Drive `text` through the grammar the way a decode loop would, one
 /// piece at a time, and report whether the parse is complete.
@@ -271,7 +280,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
 
     for format in EVERY_FORMAT {
         let Some(sample) = sample(format) else {
-            let (status, axum::Json(body)) = build(Forced::Any, &offered, format)
+            let (status, axum::Json(body)) = build_one(Forced::Any, &offered, format)
                 .expect_err("this format has no root rule and must refuse");
             assert_eq!(
                 status,
@@ -305,7 +314,7 @@ fn every_format_either_forces_a_call_this_server_reads_back_or_refuses_by_name()
             OutputPosture::for_model(sample.model)
         };
 
-        let grammar = build(Forced::Any, &offered, format)
+        let grammar = build_one(Forced::Any, &offered, format)
             .unwrap_or_else(|e| panic!("{format:?} should build a grammar: {e:?}"));
 
         // Written after free prose, because that is what a lazy trigger
@@ -365,8 +374,13 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
             continue;
         };
 
-        let any = build(Forced::Any, &offered, format).expect("a grammar");
-        assert!(any.is_awaiting_trigger(), "{format:?} must be lazy");
+        let any = build_one(Forced::Any, &offered, format).expect("a grammar");
+        // Qwen3-Coder's scans the prose itself.
+        assert_eq!(
+            any.is_awaiting_trigger(),
+            format != ToolCallFormat::Qwen3Coder,
+            "{format:?}"
+        );
         assert!(!any.allows_eog(), "{format:?}: nothing has been called yet");
         let mut prose = (*any).clone();
         prose
@@ -379,7 +393,7 @@ fn a_forced_choice_constrains_every_format_it_is_served_for() {
 
         // The same grammar with the union narrowed to the OTHER tool:
         // the sample call must now be unreachable.
-        let named = build(Forced::Named("send_mail"), &offered, format).expect("a grammar");
+        let named = build_one(Forced::Named("send_mail"), &offered, format).expect("a grammar");
         assert!(
             feed(&named, &[sample.call]).is_err(),
             "{format:?}: a named tool_choice must make every other tool unreachable"
@@ -402,8 +416,9 @@ fn an_element_format_refuses_an_argument_it_cannot_type() {
         name: "get_weather",
         parameters: Some(&untyped),
     }];
-    for format in [ToolCallFormat::Qwen3Coder, ToolCallFormat::MiniMax] {
-        let (status, axum::Json(body)) = build(Forced::Any, &offered, format)
+    // Qwen3-Coder's takes any text there, as llama.cpp's does.
+    for format in [ToolCallFormat::Glm47, ToolCallFormat::MiniMax] {
+        let (status, axum::Json(body)) = build_one(Forced::Any, &offered, format)
             .expect_err("an untyped argument has no value rule");
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{format:?}");
         assert!(
@@ -430,7 +445,7 @@ fn an_enum_argument_is_written_as_its_member_and_not_as_json() {
         name: "get_weather",
         parameters: Some(&schema),
     }];
-    let grammar = build(Forced::Any, &offered, ToolCallFormat::MiniMax).expect("a grammar");
+    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::MiniMax).expect("a grammar");
     let call = "<minimax:tool_call><invoke name=\"get_weather\">\
                 <parameter name=\"unit\">celsius</parameter>\
                 </invoke></minimax:tool_call>";
@@ -467,9 +482,9 @@ fn an_argument_may_hold_markup_that_is_not_its_closing_tag() {
         name: "write_file",
         parameters: Some(&schema),
     }];
-    let grammar = build(Forced::Any, &offered, ToolCallFormat::Qwen3Coder).expect("a grammar");
+    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::Qwen3Coder).expect("a grammar");
     let call = "<tool_call>\n<function=write_file>\n<parameter=patch>\n\
-                <html><body>a < b && c > d</body></html>\n\
+                <html><body>a < b && c > d</parameter></tool_call></html>\n\
                 </parameter>\n</function>\n</tool_call>";
     assert!(feed(&grammar, &[call]).expect("markup is legal in a value"));
 
@@ -480,7 +495,7 @@ fn an_argument_may_hold_markup_that_is_not_its_closing_tag() {
     let (_, calls) = parser.parse_complete(call);
     assert_eq!(
         calls[0].arguments,
-        r#"{"patch":"<html><body>a < b && c > d</body></html>"}"#
+        r#"{"patch":"<html><body>a < b && c > d</parameter></tool_call></html>"}"#
     );
 }
 
@@ -501,7 +516,7 @@ fn a_json_argument_may_sit_on_its_own_line_and_still_arrive_typed() {
         name: "get_weather",
         parameters: Some(&schema),
     }];
-    let grammar = build(Forced::Any, &offered, ToolCallFormat::DeepSeekV32).expect("a grammar");
+    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::DeepSeekV32).expect("a grammar");
     let call = "<｜DSML｜function_calls><｜DSML｜invoke name=\"get_weather\">\
                 <｜DSML｜parameter name=\"city\">Rome</｜DSML｜parameter>\
                 <｜DSML｜parameter name=\"days\">\n3\n</｜DSML｜parameter>\
@@ -538,7 +553,7 @@ fn a_gemma_call_may_skip_any_optional_argument_and_still_be_comma_separated() {
         name: "ping",
         parameters: Some(&schema),
     }];
-    let grammar = build(Forced::Any, &offered, ToolCallFormat::Gemma4).expect("a grammar");
+    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::Gemma4).expect("a grammar");
 
     for legal in [
         "<|tool_call>call:ping{}<tool_call|>",
@@ -585,7 +600,7 @@ fn a_gemma_string_holds_markup_but_not_the_two_markers_that_end_it() {
         name: "write_file",
         parameters: Some(&schema),
     }];
-    let grammar = build(Forced::Any, &offered, ToolCallFormat::Gemma4).expect("a grammar");
+    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::Gemma4).expect("a grammar");
 
     let call = "<|tool_call>call:write_file{patch:<|\"|>\
                 <html>a < b, {\"json\": true} & <|tool_call> too\
@@ -631,7 +646,7 @@ fn a_gemma_composite_argument_is_refused_by_name() {
             name: "get_weather",
             parameters: Some(&schema),
         }];
-        let (status, axum::Json(body)) = build(Forced::Any, &offered, ToolCallFormat::Gemma4)
+        let (status, axum::Json(body)) = build_one(Forced::Any, &offered, ToolCallFormat::Gemma4)
             .expect_err("gemma writes a composite in a DSL this server reads as a string");
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         let message = body["error"]["message"].as_str().unwrap_or_default();
@@ -655,7 +670,7 @@ fn an_m3_value_may_not_contain_the_namespace_that_starts_every_tag() {
         name: "write_file",
         parameters: Some(&schema),
     }];
-    let grammar = build(Forced::Any, &offered, ToolCallFormat::MiniMaxM3).expect("a grammar");
+    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::MiniMaxM3).expect("a grammar");
 
     let call = "]<]minimax[>[<tool_call>]<]minimax[>[<invoke name=\"write_file\">\
                 ]<]minimax[>[<patch><html>a < b</html> and ]<]minimax[ too\
@@ -700,7 +715,7 @@ fn the_harmony_trigger_does_not_fire_on_a_reasoning_channel() {
         name: "get_weather",
         parameters: Some(&schema),
     }];
-    let grammar = build(Forced::Any, &offered, ToolCallFormat::GptOss).expect("a grammar");
+    let grammar = build_one(Forced::Any, &offered, ToolCallFormat::GptOss).expect("a grammar");
 
     let mut g = (*grammar).clone();
     g.accept_token(

@@ -108,8 +108,14 @@ for template in mistralai-NemoChonk; do
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-# The grammar llama-server samples a tool_choice "auto" turn with: every
-# bundled template's for the census, two of them checked in.
+for template in Qwen3-Coder Qwen3.5-4B; do
+  "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
+    < "$REPLIES/coder_cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&
+    cp "$WORK/replies.json" "$REPLIES/$template.json" ||
+    { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
+done
+# The grammar llama-server samples a turn with tools with: every bundled
+# template's for the census, four of them checked in.
 GRAMMARS=crates/frink-server/tests/llama_grammars
 rm -rf "$WORK/chat_grammars" && mkdir "$WORK/chat_grammars"
 for path in "$WORK"/src/models/templates/*.jinja; do
@@ -119,7 +125,8 @@ for path in "$WORK"/src/models/templates/*.jinja; do
     > "$WORK/chat_grammars/$template.json" 2> "$WORK/chat_parse.log" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B.json,Qwen-Qwen3-0.6B.jinja,mistralai-NemoChonk.json} \
+cp "$WORK"/chat_grammars/{Qwen-Qwen3-0.6B,Qwen3-Coder,Qwen3.5-4B}.{json,jinja} \
+  "$WORK/chat_grammars/mistralai-NemoChonk.json" \
   "$GRAMMARS/" || status=1
 FRINK_LLAMA_GRAMMARS="$WORK/chat_grammars" \
   cargo test --release -p frink-server --lib llama_grammars::census -- --ignored --nocapture || status=1

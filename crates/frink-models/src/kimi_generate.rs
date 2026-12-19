@@ -384,7 +384,7 @@ mod tests {
         // large positive constant -- since embedding is nonzero and
         // residual connections carry it through even with every other
         // weight zeroed out, this makes greedy argmax deterministically
-        // pick WINNER_ID regardless of any tie-breaking rule .
+        // pick WINNER_ID regardless of any tie-breaking rule.
         let output_head_data: Vec<f32> = (0..vocab_size * hidden_dim)
             .map(|i| {
                 if i / hidden_dim == WINNER_ID as usize {

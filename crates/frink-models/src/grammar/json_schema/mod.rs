@@ -187,6 +187,19 @@ impl GrammarBuilder {
         self.add_schema(name, &JsonValue::from(schema))
     }
 
+    /// As [`Self::add_schema_value`], for a part of `document`: a `$ref`
+    /// in it points into the whole.
+    pub fn add_schema_value_in(
+        &mut self,
+        name: &str,
+        schema: &serde_json::Value,
+        document: &serde_json::Value,
+    ) -> Result<String, SchemaError> {
+        self.conv
+            .add_refs(refs::collect(&JsonValue::from(document))?)?;
+        self.conv.visit(&JsonValue::from(schema), name)
+    }
+
     /// Add a hand-written rule body, and return the name it got.
     pub fn add_rule(&mut self, name: &str, body: &str) -> String {
         self.conv.add_rule(name, body)

@@ -244,12 +244,23 @@ impl ChatCompletionRequest {
             // The format the reply is READ in, the template's when it
             // names one: a grammar for any other would force a call
             // this server then reads as text.
+            let layout = template.auto_calls();
+            let parallel = match layout {
+                Some(layout) => layout.parallel(self.parallel_tool_calls),
+                None => self.parallel_tool_calls == Some(true),
+            };
+            let format = template.tool_call_format(served_model);
             params.grammar = Some(tool_grammar::build(
                 forced,
                 &self.tool_specs(),
-                template.tool_call_format(served_model),
+                format,
+                layout,
+                parallel,
             )?);
             params.grammar_type = grammar_request::GrammarType::ToolCalls;
+            if format == policy::parser::ToolCallFormat::Qwen3Coder {
+                params.stop = self.stop_under_call_grammar(template);
+            }
         } else if let (true, None, Some(auto)) =
             (self.tools_active(), &params.grammar, template.auto_calls())
         {
@@ -259,19 +270,25 @@ impl ChatCompletionRequest {
             params.grammar = tool_grammar::auto::build(auto, &self.tool_specs(), parallel)?;
             if params.grammar.is_some() {
                 params.grammar_type = grammar_request::GrammarType::ToolCalls;
-                if parallel {
-                    // The grammar ends a call; the stop string would end
-                    // the turn at the first one.
-                    params.stop = self.stop_sequences();
-                    if let Some(stop) = template.end_of_turn() {
-                        if !params.stop.iter().any(|s| s == stop) {
-                            params.stop.push(stop.to_string());
-                        }
-                    }
+                if parallel || auto.format() == policy::parser::ToolCallFormat::Qwen3Coder {
+                    params.stop = self.stop_under_call_grammar(template);
                 }
             }
         }
         Ok(params)
+    }
+
+    /// The stop strings of a turn whose grammar ends its calls: without
+    /// `</tool_call>`, which would end the turn at the first call, or
+    /// inside a Qwen3-Coder argument that holds that text.
+    fn stop_under_call_grammar(&self, template: &chat_template::PromptTemplate) -> Vec<String> {
+        let mut stop = self.stop_sequences();
+        if let Some(end) = template.end_of_turn() {
+            if !stop.iter().any(|s| s == end) {
+                stop.push(end.to_string());
+            }
+        }
+        stop
     }
 
     /// A request only has a deterministic outcome -- and therefore is
