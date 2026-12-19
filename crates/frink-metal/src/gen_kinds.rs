@@ -10,6 +10,17 @@
 //! from it, and `gpu.rs`'s lookups read it, so the source and the
 //! lookups cannot name different sets.
 
+impl GenKind {
+    /// The functor a [`Family::Functor`] matvec reads, which is the
+    /// GEMM's except where ggml's matvec rounds less than its GEMM.
+    pub(crate) fn matvec_dequant(&self) -> &'static str {
+        match self.name {
+            "Q4_1" => "Q4_1MatvecDequant",
+            _ => self.dequant,
+        }
+    }
+}
+
 /// Which body a kind's matvec is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Family {
@@ -360,8 +371,11 @@ mod tests {
                     format!("iq_matvec_impl<{group}>")
                 }
                 Family::Functor => {
-                    once(mv, format!("DQ_MATVEC_ENTRY({}, {})", k.matvec, k.dequant));
-                    format!("dq_matvec_impl<{}>", k.dequant)
+                    once(
+                        mv,
+                        format!("DQ_MATVEC_ENTRY({}, {})", k.matvec, k.matvec_dequant()),
+                    );
+                    format!("dq_matvec_impl<{}>", k.matvec_dequant())
                 }
             };
             once(mv, format!("MOE_MV_ID_ENTRIES({}, {impl_})", k.prefix));

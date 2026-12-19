@@ -25,7 +25,9 @@ impl Decoder {
             // Prefer one Metal FFN CB (gate∥up→SiLU→down) over three
             // `apply_batch` round-trips — Qwen shexp is 4× routed width.
             #[cfg(feature = "metal")]
-            let down = if frink_core::metal_dense_enabled() && batch_size >= 4 {
+            let down = if frink_core::metal_dense_enabled()
+                && frink_metal::few_row::takes_batch(batch_size)
+            {
                 match (
                     shex.gate.mul_mm_sg_launch(),
                     shex.up.mul_mm_sg_launch(),
@@ -313,9 +315,17 @@ impl Decoder {
         config: &ModelConfig,
     ) -> Option<Vec<f32>> {
         let act = config.layer_ffn_acts(layer_idx).dense;
-        // Match the GPU `mul_mm` threshold: below it the per-call launch
-        // overhead outweighs the weight reuse.
-        if !Self::is_dense_layer(layer) || batch_size < 4 {
+        // Below four rows the host's and CUDA's per-call overhead outweighs
+        // the weight reuse. Metal takes ggml-metal's rule.
+        #[cfg(feature = "metal")]
+        let takes_batch = if frink_core::weight_matrix::metal_dense_enabled() {
+            frink_metal::few_row::takes_batch(batch_size)
+        } else {
+            batch_size >= 4
+        };
+        #[cfg(not(feature = "metal"))]
+        let takes_batch = batch_size >= 4;
+        if !Self::is_dense_layer(layer) || !takes_batch {
             return None;
         }
         // On a GPU backend this only wins when the weights have a real

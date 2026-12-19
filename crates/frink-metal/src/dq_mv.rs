@@ -38,22 +38,37 @@ use crate::gen_kinds::gen_launchers;
 /// and prepended to the matvec unit.
 pub(crate) const DQ_FUNCTORS_MSL: &str = r#"
 // llama `dequantize_q4_1`. GGUF: half d, half m, 16 bytes of 32 nibbles.
+// The batched kernels take `d / 16` in half, as ggml's do: below
+// d = 2^-10 the quotient is subnormal and rounds. ggml's matvec scales
+// after the sum, in f32, so the matvec here keeps the quotient exact.
+template<bool HALF_QUOTIENT>
+static inline void q4_1_dequant_16(device const uchar* xb, short il, thread float4x4& reg) {
+    const half d = *(device const half*)(xb);
+    const float m = float(*(device const half*)(xb + 2));
+    device const uchar* qs = xb + 4;
+    const float d16 = HALF_QUOTIENT ? float(d / 16.0h) : float(d) / 16.0f;
+    const float d1 = il ? d16 : float(d);
+    const float d2 = d1 / 256.0f;
+    const ushort mask0 = il ? 0x00F0 : 0x000F;
+    const ushort mask1 = mask0 << 8;
+    for (short i = 0; i < 8; ++i) {
+        const ushort w = ushort(qs[2 * i]) | (ushort(qs[2 * i + 1]) << 8);
+        reg[i / 2][2 * (i % 2) + 0] = (float(w & mask0) * d1) + m;
+        reg[i / 2][2 * (i % 2) + 1] = (float(w & mask1) * d2) + m;
+    }
+}
 struct Q4_1Dequant {
     static constexpr constant short NL = 2;
     static constexpr constant short BLOCK_BYTES = 20;
     static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
-        const float d = float(*(device const half*)(xb));
-        const float m = float(*(device const half*)(xb + 2));
-        device const uchar* qs = xb + 4;
-        const float d1 = il ? d / 16.0f : d;
-        const float d2 = d1 / 256.0f;
-        const ushort mask0 = il ? 0x00F0 : 0x000F;
-        const ushort mask1 = mask0 << 8;
-        for (short i = 0; i < 8; ++i) {
-            const ushort w = ushort(qs[2 * i]) | (ushort(qs[2 * i + 1]) << 8);
-            reg[i / 2][2 * (i % 2) + 0] = (float(w & mask0) * d1) + m;
-            reg[i / 2][2 * (i % 2) + 1] = (float(w & mask1) * d2) + m;
-        }
+        q4_1_dequant_16<true>(xb, il, reg);
+    }
+};
+struct Q4_1MatvecDequant {
+    static constexpr constant short NL = 2;
+    static constexpr constant short BLOCK_BYTES = 20;
+    static inline void get(device const uchar* xb, short il, thread float4x4& reg) {
+        q4_1_dequant_16<false>(xb, il, reg);
     }
 };
 
@@ -168,7 +183,7 @@ pub(crate) fn dq_matvec_src() -> &'static str {
                 "DQ_MATVEC_ENTRY({}, {dq})\nMOE_MV_ID_ENTRIES({}, dq_matvec_impl<{dq}>)\n",
                 k.matvec,
                 k.prefix,
-                dq = k.dequant
+                dq = k.matvec_dequant()
             ));
         }
         Box::leak(s.into_boxed_str())

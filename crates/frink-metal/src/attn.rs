@@ -8,7 +8,7 @@
 //! residual → FFN in the same CB ([`launch_decode_dense_layer`] /
 //! [`launch_decode_dense_stack`]).
 //!
-//! **Prefill (T≥1):** dense layers with B≥4 can run
+//! **Prefill (T≥1):** dense layers with more than one row can run
 //! [`launch_prefill_dense_layer`] (one layer) or [`launch_prefill_dense_stack`]
 //! (consecutive layers, one CB, one host readback) — RMSNorm → Q/K/V
 //! `mul_mm_sg` → RoPE/KV/GQA → O → FFN (gate∥up→act→down) with activations
@@ -52,19 +52,20 @@
 //! environment variable.
 //!
 //! `FRINK_CTK` selects KV dtype ([`MetalKvDtype`]); see [`is_implemented`].
+use crate::act_plane::ActPlane;
 pub use crate::decode_dense::{
     launch_decode_dense_stack, AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal,
     EmbdGatherMetal, LayerKv, ShortConvMixer, TokenMixer,
 };
 pub(crate) use crate::dispatch::dispatch_counted;
 use crate::elem::{
-    encode_act_mul_f32_to_f16, encode_argmax, encode_f32_to_f16, encode_silu_mul, encode_vec_add,
-    encode_vec_add_rows, warm_prefill_elem_pipelines,
+    encode_argmax, encode_f32_to_f16, encode_silu_mul, encode_vec_add, encode_vec_add_rows,
+    warm_prefill_elem_pipelines,
 };
 use crate::embd::encode_get_rows;
 use crate::fa_vec_decode::{encode_gqa_fa_vec, gqa_fa_vec_supported};
 use crate::gpu::{
-    compute_encoder_concurrent, encode_matvec, encode_moe_topk_softmax_batch, encode_mul_mm_sg_f16,
+    compute_encoder_concurrent, encode_matvec, encode_moe_topk_softmax_batch,
     encode_q4_0_moe_gate_up_id, encode_q4_0_moe_id, encode_q4_0_moe_topk, ensure_pipeline,
     memory_barrier_resources, resident_f32_shared, resident_weight_buffer, shared_metal,
     warm_mul_mm_sg_pipeline, MatvecLaunch, MetalError, MoeExpertLaunch, MoePackedQ4, MulMmSgLaunch,
@@ -73,8 +74,7 @@ use crate::gpu::{
 use crate::mem_ranges::MemRanges;
 use crate::moe_ids::MoeIdsLog;
 use crate::norm::{
-    encode_add_rms_norm, encode_add_rms_norm_batch, encode_add_rms_norm_f32_to_f16_batch,
-    encode_rms_norm, encode_rms_norm_batch, encode_rms_norm_f32_to_f16_batch,
+    encode_add_rms_norm, encode_add_rms_norm_batch, encode_rms_norm, encode_rms_norm_batch,
     encode_rms_norm_per_head_batch,
 };
 pub use crate::ple::{PerLayerGateMetal, PleInputMetal, PrefillMatMetal};
@@ -1687,7 +1687,7 @@ unsafe impl Send for DecodeScratch {}
 static DECODE_SCRATCH: Mutex<Option<DecodeScratch>> = Mutex::new(None);
 
 /// Process-wide activation scratch for [`launch_prefill_dense_layer`].
-/// Same residency idea as [`DecodeScratch`], sized for batch B≥4.
+/// Same residency idea as [`DecodeScratch`], sized for a batch.
 struct PrefillScratch {
     h: Retained<ProtocolObject<dyn MTLBuffer>>,
     x: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -2004,6 +2004,12 @@ pub(crate) fn borrow_decode_scratch(
     Ok(guard)
 }
 
+/// Halves the activation plane between two matmuls needs.
+fn half_act_halves(caps: &PrefillScratchCaps) -> usize {
+    let width = caps.hidden.max(caps.max_q).max(caps.max_gate);
+    ActPlane::halves(caps.batch, width)
+}
+
 fn borrow_prefill_scratch(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     caps: PrefillScratchCaps,
@@ -2016,13 +2022,13 @@ fn borrow_prefill_scratch(
                 && s.max_q_cap >= caps.max_q
                 && s.max_kv_cap >= caps.max_kv
                 && s.max_gate_cap >= caps.max_gate
-                && s.half_act_cap >= caps.batch * caps.hidden.max(caps.max_q).max(caps.max_gate)
+                && s.half_act_cap >= half_act_halves(&caps)
         }
         None => false,
     };
     if !fits {
         let bh = caps.batch * caps.hidden;
-        let half_cap = caps.batch * caps.hidden.max(caps.max_q).max(caps.max_gate);
+        let half_cap = half_act_halves(&caps);
         *guard = Some(PrefillScratch {
             h: alloc_f32_buffer(device, bh)?,
             x: alloc_f32_buffer(device, bh)?,
@@ -2035,7 +2041,7 @@ fn borrow_prefill_scratch(
             gate: alloc_f32_buffer(device, caps.batch * caps.max_gate)?,
             up: alloc_f32_buffer(device, caps.batch * caps.max_gate)?,
             // No f32 `act` plane: SwiGLU/GeGLU writes straight into
-            // `half_act` for the down `mul_mm_sg_f16`, which also saves
+            // `half_act` for the down matmul, which also saves
             // `batch * max_gate * 4` bytes of scratch.
             down: alloc_f32_buffer(device, bh)?,
             half_act: alloc_half_buffer(device, half_cap)?,
@@ -4685,22 +4691,16 @@ fn encode_prefill_dense_layer(
     let up_buf = scratch.up;
     let down_buf = scratch.down;
     let half_act = scratch.half_act;
+    let act = ActPlane::new(half_act, batch);
     let kv_k = kv.k.as_ref();
     let kv_v = kv.v.as_ref();
 
-    // attn_norm: h → half_act (f32→f16 already folded into the norm).
+    // attn_norm: h → the activation plane, as half where only the GEMM
+    // reads it.
     spans.span(cmd_buf, encoder, "pf_attn_norm")?;
     mrs.begin_op(encoder, &[h_buf], &[half_act]);
-    encode_rms_norm_f32_to_f16_batch(
-        encoder,
-        device,
-        h_buf,
-        &resident.attn_nw.buffer,
-        half_act,
-        hidden_dim as u32,
-        batch as u32,
-        rms_eps,
-    )?;
+    let attn_nw = &resident.attn_nw.buffer;
+    act.rms_norm(encoder, device, h_buf, attn_nw, hidden_dim, rms_eps)?;
     mrs.end_op(&[h_buf], &[half_act]);
 
     // Q ∥ K ∥ V — one Concurrent set (shared src, disjoint dsts). Q alone
@@ -4712,18 +4712,10 @@ fn encode_prefill_dense_layer(
         &[q_buf]
     };
     mrs.begin_op(encoder, &[half_act], qkv);
-    encode_mul_mm_sg_f16(
-        encoder,
-        device,
-        &layer.q,
-        &resident.q_w,
-        half_act,
-        q_buf,
-        batch,
-    )?;
+    act.matmul(encoder, device, &layer.q, &resident.q_w, half_act, q_buf)?;
     if let Some(((k, v), (k_w, v_w))) = own_kv {
-        encode_mul_mm_sg_f16(encoder, device, k, k_w, half_act, k_buf, batch)?;
-        encode_mul_mm_sg_f16(encoder, device, v, v_w, half_act, v_buf, batch)?;
+        act.matmul(encoder, device, k, k_w, half_act, k_buf)?;
+        act.matmul(encoder, device, v, v_w, half_act, v_buf)?;
     }
     mrs.end_op(&[half_act], qkv);
 
@@ -4830,28 +4822,12 @@ fn encode_prefill_dense_layer(
     )?;
 
     spans.span(cmd_buf, encoder, "pf_attn_to_f16")?;
-    mrs.begin_op(encoder, &[attn_buf], &[half_act]);
-    encode_f32_to_f16(
-        encoder,
-        device,
-        attn_buf,
-        half_act,
-        (batch * layer.q.rows) as u32,
-    )?;
-    mrs.end_op(&[attn_buf], &[half_act]);
+    let attn_act = act.stage(encoder, mrs, device, attn_buf, layer.q.rows)?;
 
     spans.span(cmd_buf, encoder, "pf_o_proj")?;
-    mrs.begin_op(encoder, &[half_act], &[o_buf]);
-    encode_mul_mm_sg_f16(
-        encoder,
-        device,
-        &layer.o,
-        &resident.o_w,
-        half_act,
-        o_buf,
-        batch,
-    )?;
-    mrs.end_op(&[half_act], &[o_buf]);
+    mrs.begin_op(encoder, &[attn_act], &[o_buf]);
+    act.matmul(encoder, device, &layer.o, &resident.o_w, attn_act, o_buf)?;
+    mrs.end_op(&[attn_act], &[o_buf]);
     resident
         .extras
         .encode_o_bias(encoder, mrs, device, o_buf, hidden_dim, batch)?;
@@ -4871,25 +4847,16 @@ fn encode_prefill_dense_layer(
         mrs.end_op(&[o_buf], &[o_buf]);
     }
 
-    // FFN input staging. The dense FFN only wants f16, so residual-add +
-    // RMSNorm + the f32→f16 convert collapse into one dispatch. The MoE FFN
-    // also routes on the f32 activations, so it keeps the f32 `x2` write and
-    // converts separately.
+    // FFN input staging. The dense FFN only reads the activation plane, so
+    // residual-add + RMSNorm (+ the f32→f16 convert) collapse into one
+    // dispatch. The MoE FFN also routes on the f32 activations, so it keeps
+    // the f32 `x2` write, and its id GEMMs read half at every batch.
     let ffn_is_moe = matches!(layer.ffn, PrefillFfnMetal::Moe(_));
     spans.span(cmd_buf, encoder, "pf_ffn_norm")?;
     if resident.post_attn_w.is_none() && !ffn_is_moe {
         mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, half_act]);
-        encode_add_rms_norm_f32_to_f16_batch(
-            encoder,
-            device,
-            h_buf,
-            o_buf,
-            &resident.ffn_nw.buffer,
-            half_act,
-            hidden_dim as u32,
-            batch as u32,
-            rms_eps,
-        )?;
+        let ffn_nw = &resident.ffn_nw.buffer;
+        act.add_rms_norm(encoder, device, h_buf, o_buf, ffn_nw, hidden_dim, rms_eps)?;
         mrs.end_op(&[h_buf, o_buf], &[h_buf, half_act]);
     } else {
         if resident.post_attn_w.is_none() {
@@ -4925,16 +4892,8 @@ fn encode_prefill_dense_layer(
                 mrs.end_op(&[h_buf], &[x2_buf]);
             } else {
                 mrs.begin_op(encoder, &[h_buf], &[half_act]);
-                encode_rms_norm_f32_to_f16_batch(
-                    encoder,
-                    device,
-                    h_buf,
-                    &resident.ffn_nw.buffer,
-                    half_act,
-                    hidden_dim as u32,
-                    batch as u32,
-                    rms_eps,
-                )?;
+                let ffn_nw = &resident.ffn_nw.buffer;
+                act.rms_norm(encoder, device, h_buf, ffn_nw, hidden_dim, rms_eps)?;
                 mrs.end_op(&[h_buf], &[half_act]);
             }
         }
@@ -4963,22 +4922,20 @@ fn encode_prefill_dense_layer(
             // gate ∥ up
             spans.span(cmd_buf, encoder, "pf_gate_up")?;
             mrs.begin_op(encoder, &[half_act], &[gate_buf, up_buf]);
-            encode_mul_mm_sg_f16(encoder, device, gate, gate_w, half_act, gate_buf, batch)?;
-            encode_mul_mm_sg_f16(encoder, device, up, up_w, half_act, up_buf, batch)?;
+            act.matmul(encoder, device, gate, gate_w, half_act, gate_buf)?;
+            act.matmul(encoder, device, up, up_w, half_act, up_buf)?;
             mrs.end_op(&[half_act], &[gate_buf, up_buf]);
 
-            // SwiGLU/GeGLU straight to f16 — the staging convert is folded in.
+            // SwiGLU/GeGLU straight into the plane `down` reads.
             let ffn_elems = (batch * gate.rows) as u32;
             spans.span(cmd_buf, encoder, "pf_glu")?;
             mrs.begin_op(encoder, &[gate_buf, up_buf], &[half_act]);
-            encode_act_mul_f32_to_f16(
-                encoder, device, gate_buf, up_buf, half_act, ffn_elems, gelu_ffn,
-            )?;
+            act.glu(encoder, device, gate_buf, up_buf, ffn_elems, gelu_ffn)?;
             mrs.end_op(&[gate_buf, up_buf], &[half_act]);
 
             spans.span(cmd_buf, encoder, "pf_down")?;
             mrs.begin_op(encoder, &[half_act], &[down_buf]);
-            encode_mul_mm_sg_f16(encoder, device, down, down_w, half_act, down_buf, batch)?;
+            act.matmul(encoder, device, down, down_w, half_act, down_buf)?;
             mrs.end_op(&[half_act], &[down_buf]);
         }
         (
@@ -5064,7 +5021,8 @@ fn encode_prefill_dense_layer(
     Ok(())
 }
 
-/// Consecutive dense prefill layers in **one** command buffer (B≥4).
+/// Consecutive dense prefill layers in **one** command buffer, for a
+/// batch [`crate::few_row::takes_batch`] admits.
 ///
 /// Layer 0 copies `hidden` into scratch `h`; later layers leave `h` in
 /// place after each residual add. Activations stay in [`PrefillScratch`]
@@ -5087,7 +5045,7 @@ pub fn launch_prefill_dense_stack(
     attn_softcap: Option<f32>,
     ple: Option<&PleInputMetal<'_, PrefillMatMetal<'_>>>,
 ) -> Result<Vec<f32>, MetalError> {
-    if batch < 4 {
+    if !crate::few_row::takes_batch(batch) {
         return Err(MetalError::CommandFailed);
     }
     assert!(!layers.is_empty());
@@ -5335,7 +5293,7 @@ pub fn launch_prefill_dense_stack(
     Ok(out)
 }
 
-/// One dense prefill layer in **one** command buffer (B≥4).
+/// One dense prefill layer in **one** command buffer.
 ///
 /// Encodes: attn RMSNorm (per row) → Q∥K∥V `mul_mm_sg` → RoPE → KV append →
 /// causal GQA → O `mul_mm_sg` → residual → FFN RMSNorm → gate∥up → act →
@@ -5344,7 +5302,7 @@ pub fn launch_prefill_dense_stack(
 /// process [`MetalGraph`] and warms prefill pipelines on the first call
 /// (llama.cpp `ggml_metal_graph_compute` residency; CB replay still TODO).
 ///
-/// Rejects `batch < 4` and models that need QKV bias / QK-norm on this path
+/// Rejects a batch of one row and models that need QKV bias / QK-norm on this path
 /// (caller should fall back to host proj + [`launch_prefill_attn_block`]).
 ///
 /// Timing: `FRINK_METAL_MM_TIMING=1` logs setup/gpu/readback like mul_mm_sg.
