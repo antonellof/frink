@@ -24,9 +24,11 @@
 //! gather a routed expert's input (`Decoder::cpu_moe_serial_experts`
 //! for the row body, `Decoder::moe_ffn_batch` for the batched one);
 //! the shared-activation kernel `cpu_moe_topk_parallel_slots` quantises
-//! ONE input for every slot and declines the model, and every fused
-//! Metal MoE launch is behind `Decoder::metal_can_serve_model`, which
-//! refuses Llama 4 on its chunked window.
+//! ONE input for every slot and declines the model, and so does every
+//! device launch that weights an expert's output: the Metal ones through
+//! `Decoder::gpu_router_matches_host_routing` and
+//! `Decoder::topk_launch_matches_host`, the CUDA ones at their call
+//! sites.
 
 use std::borrow::Cow;
 

@@ -99,7 +99,7 @@ fn each_short_verdict_cites_the_source_its_argument_reads() {
 // (a fix that came out of the same pin move), and
 // `attention.rope_pattern` is `RopeLayers::FileMask` -- the first
 // upstream graph that lets the FILE say which layers rotate, one
-// line of 155 (`rope_layers::ROPE_PATTERN_READERS`). Everything
+// line of 155 (`rope_layers::RopePatternRead`). Everything
 // else it needed was served and each table gained one name: the
 // four Granite multipliers, the window ARRAY, the REQUIRED
 // per-layer sinks, the optional projection biases and the

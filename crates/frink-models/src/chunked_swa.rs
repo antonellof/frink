@@ -14,12 +14,10 @@
 //! `attention.sliding_window` PRESENT AND ZERO (`:5-11`). The file's
 //! nonzero value is never read. The zero branch is what the converter
 //! writes for a model whose every layer is full attention
-//! (`conversion/llama.py:391-394`). Until llama.cpp `752103e9` libllama
-//! ABORTED on it (`llama-graph.cpp:159`, `GGML_ASSERT(f_attn_temp_scale
-//! != 0.0f)`). Since `e3473aa5` the branch rotates every layer and
-//! builds no temperature input (`llama4.cpp:8-11,126-134`); frink
-//! still refuses it by name until it serves that branch with a golden
-//! (#842).
+//! (`conversion/llama.py:391-394`): no window, every layer rotated
+//! unless `attention.rope_pattern` says otherwise, and no attention
+//! temperature, NoPE layer or not (`:8-11,26-30,126-134`). libllama
+//! aborted on it until `752103e9`.
 //!
 //! # How it is served
 //!
@@ -35,45 +33,23 @@
 //!
 //! [`ModelConfig::layer_window_for_query`]: crate::config::ModelConfig::layer_window_for_query
 
-use crate::loader::LoadError;
-
 /// The chunk `arch` attends within, given what the file declares for
-/// `attention.sliding_window`, or `None` for every sliding-window
-/// architecture. A declared zero is refused until frink serves that
-/// branch (module doc, #842).
+/// `attention.sliding_window`: `None` for a declared zero, and for every
+/// architecture whose window slides.
 ///
 /// The chunk is a row of the architecture's `crate::models` definition
 /// (`llama4`, `llama4.cpp:5-21`, is the one graph with one).
-pub fn chunked_window(arch: &str, declared: Option<u64>) -> Result<Option<usize>, LoadError> {
-    chunked_window_for(
-        arch,
-        crate::models::ArchFacts::of(arch).swa.chunked,
-        declared,
-    )
+pub fn chunked_window(arch: &str, declared: Option<u64>) -> Option<usize> {
+    chunked_window_for(crate::models::ArchFacts::of(arch).swa.chunked, declared)
 }
 
 /// [`chunked_window`] given the row (`ArchFacts`): the chunk and the
 /// llama.cpp lines.
 pub fn chunked_window_for(
-    arch: &str,
     row: Option<(usize, &'static str)>,
     declared: Option<u64>,
-) -> Result<Option<usize>, LoadError> {
-    let Some((chunk, lines)) = row else {
-        return Ok(None);
-    };
-    if declared == Some(0) {
-        return Err(LoadError::UnsupportedFeature(
-            arch.to_string(),
-            format!(
-                "`{arch}.attention.sliding_window` is 0: {lines} take the no-window branch, \
-                 which rotates every layer and builds no attention-temperature input \
-                 (llama4.cpp:8-11,126-134 at 752103e9). frink has no golden for that branch \
-                 and does not serve it yet (#842)"
-            ),
-        ));
-    }
-    Ok(Some(chunk))
+) -> Option<usize> {
+    row.map(|(chunk, _)| chunk).filter(|_| declared != Some(0))
 }
 
 #[cfg(test)]
@@ -81,10 +57,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_literal_wins_over_the_file_and_zero_is_refused() {
-        assert_eq!(chunked_window("llama4", None).unwrap(), Some(8192));
-        assert_eq!(chunked_window("llama4", Some(4096)).unwrap(), Some(8192));
-        assert!(chunked_window("llama4", Some(0)).is_err());
-        assert_eq!(chunked_window("llama", Some(4096)).unwrap(), None);
+    fn the_literal_wins_over_the_file_and_zero_is_no_window() {
+        assert_eq!(chunked_window("llama4", None), Some(8192));
+        assert_eq!(chunked_window("llama4", Some(4096)), Some(8192));
+        assert_eq!(chunked_window("llama4", Some(0)), None);
+        assert_eq!(chunked_window("llama", Some(4096)), None);
     }
 }

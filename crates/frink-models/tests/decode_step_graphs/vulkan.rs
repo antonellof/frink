@@ -235,16 +235,24 @@ pub fn run() {
         let windowed = (0..d.layers.len())
             .filter(|&li| d.config.layer_sliding_window(li).is_some())
             .count();
+        // So does a routed layer between two dense ones (`llama4`'s
+        // `interleave_moe_layer_step` of 2): a run per stretch of dense
+        // layers, and the first one is already counted.
+        let dense = |li: usize| d.config.layer_is_dense(li);
+        let dense_runs = (0..d.layers.len())
+            .filter(|&li| dense(li) && (li == 0 || !dense(li - 1)))
+            .count();
+        let split = dense_runs.saturating_sub(1);
         let per_pass = submitted as usize / STEPS;
         if !(submitted as usize).is_multiple_of(STEPS)
-            || per_pass > d.layers.len().div_ceil(MAX_RUN) + windowed
+            || per_pass > d.layers.len().div_ceil(MAX_RUN) + windowed + split
         {
             failures.push((
                 name.clone(),
                 format!(
                     "{submitted} submissions over a prefill and {} tokens of {} layers, \
-                     {windowed} of them windowed; the stack is one per {MAX_RUN} layers \
-                     and per run between windowed layers",
+                     {windowed} of them windowed, in {dense_runs} dense runs; the stack is \
+                     one per {MAX_RUN} layers and per run between windowed or routed layers",
                     STEPS - 1,
                     d.layers.len()
                 ),

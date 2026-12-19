@@ -497,6 +497,9 @@ const CONSISTENCY_EXTRA: &[&str] = &[
     "nemotron_h",
     "deci",
     "llama4",
+    "llama4_pattern",
+    "llama4_noswa",
+    "llama4_noswa_128e",
 ];
 
 /// No reference needed: the row body decoding one token at a time must

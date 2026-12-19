@@ -232,7 +232,9 @@ limite_taps3_tiny                        match                        make_limit
 limite_tiny                              match                        make_limite_fixture.py OUT
 llama4_128e_tiny                         match                        make_llama4_fixture.py OUT --128e --output
 llama4_dense_tiny                        both-fail                    make_llama4_fixture.py OUT --dense  # refusal evidence: llama.cpp throws on zero experts
-llama4_noswa_tiny                        both-fail                    make_llama4_fixture.py OUT --noswa  # refusal evidence: frink refuses a zero window (#842); libllama at 752103e9 runs that branch but aborts on this fixture's 16-byte Q row assert (ggml.c:5570)
+llama4_noswa_128e_tiny                   match                        make_llama4_fixture.py OUT --noswa --pattern --128e --output
+llama4_noswa_tiny                        match                        make_llama4_fixture.py OUT --noswa
+llama4_pattern_tiny                      match                        make_llama4_fixture.py OUT --pattern
 llama4_tiny                              match                        make_llama4_fixture.py OUT
 llama_biases_tiny                        match                        make_proj_bias_fixture.py llama OUT
 llama_embed_tiny                         refused                      make_proj_bias_fixture.py llama OUT --spelled llama-embed  # #421: libllama builds no output head for llama-embed (llama.cpp:238 skips it), so frink refuses it by name

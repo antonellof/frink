@@ -314,7 +314,7 @@ fn the_facts_agree_with_every_public_lookup() {
             },
             topology: TopologyFacts {
                 pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(name),
-                reads_rope_pattern: crate::rope_layers::reads_rope_pattern(name),
+                rope_pattern_read: crate::rope_layers::rope_pattern_read(name),
                 skip_stream: crate::skip_stream::has_skip_stream(name),
                 parallel_ssm: crate::mamba2::parallel_with_attention(name),
                 // No legacy table: only a definition states it.
@@ -511,7 +511,7 @@ fn the_config_loader_reads_the_tables_only_through_the_facts() {
         "NORM_BY_RMS_EPS_KEY.",
         "LEADING_DENSE_KEY_IS_INERT.",
         "FFN_LENGTH_COUNTS_GATE_AND_UP.",
-        "reads_rope_pattern(",
+        "rope_pattern_read(",
         "GATING_LITERAL_ARCHITECTURES.",
         "SIGMOID_GATING_ARCHITECTURES.",
         "EXPERT_WEIGHTS_NORM_READERS.",
