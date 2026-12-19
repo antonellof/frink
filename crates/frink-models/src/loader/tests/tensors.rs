@@ -876,3 +876,23 @@ fn load_weight_matrix_handles_real_on_disk_iq_lowbit_tensors_end_to_end() {
         );
     }
 }
+
+/// A stack of one expert is `[in, out, 1]`, which reads as `[in, out]`
+/// once trailing 1s are dropped.
+#[test]
+fn a_stack_of_one_expert_is_split_into_one() {
+    let source = crate::test_source::StubSource::with_tensors(&[])
+        .with_f32_tensor("one", &[2, 3], &[0.0; 6])
+        .with_f32_tensor("two", &[2, 3, 2], &[0.0; 12])
+        .with_f32_tensor("deep", &[2, 3, 1, 2], &[0.0; 12]);
+    let split = |name: &str, n| split_expert_tensor(&source, name, n);
+    let one = split("one", 1).unwrap();
+    assert_eq!((one.len(), one[0].rows(), one[0].cols()), (1, 3, 2));
+    assert_eq!(split("two", 2).unwrap().len(), 2);
+    for (name, n) in [("one", 2), ("two", 1), ("deep", 1)] {
+        assert!(
+            matches!(split(name, n), Err(LoadError::ExpertCountMismatch(..))),
+            "{name} as {n} experts"
+        );
+    }
+}

@@ -76,11 +76,7 @@ fn load_wk_b_transposed(
     kv_lora_rank: usize,
 ) -> Result<Vec<WeightMatrix>, LoadError> {
     let info = find_info(file, name)?;
-    if info.shape.len() != 3
-        || info.shape[0] as usize != qk_nope_head_dim
-        || info.shape[1] as usize != kv_lora_rank
-        || info.shape[2] as usize != n_head
-    {
+    if info.ne3() != Some([qk_nope_head_dim, kv_lora_rank, n_head].map(|d| d as u64)) {
         return Err(LoadError::UnsupportedDtype(
             format!(
                 "{name} (expected ne=[{qk_nope_head_dim}, {kv_lora_rank}, {n_head}], got {:?})",
@@ -123,11 +119,7 @@ fn load_wv_b(
     v_head_dim: usize,
 ) -> Result<Vec<WeightMatrix>, LoadError> {
     let info = find_info(file, name)?;
-    if info.shape.len() != 3
-        || info.shape[0] as usize != kv_lora_rank
-        || info.shape[1] as usize != v_head_dim
-        || info.shape[2] as usize != n_head
-    {
+    if info.ne3() != Some([kv_lora_rank, v_head_dim, n_head].map(|d| d as u64)) {
         return Err(LoadError::UnsupportedDtype(
             format!(
                 "{name} (expected ne=[{kv_lora_rank}, {v_head_dim}, {n_head}], got {:?})",
