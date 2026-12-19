@@ -557,7 +557,6 @@ pub fn find_atem_switch(text: &str) -> Option<AtemSwitch> {
     None
 }
 
-/// The recipient a header names, if it names one.
 /// Whether `header`, the text after a `<|start|>` that no
 /// `<|message|>` follows, is a header cut off rather than text. Where
 /// the prompt wrote the marker (`synthetic`) it wrote the role too, so
@@ -572,6 +571,7 @@ pub(super) fn atem_header_begins(header: &str, synthetic: bool) -> bool {
     RECIPIENT.starts_with(header) || header.starts_with(RECIPIENT)
 }
 
+/// The recipient a header names, if it names one.
 pub fn atem_recipient(header: &str) -> Option<String> {
     let index = header.find("to=")? + "to=".len();
     let run: String = header[index..]

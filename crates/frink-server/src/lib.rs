@@ -1822,23 +1822,33 @@ impl ChatCompletionResponseMessage {
     /// template that reads `reasoning_content` (GLM, DeepSeek) behave
     /// the same either way. Storing the raw generation instead replayed
     /// a reply cut off mid-thought whole, markers included (#681).
+    ///
+    /// All but a call the reply was cut off in. Its arguments are open
+    /// JSON, which a template that reads an object refuses, and no client
+    /// can take a turn back out of a session: every later request on it
+    /// would be a 400.
     fn session_turn(&self) -> ChatMessage {
+        let whole = |call: &&ToolCallOut| {
+            serde_json::from_str::<serde::de::IgnoredAny>(&call.function.arguments).is_ok()
+        };
+        let calls: Vec<ToolCallIn> = self
+            .tool_calls
+            .iter()
+            .flatten()
+            .filter(whole)
+            .map(|call| ToolCallIn {
+                id: call.id.clone(),
+                kind: call.kind.to_string(),
+                function: ToolCallFunctionIn {
+                    name: call.function.name.clone(),
+                    arguments: call.function.arguments.clone(),
+                },
+            })
+            .collect();
         ChatMessage {
             role: self.role.to_string(),
             content: self.content.clone().map(MessageContent::Text),
-            tool_calls: self.tool_calls.as_ref().map(|calls| {
-                calls
-                    .iter()
-                    .map(|call| ToolCallIn {
-                        id: call.id.clone(),
-                        kind: call.kind.to_string(),
-                        function: ToolCallFunctionIn {
-                            name: call.function.name.clone(),
-                            arguments: call.function.arguments.clone(),
-                        },
-                    })
-                    .collect()
-            }),
+            tool_calls: (!calls.is_empty()).then_some(calls),
             tool_call_id: None,
             reasoning_content: self.reasoning_content.clone(),
         }
@@ -9668,6 +9678,97 @@ pub(crate) mod tests {
                 assert_eq!(message["content"], "");
             }
         }
+    }
+
+    /// A client's next request carries the call its last reply was cut
+    /// off in. A template that reads the arguments' members refuses it by
+    /// name, as at the pin, and one that takes the string prints it as it
+    /// was sent.
+    ///
+    /// Sabotage: in `reshape::parse_arguments`, read a string that does
+    /// not parse as `{}`; or leave the call out of the error.
+    #[tokio::test]
+    async fn a_replayed_call_with_open_arguments_is_refused_by_name_or_printed_as_sent() {
+        let open = r#"{"city": "Ro"#;
+        let template = |arguments: &str| {
+            format!(
+                "{{% for m in messages %}}{{% for c in m.tool_calls %}}\
+                 {arguments}{{% endfor %}}{{% endfor %}}tools:{{{{ tools | length }}}}"
+            )
+        };
+        let members = "{% for k, v in c.function.arguments.items() %}{{ k }}={{ v }}{% endfor %}";
+        let string = "{{ '>>>' + c.function.name + c.function.arguments }}";
+        let parameters = serde_json::json!({"type": "object", "properties": {}});
+        let chat = serde_json::json!({
+            "model": "m", "max_tokens": 2, "temperature": 0,
+            "tools": [weather_tool()],
+            "messages": [
+                {"role": "user", "content": "Weather?"},
+                {"role": "assistant", "content": "", "tool_calls": [{
+                    "id": "call_7", "type": "function",
+                    "function": {"name": "get_weather", "arguments": open},
+                }]},
+                {"role": "user", "content": "Go on."},
+            ],
+        });
+        let responses = serde_json::json!({
+            "model": "m", "max_output_tokens": 2, "temperature": 0,
+            "tools": [{"type": "function", "name": "get_weather", "parameters": parameters}],
+            "input": [
+                {"role": "user", "content": "Weather?"},
+                {"type": "function_call", "call_id": "call_7", "name": "get_weather",
+                 "arguments": open},
+                {"role": "user", "content": "Go on."},
+            ],
+        });
+        for (reads, refused) in [(members, true), (string, false)] {
+            let app = test_app_with_state(Arc::new(test_state(
+                model_with_template("open-arguments", &template(reads)),
+                ResponseCache::new(4, Duration::from_secs(60)),
+            )));
+            for (uri, body) in [
+                ("/v1/chat/completions", &chat),
+                ("/v1/responses", &responses),
+            ] {
+                let (status, answer) = post_json_uri(&app, uri, body.clone()).await;
+                if refused {
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+                    let why = answer["error"]["message"].as_str().unwrap();
+                    assert!(why.contains("as JSON"), "{uri}: {why}");
+                    assert!(why.contains(r#""call_7" of "get_weather""#), "{uri}: {why}");
+                } else {
+                    assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+                }
+            }
+            if !refused {
+                let uri = frink_api::routes::APPLY_TEMPLATE;
+                let (_, answer) = post_json_uri(&app, uri, chat.clone()).await;
+                let want = format!(">>>get_weather{open}tools:1");
+                assert_eq!(answer["prompt"], want.as_str());
+            }
+        }
+    }
+
+    /// Sabotage: store every call in `session_turn`.
+    #[test]
+    fn a_session_keeps_whole_calls_and_not_the_one_a_reply_was_cut_off_in() {
+        let call = |location: &str| {
+            format!(
+                "<tool_call>\n{{\"name\": \"get_weather\", \"arguments\": {{\"location\": \"{location}"
+            )
+        };
+        let stored = |text: String| {
+            let posture = output::OutputPosture::for_model("test-model");
+            build_response_message(text, &[weather_tool_def()], posture, "length")
+                .0
+                .session_turn()
+                .tool_calls
+        };
+        assert!(stored(call("Par")).is_none());
+        let two = format!("{}\"}}}}\n</tool_call>\n{}", call("Paris"), call("Ro"));
+        let calls = stored(two).expect("the whole call is kept");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.arguments, r#"{"location":"Paris"}"#);
     }
 
     /// The real proof for session reuse:

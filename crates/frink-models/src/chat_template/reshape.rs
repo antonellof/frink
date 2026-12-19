@@ -208,19 +208,26 @@ fn reads_object_arguments(template: &ChatTemplate, bos: Option<&str>, eos: Optio
 }
 
 /// `func_args_not_string`: each call's string `arguments` parsed as
-/// JSON. A string that is not JSON is an error, as it is upstream.
+/// JSON. A string that is not JSON is an error, as it is upstream: a
+/// reply cut off inside a call leaves one. The error names the call.
 fn parse_arguments(messages: &mut [Value]) -> Result<(), String> {
     for message in messages {
         let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) else {
             continue;
         };
         for call in calls {
-            if let Some(args) = call.pointer_mut("/function/arguments") {
-                if let Value::String(text) = args {
-                    *args = serde_json::from_str(text)
-                        .map_err(|e| format!("Failed to parse tool call arguments as JSON: {e}"))?;
-                }
-            }
+            let Some(Value::String(text)) = call.pointer("/function/arguments") else {
+                continue;
+            };
+            let parsed: Value = serde_json::from_str(text).map_err(|e| {
+                let named = |at: &str| call.pointer(at).and_then(Value::as_str).unwrap_or("");
+                format!(
+                    "Failed to parse tool call arguments as JSON: {e} (the call {:?} of {:?})",
+                    named("/id"),
+                    named("/function/name"),
+                )
+            })?;
+            call["function"]["arguments"] = parsed;
         }
     }
     Ok(())
