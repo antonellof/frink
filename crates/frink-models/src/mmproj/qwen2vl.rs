@@ -33,8 +33,9 @@
 //! ([`super::ops`]). The blocks are the ones `models/qwen3vl.cpp`
 //! shares ([`super::graph`]).
 
+use super::backend::{Host, Tap, VisionOps};
 use super::config::{MmprojError, Qwen2VlVision};
-use super::graph::{rope_caches, temporal_merge_patches, BlockInputs, PatchGrid};
+use super::graph::{rope_positions, temporal_merge_patches, BlockInputs, PatchGrid};
 use super::ops::VisionRope;
 use super::preprocess::NormalizedImage;
 
@@ -108,9 +109,10 @@ impl Qwen2VlVision {
     }
 
     /// The embeddings libmtmd's `mtmd_encode_chunk` produces for one
-    /// image: [`PatchGrid::n_tokens`] rows of [`Self::n_embd_out`].
+    /// image: [`PatchGrid::n_tokens`] rows of [`Self::n_embd_out`], on
+    /// the host CPU.
     pub fn encode(&self, img: &NormalizedImage) -> Result<Vec<f32>, MmprojError> {
-        self.encode_tapped(img, &mut |_, _| {})
+        self.encode_with(&mut Host, img, &mut Tap::none())
     }
 
     /// [`Self::encode`], handing `tap` each intermediate under the name
@@ -123,25 +125,37 @@ impl Qwen2VlVision {
         img: &NormalizedImage,
         tap: &mut dyn FnMut(&str, &[f32]),
     ) -> Result<Vec<f32>, MmprojError> {
+        self.encode_with(&mut Host, img, &mut Tap::new(tap))
+    }
+
+    /// The tower on backend `b` ([`VisionOps`]).
+    pub fn encode_with<B: VisionOps>(
+        &self,
+        b: &mut B,
+        img: &NormalizedImage,
+        tap: &mut Tap,
+    ) -> Result<Vec<f32>, MmprojError> {
         let hp = &self.hparams;
         let grid = self.grid(img)?;
         let e = hp.n_embd;
 
-        let mut inp_l = temporal_merge_patches(&self.patch, hp, img, &grid);
+        let mut inp_l = temporal_merge_patches(b, &self.patch, hp, img, &grid)?;
         if let Some(ln) = &self.pre_ln {
-            inp_l = ln.forward(&inp_l, e, hp.eps, hp.norm);
+            inp_l = b.norm(ln, &inp_l, e, hp.eps, hp.norm)?;
         }
         let windows = hp.window.map(|w| WindowOrder::new(&grid, w.grid_window));
         if let Some(order) = &windows {
-            inp_l = order.gather(&inp_l, e);
+            let host = b.download(inp_l)?;
+            inp_l = b.upload(order.gather(&host, e))?;
         }
         // Token `t` (in encoder order) was token `source(t)` of the
         // merge order: its position is that patch's.
         let rope = VisionRope::new(hp.d_head);
-        let caches = rope_caches(&rope, &grid, |t| match &windows {
+        let positions = rope_positions(&grid, |t| match &windows {
             Some(order) => order.inv[t / 4] * 4 + t % 4,
             None => t,
         });
+        let table = b.rope_table(&rope, &positions)?;
         let token_ends = windows.as_ref().map(WindowOrder::token_ends);
 
         for (il, layer) in self.layers.iter().enumerate() {
@@ -154,19 +168,20 @@ impl Qwen2VlVision {
                 hp,
                 n: grid.n_patches(),
                 rope: &rope,
-                caches: &caches,
+                table: &table,
                 window_ends,
             };
-            inp_l = layer.forward(&inp_l, &inputs, il, tap);
+            inp_l = layer.forward(b, &inp_l, &inputs, il, tap)?;
         }
 
         if let Some(ln) = &self.post_ln {
-            inp_l = ln.forward(&inp_l, e, hp.eps, hp.norm);
+            inp_l = b.norm(ln, &inp_l, e, hp.eps, hp.norm)?;
         }
 
         // Four consecutive tokens are one 2x2 block: `ggml_reshape_3d(
         // embeddings, n_embd * 4, n_pos / 4)` is a view of the same rows.
-        let out = self.merger.forward(&inp_l, grid.n_tokens());
+        let out = self.merger.forward(b, &inp_l, grid.n_tokens())?;
+        let out = b.download(out)?;
         Ok(match &windows {
             Some(order) => order.scatter(&out, self.n_embd_out()),
             None => out,

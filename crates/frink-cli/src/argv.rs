@@ -122,8 +122,6 @@ pub(crate) const MULTIMODAL_FLAGS: &[&str] = &[
     "--mmproj-auto",
     "--no-mmproj",
     "--no-mmproj-auto",
-    "--mmproj-offload",
-    "--no-mmproj-offload",
     "-mmdev",
     "--mmproj-device",
     "--audio",
@@ -144,8 +142,8 @@ pub(crate) fn multimodal_note(args: &[String]) -> Option<String> {
     })?;
     Some(format!(
         "note: `{flag}` is llama.cpp's multimodal input, which frink does not accept yet: \
-         frink takes `--mmproj` and `--image` only (audio is issue #855, the rest of the \
-         image plan is issue #407, docs/plans/multimodal.md)"
+         frink takes `--mmproj`, `--image` and `--mmproj-offload` only (audio is issue \
+         #855, the rest of the image plan is issue #407, docs/plans/multimodal.md)"
     ))
 }
 
@@ -154,7 +152,13 @@ mod multimodal_tests {
     use super::*;
 
     /// The media flags `frink run` accepts; the test below parses each.
-    const ACCEPTED_MULTIMODAL_FLAGS: &[&str] = &["-mm", "--mmproj", "--image"];
+    const ACCEPTED_MULTIMODAL_FLAGS: &[&str] = &[
+        "-mm",
+        "--mmproj",
+        "--image",
+        "--mmproj-offload",
+        "--no-mmproj-offload",
+    ];
 
     /// Every llama.cpp spelling of an `mmproj` / media flag is in the
     /// list, and nothing else is: the list and the census cannot drift.

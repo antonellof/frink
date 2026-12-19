@@ -15,9 +15,11 @@
 //! `tokN`, so the printed text names each token; `<unk>` and `</s>`
 //! print nothing, and a wrong one there shows in the tokens after it.
 //!
-//! On the host in every build that decodes an image, and on a Metal
-//! build again with `-dev metal -ngl all` (docs/plans/multimodal.md, step
-//! 6a), against the same tokens. A CUDA, ROCm or Vulkan build refuses an
+//! On the host in every build that decodes an image
+//! (`--no-mmproj-offload`, the text model's layers on the CPU), and on a
+//! Metal build again with `-dev metal -ngl all`, the encoder on Metal by
+//! `--mmproj-offload`'s default (docs/plans/multimodal.md, steps 6a and
+//! 6b), against the same tokens. A CUDA, ROCm or Vulkan build refuses an
 //! image, and `a_cuda_rocm_or_vulkan_build_refuses_an_image_by_name`
 //! holds that.
 
@@ -31,8 +33,9 @@ fn fixtures() -> PathBuf {
 /// Where a run computes.
 #[derive(Clone, Copy, Debug)]
 enum Engine {
+    /// `--no-mmproj-offload`, every layer on the CPU.
     Host,
-    /// `-dev metal -ngl all`, on a Metal build.
+    /// `-dev metal -ngl all`, on a Metal build: the encoder too.
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     Metal,
 }
@@ -66,7 +69,7 @@ fn frink_on(engine: Engine, args: &[&str]) -> Output {
         .env("FRINK_SSD_STREAMING", "0");
     match engine {
         Engine::Host => {
-            cmd.env("FRINK_METAL", "0");
+            cmd.env("FRINK_METAL", "0").arg("--no-mmproj-offload");
         }
         Engine::Metal => {
             cmd.args(["-dev", "metal", "-ngl", "all"]);
@@ -138,6 +141,15 @@ mod decodes {
         assert!(
             out.status.success(),
             "{golden_name} on {engine:?}: {stderr}"
+        );
+        // Where the encoder ran, as `frink run` reports it.
+        let encoder = match engine {
+            Engine::Host => "CPU",
+            Engine::Metal => "Metal",
+        };
+        assert!(
+            stderr.contains(&format!("frink: vision encoder on {encoder}\n")),
+            "{golden_name} on {engine:?}: the encoder did not run on {encoder}\n{stderr}"
         );
         let file = frink_gguf::GgufFile::open(&text_model).unwrap();
         let tok = GgufSpmTokenizer::from_gguf(&file).unwrap();

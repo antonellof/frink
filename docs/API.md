@@ -1204,6 +1204,11 @@ projector, as llama-server does
   request, so no text a client sends can stand in for an image.
 - `usage.prompt_tokens` counts the image's rows in the cache.
   `/props` reports `modalities.vision: true`.
+- On a Metal build the vision encoder runs on Metal, as
+  llama-server's `--mmproj-offload` default puts it on the GPU;
+  `--no-mmproj-offload` (`LLAMA_ARG_MMPROJ_OFFLOAD=0`), `-dev cpu` or
+  `-dev none` keep it on the CPU, and `-ngl` does not move it. The
+  startup log names where it runs.
 
 **Remote URLs are not fetched.** An `http://` or `https://` image URL is
 a 501. llama-server downloads it (10 MB, 10 s, public addresses only

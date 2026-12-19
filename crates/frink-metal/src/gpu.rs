@@ -5768,6 +5768,39 @@ fn build_resident_weight_buffer(
     })
 }
 
+static PACKED_WEIGHT_CACHE: Mutex<Option<WeightCacheMap>> = Mutex::new(None);
+
+thread_local! {
+    static TL_PACKED_WEIGHT_CACHE: RefCell<WeightCacheMap> = RefCell::new(HashMap::new());
+}
+
+/// A weight the kernels cannot read as the host holds it (an F16 matrix
+/// widened to f32, rows padded to a whole number of GEMM blocks),
+/// uploaded as `pack` writes it and cached under the HOST bytes, so the
+/// same matrix is packed once (`crate::vision`). The entry's
+/// fingerprint is of `host`, which is what [`Resident::still_holds`]
+/// compares on every hit: a recycled address with other bytes is a
+/// miss, as for [`resident_weight_buffer`]. A cache of its own, because
+/// the same host bytes would otherwise look up the unpacked upload.
+pub(crate) fn resident_packed_weight_buffer(
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    host: &[u8],
+    pack: impl FnOnce() -> Vec<f32>,
+) -> Result<Arc<ResidentWeightBuffer>, MetalError> {
+    get_or_build(&PACKED_WEIGHT_CACHE, &TL_PACKED_WEIGHT_CACHE, host, || {
+        let packed = pack();
+        let buffer = crate::attn::upload_f32(device, &packed)?;
+        Ok(ResidentWeightBuffer {
+            buffer,
+            weight_offset: 0,
+            nbytes: packed.len() * 4,
+            fingerprint: weight_fingerprint(host),
+            mmap_backed: false,
+            _keepalive: None,
+        })
+    })
+}
+
 pub(crate) struct ResidentF32Buffer {
     pub(crate) buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     nbytes: usize,

@@ -435,6 +435,11 @@ impl VisionRope {
         }
     }
 
+    /// The head width it turns.
+    pub fn d_head(&self) -> usize {
+        self.d
+    }
+
     /// The `(cos, sin)` per band for position `(y, x)`.
     pub fn cache(&self, y: usize, x: usize) -> Vec<(f32, f32)> {
         let quarter = self.d / 4;

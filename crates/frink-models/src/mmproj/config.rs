@@ -48,6 +48,9 @@ pub enum MmprojError {
     Invalid(String),
     #[error("{0}")]
     Gguf(#[from] frink_gguf::GgufError),
+    /// The device the encoder was placed on failed to run it.
+    #[error("vision encoder on the device: {0}")]
+    Device(String),
 }
 
 fn refused(what: impl Into<String>) -> MmprojError {

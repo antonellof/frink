@@ -659,6 +659,9 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
 
     // `--mmproj` and `--image`, read and checked before the model loads.
     let media = media::load(&args)?;
+    if let Some(m) = media.as_ref().filter(|m| !m.images.is_empty()) {
+        eprintln!("frink: vision encoder on {}", m.encoder.as_str());
+    }
     if media.as_ref().is_some_and(|m| !m.images.is_empty()) && speculation_draft(&args)?.is_some() {
         anyhow::bail!(
             "--image with a draft model: speculative decoding through an image is not \

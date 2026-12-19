@@ -1,25 +1,32 @@
 //! Multimodal projectors (`mmproj-*.gguf`), issue #407: the plan is
 //! docs/plans/multimodal.md.
 //!
-//! What exists (steps 1 to 4): the Qwen2-VL vision tower
+//! What exists (steps 1 to 6b): the Qwen2-VL vision tower
 //! (`qwen2vl_merger`, and `qwen2.5vl_merger` as its parameters) and the
 //! Qwen3-VL one (`qwen3vl_merger`) loaded ([`config`]), their image
-//! preprocessing ([`preprocess`]) and their encoders on the host CPU
-//! ([`qwen2vl`], [`qwen3vl`], built from the shared blocks of
-//! [`graph`]), held to libmtmd's image embeddings. Every other
-//! projector type is refused by name
-//! ([`projector`]). [`decode`] tokenizes a prompt around an image and
-//! decodes it through the `qwen2vl` or `qwen3vl` text tower on the host
-//! CPU, held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
-//! libmtmd's bytes (step 5), and `frink run --mmproj --image` reaches
-//! all of it; the server still refuses images, and a companion mmproj
-//! found beside a model is only reported ([`warn_mmproj_if_present`]).
+//! preprocessing ([`preprocess`]) and their encoders ([`qwen2vl`],
+//! [`qwen3vl`], built from the shared blocks of [`graph`]), written once
+//! against [`backend::VisionOps`] and run on the host CPU
+//! ([`backend::Host`]) or on Metal (`metal`, on a Metal build), where
+//! [`placement`] puts them as llama.cpp's `--mmproj-offload` does; held
+//! to libmtmd's image embeddings. Every other projector type is refused
+//! by name ([`projector`]). [`decode`] tokenizes a prompt around an
+//! image and decodes it through the `qwen2vl` or `qwen3vl` text tower,
+//! held to libmtmd + libllama. [`image`] decodes PNG and JPEG to
+//! libmtmd's bytes (step 5); `frink run --mmproj --image` and the
+//! server's chat routes reach all of it, and a companion mmproj found
+//! beside a model without `--mmproj` is only reported
+//! ([`warn_mmproj_if_present`]).
 
+pub mod backend;
 pub mod config;
 pub mod decode;
 pub mod graph;
 pub mod image;
+#[cfg(feature = "metal")]
+pub mod metal;
 pub mod ops;
+pub mod placement;
 pub mod preprocess;
 pub mod projector;
 pub mod qwen2vl;

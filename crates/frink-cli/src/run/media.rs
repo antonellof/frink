@@ -27,7 +27,7 @@ use std::path::Path;
 use frink_gguf::TensorSource;
 use frink_models::mmproj::config::VisionTower;
 use frink_models::mmproj::decode::{
-    eval_chunks, image_backend_refusal, tokenize, Chunk, Evaluated, PromptText,
+    eval_chunks, image_backend_refusal, tokenize, Chunk, EncoderDevice, Evaluated, PromptText,
     DEFAULT_MEDIA_MARKER,
 };
 use frink_models::mmproj::image::decode_image;
@@ -91,6 +91,16 @@ pub(super) fn with_markers(prompt: String, n_images: usize) -> String {
 pub(super) struct Media {
     pub tower: VisionTower,
     pub images: Vec<RgbImage>,
+    /// Where the projector's encoder runs: `--mmproj-offload` and `-dev`
+    /// as `mtmd_select_device` reads them ([`EncoderDevice::resolve`]).
+    pub encoder: EncoderDevice,
+}
+
+/// `--mmproj-offload` / `--no-mmproj-offload` (on unless turned off)
+/// and `-dev`, as given: `-ngl` is not read.
+pub(super) fn encoder_device(args: &InferArgs) -> EncoderDevice {
+    let offload = frink_core::argv::flag_pair(args.mmproj_offload, args.no_mmproj_offload);
+    EncoderDevice::resolve(offload.unwrap_or(true), args.device)
 }
 
 /// `--mmproj` and `--image` read and checked, before the text model is
@@ -124,7 +134,11 @@ pub(super) fn load(args: &InferArgs) -> anyhow::Result<Option<Media>> {
         .iter()
         .map(|p| read_image(Path::new(p)))
         .collect::<anyhow::Result<_>>()?;
-    Ok(Some(Media { tower, images }))
+    Ok(Some(Media {
+        tower,
+        images,
+        encoder: encoder_device(args),
+    }))
 }
 
 fn read_image(path: &Path) -> anyhow::Result<RgbImage> {
@@ -168,7 +182,7 @@ pub(super) fn tokenize_prompt(
     let rows = media
         .images
         .iter()
-        .map(|img| media.tower.encode_image(img))
+        .map(|img| media.tower.encode_image_on(img, media.encoder))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| anyhow::anyhow!("--mmproj: {e}"))?;
     let token = |key: &str| file.metadata_u64(key).map(|v| v as usize);
@@ -244,5 +258,38 @@ mod tests {
         assert_eq!(with_markers("hi".into(), 2), "<__media__><__media__>hi");
         assert_eq!(with_markers("a<__media__>b".into(), 1), "a<__media__>b");
         assert_eq!(with_markers("hi".into(), 0), "hi");
+    }
+
+    /// `--mmproj-offload` is on unless `--no-mmproj-offload` comes last,
+    /// `-dev cpu` keeps the encoder on the host, and `-ngl 0` does not
+    /// move it: upstream's `mmproj_use_gpu` reads neither `-ngl` nor
+    /// the order of the text model's layers.
+    #[test]
+    fn the_encoder_goes_where_mmproj_offload_and_dev_put_it() {
+        let run = |extra: &[&str]| {
+            let mut v = vec!["frink", "run", "-m", "x.gguf", "--mmproj", "p.gguf"];
+            v.extend(extra);
+            let cli = crate::argv::parse(v.iter().map(|s| s.to_string()).collect()).unwrap();
+            let crate::Commands::Run(run) = cli.command else {
+                panic!("not run")
+            };
+            encoder_device(&run)
+        };
+        let gpu = EncoderDevice::resolve(true, None);
+        assert_eq!(run(&[]), gpu);
+        assert_eq!(
+            run(&["--n-gpu-layers", "0"]),
+            gpu,
+            "-ngl does not place the encoder"
+        );
+        assert_eq!(run(&["--mmproj-offload"]), gpu);
+        assert_eq!(run(&["--no-mmproj-offload"]), EncoderDevice::Cpu);
+        assert_eq!(run(&["--no-mmproj-offload", "--mmproj-offload"]), gpu);
+        assert_eq!(
+            run(&["--mmproj-offload", "--no-mmproj-offload"]),
+            EncoderDevice::Cpu
+        );
+        assert_eq!(run(&["--device", "cpu"]), EncoderDevice::Cpu);
+        assert_eq!(run(&["--device", "none"]), EncoderDevice::Cpu);
     }
 }
