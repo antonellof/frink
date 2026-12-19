@@ -633,6 +633,10 @@ are the ones worth reading twice.
   device, and the tool pulled them into caches of another sequence, which
   receive nothing: it stopped with "holding positions with zero
   magnitude" and compared no layer.
+- **Parallel-residual layers add in llama.cpp's order (#932).** Cohere2,
+  Command R, GPT-NeoX, Falcon, Phi-2 and PLaMo sum the layer's input,
+  attention and FFN in one of two orders, and frink used a third, so
+  their last bits differed.
 - **`-dev none` and `-ngl 0` run on the CPU in `frink run`** (#872). On a
   build with a GPU backend the process recorded its device before it read
   the flags, and the answer is kept for the life of the process: Q, K and

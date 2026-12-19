@@ -4,9 +4,6 @@
 use crate::skip_stream::SkipStream;
 use frink_core::cache::{KvCache, PagedKvCache, PagedStoreExhausted, SharedPagedKv};
 
-use crate::residual_form::Sublayer;
-use crate::scalar_multipliers::residual_add;
-
 use super::{Decoder, KvStep};
 
 impl Decoder {
@@ -77,7 +74,7 @@ impl Decoder {
             self.hrm_stack_input(hrm.as_ref(), l, &mut hidden);
             let layer = self.layer_for(l);
             // --- attention block ---
-            let inputs = self.branch_inputs(layer, &hidden, 1);
+            let mut inputs = self.branch_inputs(layer, &hidden, 1);
             let normed = self.attn_pre_norm(l, layer, &mut hidden, 1, &mut mudd_hist);
 
             // The same body the contiguous path runs, with the paged
@@ -102,12 +99,7 @@ impl Decoder {
                 slots,
                 vin.view(),
             ) {
-                residual_add(
-                    &mut hidden,
-                    &projected,
-                    self.config
-                        .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
-                );
+                self.add_attention(l, layer, &mut hidden, projected, &mut inputs);
             }
             self.ffn_block_row(
                 l,

@@ -12,9 +12,6 @@ use frink_core::kv_store::KvRows;
 use frink_moe::GluAct;
 use rayon::prelude::*;
 
-use crate::residual_form::Sublayer;
-use crate::scalar_multipliers::residual_add;
-
 use super::embd_rows::BatchRows;
 use super::ffn_block;
 use super::layer_taps::LayerTaps;
@@ -465,7 +462,7 @@ impl Decoder {
             }
 
             // --- attention block ---
-            let inputs = self.branch_inputs(layer, &hidden_batch, batch_size);
+            let mut inputs = self.branch_inputs(layer, &hidden_batch, batch_size);
             let normed_batch: Vec<f32> =
                 self.attn_pre_norm(l, layer, &mut hidden_batch, batch_size, &mut mudd_hist);
             if let Some(d) = dump {
@@ -487,15 +484,7 @@ impl Decoder {
                     // deci.cpp:115-118: `attn_norm` then `wo`, nothing else.
                     crate::layer_shapes::AttnShape::Linear => {
                         let projected = layer.attn.o_proj.apply_batch(&normed_batch, batch_size);
-                        residual_add(
-                            &mut hidden_batch,
-                            &projected,
-                            self.config.residual_add(
-                                l,
-                                Sublayer::Attention,
-                                layer.residual_gates.as_ref(),
-                            ),
-                        );
+                        self.add_attention(l, layer, &mut hidden_batch, projected, &mut inputs);
                         break 'attention;
                     }
                     // lfm2.cpp:197 / granite-hybrid.cpp:163: the rows are
@@ -514,15 +503,7 @@ impl Decoder {
                             batch_size,
                             KvStep::Batched(cache),
                         );
-                        residual_add(
-                            &mut hidden_batch,
-                            &out,
-                            self.config.residual_add(
-                                l,
-                                Sublayer::Attention,
-                                layer.residual_gates.as_ref(),
-                            ),
-                        );
+                        self.add_attention(l, layer, &mut hidden_batch, out, &mut inputs);
                         break 'attention;
                     }
                     crate::layer_shapes::AttnShape::Gqa { .. } => {}
@@ -698,14 +679,12 @@ impl Decoder {
                                                     hidden_dim,
                                                     self.config.post_norm_eps(),
                                                 );
-                                            residual_add(
+                                            self.add_attention(
+                                                l,
+                                                layer,
                                                 &mut hidden_batch,
-                                                &projected_batch,
-                                                self.config.residual_add(
-                                                    l,
-                                                    Sublayer::Attention,
-                                                    layer.residual_gates.as_ref(),
-                                                ),
+                                                projected_batch,
+                                                &mut inputs,
                                             );
                                             true
                                         },
@@ -989,15 +968,11 @@ impl Decoder {
                 if let Some(d) = dump {
                     d.write("attn_out", Some(l), 1, hidden_dim, &projected_batch);
                 }
-                residual_add(
-                    &mut hidden_batch,
-                    &projected_batch,
-                    self.config
-                        .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
-                );
+                self.add_attention(l, layer, &mut hidden_batch, projected_batch, &mut inputs);
             } // 'attention
             let batch_size = trim.apply(l, n_layers, &inputs, &mut hidden_batch, batch_size);
-            if let Some(d) = dump {
+            // A layer that adds attention last has no such node.
+            if let Some(d) = dump.filter(|_| !inputs.holds_attention()) {
                 d.write("ffn_inp", Some(l), 1, hidden_dim, &hidden_batch);
             }
 

@@ -152,8 +152,8 @@ frink uses.
   product was one register for every shape and the softmax an f32 sum
   of libm `expf`s.
   Every fixture with F32 weights takes the same product: with it and the
-  LayerNorm below, under the default cache and flash attention, 131
-  fixtures are bit-exact against that libllama at 6 tokens and 146 at
+  LayerNorm below, under the default cache and flash attention, 137
+  fixtures are bit-exact against that libllama at 6 tokens and 152 at
   one, against 13 and 19 before.
 - On x86 with AVX but no FMA (Sandy and Ivy Bridge) the eight-lane F32
   and BF16 kernels round each product before adding it, as the pin's
@@ -177,6 +177,11 @@ frink uses.
   f32. `cohere2` over an f16 cache showed it: on x86
   its prefill and its decode parted by 2.4e-4, where libllama's part by
   1.9e-7.
+- A parallel-residual layer adds its three terms in its graph's order
+  (`parallel_residual::SumOrder`, #932): `(ffn + x) + attn` in `cohere2`,
+  `cohere2moe`, `command-r` and `gptneox`, `(ffn + attn) + x` in
+  `falcon`, `phi2` and `plamo`, `ffn + (attn + x)` in `stablelm`. Every
+  host body used to add in the last one, the sequential layer's.
 - `ggml_vec_mad_f32` is fused on arm64 and x86 alike (`ggml_f32::vec_mad`),
   unlike a running sum (below). Softplus is `log1pf(expf(x))`.
 - Off ARM, a Q2_K to Q6_K, Q4_1 or Q5_1 product adds as the host's ggml
@@ -350,6 +355,5 @@ enter: the pin gives the same logits at 64 and 512
 | `ggml_soft_max` and `ggml_vec_dot_f32` on AVX-512 and SVE, `ggml_norm` on AVX-512 | sixteen lanes, or the SVE vector length, with the last scores under a predicate; `ggml_norm`'s variance in sixteen lanes with AVX512F and AVX512DQ (its ARM form is NEON on SVE builds too) | the AVX2 and NEON forms (`ggml_f32::SoftMaxBody`) | not measured: no build here has either |
 | The gated delta net's key norm outside `nemochonk` (Qwen3.5, Qwen3-Next, KDA) | `build_gdn_l2_norm` at the pin: `ggml_rms_norm` at `eps / n`, then a scale by `1/sqrt(n)`, so `eps` is inside the root | `x / max(norm, eps)` (`frink_core::gdn::l2_normalize`), the host's and Metal's alike; `nemochonk` runs the pin's form (`gdn_l2_norm`) | on `nemochonk_mxfp4_tiny`, with its first types, the older form moved 418 of 768 key values by up to 6e-8 and two thirds of the delta output by an ulp. On `qwen35_tiny` it moves every query and key value of the first layer, by up to 1.6e-6. With this and the row below in the pin's form, the `qwen35` fixtures are bit-exact at 1 and 6 tokens against a native libllama on an M5 Max, where they are up to 6.4e-4 off in a logit; either alone leaves up to 6.7e-4 (#885, #927) |
 | CPU dense FFN of a 2 or 3 token prefill, and every FFN of a continuous batch or verify block | one batch product from 2 rows, so `tinyBLAS` for an F32 weight where it fits and the repacked GEMM for a K-quant from 4 rows | row by row (`dense_ffn_batch`'s floor of 4, `BatchedFfnKernels::PerRow`), so the one-column kernels | not measured. The floors are speed choices, so changing them needs a benchmark (#928) |
-| The three-term sum of a parallel-residual layer | `(ffn + x) + attn` in `cohere2`, `command-r`, `cohere2moe` and `gptneox`, `(attn + ffn) + x` in `falcon`, `phi2` and `plamo`, `ffn + (attn + x)` in `stablelm` | `(x + attn) + ffn` for all of them | `l_out-0` of `cohere2_tiny` is 4.5e-8 off, its logits' KL 1.2e-13 at 6 tokens. The host bodies add attention before the FFN runs (#932) |
 | The gated delta net's SiLU (`frink_models::gdn::silu`), on the conv output and the `z` gate | `ggml_vec_silu_f32`: `ggml_v_silu` for whole groups of lanes, libm `expf` for the last few values | `x / (1 + exp(-x))` through libm for every value | on `qwen35_tiny`'s first layer, 20 of 64 conv outputs by up to 1.2e-7, the first node that differs from libllama there; its effect on the logits is in the row above. The Mamba blocks have the same libm form, not measured (#927) |
 | `deepseek41`'s indexer scores over an f32 cache (`--ctk f32`) | with flash attention off, separate `mul_mat`, `relu` and `ggml_sum_rows` nodes | the fused `ggml_lightning_indexer` fold, which llama.cpp runs over its default f16 cache | the f32-cache goldens, which take the unfused nodes, match bit for bit over 32 steps on an M5 Max, so no selection there depended on it |

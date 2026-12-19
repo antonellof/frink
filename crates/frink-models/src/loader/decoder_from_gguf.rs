@@ -164,7 +164,7 @@ impl Decoder {
             // Whether THIS layer's FFN reads the layer input rather
             // than the post-attention residual, and under which norm
             // (`crate::parallel_residual`).
-            let parallel = crate::parallel_residual::layer_parallel_norm_for(
+            let parallel = crate::parallel_residual::parallel_layer_for(
                 &file,
                 &arch,
                 facts.topology.parallel_residual,
@@ -758,8 +758,9 @@ impl Decoder {
                 // tensor and no pre-FFN norm: the FFN reads the vector
                 // attention read (`crate::parallel_residual`).
                 norm_weight: if shape.ffn_dim == 0
-                    || parallel == Some(crate::parallel_residual::ParallelNorm::SharedNorm)
-                {
+                    || parallel.is_some_and(|p| {
+                        p.norm == crate::parallel_residual::ParallelNorm::SharedNorm
+                    }) {
                     NormOp::None
                 } else {
                     layer_sites.load_pre_norm(layer_sites.ffn, &file, Some(l))?

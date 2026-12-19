@@ -15,8 +15,9 @@
 //!   (`tests/stablelm_graphs.rs`).
 //!
 //! What the seam is: the sequential bodies compute `h = x + attn` and
-//! then `h + ffn(normed2)`, which IS the three-term sum, so the only
-//! difference is what `normed2` is -- and on a parallel layer it is a
+//! then `h + ffn(normed2)`, which IS the three-term sum, so the
+//! difference is what `normed2` is (and the order of the adds,
+//! `tests/parallel_sum_order.rs`) -- and on a parallel layer it is a
 //! function of the LAYER INPUT, which attention has already been added
 //! on top of by the time the FFN body runs. So it is captured before
 //! attention, beside the router's operand, as one `BranchInputs` value
@@ -67,7 +68,9 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::norm::NormOp;
-use frink_models::parallel_residual::{parallel_residual_rows, ParallelNorm};
+use frink_models::parallel_residual::{
+    parallel_residual_rows, ParallelLayer, ParallelNorm, SumOrder,
+};
 use frink_models::{Decoder, FfnActivation};
 
 const GPTNEOX: &str = "gptneox";
@@ -311,7 +314,10 @@ fn the_loaded_layers_are_the_graphs() {
     );
     assert_eq!(d.config.ffn_activation, FfnActivation::GeluUngated);
     for layer in &d.layers {
-        assert_eq!(layer.moe.parallel, Some(ParallelNorm::TwoNorms));
+        assert_eq!(
+            layer.moe.parallel.map(|p| p.norm),
+            Some(ParallelNorm::TwoNorms)
+        );
         assert!(matches!(
             layer.attn.norm_weight,
             NormOp::LayerNormBias { .. }
@@ -343,7 +349,10 @@ fn the_loaded_layers_are_the_graphs() {
     assert_eq!(p.config.ffn_activation, FfnActivation::Swiglu);
     assert_eq!((p.config.n_heads, p.config.n_kv_heads), (4, 1));
     for layer in &p.layers {
-        assert_eq!(layer.moe.parallel, Some(ParallelNorm::SharedNorm));
+        assert_eq!(
+            layer.moe.parallel.map(|p| p.norm),
+            Some(ParallelNorm::SharedNorm)
+        );
         assert!(matches!(layer.attn.norm_weight, NormOp::Rms(_)));
         assert!(
             matches!(layer.moe.norm_weight, NormOp::None),
@@ -382,7 +391,10 @@ fn the_residual_topology_is_visible_in_the_logits() {
         "sequential on the same weights should be the sequential golden: {worst}"
     );
     for l in d.layers.iter_mut() {
-        l.moe.parallel = Some(ParallelNorm::TwoNorms);
+        l.moe.parallel = Some(ParallelLayer {
+            norm: ParallelNorm::TwoNorms,
+            order: SumOrder::FfnThenAttn,
+        });
     }
     assert_decoder_matches_on_all_three_paths(
         &d,
@@ -403,12 +415,18 @@ fn the_residual_topology_is_visible_in_the_logits() {
     // The plausible wrong arm: two norms, with the pre-FFN slot empty,
     // norms the layer input with NOTHING.
     for l in p.layers.iter_mut() {
-        l.moe.parallel = Some(ParallelNorm::TwoNorms);
+        l.moe.parallel = Some(ParallelLayer {
+            norm: ParallelNorm::TwoNorms,
+            order: SumOrder::BranchesThenInput,
+        });
     }
     let worst = worst_vs(&decode(&p), &PLAMO_GOLDEN);
     assert!(worst > 1e-2, "the wrong arm not seen: {worst}");
     for l in p.layers.iter_mut() {
-        l.moe.parallel = Some(ParallelNorm::SharedNorm);
+        l.moe.parallel = Some(ParallelLayer {
+            norm: ParallelNorm::SharedNorm,
+            order: SumOrder::BranchesThenInput,
+        });
     }
     assert_decoder_matches_on_all_three_paths(&p, &PLAMO_GOLDEN, GRAPH_TOL, "restored");
 }

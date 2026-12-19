@@ -13,7 +13,9 @@ use frink_moe::GluAct;
 
 #[cfg(feature = "metal")]
 use crate::norm::NormOp;
+#[cfg(feature = "metal")]
 use crate::residual_form::Sublayer;
+#[cfg(feature = "metal")]
 use crate::scalar_multipliers::residual_add;
 
 use super::attn_block;
@@ -752,7 +754,7 @@ impl Decoder {
                 // Metal stack never serves that shape
                 // (`gpu_router_matches_host_routing`), so `hidden` is not
                 // stale for the one architecture that reads it here.
-                let inputs = self.branch_inputs(layer, &hidden, 1);
+                let mut inputs = self.branch_inputs(layer, &hidden, 1);
                 #[cfg(feature = "metal")]
                 let normed = if moe_step.is_some() {
                     // Residual is on-device; host rms_norm would use stale hidden.
@@ -1075,14 +1077,12 @@ impl Decoder {
                                                 // Keep Metal KV authoritative — skip per-layer
                                                 // host catch-up (dense-stack style). Host is
                                                 // flushed on CPU fallback / prefix sync.
-                                                residual_add(
+                                                self.add_attention(
+                                                    l,
+                                                    layer,
                                                     &mut hidden,
-                                                    &projected,
-                                                    self.config.residual_add(
-                                                        l,
-                                                        Sublayer::Attention,
-                                                        layer.residual_gates.as_ref(),
-                                                    ),
+                                                    projected,
+                                                    &mut inputs,
                                                 );
                                                 did_metal_attn = true;
                                             }
@@ -1262,15 +1262,7 @@ impl Decoder {
                         crate::attn_gate::apply_interleaved_gate(&mut attn_out, g);
                     }
                     let projected = self.project_attn_rows(layer, &attn_out, 1, slots);
-                    residual_add(
-                        &mut hidden,
-                        &projected,
-                        self.config.residual_add(
-                            l,
-                            Sublayer::Attention,
-                            layer.residual_gates.as_ref(),
-                        ),
-                    );
+                    self.add_attention(l, layer, &mut hidden, projected, &mut inputs);
                     self.ffn_block_row(
                         l,
                         layer,
@@ -1311,26 +1303,10 @@ impl Decoder {
                     // which only a device error does: finish the layer
                     // on the host from the branch it handed back.
                     let p = self.project_attn_rows(layer, &branch, 1, slots);
-                    residual_add(
-                        &mut hidden,
-                        &p,
-                        self.config.residual_add(
-                            l,
-                            Sublayer::Attention,
-                            layer.residual_gates.as_ref(),
-                        ),
-                    );
+                    self.add_attention(l, layer, &mut hidden, p, &mut inputs);
                 }
                 if let Some(projected) = projected {
-                    residual_add(
-                        &mut hidden,
-                        &projected,
-                        self.config.residual_add(
-                            l,
-                            Sublayer::Attention,
-                            layer.residual_gates.as_ref(),
-                        ),
-                    );
+                    self.add_attention(l, layer, &mut hidden, projected, &mut inputs);
                 }
                 self.ffn_block_row(
                     l,

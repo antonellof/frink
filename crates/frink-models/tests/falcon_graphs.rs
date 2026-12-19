@@ -48,7 +48,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::norm::NormOp;
-use frink_models::parallel_residual::ParallelNorm;
+use frink_models::parallel_residual::{ParallelLayer, ParallelNorm, SumOrder};
 use frink_models::{Decoder, FfnActivation};
 
 const FALCON: &str = "falcon";
@@ -221,7 +221,10 @@ fn the_loaded_layers_are_the_two_shapes() {
     assert_eq!(d.config.ffn_activation, FfnActivation::GeluUngated);
     assert_eq!(d.config.rms_norm_eps, 1e-5, "attention.layer_norm_epsilon");
     for layer in &d.layers {
-        assert_eq!(layer.moe.parallel, Some(ParallelNorm::SharedNorm));
+        assert_eq!(
+            layer.moe.parallel.map(|p| p.norm),
+            Some(ParallelNorm::SharedNorm)
+        );
         assert!(matches!(
             layer.attn.norm_weight,
             NormOp::LayerNormBias { .. }
@@ -236,7 +239,10 @@ fn the_loaded_layers_are_the_two_shapes() {
     assert!(d.config.parallel_residual);
     assert_eq!((d.config.n_heads, d.config.n_kv_heads), (4, 2));
     for layer in &d.layers {
-        assert_eq!(layer.moe.parallel, Some(ParallelNorm::TwoNorms));
+        assert_eq!(
+            layer.moe.parallel.map(|p| p.norm),
+            Some(ParallelNorm::TwoNorms)
+        );
         assert!(matches!(
             layer.attn.norm_weight,
             NormOp::LayerNormBias { .. }
@@ -276,7 +282,10 @@ fn the_crossed_slots_and_the_residual_are_visible_in_the_logits() {
     let worst = worst_vs(&decode(&d), &FALCON_40B_GOLDEN);
     assert!(worst > 1e-1, "the 40B parallel residual not seen: {worst}");
     for l in d.layers.iter_mut() {
-        l.moe.parallel = Some(ParallelNorm::TwoNorms);
+        l.moe.parallel = Some(ParallelLayer {
+            norm: ParallelNorm::TwoNorms,
+            order: SumOrder::BranchesThenInput,
+        });
     }
     assert_decoder_matches_on_all_three_paths(
         &d,
