@@ -47,14 +47,15 @@ What makes the candidate forms differ:
     ignored, the `--norm` file if the last block is not skipped;
   * `--anyres`'s tiles are 36 pixels and its pinpoints, as `(columns,
     rows)`, are 1x2, 3x3, 2x3, 3x2 and 5x1: `large` (105x68) takes 3x2,
-    neither the first nor the largest, 2x3 if the pairs were `(height,
-    width)`; `square` fits whole in 2x3 and in 3x2 and takes the first;
-    `strip` takes the last; `small` is under a tile and is stretched into
-    one, not padded as LLaVA 1.5 pads it. The tiles are padded with
-    black, and the rows between the parts show which comes first;
-  * no image of the other two is square, mean and std differ per channel, and the pad is
-    (122, 116, 104), so a stretch, a black pad or a bilinear filter
-    gives other pixels;
+    neither the first nor the largest; `square` fits whole in 2x3 and in
+    3x2 and takes the first; `strip` takes the last, which has no
+    transpose in the list, so pairs read as `(height, width)` miss it
+    and `square`; `small` is under a tile and is stretched into one, not
+    padded as LLaVA 1.5 pads it. The tiles are padded with black, and the
+    rows of the parts show which comes first;
+  * no image of the other two is square, mean and std differ per channel,
+    and the pad is (122, 116, 104), so a stretch, a black pad or a
+    bilinear filter gives other pixels;
   * the two files name different activations;
   * `--norm`'s 40-pixel square is 6 patches of 6 and 4 pixels the
     convolution drops; the default's 48 is 8 patches, 65 rows with the
