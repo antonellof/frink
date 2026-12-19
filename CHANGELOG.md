@@ -148,6 +148,11 @@ are the ones worth reading twice.
   read there in llama-server. Every golden the chat routes are held to
   runs through these too, on the CPU and on Metal.
 
+- **Images under continuous batching** (#407): `--mmproj` runs beside
+  `--parallel` and `-cb`, as in llama-server, with the tokens of the
+  private loop. It was refused at startup. The KV pool, the paged store
+  and a draft model still are. A full queue refuses an image request
+  before its image is encoded.
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
   `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
   from `frink run --mmproj --image`, the server's chat routes and the
@@ -480,6 +485,12 @@ are the ones worth reading twice.
 - **A Responses message holding an image and a part that is neither text
   nor an image is a 400** (#407), as in llama-server. The other part
   used to be dropped.
+- **A request stops when its client disconnects, whatever it is doing**
+  (#407). A stream noticed only when it next sent something, so a prompt
+  being prefilled, queued or having its image encoded ran on; a buffered
+  request ran to its end. A resumable stream still runs on.
+- **One prompt's images are encoded at a time** (#407), as in
+  llama-server. Every request used to encode at once.
 
 ### Fixed
 

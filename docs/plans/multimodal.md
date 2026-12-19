@@ -2351,10 +2351,59 @@ them.
   `frink-server`'s MiniCPM-V case through every chat route, each also on
   Metal.
 
+## Images on the batch scheduler as landed
+
+`--mmproj` beside `--parallel` / `-cb`, over contiguous KV. llama-server
+does the same by default: every slot takes images, and an image is
+decoded in batches of its own (`process_mtmd_chunk`,
+`server-context.cpp:983`).
+
+- **One cursor.** `mmproj/cursor.rs` holds where a prompt of chunks has
+  got to, as two types: `CacheRows` (what the KV holds, a reservation
+  covers and a truncation cuts to) and `RopePos` (where the next token is
+  rotated). They part at an M-RoPE image. `ChunkRun` cuts the prompt and
+  holds the one image step, which `eval_chunks` (the CLI and the private
+  loop) and the scheduler's `PrefillState` both run.
+- **Budget.** Text and a causal image keep to the tick's budget. A
+  non-causal image is cut at `n_batch` only, as upstream cuts it, so it
+  may run past the budget. Cutting it there would hide its later rows
+  from its earlier ones.
+- **Encoding** runs on the request's own thread, after the request has
+  taken its queue slot and before its job is sent. The prompt's rows are
+  known from the plan, so a full queue, the context ceiling and the whole
+  KV budget refuse it with no image encoded
+  (`ContinuousBatcher::reserve`). The slot is a guard: a cancel, an
+  encoder error or a panic gives it back, and the send makes it the
+  job's. One prompt encodes at a time, in order of arrival
+  (`media/encode.rs`), on the private loop too; the wait ends when the
+  client leaves. Nothing else bounded it: encoders would share the CPU's
+  threads, or one Metal queue. llama-server also encodes one at a time,
+  on the slot loop, where every slot waits for it; here the batch runs
+  on. A waiting request still holds its decoded pixels, from the parse of
+  its body.
+- **KV.** Admission counts rows. A preempted row is computed again from
+  its tokens, which do not hold the image, so an image row is never
+  evicted. Nothing could then relieve a block fault of its own, so it
+  reserves its whole answer when it is admitted. A row that is short all
+  the same ends with the KV pool's refusal, not a panic.
+- **Clients that leave.** The reader of a stream is watched, not only
+  written to, and a buffered request's handler cancels when it is
+  dropped. So a request whose client left during the encode stops at the
+  next tile, and is not queued unless the encode was already on its last.
+- **Not drafted**, as on the private loop.
+
+Proof: every server golden of libmtmd + libllama through every route, at
+prefill budgets of 3, 7 and 512 rows, on the host and on Metal
+(`media/tests/served/batched.rs`); and made-up image rows held to the
+private loop, alone, beside a text row and beside the same text with
+another image (`serving/batch/tests/images.rs`).
+
 ## What remains
 
-- **The rest of the server's media surface**: an image prompt on the
-  batch scheduler, the KV pool or the paged store, and images in a
+- **The rest of the server's media surface**, in this order: image
+  identity in the private loop's prefix cache, so a follow-up turn does
+  not encode and prefill its image again; an image prompt on the KV
+  pool; the paged store, with the same identity keys. And images in a
   list of `/completion` prompts (a list is refused whatever it holds).
   A remote fetch is not planned (step 5b says why).
 - **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate

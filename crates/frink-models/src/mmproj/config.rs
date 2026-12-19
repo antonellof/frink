@@ -60,6 +60,9 @@ pub enum MmprojError {
     /// The device the encoder was placed on failed to run it.
     #[error("vision encoder on the device: {0}")]
     Device(String),
+    /// The caller asked to stop before every image was encoded.
+    #[error("stopped before every image was encoded")]
+    Stopped,
 }
 
 pub(super) fn refused(what: impl Into<String>) -> MmprojError {

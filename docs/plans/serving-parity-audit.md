@@ -58,7 +58,7 @@ followed by every token it had generated, then carries on.
 
 - **Two triggers.** A wait bound: the job admission would take next
   having waited that many admission passes behind rows that hold
-  large reservations. `make_room` (`preempt.rs:145`) then evicts the
+  large reservations. `make_room` (`preempt.rs:148`) then evicts the
   lowest-priority eligible decoding rows (ties most recently admitted
   first, never evicting a row strictly above the waiting request's
   priority), as few as make that job fit under BOTH caps, or none if
@@ -79,14 +79,14 @@ followed by every token it had generated, then carries on.
   sampler's RNG position, the grammar parse, the reasoning budget, the
   stop matcher's withheld tail, the UTF-8 tail, the text already
   streamed, and the clock. The row is split by `Slot::into_parts`
-  (`row.rs:306`), whose destructure has no `..`, so a field added to
+  (`row.rs:311`), whose destructure has no `..`, so a field added to
   `Slot` does not compile until it is classified as carried or
   recomputed. New and resumed jobs go through the same `admit` and
   `accept`; a resumed one differs only in what its prefill runs.
 - **Where it goes.** The front of the queue, behind the job it made
   room for. Placed in front of it, it would be re-admitted into the
   blocks it just gave up.
-- **It terminates.** `MAX_PREEMPTIONS = 4` (`preempt.rs:56`) per
+- **It terminates.** `MAX_PREEMPTIONS = 4` (`preempt.rs:58`) per
   request. Past that a row is admitted with its whole answer, so it
   runs to completion without faulting, and the queue is the strict
   FIFO that already cannot starve. A row that grows can always evict
@@ -95,6 +95,11 @@ followed by every token it had generated, then carries on.
   each slide ran and on anchor state held by the lease, and a
   recompute from tokens reproduces neither. They are not evicted; the
   job waits as before.
+- **Refused for image rows** (`BatchPrompt::recomputable`, #407). A
+  recompute runs the prompt's tokens followed by the generated ones,
+  and those say nothing of an image. An image row reserves its prompt's
+  rows and its whole answer at admission, as every row does without
+  preemption, so it never faults for a block.
 - **A resumed row is never failed mid-stream for want of pages.** The
   block budget can admit it while the paged store refuses (the radix
   tree can pin pages the budget counts as free). A fresh row then gets
@@ -102,7 +107,7 @@ followed by every token it had generated, then carries on.
   row goes back to the head of the line with its answer and its
   reservation returned, and asks the store again on the next pass
   without waiting `queue_wait`, which would stall the rows whose pages
-  it needs (`worker::Accepted::Requeue`, #408).
+  it needs (`accept::Accepted::Requeue`, #408).
 - On a paged store the evicted row publishes its pages to the radix
   tree before its lease drops, so re-admission can adopt them. It
   keeps the `cached_tokens` figure from its FIRST admission: what it
@@ -188,7 +193,7 @@ Two properties, both tested rather than argued:
 
 - **It can only take work away.** The configured `prefill_chunk` stays
   the ceiling, so a server tuned by that knob keeps its meaning, and a
-  tick never costs more than it did before.
+  tick of text never costs more than it did before.
 - **It cannot deadlock.** A budget alone does: once enough rows are
   decoding the remainder is zero, no prompt advances, and the rows that
   would free the budget wait on a prompt that never runs.
@@ -201,6 +206,12 @@ than the budget still costs `rows + MIN_PREFILL_CHUNK`. Bounding it
 strictly would mean preempting decoding rows to narrow the step. The
 preemption above evicts to ADMIT a waiting job and never to narrow a
 step, so the floor stands.
+
+**An image can pass the budget too.** One whose rows attend to each
+other is one forward, up to `n_batch` rows, because cutting it would
+change its answer; every decoding row waits it out, as on llama-server.
+A causal image is cut to the budget like text
+(`mmproj::cursor::ChunkRun::next`, #407).
 
 **The first version of the test asserted the wrong property.** It said
 per-tick work was FLAT, and it is not: at a narrow batch the
@@ -223,7 +234,7 @@ are returned when it ends.
   sliding-window model (`ForkRefused::SlidingWindow`), because two
   sequences recycling out of one page set is a use-after-free that
   reads as another position's tokens.
-- Chunked prefill: `serving/batch/prefill.rs:181`, with a test pinning
+- Chunked prefill: `serving/batch/prefill.rs:207`, with a test pinning
   that chunking does not change the logits.
 - Quantized KV wires: `f16`, `q8_0`, `fp8`, `q4` on Metal, the last
   with a Hadamard rotation on K, one type for K and V; `q8_0` on the

@@ -1679,8 +1679,10 @@ async fn messages_stream(
     let stats_request_id = request_id.clone();
 
     let (tx, rx) = tokio::sync::mpsc::channel::<GenEvent>(64);
+    let gone = crate::cancel::cancel_when_gone(&tx, &cancel_token);
     tokio::task::spawn_blocking(move || {
         let _cancel_guard = cancel_guard;
+        let _gone = gone;
         let orphan = sse::orphan_timeout_from_env();
         let send = |event: GenEvent| {
             if sse::send_or_orphan(&tx, event, orphan).is_err() {

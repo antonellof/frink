@@ -48,18 +48,22 @@
 //!   several, each part loaded in order with the request's one marker in
 //!   its place; upstream has no limit on the count and neither does this.
 //! - **No audio or video** (#855).
-//! - **CPU and Metal builds only** until the rest of step 6, and only
-//!   on the private decode loop: `--mmproj` is refused at startup
-//!   beside continuous batching, the KV pool, the paged store and a
-//!   draft model. On Metal the encoder runs on the device unless
+//! - **CPU and Metal builds only** until the rest of step 6, on the
+//!   private decode loop and the batch scheduler, each request's KV
+//!   contiguous: `--mmproj` is refused at startup beside the KV pool, the
+//!   paged store and a draft model. On Metal the encoder runs on the
+//!   device unless
 //!   `--no-mmproj-offload` or `-dev cpu` keeps it on the host
 //!   ([`encoder_device`]).
+
+mod encode;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use frink_core::cache::KvCache;
 use frink_models::mmproj::config::{MmprojError, VisionTower};
+use frink_models::mmproj::cursor::CacheRows;
 use frink_models::mmproj::decode::{
     eval_chunks, image_backend_refusal, prompt_rows, text_tokens, tokenize, Chunk, EncoderDevice,
     Evaluated, PlannedPart, PromptText, TextVocab,
@@ -68,6 +72,9 @@ use frink_models::mmproj::image::{decode_image, ImageError};
 use frink_models::tokenizer::SpecialTokens;
 use frink_models::Decoder;
 
+pub(crate) use encode::ImageEncoder;
+
+use crate::cancel::CancelToken;
 use crate::generate::DecodeError;
 use crate::prompt_input::{Prompt, RenderedPrompt, RequestMedia};
 use crate::{invalid_request, unsupported_feature, ApiError, ChatMessage, MessageContent};
@@ -84,7 +91,7 @@ const PLAN: &str = "docs/plans/multimodal.md";
 /// The projector `--mmproj` loaded, and the checkpoint it was checked
 /// against at startup. Set once, before the port is bound.
 struct Projector {
-    tower: Arc<VisionTower>,
+    encoder: Arc<ImageEncoder>,
     model_path: PathBuf,
 }
 
@@ -93,7 +100,6 @@ static PROJECTOR: OnceLock<Projector> = OnceLock::new();
 /// What else the server was started with that an image prompt cannot
 /// run beside.
 pub(crate) struct Conflicts {
-    pub(crate) continuous_batching: bool,
     pub(crate) kv_pool: bool,
     pub(crate) paged_kv: bool,
     pub(crate) draft: bool,
@@ -126,7 +132,7 @@ pub(crate) fn install(
     );
     PROJECTOR
         .set(Projector {
-            tower: Arc::new(tower),
+            encoder: Arc::new(ImageEncoder::new(tower)),
             model_path,
         })
         .map_err(|_| anyhow::anyhow!("--mmproj was installed twice"))
@@ -159,19 +165,15 @@ fn check(
         ),
     };
     for (on, what) in [
-        (
-            conflicts.continuous_batching,
-            "continuous batching (--cont-batching / --parallel / FRINK_CONTINUOUS_BATCHING)",
-        ),
         (conflicts.kv_pool, "FRINK_KV_POOL_BLOCKS"),
         (conflicts.paged_kv, "FRINK_PAGED_KV_BLOCKS"),
         (conflicts.draft, "a draft model (--model-draft)"),
     ] {
         if on {
             anyhow::bail!(
-                "--mmproj cannot run beside {what}: an image prompt is decoded on the \
-                 private loop into a contiguous cache of its own, because its positions run \
-                 behind its cache rows ({PLAN}). Drop one of the two"
+                "--mmproj cannot run beside {what}: an image prompt is decoded into \
+                 a contiguous cache of its own, because its positions run behind its cache \
+                 rows ({PLAN}). Drop one of the two"
             );
         }
     }
@@ -193,10 +195,10 @@ fn check(
 /// loaded, when `path` is the model it was checked against at startup.
 /// A model `/admin/models/load` swaps in gets none, since nothing
 /// checked the projector against it.
-pub(crate) fn projector_for(path: Option<&str>) -> Option<Arc<VisionTower>> {
+pub(crate) fn projector_for(path: Option<&str>) -> Option<Arc<ImageEncoder>> {
     let projector = PROJECTOR.get()?;
     let path = canonical(Path::new(path?));
-    (path == projector.model_path).then(|| Arc::clone(&projector.tower))
+    (path == projector.model_path).then(|| Arc::clone(&projector.encoder))
 }
 
 /// Where a projector's encoder runs: `--mmproj-offload` and `-dev` as
@@ -597,43 +599,47 @@ fn validate_filename(name: &str) -> bool {
 // Decode side: the rendered prompt to chunks, and the prefill
 // ---------------------------------------------------------------------
 
-/// What a request may use: the deployment's context ceiling and the
-/// output the request asks for.
-#[derive(Clone, Copy)]
-pub(crate) struct Budget<'a> {
-    pub(crate) ceiling: Option<&'a crate::budget::ContextCeiling>,
-    pub(crate) max_tokens: usize,
+/// What [`prompt_chunks`] made of a prompt admitted as `T`.
+pub(crate) enum ImagePrompt<T> {
+    /// It holds no image.
+    None,
+    Chunks(Arc<[Chunk]>, T),
+    /// Cancelled before its images were encoded, its admission given back; `rows` is what the
+    /// prompt would have held.
+    Cancelled {
+        rows: usize,
+    },
 }
 
-/// The chunks of a prompt that holds an image, or `None` for any
-/// other prompt. Refused by name: a model with no projector, a
-/// dedicated engine, and the batch scheduler.
-pub(crate) fn prompt_chunks(
+/// The chunks of a prompt that holds an image. Refused by name: a model
+/// with no projector and a dedicated engine. `admit` is [`chunks`]'s.
+pub(crate) fn prompt_chunks<T>(
     model: &crate::Model,
-    batched: bool,
     prompt: Prompt<'_>,
-    budget: Budget<'_>,
-) -> Result<Option<Vec<Chunk>>, DecodeError> {
+    cancel: Option<&CancelToken>,
+    admit: impl FnOnce(CacheRows) -> Result<T, DecodeError>,
+) -> Result<ImagePrompt<T>, DecodeError> {
     let Prompt::Chat(rendered) = prompt else {
-        return Ok(None);
+        return Ok(ImagePrompt::None);
     };
     let Some(media) = rendered.media() else {
-        return Ok(None);
+        return Ok(ImagePrompt::None);
     };
-    let (m, tower) = projector(model)?;
-    if batched {
-        return Err(DecodeError::Unsupported(
-            "image input decodes on the private loop, and this server runs the batch \
-             scheduler"
-                .into(),
-        ));
-    }
-    chunks(tower, &m.tokenizer, m.bos_id, rendered, media, budget).map(Some)
+    let (m, encoder) = projector(model)?;
+    chunks(
+        encoder,
+        &m.tokenizer,
+        m.bos_id,
+        rendered,
+        media,
+        cancel,
+        admit,
+    )
 }
 
 /// `model` and the projector that reads images for it, or the refusal
 /// naming why it has none.
-fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &VisionTower), DecodeError> {
+fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &ImageEncoder), DecodeError> {
     let crate::Model::Gguf(m) = model else {
         return Err(DecodeError::Unsupported(
             "image input: the loaded model runs on a dedicated engine, which has no \
@@ -641,7 +647,7 @@ fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &VisionTower), 
                 .into(),
         ));
     };
-    let Some(tower) = m.mmproj.as_deref() else {
+    let Some(encoder) = m.mmproj.as_deref() else {
         return Err(DecodeError::Unsupported(match image_backend_refusal() {
             Some(why) => format!("image input is not supported: {why}"),
             None => "image input is not supported: no multimodal projector is loaded for \
@@ -651,7 +657,7 @@ fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &VisionTower), 
             .into(),
         }));
     };
-    Ok((m, tower))
+    Ok((m, encoder))
 }
 
 /// A prompt as a decode of it will count it.
@@ -671,8 +677,8 @@ pub(crate) fn prompt_size(
 ) -> Result<PromptSize, DecodeError> {
     if let Prompt::Chat(rendered) = prompt {
         if let Some(media) = rendered.media() {
-            let (m, tower) = projector(model)?;
-            let chunks = planned(tower, &m.tokenizer, m.bos_id, rendered, media)?;
+            let (m, encoder) = projector(model)?;
+            let chunks = planned(&encoder.tower, &m.tokenizer, m.bos_id, rendered, media)?;
             return Ok(PromptSize {
                 text_ids: text_tokens(&chunks),
                 rows: prompt_rows(&chunks),
@@ -689,31 +695,31 @@ pub(crate) fn prompt_size(
 /// `tokenize_chat_prompt` with a projector: the render split at its
 /// marker, text tokenized with special tokens parsed and BOS in front
 /// where the vocabulary adds one, each image cut as `tower` cuts it and
-/// its parts encoded. A prompt past the context ceiling is refused
-/// before any image is resized or encoded: a small image may be dozens
+/// its parts encoded. `admit` is given the prompt's rows before any image
+/// is resized or encoded, and may refuse it: a small image may be dozens
 /// of tiles, and upstream sets no limit on how many images one request
-/// holds.
+/// holds. What it returns is held through the encode, which waits its
+/// turn ([`encode`]), and handed on with the chunks.
 ///
 /// No EOS at the end: the server's text prompts get none either
 /// (`prompt_input::Prompt::tokens`), and neither the Qwen-VL nor the
 /// Gemma 3 vocabularies add one.
-pub(crate) fn chunks(
-    tower: &VisionTower,
+pub(crate) fn chunks<T>(
+    encoder: &ImageEncoder,
     tokenizer: &crate::ServerTokenizer,
     bos_id: Option<usize>,
     rendered: &RenderedPrompt,
     media: &RequestMedia,
-    budget: Budget<'_>,
-) -> Result<Vec<Chunk>, DecodeError> {
+    cancel: Option<&CancelToken>,
+    admit: impl FnOnce(CacheRows) -> Result<T, DecodeError>,
+) -> Result<ImagePrompt<T>, DecodeError> {
+    let tower = &encoder.tower;
     let chunks = planned(tower, tokenizer, bos_id, rendered, media)?;
-    // `generate::generate` asks the same ceiling the same question and
-    // clamps `max_tokens` by the answer; here only its refusal counts.
-    if let Some(ceiling) = budget.ceiling {
-        ceiling.fit(prompt_rows(&chunks), budget.max_tokens)?;
-    }
-    tower
-        .encode_chunks(chunks, &media.images, encoder_device())
-        .map_err(projector_error)
+    let rows = prompt_rows(&chunks);
+    let seat = admit(CacheRows(rows))?;
+    encode::in_turn(&encoder.turns, seat, rows, cancel, |stopped| {
+        tower.encode_chunks(chunks, &media.images, encoder_device(), stopped)
+    })
 }
 
 fn projector_error(e: MmprojError) -> DecodeError {

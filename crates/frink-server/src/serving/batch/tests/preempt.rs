@@ -122,15 +122,15 @@ pub(super) fn wait_sent(token: &CancelToken) {
 /// Fails the test, rather than hanging it, if either does not finish
 /// within [`DEADLINE`]: a preemption policy that livelocks or leaks a
 /// reservation shows up here as a timeout.
-pub(super) fn run_overlapping(
+pub(super) fn run_overlapping<P: Into<BatchPrompt> + Send + 'static>(
     batcher: &ContinuousBatcher,
     gate: &Gate,
-    first: (Vec<usize>, GenerationParams),
-    mut second: (Vec<usize>, GenerationParams),
+    first: (P, GenerationParams),
+    mut second: (P, GenerationParams),
 ) -> [Seen; 2] {
     let sent = watch_send(&mut second.1);
     let (done_tx, done_rx) = mpsc::channel::<(usize, Result<Seen, DecodeError>)>();
-    let spawn = |i: usize, (prompt, params): (Vec<usize>, GenerationParams)| {
+    let spawn = |i: usize, (prompt, params): (P, GenerationParams)| {
         let batcher = batcher.clone();
         let done = done_tx.clone();
         thread::spawn(move || {

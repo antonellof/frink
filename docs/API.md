@@ -713,9 +713,9 @@ the buffered body and in the terminal `message_delta`. Except:
 
 Both ways set the same server-side flag:
 
-1. Drop the connection. A streaming path stops at the next token,
-   unless the stream was opened with `stream_resumable` (see
-   [Resumable streams](#resumable-streams)).
+1. Drop the connection, streamed or buffered. The generation stops at
+   the next token, unless the stream was opened with `stream_resumable`
+   (see [Resumable streams](#resumable-streams)).
 2. `POST /v1/cancel` with the request's id, behind `FRINK_API_KEY`. From
    a browser, send it with `keepalive: true` so it survives page unload.
 
@@ -733,14 +733,15 @@ A cancelled stream ends with `finish_reason: "cancelled"` (not an OpenAI
 value). Tokens already decoded are kept and counted in `usage`.
 Continuous-batching requests stop wherever they are (queued,
 mid-prefill or decoding) at the scheduler's next step. The flag is read
-between tokens, so a forward pass already running completes.
+between tokens, so a forward pass already running completes. It is also
+read before each image, or tile of one, is encoded.
 
 | Route | Id the cancel takes |
 |---|---|
 | `/v1/chat/completions`, streamed | the `chatcmpl-…` id in the first chunk |
 | `/v1/messages`, streamed | the `request-id` response header; the `message_start` id is a per-message `msg_…` the cancel registry does not know |
 | `/v1/responses`, `/completion`, streamed | registered, but neither wire states the id; drop the connection |
-| `/v1/completions` | none; it is buffered |
+| `/v1/completions` | none; it is buffered: drop the connection |
 
 ## Keepalives
 
@@ -1314,6 +1315,15 @@ Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM), InternVL or MiniCPM-V projecto
 - `usage.prompt_tokens` counts every image's rows in the cache, every
   tile's included. `/v1/messages/count_tokens` gives the same number
   without encoding the image. `/props` reports `modalities.vision: true`.
+- One request's images are encoded at a time, in order of arrival, with
+  or without `--parallel`. A request whose client leaves stops waiting.
+- Under `--parallel` / `-cb` an image request shares the batch like any
+  other, with the same tokens. It takes its place in the queue first, so
+  a full queue (`FRINK_CB_MAX_QUEUE`) answers `503` before its image is
+  encoded. The other rows do not wait for the encoder, only while the
+  image's rows are decoded: a slice per tick, or for Gemma 3, whose image
+  rows attend to each other, all of them in one. With `FRINK_CB_PREEMPT_AFTER_TICKS` set it holds the KV
+  of its whole answer from the start and is never preempted.
 - On a Metal build the vision encoder runs on Metal, as
   llama-server's `--mmproj-offload` default puts it on the GPU;
   `--no-mmproj-offload` (`LLAMA_ARG_MMPROJ_OFFLOAD=0`), `-dev cpu` or
@@ -1336,7 +1346,7 @@ with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
 or `prompt_logprobs` with an image (501), and a Responses content part
 that is neither text nor an image beside an image (400). At startup
 `--mmproj` is refused on a CUDA, ROCm
-or Vulkan build, on a dedicated engine, beside continuous batching,
+or Vulkan build, on a dedicated engine, beside
 `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` or a draft model, and
 when the projector's rows are not the model's width. An image prompt
 skips the prefix and response caches and does not draft, which leaves

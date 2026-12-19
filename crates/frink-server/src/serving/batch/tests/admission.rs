@@ -397,7 +397,7 @@ fn a_head_job_that_does_not_fit_holds_the_line() {
     let (big_tx, _big_rx) = mpsc::channel();
     let (small_tx, _small_rx) = mpsc::channel();
     waiting.push_back(Job {
-        prompt_tokens: vec![1, 2, 3],
+        prompt: vec![1, 2, 3].into(),
         params: greedy_params(2, 1),
         stop_tokens: StopTokens::from_eos(None),
         reply: big_tx,
@@ -408,7 +408,7 @@ fn a_head_job_that_does_not_fit_holds_the_line() {
         answer: None,
     });
     waiting.push_back(Job {
-        prompt_tokens: vec![1],
+        prompt: vec![1].into(),
         params: greedy_params(2, 2),
         stop_tokens: StopTokens::from_eos(None),
         reply: small_tx,
@@ -487,7 +487,7 @@ fn the_sequence_cap_and_the_block_cap_compose() {
         let (tx, rx) = mpsc::channel();
         receivers.push(rx);
         waiting.push_back(Job {
-            prompt_tokens: vec![1, 2],
+            prompt: vec![1, 2].into(),
             params: greedy_params(2, i),
             stop_tokens: StopTokens::from_eos(None),
             reply: tx,
@@ -575,7 +575,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
     let (fresh_tx, fresh_rx) = mpsc::channel();
     let mut waiting: VecDeque<Job> = VecDeque::new();
     waiting.push_back(Job {
-        prompt_tokens: vec![1, 2, 3],
+        prompt: vec![1, 2, 3].into(),
         params: params.clone(),
         stop_tokens: StopTokens::from_eos(None),
         reply: tx,
@@ -586,7 +586,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
         answer: Some(Box::new(answer)),
     });
     waiting.push_back(Job {
-        prompt_tokens: vec![4],
+        prompt: vec![4].into(),
         params: greedy_params(2, 2),
         stop_tokens: StopTokens::from_eos(None),
         reply: fresh_tx,
@@ -638,7 +638,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
         .expect("its answer came back with it");
     assert_eq!(back.generated_ids, vec![5, 6]);
     assert_eq!(
-        waiting[0].prompt_tokens,
+        waiting[0].prompt.ids(),
         vec![1, 2, 3],
         "the prompt, not prompt + answer"
     );
@@ -684,7 +684,7 @@ fn a_fresh_row_the_paged_store_refuses_gets_the_retryable_error() {
     let (tx, rx) = mpsc::channel();
     let mut waiting: VecDeque<Job> = VecDeque::new();
     waiting.push_back(Job {
-        prompt_tokens: vec![1, 2, 3],
+        prompt: vec![1, 2, 3].into(),
         params: greedy_params(8, 1),
         stop_tokens: StopTokens::from_eos(None),
         reply: tx,

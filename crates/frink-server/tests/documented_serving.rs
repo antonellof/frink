@@ -55,7 +55,7 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     ("crates/frink-server/src/generate.rs", 428, "fn fork"),
     (
         "crates/frink-server/src/serving/batch/prefill.rs",
-        181,
+        207,
         "fn step_chunk",
     ),
     // Per-step token budget.
@@ -104,17 +104,17 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     // Preemption.
     (
         "crates/frink-server/src/serving/batch/preempt.rs",
-        56,
+        58,
         "const MAX_PREEMPTIONS",
     ),
     (
         "crates/frink-server/src/serving/batch/preempt.rs",
-        145,
+        148,
         "fn make_room",
     ),
     (
         "crates/frink-server/src/serving/batch/row.rs",
-        306,
+        311,
         "fn into_parts",
     ),
 ];

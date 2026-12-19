@@ -10,17 +10,17 @@ use frink_core::cache::{KvCache, PagedKvCache};
 use frink_models::Decoder;
 use frink_models::MultiSeqKv;
 
-use crate::generate::{acquire_paged_caches, DecodeError, FinishReason, PagedKvConfig, Usage};
+use crate::generate::{FinishReason, PagedKvConfig, Usage};
 use crate::stop::StopStep;
 
-use super::answer::Answer;
+use super::accept::{accept, Accepted};
 use super::block_budget::BlockBudget;
 use super::cache_aware;
 use super::config::{decode_log_interval_from_env, send_finished, BatcherConfig, DecodeFn};
 use super::counters::Counters;
 use super::growth::{self, Reservation};
 use super::preempt;
-use super::prefill::{Prefill, PrefillState};
+use super::prefill::Prefill;
 use super::queue::{AbortId, AbortInbox, QueueGate};
 use super::row::{Job, RowKv, Rows, Slot, Uid};
 use super::status::{BatchStatus, PoolUsage, PrefillSnapshot, StatusReporter};
@@ -208,7 +208,7 @@ fn cache_aware_pick(waiting: &VecDeque<Job>, paged: Option<&PagedKvConfig>) -> u
             .iter()
             .take(window)
             .map(|job| {
-                let ids: Vec<u32> = job.prompt_tokens.iter().map(|&t| t as u32).collect();
+                let ids: Vec<u32> = job.prompt.ids().iter().map(|&t| t as u32).collect();
                 tree.cached_len(job.params.cache_salt, &ids)
             })
             .collect()
@@ -266,7 +266,7 @@ pub(super) fn apply_aborts(
                         FinishReason::Cancelled,
                         Vec::new(),
                         String::new(),
-                        Usage::new(job.prompt_tokens.len(), 0),
+                        Usage::new(job.prompt.rows().0, 0),
                     )),
                 ),
             }
@@ -350,6 +350,8 @@ pub(super) fn worker_loop(
     draft: Option<crate::server_draft::ServerDraft>,
 ) {
     let mut rows = Rows::default();
+    // Where upstream cuts an image it may not cut anywhere else.
+    let n_batch = crate::prefill_batch::logical_batch();
     let mut prefills: VecDeque<Prefill> = VecDeque::new();
     let mut waiting: VecDeque<Job> = VecDeque::new();
     // Cancellations that arrived before the job they name.
@@ -436,8 +438,8 @@ pub(super) fn worker_loop(
             // preemption, since a draft's state is this row's own and is
             // not carried. A DFlash draft taps the prompt from here.
             if prefill.drafter.is_none() {
-                let drafter = config
-                    .speculate
+                // An image row drafts nothing, as on the private loop.
+                let drafter = (config.speculate && !prefill.state.holds_image())
                     .then(|| super::speculate::RowDrafter::for_row(draft.as_ref(), &decoder))
                     .flatten();
                 if let Some(layers) = drafter.as_ref().and_then(|d| d.target_layers()) {
@@ -445,14 +447,14 @@ pub(super) fn worker_loop(
                 }
                 prefill.drafter = Some(drafter);
             }
-            let budget = step_budget::prefill_budget(
+            let step = step_budget::prefill_budget(
                 config.max_batch_tokens,
                 rows.len(),
                 prefill.state.chunk_ceiling(),
             );
             let before = prefill.state.tokens_processed();
             let chunk_started = std::time::Instant::now();
-            let done = prefill.state.step_chunk(budget);
+            let stepped = prefill.state.step_chunk(step, n_batch);
             let chunk_tokens = prefill.state.tokens_processed() - before;
             counters.prefill_chunks.fetch_add(1, Ordering::Relaxed);
             counters
@@ -464,6 +466,17 @@ pub(super) fn worker_loop(
             if let Some(feed) = &prefill.params.serving {
                 feed.prefilled(chunk_started, chunk_tokens);
             }
+            let done = match stepped {
+                Ok(done) => done,
+                // This request's failure and nobody else's: its
+                // reservation goes back and the batch carries on.
+                Err(e) => {
+                    budget.release(prefill.blocks);
+                    let Prefill { answer, reply, .. } = prefill;
+                    answer.reply(&reply, FinishReason::Stop, Some(e));
+                    continue;
+                }
+            };
             if done {
                 let features = prefill.state.take_features();
                 let mut slot = prefill.into_slot();
@@ -564,7 +577,7 @@ pub(super) fn worker_loop(
                 .collect();
             let positions: Vec<usize> = active
                 .iter()
-                .map(|&uid| rows.get(uid).unwrap().pos)
+                .map(|&uid| rows.get(uid).unwrap().at.next.0)
                 .collect();
             // Taken out of the rows for the call and put straight
             // back below, so one call sees the whole batch. For a paged
@@ -576,7 +589,7 @@ pub(super) fn worker_loop(
             let mut paged_refs: Vec<Vec<PagedKvCache>> = Vec::new();
             for &uid in &active {
                 let slot = rows.get_mut(uid).expect("active row exists");
-                let pos = slot.pos;
+                let held = slot.at.rows.0;
                 let token = *slot
                     .answer
                     .generated_ids
@@ -590,8 +603,8 @@ pub(super) fn worker_loop(
                         // books and its block tables, so it has to see
                         // both. A no-op unless every layer slides by the
                         // same window.
-                        lease.observe_sampled(token, pos + 1, false);
-                        lease.before_step(pos);
+                        lease.observe_sampled(token, held + 1, false);
+                        lease.before_step(held);
                         paged_refs.push(std::mem::take(lease.caches_mut()));
                     }
                 }
@@ -680,7 +693,7 @@ pub(super) fn worker_loop(
                 }
                 if drafts[j].is_empty() {
                     slot.logits = std::mem::take(&mut logits_batch[first]);
-                    slot.pos += 1;
+                    slot.at.advance_tokens(1);
                     slot.answer.forwards += 1;
                 } else {
                     let rows_of = &logits_batch[first..first + 1 + drafts[j].len()];
@@ -721,7 +734,7 @@ pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Option
         // The row already keeps its prompt, for the radix publish. The
         // penalties window is the tail of `prompt ++ generated`, so it
         // needs the same slice.
-        &slot.prompt_ids,
+        slot.prompt.ids(),
         &slot.answer.generated_ids,
         &slot.stop_tokens,
         // Text, for the grammar and single-token stop decisions. Lossy
@@ -802,166 +815,4 @@ pub(super) fn apply_stop_buffer(slot: &mut Slot, piece: &str) -> bool {
             true
         }
     }
-}
-
-/// What [`accept`] did with a job.
-pub(super) enum Accepted {
-    /// Admitted: it prefills from here.
-    Prefill(Box<Prefill>),
-    /// Finished with an error already sent; its reservation is free.
-    Refused,
-    /// A resumed job the paged store could not seat yet, handed back
-    /// whole for the head of the queue.
-    Requeue(Box<Job>),
-}
-
-impl Accepted {
-    /// The prefill, when the job was admitted.
-    #[cfg(test)]
-    pub(super) fn into_prefill(self) -> Option<Prefill> {
-        match self {
-            Accepted::Prefill(p) => Some(*p),
-            Accepted::Refused | Accepted::Requeue(_) => None,
-        }
-    }
-}
-
-/// Validates a job and turns it into a waiting `Prefill`. No model work
-/// happens here -- every prompt token is run by `step_chunk` on the
-/// scheduler's own tick, which is the whole point of chunked prefill.
-/// Returns `None` (having replied with the error) for a prompt this
-/// model cannot accept at all.
-pub(super) fn accept(
-    decoder: &Arc<Decoder>,
-    job: Job,
-    chunk_size: usize,
-    paged: Option<&PagedKvConfig>,
-    reservation: Reservation,
-) -> Accepted {
-    let vocab_size = decoder.config.vocab_size;
-    if let Some(&bad) = job.prompt_tokens.iter().find(|&&t| t >= vocab_size) {
-        send_finished(
-            &job.reply,
-            Err(DecodeError::TokenOutOfVocab {
-                token: bad,
-                vocab_size,
-            }),
-        );
-        return Accepted::Refused;
-    }
-
-    // ONE admission for a new request and for one coming back from a
-    // preemption. The only difference is what the prefill runs: a
-    // resumed request runs its prompt AS RUN followed by every token it
-    // had generated, which leaves its KV exactly where eviction found
-    // it, and its answer comes back with it.
-    let Job {
-        prompt_tokens,
-        params,
-        stop_tokens,
-        reply,
-        abort,
-        blocks,
-        // Admission bookkeeping; a job that is admitted has stopped
-        // waiting and stopped being skipped.
-        skips: _,
-        waited: _,
-        answer,
-    } = job;
-    let answer = answer.map(|a| *a);
-    let reported_prompt = answer
-        .as_ref()
-        .map_or(prompt_tokens.len(), |a| a.prompt_tokens);
-    let prompt_len = prompt_tokens.len();
-    let mut run = prompt_tokens;
-    if let Some(a) = answer.as_ref() {
-        run.extend_from_slice(&a.generated_ids);
-    }
-
-    // Set beside the lease that decides it. Read HERE rather than when
-    // the row finishes, because by then this row has published its own
-    // prefix and the lease would report that back as reuse. A resumed
-    // row keeps the figure from its first admission, for the same
-    // reason: what it adopts now is mostly what it published itself.
-    let mut cached_tokens = None;
-    let state = match paged {
-        Some(config) => {
-            // Worst case for this row: its prompt plus everything it
-            // may generate. The REPORTED prompt length, so a resumed
-            // row asks for exactly what it was first admitted with. A
-            // row that grows asks for what its prefill writes, and its
-            // lease takes the rest as it decodes (`super::growth`).
-            let max_seq_len =
-                reservation.lease_positions(run.len(), reported_prompt + params.max_tokens);
-            // A resumed row asks the store without waiting: if it cannot
-            // be seated now it goes back to the queue (below), and a
-            // retry that blocked the worker for `queue_wait` every tick
-            // would stall the very rows whose pages it is waiting for.
-            let no_wait;
-            let config = if answer.is_some() {
-                no_wait = PagedKvConfig {
-                    queue_wait: std::time::Duration::ZERO,
-                    ..config.clone()
-                };
-                &no_wait
-            } else {
-                config
-            };
-            match acquire_paged_caches(
-                decoder,
-                config,
-                &run,
-                max_seq_len,
-                crate::generate::PrefixIntent::sharing(params.cache_salt),
-            ) {
-                Ok(lease) => {
-                    if config.radix.is_some() {
-                        cached_tokens = Some(lease.adopted_positions(lease.block_size()));
-                    }
-                    PrefillState::new_paged(Arc::clone(decoder), &run, chunk_size, lease)
-                }
-                Err(_) => {
-                    // The block budget said yes and the store said no
-                    // (the radix tree can pin pages the budget counts
-                    // as free). A resumed row has streamed part of its
-                    // answer, so failing it now would end that stream
-                    // with an error: it waits for pages instead, with
-                    // everything it produced intact.
-                    if let Some(answer) = answer {
-                        run.truncate(prompt_len);
-                        return Accepted::Requeue(Box::new(Job {
-                            prompt_tokens: run,
-                            params,
-                            stop_tokens,
-                            reply,
-                            abort,
-                            blocks,
-                            skips: 0,
-                            waited: 0,
-                            answer: Some(Box::new(answer)),
-                        }));
-                    }
-                    // A fresh row has sent nothing: refuse it, with the
-                    // retryable error, rather than admit one with no
-                    // pages. The two counts are meant to agree, and the
-                    // store is the one holding real memory.
-                    send_finished(&reply, Err(DecodeError::KvPoolExhausted));
-                    return Accepted::Refused;
-                }
-            }
-        }
-        None => PrefillState::new(Arc::clone(decoder), &run, chunk_size),
-    };
-    let answer = answer.unwrap_or_else(|| Answer::fresh(&params, reported_prompt, cached_tokens));
-    Accepted::Prefill(Box::new(Prefill {
-        state,
-        params,
-        stop_tokens,
-        reply,
-        abort,
-        blocks: reservation.blocks,
-        lifetime_blocks: blocks,
-        answer,
-        drafter: None,
-    }))
 }

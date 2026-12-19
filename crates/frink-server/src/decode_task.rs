@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 
 use frink_models::PrefixCache;
 
+use crate::cancel::CancelOnDrop;
 use crate::generate::GenerationParams;
 use crate::prompt_input::Prompt;
 use crate::{
@@ -152,14 +153,18 @@ impl DecodeHandles {
 pub(crate) async fn buffered<P>(
     handles: DecodeHandles,
     prompt: P,
-    params: GenerationParams,
+    mut params: GenerationParams,
 ) -> Result<generate::Generated, ApiError>
 where
     P: Send + 'static,
     for<'a> &'a P: Into<Prompt<'a>>,
 {
-    tokio::task::spawn_blocking(move || handles.run((&prompt).into(), &params))
-        .await
+    // Dropped with this future when the client disconnects.
+    let token = params.cancel.get_or_insert_with(Default::default).clone();
+    let gone = CancelOnDrop::new(token);
+    let ended = tokio::task::spawn_blocking(move || handles.run((&prompt).into(), &params)).await;
+    gone.disarm();
+    ended
         .map_err(join_error_response)?
         .map_err(decode_error_response)
 }

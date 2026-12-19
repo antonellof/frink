@@ -25,7 +25,7 @@ fn priority_job(
     params.priority = priority;
     (
         Job {
-            prompt_tokens: prompt,
+            prompt: prompt.into(),
             params,
             stop_tokens: StopTokens::default(),
             reply: tx,
@@ -98,7 +98,8 @@ fn a_high_priority_job_is_admitted_ahead_of_a_waiting_low_priority_one() {
     );
     assert_eq!(waiting.len(), 1, "the low-priority job stays waiting");
     assert_eq!(
-        waiting[0].prompt_tokens, low_prompt,
+        waiting[0].prompt.ids(),
+        low_prompt,
         "the low-priority job must remain in the queue"
     );
     assert_eq!(
@@ -129,7 +130,8 @@ fn unprioritised_jobs_admit_in_arrival_order() {
         "arrival order must admit the first job first"
     );
     assert_eq!(
-        waiting[0].prompt_tokens, second_prompt,
+        waiting[0].prompt.ids(),
+        second_prompt,
         "the second job must remain waiting"
     );
     assert_eq!(waiting[0].skips, 0, "no job was jumped");
@@ -177,12 +179,12 @@ fn make_room_breaks_priority_ties_newest_first() {
         let mut rows = Rows::default();
         let (mut older, _r1) = test_slot(4, 1);
         older.params.priority = prio;
-        older.prompt_ids = vec![1, 2, 3];
-        older.pos = older.prompt_ids.len();
+        older.prompt = vec![1, 2, 3].into();
+        older.at = Cursor::after_text(older.prompt.rows().0);
         let (mut newer, _r2) = test_slot(4, 2);
         newer.params.priority = prio;
-        newer.prompt_ids = vec![4, 5, 6, 7];
-        newer.pos = newer.prompt_ids.len();
+        newer.prompt = vec![4, 5, 6, 7].into();
+        newer.at = Cursor::after_text(newer.prompt.rows().0);
         let older_uid = rows.insert(older);
         let newer_uid = rows.insert(newer);
 
@@ -199,7 +201,7 @@ fn make_room_breaks_priority_ties_newest_first() {
 
         assert_eq!(victims.len(), 1);
         assert_eq!(
-            victims[0].prompt_tokens,
+            victims[0].prompt.ids(),
             vec![4, 5, 6, 7],
             "on a priority tie ({prio:?}), the most recently admitted row goes first"
         );
@@ -476,6 +478,6 @@ fn a_capped_key_waits_behind_a_key_allowed_a_higher_priority() {
         let (second_job, _rx_second) = priority_job(vec![20usize, 21, 22, 23], 2, second);
         let (prefills, waiting) = priority_admit(VecDeque::from([first_job, second_job]));
         assert_eq!(prefills[0].answer.prompt_tokens, 4, "asked {asked:?}");
-        assert_eq!(waiting[0].prompt_tokens, vec![10, 11, 12]);
+        assert_eq!(waiting[0].prompt.ids(), vec![10, 11, 12]);
     }
 }

@@ -179,7 +179,7 @@ pub(super) fn tokenize_prompt(
     super::prompt::check_fits(rows, ctx_size)?;
     let chunks = media
         .tower
-        .encode_chunks(chunks, &media.images, media.encoder)
+        .encode_chunks(chunks, &media.images, media.encoder, &|| false)
         .map_err(|e| anyhow::anyhow!("--mmproj: {e}"))?;
     Ok(Tokenized {
         rows,
