@@ -65,7 +65,7 @@ impl Gate {
         })
     }
 
-    fn wait_entered(&self) {
+    pub(super) fn wait_entered(&self) {
         let (lock, cv) = &*self.0;
         let st = lock.lock().unwrap();
         let (st, timeout) = cv
@@ -77,7 +77,7 @@ impl Gate {
         );
     }
 
-    fn open(&self) {
+    pub(super) fn open(&self) {
         let (lock, cv) = &*self.0;
         lock.lock().unwrap().open = true;
         cv.notify_all();

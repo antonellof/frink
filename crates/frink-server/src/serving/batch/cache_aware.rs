@@ -94,30 +94,40 @@ pub(super) const MAX_SKIPS: u32 = 4;
 /// Both inputs below are therefore built per tick from the queue
 /// itself, so they are the same length by construction.
 /// Which waiting job to admit next, given how much of each one's
-/// prompt is already computed.
+/// prompt is already computed and what scheduling priority each asked
+/// for.
 ///
-/// Takes DEPTHS rather than jobs: the policy ranks numbers, and where
-/// the numbers come from is the caller's business. That also makes
-/// every case below testable without building a `Job`, which needs a
-/// reply channel and an abort handle to exist at all.
+/// Takes DEPTHS and PRIORITIES rather than jobs: the policy ranks
+/// numbers, and where the numbers come from is the caller's business.
+/// That also makes every case below testable without building a `Job`,
+/// which needs a reply channel and an abort handle to exist at all.
+///
+/// `priorities` is the primary axis ahead of cache depth: a higher
+/// value is admitted sooner, and `None` means "the caller said nothing"
+/// (`0`, so unprioritised jobs stay in one equal class and arrival
+/// order is unchanged). The anti-starvation bound and the window bound
+/// are checked before and during the scan exactly as before, so
+/// priority can never overrule either.
 ///
 /// Returns an index into `depths`. Always `0` when the head has been
 /// passed over its limit, when the queue is one deep, or when no job
-/// in the window has a strictly deeper hit than the head -- so the
-/// ordinary case is FIFO and costs one comparison.
-pub(super) fn choose(depths: &[usize], skips: &[u32]) -> usize {
+/// in the window outranks the head -- so the ordinary case is FIFO and
+/// costs one comparison.
+pub(super) fn choose(depths: &[usize], skips: &[u32], priorities: &[Option<i32>]) -> usize {
     if depths.len() < 2 {
         return 0;
     }
     // The head's own bound comes first: once a job has been passed
-    // over `MAX_SKIPS` times nothing may overtake it, whatever the
-    // cache says. Checked BEFORE the scan rather than folded into the
-    // comparison, because a bound that is one term of a ranking is a
-    // bound that a large enough other term defeats.
+    // over `MAX_SKIPS` times nothing may overtake it, whatever priority
+    // or cache depth another job carries. Checked BEFORE the scan
+    // rather than folded into the comparison, because a bound that is
+    // one term of a ranking is a bound that a large enough other term
+    // defeats.
     if skips.first().copied().unwrap_or(0) >= MAX_SKIPS {
         return 0;
     }
     let mut best = 0usize;
+    let mut best_priority = priorities.first().copied().flatten().unwrap_or(0);
     let mut best_depth = depths[0];
     for (i, &d) in depths.iter().enumerate().take(WINDOW).skip(1) {
         // A job that is itself at the bound cannot be overtaken
@@ -127,9 +137,12 @@ pub(super) fn choose(depths: &[usize], skips: &[u32]) -> usize {
         if skips.get(i).copied().unwrap_or(0) >= MAX_SKIPS {
             break;
         }
-        // Strictly deeper: a tie keeps arrival order, so equal jobs
-        // stay FIFO and the policy has no effect on a cold server.
-        if d > best_depth {
+        let p = priorities.get(i).copied().flatten().unwrap_or(0);
+        // Priority is the primary axis, cache depth breaks ties inside
+        // a priority class, and strictly greater keeps arrival order on
+        // full ties so an unprioritised cold server stays FIFO.
+        if (p, d) > (best_priority, best_depth) {
+            best_priority = p;
             best_depth = d;
             best = i;
         }
@@ -147,19 +160,19 @@ mod tests {
 
     #[test]
     fn a_cold_server_is_still_fifo() {
-        assert_eq!(choose(&[0, 0, 0], &queued(3)), 0);
+        assert_eq!(choose(&[0, 0, 0], &queued(3), &[None; 3]), 0);
     }
 
     /// Ties keep arrival order, so a server where every job shares one
     /// prefix behaves exactly as it did before.
     #[test]
     fn equal_depth_keeps_arrival_order() {
-        assert_eq!(choose(&[64, 64, 64], &queued(3)), 0);
+        assert_eq!(choose(&[64, 64, 64], &queued(3), &[None; 3]), 0);
     }
 
     #[test]
     fn the_deepest_hit_in_the_window_goes_first() {
-        assert_eq!(choose(&[0, 64, 512], &queued(3)), 2);
+        assert_eq!(choose(&[0, 64, 512], &queued(3), &[None; 3]), 2);
     }
 
     /// **The anti-starvation bound.**
@@ -176,7 +189,7 @@ mod tests {
         let mut admitted_head_after = None;
         for round in 0..MAX_SKIPS + 3 {
             // The second job wins on depth every single time.
-            let pick = choose(&[0, 4096], &skips);
+            let pick = choose(&[0, 4096], &skips, &[None; 2]);
             if pick == 0 {
                 admitted_head_after = Some(round);
                 break;
@@ -204,10 +217,54 @@ mod tests {
         let mut skips = queued(3);
         skips[1] = MAX_SKIPS;
         assert_eq!(
-            choose(&[0, 0, 4096], &skips),
+            choose(&[0, 0, 4096], &skips, &[None; 3]),
             0,
             "a job behind one at the bound must not be pulled in front of it"
         );
+    }
+
+    /// **The priority axis.** A high-priority job is admitted ahead of
+    /// a lower-priority one regardless of cache depth; depth breaks
+    /// ties inside a priority class, `None` equals `Some(0)`, and
+    /// negative priorities rank below the default.
+    #[test]
+    fn priority_orders_admission_ahead_of_depth() {
+        assert_eq!(choose(&[900, 0], &queued(2), &[Some(1), Some(2)]), 1);
+        assert_eq!(choose(&[0, 900], &queued(2), &[Some(2), Some(2)]), 1);
+        assert_eq!(choose(&[0, 900], &queued(2), &[None, Some(0)]), 1);
+        assert_eq!(choose(&[900, 0], &queued(2), &[Some(-1), None]), 1);
+        assert_eq!(choose(&[900, 0], &queued(2), &[Some(-10), Some(-5)]), 1);
+        assert_eq!(
+            choose(&[0, 0, 0], &queued(3), &[Some(5), Some(5), Some(5)]),
+            0
+        );
+    }
+
+    /// Priority cannot overrule the anti-starvation bound at the head
+    /// or mid-window.
+    #[test]
+    fn priority_cannot_overrule_the_starvation_bound() {
+        assert_eq!(
+            choose(&[0, 900], &[MAX_SKIPS, 0], &[None, Some(i32::MAX)]),
+            0,
+            "the head at the bound must be admitted first, whatever the priority"
+        );
+        assert_eq!(
+            choose(
+                &[0, 0, 900],
+                &[0, MAX_SKIPS, 0],
+                &[None, None, Some(i32::MAX)]
+            ),
+            0,
+            "a high-priority job behind an at-bound job must not jump ahead of it"
+        );
+    }
+
+    /// A deeper cache hit in a lower priority class never displaces a
+    /// higher-priority head.
+    #[test]
+    fn depth_cannot_pull_a_lower_priority_job_ahead_of_the_head() {
+        assert_eq!(choose(&[0, 999], &queued(2), &[Some(2), Some(1)]), 0);
     }
 
     /// Only the first `WINDOW` jobs are considered, so a long queue
@@ -217,7 +274,7 @@ mod tests {
         let mut depths = vec![0usize; WINDOW + 2];
         depths[WINDOW + 1] = 999_999;
         assert_eq!(
-            choose(&depths, &queued(WINDOW + 2)),
+            choose(&depths, &queued(WINDOW + 2), &[None; WINDOW + 2]),
             0,
             "a job past the window must not be reachable"
         );
@@ -276,7 +333,7 @@ mod tests {
         };
 
         let fifo = run(&[0, 1, 2]);
-        let picked = choose(&start, &queued(3));
+        let picked = choose(&start, &queued(3), &[None; 3]);
         assert_eq!(picked, 1, "the deepest hit should go first");
         let policy = run(&[1, 2, 0]);
 

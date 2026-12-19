@@ -24,7 +24,10 @@ wait for them to finish.
 - Admission: `worker.rs:66` (`admit`), capped by both a sequence count
   and a block budget (`block_budget.rs`). A head job that does not fit
   stops the line rather than being skipped, because skipping on SIZE
-  is a starvation bug.
+  is a starvation bug. Among the first eight waiting jobs, request
+  `priority` (#541) is ranked ahead of cache depth (absent is `0`, ties
+  keep arrival order, and the four-skip anti-starvation bound still
+  wins).
 - One row's state is a value (`row.rs`, `Slot`), so rows are added and
   removed without a second code path.
 - Per-row timing is owned by one type (`clock.rs`), which is why
@@ -55,20 +58,22 @@ followed by every token it had generated, then carries on.
 
 - **Two triggers.** A wait bound: the job admission would take next
   having waited that many admission passes behind rows that hold
-  large reservations. `make_room` (`preempt.rs:131`) then evicts the most
-  recently admitted decoding rows, as few as make that job fit under
-  BOTH caps, or none if every eligible row together would not. And a
-  block fault: with preemption on, rows grow lazily (#690,
-  `serving/batch/growth.rs`). A request reserves what its prefill
-  writes, on the block budget and in its paged lease, and before each
-  decode step takes the block the step writes, plus room for a
-  speculative block when that is free (a draft never evicts; a row
-  short of room drafts a shorter block). A step that cannot get its
-  block evicts in the same order as `make_room`, newest first, which
-  can be the row itself. A paged lease short of pages first takes
-  back pages only the radix tree holds, as admission does. Without
-  preemption a request still reserves `prompt + max_tokens` up front,
-  because nothing could relieve a fault.
+  large reservations. `make_room` (`preempt.rs:145`) then evicts the
+  lowest-priority eligible decoding rows (ties most recently admitted
+  first, never evicting a row strictly above the waiting request's
+  priority), as few as make that job fit under BOTH caps, or none if
+  every eligible row together would not. And a block fault: with
+  preemption on, rows grow lazily (#690, `serving/batch/growth.rs`). A
+  request reserves what its prefill writes, on the block budget and in
+  its paged lease, and before each decode step takes the block the step
+  writes, plus room for a speculative block when that is free (a draft
+  never evicts; a row short of room drafts a shorter block). A step that
+  cannot get its block evicts in the same shared order (`eviction_order`,
+  lowest priority first, ties newest first), which can be the row
+  itself. A paged lease short of pages first takes back pages only the
+  radix tree holds, as admission does. Without preemption a request
+  still reserves `prompt + max_tokens` up front, because nothing could
+  relieve a fault.
 - **What survives is one type.** Everything a row has produced that a
   recompute cannot reproduce lives in `answer.rs` (`Answer`): the
   sampler's RNG position, the grammar parse, the reasoning budget, the
