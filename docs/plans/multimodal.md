@@ -1499,14 +1499,19 @@ New goldens (`tools/oracle/goldens.tsv`): `PIXTRAL_SMALL`, `_LARGE`,
 `PIXTRAL12B_TALL` (8 by 19 patches, 170 rows) has no decode golden of
 its own. The text towers' seeds were chosen so that each golden's top
 two logits are at least 0.059 apart at every step in the oracle's
-answer, over three times the Metal encoder's worst.
+answer, over three times the Metal encoder's worst. The committed
+goldens are CI's x86 oracle's answer (ADR 0011), which moved this Mac's
+by 5.1e-4 to 3.6e-3 (embeddings) and 7.6e-5 to 6.4e-4 (decode logits),
+every token and chunk line the same.
 
 ### Proof
 
-On the M5 Max (2026-12-19), against goldens from libmtmd + libllama
-built on this Mac at the pin.
+On the M5 Max (2026-12-19), against the committed (x86) goldens.
 
-- `tests/mmproj_pixtral_graphs.rs`: the six embeddings bit for bit.
+- `tests/mmproj_pixtral_graphs.rs`: the six embeddings within 5.1e-4 to
+  3.6e-3 (`PIXTRAL12B_TALL` the widest, under the 5e-3 tolerance), and
+  bit for bit against libmtmd built on this Mac: the spread is arm64
+  against x86.
   The image stretched to its box instead of letterboxed misses by 2.44.
   Every refusal above is reached by an edited copy of the fixture; a
   missing `[IMG_BREAK]` row or input norm, or a merge of 0, is invalid.
@@ -1518,16 +1523,16 @@ built on this Mac at the pin.
   half-to-even rounding (`large` and the F16 golden red, and the loader
   test).
 - `tests/mtmd_decode_graphs.rs`, on the host: every chunk line, `n_past`
-  and all 32 tokens exactly, the logits within 1.7e-6 to 3.3e-6, max KL
-  7.6e-13. `pixtral_rows_are_causal_and_unscaled`: the image decoded
+  and all 32 tokens exactly, the logits within 7.6e-5 to 6.4e-4, max KL
+  3.4e-8 (3.3e-6 and 7.6e-13 against this Mac's libllama). `pixtral_rows_are_causal_and_unscaled`: the image decoded
   non-causally misses by 0.16 to 1.0 on the first logits, its rows
   scaled by `sqrt(n_embd)` by 1.23 to 1.35. Sabotaged:
   `decode_attention` answering `NonCausal` for Pixtral turns all five
   goldens red.
 - On Metal (`metal::metal_decodes_through_an_image_as_libmtmd_does`, now
   22 goldens, every token libmtmd's): with the host encoder the five
-  Pixtral goldens' worst logit is 4.0e-4 to 1.1e-3, with the Metal
-  encoder 5.4e-3 to 1.7e-2 (the 22's worst stays 2.26e-2,
+  Pixtral goldens' worst logit is 4.8e-4 to 1.2e-3, with the Metal
+  encoder 5.5e-3 to 1.7e-2 (the 22's worst stays 2.26e-2,
   `qwen2vl_two`). The two sabotages miss by 1.0 and 1.23 on Metal,
   either encoder (`metal_pixtral_rows_are_causal_and_unscaled`).
 - `tests/mmproj_metal_graphs.rs`: the Pixtral tower on Metal against

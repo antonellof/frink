@@ -25,7 +25,8 @@ are the ones worth reading twice.
   the SiLU-gated FFN, the 2D RoPE with interleaved frequencies, Mistral
   Small's patch merger when the file has one, the GELU projector and an
   `[IMG_BREAK]` row after each row of the image) matches libmtmd's
-  embeddings bit for bit on this Mac, after the preprocessing libmtmd
+  embeddings on the CPU (bit for bit on arm64, within 3.7e-3 of CI's x86
+  goldens), after the preprocessing libmtmd
   does (the aspect kept, each side a multiple of the merged patch by
   `std::round`, the image letterboxed into that box, bicubic). The
   decode needed no new rule: the rows at text positions, unscaled,
