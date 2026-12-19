@@ -35,7 +35,8 @@ pub(crate) enum Prompt<'a> {
     /// that assembled them already decided.
     Ids(&'a [usize]),
     /// A chat template's render, tokenized like [`Prompt::Text`], which
-    /// also knows where the template's generation prompt begins.
+    /// also knows where the template's generation prompt begins; or a
+    /// `/completion` prompt with images (`crate::media::raw_prompt`).
     Chat(&'a RenderedPrompt),
     /// A chat render that holds an image, as `mtmd_tokenize` chunks it:
     /// BOS and text as ids, each image as its projector rows. Built by
@@ -46,12 +47,13 @@ pub(crate) enum Prompt<'a> {
     },
 }
 
-/// The images of one chat request, decoded, and the marker that stands
-/// for each of them in the rendered text.
+/// The images of one request, decoded, and the marker that stands for
+/// each of them in the prompt's text.
 ///
-/// The marker is drawn for the request (`crate::media::new_marker`), as
-/// llama-server's `get_media_marker(false)` is, so a client's own text
-/// cannot spell one.
+/// A chat request's marker is drawn for it (`crate::media::new_marker`),
+/// as llama-server's `get_media_marker(false)` is, so a client's own text
+/// cannot spell one. A `/completion` client writes the process's own
+/// (`crate::media::server_marker`).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RequestMedia {
     pub(crate) marker: String,

@@ -306,6 +306,17 @@ impl CompletionsRequest {
             serde_json::Value::Array(_) => Err(crate::unsupported_feature(
                 "token-id prompts are not implemented; send `prompt` as a string",
             )),
+            // llama-server reads a string and nothing else here once a
+            // projector is loaded (`prompt.get<std::string>()`,
+            // `handle_completions_impl`), and refuses the key without one.
+            serde_json::Value::Object(fields) if fields.contains_key("multimodal_data") => {
+                Err(crate::invalid_request(
+                    "`prompt.multimodal_data` is not read on /v1/completions, as in \
+                     llama-server: send it to /completion, or an image_url part to \
+                     /v1/chat/completions",
+                    "prompt",
+                ))
+            }
             _ => Err(crate::invalid_request("prompt must be a string", "prompt")),
         }
     }
@@ -581,6 +592,11 @@ pub async fn completions(
     req.validate()?;
     let prompt = req.prompt_text()?.to_string();
     let active = state.require_active()?;
+    // With a projector upstream splits this prompt at the media marker
+    // too (`process_mtmd_prompt` with no files), so one is a miscount.
+    if active.generative()?.has_vision() {
+        crate::media::check_markers(&prompt, crate::media::server_marker(), 0, "prompt")?;
+    }
     // Parsed before the generation so a bad value is a 400 rather than
     // a wasted decode, and so the sampler is told to report only when
     // this wire will render it.

@@ -20,7 +20,7 @@ use super::{Budget, CompletionRequest};
 use crate::attribution::Attribution;
 use crate::decode_task::{self, DecodeHandles};
 use crate::generate::GenerationParams;
-use crate::prompt_input::Prompt;
+use crate::prompt_input::{Prompt, RenderedPrompt};
 use crate::{sse, stats, unsupported_feature, ActiveModel, ApiError, AppState};
 
 /// What the decode prefills, and what the response echoes as `prompt`.
@@ -32,9 +32,20 @@ use crate::{sse, stats, unsupported_feature, ActiveModel, ApiError, AppState};
 /// BOS and every special written out and the vocabulary's own spacing
 /// rules applied ([`crate::Model::render`]). The two differ whenever
 /// tokenization is not a round trip (#731).
+///
+/// A prompt with images is its text and images ([`crate::media`] makes
+/// the rows), and echoes its text ids alone: `detokenize` skips an
+/// image's null tokens (`server-common.cpp:835`).
 pub(crate) struct CompletionPrompt {
-    ids: Vec<usize>,
+    input: Input,
+    /// The cache rows it takes, every image's included.
+    rows: usize,
     echo: String,
+}
+
+enum Input {
+    Ids(Vec<usize>),
+    Media(RenderedPrompt),
 }
 
 impl CompletionPrompt {
@@ -47,8 +58,27 @@ impl CompletionPrompt {
 
     /// Ids a route already assembled (`/infill`), prefilled as given.
     pub(crate) fn ids(model: &crate::Model, ids: Vec<usize>) -> Self {
-        let echo = model.render(&ids);
-        CompletionPrompt { ids, echo }
+        CompletionPrompt {
+            rows: ids.len(),
+            echo: model.render(&ids),
+            input: Input::Ids(ids),
+        }
+    }
+
+    /// `/completion`'s `prompt_string` with its `multimodal_data`.
+    pub(crate) fn media(
+        model: &crate::Model,
+        text: &str,
+        data: &serde_json::Value,
+    ) -> Result<Self, ApiError> {
+        let rendered = crate::media::raw_prompt(model, text, data)?;
+        let size = crate::media::prompt_size(model, Prompt::Chat(&rendered))
+            .map_err(crate::decode_error_response)?;
+        Ok(CompletionPrompt {
+            rows: size.rows,
+            echo: model.render(&size.text_ids),
+            input: Input::Media(rendered),
+        })
     }
 
     fn echo(&self) -> &str {
@@ -58,7 +88,10 @@ impl CompletionPrompt {
 
 impl<'a> From<&'a CompletionPrompt> for Prompt<'a> {
     fn from(prompt: &'a CompletionPrompt) -> Self {
-        Prompt::Ids(&prompt.ids)
+        match &prompt.input {
+            Input::Ids(ids) => Prompt::Ids(ids),
+            Input::Media(rendered) => Prompt::Chat(rendered),
+        }
     }
 }
 
@@ -189,7 +222,7 @@ pub(crate) async fn serve(
                          server does not quietly substitute a smaller one",
                     )
                 })?;
-            limit.saturating_sub(prompt.ids.len())
+            limit.saturating_sub(prompt.rows)
         }
     };
 

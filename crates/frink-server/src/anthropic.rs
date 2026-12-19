@@ -42,7 +42,7 @@
 //!    endpoint down. An `image` block is not unknown: it becomes an
 //!    `image_url` part, as llama-server makes it (`server-chat.cpp:461`),
 //!    decoded through `--mmproj` and refused by name without one
-//!    (`crate::media`).
+//!    (`crate::media`), in a turn or in a `tool_result`.
 //! 4. **`tool_choice` splits into two lists.** `"none"` hides the tools
 //!    from the template *and* from the output parser -- a caller who
 //!    said "do not call tools" must not have marker-looking prose
@@ -99,7 +99,6 @@ use crate::{
     AppState, ChatCompletionRequest, ChatMessage, MessageContent, StopParam, ThinkingSwitch,
     ToolCallFunctionIn, ToolCallIn, ToolDef, ToolFunctionDef,
 };
-use frink_models::tokenizer::SpecialTokens;
 
 /// Stream silence after which a protocol-native `ping` goes out.
 ///
@@ -496,6 +495,32 @@ fn tool_result_text(content: Option<&Value>) -> String {
     }
 }
 
+/// A `tool_result`'s blocks as parts in order, when one of them is an
+/// image (`server-chat.cpp:551-590`): the result is then these, and
+/// [`tool_result_text`] otherwise. The text is what that reads.
+fn tool_result_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
+    let mut images = 0;
+    let parts = content?
+        .as_array()?
+        .iter()
+        .filter_map(|item| match item.get("type").and_then(Value::as_str) {
+            Some("image") => {
+                let part = image_part(item.get("source"))?;
+                images += 1;
+                Some(part)
+            }
+            Some("text") => Some(crate::ContentPart::text(tool_result_text(Some(
+                &Value::Array(vec![item.clone()]),
+            )))),
+            _ => {
+                let text = tool_result_text(Some(&Value::Array(vec![item.clone()])));
+                (!text.is_empty()).then(|| crate::ContentPart::text(text))
+            }
+        })
+        .collect();
+    (images > 0).then_some(parts)
+}
+
 /// A `tool_use` block's `input` as the JSON-encoded string
 /// `tool_calls[].function.arguments` is defined to carry.
 ///
@@ -593,9 +618,10 @@ fn convert_prompt(prompt: &PromptFields) -> Vec<ChatMessage> {
                     // for a client that sent nothing else.
                     rest.push(ChatMessage {
                         role: "tool".to_string(),
-                        content: Some(MessageContent::Text(tool_result_text(
-                            block.content.as_ref(),
-                        ))),
+                        content: Some(match tool_result_parts(block.content.as_ref()) {
+                            Some(parts) => MessageContent::Parts(parts),
+                            None => MessageContent::Text(tool_result_text(block.content.as_ref())),
+                        }),
                         tool_calls: None,
                         tool_call_id: Some(
                             block
@@ -611,7 +637,14 @@ fn convert_prompt(prompt: &PromptFields) -> Vec<ChatMessage> {
                     // On an assistant turn a tool result has no `role:
                     // "tool"` slot to go to, so it is labelled prose.
                     let text = format!("Tool result: {}", tool_result_text(block.content.as_ref()));
-                    parts.push(crate::ContentPart::text(text.clone()));
+                    match tool_result_parts(block.content.as_ref()) {
+                        Some(result) => {
+                            parts.push(crate::ContentPart::text("Tool result:".to_string()));
+                            parts.extend(result);
+                            images += 1;
+                        }
+                        None => parts.push(crate::ContentPart::text(text.clone())),
+                    }
                     texts.push(text);
                 }
                 // Rule 3. `redacted_thinking` (an opaque payload with no
@@ -1840,20 +1873,11 @@ pub(crate) async fn count_tokens(
                 state.active_model_name().as_deref().unwrap_or_default(),
             )
             .map_err(anthropic_shape)?;
-        // The count a generation would report is the encoded prompt
-        // plus whatever BOS the decode path prepends
-        // (`generate::generate` calls `prepend_bos`). `Model` exposes no
-        // BOS id, so this can read one token low on a checkpoint that
-        // has one; it is stated rather than guessed at.
-        // An image's rows are counted by encoding it, which is a decode's
-        // work and not a tokenizer's: refused by name rather than
-        // counted as the marker's text.
-        if prompt.media().is_some() {
-            return Err(anthropic_shape(crate::unsupported_feature(
-                "count_tokens with an image is not implemented (docs/plans/multimodal.md)",
-            )));
-        }
-        let input_tokens = model.encode(prompt.text(), SpecialTokens::Parse).len();
+        // The count a generation reports: the prompt as its decode
+        // tokenizes it, BOS included, and every image's rows.
+        let input_tokens = crate::media::prompt_size(&model, (&prompt).into())
+            .map_err(|e| anthropic_shape(crate::decode_error_response(e)))?
+            .rows;
         Ok::<Value, ApiError>(json!({"input_tokens": input_tokens}))
     })();
 
@@ -2182,6 +2206,45 @@ mod tests {
         assert_eq!(shaped[0].1, "onetwo");
         assert_eq!(shaped[1].0, "assistant");
         assert_eq!(shaped[1].1, "Tool result: late");
+    }
+
+    /// An image in a `tool_result` keeps its place among the result's
+    /// text, as llama-server keeps it (`server-chat.cpp:551-590`), on the
+    /// `tool` message and in an assistant turn's labelled prose.
+    ///
+    /// Sabotage: return `None` from `tool_result_parts`; the images are
+    /// dropped and the results are text.
+    #[test]
+    fn an_image_in_a_tool_result_stays_in_place() {
+        let image = json!({"type": "image", "source":
+            {"type": "base64", "media_type": "image/png", "data": "QUJD"}});
+        let result = json!({"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "text", "text": "before"}, image, "after",
+        ]});
+        let prepared = converted(json!({
+            "model": "m",
+            "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": [result]},
+                {"role": "assistant", "content": [result]},
+            ],
+        }));
+        let messages = &prepared.chat.messages;
+        assert_eq!(messages[0].role, "tool");
+        assert_eq!(messages[0].tool_call_id.as_deref(), Some("t1"));
+        let read = |m: &ChatMessage| match &m.content {
+            Some(MessageContent::Parts(parts)) => parts
+                .iter()
+                .map(|p| match &p.image_url {
+                    Some(image) => image["url"].as_str().unwrap().to_string(),
+                    None => p.text.clone().unwrap(),
+                })
+                .collect::<Vec<_>>(),
+            _ => panic!("a result holding an image is parts"),
+        };
+        let uri = "data:image/png;base64,QUJD";
+        assert_eq!(read(&messages[0]), ["before", uri, "after"]);
+        assert_eq!(read(&messages[1]), ["Tool result:", "before", uri, "after"]);
     }
 
     /// A user turn carrying a result *and* a follow-up question keeps
