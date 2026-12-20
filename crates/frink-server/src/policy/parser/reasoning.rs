@@ -117,6 +117,9 @@ pub enum PromptBlock {
 }
 
 impl ReasoningFormat {
+    /// The pair most templates write a thought between.
+    pub(crate) const THINK_TAGS: (&'static str, &'static str) = ("<think>", "</think>");
+
     /// The parser name a client or config would use.
     pub fn as_str(self) -> &'static str {
         match self {

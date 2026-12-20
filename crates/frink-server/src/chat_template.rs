@@ -72,6 +72,7 @@ use frink_models::chat_template::{
 };
 use serde_json::{json, Map, Value};
 
+use crate::thought_tags::ThoughtTags;
 use crate::{ChatMessage, ToolDef};
 
 /// Everything the server needs to turn a conversation into a prompt.
@@ -98,6 +99,8 @@ struct Inner {
     /// picked from the name alone left `<think>` prose in `content`
     /// with `reasoning_content` empty on exactly those checkpoints.
     implied_reasoning: Option<crate::policy::parser::ReasoningFormat>,
+    /// How the template writes a `<think>` block ([`ThoughtTags`]).
+    think_tags: Option<ThoughtTags>,
     default_kwargs: Map<String, Value>,
     implied_tools: Option<crate::policy::parser::ToolCallFormat>,
     /// The grammar rule this template's calls have under `tool_choice:
@@ -320,6 +323,18 @@ impl PromptTemplate {
                 other => other,
             }
         };
+        let think_tags = ThoughtTags::of(
+            template.source().unwrap_or(""),
+            crate::policy::parser::ReasoningFormat::THINK_TAGS,
+            |messages, opts| {
+                let opts = RenderOptions {
+                    bos_token: bos_token.clone(),
+                    eos_token: eos_token.clone(),
+                    ..opts
+                };
+                template.render(messages, &opts).ok()
+            },
+        );
         let auto_calls = crate::tool_grammar::auto::AutoCalls::of(
             implied_tools,
             template.source().unwrap_or(""),
@@ -357,6 +372,7 @@ impl PromptTemplate {
                 implied_reasoning,
                 implied_tools,
                 auto_calls,
+                think_tags,
                 default_kwargs,
                 supports_thinking,
                 reshape,
@@ -396,6 +412,24 @@ impl PromptTemplate {
             ) => own,
             implied => ReasoningFormat::infer(served_model).or(implied),
         }
+    }
+
+    /// The tags to write a continued thought of `format` between, or
+    /// `None` where this template writes no such block, whatever the
+    /// checkpoint's name says. Families other than `<think>` are read by
+    /// upstream's hand-written grammars, which have the tags in them.
+    pub(crate) fn thought_tags(
+        &self,
+        format: crate::policy::parser::ReasoningFormat,
+    ) -> Option<ThoughtTags> {
+        let (open, close) = format.continuation_markers()?;
+        if (open, close) == crate::policy::parser::ReasoningFormat::THINK_TAGS {
+            return self.inner.think_tags.clone();
+        }
+        Some(ThoughtTags {
+            open: open.to_string(),
+            close: close.to_string(),
+        })
     }
 
     /// The tool-call grammar for a checkpoint served under

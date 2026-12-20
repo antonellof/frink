@@ -52,26 +52,30 @@ fn spec() -> Spec {
         .expect("tests/llama_renders/shapes.json")
 }
 
+/// A served name that says nothing about the model.
+const UNNAMED: &str = "oracle";
+
 /// What this server renders for one request, or why it refuses.
 fn frink_prompt(source: &str, spec: &Spec, shape: &Shape) -> Result<String, String> {
+    frink_prompt_as(UNNAMED, source, spec, shape)
+}
+
+/// [`frink_prompt`] for a checkpoint served as `name`, which only a
+/// continued message's render reads: a name can say which format a thought
+/// has.
+fn frink_prompt_as(name: &str, source: &str, spec: &Spec, shape: &Shape) -> Result<String, String> {
     let argv = std::iter::once("frink-server".to_string()).chain(shape.flags.iter().cloned());
     let args = crate::ServerArgs::try_parse_from(argv).map_err(|e| format!("flags: {e}"))?;
     let flags = crate::cli::template_flags(&args).map_err(|e| format!("flags: {e}"))?;
     let template =
         PromptTemplate::as_served(source, &spec.bos_token, &spec.eos_token, flags.kwargs);
     let mut body = shape.body.clone();
-    body["model"] = Value::from("oracle");
+    body["model"] = Value::from(name);
     let request: ChatCompletionRequest =
         serde_json::from_value(body).map_err(|e| format!("body: {e}"))?;
     let kwargs = request.resolve_template_kwargs(&template);
     request
-        .render_prompt(
-            &request.messages,
-            &template,
-            &request.tools,
-            kwargs,
-            "oracle",
-        )
+        .render_prompt(&request.messages, &template, &request.tools, kwargs, name)
         .map(crate::prompt_input::RenderedPrompt::into_text)
         .map_err(|e| format!("{e:?}"))
 }
@@ -153,9 +157,25 @@ fn first_difference(frink: &str, llama: &str) -> String {
     )
 }
 
+/// Where frink's prompt, or its refusal, is not llama.cpp's.
+fn difference(frink: Result<String, String>, llama: &Result<String, String>) -> Option<String> {
+    match (frink, llama) {
+        (Ok(a), Ok(b)) if a == *b => None,
+        (Err(_), Err(_)) => None,
+        (Ok(a), Ok(b)) => Some(first_difference(&a, b)),
+        (Err(e), Ok(_)) => Some(format!("frink refuses what llama.cpp renders: {e}")),
+        (Ok(_), Err(e)) => Some(format!(
+            "frink renders what llama.cpp refuses: {}",
+            e.trim()
+        )),
+    }
+}
+
 /// The renders in `dir`: how many (template, request) pairs were
 /// compared, the templates, and each pair where frink and libllama
-/// disagree, keyed `template/request`.
+/// disagree, keyed `template/request`. Each is rendered for a checkpoint
+/// served under the template's name and under [`UNNAMED`]; the key of a
+/// difference under one of them only ends in `:named` or `:unnamed`.
 struct Census {
     checked: usize,
     templates: BTreeSet<String>,
@@ -181,17 +201,25 @@ fn census_of(dir: &Path) -> Census {
         let source = std::fs::read_to_string(path).unwrap();
         for shape in &spec.shapes {
             census.checked += 1;
-            let line = match (
-                frink_prompt(&source, &spec, shape),
-                llama_prompt(dir, &name, &shape.name),
-            ) {
-                (Ok(a), Ok(b)) if a == b => continue,
-                (Err(_), Err(_)) => continue,
-                (Ok(a), Ok(b)) => first_difference(&a, &b),
-                (Err(e), Ok(_)) => format!("frink refuses what llama.cpp renders: {e}"),
-                (Ok(_), Err(e)) => format!("frink renders what llama.cpp refuses: {}", e.trim()),
+            let llama = llama_prompt(dir, &name, &shape.name);
+            let differs = |served: &str| {
+                let frink = frink_prompt_as(served, &source, &spec, shape);
+                difference(frink, &llama)
             };
-            census.differ.insert(format!("{name}/{}", shape.name), line);
+            // A difference under one name only has a key of its own, so
+            // listing it hides nothing under the other.
+            let (key, line) = match (differs(&name), differs(UNNAMED)) {
+                (None, None) => continue,
+                (Some(line), None) => (":named", format!("served as {name}: {line}")),
+                (None, Some(line)) => (":unnamed", format!("served as {UNNAMED}: {line}")),
+                (Some(named), Some(other)) if named == other => ("", named),
+                (Some(named), Some(other)) => (
+                    "",
+                    format!("served as {name}: {named}; served as {UNNAMED}: {other}"),
+                ),
+            };
+            let key = format!("{name}/{}{key}", shape.name);
+            census.differ.insert(key, line);
         }
         if let Some(line) = thinking_disagreement(dir, &name, &source, &spec) {
             census
