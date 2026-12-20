@@ -303,7 +303,7 @@ mod tests {
         close("g", &rt.read_f32(lb, alpha_off, total).unwrap(), &g, 1e-5);
     }
 
-    /// `frink_core::gdn`: the l2 norms (`l2_normalize`), then
+    /// `frink_core::gdn`: the l2 norms (`gdn_l2_norm`), then
     /// `delta_step` a position at a time, sums in order.
     fn delta_twin(
         s: DeltaShape,
@@ -316,8 +316,9 @@ mod tests {
         let (n, kd) = (s.head_dim, s.n_k * s.head_dim);
         let l2 = |v: &[f32]| -> Vec<f32> {
             let sum: f64 = v.iter().map(|x| (*x as f64) * (*x as f64)).sum();
-            let k = 1.0 / (sum as f32).sqrt().max(eps);
-            v.iter().map(|x| x * k).collect()
+            let n = v.len() as f32;
+            let rms = 1.0 / (sum as f32 / n + eps / n).sqrt();
+            v.iter().map(|x| x * rms * (1.0 / n.sqrt())).collect()
         };
         let mut out = Vec::new();
         for (b, row) in x.chunks(s.conv_dim()).enumerate() {
@@ -354,10 +355,12 @@ mod tests {
 
     /// Both head maps, a head wider than a workgroup and one narrower,
     /// over several positions: the outputs and the state left behind.
+    /// `eps` is large, so that a norm clamped by it instead of holding it
+    /// inside the root is another answer.
     #[test]
     fn gpu_gdn_delta_matches_its_twin_for_both_head_maps() {
         let Some(mut rt) = runtime() else { return };
-        let eps = 1e-6f32;
+        let eps = 0.5f32;
         for (head_dim, grouped) in [(128usize, false), (128, true), (5, false)] {
             let s = DeltaShape {
                 n_k: 2,

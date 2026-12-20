@@ -179,9 +179,11 @@ frink uses.
   the delta net, Mamba-2 and PLaMo-2 but the full width in Mamba-1.
   Nemochonk's delta product takes the same routine. The
   gated delta net's query and key norm is `build_gdn_l2_norm`
-  (`gdn_l2_norm`), with `eps` inside the root, on the CPU and Metal, KDA
-  included, which takes the model's RMS epsilon as `kimi-linear.cpp`
-  does. The SiLU is held to libggml's answers for four builds, in the
+  (`gdn_l2_norm`), with `eps` inside the root, on the CPU, Metal and
+  Vulkan. KDA takes it too, at the model's RMS epsilon as
+  `kimi-linear.cpp` does. The place of `eps` is not a rounding detail: a
+  Vulkan shader that still clamped by it was 1.6e-3 from the CPU on
+  `qwen35_q8_tiny`, against 2.1e-4 when the two agreed. The SiLU is held to libggml's answers for four builds, in the
   same files as the softmax.
   With both, every `qwen35`, `qwen35moe`, `qwen3next` and `clover_moe`
   fixture is bit-exact against a native libllama at 1 and 6 tokens and
@@ -375,6 +377,5 @@ enter: the pin gives the same logits at 64 and 512
 | BF16, F16 and Q8_0 `tinyBLAS` on an ARM host with i8mm or SVE | never: `ggml-cpu.c` undefines `GGML_USE_LLAMAFILE` in such a build, so these products are `vec_dot`s or repacked kernels | the default Apple build's choice on every ARM host (`ggml_q8_0_mul_mat::takes_sgemm`, the vision tower's `HalfTinyBlas`), which is what CI's oracle runs. F32 products follow the host (`ggml_f32::takes_sgemm`, #918), and no ARM build has a BF16 arm | not measured |
 | `ggml_soft_max` and `ggml_vec_dot_f32` on AVX-512 and SVE, `ggml_norm` on AVX-512 | sixteen lanes, or the SVE vector length, with the last scores under a predicate; `ggml_norm`'s variance in sixteen lanes with AVX512F and AVX512DQ (its ARM form is NEON on SVE builds too) | the AVX2 and NEON forms (`ggml_f32::SoftMaxBody`) | not measured: no build here has either |
 | The state-space scan of the Mamba blocks (`frink_core::mamba2::scan_rows_state`) | `ggml_compute_forward_ssm_scan_f32` | frink's own scan | once there is a state to carry. Against a native libllama on an M5 Max, `mamba_tiny`, `mamba_dtbcrms_tiny` and `mamba2_tiny` are exact at every node for one token and part at `l_out-0` at 6 tokens, by 8.9e-8 to 2.4e-7. The cause is not confirmed; a multiply and add that the compiler fuses in ggml's loop is the first thing to check (#945) |
-| The gated delta net's key norm on Vulkan (`frink-vulkan/shaders/gdn_delta.comp`) | `build_gdn_l2_norm` at the pin: `ggml_rms_norm` at `eps / n`, then a scale by `1/sqrt(n)`, so `eps` is inside the root | `x / max(norm, eps)`. The CPU and Metal run the pin's form (`gdn_l2_norm`, #927) | not measured. The shader is held to its own formula on the host; changing it needs the SPIR-V rebuilt and a run on Vulkan hardware |
 | CPU dense FFN of a 2 or 3 token prefill, and every FFN of a continuous batch or verify block | one batch product from 2 rows, so `tinyBLAS` for an F32 weight where it fits and the repacked GEMM for a K-quant from 4 rows | row by row (`dense_ffn_batch`'s floor of 4, `BatchedFfnKernels::PerRow`), so the one-column kernels | not measured. The floors are speed choices, so changing them needs a benchmark (#928) |
 | `deepseek41`'s indexer scores over an f32 cache (`--ctk f32`) | with flash attention off, separate `mul_mat`, `relu` and `ggml_sum_rows` nodes | the fused `ggml_lightning_indexer` fold, which llama.cpp runs over its default f16 cache | the f32-cache goldens, which take the unfused nodes, match bit for bit over 32 steps on an M5 Max, so no selection there depended on it |

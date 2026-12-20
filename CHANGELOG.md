@@ -714,8 +714,8 @@ are the ones worth reading twice.
   the CPU the gated delta net, KDA and the three Mamba blocks took libm's
   `exp` for every SiLU, and the delta net kept its epsilon outside the
   root of the query and key norm. Both are the pin's now, the norm on
-  Metal too. Small Qwen3.5, Qwen3-Next and Clover MoE files are
-  bit-exact against a native libllama now. Vulkan keeps the old norm.
+  Metal and Vulkan too. Small Qwen3.5, Qwen3-Next and Clover MoE files
+  are bit-exact against a native libllama on the CPU now.
 - **`ggml_sum_rows` on macOS is `vDSP_sve` at every length.** Only
   multiples of four were modelled, and only eight elements measured, so
   128 were summed in another order.
