@@ -16,13 +16,10 @@
 //! # Why a SET rather than one literal
 //!
 //! Most formats stop reading a value at exactly one string, and for
-//! those the automaton degenerates to KMP. Gemma 4 is the one that does
-//! not: its string values are wrapped in `<|"|>`, and the reader toggles
-//! quoting at every one of those *and* ends the whole call at the first
-//! `<tool_call|>` without regard for quoting, so a value that may
-//! contain either is a value this server would read back wrong. Two
-//! separate KMP exclusions cannot be intersected in GBNF; one automaton
-//! over both patterns is the same construction and answers it.
+//! those the automaton degenerates to KMP. Gemma 4's thought does not:
+//! its closer ends it, and so does the opener of a call. Two separate
+//! KMP exclusions cannot be intersected in GBNF; one automaton over both
+//! patterns is the same construction and answers it.
 //!
 //! # Text UP TO a literal
 //!
@@ -377,8 +374,7 @@ mod tests {
     }
 
     /// Two literals at once, which is the case a pair of KMP exclusions
-    /// cannot express: gemma 4's string values may contain neither the
-    /// quote that ends them nor the marker that ends the whole call.
+    /// cannot express.
     #[test]
     fn a_set_of_literals_excludes_every_member() {
         const QUOTE: &str = "<|\"|>";

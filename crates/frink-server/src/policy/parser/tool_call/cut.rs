@@ -95,10 +95,11 @@ fn gemma_prefix(mut rest: &str) -> String {
         if c.is_whitespace() {
             rest = &rest[c.len_utf8()..];
         } else if key && c != '}' {
-            let Some((name, value)) = rest.split_once(gemma::KEY_SEPARATOR) else {
-                return out + &open_string(rest);
+            let (name, value) = match gemma::key(rest) {
+                Ok(read) => read,
+                Err(name) => return out + &open_string(name),
             };
-            out += &format!("{}:", Value::from(name.trim().trim_matches('"')));
+            out += &format!("{}:", Value::from(name));
             (rest, key) = (value, false);
         } else if let Some(text) = rest.strip_prefix(gemma::QUOTE) {
             let Some((text, after)) = text.split_once(gemma::QUOTE) else {

@@ -218,16 +218,18 @@ impl OutputPosture {
         if let (Some(format @ ReasoningFormat::Ministral3), Some("")) =
             (self.reasoning, self.verbatim.as_deref())
         {
-            return Some(ReasoningReader::Split(ReasoningParser::answer_only(format)));
+            return Some(ReasoningReader::Split(Box::new(
+                ReasoningParser::answer_only(format),
+            )));
         }
         if let Some(prefix) = &self.verbatim {
             return Some(ReasoningReader::Verbatim(prefix.clone()));
         }
         self.reasoning.map(|format| {
-            ReasoningReader::Split(
+            ReasoningReader::Split(Box::new(
                 ReasoningParser::with_block(format, self.block, true)
                     .with_inkling_request(self.keep_thinking, self.calls),
-            )
+            ))
         })
     }
 
@@ -242,7 +244,7 @@ impl OutputPosture {
 /// the whole-answer parse cannot read a request two ways.
 #[derive(Debug)]
 pub(crate) enum ReasoningReader {
-    Split(ReasoningParser),
+    Split(Box<ReasoningParser>),
     /// The prefix not yet sent; empty once it has gone out.
     Verbatim(String),
 }
@@ -328,9 +330,12 @@ fn extract_tool_calls(
     // bare `{"name": …, "parameters": {…}}`. Gating on markers alone
     // returned every such call to the client as prose.
     let bare_llama_call = native == ToolCallFormat::Llama3 && text.trim_start().starts_with('{');
-    // These name the tool in a channel's header, and their readers decide
-    // what is text.
-    let channels = matches!(native, ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss);
+    // These readers decide what is text, call or no call. Two of them name
+    // the tool in a channel's header.
+    let channels = matches!(
+        native,
+        ToolCallFormat::MuseGlimmer | ToolCallFormat::GptOss | ToolCallFormat::Gemma4
+    );
     if tools.is_empty()
         || !(bare_llama_call || channels || ToolCallParser::text_may_contain_call(text))
     {

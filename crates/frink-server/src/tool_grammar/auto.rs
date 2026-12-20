@@ -3,15 +3,15 @@
 //! llama-server builds the tool-call grammar for `auto` too: the turn is
 //! free text until the family's call marker, and from there a call is
 //! complete and matches its tool's schema. Most families run it lazily
-//! (`grammar_lazy`); Qwen3-Coder's and gpt-oss's scan the free text
-//! themselves. What the
-//! marker is and how calls repeat is a fact about the TEMPLATE, so it is
-//! read off one here ([`AutoCalls::of`]), as upstream's template analysis
-//! does.
+//! (`grammar_lazy`); Qwen3-Coder's, gpt-oss's and Gemma 4's scan the
+//! free text themselves. What the marker is and how calls repeat is a
+//! fact about the TEMPLATE, so it is read off one here
+//! ([`AutoCalls::of`]), as upstream's template analysis does.
 //!
-//! Four families have their upstream rule: Hermes/Qwen JSON blocks,
-//! Ministral 3, Qwen3-Coder's tags, and gpt-oss's messages. Every other one samples its calls
-//! freely under `auto`, and `docs/API.md` lists why.
+//! Five families have their upstream rule: Hermes/Qwen JSON blocks,
+//! Ministral 3, Qwen3-Coder's tags, gpt-oss's messages and Gemma 4's
+//! pairs. Every other one samples its calls freely under `auto`, and
+//! `docs/API.md` lists why.
 //! `crate::llama_grammars` holds both the rules and the list to libllama's
 //! own answer for every template llama.cpp bundles.
 
@@ -24,7 +24,7 @@ use frink_models::grammar::{Grammar, SchemaError};
 use serde_json::{json, Value};
 
 use super::wire::{parameters, Turn, HERMES_AUTO_OPEN};
-use super::{compile, invalid, ToolSpec, TOO_LARGE};
+use super::{compile, invalid, ToolSpec, SELF_REFERENCE, TOO_LARGE};
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -98,7 +98,7 @@ impl AutoCalls {
         };
         let framed = match format {
             // Told by the template's text alone.
-            ToolCallFormat::Ministral3 | ToolCallFormat::GptOss => true,
+            ToolCallFormat::Ministral3 | ToolCallFormat::GptOss | ToolCallFormat::Gemma4 => true,
             ToolCallFormat::Qwen3Coder => is_coder_template(source),
             ToolCallFormat::Qwen25 => turn(1).is_some_and(|text| is_hermes_block(&text)),
             _ => false,
@@ -167,16 +167,18 @@ fn refused_upstream(e: &SchemaError) -> bool {
 /// `None` samples the call freely, for tools upstream can write a rule
 /// for and this server cannot: its schema converter refuses keywords
 /// llama.cpp's drops. A schema llama.cpp refuses as well is the 400
-/// llama-server answers with.
+/// llama-server answers with, but for Gemma 4: there llama.cpp's rule
+/// takes any arguments for a schema it cannot read, and so does this one.
 pub(crate) fn build(
     auto: AutoCalls,
     tools: &[ToolSpec<'_>],
     parallel: bool,
     prompt: &str,
 ) -> Result<Option<Arc<Grammar>>, ApiError> {
+    let any_schema = auto.format == ToolCallFormat::Gemma4;
     // One size for all of them, so that this stops where `compile` does.
     let mut size = GrammarSize::default();
-    for tool in tools {
+    for tool in tools.iter().filter(|_| !any_schema) {
         let mut schema = GrammarBuilder::counting_from(size);
         let read = schema.add_schema_value("parameters", parameters(tool));
         size = schema.size();
@@ -201,7 +203,10 @@ pub(crate) fn build(
     match compile(tools, auto.format, turn) {
         Ok(grammar) => grammar.start(prompt).map(Some),
         Err(defect @ (StatusCode::INTERNAL_SERVER_ERROR, _)) => Err(defect),
-        Err((status, axum::Json(why))) if why["error"]["code"] == TOO_LARGE => {
+        Err((status, axum::Json(why)))
+            if [TOO_LARGE, SELF_REFERENCE]
+                .contains(&why["error"]["code"].as_str().unwrap_or("")) =>
+        {
             Err((status, axum::Json(why)))
         }
         Err((_, axum::Json(why))) => {
@@ -224,6 +229,7 @@ mod tests {
     use crate::ChatCompletionRequest;
 
     const QWEN3: &str = include_str!("../../tests/llama_grammars/Qwen-Qwen3-0.6B.jinja");
+    const GEMMA4: &str = include_str!("../../tests/llama_grammars/google-gemma-4-31B-it.jinja");
     const CODER: &str = "{% if tools %}<tool_call>\n<function=f>\n<parameter=p>{% endif %}\
                          {% for m in messages %}{{ m.content }}{% endfor %}";
 
@@ -392,7 +398,9 @@ mod tests {
     /// names its tool, under `auto` as under a forced choice, and so are
     /// tools that are too much only together.
     ///
-    /// Sabotage: leave the `TOO_LARGE` arm out of `build`; red.
+    /// Sabotage: leave the `TOO_LARGE` arm out of `build`; give each Gemma 4
+    /// tool a size of its own; red. Do not take the counting out: the
+    /// deeper schema would use up the machine's memory.
     #[test]
     fn tools_that_make_too_large_a_grammar_are_refused_by_name() {
         let nested = |levels: usize| {
@@ -410,10 +418,11 @@ mod tests {
                 })
                 .collect()
         };
-        for choice in ["auto", "required"] {
+        let cases = [QWEN3, GEMMA4].map(|t| [(t, "auto"), (t, "required")]);
+        for (template, choice) in cases.into_iter().flatten() {
             let ask = |levels, count| {
                 let extra = json!({"tools": tools(levels, count), "tool_choice": choice});
-                params(QWEN3, extra)
+                params(template, extra)
             };
             assert!(ask(6, 2).expect("small enough").grammar.is_some());
             for (levels, count, named) in [(30, 1, "tool_0"), (10, 12, "tool_")] {
@@ -441,16 +450,64 @@ mod tests {
                 "type": "object", "properties": properties,
             }}})
         };
-        for choice in ["auto", "required"] {
-            let tools = json!([tool("small", 3), tool("wide", 8000), tool("last", 2)]);
+        // Gemma 4's members nest a group for each.
+        let cases = [(QWEN3, 8000), (GEMMA4, 1100)];
+        for ((source, wide), choice) in cases.iter().flat_map(|c| [(c, "auto"), (c, "required")]) {
+            let tools = json!([tool("small", 3), tool("wide", *wide), tool("last", 2)]);
             let extra = json!({"tools": tools, "tool_choice": choice});
-            let Err((status, axum::Json(body))) = params(QWEN3, extra) else {
+            let Err((status, axum::Json(body))) = params(source, extra) else {
                 panic!("{choice}: served");
             };
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
             assert_eq!(body["error"]["code"], TOO_LARGE, "{body}");
             let message = body["error"]["message"].as_str().unwrap();
             assert!(message.contains("\"wide\""), "{message}");
+            assert!(message.contains("optional properties"), "{message}");
+        }
+    }
+
+    /// A `$ref` that leads only to itself makes a rule that is its own
+    /// first symbol. It was a 500 in every format. libllama refuses the
+    /// grammar the pin writes for each of these, and llama-server then
+    /// answers with an invalid request.
+    #[test]
+    fn a_schema_that_refers_only_to_itself_is_refused_by_name() {
+        let to_x = json!({"$ref": "#/$defs/x"});
+        let object = json!({"type": "object", "properties": {"b": {}}});
+        let with =
+            |defs: Value| json!({"type": "object", "properties": {"a": to_x}, "$defs": defs});
+        let refused = [
+            with(json!({"x": to_x})),
+            with(json!({"x": {"anyOf": [to_x, object]}})),
+            with(json!({"x": {"anyOf": [object, to_x]}})),
+            with(json!({"x": {"$ref": "#/$defs/y"}, "y": to_x})),
+            json!({"type": "object", "properties": {"a": {"$ref": "#/properties/a"}}}),
+        ];
+        // A list of itself is an ordinary schema.
+        let served = with(json!({"x": {"type": "object", "properties": {"next": to_x}}}));
+        let coder = include_str!("../../tests/llama_grammars/Qwen3-Coder.jinja");
+        let harmony = include_str!("../../tests/llama_grammars/openai-gpt-oss-120b.jinja");
+        for source in [GEMMA4, QWEN3, coder, harmony] {
+            for choice in ["auto", "required"] {
+                let ask = |schema: &Value| {
+                    let tool = |name: &str, parameters: &Value| {
+                        json!({"type": "function",
+                               "function": {"name": name, "parameters": parameters}})
+                    };
+                    let tools = json!([tool("first", &object), tool("loop", schema)]);
+                    params(source, json!({"tools": tools, "tool_choice": choice}))
+                };
+                assert!(ask(&served).is_ok_and(|p| p.grammar.is_some()), "{choice}");
+                for schema in &refused {
+                    let Err((status, axum::Json(body))) = ask(schema) else {
+                        panic!("{choice}: served {schema}");
+                    };
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{schema}: {body}");
+                    assert_eq!(body["error"]["code"], SELF_REFERENCE, "{body}");
+                    let message = body["error"]["message"].as_str().unwrap();
+                    assert!(message.contains("\"loop\""), "{message}");
+                }
+            }
         }
     }
 

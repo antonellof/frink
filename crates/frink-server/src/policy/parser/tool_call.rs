@@ -73,6 +73,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::policy::detokenize::{floor_char_boundary, stop_prefix_holdback};
+use crate::policy::parser::gemma;
 use crate::policy::parser::harmony;
 use crate::policy::parser::inkling::{self, CallEvent, Calls};
 use crate::policy::parser::ministral3;
@@ -196,35 +197,6 @@ pub const TOOL_MARKERS: [&str; 13] = [
     "<atem:function_calls>",
     inkling::TOOL_JSON,
 ];
-
-/// Gemma 4's own call syntax, which is neither JSON nor XML-ish.
-///
-/// A call is `<|tool_call>call:NAME{k:v,k:v}<tool_call|>`, and the
-/// arguments are a comma-separated list of `key:value` pairs in gemma's
-/// own quoting: a string is wrapped in [`QUOTE`], everything else is
-/// written the way JSON writes it. That is the chat template's
-/// `format_argument(value, escape_keys=False)`, and the pairs arrive in
-/// the template's `| dictsort` order -- sorted by key.
-///
-/// These are the literals [`ToolCallParser::parse_gemma`] reads a call
-/// with, and they are `pub(crate)` because [`crate::tool_grammar`]
-/// WRITES a forced call from the same ones.
-pub(crate) mod gemma {
-    /// Opens and closes the call block.
-    pub(crate) const BLOCK_OPEN: &str = "<|tool_call>";
-    pub(crate) const BLOCK_CLOSE: &str = "<tool_call|>";
-    /// Introduces the function's name inside the block.
-    pub(crate) const CALL_KEY: &str = "call:";
-    /// Wrap the argument list.
-    pub(crate) const ARGS_OPEN: &str = "{";
-    pub(crate) const ARGS_CLOSE: &str = "}";
-    /// Between two pairs, and between a key and its value.
-    pub(crate) const PAIR_SEPARATOR: &str = ",";
-    pub(crate) const KEY_SEPARATOR: &str = ":";
-    /// What a STRING value is wrapped in. Gemma spells its own quote
-    /// this way; a `"` is an ordinary character inside one.
-    pub(crate) const QUOTE: &str = "<|\"|>";
-}
 
 /// MiniMax-M3's namespace prefix, in front of every structural tag.
 const M3_NS: &str = "]<]minimax[>[";
@@ -1056,6 +1028,9 @@ impl ToolCallParser {
     /// would print raw markup into an answer, which is exactly what a
     /// client renders verbatim.
     fn emit_text(&self, text: String, events: &mut Vec<ToolCallEvent>) {
+        if self.format == ToolCallFormat::Gemma4 && self.emitted > 0 {
+            return;
+        }
         let mut text = text;
         for marker in self.closing_markers() {
             if text.contains(marker) {
@@ -1090,7 +1065,14 @@ impl ToolCallParser {
         if close.is_empty() {
             return false;
         }
-        let Some(end) = self.buffer.find(close) else {
+        let end = match self.format {
+            ToolCallFormat::Gemma4 => {
+                let body = self.markers.open.len();
+                gemma::call_end(&self.buffer[body..]).map(|end| body + end)
+            }
+            _ => self.buffer.find(close),
+        };
+        let Some(end) = end else {
             return false;
         };
         let block: String = self.buffer.drain(..end + close.len()).collect();
@@ -1456,12 +1438,11 @@ impl ToolCallParser {
         let mut calls = Vec::new();
         let mut cursor = 0usize;
         while let Some(start) = text[cursor..].find(gemma::BLOCK_OPEN).map(|i| i + cursor) {
-            normal.push_str(&text[cursor..start]);
+            if calls.is_empty() {
+                normal.push_str(&text[cursor..start]);
+            }
             let body_start = start + gemma::BLOCK_OPEN.len();
-            let Some(end) = text[body_start..]
-                .find(gemma::BLOCK_CLOSE)
-                .map(|i| i + body_start)
-            else {
+            let Some(end) = gemma::call_end(&text[body_start..]).map(|i| i + body_start) else {
                 match self.cut_gemma(&text[body_start..]) {
                     Ok(Some((name, arguments))) if self.known(&name) => calls.push(ToolCall {
                         index: calls.len(),
@@ -1478,9 +1459,8 @@ impl ToolCallParser {
             if let Some(rest) = body.strip_prefix(gemma::CALL_KEY) {
                 if let Some(brace) = rest.find(gemma::ARGS_OPEN) {
                     let name = rest[..brace].trim();
-                    let args = rest[brace + gemma::ARGS_OPEN.len()..]
-                        .trim_end()
-                        .trim_end_matches(gemma::ARGS_CLOSE);
+                    let args = rest[brace + gemma::ARGS_OPEN.len()..].trim_end();
+                    let args = args.strip_suffix(gemma::ARGS_CLOSE).unwrap_or(args);
                     if self.known(name) {
                         calls.push(ToolCall {
                             index: calls.len(),
@@ -1492,7 +1472,10 @@ impl ToolCallParser {
             }
             cursor = end + gemma::BLOCK_CLOSE.len();
         }
-        normal.push_str(&text[cursor..]);
+        // Text after a call is no answer, as upstream reads it.
+        if calls.is_empty() {
+            normal.push_str(&text[cursor..]);
+        }
         (normal, calls)
     }
 

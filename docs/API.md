@@ -1075,9 +1075,13 @@ the closer, belongs to the marker and is dropped in both modes; the
 answer's own leading (when no block came first) and trailing whitespace
 is kept.
 
+Gemma 4 is read by its own rule in llama.cpp: thoughts
+(`<|channel>thought`) and text may alternate, and every thought goes to
+`reasoning_content`. A tool call ends a thought that is still open.
+
 The family comes from the served model's name, else from the chat
-template; for Inkling and Ministral 3 the template decides whatever the
-name. A model for which neither implies a family gets no reasoning
+template; for Inkling, Ministral 3, gpt-oss and Gemma 4 the template
+decides whatever the name. A model for which neither implies a family gets no reasoning
 parser, so a literal `<think>` in its output stays in `content`. A
 request's `reasoning_format: "none"` turns the split off for that
 request (see the request field table).
@@ -1221,7 +1225,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 | MiniMax | `<minimax:tool_call><invoke name="…"><parameter name="…">…` |
 | MiniMax-M3 | `]<]minimax[>[<tool_call>` around a namespaced element grammar |
 | gpt-oss | `<\|channel\|>commentary to=functions.name<\|message\|>{…}<\|call\|>`; see [below](#gpt-oss-calls) |
-| Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>` |
+| Gemma 4 | `<\|tool_call>call:name{k: v}<tool_call\|>`; see [below](#gemma-4-calls) |
 | muse-glimmer | `<atem:invoke>` / `<atem:parameter>` inside an ATEM channel block |
 | Inkling | `<\|message_model\|>name<\|content_invoke_tool_json\|>{"name": …, "args": {…}}<\|end_message\|>`; the name inside the JSON is the call's, and the one before the marker may be left out |
 
@@ -1642,7 +1646,13 @@ once per request and enforced per token by a stack machine.
   `maxItems` or `minItems` of 2,000 or more reaches the first, and so do
   some hundred optional properties in a nested object. A property name of
   more than 1,000 characters beside `additionalProperties` that are not
-  `false` reaches the second. All are a 400.
+  `false` reaches the second, and so do more than 1,000 optional arguments
+  of a Gemma 4 tool (llama.cpp stops at some 256). All are a 400.
+- A `$ref` that leads back to itself with nothing of the value before it,
+  such as an `x` that is `{"$ref": "#/$defs/x"}`, is a 400, as in
+  llama-server. In a tool's `parameters` it names the tool, with the code
+  `schema_refers_to_itself`, under `auto` too. A list whose items are the
+  list again is fine.
 - A schema the converter will not compile is a 400 naming the keyword
   and its subschema. This is stricter than llama.cpp, which drops
   untested keywords (`{"type": "string", "pattern": "^[a-z]+$"}`
@@ -1683,7 +1693,7 @@ after the reasoning split, not the thought.
 With `tools` and no `tool_choice` (or `"auto"`), llama-server samples
 freely until the family's call marker and under a grammar from there: the
 name is one that was offered, and the arguments are complete and match the
-tool's `parameters`. frink does the same on four families, with
+tool's `parameters`. frink does the same on five families, with
 llama.cpp's own rule:
 
 | Templates | The grammar starts at | Then |
@@ -1692,6 +1702,7 @@ llama.cpp's own rule:
 | Ministral 3, Devstral Small, Mistral 5 | `[TOOL_CALLS]` | `NAME[ARGS]{…}`, repeated with `parallel_tool_calls`, with nothing between two calls |
 | Qwen3-Coder, Qwen3.5, Qwen4, Nemotron 3 Nano, StepFun 3.5, LFM3, Raon | `<tool_call>`; on Qwen3-Coder also `<function=NAME>` for an offered name | the call [below](#qwen3-coder-calls), repeated with `parallel_tool_calls` |
 | gpt-oss | a header addressed to `functions.` | the name, the rest of the header, and the arguments; one call, which ends the turn ([below](#gpt-oss-calls)) |
+| Gemma 4 | `<\|tool_call>` | the call [below](#gemma-4-calls), repeated with `parallel_tool_calls`, with nothing between two calls |
 
 - A turn without a call ends as before, and its text is unconstrained.
 - After a call only whitespace or another call may follow.
@@ -1701,23 +1712,25 @@ llama.cpp's own rule:
   llama-server. With `false` a Hermes turn stops after its first block;
   llama-server's grammar lets it write another and returns both.
 - A `parameters` schema with an unknown `type`, or a `$ref` to another
-  document or to nothing, is a 400, as in llama-server. A keyword only
+  document or to nothing, is a 400, as in llama-server; on Gemma 4 that
+  tool's calls may then hold any arguments, also as there. A keyword only
   frink's converter refuses (a numeric range, `allOf`, `not`, a `pattern`
   without anchors, `format: email`) leaves the calls of that request
   unconstrained, with a warning in the log.
 - A request that continues an assistant message goes on from where that
   message stops, as in llama-server: inside its thought, its text, or a
   call it has begun. This holds for the grammars that are not lazy
-  (Qwen3-Coder's and gpt-oss's), also under a forced `tool_choice`. When
-  no call can follow the continued text, the request is a 400.
+  (Qwen3-Coder's, gpt-oss's and Gemma 4's), also under a forced `tool_choice`. When
+  no call can follow the continued text, the request is a 400: on
+  Gemma 4 and gpt-oss a forced call cannot follow text.
 - A request with its own `grammar` or JSON `response_format` runs under
   that one. llama-server refuses a `grammar` beside `tools`.
 
 Every other family samples its calls freely under `auto`, where
 llama-server constrains them:
 
-- Gemma 4, Inkling, Muse Glimmer and Olala: llama.cpp runs a
-  grammar from the first token, with the free text written into it.
+- Inkling, Muse Glimmer and Olala: llama.cpp runs a grammar from the
+  first token, with the free text written into it.
 - GLM, Ling 3, Laguna, Spark 2.5, MiniMax, DeepSeek, Hy3, Mistral Nemo
   and Mistral Small 3.2:
   llama.cpp's rule holds whitespace, argument order or ids that frink's
@@ -1727,7 +1740,7 @@ llama-server constrains them:
 - Templates whose calls frink does not read, such as Kimi, LFM2, Command R
   and Apertus.
 
-CI compares the four rules with libllama's grammar for every template
+CI compares the five rules with libllama's grammar for every template
 llama.cpp bundles, and fails when a template moves between these lists.
 
 ### Qwen3-Coder calls
@@ -1795,10 +1808,45 @@ name no longer matters.
   dropped, so `content` may be empty. A message to another recipient, or a
   reply with no channel, comes back as text.
 
+### Gemma 4 calls
+
+```text
+<|tool_call>call:get_weather{city:<|"|>Rome<|"|>,days:3}<tool_call|>
+```
+
+The template selects this format, as in llama.cpp: one that holds
+`'<|tool_call>call:'`. The served name does not matter. One grammar,
+llama.cpp's, serves `auto`, `required` and a named `tool_choice`. It is
+not lazy: under `auto` it reads free text up to a call, and a forced turn
+is one thought or none, then the call.
+
+- **Scalar types are not enforced**, also under a forced `tool_choice`,
+  as in llama.cpp: a `days` declared `integer` may come back as a string.
+  `enum`, `const`, `pattern` and bounds are not enforced either, so check
+  the values.
+- `object` and `array` arguments work, at any depth. Their shape is
+  enforced: the names, which of them are required, and an array's item
+  shape, but not its length.
+- The arguments come in the order the template writes them, sorted by
+  name without regard to case. An optional one may be left out.
+- A `parameters` schema llama.cpp cannot read (an unknown `type`, a
+  `$ref` to nothing) leaves that tool's arguments free, with a warning in
+  the log.
+- `arguments` come back as JSON. A string ends only at `<|"|>`, so it may
+  hold `<tool_call|>`. Text after a call is dropped, as in llama.cpp.
+- A named `tool_choice` allows that tool alone. **frink differs** here:
+  llama.cpp's Gemma 4 rule lets the model call any offered tool.
+- For a reply sampled without the grammar, **frink keeps** what
+  llama.cpp drops: a call whose arguments are out of order, missing,
+  undeclared or a string without its quotes, a second call after text or
+  whitespace, and the text from a channel other than `thought` or from a
+  stray `<channel|>` on.
+
 ### Forced tool calls
 
-Every format but [Qwen3-Coder's](#qwen3-coder-calls) and
-[gpt-oss's](#gpt-oss-calls) is described here.
+Every format but [Qwen3-Coder's](#qwen3-coder-calls),
+[gpt-oss's](#gpt-oss-calls) and [Gemma 4's](#gemma-4-calls) is described
+here.
 `tool_choice: "required"` and a named `tool_choice` use a lazy grammar
 built from the request's `tools`; each tool's `arguments` rule is its
 `parameters` schema compiled to GBNF, and a named choice narrows the
@@ -1816,15 +1864,13 @@ a call runs to `max_tokens` and finishes `"length"`.
 | JSON payload | Hermes/Qwen2.5, Llama 3, Mistral | a marker, a JSON object naming the tool, a closing marker |
 | Named | `ministral3` | `[TOOL_CALLS]NAME[ARGS]`, then JSON |
 | Elements | `glm47`, `minimax`, `deepseekv32`, `minimax_m3` | an invoke element holding one element per argument |
-| Pairs | `gemma4` | `call:NAME{k:v,k:v}`, the values in Gemma's own quoting |
 | Inkling | `inkling` | `<\|content_invoke_tool_json\|>{"name":"NAME","args":{…}}<\|end_message\|>`, triggered on the call marker so the header and name before it are free |
 
 The grammar's literals come from the same marker description the
 streaming parser reads, so forced output always parses back.
 
-Refused by property name: on `gemma4`, an `object` or `array` argument
-(Gemma's DSL spelling would come back as a string); on the element
-formats, a property with no declared `type`.
+Refused by property name, on the element formats: a property with no
+declared `type`.
 
 `muse_glimmer` is a 501 naming the format: its call boundary depends on
 the channel, and forcing the channel header needs facts about the

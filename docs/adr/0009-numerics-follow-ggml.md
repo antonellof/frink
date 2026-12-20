@@ -83,6 +83,13 @@ frink uses.
   And a reply its parser fails comes back without a call: one to a tool
   that was not offered is dropped, a message to another recipient or one
   with no channel is text.
+- Gemma 4's tool calls run under llama.cpp's grammar, which does not hold
+  a scalar to its type, and are read as its parser reads them (#898), with
+  three deviations. A named `tool_choice` allows only that tool. A call
+  sampled without the grammar is kept where llama.cpp drops it for its
+  arguments (out of order, missing, undeclared, a string without quotes)
+  or for what stands between it and the call before. And text from a
+  channel other than `thought`, or from a stray `<channel|>`, on is kept.
 - CPU attention over an f16 cache is ggml's flash attention for the
   shape llama.cpp picks: under 64 query rows (every decode step) the
   one-chunk kernel, the K·Q dot in the host ggml's

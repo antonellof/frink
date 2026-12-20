@@ -262,6 +262,11 @@ fn checked_in_grammars_match_libllama() {
             include_str!("../tests/llama_grammars/openai-gpt-oss-120b.json"),
             "gpt-oss",
         ),
+        (
+            include_str!("../tests/llama_grammars/google-gemma-4-31B-it.jinja"),
+            include_str!("../tests/llama_grammars/google-gemma-4-31B-it.json"),
+            "gemma-4",
+        ),
     ];
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let walks: Vec<_> = checked_in
@@ -364,6 +369,7 @@ const DIFFER: &[&str] = &[
     "gpt-oss/continue: thought and answer, required: 501",
     "gpt-oss/continue: closed thought, required: 501",
     "gpt-oss/continue: inside a call: 501",
+    "gemma-4/named: \"<|tool_call>call:\": only theirs takes 'g'",
 ];
 
 /// The bundled templates llama-server renders and constrains, and this
@@ -420,7 +426,6 @@ const FREE: &[&str] = &[
     "deepseek-ai-DeepSeek-V3.2",
     "deepseek-ai-DeepSeek-V4-Flash-0731",
     "deepseek-ai-DeepSeek-V4",
-    "google-gemma-4-31B-it",
     "inclusionai-ling-3.0-flash",
     "llama-cpp-deepseek-r1",
     "llm-jp-llm-jp-4.1-8b-thinking",
