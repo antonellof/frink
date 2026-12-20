@@ -46,6 +46,9 @@ struct Shape {
     name: String,
     flags: Vec<String>,
     body: Value,
+    /// The only templates it is asked of, by name; every one when absent.
+    #[serde(default)]
+    templates: Option<Vec<String>>,
 }
 
 fn spec() -> Spec {
@@ -258,6 +261,9 @@ fn census_of(dir: &Path) -> Census {
         let name = path.file_stem().unwrap().to_str().unwrap().to_string();
         let source = std::fs::read_to_string(path).unwrap();
         for shape in &spec.shapes {
+            if shape.templates.as_ref().is_some_and(|t| !t.contains(&name)) {
+                continue;
+            }
             census.checked += 1;
             let llama = llama_prompt(dir, &name, shape);
             let differs = |served: &str| {
@@ -503,6 +509,7 @@ fn effort_prompt(name: &str, flags: &[&str], body: Value) -> Result<String, Stri
         name: "effort".to_string(),
         flags: flags.iter().map(|f| f.to_string()).collect(),
         body,
+        templates: None,
     };
     frink_prompt(&effort_template(name), &spec(), &shape)
 }

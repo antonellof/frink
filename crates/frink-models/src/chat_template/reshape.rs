@@ -15,7 +15,7 @@
 //!    (`workaround::func_args_not_string`). Every other template gets the
 //!    string: Functionary v3.2 concatenates it.
 //! 4. The handler `common_chat_template_detect_params_init` picks from
-//!    the template's source rewrites the messages for its family. Five
+//!    the template's source rewrites the messages for its family. Six
 //!    of them do: [`Family`].
 
 use std::borrow::Cow;
@@ -39,6 +39,10 @@ pub enum Family {
     /// a system or assistant turn's reasoning and text become typed
     /// content blocks.
     Ministral3,
+    /// gpt-oss and LLM-jp 4.1 (`common/parsers/gpt-oss.cpp`,
+    /// `llm-jp-harmony.cpp`): an assistant turn with a thought and a call
+    /// loses its text, because the template raises on all three.
+    Harmony,
     /// K2 Horizon (`common/parsers/k2-horizon.cpp`): every assistant turn
     /// carries `reasoning_content`, empty when it had none, because the
     /// template raises on one without.
@@ -67,9 +71,14 @@ impl Family {
             && !has("[CALL_ID]")
         {
             Some(Self::Ministral3)
+        } else if has("chat_format=llm-jp-harmony-v1")
+            // Not the XML dialect, which upstream handles apart.
+            || (has("<|channel|>") && !(has("<|constrain|>xml") && has("rfl:parameter")))
+        {
+            Some(Self::Harmony)
         } else if has("<|ifm|im_start|>") && has("<ifm|tool_calls>") {
             Some(Self::K2Horizon)
-        } else if has("'<|tool_call>call:'") {
+        } else if has(super::GEMMA4) {
             (!has("{#- OpenAI Chat Completions:")).then_some(Self::Gemma4Legacy)
         } else if has("[source_lang_code]") && has("[target_lang_code]") {
             Some(Self::TranslateGemma)
@@ -122,6 +131,7 @@ impl Reshape {
         match self.family {
             Some(Family::Apertus15) => apertus_1_5(messages),
             Some(Family::Ministral3) => ministral3(messages),
+            Some(Family::Harmony) => harmony(messages),
             Some(Family::K2Horizon) => k2_horizon(messages),
             Some(Family::Gemma4Legacy) => *messages = gemma4_tool_responses(messages),
             Some(Family::TranslateGemma) => translate_gemma(messages, kwargs)?,
@@ -333,6 +343,18 @@ fn apertus_1_5(messages: &mut [Value]) {
     }
 }
 
+/// `common_chat_params_init_gpt_oss`. Upstream copies the thought to
+/// `thinking` here too, which every message already carries.
+fn harmony(messages: &mut [Value]) {
+    for message in messages {
+        if message["reasoning_content"].is_string() && has_tool_calls(message) {
+            if let Some(obj) = message.as_object_mut() {
+                obj.remove("content");
+            }
+        }
+    }
+}
+
 /// `common_chat_params_init_k2_horizon`.
 fn k2_horizon(messages: &mut [Value]) {
     for message in messages {
@@ -514,7 +536,34 @@ mod tests {
             Family::detect("[source_lang_code][target_lang_code]"),
             Some(Family::TranslateGemma)
         );
+        let harmony = "<|channel|>";
+        assert_eq!(Family::detect(harmony), Some(Family::Harmony));
+        assert_eq!(
+            Family::detect("chat_format=llm-jp-harmony-v1"),
+            Some(Family::Harmony)
+        );
+        assert_eq!(
+            Family::detect(&format!("{harmony}<|constrain|>xml rfl:parameter")),
+            None
+        );
         assert_eq!(Family::detect("{{ messages }}"), None);
+    }
+
+    /// The thought stays and the text goes, and only on a turn with both a
+    /// thought and a call.
+    ///
+    /// Sabotage: drop the `has_tool_calls` test, or the call to `harmony`.
+    #[test]
+    fn harmony_drops_the_text_beside_a_thought_and_a_call() {
+        let turns = json!([
+            {"role": "assistant", "content": "T", "reasoning_content": "R", "tool_calls": [{}]},
+            {"role": "assistant", "content": "T", "reasoning_content": "R"},
+            {"role": "assistant", "content": "T", "tool_calls": [{}]},
+        ]);
+        let mut want = turns.clone();
+        want[0].as_object_mut().unwrap().remove("content");
+        let out = reshaped(Some(Family::Harmony), false, turns, json!({}));
+        assert_eq!(out, want);
     }
 
     /// The system text joins the next message's with a newline, and a

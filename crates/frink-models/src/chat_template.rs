@@ -172,6 +172,10 @@ pub struct RenderOptions {
     pub enable_thinking: Option<bool>,
 }
 
+/// What upstream knows a Gemma 4 template by (`common/chat.cpp`). The
+/// server's reader of its replies tests for the same string.
+pub const GEMMA4: &str = "'<|tool_call>call:'";
+
 impl ChatTemplate {
     /// Compiles `source` as Jinja2. Errors are returned, never swallowed.
     pub fn from_jinja(source: &str) -> Result<Self, TemplateError> {
@@ -303,7 +307,19 @@ impl ChatTemplate {
     ) -> Result<String, TemplateError> {
         match &*self.0 {
             Kind::Builtin(b) => Ok(render_builtin(*b, messages, opts)),
-            _ => self.render_values(content::as_values(messages), opts),
+            _ => {
+                let mut prompt = self.render_values(content::as_values(messages), opts)?;
+                // `common_chat_params_init_gemma4`: after the result of a
+                // turn that had text beside its call, the template closes
+                // the turn and opens none for the model.
+                if opts.add_generation_prompt
+                    && prompt.ends_with("<turn|>\n")
+                    && self.source().is_some_and(|s| s.contains(GEMMA4))
+                {
+                    prompt.push_str("<|turn>model\n");
+                }
+                Ok(prompt)
+            }
         }
     }
 

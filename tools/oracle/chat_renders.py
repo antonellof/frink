@@ -95,6 +95,9 @@ def main():
         rendered.mkdir()
         template_caps = None
         for shape in spec["shapes"]:
+            # A request only some templates are asked, by name.
+            if name not in shape.get("templates", [name]):
+                continue
             prompt, (caps, error) = render(args.chat_render, source, spec, shape)
             if prompt is not None:
                 (rendered / f"{shape['name']}.prompt").write_bytes(prompt)

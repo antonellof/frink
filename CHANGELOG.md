@@ -184,6 +184,11 @@ are the ones worth reading twice.
   `preserved_tokens`, `reasoning_control` and `reasoning_budget_tokens` are a
   501 where they ask for something. A negative `t_max_predict_ms`,
   llama-server's default, is no longer refused.
+- **A replayed turn with text and a tool call reaches the template as
+  llama.cpp sends it (#967).** LFM2.5 lost the thought. gpt-oss and LLM-jp 4.1,
+  whose templates refuse the three together, got the text and lost the
+  thought; they now get the thought, as in llama-server. After a result that
+  answers such a turn, Gemma 4's prompt did not open the model's next turn.
 
 ## [0.80.0] - 2026-12-20
 

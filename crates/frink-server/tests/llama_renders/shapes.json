@@ -775,6 +775,234 @@
           }
         ]
       }
+    },
+    {
+      "name": "thought_text_tool",
+      "flags": [],
+      "body": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "description": "Weather for a city",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Weather in Rome?"
+          },
+          {
+            "role": "assistant",
+            "content": "Let me look.",
+            "reasoning_content": "I need the tool.",
+            "tool_calls": [
+              {
+                "id": "call00001",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": "{\"city\": \"Rome\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call00001",
+            "content": "18 C"
+          }
+        ]
+      }
+    },
+    {
+      "name": "text_tool_continued_content",
+      "templates": [
+        "google-gemma-4-31B-it"
+      ],
+      "flags": [],
+      "body": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "description": "Weather for a city",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Weather in Rome?"
+          },
+          {
+            "role": "assistant",
+            "content": "Let me look.",
+            "tool_calls": [
+              {
+                "id": "call00001",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": "{\"city\": \"Rome\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call00001",
+            "content": "18 C"
+          },
+          {
+            "role": "assistant",
+            "content": "It is"
+          }
+        ]
+      }
+    },
+    {
+      "name": "text_tool_continued_both",
+      "templates": [
+        "google-gemma-4-31B-it"
+      ],
+      "flags": [],
+      "body": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "description": "Weather for a city",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Weather in Rome?"
+          },
+          {
+            "role": "assistant",
+            "content": "Let me look.",
+            "tool_calls": [
+              {
+                "id": "call00001",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": "{\"city\": \"Rome\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call00001",
+            "content": "18 C"
+          },
+          {
+            "role": "assistant",
+            "content": "It is",
+            "reasoning_content": "Hm"
+          }
+        ]
+      }
+    },
+    {
+      "name": "text_tool_continued_thought",
+      "templates": [
+        "google-gemma-4-31B-it"
+      ],
+      "flags": [],
+      "body": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "description": "Weather for a city",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ]
+              }
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Weather in Rome?"
+          },
+          {
+            "role": "assistant",
+            "content": "Let me look.",
+            "tool_calls": [
+              {
+                "id": "call00001",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": "{\"city\": \"Rome\"}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call00001",
+            "content": "18 C"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "Hm"
+          }
+        ]
+      }
     }
   ]
 }
