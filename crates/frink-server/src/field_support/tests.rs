@@ -395,16 +395,12 @@ fn cases() -> Vec<Case> {
         case("presence_penalty", json!(2.0)).with(mostly_a.clone()),
         // A bias keeps "A" ahead until the penalty divides what the bias
         // gave it, so this is red with the penalties before the bias (#953).
-        case("repetition_penalty", json!(1e6))
-            .with(mostly_a.clone())
-            .on(|w| !w.is_native()),
+        case("repetition_penalty", json!(1e6)).with(mostly_a.clone()),
         case("repeat_penalty", json!(1e6))
             .with(mostly_a)
             .on(Wire::is_native),
         // Below 1 it raises the prompt's own tokens, whatever the model says.
-        case("repetition_penalty", json!(0.01))
-            .with(json!({"temperature": 0.0}))
-            .on(|w| !w.is_native()),
+        case("repetition_penalty", json!(0.01)).with(json!({"temperature": 0.0})),
         case("repeat_penalty", json!(0.01))
             .with(json!({"temperature": 0.0}))
             .on(Wire::is_native),
@@ -420,6 +416,13 @@ fn cases() -> Vec<Case> {
         case("stop", json!(["A"])).with(only_a),
         case("ignore_eos", json!(true)).with(only_eos),
         case("max_tokens", json!(3)).on(|w| !w.is_native()),
+        // Other names of the native `n_predict`.
+        case("max_tokens", json!(3))
+            .with(json!({"n_predict": null, "max_tokens": 8}))
+            .on(Wire::is_native),
+        case("max_completion_tokens", json!(3))
+            .with(json!({"n_predict": null, "max_completion_tokens": 8}))
+            .on(Wire::is_native),
         case("n_predict", json!(3)).on(Wire::is_native),
     ]
 }
