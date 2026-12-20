@@ -50,8 +50,8 @@
 //! - **No audio or video** (#855).
 //! - **CPU and Metal builds only** until the rest of step 6, on the
 //!   private decode loop and the batch scheduler, each request's KV
-//!   contiguous: `--mmproj` is refused at startup beside the KV pool, the
-//!   paged store and a draft model. On Metal the encoder runs on the
+//!   contiguous: `--mmproj` is refused at startup beside the paged store
+//!   and a draft model. On Metal the encoder runs on the
 //!   device unless
 //!   `--no-mmproj-offload` or `-dev cpu` keeps it on the host
 //!   ([`encoder_device`]).
@@ -102,7 +102,6 @@ static PROJECTOR: OnceLock<Projector> = OnceLock::new();
 /// What else the server was started with that an image prompt cannot
 /// run beside.
 pub(crate) struct Conflicts {
-    pub(crate) kv_pool: bool,
     pub(crate) paged_kv: bool,
     pub(crate) draft: bool,
 }
@@ -167,7 +166,6 @@ fn check(
         ),
     };
     for (on, what) in [
-        (conflicts.kv_pool, "FRINK_KV_POOL_BLOCKS"),
         (conflicts.paged_kv, "FRINK_PAGED_KV_BLOCKS"),
         (conflicts.draft, "a draft model (--model-draft)"),
     ] {
@@ -834,16 +832,17 @@ fn planned(
 }
 
 /// `mtmd_helper_eval_chunks` from where `prompt` starts, into a copy of
-/// the prefix it holds or fresh caches, at the server's `n_batch` (`-b`).
+/// the prefix it holds or `fresh` caches, at the server's `n_batch` (`-b`).
 /// Returns the caches, the last token's logits and the position the next
 /// token goes at.
 pub(crate) fn prefill(
     decoder: &Decoder,
     prompt: &MediaPrompt,
+    fresh: impl FnOnce() -> Result<Vec<KvCache>, DecodeError>,
 ) -> Result<(Vec<KvCache>, Vec<f32>, usize), DecodeError> {
     let mut caches = match &prompt.held {
         Some(held) => held.restore(),
-        None => decoder.config.new_kv_caches(),
+        None => fresh()?,
     };
     let start = prompt.start.next.0;
     if let Some(logits) = prompt.held.as_ref().and_then(HeldPrefix::pending_logits) {

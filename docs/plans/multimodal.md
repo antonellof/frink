@@ -809,8 +809,7 @@ Refused by name, and why:
   `/admin/models/load` swaps in gets none.
 - **At startup**: `--mmproj` on a CUDA, ROCm or Vulkan build (step 6), on
   a dedicated engine, an encoder or the synthetic demo, beside
-  continuous batching, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS`
-  or a draft model (an image prompt is prefilled into a contiguous
+  `FRINK_PAGED_KV_BLOCKS` or a draft model (an image prompt is prefilled into a contiguous
   cache of its own, its positions running behind its rows), and a
   projector whose rows are not the text model's width.
 - **Per request**: `truncate_prompt_tokens` and `prompt_logprobs` with
@@ -2440,11 +2439,32 @@ the tokens of a server with nothing stored and run while another holder
 has the encoder; a prompt cut back to before its second image under
 M-RoPE; another image of the same size, alone and as the second image.
 
+### Images on the KV pool
+
+With `FRINK_KV_POOL_BLOCKS` or `FRINK_KV_BYTE_BUDGET`, an image prompt
+reserves blocks for every row it may hold, its images' rows included, as
+a text prompt does for its tokens (`generate/kv_pool.rs`).
+
+- **Never fits**: refused by arithmetic before an image is encoded. The
+  context ceiling and this are one function (`fitted_max_tokens`), asked
+  before the encode and again by `generate`.
+- **Blocks held by others**: they are taken after the encode, where a
+  text prompt takes its own, so a request that waits out
+  `FRINK_KV_POOL_QUEUE_TIMEOUT_MS` gets its 503 with its images already
+  encoded. Taken before, they would be held idle through the wait for the
+  encoder and for the LoRA lease, which another request may hold while it
+  waits for those blocks.
+- The prefix cache is not read under a pool, as for text.
+
+Proof (`media/tests/served/pooled.rs`, on the host and on Metal): every
+server golden through every route, on a pool of exactly the blocks it
+needs, all of them given back. On the host: the refusal one block short
+while another holds the encoder, and the 503 and its retry.
+
 ## What remains
 
-- **The rest of the server's media surface**, in this order: an image
-  prompt on the KV pool; the paged store, with the prefix cache's
-  identity keys. And images in a
+- **The rest of the server's media surface**: an image prompt on the
+  paged store, with the prefix cache's identity keys. And images in a
   list of `/completion` prompts (a list is refused whatever it holds).
   A remote fetch is not planned (step 5b says why).
 - **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate

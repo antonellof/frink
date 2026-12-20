@@ -256,7 +256,6 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     let mmproj = fixture("qwen3vl_mmproj_tiny.gguf");
     let loaded = crate::model::load_from_path(&text).unwrap().model;
     let none = || Conflicts {
-        kv_pool: false,
         paged_kv: false,
         draft: false,
     };
@@ -274,13 +273,6 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     assert!(check(&loaded, Some(&text), &mmproj, none()).is_ok());
     assert!(refusal(None, &mmproj, none()).contains("needs a model"));
     for (conflicts, needle) in [
-        (
-            Conflicts {
-                kv_pool: true,
-                ..none()
-            },
-            "FRINK_KV_POOL_BLOCKS",
-        ),
         (
             Conflicts {
                 paged_kv: true,
@@ -361,6 +353,7 @@ mod served {
 
     mod batched;
     mod other_routes;
+    mod pooled;
     mod prefix;
 
     /// A libmtmd golden (`frink-models/tests/fixtures/mtmd_decode/`,

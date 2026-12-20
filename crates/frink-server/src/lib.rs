@@ -2508,12 +2508,16 @@ fn run_generation_emit(
                 let seat = batcher.reserve(rows, params.max_tokens)?;
                 return Ok((Some(seat), None));
             }
-            if let Some(ceiling) = ceiling {
-                ceiling.fit(rows.0, params.max_tokens)?;
-            }
-            // The lock is let go here, before anything is encoded.
-            let held = prefix_cache.and_then(|pc| {
-                let decoder = model.gguf_decoder()?;
+            // Any other model was refused with its image already.
+            let Some(decoder) = model.gguf_decoder() else {
+                return Ok((None, None));
+            };
+            let max = params.max_tokens;
+            generate::kv_pool::fitted_max_tokens(decoder, ceiling, kv_pool, rows.0, max)?;
+            // A restored prefix holds no blocks of the pool, so under one
+            // it is not looked for (`generate::generate`). The lock is let
+            // go here, before anything is encoded.
+            let held = prefix_cache.filter(|_| kv_pool.is_none()).and_then(|pc| {
                 let scope = Scope::of(decoder, image_lora.as_deref(), params.cache_salt);
                 pc.lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -5125,7 +5129,6 @@ async fn run(mcp_config_path: Option<PathBuf>, exit_on_stdin_close: bool) -> any
     media::install(
         &loaded,
         media::Conflicts {
-            kv_pool: kv_pool.is_some(),
             paged_kv: paged_kv.is_some(),
             draft: draft.is_some(),
         },
