@@ -36,19 +36,19 @@ fn cached(case: Case) -> Cached {
     }
 }
 
-fn text(t: &str) -> Part {
+pub(super) fn text(t: &str) -> Part {
     Part::Text(t.into())
 }
 
-struct Answer {
-    content: String,
-    rows: u64,
-    cached: Option<u64>,
+pub(super) struct Answer {
+    pub(super) content: String,
+    pub(super) rows: u64,
+    pub(super) cached: Option<u64>,
 }
 
 /// One chat request whose rendered prompt is `parts`, then each of
 /// `later`'s messages.
-async fn ask(app: &axum::Router, parts: &[Part], later: &[(&str, &str)]) -> Answer {
+pub(super) async fn ask(app: &axum::Router, parts: &[Part], later: &[(&str, &str)]) -> Answer {
     let content: Vec<_> = parts
         .iter()
         .map(|p| match p {
@@ -98,11 +98,11 @@ async fn ask_without_encoding(
 }
 
 /// [`ask`] of a server with nothing stored.
-async fn fresh(case: Case, parts: &[Part], later: &[(&str, &str)]) -> Answer {
+pub(super) async fn fresh(case: Case, parts: &[Part], later: &[(&str, &str)]) -> Answer {
     ask(&app(case).0, parts, later).await
 }
 
-const EVERY: [Case; 9] = [
+pub(super) const EVERY: [Case; 9] = [
     ONE, TWO, GEMMA3, PIXTRAL, LLAVA, LLAVA16, IDEFICS3, INTERNVL, MINICPMV,
 ];
 

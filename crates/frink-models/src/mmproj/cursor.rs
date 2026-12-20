@@ -97,14 +97,20 @@ impl ChunkRun {
         }
     }
 
-    /// Past the first `rows` tokens of a prompt whose first chunk is text
-    /// at least that long: what a cached prefix already holds.
-    pub fn past_text(rows: CacheRows) -> Self {
-        ChunkRun {
-            chunk: 0,
-            offset: rows.0,
-            at: Cursor::after_text(rows.0),
+    /// Past the rows the caches already hold, which stand at `at`: what a
+    /// cached prefix leaves to run. `from` is where `chunks` starts, and
+    /// not after it.
+    pub fn past(chunks: &[Chunk], from: Cursor, at: Cursor) -> Self {
+        let mut run = ChunkRun::from_start(at);
+        run.offset = at.rows.0 - from.rows.0;
+        while let Some(rows) = chunks.get(run.chunk).map(chunk_rows) {
+            if run.offset < rows {
+                break;
+            }
+            run.offset -= rows;
+            run.chunk += 1;
         }
+        run
     }
 
     /// Where the sequence stands. Inside an image, `next` is still the
@@ -291,8 +297,39 @@ mod tests {
     #[test]
     fn a_cached_text_prefix_is_not_run_again() {
         let chunks = [Chunk::Text(vec![1, 2, 3, 4])];
-        let run = ChunkRun::past_text(CacheRows(3));
+        let run = ChunkRun::past(&chunks, Cursor::default(), Cursor::after_text(3));
         assert_eq!(run.at(), Cursor::after_text(3));
         assert_eq!(run.next(&chunks, 8, 8), Some(Batch::Text(&[4])));
+    }
+
+    /// A prefix may end at an image or past several chunks, and the run
+    /// goes on from there at the position the caller names.
+    ///
+    /// Sabotage: leave `run.chunk` at 0 in `past`; red.
+    #[test]
+    fn a_cached_prefix_may_hold_images() {
+        let chunks = [
+            Chunk::Text(vec![1, 2, 3]),
+            image(RowAttention::Causal),
+            Chunk::Text(vec![4, 5]),
+        ];
+        let at = |rows| Cursor {
+            rows: CacheRows(rows),
+            next: RopePos(rows.min(7)),
+        };
+        let mut run = ChunkRun::past(&chunks, Cursor::default(), at(3));
+        assert!(matches!(run.next(&chunks, 64, 64), Some(Batch::Image(s)) if s.rows() == 12));
+        run.pass(&chunks, 12);
+        assert_eq!(run.next(&chunks, 64, 64), Some(Batch::Text(&[4, 5])));
+        let run = ChunkRun::past(&chunks, Cursor::default(), at(16));
+        assert_eq!(run.at(), at(16));
+        assert_eq!(run.next(&chunks, 64, 64), Some(Batch::Text(&[5])));
+        assert_eq!(
+            ChunkRun::past(&chunks, Cursor::default(), at(17)).next(&chunks, 64, 64),
+            None
+        );
+        // The same place in the chunks after the image.
+        let run = ChunkRun::past(&chunks[2..], at(15), at(16));
+        assert_eq!(run.next(&chunks[2..], 64, 64), Some(Batch::Text(&[5])));
     }
 }

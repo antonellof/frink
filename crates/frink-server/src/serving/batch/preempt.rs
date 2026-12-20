@@ -98,7 +98,7 @@ impl Slot {
             .answer
             .as_mut()
             .expect("an admitted row always carries its answer");
-        publish_row(&mut kv, job.prompt.ids(), &answer.generated_ids, written);
+        publish_row(&mut kv, &job.prompt, &answer.generated_ids, written);
         // The lease returns its pages here, after the tree has retained
         // the ones it kept.
         drop(kv);

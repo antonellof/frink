@@ -808,10 +808,8 @@ Refused by name, and why:
   the model the server starts with and serves that model only; one
   `/admin/models/load` swaps in gets none.
 - **At startup**: `--mmproj` on a CUDA, ROCm or Vulkan build (step 6), on
-  a dedicated engine, an encoder or the synthetic demo, beside
-  `FRINK_PAGED_KV_BLOCKS` or a draft model (an image prompt is prefilled into a contiguous
-  cache of its own, its positions running behind its rows), and a
-  projector whose rows are not the text model's width.
+  a dedicated engine, an encoder or the synthetic demo, beside a draft
+  model (below), and a projector whose rows are not the text model's width.
 - **Per request**: `truncate_prompt_tokens` and `prompt_logprobs` with
   an image.
 
@@ -2461,10 +2459,43 @@ server golden through every route, on a pool of exactly the blocks it
 needs, all of them given back. On the host: the refusal one block short
 while another holds the encoder, and the 503 and its retry.
 
+### Images on the paged store
+
+With `FRINK_PAGED_KV_BLOCKS`, on the private loop and the batch
+scheduler, an image's rows are pages like any other.
+
+- **The tree** (`policy/radix/rows.rs`) spells rows. An image's row is
+  its image (file, part, grid) and its place in it, kept beside the token
+  ids and never made into one. A text sequence has no such list: it is
+  compared as plain ids, after one check that both lists are empty, and
+  costs 24 bytes more per node and per page key (an empty `Vec`).
+- **A match ends at a whole page that cuts no image**
+  (`Rows::whole_pages`): an image is encoded whole, and one whose rows
+  attend to each other must be decoded whole.
+- **The forward** runs on a contiguous copy of the pages, as a text
+  prefill does, through one function (`Decoder::on_contiguous_copy`). The
+  position lag an image leaves travels with the copy and back.
+- **Looked up before the encode, matched at admission.** A request that
+  waits for the encoder pins no page: pinned, they could not be evicted
+  for the requests ahead of it. So the pages may be gone when it is
+  admitted. Then nothing has been sent, the images it had skipped are
+  encoded as well, those already encoded are kept, and it is admitted
+  again (`DecodeError::PrefixEvicted`, caught in `run_generation_emit`).
+  It then holds every row itself, so this happens once at most.
+- **Never fits**: a 400 before the encode (`PagedRoom`), for text too. A
+  batched text row that takes its pages as it decodes
+  (`FRINK_CB_PREEMPT_AFTER_TICKS`) is refused only when its prompt alone
+  could not fit.
+
+Proof: every decode golden on pages of five rows
+(`mtmd_decode_graphs/paged.rs`), and on the host
+(`media/tests/served/paged.rs`), on both loops, every server golden
+through every route, a later turn, another image of the same size, an
+eviction between the lookup and the admission, and the 400.
+
 ## What remains
 
-- **The rest of the server's media surface**: an image prompt on the
-  paged store, with the prefix cache's identity keys. And images in a
+- **The rest of the server's media surface**: images in a
   list of `/completion` prompts (a list is refused whatever it holds).
   A remote fetch is not planned (step 5b says why).
 - **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate

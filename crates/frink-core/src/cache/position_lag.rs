@@ -28,8 +28,22 @@ struct Mark {
 }
 
 impl Lag {
-    fn now(&self) -> usize {
+    pub(super) fn now(&self) -> usize {
         self.0.last().map_or(0, |m| m.lag)
+    }
+
+    /// The next row goes at position `next`, with `slots` held
+    /// ([`KvCache::resume_at`]).
+    pub(super) fn resume_at(&mut self, slots: usize, next: usize) {
+        assert!(
+            next <= slots,
+            "resume at position {next}, but the cache holds {slots} slots"
+        );
+        self.cut_to(slots);
+        self.0.push(Mark {
+            slots,
+            lag: slots - next,
+        });
     }
 
     /// Forgets every image that ended past `slots`.
@@ -60,16 +74,7 @@ impl KvCache {
     /// Panics if `next` is past the slots held: a position ahead of
     /// every row would leave a gap the next token attends across.
     pub fn resume_at(&mut self, next: usize) {
-        assert!(
-            next <= self.positions,
-            "resume at position {next}, but the cache holds {} slots",
-            self.positions
-        );
-        self.lag.cut_to(self.positions);
-        self.lag.0.push(Mark {
-            slots: self.positions,
-            lag: self.positions - next,
-        });
+        self.lag.resume_at(self.positions, next);
     }
 
     /// Replaces every row from position `from` on with the ones `push`

@@ -55,6 +55,14 @@ impl QueueGate {
         })
     }
 
+    /// [`Self::requeue`], held by a guard.
+    pub(super) fn slot_again(self: &Arc<Self>) -> QueueSlot {
+        self.requeue();
+        QueueSlot {
+            gate: Some(Arc::clone(self)),
+        }
+    }
+
     /// Frees a slot: the worker has taken the job off the channel, or
     /// the send failed and the job never joined the queue at all.
     pub(super) fn release(&self) {

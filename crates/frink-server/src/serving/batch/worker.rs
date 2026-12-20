@@ -212,13 +212,12 @@ fn cache_aware_pick(
             .iter()
             .take(window)
             .map(|job| {
-                let ids: Vec<u32> = job.prompt.ids().iter().map(|&t| t as u32).collect();
                 let scope = Arc::new(Scope::of(
                     decoder,
                     job.params.lora.as_deref(),
                     job.params.cache_salt,
                 ));
-                tree.cached_len(&scope, &ids)
+                tree.cached_len(&scope, &job.prompt.stored_as())
             })
             .collect()
     };

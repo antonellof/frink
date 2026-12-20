@@ -379,27 +379,35 @@ pub fn prompt_key(chunks: &[Chunk<PlannedPart>], files: &[ImageId]) -> PromptKey
     key
 }
 
-/// `chunks` without their first `rows` rows, which must not end inside
+/// `chunks` cut after their first `rows` rows, which must not end inside
 /// an image.
-pub fn after_rows<T: ChunkRows>(chunks: Vec<Chunk<T>>, rows: CacheRows) -> Vec<Chunk<T>> {
+#[allow(clippy::type_complexity)]
+pub fn split_rows<T: ChunkRows>(
+    chunks: Vec<Chunk<T>>,
+    rows: CacheRows,
+) -> (Vec<Chunk<T>>, Vec<Chunk<T>>) {
     let mut left = rows.0;
-    let mut out = Vec::with_capacity(chunks.len());
+    let (mut before, mut after) = (Vec::new(), Vec::with_capacity(chunks.len()));
     for chunk in chunks {
         match chunk {
-            Chunk::Text(ids) if left < ids.len() => {
-                out.push(Chunk::Text(ids[left..].to_vec()));
+            chunk if left == 0 => after.push(chunk),
+            Chunk::Text(mut ids) if left < ids.len() => {
+                after.push(Chunk::Text(ids.split_off(left)));
+                before.push(Chunk::Text(ids));
                 left = 0;
             }
-            Chunk::Text(ids) => left -= ids.len(),
-            Chunk::Image(image) if left == 0 => out.push(Chunk::Image(image)),
-            Chunk::Image(image) => {
+            chunk => {
                 left = left
-                    .checked_sub(image.n_tokens())
+                    .checked_sub(match &chunk {
+                        Chunk::Text(ids) => ids.len(),
+                        Chunk::Image(image) => image.n_tokens(),
+                    })
                     .expect("a prefix that ends inside an image");
+                before.push(chunk);
             }
         }
     }
-    out
+    (before, after)
 }
 
 /// A prompt's text tokens, in order: what the repetition penalties read.
@@ -652,23 +660,40 @@ pub fn eval_chunks(
     n_batch: usize,
     kv_caches: &mut [KvCache],
 ) -> Result<Evaluated, String> {
-    if n_batch == 0 {
-        return Err("n_batch must be positive".into());
-    }
-    let mut run = ChunkRun::from_start(Cursor {
+    let run = ChunkRun::from_start(Cursor {
         rows: CacheRows(kv_caches.first().map_or(0, KvCache::positions)),
         next: RopePos(n_past),
     });
+    eval_run(decoder, chunks, run, n_batch, false, kv_caches)
+}
+
+/// [`eval_chunks`] of what `run` has left. `host_kv` is
+/// [`ChunkRun::decode_image`]'s, for every chunk.
+pub fn eval_run(
+    decoder: &Decoder,
+    chunks: &[Chunk],
+    mut run: ChunkRun,
+    n_batch: usize,
+    host_kv: bool,
+    kv_caches: &mut [KvCache],
+) -> Result<Evaluated, String> {
+    if n_batch == 0 {
+        return Err("n_batch must be positive".into());
+    }
     let mut logits = None;
     while let Some(batch) = run.next(chunks, n_batch, n_batch) {
         logits = match batch {
             Batch::Text(ids) => {
-                let out = decoder.forward_batch_last(ids, run.at().next.0, kv_caches);
+                let pos = run.at().next.0;
+                let out = match host_kv {
+                    true => decoder.forward_batch_last_host_kv(ids, pos, kv_caches),
+                    false => decoder.forward_batch_last(ids, pos, kv_caches),
+                };
                 run.text_decoded(chunks, ids.len());
                 Some(out)
             }
             Batch::Image(slice) => {
-                run.decode_image(decoder, chunks, slice, false, kv_caches)?;
+                run.decode_image(decoder, chunks, slice, host_kv, kv_caches)?;
                 None
             }
         };

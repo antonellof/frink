@@ -121,7 +121,7 @@ default.
 | `FRINK_KV_POOL_QUEUE_TIMEOUT_MS` | How long a request waits for free KV before rejection (default `0`). Applies to the pool and paged KV |
 | `FRINK_KV_BYTE_BUDGET` | Byte ceiling for the KV block pool, and for a live re-split of it through `POST /v1/cache/rebuild`. Exclusive with `FRINK_KV_POOL_BLOCKS` |
 | `FRINK_PAGED_KV_BLOCKS` | Blocks per layer of paged KV: shared pages read through a block table. `frink-server` only. Exclusive with `FRINK_KV_POOL_BLOCKS`/`FRINK_KV_BYTE_BUDGET` and `FRINK_PREFIX_CACHE_ENTRIES` (the server stops naming both). Turns on [prefix sharing](#sharing-pages-between-prompts) |
-| `FRINK_PAGED_KV_BLOCK_SIZE` | Positions per paged-KV block. Required with `FRINK_PAGED_KV_BLOCKS` |
+| `FRINK_PAGED_KV_BLOCK_SIZE` | Positions per paged-KV block. Required with `FRINK_PAGED_KV_BLOCKS`. A request that could not fit the whole store (blocks times this) is a 400, not a 503 to retry |
 | `FRINK_PAGED_KV_SLIDE_INTERVAL` | Decode steps between window slides on a paged store (default 128). Applies only when *every* layer slides by the same window |
 | `FRINK_PREFIX_CACHE_ENTRIES` | Prefix-cache capacity for the private decode loop: whole KV snapshots in an LRU, reported under `GET /cache/stats`. Each entry is a full copy (Qwen3-8B: about 1 GiB per 7k tokens), so a single agent client wants 1 or 2. A follow-up turn reuses the last one, greedy Metal requests included, and does not encode the images in it again; unset, an image chat encodes every image each turn (#940). An entry serves only the model and LoRA scales that computed it, and a model swap empties the cache. Keeps the private loop and is refused beside paged KV. On a dedicated engine (Kimi, MLA, Gemma-4, GLM-5.2, Inkling 2), which builds its own state per request, it and `FRINK_KV_POOL_BLOCKS` are refused at startup |
 | `FRINK_EXPERT_CACHE_BYTES` | MoE expert-streaming cache budget; see [Expert streaming](#expert-streaming) |
@@ -212,7 +212,11 @@ back pressure is the page store running out plus
 A request that sends `cache_salt` gets its own tree (same page pool),
 and so does every model and set of LoRA scales, since a page answers
 only for the weights that computed it. Eviction takes from each tree in
-turn. A model swap frees the old model's pages at once, or, for a page a
+turn. An image's rows are in the tree too, known by the image's file, so
+a later turn neither decodes nor encodes them again. A page that ends
+inside an image is reused only by a prompt that goes on past that image:
+a request starts from the last page that cuts none, so small blocks reuse
+more of a prompt with images. A model swap frees the old model's pages at once, or, for a page a
 request is still reading, when that request ends. The store keeps the
 shape of the model the server started with, so `/admin/models/load`
 refuses a model that keeps KV rows of another width or type, or has more
