@@ -547,7 +547,7 @@ pub(crate) async fn load_model(
 /// arrives mid-load discards the finished result instead of pretending
 /// the work stopped early. That costs the wasted load and keeps the
 /// reported state true.
-fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, path: String) {
+pub(crate) fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, path: String) {
     struct Guard(Arc<AppState>);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -582,11 +582,13 @@ fn run_load_task(state: Arc<AppState>, task: Arc<Task>, id: String, path: String
         return;
     }
 
-    // A drafter that cannot serve the new model refuses the swap, as it
-    // would have refused the model at startup.
+    // A drafter or a paged store that cannot serve the new model refuses
+    // the swap, as the drafter would have refused the model at startup.
     {
         let target = crate::server_draft::generic_decoder(&loaded);
-        if let Err(e) = crate::server_draft::check_swap(state.draft.as_ref(), target, &id) {
+        let fits = crate::server_draft::check_swap(state.draft.as_ref(), target, &id)
+            .and_then(|()| crate::generate::check_paged_swap(state.paged_kv.as_ref(), target, &id));
+        if let Err(e) = fits {
             tracing::warn!("admin load of '{id}' refused: {e}");
             state.set_last_load_error(Some((id, e.to_string())));
             task.fail(e);

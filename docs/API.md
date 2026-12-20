@@ -402,7 +402,9 @@ After `POST /admin/models/unload`, generation endpoints answer `503`
 with `"type": "model_not_loaded"`, `GET /v1/models` is an empty list,
 and `/health` is `unavailable` (503). Adapters named by `--lora` are
 attached to every checkpoint a load brings in, or the load is refused by
-name.
+name. With `FRINK_PAGED_KV_BLOCKS` a model whose KV rows do not fit the
+store the server started with is refused too, and the old one serves on
+([CONFIG.md](CONFIG.md#sharing-pages-between-prompts)).
 
 ### Tasks
 

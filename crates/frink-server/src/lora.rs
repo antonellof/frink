@@ -492,6 +492,56 @@ pub(crate) mod http_tests {
         Arc::new(state)
     }
 
+    /// The same over a paged store and its radix tree.
+    fn state_with_paged_store(model: Model) -> Arc<crate::AppState> {
+        let store = model.gguf_decoder().unwrap().config.new_paged_kv(4, 256);
+        let mut state = test_state(model, ResponseCache::new(16, Duration::from_secs(60)));
+        state.paged_kv = Some(crate::generate::PagedKvConfig {
+            store: Arc::new(store),
+            queue_wait: Duration::ZERO,
+            radix: Some(Arc::new(std::sync::Mutex::new(
+                crate::policy::radix::SaltedRadix::new(4),
+            ))),
+            slide_interval: 1,
+            anchor_token: None,
+        });
+        Arc::new(state)
+    }
+
+    /// The same served by the batch scheduler.
+    fn state_with_batched_store(model: Model) -> Arc<crate::AppState> {
+        let state = state_with_paged_store(model);
+        let model = Arc::clone(state.active().unwrap().generative().unwrap());
+        let batched = active(model, state.paged_kv.clone());
+        *state.active.write().unwrap() = Some(Arc::new(batched));
+        state
+    }
+
+    /// `model` on the private loop, or with `paged` on a batch scheduler
+    /// over that store.
+    fn active(
+        model: Arc<Model>,
+        paged: Option<crate::generate::PagedKvConfig>,
+    ) -> crate::ActiveModel {
+        use crate::serving::batch::{BatcherConfig, ContinuousBatcher};
+        let batcher = paged.map(|paged| {
+            ContinuousBatcher::spawn_with_config_paged(
+                Arc::clone(model.gguf_decoder().unwrap()),
+                Arc::new(|ids: &[usize]| ids.iter().map(|&id| id as u8).collect()),
+                BatcherConfig::default(),
+                Some(paged),
+            )
+        });
+        crate::ActiveModel {
+            id: None,
+            loaded: crate::Loaded::Generative(model),
+            batcher,
+            ceiling: None,
+            checkpoint_path: None,
+            sampling: Default::default(),
+        }
+    }
+
     /// A chat request's answer and the prompt tokens it reused.
     async fn chat(state: &Arc<crate::AppState>, text: &str, scale: Option<f32>) -> (String, u64) {
         let mut body = serde_json::json!({
@@ -515,15 +565,21 @@ pub(crate) mod http_tests {
     /// Sabotage: leave `lora` out of `frink_models::Scope::of`; red.
     #[tokio::test]
     async fn a_request_under_other_lora_scales_reuses_no_stored_prefix() {
-        let state = state_with_prefix_cache(model_with_values(40.0, Some("values.gguf".as_ref())));
-        chat(&state, FIRST, Some(1.0)).await;
-        let (same, reused) = chat(&state, THEN, Some(1.0)).await;
+        other_scales(state_with_prefix_cache).await;
+        other_scales(state_with_paged_store).await;
+        other_scales(state_with_batched_store).await;
+    }
+
+    async fn other_scales(state: fn(Model) -> Arc<crate::AppState>) {
+        let served = state(model_with_values(40.0, Some("values.gguf".as_ref())));
+        chat(&served, FIRST, Some(1.0)).await;
+        let (same, reused) = chat(&served, THEN, Some(1.0)).await;
         assert!(reused > 0, "the same scales share a prefix");
 
-        let state = state_with_prefix_cache(model_with_values(40.0, Some("values.gguf".as_ref())));
-        chat(&state, FIRST, Some(1.0)).await;
-        let got = chat(&state, THEN, Some(-1.0)).await;
-        let fresh = state_with_prefix_cache(model_with_values(40.0, Some("values.gguf".as_ref())));
+        let served = state(model_with_values(40.0, Some("values.gguf".as_ref())));
+        chat(&served, FIRST, Some(1.0)).await;
+        let got = chat(&served, THEN, Some(-1.0)).await;
+        let fresh = state(model_with_values(40.0, Some("values.gguf".as_ref())));
         let want = chat(&fresh, THEN, Some(-1.0)).await;
         assert_ne!(want.0, same, "the scales change the answer");
         assert_eq!(got, want, "(answer, cached tokens)");
@@ -532,23 +588,25 @@ pub(crate) mod http_tests {
 
     /// The swap `/admin/models/load` ends in.
     ///
-    /// Sabotage: leave the cache alone in `swap_active` and `model` out
-    /// of `frink_models::Scope::of`; red.
+    /// Sabotage: leave the cache and the store alone in `swap_active` and
+    /// `model` out of `frink_models::Scope::of`; red.
     #[tokio::test]
     async fn a_request_after_a_model_swap_reuses_no_stored_prefix() {
-        let state = state_with_prefix_cache(model_with_values(40.0, None));
-        let (old, _) = chat(&state, THEN, None).await;
-        state.swap_active(Some(Arc::new(crate::ActiveModel {
-            id: Some("other".into()),
-            loaded: crate::Loaded::Generative(Arc::new(model_with_values(-40.0, None))),
-            batcher: None,
-            ceiling: None,
-            checkpoint_path: None,
-            sampling: Default::default(),
-        })));
+        model_swap(state_with_prefix_cache).await;
+        model_swap(state_with_paged_store).await;
+        model_swap(state_with_batched_store).await;
+    }
+
+    async fn model_swap(state: fn(Model) -> Arc<crate::AppState>) {
+        let served = state(model_with_values(40.0, None));
+        let (old, _) = chat(&served, THEN, None).await;
+        let batched = served.active().unwrap().batcher.is_some();
+        let paged = served.paged_kv.clone().filter(|_| batched);
+        let next = active(Arc::new(model_with_values(-40.0, None)), paged);
+        served.swap_active(Some(Arc::new(next)));
         let text = format!("{THEN} again");
-        let got = chat(&state, &text, None).await;
-        let fresh = state_with_prefix_cache(model_with_values(-40.0, None));
+        let got = chat(&served, &text, None).await;
+        let fresh = state(model_with_values(-40.0, None));
         let want = chat(&fresh, &text, None).await;
         assert_ne!(chat(&fresh, THEN, None).await.0, old, "the models differ");
         assert_eq!(got, want, "(answer, cached tokens)");
