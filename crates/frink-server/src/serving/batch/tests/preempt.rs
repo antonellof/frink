@@ -434,6 +434,19 @@ fn two_rows_that_cannot_both_fit_both_finish_with_bounded_preemption() {
 /// reuse, which is the exact mistake the field's doc already warns of.
 #[test]
 fn a_preempted_paged_row_resumes_through_its_own_prefix() {
+    resumes_on_a_paged_store(false);
+}
+
+/// The same once the model has been swapped out: the tree takes nothing
+/// of the row, so it recomputes all it wrote.
+///
+/// Sabotage: take a retired model's pages in `insert_prefix`; red.
+#[test]
+fn a_row_preempted_after_a_model_swap_recomputes() {
+    resumes_on_a_paged_store(true);
+}
+
+fn resumes_on_a_paged_store(swapped_out: bool) {
     let decoder = tiny_decoder();
     let radix = Arc::new(Mutex::new(crate::policy::radix::SaltedRadix::new(4)));
     let paged = PagedKvConfig {
@@ -449,6 +462,9 @@ fn a_preempted_paged_row_resumes_through_its_own_prefix() {
         anchor_token: None,
         slide_interval: crate::policy::pool_budget::DEFAULT_SWA_EVICTION_INTERVAL,
     };
+    if swapped_out {
+        paged.retire(&decoder);
+    }
     let prompts = [vec![1usize, 2, 3], vec![7usize, 8, 9]];
     let reference: Vec<Vec<usize>> = prompts
         .iter()
@@ -477,4 +493,6 @@ fn a_preempted_paged_row_resumes_through_its_own_prefix() {
         "a cold request reports no reuse, whatever it adopted from itself later"
     );
     assert_eq!(b.cached_tokens, Some(0));
+    let held = radix.lock().unwrap().total_size();
+    assert_eq!(held == 0, swapped_out, "the tree holds {held} tokens");
 }

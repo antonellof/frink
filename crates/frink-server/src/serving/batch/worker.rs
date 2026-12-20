@@ -7,8 +7,8 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use frink_core::cache::{KvCache, PagedKvCache};
-use frink_models::Decoder;
 use frink_models::MultiSeqKv;
+use frink_models::{Decoder, Scope};
 
 use crate::generate::{FinishReason, PagedKvConfig, Usage};
 use crate::stop::StopStep;
@@ -98,7 +98,7 @@ pub(super) fn admit(
         // Which of the waiting jobs goes next. Both slices are built
         // from the queue itself, so they cannot be a different length
         // from it.
-        let pick = cache_aware_pick(waiting, paged);
+        let pick = cache_aware_pick(decoder, waiting, paged);
         // What this job takes now: its whole answer, or what its
         // prefill writes when it grows as it decodes (`super::growth`).
         let reservation = Reservation::for_job(&waiting[pick], budget, config, slides);
@@ -188,7 +188,11 @@ pub(super) fn admit(
 /// clock. Asking through the ordinary lookup would make the cache's
 /// own recency reflect what was CONSIDERED rather than what was
 /// served.
-fn cache_aware_pick(waiting: &VecDeque<Job>, paged: Option<&PagedKvConfig>) -> usize {
+fn cache_aware_pick(
+    decoder: &Decoder,
+    waiting: &VecDeque<Job>,
+    paged: Option<&PagedKvConfig>,
+) -> usize {
     if waiting.len() < 2 {
         return 0;
     }
@@ -209,7 +213,12 @@ fn cache_aware_pick(waiting: &VecDeque<Job>, paged: Option<&PagedKvConfig>) -> u
             .take(window)
             .map(|job| {
                 let ids: Vec<u32> = job.prompt.ids().iter().map(|&t| t as u32).collect();
-                tree.cached_len(job.params.cache_salt, &ids)
+                let scope = Arc::new(Scope::of(
+                    decoder,
+                    job.params.lora.as_deref(),
+                    job.params.cache_salt,
+                ));
+                tree.cached_len(&scope, &ids)
             })
             .collect()
     };

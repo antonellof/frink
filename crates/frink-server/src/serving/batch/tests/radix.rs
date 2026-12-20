@@ -16,6 +16,7 @@ use std::sync::mpsc;
 use std::sync::Mutex;
 
 use frink_core::cache::{PageGroup, SharedPagedKv};
+use frink_models::Scope;
 
 use crate::generate::{acquire_paged_caches, PrefixIntent};
 use crate::policy::radix::SaltedRadix;
@@ -83,6 +84,10 @@ fn admit_prefilled(
     max_tokens: usize,
 ) -> Option<(Slot, mpsc::Receiver<BatcherEvent>)> {
     let (job, rx) = paged_job(prompt, max_tokens);
+    Some((prefilled(decoder, config, job)?, rx))
+}
+
+fn prefilled(decoder: &Arc<Decoder>, config: &PagedKvConfig, job: Job) -> Option<Slot> {
     let whole = Reservation::whole(&job);
     let mut prefill =
         accept(decoder, job, /* chunk_size = */ 1, Some(config), whole).into_prefill()?;
@@ -91,7 +96,7 @@ fn admit_prefilled(
         .step_chunk(prefill.state.chunk_ceiling(), N_BATCH)
         .unwrap()
     {}
-    Some((prefill.into_slot(), rx))
+    Some(prefill.into_slot())
 }
 
 /// Finishes a row through the one path every finished row takes, which
@@ -103,15 +108,26 @@ fn finish_row(slot: Slot) {
     rows.flush_finished(&no_budget());
 }
 
+fn salted(salt: Option<u64>) -> PrefixIntent<'static> {
+    PrefixIntent {
+        salt,
+        ..PrefixIntent::default()
+    }
+}
+
 /// The page groups the tree holds for `prompt`, one per block.
-fn published_groups(radix: &Arc<Mutex<SaltedRadix>>, prompt: &[usize]) -> (usize, Vec<u32>) {
+fn published_groups(
+    decoder: &Decoder,
+    radix: &Arc<Mutex<SaltedRadix>>,
+    prompt: &[usize],
+) -> (usize, Vec<u32>) {
     let ids: Vec<u32> = prompt.iter().map(|&t| t as u32).collect();
     let mut tree = radix.lock().unwrap();
-    let m = tree.match_prefix(None, &ids);
-    if m.cached_len == 0 {
+    let m = tree.match_prefix(&Arc::new(Scope::of(decoder, None, None)), &ids);
+    let Some(handle) = m.handle else {
         return (0, Vec::new());
-    }
-    let per_token = tree.matched_indices(m.handle);
+    };
+    let per_token = tree.matched_indices(&handle);
     (
         m.cached_len,
         per_token[..m.cached_len]
@@ -141,7 +157,7 @@ fn a_finished_batched_row_publishes_its_prefix() {
     let (slot, _rx) = admit_prefilled(&decoder, &config, prompt.clone(), 4).expect("admitted");
     finish_row(slot);
 
-    let (cached, groups) = published_groups(&radix, &prompt);
+    let (cached, groups) = published_groups(&decoder, &radix, &prompt);
     assert_eq!(
         cached,
         prompt.len(),
@@ -166,7 +182,7 @@ fn a_second_batched_request_adopts_the_pages_the_first_published() {
     let (first, _rx1) = admit_prefilled(&decoder, &config, prompt.clone(), 4).expect("admitted");
     finish_row(first);
 
-    let (cached, published) = published_groups(&radix, &prompt);
+    let (cached, published) = published_groups(&decoder, &radix, &prompt);
     assert_eq!(cached, prompt.len(), "the first row must have published");
     for &g in &published {
         assert_eq!(
@@ -440,14 +456,8 @@ fn a_salted_paged_request_adopts_only_its_own_callers_pages() {
 
     // Caller A publishes its prefix.
     {
-        let mut lease = acquire_paged_caches(
-            &decoder,
-            &config,
-            &prompt,
-            long,
-            PrefixIntent::sharing(Some(1)),
-        )
-        .expect("the store has pages");
+        let mut lease = acquire_paged_caches(&decoder, &config, &prompt, long, salted(Some(1)))
+            .expect("the store has pages");
         for cache in lease.caches_mut().iter_mut() {
             cache.adopt_blocks(cache.block_table().to_vec(), prompt.len(), BLOCK);
         }
@@ -455,14 +465,8 @@ fn a_salted_paged_request_adopts_only_its_own_callers_pages() {
     }
 
     // The same caller adopts them.
-    let same = acquire_paged_caches(
-        &decoder,
-        &config,
-        &prompt,
-        long,
-        PrefixIntent::sharing(Some(1)),
-    )
-    .expect("the store has pages");
+    let same = acquire_paged_caches(&decoder, &config, &prompt, long, salted(Some(1)))
+        .expect("the store has pages");
     assert!(
         same.adopted_positions(BLOCK) > 0,
         "a caller was not served its own published prefix"
@@ -470,14 +474,8 @@ fn a_salted_paged_request_adopts_only_its_own_callers_pages() {
     drop(same);
 
     // A different caller does not.
-    let other = acquire_paged_caches(
-        &decoder,
-        &config,
-        &prompt,
-        long,
-        PrefixIntent::sharing(Some(2)),
-    )
-    .expect("the store has pages");
+    let other = acquire_paged_caches(&decoder, &config, &prompt, long, salted(Some(2)))
+        .expect("the store has pages");
     assert_eq!(
         other.adopted_positions(BLOCK),
         0,
@@ -538,7 +536,10 @@ fn a_scored_paged_prompt_matches_the_contiguous_scoring() {
         &config,
         &prompt,
         prompt.len() + 4,
-        PrefixIntent::own_prompt_only(None),
+        PrefixIntent {
+            adopt: false,
+            ..PrefixIntent::default()
+        },
     )
     .expect("the store has pages");
     assert_eq!(
@@ -590,14 +591,52 @@ fn a_scored_paged_prompt_matches_the_contiguous_scoring() {
 #[test]
 fn an_already_computed_prompt_is_admitted_ahead_of_a_cold_one() {
     let decoder = tiny_decoder();
-    let (config, _store, _radix) = paged_with_radix(&decoder, 256);
+    let (first, waiting) = admitted_first(&decoder, &decoder, None);
+    assert_eq!(
+        first, WARM,
+        "the job whose prompt is already computed must be admitted first, not the front \
+         of the queue"
+    );
+    assert_eq!(waiting.len(), 1, "the cold job is still waiting");
+    assert_eq!(
+        waiting[0].skips, 1,
+        "the job that was jumped must be one skip older, or the bound never bites"
+    );
+}
+
+/// A prompt another model computed, or this one under other LoRA
+/// scales, is not computed: its job keeps its place.
+///
+/// Sabotage: leave the model or the scales out of the `Scope` in
+/// `cache_aware_pick`; red.
+#[test]
+fn a_prompt_computed_by_other_weights_jumps_no_queue() {
+    let decoder = tiny_decoder();
+    let other = admitted_first(&tiny_decoder(), &decoder, None).0;
+    assert_eq!(other, COLD, "another model's pages");
+    let scaled = admitted_first(&decoder, &decoder, Some(vec![0.5])).0;
+    assert_eq!(scaled, COLD, "pages under other scales");
+}
+
+const WARM: usize = 8;
+const COLD: usize = 9;
+
+/// The prompt length of the job `decoder` admits first when a cold job
+/// waits ahead of one whose prompt `publisher` has computed, and the
+/// queue it leaves. `lora` is the waiting jobs' scales.
+fn admitted_first(
+    publisher: &Arc<Decoder>,
+    decoder: &Arc<Decoder>,
+    lora: Option<Vec<f32>>,
+) -> (usize, VecDeque<Job>) {
+    let (config, _store, _radix) = paged_with_radix(decoder, 256);
     let shared = vec![1usize, 2, 3, 4, 5, 6, 7, 8];
 
     // Publish the shared prefix, so the second job below has a hit and
     // the first does not.
     {
         let mut lease = crate::generate::acquire_paged_caches(
-            &decoder,
+            publisher,
             &config,
             &shared,
             shared.len() + 4,
@@ -610,9 +649,15 @@ fn an_already_computed_prompt_is_admitted_ahead_of_a_cold_one() {
         crate::generate::publish_to_radix(&mut lease, &shared, BLOCK);
     }
 
-    let cold = vec![90usize, 91, 92, 93, 94, 95, 96, 97];
-    let (cold_job, _rx_cold) = paged_job(cold.clone(), 2);
-    let (warm_job, _rx_warm) = paged_job(shared.clone(), 2);
+    // In the vocabulary: a job with a token outside it is refused, and
+    // the next one admitted whatever the pick was.
+    let cold: Vec<usize> = (11..20).collect();
+    assert_eq!((shared.len(), cold.len()), (WARM, COLD));
+    let (mut cold_job, _rx_cold) = paged_job(cold.clone(), 2);
+    let (mut warm_job, _rx_warm) = paged_job(shared.clone(), 2);
+
+    cold_job.params.lora = lora.clone();
+    warm_job.params.lora = lora;
 
     let mut waiting: VecDeque<Job> = VecDeque::new();
     waiting.push_back(cold_job);
@@ -636,7 +681,7 @@ fn an_already_computed_prompt_is_admitted_ahead_of_a_cold_one() {
         ..BatcherConfig::default()
     };
     admit(
-        &decoder,
+        decoder,
         &mut waiting,
         &mut prefills,
         &mut Rows::default(),
@@ -652,17 +697,57 @@ fn an_already_computed_prompt_is_admitted_ahead_of_a_cold_one() {
         1,
         "max_seqs is 1, so exactly one is admitted"
     );
-    assert_eq!(
-        prefills[0].answer.prompt_tokens,
-        shared.len(),
-        "the job whose prompt is already computed must be admitted first, not the front \
-         of the queue"
-    );
-    assert_eq!(waiting.len(), 1, "the cold job is still waiting");
-    assert_eq!(
-        waiting[0].skips, 1,
-        "the job that was jumped must be one skip older, or the bound never bites"
-    );
+    (prefills[0].answer.prompt_tokens, waiting)
+}
+
+/// The model is swapped out while a row is decoding on the old batcher,
+/// one that computed its whole prompt or one that adopted a prefix: it
+/// keeps its pages until it ends, and then none stay behind.
+///
+/// Sabotage: take a retired model's pages in `insert_prefix`, or drop
+/// what `unlock` returns in `PagedLease::drop`; red.
+#[test]
+fn a_row_running_across_a_swap_leaves_no_page_behind() {
+    let decoder = tiny_decoder();
+    let prompt = vec![1usize, 2, 3, 4, 5, 6, 7, 8];
+    for adopted in [0, BLOCK] {
+        let (config, store, radix) = paged_with_radix(&decoder, 64);
+        let free = store.free_groups();
+        let admit = || admit_prefilled(&decoder, &config, prompt.clone(), 4).expect("admitted");
+        if adopted > 0 {
+            finish_row(admit().0);
+        }
+        let (row, _rx) = admit();
+        assert_eq!(row.answer.cached_tokens, Some(adopted));
+        config.retire(&decoder);
+        let held = radix.lock().unwrap().total_size();
+        assert_eq!(held > 0, adopted > 0, "the row still reads its prefix");
+        finish_row(row);
+        assert_eq!(radix.lock().unwrap().total_size(), 0);
+        assert_eq!(store.free_groups(), free, "a page leaked");
+    }
+}
+
+/// A batched job's `cache_salt` reaches the tree at both ends: what it
+/// published is adopted by its own caller and by no other.
+///
+/// Sabotage: give `accept` a default `PrefixIntent`; red.
+#[test]
+fn a_batched_job_adopts_only_its_own_callers_pages() {
+    let decoder = tiny_decoder();
+    let (config, _store, _radix) = paged_with_radix(&decoder, 64);
+    let adopted = |salt: Option<u64>| {
+        let (mut job, _rx) = paged_job(vec![1, 2, 3, 4, 5, 6, 7, 8], 4);
+        job.params.cache_salt = salt;
+        let slot = prefilled(&decoder, &config, job).expect("admitted");
+        let cached = slot.answer.cached_tokens;
+        finish_row(slot);
+        cached
+    };
+    assert_eq!(adopted(Some(1)), Some(0));
+    assert_eq!(adopted(Some(2)), Some(0), "another caller's pages");
+    assert_eq!(adopted(None), Some(0), "a salted caller's pages");
+    assert_eq!(adopted(Some(1)), Some(BLOCK), "its own");
 }
 
 /// **A batched row must REPORT the prefix it reused, not only take it.**

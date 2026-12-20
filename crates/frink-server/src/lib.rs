@@ -764,6 +764,12 @@ impl AppState {
         if let Some(pc) = &self.prefix_cache {
             pc.lock().unwrap_or_else(|p| p.into_inner()).clear();
         }
+        // The paged store's pages are counted, so there a late one is
+        // not taken at all (`generate::PagedKvConfig::retire`).
+        let old = previous.as_ref().and_then(|p| p.generative().ok());
+        if let (Some(paged), Some(old)) = (&self.paged_kv, old.and_then(|m| m.gguf_decoder())) {
+            paged.retire(old);
+        }
         previous
     }
 
