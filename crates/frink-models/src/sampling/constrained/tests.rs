@@ -128,6 +128,29 @@ fn the_masks_before_the_draw_hold_for_both_draws() {
     assert_eq!(draw, Draw::Token { id: 2, probs: None });
 }
 
+/// A bias, then a penalty, on both draws: the first choice, and the one
+/// after the grammar refused it. Token 1 wins only in that order:
+/// `(-1 + 2) / 2` is above token 0's 0.3 and `-1 * 2 + 2` is below it.
+///
+/// Sabotage: penalties before the bias in `chain_input`; red.
+#[test]
+fn the_bias_is_before_the_penalties_on_both_draws() {
+    let params = SamplingParams {
+        repetition_penalty: 2.0,
+        logit_bias: vec![crate::sampling::logit_bias_arg::parse_entry("1+2").unwrap()],
+        ..at(0.0)
+    };
+    let g = grammar(r#"root ::= "a" | "b""#, &[]);
+    for refused_first in [-9.0, 9.0] {
+        let logits = [0.3, -1.0, refused_first, -9.0, -9.0, -9.0];
+        let window = PenaltyWindow::new(&[1], &[]);
+        let draw = Sampler::new(1)
+            .sample_constrained(&logits, &params, window, &mut |_| {}, &g, false)
+            .unwrap();
+        assert_eq!(draw, Draw::Token { id: 1, probs: None });
+    }
+}
+
 /// With nothing left to draw, the answer is the grammar's: finished, or
 /// stuck. Both when the masks before the draw took everything and when
 /// the grammar did.

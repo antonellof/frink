@@ -6,7 +6,7 @@
 //! path as well as the sampled one, which is why it lives beside the
 //! window rather than beside the candidate-list filters.
 
-use super::SamplingParams;
+use super::{logit_bias_arg, SamplingParams};
 use crate::penalty_window::PenaltyWindow;
 
 /// Penalise tokens that already appear in `history`, once each.
@@ -70,9 +70,48 @@ pub(crate) fn apply_history_penalties(
                 *s * params.repetition_penalty
             };
         }
-        *s -= params.frequency_penalty * count as f32;
-        *s -= params.presence_penalty;
+        // One subtraction, as upstream's: two round differently.
+        *s -= count as f32 * params.frequency_penalty + params.presence_penalty;
     }
+}
+
+/// The scores a draw starts from: the logits, the bias, the penalties.
+///
+/// That order is llama.cpp's: `common_sampler_init` adds the logit-bias
+/// sampler before the `--samplers` loop that adds the penalties
+/// (`common/sampling.cpp:338-349`). It shows in the answer, because the
+/// repetition penalty divides a positive logit and multiplies a negative
+/// one, and a bias can change which a token has. Every draw starts here,
+/// the CLI's and the server's, so there is one order (#953).
+pub(crate) fn chain_input(
+    logits: &[f32],
+    params: &SamplingParams,
+    history: PenaltyWindow<'_>,
+) -> Vec<f32> {
+    let mut scores = logits.to_vec();
+    logit_bias_arg::apply(&params.logit_bias, &mut scores);
+    apply_history_penalties(&mut scores, params, history);
+    scores
+}
+
+/// Why a penalty cannot be sampled with, or `None`.
+///
+/// `--repeat-penalty`'s own check (`common/arg.cpp:2118`). llama-server's
+/// JSON has none, and 0 or less undoes a ban there: the bias has made the
+/// logit `-inf` by the time the penalty multiplies it.
+pub fn penalty_refusal(repeat: f32, presence: f32, frequency: f32) -> Option<String> {
+    if !repeat.is_finite() || repeat <= 0.0 || !(1.0 / repeat).is_finite() {
+        return Some(format!(
+            "repeat_penalty {repeat} must be finite and greater than 0"
+        ));
+    }
+    [
+        ("presence_penalty", presence),
+        ("frequency_penalty", frequency),
+    ]
+    .into_iter()
+    .find(|(_, v)| !v.is_finite())
+    .map(|(name, v)| format!("{name} {v} must be finite"))
 }
 
 #[cfg(test)]
@@ -193,5 +232,82 @@ mod tests {
         apply_history_penalties(&mut scores, &params, PenaltyWindow::new(&[], &[0, 0, 0, 0]));
         // 10 - 0.5*4 - 0.25 = 7.75
         assert!((scores[0] - 7.75).abs() < 1e-6, "got {}", scores[0]);
+    }
+
+    /// Bias and penalties on one token, against the chain
+    /// `common_sampler_init` builds at the pin: the score each token is
+    /// left with, bit for bit, and the greedy choice.
+    ///
+    /// Written by `tools/oracle/bias_penalties.cpp` from `cases.json`.
+    ///
+    /// Sabotage: penalties before the bias in `chain_input`; red on the
+    /// cases whose sign the bias flips. Two subtractions in
+    /// `apply_history_penalties`; red on "one subtraction".
+    #[test]
+    fn bias_and_penalties_match_libllamas_chain() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/llama_bias/cases.json")).unwrap();
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/llama_bias/golden.json")).unwrap();
+        let cases = cases["cases"].as_array().unwrap();
+        let golden = golden["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), golden.len());
+        let floats = |v: &serde_json::Value| -> Vec<f32> {
+            let one = |v: &serde_json::Value| v.as_str().unwrap().parse().unwrap();
+            v.as_array().unwrap().iter().map(one).collect()
+        };
+        for (case, want) in cases.iter().zip(golden) {
+            let name = case["name"].as_str().unwrap();
+            assert_eq!(want["name"], name);
+            let number = |key: &str, default: f32| -> f32 {
+                case.get(key)
+                    .map_or(default, |v| v.as_f64().unwrap() as f32)
+            };
+            let bias = case["bias"].as_array().unwrap().iter().map(|pair| {
+                crate::sampling::logit_bias_arg::parse_entry(pair.as_str().unwrap()).unwrap()
+            });
+            let params = SamplingParams {
+                repetition_penalty: number("repeat", 1.0),
+                presence_penalty: number("presence", 0.0),
+                frequency_penalty: number("frequency", 0.0),
+                logit_bias: bias.collect(),
+                ..SamplingParams::default()
+            };
+            let logits = floats(&case["logits"]);
+            let accepted: Vec<usize> = case["accepted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as usize)
+                .collect();
+            let window = PenaltyWindow::new(&[], &accepted);
+            let got = chain_input(&logits, &params, window);
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            let scores = floats(&want["scores"]);
+            assert_eq!(
+                bits(&got),
+                bits(&scores),
+                "{name}: {got:?}, libllama {scores:?}"
+            );
+            let token = crate::sampling::Sampler::new(1).sample(&logits, &params, window);
+            let greedy = want["greedy"].as_u64().unwrap() as usize;
+            assert_eq!(token, greedy, "{name}");
+            let point = crate::sampling::sampling_distribution(&logits, &params, window, None);
+            assert_eq!(
+                point[greedy], 1.0,
+                "{name}: what a draft is checked against"
+            );
+            // What logprobs report is the softmax of the same scores.
+            let sampled = SamplingParams {
+                temperature: 1.0,
+                ..params.clone()
+            };
+            let mut sampler = crate::sampling::Sampler::new(1);
+            let (_, probs) = sampler.sample_reporting(&logits, &sampled, window, None, true);
+            let total: f32 = scores.iter().map(|s| s.exp()).sum();
+            for (p, s) in probs.unwrap().iter().zip(&scores) {
+                assert!((p - s.exp() / total).abs() < 1e-6, "{name}: {p} for {s}");
+            }
+        }
     }
 }

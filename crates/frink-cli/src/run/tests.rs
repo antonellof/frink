@@ -724,13 +724,21 @@ fn logit_bias_runs_before_the_penalties() {
     ]);
     assert_eq!(a.logit_bias.len(), 2);
     let sampling = a.sampling(None, 4096).expect("no dry");
-    let mut step = super::TokenStep::new(frink_models::sampling::Sampler::new(1), None)
-        .with_logit_bias(a.logit_bias.clone());
+    let mut step = super::TokenStep::new(frink_models::sampling::Sampler::new(1), None);
     // With every penalty off, the bias alone must keep a device
     // `lm_head + argmax` fold from skipping it.
-    let neutral = args(&["-m", "x.gguf", "--temp", "0", "--repeat-penalty", "1"])
-        .sampling(None, 4096)
-        .expect("no dry");
+    let neutral = args(&[
+        "-m",
+        "x.gguf",
+        "--temp",
+        "0",
+        "--repeat-penalty",
+        "1",
+        "-l",
+        "1+2",
+    ])
+    .sampling(None, 4096)
+    .expect("no dry");
     assert!(
         step.needs_vocab_logits(&neutral),
         "a device argmax never sees the bias"
@@ -789,6 +797,8 @@ fn a_draft_changes_nothing_under_a_grammar_or_a_bias() {
             for (temperature, seed) in [(0.0, 0), (1.0, 1), (1.0, 2), (1.5, 3)] {
                 let sampling = SamplingParams {
                     temperature,
+                    repetition_penalty: 1.3,
+                    logit_bias: entries(bias),
                     ..SamplingParams::default()
                 };
                 let step = || {
@@ -801,7 +811,7 @@ fn a_draft_changes_nothing_under_a_grammar_or_a_bias() {
                             |id| id == EOG,
                         )
                     });
-                    TokenStep::new(Sampler::new(seed), grammar).with_logit_bias(entries(bias))
+                    TokenStep::new(Sampler::new(seed), grammar)
                 };
                 let max_new = 14;
 

@@ -325,6 +325,9 @@ pub struct SamplingKey {
     /// requests that differ only in it get different answers, so it is
     /// a key field like any other knob.
     pub sampler_order: frink_models::sampler_order::SamplerOrder,
+    /// Empty wherever a key is built today: a request's bias is resolved
+    /// later and keyed as it was spelled ([`GenerationKey::logit_bias`]).
+    pub logit_bias: Vec<(i32, u32)>,
 }
 
 /// The DRY half of [`SamplingKey`]. Its own struct because
@@ -368,6 +371,7 @@ pub fn sampling_key(params: &SamplingParams) -> SamplingKey {
         presence_penalty,
         frequency_penalty,
         sampler_order,
+        logit_bias,
     } = params;
     SamplingKey {
         temperature_bits: temperature.to_bits(),
@@ -393,6 +397,10 @@ pub fn sampling_key(params: &SamplingParams) -> SamplingKey {
         presence_penalty_bits: presence_penalty.to_bits(),
         frequency_penalty_bits: frequency_penalty.to_bits(),
         sampler_order: *sampler_order,
+        logit_bias: logit_bias
+            .iter()
+            .map(|e| (e.token, e.bias.to_bits()))
+            .collect(),
     }
 }
 

@@ -6,7 +6,7 @@
 //! There are two callers, and they hand an argmax two different vectors:
 //!
 //! * [`super::greedy_choice`] argmaxes scores the penalties have
-//!   ALREADY been applied to ([`super::penalties::apply_history_penalties`]
+//!   ALREADY been applied to ([`super::penalties::chain_input`]
 //!   runs first, on the greedy path as well as the sampled one). It
 //!   needs to know whether anything LEFT in the chain can move the
 //!   argmax.
@@ -113,6 +113,8 @@ pub(crate) fn step_effect(step: ChainStep, params: &SamplingParams) -> StepEffec
         frequency_penalty,
         // Membership is the caller's loop; see this function's doc.
         sampler_order: _,
+        // Not a step of the chain: `greedy_equals_raw_argmax` asks it.
+        logit_bias: _,
     } = params;
 
     match step {
@@ -222,7 +224,7 @@ pub(crate) fn step_effect(step: ChainStep, params: &SamplingParams) -> StepEffec
 impl SamplingParams {
     /// True when no step LEFT in the chain can move the argmax of the
     /// scores it is handed -- scores the penalties have ALREADY been
-    /// applied to.
+    /// applied to, and the bias.
     ///
     /// This is [`super::greedy_choice`]'s question and only its
     /// question. It is called per token, so it is a walk over at most
@@ -239,7 +241,7 @@ impl SamplingParams {
     }
 
     /// True when the argmax of the **raw** logits is the token the whole
-    /// sampler chain would choose, penalties included.
+    /// sampler chain would choose, the bias and the penalties included.
     ///
     /// This is the question a backend folding `lm_head + argmax` into
     /// its decode stack has to ask, because the fold returns one token
@@ -257,10 +259,12 @@ impl SamplingParams {
     /// and this module's header for the numbers. `--repeat-penalty 1.0`
     /// or `--repeat-last-n 0` gets it back.
     pub fn greedy_equals_raw_argmax(&self) -> bool {
-        self.sampler_order
-            .steps()
-            .iter()
-            .all(|&step| step_effect(step, self) != StepEffect::MovesTheArgmax)
+        self.logit_bias.is_empty()
+            && self
+                .sampler_order
+                .steps()
+                .iter()
+                .all(|&step| step_effect(step, self) != StepEffect::MovesTheArgmax)
     }
 }
 

@@ -19,6 +19,7 @@
 
 use crate::dry::DryParams;
 use crate::sampler_order::SamplerOrder;
+use crate::sampling::logit_bias_arg::BiasEntry;
 
 /// Sampling parameters for one generation request. `temperature <= 0.0`
 /// means "sample nothing, take the greedy argmax" -- the same
@@ -118,6 +119,11 @@ pub struct SamplingParams {
     /// and every step frink added to it is a no-op at the neutral
     /// values above. See [`crate::sampler_order`].
     pub sampler_order: SamplerOrder,
+    /// Added to the logits before the penalties and everything after
+    /// them, in order ([`super::penalties::chain_input`]). Here, as in
+    /// llama.cpp's `common_params_sampling`, so that no caller can put it
+    /// anywhere else.
+    pub logit_bias: Vec<BiasEntry>,
 }
 
 impl Default for SamplingParams {
@@ -141,6 +147,7 @@ impl Default for SamplingParams {
             presence_penalty: 0.0,
             frequency_penalty: 0.0,
             sampler_order: SamplerOrder::default(),
+            logit_bias: Vec::new(),
         }
     }
 }

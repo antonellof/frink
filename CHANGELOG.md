@@ -133,6 +133,12 @@ are the ones worth reading twice.
   `bad_words`, `cache_salt` and `skip_special_tokens`. A dedicated engine
   dropped `truncate_prompt_tokens` and returned `logprobs` empty. All are
   served now.
+- **`logit_bias` is added before the penalties on the server (#953)**, on
+  both loops, as in llama.cpp's chain and `frink run -l`. It was added after
+  them, so a request with a bias and a repetition, presence or frequency
+  penalty could draw other tokens. The scores match libllama's bit for bit on
+  the new golden. A `repeat_penalty` of 0 or below, which would undo a ban
+  made of a bias, is a 400 on every route and an error in the CLI.
 
 ## [0.80.0] - 2026-12-20
 

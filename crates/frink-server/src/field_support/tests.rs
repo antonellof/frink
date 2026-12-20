@@ -392,7 +392,15 @@ fn cases() -> Vec<Case> {
         // inside a character.
         case("logit_bias", json!({"226": 100})),
         case("frequency_penalty", json!(2.0)).with(mostly_a.clone()),
-        case("presence_penalty", json!(2.0)).with(mostly_a),
+        case("presence_penalty", json!(2.0)).with(mostly_a.clone()),
+        // A bias keeps "A" ahead until the penalty divides what the bias
+        // gave it, so this is red with the penalties before the bias (#953).
+        case("repetition_penalty", json!(1e6))
+            .with(mostly_a.clone())
+            .on(|w| !w.is_native()),
+        case("repeat_penalty", json!(1e6))
+            .with(mostly_a)
+            .on(Wire::is_native),
         // Below 1 it raises the prompt's own tokens, whatever the model says.
         case("repetition_penalty", json!(0.01))
             .with(json!({"temperature": 0.0}))

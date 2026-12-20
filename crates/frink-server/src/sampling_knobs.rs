@@ -227,12 +227,18 @@ pub(crate) enum KnobsRefused {
     /// decodes greedily before the chain runs whenever the temperature
     /// is zero or below.
     GreedyDynatemp { temperature: f32, range: f32 },
+    /// A penalty no draw can be made under
+    /// ([`frink_models::sampling::penalty_refusal`]).
+    Penalty(String),
 }
 
 impl KnobsRefused {
     /// The 501 a route answers with, naming the field.
     pub(crate) fn refusal(&self, route: &str) -> crate::ApiError {
         match self {
+            KnobsRefused::Penalty(why) => {
+                crate::invalid_request(&format!("{route}: {why}"), "repeat_penalty")
+            }
             KnobsRefused::Dry(e) => {
                 crate::unsupported_feature(&format!("`dry_multiplier` on {route}: {e}"))
             }
@@ -373,6 +379,16 @@ impl SamplingKnobs {
                 range: dynatemp_range,
             });
         }
+        let repetition_penalty = repetition_penalty.unwrap_or(1.0);
+        let presence_penalty = presence_penalty.unwrap_or(0.0);
+        let frequency_penalty = frequency_penalty.unwrap_or(0.0);
+        if let Some(why) = frink_models::sampling::penalty_refusal(
+            repetition_penalty,
+            presence_penalty,
+            frequency_penalty,
+        ) {
+            return Err(KnobsRefused::Penalty(why));
+        }
         Ok(SamplingParams {
             temperature,
             dynatemp_range,
@@ -387,11 +403,14 @@ impl SamplingKnobs {
             dry: dry
                 .resolve(model.vocab, model.context_size)
                 .map_err(KnobsRefused::Dry)?,
-            repetition_penalty: repetition_penalty.unwrap_or(1.0),
+            repetition_penalty,
             penalty_last_n: penalty_last_n.unwrap_or(DEFAULT_PENALTY_LAST_N),
-            presence_penalty: presence_penalty.unwrap_or(0.0),
-            frequency_penalty: frequency_penalty.unwrap_or(0.0),
+            presence_penalty,
+            frequency_penalty,
             sampler_order: sampler_order.unwrap_or_default(),
+            // Resolved against the model, which this has not
+            // (`crate::logit_bias`).
+            logit_bias: Vec::new(),
         })
     }
 }
@@ -802,6 +821,35 @@ mod tests {
             .resolve(SamplerModel::absent())
             .expect("off");
         }
+    }
+
+    /// A repeat penalty of 0 or less turns a banned token's `-inf` into
+    /// NaN or `+inf`, so it is a 400 that names it, as llama.cpp's flag
+    /// throws on it.
+    ///
+    /// Sabotage: drop the check in `resolve`; red.
+    #[test]
+    fn a_penalty_that_would_undo_a_ban_is_a_bad_request() {
+        let knobs = |repeat, presence| SamplingKnobs {
+            repetition_penalty: Some(repeat),
+            presence_penalty: Some(presence),
+            ..SamplingKnobs::default()
+        };
+        for (repeat, presence, names) in [
+            (0.0, 0.0, "repeat_penalty"),
+            (-1.0, 0.0, "repeat_penalty"),
+            (f32::INFINITY, 0.0, "repeat_penalty"),
+            (1.0, f32::NEG_INFINITY, "presence_penalty"),
+        ] {
+            let err = knobs(repeat, presence)
+                .resolve(SamplerModel::absent())
+                .expect_err("refused");
+            let (status, body) = err.refusal("/r");
+            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+            let message = body.0["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains(names), "{message}");
+        }
+        assert!(knobs(0.5, -2.0).resolve(SamplerModel::absent()).is_ok());
     }
 
     /// A request that says nothing about the new samplers resolves to

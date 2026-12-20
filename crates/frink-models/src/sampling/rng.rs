@@ -8,7 +8,7 @@
 //! every draw -- the token, speculative decoding's accept coin, and
 //! XTC's -- has to come off this one stream in this one order.
 
-use super::penalties::apply_history_penalties;
+use super::penalties::chain_input;
 use super::{filtered_distribution, greedy_choice, SamplingParams};
 use crate::penalty_window::PenaltyWindow;
 
@@ -16,10 +16,11 @@ use crate::penalty_window::PenaltyWindow;
 /// sampler looks at them.
 ///
 /// Its masks COMPOSE rather than exclude each other -- a masked logit
-/// stays masked, so the order they run in cannot matter: `logit_bias`,
-/// the reasoning budget, and `allowed_token_ids` / `bad_words`. A
-/// grammar is not one of them: it runs after the draw
-/// ([`Sampler::sample_constrained`]).
+/// stays masked, so the order they run in cannot matter: the reasoning
+/// budget, and `allowed_token_ids` / `bad_words`. They run after the bias
+/// and the penalties, so neither can undo one. Not `logit_bias`, which
+/// moves a score ([`SamplingParams::logit_bias`]), nor a grammar, which
+/// runs after the draw ([`Sampler::sample_constrained`]).
 pub type LogitMask<'a> = &'a mut dyn FnMut(&mut [f32]);
 
 /// A small, seedable xorshift64* generator. Not cryptographically
@@ -189,9 +190,7 @@ impl Sampler {
             return (logits[0] as usize, None);
         }
 
-        let mut scores: Vec<f32> = logits.to_vec();
-        apply_history_penalties(&mut scores, params, history);
-
+        let mut scores = chain_input(logits, params, history);
         if let Some(m) = mask.as_mut() {
             m(&mut scores);
         }
