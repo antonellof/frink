@@ -264,6 +264,7 @@ llama_q4k_tiny                           match                        make_kquan
 llama_q51_tiny                           match                        make_kquant_fixture.py OUT --kind Q5_1
 llama_q5k_tiny                           match                        make_kquant_fixture.py OUT --kind Q5_K
 llama_q6k_tiny                           match                        make_kquant_fixture.py OUT --kind Q6_K
+llama_suppress_tiny                      match                        make_kquant_fixture.py OUT --kind F16 --suppress=39,2,29,-1,44
 llava16_mmproj_tiny                      both-fail                    make_llava_mmproj_fixture.py OUT --anyres  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 llava_mmproj_f16_tiny                    both-fail                    make_llava_mmproj_fixture.py OUT --f16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 llava_mmproj_tiny                        both-fail                    make_llava_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
