@@ -340,10 +340,10 @@ pub(crate) fn take_images(
         if !parts.iter().any(|p| is_media_part(&p.kind)) {
             continue;
         }
-        let mut pieces: Vec<(bool, String)> = Vec::with_capacity(parts.len());
+        let mut pieces: Vec<crate::ContentPart> = Vec::with_capacity(parts.len());
         for part in parts {
             match part.kind.as_str() {
-                "text" => pieces.push((false, part.text.clone().unwrap_or_default())),
+                "text" => pieces.push(part.clone()),
                 "image_url" => {
                     let url = part
                         .image_url
@@ -362,7 +362,7 @@ pub(crate) fn take_images(
                             image_error(e, "image_url", "messages.content.image_url")
                         })?,
                     );
-                    pieces.push((true, marker.clone()));
+                    pieces.push(crate::ContentPart::media_marker(marker.clone()));
                 }
                 "input_audio" => {
                     return Err(unsupported_feature(
@@ -379,25 +379,9 @@ pub(crate) fn take_images(
                 other => unreachable!("refuse_unknown_parts let {other} through"),
             }
         }
-        message.content = Some(MessageContent::Text(join_parts(&pieces)));
+        message.content = Some(MessageContent::Parts(pieces));
     }
     Ok(Some((out, RequestMedia::new(marker, images))))
-}
-
-/// `concat_content_parts`: parts joined with `"\n"`, none before or
-/// after a media marker. Each piece is `(is_marker, text)`.
-fn join_parts(pieces: &[(bool, String)]) -> String {
-    let mut text = String::new();
-    let mut last_was_marker = false;
-    for (is_marker, piece) in pieces {
-        let newline = !is_marker && !last_was_marker && !text.is_empty();
-        last_was_marker = *is_marker;
-        if newline {
-            text.push('\n');
-        }
-        text.push_str(piece);
-    }
-    text
 }
 
 /// An image frink will not decode is the client's bytes, refused by
@@ -956,4 +940,4 @@ pub(crate) fn prefill_paged(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

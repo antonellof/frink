@@ -277,9 +277,9 @@ struct ConvertedCall {
 struct Turn {
     role: String,
     content: Option<String>,
-    /// The message's text and image parts in order, when it holds an
-    /// `input_image`: the turn is then these parts, which `crate::media`
-    /// joins as llama-server does, and `content` is not read.
+    /// The item's parts in order, when its content is a list: the turn is
+    /// then these, which reach the template as a chat message's do, and
+    /// `content` is not read.
     parts: Option<Vec<crate::ContentPart>>,
     reasoning: Option<String>,
     tool_calls: Vec<ConvertedCall>,
@@ -299,7 +299,12 @@ impl Turn {
     /// content, and merging on it would silently blank a turn that
     /// already had text.
     fn has_text(&self) -> bool {
-        self.content.as_ref().is_some_and(|c| !c.is_empty()) || self.parts.is_some()
+        self.content.as_ref().is_some_and(|c| !c.is_empty())
+            || self
+                .parts
+                .iter()
+                .flatten()
+                .any(|p| p.kind != "text" || p.text.as_ref().is_some_and(|t| !t.is_empty()))
     }
 
     /// The turn as the renderer wants it, or `None` for a turn that
@@ -515,17 +520,16 @@ fn input_text(content: Option<&Value>) -> String {
     }
 }
 
-/// A part list holding an `input_image`, as the parts llama-server makes
-/// of it (a message's content, `server-chat.cpp:97-117`, and a
+/// A part list as the parts llama-server makes of it (a message's content, `server-chat.cpp:97-117`, and a
 /// `function_call_output`'s output, `:230-250`): each text part (by the
 /// same rule as [`input_text`]) a `text` part, each `input_image` an
 /// `image_url` part whose URL is its `image_url` string.
-/// [`refuse_unknown_parts`] has refused any other. `None` for any content
-/// without an image, which the caller renders as before.
+/// [`refuse_unknown_parts`] has refused any other. `None` for content that
+/// is no list of objects, which the caller reads as one text.
 fn input_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
     let parts = content?.as_array()?;
     let is_image = |p: &Value| p.get("type").and_then(Value::as_str) == Some("input_image");
-    if !parts.iter().any(is_image) {
+    if !parts.iter().all(Value::is_object) {
         return None;
     }
     Some(
@@ -676,7 +680,11 @@ fn to_chat_request(req: &ResponsesRequest) -> Result<ChatCompletionRequest, ApiE
                 refuse_unknown_parts(item)?;
                 for turn in convert_input_item(item) {
                     if turn.role == "system" {
-                        system_texts.push(turn.content.unwrap_or_default());
+                        let parts = turn.parts.map(MessageContent::Parts);
+                        system_texts.push(match parts {
+                            Some(parts) => parts.as_text(),
+                            None => turn.content.unwrap_or_default(),
+                        });
                     } else {
                         turns.push(turn);
                     }
@@ -1901,6 +1909,12 @@ pub(crate) fn frames_for(
         .collect()
 }
 
+/// The chat request a Responses body becomes, for `text_part_tests`.
+#[cfg(test)]
+pub(crate) fn chat_request(body: Value) -> ChatCompletionRequest {
+    to_chat_request(&serde_json::from_value(body).expect("a body")).expect("it converts")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2259,7 +2273,7 @@ mod tests {
     }
 
     #[test]
-    fn a_content_part_list_is_flattened_to_its_text() {
+    fn a_content_part_list_joins_with_a_newline() {
         let chat = converted(json!({
             "model": "m",
             "input": [{"role": "user", "content": [
@@ -2267,7 +2281,7 @@ mod tests {
                 {"type": "input_text", "text": "b"},
             ]}],
         }));
-        assert_eq!(text_of(&chat.messages[0]), "ab");
+        assert_eq!(text_of(&chat.messages[0]), "a\nb");
     }
 
     /// A structured tool result is JSON, not `[object Object]`.

@@ -1,0 +1,9 @@
+<s><|im_start|>system
+Be brief.Be kind.<|im_end|>
+<|im_start|>user
+onetwothree<|im_end|>
+<|im_start|>assistant
+Hellothere<|im_end|>
+<|im_start|>user
+fourfive<|im_end|>
+<|im_start|>assistant

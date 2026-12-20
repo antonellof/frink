@@ -1,0 +1,21 @@
+<s><|im_start|>system
+<tools>
+{"name": "get_weather", "description": "Weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}
+</tools><|im_end|>
+<|im_start|>user
+Weather?<|im_end|>
+<|im_start|>assistant
+<think></think><tool_call>
+<function=get_weather>
+<parameter=city>
+Rome
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+<tool_response>
+Photo:<__media__>cloudy
+windy
+</tool_response><|im_end|>
+<|im_start|>assistant
+<think>

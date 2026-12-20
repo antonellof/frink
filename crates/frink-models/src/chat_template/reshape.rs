@@ -1,23 +1,28 @@
 //! What llama.cpp does to a conversation before it renders it, for the
 //! templates that need it (`common/chat.cpp`, `common_chat_templates_apply_jinja`).
 //!
-//! Three kinds, applied in upstream's order:
+//! Four kinds, applied in upstream's order:
 //!
-//! 1. A system turn the template will not show is folded into the next
+//! 1. Content is given as the string or the list of parts the template
+//!    reads ([`ContentShape`]).
+//! 2. A system turn the template will not show is folded into the next
 //!    message, or dropped when it is alone
 //!    (`workaround::system_message_not_supported`). Gemma 2 raises
 //!    "System role not supported" on one, and TranslateGemma insists the
 //!    conversation start with the user.
-//! 2. A replayed call's `arguments`, a JSON string on the wire, is parsed
+//! 3. A replayed call's `arguments`, a JSON string on the wire, is parsed
 //!    into an object for a template that reads one
 //!    (`workaround::func_args_not_string`). Every other template gets the
 //!    string: Functionary v3.2 concatenates it.
-//! 3. The handler `common_chat_template_detect_params_init` picks from
+//! 4. The handler `common_chat_template_detect_params_init` picks from
 //!    the template's source rewrites the messages for its family. Five
 //!    of them do: [`Family`].
 
+use std::borrow::Cow;
+
 use serde_json::{json, Map, Value};
 
+use super::content::{join_json, ContentShape};
 use super::{ChatTemplate, RenderOptions};
 
 /// A family whose upstream handler rewrites the messages before
@@ -77,6 +82,7 @@ impl Family {
 /// How one template's conversations are reshaped. Learned at load.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Reshape {
+    pub content: ContentShape,
     /// The template does not show a system turn's content (llama.cpp's
     /// `supports_system_role` is false).
     pub fold_system: bool,
@@ -91,6 +97,7 @@ impl Reshape {
     /// learned once, by rendering it.
     pub fn for_template(template: &ChatTemplate, bos: Option<&str>, eos: Option<&str>) -> Self {
         Self {
+            content: ContentShape::of(template, bos, eos),
             fold_system: !shows_system(template, bos, eos),
             object_arguments: reads_object_arguments(template, bos, eos),
             family: template.source().and_then(Family::detect),
@@ -105,6 +112,7 @@ impl Reshape {
         messages: &mut Vec<Value>,
         kwargs: &Map<String, Value>,
     ) -> Result<(), String> {
+        self.content.apply(messages);
         if self.fold_system {
             fold_system(messages);
         }
@@ -237,8 +245,12 @@ fn role(message: &Value) -> &str {
     message.get("role").and_then(Value::as_str).unwrap_or("")
 }
 
-fn text(message: &Value) -> &str {
-    message.get("content").and_then(Value::as_str).unwrap_or("")
+fn text(message: &Value) -> Cow<'_, str> {
+    match message.get("content") {
+        Some(Value::String(text)) => Cow::Borrowed(text),
+        Some(Value::Array(parts)) => Cow::Owned(join_json(parts)),
+        _ => Cow::Borrowed(""),
+    }
 }
 
 /// `system_message_not_supported`: the system text, a newline, and the
@@ -458,6 +470,7 @@ mod tests {
             panic!("messages are a list, kwargs a map")
         };
         Reshape {
+            content: ContentShape::default(),
             fold_system,
             object_arguments: false,
             family,
@@ -700,6 +713,7 @@ mod tests {
                 unreachable!()
             };
             Reshape {
+                content: ContentShape::default(),
                 fold_system: false,
                 object_arguments,
                 family: None,
@@ -739,6 +753,7 @@ mod tests {
             unreachable!()
         };
         let refused = Reshape {
+            content: ContentShape::default(),
             fold_system: false,
             object_arguments: false,
             family: Some(Family::TranslateGemma),

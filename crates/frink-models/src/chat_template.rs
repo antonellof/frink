@@ -75,6 +75,7 @@ use std::sync::Arc;
 use minijinja::value::Value as JinjaValue;
 use serde_json::Value;
 
+pub mod content;
 mod llama_defaults;
 mod py_compat;
 pub mod reshape;
@@ -301,8 +302,23 @@ impl ChatTemplate {
         opts: &RenderOptions,
     ) -> Result<String, TemplateError> {
         match &*self.0 {
-            Kind::Broken(e) => Err(e.clone()),
             Kind::Builtin(b) => Ok(render_builtin(*b, messages, opts)),
+            _ => self.render_values(content::as_values(messages), opts),
+        }
+    }
+
+    /// [`Self::render`] with the messages as template values, which a probe
+    /// can watch being read. Jinja templates only.
+    fn render_values(
+        &self,
+        messages: JinjaValue,
+        opts: &RenderOptions,
+    ) -> Result<String, TemplateError> {
+        match &*self.0 {
+            Kind::Broken(e) => Err(e.clone()),
+            Kind::Builtin(b) => Err(TemplateError::Render(format!(
+                "builtin {b:?} takes no template values"
+            ))),
             Kind::Jinja(t) => {
                 let tmpl = t
                     .env
@@ -318,7 +334,6 @@ impl ChatTemplate {
                 // under them.
                 llama_defaults::fill(&mut ctx, opts.enable_thinking)
                     .map_err(TemplateError::Render)?;
-                ctx.insert("messages".into(), Value::Array(messages.to_vec()));
                 ctx.insert(
                     "add_generation_prompt".into(),
                     Value::Bool(opts.add_generation_prompt),
@@ -347,7 +362,13 @@ impl ChatTemplate {
                         ctx.insert(name.into(), Value::String(tok.clone()));
                     }
                 }
-                tmpl.render(JinjaValue::from_serialize(Value::Object(ctx)))
+                // Over any kwarg of that name, as every variable above is.
+                ctx.remove("messages");
+                let ctx = ctx
+                    .into_iter()
+                    .map(|(k, v)| (k, JinjaValue::from_serialize(v)))
+                    .chain([("messages".to_string(), messages)]);
+                tmpl.render(JinjaValue::from_iter(ctx))
                     .map_err(|e| TemplateError::Render(format_jinja_error(&e)))
             }
         }
@@ -713,17 +734,13 @@ fn format_utc(secs: i64, fmt: &str) -> Result<String, char> {
 }
 
 /// Text a message contributes to a builtin render: `content` as a
-/// string (or the concatenated `text` parts of an OpenAI content array),
+/// string (or the joined `text` parts of an OpenAI content array),
 /// plus any `tool_calls` re-rendered as the `<tool_call>{…}</tool_call>`
 /// marker text a model is asked to emit for a *new* call.
 fn builtin_message_text(m: &Value) -> String {
     let mut out = match m.get("content") {
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(""),
+        Some(Value::Array(parts)) => content::join_json(parts),
         _ => String::new(),
     };
     if let Some(Value::Array(calls)) = m.get("tool_calls") {

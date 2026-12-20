@@ -132,6 +132,15 @@ are the ones worth reading twice.
   pages back. A load of a model whose KV rows do not fit the store is
   refused by name; it used to be swapped in, and then every request
   failed.
+- **Text parts of one message are no longer run together (#957).** `content`
+  sent as several text parts was joined with nothing between them, so the
+  last word of one ran into the first of the next. A template that reads a
+  list now gets the list and any other gets the parts joined with a newline,
+  as in llama-server, on `/v1/chat/completions`, `/v1/responses` and
+  `/v1/messages`. A `function_call_output` sent as a list reaches the model
+  as its text; it was JSON. `thinking` blocks of one turn are joined with
+  nothing, as in llama-server. The JSON-mode hint was lost when the system
+  message was a list.
 - **A content part of an unknown type is a 400 that names it (#954)** on
   `/v1/chat/completions` and `/v1/responses`. It was dropped and the request
   answered 200 unless the same message held an image. A `tool_reference`, and
