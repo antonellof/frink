@@ -112,6 +112,7 @@ mod stats;
 mod stop;
 mod stream_events;
 mod tasks;
+mod thought_tags;
 mod token_mask;
 mod tool_grammar;
 mod unimplemented_fields;

@@ -51,6 +51,14 @@ are the ones worth reading twice.
   (#941). When an assistant message stopped inside a call, the rest came
   back as text in `content`. A stream now sends the rest of the arguments
   under that call's index.
+- **A continued thought has the whitespace its template writes** (#956).
+  When a message with a thought is continued, the thought now stands in the
+  prompt as llama.cpp writes it: Qwen3 gets a newline after `<think>` and
+  before `</think>`, and an empty line after it. frink left them out, so
+  the model continued from a prompt it was not trained on. A checkpoint
+  whose name suggests a thinking model but whose template has no
+  `<think>` gets no empty block any more, and a thought to continue there
+  is a 501.
 - **A schema whose `$ref` leads only to itself is a 400** (#898), as in
   llama-server, in `response_format` as in a tool's `parameters`, where it
   names the tool. It was a 500.

@@ -319,6 +319,40 @@
           "reasoning_effort": "none"
         }
       }
+    },
+    {
+      "name": "continued_thought",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "Two and two"
+          }
+        ]
+      }
+    },
+    {
+      "name": "continued_answer",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          },
+          {
+            "role": "assistant",
+            "content": "The answer is",
+            "reasoning_content": "Two and two make four."
+          }
+        ]
+      }
     }
   ]
 }

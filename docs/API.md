@@ -1188,7 +1188,8 @@ and the reasoning budget counts from the opener; one that opens and
 closes it (Qwen3 with thinking off) leaves the model only the answer. A
 `<think>` in a user or system message opens nothing. A continued
 assistant message (`continue_final_message`) cuts the generation prompt
-at its first opener and writes the block there, as llama.cpp does.
+at its first opener and writes the block there, as llama.cpp does, with
+the whitespace the template itself puts around a thought.
 
 ### Continuing a message
 
@@ -1212,6 +1213,18 @@ on in the reply.
   turns out to be text, llama-server's stream sends it a second time.
   frink's does not.
 - A `session_id` keeps the reply in the message's place.
+
+Two differences from llama-server in the prompt, both listed by the render
+census:
+
+- A message with a thought is a 501 where frink has no tags to write the
+  thought between (`deviation:continued-thought-refused`). llama-server
+  drops the thought on a template that shows none (Llama 3, Qwen2.5,
+  Qwen3-Coder). On families whose thoughts frink does not write back
+  (Cohere, LFM2, Kimi K2, Granite 3.3, Apertus, Seed-OSS) it continues it.
+- RWKV World's template asks for a reply even when told not to, and
+  llama-server then opens the thought twice, `<think><think>`. frink opens
+  it once (`deviation:block-opened-once`).
 
 On `/v1/responses`, a replayed `reasoning` item joins the assistant turn
 just before it as that turn's `reasoning_content`, replacing any it had,

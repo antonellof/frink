@@ -23,6 +23,7 @@ struct Message {
     format: String,
     reasoning: Option<String>,
     reasoning_format: Option<String>,
+    template: String,
     thought: Option<String>,
     #[serde(rename = "in")]
     field: String,
@@ -31,6 +32,7 @@ struct Message {
 
 #[derive(Deserialize)]
 struct Golden {
+    prompt: String,
     whole: Vec<Value>,
     echo: Vec<Value>,
     rows: Vec<(usize, Vec<Value>, Vec<Value>)>,
@@ -67,10 +69,11 @@ fn spec() -> (Continued, Map<String, Value>) {
 /// How a route reads the reply to `case` stopped after `stop` bytes.
 fn read_of(
     spec: &Continued,
+    template: &PromptTemplate,
     case: &Message,
     stop: usize,
     echo: bool,
-) -> (OutputPosture, Vec<ToolDef>) {
+) -> (OutputPosture, Vec<ToolDef>, RenderedPrompt) {
     let mut message = json!({"role": "assistant", "content": ""});
     if let Some(thought) = &case.thought {
         message["reasoning_content"] = json!(thought);
@@ -92,20 +95,44 @@ fn read_of(
         .reasoning
         .as_deref()
         .map(|name| ReasoningFormat::parse(name).unwrap());
-    let prompt = rendered(&request, format);
+    let prompt = rendered(&request, template, format);
     let tools = ToolCallFormat::parse(&case.format).unwrap();
     let posture = request.posture_of(format, tools, &prompt);
-    (posture, spec.tools.clone())
+    (posture, spec.tools.clone(), prompt)
 }
 
-fn rendered(request: &ChatCompletionRequest, format: Option<ReasoningFormat>) -> RenderedPrompt {
+/// The case's template where it is checked in beside the goldens of its
+/// prompts or grammars, as every one that writes a thought is.
+fn template_of(case: &Message) -> Option<PromptTemplate> {
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let source = ["llama_renders", "llama_grammars"].iter().find_map(|dir| {
+        std::fs::read_to_string(tests.join(dir).join(format!("{}.jinja", case.template))).ok()
+    });
+    assert!(
+        source.is_some() || case.reasoning.is_none(),
+        "{}",
+        case.name
+    );
+    Some(PromptTemplate::as_served(
+        &source?,
+        "<s>",
+        "</s>",
+        Map::new(),
+    ))
+}
+
+fn rendered(
+    request: &ChatCompletionRequest,
+    template: &PromptTemplate,
+    format: Option<ReasoningFormat>,
+) -> RenderedPrompt {
     let (mode, _) = request
         .continue_final_message
         .resolve(&request.messages)
         .unwrap();
     crate::continuation::prompt_continuing_final_message(
         &request.messages,
-        &PromptTemplate::as_served(CHATML, "<s>", "</s>", Map::new()),
+        template,
         &request.tools,
         Map::new(),
         format,
@@ -166,14 +193,11 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
         let whole = trimmed(reply(&golden.whole));
         assert_eq!(trimmed(reply(&golden.echo)), whole, "{}", case.name);
         assert_eq!(golden.rows.len(), case.text.chars().count());
+        let own = template_of(case);
+        let chatml = || PromptTemplate::as_served(CHATML, "<s>", "</s>", Map::new());
+        let template = own.clone().unwrap_or_else(chatml);
         for (at, (stop, start, rest)) in golden.rows.iter().enumerate() {
-            let mut check = |way: &str, mut got: Reply, mut want: Reply| {
-                // The continued prompt writes `<think>Hm</think>`, the
-                // pin's has the template's newlines around the thought.
-                if case.reasoning_format.is_some() {
-                    got.content.retain(|c| !c.is_whitespace());
-                    want.content.retain(|c| !c.is_whitespace());
-                }
+            let mut check = |way: &str, got: Reply, want: Reply| {
                 if got != want {
                     let before = &case.text[..*stop];
                     wrong.push(format!(
@@ -184,7 +208,17 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             };
             let new = &case.text[*stop..];
             let each = || new.split_inclusive(|_: char| true);
-            let read = read_of(&spec, case, *stop, false);
+            let read = read_of(&spec, &template, case, *stop, false);
+            if own.is_some() {
+                let (before, text) = read.2.reply_parts();
+                let written = golden.prompt.clone() + &case.text[..*stop];
+                assert_eq!(
+                    format!("{before}{}", text.unwrap()),
+                    written,
+                    "{}",
+                    case.name
+                );
+            }
             let parsed = parse_output(new, &read.1, read.0.clone());
             let finished = Reply {
                 reasoning: parsed.reasoning.unwrap_or_default(),
@@ -201,8 +235,12 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
             };
             check("whole", trimmed(finished), whole.clone());
 
-            let echoed = read_of(&spec, case, *stop, true);
-            check("echoed", trimmed(streamed(&echoed, each())), whole.clone());
+            let (posture, tools, _) = read_of(&spec, &template, case, *stop, true);
+            check(
+                "echoed",
+                trimmed(streamed(&(posture, tools), each())),
+                whole.clone(),
+            );
 
             let (mut start, rest) = (reply(start), reply(rest));
             // As in [`super::super::cuts`]: the pin's tag ends with the
@@ -216,6 +254,7 @@ fn a_continued_reply_reads_as_llama_cpp_reads_it_from_every_stop() {
                 }
             }
             assert_eq!(ours.calls.len(), start.calls.len(), "{} {stop}", case.name);
+            let read = (read.0, read.1);
             for (way, mut got) in [
                 ("streamed", streamed(&read, each())),
                 ("in one piece", streamed(&read, [new].into_iter())),
