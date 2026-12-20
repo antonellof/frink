@@ -140,7 +140,9 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: Frink ${{ steps.tag.outputs.tag }}
-          generate_release_notes: true
+          # Generated notes @-mention every contributor. The changelog
+          # is written by hand and linked below.
+          generate_release_notes: false
           files: |
             release-assets/*
           body: |
@@ -165,6 +167,10 @@ jobs:
             | `frink-${{ steps.tag.outputs.tag }}-linux-x86_64.tar.gz` | Linux x86_64, CPU |
 
             CUDA and other hosts: build from source (`--features cuda`).
+
+            ## What changed
+
+            See [CHANGELOG.md](https://github.com/antonellof/frink/blob/${{ steps.tag.outputs.tag }}/CHANGELOG.md).
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
