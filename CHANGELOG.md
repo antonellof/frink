@@ -25,8 +25,18 @@ are the ones worth reading twice.
   hold `<tool_call|>`. A call made inside an open thought is returned,
   and a thought after text goes to the reasoning.
 
+- **`echo` on the chat routes** (#941), llama.cpp's field: with
+  `"echo": true`, a stream that continues an assistant message sends that
+  message too. It was a 501 on `/v1/chat/completions` and was ignored on
+  `/v1/responses` and `/v1/messages`.
+
 ### Changed
 
+- **A reply that continues your assistant message is now the whole
+  message** (#941), as in llama-server. Without `stream`, the thought,
+  text and calls you sent come back together with what the model added.
+  If you append the reply to your own text, replace your text with it
+  instead. A stream still sends only the new part.
 - **A forced Gemma 4 tool call no longer enforces scalar types** (#898).
   `tool_choice: "required"` and a named one now use llama.cpp's grammar,
   as `auto` does. An argument declared `integer` may come back as a
@@ -37,6 +47,10 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A tool call that a continued message had begun is returned as a call**
+  (#941). When an assistant message stopped inside a call, the rest came
+  back as text in `content`. A stream now sends the rest of the arguments
+  under that call's index.
 - **A schema whose `$ref` leads only to itself is a 400** (#898), as in
   llama-server, in `response_format` as in a tool's `parameters`, where it
   names the tool. It was a 500.

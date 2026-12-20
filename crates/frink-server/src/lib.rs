@@ -88,6 +88,7 @@ mod props;
 mod reasoning_budget;
 mod reasoning_format;
 mod reasoning_tokens;
+mod reply_reader;
 mod request_defaults;
 mod request_tail;
 mod rerank;
@@ -1339,11 +1340,20 @@ impl ChatCompletionRequest {
         active: &loaded::ActiveModel,
         prompt: &prompt_input::RenderedPrompt,
     ) -> output::OutputPosture {
-        self.output_posture(
-            active.reasoning_format(),
-            active.tool_call_format(),
-            prompt.generation_prompt(),
-        )
+        self.posture_of(active.reasoning_format(), active.tool_call_format(), prompt)
+    }
+
+    /// [`Self::output_posture`] for a rendered prompt, and with it for the
+    /// message the prompt continues, whatever the two formats are.
+    pub(crate) fn posture_of(
+        &self,
+        reasoning: Option<crate::policy::parser::ReasoningFormat>,
+        tools: crate::policy::parser::ToolCallFormat,
+        prompt: &prompt_input::RenderedPrompt,
+    ) -> output::OutputPosture {
+        let (opening, continued) = prompt.reply_parts();
+        self.output_posture(reasoning, tools, opening)
+            .continuing(continued, self.unimplemented.echo == Some(true))
     }
 
     /// `max_completion_tokens`, else `max_tokens`, else a whole answer
@@ -1906,19 +1916,6 @@ struct ToolCallFunctionDelta {
 }
 
 impl ToolCallDelta {
-    /// The whole call in one delta, for a path that had it all along.
-    fn whole(index: usize, name: String, arguments: String) -> Self {
-        ToolCallDelta {
-            index,
-            id: Some(format!("call_{index}")),
-            kind: Some("function"),
-            function: ToolCallFunctionDelta {
-                name: Some(name),
-                arguments: Some(arguments),
-            },
-        }
-    }
-
     /// The opening delta: identity, and no arguments yet.
     fn opening(index: usize, name: String) -> Self {
         ToolCallDelta {
@@ -3281,7 +3278,10 @@ async fn chat_completions_full(
     // this exact prompt happened to be served from cache. Choice 0 as
     // RETURNED (`session_turn`): after `best_of` ranking, and split.
     if let (Some(id), Some(first)) = (&req.session_id, rendered.first()) {
-        state.sessions.store_reply(id, first.message.session_turn());
+        let continued = posture.continued().is_some();
+        state
+            .sessions
+            .store_reply(id, first.message.session_turn(), continued);
     }
 
     state.record_request(stats::Record {
@@ -3381,16 +3381,6 @@ async fn chat_completions_stream(
     let (cancel_token, cancel_guard) = state.cancels.register(&request_id);
     params.cancel = Some(cancel_token.clone());
 
-    // Tool-call detection needs the full stop-bounded text; continuous
-    // batching returns one string. Both stay buffered. Otherwise each
-    // decoded chunk is pushed on a channel for overlapped SSE delivery.
-    // Incremental streaming, including when tools are offered. It used
-    // to be `!tools_active && ...`: finding a tool call needed the
-    // whole text. `crate::policy::parser::ToolCallParser` streams prefix-stable
-    // argument fragments, so that reason is gone, and a coding agent
-    // now watches an argument arrive instead of waiting for it.
-    let overlap = true;
-
     // Opt-in replay. Registering a buffer is also what decides whether a
     // dropped socket cancels this generation -- see `resume`'s module
     // doc for why that is the caller's call and not the server's.
@@ -3450,10 +3440,7 @@ async fn chat_completions_stream(
             Rc::new(RefCell::new(
                 (0..params.n.max(1))
                     .map(|_| {
-                        crate::chat_stream_choice::ChoiceEmitter::new(
-                            posture.reasoning_parser(),
-                            tools_active.then(|| posture.tool_call_parser(&offered_tools)),
-                        )
+                        crate::chat_stream_choice::ChoiceEmitter::new(&posture, &offered_tools)
                     })
                     .collect(),
             ));
@@ -3470,7 +3457,7 @@ async fn chat_completions_stream(
             metal_private_decode_gate.as_deref(),
             Some(&stats_state.serving),
             |choice, chunk| {
-                if !overlap || chunk.is_empty() {
+                if chunk.is_empty() {
                     return;
                 }
                 let mut held = emit_choices.borrow_mut();
@@ -3564,89 +3551,36 @@ async fn chat_completions_stream(
                         posture.clone(),
                         "stop",
                     );
-                    sessions.store_reply(id, message.session_turn());
+                    sessions.store_reply(id, message.session_turn(), posture.continued().is_some());
                 }
-                for (index, (finish, full_text)) in produced.iter().enumerate() {
-                    let (finish, full_text) = (finish.clone(), full_text.as_str());
+                for (index, (finish, _)) in produced.iter().enumerate() {
+                    let finish = finish.clone();
                     // Both parsers may still be holding a run that could
                     // have become a marker and did not. It is ordinary
                     // output; dropping it would truncate every answer whose
                     // tail happens to look like the start of a `</think>`
                     // or a `<tool_call>`.
                     let mut streamed_finish: Option<&'static str> = None;
-                    if overlap {
-                        let (tail, first, opened) = {
-                            let mut held = emitters.borrow_mut();
-                            let state = &mut held[index];
-                            let tail = state.flush();
-                            (tail, state.start(), state.opened_calls())
+                    let (tail, first, opened) = {
+                        let mut held = emitters.borrow_mut();
+                        let state = &mut held[index];
+                        let tail = state.flush();
+                        (tail, state.start(), state.opened_calls())
+                    };
+                    if !tail.is_empty() {
+                        let payload = ChatCompletionChunk {
+                            id: request_id.clone(),
+                            request_id: pending_request_id.take(),
+                            object: "chat.completion.chunk",
+                            model: model_name.clone(),
+                            choices: vec![tail.into_choice(index, first)],
+                            usage: None,
                         };
-                        if !tail.is_empty() {
-                            let payload = ChatCompletionChunk {
-                                id: request_id.clone(),
-                                request_id: pending_request_id.take(),
-                                object: "chat.completion.chunk",
-                                model: model_name.clone(),
-                                choices: vec![tail.into_choice(index, first)],
-                                usage: None,
-                            };
-                            let _ = sse::send_or_orphan(
-                                &tx,
-                                Ok(emitter.event(&payload)),
-                                orphan_timeout,
-                            );
-                        }
-                        if opened > 0 {
-                            streamed_finish = Some("tool_calls");
-                        }
-                    } else {
-                        // The batched path had no incremental stream to
-                        // ride on, so the whole answer goes out at once.
-                        let parsed =
-                            output::parse_output(full_text, &offered_tools, posture.clone());
-                        let tool_calls: Vec<ToolCallDelta> = parsed
-                            .calls
-                            .iter()
-                            .enumerate()
-                            .map(|(index, call)| {
-                                ToolCallDelta::whole(
-                                    index,
-                                    call.name.clone(),
-                                    call.arguments.clone(),
-                                )
-                            })
-                            .collect();
-                        if !tool_calls.is_empty() {
-                            streamed_finish = Some("tool_calls");
-                        }
-                        if !tool_calls.is_empty()
-                            || !parsed.content.is_empty()
-                            || parsed.reasoning.is_some()
-                        {
-                            let payload = ChatCompletionChunk {
-                                id: request_id.clone(),
-                                request_id: pending_request_id.take(),
-                                object: "chat.completion.chunk",
-                                model: model_name.clone(),
-                                choices: vec![ChatCompletionChunkChoice {
-                                    index,
-                                    delta: ChatCompletionChunkDelta {
-                                        role: Some("assistant"),
-                                        content: (!parsed.content.is_empty())
-                                            .then(|| parsed.content.clone()),
-                                        reasoning_content: parsed.reasoning.clone(),
-                                        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-                                    },
-                                    finish_reason: None,
-                                }],
-                                usage: None,
-                            };
-                            let _ = sse::send_or_orphan(
-                                &tx,
-                                Ok(emitter.event(&payload)),
-                                orphan_timeout,
-                            );
-                        }
+                        let _ =
+                            sse::send_or_orphan(&tx, Ok(emitter.event(&payload)), orphan_timeout);
+                    }
+                    if opened > 0 {
+                        streamed_finish = Some("tool_calls");
                     }
                     // A truncated generation is `length` even if it managed
                     // to open a call: the client must not treat a
@@ -5470,7 +5404,7 @@ pub(crate) mod tests {
     /// right for tests about plumbing and wrong for any test that
     /// reads the answer. `eos` is what lets a turn the MODEL ended be
     /// told from one that ran out of budget.
-    fn test_byte_model(eos: Option<usize>, synthetic: bool) -> Model {
+    pub(crate) fn test_byte_model(eos: Option<usize>, synthetic: bool) -> Model {
         let mut cfg = test_dense_fixture();
         cfg.vocab_size = 256;
         Model::Gguf(GgufModel {
@@ -7229,9 +7163,14 @@ pub(crate) mod tests {
                     );
                     continue;
                 }
-                // `echo` is served on the one wire that returns a
-                // continuation of the prompt, and refused on the two
-                // that return a message.
+                // On the chat wire `echo` is about a continued message,
+                // and this body has none.
+                if field == "echo" && uri == frink_api::routes::V1_CHAT_COMPLETIONS {
+                    let (status, answer) = post_json_uri(&app, uri, body).await;
+                    assert_eq!(status, StatusCode::OK, "{uri} refused `echo`: {answer}");
+                    continue;
+                }
+                // `/v1/completions` returns the prompt before the text.
                 if field == "echo" && uri == frink_api::routes::V1_COMPLETIONS {
                     let (status, answer) = post_json_uri(&app, uri, body).await;
                     assert_eq!(status, StatusCode::OK, "{uri} refused `echo`: {answer}");
@@ -11095,8 +11034,7 @@ pub(crate) mod tests {
             crate::policy::parser::ToolCallFormat::Qwen25,
             "<|im_start|>assistant\n<think>\n",
         );
-        let mut emitter =
-            crate::chat_stream_choice::ChoiceEmitter::new(posture.reasoning_parser(), None);
+        let mut emitter = crate::chat_stream_choice::ChoiceEmitter::new(&posture, &[]);
         let mut content = String::new();
         for chunk in ["hmm", "\n</thi", "nk>\nok"] {
             let delta = emitter.push(chunk);

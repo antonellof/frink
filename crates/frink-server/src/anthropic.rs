@@ -76,7 +76,8 @@
 //! authoritative arguments before it closes. [`MessagesStream`] owns
 //! all of that and is driven from tests with no model and no socket.
 
-use crate::stream_events::{with_keepalive, ReplyReader};
+use crate::reply_reader::{ReplyReader, Start};
+use crate::stream_events::{events_of, with_keepalive};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -327,6 +328,10 @@ pub(crate) struct MessagesRequest {
     stop_sequences: Option<Vec<String>>,
     #[serde(default)]
     stream: Option<bool>,
+    /// llama.cpp's `echo`: a stream that continues a message sends that
+    /// message too. llama-server's lowering of this wire drops it.
+    #[serde(default)]
+    echo: Option<bool>,
     #[serde(default)]
     metadata: Option<Value>,
 }
@@ -856,6 +861,7 @@ fn to_chat_request(req: &MessagesRequest) -> Result<Prepared, ApiError> {
     prepared.chat.top_k = req.top_k;
     prepared.chat.stop = req.stop_sequences.clone().map(StopParam::Many);
     prepared.chat.stream = req.stream;
+    prepared.chat.unimplemented.echo = req.echo;
     // The shared validator, so `max_tokens: 0` and a misspelled
     // `thinking.type` are refused here exactly as they are on
     // `/v1/chat/completions` -- reshaped into the Anthropic envelope,
@@ -1106,13 +1112,6 @@ pub(crate) enum GenEvent {
         index: usize,
         arguments: String,
     },
-    /// A whole call from a path that never streamed it (the
-    /// continuous-batching fallback, which returns one string).
-    WholeCall {
-        index: usize,
-        name: String,
-        arguments: String,
-    },
     Done {
         finish: &'static str,
         /// The caller's own stop string, when generation ran into one.
@@ -1123,7 +1122,7 @@ pub(crate) enum GenEvent {
         /// as `stop_sequence` would tell an agent it hit a fence it
         /// never put up.
         matched_stop: Option<String>,
-        usage: Usage,
+        usage: Box<Usage>,
     },
     Failed {
         status: StatusCode,
@@ -1206,6 +1205,8 @@ pub(crate) struct MessagesStream {
     /// How many tool blocks have gone out, which is how the terminal
     /// event knows whether this turn ended in a call.
     calls_opened: usize,
+    /// What the stream goes on from.
+    start: Start,
 }
 
 impl MessagesStream {
@@ -1216,7 +1217,13 @@ impl MessagesStream {
             index: 0,
             open: None,
             calls_opened: 0,
+            start: Start::default(),
         }
+    }
+
+    /// The same stream, going on from `start`.
+    pub(crate) fn continuing(self, start: Start) -> Self {
+        MessagesStream { start, ..self }
     }
 
     /// Stamps `type` on every frame in one place, so an event's name
@@ -1294,7 +1301,7 @@ impl MessagesStream {
         let id = tool_use_id(name, index);
         self.open = Some(OpenBlock::Tool {
             ordinal,
-            sent: String::new(),
+            sent: self.start.arguments_of(ordinal).to_string(),
         });
         self.calls_opened += 1;
         frames.push(self.frame(
@@ -1393,26 +1400,14 @@ impl MessagesStream {
                 frames.extend(self.close_open());
                 frames
             }
-            GenEvent::WholeCall {
-                index,
-                name,
-                arguments,
-            } => {
-                // Open, deliver and close at once, so a client holds a
-                // complete block even if the stream dies straight after.
-                let mut frames = self.open_tool(&name, index);
-                frames.extend(self.arguments_delta(&arguments));
-                frames.extend(self.close_open());
-                frames
-            }
             GenEvent::Done {
                 finish,
                 matched_stop,
                 usage,
             } => {
                 let mut frames = self.close_open();
-                let (reason, sequence) =
-                    terminal_stop(finish, self.calls_opened > 0, matched_stop.as_deref());
+                let called = self.calls_opened > 0 || !self.start.calls.is_empty();
+                let (reason, sequence) = terminal_stop(finish, called, matched_stop.as_deref());
                 let mut delta = json!({});
                 if let Some(reason) = reason {
                     delta["stop_reason"] = json!(reason);
@@ -1672,14 +1667,12 @@ async fn messages_stream(
     let batcher = active.batcher.clone();
     let ceiling = active.ceiling.clone();
     let metal_private_decode_gate = state.metal_private_decode_gate.clone();
-    // Continuous batching returns one string, so there is no
-    // incremental stream to ride on and the whole answer is parsed at
-    // the end instead.
-    let overlap = true;
     let offered = prepared.parser_tools;
     let stats_state = Arc::clone(&state);
     let stats_request_id = request_id.clone();
 
+    let mut reader = ReplyReader::new(&posture, &offered);
+    let start = reader.start().clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<GenEvent>(64);
     let gone = crate::cancel::cancel_when_gone(&tx, &cancel_token);
     tokio::task::spawn_blocking(move || {
@@ -1694,7 +1687,6 @@ async fn messages_stream(
                 cancel_token.cancel();
             }
         };
-        let mut reader = ReplyReader::new(&posture, &offered);
         let result = run_generation_emit(
             &model,
             crate::prompt_input::Prompt::Chat(&prompt),
@@ -1707,10 +1699,10 @@ async fn messages_stream(
             metal_private_decode_gate.as_deref(),
             Some(&stats_state.serving),
             |_choice, chunk| {
-                if !overlap || chunk.is_empty() {
+                if chunk.is_empty() {
                     return;
                 }
-                reader.push(chunk).into_iter().for_each(&send);
+                events_of(reader.push(chunk)).into_iter().for_each(&send);
             },
         );
         match result {
@@ -1723,25 +1715,8 @@ async fn messages_stream(
                     .into_iter()
                     .next()
                     .expect("a generation produces at least one choice");
-                let (finish, full_text) = (one.finish, one.text);
-                if overlap {
-                    reader.finish().into_iter().for_each(&send);
-                } else {
-                    let parsed = output::parse_output(&full_text, &offered, posture);
-                    if let Some(thought) = parsed.reasoning.filter(|r| !r.is_empty()) {
-                        send(GenEvent::Reasoning(thought));
-                    }
-                    if !parsed.content.is_empty() {
-                        send(GenEvent::Content(parsed.content));
-                    }
-                    for (index, call) in parsed.calls.into_iter().enumerate() {
-                        send(GenEvent::WholeCall {
-                            index,
-                            name: call.name,
-                            arguments: call.arguments,
-                        });
-                    }
-                }
+                let finish = one.finish;
+                events_of(reader.finish()).into_iter().for_each(&send);
                 stats_state.record_request(stats::Record {
                     request_id: &stats_request_id,
                     route: frink_api::routes::V1_MESSAGES,
@@ -1755,7 +1730,7 @@ async fn messages_stream(
                 send(GenEvent::Done {
                     finish: finish.as_str(),
                     matched_stop: caller_stop(&finish, &caller_stops),
-                    usage,
+                    usage: Box::new(usage),
                 });
             }
             Err(e) => {
@@ -1790,7 +1765,7 @@ async fn messages_stream(
         }
     });
 
-    let mut machine = MessagesStream::new(new_id("msg_"), chat.model.clone());
+    let mut machine = MessagesStream::new(new_id("msg_"), chat.model.clone()).continuing(start);
     let queue: VecDeque<Frame> = machine.opening().into();
     // Boxed because `StreamExt::next` needs `Unpin` and an `unfold` over
     // an async block is not.
@@ -1951,15 +1926,16 @@ pub(crate) fn frames_for(
     let mut reader = ReplyReader::new(posture, offered);
     let mut events: Vec<GenEvent> = turn
         .chars()
-        .flat_map(|c| reader.push(&c.to_string()))
+        .flat_map(|c| events_of(reader.push(&c.to_string())))
         .collect();
-    events.extend(reader.finish::<GenEvent>());
+    events.extend(events_of(reader.finish()));
     events.push(GenEvent::Done {
         finish,
         matched_stop: None,
-        usage: Usage::new(0, 0),
+        usage: Box::new(Usage::new(0, 0)),
     });
-    let mut machine = MessagesStream::new("msg_test".to_string(), "m".to_string());
+    let mut machine = MessagesStream::new("msg_test".to_string(), "m".to_string())
+        .continuing(reader.start().clone());
     events
         .into_iter()
         .flat_map(|event| machine.push(event))
@@ -2673,7 +2649,7 @@ mod tests {
             GenEvent::Done {
                 finish: "stop",
                 matched_stop: None,
-                usage: usage(5, 1),
+                usage: Box::new(usage(5, 1)),
             },
         ]);
         assert_eq!(
@@ -2700,7 +2676,7 @@ mod tests {
             GenEvent::Done {
                 finish: "stop",
                 matched_stop: None,
-                usage: usage(5, 2),
+                usage: Box::new(usage(5, 2)),
             },
         ]);
         assert_eq!(
@@ -2742,7 +2718,7 @@ mod tests {
             GenEvent::Done {
                 finish: "stop",
                 matched_stop: None,
-                usage: usage(5, 3),
+                usage: Box::new(usage(5, 3)),
             },
         ]);
         let indexes: Vec<i64> = frames
@@ -2771,7 +2747,7 @@ mod tests {
             GenEvent::Done {
                 finish: "stop",
                 matched_stop: None,
-                usage: usage(5, 4),
+                usage: Box::new(usage(5, 4)),
             },
         ]);
         let deltas = only(&frames, "content_block_delta");
@@ -2814,7 +2790,7 @@ mod tests {
             GenEvent::Done {
                 finish: "stop",
                 matched_stop: None,
-                usage: usage(5, 5),
+                usage: Box::new(usage(5, 5)),
             },
         ]);
         let start = &only(&frames, "content_block_start")[0];
@@ -2865,16 +2841,20 @@ mod tests {
         assert_eq!(fragments, vec![r#"{"a":1"#.to_string(), "}".to_string()]);
     }
 
-    /// A call that never streamed a fragment -- the buffered
-    /// continuous-batching path -- still delivers its whole arguments
-    /// before the block closes.
+    /// A call that never streamed a fragment still delivers its whole
+    /// arguments before the block closes.
     #[test]
     fn a_whole_call_opens_delivers_and_closes_in_one_step() {
-        let frames = run(vec![GenEvent::WholeCall {
-            index: 0,
-            name: "t".into(),
-            arguments: r#"{"a":1}"#.into(),
-        }]);
+        let frames = run(vec![
+            GenEvent::CallStart {
+                index: 0,
+                name: "t".into(),
+            },
+            GenEvent::CallEnd {
+                index: 0,
+                arguments: r#"{"a":1}"#.into(),
+            },
+        ]);
         assert_eq!(
             names(&frames),
             vec![
@@ -2896,15 +2876,18 @@ mod tests {
     #[test]
     fn a_turn_that_opened_a_tool_block_reports_the_tool_use_stop_reason() {
         let frames = run(vec![
-            GenEvent::WholeCall {
+            GenEvent::CallStart {
                 index: 0,
                 name: "t".into(),
+            },
+            GenEvent::CallEnd {
+                index: 0,
                 arguments: "{}".into(),
             },
             GenEvent::Done {
                 finish: "stop",
                 matched_stop: None,
-                usage: usage(5, 6),
+                usage: Box::new(usage(5, 6)),
             },
         ]);
         assert_eq!(
@@ -2919,15 +2902,18 @@ mod tests {
     #[test]
     fn a_truncated_turn_reports_max_tokens_even_after_opening_a_call() {
         let frames = run(vec![
-            GenEvent::WholeCall {
+            GenEvent::CallStart {
                 index: 0,
                 name: "t".into(),
+            },
+            GenEvent::CallEnd {
+                index: 0,
                 arguments: "{}".into(),
             },
             GenEvent::Done {
                 finish: "length",
                 matched_stop: None,
-                usage: usage(5, 7),
+                usage: Box::new(usage(5, 7)),
             },
         ]);
         assert_eq!(
@@ -2946,7 +2932,7 @@ mod tests {
         let frames = run(vec![GenEvent::Done {
             finish: "cancelled",
             matched_stop: None,
-            usage: usage(5, 8),
+            usage: Box::new(usage(5, 8)),
         }]);
         let delta = &only(&frames, "message_delta")[0]["delta"];
         assert!(
@@ -2962,7 +2948,7 @@ mod tests {
         let frames = run(vec![GenEvent::Done {
             finish: "stop",
             matched_stop: None,
-            usage: usage(100, 9).with_cached_tokens(40),
+            usage: Box::new(usage(100, 9).with_cached_tokens(40)),
         }]);
         assert_eq!(
             only(&frames, "message_delta")[0]["usage"],
@@ -2979,7 +2965,7 @@ mod tests {
             GenEvent::Done {
                 finish: "length",
                 matched_stop: None,
-                usage: usage(5, 10),
+                usage: Box::new(usage(5, 10)),
             },
         ]);
         let order = names(&frames);
@@ -3357,7 +3343,7 @@ mod tests {
         let frames = run(vec![GenEvent::Done {
             finish: "stop",
             matched_stop: Some("END".to_string()),
-            usage: usage(4, 2),
+            usage: Box::new(usage(4, 2)),
         }]);
         let delta = &only(&frames, "message_delta")[0];
         assert_eq!(delta["delta"]["stop_reason"], "stop_sequence");
@@ -3366,7 +3352,7 @@ mod tests {
         let frames = run(vec![GenEvent::Done {
             finish: "stop",
             matched_stop: None,
-            usage: usage(4, 2),
+            usage: Box::new(usage(4, 2)),
         }]);
         let delta = &only(&frames, "message_delta")[0];
         assert_eq!(delta["delta"]["stop_reason"], "end_turn");

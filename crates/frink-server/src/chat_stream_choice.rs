@@ -1,8 +1,8 @@
 //! One streamed chat choice's incremental parser state.
 //!
-//! Three things travel together per completion: the reasoning split,
-//! the tool-call parser fed by it, and how many calls have already
-//! gone out on the wire. They were three locals in
+//! What travels together per completion: the reader of its reply
+//! ([`crate::reply_reader`]) and how many calls have already gone out on
+//! the wire. They were locals in
 //! `chat_completions_stream`, which made the route a ONE-CHOICE route
 //! -- `index: 0` was written into every chunk it sent, and `n` > 1
 //! with `stream` was refused partly for that reason.
@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 
+use crate::reply_reader::{Piece, ReplyReader};
 use crate::{tool_call_deltas, ChatCompletionChunkChoice, ChatCompletionChunkDelta, ToolCallDelta};
 
 /// The wire pieces one chunk of one choice carries.
@@ -45,10 +46,9 @@ impl Delta {
     }
 }
 
-/// One choice's parsers, and whether it has sent anything yet.
+/// One choice's reader, and whether it has sent anything yet.
 pub(crate) struct ChoiceEmitter {
-    reasoning: Option<crate::output::ReasoningReader>,
-    tools: Option<crate::policy::parser::ToolCallParser>,
+    reader: ReplyReader,
     /// How many calls have been opened on the wire, so the terminal
     /// chunk knows whether to say `tool_calls` and does not repeat what
     /// already went out.
@@ -61,13 +61,10 @@ pub(crate) struct ChoiceEmitter {
 }
 
 impl ChoiceEmitter {
-    pub(crate) fn new(
-        reasoning: Option<crate::output::ReasoningReader>,
-        tools: Option<crate::policy::parser::ToolCallParser>,
-    ) -> Self {
+    /// `offered` is empty when the request has no live tools.
+    pub(crate) fn new(posture: &crate::output::OutputPosture, offered: &[crate::ToolDef]) -> Self {
         ChoiceEmitter {
-            reasoning,
-            tools,
+            reader: ReplyReader::new(posture, offered),
             calls: Cell::new(0),
             started: false,
         }
@@ -81,55 +78,28 @@ impl ChoiceEmitter {
         first
     }
 
+    /// How many calls the reply holds so far, with those of the message it
+    /// continues.
     pub(crate) fn opened_calls(&self) -> usize {
-        self.calls.get()
+        self.calls.get().max(self.reader.start().calls.len())
     }
 
     /// One generated chunk, split into what the wire carries.
     pub(crate) fn push(&mut self, chunk: &str) -> Delta {
-        let (reasoning, content) = match self.reasoning.as_mut() {
-            Some(parser) => {
-                let delta = parser.push(chunk);
-                (delta.reasoning, delta.content)
-            }
-            None => (String::new(), chunk.to_string()),
-        };
-        // Content goes through the tool parser, which holds back
-        // anything that could still become a marker and turns a
-        // recognized call into wire deltas.
-        let (content, tool_calls) = match self.tools.as_mut() {
-            Some(parser) => tool_call_deltas(parser.push(&content), &self.calls),
-            None => (content, Vec::new()),
-        };
-        Delta {
-            reasoning,
-            content,
-            tool_calls,
-        }
+        let piece = self.reader.push(chunk);
+        self.delta(piece)
     }
 
-    /// Whatever both parsers are still withholding.
-    ///
-    /// A run that could have become a marker and did not is ordinary
-    /// output; dropping it would truncate every answer whose tail
-    /// happens to look like the start of a `</think>` or a
-    /// `<tool_call>`.
+    /// Whatever the reader is still withholding.
     pub(crate) fn flush(&mut self) -> Delta {
-        let tail = self
-            .reasoning
-            .as_mut()
-            .map(|parser| parser.flush())
-            .unwrap_or_default();
-        let (mut content, mut tool_calls) = (tail.content, Vec::new());
-        if let Some(parser) = self.tools.as_mut() {
-            let mut events = parser.push(&content);
-            events.extend(parser.finish());
-            let (text, calls) = tool_call_deltas(events, &self.calls);
-            content = text;
-            tool_calls = calls;
-        }
+        let piece = self.reader.finish();
+        self.delta(piece)
+    }
+
+    fn delta(&mut self, piece: Piece) -> Delta {
+        let (content, tool_calls) = tool_call_deltas(piece.events, &self.calls);
         Delta {
-            reasoning: tail.reasoning,
+            reasoning: piece.reasoning,
             content,
             tool_calls,
         }

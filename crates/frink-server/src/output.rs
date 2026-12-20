@@ -108,6 +108,18 @@ pub(crate) struct OutputPosture {
     /// The request's `parallel_tool_calls: false`: at most one call
     /// comes back ([`Self::one_call`]).
     one_call: bool,
+    /// The assistant message this reply goes on from.
+    continued: Option<Continued>,
+}
+
+/// The part of a reply that the client wrote: what follows the thought's
+/// opener in the prompt, or the template's generation prompt where the
+/// model has no thought.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Continued {
+    pub(crate) text: String,
+    /// The request's `echo`: a stream sends this part too.
+    pub(crate) echo: bool,
 }
 
 impl OutputPosture {
@@ -160,6 +172,7 @@ impl OutputPosture {
             calls: true,
             tools,
             one_call: false,
+            continued: None,
         }
     }
 
@@ -198,6 +211,20 @@ impl OutputPosture {
     pub(crate) fn one_call(mut self, one: bool) -> Self {
         self.one_call = one;
         self
+    }
+
+    /// A reply that goes on from `text`, which the prompt ends with. The
+    /// posture is otherwise that of the prompt before it.
+    pub(crate) fn continuing(mut self, text: Option<&str>, echo: bool) -> Self {
+        self.continued = text.map(|text| Continued {
+            text: text.to_string(),
+            echo,
+        });
+        self
+    }
+
+    pub(crate) fn continued(&self) -> Option<&Continued> {
+        self.continued.as_ref()
     }
 
     /// Whether at most one call may come back.
@@ -284,9 +311,14 @@ impl ReasoningReader {
     }
 }
 
-/// Split generated text.
+/// Split generated text. A reply that continues a message is read with
+/// what it continues and is the whole message, as llama.cpp's is.
 pub(crate) fn parse_output(text: &str, tools: &[ToolDef], posture: OutputPosture) -> ParsedOutput {
-    let (reasoning, remainder) = split_reasoning(text, &posture);
+    let text = match &posture.continued {
+        Some(continued) => std::borrow::Cow::Owned(format!("{}{text}", continued.text)),
+        None => std::borrow::Cow::Borrowed(text),
+    };
+    let (reasoning, remainder) = split_reasoning(&text, &posture);
     let (content, mut calls) = extract_tool_calls(&remainder, tools, &posture);
     if posture.one_call {
         calls.truncate(1);
