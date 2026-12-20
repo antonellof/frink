@@ -33,6 +33,7 @@ use frink_models::sampling::Sampler;
 use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, GenerationParams};
+use crate::token_probs::TokenProbs;
 
 mod gate;
 #[cfg(test)]
@@ -101,12 +102,16 @@ pub(crate) enum Step {
     /// Sampled this token id, and every constraint has been advanced
     /// over it.
     ///
-    /// `probs` is the distribution it was drawn from, present only
+    /// `probs` is what a wire can report of the distribution it was
+    /// drawn from ([`TokenProbs`]), present only
     /// when the request asked for logprobs -- computing it costs the
     /// greedy fast path, so it is not paid for by requests that will
     /// not read it. `None` also for a device-folded argmax, which has
     /// no vocabulary behind it (`Sampler::sample_reporting`).
-    Token { id: usize, probs: Option<Vec<f32>> },
+    Token {
+        id: usize,
+        probs: Option<TokenProbs>,
+    },
     /// No token: the grammar's parse is complete and nothing may follow
     /// it, so the generation is finished with what it already has.
     ///
@@ -114,6 +119,17 @@ pub(crate) enum Step {
     /// nothing was chosen here. Distinct from an error, which is what a
     /// grammar that is *unsatisfied* and stuck returns.
     GrammarComplete,
+}
+
+impl Step {
+    /// `probs` is the whole distribution; only what a wire can report of
+    /// it leaves here.
+    fn token(id: usize, probs: Option<Vec<f32>>) -> Self {
+        Step::Token {
+            id,
+            probs: probs.map(|all| TokenProbs::of(id, &all)),
+        }
+    }
 }
 
 /// Sample the next token id from `logits` under `params`, and advance
@@ -155,7 +171,7 @@ pub(crate) fn sample_next(
             None,
             params.wants_logprobs,
         );
-        return Ok(Step::Token { id, probs });
+        return Ok(Step::token(id, probs));
     }
     // A backend that folded lm_head+argmax onto the device returns one
     // element holding the chosen id, not a vocabulary, and masking it
@@ -336,13 +352,9 @@ pub(crate) fn sample_next(
             }
         }
     }
-    Ok(Step::Token {
-        id: next,
-        // The distribution of the draw that gave the token: the
-        // grammar's mask is in it only when the first choice was
-        // refused ([`Draw::Token`]).
-        probs: drawn_probs,
-    })
+    // The distribution of the draw that gave the token: the grammar's mask
+    // is in it only when the first choice was refused ([`Draw::Token`]).
+    Ok(Step::token(next, drawn_probs))
 }
 
 #[cfg(test)]
@@ -393,7 +405,7 @@ mod tests {
                     &(decode_token as fn(usize) -> String),
                 )
                 .expect("the sampler answers");
-                let Step::Token { probs, .. } = step else {
+                let Step::Token { id, probs } = step else {
                     panic!("{path}: expected a token");
                 };
                 assert_eq!(
@@ -402,9 +414,10 @@ mod tests {
                     "{path} path, wants_logprobs = {wants}"
                 );
                 if let Some(probs) = probs {
-                    assert_eq!(probs.len(), logits.len(), "{path}: one entry per token");
-                    let total: f32 = probs.iter().sum();
+                    // Four candidates, so all of them are kept.
+                    let total: f32 = probs.top(logits.len()).iter().map(|(_, p)| p).sum();
                     assert!((total - 1.0).abs() < 1e-4, "{path}: not normalised");
+                    assert_eq!(probs.id, id, "{path}: another token's entry");
                 }
             }
         }

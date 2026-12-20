@@ -31,7 +31,7 @@ fn a_request_running_across_a_swap_leaves_no_page_behind() {
     let run = |paged: &PagedKvConfig, swap: bool| {
         let mut text = String::new();
         let mut pending = swap;
-        let (_, _, _, _, usage) = generate(
+        let (_, _, _, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),

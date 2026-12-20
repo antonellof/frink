@@ -31,7 +31,7 @@
 
 use serde_json::Value;
 
-use crate::sampling_loop::PerTokenProbs;
+use crate::token_probs::{PerTokenProbs, TokenProbs};
 
 /// The `logprobs` object for one choice, or `Value::Null` when the
 /// request did not ask for it.
@@ -65,32 +65,13 @@ pub(crate) fn render(
     let mut text_offset: Vec<usize> = Vec::with_capacity(per_token.len());
     let mut offset = 0usize;
 
-    for (id, probs) in per_token {
-        let piece = decode(*id);
+    for probs in per_token {
+        let piece = decode(probs.id);
         text_offset.push(offset);
         offset += piece.len();
         tokens.push(piece);
-        // Positive by construction: this token was drawn from this
-        // distribution. `max(f64::MIN)` is not a fallback for that, it
-        // guards a denormal that rounds to zero in the f32 -> f64 hop.
-        let chosen = probs.get(*id).copied().unwrap_or(0.0);
-        token_logprobs.push(logprob(chosen));
-
-        let mut alternatives: Vec<(usize, f32)> = probs
-            .iter()
-            .enumerate()
-            // A zero is a candidate the chain removed, and `ln(0)` is
-            // not a number JSON can carry. Omitted, not stand-in'd.
-            .filter(|(_, p)| **p > 0.0)
-            .map(|(i, p)| (i, *p))
-            .collect();
-        alternatives.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        alternatives.truncate(top_k);
-        let mut map = serde_json::Map::new();
-        for (alt, p) in alternatives {
-            map.insert(decode(alt), Value::from(logprob(p)));
-        }
-        top_logprobs.push(Value::Object(map));
+        token_logprobs.push(logprob(probs.p));
+        top_logprobs.push(top_map(probs, top_k, decode));
     }
 
     serde_json::json!({
@@ -141,8 +122,8 @@ pub(crate) fn render_echoed(
         // before it.
         match i.checked_sub(1).and_then(|r| prompt_rows.get(r)) {
             Some(logits) => {
-                let probs = softmax(logits);
-                token_logprobs.push(Value::from(logprob(probs.get(*id).copied().unwrap_or(0.0))));
+                let probs = TokenProbs::of(*id, &softmax(logits));
+                token_logprobs.push(Value::from(logprob(probs.p)));
                 top_logprobs.push(top_map(&probs, top_k, decode));
             }
             None => {
@@ -158,12 +139,12 @@ pub(crate) fn render_echoed(
     // rather than to the sum of the pieces.
     offset = prompt_text.len();
 
-    for (id, probs) in per_token {
-        let piece = decode(*id);
+    for probs in per_token {
+        let piece = decode(probs.id);
         text_offset.push(offset);
         offset += piece.len();
         tokens.push(Value::from(piece));
-        token_logprobs.push(Value::from(logprob(probs.get(*id).copied().unwrap_or(0.0))));
+        token_logprobs.push(Value::from(logprob(probs.p)));
         top_logprobs.push(top_map(probs, top_k, decode));
     }
 
@@ -175,23 +156,10 @@ pub(crate) fn render_echoed(
     })
 }
 
-/// The `top_k` most likely ids of `probs`, as `{piece: ln p}`.
-///
-/// Shared by the two renderers above, which sorted and truncated the
-/// same way in two places until `echo` needed a third.
-fn top_map(probs: &[f32], top_k: usize, decode: &dyn Fn(usize) -> String) -> Value {
-    let mut alternatives: Vec<(usize, f32)> = probs
-        .iter()
-        .enumerate()
-        // A zero is a candidate the chain removed, and `ln(0)` is not
-        // a number JSON can carry. Omitted, not stand-in'd.
-        .filter(|(_, p)| **p > 0.0)
-        .map(|(i, p)| (i, *p))
-        .collect();
-    alternatives.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    alternatives.truncate(top_k);
+/// The `top_k` most likely tokens of `probs`, as `{piece: ln p}`.
+fn top_map(probs: &TokenProbs, top_k: usize, decode: &dyn Fn(usize) -> String) -> Value {
     let mut map = serde_json::Map::new();
-    for (alt, p) in alternatives {
+    for &(alt, p) in probs.top(top_k) {
         map.insert(decode(alt), Value::from(logprob(p)));
     }
     Value::Object(map)
@@ -367,22 +335,13 @@ pub(crate) fn render_chat(
     };
     let content: Vec<Value> = per_token
         .iter()
-        .map(|(id, probs)| {
-            let chosen = probs.get(*id).copied().unwrap_or(0.0);
-            let mut alternatives: Vec<(usize, f32)> = probs
-                .iter()
-                .enumerate()
-                // See `render`: a removed candidate is not a candidate.
-                .filter(|(_, p)| **p > 0.0)
-                .map(|(i, p)| (i, *p))
-                .collect();
-            alternatives.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            alternatives.truncate(top_k);
-            let mut e = entry(*id, chosen, decode);
+        .map(|probs| {
+            let mut e = entry(probs.id, probs.p, decode);
             e["top_logprobs"] = Value::Array(
-                alternatives
-                    .into_iter()
-                    .map(|(alt, p)| entry(alt, p, decode))
+                probs
+                    .top(top_k)
+                    .iter()
+                    .map(|&(alt, p)| entry(alt, p, decode))
                     .collect(),
             );
             e
@@ -409,7 +368,7 @@ mod tests {
     /// and passes vacuously, which it did until this test existed.
     #[test]
     fn the_chat_shape_is_entries_not_parallel_arrays() {
-        let per_token: PerTokenProbs = vec![(1, vec![0.25, 0.5, 0.25, 0.0])];
+        let per_token: PerTokenProbs = vec![TokenProbs::of(1, &[0.25, 0.5, 0.25, 0.0])];
         let out = render_chat(&per_token, Some(2), &decoder());
 
         assert!(out["tokens"].is_null(), "completions shape leaked: {out}");
@@ -445,7 +404,7 @@ mod tests {
     /// length.
     #[test]
     fn the_chat_shape_omits_removed_candidates() {
-        let per_token: PerTokenProbs = vec![(0, vec![0.7, 0.3, 0.0, 0.0])];
+        let per_token: PerTokenProbs = vec![TokenProbs::of(0, &[0.7, 0.3, 0.0, 0.0])];
         let out = render_chat(&per_token, Some(4), &decoder());
         let top = out["content"][0]["top_logprobs"].as_array().unwrap();
         assert_eq!(top.len(), 2, "a zero was reported: {top:?}");
@@ -537,7 +496,7 @@ mod tests {
     #[test]
     fn the_chosen_token_and_its_alternatives_are_reported() {
         // token 1 chosen from a distribution where token 3 was removed.
-        let per_token: PerTokenProbs = vec![(1, vec![0.25, 0.5, 0.25, 0.0])];
+        let per_token: PerTokenProbs = vec![TokenProbs::of(1, &[0.25, 0.5, 0.25, 0.0])];
         let out = render(&per_token, Some(3), &decoder());
 
         assert_eq!(out["tokens"], serde_json::json!(["t1"]));
@@ -564,7 +523,7 @@ mod tests {
     /// the only thing that decides the length.
     #[test]
     fn a_removed_candidate_is_omitted_even_with_room_to_spare() {
-        let per_token: PerTokenProbs = vec![(0, vec![0.7, 0.3, 0.0, 0.0])];
+        let per_token: PerTokenProbs = vec![TokenProbs::of(0, &[0.7, 0.3, 0.0, 0.0])];
         let out = render(&per_token, Some(4), &decoder());
         let top = out["top_logprobs"][0].as_object().expect("an object");
         assert_eq!(
@@ -587,7 +546,7 @@ mod tests {
     /// `top_k` truncates, and truncates to the MOST likely.
     #[test]
     fn top_k_keeps_the_likeliest() {
-        let per_token: PerTokenProbs = vec![(0, vec![0.6, 0.3, 0.1])];
+        let per_token: PerTokenProbs = vec![TokenProbs::of(0, &[0.6, 0.3, 0.1])];
         let out = render(&per_token, Some(2), &decoder());
         let top = out["top_logprobs"][0].as_object().unwrap();
         assert_eq!(top.len(), 2);
@@ -601,9 +560,9 @@ mod tests {
     #[test]
     fn text_offsets_index_the_text_they_describe() {
         let per_token: PerTokenProbs = vec![
-            (1, vec![0.0, 1.0]),
-            (0, vec![1.0, 0.0]),
-            (1, vec![0.0, 1.0]),
+            TokenProbs::of(1, &[0.0, 1.0]),
+            TokenProbs::of(0, &[1.0, 0.0]),
+            TokenProbs::of(1, &[0.0, 1.0]),
         ];
         let out = render(&per_token, Some(1), &decoder());
         let tokens: Vec<String> = serde_json::from_value(out["tokens"].clone()).unwrap();

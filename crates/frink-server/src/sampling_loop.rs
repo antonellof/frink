@@ -17,14 +17,7 @@ use frink_models::speculative::{accept_draft, Accepted};
 use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, FinishReason, GenerationParams};
-
-/// One `(token id, distribution it was drawn from)` per KEPT token.
-///
-/// The id travels with the distribution so a renderer cannot line the
-/// two up wrongly: a stop token is dropped from the answer, and an
-/// index into `generated_ids` would then be off by one for every
-/// position after it.
-pub(crate) type PerTokenProbs = Vec<(usize, Vec<f32>)>;
+use crate::token_probs::PerTokenProbs;
 
 /// Fallible since constrained decoding landed: a grammar that cannot be
 /// continued ends the generation with an error rather than with an
@@ -68,7 +61,7 @@ pub(crate) fn sample_until_stop(
         // A speculative round commits a BLOCK: the drafts that agreed
         // with the sampler, plus one token that did not (or the bonus
         // one, when every draft agreed). Every token still goes
-        // through `ChoiceStream::commit` in order, so the stop rules
+        // through `ChoiceStream::draw` in order, so the stop rules
         // cannot differ between the two paths.
         //
         // The rows for accepted drafts are already in the store; the
@@ -118,12 +111,16 @@ fn speculate(
     let remaining = ctx
         .params
         .max_tokens
-        .saturating_sub(choice.generated_ids.len());
+        .saturating_sub(choice.answer.generated_ids.len());
     let room = remaining.saturating_sub(1);
     if room == 0 {
         return Ok(false);
     }
-    let draft = engine.draft(ctx.prompt_ids, &choice.generated_ids, draft_max.min(room));
+    let draft = engine.draft(
+        ctx.prompt_ids,
+        &choice.answer.generated_ids,
+        draft_max.min(room),
+    );
     if draft.is_empty() {
         return Ok(false);
     }

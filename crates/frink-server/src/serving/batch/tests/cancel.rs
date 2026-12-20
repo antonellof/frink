@@ -116,7 +116,7 @@ fn a_cancelled_row_leaves_through_the_one_exit_every_row_uses() {
     let (mut a, ra) = test_slot(9, 11);
     a.abort = AbortId(7);
     a.blocks = 2;
-    a.answer.generated_ids.push(3);
+    a.answer.tokens.generated_ids.push(3);
     a.answer.visible.push_str("hi");
     let (b, rb) = test_slot(9, 22);
     let a_uid = rows.insert(a);

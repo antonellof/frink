@@ -612,12 +612,21 @@ pub async fn completions(
                 |(g, kind)| (Some(g), kind),
             ),
         };
+    let crate::unimplemented_fields::SharedParams {
+        n,
+        ranks_candidates,
+        priority,
+        keep_special_tokens,
+        truncate_prompt_tokens,
+        token_mask,
+        cache_salt,
+    } = req.unimplemented.params(call.attribution.priority_cap)?;
     let params = GenerationParams {
-        cache_salt: crate::cache_salt::namespace(req.unimplemented.cache_salt.as_deref()),
+        cache_salt,
         // Also on when `best_of` is ranking, because the score IS the
         // logprobs: there is nothing to rank by without them. The
         // caller still only SEES what they asked for.
-        wants_logprobs: n_logprobs.is_some() || req.unimplemented.ranks_candidates(),
+        wants_logprobs: n_logprobs.is_some() || ranks_candidates,
         // Scoring the prompt is also what `echo` + `logprobs` needs:
         // the echoed span's entries come from these rows. Requested
         // internally, which does not put a `prompt_logprobs` field in
@@ -634,13 +643,13 @@ pub async fn completions(
         // `best_of` decides how many are GENERATED; `n` how many come
         // back. Defaults to `n`, as upstream, so a request that names
         // neither still generates one.
-        n: req.unimplemented.candidates(),
+        n,
         // Set by the STREAMING routes, which are the only ones whose
         // delivery order a client can observe (`crate::round_robin`).
         interleave_choices: false,
         // Scheduling hint only: orders batcher admission and preemption,
         // never what comes back. `None` is arrival order.
-        priority: req.unimplemented.priority(call.attribution.priority_cap)?,
+        priority,
         // `allowed_token_ids` and `bad_words`, both steering the
         // draw. The bad words are still STRINGS here; the layer
         // with the tokenizer resolves them (`run_generation_emit`).
@@ -650,9 +659,9 @@ pub async fn completions(
             req.ignore_eos,
             "/v1/completions",
         )?,
-        keep_special_tokens: req.unimplemented.keep_special_tokens(),
-        truncate_prompt_tokens: req.unimplemented.truncate_prompt_tokens(),
-        token_mask: req.unimplemented.token_mask(),
+        keep_special_tokens,
+        truncate_prompt_tokens,
+        token_mask,
         // This endpoint returns the text verbatim and never splits a
         // reasoning block out of it, so counting one would describe a
         // split that did not happen.

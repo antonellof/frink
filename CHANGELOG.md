@@ -58,6 +58,19 @@ are the ones worth reading twice.
   need more blocks than the whole store has was a 503 "retry shortly",
   which no retry could satisfy. Under `FRINK_CB_PREEMPT_AFTER_TICKS` a
   batched text request is refused only when its prompt alone cannot fit.
+- **What continuous batching cannot serve is a 501 that names it** (#911):
+  `n` and `best_of` above 1, `prompt_logprobs`, and `echo` with `logprobs`.
+  Until now the batch answered `n` and `best_of` with one choice, left the
+  prompt's scores empty, and said 200.
+- **Fields no loop honoured are a 501 too** (#911): `logprobs` on a chat
+  stream, whose chunks never carried it; `best_of` above `n` on a chat
+  stream, which streamed every candidate unranked; `logprobs` on
+  `/completion`, llama-server's other name for `n_probs`; and
+  `prompt_logprobs` on a dedicated engine. `null` in any option `/completion`
+  refuses now reads as absent, as upstream.
+- **A request with `logprobs` keeps far less per token** (#911): the chosen
+  token and the 20 likeliest, where it kept the whole vocabulary's
+  probabilities until the answer was rendered. The answer is the same.
 
 ### Fixed
 
@@ -110,6 +123,16 @@ are the ones worth reading twice.
   up to 2.4e-7 off once it had a state to carry. It now fuses its products
   where the reference's compilers do, on arm64 and x86, and the small
   Mamba and Mamba-2 files are bit-exact against a native libllama.
+- **Fields continuous batching accepted and ignored** (#911). `logprobs`
+  came back with empty arrays, `truncate_prompt_tokens` ran the whole prompt,
+  `skip_special_tokens: false` dropped the end marker, and an answer cut off
+  inside a character lost its last bytes instead of ending in U+FFFD. Both
+  loops now take each token through the same code.
+- **Fields ignored on both loops** (#911). Chat dropped
+  `truncate_prompt_tokens`. `/completion` dropped it, `allowed_token_ids`,
+  `bad_words`, `cache_salt` and `skip_special_tokens`. A dedicated engine
+  dropped `truncate_prompt_tokens` and returned `logprobs` empty. All are
+  served now.
 
 ## [0.80.0] - 2026-12-20
 

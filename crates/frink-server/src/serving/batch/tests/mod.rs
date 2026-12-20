@@ -21,12 +21,12 @@ use frink_models::Decoder;
 
 use crate::budget::ContextCeiling;
 use crate::cancel::CancelToken;
-use crate::generate::{DecodeError, FinishReason, GenerationParams, PagedKvConfig};
+use crate::generate::{DecodeError, FinishReason, GenerationParams, PagedKvConfig, Usage};
 
 use super::answer::Answer;
 use super::batcher::ContinuousBatcher;
 use super::block_budget::BlockBudget;
-use super::config::{BatcherConfig, BatcherEvent, DecodeFn, JobResult, DEFAULT_KV_BLOCK_SIZE};
+use super::config::{BatcherConfig, BatcherEvent, DecodeFn, DEFAULT_KV_BLOCK_SIZE};
 use super::counters::Counters;
 use super::growth::Reservation;
 use super::prefill::{Prefill, PrefillState};
@@ -63,7 +63,7 @@ fn tiny_decoder() -> Arc<Decoder> {
 /// F32 `tinyBLAS` takes those from two columns on
 /// (`frink_core::ggml_f32::takes_sgemm`, #918), so only such a decoder
 /// gives a batch and its rows one at a time the same bits on every host.
-fn one_kernel_config() -> frink_models::ModelConfig {
+pub(crate) fn one_kernel_config() -> frink_models::ModelConfig {
     let mut cfg = test_dense_fixture();
     cfg.hidden_dim = 18;
     cfg.n_heads = 3;
@@ -173,9 +173,11 @@ fn budget(block_size: usize, total: Option<usize>) -> BlockBudget {
     )
 }
 
-fn finished_result(event: BatcherEvent) -> JobResult {
+fn finished_result(
+    event: BatcherEvent,
+) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
     match event {
-        BatcherEvent::Finished(result) => *result,
+        BatcherEvent::Finished(result) => result.map(|f| (f.finish, f.ids, f.text, f.usage)),
         BatcherEvent::Chunk(_) => panic!("expected finished event, got chunk"),
     }
 }

@@ -410,7 +410,11 @@ fn a_right_draft_earns_one_extra_token() {
     )
     .expect("no grammar, no error");
     assert!(drafted);
-    assert_eq!(choice.generated_ids, ids[..4], "three drafts and one more");
+    assert_eq!(
+        choice.answer.generated_ids,
+        ids[..4],
+        "three drafts and one more"
+    );
     assert_eq!(engine.rounds[0].accepted, 3);
     assert_eq!(engine.fed, ids[..4]);
 }

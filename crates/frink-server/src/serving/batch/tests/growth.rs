@@ -115,7 +115,7 @@ fn a_row_reserves_its_prefill_only_while_it_can_be_preempted() {
 
     // A preempted job prefills its prompt AND what it had generated.
     let mut answer = Answer::fresh(&job.params, 5, None);
-    answer.generated_ids = vec![9, 9, 9, 9];
+    answer.tokens.generated_ids = vec![9, 9, 9, 9];
     job.answer = Some(Box::new(answer));
     let r = Reservation::for_job(&job, &ledger, &lazy, false);
     assert_eq!(

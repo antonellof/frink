@@ -56,10 +56,7 @@ pub(crate) fn score(choice: &GeneratedChoice) -> f64 {
     choice
         .logprobs
         .iter()
-        .map(|(id, probs)| {
-            let p = probs.get(*id).copied().unwrap_or(0.0) as f64;
-            p.ln()
-        })
+        .map(|probs| (probs.p as f64).ln())
         .sum()
 }
 
@@ -78,11 +75,15 @@ pub(crate) fn take_best(mut choices: Vec<GeneratedChoice>, n: usize) -> Vec<Gene
 mod tests {
     use super::*;
     use crate::generate::FinishReason;
+    use crate::token_probs::TokenProbs;
 
     fn choice(text: &str, probs: &[f32]) -> GeneratedChoice {
         // One token per probability, each the chosen one, in a
         // two-token vocabulary so the untaken slot carries the rest.
-        let logprobs = probs.iter().map(|p| (0usize, vec![*p, 1.0 - *p])).collect();
+        let logprobs = probs
+            .iter()
+            .map(|p| TokenProbs::of(0, &[*p, 1.0 - *p]))
+            .collect();
         GeneratedChoice {
             finish: FinishReason::Stop,
             text: text.to_string(),
