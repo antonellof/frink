@@ -1,0 +1,105 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "write_file",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "lines": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "typed",
+        "description": "d",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "any": {
+              "description": "anything"
+            },
+            "maybe": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pick": {
+              "enum": [
+                "1",
+                "2"
+              ]
+            },
+            "obj": {
+              "type": "object"
+            },
+            "num": {
+              "type": "number"
+            },
+            "flag": {
+              "type": "boolean"
+            },
+            "ref": {
+              "$ref": "#/$defs/n"
+            }
+          },
+          "$defs": {
+            "n": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "thought, answer",
+      "output": "<mm:think>\nTwo and two.\n</mm:think>\n\nFour.",
+      "tools": false
+    },
+    {
+      "name": "answer alone",
+      "output": "Four.",
+      "tools": false
+    },
+    {
+      "name": "empty thought",
+      "output": "<mm:think>\n\n</mm:think>\n\nFour.",
+      "tools": false
+    },
+    {
+      "name": "cut off in the thought",
+      "output": "<mm:think>\nTwo and",
+      "tools": false
+    },
+    {
+      "name": "the opener later in the answer",
+      "output": "Write <mm:think> and </mm:think> around it.",
+      "tools": false
+    },
+    {
+      "name": "the thought left in the text",
+      "output": "<mm:think>\nTwo and two.\n</mm:think>\n\nFour.",
+      "tools": false,
+      "reasoning_format": "none"
+    }
+  ]
+}

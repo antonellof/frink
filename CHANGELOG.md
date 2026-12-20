@@ -65,6 +65,16 @@ are the ones worth reading twice.
   (#941). When an assistant message stopped inside a call, the rest came
   back as text in `content`. A stream now sends the rest of the arguments
   under that call's index.
+- **Thoughts are recognised whatever the model is called** (#963). The
+  reasoning family came from the served name first, so Qwen3, GLM-4.6 and
+  MiniMax-M3 under an `--alias` returned their thought in `content`, and
+  the reasoning budget and `reasoning_tokens` did not apply. It now comes
+  from the chat template, as in llama.cpp, and from the name only where the
+  template shows nothing.
+- **An answer can be continued on MiniMax-M2, DeepSeek V3.2 and V4**
+  (#963). It was a 501 under the model's own name. With thinking off,
+  their whole answer also came back as `reasoning_content`; whether a reply
+  starts inside the thought is now read from the prompt.
 - **A continued thought has the whitespace its template writes** (#956).
   When a message with a thought is continued, the thought now stands in the
   prompt as llama.cpp writes it: Qwen3 gets a newline after `<think>` and

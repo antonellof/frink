@@ -48,10 +48,7 @@
 //! opt-out meant it.
 //!
 //! **Refused by name, not approximated:** a channel grammar (harmony,
-//! ATEM) has no marker pair to write a thought back between; an
-//! always-open family (`deepseekv32`, `minimax`) cannot be told by the
-//! prompt that its block is closed, so its content continuation would
-//! be parsed as reasoning; a turn carrying tool calls is refused the
+//! ATEM) has no marker pair to write a thought back between; a turn carrying tool calls is refused the
 //! way llama.cpp refuses it.
 
 use serde::Deserialize;
@@ -258,14 +255,6 @@ pub(crate) fn prompt_continuing_final_message(
                 format.as_str()
             )));
         }
-        if format.always_open() && mode == Continuation::Content {
-            return Err(unsupported_feature(&format!(
-                "continue_final_message: \"content\" is not implemented for the {} reasoning \
-                 format, whose parser reads every generation as starting inside the thinking \
-                 block; only a reasoning continuation can be rendered for it",
-                format.as_str()
-            )));
-        }
     }
     let tags = format.and_then(|format| template.thought_tags(format));
     if tags.is_none() && !reasoning.is_empty() {
@@ -280,7 +269,7 @@ pub(crate) fn prompt_continuing_final_message(
     let generation_at = rendered.generation_at();
     let mut prompt = rendered.into_text();
     let mut continued_at = prompt.len();
-    if let Some(ThoughtTags { open, close }) = &tags {
+    if let Some(ThoughtTags { open, close, .. }) = &tags {
         // The template may already have written the block, opened or
         // opened and closed, in its generation prompt. Cut the
         // generation prompt at its first opener and write the block
@@ -643,29 +632,13 @@ mod tests {
 
     /// The families that cannot be continued by concatenation say so.
     #[test]
-    fn channel_grammars_and_always_open_content_are_refused_by_name() {
+    fn channel_grammars_are_refused_by_name() {
         let messages = [msg("user", "hi", None), msg("assistant", "x", Some("t"))];
         for format in [ReasoningFormat::GptOss, ReasoningFormat::MuseGlimmer] {
             let err =
                 render(CHATML, &messages, Some(format), Continuation::Auto).expect_err("refused");
             assert_eq!(err.0, axum::http::StatusCode::NOT_IMPLEMENTED, "{format:?}");
         }
-        let err = render(
-            CHATML,
-            &messages,
-            Some(ReasoningFormat::DeepSeekV32),
-            Continuation::Content,
-        )
-        .expect_err("refused");
-        assert_eq!(err.0, axum::http::StatusCode::NOT_IMPLEMENTED);
-        // ...but the same family's THOUGHT can be continued.
-        render(
-            R1,
-            &[msg("user", "hi", None), msg("assistant", "", Some("t"))],
-            Some(ReasoningFormat::DeepSeekV32),
-            Continuation::Auto,
-        )
-        .expect("a reasoning continuation renders");
     }
 
     #[test]

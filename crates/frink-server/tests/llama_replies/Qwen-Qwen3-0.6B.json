@@ -1,0 +1,74 @@
+{
+  "thought, answer": {
+    "whole": {
+      "reasoning": "Two and two.\n",
+      "content": "Four.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Two and two.\n",
+      "content": "Four.",
+      "calls": []
+    }
+  },
+  "answer alone": {
+    "whole": {
+      "reasoning": "",
+      "content": "Four.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Four.",
+      "calls": []
+    }
+  },
+  "empty thought": {
+    "whole": {
+      "reasoning": "",
+      "content": "Four.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Four.",
+      "calls": []
+    }
+  },
+  "cut off in the thought": {
+    "whole": {
+      "reasoning": "Two and",
+      "content": "",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "Two and",
+      "content": "",
+      "calls": []
+    }
+  },
+  "the opener later in the answer": {
+    "whole": {
+      "reasoning": "",
+      "content": "Write <think> and </think> around it.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "Write <think> and </think> around it.",
+      "calls": []
+    }
+  },
+  "the thought left in the text": {
+    "whole": {
+      "reasoning": "",
+      "content": "<think>\nTwo and two.\n</think>\n\nFour.",
+      "calls": []
+    },
+    "streamed": {
+      "reasoning": "",
+      "content": "<think>\nTwo and two.\n</think>\n\nFour.",
+      "calls": []
+    }
+  }
+}
