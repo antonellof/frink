@@ -268,8 +268,18 @@ pub(crate) fn prompt_continuing_final_message(
     let rendered = crate::prompt_from_messages(head, template, tools, extra)?;
     let generation_at = rendered.generation_at();
     let mut prompt = rendered.into_text();
+    let lead = match mode {
+        Continuation::Content if reasoning.is_empty() => {
+            template.text_lead(&prompt[generation_at..])
+        }
+        _ => None,
+    };
     let mut continued_at = prompt.len();
-    if let Some(ThoughtTags { open, close, .. }) = &tags {
+    if let Some(lead) = lead {
+        prompt.truncate(generation_at);
+        prompt.push_str(&lead);
+        continued_at = prompt.len();
+    } else if let Some(ThoughtTags { open, close, .. }) = &tags {
         // The template may already have written the block, opened or
         // opened and closed, in its generation prompt. Cut the
         // generation prompt at its first opener and write the block
@@ -627,6 +637,53 @@ mod tests {
             prompt.text().ends_with("assistant\n<think><think>\nTwo"),
             "{}",
             prompt.text()
+        );
+    }
+
+    /// A text without a thought stands after the thought, not in it, and
+    /// its reply is read as text (#964).
+    ///
+    /// Sabotage: leave `text_lead` out; Cohere's text lands in the open
+    /// thought and DeepSeek V4 gets an opener.
+    #[test]
+    fn a_text_alone_is_continued_outside_the_thought() {
+        let read = |source: &str, lead: &str| {
+            let template = PromptTemplate::as_served(source, "<s>", "</s>", Default::default());
+            let turn = [msg("user", "2+2?", None), msg("assistant", "It is", None)];
+            let format = template.reasoning_format("served");
+            let prompt = prompt_continuing_final_message(
+                &turn,
+                &template,
+                &[],
+                Default::default(),
+                format,
+                Continuation::Auto,
+            )
+            .expect("renders");
+            assert!(
+                prompt.text().ends_with(&format!("{lead}It is")),
+                "{}",
+                prompt.text()
+            );
+            let (before, continued) = prompt.reply_parts();
+            let tools = template.tool_call_format("served");
+            let posture =
+                OutputPosture::resolve_full(format, tools, before).continuing(continued, false);
+            let parsed = crate::output::parse_output(" 4.", &[], posture);
+            assert_eq!(parsed.reasoning.unwrap_or_default(), "");
+            assert_eq!(parsed.content, "It is 4.");
+        };
+        read(
+            include_str!("../tests/llama_renders/Cohere2MoE.jinja"),
+            "<|CHATBOT_TOKEN|><|START_THINKING|><|END_THINKING|><|START_TEXT|>",
+        );
+        read(
+            include_str!("../tests/llama_renders/deepseek-ai-DeepSeek-V4.jinja"),
+            "<｜Assistant｜></think>",
+        );
+        read(
+            include_str!("../tests/llama_renders/Qwen-Qwen3-0.6B.jinja"),
+            "assistant\n<think>\n\n</think>\n\n",
         );
     }
 

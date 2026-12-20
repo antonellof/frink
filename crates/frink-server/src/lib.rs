@@ -114,6 +114,7 @@ mod stats;
 mod stop;
 mod stream_events;
 mod tasks;
+mod text_lead;
 mod thought_tags;
 mod token_mask;
 mod token_probs;

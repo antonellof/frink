@@ -186,6 +186,8 @@ impl ReasoningFormat {
         if has("minimax_m3") || has("minimax-m3") || has("minimaxm3") {
             return Some(ReasoningFormat::MiniMaxM3);
         }
+        // M1's template has no tag; the model writes both itself
+        // (`function_call_guide.md` in its repository shows a raw reply).
         if has("minimax") {
             return Some(ReasoningFormat::Think);
         }

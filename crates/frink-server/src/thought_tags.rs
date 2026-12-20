@@ -57,26 +57,7 @@ impl ThoughtTags {
                 },
             });
         }
-        let replayed = shown(&render, false);
-        let (mut before, mut after) = match &replayed {
-            Some(text) => around_a_thought(text),
-            None => Default::default(),
-        };
-        if before.is_empty() || after.is_empty() {
-            let (on, off) = from_the_switch(&render);
-            before = if before.is_empty() { on } else { before };
-            after = if after.is_empty() { off } else { after };
-        }
-        // A template may show a thought only beside a call. Upstream does
-        // not keep the whitespace in front of that closer.
-        if replayed.is_some_and(|text| !text.contains(THOUGHT)) {
-            let beside_a_call = shown(&render, true).filter(|text| text.contains(THOUGHT));
-            if let Some(text) = beside_a_call {
-                let (opener, closer) = around_a_thought(&text);
-                before = if opener.is_empty() { before } else { opener };
-                after = closer.trim_start().to_string();
-            }
-        }
+        let (before, after) = learned(&render);
         // What is another family's marker is not this one's.
         let or_bare = |found: String, tag: &str| match found.trim() == tag {
             true => found,
@@ -112,6 +93,50 @@ impl ThoughtTags {
         }
         Some(tags)
     }
+}
+
+/// An empty thought as any template writes it, whatever its tags, or `None`
+/// where llama.cpp learns no opener. What a message's text stands behind
+/// when the message has no thought
+/// (`common/chat-auto-parser-generator.cpp`).
+pub(crate) fn empty_thought(
+    source: &str,
+    render: impl Fn(&[Value], RenderOptions) -> Option<String>,
+) -> Option<(String, String)> {
+    // Upstream's patch for Granite 3.3, whose block only its prompt names.
+    if source.contains(
+        "Write your thoughts between <think></think> and write your response between \
+         <response></response>",
+    ) {
+        return Some(("<think>".to_string(), "</think>".to_string()));
+    }
+    Some(learned(&render)).filter(|(open, _)| !open.is_empty())
+}
+
+/// The markers around a thought, with their whitespace, by upstream's three
+/// comparisons. Either can be empty.
+fn learned(render: &impl Fn(&[Value], RenderOptions) -> Option<String>) -> (String, String) {
+    let replayed = shown(render, false);
+    let (mut before, mut after) = match &replayed {
+        Some(text) => around_a_thought(text),
+        None => Default::default(),
+    };
+    if before.is_empty() || after.is_empty() {
+        let (on, off) = from_the_switch(render);
+        before = if before.is_empty() { on } else { before };
+        after = if after.is_empty() { off } else { after };
+    }
+    // A template may show a thought only beside a call. Upstream does
+    // not keep the whitespace in front of that closer.
+    if replayed.is_some_and(|text| !text.contains(THOUGHT)) {
+        let beside_a_call = shown(render, true).filter(|text| text.contains(THOUGHT));
+        if let Some(text) = beside_a_call {
+            let (opener, closer) = around_a_thought(&text);
+            before = if opener.is_empty() { before } else { opener };
+            after = closer.trim_start().to_string();
+        }
+    }
+    (before, after)
 }
 
 fn user() -> Value {

@@ -88,6 +88,14 @@ are the ones worth reading twice.
   (#963). It was a 501 under the model's own name. With thinking off,
   their whole answer also came back as `reasoning_content`; whether a reply
   starts inside the thought is now read from the prompt.
+- **A continued text no longer lands inside a thought** (#964). When an
+  assistant message with text and no thought is continued, the prompt now
+  closes an empty thought first, or writes the answer's header, as
+  llama.cpp does. On Cohere2 MoE, K2 Horizon, Kimi K3, Olala and
+  Apriel 1.6 the text stood in an open thought. On Kimi K2, LFM2, LFM2.5,
+  Granite 3.3, Seed-OSS, Command R7B, LLM-jp 4.1, Muse Spark,
+  Functionary v3.2 and DeepSeek V4 the block or header was missing or
+  wrong.
 - **A continued thought has the whitespace its template writes** (#956).
   When a message with a thought is continued, the thought now stands in the
   prompt as llama.cpp writes it: Qwen3 gets a newline after `<think>` and

@@ -353,6 +353,22 @@
           }
         ]
       }
+    },
+    {
+      "name": "continued_text",
+      "flags": [],
+      "body": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2+2?"
+          },
+          {
+            "role": "assistant",
+            "content": "The answer is"
+          }
+        ]
+      }
     }
   ]
 }
