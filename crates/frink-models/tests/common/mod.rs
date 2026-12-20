@@ -181,11 +181,9 @@ pub const GELU_TABLE_TOL: f32 = 2e-4;
 /// so an input that differs in its last bit can land on the next entry,
 /// one f16 step away. These two are further from their goldens than
 /// [`GRAPH_TOL`] allows or leaves room for, 3.9e-4 and 2.8e-5 on arm64;
-/// the other rows with the same GELU are within 2e-6. The goldens are
-/// llama.cpp's without flash attention over an f32 cache, where frink runs
-/// another kernel (#908); that this is the cause was not shown. With the
-/// tanh formula the two were 1.6e-3 and 7.9e-3 off, which this line
-/// refuses.
+/// the other rows with the same GELU are within 2e-6. Why is open (#969).
+/// With the tanh formula the two were 1.6e-3 and 7.9e-3 off, which this
+/// line refuses.
 #[allow(dead_code)]
 pub const GELU_STEP_TOL: f32 = 1e-3;
 
