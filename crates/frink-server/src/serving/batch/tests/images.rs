@@ -125,11 +125,11 @@ fn rows_and_position_part_at_an_mrope_image() {
     for ((fixture, attention), next) in [(MROPE, 3 + 4 + 2), (TEXT, 17), (NON_CAUSAL, 17)] {
         let decoder = decoder(fixture);
         let chunks = prompt(&decoder, attention, 1);
-        let mut state = PrefillState::new_media(decoder, chunks, 4);
+        let mut state = PrefillState::new_media(decoder, chunks.into(), 4, None);
         while !state.step_chunk(4, N_BATCH).unwrap() {}
-        let (mut kv, _, at, _) = state.into_decode_start();
+        let (kv, _, at, _) = state.into_decode_start();
         assert_eq!(at.rows, CacheRows(17), "{fixture}");
-        assert_eq!(kv.rows_written(), at.rows, "{fixture}");
+        assert_eq!(kv.at(), at, "{fixture}");
         assert_eq!(at.next.0, next, "{fixture}");
     }
 }
@@ -140,8 +140,12 @@ fn rows_and_position_part_at_an_mrope_image() {
 fn only_a_non_causal_image_runs_past_the_ticks_budget() {
     for ((fixture, attention), want) in [(NON_CAUSAL, 12), (TEXT, 4), (MROPE, 4)] {
         let decoder = decoder(fixture);
-        let mut state =
-            PrefillState::new_media(Arc::clone(&decoder), prompt(&decoder, attention, 1), 4);
+        let mut state = PrefillState::new_media(
+            Arc::clone(&decoder),
+            prompt(&decoder, attention, 1).into(),
+            4,
+            None,
+        );
         assert!(!state.step_chunk(4, N_BATCH).unwrap());
         assert_eq!(state.tokens_processed(), 3, "the text before the image");
         assert!(!state.step_chunk(4, N_BATCH).unwrap());

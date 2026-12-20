@@ -125,9 +125,9 @@ fn a_load_takes_a_model_the_store_fits_and_refuses_another() {
     let decoder = active.generative().unwrap().gguf_decoder().unwrap();
     let tokens = [1usize, 2, 3, 4, 5, 6, 7, 8];
     let mut lease =
-        super::super::acquire_paged_caches(decoder, &paged, &tokens, 12, Default::default())
+        super::super::acquire_paged_caches(decoder, &paged, &tokens[..], 12, Default::default())
             .unwrap();
-    super::super::publish_to_radix(&mut lease, &tokens, 4);
+    super::super::publish_to_radix(&mut lease, &tokens[..], 4);
     drop(lease);
     assert_eq!(held_by_tree(&paged), 8);
     load("idefics3_text_tiny.gguf");

@@ -37,23 +37,26 @@
 
 use std::collections::HashMap;
 
+use super::rows::{Rows, RowsRef};
+
 /// A node's slot in the arena. Stable for the life of the node: a
 /// split keeps the original id on the suffix precisely so ids stay
 /// meaningful.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub u32);
 
-/// The key a child is registered under: its whole first page of tokens.
+/// The key a child is registered under: its whole first page of rows.
 ///
 /// A query shorter than a page yields a shorter key, which by
 /// construction matches no child -- that is how a sub-page prompt
 /// correctly resolves to the root instead of half-matching an edge.
-pub type PageKey = Vec<u32>;
+pub type PageKey = Rows;
 
-/// The key `input_ids` presents to the children of a node, given the
+/// The key `rows` presents to the children of a node, given the
 /// page size.
-pub fn page_key(input_ids: &[u32], page_size: usize) -> PageKey {
-    input_ids[..page_size.min(input_ids.len())].to_vec()
+pub fn page_key<'a>(rows: impl Into<RowsRef<'a>>, page_size: usize) -> PageKey {
+    let rows = rows.into();
+    rows.up_to(page_size.min(rows.len())).to_rows()
 }
 
 /// Round `a` down to a multiple of `b`.
@@ -61,20 +64,11 @@ pub fn align_down(a: usize, b: usize) -> usize {
     (a / b) * b
 }
 
-/// The length of the longest common prefix of `a` and `b`.
-///
-/// Equal on the overlap means the shorter length: a query shorter than
-/// the node's key matches all of itself, and the caller decides what
-/// that means.
-pub fn match_len(a: &[u32], b: &[u32]) -> usize {
-    a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
-}
-
 /// One node of the tree.
 #[derive(Debug, Clone)]
 pub struct Node {
-    /// The token ids this edge spells. Always a whole number of pages.
-    pub key: Vec<u32>,
+    /// The rows this edge spells. Always a whole number of pages.
+    pub key: Rows,
     /// The KV page indices holding those tokens' state. Owned: a caller
     /// may reuse the buffer it inserted from the instant insert
     /// returns.
@@ -91,7 +85,7 @@ pub struct Node {
 impl Node {
     fn new(timestamp: i64) -> Self {
         Node {
-            key: Vec::new(),
+            key: Rows::default(),
             value: Vec::new(),
             parent: None,
             children: HashMap::new(),
@@ -160,7 +154,7 @@ impl RadixTree {
         NodeId((self.nodes.len() - 1) as u32)
     }
 
-    pub fn set_key_value(&mut self, id: NodeId, key: Vec<u32>, value: Vec<u32>) {
+    pub fn set_key_value(&mut self, id: NodeId, key: Rows, value: Vec<u32>) {
         assert_eq!(
             key.len(),
             value.len(),
@@ -178,11 +172,11 @@ impl RadixTree {
         self.node_mut(parent).children.insert(key, id);
     }
 
-    /// The child of `id` that `input_ids` would follow, if any.
-    pub fn child(&self, id: NodeId, input_ids: &[u32]) -> Option<NodeId> {
+    /// The child of `id` that `rows` would follow, if any.
+    pub fn child(&self, id: NodeId, rows: RowsRef<'_>) -> Option<NodeId> {
         self.node(id)
             .children
-            .get(&page_key(input_ids, self.page_size))
+            .get(&page_key(rows, self.page_size))
             .copied()
     }
 
@@ -220,8 +214,8 @@ impl RadixTree {
         let prefix = self.alloc(timestamp);
 
         let (head_key, tail_key) = {
-            let key = &self.node(id).key;
-            (key[..pos].to_vec(), key[pos..].to_vec())
+            let key = RowsRef::from(&self.node(id).key);
+            (key.up_to(pos).to_rows(), key.past(pos).to_rows())
         };
         let (head_value, tail_value) = {
             let value = &self.node(id).value;
@@ -297,11 +291,12 @@ impl RadixTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::radix::rows::match_len;
 
     fn tree_with_chain(page_size: usize, key: &[u32], value: &[u32]) -> (RadixTree, NodeId) {
         let mut tree = RadixTree::new(page_size);
         let id = tree.alloc(1);
-        tree.set_key_value(id, key.to_vec(), value.to_vec());
+        tree.set_key_value(id, RowsRef::from(key).to_rows(), value.to_vec());
         tree.set_parent(id, ROOT);
         (tree, id)
     }

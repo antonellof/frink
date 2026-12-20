@@ -30,6 +30,7 @@ use frink_api::usage::Usage;
 use frink_models::Decoder;
 
 use crate::generate::{GenerationParams, Kv};
+use crate::policy::radix::rows::Rows;
 use crate::ServerTokenizer;
 use frink_models::{PrefixCache, PromptKey, Scope};
 
@@ -167,10 +168,13 @@ impl RequestTail<'_> {
             // adopts the pages rather than recomputing them. The lease
             // keeps holding them either way; what changes is that the tree
             // now holds them too, so they outlive this request.
-            let mut full = tokens.clone();
-            full.extend(generated_ids.iter().copied());
+            let mut full = match media {
+                Some(media) => Rows::from(&media.key),
+                None => Rows::from(&tokens),
+            };
+            full.push_tokens(&generated_ids);
             let block_size = lease.block_size();
-            crate::generate::publish_to_radix(lease, &full, block_size);
+            crate::generate::publish_to_radix(lease, full, block_size);
         }
 
         if !kv_pool_configured {

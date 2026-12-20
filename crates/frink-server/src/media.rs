@@ -49,9 +49,8 @@
 //!   its place; upstream has no limit on the count and neither does this.
 //! - **No audio or video** (#855).
 //! - **CPU and Metal builds only** until the rest of step 6, on the
-//!   private decode loop and the batch scheduler, each request's KV
-//!   contiguous: `--mmproj` is refused at startup beside the paged store
-//!   and a draft model. On Metal the encoder runs on the
+//!   private decode loop and the batch scheduler: `--mmproj` is refused
+//!   at startup beside a draft model. On Metal the encoder runs on the
 //!   device unless
 //!   `--no-mmproj-offload` or `-dev cpu` keeps it on the host
 //!   ([`encoder_device`]).
@@ -64,10 +63,10 @@ use std::sync::{Arc, OnceLock};
 use frink_core::cache::KvCache;
 use frink_models::decoder::RowLayout;
 use frink_models::mmproj::config::{MmprojError, VisionTower};
-use frink_models::mmproj::cursor::Cursor;
+use frink_models::mmproj::cursor::{CacheRows, ChunkRun, Cursor};
 use frink_models::mmproj::decode::{
-    after_rows, eval_chunks, image_backend_refusal, prompt_key, prompt_rows, text_tokens, tokenize,
-    Chunk, EncoderDevice, Evaluated, PlannedPart, PromptText, TextVocab,
+    eval_chunks, eval_run, image_backend_refusal, prompt_key, prompt_rows, split_rows, text_tokens,
+    tokenize, Chunk, EncoderDevice, Evaluated, PlannedPart, PromptText, TextVocab,
 };
 use frink_models::mmproj::image::{decode_image, ImageError};
 use frink_models::mmproj::preprocess::RgbImage;
@@ -77,7 +76,7 @@ use frink_models::{Decoder, HeldPrefix, ImageId, PromptKey};
 pub(crate) use encode::ImageEncoder;
 
 use crate::cancel::CancelToken;
-use crate::generate::DecodeError;
+use crate::generate::{DecodeError, PagedLease};
 use crate::prompt_input::{Prompt, RenderedPrompt, RequestMedia};
 use crate::{invalid_request, unsupported_feature, ApiError, ChatMessage, MessageContent};
 
@@ -102,7 +101,6 @@ static PROJECTOR: OnceLock<Projector> = OnceLock::new();
 /// What else the server was started with that an image prompt cannot
 /// run beside.
 pub(crate) struct Conflicts {
-    pub(crate) paged_kv: bool,
     pub(crate) draft: bool,
 }
 
@@ -165,17 +163,12 @@ fn check(
             crate::dedicated_engine_name(other).unwrap_or("dedicated")
         ),
     };
-    for (on, what) in [
-        (conflicts.paged_kv, "FRINK_PAGED_KV_BLOCKS"),
-        (conflicts.draft, "a draft model (--model-draft)"),
-    ] {
-        if on {
-            anyhow::bail!(
-                "--mmproj cannot run beside {what}: an image prompt is decoded into \
-                 a contiguous cache of its own, because its positions run behind its cache \
-                 rows ({PLAN}). Drop one of the two"
-            );
-        }
+    if conflicts.draft {
+        anyhow::bail!(
+            "--mmproj cannot run beside a draft model (--model-draft): a rejected draft is \
+             rolled back to a position, and after an image the positions run behind the cache \
+             rows ({PLAN}). Drop one of the two"
+        );
     }
     let tower = VisionTower::open(path).map_err(|e| anyhow::anyhow!("--mmproj {path}: {e}"))?;
     let width = decoder
@@ -649,11 +642,38 @@ pub(crate) struct MediaPrompt {
     pub(crate) ids: Vec<usize>,
     /// What its KV is stored under, and how many rows it has in all.
     pub(crate) key: PromptKey,
-    /// Where the decode starts: past what `held` holds.
+    /// Where `chunks` starts: past what was stored when it was looked up.
     pub(crate) start: Cursor,
     held: Option<HeldPrefix>,
     /// From `start` on.
     pub(crate) chunks: Arc<[Chunk]>,
+    /// Up to `start`, and not encoded.
+    before: Vec<Chunk<PlannedPart>>,
+}
+
+/// What a lookup before the encode found a prompt to start with.
+#[derive(Default)]
+pub(crate) struct Stored {
+    rows: CacheRows,
+    held: Option<HeldPrefix>,
+}
+
+impl From<Option<HeldPrefix>> for Stored {
+    /// An entry of the prefix cache, held until it is copied.
+    fn from(held: Option<HeldPrefix>) -> Self {
+        Stored {
+            rows: held.as_ref().map_or(CacheRows(0), HeldPrefix::resume),
+            held,
+        }
+    }
+}
+
+impl From<CacheRows> for Stored {
+    /// Pages of the paged store, which may be gone by the time the prompt
+    /// is admitted: a request waiting for the encoder keeps none.
+    fn from(rows: CacheRows) -> Self {
+        Stored { rows, held: None }
+    }
 }
 
 /// What [`prompt_chunks`] made of a prompt admitted as `T`.
@@ -674,7 +694,7 @@ pub(crate) fn prompt_chunks<T>(
     model: &crate::Model,
     prompt: Prompt<'_>,
     cancel: Option<&CancelToken>,
-    admit: impl FnOnce(&PromptKey) -> Result<(T, Option<HeldPrefix>), DecodeError>,
+    admit: impl FnOnce(&PromptKey) -> Result<(T, Stored), DecodeError>,
 ) -> Result<ImagePrompt<T>, DecodeError> {
     let Prompt::Chat(rendered) = prompt else {
         return Ok(ImagePrompt::None);
@@ -767,40 +787,61 @@ pub(crate) fn chunks<T>(
     rendered: &RenderedPrompt,
     media: &RequestMedia,
     cancel: Option<&CancelToken>,
-    admit: impl FnOnce(&PromptKey) -> Result<(T, Option<HeldPrefix>), DecodeError>,
+    admit: impl FnOnce(&PromptKey) -> Result<(T, Stored), DecodeError>,
 ) -> Result<ImagePrompt<T>, DecodeError> {
     let tower = &encoder.tower;
     let chunks = planned(tower, text.tokenizer, text.bos_id, rendered, media)?;
     let key = prompt_key(&chunks, media.files());
     let ids = text_tokens(&chunks);
-    let (seat, held) = admit(&key)?;
-    let start = held.as_ref().map_or_else(Cursor::default, |held| {
-        key.cursor_at(held.resume(), text.layout)
-    });
-    let chunks = after_rows(chunks, start.rows);
-    // Without one there is nothing to wait for.
-    let has_image = chunks.iter().any(|c| matches!(c, Chunk::Image(_)));
-    let encode = |stopped: &dyn Fn() -> bool| {
-        tower.encode_chunks(chunks, media.images(), encoder_device(), stopped)
-    };
-    let encoded = if has_image {
-        encode::in_turn(&encoder.turns, seat, cancel, encode)?
-    } else {
-        Some((encode(&|| false).map_err(projector_error)?, seat))
-    };
-    Ok(match encoded {
-        Some((chunks, seat)) => ImagePrompt::Ready(
-            MediaPrompt {
-                ids,
-                key,
-                start,
-                held,
-                chunks: chunks.into(),
-            },
-            seat,
-        ),
-        None => ImagePrompt::Cancelled { rows: key.rows().0 },
-    })
+    let (seat, Stored { rows, held }) = admit(&key)?;
+    let start = key.cursor_at(rows, text.layout);
+    let (before, chunks) = split_rows(chunks, start.rows);
+    Ok(
+        match encode::encoded(encoder, chunks, media, seat, cancel)? {
+            Some((chunks, seat)) => ImagePrompt::Ready(
+                MediaPrompt {
+                    ids,
+                    key,
+                    start,
+                    held,
+                    chunks: chunks.into(),
+                    before,
+                },
+                seat,
+            ),
+            None => ImagePrompt::Cancelled { rows: key.rows().0 },
+        },
+    )
+}
+
+impl MediaPrompt {
+    /// This prompt with nothing left to look up: what it started past is
+    /// encoded too, for a prefix that was evicted while it waited. What is
+    /// stored when it is admitted no longer matters, so there is no third
+    /// time. `None` when the request was cancelled first.
+    pub(crate) fn encoded_whole<T>(
+        &self,
+        encoder: &ImageEncoder,
+        media: &RequestMedia,
+        seat: T,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Option<(MediaPrompt, T)>, DecodeError> {
+        let before = self.before.clone();
+        let Some((mut chunks, seat)) = encode::encoded(encoder, before, media, seat, cancel)?
+        else {
+            return Ok(None);
+        };
+        chunks.extend(self.chunks.iter().cloned());
+        let whole = MediaPrompt {
+            ids: self.ids.clone(),
+            key: self.key.clone(),
+            start: Cursor::default(),
+            held: None,
+            chunks: chunks.into(),
+            before: Vec::new(),
+        };
+        Ok(Some((whole, seat)))
+    }
 }
 
 fn projector_error(e: MmprojError) -> DecodeError {
@@ -857,6 +898,28 @@ pub(crate) fn prefill(
     )
     .map_err(DecodeError::Unsupported)?;
     Ok((caches, logits, n_past))
+}
+
+/// [`prefill`] into the pages of `lease`, past the rows it adopted: the
+/// rest of the prompt on one contiguous copy, as a text prompt's is.
+pub(crate) fn prefill_paged(
+    decoder: &Decoder,
+    prompt: &MediaPrompt,
+    lease: &mut PagedLease,
+) -> Result<(Vec<f32>, usize), DecodeError> {
+    let at = lease.at();
+    if at.rows < prompt.start.rows {
+        return Err(DecodeError::PrefixEvicted);
+    }
+    let chunks = &prompt.chunks;
+    let run = ChunkRun::past(chunks, prompt.start, at);
+    let rows = prompt.key.rows().0 - at.rows.0;
+    let n_batch = crate::prefill_batch::logical_batch();
+    let store = Arc::clone(lease.store());
+    let done = decoder.on_contiguous_copy(rows, lease.caches_mut(), &store, |copy| {
+        eval_run(decoder, chunks, run, n_batch, true, copy).map_err(DecodeError::Unsupported)
+    })?;
+    Ok((done.logits, done.n_past))
 }
 
 #[cfg(test)]

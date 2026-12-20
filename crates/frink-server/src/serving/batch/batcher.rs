@@ -13,7 +13,7 @@ use frink_models::Decoder;
 use crate::budget::ContextCeiling;
 use crate::generate::{
     paged_hold_positions, paged_window_policy, DecodeError, FinishReason, GenerationParams,
-    PagedKvConfig, Usage,
+    PagedKvConfig, PagedRoom, Usage,
 };
 use crate::policy::anchor::WindowPolicy;
 
@@ -44,6 +44,9 @@ pub struct ContinuousBatcher {
     /// paged store would happily serve -- two components disagreeing
     /// about the same server.
     paged_window: Option<WindowPolicy>,
+    /// The paged store's whole size: a request it could never hold is
+    /// refused before it queues.
+    paged_room: Option<PagedRoom>,
     /// The knobs this worker was spawned with, kept so `stats()` can
     /// report them. The worker owns its own copy (`BatcherConfig` is
     /// `Copy`); this one exists to be *read back*, which is what makes
@@ -136,6 +139,7 @@ impl ContinuousBatcher {
         let paged_window = paged
             .as_ref()
             .and_then(|p| paged_window_policy(&decoder, p));
+        let paged_room = paged.as_ref().map(|p| PagedRoom::of(&decoder, p));
         let worker_counters = Arc::clone(&counters);
         let worker_queue = Arc::clone(&queue);
         let worker_budget = Arc::clone(&budget);
@@ -170,6 +174,7 @@ impl ContinuousBatcher {
             budget,
             aborts,
             paged_window,
+            paged_room,
             config,
         }
     }
@@ -237,7 +242,7 @@ impl ContinuousBatcher {
         on_chunk: Option<impl FnMut(&str)>,
     ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
         let prompt = prompt.into();
-        let seat = self.reserve(prompt.rows(), params.max_tokens)?;
+        let seat = self.reserve(prompt.rows(), !prompt.recomputable(), params.max_tokens)?;
         self.generate_seated(seat, prompt, params, stop_tokens, on_chunk)
     }
 
@@ -247,7 +252,53 @@ impl ContinuousBatcher {
     /// before its images are encoded, and encoding one for a request the
     /// queue then refuses would be the dearest work an overloaded server
     /// does.
-    pub fn reserve(&self, rows: CacheRows, max_tokens: usize) -> Result<Seat, DecodeError> {
+    pub fn reserve(
+        &self,
+        rows: CacheRows,
+        holds_image: bool,
+        max_tokens: usize,
+    ) -> Result<Seat, DecodeError> {
+        // Priced before a queue slot is taken for the prompt, so a retry
+        // storm costs a rejection rather than memory.
+        let (max_tokens, blocks) = self.price(rows, holds_image, max_tokens)?;
+        let slot = self.queue.slot().map_err(|queued| DecodeError::QueueFull {
+            queued,
+            cap: self.queue.cap,
+        })?;
+        Ok(Seat {
+            slot,
+            rows,
+            max_tokens,
+            blocks,
+        })
+    }
+
+    /// [`Self::reserve`] for an image prompt that held a place and lost
+    /// the prefix it was counting on ([`DecodeError::PrefixEvicted`]): it
+    /// goes back into the queue, which may be full, as a preempted row
+    /// does.
+    pub(crate) fn reserve_again(
+        &self,
+        rows: CacheRows,
+        max_tokens: usize,
+    ) -> Result<Seat, DecodeError> {
+        let (max_tokens, blocks) = self.price(rows, true, max_tokens)?;
+        Ok(Seat {
+            slot: self.queue.slot_again(),
+            rows,
+            max_tokens,
+            blocks,
+        })
+    }
+
+    /// What a prompt of `rows` rows may generate and the blocks that
+    /// takes, or why no wait would serve it.
+    fn price(
+        &self,
+        rows: CacheRows,
+        holds_image: bool,
+        max_tokens: usize,
+    ) -> Result<(usize, usize), DecodeError> {
         // A request that could never fit is refused first, and refused
         // with the ceiling named: queueing it would only make it wait
         // for capacity that will never be enough. This is the
@@ -278,18 +329,17 @@ impl ContinuousBatcher {
         if let Some(refusal) = self.budget.immovable_refusal(max_seq_len, positions) {
             return Err(refusal);
         }
-        // Refuse before allocating a queue slot for the prompt, so a
-        // retry storm costs a rejection rather than memory.
-        let slot = self.queue.slot().map_err(|queued| DecodeError::QueueFull {
-            queued,
-            cap: self.queue.cap,
-        })?;
-        Ok(Seat {
-            slot,
-            rows,
-            max_tokens,
-            blocks,
-        })
+        // A row that takes its pages as it decodes (`super::growth`) is
+        // refused here only when its prompt alone could never fit.
+        let grows = self.config.preempt_after_ticks.is_some()
+            && self.paged_window.is_none()
+            && !holds_image;
+        let least = if grows { prompt_rows } else { max_seq_len };
+        let room = self.paged_room.as_ref();
+        if let Some(refusal) = room.and_then(|room| room.refusal(prompt_rows, least)) {
+            return Err(refusal);
+        }
+        Ok((max_tokens, blocks))
     }
 
     /// Runs a prompt whose place was taken by [`Self::reserve`].

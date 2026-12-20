@@ -64,7 +64,7 @@ pub(super) async fn answer_libmtmds_tokens(
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["content"][0]["text"], want, "{body}");
-    assert_eq!(body["usage"]["input_tokens"], rows, "{body}");
+    assert_eq!(messages_rows(&body), rows as u64, "{body}");
 
     let output: Vec<Value> = parts(case)
         .iter()

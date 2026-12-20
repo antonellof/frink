@@ -12,7 +12,8 @@
 
 use std::sync::mpsc::Sender;
 
-use frink_models::mmproj::cursor::{Batch, CacheRows, ChunkRun, Cursor};
+use frink_core::cache::KvCache;
+use frink_models::mmproj::cursor::{Batch, CacheRows, ChunkRun, Cursor, ImageSlice};
 use frink_models::mmproj::decode::{prompt_rows, text_tokens, Chunk, ENDS_WITH_AN_IMAGE};
 use frink_models::tokenizer::StopTokens;
 use frink_models::Decoder;
@@ -42,11 +43,13 @@ pub struct PrefillState {
     /// forward pass is still required to produce the logits the first
     /// sampled token comes from.
     chunks: Arc<[Chunk]>,
-    /// The rows of `chunks`.
+    /// The prompt's rows.
     total: CacheRows,
+    /// The prompt, when it holds an image.
+    media: Option<BatchPrompt>,
     /// How far through `chunks` this prefill has got. Never assigned a
     /// literal: it is seeded from, and re-checked against,
-    /// [`RowKv::rows_written`] -- see [`PrefillState::over`].
+    /// [`RowKv::at`] -- see [`PrefillState::over`].
     run: ChunkRun,
     logits: Vec<f32>,
     chunk_size: usize,
@@ -59,17 +62,34 @@ pub struct PrefillState {
 impl PrefillState {
     pub fn new(decoder: Arc<Decoder>, prompt_tokens: &[usize], chunk_size: usize) -> Self {
         let kv = RowKv::Contiguous(decoder.config.new_kv_caches());
-        PrefillState::over(decoder, kv, text_chunks(prompt_tokens), chunk_size)
+        PrefillState::over(
+            decoder,
+            kv,
+            text_chunks(prompt_tokens),
+            Cursor::default(),
+            chunk_size,
+        )
     }
 
-    /// A prefill of a prompt that holds an image, its chunks encoded.
+    /// A prefill of a prompt that holds an image, its chunks encoded, into
+    /// `lease` or a contiguous store of its own. A lease must have adopted
+    /// every row the chunks do not hold.
     pub(super) fn new_media(
         decoder: Arc<Decoder>,
-        chunks: Arc<[Chunk]>,
+        prompt: BatchPrompt,
         chunk_size: usize,
+        lease: Option<PagedLease>,
     ) -> Self {
-        let kv = RowKv::Contiguous(decoder.config.new_kv_caches());
-        PrefillState::over(decoder, kv, chunks, chunk_size)
+        let kv = match lease {
+            Some(lease) => RowKv::Paged(lease),
+            None => RowKv::Contiguous(decoder.config.new_kv_caches()),
+        };
+        let media = prompt.media().expect("a prompt that holds an image");
+        let (chunks, start) = (Arc::clone(&media.chunks), media.start);
+        PrefillState {
+            media: Some(prompt),
+            ..PrefillState::over(decoder, kv, chunks, start, chunk_size)
+        }
     }
 
     /// A prefill whose KV lives in a shared paged store, with its
@@ -96,6 +116,7 @@ impl PrefillState {
             decoder,
             RowKv::Paged(lease),
             text_chunks(prompt_tokens),
+            Cursor::default(),
             chunk_size,
         )
     }
@@ -110,10 +131,19 @@ impl PrefillState {
     /// #37 happened -- a paged lease that had adopted a cached prefix
     /// re-ran the whole prompt on top of it -- so there is no second
     /// constructor, and no literal to get wrong.
-    fn over(decoder: Arc<Decoder>, mut kv: RowKv, chunks: Arc<[Chunk]>, chunk_size: usize) -> Self {
+    ///
+    /// `from` is where `chunks` starts.
+    fn over(
+        decoder: Arc<Decoder>,
+        kv: RowKv,
+        chunks: Arc<[Chunk]>,
+        from: Cursor,
+        chunk_size: usize,
+    ) -> Self {
         assert!(chunk_size > 0, "prefill chunk size must be positive");
-        let total = CacheRows(prompt_rows(&chunks));
-        let done = kv.rows_written();
+        let total = CacheRows(from.rows.0 + prompt_rows(&chunks));
+        let at = kv.at();
+        let done = at.rows;
         // `acquire_paged_caches` backs the adopted prefix off by a page
         // so that at least one token is left to run: a prefill with
         // nothing to run produces no logits, and the first sampled
@@ -130,13 +160,14 @@ impl PrefillState {
         PrefillState {
             decoder,
             kv,
-            chunks,
             total,
-            run: ChunkRun::past_text(done),
+            media: None,
+            run: ChunkRun::past(&chunks, from, at),
             logits: Vec::new(),
             taps: Vec::new(),
             features: Vec::new(),
             chunk_size,
+            chunks,
         }
     }
 
@@ -150,7 +181,7 @@ impl PrefillState {
 
     /// Whether the prompt holds an image.
     pub(super) fn holds_image(&self) -> bool {
-        self.chunks.iter().any(|c| matches!(c, Chunk::Image(_)))
+        self.media.is_some()
     }
 
     /// Prompt rows still to run.
@@ -207,7 +238,7 @@ impl PrefillState {
     pub fn step_chunk(&mut self, budget: usize, n_batch: usize) -> Result<bool, DecodeError> {
         debug_assert!(budget > 0, "a zero prefill budget cannot make progress");
         debug_assert_eq!(
-            self.kv.rows_written(),
+            self.kv.at().rows,
             self.run.at().rows,
             "the KV write cursor and the prompt cursor diverged"
         );
@@ -215,17 +246,21 @@ impl PrefillState {
         let chunk = match self.run.next(&chunks, budget, n_batch) {
             None => return Ok(true),
             Some(Batch::Image(slice)) => {
-                let RowKv::Contiguous(caches) = &mut self.kv else {
-                    return Err(DecodeError::Unsupported(
-                        "an image prompt beside the paged KV store (FRINK_PAGED_KV_BLOCKS) is \
-                         not implemented (docs/plans/multimodal.md)"
-                            .into(),
-                    ));
-                };
                 // Host rows, for the batched decode that reads them next.
-                self.run
-                    .decode_image(&self.decoder, &chunks, slice, true, caches)
-                    .map_err(DecodeError::Unsupported)?;
+                let (run, decoder) = (&mut self.run, &self.decoder);
+                let mut decode = |slice: ImageSlice<'_>, caches: &mut [KvCache]| {
+                    run.decode_image(decoder, &chunks, slice, true, caches)
+                        .map_err(DecodeError::Unsupported)
+                };
+                match &mut self.kv {
+                    RowKv::Contiguous(caches) => decode(slice, caches)?,
+                    RowKv::Paged(lease) => {
+                        let store = Arc::clone(lease.store());
+                        let (rows, pages) = (slice.rows(), lease.caches_mut());
+                        decoder
+                            .on_contiguous_copy(rows, pages, &store, |copy| decode(slice, copy))?
+                    }
+                }
                 self.logits = Vec::new();
                 return match self.is_done() {
                     true => Err(DecodeError::Unsupported(ENDS_WITH_AN_IMAGE.into())),
@@ -278,10 +313,9 @@ impl PrefillState {
     pub(super) fn into_decode_start(self) -> (RowKv, Vec<f32>, Cursor, BatchPrompt) {
         debug_assert!(self.is_done(), "prefill must finish before decoding");
         let at = self.run.at();
-        let prompt = if self.holds_image() {
-            self.chunks.into()
-        } else {
-            text_tokens(&self.chunks).into()
+        let prompt = match self.media {
+            Some(prompt) => prompt,
+            None => text_tokens(&self.chunks).into(),
         };
         (self.kv, self.logits, at, prompt)
     }

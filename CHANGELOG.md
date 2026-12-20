@@ -19,8 +19,13 @@ are the ones worth reading twice.
 
 - **Images on the KV pool** (#407): `--mmproj` runs beside
   `FRINK_KV_POOL_BLOCKS` and `FRINK_KV_BYTE_BUDGET`. A prompt the pool
-  could never hold is refused before its images are encoded. The paged
-  store and a draft model are still refused at startup.
+  could never hold is refused before its images are encoded.
+- **Images on the paged store** (#407): `--mmproj` runs beside
+  `FRINK_PAGED_KV_BLOCKS`, on the private loop and under continuous
+  batching. The prefix tree holds an image's rows under its file's
+  SHA-256, so a later turn neither encodes nor prefills them again. Of
+  the things `--mmproj` could not run beside on the CPU and Metal, a draft
+  model is left.
 - **Gemma 4's tool calls under `tool_choice: "auto"` match the shape of
   their schema** (#898), under llama.cpp's own grammar. The template
   selects the format, so a Gemma 4 file served under any name has its
@@ -48,6 +53,11 @@ are the ones worth reading twice.
   `object` and `array` arguments, which were a 400, now work, and their
   shape is enforced. A schema with an unknown `type` or a `$ref` to
   nothing leaves that tool's arguments free instead of a 400.
+- **A request the paged store could never hold is a 400** (#407), of text
+  too. With `FRINK_PAGED_KV_BLOCKS` set, one whose prompt and `max_tokens`
+  need more blocks than the whole store has was a 503 "retry shortly",
+  which no retry could satisfy. Under `FRINK_CB_PREEMPT_AFTER_TICKS` a
+  batched text request is refused only when its prompt alone cannot fit.
 
 ### Fixed
 

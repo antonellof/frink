@@ -52,10 +52,10 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     ),
     // Paged KV.
     ("crates/frink-core/src/cache.rs", 58, "fn new"),
-    ("crates/frink-server/src/generate.rs", 441, "fn fork"),
+    ("crates/frink-server/src/generate.rs", 467, "fn fork"),
     (
         "crates/frink-server/src/serving/batch/prefill.rs",
-        207,
+        238,
         "fn step_chunk",
     ),
     // Per-step token budget.
@@ -72,35 +72,35 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     // Prefix caching.
     (
         "crates/frink-server/src/policy/radix/plain.rs",
-        164,
+        165,
         "fn peek_cached_len",
     ),
     (
         "crates/frink-server/src/policy/radix/plain.rs",
-        189,
+        191,
         "fn match_prefix",
     ),
     (
         "crates/frink-server/src/policy/radix/plain.rs",
-        199,
+        201,
         "fn insert_prefix",
     ),
     (
         "crates/frink-server/src/policy/radix/plain.rs",
-        233,
+        240,
         "fn lock",
     ),
     (
         "crates/frink-server/src/policy/radix/plain.rs",
-        247,
+        254,
         "fn unlock",
     ),
     (
         "crates/frink-server/src/policy/radix/plain.rs",
-        275,
+        282,
         "fn evict",
     ),
-    ("crates/frink-server/src/generate.rs", 998, "tree.evict("),
+    ("crates/frink-server/src/generate.rs", 1018, "tree.evict("),
     // Preemption.
     (
         "crates/frink-server/src/serving/batch/preempt.rs",

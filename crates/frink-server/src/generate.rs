@@ -11,21 +11,26 @@ use std::time::{Duration, Instant};
 
 use crate::policy::anchor::{decode_slide, AnchorState, SlidingRequest, WindowPolicy};
 use crate::policy::pool_budget::SWA_RETAIN_GAP;
-use crate::policy::radix::{align_down, Handle, SaltedRadix};
+use crate::policy::radix::rows::Rows;
+use crate::policy::radix::{Handle, SaltedRadix};
 use frink_core::cache::{
     KvBlockPool, KvCache, PageGroup, PagedKvCache, PagedStoreExhausted, SharedPagedKv,
 };
+use frink_models::decoder::RowLayout;
+use frink_models::mmproj::cursor::{CacheRows, Cursor, RopePos};
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::StopTokens;
-use frink_models::{Decoder, Engine, PrefixCache, Scope, TextTokenizer};
+use frink_models::{Decoder, Engine, PrefixCache, PromptKey, Scope, TextTokenizer};
 
 use crate::budget::ContextCeiling;
 
 use crate::model::ServerTokenizer;
 
 pub(crate) mod kv_pool;
+mod paged_admit;
 mod paged_swap;
 use kv_pool::acquire_pooled_caches;
+pub(crate) use paged_admit::PagedRoom;
 pub(crate) use paged_swap::check_swap as check_paged_swap;
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +39,14 @@ pub enum DecodeError {
     TokenOutOfVocab { token: usize, vocab_size: usize },
     #[error("server is at capacity: the shared KV cache block pool has no free blocks for a new request; retry shortly")]
     KvPoolExhausted,
+    /// The paged store no longer holds a prefix this image prompt was
+    /// found to start with, and the images in it were not encoded. Raised
+    /// before anything is sent; `run_generation_emit` encodes them and
+    /// asks again, once, so a client never sees it.
+    #[error(
+        "the stored prefix of this image prompt was evicted before it was admitted; retry shortly"
+    )]
+    PrefixEvicted,
     /// A well-formed request this deployment cannot serve, named rather
     /// than approximated. The standing case is `n` > 1 on the paged
     /// store when the checkpoint slides a window, and on an engine
@@ -115,7 +128,9 @@ impl DecodeError {
             // Retrying an over-budget request changes nothing: the
             // ceiling it hit is the whole server, not the current load.
             DecodeError::KvBudgetExceeded { .. } => None,
-            DecodeError::KvPoolExhausted | DecodeError::QueueFull { .. } => Some(1),
+            DecodeError::KvPoolExhausted
+            | DecodeError::PrefixEvicted
+            | DecodeError::QueueFull { .. } => Some(1),
         }
     }
 }
@@ -397,6 +412,17 @@ impl PagedLease {
 
     pub fn store(&self) -> &Arc<SharedPagedKv> {
         &self.store
+    }
+
+    /// Where the sequence stands. Its rows and the position its next
+    /// token takes part at an image.
+    pub(crate) fn at(&self) -> Cursor {
+        self.caches
+            .first()
+            .map_or_else(Cursor::default, |c| Cursor {
+                rows: CacheRows(c.seq_len()),
+                next: RopePos(c.seq_len() - c.position_lag()),
+            })
     }
 
     /// The store's page size, which every caller needs to turn groups
@@ -812,12 +838,13 @@ pub(crate) fn paged_window_policy(
 pub(crate) fn acquire_paged_caches(
     decoder: &Decoder,
     config: &PagedKvConfig,
-    tokens: &[usize],
+    prompt: impl Into<PromptKey>,
     max_seq_len: usize,
     // Which prefix namespace of `decoder` this request may match in,
     // and whether it may match at all.
     intent: PrefixIntent<'_>,
 ) -> Result<PagedLease, PagedStoreExhausted> {
+    let prompt = prompt.into();
     let scope = Arc::new(Scope::of(decoder, intent.lora, intent.salt));
     let block_size = config.store.read(0).block_size();
     let deadline = Instant::now() + config.queue_wait;
@@ -828,18 +855,10 @@ pub(crate) fn acquire_paged_caches(
     // leaving the prefix pinned forever.
     let adopted = match config.radix.as_ref().filter(|_| intent.adopt) {
         Some(radix) => {
-            let ids: Vec<u32> = tokens.iter().map(|&t| t as u32).collect();
+            let rows = Rows::from(&prompt);
             let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
-            let m = tree.match_prefix(&scope, &ids);
-            // Never adopt the WHOLE prompt. Prefill has to run over at
-            // least one token to produce the logits that predict the
-            // next one, and a fully-adopted prompt leaves nothing to
-            // run. Backing off one page is the cheap answer; the old
-            // contiguous prefix cache hit the same wall and backed off
-            // one POSITION, which paging cannot do because a partly
-            // shared page cannot be written.
-            let cap = align_down(ids.len().saturating_sub(1), block_size);
-            let cached_len = m.cached_len.min(cap);
+            let m = tree.match_prefix(&scope, &rows);
+            let cached_len = paged_admit::adoptable(&rows, m.cached_len, block_size);
             if let Some(handle) = m.handle.filter(|_| cached_len > 0) {
                 tree.lock(&handle);
                 // One index per TOKEN, so consecutive tokens in a page
@@ -875,7 +894,8 @@ pub(crate) fn acquire_paged_caches(
     let policy = paged_window_policy(decoder, config);
 
     // Only what the adopted prefix does not already cover.
-    let total_groups = paged_groups_needed(max_seq_len, tokens.len(), block_size, policy.as_ref());
+    let total_groups =
+        paged_groups_needed(max_seq_len, prompt.rows().0, block_size, policy.as_ref());
     let need = total_groups.saturating_sub(adopted_groups.len());
     let make_window = || {
         policy.map(|policy| WindowSlide {
@@ -902,7 +922,7 @@ pub(crate) fn acquire_paged_caches(
         if fresh.len() == need {
             let mut groups = adopted_groups;
             groups.extend(fresh);
-            let caches = seed_caches(decoder, config, &groups, cached_len, block_size);
+            let caches = seed_caches(decoder, config, &groups, &prompt, cached_len);
             return Ok(PagedLease {
                 caches,
                 store: Arc::clone(&config.store),
@@ -1013,14 +1033,19 @@ fn release_tree_pages(store: &SharedPagedKv, per_token: Vec<u32>) -> usize {
 }
 
 /// Installs the per-layer block tables for `groups`, with `cached_len`
-/// positions already computed.
+/// rows of `prompt` already computed.
 fn seed_caches(
     decoder: &Decoder,
     config: &PagedKvConfig,
     groups: &[PageGroup],
+    prompt: &PromptKey,
     cached_len: usize,
-    block_size: usize,
 ) -> Vec<PagedKvCache> {
+    let block_size = config.store.read(0).block_size();
+    let layout = decoder
+        .embedding_rows()
+        .map_or(RowLayout::Text, |rows| rows.layout);
+    let RopePos(next) = prompt.cursor_at(CacheRows(cached_len), layout).next;
     // A group holds one block per layer cache (the adapter switch's
     // router layer included, `ModelConfig::kv_layer_count`), so cache
     // `l`'s table is the `l`th block of each group, in order.
@@ -1033,6 +1058,9 @@ fn seed_caches(
             let table: Vec<usize> = per_group.iter().map(|blocks| blocks[layer]).collect();
             let mut cache = PagedKvCache::new();
             cache.adopt_blocks(table, cached_len, block_size);
+            if next != cached_len {
+                cache.resume_at(next);
+            }
             cache
         })
         .collect()
@@ -1047,7 +1075,11 @@ fn seed_caches(
 /// generating, the tree kept ITS pages, and ours for that span are now
 /// unreferenced by the tree. Dropping them on the floor is the classic
 /// leak in this shape of cache.
-pub(crate) fn publish_to_radix(lease: &mut PagedLease, tokens: &[usize], block_size: usize) {
+pub(crate) fn publish_to_radix(
+    lease: &mut PagedLease,
+    sequence: impl Into<Rows>,
+    block_size: usize,
+) {
     let Some(radix) = lease.radix.clone() else {
         return;
     };
@@ -1059,23 +1091,23 @@ pub(crate) fn publish_to_radix(lease: &mut PagedLease, tokens: &[usize], block_s
     if lease.has_slid() {
         return;
     }
-    let ids: Vec<u32> = tokens.iter().map(|&t| t as u32).collect();
-    // One index per token: each position names the group holding it.
-    let mut per_token: Vec<u32> = Vec::with_capacity(ids.len());
+    let rows = sequence.into();
+    // One index per row: each position names the group holding it.
+    let mut per_token: Vec<u32> = Vec::with_capacity(rows.len());
     for (i, group) in lease.groups.iter().enumerate() {
         let group = group.expect("a lease that has not slid holds every group it names");
-        let covered = block_size.min(ids.len().saturating_sub(i * block_size));
+        let covered = block_size.min(rows.len().saturating_sub(i * block_size));
         for _ in 0..covered {
             per_token.push(group.0);
         }
     }
-    if per_token.len() < ids.len() {
-        // More tokens than pages held: nothing coherent to publish.
+    if per_token.len() < rows.len() {
+        // More rows than pages held: nothing coherent to publish.
         return;
     }
     let result = {
         let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
-        tree.insert_prefix(&lease.scope, &ids, &per_token[..ids.len()])
+        tree.insert_prefix(&lease.scope, &rows, &per_token[..rows.len()])
     };
     // The tree now holds a reference to every group it kept, so those
     // survive this lease's own release.
@@ -1407,7 +1439,7 @@ impl Kv {
                 // Slides the window and installs the page this position
                 // writes into, before the forward that writes it. A
                 // no-op for a model without a uniform window.
-                lease.before_step(pos);
+                lease.before_step(lease.at().rows.0);
                 decoder
                     .forward_token_paged(token, pos, &mut lease.caches, &lease.store)
                     .expect("admission reserved the prompt plus this request's window bound")
@@ -2000,7 +2032,7 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
         // case `observe` refuses -- there would be no continuation to
         // rejoin at.
         if let Kv::Paged(lease) = &mut *self.kv {
-            lease.observe_sampled(next, pos + 1, false);
+            lease.observe_sampled(next, lease.at().rows.0 + 1, false);
         }
         self.forwards += 1;
         if let Some(ServerDrafter::DFlash(d)) = self.drafter.as_mut() {
@@ -2263,9 +2295,8 @@ pub fn generate<'p>(
     let generation_prompt = prompt.generation_prompt();
     // A prompt holding an image (`crate::media`). `tokens` is its text;
     // its cache rows are that and the image's rows, and its positions
-    // run behind its rows, so it is prefilled into a contiguous cache
-    // of its own. What it starts from in the prefix cache was looked up
-    // before its images were encoded.
+    // run behind its rows. What it starts from in the prefix cache or the
+    // paged store was looked up before its images were encoded.
     let media = prompt.media();
     if media.is_some() {
         let refused = [
@@ -2274,10 +2305,6 @@ pub fn generate<'p>(
                 "truncate_prompt_tokens",
             ),
             (params.prompt_logprobs.is_some(), "prompt_logprobs"),
-            (
-                paged_kv.is_some(),
-                "the paged KV store (FRINK_PAGED_KV_BLOCKS)",
-            ),
         ];
         if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
             return Err(DecodeError::Unsupported(format!(
@@ -2338,8 +2365,13 @@ pub fn generate<'p>(
     // refusing that case instead turns a servable 100k-prompt request
     // into a 400 over a `max_tokens` the caller very likely never set.
     // The clamp is what makes a large default output budget safe.
-    let fitted =
-        kv_pool::fitted_max_tokens(decoder, ceiling, kv_pool, prompt_tokens, params.max_tokens)?;
+    let fitted = kv_pool::fitted_max_tokens(
+        decoder,
+        ceiling,
+        (kv_pool, paged_kv),
+        prompt_tokens,
+        params.max_tokens,
+    )?;
     let clamped;
     let params = if fitted == params.max_tokens {
         params
@@ -2462,11 +2494,22 @@ pub fn generate<'p>(
             prefilled = suffix.len();
         }
     } else if let Some(media) = media {
-        let (caches, last, n_past) = crate::media::prefill(decoder, media, contiguous)?;
-        kv = Kv::Contiguous(caches);
-        logits = last;
-        pos = n_past;
-        prefilled = prompt_tokens - media.start.rows.0;
+        let held;
+        (kv, held, logits, pos) = match paged_kv {
+            Some(config) => {
+                let key = media.key.clone();
+                let intent = PrefixIntent::of(params);
+                let mut lease = acquire_paged_caches(decoder, config, key, max_seq_len, intent)?;
+                let held = lease.at().rows.0;
+                let (last, n_past) = crate::media::prefill_paged(decoder, media, &mut lease)?;
+                (Kv::Paged(lease), held, last, n_past)
+            }
+            None => {
+                let (caches, last, n_past) = crate::media::prefill(decoder, media, contiguous)?;
+                (Kv::Contiguous(caches), media.start.rows.0, last, n_past)
+            }
+        };
+        prefilled = prompt_tokens - held;
     } else {
         kv = match paged_kv {
             Some(config) => Kv::Paged(
@@ -5764,7 +5807,8 @@ mod tests {
                 |_, _| {},
             )
             .unwrap_err();
-            assert!(matches!(err, DecodeError::KvPoolExhausted), "{name}: {err}");
+            let refused = matches!(err, DecodeError::KvBudgetExceeded { .. });
+            assert!(refused, "{name}: {err}");
         }
     }
 
@@ -6377,7 +6421,7 @@ mod tests {
             |_, _| panic!("a refused request must not emit"),
         );
         assert!(
-            matches!(result, Err(DecodeError::KvPoolExhausted)),
+            matches!(result, Err(DecodeError::KvBudgetExceeded { .. })),
             "expected a typed refusal, got {result:?}"
         );
         for l in 0..decoder.layers.len() {

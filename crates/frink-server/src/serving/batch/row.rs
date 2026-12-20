@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 
 use frink_core::cache::KvCache;
-use frink_models::mmproj::cursor::{CacheRows, Cursor};
+use frink_models::mmproj::cursor::{CacheRows, Cursor, RopePos};
 use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, FinishReason, GenerationParams, PagedLease};
@@ -35,8 +35,8 @@ pub(super) enum RowKv {
 
 impl RowKv {
     /// Rows already written into this row's KV, and therefore where the
-    /// next forward's rows land. The RoPE position they take is the same
-    /// number until an image has run ([`Cursor`]).
+    /// next forward's rows land, and the RoPE position the next token
+    /// takes: the same number until an image has run.
     ///
     /// This is a READ of the cursor, not a second derivation of it.
     /// `KvCache::push` and `PagedKvCache::push` both write at their own
@@ -53,14 +53,14 @@ impl RowKv {
     /// the answer came back wrong with a 200 on it. That was issue #37,
     /// and it existed because the batched prefill kept its own copy of
     /// this number while the private generate loop derived one.
-    ///
-    /// `&mut self` only because [`PagedLease`] exposes its caches
-    /// mutably; nothing here is modified.
-    pub(super) fn rows_written(&mut self) -> CacheRows {
-        CacheRows(match self {
-            RowKv::Contiguous(caches) => caches.first().map_or(0, |c| c.positions()),
-            RowKv::Paged(lease) => lease.caches_mut().first().map_or(0, |c| c.seq_len()),
-        })
+    pub(super) fn at(&self) -> Cursor {
+        match self {
+            RowKv::Contiguous(caches) => caches.first().map_or_else(Cursor::default, |c| Cursor {
+                rows: CacheRows(c.positions()),
+                next: RopePos(c.positions() - c.position_lag()),
+            }),
+            RowKv::Paged(lease) => lease.at(),
+        }
     }
 }
 
@@ -219,7 +219,7 @@ impl Rows {
                 // ids were dropped at the prefill-to-decode handover.
                 publish_row(
                     &mut slot.kv,
-                    slot.prompt.ids(),
+                    &slot.prompt,
                     &slot.answer.generated_ids,
                     slot.at.rows,
                 );
@@ -368,17 +368,16 @@ impl Slot {
 /// naming that token would hand the tree a row that was never written.
 pub(super) fn publish_row(
     kv: &mut RowKv,
-    prompt_ids: &[usize],
+    prompt: &BatchPrompt,
     generated_ids: &[usize],
     written: CacheRows,
 ) {
     if let RowKv::Paged(lease) = kv {
-        let mut seq = Vec::with_capacity(prompt_ids.len() + generated_ids.len());
-        seq.extend_from_slice(prompt_ids);
-        seq.extend_from_slice(generated_ids);
+        let mut seq = prompt.stored_as();
+        seq.push_tokens(generated_ids);
         seq.truncate(written.0);
         let bs = lease.block_size();
-        crate::generate::publish_to_radix(lease, &seq, bs);
+        crate::generate::publish_to_radix(lease, seq, bs);
     }
 }
 

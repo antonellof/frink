@@ -125,9 +125,8 @@ impl Decoder {
     /// CPU-pool worker. See `entry.rs` for why the split exists.
     ///
     /// `every_row` is the ONE difference between prefilling a paged
-    /// prompt and SCORING one: the gather, the reservation and the
-    /// scatter are identical, and what changes is whether the lm_head
-    /// is projected once or at every position. A second copy of this
+    /// prompt and SCORING one: what changes is whether the lm_head is
+    /// projected once or at every position. A second copy of this
     /// function to vary that is how this repo has lost model features
     /// before, so it is a parameter.
     pub(super) fn forward_batch_paged_on_worker(
@@ -138,11 +137,48 @@ impl Decoder {
         stores: &SharedPagedKv,
         every_row: bool,
     ) -> Result<Vec<Vec<f32>>, PagedStoreExhausted> {
-        assert_eq!(kv_caches.len(), self.config.kv_layer_count());
-        assert_eq!(stores.layer_count(), self.config.kv_layer_count());
         if tokens.is_empty() {
             return Ok(Vec::new());
         }
+        // `host_kv_authoritative`: see `Self::on_contiguous_copy`.
+        self.on_contiguous_copy(tokens.len(), kv_caches, stores, |scratch| {
+            Ok(if every_row {
+                // One logit row per POSITION, which is what scoring a
+                // prompt needs and what prefilling one must not pay for:
+                // on a 6000-token prompt this is 6000 vocabulary-wide
+                // matmuls instead of one.
+                let hiddens = self.forward_hidden_batch_inner(tokens, start_pos, scratch, true);
+                let batch_size = hiddens.len();
+                let flat: Vec<f32> = hiddens.into_iter().flatten().collect();
+                self.logits_from_flat_hidden(flat, batch_size)
+            } else {
+                vec![self.forward_batch_last_inner(tokens, start_pos, scratch, true)]
+            })
+        })
+    }
+
+    /// Runs `forward`, which must append `rows` rows, on a contiguous copy
+    /// of a paged sequence, and moves what it appended into the pages: the
+    /// one way a batch, of tokens or of an image's rows, reaches a block
+    /// table.
+    ///
+    /// `forward` must leave REAL rows in the host caches. A Metal prefill
+    /// otherwise leaves them holding `advance_len` placeholders while the
+    /// K/V sits on the device, and copying those into the page store is
+    /// what made paged KV on Metal answer fluent nonsense from a prompt
+    /// the model never attended over.
+    ///
+    /// When it fails the sequence is as it was, apart from the pages
+    /// reserved for it.
+    pub fn on_contiguous_copy<T, E: From<PagedStoreExhausted>>(
+        &self,
+        rows: usize,
+        kv_caches: &mut [PagedKvCache],
+        stores: &SharedPagedKv,
+        forward: impl FnOnce(&mut [KvCache]) -> Result<T, E>,
+    ) -> Result<T, E> {
+        assert_eq!(kv_caches.len(), self.config.kv_layer_count());
+        assert_eq!(stores.layer_count(), self.config.kv_layer_count());
 
         // Reserve every layer up front, under guards spanning the check
         // AND the take. Each layer has its own store, so one having
@@ -155,13 +191,13 @@ impl Decoder {
         {
             let mut guards = stores.write_all();
             for (cache, store) in kv_caches.iter().zip(guards.iter()) {
-                if cache.blocks_needed_for(store, tokens.len()) > store.free_block_count() {
-                    return Err(PagedStoreExhausted);
+                if cache.blocks_needed_for(store, rows) > store.free_block_count() {
+                    return Err(PagedStoreExhausted.into());
                 }
             }
             for (cache, store) in kv_caches.iter_mut().zip(guards.iter_mut()) {
                 cache
-                    .reserve(store, tokens.len())
+                    .reserve(store, rows)
                     .expect("checked against free_block_count under this same guard");
             }
         }
@@ -173,44 +209,15 @@ impl Decoder {
             .enumerate()
             .map(|(l, cache)| cache.to_contiguous(&stores.read(l)))
             .collect();
-
-        // `host_kv_authoritative`: the scatter below READS these caches,
-        // and a Metal prefill otherwise leaves them holding
-        // `advance_len` placeholders while the real K/V sits on the
-        // device. Copying those placeholders into the page store is
-        // what made paged KV on Metal answer fluent nonsense from a
-        // prompt the model never attended over.
-        let logits = if every_row {
-            // One logit row per POSITION, which is what scoring a
-            // prompt needs and what prefilling one must not pay for:
-            // on a 6000-token prompt this is 6000 vocabulary-wide
-            // matmuls instead of one.
-            let hiddens = self.forward_hidden_batch_inner(tokens, start_pos, &mut scratch, true);
-            let batch_size = hiddens.len();
-            let flat: Vec<f32> = hiddens.into_iter().flatten().collect();
-            self.logits_from_flat_hidden(flat, batch_size)
-        } else {
-            vec![self.forward_batch_last_inner(tokens, start_pos, &mut scratch, true)]
-        };
+        let out = forward(&mut scratch)?;
 
         // Scatter into blocks this sequence already owns. Nothing here
         // can fail, which is the point of reserving above.
         for (l, (cache, gathered)) in kv_caches.iter_mut().zip(&scratch).enumerate() {
-            let mut store = stores.write(l);
-            let width = store.n_kv_heads() * store.head_dim();
-            let base = cache.seq_len() * width;
             cache
-                .append_contiguous(
-                    &mut store,
-                    gathered.k_rows().slice(base..gathered.k.len()),
-                    gathered.v_rows().slice(base..gathered.v.len()),
-                    tokens.len(),
-                )
+                .append_from(&mut stores.write(l), gathered, rows)
                 .expect("blocks reserved above are still held by this sequence");
-            // A recurrent layer's state moved in the scratch copy and
-            // is not rows (`frink_core::recurrent_state`).
-            cache.recurrent = gathered.recurrent.clone();
         }
-        Ok(logits)
+        Ok(out)
     }
 }

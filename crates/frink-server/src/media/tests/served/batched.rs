@@ -161,7 +161,7 @@ fn an_encode_that_ends_early_gives_the_queue_slot_back() {
 
     let s = served_by(ONE, BatcherConfig::default());
     let depth = || s.batcher.stats().queue_depth;
-    let seat = || s.batcher.reserve(CacheRows(5), 4).unwrap();
+    let seat = || s.batcher.reserve(CacheRows(5), true, 4).unwrap();
     let turns = &s.encoder.turns;
 
     let token = crate::cancel::CancelToken::new();
@@ -251,7 +251,10 @@ fn a_cancelled_requests_image_is_not_encoded() {
     let token = crate::cancel::CancelToken::new();
     let ask = || {
         let prompt = Prompt::Chat(&rendered);
-        crate::media::prompt_chunks(&model, prompt, Some(&token), |_| Ok(((), None))).unwrap()
+        crate::media::prompt_chunks(&model, prompt, Some(&token), |_| {
+            Ok(((), Default::default()))
+        })
+        .unwrap()
     };
     assert!(matches!(ask(), crate::media::ImagePrompt::Ready(..)));
     token.cancel();
