@@ -51,6 +51,11 @@ are the ones worth reading twice.
 
 ### Fixed
 
+- **A plain GELU is ggml's on the CPU** (#969). ggml looks it up in an f16
+  table and frink computed the tanh formula. GPT-2, GPT-NeoX, MPT, Phi-2,
+  Falcon, StarCoder, StarCoder2, CodeShell, BLOOM and the BERT encoders now
+  take the table's answer, as the vision towers did. Gemma's and Grok's
+  gated GELU still runs the formula.
 - **A tool call that a continued message had begun is returned as a call**
   (#941). When an assistant message stopped inside a call, the rest came
   back as text in `content`. A stream now sends the rest of the arguments

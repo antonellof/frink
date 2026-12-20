@@ -17,6 +17,7 @@ pub mod attn_gate;
 pub mod attn_temperature;
 pub mod attn_value_scale;
 pub mod bert_encoder;
+mod bert_ffn;
 pub mod bert_gguf_loader;
 pub mod block_residual;
 mod c_number;

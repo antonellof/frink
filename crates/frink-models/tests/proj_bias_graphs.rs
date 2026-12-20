@@ -26,13 +26,13 @@
 //! Each `GOLDEN` array was produced by running llama.cpp's own graph
 //! over the fixture through `scripts/gptoss_reference_logits.cpp`
 //! linked against a real `libllama` built from `.scratch/llama.cpp`.
-//! The two GELU rows are compared at [`GELU_TABLE_TOL_BIASED`]:
-//! llama.cpp's f16 GELU table is the approximate side, measured below.
+//! `codeshell` is held at `GELU_STEP_TOL`, every other row at
+//! `GRAPH_TOL`.
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
-//! | `starcoder2` | 4.68e-07 | 3.00e-03 (2.1e-13 / 1.9e-06 with the f16 table emulated) |
-//! | `codeshell` | 4.73e-06 | 7.89e-03 (1.1e-12 / 2.4e-06 with the f16 table emulated) |
+//! | `starcoder2` | 1.67e-14 | 5.66e-07 |
+//! | `codeshell` | 6.18e-11 | 2.76e-05 |
 //! | `jais2` | 6.63e-13 | 2.15e-06 |
 //! | `llama_biases` | 2.68e-13 | 3.58e-06 |
 //!
@@ -52,7 +52,7 @@ mod common;
 use common::{
     assert_all_three_paths_match, assert_all_three_paths_match_within,
     assert_decoder_matches_on_all_three_paths, graph_caches, kl_vs_golden, load_graph_fixture,
-    worst_vs, GRAPH_PROMPT, GRAPH_TOL,
+    worst_vs, GELU_STEP_TOL, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
@@ -64,18 +64,6 @@ const CODESHELL: &str = "codeshell";
 const CODESHELL_NOTOKENEMBD: &str = "codeshell_notokenembd";
 const JAIS2: &str = "jais2";
 const LLAMA_BIASES: &str = "llama_biases";
-
-/// The two GELU rows sit at 3.0e-3 and 7.9e-3 max |delta| (KL 4.7e-7 and
-/// 4.7e-6), above the 2e-4 the Grok and DBRX rows hold to, and the
-/// reason was measured the way theirs was: with frink's `gelu` made to
-/// emulate ggml's f16 lookup table (`ggml_vec_gelu_f32` under
-/// `GGML_GELU_FP16` rounds its input AND its output to f16), both files
-/// agree to 1.9e-6 and 2.4e-6 (KL 2.1e-13 and 1.1e-12). The table's
-/// error grows with |x|, and a biased pre-activation under a norm gain
-/// of 1.5 is larger than Grok's; `jais2`, the ReLU-squared row on the
-/// same biases, is at 2.1e-6 with no table in the way. The line here is
-/// 1e-2, and every sabotage below moves the logits past it.
-const GELU_TABLE_TOL_BIASED: f32 = 1e-2;
 
 const STARCODER2_GOLDEN: [f32; 48] = [
     -1.0926175,
@@ -345,12 +333,12 @@ fn decode(decoder: &Decoder) -> Vec<f32> {
 
 #[test]
 fn starcoder2_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(STARCODER2, &STARCODER2_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(STARCODER2, &STARCODER2_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
 fn codeshell_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(CODESHELL, &CODESHELL_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(CODESHELL, &CODESHELL_GOLDEN, GELU_STEP_TOL);
 }
 
 #[test]
@@ -455,7 +443,7 @@ fn the_loaded_layers_are_the_three_graphs() {
 #[test]
 fn each_projection_bias_is_visible_in_the_logits() {
     for (name, golden, tol) in [
-        (STARCODER2, &STARCODER2_GOLDEN, GELU_TABLE_TOL_BIASED),
+        (STARCODER2, &STARCODER2_GOLDEN, GRAPH_TOL),
         (JAIS2, &JAIS2_GOLDEN, GRAPH_TOL),
     ] {
         let mut d = load_graph_fixture(name);
@@ -554,6 +542,6 @@ fn codeshell_without_token_embd_embeds_through_the_head() {
     assert_all_three_paths_match_within(
         CODESHELL_NOTOKENEMBD,
         &CODESHELL_NOTOKENEMBD_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
+        GRAPH_TOL,
     );
 }

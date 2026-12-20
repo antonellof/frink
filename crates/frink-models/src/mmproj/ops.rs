@@ -283,30 +283,6 @@ impl Norm {
     }
 }
 
-/// `ggml_gelu_f32` as clang compiles it: `GELU_COEF_A*x*x + 1` is one
-/// fused multiply-add, the rest plain f32 with libm's `tanhf`.
-fn gelu_f32(x: f32) -> f32 {
-    const GELU_COEF_A: f32 = 0.044715;
-    const SQRT_2_OVER_PI: f32 = 0.797_884_6;
-    let inner = (GELU_COEF_A * x).mul_add(x, 1.0);
-    0.5 * x * (1.0 + (SQRT_2_OVER_PI * x * inner).tanh())
-}
-
-/// `ggml_vec_gelu_f32` under `GGML_GELU_FP16` (always defined at the
-/// pin): 0 at or below -10, the identity at or above 10, else `x`
-/// rounded to f16 and looked up in the table ggml fills with
-/// `f16(gelu_f32(f))`. The table is computed per value here.
-pub fn gelu(x: f32) -> f32 {
-    if x <= -10.0 {
-        0.0
-    } else if x >= 10.0 {
-        x
-    } else {
-        let h = f16::from_f32(x).to_f32();
-        f16::from_f32(gelu_f32(h)).to_f32()
-    }
-}
-
 /// How many lanes ggml's `ggml_vec_gelu_quick_f32` takes together: four
 /// on NEON and SSE2, eight on AVX2 with FMA. The rest go through the
 /// scalar `ggml_gelu_quick_f32`.
@@ -531,22 +507,6 @@ mod tests {
         assert_eq!(wide, [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
         let same = interpolate_bilinear_align_corners(&src, (2, 2), (2, 2), 1);
         assert_eq!(same, src);
-    }
-
-    /// The table GELU is the tanh GELU at f16 resolution, with ggml's two
-    /// clamps: a value just inside them is looked up, not passed through.
-    #[test]
-    fn gelu_follows_the_f16_table_and_its_clamps() {
-        assert_eq!(gelu(-10.0), 0.0);
-        assert_eq!(gelu(10.0), 10.0);
-        assert_eq!(gelu(12.5), 12.5);
-        let x = 1.2345f32;
-        let exact = 0.5 * x * (1.0 + (0.797_884_6 * x * (1.0 + 0.044715 * x * x)).tanh());
-        assert!((gelu(x) - exact).abs() < 2e-3);
-        // f16 resolution: two inputs one f32 ulp apart land on one entry.
-        assert_eq!(gelu(x), gelu(f32::from_bits(x.to_bits() + 1)));
-        // 9.99 is below the clamp, so it is the table's f16 value.
-        assert_eq!(gelu(9.99), f16::from_f32(9.99).to_f32());
     }
 
     /// Quick GELU is `x * sigmoid(1.702 x)` in both its vector body and

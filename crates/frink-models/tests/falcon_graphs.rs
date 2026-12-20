@@ -24,13 +24,11 @@
 //! Each `GOLDEN` array was produced by running llama.cpp's own graph
 //! over the fixture through `scripts/gptoss_reference_logits.cpp`
 //! linked against a real `libllama` built from `.scratch/llama.cpp`.
-//! Both rows are GELU rows and sit at the f16-table line
-//! (`GELU_TABLE_TOL_BIASED`, the `starcoder2` / `gptneox` class).
 //!
 //! | fixture | KL(llama.cpp \|\| frink) | max abs logit delta |
 //! |---|---|---|
-//! | `falcon` | 3.80e-08 | 1.28e-03 |
-//! | `falcon_40b` | 1.94e-07 | 2.54e-03 |
+//! | `falcon` | 2.19e-14 | 8.34e-07 |
+//! | `falcon_40b` | 3.04e-14 | 7.15e-07 |
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_falcon_fixture.py \
@@ -43,7 +41,7 @@
 mod common;
 use common::{
     assert_all_three_paths_match_within, assert_decoder_matches_on_all_three_paths, graph_caches,
-    kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT,
+    kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
@@ -53,11 +51,6 @@ use frink_models::{Decoder, FfnActivation};
 
 const FALCON: &str = "falcon";
 const FALCON_40B: &str = "falcon_40b";
-
-/// The f16 GELU-table line, as in `tests/proj_bias_graphs.rs` and
-/// `tests/parallel_residual_graphs.rs`; the sabotages below move the
-/// logits by more than 1.
-const GELU_TABLE_TOL_BIASED: f32 = 1e-2;
 
 const FALCON_GOLDEN: [f32; 48] = [
     -0.023851305,
@@ -171,12 +164,12 @@ fn decode(decoder: &Decoder) -> Vec<f32> {
 
 #[test]
 fn falcon_7b_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(FALCON, &FALCON_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(FALCON, &FALCON_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
 fn falcon_40b_matches_llama_cpp_on_all_three_paths() {
-    assert_all_three_paths_match_within(FALCON_40B, &FALCON_40B_GOLDEN, GELU_TABLE_TOL_BIASED);
+    assert_all_three_paths_match_within(FALCON_40B, &FALCON_40B_GOLDEN, GRAPH_TOL);
 }
 
 #[test]
@@ -262,12 +255,7 @@ fn the_loaded_layers_are_the_two_shapes() {
 #[test]
 fn the_crossed_slots_and_the_residual_are_visible_in_the_logits() {
     let mut d = load_graph_fixture(FALCON_40B);
-    assert_decoder_matches_on_all_three_paths(
-        &d,
-        &FALCON_40B_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
-        "baseline",
-    );
+    assert_decoder_matches_on_all_three_paths(&d, &FALCON_40B_GOLDEN, GRAPH_TOL, "baseline");
     for l in d.layers.iter_mut() {
         std::mem::swap(&mut l.attn.norm_weight, &mut l.moe.norm_weight);
     }
@@ -287,12 +275,7 @@ fn the_crossed_slots_and_the_residual_are_visible_in_the_logits() {
             order: SumOrder::BranchesThenInput,
         });
     }
-    assert_decoder_matches_on_all_three_paths(
-        &d,
-        &FALCON_40B_GOLDEN,
-        GELU_TABLE_TOL_BIASED,
-        "restored",
-    );
+    assert_decoder_matches_on_all_three_paths(&d, &FALCON_40B_GOLDEN, GRAPH_TOL, "restored");
 
     let mut d = load_graph_fixture(FALCON);
     for l in d.layers.iter_mut() {

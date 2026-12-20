@@ -300,11 +300,9 @@ fn jina_bert_v3_matches_llama_cpp_pooled_embedding() {
     for (a, b) in ours.iter().zip(&JINA_V3_GOLDEN) {
         worst = worst.max((a - b).abs());
     }
-    // Wider than the gated row's line for a reason that is measured
-    // elsewhere in this tree: this FFN is GELU, and llama.cpp computes
-    // GELU from a 65536-entry f16 table
-    // (`tests/proj_bias_graphs.rs` carries the same class at 1e-2).
-    assert!(worst < 1e-2, "max |frink - llama.cpp| = {worst}");
+    // The gated row's line: the GELU is ggml's table here too (#969), and
+    // what is left (1.5e-3 on arm64) is the size of that row's residual.
+    assert!(worst < 5e-3, "max |frink - llama.cpp| = {worst}");
 }
 
 /// `jina-bert-v2` is the row on this graph whose position is neither a
@@ -342,8 +340,9 @@ fn jina_bert_v2_matches_llama_cpp_pooled_embedding() {
     for (a, b) in ours.iter().zip(&JINA_V2_GOLDEN) {
         worst = worst.max((a - b).abs());
     }
-    // GELU again, so the GELU-table line rather than the gated row's.
-    assert!(worst < 1e-2, "max |frink - llama.cpp| = {worst}");
+    // The gated row's line: the GELU is ggml's table here too (#969), and
+    // what is left (8e-4 on arm64) is the size of that row's residual.
+    assert!(worst < 5e-3, "max |frink - llama.cpp| = {worst}");
 }
 
 /// The PRE-NORM pair: `neo-bert` and `eurobert` are one topology with

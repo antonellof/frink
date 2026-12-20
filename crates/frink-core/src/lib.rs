@@ -46,6 +46,7 @@ pub mod expert_store;
 pub mod gdn;
 pub mod ggml_bf16;
 pub mod ggml_f32;
+pub mod ggml_gelu;
 #[cfg(test)]
 #[path = "../../frink-quant/src/ggml_vectors.rs"]
 mod ggml_vectors;
