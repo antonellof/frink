@@ -24,7 +24,7 @@ use frink_models::grammar::{Grammar, SchemaError};
 use serde_json::{json, Value};
 
 use super::wire::{parameters, Turn, HERMES_AUTO_OPEN};
-use super::{compile, invalid, ToolSpec, TOO_LARGE};
+use super::{compile, invalid, ToolSpec, SELF_REFERENCE, TOO_LARGE};
 use crate::policy::parser::ToolCallFormat;
 use crate::ApiError;
 
@@ -203,7 +203,10 @@ pub(crate) fn build(
     match compile(tools, auto.format, turn) {
         Ok(grammar) => grammar.start(prompt).map(Some),
         Err(defect @ (StatusCode::INTERNAL_SERVER_ERROR, _)) => Err(defect),
-        Err((status, axum::Json(why))) if why["error"]["code"] == TOO_LARGE => {
+        Err((status, axum::Json(why)))
+            if [TOO_LARGE, SELF_REFERENCE]
+                .contains(&why["error"]["code"].as_str().unwrap_or("")) =>
+        {
             Err((status, axum::Json(why)))
         }
         Err((_, axum::Json(why))) => {
@@ -447,16 +450,64 @@ mod tests {
                 "type": "object", "properties": properties,
             }}})
         };
-        for choice in ["auto", "required"] {
-            let tools = json!([tool("small", 3), tool("wide", 8000), tool("last", 2)]);
+        // Gemma 4's members nest a group for each.
+        let cases = [(QWEN3, 8000), (GEMMA4, 1100)];
+        for ((source, wide), choice) in cases.iter().flat_map(|c| [(c, "auto"), (c, "required")]) {
+            let tools = json!([tool("small", 3), tool("wide", *wide), tool("last", 2)]);
             let extra = json!({"tools": tools, "tool_choice": choice});
-            let Err((status, axum::Json(body))) = params(QWEN3, extra) else {
+            let Err((status, axum::Json(body))) = params(source, extra) else {
                 panic!("{choice}: served");
             };
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
             assert_eq!(body["error"]["code"], TOO_LARGE, "{body}");
             let message = body["error"]["message"].as_str().unwrap();
             assert!(message.contains("\"wide\""), "{message}");
+            assert!(message.contains("optional properties"), "{message}");
+        }
+    }
+
+    /// A `$ref` that leads only to itself makes a rule that is its own
+    /// first symbol. It was a 500 in every format. libllama refuses the
+    /// grammar the pin writes for each of these, and llama-server then
+    /// answers with an invalid request.
+    #[test]
+    fn a_schema_that_refers_only_to_itself_is_refused_by_name() {
+        let to_x = json!({"$ref": "#/$defs/x"});
+        let object = json!({"type": "object", "properties": {"b": {}}});
+        let with =
+            |defs: Value| json!({"type": "object", "properties": {"a": to_x}, "$defs": defs});
+        let refused = [
+            with(json!({"x": to_x})),
+            with(json!({"x": {"anyOf": [to_x, object]}})),
+            with(json!({"x": {"anyOf": [object, to_x]}})),
+            with(json!({"x": {"$ref": "#/$defs/y"}, "y": to_x})),
+            json!({"type": "object", "properties": {"a": {"$ref": "#/properties/a"}}}),
+        ];
+        // A list of itself is an ordinary schema.
+        let served = with(json!({"x": {"type": "object", "properties": {"next": to_x}}}));
+        let coder = include_str!("../../tests/llama_grammars/Qwen3-Coder.jinja");
+        let harmony = include_str!("../../tests/llama_grammars/openai-gpt-oss-120b.jinja");
+        for source in [GEMMA4, QWEN3, coder, harmony] {
+            for choice in ["auto", "required"] {
+                let ask = |schema: &Value| {
+                    let tool = |name: &str, parameters: &Value| {
+                        json!({"type": "function",
+                               "function": {"name": name, "parameters": parameters}})
+                    };
+                    let tools = json!([tool("first", &object), tool("loop", schema)]);
+                    params(source, json!({"tools": tools, "tool_choice": choice}))
+                };
+                assert!(ask(&served).is_ok_and(|p| p.grammar.is_some()), "{choice}");
+                for schema in &refused {
+                    let Err((status, axum::Json(body))) = ask(schema) else {
+                        panic!("{choice}: served {schema}");
+                    };
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{schema}: {body}");
+                    assert_eq!(body["error"]["code"], SELF_REFERENCE, "{body}");
+                    let message = body["error"]["message"].as_str().unwrap();
+                    assert!(message.contains("\"loop\""), "{message}");
+                }
+            }
         }
     }
 

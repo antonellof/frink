@@ -159,26 +159,25 @@ fn compile(
     let (root, start) = wire::build_root(&mut builder, format, tools, turn)?;
     builder.add_rule("root", &root);
 
-    let text = match builder.finish() {
-        Ok(text) => text,
-        // A limit of the GBNF parser, which counts each rule by itself.
-        Err(e @ SchemaError::TooLarge { .. }) => {
-            return Err(match tools {
-                [tool] => schema_refused(tool.name, &e),
-                tools => tools
-                    .iter()
-                    .find_map(|tool| compile(std::slice::from_ref(tool), format, turn).err())
-                    .unwrap_or_else(|| internal(format!("no tool alone is too large: {e}"))),
-            })
-        }
-        // The builder re-parses its own output, so this is a defect in
-        // this module rather than anything the caller sent.
-        Err(e) => return Err(internal(format!("tool-call grammar failed to build: {e}"))),
-    };
-
-    let grammar = Grammar::from_str_with_root(&text, "root")
-        .map_err(|e| internal(format!("tool-call grammar does not compile: {e}")))?;
-    Ok(Compiled { grammar, start })
+    let made = builder
+        .finish()
+        .and_then(|text| Ok(Grammar::from_str_with_root(&text, "root")?));
+    match made {
+        Ok(grammar) => Ok(Compiled { grammar, start }),
+        // Found in the whole grammar, and the fault of one tool's schema:
+        // a limit of the GBNF parser, which counts each rule by itself, or
+        // a `$ref` that leads only to itself.
+        Err(e) if code_of(&e).is_some() => Err(match tools {
+            [tool] => schema_refused(tool.name, &e),
+            tools => tools
+                .iter()
+                .find_map(|tool| compile(std::slice::from_ref(tool), format, turn).err())
+                .unwrap_or_else(|| internal(format!("no tool alone is refused: {e}"))),
+        }),
+        // Any other is a defect in this module rather than anything the
+        // caller sent.
+        Err(e) => Err(internal(format!("tool-call grammar failed to build: {e}"))),
+    }
 }
 
 /// A grammar that has read nothing yet.
@@ -280,18 +279,29 @@ fn escape(literal: &str) -> String {
         .replace('\n', r"\n")
 }
 
-/// The `code` of a request whose tools make too large a grammar. Under
-/// `auto` every other schema refused here leaves the calls free; this one
-/// is the 400 a forced call gets.
+/// The `code` of a request whose tools make too large a grammar.
 const TOO_LARGE: &str = "schema_too_large";
 
+/// And of one whose `$ref` leads only to itself.
+const SELF_REFERENCE: &str = "schema_refers_to_itself";
+
+/// The `code` of the refusals that are a 400 under `auto` as for a forced
+/// call. Every other schema refused here leaves the calls free there.
+fn code_of(err: &SchemaError) -> Option<&'static str> {
+    match err {
+        SchemaError::TooLarge { .. } => Some(TOO_LARGE),
+        SchemaError::SelfReference { .. } => Some(SELF_REFERENCE),
+        _ => None,
+    }
+}
+
 fn schema_refused(tool: &str, err: &SchemaError) -> ApiError {
-    if matches!(err, SchemaError::TooLarge { .. }) {
+    if let Some(code) = code_of(err) {
         let (status, Json(mut body)) = invalid(
             format!("the \"parameters\" of tool {tool:?}: {err}"),
             "tools",
         );
-        body["error"]["code"] = TOO_LARGE.into();
+        body["error"]["code"] = code.into();
         return (status, Json(body));
     }
     invalid(

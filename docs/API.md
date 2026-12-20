@@ -1644,7 +1644,13 @@ once per request and enforced per token by a stack machine.
   `maxItems` or `minItems` of 2,000 or more reaches the first, and so do
   some hundred optional properties in a nested object. A property name of
   more than 1,000 characters beside `additionalProperties` that are not
-  `false` reaches the second. All are a 400.
+  `false` reaches the second, and so do more than 1,000 optional arguments
+  of a Gemma 4 tool (llama.cpp stops at some 256). All are a 400.
+- A `$ref` that leads back to itself with nothing of the value before it,
+  such as an `x` that is `{"$ref": "#/$defs/x"}`, is a 400, as in
+  llama-server. In a tool's `parameters` it names the tool, with the code
+  `schema_refers_to_itself`, under `auto` too. A list whose items are the
+  list again is fine.
 - A schema the converter will not compile is a 400 naming the keyword
   and its subschema. This is stricter than llama.cpp, which drops
   untested keywords (`{"type": "string", "pattern": "^[a-z]+$"}`

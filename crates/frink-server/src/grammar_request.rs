@@ -156,13 +156,13 @@ pub(crate) fn from_schema(
     // The converter re-parses its own output before returning it, so a
     // failure here is a defect in the converter and not a fact about
     // the request. Saying 400 would send the caller looking at a schema
-    // that is fine.
+    // that is fine. But for a `$ref` that leads only to itself, which the
+    // parser takes.
     Grammar::from_str_with_root(&text, ROOT)
         .map(Arc::new)
-        .map_err(|e| {
-            internal(format!(
-                "the grammar generated from {param} does not compile: {e}"
-            ))
+        .map_err(|e| match SchemaError::from(e) {
+            e @ SchemaError::SelfReference { .. } => schema_refused(&e, param),
+            e => internal(format!("{param}: {e}")),
         })
 }
 
@@ -648,6 +648,19 @@ mod tests {
     /// The bare-schema entry point llama.cpp's `/completion` uses names
     /// the field the caller actually sent, so the 400 points at the
     /// request rather than at an OpenAI path that request never had.
+    /// It was a 500. llama-server refuses the request too.
+    #[test]
+    fn a_schema_that_refers_only_to_itself_is_a_400() {
+        let schema = serde_json::json!({"$ref": "#/$defs/x", "$defs": {
+            "x": {"anyOf": [{"$ref": "#/$defs/x"}, {"type": "integer"}]},
+        }});
+        let (status, Json(body)) = from_schema(&schema, "json_schema").unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["param"], "json_schema");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("leads back to itself"), "{message}");
+    }
+
     #[test]
     fn the_bare_schema_entry_point_names_the_callers_own_field() {
         let good = from_schema(&serde_json::json!({"type": "integer"}), "json_schema")

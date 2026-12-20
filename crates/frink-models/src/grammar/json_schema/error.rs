@@ -60,6 +60,11 @@ pub enum SchemaError {
     /// The grammar would pass [`super::GrammarSize`]'s limits, or those of
     /// the GBNF parser.
     TooLarge { why: String },
+    /// A `$ref` leads back to itself before a character of the value is
+    /// written, as `{"$ref": "#/$defs/x"}` does where that is `x` itself.
+    /// The rule is left-recursive, which llama.cpp refuses too. Only a
+    /// `$ref` can do this: every other rule names the ones it was made for.
+    SelfReference { rule: String },
     /// The top-level schema did not end up owning the rule named `root`,
     /// so the grammar's entry point would be some subschema's rule. This
     /// is reachable upstream (a property named `""` takes `root` first)
@@ -113,6 +118,11 @@ impl fmt::Display for SchemaError {
             SchemaError::TooLarge { why } => {
                 write!(f, "JSON schema makes a grammar that is too large: {why}")
             }
+            SchemaError::SelfReference { rule } => write!(
+                f,
+                "a $ref in the JSON schema leads back to itself with nothing of the value before \
+                 it (rule {rule:?}), and no grammar can follow that"
+            ),
             SchemaError::RefCollision { pointer } => write!(
                 f,
                 "two schemas compiled into one grammar both define {pointer:?} and disagree about \
@@ -152,7 +162,13 @@ impl From<GrammarError> for SchemaError {
                  does this, and so do some hundred optional properties in one object"
             }
             GrammarError::NestedTooDeep { .. } => {
-                "A very long property name beside \"additionalProperties\" does this"
+                "A very long property name beside \"additionalProperties\" does this, and so do \
+                 more than 1000 optional properties in one object of a Gemma 4 tool"
+            }
+            GrammarError::LeftRecursion { rule_id, name } => {
+                return SchemaError::SelfReference {
+                    rule: name.unwrap_or_else(|| rule_id.to_string()),
+                }
             }
             e => return SchemaError::Emitted(e),
         };
