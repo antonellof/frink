@@ -69,17 +69,14 @@ pub const TOOL_HOLD_MAX: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningFormat {
     /// `<think>` / `</think>`, with a DSML tool marker that can appear
-    /// before the block closes. Its template always opens the block.
+    /// before the block closes.
     DeepSeekV32,
-    /// Plain `<think>` / `</think>`: Qwen3, GLM.
+    /// Plain `<think>` / `</think>`: Qwen3, GLM, MiniMax-M2.
     Think,
     /// [`Self::Think`] on a template with Qwen3-Coder's calls (Qwen3.5
     /// and others): a `<tool_call>` ends the thought. The template
     /// selects it.
     Qwen3Coder,
-    /// Plain `<think>` / `</think>`, but the template always opens the
-    /// block.
-    ThinkAlwaysOpen,
     /// MiniMax-M3's namespaced markers, plus its adaptive-thinking
     /// quirk.
     MiniMaxM3,
@@ -126,7 +123,6 @@ impl ReasoningFormat {
             ReasoningFormat::DeepSeekV32 => "deepseekv32",
             ReasoningFormat::Think => "qwen3",
             ReasoningFormat::Qwen3Coder => "qwen3_coder",
-            ReasoningFormat::ThinkAlwaysOpen => "minimax",
             ReasoningFormat::MiniMaxM3 => "minimax_m3",
             ReasoningFormat::Gemma4 => "gemma4",
             ReasoningFormat::GptOss => "gpt_oss",
@@ -140,9 +136,8 @@ impl ReasoningFormat {
     pub fn parse(name: &str) -> Option<ReasoningFormat> {
         match name {
             "deepseekv32" => Some(ReasoningFormat::DeepSeekV32),
-            "qwen3" | "glm" => Some(ReasoningFormat::Think),
+            "qwen3" | "glm" | "minimax" => Some(ReasoningFormat::Think),
             "qwen3_coder" => Some(ReasoningFormat::Qwen3Coder),
-            "minimax" => Some(ReasoningFormat::ThinkAlwaysOpen),
             "minimax_m3" => Some(ReasoningFormat::MiniMaxM3),
             "gemma4" => Some(ReasoningFormat::Gemma4),
             "gpt_oss" | "gpt-oss" => Some(ReasoningFormat::GptOss),
@@ -192,7 +187,7 @@ impl ReasoningFormat {
             return Some(ReasoningFormat::MiniMaxM3);
         }
         if has("minimax") {
-            return Some(ReasoningFormat::ThinkAlwaysOpen);
+            return Some(ReasoningFormat::Think);
         }
         if has("gemma4") {
             return Some(ReasoningFormat::Gemma4);
@@ -221,9 +216,8 @@ impl ReasoningFormat {
     /// (`chat-auto-parser-generator.cpp:148`) has been consumed by the
     /// prompt and everything the model writes is the answer.
     ///
-    /// A family whose block is always open needs no evidence, and the
-    /// harmony format is not marker-delimited at all, so neither
-    /// consults the prompt. muse-glimmer asks the same question with its
+    /// The harmony format is not marker-delimited at all, so it does not
+    /// consult the prompt. muse-glimmer asks the same question with its
     /// channel header's two markers, and `Open` is its `header_open`.
     pub fn prompt_block(self, generation_prompt: &str) -> PromptBlock {
         if self == ReasoningFormat::Inkling {
@@ -237,9 +231,6 @@ impl ReasoningFormat {
             };
         }
         let m = self.markers();
-        if m.always_open {
-            return PromptBlock::Open;
-        }
         if m.start.is_empty() {
             return PromptBlock::Absent;
         }
@@ -292,7 +283,6 @@ impl ReasoningFormat {
             ReasoningFormat::DeepSeekV32
             | ReasoningFormat::Think
             | ReasoningFormat::Qwen3Coder
-            | ReasoningFormat::ThinkAlwaysOpen
             | ReasoningFormat::MiniMaxM3
             | ReasoningFormat::Gemma4
             | ReasoningFormat::Ministral3 => {
@@ -312,14 +302,6 @@ impl ReasoningFormat {
         self.markers().tool_start
     }
 
-    /// Whether the parser reads every generation as starting INSIDE the
-    /// block regardless of what the prompt says. A prompt that closes
-    /// the block itself cannot tell such a parser so, which is why a
-    /// content continuation is refused for these families.
-    pub fn always_open(self) -> bool {
-        self.markers().always_open
-    }
-
     fn markers(self) -> Markers {
         match self {
             ReasoningFormat::DeepSeekV32 => Markers {
@@ -328,7 +310,6 @@ impl ReasoningFormat {
                 // The tool grammar can open before the reasoning block
                 // closes, so the reasoning parser has to know about it.
                 tool_start: Some("<｜DSML｜"),
-                always_open: true,
                 tool_ends: false,
                 exact: false,
             },
@@ -336,7 +317,6 @@ impl ReasoningFormat {
                 start: "<think>",
                 end: "</think>",
                 tool_start: None,
-                always_open: false,
                 tool_ends: false,
                 exact: false,
             },
@@ -344,23 +324,13 @@ impl ReasoningFormat {
                 start: "<think>",
                 end: "</think>",
                 tool_start: Some("<tool_call>"),
-                always_open: false,
                 tool_ends: true,
-                exact: false,
-            },
-            ReasoningFormat::ThinkAlwaysOpen => Markers {
-                start: "<think>",
-                end: "</think>",
-                tool_start: None,
-                always_open: true,
-                tool_ends: false,
                 exact: false,
             },
             ReasoningFormat::MiniMaxM3 => Markers {
                 start: "<mm:think>",
                 end: "</mm:think>",
                 tool_start: Some("]<]minimax[>[<tool_call>"),
-                always_open: false,
                 tool_ends: false,
                 exact: false,
             },
@@ -368,7 +338,6 @@ impl ReasoningFormat {
                 start: ministral3::THINK_OPEN,
                 end: ministral3::THINK_CLOSE,
                 tool_start: Some(ministral3::CALL_OPEN),
-                always_open: false,
                 tool_ends: true,
                 exact: true,
             },
@@ -378,7 +347,6 @@ impl ReasoningFormat {
                 start: "<|channel>thought\n",
                 end: "<channel|>",
                 tool_start: Some("<|tool_call>"),
-                always_open: false,
                 tool_ends: true,
                 exact: false,
             },
@@ -387,7 +355,6 @@ impl ReasoningFormat {
                 start: "",
                 end: "",
                 tool_start: None,
-                always_open: false,
                 tool_ends: false,
                 exact: false,
             },
@@ -402,7 +369,6 @@ impl ReasoningFormat {
                 start: ATEM_START,
                 end: ATEM_MESSAGE,
                 tool_start: None,
-                always_open: false,
                 tool_ends: false,
                 exact: false,
             },
@@ -411,7 +377,6 @@ impl ReasoningFormat {
                 start: "",
                 end: "",
                 tool_start: None,
-                always_open: false,
                 tool_ends: false,
                 exact: false,
             },
@@ -638,9 +603,6 @@ struct Markers {
     start: &'static str,
     end: &'static str,
     tool_start: Option<&'static str>,
-    /// Whether this family's template opens the reasoning block itself,
-    /// so the model never emits the opening marker.
-    always_open: bool,
     /// Whether whichever of the closer and the tool opener comes first
     /// ends the thought, as in the grammar the family's calls are
     /// sampled under. Otherwise an opener that a closer follows soon was
@@ -833,11 +795,6 @@ impl ReasoningParser {
     /// A parser positioned where the generation prompt left the block.
     pub fn with_block(format: ReasoningFormat, block: PromptBlock, stream_reasoning: bool) -> Self {
         let markers = format.markers();
-        let block = if markers.always_open {
-            PromptBlock::Open
-        } else {
-            block
-        };
         let phase = match block {
             PromptBlock::Absent => Phase::Head,
             PromptBlock::Open => Phase::Reasoning { begun: false },
@@ -1821,7 +1778,7 @@ mod tests {
         );
         assert_eq!(
             ReasoningFormat::infer("MiniMax-M2"),
-            Some(ReasoningFormat::ThinkAlwaysOpen)
+            Some(ReasoningFormat::Think)
         );
         assert_eq!(
             ReasoningFormat::infer("DeepSeek-V4-Flash"),
@@ -1854,8 +1811,8 @@ mod tests {
     }
 
     #[test]
-    fn an_always_open_family_needs_no_evidence_and_harmony_takes_none() {
-        assert!(ReasoningFormat::ThinkAlwaysOpen.prompt_opens_reasoning("anything"));
+    fn no_family_is_open_without_the_prompt_saying_so() {
+        assert!(!ReasoningFormat::DeepSeekV32.prompt_opens_reasoning("anything"));
         assert!(!ReasoningFormat::GptOss.prompt_opens_reasoning("<think>"));
     }
 

@@ -121,7 +121,7 @@ carries no keys decodes greedily.
 | `thinking: {"type": …}` | Supported (DeepSeek wire): `enabled`/`disabled`, anything else is a 400. On `/v1/messages`, `thinking.budget_tokens` becomes `reasoning_budget_tokens` as llama.cpp's Anthropic lowering does (`server-chat.cpp:585-591`); `enabled` without a number gets 10,000 |
 | `ignore_eos` | llama.cpp's field, on all three generation wires: `true` biases every end-of-generation token to `-inf` and runs past them, to produce exactly `max_tokens`. A caller's own `stop` strings still end the answer. Absent, the server's `--ignore-eos` |
 | `reasoning_content` (both ways) | Frink extension: chain of thought split out of `content`, and replayable on the way in (`reasoning` is an alias). See [Reasoning content](#reasoning-content) |
-| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, a content continuation for an always-open family, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off. See [Continuing a message](#continuing-a-message) for what comes back |
+| `continue_final_message` | llama.cpp's field and values: `true` (auto), `"reasoning_content"`, `"content"`, or `false`. A trailing assistant message is rendered as a turn still being written, thought included. On by default, as in llama.cpp (`server-common.cpp:1046-1056`). `false` renders it as a closed turn (llama.cpp reads `false` as absence; this is the one intended difference), and `--no-prefill-assistant` turns the default off server-wide. Same rule on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. The harmony and ATEM channel formats, Inkling's block format, and a turn with tool calls are 501 by name; a 501 reached through the default says how to switch it off. See [Continuing a message](#continuing-a-message) for what comes back |
 | `reasoning_budget_tokens` / `thinking_budget_tokens` | llama.cpp's sampler-level budget (`common/reasoning-budget.cpp`). `-1` or absent takes `--reasoning-budget` (default `-1`, unrestricted); `N` allows N tokens of thought after the opener, then forces the closer, so the answer still ends with `finish_reason: "stop"`; `0` forces the closer immediately. The closer is not counted, waits for a split UTF-8 character, and a second block gets a fresh budget. Below `-1` is a 400. Also accepted at the top level of a `/v1/responses` body. No effect on a checkpoint with no reasoning format; the harmony and ATEM channel formats and Inkling's block format are 501 by name |
 
 ### Where a completion stops
@@ -1079,11 +1079,14 @@ Gemma 4 is read by its own rule in llama.cpp: thoughts
 (`<|channel>thought`) and text may alternate, and every thought goes to
 `reasoning_content`. A tool call ends a thought that is still open.
 
-The family comes from the served model's name, else from the chat
-template; for Inkling, Ministral 3, gpt-oss and Gemma 4 the template
-decides whatever the name. A model for which neither implies a family gets no reasoning
-parser, so a literal `<think>` in its output stays in `content`. A
-request's `reasoning_format: "none"` turns the split off for that
+The family comes from the chat template, as in llama.cpp: from the tags
+around a replayed thought, or from what its generation prompt writes when
+thinking is on. `--alias` does not change it. The model's name is asked
+only where the template shows nothing, and never on a Qwen3-Coder template
+without `<think>`, whose model does not think. Where neither names a
+family there is no reasoning parser, so a literal `<think>` in the output
+stays in `content`. Whether a reply starts inside the thought is read from
+the prompt. A request's `reasoning_format: "none"` turns the split off for that
 request (see the request field table).
 
 ### Inkling
@@ -1221,7 +1224,7 @@ census:
   thought between (`deviation:continued-thought-refused`). llama-server
   drops the thought on a template that shows none (Llama 3, Qwen2.5,
   Qwen3-Coder). On families whose thoughts frink does not write back
-  (Cohere, LFM2, Kimi K2, Granite 3.3, Apertus, Seed-OSS) it continues it.
+  (Cohere, LFM2, Kimi K2 Instruct, Granite 3.3, Apertus, Seed-OSS) it continues it.
 - RWKV World's template asks for a reply even when told not to, and
   llama-server then opens the thought twice, `<think><think>`. frink opens
   it once (`deviation:block-opened-once`).

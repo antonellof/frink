@@ -246,9 +246,7 @@ const UNRESTRICTED_TRACKER: u32 = i32::MAX as u32;
 /// Decided by [`ReasoningFormat::prompt_block`], the rule the reply
 /// parser starts from, so the two cannot disagree:
 ///
-/// - `Open` starts the count from the opener. A family whose parser
-///   reads every turn as open gets its opener fed even when the
-///   generation prompt never wrote one.
+/// - `Open` starts the count from the opener.
 /// - `Closed` (`<think>\n\n</think>\n\n`, a toggle template with
 ///   thinking off) feeds the opener and the closer, leaving the machine
 ///   `Done`, so nothing waits for a block that already ended.
@@ -264,7 +262,6 @@ fn prompt_prefill(
         .flatten();
     match (format.prompt_block(generation_prompt), opener) {
         (PromptBlock::Open | PromptBlock::Closed, Some(at)) => encode(&generation_prompt[at..]),
-        (PromptBlock::Open, None) => encode(start),
         _ => Vec::new(),
     }
 }
@@ -538,9 +535,6 @@ mod tests {
         // generation prompt this is handed (`Prompt::generation_prompt`).
         let on = plan("<|im_start|>assistant\n", ReasoningFormat::Think);
         assert!(on.prefill.is_empty(), "nothing opened this turn");
-
-        let always = plan("<|im_start|>assistant\n", ReasoningFormat::ThinkAlwaysOpen);
-        assert_eq!(always.prefill, vec![1000], "the parser reads it as open");
 
         assert!(matches!(
             ReasoningBudget::Unrestricted

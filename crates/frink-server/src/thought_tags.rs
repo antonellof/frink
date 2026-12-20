@@ -22,6 +22,10 @@ const THOUGHT: &str = "REASON_PART I am thinking END_R";
 pub(crate) struct ThoughtTags {
     pub(crate) open: String,
     pub(crate) close: String,
+    /// Whether the template uses the tags, as upstream's analysis finds
+    /// it (`reasoning_mode` other than `NONE`). Without, the source only
+    /// mentions them.
+    pub(crate) used: bool,
 }
 
 impl ThoughtTags {
@@ -40,6 +44,7 @@ impl ThoughtTags {
         let bare = ThoughtTags {
             open: open.to_string(),
             close: close.to_string(),
+            used: true,
         };
         if crate::tool_grammar::auto::is_coder_template(source) {
             let off = asked(&render, false).unwrap_or_default();
@@ -48,6 +53,7 @@ impl ThoughtTags {
                 false => ThoughtTags {
                     open: format!("{open}\n"),
                     close: format!("\n{close}\n\n"),
+                    used: true,
                 },
             });
         }
@@ -76,7 +82,12 @@ impl ThoughtTags {
             true => found,
             false => tag.to_string(),
         };
+        // A Qwen or DeepSeek template that cuts a replayed thought off.
+        let cut = source.contains("content.split('</think>')")
+            && !source.contains("reasoning_content")
+            && !source.contains("<SPECIAL_12>");
         let mut tags = ThoughtTags {
+            used: cut || before.trim() == open || after.trim() == close,
             open: or_bare(before, open),
             close: or_bare(after, close),
         };
@@ -96,6 +107,7 @@ impl ThoughtTags {
             tags = ThoughtTags {
                 open: format!("{open}\n"),
                 close: close.to_string(),
+                used: true,
             };
         }
         Some(tags)

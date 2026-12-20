@@ -115,7 +115,8 @@ for template in Qwen3-Coder Qwen3.5-4B; do
     cp "$WORK/replies.json" "$REPLIES/$template.json" ||
     { tail -3 "$WORK/chat_parse.log" >&2; status=1; }
 done
-for pair in openai-gpt-oss-120b:harmony google-gemma-4-31B-it:gemma; do
+for pair in openai-gpt-oss-120b:harmony google-gemma-4-31B-it:gemma \
+  Qwen-Qwen3-0.6B:think GLM-4.6:think MiniMax-M3:minimax_m3; do
   template="${pair%:*}"
   "$WORK/chat_parse" "$WORK/src/models/templates/$template.jinja" '<s>' '</s>' \
     < "$REPLIES/${pair#*:}_cases.json" > "$WORK/replies.json" 2> "$WORK/chat_parse.log" &&

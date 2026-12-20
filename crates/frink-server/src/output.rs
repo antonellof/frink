@@ -565,7 +565,7 @@ mod tests {
              <minimax:tool_call><invoke name=\"get_weather\">\
              <parameter name=\"city\">Rome</parameter></invoke></minimax:tool_call>",
             &tools(),
-            OutputPosture::for_model("MiniMax-M2"),
+            OutputPosture::resolve("MiniMax-M2", "]~b]ai\n<think>\n"),
         );
         assert_eq!(parsed.reasoning.as_deref(), Some("I need the weather."));
         assert_eq!(parsed.calls.len(), 1);
