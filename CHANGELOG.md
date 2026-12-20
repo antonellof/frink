@@ -15,6 +15,18 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The paged store no longer answers from other weights (#948).** With
+  `FRINK_PAGED_KV_BLOCKS` set, on the private loop and under continuous
+  batching, a prompt asked again after `/admin/models/load` swapped the
+  model, or with another `lora`, could adopt the pages the old weights had
+  computed and answer wrongly with no error. A page now serves only the
+  model and LoRA scales that computed it, and a swap gives the old model's
+  pages back. A load of a model whose KV rows do not fit the store is
+  refused by name; it used to be swapped in, and then every request
+  failed.
+
 ## [0.80.0] - 2026-12-20
 
 ### Added

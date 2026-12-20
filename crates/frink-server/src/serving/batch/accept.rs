@@ -153,7 +153,7 @@ pub(super) fn accept(
                 config,
                 &run,
                 max_seq_len,
-                crate::generate::PrefixIntent::sharing(params.cache_salt),
+                crate::generate::PrefixIntent::of(&params),
             ) {
                 Ok(lease) => {
                     if config.radix.is_some() {

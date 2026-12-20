@@ -229,7 +229,7 @@ carries.
 lease, not a contiguous buffer, so its KV is scattered and its pages
 are returned when it ends.
 
-- Copy-on-write fork: `generate.rs:428`. A fork shares whole page
+- Copy-on-write fork: `generate.rs:441`. A fork shares whole page
   groups and copies only the part-written tail. It REFUSES on a
   sliding-window model (`ForkRefused::SlidingWindow`), because two
   sequences recycling out of one page set is a use-after-free that
@@ -253,10 +253,12 @@ tree over page indices: `match_prefix` (`plain.rs:189`) and
 from under it; and `evict` (`plain.rs:275`), taking the least recently
 matched unlocked leaf and cascading into a newly childless parent.
 
-- Namespaces: `salted.rs` is one tree per caller salt over one page
-  pool, with round-robin eviction across namespaces. Two callers with
-  byte-identical prompts share nothing.
-- Reclamation is wired on both decode paths: `generate.rs:987`
+- Namespaces: `salted.rs` is one tree per caller salt, loaded model and
+  set of LoRA scales over one page pool, with round-robin eviction
+  across namespaces. Two callers with byte-identical prompts share
+  nothing, and neither do two models. A swapped-out model's pages are
+  freed at the swap, or with their last reader.
+- Reclamation is wired on both decode paths: `generate.rs:998`
   (`reclaim_from_tree`) calls `evict` for `acquire_paged_caches`,
   which the private loop and the batched worker both go through, and
   for a lease growing mid-answer (`PagedLease::grow_to`, #690); the

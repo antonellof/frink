@@ -24,7 +24,9 @@ use crate::budget::ContextCeiling;
 use crate::model::ServerTokenizer;
 
 mod kv_pool;
+mod paged_swap;
 use kv_pool::{acquire_pooled_caches, pool_immovable_refusal};
+pub(crate) use paged_swap::check_swap as check_paged_swap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -221,10 +223,11 @@ fn slide_hold_bound(window: usize, policy: &WindowPolicy) -> usize {
 
 /// What a request may do with the shared prefix tree.
 ///
-/// Two facts that must travel together. The salt says WHOSE pages may
-/// be matched (`crate::cache_salt`); `adopt` says whether any may be,
-/// and it is false for exactly one kind of request: one scoring its
-/// own prompt.
+/// Facts that must travel together. The salt says WHOSE pages may be
+/// matched (`crate::cache_salt`) and `lora` under which scales they were
+/// computed; the model is the decoder [`acquire_paged_caches`] is given.
+/// `adopt` says whether any may be matched, and it is false for exactly
+/// one kind of request: one scoring its own prompt.
 ///
 /// `prompt_logprobs` needs a logit row for every prompt position, and
 /// a paged prefill SKIPS whatever the tree already holds -- those
@@ -234,32 +237,37 @@ fn slide_hold_bound(window: usize, policy: &WindowPolicy) -> usize {
 /// it is paying for anyway. The alternative, reporting holes, was
 /// refused by name for a year and is worse: a caller asked for a
 /// number per position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PrefixIntent {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrefixIntent<'a> {
     pub salt: Option<u64>,
+    /// `None` for the scales in force.
+    pub lora: Option<&'a [f32]>,
     pub adopt: bool,
 }
 
-impl Default for PrefixIntent {
+impl Default for PrefixIntent<'_> {
     /// The SHARED namespace, adopting. Written out rather than
     /// derived: `bool::default()` is false, and a default that
     /// declined the tree would quietly turn prefix sharing off for
     /// every caller that took it.
     fn default() -> Self {
-        PrefixIntent::sharing(None)
+        PrefixIntent {
+            salt: None,
+            lora: None,
+            adopt: true,
+        }
     }
 }
 
-impl PrefixIntent {
-    /// The ordinary request: match in this caller's namespace and
-    /// adopt whatever is there.
-    pub fn sharing(salt: Option<u64>) -> Self {
-        PrefixIntent { salt, adopt: true }
-    }
-
-    /// A request that must run every position of its own prompt.
-    pub fn own_prompt_only(salt: Option<u64>) -> Self {
-        PrefixIntent { salt, adopt: false }
+impl<'a> PrefixIntent<'a> {
+    /// Of a request: it adopts whatever its namespace holds, unless it
+    /// scores its prompt and so must run every position of it.
+    pub fn of(params: &'a GenerationParams) -> Self {
+        PrefixIntent {
+            salt: params.cache_salt,
+            lora: params.lora.as_deref(),
+            adopt: params.prompt_logprobs.is_none(),
+        }
     }
 }
 
@@ -341,7 +349,7 @@ pub struct PagedLease {
     /// end lands in the same tree the match at the start read from. A
     /// lease that matched in one namespace and published into another
     /// would hand a caller's continuation to everybody.
-    salt: Option<u64>,
+    scope: Arc<Scope>,
     window: Option<WindowSlide>,
 }
 
@@ -351,8 +359,12 @@ impl Drop for PagedLease {
         // protected from eviction, and releasing our own hold before
         // unlocking would let the tree believe a page is free while
         // this lease still names it.
-        if let (Some((_, node)), Some(radix)) = (self.adopted, self.radix.as_ref()) {
-            radix.lock().unwrap_or_else(|p| p.into_inner()).unlock(node);
+        if let (Some((_, node)), Some(radix)) = (self.adopted.take(), self.radix.as_ref()) {
+            let freed = radix
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .unlock(&node);
+            release_tree_pages(&self.store, freed);
         }
         // Every group this sequence held, adopted or fresh. A group the
         // tree also holds survives this, because its refcount does not
@@ -396,6 +408,7 @@ impl PagedLease {
     /// Positions this request did not have to compute.
     pub fn adopted_positions(&self, block_size: usize) -> usize {
         self.adopted
+            .as_ref()
             .map(|(groups, _)| groups * block_size)
             .unwrap_or(0)
     }
@@ -505,7 +518,7 @@ impl PagedLease {
             // namespace is never read. Carried anyway, because a field
             // that says "whose request this is" should not go missing
             // on a copy of the request.
-            salt: self.salt,
+            scope: Arc::clone(&self.scope),
             window: None,
         })
     }
@@ -801,11 +814,11 @@ pub(crate) fn acquire_paged_caches(
     config: &PagedKvConfig,
     tokens: &[usize],
     max_seq_len: usize,
-    // Which caller's prefix namespace this request may match in, and
-    // whether it may match at all.
-    intent: PrefixIntent,
+    // Which prefix namespace of `decoder` this request may match in,
+    // and whether it may match at all.
+    intent: PrefixIntent<'_>,
 ) -> Result<PagedLease, PagedStoreExhausted> {
-    let salt = intent.salt;
+    let scope = Arc::new(Scope::of(decoder, intent.lora, intent.salt));
     let block_size = config.store.read(0).block_size();
     let deadline = Instant::now() + config.queue_wait;
 
@@ -817,7 +830,7 @@ pub(crate) fn acquire_paged_caches(
         Some(radix) => {
             let ids: Vec<u32> = tokens.iter().map(|&t| t as u32).collect();
             let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
-            let m = tree.match_prefix(salt, &ids);
+            let m = tree.match_prefix(&scope, &ids);
             // Never adopt the WHOLE prompt. Prefill has to run over at
             // least one token to produce the logits that predict the
             // next one, and a fully-adopted prompt leaves nothing to
@@ -827,20 +840,20 @@ pub(crate) fn acquire_paged_caches(
             // shared page cannot be written.
             let cap = align_down(ids.len().saturating_sub(1), block_size);
             let cached_len = m.cached_len.min(cap);
-            if cached_len == 0 {
-                None
-            } else {
-                tree.lock(m.handle);
+            if let Some(handle) = m.handle.filter(|_| cached_len > 0) {
+                tree.lock(&handle);
                 // One index per TOKEN, so consecutive tokens in a page
                 // repeat its group. Step by `block_size` to get each
                 // group once, in position order.
-                let per_token = tree.matched_indices(m.handle);
+                let per_token = tree.matched_indices(&handle);
                 let groups: Vec<PageGroup> = per_token[..cached_len]
                     .iter()
                     .step_by(block_size)
                     .map(|&g| PageGroup(g))
                     .collect();
-                Some((cached_len, m.handle, groups))
+                Some((cached_len, handle, groups))
+            } else {
+                None
             }
         }
         None => None,
@@ -897,7 +910,7 @@ pub(crate) fn acquire_paged_caches(
                 spare: Vec::new(),
                 adopted: node.map(|n| (cached_len / block_size, n)),
                 radix: config.radix.clone(),
-                salt,
+                scope,
                 window: make_window(),
             });
         }
@@ -951,7 +964,7 @@ pub(crate) fn acquire_paged_caches(
                 spare: Vec::new(),
                 adopted: node.map(|n| (cached_len / block_size, n)),
                 radix: config.radix.clone(),
-                salt,
+                scope,
                 window: make_window(),
             });
             return Err(PagedStoreExhausted);
@@ -982,16 +995,21 @@ fn reclaim_from_tree(
         // `evict` panics on that, by design, because it means the
         // caller's arithmetic was wrong.
         let want = (short_groups * block_size).min(tree.evictable_size());
-        // One index per token, so a page repeats across its block.
-        // Release each group ONCE or the store's refcount underflows.
-        let per_token = tree.evict(want);
-        per_token.into_iter().collect::<BTreeSet<u32>>()
+        tree.evict(want)
     };
-    let released = freed.len();
-    for g in freed {
+    release_tree_pages(store, freed)
+}
+
+/// Releases the groups the tree let go of, and returns how many.
+///
+/// The tree names one group per TOKEN, so a page repeats across its
+/// block. Each is released ONCE or the store's refcount underflows.
+fn release_tree_pages(store: &SharedPagedKv, per_token: Vec<u32>) -> usize {
+    let groups: BTreeSet<u32> = per_token.into_iter().collect();
+    for &g in &groups {
         store.release_group(PageGroup(g));
     }
-    released
+    groups.len()
 }
 
 /// Installs the per-layer block tables for `groups`, with `cached_len`
@@ -1057,7 +1075,7 @@ pub(crate) fn publish_to_radix(lease: &mut PagedLease, tokens: &[usize], block_s
     }
     let result = {
         let mut tree = radix.lock().unwrap_or_else(|p| p.into_inner());
-        tree.insert_prefix(lease.salt, &ids, &per_token[..ids.len()])
+        tree.insert_prefix(&lease.scope, &ids, &per_token[..ids.len()])
     };
     // The tree now holds a reference to every group it kept, so those
     // survive this lease's own release.
@@ -2488,14 +2506,7 @@ pub fn generate<'p>(
                     config,
                     &tokens,
                     max_seq_len,
-                    // A request scoring its prompt must run every
-                    // position of it, so it declines the adoption
-                    // rather than reporting holes.
-                    if params.prompt_logprobs.is_some() {
-                        PrefixIntent::own_prompt_only(params.cache_salt)
-                    } else {
-                        PrefixIntent::sharing(params.cache_salt)
-                    },
+                    PrefixIntent::of(params),
                 )
                 .map_err(|_| DecodeError::KvPoolExhausted)?,
             ),
@@ -3035,7 +3046,7 @@ mod tests {
         );
     }
 
-    fn small_decoder() -> Decoder {
+    pub(super) fn small_decoder() -> Decoder {
         Decoder::new_random_small(test_dense_fixture(), 2, 256)
     }
 
@@ -5005,7 +5016,7 @@ mod tests {
         paged_config_with_radix(decoder, block_size, blocks, false)
     }
 
-    fn paged_config_with_radix(
+    pub(super) fn paged_config_with_radix(
         decoder: &Decoder,
         block_size: usize,
         blocks: usize,
