@@ -5,7 +5,7 @@
 // scripts/oracle.sh. By hand:
 //   O=target/oracle/$(cat tools/llama_cpp_pin)
 //   cc -O2 -std=c11 tools/ggml_mul_mat_vectors.c -I$O/src/ggml/include
-//      -L$O/build/bin -lggml -lggml-base -lggml-cpu -Wl,-rpath,$O/build/bin -o /tmp/mmv
+//      -L$O/build/bin -lggml -lggml-base -lggml-cpu -lm -Wl,-rpath,$O/build/bin -o /tmp/mmv
 //
 // One line group per case: `<type> rows=R cols=C n=N <op>`, then the
 // output's f32 bits, N columns of R. The weight sits where llama.cpp
@@ -17,6 +17,7 @@
 // arbitrary code bytes, f16 scales drawn as bits (no rounding to agree
 // on), activations in [-2, 2).
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -182,7 +183,17 @@ static void one_row(enum row_op op, int n) {
 
 // ggml_ssm_scan (#945): two heads, three tokens, a state to start from.
 // Mamba-2 has one decay a head and two channels, Mamba-1 one decay a
-// state and one channel. Prints the outputs, then the states left.
+// state and one channel. Prints what the scan takes from the C library,
+// each dt's softplus and each decay (a token's heads in order), since
+// log1pf differs between two releases of glibc; then the outputs, then
+// the states left.
+static void print_bits(const float * v, int len) {
+    uint32_t bits;
+    for (int i = 0; i < len; i++) {
+        memcpy(&bits, v + i, sizeof(bits));
+        printf("0x%08x%c", bits, (i % 8 == 7 || i + 1 == len) ? '\n' : ' ');
+    }
+}
 static struct ggml_tensor * drawn(struct ggml_tensor * t, bool negative) {
     float * v = t->data;
     for (int64_t i = 0; i < ggml_nelements(t); i++) {
@@ -212,9 +223,19 @@ static void ssm_scan(int n, bool per_state) {
     ggml_build_forward_expand(gf, out);
     if (ggml_graph_compute_with_ctx(ctx, gf, 1) != GGML_STATUS_SUCCESS) exit(1);
     printf("ssm_scan n=%d decay=%s\n", n, per_state ? "state" : "head");
-    const uint32_t * bits = out->data;
-    const int len = (int) ggml_nelements(out);
-    for (int i = 0; i < len; i++) printf("0x%08x%c", bits[i], (i % 8 == 7 || i + 1 == len) ? '\n' : ' ');
+    // As ggml_compute_softplus_f32 and the scan's two loops spell them.
+    const int per_head = per_state ? n : 1;
+    float softplus[R * H], decay[R * H * 128];
+    for (int i = 0; i < R * H; i++) {
+        const float v = ((const float *) dt->data)[i];
+        softplus[i] = log1pf(expf(v));
+        for (int k = 0; k < per_head; k++) {
+            decay[i * per_head + k] = expf(softplus[i] * ((const float *) A->data)[i % H * per_head + k]);
+        }
+    }
+    print_bits(softplus, R * H);
+    print_bits(decay, R * H * per_head);
+    print_bits(out->data, (int) ggml_nelements(out));
     ggml_free(ctx);
 }
 

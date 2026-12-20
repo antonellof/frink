@@ -400,10 +400,10 @@ pub fn scan_rows(
                     let decay = match a {
                         // dA outside the state-wise loop.
                         Decay::PerHead(a) => RowDecay::Head((dt_sp * a[h]).exp()),
-                        Decay::PerState(a) => RowDecay::State {
-                            dt: dt_sp,
-                            a: &a[h * d_state..(h + 1) * d_state],
-                        },
+                        Decay::PerState(a) => {
+                            let a = &a[h * d_state..(h + 1) * d_state];
+                            RowDecay::State(move |k: usize| (dt_sp * a[k]).exp())
+                        }
                     };
                     let row = StateRow {
                         first: before + r == 0,
@@ -647,7 +647,7 @@ mod tests {
             b: &b,
             c: &c,
         };
-        let got = ScanBody::Neon.run(row, RowDecay::Head(0.0));
+        let got = ScanBody::Neon.run(row, RowDecay::<fn(usize) -> f32>::Head(0.0));
         // Lane 0 is vector 0, lane 8 is vector 2: they cancel first, and
         // lane 1 survives. Then the tail, 3 and 0.5, in order.
         assert_eq!(got, ((0.0f32 + 1.0) + 3.0) + 0.5);

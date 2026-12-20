@@ -145,9 +145,12 @@ pub(crate) struct ScanCase {
     pub(crate) per_state: bool,
     pub(crate) state: Vec<f32>,
     pub(crate) x: Vec<f32>,
-    /// Before softplus.
-    pub(crate) dt: Vec<f32>,
-    pub(crate) a: Vec<f32>,
+    /// `[ROWS][HEADS]`: the softplus of each `dt`, as the C library the
+    /// file was made with rounds it.
+    pub(crate) softplus: Vec<f32>,
+    /// `[ROWS][HEADS]`, and one a state where [`Self::per_state`]:
+    /// `exp(softplus * A)`, by the same library.
+    pub(crate) decay: Vec<f32>,
     pub(crate) b: Vec<f32>,
     pub(crate) c: Vec<f32>,
     /// `[ROWS][HEADS][head_dim]` outputs, then the states left.
@@ -187,13 +190,18 @@ pub(crate) fn ssm_scan_cases(text: &str) -> Vec<ScanCase> {
         };
         let state = draws(n * head_dim * heads);
         let x = draws(head_dim * heads * rows);
-        let dt = draws(heads * rows);
-        let a = draws(heads * if per_state { n } else { 1 });
-        let a = a.iter().map(|v| -v.abs()).collect();
+        // `dt` and `A`, drawn here and read below as the softplus and
+        // the decays the harness took from them.
+        let per_head = if per_state { n } else { 1 };
+        draws(heads * rows + heads * per_head);
         let (b, c) = (draws(n * rows), draws(n * rows));
         let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
         let bits = lines.take_while(|l| l.starts_with("0x"));
-        let out: Vec<u32> = bits.flat_map(|l| l.split(' ')).map(hex).collect();
+        let mut bits = bits.flat_map(|l| l.split(' ')).map(hex);
+        let mut floats = |len| bits.by_ref().take(len).map(f32::from_bits).collect();
+        let softplus: Vec<f32> = floats(rows * heads);
+        let decay: Vec<f32> = floats(rows * heads * per_head);
+        let out: Vec<u32> = bits.collect();
         assert_eq!(out.len(), x.len() + state.len(), "ssm_scan n={n}");
         cases.push(ScanCase {
             d_state: n,
@@ -201,8 +209,8 @@ pub(crate) fn ssm_scan_cases(text: &str) -> Vec<ScanCase> {
             per_state,
             state,
             x,
-            dt,
-            a,
+            softplus,
+            decay,
             b,
             c,
             out,

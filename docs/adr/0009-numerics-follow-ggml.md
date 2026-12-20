@@ -178,6 +178,15 @@ frink uses.
   claim is for the builds read: Apple clang on arm64, and GCC 13.3 on
   x86 with AVX2 and FMA and with SSE4.2 only (CI's oracle), at the pin
   with its own flags. A libllama built otherwise may round differently.
+  The softplus of `dt` and the decays come from the C library's `expf`
+  and `log1pf`, in ggml and here, and `log1pf` is not the same in two
+  releases: between glibc 2.39 (Ubuntu 24.04) and 2.43 (26.04) it moves
+  14 of the 156 softplus values in libggml's answers, and through them 49
+  of the 1884 decays, by up to 3 ulp. `expf` is the same in both, at every
+  float from -104 to 89.
+  So the answers (`frink-quant/src/ggml_vectors/`) hold both as that
+  build's library gave them, and the test feeds them to the scan: it pins
+  the scan's rounding on any host of the ISA.
   Clang fuses the state update in the scalar loops and not in Mamba-2's
   whole steps of 16 states; GCC fuses both where the build has FMA, the
   AVX intrinsics included. On arm64 the sum of a batch's first token is

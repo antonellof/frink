@@ -56,11 +56,13 @@ pub(super) struct StateRow<'a> {
 }
 
 /// The decay of a channel's states: `exp(dt * A)`, taken once a head
-/// (Mamba-2) or once a state (Mamba-1).
+/// (Mamba-2) or once a state (Mamba-1), where the loop asks for state
+/// `k`'s. The `exp` is the caller's: it and the softplus in `dt` are the
+/// C library's, whose bits are not this file's to pin.
 #[derive(Clone, Copy)]
-pub(super) enum RowDecay<'a> {
+pub(super) enum RowDecay<F> {
     Head(f32),
-    State { dt: f32, a: &'a [f32] },
+    State(F),
 }
 
 impl ScanBody {
@@ -90,12 +92,9 @@ impl ScanBody {
     }
 
     /// Advances the row's states and gives their dot with `C`.
-    pub(super) fn run(self, row: StateRow<'_>, decay: RowDecay<'_>) -> f32 {
+    pub(super) fn run(self, row: StateRow<'_>, decay: RowDecay<impl Fn(usize) -> f32>) -> f32 {
         let n = row.s.len();
         assert!(row.b.len() == n && row.c.len() == n, "one B and C a state");
-        if let RowDecay::State { a, .. } = decay {
-            assert_eq!(a.len(), n, "one A a state");
-        }
         match self {
             ScanBody::Neon => {
                 let sum_vf = if row.first { LOOP_VF } else { 1 };
@@ -109,12 +108,12 @@ impl ScanBody {
     }
 }
 
-fn avx_fma(row: StateRow<'_>, decay: RowDecay<'_>) -> f32 {
+fn avx_fma(row: StateRow<'_>, decay: RowDecay<impl Fn(usize) -> f32>) -> f32 {
     #[cfg(target_arch = "x86_64")]
     {
         // Without the target feature every `mul_add` is a libm call.
         #[target_feature(enable = "fma,avx")]
-        fn fused(row: StateRow<'_>, decay: RowDecay<'_>) -> f32 {
+        fn fused(row: StateRow<'_>, decay: RowDecay<impl Fn(usize) -> f32>) -> f32 {
             advance::<8, 4>(row, decay, f32::mul_add, f32::mul_add, 1)
         }
         if std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx") {
@@ -136,7 +135,7 @@ fn avx_fma(row: StateRow<'_>, decay: RowDecay<'_>) -> f32 {
 #[inline(always)] // into a caller's target features
 fn advance<const EPR: usize, const ARR: usize>(
     row: StateRow<'_>,
-    decay: RowDecay<'_>,
+    decay: RowDecay<impl Fn(usize) -> f32>,
     state_madd: impl Fn(f32, f32, f32) -> f32,
     madd: impl Fn(f32, f32, f32) -> f32,
     sum_vf: usize,
@@ -144,7 +143,7 @@ fn advance<const EPR: usize, const ARR: usize>(
     let StateRow { s, x_dt, b, c, .. } = row;
     let n = s.len();
     let (mut sum, mut np) = (0.0f32, 0);
-    if let RowDecay::Head(da) = decay {
+    if let &RowDecay::Head(da) = &decay {
         let step = EPR * ARR;
         np = n - n % step;
         let mut acc = [[0.0f32; EPR]; ARR];
@@ -166,9 +165,9 @@ fn advance<const EPR: usize, const ARR: usize>(
     }
     let in_order = np + (n - np) / sum_vf * sum_vf;
     for k in np..n {
-        let da = match decay {
-            RowDecay::Head(da) => da,
-            RowDecay::State { dt, a } => (dt * a[k]).exp(),
+        let da = match &decay {
+            RowDecay::Head(da) => *da,
+            RowDecay::State(at) => at(k),
         };
         let v = madd(s[k], da, b[k] * x_dt);
         sum = if sum_vf > 1 && k < in_order {
@@ -188,6 +187,18 @@ mod tests {
         ssm_scan_cases, ScanCase, AARCH64, AARCH64_I8MM, X86_AVX2, X86_GENERIC,
     };
 
+    /// A row's decay out of `case`: the head's, or the row of states'.
+    fn decay(case: &ScanCase, row: usize, head: usize) -> RowDecay<impl Fn(usize) -> f32 + '_> {
+        let per_head = if case.per_state { case.d_state } else { 1 };
+        let at = (row * ScanCase::HEADS + head) * per_head;
+        let decays = &case.decay[at..at + per_head];
+        if case.per_state {
+            RowDecay::State(move |k: usize| decays[k])
+        } else {
+            RowDecay::Head(decays[0])
+        }
+    }
+
     /// `case` through `body`, a row of tokens at a time, as f32 bits:
     /// the outputs, then the state left.
     fn scan(body: ScanBody, case: &ScanCase) -> Vec<u32> {
@@ -197,21 +208,14 @@ mod tests {
         for r in 0..ScanCase::ROWS {
             for i in 0..heads * dim {
                 let h = i / dim;
-                let dt = super::super::softplus(case.dt[r * heads + h]);
                 let row = StateRow {
                     first: r == 0,
                     s: &mut s[i * n..(i + 1) * n],
-                    x_dt: case.x[r * heads * dim + i] * dt,
+                    x_dt: case.x[r * heads * dim + i] * case.softplus[r * heads + h],
                     b: &case.b[r * n..(r + 1) * n],
                     c: &case.c[r * n..(r + 1) * n],
                 };
-                let decay = if case.per_state {
-                    let a = &case.a[h * n..(h + 1) * n];
-                    RowDecay::State { dt, a }
-                } else {
-                    RowDecay::Head((dt * case.a[h]).exp())
-                };
-                out.push(body.run(row, decay).to_bits());
+                out.push(body.run(row, decay(case, r, h)).to_bits());
             }
         }
         out.extend(s.iter().map(|v| v.to_bits()));
@@ -219,9 +223,9 @@ mod tests {
     }
 
     /// Both generations, whole steps and every kind of leftover, a
-    /// batch's first token and its later ones, to the bit, on a host
-    /// whose build gave the answers. `exp` and `log1p` are the C
-    /// library's, so no other host can hold them; CI runs all three.
+    /// batch's first token and its later ones, to the bit. The softplus
+    /// and the decays are the file's: `log1pf` differs between two
+    /// releases of glibc, and with it every bit downstream.
     #[test]
     fn the_scan_is_libggmls_on_this_host() {
         let body = ScanBody::host();
@@ -231,9 +235,7 @@ mod tests {
             ScanBody::Sse => &[X86_GENERIC],
             ScanBody::Avx | ScanBody::Scalar => &[],
         };
-        // A Linux arm64 host has another C library than these files'.
-        let ours = !matches!(body, ScanBody::Neon) || cfg!(target_os = "macos");
-        for file in files.iter().filter(|_| ours) {
+        for file in files {
             let cases = ssm_scan_cases(file);
             assert_eq!(cases.len(), 26);
             for case in cases {
@@ -256,9 +258,9 @@ mod tests {
                 b: &b[..n],
                 c: &c[..n],
             };
-            let decay = RowDecay::Head(case.a[0]);
-            let got = avx_fma(row(&mut s), decay);
-            let want = advance::<8, 4>(row(&mut twin), decay, f32::mul_add, f32::mul_add, 1);
+            let got = avx_fma(row(&mut s), decay(&case, 0, 0));
+            let by = decay(&case, 0, 0);
+            let want = advance::<8, 4>(row(&mut twin), by, f32::mul_add, f32::mul_add, 1);
             assert_eq!((got.to_bits(), s), (want.to_bits(), twin), "{case}");
         }
     }
