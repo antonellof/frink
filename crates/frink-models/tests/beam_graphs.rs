@@ -58,7 +58,7 @@ use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::{RopeFreqs, RopeLayout};
 use frink_models::residual_form::ResidualForm;
 use frink_models::rope_layers::RopeLayers;
-use frink_models::{Decoder, LoadError, ModelConfig};
+use frink_models::{Decoder, LoadError};
 use frink_moe::GatingFunction;
 
 const BEAM: &str = "beam";
@@ -344,7 +344,7 @@ fn each_seam_is_visible_in_the_logits() {
 fn a_file_without_the_gate_bias_is_refused_by_name() {
     let path = graph_fixture_path(BEAM_NO_GATE_BIAS);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let config = ModelConfig::from_gguf(&file).expect("the hparams load; the tensor is missing");
+    let config = common::golden_config(&file).expect("the hparams load; the tensor is missing");
     let err = Decoder::from_gguf(&path, config).err().expect("refused");
     assert!(matches!(err, LoadError::UnsupportedFeature(..)), "{err}");
     let msg = format!("{err}");
@@ -358,7 +358,7 @@ fn a_file_without_the_gate_bias_is_refused_by_name() {
 fn a_zero_temperature_scale_is_refused_by_name() {
     let path = graph_fixture_path(BEAM_ZERO_TEMP_SCALE);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = ModelConfig::from_gguf(&file).expect_err("refused");
+    let err = common::golden_config(&file).expect_err("refused");
     let msg = format!("{err}");
     assert!(
         msg.contains("beam.attention.temperature_scale` is 0"),

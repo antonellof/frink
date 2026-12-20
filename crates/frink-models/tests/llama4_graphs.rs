@@ -49,7 +49,7 @@ use common::{
     graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
-use frink_models::config::{BatchWindow, ModelConfig, RopeLayout};
+use frink_models::config::{BatchWindow, RopeLayout};
 use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
@@ -536,7 +536,7 @@ fn a_zero_window_still_honours_the_files_rope_pattern() {
 #[test]
 fn a_file_with_no_experts_is_refused_by_name() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path("llama4_dense")).expect("opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("zero experts")
         .to_string();
     assert!(msg.contains("cannot have zero"), "{msg}");

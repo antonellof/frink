@@ -47,7 +47,7 @@ use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::decoder::ExpertBacking;
 use frink_models::residual_form::ResidualForm;
-use frink_models::{Decoder, ModelConfig};
+use frink_models::Decoder;
 use frink_moe::GatingFunction;
 
 const ERGO: &str = "ergo";
@@ -323,7 +323,7 @@ fn each_seam_is_visible_in_the_logits() {
 fn a_dense_lead_past_the_last_layer_is_refused_by_name() {
     let file =
         frink_gguf::GgufFile::open(graph_fixture_path(ERGO_DENSE_OVERFLOW)).expect("fixture opens");
-    let msg = ModelConfig::from_gguf(&file)
+    let msg = common::golden_config(&file)
         .expect_err("refused")
         .to_string();
     assert!(msg.contains("ergo.cpp:16-18"), "{msg}");

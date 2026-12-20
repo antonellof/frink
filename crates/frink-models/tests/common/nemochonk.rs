@@ -16,5 +16,6 @@ pub fn load(name: &str, expert_cache_bytes: Option<u64>) -> NemochonkEngine {
     let mut engine = *engine;
     // The goldens' store.
     engine.kv_dtype = KvDtype::F32;
+    engine.flash_attn = super::golden_flash_attn();
     engine
 }

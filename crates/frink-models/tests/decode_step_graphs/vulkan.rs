@@ -203,7 +203,8 @@ pub fn run() {
         };
         assert_eq!(cpu.len(), STEPS, "{name}: CPU child row count");
         let mut d = common::load_graph_fixture(&name);
-        d.config.kv_types = KvDtype::F16.into();
+        d.config
+            .set_run_attention(KvDtype::F16.into(), Default::default());
         let before = submissions();
         let run = std::panic::AssertUnwindSafe(|| prefill_then_row(&d, &common::GRAPH_PROMPT));
         let gpu = match std::panic::catch_unwind(run) {

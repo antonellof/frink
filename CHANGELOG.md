@@ -122,6 +122,13 @@ are the ones worth reading twice.
   on with it: it had to open another or call at once. Where the continued
   message already holds text, a forced call cannot follow, and the request
   is a 400, as llama-server refuses it.
+- **`-ctk f32 -ctv f32` gave other tokens than llama.cpp on the CPU
+  (#908).** llama.cpp casts an f32 cache to f16 before flash attention,
+  its default. frink kept the f32 values and summed them with a kernel of
+  its own, two kernels in fact, so a token decoded alone and the same
+  token in a batch did not agree either. Both now run ggml's flash
+  attention, and an f32 cache answers as the f16 one does. The default
+  cache is f16 and was not affected.
 - **The paged store no longer answers from other weights (#948).** With
   `FRINK_PAGED_KV_BLOCKS` set, on the private loop and under continuous
   batching, a prompt asked again after `/admin/models/load` swapped the

@@ -60,7 +60,6 @@ use common::{
 };
 use frink_gguf::TensorSource;
 use frink_models::capability::QkNormStyle;
-use frink_models::ModelConfig;
 
 // --- deepseek (V1) -------------------------------------------------
 //
@@ -157,7 +156,7 @@ fn the_loader_reads_deepseeks_routing_and_its_leading_dense_layers() {
 fn renormalising_deepseeks_top_k_weights_diverges_from_llama_cpp() {
     let path = fixture("deepseek");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.moe.norm_topk_prob = true;
     let d = common::load_decoder(&path, config);
     let mut kv = caches(&d);
@@ -669,7 +668,7 @@ fn hunyuan_dense_rotates_at_the_ntk_alpha_rescaled_base() {
 fn rotating_hunyuan_dense_at_the_unscaled_base_diverges_from_llama_cpp() {
     let path = fixture("hunyuan_dense");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.rope_theta = 500.0;
     let d = common::load_decoder(&path, config);
     let mut kv = caches(&d);
@@ -919,7 +918,7 @@ fn the_loader_reads_ernie_moes_step_its_dense_prefix_and_its_routing() {
 fn routing_ernie_moe_through_sigmoid_instead_of_softmax_diverges_from_llama_cpp() {
     let path = fixture("ernie4_5_moe");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     config.moe.gating = frink_moe::GatingFunction::Sigmoid;
     let d = common::load_decoder(&path, config);
     let mut kv = caches(&d);
@@ -958,7 +957,7 @@ fn a_two_step_ernie_moe_checkpoint_is_refused_by_name() {
     assert!(file.find_tensor("blk.2.ffn_gate.weight").is_some());
     assert!(file.find_tensor("blk.2.ffn_gate_inp.weight").is_none());
 
-    let err = ModelConfig::from_gguf(&file).expect_err("must refuse");
+    let err = common::golden_config(&file).expect_err("must refuse");
     let msg = err.to_string();
     assert!(msg.contains("interleave_moe_layer_step"), "{msg}");
     assert!(msg.contains("ernie4-5.cpp:49"), "{msg}");
@@ -1126,7 +1125,7 @@ fn the_loader_splits_chatglms_fused_qkv_bias_and_reads_its_partial_rope() {
 fn running_chatglm_without_its_fused_qkv_bias_diverges_from_llama_cpp() {
     let path = fixture("chatglm");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let config = ModelConfig::from_gguf(&file).expect("parses");
+    let config = common::golden_config(&file).expect("parses");
     let mut d = common::load_decoder(&path, config);
     for layer in d.layers.iter_mut() {
         layer.attn.q_bias = None;
@@ -1152,7 +1151,7 @@ fn running_chatglm_without_its_fused_qkv_bias_diverges_from_llama_cpp() {
 fn rotating_chatglms_whole_head_instead_of_half_diverges_from_llama_cpp() {
     let path = fixture("chatglm");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let mut config = ModelConfig::from_gguf(&file).expect("parses");
+    let mut config = common::golden_config(&file).expect("parses");
     assert_eq!(
         config.rope_dim,
         Some(4),
@@ -1357,7 +1356,7 @@ fn the_loader_splits_qwens_fused_qkv_bias_and_halves_its_declared_ffn() {
 fn running_qwen_without_its_fused_qkv_bias_diverges_from_llama_cpp() {
     let path = fixture("qwen");
     let file = frink_gguf::GgufFile::open(&path).expect("opens");
-    let config = ModelConfig::from_gguf(&file).expect("parses");
+    let config = common::golden_config(&file).expect("parses");
     let mut d = common::load_decoder(&path, config);
     for layer in d.layers.iter_mut() {
         layer.attn.q_bias = None;

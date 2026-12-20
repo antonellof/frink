@@ -279,7 +279,7 @@ extern "C" __global__ void FX_FN_NAME(
         if (j >= n_q || hi >= gqa) continue;
         const int h = kvh * gqa + hi;
         // A sink (gpt-oss) is one more logit with no value, folded in
-        // after every key as the host's `online_attn_accumulate` folds
+        // after every key as the host's flash attention folds
         // it: the max and the sum move, O is rescaled.
         float sc = 1.f;
         float li = l_r[i];

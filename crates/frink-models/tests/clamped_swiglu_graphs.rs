@@ -51,7 +51,7 @@ use common::{
     load_graph_fixture, worst_vs, GRAPH_PROMPT,
 };
 use frink_models::act_layers::{LayerFfnActs, SwigluClamps};
-use frink_models::{FfnActivation, ModelConfig, RopeLayout};
+use frink_models::{FfnActivation, RopeLayout};
 use frink_moe::{ClampForm, GluAct};
 
 const STEP35: &str = "step35";
@@ -471,7 +471,7 @@ fn a_clamp_array_of_the_wrong_length_is_refused_naming_the_key() {
         file,
         GgufValue::Array(vec![GgufValue::F32(1.0), GgufValue::F32(1.0)]),
     );
-    let msg = match ModelConfig::from_gguf(&wrapped) {
+    let msg = match common::golden_config(&wrapped) {
         Ok(_) => panic!("a two-entry array on a four-layer file must be refused"),
         Err(err) => format!("{err}"),
     };

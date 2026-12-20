@@ -382,7 +382,7 @@ fn a_cohere2moe_file_missing_a_required_hparam_is_refused_by_name() {
             env!("CARGO_MANIFEST_DIR")
         );
         let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-        match frink_models::ModelConfig::from_gguf(&file) {
+        match common::golden_config(&file) {
             Err(frink_models::LoadError::UnsupportedFeature(arch, msg)) => {
                 assert_eq!(arch, "cohere2moe", "{name}");
                 assert!(msg.contains(needle), "{name}: {msg}");

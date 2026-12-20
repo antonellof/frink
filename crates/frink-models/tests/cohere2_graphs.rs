@@ -43,7 +43,7 @@ use common::{
     graph_fixture_path, kl_vs_golden, load_graph_fixture, worst_vs, GRAPH_PROMPT, GRAPH_TOL,
 };
 use frink_models::capability::{resolve_architecture, ArchPath};
-use frink_models::config::{ModelConfig, RopeLayout};
+use frink_models::config::RopeLayout;
 use frink_models::loader::LoadError;
 use frink_models::norm::NormOp;
 use frink_models::parallel_residual::ParallelNorm;
@@ -243,7 +243,7 @@ fn a_file_without_the_window_key_is_refused() {
         frink_models::swa_geometry::window_required(COHERE2),
         Some("cohere2.cpp:13")
     );
-    match ModelConfig::from_gguf(&file) {
+    match common::golden_config(&file) {
         Err(LoadError::UnsupportedFeature(_, msg)) => {
             assert!(msg.contains("attention.sliding_window"), "{msg}");
             assert!(msg.contains("cohere2.cpp:13"), "{msg}");
@@ -262,7 +262,7 @@ fn a_file_without_the_window_key_is_refused() {
 #[test]
 fn a_rope_freqs_tensor_the_graph_never_creates_is_refused() {
     let file = frink_gguf::GgufFile::open(graph_fixture_path(ROPE_FREQS)).expect("fixture opens");
-    match ModelConfig::from_gguf(&file) {
+    match common::golden_config(&file) {
         Err(LoadError::UnsupportedFeature(_, msg)) => {
             assert!(msg.starts_with("rope_freqs.weight is present"), "{msg}");
             assert!(msg.contains("never creates it"), "{msg}");

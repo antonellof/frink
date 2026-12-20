@@ -42,7 +42,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath, QkNormStyle};
 use frink_models::config::RopeLayout;
 use frink_models::layer_shapes::AttnShape;
-use frink_models::{Decoder, LoadError, ModelConfig};
+use frink_models::{Decoder, LoadError};
 use frink_moe::GatingFunction;
 
 const LFM2: &str = "lfm2";
@@ -464,7 +464,7 @@ fn the_qk_norm_is_per_head_and_visible() {
 fn a_window_is_refused_by_name() {
     let path = graph_fixture_path(LFM2_WINDOW);
     let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-    let err = match ModelConfig::from_gguf(&file) {
+    let err = match common::golden_config(&file) {
         Err(e) => e,
         Ok(config) => Decoder::from_gguf(&path, config)
             .err()

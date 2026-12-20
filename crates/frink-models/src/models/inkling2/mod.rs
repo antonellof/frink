@@ -252,7 +252,7 @@ impl Inkling2State {
 impl Inkling2Engine {
     /// The attention graph of a ubatch of `n_tokens`.
     pub(crate) fn attn_graph(&self, n_tokens: usize) -> AttnGraph {
-        self.flash_attn.graph(true, self.kv_dtype.into(), n_tokens)
+        self.flash_attn.graph(false, self.kv_dtype.into(), n_tokens)
     }
 
     /// The cache slots: the physical layers, then each later pass of the

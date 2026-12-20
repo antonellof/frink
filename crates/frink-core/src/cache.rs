@@ -340,8 +340,9 @@ impl KvCache {
     }
 
     /// The row a cache that never evicted would hold row 0 of this one
-    /// at, llama.cpp's cell for it until its own window cache wraps
-    /// (`AttnGraph::from_cell`).
+    /// at (`AttnGraph::from_cell`). It is llama.cpp's cell for that row
+    /// until llama.cpp's window cache wraps; past that the two may add the
+    /// same keys in another order, and nothing else differs (ADR 0009).
     pub fn first_cell(&self) -> usize {
         self.positions - self.rows()
     }

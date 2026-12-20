@@ -818,17 +818,20 @@ impl Decoder {
                 // llama.cpp runs for this batch (#584, #535,
                 // `frink_core::attention::ggml_fa`).
                 //
-                // A pair whose halves differ reads an f32 half as f16, as
-                // llama.cpp's cast before flash attention does
-                // (`KvTypes::attention`, #788).
-                let attend = cache.types().attention();
                 // `-fa off`: the per-query path below, each query on the
-                // graph a decode step runs.
+                // graph a decode step runs, over the rows as stored.
                 let graph = self
                     .config
                     .attn_graph(batch_size)
                     .from_cell(cache.first_cell());
                 let mul_mat = graph != AttnGraph::Flash;
+                // Flash attention reads an f32 half as f16, as llama.cpp's
+                // cast before it does (`KvTypes::attention`, #788, #908).
+                let attend = if mul_mat {
+                    cache.types()
+                } else {
+                    cache.types().attention()
+                };
                 let one_chunk = !mul_mat
                     && self.prefill_takes_one_chunk(batch_size, attend, head_dim, v_head_dim);
                 let (cache_k_wide, cache_v_wide) = if one_chunk {

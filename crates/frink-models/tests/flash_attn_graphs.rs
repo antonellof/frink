@@ -54,6 +54,7 @@ fn bits(rows: &[Vec<f32>]) -> Vec<Vec<u32>> {
 fn a_decode_step_is_a_batch_of_one_to_the_bit() {
     for (kv, fa) in [
         (KvDtype::F32, FlashAttn::Off),
+        (KvDtype::F32, FlashAttn::Auto),
         (KvDtype::F16, FlashAttn::Auto),
     ] {
         for name in FIXTURES {
@@ -107,6 +108,25 @@ fn off_reaches_every_body() {
         for (body, row) in &off[2..] {
             assert!(*row == off[1].1, "{name}: {body} is not forward_token");
         }
+    }
+}
+
+/// llama.cpp casts f32 K and V to f16 before flash attention, so `-ctk
+/// f32 -ctv f32` answers as the f16 cache does, to the bit: on every body
+/// for a short prompt, and from 64 tokens on, where ggml's flash
+/// attention is its tiled kernel.
+#[test]
+fn flash_attention_over_f32_is_flash_attention_over_f16() {
+    for name in FIXTURES {
+        let wide = fixture(name, KvDtype::F32, FlashAttn::Auto);
+        let half = fixture(name, KvDtype::F16, FlashAttn::Auto);
+        for ((body, w), (_, h)) in every_body(&wide).iter().zip(&every_body(&half)) {
+            assert!(w == h, "{name}: {body}");
+        }
+        let ids = wide.config.vocab_size;
+        let long: Vec<usize> = (0..70).map(|i| (i * 7919 + 13) % ids).collect();
+        let run = |d: &Decoder| d.forward_batch_last(&long, 0, &mut graph_caches(d));
+        assert!(run(&wide) == run(&half), "{name}: 70 tokens");
     }
 }
 

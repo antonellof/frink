@@ -115,8 +115,8 @@ impl Attention {
         let out = if tiled {
             causal_gqa_attention_prefill_tiled_chosen(
                 &q,
-                &cache.k.view().to_f32_cow(),
-                &cache.v.view().to_f32_cow(),
+                &cache.k.view().to_f32_cow_read_as(KvDtype::F16),
+                &cache.v.view().to_f32_cow_read_as(KvDtype::F16),
                 nh,
                 1,
                 hd,
