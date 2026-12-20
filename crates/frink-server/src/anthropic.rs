@@ -501,18 +501,23 @@ fn tool_result_text(content: Option<&Value>) -> String {
 }
 
 /// A `tool_result`'s blocks as parts in order, when one of them is an
-/// image (`server-chat.cpp:551-590`): the result is then these, and
-/// [`tool_result_text`] otherwise. The text is what that reads.
+/// image or a `tool_reference` (`server-chat.cpp:497-560`): the result is
+/// then these, and [`tool_result_text`] otherwise. The text is what that
+/// reads.
 fn tool_result_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>> {
-    let mut images = 0;
+    let mut keep_parts = false;
     let parts = content?
         .as_array()?
         .iter()
         .filter_map(|item| match item.get("type").and_then(Value::as_str) {
             Some("image") => {
                 let part = image_part(item.get("source"))?;
-                images += 1;
+                keep_parts = true;
                 Some(part)
+            }
+            Some("tool_reference") => {
+                keep_parts = true;
+                Some(crate::ContentPart::bare("tool_reference"))
             }
             Some("text") => Some(crate::ContentPart::text(tool_result_text(Some(
                 &Value::Array(vec![item.clone()]),
@@ -523,7 +528,7 @@ fn tool_result_parts(content: Option<&Value>) -> Option<Vec<crate::ContentPart>>
             }
         })
         .collect();
-    (images > 0).then_some(parts)
+    keep_parts.then_some(parts)
 }
 
 /// A `tool_use` block's `input` as the JSON-encoded string
