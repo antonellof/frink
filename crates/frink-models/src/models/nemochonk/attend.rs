@@ -9,10 +9,10 @@
 //! `-inf`, so until a token has more than `top_k` visible positions it
 //! keeps them all, and where that padding ends does not show.
 
-use frink_core::attention::causal_gqa_attention_biased;
 use frink_core::attention::ggml_fa::tiled::{
     causal_gqa_attention_prefill_tiled_chosen, takes_tiled,
 };
+use frink_core::attention::{causal_gqa_attention_biased, AttnGraph};
 use frink_core::kv_store::{KvBuf, KvDtype};
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -102,6 +102,7 @@ impl Attention {
         x: &[f32],
         n: usize,
         start: usize,
+        graph: AttnGraph,
     ) -> Vec<f32> {
         let (nh, hd) = (hp.n_head, hp.head_dim);
         let q = mul_mat(&self.wq, x, n);
@@ -110,7 +111,7 @@ impl Attention {
         let held = self.kept(hp, &mut cache.index, x, n, start);
         let total = start + n;
 
-        let tiled = cache.k.dtype() == KvDtype::F16 && takes_tiled(n, hd);
+        let tiled = graph == AttnGraph::Flash && takes_tiled(n, hd);
         let out = if tiled {
             causal_gqa_attention_prefill_tiled_chosen(
                 &q,
@@ -146,7 +147,7 @@ impl Attention {
                     None,
                     &mask.repeat(nh),
                     None,
-                    n,
+                    graph,
                 ));
             }
             out

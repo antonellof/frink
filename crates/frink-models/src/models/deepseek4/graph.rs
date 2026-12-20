@@ -142,7 +142,12 @@ pub(super) fn forward(
             &mut streams,
             lagged.as_mut(),
             |cur| {
-                let batch = Batch { cur, n, start_pos };
+                let batch = Batch {
+                    cur,
+                    n,
+                    start_pos,
+                    graph: engine.attn_graph(n),
+                };
                 layer
                     .attn
                     .forward(hp, il, &mut state.layers, &mut selections, batch)

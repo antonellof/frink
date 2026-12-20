@@ -14,8 +14,10 @@ use crate::kv_store::{KvDtype, KvRows, KvTypes};
 
 pub mod ggml_fa;
 pub mod ggml_kq;
+mod graph;
 mod rope;
 
+pub use graph::{AttnGraph, FlashAttn};
 pub(crate) use rope::rope_cache;
 pub use rope::{
     apply_mrope, apply_rope, apply_rope_interleaved, apply_rope_interleaved_back,
@@ -671,6 +673,7 @@ pub fn causal_gqa_attention_softcap<'a>(
         None,
         attn_softcap,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -720,6 +723,7 @@ pub fn causal_gqa_attention_windowed_softcap<'a>(
         None,
         attn_softcap,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -752,6 +756,7 @@ pub fn causal_gqa_attention_sinks<'a>(
         Some(sinks),
         None,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -769,6 +774,9 @@ pub fn causal_gqa_attention_sinks<'a>(
 /// `head_dim: 192, v_head_dim: 128` is why the two are two arguments:
 /// the score is a dot over the K width and the accumulate is an axpy
 /// over the V width, and nothing in between cares that they agree.
+///
+/// `graph` is [`FlashAttn::graph`]'s answer for the run and the batch the
+/// query is part of.
 #[allow(clippy::too_many_arguments)]
 pub fn causal_gqa_attention_row<'a>(
     q: &[f32],
@@ -783,6 +791,7 @@ pub fn causal_gqa_attention_row<'a>(
     sinks: Option<&[f32]>,
     attn_softcap: Option<f32>,
     alibi: Option<&[f32]>,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     let (k_cache, v_cache) = (k_cache.into(), v_cache.into());
     assert_eq!(q.len(), n_heads * head_dim);
@@ -862,6 +871,7 @@ pub fn causal_gqa_attention_row<'a>(
         start..seq_len,
         per_task,
         Spread::Workers,
+        graph,
     );
     out
 }
@@ -878,12 +888,7 @@ pub fn causal_gqa_attention_row<'a>(
 /// is `-inf`. Inkling 2's relative attention and NemoChonk's indexer mask
 /// are the callers (`frink_models::models::{inkling2, nemochonk}`).
 ///
-/// The store's element type picks the arithmetic, as `cparams.flash_attn`
-/// does upstream: an f16 store is ggml's one-chunk flash attention
-/// ([`ggml_fa`]), an f32 one ggml's non-flash graph ([`ggml_kq`],
-/// `soft_max_ext` over `mul_mat(k, q)`, then `mul_mat(v, kq)`), whose
-/// kernel for the V product depends on `n_tokens`, the width of the
-/// ubatch the query is part of (1 for a decode step).
+/// `graph` picks the arithmetic, as `cparams.flash_attn` does upstream.
 #[allow(clippy::too_many_arguments)]
 pub fn causal_gqa_attention_biased<'a>(
     q: &[f32],
@@ -896,7 +901,7 @@ pub fn causal_gqa_attention_biased<'a>(
     window: Option<usize>,
     bias: &[f32],
     sinks: Option<&[f32]>,
-    n_tokens: usize,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     let (k_cache, v_cache) = (k_cache.into(), v_cache.into());
     assert_eq!(q.len(), n_heads * head_dim);
@@ -918,22 +923,6 @@ pub fn causal_gqa_attention_biased<'a>(
         None => 0,
     };
     let scale = 1.0 / (head_dim as f32).sqrt();
-    if let (KvRows::F32(k), KvRows::F32(v)) = (k_cache, v_cache) {
-        return ggml_kq::attend(
-            q,
-            k,
-            v,
-            n_heads,
-            n_kv_heads,
-            head_dim,
-            seq_len,
-            start..seq_len,
-            bias,
-            scale,
-            sinks,
-            n_tokens,
-        );
-    }
     let group_size = (n_heads / n_kv_heads.max(1)).max(1);
     let mut out = vec![0f32; n_heads * head_dim];
     let rows = ContiguousRows {
@@ -963,6 +952,7 @@ pub fn causal_gqa_attention_biased<'a>(
         start..seq_len,
         per_task,
         Spread::Workers,
+        graph,
     );
     out
 }
@@ -2203,6 +2193,7 @@ pub fn causal_gqa_attention_paged(
         None,
         None,
         None,
+        AttnGraph::Flash,
     )
 }
 
@@ -2249,6 +2240,7 @@ pub fn causal_gqa_attention_paged_sinks(
     sinks: Option<&[f32]>,
     attn_softcap: Option<f32>,
     alibi: Option<&[f32]>,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     let group_size = (n_heads / n_kv_heads.max(1)).max(1);
     paged_sinks_in_runs(
@@ -2266,6 +2258,7 @@ pub fn causal_gqa_attention_paged_sinks(
         // The whole group per run, one read of each row for all of it,
         // on this thread: see `Spread::ThisThread`.
         group_size,
+        graph,
     )
 }
 
@@ -2288,6 +2281,7 @@ fn paged_sinks_in_runs(
     attn_softcap: Option<f32>,
     alibi: Option<&[f32]>,
     per_task: usize,
+    graph: AttnGraph,
 ) -> Vec<f32> {
     assert_eq!(q.len(), n_heads * head_dim);
     if let Some(slopes) = alibi {
@@ -2358,6 +2352,7 @@ fn paged_sinks_in_runs(
         start..seq_len,
         per_task,
         Spread::ThisThread,
+        graph,
     );
     out
 }
@@ -2565,6 +2560,7 @@ fn attend_in_head_runs(
     keys: std::ops::Range<usize>,
     per_task: usize,
     spread: Spread,
+    graph: AttnGraph,
 ) {
     let group_size = group_size.max(1);
     assert!(
@@ -2572,7 +2568,29 @@ fn attend_in_head_runs(
         "a run of {per_task} heads must not straddle a KV head (group of {group_size})"
     );
     let hd = head.head_dim;
-    if rows.types() != KvTypes::same(KvDtype::F32) {
+    let stored_f32 = rows.types() == KvTypes::same(KvDtype::F32);
+    if let AttnGraph::MulMat {
+        n_tokens,
+        first_cell,
+    } = graph
+    {
+        assert!(
+            stored_f32,
+            "the mul_mat attention graph reads f32 K and V (FlashAttn::refusal)"
+        );
+        ggml_kq::attend(
+            rows,
+            head,
+            out,
+            group_size,
+            v_head_dim,
+            keys,
+            (n_tokens, first_cell),
+            spread,
+        );
+        return;
+    }
+    if !stored_f32 {
         attend_in_head_runs_one_chunk(
             rows, head, out, group_size, v_head_dim, keys, per_task, spread,
         );
@@ -3110,9 +3128,18 @@ mod tests {
         let bias = vec![3f32.ln(), 0.0];
         let k16: Vec<half::f16> = k.iter().map(|&x| half::f16::from_f32(x)).collect();
         let v16: Vec<half::f16> = v.iter().map(|&x| half::f16::from_f32(x)).collect();
-        for (kr, vr) in [
-            (KvRows::F32(&k), KvRows::F32(&v)),
-            (KvRows::F16(&k16), KvRows::F16(&v16)),
+        let f32_rows = (KvRows::F32(&k), KvRows::F32(&v));
+        let f16_rows = (KvRows::F16(&k16), KvRows::F16(&v16));
+        for ((kr, vr), graph) in [
+            (
+                f32_rows,
+                AttnGraph::MulMat {
+                    n_tokens: 1,
+                    first_cell: 0,
+                },
+            ),
+            (f32_rows, AttnGraph::Flash),
+            (f16_rows, AttnGraph::Flash),
         ] {
             let out = super::causal_gqa_attention_biased(
                 q.as_slice(),
@@ -3125,7 +3152,7 @@ mod tests {
                 None,
                 &bias,
                 None,
-                1,
+                graph,
             );
             assert!(
                 (out[0] - 0.75).abs() < 1e-3 && (out[1] - 0.25).abs() < 1e-3,
@@ -3142,7 +3169,7 @@ mod tests {
                 Some(1),
                 &bias,
                 None,
-                1,
+                graph,
             );
             assert!(
                 (out[1] - 1.0).abs() < 1e-3 && out[0].abs() < 1e-6,
@@ -3186,7 +3213,19 @@ mod tests {
             (None, None, Some(5.0)),
         ] {
             let row = super::causal_gqa_attention_row(
-                &q, &k, &v, n_heads, n_kv_heads, hd, vd, seq, window, sink, cap, None,
+                &q,
+                &k,
+                &v,
+                n_heads,
+                n_kv_heads,
+                hd,
+                vd,
+                seq,
+                window,
+                sink,
+                cap,
+                None,
+                AttnGraph::Flash,
             );
             assert_eq!(row.len(), n_heads * vd);
             // Paged twin over the same rows.
@@ -3213,6 +3252,7 @@ mod tests {
                 sink,
                 cap,
                 None,
+                AttnGraph::Flash,
             );
             for (a, b) in row.iter().zip(via_pages.iter()) {
                 assert!((a - b).abs() < 1e-6, "row {a} vs paged {b} ({window:?})");
@@ -3223,7 +3263,19 @@ mod tests {
         let k1 = lcg_vec(6, seq * n_heads * hd);
         let v1 = lcg_vec(7, seq * n_heads * vd);
         let row = super::causal_gqa_attention_row(
-            &q1, &k1, &v1, n_heads, n_heads, hd, vd, seq, None, None, None, None,
+            &q1,
+            &k1,
+            &v1,
+            n_heads,
+            n_heads,
+            hd,
+            vd,
+            seq,
+            None,
+            None,
+            None,
+            None,
+            AttnGraph::Flash,
         );
         let mla = super::causal_mla_attention(&q1, &k1, &v1, n_heads, hd, vd, seq);
         for (a, b) in row.iter().zip(mla.iter()) {
@@ -3314,6 +3366,7 @@ mod tests {
                     None,
                     None,
                     Some(&slopes),
+                    AttnGraph::Flash,
                 );
                 let got = &prefill[b * n_heads * hd..(b + 1) * n_heads * hd];
                 for ((g, r), w) in got.iter().zip(&row).zip(&want) {
@@ -3356,6 +3409,7 @@ mod tests {
             None,
             None,
             Some(&slopes),
+            AttnGraph::Flash,
         );
         let via_pages = super::causal_gqa_attention_paged_sinks(
             qn,
@@ -3369,6 +3423,7 @@ mod tests {
             None,
             None,
             Some(&slopes),
+            AttnGraph::Flash,
         );
         for (a, b) in row.iter().zip(via_pages.iter()) {
             assert!((a - b).abs() < 1e-6, "row {a} vs paged {b}");
@@ -3412,6 +3467,7 @@ mod tests {
                     None,
                     cap,
                     None,
+                    AttnGraph::Flash,
                 );
                 let row = &got[b * n_heads * vd..(b + 1) * n_heads * vd];
                 for (a, w) in row.iter().zip(want.iter()) {
@@ -4771,6 +4827,7 @@ mod tests {
                                     start..seq_len,
                                     per_task,
                                     super::Spread::Workers,
+                                    AttnGraph::Flash,
                                 );
                                 assert_bits_eq(
                                     &want,
@@ -4780,15 +4837,37 @@ mod tests {
                             }
                             // The public entry, at whatever run this host picks.
                             let public = causal_gqa_attention_row(
-                                &q, k, v, n_heads, n_kv_heads, head_dim, head_dim, seq_len, window,
-                                sinks, softcap, alibi,
+                                &q,
+                                k,
+                                v,
+                                n_heads,
+                                n_kv_heads,
+                                head_dim,
+                                head_dim,
+                                seq_len,
+                                window,
+                                sinks,
+                                softcap,
+                                alibi,
+                                AttnGraph::Flash,
                             );
                             assert_bits_eq(&want, &public, &format!("row kernel {dtype}, {case}"));
                             if dtype == "f32" {
                                 for per_task in [1, 2, 4] {
                                     let paged = super::paged_sinks_in_runs(
-                                        &q, &store, &table, n_heads, n_kv_heads, head_dim, seq_len,
-                                        window, sinks, softcap, alibi, per_task,
+                                        &q,
+                                        &store,
+                                        &table,
+                                        n_heads,
+                                        n_kv_heads,
+                                        head_dim,
+                                        seq_len,
+                                        window,
+                                        sinks,
+                                        softcap,
+                                        alibi,
+                                        per_task,
+                                        AttnGraph::Flash,
                                     );
                                     assert_bits_eq(
                                         &want,
@@ -4858,6 +4937,7 @@ mod tests {
             Some(&sinks),
             None,
             None,
+            AttnGraph::Flash,
         );
         assert_eq!(contiguous.len(), paged.len());
         for (i, (a, b)) in contiguous.iter().zip(paged.iter()).enumerate() {
@@ -4902,6 +4982,7 @@ mod tests {
                 Some(&sinks),
                 None,
                 None,
+                AttnGraph::Flash,
             );
             for (i, (a, b)) in contiguous.iter().zip(paged.iter()).enumerate() {
                 assert_eq!(
@@ -4927,7 +5008,18 @@ mod tests {
         let plain =
             causal_gqa_attention_paged(&q, &store, &table, n_heads, n_kv_heads, head_dim, seq_len);
         let via_sinks = causal_gqa_attention_paged_sinks(
-            &q, &store, &table, n_heads, n_kv_heads, head_dim, seq_len, None, None, None, None,
+            &q,
+            &store,
+            &table,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            seq_len,
+            None,
+            None,
+            None,
+            None,
+            AttnGraph::Flash,
         );
         for (i, (a, b)) in plain.iter().zip(via_sinks.iter()).enumerate() {
             assert_eq!(a.to_bits(), b.to_bits(), "element {i}");

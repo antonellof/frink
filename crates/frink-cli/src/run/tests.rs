@@ -468,7 +468,9 @@ fn system_prompt_file_drops_one_trailing_newline_like_llama_cpp() {
 
 /// `--no-jinja` asks for a template mode frink does not have, so it is
 /// refused; `--jinja` is what already happens, so it is accepted.
-/// `-fa off` is refused, and `-fa` with no value is `auto`.
+/// `-fa` with no value is `auto`, and an unknown value is refused.
+/// `off` is not applied here: it would stay in the environment the other
+/// tests of this process read (`kv_budget` tests where it is refused).
 ///
 /// Sabotage: delete the `no_jinja` bail; the first assertion goes red.
 #[test]
@@ -479,13 +481,6 @@ fn jinja_and_flash_attn_refuse_what_frink_cannot_do() {
         .to_string();
     assert!(err.contains("--no-jinja"), "{err}");
     with_model(&["--jinja"]).apply_llama_flags().unwrap();
-    for off in ["off", "0", "disabled", "false"] {
-        let err = with_model(&["--flash-attn", off])
-            .apply_llama_flags()
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("backend property"), "{off}: {err}");
-    }
     let err = with_model(&["--flash-attn", "maybe"])
         .apply_llama_flags()
         .unwrap_err()

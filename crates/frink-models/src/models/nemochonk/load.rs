@@ -486,6 +486,7 @@ pub fn load_nemochonk_engine(
         hp,
         weights,
         kv_dtype: KvDtype::F16,
+        flash_attn: Default::default(),
     };
     engine.probe_kernels();
     frink_core::kernel_registry::seal_or_error()

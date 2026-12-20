@@ -424,6 +424,7 @@ pub fn load_gemma4_engine(file: &impl TensorSource) -> Result<Gemma4Engine, Load
         hp,
         // llama.cpp's default; callers set the run's `--ctk` over it.
         kv_dtype: frink_core::kv_store::KvDtype::F16,
+        flash_attn: Default::default(),
         #[cfg(feature = "metal")]
         device_aux: Default::default(),
     };

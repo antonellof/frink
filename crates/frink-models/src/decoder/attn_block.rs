@@ -592,6 +592,7 @@ impl Decoder {
                 cache
                     .push(k, v)
                     .expect("unbounded/planned KvCache growth is infallible");
+                let graph = self.config.attn_graph(1).from_cell(cache.first_cell());
                 let out = match cuda_resident_layer {
                     Some(l) => self.gqa_attention(
                         l,
@@ -618,6 +619,7 @@ impl Decoder {
                         sinks,
                         softcap,
                         self.alibi_slopes.as_deref(),
+                        graph,
                     ),
                 };
                 // AFTER the read, never inside `push`: the rows this
@@ -655,6 +657,7 @@ impl Decoder {
                     sinks,
                     softcap,
                     self.alibi_slopes.as_deref(),
+                    self.config.attn_graph(1),
                 )
             }
         }

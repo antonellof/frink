@@ -5,7 +5,7 @@
 //! splitting it would be a rewrite rather than a move.
 
 use crate::skip_stream::SkipStream;
-use frink_core::attention::causal_gqa_attention_row;
+use frink_core::attention::{causal_gqa_attention_row, AttnGraph};
 use frink_core::cache::KvCache;
 use frink_core::kv_store::KvRows;
 #[cfg(feature = "metal")]
@@ -822,8 +822,15 @@ impl Decoder {
                 // llama.cpp's cast before flash attention does
                 // (`KvTypes::attention`, #788).
                 let attend = cache.types().attention();
-                let one_chunk =
-                    self.prefill_takes_one_chunk(batch_size, attend, head_dim, v_head_dim);
+                // `-fa off`: the per-query path below, each query on the
+                // graph a decode step runs.
+                let graph = self
+                    .config
+                    .attn_graph(batch_size)
+                    .from_cell(cache.first_cell());
+                let mul_mat = graph != AttnGraph::Flash;
+                let one_chunk = !mul_mat
+                    && self.prefill_takes_one_chunk(batch_size, attend, head_dim, v_head_dim);
                 let (cache_k_wide, cache_v_wide) = if one_chunk {
                     (Default::default(), Default::default())
                 } else {
@@ -863,7 +870,7 @@ impl Decoder {
                 // the per-query path too: the blocked and one-chunk
                 // kernels attend causally.
                 let blocked = match (batch_window, sinks) {
-                    _ if one_chunk || rows.non_causal() => None,
+                    _ if one_chunk || mul_mat || rows.non_causal() => None,
                     (crate::config::BatchWindow::Uniform(window), None) => Some(window),
                     (crate::config::BatchWindow::Uniform(_), Some(_))
                     | (crate::config::BatchWindow::PerQuery, _) => None,
@@ -910,6 +917,7 @@ impl Decoder {
                                     // `push_and_attend_row` has it.
                                     if sinks.is_some() { None } else { softcap },
                                     self.alibi_slopes.as_deref(),
+                                    graph,
                                 );
                                 dest.copy_from_slice(&attn_out);
                             });

@@ -5,6 +5,8 @@ config: ModelConfig {
         k: F32,
         v: F32,
     },
+    flash_attn: Auto,
+    flash_attn_forced_off: false,
     n_layers: 64,
     n_mtp_blocks: 0,
     hidden_dim: 16,

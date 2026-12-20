@@ -101,6 +101,7 @@
 //! while the prompt is still being written (#61 step 5). Both stay at
 //! the full every-layer-every-position number.
 
+use frink_core::attention::FlashAttn;
 use frink_core::kv_swa::KvWindow;
 
 use crate::config::ModelConfig;
@@ -298,6 +299,64 @@ pub fn host_kv_types_from_env(
 ) -> Result<frink_core::kv_store::KvTypes, String> {
     let (ctk, ctv) = kv_types_from_env();
     host_kv_types(backend, &ctk, &ctv)
+}
+
+/// The variable `-fa` / `--flash-attn` sets, as `-ctk` sets `FRINK_CTK`:
+/// `auto` (the default), `on` or `off`.
+pub const FLASH_ATTN_ENV: &str = "FRINK_FLASH_ATTN";
+
+/// `-fa` as a run on `backend` over a store of `types` can honour it, or
+/// why not. `on` and `auto` are what every backend's attention is.
+/// `off` is llama.cpp's graph without flash attention, which frink has on
+/// the CPU for an f32 K/V cache
+/// (`frink_core::attention::FlashAttn::refusal`).
+pub fn host_flash_attn(
+    backend: crate::BudgetBackend,
+    types: frink_core::kv_store::KvTypes,
+    flash_attn: FlashAttn,
+) -> Result<FlashAttn, String> {
+    if flash_attn == FlashAttn::Off && backend != crate::BudgetBackend::Cpu {
+        return Err(
+            "--flash-attn off: frink runs llama.cpp's attention without flash attention on the \
+             CPU only, over an f32 cache. Add --device cpu -ctk f32 -ctv f32, or drop the flag"
+                .to_string(),
+        );
+    }
+    match flash_attn.refusal(types) {
+        Some(why) => Err(why),
+        None => Ok(flash_attn),
+    }
+}
+
+/// [`host_flash_attn`] for a process whose flags arrive in
+/// [`FLASH_ATTN_ENV`], `FRINK_CTK` and `FRINK_CTV`, as `frink run` and
+/// `frink-server` set them.
+pub fn host_flash_attn_from_env(backend: crate::BudgetBackend) -> Result<FlashAttn, String> {
+    host_flash_attn(
+        backend,
+        host_kv_types_from_env(backend)?,
+        flash_attn_from_env()?,
+    )
+}
+
+fn flash_attn_from_env() -> Result<FlashAttn, String> {
+    let Ok(value) = std::env::var(FLASH_ATTN_ENV) else {
+        return Ok(FlashAttn::Auto);
+    };
+    FlashAttn::from_name(value.trim())
+        .ok_or_else(|| format!("{FLASH_ATTN_ENV}={value}: expected auto, on or off"))
+}
+
+/// Refuses `-fa off` for a model whose attention is neither of
+/// llama.cpp's two graphs, so the flag would change nothing.
+pub fn refuse_flash_attn_off(model: &str) -> Result<(), String> {
+    if flash_attn_from_env()? == FlashAttn::Off {
+        return Err(format!(
+            "--flash-attn off: {model} has an attention of its own in frink, which does not \
+             follow the flag. Drop it"
+        ));
+    }
+    Ok(())
 }
 
 /// `FRINK_CTK` and `FRINK_CTV` as given, each `f16` when unset.
@@ -1181,6 +1240,31 @@ mod tests {
             host_kv_types(Cuda, "q8_0", "f16"),
             Ok(KvTypes::same(KvDtype::F32))
         );
+    }
+
+    /// `-fa off` is a graph the CPU has over f32 K and V; anywhere else
+    /// it is refused by name, and `auto` and `on` never are.
+    #[test]
+    fn flash_attention_off_is_the_cpus_over_f32_only() {
+        use crate::BudgetBackend::{Cpu, Cuda, Metal};
+        use frink_core::kv_store::{KvDtype, KvTypes};
+        let f32s = KvTypes::same(KvDtype::F32);
+        let f16s = KvTypes::same(KvDtype::F16);
+        assert_eq!(
+            host_flash_attn(Cpu, f32s, FlashAttn::Off),
+            Ok(FlashAttn::Off)
+        );
+        let err = host_flash_attn(Cpu, f16s, FlashAttn::Off).unwrap_err();
+        assert!(err.contains("f16/f16") && err.contains("-ctk f32"), "{err}");
+        for device in [Metal, Cuda] {
+            let err = host_flash_attn(device, f32s, FlashAttn::Off).unwrap_err();
+            assert!(err.contains("--device cpu"), "{err}");
+        }
+        for fa in [FlashAttn::Auto, FlashAttn::On] {
+            for (backend, types) in [(Cpu, f16s), (Cpu, f32s), (Metal, f16s), (Cuda, f32s)] {
+                assert_eq!(host_flash_attn(backend, types, fa), Ok(fa));
+            }
+        }
     }
 
     /// The dedicated engines keep one type for K and V and no q8_0

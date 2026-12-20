@@ -12,10 +12,9 @@
 use frink_core::attention::ggml_fa::tiled::{attend_cells, takes_tiled};
 use frink_core::attention::{
     apply_rope_interleaved, apply_rope_interleaved_back, apply_rope_interleaved_yarn,
-    causal_gqa_attention_biased, Yarn,
+    causal_gqa_attention_biased, AttnGraph, Yarn,
 };
 use frink_core::kv_q8::fwht_rows;
-use frink_core::kv_store::KvDtype;
 use frink_core::matmul::{rms_norm, rms_scale};
 use frink_core::par;
 use frink_core::weight_matrix::WeightMatrix;
@@ -93,6 +92,7 @@ pub struct Batch<'a> {
     pub cur: &'a [f32],
     pub n: usize,
     pub start_pos: usize,
+    pub graph: AttnGraph,
 }
 
 /// Feeds the batch's hidden states to `c` and returns the blocks they
@@ -182,7 +182,12 @@ impl Attention {
         selections: &mut Selections,
         batch: Batch<'_>,
     ) -> Vec<f32> {
-        let Batch { cur, n, start_pos } = batch;
+        let Batch {
+            cur,
+            n,
+            start_pos,
+            graph,
+        } = batch;
         let (nh, hd, eps) = (hp.n_head, hp.head_dim, hp.rms_eps);
         let history = hp.history[il].as_ref();
         let rope = match history {
@@ -238,7 +243,7 @@ impl Attention {
         // From 64 rows on, llama.cpp's flash attention (an f16 cache) is
         // another kernel, and int8 activations carry its last bits into
         // the logits.
-        let tiled = caches[il].raw.rows.dtype() == KvDtype::F16 && takes_tiled(n, hd);
+        let tiled = graph == AttnGraph::Flash && takes_tiled(n, hd);
         let mut low_rank = Vec::with_capacity(n * self.o_b.cols());
         for i in 0..n {
             let pos = start_pos + i;
@@ -266,7 +271,7 @@ impl Attention {
                     None,
                     &bias.repeat(nh),
                     Some(&self.sinks),
-                    n,
+                    graph,
                 )
             };
             for head in out.chunks_exact_mut(hd) {

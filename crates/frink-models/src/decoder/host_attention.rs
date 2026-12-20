@@ -3,7 +3,7 @@
 
 use frink_core::attention::ggml_fa::tiled;
 use frink_core::attention::{
-    causal_gqa_attention_prefill_shared_kv_split, causal_gqa_attention_softcap,
+    causal_gqa_attention_prefill_shared_kv_split, causal_gqa_attention_row,
 };
 use frink_core::kv_store::{KvDtype, KvRows, KvTypes};
 
@@ -163,6 +163,7 @@ impl Decoder {
         head_dim: usize,
         seq_len: usize,
     ) -> Vec<f32> {
+        let graph = self.config.attn_graph(1);
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         {
             // The CUDA kernels read f32 rows; an f16 host store takes the
@@ -171,6 +172,7 @@ impl Decoder {
                 if cuda_gqa_enabled()
                     && self.config.cache_geometry_uniform()
                     && self.alibi_slopes.is_none()
+                    && graph == AttnGraph::Flash
                 {
                     match frink_cuda::attn::launch_gqa_decode_resident(
                         layer, q, k, v, n_heads, n_kv_heads, head_dim, seq_len,
@@ -194,15 +196,20 @@ impl Decoder {
             }
         }
         let _ = layer;
-        causal_gqa_attention_softcap(
+        causal_gqa_attention_row(
             q,
             k,
             v,
             n_heads,
             n_kv_heads,
             head_dim,
+            head_dim,
             seq_len,
+            None,
+            None,
             self.config.attn_logit_softcap,
+            None,
+            graph,
         )
     }
 }

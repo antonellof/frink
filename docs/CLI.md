@@ -67,7 +67,7 @@ flag of its tool.
 | cli, server | `-rea` | Refused beside a `--chat-template-kwargs` that sets `enable_thinking` to the other value | frink does not keep the order across two flags |
 | cli, server | `--reasoning-effort` | Refused beside a `--chat-template-kwargs` that sets `reasoning_effort` to another value | Same |
 | cli, server | `--reasoning-preserve` | Refused beside a `--chat-template-kwargs` that sets `preserve_reasoning` to the other value. `--no-reasoning-preserve` likewise | Same |
-| cli, server | `-fa` | `on` / `auto` accepted, `off` refused. A bare `-fa` means `auto` | Fused attention is a backend property; use `FRINK_METAL_ATTN=0` or `--device cpu` |
+| cli, server | `-fa` | `on` / `auto` accepted; `off` runs on the CPU with `-ctk f32 -ctv f32` and is refused elsewhere, with `--mmproj`, and for the engines whose attention is their own (MLA, Kimi, GLM-5.2, the encoders). A bare `-fa` means `auto` | llama.cpp's graph without flash attention is written for an f32 cache on the CPU |
 | bench | `-p` | One value per run; lists and ranges are refused | Run the command once per value |
 | bench | `-n` | One value per run, as `-p` | Same |
 | bench | `-d` | One value per run, as `-p` | Same |
@@ -75,7 +75,7 @@ flag of its tool.
 | bench | `-ub` | One value per run; see `-b` | Same |
 | bench | `-pg` | One pair per run; refused on the Gemma-4 engine, which has no combined row yet | Same |
 | bench | `-m` | One model per run | `frink bench --suite` runs several, each in its own process |
-| bench | `-fa` | One value per run: `on` / `auto` accepted, `off` and comma-separated sweeps refused | One run measures one configuration |
+| bench | `-fa` | One value per run: `on` / `auto` accepted, `off` as in the cli, comma-separated sweeps refused | One run measures one configuration |
 | bench | `-ctk` | `f16` (the default) or `f32` on CPU and Metal, and `q8_0` on the CPU; a type the KV store would fall back from (`q4_0`, `q8_0` on Metal, ...) is refused, as is a sweep | A row labelled with a type it did not measure is not a measurement |
 | bench | `-ctv` | As `-ctk`, for V. A pair that differs runs on the CPU and is refused on Metal | Metal's device store holds K and V in one type |
 | bench | `-o` | `csv`, `json`, `jsonl` and `sql` carry llama-bench's field names and statistics (`avg_ts` the mean, `stddev_ts` the sample stddev), but llama.cpp-only fields (`cpu_mask`, `poll`, `split_mode`, `tensor_split`, `n_batch`, `n_ubatch`, `build_number`, ...) are absent rather than defaulted. `md` is frink's own table | A defaulted field would read as a measurement |
@@ -675,8 +675,12 @@ same prompt is KL 2.8e-6, and 8.2e-5 over 16 decode steps; llama.cpp's
 own quantization loss there is 3.7e-2 and frink's 2.8e-2. The graph
 was right; `attention_scale = 1` amplifies each engine's flips.
 
-`LLAMA_LOGITS_FLASH_ATTN=0` keeps the reference off its flash-attention
-path. `FRINK_CTK` sets the K cache type and `FRINK_CTV` the V cache
+`LLAMA_LOGITS_FLASH_ATTN=0` turns flash attention off on BOTH sides when
+the cache is f32. Over another cache frink keeps it on, and the engines
+with a softmax of their own (MLA, GLM-5.2) follow neither setting; the
+report's `attention:` line says whether the two sides ran the same
+graph. llama.cpp turns flash attention off for Grok by itself.
+`FRINK_CTK` sets the K cache type and `FRINK_CTV` the V cache
 type on BOTH sides, each `f16` when unset: `FRINK_CTK=f32 FRINK_CTV=f32`
 runs an f32 K/V cache, `FRINK_CTK=q8_0 FRINK_CTV=q8_0` a q8_0 one, and
 the pair may differ; the dumper reads the same two variables.
@@ -1498,7 +1502,7 @@ the median and population stddev; each keeps its raw `frink_samples`.)
 | `-t/--threads` | CPU threads (`0` = performance-core default) |
 | `-ngl/--n-gpu-layers` | `0` (the default) forces CPU; the layer count or more offloads every layer; a partial count is refused |
 | `-c/--ctx-size` | Context size (`0`, the default, is the GGUF's own) |
-| `-fa/--flash-attn` | `on` or `auto` (the default); `off` and sweeps are refused |
+| `-fa/--flash-attn` | `auto` (the default), `on`, or `off` on the CPU with `-ctk f32 -ctv f32`; sweeps are refused |
 | `--list-devices` | Print the devices this build can run on and exit; with the `vulkan` feature, one `Vulkan<i>` row per visible device (frink uses `Vulkan0`), or why there is none |
 | `--no-warmup` | Time every repetition, with no discarded warmup. Refused with `--receipt` |
 | `--delay` | Seconds to sleep before each test |
@@ -1575,7 +1579,7 @@ projections only.
 | `-tgs` / `--tg-separate` | Decode each sequence to completion in turn instead of one step across all of them per call |
 | `-c` | `n_kv_max`; a combination needing more is skipped, and the skip is printed. `0` = the GGUF's `{arch}.context_length` |
 | `-ub` | Prompt tokens per forward call (default 512, upstream's `n_ubatch`) |
-| `-t`, `-ngl` | As `frink bench` |
+| `-t`, `-ngl`, `-fa` | As `frink bench`; the cache types come from `FRINK_CTK` and `FRINK_CTV` |
 | `--output-format` | `md` (default) or `jsonl` |
 | `--receipt`, `--backend-label` | Write a JSON receipt; the label must name the backend that ran or the receipt is refused, before the sweep and again at write time |
 | `--max-load` | The same quiet-host bar as `frink bench`; `0` waives it and the thermal and free-memory checks. The free-memory check counts the largest row's KV on top of the weights |
@@ -1583,7 +1587,7 @@ projections only.
 Refused by name, accepted only so a llama.cpp command line fails with a
 reason (and hidden from the short `-h`): `-b` (no logical batch
 distinct from `-ub`), `-kvu` / `--kv-unified` (every sequence has its
-own cache), `-fa` and `-tb` / `--threads-batch`. JSONL rows omit
+own cache) and `-tb` / `--threads-batch`. JSONL rows omit
 `n_batch`, `flash_attn` and `n_threads_batch`.
 
 Every row runs a discarded warmup pass and a timed pass, which must

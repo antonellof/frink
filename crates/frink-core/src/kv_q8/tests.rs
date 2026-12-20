@@ -156,6 +156,7 @@ fn fa_case_kv(
             None,
             (cap > 0.0).then_some(cap),
             None,
+            crate::attention::AttnGraph::Flash,
         );
         out[iq * h * dim..][..h * dim].copy_from_slice(&bits(&o));
     }

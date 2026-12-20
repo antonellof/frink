@@ -71,6 +71,13 @@ are the ones worth reading twice.
 - **A request with `logprobs` keeps far less per token** (#911): the chosen
   token and the 20 likeliest, where it kept the whole vocabulary's
   probabilities until the answer was rendered. The answer is the same.
+- **`-fa off` runs on the CPU (#908).** With `-ctk f32 -ctv f32` the CLI,
+  the server, `frink bench` and `frink batched-bench` take llama.cpp's
+  attention without flash attention, on a decode step and a batch alike.
+  It used to be refused everywhere. It still is, by name, on a GPU, over
+  another cache type, with `--mmproj`, and for the engines whose attention
+  is their own. `FRINK_FLASH_ATTN` carries the flag, and `frink parity`
+  says whether both sides ran the same graph.
 
 ### Fixed
 

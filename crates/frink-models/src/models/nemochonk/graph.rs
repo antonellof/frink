@@ -39,7 +39,9 @@ pub(super) fn forward(
         };
         let mixed = match (&layer.mixer, cache) {
             (Mixer::Gdp(g), LayerState::Gdp(s)) => g.forward(hp, s, &cur, n),
-            (Mixer::Attention(a), LayerState::Attention(c)) => a.forward(hp, c, &cur, n, start_pos),
+            (Mixer::Attention(a), LayerState::Attention(c)) => {
+                a.forward(hp, c, &cur, n, start_pos, engine.attn_graph(n))
+            }
             _ => unreachable!("new_state builds each layer's own kind"),
         };
         streams.write(&layer.site, &mixed);
