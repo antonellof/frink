@@ -1,8 +1,9 @@
 #version 450
 // The gated delta rule (delta-net-base.cpp:289-365; ggml-vulkan's
 // gated_delta_net.comp; frink_core::gdn::delta_step) over `positions`
-// tokens of one sequence, in order, with the l2 norms of q and k
-// (qwen35.cpp:296-297, ggml_l2_norm: x / max(||x||, eps)) folded in.
+// tokens of one sequence, in order, with the l2 norms of q and k folded
+// in: build_gdn_l2_norm (models.h:14), ggml_rms_norm at eps / n and then
+// a scale by 1 / sqrt(n), so eps is inside the root.
 //
 // One workgroup per V head h, reading K head kh (Tiled: h % n_k,
 // Grouped: h / (n_v / n_k)). Per token:
@@ -73,11 +74,11 @@ void main() {
             sq += qv * qv;
             sk += kv * kv;
         }
-        float q_scale = 1.0 / max(sqrt(reduce(sq)), eps);
-        float k_scale = 1.0 / max(sqrt(reduce(sk)), eps);
+        float q_rms = 1.0 / sqrt(reduce(sq) / float(n) + eps / float(n));
+        float k_rms = 1.0 / sqrt(reduce(sk) / float(n) + eps / float(n));
         for (uint i = tid; i < n; i += 64u) {
-            qs[i] = x[qb + i] * q_scale;
-            ks[i] = x[kb + i] * k_scale;
+            qs[i] = x[qb + i] * q_rms * scale;
+            ks[i] = x[kb + i] * k_rms * scale;
         }
         barrier();
         float beta = gates[b * p.n_v + h];

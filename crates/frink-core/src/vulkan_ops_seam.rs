@@ -199,15 +199,16 @@ fn the_vulkan_attention_over_its_f16_cache_is_the_cpu_attention() {
 
 /// The gated delta net's three device ops chained in one submission
 /// (gates, conv, delta rule) over three positions, against the CPU
-/// functions `frink_models::gdn` runs a decode token with: `softplus`,
-/// `conv_step` and SiLU, `l2_normalize`, `delta_step`, a position at a
-/// time. Both head maps; the outputs and the two states left behind.
+/// functions: `softplus`, `conv_step` and SiLU, `gdn_l2_norm`,
+/// `delta_step`, a position at a time. Both head maps; the outputs and
+/// the two states left behind. `eps` is large, so that its place in the
+/// norm shows.
 #[test]
 fn the_vulkan_gated_delta_net_is_the_cpu_one() {
-    use crate::gdn::{delta_step, l2_normalize, DeltaDims, HeadMap};
+    use crate::gdn::{delta_step, gdn_l2_norm, DeltaDims, HeadMap};
     use crate::mamba2::{conv_step, softplus};
     let Some(mut rt) = runtime() else { return };
-    let (n_k, n_v, s, d_conv, positions, eps) = (2usize, 4usize, 128usize, 4usize, 3usize, 1e-6);
+    let (n_k, n_v, s, d_conv, positions, eps) = (2usize, 4usize, 128usize, 4usize, 3usize, 0.5);
     let silu = |x: f32| x / (1.0 + (-x).exp());
     for map in [HeadMap::Tiled, HeadMap::Grouped] {
         let shape = DeltaShape {
@@ -286,8 +287,8 @@ fn the_vulkan_gated_delta_net_is_the_cpu_one() {
             let (q, rest) = x.split_at_mut(key_dim);
             let (k, v) = rest.split_at_mut(key_dim);
             for h in 0..n_k {
-                l2_normalize(&mut q[h * s..(h + 1) * s], eps);
-                l2_normalize(&mut k[h * s..(h + 1) * s], eps);
+                gdn_l2_norm(&mut q[h * s..(h + 1) * s], eps);
+                gdn_l2_norm(&mut k[h * s..(h + 1) * s], eps);
             }
             delta_step(dims, &mut ssm, q, k, v, &g, &bg, &mut o);
             want.extend_from_slice(&o);

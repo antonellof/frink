@@ -26,6 +26,12 @@ are the ones worth reading twice.
   pages back. A load of a model whose KV rows do not fit the store is
   refused by name; it used to be swapped in, and then every request
   failed.
+- **Qwen3.5 and Mamba blocks run ggml's SiLU and key norm** (#927). On
+  the CPU the gated delta net, KDA and the three Mamba blocks took libm's
+  `exp` for every SiLU, and the delta net kept its epsilon outside the
+  root of the query and key norm. Both are the pin's now, the norm on
+  Metal and Vulkan too. Small Qwen3.5, Qwen3-Next and Clover MoE files
+  are bit-exact against a native libllama on the CPU now.
 
 ## [0.80.0] - 2026-12-20
 

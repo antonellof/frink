@@ -1,5 +1,6 @@
 //! libggml's own answers at the pin for quantized and F32 CPU matmuls
-//! and for `ggml_soft_max` and `ggml_norm`, as f32 bits (#895, #918).
+//! and for `ggml_soft_max`, `ggml_norm` and `ggml_silu`, as f32 bits
+//! (#895, #918, #927).
 //! `tools/ggml_mul_mat_vectors.c` draws each weight and its
 //! activations from one LCG and runs `ggml_mul_mat` or
 //! `ggml_mul_mat_id` on one thread, the weight in the buffer llama.cpp
@@ -91,7 +92,7 @@ fn unit(draw: u32) -> f32 {
 
 /// One op's one-row cases in a file: the inputs, redrawn, and
 /// libggml's outputs as f32 bits.
-fn row_cases(text: &str, op: &str, shift: f32) -> Vec<(Vec<f32>, Vec<u32>)> {
+fn row_cases(text: &str, op: &str, scale: f32, shift: f32) -> Vec<(Vec<f32>, Vec<u32>)> {
     let mut cases: Vec<(Vec<f32>, Vec<u32>)> = Vec::new();
     for group in text.split(&format!("\n{op} n=")).skip(1) {
         let mut lines = group.lines();
@@ -99,7 +100,7 @@ fn row_cases(text: &str, op: &str, shift: f32) -> Vec<(Vec<f32>, Vec<u32>)> {
         let mut st = 777 + n as u32;
         let values = (0..n).map(|_| {
             st = st.wrapping_mul(1664525).wrapping_add(1013904223);
-            unit(st >> 8) * 4.0 + shift
+            unit(st >> 8) * scale + shift
         });
         let values = values.collect();
         let bits: Vec<u32> = lines
@@ -117,13 +118,20 @@ fn row_cases(text: &str, op: &str, shift: f32) -> Vec<(Vec<f32>, Vec<u32>)> {
 /// `ggml_soft_max`'s cases: scores and probabilities.
 #[allow(dead_code)] // read by frink-core's tests
 pub(crate) fn soft_max_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
-    row_cases(text, "soft_max", 0.0)
+    row_cases(text, "soft_max", 4.0, 0.0)
 }
 
 /// `ggml_norm`'s cases, with an epsilon of 1e-5.
 #[allow(dead_code)] // as above
 pub(crate) fn norm_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
-    row_cases(text, "norm", 1.0)
+    row_cases(text, "norm", 4.0, 1.0)
+}
+
+/// `ggml_silu`'s cases, in [-100, 100): an argument past 87 leaves the
+/// normal range of `exp`.
+#[allow(dead_code)] // as above
+pub(crate) fn silu_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
+    row_cases(text, "silu", 50.0, 0.0)
 }
 
 /// The harness's inputs for one weight shape, and the parsed header.

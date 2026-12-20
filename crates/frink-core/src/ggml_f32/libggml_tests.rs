@@ -7,7 +7,8 @@ use crate::tensor::Tensor;
 use crate::WeightMatrix;
 
 use crate::ggml_vectors::{
-    cases, norm_cases, soft_max_cases, Case, AARCH64, AARCH64_I8MM, X86_AVX2, X86_GENERIC,
+    cases, norm_cases, silu_cases, soft_max_cases, Case, AARCH64, AARCH64_I8MM, X86_AVX2,
+    X86_GENERIC,
 };
 
 /// The answers of the libggml build for this host's ISA, if there is one.
@@ -159,6 +160,41 @@ fn soft_max_is_libggmls_on_this_host() {
         soft_max(&mut scores, 1.0);
         let got: Vec<u32> = scores.iter().map(|v| v.to_bits()).collect();
         assert_eq!(got, want, "{} scores", want.len());
+    }
+}
+
+/// Each ISA's `ggml_silu`, on any host, over the values its registers
+/// cover.
+#[test]
+fn every_silu_body_is_its_builds_answer() {
+    for (file, body, lanes) in [
+        (AARCH64, SoftMaxBody::Neon, 4),
+        (AARCH64_I8MM, SoftMaxBody::Neon, 4),
+        (X86_AVX2, SoftMaxBody::Avx2, 8),
+        (X86_GENERIC, SoftMaxBody::Sse2, 4),
+    ] {
+        let mut seen = 0;
+        for (x, want) in silu_cases(file) {
+            let mut got = x.clone();
+            vec_silu_as(body, &mut got);
+            let whole = x.len() / lanes * lanes;
+            let got: Vec<u32> = got.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(got[..whole], want[..whole], "{body:?}, {} values", x.len());
+            seen += whole;
+        }
+        assert!(seen >= 256, "{body:?}: {seen} values");
+    }
+}
+
+/// The whole row, the values past the last group too.
+#[test]
+fn silu_is_libggmls_on_this_host() {
+    let Some(file) = host_file() else {
+        return;
+    };
+    for (x, want) in silu_cases(file) {
+        let got: Vec<u32> = silu_row(&x).iter().map(|v| v.to_bits()).collect();
+        assert_eq!(got, want, "{} values", want.len());
     }
 }
 

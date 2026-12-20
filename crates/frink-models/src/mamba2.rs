@@ -350,9 +350,11 @@ impl Mamba2 {
             let x = &xbc_all[r * w..r * w + d_inner];
             // :268-269: y + x * D per head, then silu(z) * y.
             for (hd, dd) in self.d.iter().enumerate() {
-                for i in hd * head_dim..(hd + 1) * head_dim {
+                let head = hd * head_dim..(hd + 1) * head_dim;
+                let gate = frink_core::ggml_f32::silu_row(&z[head.clone()]);
+                for (i, gate) in head.zip(gate) {
                     y[i] += x[i] * dd;
-                    y[i] *= silu(z[i]);
+                    y[i] *= gate;
                 }
             }
             // :271-274: an RMSNorm over each group's d_inner / n_group
@@ -374,11 +376,6 @@ impl Mamba2 {
             self.out_proj.apply_batch(&ys, rows)
         }
     }
-}
-
-#[inline]
-fn silu(x: f32) -> f32 {
-    x / (1.0 + (-x).exp())
 }
 
 #[cfg(test)]

@@ -220,6 +220,10 @@ jobs:
       # Sequences decoding at once, in the library and through the routes,
       # answer what each answers alone (#875).
       - run: cargo test --release -p frink-models --features metal --test concurrent_metal_decodes --test metal_arena_sequences -- --ignored
+      # The delta net's kernels, the fused layers and the state-space
+      # prefill against the host's code. These are unit tests of the
+      # library, which no `--test` list above reaches (#927).
+      - run: cargo test -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill
       - run: cargo test -p frink-server --features metal concurrent_metal_tests -- --ignored
       # An image through the Metal decode (docs/plans/multimodal.md, step
       # 6a) and the Metal vision encoder (6b, `mmproj_metal_graphs`

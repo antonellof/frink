@@ -53,7 +53,8 @@
 //! causal conv's full window (`short_conv_kernel_size` = 4) past its
 //! initial zero-padded steps.
 
-use frink_core::matmul::{rms_norm, silu};
+use frink_core::gdn::gdn_l2_norm;
+use frink_core::matmul::rms_norm;
 use frink_core::weight_matrix::WeightMatrix;
 
 use crate::config::KdaConfig;
@@ -137,9 +138,7 @@ fn causal_conv_step(
             y[d] += weight[d * kernel_size + j] * src[d];
         }
     }
-    for v in y.iter_mut() {
-        *v = silu(*v);
-    }
+    frink_core::ggml_f32::vec_silu(&mut y);
 
     history.extend_from_slice(current);
     let max_hist_len = (kernel_size - 1) * dim;
@@ -148,14 +147,6 @@ fn causal_conv_step(
         history.drain(0..excess);
     }
     y
-}
-
-fn l2_normalize(v: &mut [f32], eps: f32) {
-    let norm_sq: f32 = v.iter().map(|x| x * x).sum();
-    let scale = 1.0 / (norm_sq + eps).sqrt();
-    for x in v.iter_mut() {
-        *x *= scale;
-    }
 }
 
 fn sigmoid(x: f32) -> f32 {
@@ -216,8 +207,9 @@ pub fn kda_forward_token(
         let mut k_h = k[base..base + cfg.head_dim].to_vec();
         let v_h = &v[base..base + cfg.head_dim];
 
-        l2_normalize(&mut q_h, 1e-6);
-        l2_normalize(&mut k_h, 1e-6);
+        // kimi-linear.cpp:345-348: `f_norm_rms_eps`.
+        gdn_l2_norm(&mut q_h, rms_norm_eps);
+        gdn_l2_norm(&mut k_h, rms_norm_eps);
         for x in q_h.iter_mut() {
             *x *= scale;
         }
@@ -554,7 +546,7 @@ mod tests {
         let mut history = Vec::new();
         let y = causal_conv_step(&weight, &mut history, &[3.0], 3, 1);
         // silu(2.0 * 3.0) = silu(6.0)
-        let expected = silu(6.0);
+        let expected = frink_core::matmul::silu(6.0);
         assert!((y[0] - expected).abs() < 1e-5);
         assert_eq!(history, vec![3.0]);
     }

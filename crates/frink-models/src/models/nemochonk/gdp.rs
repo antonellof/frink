@@ -9,8 +9,8 @@
 //! ([`frink_core::gdn::delta_product_step`]).
 
 use frink_core::gdn::{delta_product_step, gdn_l2_norm, DeltaDims, HeadMap};
+use frink_core::ggml_f32::vec_silu;
 use frink_core::mamba2::{conv_rows, softplus};
-use frink_core::matmul::swiglu;
 use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::WeightMatrix;
 
@@ -102,8 +102,7 @@ impl Gdp {
             &mut mixed,
             |_, sum| sum,
         );
-        // `ggml_silu` by the vector exponential ggml takes.
-        let mut mixed = swiglu(&mixed, &vec![1.0; n * width]);
+        mixed.chunks_exact_mut(width).for_each(vec_silu);
 
         let beta: Vec<f32> = mul_mat(&self.beta, x, n)
             .iter()
@@ -156,7 +155,9 @@ impl Gdp {
             );
         }
         // Gated first, then normed per head: the reverse of Qwen3.5's.
-        let gated = swiglu(&mul_mat(&self.gate, x, n), &out);
+        let mut gated = mul_mat(&self.gate, x, n);
+        gated.chunks_exact_mut(inner).for_each(vec_silu);
+        gated.iter_mut().zip(&out).for_each(|(g, o)| *g *= o);
         let normed: Vec<f32> = gated
             .chunks_exact(inner)
             .flat_map(|row| self.norm.apply(row, hp.rms_eps))

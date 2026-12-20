@@ -52,7 +52,8 @@
 //! does by default from llama.cpp `ee467158` on; [`crate::gdn_fused`]
 //! cuts them by row into the same matrices.
 
-use frink_core::gdn::{delta_step, l2_normalize, DeltaDims, HeadMap};
+use frink_core::gdn::{delta_step, gdn_l2_norm, DeltaDims, HeadMap};
+use frink_core::ggml_f32::{silu_row, vec_silu};
 use frink_core::mamba2::{conv_step, softplus};
 use frink_core::matmul::rms_norm;
 use frink_core::recurrent_state::RecurrentState;
@@ -449,8 +450,9 @@ impl Gdn {
                 let z = &z_all[r * value_dim..(r + 1) * value_dim];
                 for hd in 0..n_v {
                     let normed_head = rms_norm(&o[hd * s..(hd + 1) * s], &self.norm, rms_eps);
+                    let gate = silu_row(&z[hd * s..(hd + 1) * s]);
                     for i in 0..s {
-                        y[hd * s + i] = normed_head[i] * silu(z[hd * s + i]);
+                        y[hd * s + i] = normed_head[i] * gate[i];
                     }
                 }
             }
@@ -470,17 +472,15 @@ impl Gdn {
                 &qkv_all[r * conv_dim..(r + 1) * conv_dim],
                 &mut conv_out,
             );
-            for x in conv_out.iter_mut() {
-                *x = silu(*x);
-            }
+            vec_silu(&mut conv_out);
             let (q, rest) = conv_out.split_at_mut(key_dim);
             let (k, v) = rest.split_at_mut(key_dim);
             // :296-297: l2 per head, with the RMS epsilon (a literal
             // in `clover-moe.cpp:369-370`, `crate::gdn_l2_eps`).
             let l2_eps = h.l2_eps.value(rms_eps);
             for hd in 0..n_k {
-                l2_normalize(&mut q[hd * s..(hd + 1) * s], l2_eps);
-                l2_normalize(&mut k[hd * s..(hd + 1) * s], l2_eps);
+                gdn_l2_norm(&mut q[hd * s..(hd + 1) * s], l2_eps);
+                gdn_l2_norm(&mut k[hd * s..(hd + 1) * s], l2_eps);
             }
             // The recurrence stays on the HOST, and that is THREE
             // measurements rather than an omission. Running it, the
@@ -501,8 +501,9 @@ impl Gdn {
             let z = &z_all[r * value_dim..(r + 1) * value_dim];
             for hd in 0..n_v {
                 let normed_head = rms_norm(&o[hd * s..(hd + 1) * s], &self.norm, rms_eps);
+                let gate = silu_row(&z[hd * s..(hd + 1) * s]);
                 for i in 0..s {
-                    y[hd * s + i] = normed_head[i] * silu(z[hd * s + i]);
+                    y[hd * s + i] = normed_head[i] * gate[i];
                 }
             }
         }
@@ -815,15 +816,13 @@ impl Gdn {
                 &qkv_all[r * conv_dim..(r + 1) * conv_dim],
                 &mut conv_out,
             );
-            for x in conv_out.iter_mut() {
-                *x = silu(*x);
-            }
+            vec_silu(&mut conv_out);
             let (q, rest) = conv_out.split_at_mut(key_dim);
             let (k, v) = rest.split_at_mut(key_dim);
             let l2_eps = h.l2_eps.value(rms_eps);
             for hd in 0..n_k {
-                l2_normalize(&mut q[hd * s..(hd + 1) * s], l2_eps);
-                l2_normalize(&mut k[hd * s..(hd + 1) * s], l2_eps);
+                gdn_l2_norm(&mut q[hd * s..(hd + 1) * s], l2_eps);
+                gdn_l2_norm(&mut k[hd * s..(hd + 1) * s], l2_eps);
             }
             q_all[r * key_dim..(r + 1) * key_dim].copy_from_slice(q);
             k_all[r * key_dim..(r + 1) * key_dim].copy_from_slice(k);
@@ -831,11 +830,6 @@ impl Gdn {
         }
         (q_all, k_all, v_all, g_all, beta_gate)
     }
-}
-
-#[inline]
-fn silu(x: f32) -> f32 {
-    x / (1.0 + (-x).exp())
 }
 
 #[inline]
@@ -977,6 +971,70 @@ mod tests {
         let h = hp();
         assert_eq!((h.key_dim(), h.value_dim(), h.conv_dim()), (2, 4, 8));
         assert_eq!(h.state_floats(), (2 * 8, 2 * 2 * 2));
+    }
+
+    /// The query, key and value heads are ggml's nodes: `ggml_silu` over
+    /// the whole `[q | k | v]` row (qwen35.cpp:449), whose last values
+    /// take libm `expf`, then `build_gdn_l2_norm` per head, `eps` inside
+    /// the root. The taps pass the input through, and `eps` is as large
+    /// as the heads, so a clamp by it gives other numbers.
+    #[test]
+    fn the_conv_row_and_the_key_heads_are_ggmls() {
+        let h = GdnHparams {
+            d_conv: 2,
+            head_dim: 3,
+            n_k_heads: 5,
+            n_v_heads: 5,
+            ..hp()
+        };
+        let conv_dim = h.conv_dim();
+        assert_eq!(conv_dim % 4, 1, "a value past the last group of lanes");
+        let mut seed = 927u32;
+        let mut rnd = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    ((seed >> 8) as f32 / 16777216.0 - 0.5) * 6.0
+                })
+                .collect()
+        };
+        let mat = |rows: usize, v: Vec<f32>| WeightMatrix::F32(Tensor::new(v, vec![rows, 1]));
+        let m = Gdn {
+            h,
+            qkv: mat(conv_dim, vec![0.0; conv_dim]),
+            z_proj: mat(h.value_dim(), vec![0.0; h.value_dim()]),
+            conv1d: [0.0f32, 1.0].repeat(conv_dim).into(),
+            dt_bias: vec![0.0; h.n_v_heads].into(),
+            a: vec![-1.0; h.n_v_heads].into(),
+            beta_alpha: BetaAlpha {
+                beta: mat(h.n_v_heads, vec![0.0; h.n_v_heads]),
+                alpha: mat(h.n_v_heads, vec![0.0; h.n_v_heads]),
+            },
+            norm: vec![1.0; h.head_dim].into(),
+            out_proj: WeightMatrix::F32(Tensor::new(
+                vec![0.0; h.value_dim()],
+                vec![1, h.value_dim()],
+            )),
+        };
+        let (rows, eps) = (4, 2.0f32);
+        let qkv = rnd(rows * conv_dim);
+        let gates = vec![0.0f32; rows * h.n_v_heads];
+        let (conv, ssm) = h.state_floats();
+        let mut state = RecurrentState::zeros(conv, ssm);
+        let (q, k, v, _, _) =
+            m.conv_and_gates_for_rows(rows, &qkv, &gates, &gates, &mut state, eps);
+        let (mut want_q, mut want_k, mut want_v) = (Vec::new(), Vec::new(), Vec::new());
+        for row in qkv.chunks_exact(conv_dim) {
+            let mut row = silu_row(row);
+            let (qk, values) = row.split_at_mut(2 * h.key_dim());
+            for head in qk.chunks_exact_mut(h.head_dim) {
+                gdn_l2_norm(head, eps);
+            }
+            want_q.extend_from_slice(&qk[..h.key_dim()]);
+            want_k.extend_from_slice(&qk[h.key_dim()..]);
+            want_v.extend_from_slice(values);
+        }
+        assert_eq!((q, k, v), (want_q, want_k, want_v));
     }
 
     /// The device head IS this one: same convolution, same SiLU, same
@@ -1210,9 +1268,9 @@ mod tests {
             for hd in 0..h.n_v_heads {
                 let normed_head =
                     rms_norm(&o[hd * h.head_dim..(hd + 1) * h.head_dim], &m.norm, eps);
+                let gate = silu_row(&z_all[hd * h.head_dim..(hd + 1) * h.head_dim]);
                 for i in 0..h.head_dim {
-                    ys[hd * h.head_dim + i] =
-                        normed_head[i] * super::silu(z_all[hd * h.head_dim + i]);
+                    ys[hd * h.head_dim + i] = normed_head[i] * gate[i];
                 }
             }
             let host_out = m.out_proj.apply(&ys);

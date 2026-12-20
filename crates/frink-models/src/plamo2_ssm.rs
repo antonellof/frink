@@ -298,9 +298,7 @@ impl Plamo2Ssm {
             }
             // :262-277: the conv over this token and the state, SiLU, no bias.
             conv_step(&mut state.conv, &self.conv1d, h.d_conv, &x, &mut xc);
-            for v in xc.iter_mut() {
-                *v = silu(*v);
-            }
+            frink_core::ggml_f32::vec_silu(&mut xc);
             // :283-297: B, C, dt from one projection, each RMS-normed.
             let bcdt = self.x_proj.apply(&xc);
             let (b, rest) = bcdt.split_at(d_state);
@@ -326,8 +324,10 @@ impl Plamo2Ssm {
             );
             // :333-335: y + x * D (D per head), then silu(z) * y.
             for (hh, &d) in self.d.iter().enumerate().take(h.n_heads) {
-                for i in hh * head_dim..(hh + 1) * head_dim {
-                    y[i] = (y[i] + xc[i] * d) * silu(z[i]);
+                let head = hh * head_dim..(hh + 1) * head_dim;
+                let gate = frink_core::ggml_f32::silu_row(&z[head.clone()]);
+                for (i, gate) in head.zip(gate) {
+                    y[i] = (y[i] + xc[i] * d) * gate;
                 }
             }
             ys[r * d_inner..(r + 1) * d_inner].copy_from_slice(&y);
@@ -338,11 +338,6 @@ impl Plamo2Ssm {
             self.out_proj.apply_batch(&ys, rows)
         }
     }
-}
-
-#[inline]
-fn silu(x: f32) -> f32 {
-    x / (1.0 + (-x).exp())
 }
 
 #[cfg(test)]
