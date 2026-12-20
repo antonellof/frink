@@ -312,6 +312,22 @@ fn a_refused_image_prompt_frees_its_row() {
     assert_eq!(ids, want);
 }
 
+/// A prefill that fails leaves the `running` gauge at zero (#976).
+///
+/// Sabotage: drop the store before the worker's `recv`.
+#[test]
+fn the_running_gauge_returns_to_zero_after_a_failed_prefill() {
+    let (fixture, attention) = TEXT;
+    let decoder = decoder(fixture);
+    let ends: Arc<[Chunk]> = prompt(&decoder, attention, 1)[..2].to_vec().into();
+    let batcher = ContinuousBatcher::spawn_with_config(decoder, identity_decode(), config(64));
+    match batcher.generate(ends, params(), StopTokens::default()) {
+        Err(DecodeError::Unsupported(why)) => assert_eq!(why, ENDS_WITH_AN_IMAGE),
+        other => panic!("not refused: {other:?}"),
+    }
+    super::cancel::assert_nothing_seated(&batcher);
+}
+
 /// Its client gone by the time it is queued, an image request ends
 /// `cancelled` with its blocks back and no token generated.
 #[test]

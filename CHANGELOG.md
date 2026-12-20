@@ -76,6 +76,9 @@ are the ones worth reading twice.
 - **A schema whose `$ref` leads only to itself is a 400** (#898), as in
   llama-server, in `response_format` as in a tool's `parameters`, where it
   names the tool. It was a 500.
+- **`GET /slots` shows an idle server as idle** (#976). Under continuous
+  batching the seats of the last request stayed `is_processing` after its
+  answer, until the next request came.
 - **A forced Gemma 4 call can follow a continued thought** (#898). With a
   thought to continue and a forced `tool_choice`, the model could not go
   on with it: it had to open another or call at once. Where the continued

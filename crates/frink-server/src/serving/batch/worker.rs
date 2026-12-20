@@ -377,6 +377,9 @@ pub(super) fn worker_loop(
         // chunking, or a job waiting for capacity that an in-flight row
         // will return, there is always work to do on the next tick.
         if rows.is_empty() && prefills.is_empty() && waiting.is_empty() {
+            // Whatever ended the last request, nothing is seated while
+            // the worker waits: the store below ran before it ended.
+            counters.running.store(0, Ordering::Relaxed);
             match rx.recv() {
                 Ok(job) => waiting.push_back(job),
                 Err(_) => break,
@@ -415,8 +418,8 @@ pub(super) fn worker_loop(
         }
         let held = rows.blocks_held() + prefills.iter().map(|p| p.blocks).sum::<usize>();
         counters.peak_blocks.fetch_max(held, Ordering::Relaxed);
-        // After the flush and the admission, so the last request to
-        // finish reads as gone before an idle worker blocks.
+        // After the flush and the admission. A row that ends later in this
+        // tick is counted out by the next one, or before the worker blocks.
         counters
             .running
             .store(rows.len() + prefills.len(), Ordering::Relaxed);

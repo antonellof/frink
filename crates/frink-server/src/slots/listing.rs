@@ -200,6 +200,35 @@ mod tests {
         assert!(listing(true, &state, query(Some("1"))).is_ok());
     }
 
+    /// After the last answer every seat is free again, with no later
+    /// request to say so (#976).
+    ///
+    /// Sabotage: drop the store before the recv in `worker_loop`.
+    #[tokio::test]
+    async fn every_seat_is_free_after_the_last_answer() {
+        let app = crate::tests::test_app_with_state(Arc::new(batched_state(3)));
+        let (status, body) = crate::tests::post_json_uri(
+            &app,
+            frink_api::routes::V1_COMPLETIONS,
+            json!({"model": "m", "prompt": "abc", "max_tokens": 4}),
+        )
+        .await;
+        assert_eq!(status.as_u16(), 200, "{body}");
+        // The worker answers first and counts after.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let (status, slots) = crate::tests::get_json_uri(&app, frink_api::routes::SLOTS).await;
+            assert_eq!(status.as_u16(), 200, "{slots}");
+            let slots = slots.as_array().expect("a list");
+            assert_eq!(slots.len(), 3);
+            if slots.iter().all(|s| s["is_processing"] == false) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{slots:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
     /// `--no-slots` is upstream's 501, in its words.
     #[test]
     fn the_switch_off_is_upstreams_refusal() {
