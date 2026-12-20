@@ -116,10 +116,47 @@ fn the_template_says_which_family_thinks() {
                   {{ m.content }}{% endfor %}";
     assert_eq!(family(closes), Some(ReasoningFormat::Think));
 
+    // Muse Glimmer, and not Muse Spark, whose template upstream knows by
+    // `to=commentary`.
+    let glimmer = format!("{{# <atem:function_calls> <|eom|> #}}{turns}");
+    assert_eq!(family(&glimmer), Some(ReasoningFormat::MuseGlimmer));
+    let spark = format!("{{# to=commentary #}}{glimmer}");
+    assert_eq!(family(&spark), None);
+
     for deepseek in [
         include_str!("../../tests/llama_renders/deepseek-ai-DeepSeek-V3.2.jinja"),
         include_str!("../../tests/llama_renders/deepseek-ai-DeepSeek-V4.jinja"),
     ] {
         assert_eq!(family(deepseek), Some(ReasoningFormat::DeepSeekV32));
     }
+}
+
+/// MiniMax-M1's template says nothing about thoughts and its prompt opens
+/// none, so the name decides, and the model's own opener begins the block.
+/// The reply has the shape that `function_call_guide.md` in the model's
+/// repository shows.
+///
+/// Sabotage: leave "minimax" out of `ReasoningFormat::infer`.
+#[test]
+fn minimax_m1_opens_its_thought_itself() {
+    let source = "{% for m in messages %}<beginning_of_sentence>{{ m.role }}\n\
+                  {{ m.content }}<end_of_sentence>\n{% endfor %}\
+                  {% if add_generation_prompt %}<beginning_of_sentence>ai name=assistant\n{% endif %}";
+    let template = PromptTemplate::as_served(source, "<s>", "</s>", Map::new());
+    let posture = OutputPosture::resolve_full(
+        template.reasoning_format("MiniMax-M1-80k"),
+        template.tool_call_format("MiniMax-M1-80k"),
+        "<beginning_of_sentence>ai name=assistant\n",
+    );
+    let text = "<think>\nTwo and two.\n</think>\n\nFour.";
+    let whole = parse_output(text, &[], posture.clone());
+    assert_eq!(whole.content, "Four.");
+    assert_eq!(
+        whole.reasoning.as_deref().map(str::trim),
+        Some("Two and two.")
+    );
+    let each = text.split_inclusive(|_: char| true);
+    let sent = streamed(&(posture, Vec::new()), each);
+    assert_eq!(sent.content, "Four.");
+    assert_eq!(sent.reasoning.trim(), "Two and two.");
 }

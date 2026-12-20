@@ -3,8 +3,9 @@
 # the deviation it is, named in docs/API.md or docs/CLI.md
 # (deviation:tool-preamble under API.md's Tool-call formats,
 # deviation:string-plus-undefined in CLI.md's chat template notes,
-# deviation:continued-thought-refused and deviation:block-opened-once
-# under API.md's Continuing a message).
+# deviation:continued-thought-refused, deviation:continued-message-refused,
+# deviation:block-opened-once and deviation:eos-before-the-reply under
+# API.md's Continuing a message).
 # src/llama_renders.rs fails on a difference that is not here, and on a
 # line here that now matches, so this list only shrinks. The full census
 # (every template llama.cpp bundles) runs in CI's oracle job,
@@ -67,6 +68,7 @@ deepseek-ai-DeepSeek-R1-Distill-Llama-8B/tool_round_trip deviation:tool-preamble
 deepseek-ai-DeepSeek-R1-Distill-Qwen-32B/tool_round_trip deviation:tool-preamble
 deepseek-ai-DeepSeek-V3.1/tool_round_trip deviation:tool-preamble
 fireworks-ai-llama-3-firefunction-v2/continued_answer deviation:continued-thought-refused
+fireworks-ai-llama-3-firefunction-v2/continued_text deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/continued_thought deviation:continued-thought-refused
 fireworks-ai-llama-3-firefunction-v2/plain deviation:string-plus-undefined
 fireworks-ai-llama-3-firefunction-v2/reasoning deviation:string-plus-undefined
@@ -92,6 +94,7 @@ ibm-granite-granite-4.0/continued_thought deviation:continued-thought-refused
 ibm-granite-granite-4.1/continued_answer deviation:continued-thought-refused
 ibm-granite-granite-4.1/continued_thought deviation:continued-thought-refused
 llama-cpp-rwkv-world/continued_answer deviation:block-opened-once
+llama-cpp-rwkv-world/continued_text deviation:block-opened-once
 llama-cpp-rwkv-world/continued_thought deviation:block-opened-once
 llama-cpp-rwkv-world/tool_round_trip deviation:tool-preamble
 llm-jp-llm-jp-4.1-8b-thinking/continued_answer deviation:continued-thought-refused
@@ -107,6 +110,7 @@ meta-llama-Llama-3.2-3B-Instruct/continued_thought deviation:continued-thought-r
 meta-llama-Llama-3.3-70B-Instruct/continued_answer deviation:continued-thought-refused
 meta-llama-Llama-3.3-70B-Instruct/continued_thought deviation:continued-thought-refused
 microsoft-Phi-3.5-mini-instruct/continued_answer deviation:continued-thought-refused
+microsoft-Phi-3.5-mini-instruct/continued_text deviation:eos-before-the-reply
 microsoft-Phi-3.5-mini-instruct/continued_thought deviation:continued-thought-refused
 microsoft-Phi-3.5-mini-instruct/tool_round_trip deviation:tool-preamble
 mistralai-Mistral-Nemo-Instruct-2407/continued_answer deviation:continued-thought-refused
@@ -114,18 +118,22 @@ mistralai-Mistral-Nemo-Instruct-2407/continued_thought deviation:continued-thoug
 moonshotai-Kimi-K2/continued_answer deviation:continued-thought-refused
 moonshotai-Kimi-K2/continued_thought deviation:continued-thought-refused
 muse-glimmer/continued_answer deviation:continued-thought-refused
+muse-glimmer/continued_text deviation:continued-message-refused
 muse-glimmer/continued_thought deviation:continued-thought-refused
 muse-spark/continued_answer deviation:continued-thought-refused
 muse-spark/continued_thought deviation:continued-thought-refused
 openai-gpt-oss-120b/continued_answer deviation:continued-thought-refused
+openai-gpt-oss-120b/continued_text deviation:continued-message-refused
 openai-gpt-oss-120b/continued_thought deviation:continued-thought-refused
 swiss-ai-Apertus-v1.5/continued_answer deviation:continued-thought-refused
 swiss-ai-Apertus-v1.5/continued_thought deviation:continued-thought-refused
 tencent-Hy3/continued_answer deviation:continued-thought-refused
 tencent-Hy3/continued_thought deviation:continued-thought-refused
 thinkingmachines-Inkling-2-Small/continued_answer deviation:continued-thought-refused
+thinkingmachines-Inkling-2-Small/continued_text deviation:continued-message-refused
 thinkingmachines-Inkling-2-Small/continued_thought deviation:continued-thought-refused
 thinkingmachines-Inkling/continued_answer deviation:continued-thought-refused
+thinkingmachines-Inkling/continued_text deviation:continued-message-refused
 thinkingmachines-Inkling/continued_thought deviation:continued-thought-refused
 unsloth-Apriel-1.5/continued_answer deviation:continued-thought-refused
 unsloth-Apriel-1.5/continued_thought deviation:continued-thought-refused

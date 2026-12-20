@@ -101,6 +101,9 @@ struct Inner {
     never_thinks: bool,
     /// How the template writes a `<think>` block ([`ThoughtTags`]).
     think_tags: Option<ThoughtTags>,
+    /// An empty thought between this template's own tags, whatever they
+    /// are ([`crate::thought_tags::empty_thought`]).
+    empty_thought: Option<(String, String)>,
     default_kwargs: Map<String, Value>,
     implied_tools: Option<crate::policy::parser::ToolCallFormat>,
     /// The grammar rule this template's calls have under `tool_choice:
@@ -276,18 +279,21 @@ impl PromptTemplate {
             .source()
             .is_some_and(crate::policy::parser::inkling::is_inkling_template);
         let reshape = Reshape::for_template(&template, bos, eos);
+        let render_probe = |messages: &[Value], opts: RenderOptions| {
+            let opts = RenderOptions {
+                bos_token: bos_token.clone(),
+                eos_token: eos_token.clone(),
+                ..opts
+            };
+            template.render(messages, &opts).ok()
+        };
+        let source = template.source().unwrap_or("");
         let think_tags = ThoughtTags::of(
-            template.source().unwrap_or(""),
+            source,
             crate::policy::parser::ReasoningFormat::THINK_TAGS,
-            |messages, opts| {
-                let opts = RenderOptions {
-                    bos_token: bos_token.clone(),
-                    eos_token: eos_token.clone(),
-                    ..opts
-                };
-                template.render(messages, &opts).ok()
-            },
+            render_probe,
         );
+        let empty_thought = crate::thought_tags::empty_thought(source, render_probe);
         let mut never_thinks = false;
         let (implied_reasoning, implied_tools) = if inkling {
             (
@@ -326,11 +332,16 @@ impl PromptTemplate {
                     .is_some_and(crate::tool_grammar::auto::is_coder_template)
                     .then_some(ToolCallFormat::Qwen3Coder)
             });
-            let source = template.source().unwrap_or("");
             let has_think = source.contains(ReasoningFormat::THINK_TAGS.0);
             let opened = || probe_opens_think(probe_render(&template, bos, eos, supports_thinking));
             let reasoning = if source.contains("<mm:think>") {
                 Some(ReasoningFormat::MiniMaxM3)
+            } else if source.contains("<atem:function_calls>")
+                && source.contains("<|eom|>")
+                // Muse Spark's, which upstream looks for first.
+                && !source.contains("to=commentary")
+            {
+                Some(ReasoningFormat::MuseGlimmer)
             } else if think_tags.as_ref().is_some_and(|tags| tags.used) || opened() {
                 Some(match tools {
                     // A `<tool_call>` ends this family's thought.
@@ -385,6 +396,7 @@ impl PromptTemplate {
                 implied_tools,
                 auto_calls,
                 think_tags,
+                empty_thought,
                 default_kwargs,
                 supports_thinking,
                 reshape,
@@ -431,6 +443,23 @@ impl PromptTemplate {
             open: open.to_string(),
             close: close.to_string(),
             used: true,
+        })
+    }
+
+    /// The generation prompt to write before a continued text that has no
+    /// thought, in place of the template's `own`.
+    pub(crate) fn text_lead(&self, own: &str) -> Option<String> {
+        crate::text_lead::of_reader(self.source().unwrap_or(""), own).or_else(|| {
+            let think = self.inner.think_tags.as_ref().filter(|tags| tags.used);
+            let (open, close) = match think {
+                Some(tags) => (&tags.open, &tags.close),
+                None => {
+                    let (open, close) = self.inner.empty_thought.as_ref()?;
+                    (open, close)
+                }
+            };
+            let before = own.find(open.as_str()).map_or(own, |at| &own[..at]);
+            Some(format!("{before}{open}{close}"))
         })
     }
 

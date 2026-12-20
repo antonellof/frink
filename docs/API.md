@@ -1217,7 +1217,10 @@ on in the reply.
   frink's does not.
 - A `session_id` keeps the reply in the message's place.
 
-Two differences from llama-server in the prompt, both listed by the render
+A text without a thought goes after the thought: an empty block is closed
+first, or the answer's header written, as llama.cpp does on that template.
+
+Four differences from llama-server in the prompt, all listed by the render
 census:
 
 - A message with a thought is a 501 where frink has no tags to write the
@@ -1228,6 +1231,12 @@ census:
 - RWKV World's template asks for a reply even when told not to, and
   llama-server then opens the thought twice, `<think><think>`. frink opens
   it once (`deviation:block-opened-once`).
+- gpt-oss, Muse Glimmer and Inkling refuse every continued message with a
+  501 (`deviation:continued-message-refused`).
+- Phi-3.5's template writes the end-of-sequence token whenever it is not
+  asked for a reply. llama-server builds the continued prompt from that
+  render, so its prompt reads `</s>|assistant|>`. frink's keeps the
+  template's `<|assistant|>` (`deviation:eos-before-the-reply`).
 
 On `/v1/responses`, a replayed `reasoning` item joins the assistant turn
 just before it as that turn's `reasoning_content`, replacing any it had,
