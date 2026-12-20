@@ -1,0 +1,13 @@
+{"cases": [
+ {"name": "positive, all three penalties", "logits": ["1.0", "2.0", "0.5", "-1.0"], "bias": ["1+1.5"], "accepted": [1, 1], "repeat": 1.75, "presence": 0.25, "frequency": 0.5},
+ {"name": "negative, all three penalties", "logits": ["-3.0", "-2.0", "-4.0", "-5.0"], "bias": ["1-1.5"], "accepted": [1, 1], "repeat": 1.75, "presence": 0.25, "frequency": 0.5},
+ {"name": "the bias makes a negative logit positive", "logits": ["0.3", "-1.0", "-5.0", "-5.0"], "bias": ["1+2"], "accepted": [1], "repeat": 2.0},
+ {"name": "the bias makes a positive logit negative", "logits": ["-1.5", "1.0", "-5.0", "-5.0"], "bias": ["1-2"], "accepted": [1], "repeat": 2.0},
+ {"name": "presence alone", "logits": ["1.0", "-1.0", "0.0", "0.0"], "bias": ["1+2.5"], "accepted": [1, 1], "presence": 1.0},
+ {"name": "frequency alone", "logits": ["1.0", "-1.0", "0.0", "0.0"], "bias": ["1+2.5"], "accepted": [1, 1], "frequency": 0.5},
+ {"name": "the bias makes the logit zero", "logits": ["0.3", "-1.0", "-5.0", "-5.0"], "bias": ["1+1"], "accepted": [1], "repeat": 3.0, "presence": 0.125},
+ {"name": "two entries for one token, in order", "logits": ["0.3", "0.7", "0.1", "0.2"], "bias": ["1+0.1", "2+9", "1-0.7"], "accepted": [1, 2], "repeat": 1.3},
+ {"name": "one subtraction", "logits": ["5.3", "1.7", "-0.9", "3.1"], "bias": ["0+0.1", "1+0.7"], "accepted": [0, 0, 1, 3, 3], "presence": 0.3, "frequency": 0.1},
+ {"name": "a ban stays one", "logits": ["1.0", "9.0", "0.5", "0.5"], "bias": ["1-inf"], "accepted": [1, 1], "repeat": 0.5, "presence": -2.0, "frequency": -2.0},
+ {"name": "a repeat penalty below 1 raises", "logits": ["2.0", "0.5", "-1.0", "-1.0"], "bias": ["1+0.25"], "accepted": [1], "repeat": 0.25}
+]}

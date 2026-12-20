@@ -324,10 +324,10 @@ mod tests {
     #[test]
     fn a_request_logit_bias_replaces_the_default_list() {
         let d = defaults(r#"{"logit_bias": ["1+5", "2-inf"], "ignore_eos": true}"#).expect("valid");
-        let resolve = |mut b: LogitBias| {
-            b.resolve(|_| Vec::new(), &[3]);
+        let resolve = |b: LogitBias| {
             let mut scores = vec![0.0f32; 4];
-            b.apply(&mut scores);
+            let entries = b.resolve(|_| Vec::new(), &[3]);
+            frink_models::sampling::logit_bias_arg::apply(&entries, &mut scores);
             scores
         };
         let silent = resolve(d.logit_bias(None, None, "/completion").expect("ok"));

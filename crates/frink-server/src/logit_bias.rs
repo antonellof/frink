@@ -1,4 +1,4 @@
-//! `logit_bias`: a per-token additive shift, applied before every mask.
+//! `logit_bias`: a per-token additive shift, applied before the penalties.
 //!
 //! OpenAI's field, and the last sampler knob this server refused. The
 //! refusal named three blockers and all three are closed now, which is
@@ -42,23 +42,19 @@
 //! caller asked for and did not get. A negative id is skipped, as
 //! upstream skips it, and so is an id past the vocabulary.
 //!
-//! # A constraint always wins, and the ORDER is not what makes it so
+//! # Where it runs
 //!
-//! A mask writes `-f32::INFINITY`; a bias is finite (clamped to `+-100`)
-//! or itself `-inf`. So `-inf + 100.0` is still `-inf` and `x + 100.0`
-//! is still masked afterwards: the intersection is the same whichever
-//! runs first, which is the property the whole mask closure already
-//! rests on ("no mask here ever clears a `-inf`").
+//! Before the penalties, as llama.cpp's chain has it, on every draw:
+//! [`LogitBias::resolve`] hands the shifts to the sampler's own
+//! parameters (`SamplingParams::logit_bias`), which the CLI's `-l` fills
+//! too, so there is no second place to add one (#953).
 //!
-//! That is worth writing down because the obvious claim -- "the bias
-//! must run first or `+100` beats a grammar" -- is FALSE, and was in
-//! this file until a sabotage that moved the bias after the masks
-//! left every test green. The bias runs first because llama.cpp
-//! applies it first, not because anything here depends on it.
-//!
-//! What a test CAN pin, and does, is the intersection itself: a token
-//! forced by a bias and forbidden by `allowed_token_ids` does not come
-//! back.
+//! A constraint still wins. `allowed_token_ids`, `bad_words`, the
+//! reasoning budget and a grammar write `-inf` after the bias and the
+//! penalties, so nothing lifts what they forbid. A ban made of a bias
+//! (`false`, `ignore_eos`) is `-inf` before the penalties, and stays one
+//! because a repeat penalty of 0 or less is refused
+//! (`frink_models::sampling::penalty_refusal`).
 //!
 //! # The server's list
 //!
@@ -288,71 +284,46 @@ impl LogitBias {
         self.entries.push(Entry::EndOfGeneration);
     }
 
-    /// Tokenizes every text key in place, so the order the request
-    /// wrote is the order the shifts are applied in, and lists the
-    /// model's end-of-generation tokens where a ban on them was asked
-    /// for.
+    /// The shifts by token, as [`SamplingParams::logit_bias`] takes them:
+    /// every text key tokenized where it stands, so the order the request
+    /// wrote is the order they are applied in, and the model's
+    /// end-of-generation tokens listed where a ban on them was asked for.
     ///
     /// `encode` must be llama.cpp's `common_tokenize(vocab, text,
     /// false)`: no BOS, special tokens read as text.
+    ///
+    /// [`SamplingParams::logit_bias`]: frink_models::sampling::SamplingParams::logit_bias
     pub(crate) fn resolve(
-        &mut self,
+        self,
         encode: impl Fn(&str) -> Vec<usize>,
         end_of_generation: &[usize],
-    ) {
-        if self.unresolved().is_none() {
-            return;
-        }
-        self.entries = std::mem::take(&mut self.entries)
+    ) -> Vec<BiasEntry> {
+        let shift = |id: usize, bias: f32| {
+            // An id no `i32` holds is past every vocabulary.
+            i32::try_from(id)
+                .ok()
+                .map(|token| BiasEntry { token, bias })
+        };
+        self.entries
             .into_iter()
             .flat_map(|entry| match entry {
-                Entry::Id(..) => vec![entry],
-                Entry::Text(text, bias) => encode(&text)
-                    .into_iter()
-                    .map(|id| Entry::Id(id, bias))
-                    .collect(),
+                Entry::Id(id, bias) => vec![(id, bias)],
+                Entry::Text(text, bias) => encode(&text).into_iter().map(|id| (id, bias)).collect(),
                 Entry::EndOfGeneration => end_of_generation
                     .iter()
-                    .map(|&id| Entry::Id(id, f32::NEG_INFINITY))
+                    .map(|&id| (id, f32::NEG_INFINITY))
                     .collect(),
             })
-            .collect();
-    }
-
-    /// The first entry no model has resolved: a text key, or the
-    /// end-of-generation ban. A generation must STOP on this rather
-    /// than answer unbiased.
-    pub(crate) fn unresolved(&self) -> Option<&str> {
-        self.entries.iter().find_map(|e| match e {
-            Entry::Text(text, _) => Some(text.as_str()),
-            Entry::EndOfGeneration => Some("the end-of-generation tokens `ignore_eos` bans"),
-            Entry::Id(..) => None,
-        })
+            .filter_map(|(id, bias)| shift(id, bias))
+            .collect()
     }
 
     /// Whether this request has anything to shift.
     ///
-    /// Read by `GenerationParams::needs_vocab_logits`: a backend that
-    /// folded `lm_head + argmax` onto the device returns a token id
-    /// rather than a vocabulary, and there would be nothing to bias.
+    /// False on a request that reached the sampler unresolved, which is
+    /// an error there: its bias is not in the sampling parameters yet.
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-
-    /// Adds each named bias to its token's logit, one `+=` per entry
-    /// in request order.
-    ///
-    /// An id past the end of the vocabulary is skipped rather than a
-    /// panic: the ids come from a caller and the logits from a
-    /// checkpoint, and a mismatch is a refusal's job, not an index's.
-    pub(crate) fn apply(&self, scores: &mut [f32]) {
-        for entry in &self.entries {
-            if let Entry::Id(id, bias) = entry {
-                if let Some(score) = scores.get_mut(*id) {
-                    *score += *bias;
-                }
-            }
-        }
     }
 }
 
@@ -366,8 +337,13 @@ mod tests {
     }
 
     fn applied(bias: &LogitBias, n: usize) -> Vec<f32> {
+        applied_with(bias, |_| Vec::new(), n)
+    }
+
+    fn applied_with(bias: &LogitBias, encode: impl Fn(&str) -> Vec<usize>, n: usize) -> Vec<f32> {
         let mut scores = vec![0.0f32; n];
-        bias.apply(&mut scores);
+        let entries = bias.clone().resolve(encode, &[]);
+        frink_models::sampling::logit_bias_arg::apply(&entries, &mut scores);
         scores
     }
 
@@ -403,7 +379,8 @@ mod tests {
     fn a_token_named_twice_gets_both_shifts_in_order() {
         let bias = parse(json!([[0, 100.0], [0, -100.0]]));
         let mut scores = vec![1e-6f32];
-        bias.apply(&mut scores);
+        let entries = bias.resolve(|_| Vec::new(), &[]);
+        frink_models::sampling::logit_bias_arg::apply(&entries, &mut scores);
         let in_order = (1e-6f32 + 100.0) + -100.0;
         assert_eq!(scores[0].to_bits(), in_order.to_bits());
         assert_ne!(
@@ -417,24 +394,19 @@ mod tests {
     /// tokens, in the place the request wrote it.
     #[test]
     fn a_text_key_is_tokenized_in_place() {
-        let mut bias = parse(json!({"1": 2.0, "ab": 3.0, "-": 1.0}));
-        assert_eq!(bias.unresolved(), Some("ab"));
+        let bias = parse(json!({"1": 2.0, "ab": 3.0, "-": 1.0}));
         assert!(!bias.is_empty());
-        bias.resolve(
-            |text| {
-                text.bytes()
-                    .map(|b| match b {
-                        b'a' => 2,
-                        b'b' => 3,
-                        _ => 1000,
-                    })
-                    .collect()
-            },
-            &[],
-        );
-        assert_eq!(bias.unresolved(), None);
+        let encode = |text: &str| {
+            text.bytes()
+                .map(|b| match b {
+                    b'a' => 2,
+                    b'b' => 3,
+                    _ => 1000,
+                })
+                .collect()
+        };
         // "ab" -> [2, 3]; "-" -> one id far past this vocabulary.
-        assert_eq!(applied(&bias, 4), vec![0.0, 2.0, 3.0, 3.0]);
+        assert_eq!(applied_with(&bias, encode, 4), vec![0.0, 2.0, 3.0, 3.0]);
     }
 
     /// `strtol`'s reading of a key, including the spellings Rust's
@@ -463,19 +435,6 @@ mod tests {
         for v in [json!({"-1": 5.0}), json!([[-1, 5.0]])] {
             assert!(parse(v).is_empty());
         }
-    }
-
-    /// **`-inf + 100` is still `-inf`.**
-    ///
-    /// The arithmetic that makes a constraint win regardless of which
-    /// runs first. Pinned on its own because the module's first draft
-    /// claimed the ORDER was what made it so, and it is not.
-    #[test]
-    fn a_bias_cannot_lift_a_masked_token() {
-        let bias = parse(json!({"0": 100.0}));
-        let mut scores = vec![f32::NEG_INFINITY, 0.0];
-        bias.apply(&mut scores);
-        assert_eq!(scores[0], f32::NEG_INFINITY, "a mask was lifted by a bias");
     }
 
     /// The empty forms several clients send on every request, which

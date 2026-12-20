@@ -207,13 +207,14 @@ pub(crate) fn sample_next(
              did not tokenize them"
         )));
     }
-    // A text `logit_bias` key, for the same reason: an unbiased answer
+    // A request's `logit_bias`, for the same reason: an unbiased answer
     // to a biased request.
-    if let Some(first) = params.logit_bias.unresolved() {
-        return Err(DecodeError::Unsupported(format!(
-            "a text `logit_bias` key reached the sampler unresolved (first: {first:?}); the \
-             decode path did not tokenize it"
-        )));
+    if !params.logit_bias.is_empty() {
+        return Err(DecodeError::Unsupported(
+            "`logit_bias` reached the sampler unresolved; the decode path did not move it \
+             into the sampling parameters"
+                .to_string(),
+        ));
     }
     if state.budget.is_none() {
         match &params.reasoning_budget {
@@ -249,10 +250,10 @@ pub(crate) fn sample_next(
         constraint_started,
         ..
     } = state;
-    // Everything that runs before a draw. None of these ever clears a
-    // `-inf` another wrote, so their order does not matter.
+    // The masks. None of these ever clears a `-inf` another wrote, so
+    // their order does not matter, and they run after the bias and the
+    // penalties, which the sampler applies, so neither can undo one.
     let mut before = |scores: &mut [f32]| {
-        params.logit_bias.apply(scores);
         if let Some(b) = budget.as_ref() {
             b.mask(scores);
         }

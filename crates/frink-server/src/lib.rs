@@ -2602,12 +2602,12 @@ fn run_generation_emit(
         resolved
             .token_mask
             .resolve(|text| model.encode(text, SpecialTokens::Parse));
-        // A text `logit_bias` key, at the same seam. llama.cpp
-        // tokenizes it with `common_tokenize(vocab, text, false)`: no
+        // `logit_bias`, at the same seam, into the parameters the
+        // sampler reads. llama.cpp tokenizes a text key with `common_tokenize(vocab, text, false)`: no
         // BOS and special tokens read as text, which is `AsText`. The
         // end-of-generation tokens `ignore_eos` bans are the model's
         // too.
-        resolved.logit_bias.resolve(
+        resolved.sampling.logit_bias = std::mem::take(&mut resolved.logit_bias).resolve(
             |text| model.encode(text, SpecialTokens::AsText),
             &model.end_of_generation(),
         );

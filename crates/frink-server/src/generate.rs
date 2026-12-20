@@ -1659,8 +1659,10 @@ pub struct GenerationParams {
     /// radix tree already holds, so it has no rows for those
     /// positions).
     pub prompt_logprobs: Option<usize>,
-    /// `logit_bias`: a per-token additive shift, applied BEFORE every
-    /// mask (`crate::logit_bias`).
+    /// `logit_bias` as the request spelled it (`crate::logit_bias`).
+    /// `run_generation_emit` resolves it against the model into
+    /// `sampling.logit_bias`, which is what the sampler reads, and leaves
+    /// this empty.
     pub logit_bias: crate::logit_bias::LogitBias,
     /// `skip_special_tokens: false`: keep the model's
     /// end-of-generation token in the answer.
