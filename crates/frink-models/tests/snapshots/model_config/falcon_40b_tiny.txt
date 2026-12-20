@@ -128,7 +128,7 @@ dec.layer[0].attn.norm_weight: LayerNormBias(weight len=32 sum=52.42794233560562
 dec.layer[0].moe.router: 1x32 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 128x32 F32 None up 128x32 F32 None down 32x128 F32 None])
 dec.layer[0].moe.norm_weight: LayerNormBias(weight len=32 sum=45.27189403772354 fnv=b195456ec0975677, bias len=32 sum=14.75825472921133 fnv=5c5a033cd2342477)
-dec.layer[0].moe.parallel: Some(TwoNorms)
+dec.layer[0].moe.parallel: Some(ParallelLayer { norm: TwoNorms, order: BranchesThenInput })
 dec.layer[0].moe.activation_counts: len=1
 dec.layer[1].attn.q_proj: 32x32 F32 None
 dec.layer[1].attn.k_proj: 16x32 F32 None
@@ -138,7 +138,7 @@ dec.layer[1].attn.norm_weight: LayerNormBias(weight len=32 sum=47.54849076271057
 dec.layer[1].moe.router: 1x32 F32 None
 dec.layer[1].moe.experts: Resident(n=1 [gate 128x32 F32 None up 128x32 F32 None down 32x128 F32 None])
 dec.layer[1].moe.norm_weight: LayerNormBias(weight len=32 sum=43.854015320539474 fnv=821fd7d540cbf480, bias len=32 sum=16.40667014941573 fnv=faa01bc24814130c)
-dec.layer[1].moe.parallel: Some(TwoNorms)
+dec.layer[1].moe.parallel: Some(ParallelLayer { norm: TwoNorms, order: BranchesThenInput })
 dec.layer[1].moe.activation_counts: len=1
 dec.layer[2].attn.q_proj: 32x32 F32 None
 dec.layer[2].attn.k_proj: 16x32 F32 None
@@ -148,5 +148,5 @@ dec.layer[2].attn.norm_weight: LayerNormBias(weight len=32 sum=47.57352137565613
 dec.layer[2].moe.router: 1x32 F32 None
 dec.layer[2].moe.experts: Resident(n=1 [gate 128x32 F32 None up 128x32 F32 None down 32x128 F32 None])
 dec.layer[2].moe.norm_weight: LayerNormBias(weight len=32 sum=46.6780920624733 fnv=dfe49c437422d7ec, bias len=32 sum=19.580377468839288 fnv=5862db212de80187)
-dec.layer[2].moe.parallel: Some(TwoNorms)
+dec.layer[2].moe.parallel: Some(ParallelLayer { norm: TwoNorms, order: BranchesThenInput })
 dec.layer[2].moe.activation_counts: len=1

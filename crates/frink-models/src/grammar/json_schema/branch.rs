@@ -17,6 +17,7 @@
 use super::error::{at, SchemaError};
 use super::primitives::{builtin, primitive};
 use super::value::JsonValue;
+use std::collections::HashSet;
 
 /// The branch `visit` takes, carrying the parts of the schema it needs.
 pub(super) enum Branch<'a> {
@@ -433,6 +434,7 @@ fn required_names(
         at: at(name),
         why: format!("expected an array, found {}", value.kind()),
     })?;
+    let declared: HashSet<&str> = properties.iter().map(|(k, _)| k.as_str()).collect();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let s = item.as_str().ok_or_else(|| SchemaError::BadValue {
@@ -440,7 +442,7 @@ fn required_names(
             at: at(name),
             why: format!("expected an array of strings, found a {}", item.kind()),
         })?;
-        if !properties.iter().any(|(k, _)| k == s) {
+        if !declared.contains(s) {
             return Err(SchemaError::BadValue {
                 keyword: "required".into(),
                 at: at(name),

@@ -1,7 +1,7 @@
 //! `crate::media`: the URL rules held to `handle_media`, the part
 //! joining held to `concat_content_parts`, the startup refusals, and (on
 //! CPU builds) an image sent as a `data:` URI through the HTTP layer of
-//! all three chat routes, against libmtmd + libllama's tokens.
+//! every route that takes one, against libmtmd + libllama's tokens.
 
 use std::path::{Path, PathBuf};
 
@@ -172,7 +172,7 @@ fn an_image_part_becomes_a_marker_and_a_decoded_image() {
         ])),
     ];
     let (out, media) = take_images(&history, None).unwrap().unwrap();
-    assert_eq!(media.images.len(), 1);
+    assert_eq!(media.images().len(), 1);
     assert!(media.marker.starts_with("<__media_") && media.marker.ends_with("__>"));
     assert_ne!(media.marker, new_marker(), "a marker per request");
     let text = |m: &ChatMessage| m.content.as_ref().unwrap().as_text();
@@ -197,7 +197,7 @@ fn several_image_parts_share_the_requests_marker_in_order() {
         message(json!([image("small"), image("large"), {"type": "text", "text": "b"}])),
     ];
     let (out, media) = take_images(&history, None).unwrap().unwrap();
-    let sizes: Vec<(usize, usize)> = media.images.iter().map(|i| (i.width, i.height)).collect();
+    let sizes: Vec<(usize, usize)> = media.images().iter().map(|i| (i.width, i.height)).collect();
     assert_eq!(
         sizes,
         [(40, 95), (31, 19), (105, 68)],
@@ -222,7 +222,7 @@ fn what_an_image_request_cannot_hold_is_refused_by_name() {
     let image = json!({"type": "image_url", "image_url": {"url": png_data_uri("small")}});
 
     let two = take_images(&[message(json!([image.clone(), image.clone()]))], None);
-    assert_eq!(two.unwrap().unwrap().1.images.len(), 2);
+    assert_eq!(two.unwrap().unwrap().1.images().len(), 2);
 
     let (status, msg) = refused(json!([{"type": "input_audio", "input_audio": {"data": "aGk="}}]));
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
@@ -256,7 +256,6 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     let mmproj = fixture("qwen3vl_mmproj_tiny.gguf");
     let loaded = crate::model::load_from_path(&text).unwrap().model;
     let none = || Conflicts {
-        continuous_batching: false,
         kv_pool: false,
         paged_kv: false,
         draft: false,
@@ -275,13 +274,6 @@ fn a_projector_that_cannot_serve_is_refused_at_startup() {
     assert!(check(&loaded, Some(&text), &mmproj, none()).is_ok());
     assert!(refusal(None, &mmproj, none()).contains("needs a model"));
     for (conflicts, needle) in [
-        (
-            Conflicts {
-                continuous_batching: true,
-                ..none()
-            },
-            "continuous batching",
-        ),
         (
             Conflicts {
                 kv_pool: true,
@@ -366,6 +358,10 @@ mod served {
     use crate::response_cache::ResponseCache;
     use crate::tests::{get_json_uri, post_json_uri, test_app_with_state, test_state};
     use crate::{chat_template, GgufModel, Model};
+
+    mod batched;
+    mod other_routes;
+    mod prefix;
 
     /// A libmtmd golden (`frink-models/tests/fixtures/mtmd_decode/`,
     /// `tools/oracle/mtmd_decode.cpp`): its text model and projector
@@ -459,6 +455,16 @@ mod served {
         images: &["tall", "small"],
     };
 
+    /// Two images through the MiniCPM-V tower (step 7) and a `llama` text
+    /// tower: an overview and 1 by 2 slices in their markers, then an
+    /// overview alone in its own.
+    const MINICPMV: Case = Case {
+        golden: "minicpmv26_two_b5",
+        text: "minicpmv_text",
+        mmproj: "minicpmv26_mmproj",
+        images: &["tall", "small"],
+    };
+
     /// The golden's prompt, its 32 greedy tokens (none of them an end of
     /// generation) and its cache rows: a row per text token and per
     /// image token, from its chunk lines.
@@ -487,11 +493,24 @@ mod served {
         (field("prompt "), tokens, rows)
     }
 
+    const CONTENT: &str = "{% for m in messages %}{{ m['content'] }}{% endfor %}";
+
     /// The case's text model served as `main` serves it, with its
     /// projector and a template that renders each message's
     /// content and nothing else, so the prompt the decode sees is the
     /// golden's.
     fn app(case: Case) -> (axum::Router, String) {
+        app_with(case, CONTENT, None)
+    }
+
+    /// [`app`] with another template, and a context of `limit` tokens.
+    fn app_with(case: Case, template: &str, limit: Option<usize>) -> (axum::Router, String) {
+        let (state, want) = state_with(case, template, limit);
+        (test_app_with_state(Arc::new(state)), want)
+    }
+
+    /// What [`app_with`] serves from.
+    fn state_with(case: Case, template: &str, limit: Option<usize>) -> (crate::AppState, String) {
         let Ok(crate::model::Checkpoint {
             model: crate::model::LoadedModel::Gguf(g),
             ..
@@ -505,6 +524,7 @@ mod served {
         let tower = VisionTower::open(fixture(&format!("{}_tiny.gguf", case.mmproj))).unwrap();
         let (_, tokens, _) = golden(case);
         let want = g.tokenizer.decode(&tokens);
+        let shape = frink_models::KvShape::host(&g.decoder.config);
         let model = Model::Gguf(GgufModel {
             decoder: Arc::new(g.decoder),
             tokenizer: Arc::new(g.tokenizer),
@@ -512,16 +532,15 @@ mod served {
             bos_id: g.bos_id,
             facts: g.facts,
             is_synthetic: false,
-            chat_template: chat_template::PromptTemplate::from_source(
-                Some("{% for m in messages %}{{ m['content'] }}{% endfor %}"),
-                None,
-                None,
-            ),
+            chat_template: chat_template::PromptTemplate::from_source(Some(template), None, None),
             draft: None,
-            mmproj: Some(Arc::new(tower)),
+            mmproj: Some(Arc::new(crate::media::ImageEncoder::new(tower))),
         });
-        let state = test_state(model, ResponseCache::new(4, Duration::from_secs(60)));
-        (test_app_with_state(Arc::new(state)), want)
+        let mut state = test_state(model, ResponseCache::new(4, Duration::from_secs(60)));
+        let active = state.active.get_mut().unwrap().as_mut().unwrap();
+        Arc::get_mut(active).unwrap().ceiling =
+            limit.map(|limit| Arc::new(crate::budget::ContextCeiling::new(Some(limit), shape)));
+        (state, want)
     }
 
     /// One content part of a golden's prompt.
@@ -564,7 +583,7 @@ mod served {
     /// `generate::generate`); the tokens go wrong.
     #[tokio::test]
     async fn an_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(ONE).await;
+        every_route_answers_libmtmds_tokens(ONE).await;
     }
 
     /// Two images in one request, through the three routes: libmtmd's
@@ -575,7 +594,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn several_images_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(TWO).await;
+        every_route_answers_libmtmds_tokens(TWO).await;
     }
 
     /// A Gemma 3 image through the three routes: the server's prompt
@@ -586,7 +605,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn a_gemma3_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(GEMMA3).await;
+        every_route_answers_libmtmds_tokens(GEMMA3).await;
     }
 
     /// A Pixtral image through the three routes: the tower's one marker
@@ -596,7 +615,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn a_pixtral_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(PIXTRAL).await;
+        every_route_answers_libmtmds_tokens(PIXTRAL).await;
     }
 
     /// A LLaVA image through the three routes: no marker around it, and
@@ -606,7 +625,7 @@ mod served {
     /// the tokens go wrong.
     #[tokio::test]
     async fn a_llava_image_reaches_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(LLAVA).await;
+        every_route_answers_libmtmds_tokens(LLAVA).await;
     }
 
     /// LLaVA 1.6's tiles through the three routes.
@@ -614,7 +633,7 @@ mod served {
     /// Sabotage: the overview before the tiles (`mmproj::markers`); red.
     #[tokio::test]
     async fn llava16_tiles_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(LLAVA16).await;
+        every_route_answers_libmtmds_tokens(LLAVA16).await;
     }
 
     /// Two tiled images in one request through the three routes: each
@@ -625,7 +644,7 @@ mod served {
     /// tokens go wrong.
     #[tokio::test]
     async fn idefics3_images_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(IDEFICS3).await;
+        every_route_answers_libmtmds_tokens(IDEFICS3).await;
     }
 
     /// A tiled image and a whole one through the three routes.
@@ -633,7 +652,16 @@ mod served {
     /// Sabotage: `</img>` dropped (`mmproj::markers`); red.
     #[tokio::test]
     async fn internvl_images_reach_libmtmds_tokens_through_every_chat_route() {
-        every_chat_route_answers_libmtmds_tokens(INTERNVL).await;
+        every_route_answers_libmtmds_tokens(INTERNVL).await;
+    }
+
+    /// A sliced image and a whole one through the three routes.
+    ///
+    /// Sabotage: no markers around an overview alone (`Chunks::image`);
+    /// red.
+    #[tokio::test]
+    async fn minicpmv_images_reach_libmtmds_tokens_through_every_chat_route() {
+        every_route_answers_libmtmds_tokens(MINICPMV).await;
     }
 
     /// An image's rows are counted before the encoder runs: a deployment
@@ -641,7 +669,7 @@ mod served {
     /// with the refusal any prompt too long gets, rather than encoding
     /// fourteen tiles first.
     ///
-    /// Sabotage: drop the ceiling's question from `media::chunks`; the
+    /// Sabotage: ignore what `admit` answers in `media::chunks`; the
     /// tiles are encoded and the chunks come back.
     #[test]
     fn a_prompt_past_the_context_is_refused_before_its_tiles_are_encoded() {
@@ -653,24 +681,25 @@ mod served {
             panic!("the text fixture loads on the generic decoder");
         };
         let tower = VisionTower::open(fixture("idefics3_mmproj_tiny.gguf")).unwrap();
+        let encoder = crate::media::ImageEncoder::new(tower);
         let (prompt, _, rows) = golden(IDEFICS3);
         let images = IDEFICS3.images.iter().map(|name| {
             let png = std::fs::read(fixture(&format!("images/{name}.png"))).unwrap();
-            decode_image(&png).unwrap()
+            LoadedImage::decode(&png).unwrap()
         });
-        let media = RequestMedia {
-            marker: "<__media__>".into(),
-            images: images.collect(),
-        };
+        let media = RequestMedia::new("<__media__>".into(), images.collect());
         let rendered = RenderedPrompt::new(prompt, 0);
         let shape = frink_models::KvShape::host(&g.decoder.config);
         let ask = |limit: usize| {
             let ceiling = crate::budget::ContextCeiling::new(Some(limit), shape);
-            let budget = crate::media::Budget {
-                ceiling: Some(&ceiling),
-                max_tokens: 8,
-            };
-            crate::media::chunks(&tower, &g.tokenizer, g.bos_id, &rendered, &media, budget)
+            let admit = |key: &PromptKey| Ok((ceiling.fit(key.rows().0, 8)?, None));
+            let text = TextSide::of(&g.decoder, &g.tokenizer, g.bos_id).unwrap();
+            crate::media::chunks(&encoder, &text, &rendered, &media, None, admit).map(|prompt| {
+                match prompt {
+                    crate::media::ImagePrompt::Ready(prompt, _) => prompt.chunks,
+                    _ => panic!("an image prompt gives chunks"),
+                }
+            })
         };
         match ask(rows) {
             Err(DecodeError::KvBudgetExceeded {
@@ -772,11 +801,21 @@ mod served {
         on_metal(INTERNVL).await;
     }
 
+    /// [`minicpmv_images_reach_libmtmds_tokens_through_every_chat_route`]
+    /// on Metal.
     #[cfg(feature = "metal")]
-    async fn on_metal(case: Case) {
+    #[tokio::test]
+    #[ignore = "needs an Apple Metal GPU"]
+    async fn on_metal_minicpmv_images_reach_libmtmds_tokens_through_every_chat_route() {
+        on_metal(MINICPMV).await;
+    }
+
+    /// Switches the Metal decode on, or says there is no GPU to.
+    #[cfg(feature = "metal")]
+    fn metal_on() -> bool {
         if frink_metal::gpu::probe().is_none() {
             eprintln!("skip: no Metal GPU detected");
-            return;
+            return false;
         }
         for (k, v) in [("FRINK_METAL", "1"), ("FRINK_METAL_ATTN", "1")] {
             if std::env::var(k).is_err() {
@@ -787,21 +826,32 @@ mod served {
             frink_core::metal_dense_enabled(),
             "Metal is off in this process; this run would test the CPU"
         );
+        true
+    }
+
+    #[cfg(feature = "metal")]
+    async fn on_metal(case: Case) {
+        if !metal_on() {
+            return;
+        }
         assert_eq!(
             crate::media::encoder_device(),
             frink_models::mmproj::decode::EncoderDevice::Metal,
             "a process started without --no-mmproj-offload encodes on Metal"
         );
         let before = frink_metal::metal_encode_stats().dispatches;
-        every_chat_route_answers_libmtmds_tokens(case).await;
+        every_route_answers_libmtmds_tokens(case).await;
         assert!(
             frink_metal::metal_encode_stats().dispatches > before,
             "no Metal dispatch was encoded, so this run proves nothing about Metal"
         );
     }
 
-    async fn every_chat_route_answers_libmtmds_tokens(case: Case) {
-        let (app, want) = app(case);
+    async fn every_route_answers_libmtmds_tokens(case: Case) {
+        every_route_of(app(case), case).await;
+    }
+
+    async fn every_route_of((app, want): (axum::Router, String), case: Case) {
         let (_, _, rows) = golden(case);
         let parts = parts(case);
         let chat: Vec<serde_json::Value> = parts
@@ -869,27 +919,7 @@ mod served {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["output"][0]["content"][0]["text"], want, "{body}");
         assert_eq!(body["usage"]["input_tokens"], rows, "{body}");
-    }
 
-    /// `count_tokens` cannot count an image's rows without encoding
-    /// it, so it refuses one by name rather than counting its marker.
-    #[tokio::test]
-    async fn count_tokens_refuses_an_image_by_name() {
-        let (app, _) = app(ONE);
-        let data = png_data_uri("large");
-        let (status, body) = post_json_uri(
-            &app,
-            "/v1/messages/count_tokens",
-            json!({"model": "m", "messages": [{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                    "data": data.trim_start_matches("data:image/png;base64,")}},
-            ]}]}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
-        assert!(
-            body.to_string().contains("count_tokens with an image"),
-            "{body}"
-        );
+        other_routes::answer_libmtmds_tokens(&app, case, &want, rows).await;
     }
 }

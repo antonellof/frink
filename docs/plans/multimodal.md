@@ -94,8 +94,10 @@ most used community ones), and by what each adds:
 5. **`internvl`** (InternVL 2.5 and 3; text `qwen2`): the same ViT with
    a class token and layer scales, and a grid of tiles chosen per image.
    Landed (below).
-6. **`minicpmv`** (MiniCPM-V 2.6 and 4; text `qwen2`): a dynamic tiling
-   scheme of its own.
+6. **`resampler`** (MiniCPM-V 2.5 to 4.5 and MiniCPM-o; text `llama`,
+   `qwen2` and `qwen3`): SigLIP over slices that are not square, and
+   learned queries that make every slice the same number of rows. Landed
+   (below).
 
 ## Steps
 
@@ -124,8 +126,8 @@ most used community ones), and by what each adds:
    then CUDA, each against the CPU encoder.
 7. **The other projectors**, ranked by the models that use them
    ("After Qwen" above): Gemma 3 first, then Pixtral, LLaVA 1.5 and,
-   with images cut into tiles, Idefics3, InternVL and LLaVA 1.6 (all
-   landed, below).
+   with images cut into tiles, Idefics3, InternVL, LLaVA 1.6 and
+   MiniCPM-V (all landed, below).
 8. **Several images per prompt** (landed, below): the oracle takes N
    images interleaved with text, and the library, the CLI and the
    server decode them on the CPU and on Metal.
@@ -134,14 +136,14 @@ most used community ones), and by what each adds:
 
 Every projector string the pin names, other than `qwen2vl_merger`,
 `qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`,
-`idefics3` and `internvl`, is refused with that string and this file named
+`idefics3`, `internvl` and `resampler`, is refused with that string and this file named
 (`frink_models::mmproj::projector`, held to upstream's table by its
 tests). `qwen2.5o` (Qwen2.5-Omni) is listed as upstream writes it;
 upstream renames it to `qwen2.5vl_merger` for the vision tower, but an
 Omni file also carries the audio tower, and it stays refused by its own
 string. A string the pin does not name is refused as unknown.
 
-`ldp`, `ldpv2`, `resampler`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
+`ldp`, `ldpv2`, `adapter`, `ling3vl`, `step3vl`, `gemma3nv`,
 `gemma3na`, `gemma4v`, `gemma4a`, `gemma4uv`, `gemma4ua`, `phi4`,
 `ultravox`, `llama4`, `qwen2a`,
 `qwen3a`, `fish_rt_a`, `glma`, `higgs_audio`, `vibevoice_asr`,
@@ -247,7 +249,8 @@ the blocks' biases are optional. A feature layer past `block_count` is
 invalid.
 
 Within an `idefics3` file: see "Step 7 as landed: Idefics3". Within an
-`internvl` file: see "Step 7 as landed: InternVL".
+`internvl` file: see "Step 7 as landed: InternVL", and within a
+`resampler` one "Step 7 as landed: MiniCPM-V".
 
 ## Step 1 as landed
 
@@ -762,8 +765,14 @@ qwen2-vl.gguf --mmproj mmproj.gguf`, then an `image_url` part on
 | no projector: "image input is not supported - hint: ... you may need to provide the mmproj" (a 500) | a 501 naming `--mmproj` |
 | a marker drawn per request, `<__media_` + random + `__>` (`get_media_marker(false)`, `:199`, `:1617`), so client text cannot spell one | `media::new_marker`, drawn from the standard library's randomly keyed hasher |
 | a message holding media is one string: parts joined with `"\n"`, none before or after a marker (`common/chat.cpp:170`, `concat_content_parts` at `:584`) | `media::join_parts` |
-| Responses: `input_text` a `text` part, `input_image` an `image_url` part whose URL is its `image_url` (`server-chat.cpp:97-117`) | the same for a message holding an `input_image` (`responses::input_parts`); other messages as before |
+| Responses: `input_text` a `text` part, `input_image` an `image_url` part whose URL is its `image_url`, any other part an error (`server-chat.cpp:97-117`; a `function_call_output`'s `output` list, `:230-250`) | the same for a message or an output holding an `input_image` (`responses::input_parts`); others as before |
 | Messages: an `image` block an `image_url` part, base64 as `data:<media_type>;base64,<data>` with `image/jpeg` when no type is named, a `url` source as it is, any other source nothing (`server-chat.cpp:461-485`) | the same (`anthropic::image_part`) |
+| Messages: a `tool_result`'s blocks kept as parts in order when one is an image, else its text in one string (`server-chat.cpp:496-590`) | the same (`anthropic::tool_result_parts`). On an assistant turn, which frink renders as prose, the images follow `Tool result:` in the turn |
+| `/completion`: `{"prompt_string", "multimodal_data"}`, each entry raw base64, the text split at the process's one marker (`tokenize_input_subprompt`, `server-common.cpp:1245`; `get_media_marker()`, `:199`, `LLAMA_MEDIA_MARKER` or drawn once; on `/props`) | `media::raw_prompt`, `media::server_marker`. A list of prompts stays refused |
+| `/v1/completions`: with a projector `prompt.get<std::string>()`, so an object is a type error and a marker in the string has no file; without one the key is refused (`handle_completions_impl`, `server-context.cpp:5591`) | a 400 naming `/completion` for the object, and for a marker when there is a projector |
+| as many markers as files, else `invalid_argument` (`tokenize_chat_prompt`, `:1207`); `/completion`'s own miscount is "Failed to tokenize prompt" | `media::check_markers`: the first message, a 400, on both, before a stream opens |
+| `count_tokens`: the chat prompt tokenized with placeholder bitmaps (`handle_count_tokens`, `server-context.cpp:7554`) | `media::prompt_size`, the chunks a decode plans before it encodes |
+| `n_predict: -1` runs to the end of the context, image rows counted | the ceiling minus `prompt_size`'s rows |
 | `handle_media` (`server-common.cpp:1387`): a URL starting `http` downloaded | refused (below) |
 | `file://` only under `--media-path`, after `fs_validate_filename(name, true)` (`common/common.cpp:824`), read from `media_path + name` | the same checks and messages |
 | `data:` split at `,` into exactly two parts, the head `data:image/`, `data:video/` or `data:audio/` and ending `base64`; the declared type is not checked against the bytes | the same; the decoder reads what the bytes are |
@@ -805,15 +814,12 @@ Refused by name, and why:
   cache of its own, its positions running behind its rows), and a
   projector whose rows are not the text model's width.
 - **Per request**: `truncate_prompt_tokens` and `prompt_logprobs` with
-  an image, and `count_tokens` with one (counting an image's rows means
-  encoding it).
+  an image.
 
-An image prompt skips the prefix cache and the response cache (its
-text carries a marker drawn for the request) and does not draft (a
-rejected draft is rolled back to a position, and after an image the
-positions run behind the rows), none of which changes its tokens. An
-image inside a Messages `tool_result` is still dropped with the rest of
-the result's non-text blocks.
+An image prompt skips the response cache (its text carries a marker
+drawn for the request; the prefix cache knows its images by their files,
+see "Images in the prefix cache") and does not draft (a rejected draft is rolled back to a position, and after an image the
+positions run behind the rows), none of which changes its tokens.
 
 ### Proof
 
@@ -823,7 +829,11 @@ content and nothing else, and sends the `qwen3vl_large` golden's image
 (`large.png`) as a `data:` URI between the golden's two pieces of text,
 through the HTTP layer of `/v1/chat/completions`, `/v1/messages` and
 `/v1/responses`. Each answers with the golden's 32 tokens and reports
-its 40 cache rows as the prompt. The URL rules, `base64_decode`,
+its 40 cache rows as the prompt. Every golden the chat routes are held
+to also goes through a `tool_result`, a `function_call_output` and
+`/completion`, to the same tokens and rows, and through `count_tokens`
+to the same rows (`media/tests/served/other_routes.rs`), on the CPU and
+on Metal. The URL rules, `base64_decode`,
 `fs_validate_filename`, the part joining and the startup refusals have
 their own tests.
 
@@ -1722,9 +1732,9 @@ any other, at the running position.
   anything else, and an image's tiles together may hold no more pixels
   than the largest image frink decodes (2^26). Upstream has no such
   second bound. Both are refused by name, before any allocation.
-- **The server's caches.** An image prompt goes through neither the
-  prefix cache nor the response cache, as before, so tiles of two images
-  cannot meet there.
+- **The server's caches.** An image prompt skips the response cache. In
+  the prefix cache a tile is known by its image's file, its index and its
+  grid, so tiles of two images cannot meet there.
 - **A marker the vocabulary does not hold is refused by its text.**
   `lookup_token` returns -1 for it and upstream goes on with that id.
 
@@ -2156,13 +2166,287 @@ whole one, `n_batch` 5) and `llava16_square`.
   `llava16_tiles_reach_libmtmds_tokens_through_every_chat_route`, each
   also on Metal.
 
+## Step 7 as landed: MiniCPM-V
+
+`resampler` (`PROJECTOR_TYPE_MINICPMV`; `models/minicpmv.cpp`, here
+`mmproj::minicpmv`) is served on the CPU and on Metal, for every
+`clip.minicpmv_version` the pin takes:
+
+| `clip.minicpmv_version` | Model | Text model | Queries when the file does not say | Markers |
+|---|---|---|---|---|
+| 2, 0 or absent | MiniCPM-Llama3-V 2.5 | `llama` | 96 | 2.5's |
+| 3 | MiniCPM-V 2.6 | `qwen2` | 64 | 2.6's |
+| 4 | MiniCPM-o 2.6 (images only) | `qwen2` | 64 | 2.6's |
+| 5 | MiniCPM-V 4.0 | `llama` | 64 | 2.6's |
+| 6 | MiniCPM-o 4.0 as the converter numbers it, MiniCPM-V 4.5 as the loader's comments do | `qwen3` for V 4.5 | 64 | 2.6's |
+| 100045 | MiniCPM-o 4.5 (images only) | `qwen3` | 64 | 2.6's |
+
+The version decides those two columns and nothing else: the graph and the
+preprocessor are one. The text models are what the published files' own
+metadata says, but **MiniCPM-o 4.0's published text model was not
+checked** (its repository was not readable). The text model's own
+architecture check decides whether any of them loads.
+
+Two levels of evidence:
+
+- **Held to libmtmd on synthetic fixtures**: all six versions. The
+  goldens are of version 3 (with a stated query count), version 2 and
+  version 5 (each with none). 4, 6 and 100045 are held by a test to be
+  version 3's tower row for row, with its markers and version 5's count,
+  as upstream's switch has them.
+- **Run on a real file**: version 5 only.
+
+**MiniCPM-V 4.0 has been run**: `openbmb/MiniCPM-V-4-gguf` at revision
+60090eec, the `Q4_K_M` text and F16 mmproj, 48 greedy tokens, on an M5 Max.
+Its mmproj says version 5 and states neither a query count nor
+`max_slice_nums`, so both defaults are exercised. The images are LLaVA 1.6's
+(above): 640x488 and 488x640 (two slices and the overview), 400x305 (the
+overview alone) and 900x250 (three), and the first scaled to 1280x976
+(six). Both engines run f16 KV and flash attention. The prompt is the
+file's own chat turn around `<__media__>\nWhat is in this picture?`.
+
+The references are libmtmd at the pin built NATIVE (`GGML_NATIVE=ON`), as
+a K-quant text model needs (ADR 0009, "Known deviations"). Text only, frink
+on the CPU is at KL 0 from it over three prompts of 6, 12 and 98 tokens.
+
+**On the CPU frink is native libmtmd on one thread**, on all five images:
+every text chunk and `n_past` equal, the encoder's rows (2,949,120 values)
+bit for bit, KL 0 at each of the 48 steps. libmtmd at four threads is up to
+KL 1.8e-2 from itself at one (split-KV, ADR 0009), and so is frink from it:
+its tokens part at 13 on 1280x976 and at 39 on 900x250, and nowhere on the
+other three. This run needs `FRINK_CPU_INT_DOT=1` in a test binary, which
+the CLI and the server set themselves: without it frink takes the float
+product and is up to KL 0.96 away.
+
+`llama-mtmd-cli`, native, gives the dumper's text on 640x488 and 400x305 at
+one and at four threads, and frink's CLI on the CPU gives it on 400x305.
+
+On Metal the text parts from the CPU reference early, and llama.cpp's own
+Metal build (`llama-mtmd-cli -ngl 99`) parts with it. Metal multiplies a
+K-quant by the float activations, where the CPU first rounds them to Q8_K;
+with that rounding off, frink's CPU parts at the same tokens on the first
+four rows below. A cell names the first generated token that differs,
+counted from 0, and how far apart the reference's top two are there:
+
+| Image | frink Metal, against 1 thread | against 4 threads | against llama.cpp Metal |
+|---|---|---|---|
+| 640x488 | 1 (0.290) | 1 (0.290) | same |
+| 488x640 | 2 (0.018) | 2 (0.018) | same |
+| 400x305 | 1 (0.218) | 1 (0.218) | same |
+| 1280x976 | 27 (0.0001) | 13 (0.140) | same as with its encoder on the CPU |
+| 900x250 | 43 (0.087) | 39 (0.170) | 43, with its encoder on the CPU |
+
+llama.cpp's Metal build gives two different texts on each of the last two
+images, one for each place its encoder runs. On 1280x976 frink has one of
+them. On 900x250 frink has neither: the build with its encoder on the CPU
+gives the one-thread reference's text, and frink leaves it at token 43.
+frink's own encoder was run on the CPU and the GPU for 640x488 and 400x305,
+with the same text from both.
+### The preprocessor, as upstream builds it
+
+`mtmd_image_preprocessor_llava_uhd` without pinpoints
+(`mtmd-image.cpp:585-900`; `TileRule::Uhd`), the class LLaVA 1.6's grids
+take too, with `clip.vision.image_size` as the slice size `s`:
+
+- An image with no side over `s` is its overview alone, stretched to
+  `s` by `s`.
+- Any other is an overview and a grid. `n` is the image's area over
+  `s * s`, rounded up, at most `clip.vision.max_slice_nums` (9 when
+  absent or 0). Of every way to split `n - 1`, `n` and `n + 1` slices into
+  columns and rows, the grid whose log aspect is nearest the image's wins,
+  the first of two that tie: a square image of up to two slices' area is
+  cut 1 across and 2 down. One slice is never a candidate, so 50x40 with
+  slices of 48 is cut in two.
+- A slice keeps its cell's aspect at about `s * s` pixels, and the
+  overview the image's, each side snapped to a whole patch. A thin one has
+  its long edge cut to a pixel cap. So slices are not square, and the
+  overview has a size of its own.
+- The overview is stretched; the refined image is letterboxed on black
+  and cut row by row.
+
+### The encoder, as upstream builds it
+
+SigLIP's tower (`mmproj::siglip`, with the old converters' swapped FFN
+names) on the slice's own `nx` by `ny` patches. Its position table is 70 by
+70 whatever the image size, and patch `(y, x)` takes row
+`floor(70 y / ny) * 70 + floor(70 x / nx)` (`Positions::Buckets`).
+
+Then one cross-attention. The queries (`resampler.query`) are normed; the
+patches go through `kv` and a norm; a 2D sin-cos position (the column's
+half, then the row's) is added **to the keys only**; heads are 128 wide
+whatever the width; and the output is normed and multiplied by `proj`. The
+positions are computed, in f32 on the host for both backends.
+`resampler.pos_embed_k`, the converter's table of them, must be in the file
+and is not read.
+
+The attention takes a query count and a key count of its own
+(`bidirectional_attention`, `VisionOps::attention`, `VisionSession`'s):
+ggml picks the CPU kernel by the number of queries, so a file of 64 takes
+the tiled one.
+
+### The decode
+
+Causal, at text positions, the overview first. An image that is its
+overview alone has the overview's markers too.
+
+- 2.6's: `<image>` overview `</image>`, then each slice in `<slice>` and
+  `</slice>`, a newline between rows and not after the last.
+- 2.5's: each slice in `<image>` and `</image>` as the overview is, and
+  one `<slice>` and `</slice>` around the whole grid.
+
+They are looked up in the vocabulary as tokens; a text model without one is
+refused by the marker's name.
+
+### What is refused
+
+Version 1 (MiniCPM-V 2) and any the pin does not know, as upstream throws;
+pinpoints; an `image_size` that is not whole patches; a width that is not
+whole heads of 128; `max_slice_nums` past an int32; and any tensor the
+graph does not read, by name. Invalid: a query tensor that does not hold
+the count the file's keys give.
+
+### Fixtures and the oracle
+
+`scripts/make_minicpmv_mmproj_fixture.py`: slices of about 48x48 in
+patches of 6, and a resampler of two heads. `grid` (165x143) is cut 3
+across and 2 down of at most six, in slices of 7 by 9 patches with an
+overview of 8 by 7, so the floor upstream takes, the nearest row and the
+patch's own index are three different rows of the table. `square` is the
+tie; `thread` (800x1) meets the pixel cap in its slices and its overview,
+whose 86 patches across are more than the table's 70; `small` is not cut. The version
+3 file states six queries, which is ggml's one-chunk kernel; 96 and 64 are
+the tiled one.
+
+Goldens: four embeddings, all of version 3
+(`tests/common/mmproj_minicpmv_goldens.rs`), and six decodes:
+`minicpmv26_grid` and `minicpmv26_two_b5` (version 3: six slices; a sliced
+image and a whole one, `n_batch` 5), `minicpmv25_tall` (version 2: its
+markers and 96 queries) and `minicpmv40_two` (version 5: 64 queries), all
+through a `llama` text model. `minicpmv26_qwen2_grid` and
+`minicpmv26_qwen3_grid` take the first through the text models of
+MiniCPM-V 2.6 and o 2.6 (`qwen2`) and of MiniCPM-V 4.5 and o 4.5 (`qwen3`,
+which decodes image rows since this step).
+
+### Proof
+
+On an M5 Max (2026-12-19). The goldens are CI's x86 oracle's answer (ADR
+0011), which moved this Mac's by up to 2.9e-4 in the embeddings it was
+compared on and 1.2e-4 in the decode logits, no token or chunk line among
+them.
+
+- `tests/mmproj_minicpmv_graphs.rs`: all four embeddings bit for bit
+  against libmtmd built on this Mac, and within 5e-3 of CI's. The nearest
+  row of the position table instead of the floor, the patch's own index,
+  one query for all and a wrong norm each miss by 2.8 or more. Adding the
+  positions to the values as well as the keys turns the embeddings and the
+  decodes red.
+- `tests/mtmd_decode_graphs/tiled.rs`: the six decodes on the host CPU,
+  every chunk line, `n_past` and all 32 greedy tokens equal, the logits
+  within 1.2e-4.
+- On Metal (`--ignored`), with the tensor API's kernels and with
+  `FRINK_METAL_TENSOR=0`: the tower within 4.2e-3 of libmtmd (mean at most
+  5.8e-4); the decodes within 1.5e-3 with the host encoder and 2.3e-3 with
+  the Metal encoder, every token equal.
+- `frink-cli`'s `minicpmv_through_the_cli` (the six decode goldens) and
+  `frink-server`'s MiniCPM-V case through every chat route, each also on
+  Metal.
+
+## Images on the batch scheduler as landed
+
+`--mmproj` beside `--parallel` / `-cb`, over contiguous KV. llama-server
+does the same by default: every slot takes images, and an image is
+decoded in batches of its own (`process_mtmd_chunk`,
+`server-context.cpp:983`).
+
+- **One cursor.** `mmproj/cursor.rs` holds where a prompt of chunks has
+  got to, as two types: `CacheRows` (what the KV holds, a reservation
+  covers and a truncation cuts to) and `RopePos` (where the next token is
+  rotated). They part at an M-RoPE image. `ChunkRun` cuts the prompt and
+  holds the one image step, which `eval_chunks` (the CLI and the private
+  loop) and the scheduler's `PrefillState` both run.
+- **Budget.** Text and a causal image keep to the tick's budget. A
+  non-causal image is cut at `n_batch` only, as upstream cuts it, so it
+  may run past the budget. Cutting it there would hide its later rows
+  from its earlier ones.
+- **Encoding** runs on the request's own thread, after the request has
+  taken its queue slot and before its job is sent. The prompt's rows are
+  known from the plan, so a full queue, the context ceiling and the whole
+  KV budget refuse it with no image encoded
+  (`ContinuousBatcher::reserve`). The slot is a guard: a cancel, an
+  encoder error or a panic gives it back, and the send makes it the
+  job's. One prompt encodes at a time, in order of arrival
+  (`media/encode.rs`), on the private loop too; the wait ends when the
+  client leaves. Nothing else bounded it: encoders would share the CPU's
+  threads, or one Metal queue. llama-server also encodes one at a time,
+  on the slot loop, where every slot waits for it; here the batch runs
+  on. A waiting request still holds its decoded pixels, from the parse of
+  its body.
+- **KV.** Admission counts rows. A preempted row is computed again from
+  its tokens, which do not hold the image, so an image row is never
+  evicted. Nothing could then relieve a block fault of its own, so it
+  reserves its whole answer when it is admitted. A row that is short all
+  the same ends with the KV pool's refusal, not a panic.
+- **Clients that leave.** The reader of a stream is watched, not only
+  written to, and a buffered request's handler cancels when it is
+  dropped. So a request whose client left during the encode stops at the
+  next tile, and is not queued unless the encode was already on its last.
+- **Not drafted**, as on the private loop.
+
+Proof: every server golden of libmtmd + libllama through every route, at
+prefill budgets of 3, 7 and 512 rows, on the host and on Metal
+(`media/tests/served/batched.rs`); and made-up image rows held to the
+private loop, alone, beside a text row and beside the same text with
+another image (`serving/batch/tests/images.rs`).
+
+### Images in the prefix cache
+
+With `FRINK_PREFIX_CACHE_ENTRIES` set, a follow-up turn on the private
+loop neither encodes nor prefills the images an entry already holds.
+**Without it an image chat encodes every image again each turn**: the
+cache is off by default, where llama-server reuses a slot's last prompt
+by default (#940).
+
+- **The key.** An entry is found by its tokens and its image parts
+  (`prefix_cache/key.rs`). A part is the SHA-256 of the image file's
+  bytes, which is what llama-server hashes, with the part's index and its
+  grid. A part is shared whole or not at all. The same picture saved as
+  another file is another image.
+- **What else would change the rows** is in the entry's `Scope`: the
+  loaded model, whose projector and resize limits are fixed while it is
+  loaded, and the LoRA scales, which upstream compares too
+  (`are_lora_equal`). The scope holds for text entries as well: before,
+  an entry outlived a model swap and ignored a request's `lora`, and could
+  answer from another model's KV. A swap now also empties the cache.
+- **The position.** It is worked out from the key (`cursor_at`): under
+  M-RoPE an image's rows outnumber its positions, so the row count is not
+  where the next token goes. `KvCache` keeps the lag of each image, and
+  `truncate` undoes the lag of every image it cuts off; before, a cache
+  cut back to before an image kept it, and a Metal mirror, which compares
+  its rows with that position, read the wrong one.
+- **The lookup** comes before the encoder. It takes a reference to the
+  entry and lets the lock go, so others use the cache while the request
+  waits its turn and encodes; the KV is copied only when the decode
+  starts. A prompt with no image left to encode does not wait for a turn.
+- **Refused as for text**: a sliding window that has moved past the match
+  (Gemma 3 on the host store; counted as `refused_windowed`), and a
+  recurrent state.
+- **Slot files** hold text tokens only, so `/slots` refuses a prompt with
+  `multimodal_data` by name. Upstream writes its media chunks to the file
+  (`server_tokens::serialize`).
+
+Proof (`media/tests/served/prefix.rs`, on the host and on Metal): every
+server golden, then a follow-up turn and the same prompt again, held to
+the tokens of a server with nothing stored and run while another holder
+has the encoder; a prompt cut back to before its second image under
+M-RoPE; another image of the same size, alone and as the second image.
+
 ## What remains
 
-- **The rest of the server's media surface**: `prompt.multimodal_data`
-  on `/completion` and `/v1/completions`, images in a Messages
-  `tool_result`, `count_tokens` with an image, and an image prompt on
-  the batch scheduler, the KV pool or the paged store. A remote fetch
-  is not planned (step 5b says why).
+- **The rest of the server's media surface**, in this order: an image
+  prompt on the KV pool; the paged store, with the prefix cache's
+  identity keys. And images in a
+  list of `/completion` prompts (a list is refused whatever it holds).
+  A remote fetch is not planned (step 5b says why).
 - **The rest of step 6.** CUDA, ROCm and Vulkan: their bodies rotate
   row `b` at `start_pos + b` and take the KV row from the position, so
   those builds refuse to decode an image. Each needs step 6a's
@@ -2181,12 +2465,8 @@ whole one, `n_batch` 5) and `llava16_square`.
 - **Step 7**, the other projectors, in the order "After Qwen" ranks
   them. An image may now be several chunks ("Step 7 as landed: tiled
   images"). What the next ones still need, read at the pin:
-  - **`minicpmv`** (text `qwen2`): the overview first, then a grid
-    chosen per image (`get_best_grid`, up to `max_slice_nums`), and the
-    two slice templates (`<image>`, `</image>`, `<slice>`, `</slice>`,
-    newlines). `TileMarkers` has no text after a tile, between two tiles
-    of a row, or around the whole grid: those slots come with it. Its
-    projector is a resampler, a graph of its own.
+  - MiniCPM-V 4.6 and 4.7 and MiniCPM-OCR (`minicpmv4_6`, `minicpmv4_7`,
+    `minicpm_ocr_1_0`) are other graphs than `resampler`'s.
   - `lightonocr` builds Pixtral's graph (`mtmd-graph.cpp:778`) with the
     longest-edge preprocessor and its own markers, both refused today.
 
@@ -2194,8 +2474,8 @@ whole one, `n_batch` 5) and `llava16_square`.
   arms are causal) and the per-query host attention. Nothing here was
   run on a real Gemma 3, Mistral Small, Pixtral 12B or LLaVA 1.5 file: a
   run of each with its mmproj against libmtmd at the pin is still to do.
-  SmolVLM's, InternVL3's and LLaVA 1.6's are recorded under their "as
-  landed".
+  SmolVLM's, InternVL3's, LLaVA 1.6's and MiniCPM-V 4.0's are recorded
+  under their "as landed".
 - **Pixtral's leftovers.** Ministral 3 (`mistral3` with
   `attention.temperature_scale`) refuses an image: the per-position
   temperature on the image rows' queries needs a golden of its own.

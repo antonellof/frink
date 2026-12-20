@@ -31,7 +31,7 @@ use frink_models::Decoder;
 
 use crate::generate::{GenerationParams, Kv};
 use crate::ServerTokenizer;
-use frink_models::PrefixCache;
+use frink_models::{PrefixCache, PromptKey, Scope};
 
 /// What the request produced, and everything the tail needs to price
 /// and publish it.
@@ -74,24 +74,20 @@ pub(crate) struct RequestTail<'a> {
     pub(crate) kv_pool_configured: bool,
     pub(crate) radix_enabled: bool,
     pub(crate) prefix_cache: Option<&'a Mutex<PrefixCache>>,
-    /// The namespace this request's entry belongs to
-    /// (`GenerationParams::cache_salt`). Stored WITH the entry so a
-    /// later lookup under a different salt cannot see it.
-    pub(crate) cache_salt: Option<u64>,
+    /// The image prompt this was, whose KV is stored under more than its
+    /// text's ids.
+    pub(crate) media: Option<&'a crate::media::MediaPrompt>,
 }
 
 impl RequestTail<'_> {
     /// Price the request and publish its KV, consuming both.
     pub(crate) fn finish(self) -> Usage {
         let RequestTail {
-            // Only the Metal build reads it, to flush a device-resident
-            // KV back to the host before the prefix cache stores it.
-            #[cfg_attr(not(feature = "metal"), allow(unused_variables))]
             decoder,
             tokenizer,
             params,
             generation_prompt,
-            mut tokens,
+            tokens,
             generated_ids,
             completion_tokens,
             logits,
@@ -107,7 +103,7 @@ impl RequestTail<'_> {
             kv_pool_configured,
             radix_enabled,
             prefix_cache,
-            cache_salt,
+            media,
         } = self;
 
         let mut usage =
@@ -193,10 +189,18 @@ impl RequestTail<'_> {
                 // alongside a prefix cache at startup; storing nothing
                 // is the honest answer either way.
                 if let Some(caches) = kv.into_contiguous() {
-                    tokens.extend(generated_ids);
+                    let mut key = match media {
+                        Some(media) => media.key.clone(),
+                        None => PromptKey::from(tokens),
+                    };
+                    key.push_tokens(generated_ids);
+                    // Stored WITH the entry, so a later lookup from
+                    // another namespace, model or set of LoRA scales
+                    // cannot see it.
+                    let scope = Scope::of(decoder, params.lora.as_deref(), params.cache_salt);
                     pc.lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .store_maybe_logits(tokens, caches, pending, cache_salt);
+                        .store_scoped(key, caches, pending, scope);
                 }
             }
         }

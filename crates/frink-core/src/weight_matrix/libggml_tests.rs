@@ -7,9 +7,7 @@
 use super::tests::ForceIntDot;
 use super::{HostScope, QuantKind, WeightBytes, WeightMatrix};
 
-#[path = "../../../frink-quant/src/ggml_vectors.rs"]
-mod ggml_vectors;
-use ggml_vectors::{cases, Case};
+use crate::ggml_vectors::{self, cases, Case};
 
 /// The kinds whose products are libggml's on this host, and the vectors
 /// of the libggml build that answers for it. On aarch64 that is every

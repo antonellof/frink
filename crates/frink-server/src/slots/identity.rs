@@ -100,6 +100,32 @@ pub(crate) struct SlotIdentity {
     /// Lowercase hex SHA-256 over the checkpoint, as described in the
     /// module note.
     pub(crate) fingerprint: String,
+    /// The LoRA adapters the rows were computed under, as [`adapters`]
+    /// writes them.
+    pub(crate) adapters: String,
+}
+
+/// The adapters in force on `decoder`, in order: each file's fingerprint
+/// and its scale, or `none`. They change the rows as the checkpoint does.
+///
+/// Upstream's file names none, and its restore leaves the slot labelled
+/// with the scales of the last task it ran.
+///
+/// `_lease` keeps the scales from changing between this and the rows it
+/// describes.
+pub(crate) fn adapters(
+    decoder: &frink_models::Decoder,
+    _lease: &crate::lora::LoraLease,
+) -> Result<String, FingerprintError> {
+    let each = decoder.lora_adapters.iter();
+    let each: Vec<String> = each
+        .map(|a| Ok(format!("{}@{}", fingerprint_gguf(&a.path)?, a.scale())))
+        .collect::<Result<_, _>>()?;
+    Ok(if each.is_empty() {
+        "none".into()
+    } else {
+        each.join(" ")
+    })
 }
 
 /// The first field on which two identities differ, and both values.
@@ -141,8 +167,9 @@ impl SlotIdentity {
             head_dim,
             dtype,
             fingerprint,
+            adapters,
         } = self;
-        let pairs: [(&'static str, String, String); 6] = [
+        let pairs: [(&'static str, String, String); 7] = [
             ("model", model_name.clone(), serving.model_name.clone()),
             (
                 "n_layers",
@@ -169,6 +196,7 @@ impl SlotIdentity {
                 fingerprint.clone(),
                 serving.fingerprint.clone(),
             ),
+            ("LoRA adapters", adapters.clone(), serving.adapters.clone()),
         ];
         for (field, saved, serving) in pairs {
             if saved != serving {
@@ -192,7 +220,7 @@ pub(crate) enum FingerprintError {
          with one. Slots need -m/--model pointing at a .gguf file"
     )]
     NoCheckpoint,
-    #[error("reading the checkpoint {path} to identify it: {source}")]
+    #[error("reading {path} to identify it: {source}")]
     Unreadable {
         path: String,
         #[source]
@@ -336,6 +364,7 @@ mod tests {
             head_dim: 8,
             dtype: KvDtype::F32,
             fingerprint: fingerprint.to_string(),
+            adapters: "none".to_string(),
         }
     }
 

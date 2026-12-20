@@ -1,5 +1,6 @@
-//! libggml's own answers at the pin for quantized CPU matmuls, as f32
-//! bits (#895). `tools/ggml_mul_mat_vectors.c` draws each weight and its
+//! libggml's own answers at the pin for quantized and F32 CPU matmuls
+//! and for `ggml_soft_max` and `ggml_norm`, as f32 bits (#895, #918).
+//! `tools/ggml_mul_mat_vectors.c` draws each weight and its
 //! activations from one LCG and runs `ggml_mul_mat` or
 //! `ggml_mul_mat_id` on one thread, the weight in the buffer llama.cpp
 //! would put it in, so a case takes the kernel llama.cpp takes.
@@ -12,8 +13,8 @@
 //! |---|---|
 //! | `x86_avx2.txt` | the oracle's x86-64 build (AVX2, FMA, F16C), CI |
 //! | `x86_generic.txt` | SSE4.2 only (a Nehalem), CI |
-//! | `aarch64.txt` | the oracle's build on Apple silicon (NEON, DotProd: the `8x4` repack) |
-//! | `aarch64_i8mm.txt` | the same with i8mm (the `8x8` repack, and two-row `vec_dot`s) |
+//! | `aarch64.txt` | the oracle's build on Apple silicon (NEON, DotProd: the `8x4` repack; `ggml_norm` through Accelerate) |
+//! | `aarch64_i8mm.txt` | the same with i8mm (the `8x8` repack, and two-row `vec_dot`s) and no Accelerate (`ggml_norm` in NEON) |
 //!
 //! frink-core's matmul tests compile this file too, by path.
 
@@ -26,7 +27,7 @@ pub(crate) const AARCH64_I8MM: &str = include_str!("ggml_vectors/aarch64_i8mm.tx
 
 /// The kinds the harness draws: name, block bytes, elements, and the
 /// offsets of the block's f16 fields, in its own table's order.
-const KINDS: [(&str, u32, usize, usize, &[usize]); 8] = [
+const KINDS: [(&str, u32, usize, usize, &[usize]); 9] = [
     ("q2_K", 10, 84, 256, &[80, 82]),
     ("q3_K", 11, 110, 256, &[108]),
     ("q4_K", 12, 144, 256, &[0, 2]),
@@ -35,6 +36,7 @@ const KINDS: [(&str, u32, usize, usize, &[usize]); 8] = [
     ("q4_1", 3, 20, 32, &[0, 2]),
     ("q5_0", 6, 22, 32, &[0]),
     ("q5_1", 7, 24, 32, &[0, 2]),
+    ("f32", 0, 4, 1, &[]),
 ];
 
 /// The most columns any case has; the harness draws this many always.
@@ -82,6 +84,48 @@ impl std::fmt::Display for Case {
     }
 }
 
+/// One draw of the LCG as the harness's `rnd`: in [-2, 2).
+fn unit(draw: u32) -> f32 {
+    (draw as f32 / 16777216.0 - 0.5) * 4.0
+}
+
+/// One op's one-row cases in a file: the inputs, redrawn, and
+/// libggml's outputs as f32 bits.
+fn row_cases(text: &str, op: &str, shift: f32) -> Vec<(Vec<f32>, Vec<u32>)> {
+    let mut cases: Vec<(Vec<f32>, Vec<u32>)> = Vec::new();
+    for group in text.split(&format!("\n{op} n=")).skip(1) {
+        let mut lines = group.lines();
+        let n: usize = lines.next().unwrap().parse().unwrap();
+        let mut st = 777 + n as u32;
+        let values = (0..n).map(|_| {
+            st = st.wrapping_mul(1664525).wrapping_add(1013904223);
+            unit(st >> 8) * 4.0 + shift
+        });
+        let values = values.collect();
+        let bits: Vec<u32> = lines
+            .take_while(|l| l.starts_with("0x"))
+            .flat_map(|l| l.split(' '))
+            .map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap())
+            .collect();
+        assert_eq!(bits.len(), n, "{op} n={n}");
+        cases.push((values, bits));
+    }
+    assert!(!cases.is_empty(), "no {op} case in the file");
+    cases
+}
+
+/// `ggml_soft_max`'s cases: scores and probabilities.
+#[allow(dead_code)] // read by frink-core's tests
+pub(crate) fn soft_max_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
+    row_cases(text, "soft_max", 0.0)
+}
+
+/// `ggml_norm`'s cases, with an epsilon of 1e-5.
+#[allow(dead_code)] // as above
+pub(crate) fn norm_cases(text: &str) -> Vec<(Vec<f32>, Vec<u32>)> {
+    row_cases(text, "norm", 1.0)
+}
+
 /// The harness's inputs for one weight shape, and the parsed header.
 fn draw(header: &str) -> Case {
     let words: Vec<&str> = header.split(' ').collect();
@@ -101,6 +145,10 @@ fn draw(header: &str) -> Case {
     };
     let mut weight = Vec::new();
     for _ in 0..rows * cols / elems {
+        if kind == "f32" {
+            weight.extend_from_slice(&unit(next()).to_le_bytes());
+            continue;
+        }
         let mut block: Vec<u8> = (0..bytes).map(|_| next() as u8).collect();
         for (f, &o) in scales.iter().enumerate() {
             let mut h = (0x1c00 + next() % 0x0800) as u16;
@@ -111,9 +159,7 @@ fn draw(header: &str) -> Case {
         }
         weight.extend_from_slice(&block);
     }
-    let mut x: Vec<f32> = (0..MAX_N * cols)
-        .map(|_| (next() as f32 / 16777216.0 - 0.5) * 4.0)
-        .collect();
+    let mut x: Vec<f32> = (0..MAX_N * cols).map(|_| unit(next())).collect();
     x.truncate(n * cols);
     Case {
         kind,
@@ -130,7 +176,8 @@ fn draw(header: &str) -> Case {
 /// Every case of one file.
 pub(crate) fn cases(text: &str) -> Vec<Case> {
     let mut cases: Vec<Case> = Vec::new();
-    for line in text.lines() {
+    // The one-row ops come last ([`row_cases`]).
+    for line in text.lines().take_while(|l| !l.starts_with("soft_max")) {
         if line.starts_with("0x") {
             let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
             let case = cases.last_mut().expect("a header before its values");

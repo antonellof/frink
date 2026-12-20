@@ -6,9 +6,6 @@ use crate::skip_stream::SkipStream;
 use frink_core::cache::{KvCache, PagedKvCache, SharedPagedKv};
 use rayon::prelude::*;
 
-use crate::residual_form::Sublayer;
-use crate::scalar_multipliers::residual_add;
-
 use super::ffn_block;
 use super::layer_taps::LayerTaps;
 use super::{Decoder, KvStep, LayerWeights};
@@ -186,7 +183,7 @@ impl Decoder {
                 v: v_head_dim,
             } = self.config.layer_head_dims(l);
             // --- attention block ---
-            let inputs = self.branch_inputs(layer, &hidden_batch, batch_size);
+            let mut inputs = self.branch_inputs(layer, &hidden_batch, batch_size);
             let normed_batch: Vec<f32> =
                 self.attn_pre_norm(l, layer, &mut hidden_batch, batch_size, &mut mudd_hist);
             let oai = self
@@ -199,15 +196,7 @@ impl Decoder {
                     crate::layer_shapes::AttnShape::Absent => break 'attention,
                     crate::layer_shapes::AttnShape::Linear => {
                         let projected = layer.attn.o_proj.apply_batch(&normed_batch, batch_size);
-                        residual_add(
-                            &mut hidden_batch,
-                            &projected,
-                            self.config.residual_add(
-                                l,
-                                Sublayer::Attention,
-                                layer.residual_gates.as_ref(),
-                            ),
-                        );
+                        self.add_attention(l, layer, &mut hidden_batch, projected, &mut inputs);
                         break 'attention;
                     }
                     // lfm2.cpp:197 / granite-hybrid.cpp:163: each row is
@@ -230,15 +219,7 @@ impl Decoder {
                                 step,
                             ));
                         }
-                        residual_add(
-                            &mut hidden_batch,
-                            &out,
-                            self.config.residual_add(
-                                l,
-                                Sublayer::Attention,
-                                layer.residual_gates.as_ref(),
-                            ),
-                        );
+                        self.add_attention(l, layer, &mut hidden_batch, out, &mut inputs);
                         break 'attention;
                     }
                     crate::layer_shapes::AttnShape::Gqa { .. } => {}
@@ -397,12 +378,7 @@ impl Decoder {
                     slots,
                 );
                 Self::add_parallel_ssm(&mut projected_batch, parallel_ssm);
-                residual_add(
-                    &mut hidden_batch,
-                    &projected_batch,
-                    self.config
-                        .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
-                );
+                self.add_attention(l, layer, &mut hidden_batch, projected_batch, &mut inputs);
             } // 'attention
 
             // --- FFN block --- per row, as this body has always run it;

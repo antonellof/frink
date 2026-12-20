@@ -465,13 +465,37 @@ impl Decoder {
         attention: super::RowAttention,
         kv_caches: &mut [KvCache],
     ) -> Result<(), String> {
+        self.forward_embd_batch_inner(rows, pos, attention, kv_caches, false)
+    }
+
+    /// [`Self::forward_embd_batch`] for a caller that will READ the caches
+    /// afterwards: the twin of [`Self::forward_batch_last_host_kv`], for
+    /// the same reason.
+    pub fn forward_embd_batch_host_kv(
+        &self,
+        rows: &[f32],
+        pos: super::EmbdPositions<'_>,
+        attention: super::RowAttention,
+        kv_caches: &mut [KvCache],
+    ) -> Result<(), String> {
+        self.forward_embd_batch_inner(rows, pos, attention, kv_caches, true)
+    }
+
+    fn forward_embd_batch_inner(
+        &self,
+        rows: &[f32],
+        pos: super::EmbdPositions<'_>,
+        attention: super::RowAttention,
+        kv_caches: &mut [KvCache],
+        host_kv: bool,
+    ) -> Result<(), String> {
         let rows = self.embd_rows(rows, pos, attention)?;
         par::on_workers(move || {
             let mut no_taps = super::layer_taps::LayerTaps::new(&[]);
             self.forward_hidden_batch_tapped(
                 BatchRows::Embd(rows),
                 kv_caches,
-                false,
+                host_kv,
                 &mut no_taps,
                 None,
             );

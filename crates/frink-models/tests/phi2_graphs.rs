@@ -45,7 +45,7 @@ use common::{
 use frink_models::capability::{resolve_architecture, ArchPath};
 use frink_models::config::RopeLayout;
 use frink_models::norm::NormOp;
-use frink_models::parallel_residual::ParallelNorm;
+use frink_models::parallel_residual::{ParallelLayer, ParallelNorm, SumOrder};
 use frink_models::proj_bias::{output_presence, Presence};
 use frink_models::{Decoder, FfnActivation};
 
@@ -160,7 +160,10 @@ fn the_loaded_decoder_is_the_graph() {
         assert_eq!(d.config.rope_dim, Some(4), "partial_rotary_factor 0.5 of 8");
         assert_eq!(d.config.ffn_activation, FfnActivation::GeluUngated);
         for layer in &d.layers {
-            assert_eq!(layer.moe.parallel, Some(ParallelNorm::SharedNorm));
+            assert_eq!(
+                layer.moe.parallel.map(|p| p.norm),
+                Some(ParallelNorm::SharedNorm)
+            );
             assert!(matches!(
                 layer.attn.norm_weight,
                 NormOp::LayerNormBias { .. }
@@ -194,7 +197,10 @@ fn the_output_bias_and_the_residual_are_visible_in_the_logits() {
     let worst = worst_vs(&decode(&d), &PHI2_GOLDEN);
     assert!(worst > 1e-1, "the parallel residual not seen: {worst}");
     for l in d.layers.iter_mut() {
-        l.moe.parallel = Some(ParallelNorm::SharedNorm);
+        l.moe.parallel = Some(ParallelLayer {
+            norm: ParallelNorm::SharedNorm,
+            order: SumOrder::BranchesThenInput,
+        });
     }
     assert_decoder_matches_on_all_three_paths(&d, &PHI2_GOLDEN, GELU_TABLE_TOL_BIASED, "restored");
 }

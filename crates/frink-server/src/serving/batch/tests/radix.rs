@@ -20,8 +20,9 @@ use frink_core::cache::{PageGroup, SharedPagedKv};
 use crate::generate::{acquire_paged_caches, PrefixIntent};
 use crate::policy::radix::SaltedRadix;
 
+use super::super::accept::accept;
 use super::super::row::{Job, RowKv, Rows};
-use super::super::worker::{accept, admit};
+use super::super::worker::admit;
 use super::*;
 
 const BLOCK: usize = 4;
@@ -54,7 +55,7 @@ fn paged_job(prompt: Vec<usize>, max_tokens: usize) -> (Job, mpsc::Receiver<Batc
     let (tx, rx) = mpsc::channel();
     (
         Job {
-            prompt_tokens: prompt,
+            prompt: prompt.into(),
             params: greedy_params(max_tokens, 7),
             stop_tokens: StopTokens::default(),
             reply: tx,
@@ -85,7 +86,11 @@ fn admit_prefilled(
     let whole = Reservation::whole(&job);
     let mut prefill =
         accept(decoder, job, /* chunk_size = */ 1, Some(config), whole).into_prefill()?;
-    while !prefill.state.step_chunk(prefill.state.chunk_ceiling()) {}
+    while !prefill
+        .state
+        .step_chunk(prefill.state.chunk_ceiling(), N_BATCH)
+        .unwrap()
+    {}
     Some((prefill.into_slot(), rx))
 }
 
@@ -247,10 +252,14 @@ fn a_batched_prefill_over_an_adopted_prefix_ends_exactly_at_the_prompt_length() 
     );
     assert_eq!(prefill.state.tokens_remaining(), prompt.len() - BLOCK);
 
-    while !prefill.state.step_chunk(prefill.state.chunk_ceiling()) {}
+    while !prefill
+        .state
+        .step_chunk(prefill.state.chunk_ceiling(), N_BATCH)
+        .unwrap()
+    {}
     let mut slot = prefill.into_slot();
     assert_eq!(
-        slot.pos,
+        slot.at.rows.0,
         prompt.len(),
         "the first generated token sits at the end of the prompt"
     );
@@ -278,7 +287,7 @@ fn a_batched_prefill_over_an_adopted_prefix_ends_exactly_at_the_prompt_length() 
 /// token was written into and which position it was told it had.
 #[test]
 fn a_warm_batched_request_produces_the_same_logits_as_a_cold_one() {
-    let decoder = tiny_decoder();
+    let decoder = one_kernel_decoder();
     let (config, _store, _radix) = paged_with_radix(&decoder, 64);
     let prompt = vec![1usize, 2, 3, 4, 5, 6, 7, 8];
 
@@ -293,7 +302,11 @@ fn a_warm_batched_request_produces_the_same_logits_as_a_cold_one() {
             0,
             "the first request has nothing to adopt"
         );
-        while !prefill.state.step_chunk(prefill.state.chunk_ceiling()) {}
+        while !prefill
+            .state
+            .step_chunk(prefill.state.chunk_ceiling(), N_BATCH)
+            .unwrap()
+        {}
         let (_kv, logits, _pos, _ids) = prefill.state.into_decode_start();
         logits
     };
@@ -311,7 +324,11 @@ fn a_warm_batched_request_produces_the_same_logits_as_a_cold_one() {
         prefill.state.tokens_processed() > 0,
         "this test proves nothing unless the second request adopted a prefix"
     );
-    while !prefill.state.step_chunk(prefill.state.chunk_ceiling()) {}
+    while !prefill
+        .state
+        .step_chunk(prefill.state.chunk_ceiling(), N_BATCH)
+        .unwrap()
+    {}
     let (_kv, warm, _pos, _ids) = prefill.state.into_decode_start();
 
     assert_eq!(

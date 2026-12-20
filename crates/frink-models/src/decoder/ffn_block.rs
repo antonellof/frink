@@ -55,6 +55,7 @@ use frink_core::matmul::rms_norm;
 use super::gate_ahead::GateAhead;
 use super::{Decoder, GptOssLayer, LayerWeights};
 use crate::norm::NormOp;
+use crate::parallel_residual::{ParallelNorm, SumOrder};
 use crate::residual_form::Sublayer;
 use crate::router_input::RouterInput;
 use crate::scalar_multipliers::residual_add;
@@ -86,11 +87,19 @@ pub(crate) enum RouterOperand {
 /// What the FFN reads: the ordinary pre-FFN norm of the post-attention
 /// residual, computed inside the body, or -- on a parallel-residual
 /// layer -- a norm of the LAYER INPUT, captured before attention
-/// (`crate::parallel_residual`). `[batch, hidden_dim]`, already normed.
+/// (`crate::parallel_residual`).
 #[derive(Debug)]
 pub(crate) enum FfnInput {
     PostAttnResidual,
-    LayerInput(Vec<f32>),
+    LayerInput {
+        /// `[batch, hidden_dim]`, already normed.
+        normed: Vec<f32>,
+        order: SumOrder,
+        /// Attention's output `[batch, hidden_dim]`, where `order` adds
+        /// it after the FFN: [`Decoder::add_attention`] leaves it here
+        /// and the stream is still the layer input.
+        attn: Option<Vec<f32>>,
+    },
 }
 
 /// The two pre-attention facts a layer's FFN body needs, built by
@@ -113,9 +122,14 @@ impl BranchInputs {
         };
         let ffn = match self.ffn {
             FfnInput::PostAttnResidual => true,
-            FfnInput::LayerInput(_) => false,
+            FfnInput::LayerInput { .. } => false,
         };
         router && ffn
+    }
+
+    /// Whether attention's output waits here for the FFN's.
+    pub(crate) fn holds_attention(&self) -> bool {
+        matches!(self.ffn, FfnInput::LayerInput { attn: Some(_), .. })
     }
 }
 
@@ -212,29 +226,85 @@ impl Decoder {
         hidden_before_attn: &[f32],
         batch_size: usize,
     ) -> FfnInput {
-        use crate::parallel_residual::ParallelNorm;
-        let norm = match layer.moe.parallel {
-            None => return FfnInput::PostAttnResidual,
-            Some(ParallelNorm::SharedNorm) => {
+        let Some(parallel) = layer.moe.parallel else {
+            return FfnInput::PostAttnResidual;
+        };
+        let norm = match parallel.norm {
+            ParallelNorm::SharedNorm => {
                 debug_assert!(
                     matches!(layer.moe.norm_weight, NormOp::None),
                     "a shared-norm parallel layer has no pre-FFN tensor"
                 );
                 &layer.attn.norm_weight
             }
-            Some(ParallelNorm::TwoNorms) => &layer.moe.norm_weight,
+            ParallelNorm::TwoNorms => &layer.moe.norm_weight,
         };
         debug_assert_eq!(
             hidden_before_attn.len(),
             batch_size * self.config.hidden_dim
         );
         let eps = self.config.rms_norm_eps;
-        FfnInput::LayerInput(
-            hidden_before_attn
+        FfnInput::LayerInput {
+            normed: hidden_before_attn
                 .chunks(self.config.hidden_dim)
                 .flat_map(|row| norm.apply(row, eps))
                 .collect(),
-        )
+            order: parallel.order,
+            attn: None,
+        }
+    }
+
+    /// Closes the attention half of layer `l`: adds its output to the
+    /// stream, or leaves it in `inputs` for the FFN body to add where
+    /// the layer's [`SumOrder`] adds it later. THE attention add of
+    /// every host body, so none can take its own order; the source scan
+    /// in `decoder/pre_norm.rs` goes red on one by hand.
+    pub(crate) fn add_attention(
+        &self,
+        l: usize,
+        layer: &LayerWeights,
+        hidden: &mut [f32],
+        attn_out: Vec<f32>,
+        inputs: &mut BranchInputs,
+    ) {
+        match &mut inputs.ffn {
+            // An FFN-free layer has no later add.
+            FfnInput::LayerInput { order, attn, .. }
+                if *order != SumOrder::AttnThenFfn && self.config.layer_shape(l).ffn_dim != 0 =>
+            {
+                *attn = Some(attn_out);
+            }
+            _ => residual_add(
+                hidden,
+                &attn_out,
+                self.config
+                    .residual_add(l, Sublayer::Attention, layer.residual_gates.as_ref()),
+            ),
+        }
+    }
+
+    /// Closes layer `l`: adds the FFN's output, and attention's if it
+    /// still waits.
+    fn close_layer(
+        &self,
+        l: usize,
+        layer: &LayerWeights,
+        hidden: &mut [f32],
+        ffn_out: &mut [f32],
+        held: Option<(SumOrder, &[f32])>,
+    ) {
+        let add = |site| {
+            self.config
+                .residual_add(l, site, layer.residual_gates.as_ref())
+        };
+        match held {
+            None => residual_add(hidden, ffn_out, add(Sublayer::Ffn)),
+            Some((order, attn)) => order.close(
+                hidden,
+                (attn, add(Sublayer::Attention)),
+                (ffn_out, add(Sublayer::Ffn)),
+            ),
+        }
     }
 
     /// The router half of [`Self::branch_inputs`].
@@ -327,16 +397,24 @@ impl Decoder {
             router: operand,
             ffn,
         } = inputs;
-        let normed2 = match ffn {
-            FfnInput::PostAttnResidual => self.pre_norm_residual(&layer.moe.norm_weight, hidden, 1),
+        let (normed2, held) = match ffn {
+            FfnInput::PostAttnResidual => (
+                self.pre_norm_residual(&layer.moe.norm_weight, hidden, 1),
+                None,
+            ),
             // A parallel layer's FFN reads a norm of the LAYER input,
             // which `Decoder::branch_inputs` took before attention ran;
             // nothing there is the residual stream, so there is nothing
             // for `crate::normed_residual` to adopt. No architecture
             // has both (`normed_residual::NORMED_RESIDUAL_ARCHITECTURES`
             // is one row and `minimax-01.cpp:434-440` is sequential).
-            FfnInput::LayerInput(x) => x,
+            FfnInput::LayerInput {
+                normed,
+                order,
+                attn,
+            } => (normed, attn.map(|a| (order, a))),
         };
+        let held = held.as_ref().map(|(order, attn)| (*order, attn.as_slice()));
         // A layer with switched LoRA banks runs its FFN with each row's
         // deltas (`crate::adapter_switch`); there is no other form of it.
         let switched = self.switched_ffn_rows(layer_idx, layer, &normed2, slots, 1);
@@ -345,7 +423,14 @@ impl Decoder {
         let residual: &[f32] = hidden;
         let mut after_routing = || {
             guessed = None;
-            ahead.next = self.read_ahead_of_router(layer_idx, residual);
+            ahead.next = match held {
+                None => self.read_ahead_of_router(layer_idx, residual),
+                // The guess reads the stream after attention.
+                Some((_, attn)) => {
+                    let h: Vec<f32> = residual.iter().zip(attn).map(|(x, a)| x + a).collect();
+                    self.read_ahead_of_router(layer_idx, &h)
+                }
+            };
         };
         let mut ffn_out = match (switched, oai) {
             (Some(out), _) => out,
@@ -370,18 +455,13 @@ impl Decoder {
         };
         Self::apply_parallel_sum_scale(layer, &mut ffn_out);
         Self::apply_down_scale(layer, &mut ffn_out);
-        let ffn_out = self.config.block_norms.post_ffn.apply(
+        let mut ffn_out = self.config.block_norms.post_ffn.apply(
             layer.attn.post_ffn_norm.as_deref(),
             ffn_out,
             hidden_dim,
             self.config.post_norm_eps(),
         );
-        residual_add(
-            hidden,
-            &ffn_out,
-            self.config
-                .residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
-        );
+        self.close_layer(layer_idx, layer, hidden, &mut ffn_out, held);
         Self::apply_skip_stream(layer, hidden, skip, 1, hidden_dim);
         self.apply_loop_norm(layer_idx, hidden, 1);
     }
@@ -507,15 +587,24 @@ impl Decoder {
             router: operand,
             ffn,
         } = inputs;
-        let normed2_batch: Vec<f32> = match ffn {
-            FfnInput::PostAttnResidual => {
-                self.pre_norm_residual(&layer.moe.norm_weight, hidden_batch, batch_size)
-            }
-            FfnInput::LayerInput(x) => {
-                debug_assert_eq!(x.len(), batch_size * hidden_dim);
-                x
+        let (normed2_batch, held) = match ffn {
+            FfnInput::PostAttnResidual => (
+                self.pre_norm_residual(&layer.moe.norm_weight, hidden_batch, batch_size),
+                None,
+            ),
+            FfnInput::LayerInput {
+                normed,
+                order,
+                attn,
+            } => {
+                debug_assert_eq!(normed.len(), batch_size * hidden_dim);
+                (normed, attn.map(|a| (order, a)))
             }
         };
+        let held = held.as_ref().map(|(order, attn)| (*order, attn.as_slice()));
+        // Row `b`'s share of what waits.
+        let held_row =
+            |b: usize| held.map(|(o, attn)| (o, &attn[b * hidden_dim..(b + 1) * hidden_dim]));
         // `frink parity --dump-tensors`, under llama.cpp's names for this
         // graph: openai-moe.cpp calls the FFN's norm `attn_post_norm`
         // and its output `ffn_moe_out`, llama.cpp `ffn_norm` and
@@ -535,17 +624,13 @@ impl Decoder {
             let mut dumped = dump.map(|_| Vec::with_capacity(batch_size * hidden_dim));
             for b in 0..batch_size {
                 let normed2 = &normed2_batch[b * hidden_dim..(b + 1) * hidden_dim];
-                let ffn_out =
+                let mut ffn_out =
                     Self::gpt_oss_ffn(layer, oai, normed2, config, hidden_dim, &mut || {});
                 if let Some(rows) = dumped.as_mut() {
                     rows.extend_from_slice(&ffn_out);
                 }
                 let hidden_row = &mut hidden_batch[b * hidden_dim..(b + 1) * hidden_dim];
-                residual_add(
-                    hidden_row,
-                    &ffn_out,
-                    config.residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
-                );
+                self.close_layer(layer_idx, layer, hidden_row, &mut ffn_out, held_row(b));
             }
             if let (Some(d), Some(rows)) = (dump, dumped) {
                 d.write(out_name, Some(layer_idx), 1, hidden_dim, &rows);
@@ -615,6 +700,18 @@ impl Decoder {
                             plan,
                         )
                     })
+                    .or_else(|| {
+                        Self::moe_ffn_few_rows(
+                            layer_idx,
+                            layer,
+                            &normed2_batch,
+                            routed_batch,
+                            &router_logits_batch,
+                            batch_size,
+                            config,
+                            plan,
+                        )
+                    })
             }
         };
 
@@ -624,17 +721,13 @@ impl Decoder {
             }
             Self::apply_parallel_sum_scale(layer, &mut ffn_batch);
             Self::apply_down_scale(layer, &mut ffn_batch);
-            let ffn_batch = config.block_norms.post_ffn.apply(
+            let mut ffn_batch = config.block_norms.post_ffn.apply(
                 layer.attn.post_ffn_norm.as_deref(),
                 ffn_batch,
                 hidden_dim,
                 config.post_norm_eps(),
             );
-            residual_add(
-                hidden_batch,
-                &ffn_batch,
-                config.residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
-            );
+            self.close_layer(layer_idx, layer, hidden_batch, &mut ffn_batch, held);
             Self::apply_skip_stream(layer, hidden_batch, skip, batch_size, hidden_dim);
             self.apply_loop_norm(layer_idx, hidden_batch, batch_size);
             return;
@@ -670,18 +763,14 @@ impl Decoder {
             };
             Self::apply_parallel_sum_scale(layer, &mut ffn_out);
             Self::apply_down_scale(layer, &mut ffn_out);
-            let ffn_out = config.block_norms.post_ffn.apply(
+            let mut ffn_out = config.block_norms.post_ffn.apply(
                 layer.attn.post_ffn_norm.as_deref(),
                 ffn_out,
                 hidden_dim,
                 config.post_norm_eps(),
             );
             let hidden_row = &mut hidden_batch[b * hidden_dim..(b + 1) * hidden_dim];
-            residual_add(
-                hidden_row,
-                &ffn_out,
-                config.residual_add(layer_idx, Sublayer::Ffn, layer.residual_gates.as_ref()),
-            );
+            self.close_layer(layer_idx, layer, hidden_row, &mut ffn_out, held_row(b));
         }
         Self::apply_skip_stream(layer, hidden_batch, skip, batch_size, hidden_dim);
         self.apply_loop_norm(layer_idx, hidden_batch, batch_size);

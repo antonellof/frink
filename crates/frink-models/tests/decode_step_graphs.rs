@@ -298,11 +298,31 @@ fn paged(d: &Decoder, prompt: &[usize]) -> Vec<Vec<f32>> {
 /// How many steps the second sequence starts behind the first.
 const LAG: usize = 3;
 
+/// How far a row run alone may be from the same row in a batch of `n`,
+/// where `one_kernel` is the line on a host whose ggml has one F32 kernel
+/// for both.
+///
+/// Where ggml has `tinyBLAS` the two are different sums
+/// (`frink_core::ggml_f32::takes_sgemm`, #918), and these fixtures amplify
+/// that last bit. libllama does the same: on an ARM build with `tinyBLAS`
+/// its own 32-step decode is up to 1.7e-4 from its own prefill of the same
+/// tokens (`qwen3next`, step 4), and on one without it all but the Mamba
+/// fixtures are at 0. Frink's worst under x86's rule is 1.8e-4, at that
+/// same step.
+fn row_against_batch_tol(n: usize, one_kernel: f32) -> f32 {
+    if frink_core::ggml_f32::takes_sgemm(4, n, 4) {
+        3e-4
+    } else {
+        one_kernel
+    }
+}
+
 /// Continuous batching: the same generation twice in one batch, the
 /// second sequence admitted [`LAG`] steps late, so every batch holds two
 /// rows at DIFFERENT positions with caches of different lengths. Both
 /// must reproduce the golden; the first one's rows are returned, and the
-/// second's are checked against them here, bit for bit, because
+/// second's are checked against them here, bit for bit where ggml has one
+/// kernel for a row and a batch ([`row_against_batch_tol`]), because
 /// batching independent sequences is a scheduling detail, not a math
 /// change (`forward_multi_seq`'s contract).
 fn multi_seq(d: &Decoder, prompt: &[usize]) -> Vec<Vec<f32>> {
@@ -340,10 +360,13 @@ fn multi_seq(d: &Decoder, prompt: &[usize]) -> Vec<Vec<f32>> {
         }
     }
     assert_eq!(rows[1].len(), STEPS, "the lagged sequence did not finish");
+    // A step runs alone while the other sequence waits or has finished.
+    let tol = row_against_batch_tol(2, 0.0);
     for (i, (a, b)) in rows[0].iter().zip(&rows[1]).enumerate() {
-        assert_eq!(
-            a, b,
-            "multi-seq: step {i} differs between the two sequences of one batch"
+        let worst = common::worst_vs(a, b);
+        assert!(
+            worst <= tol,
+            "multi-seq: step {i} differs by {worst:.3e} > {tol:.0e} between the two sequences"
         );
     }
     let [rows0, _] = rows;
@@ -517,6 +540,7 @@ const CONSISTENCY_EXTRA: &[&str] = &[
 fn decode_equals_prefill_over_the_generated_sequence() {
     let goldens = GOLDENS.iter().map(|&(name, _)| name);
     let mut failures = Vec::new();
+    let tol = row_against_batch_tol(common::GRAPH_PROMPT.len(), GRAPH_TOL);
     for name in goldens.chain(CONSISTENCY_EXTRA.iter().copied()) {
         assert!(
             std::path::Path::new(&graph_fixture_path(name)).exists(),
@@ -546,7 +570,7 @@ fn decode_equals_prefill_over_the_generated_sequence() {
             "{name:>18}: worst |decode - prefill| {worst:.3e} at step {at} (position {})",
             prompt.len() + at
         );
-        if let Some(why) = first_divergence(&decoded, want, None, GRAPH_TOL) {
+        if let Some(why) = first_divergence(&decoded, want, None, tol) {
             failures.push(format!(
                 "{name}: {why}; per step [{}]",
                 per_step

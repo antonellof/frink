@@ -138,6 +138,41 @@ are the ones worth reading twice.
   it was refused: the reads it guesses run behind this layer's experts
   and the next layer's attention. Still off by default.
 
+- **MiniCPM-V images** (#407, multimodal step 7): the `resampler` mmproj
+  (MiniCPM-V 2.5, 2.6, 4.0 and 4.5, and MiniCPM-o's images) is served on
+  the CPU and on Metal, from `frink run --mmproj --image`, the server's
+  chat routes and the library, through `llama`, `qwen2` and `qwen3` text
+  towers; `qwen3` did not decode image rows before. It used to be refused.
+  An image is an overview and then slices that keep their own aspect, each
+  in the markers its version takes, and every slice is 64 or 96 rows
+  whatever its size. Four embedding and six decode goldens from libmtmd,
+  on synthetic fixtures, cover all six versions the pin takes. On a
+  real MiniCPM-V 4.0 (`Q4_K_M`), the one version run on a published file,
+  the CPU gives the 48 tokens of a one-thread, native-built libmtmd on five
+  images at KL 0, the encoder bit for bit. Metal parts from it within the
+  first three tokens on three of them, with the text llama.cpp's own Metal
+  build gives.
+  MiniCPM-V 4.6 and 4.7 are other projectors, refused by name.
+- **Images on the rest of the server's routes** (#407): in a Messages
+  `tool_result` (they were dropped) and in a Responses
+  `function_call_output` (the model was shown their JSON), and as
+  `multimodal_data` on `/completion` and `/completions`, with the marker
+  `/props` now reports as `media_marker` (`LLAMA_MEDIA_MARKER` sets it).
+  `/v1/messages/count_tokens` counts an image's rows without encoding
+  it. `/v1/completions` refuses `multimodal_data` by name, as it is not
+  read there in llama-server. Every golden the chat routes are held to
+  runs through these too, on the CPU and on Metal.
+
+- **Images under continuous batching** (#407): `--mmproj` runs beside
+  `--parallel` and `-cb`, as in llama-server, with the tokens of the
+  private loop. It was refused at startup. The KV pool, the paged store
+  and a draft model still are. A full queue refuses an image request
+  before its image is encoded.
+- **Images in the prefix cache** (#407): with
+  `FRINK_PREFIX_CACHE_ENTRIES` set, a follow-up turn neither encodes nor
+  prefills again the images the turn before it held. An image is known by
+  its file's SHA-256, as in llama-server. Without the setting every turn
+  still encodes them (#940). `/slots` refuses a prompt with images.
 - **LLaVA 1.6 images** (#407, multimodal step 7): an `mlp` mmproj with
   `clip.vision.image_grid_pinpoints` is served on the CPU and on Metal,
   from `frink run --mmproj --image`, the server's chat routes and the
@@ -410,6 +445,16 @@ are the ones worth reading twice.
   text. Required arguments may come in any order, several calls may
   follow with `parallel_tool_calls`, and an argument with no declared
   type is no longer refused.
+- **A JSON schema may make a grammar of at most 20,000 schemas and 16 MiB
+  of rules per request** (#939). Above that the request is a 400, which
+  names the tool where the schema is a tool's `parameters`. A `type` that
+  lists several types is converted once for each, so a schema of 1 KB with
+  16 such lists nested made 51 MB of grammar, and each further level
+  doubled it. Also a 400 now: schemas more than 256 deep with their
+  `$ref`s followed, a `pattern` with more than 200 groups in one another,
+  and a `grammar` with more than 1,000. A tool whose schema passes the
+  GBNF parser's limit of 2,000 repetitions, such as a `maxLength` of 5000,
+  was a 500 and is a 400 too.
 - **A token under a grammar is drawn first and checked after** (#913),
   as llama-server does it. frink used to mask the whole vocabulary
   before every draw. Now the mask runs, and the token is drawn again,
@@ -420,6 +465,11 @@ are the ones worth reading twice.
   stays the same with the default samplers; XTC or typical-p can change
   it. `logprobs` describe the draw that gave the token, so the grammar's
   mask is in them only after a second draw. The CLI and the server share the code.
+- **Slot files saved by earlier versions no longer load** (#407): save
+  them again. The file format is now version 2, which names the LoRA
+  adapters and scales the slot was computed under, and a restore under
+  any others is refused. A version 1 file cannot say whether an adapter
+  was applied, so it is refused by its version.
 - **`frink -md` takes a grammar and `--logit-bias`** (#912), as
   llama-cli does: `--grammar`, `--grammar-file`, `-j` and `-l` used to be
   refused beside it. A draft is now kept when it equals the sampler's own
@@ -458,12 +508,21 @@ are the ones worth reading twice.
   `object` and `array` arguments, which were a 400, now work, and their
   shape is enforced. A schema with an unknown `type` or a `$ref` to
   nothing leaves that tool's arguments free instead of a 400.
-- **A JSON schema may make a grammar of at most 20,000 schemas and 16 MiB
-  of rules per request** (#939). Above that the request is a 400, which
-  names the tool where the schema is a tool's `parameters`. A `type` that
-  lists several types is converted once for each, so a schema of 1 KB with
-  16 such lists nested made 51 MB of grammar, and each further level
-  doubled it.
+- **`/v1/messages/count_tokens` counts the BOS** (#407) on a model that
+  adds one. It was one token below the `usage.input_tokens` the same
+  body reported.
+- **A prompt whose media markers and images differ in number is a 400**
+  (#407), as in llama-server. It was a 501 on the chat routes, where a
+  template that drops or repeats a message's content causes it.
+- **A Responses message holding an image and a part that is neither text
+  nor an image is a 400** (#407), as in llama-server. The other part
+  used to be dropped.
+- **A request stops when its client disconnects, whatever it is doing**
+  (#407). A stream noticed only when it next sent something, so a prompt
+  being prefilled, queued or having its image encoded ran on; a buffered
+  request ran to its end. A resumable stream still runs on.
+- **One prompt's images are encoded at a time** (#407), as in
+  llama-server. Every request used to encode at once.
 
 ### Fixed
 
@@ -476,6 +535,14 @@ are the ones worth reading twice.
   DeepSeek-V3.2 calls, a reply that ended between the call's opener and
   the end of the tool's name (`max_tokens` is enough) overflowed the
   stack. It is now no call, as in llama.cpp.
+- **The prefix cache no longer answers from other weights** (#407). With
+  `FRINK_PREFIX_CACHE_ENTRIES` set, a prompt asked again after
+  `/admin/models/load` swapped the model, or with another `lora`, could
+  reuse the KV the old weights had computed and answer wrongly with no
+  error. An entry now serves only the model and LoRA scales that computed
+  it, as in llama-server, and a swap empties the cache. A slot file is
+  held to its LoRA adapters too, and a save no longer runs under the
+  scales of a request beside it.
 - **Routed experts on Metal follow ggml's rule for a short prefill**
   (#909). A prefill of fewer than 32 tokens, or over weight rows under
   64 wide, ran the GEMM that rounds weights and activations to half,
@@ -490,6 +557,16 @@ are the ones worth reading twice.
   argument whose schema allows a string and another type, or only names
   its values, now gets the type llama.cpp gives it: `{"enum": ["1", "2"]}`
   came back as the number 1.
+- **A request of 4 KB can no longer stop the server** (#939). A
+  `grammar`, a JSON schema or a tool's `parameters` could overflow the
+  stack while it was read, which ends the process and every request in
+  it: a property name of 4,000 characters in an object that allows other
+  properties, a `pattern` or a `grammar` with 4,000 nested groups, 4,000
+  `$ref`s in a chain, or 8,000 optional properties. The search for left
+  recursion read a rule again each time it was named, so a `grammar` of
+  716 bytes kept a thread busy for more than 40 s. Objects of many
+  optional properties also convert faster: 4,000 took 2.3 s and take
+  about 10 ms.
 - **LFM3's tool calls are read** (#898). Its template lists the tools
   without showing a call, so frink took the format from the model's name.
 - **At temperature 0 a tie goes to the first token** (#914), as in
@@ -503,6 +580,16 @@ are the ones worth reading twice.
   answer, the prefix cache stored the logits from before the round as the
   ones after it, so a request that repeated that text exactly could start
   from the wrong token.
+- **A MoE router scores and weighs its experts in ggml's order** (#918).
+  On the CPU an F32 weight's product now takes the kernel ggml picks for
+  its shape, and the softmax is ggml's own. The two were worth up to
+  4.2e-7 in the logits of small Mixtral-shaped files; those are
+  bit-exact against a native libllama now. A prompt of 2 to 31 tokens
+  also runs the shared experts as one batch, as ggml does, and their gate
+  is ggml's too, with Qwen2-MoE's own form of the sigmoid. Every
+  LayerNorm is now `ggml_norm` to the bit. On x86 with
+  AVX but no FMA, F32 and BF16 products round as ggml's do there. The
+  speed of these is not measured yet.
 - **Q4_K, Q5_K and Q6_K match libggml bit for bit on ARM for every row
   count and for routed experts** (#899). A weight whose rows eight does
   not divide ran frink's own order on its last rows (4 to 7 of 11 rows
@@ -550,6 +637,11 @@ are the ones worth reading twice.
 - `parallel_tool_calls: false` (`disable_parallel_tool_use` on Messages)
   holds on the Responses and Messages streams. They sent every call; the
   whole answers and the chat stream sent one.
+- **Streamed experts stay out of the file cache where `O_DIRECT` is
+  refused (#935).** On Linux, a filesystem that refuses direct reads left
+  the pages the kernel read ahead of each expert or Engram row in the
+  cache, beside the copy in memory. The fallback now reads without
+  read-ahead. `FRINK_EXPERT_IO=cached` keeps it.
 - **A routed expert answers the same in decode and in a long prefill**
   (#885). From 32 tokens the host groups a batch by expert. There an F32
   expert took ggml's dot and in decode another one, and a token's outputs
@@ -612,6 +704,10 @@ are the ones worth reading twice.
   device, and the tool pulled them into caches of another sequence, which
   receive nothing: it stopped with "holding positions with zero
   magnitude" and compared no layer.
+- **Parallel-residual layers add in llama.cpp's order (#932).** Cohere2,
+  Command R, GPT-NeoX, Falcon, Phi-2 and PLaMo sum the layer's input,
+  attention and FFN in one of two orders, and frink used a third, so
+  their last bits differed.
 - **`-dev none` and `-ngl 0` run on the CPU in `frink run`** (#872). On a
   build with a GPU backend the process recorded its device before it read
   the flags, and the answer is kept for the life of the process: Q, K and

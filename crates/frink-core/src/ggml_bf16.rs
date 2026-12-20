@@ -54,7 +54,13 @@ pub fn round_all(x: &[f32]) -> Vec<f32> {
 pub fn vec_dot(x: &[f32], y: &[f32]) -> f32 {
     assert_eq!(x.len(), y.len(), "vec_dot: rows differ in width");
     let (mut sumf, np) = if cfg!(target_arch = "x86_64") {
-        let (reg, np) = ggml_f32::lanes::<8>(x, y);
+        // `_mm256_add_ps(_mm256_mul_ps(..))`, which the compiler contracts
+        // in a build with FMA and cannot in one without.
+        let (reg, np) = if ggml_f32::loop_contracts() {
+            ggml_f32::lanes::<8>(x, y, f32::mul_add)
+        } else {
+            ggml_f32::lanes::<8>(x, y, ggml_f32::unfused)
+        };
         (f64::from(ggml_f32::hsum8(reg)), np)
     } else {
         (0f64, 0)

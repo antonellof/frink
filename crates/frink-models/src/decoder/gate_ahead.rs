@@ -134,7 +134,7 @@ impl Decoder {
             RouterOperand::BranchInput(x) => next.moe.router.apply(&x),
             RouterOperand::FfnInput => {
                 let normed = match ffn {
-                    FfnInput::LayerInput(x) => x,
+                    FfnInput::LayerInput { normed, .. } => normed,
                     FfnInput::PostAttnResidual => {
                         self.pre_norm_residual(&next.moe.norm_weight, &mut residual.to_vec(), 1)
                     }

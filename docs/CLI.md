@@ -48,7 +48,7 @@ flag of its tool.
 | Tool | Flag | frink | Why |
 |---|---|---|---|
 | cli | `--image` | PNG and JPEG only, decoded to libmtmd's bytes; decoded on the host, or on the device with `-ngl` on a Metal build; refused on a CUDA, ROCm or Vulkan build; also honoured with `--no-cnv` (the prompt then taken raw). llama.cpp's `--audio` and `--video`, the same option upstream, do not parse. See [Image input](#image-input) | Each refusal is a later step of [`plans/multimodal.md`](plans/multimodal.md); audio is #855 |
-| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `-cb`/`-np`, `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
+| server | `--mmproj` | CPU and Metal builds only; refused at startup beside `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` and `-md`, and on a dedicated engine; serves the model the server started with, not one `/admin/models/load` swaps in. An `http(s)` image URL is refused rather than fetched (`--media-allow-private-urls` does not parse). See [`API.md`](API.md#image-input) | Decoding an image on CUDA, ROCm and Vulkan is step 6 of [`plans/multimodal.md`](plans/multimodal.md); fetching what a request names is a server-side request forgery surface frink does not open |
 | cli, server | `-m` | Also takes a Hugging Face checkpoint directory (`config.json`, safetensors, `tokenizer.json` or `tokenizer.model`) of an architecture [`MODELS.md`](MODELS.md#hugging-face-directories) lists, read as the GGUF the pin's `convert_hf_to_gguf.py` writes from it; any other directory is refused by name (the server sends it to the Kimi K3 engine) | Skips the conversion step without changing what runs: the directory is byte-identical to the converter's GGUF |
 | cli | `-n` | Default `128`; llama.cpp's is `-1` (to EOS) | A bare `frink -m x -p hi` should end. `-n -1` is accepted and fills the context |
 | cli | `--repeat-penalty` | Default `1.1`; llama.cpp's is `1.0` (off) | A deliberate default (`docs/FEATURES.md`); `--repeat-penalty 1.0` gives upstream's tokens |
@@ -433,7 +433,8 @@ fill-in-the-middle separators, less the two texts llama.cpp takes out
 `--mmproj FILE` (`-mm`) loads a multimodal projector: `qwen2vl_merger`,
 `qwen2.5vl_merger`, `qwen3vl_merger`, `gemma3`, `pixtral`, `mlp`
 (LLaVA 1.5 and 1.6, Yi-VL), `idefics3` (SmolVLM,
-SmolVLM2) and `internvl` (InternVL 2.5 and 3) are served, every other
+SmolVLM2), `internvl` (InternVL 2.5 and 3) and `resampler` (MiniCPM-V 2.5
+to 4.5, and MiniCPM-o's images) are served, every other
 projector is refused by name. `--image FILE` is repeatable and each
 value is split at commas as llama.cpp splits it (`"a,b.png"` quoted
 keeps its comma). As in `llama-mtmd-cli`, a prompt without
@@ -450,7 +451,9 @@ LLaVA, one row per patch and no marker on either side). `idefics3` cuts
 each image into a grid of tiles and an overview, each encoded and
 decoded on its own behind the text that names its row and column;
 `internvl`, and `mlp` for a LLaVA 1.6, do the same with no text between
-them, and leave an image no larger than a tile whole. A
+them, and leave an image no larger than a tile whole; `resampler` has the
+overview first, slices that keep their own aspect, and each in the markers
+its version takes. A
 prompt whose images do not fit `-c` is refused before any is encoded. The prompt then goes through the chat
 template (or is taken raw under `--no-cnv`), is split at the markers,
 and its text is tokenized with special tokens parsed and BOS added as

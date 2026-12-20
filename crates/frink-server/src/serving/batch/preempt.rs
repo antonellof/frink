@@ -44,7 +44,9 @@
 //! Its KV is shaped by when each slide ran and by the anchor state on
 //! the lease, and a recompute from tokens reproduces neither, so it
 //! would continue from a different state than it left. It is not
-//! evicted; the job waits, as it did before preemption existed.
+//! evicted; the job waits, as it did before preemption existed. Nor a row
+//! whose prompt holds an image, which its tokens do not describe
+//! (`BatchPrompt::recomputable`).
 
 use super::answer::Answer;
 use super::block_budget::BlockBudget;
@@ -61,6 +63,7 @@ impl Slot {
         self.finish.is_none()
             && self.error.is_none()
             && self.answer.preemptions < MAX_PREEMPTIONS
+            && self.prompt.recomputable()
             && !matches!(&self.kv, RowKv::Paged(lease) if lease.slides())
     }
 
@@ -73,11 +76,11 @@ impl Slot {
         // a speculative block drew and has not fed yet. The re-prefill
         // runs every generated token, that one included, so it ends on
         // the logits this row would have sampled from next either way.
-        let written = self.pos;
+        let written = self.at.rows;
         let held = self.blocks;
         debug_assert_eq!(
-            written + usize::from(self.pending.is_some()),
-            self.prompt_ids.len() + self.answer.generated_ids.len(),
+            written.0 + usize::from(self.pending.is_some()),
+            self.prompt.rows().0 + self.answer.generated_ids.len(),
             "a preempted row's KV must cover its prompt and every token it fed"
         );
         let SlotParts {
@@ -95,7 +98,7 @@ impl Slot {
             .answer
             .as_mut()
             .expect("an admitted row always carries its answer");
-        publish_row(&mut kv, &job.prompt_tokens, &answer.generated_ids, written);
+        publish_row(&mut kv, job.prompt.ids(), &answer.generated_ids, written);
         // The lease returns its pages here, after the tree has retained
         // the ones it kept.
         drop(kv);

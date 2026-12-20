@@ -225,6 +225,28 @@ pub struct Decoder {
     /// (`WeightMatrix::Adapted`); this list is what a server lists and
     /// rescales. See [`crate::lora_attach`].
     pub lora_adapters: Vec<crate::lora_attach::LoraAttached>,
+    /// [`Self::instance`].
+    pub(crate) instance: Instance,
+}
+
+/// One loaded model's number in this process. Never reused, as
+/// `KvCache::identity` is not, so a decoder built where another was
+/// dropped is still another.
+pub(crate) struct Instance(u64);
+
+impl Default for Instance {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Instance(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl Decoder {
+    /// Tells this model's KV from any other's, for a store that outlives
+    /// the model (`crate::prefix_cache`).
+    pub fn instance(&self) -> u64 {
+        self.instance.0
+    }
 }
 
 /// Every source file of this module -- `decoder.rs` and everything

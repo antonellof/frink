@@ -143,7 +143,7 @@ dec.layer[0].attn.o_proj: 32x32 F32 None
 dec.layer[0].attn.norm_weight: LayerNorm(len=32 sum=33.34284192323685 fnv=a0d502e5d6c1646e)
 dec.layer[0].moe.router: 1x32 F32 None
 dec.layer[0].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
-dec.layer[0].moe.parallel: Some(SharedNorm)
+dec.layer[0].moe.parallel: Some(ParallelLayer { norm: SharedNorm, order: FfnThenAttn })
 dec.layer[0].moe.activation_counts: len=1
 dec.layer[1].attn.q_proj: 32x32 F32 None
 dec.layer[1].attn.k_proj: 16x32 F32 None
@@ -152,7 +152,7 @@ dec.layer[1].attn.o_proj: 32x32 F32 None
 dec.layer[1].attn.norm_weight: LayerNorm(len=32 sum=29.959432363510132 fnv=8b3a7d2fa575e664)
 dec.layer[1].moe.router: 1x32 F32 None
 dec.layer[1].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
-dec.layer[1].moe.parallel: Some(SharedNorm)
+dec.layer[1].moe.parallel: Some(ParallelLayer { norm: SharedNorm, order: FfnThenAttn })
 dec.layer[1].moe.activation_counts: len=1
 dec.layer[2].attn.q_proj: 32x32 F32 None
 dec.layer[2].attn.k_proj: 16x32 F32 None
@@ -161,7 +161,7 @@ dec.layer[2].attn.o_proj: 32x32 F32 None
 dec.layer[2].attn.norm_weight: LayerNorm(len=32 sum=30.993908882141113 fnv=3a152ac4128039ed)
 dec.layer[2].moe.router: 1x32 F32 None
 dec.layer[2].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
-dec.layer[2].moe.parallel: Some(SharedNorm)
+dec.layer[2].moe.parallel: Some(ParallelLayer { norm: SharedNorm, order: FfnThenAttn })
 dec.layer[2].moe.activation_counts: len=1
 dec.layer[3].attn.q_proj: 32x32 F32 None
 dec.layer[3].attn.k_proj: 16x32 F32 None
@@ -170,5 +170,5 @@ dec.layer[3].attn.o_proj: 32x32 F32 None
 dec.layer[3].attn.norm_weight: LayerNorm(len=32 sum=33.31848555803299 fnv=648a772204c94968)
 dec.layer[3].moe.router: 1x32 F32 None
 dec.layer[3].moe.experts: Resident(n=1 [gate 48x32 F32 None up 48x32 F32 None down 32x48 F32 None])
-dec.layer[3].moe.parallel: Some(SharedNorm)
+dec.layer[3].moe.parallel: Some(ParallelLayer { norm: SharedNorm, order: FfnThenAttn })
 dec.layer[3].moe.activation_counts: len=1

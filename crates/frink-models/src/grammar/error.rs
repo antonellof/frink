@@ -38,6 +38,8 @@ pub enum GrammarError {
         limit: u64,
         offset: usize,
     },
+    /// Groups nested deeper than [`super::parser::MAX_NESTING`].
+    NestedTooDeep { limit: usize, offset: usize },
     /// `<name>` token syntax was used but no vocabulary was supplied to
     /// resolve it. `<[42]>` needs no vocabulary and always works.
     TokenNeedsVocabulary { token: String, offset: usize },
@@ -129,6 +131,10 @@ impl fmt::Display for GrammarError {
                 f,
                 "grammar repetition at byte {offset} would expand to {requested} rules, over the \
                  limit of {limit}; reduce the repetition count or the rule complexity"
+            ),
+            GrammarError::NestedTooDeep { limit, offset } => write!(
+                f,
+                "grammar groups nest more than {limit} deep at byte {offset}"
             ),
             GrammarError::TokenNeedsVocabulary { token, offset } => write!(
                 f,
@@ -243,6 +249,10 @@ mod tests {
                 requested: 10_000,
                 limit: 2000,
                 offset: 7,
+            },
+            GrammarError::NestedTooDeep {
+                limit: 1000,
+                offset: 1001,
             },
             GrammarError::TokenNeedsVocabulary {
                 token: "<think>".into(),

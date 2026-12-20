@@ -213,9 +213,10 @@ impl GrammarBuilder {
         self.conv.visit(&JsonValue::from(schema), name)
     }
 
-    /// Add a hand-written rule body, and return the name it got.
+    /// Add a hand-written rule body, and return the name it got. It counts
+    /// towards the size, which the next schema is held to.
     pub fn add_rule(&mut self, name: &str, body: &str) -> String {
-        self.conv.add_rule(name, body)
+        self.conv.insert_rule(name, body)
     }
 
     /// Emit the grammar text, checking it parses.

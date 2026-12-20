@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 
 use frink_core::cache::KvCache;
+use frink_models::mmproj::cursor::{CacheRows, Cursor};
 use frink_models::tokenizer::StopTokens;
 
 use crate::generate::{DecodeError, FinishReason, GenerationParams, PagedLease};
@@ -17,6 +18,7 @@ use crate::generate::{DecodeError, FinishReason, GenerationParams, PagedLease};
 use super::answer::Answer;
 use super::block_budget::BlockBudget;
 use super::config::BatcherEvent;
+use super::prompt::BatchPrompt;
 use super::queue::AbortId;
 
 /// Where one batched row keeps its KV.
@@ -32,8 +34,9 @@ pub(super) enum RowKv {
 }
 
 impl RowKv {
-    /// Positions already written into this row's KV, and therefore the
-    /// only position a forward pass over it may run at next.
+    /// Rows already written into this row's KV, and therefore where the
+    /// next forward's rows land. The RoPE position they take is the same
+    /// number until an image has run ([`Cursor`]).
     ///
     /// This is a READ of the cursor, not a second derivation of it.
     /// `KvCache::push` and `PagedKvCache::push` both write at their own
@@ -53,16 +56,16 @@ impl RowKv {
     ///
     /// `&mut self` only because [`PagedLease`] exposes its caches
     /// mutably; nothing here is modified.
-    pub(super) fn positions_written(&mut self) -> usize {
-        match self {
+    pub(super) fn rows_written(&mut self) -> CacheRows {
+        CacheRows(match self {
             RowKv::Contiguous(caches) => caches.first().map_or(0, |c| c.positions()),
             RowKv::Paged(lease) => lease.caches_mut().first().map_or(0, |c| c.seq_len()),
-        }
+        })
     }
 }
 
 pub(super) struct Job {
-    pub(super) prompt_tokens: Vec<usize>,
+    pub(super) prompt: BatchPrompt,
     pub(super) params: GenerationParams,
     pub(super) stop_tokens: StopTokens,
     pub(super) reply: Sender<BatcherEvent>,
@@ -88,7 +91,7 @@ pub(super) struct Job {
     /// `Some` for a request that was admitted, produced output, and was
     /// preempted back into the queue: what it had produced, carried
     /// whole so re-admission continues it rather than restarting it.
-    /// Its `prompt_tokens` is then the prompt AS RUN (`Slot::prompt_ids`),
+    /// Its `prompt` is then the prompt AS RUN (`Slot::prompt`),
     /// and re-admission prefills that followed by the answer's tokens.
     ///
     /// Boxed: a queue of fresh jobs should not pay for a sampler each.
@@ -216,9 +219,9 @@ impl Rows {
                 // ids were dropped at the prefill-to-decode handover.
                 publish_row(
                     &mut slot.kv,
-                    &slot.prompt_ids,
+                    slot.prompt.ids(),
                     &slot.answer.generated_ids,
-                    slot.pos,
+                    slot.at.rows,
                 );
                 reply_finished(slot);
             }
@@ -228,7 +231,9 @@ impl Rows {
 
 pub(super) struct Slot {
     pub(super) kv: RowKv,
-    pub(super) pos: usize,
+    /// The rows this row's KV holds and the position its next token
+    /// takes. Two counts, two types: they part at an image.
+    pub(super) at: Cursor,
     pub(super) logits: Vec<f32>,
     /// Everything this row has produced that cannot be recomputed from
     /// its tokens: sampler, grammar, stop hold-back, UTF-8 tail, text
@@ -239,7 +244,7 @@ pub(super) struct Slot {
     /// PUBLISH its prefix to the radix tree, and so a preempted row can
     /// be prefilled again. Without it the batched path adopted prefixes
     /// and never contributed one.
-    pub(super) prompt_ids: Vec<usize>,
+    pub(super) prompt: BatchPrompt,
     pub(super) max_tokens: usize,
     pub(super) stop_tokens: StopTokens,
     pub(super) params: GenerationParams,
@@ -309,10 +314,10 @@ impl Slot {
             // Both recomputed by the re-prefill: the position is read
             // back off the KV, and the logits are the last prefill
             // token's.
-            pos: _,
+            at: _,
             logits: _,
             answer,
-            prompt_ids,
+            prompt,
             // Derived from `params.max_tokens` in `Prefill::into_slot`.
             max_tokens: _,
             stop_tokens,
@@ -334,7 +339,7 @@ impl Slot {
         SlotParts {
             kv,
             job: Job {
-                prompt_tokens: prompt_ids,
+                prompt,
                 params,
                 stop_tokens,
                 reply,
@@ -357,7 +362,7 @@ impl Slot {
 /// One function for both callers. It must run before the lease drops:
 /// the lease is what holds the pages until the tree has retained them.
 ///
-/// `written` is how many positions the KV holds, and only those are
+/// `written` is how many rows the KV holds, and only those are
 /// published: a row can end on a token it never fed (a stop string
 /// matched on it, or a speculative block's last draw), and a page
 /// naming that token would hand the tree a row that was never written.
@@ -365,13 +370,13 @@ pub(super) fn publish_row(
     kv: &mut RowKv,
     prompt_ids: &[usize],
     generated_ids: &[usize],
-    written: usize,
+    written: CacheRows,
 ) {
     if let RowKv::Paged(lease) = kv {
         let mut seq = Vec::with_capacity(prompt_ids.len() + generated_ids.len());
         seq.extend_from_slice(prompt_ids);
         seq.extend_from_slice(generated_ids);
-        seq.truncate(written);
+        seq.truncate(written.0);
         let bs = lease.block_size();
         crate::generate::publish_to_radix(lease, &seq, bs);
     }

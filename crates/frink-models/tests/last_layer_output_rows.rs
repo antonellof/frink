@@ -72,7 +72,10 @@ fn decoder() -> Decoder {
     cfg.moe.n_experts_active = 1;
     cfg.moe.n_shared_experts = 0;
     cfg.moe.expert_ffn_dim = HIDDEN;
-    let mut d = Decoder::new_random_small(cfg, 2, 32);
+    // 31 tokens: ggml's F32 `tinyBLAS` takes a head of a multiple of 4 rows
+    // from two columns on (`ggml_f32::takes_sgemm`, #918), and the trimmed
+    // head sees one column. The FFN is what this file compares.
+    let mut d = Decoder::new_random_small(cfg, 2, 31);
     for (l, layer) in d.layers.iter_mut().enumerate() {
         let ExpertBacking::Resident(experts) = &mut layer.moe.experts else {
             unreachable!("new_random_small keeps its experts resident")

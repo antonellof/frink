@@ -433,4 +433,52 @@ mod tests {
             }
         }
     }
+
+    /// A tool the GBNF parser's own limit stops is named too, among others
+    /// that are fine.
+    ///
+    /// Sabotage: answer `TooLarge` from `finish` with the 500; red.
+    #[test]
+    fn a_tool_of_too_many_optional_parameters_is_refused_by_name() {
+        let tool = |name: &str, n: usize| {
+            let names = (0..n).map(|i| (format!("p{i}"), json!({"type": "string"})));
+            let properties: serde_json::Map<String, Value> = names.collect();
+            json!({"type": "function", "function": {"name": name, "parameters": {
+                "type": "object", "properties": properties,
+            }}})
+        };
+        for choice in ["auto", "required"] {
+            let tools = json!([tool("small", 3), tool("wide", 8000), tool("last", 2)]);
+            let extra = json!({"tools": tools, "tool_choice": choice});
+            let Err((status, axum::Json(body))) = params(QWEN3, extra) else {
+                panic!("{choice}: served");
+            };
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body["error"]["code"], TOO_LARGE, "{body}");
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(message.contains("\"wide\""), "{message}");
+        }
+    }
+
+    /// A length limit past the parser's 2000 was a 500 for a tool.
+    #[test]
+    fn a_tool_with_a_long_length_limit_is_a_400() {
+        let schema = json!({"type": "object", "properties": {
+            "note": {"type": "string", "maxLength": 5000},
+        }});
+        for choice in ["auto", "required"] {
+            let tool = json!({"name": "save", "parameters": schema});
+            let tools = json!([{"type": "function", "function": tool}]);
+            let extra = json!({"tools": tools, "tool_choice": choice});
+            let Err((status, axum::Json(body))) = params(QWEN3, extra) else {
+                panic!("{choice}: served");
+            };
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("\"save\"") && message.contains("maxLength"),
+                "{message}"
+            );
+        }
+    }
 }

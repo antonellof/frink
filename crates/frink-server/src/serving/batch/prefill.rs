@@ -5,23 +5,30 @@
 //! runs the same prompt slice at the same positions, so chunk size never
 //! changes the final logits or sampled tokens (asserted by
 //! `prefill_chunking_does_not_change_logits`).
+//!
+//! The prompt is chunks, text being the case of one. An image runs
+//! through [`ChunkRun`], the cursor and image step the private loop's
+//! `eval_chunks` runs on, so the two cannot place or cut one differently.
 
 use std::sync::mpsc::Sender;
 
+use frink_models::mmproj::cursor::{Batch, CacheRows, ChunkRun, Cursor};
+use frink_models::mmproj::decode::{prompt_rows, text_tokens, Chunk, ENDS_WITH_AN_IMAGE};
 use frink_models::tokenizer::StopTokens;
 use frink_models::Decoder;
 use std::sync::Arc;
 
-use crate::generate::{GenerationParams, PagedLease};
+use crate::generate::{DecodeError, GenerationParams, PagedLease};
 
 use super::answer::Answer;
 use super::config::BatcherEvent;
+use super::prompt::BatchPrompt;
 use super::queue::AbortId;
 use super::row::{RowKv, Slot};
 
 /// One request's prefill as a resumable state machine.
 ///
-/// Holds the KV `caches` being built, how many prompt tokens have been
+/// Holds the KV `caches` being built, how many prompt rows have been
 /// processed, and the logits produced by the most recent token.
 /// `step_chunk` advances by at most `chunk_size` tokens and reports
 /// whether the prompt is finished, which converts an unbounded prefill
@@ -30,15 +37,17 @@ use super::row::{RowKv, Slot};
 pub struct PrefillState {
     decoder: Arc<Decoder>,
     kv: RowKv,
-    /// The tokens this prefill must run. An *empty* prompt is stored as
+    /// What this prefill must run. An *empty* prompt is stored as
     /// a single token 0, matching the private `generate` loop: one
     /// forward pass is still required to produce the logits the first
     /// sampled token comes from.
-    tokens: Vec<usize>,
-    /// How far through `tokens` this prefill has got. Never assigned a
+    chunks: Arc<[Chunk]>,
+    /// The rows of `chunks`.
+    total: CacheRows,
+    /// How far through `chunks` this prefill has got. Never assigned a
     /// literal: it is seeded from, and re-checked against,
-    /// [`RowKv::positions_written`] -- see [`PrefillState::over`].
-    tokens_processed: usize,
+    /// [`RowKv::rows_written`] -- see [`PrefillState::over`].
+    run: ChunkRun,
     logits: Vec<f32>,
     chunk_size: usize,
     /// Layers whose inputs a DFlash draft reads, empty for every other
@@ -50,7 +59,17 @@ pub struct PrefillState {
 impl PrefillState {
     pub fn new(decoder: Arc<Decoder>, prompt_tokens: &[usize], chunk_size: usize) -> Self {
         let kv = RowKv::Contiguous(decoder.config.new_kv_caches());
-        PrefillState::over(decoder, kv, prompt_tokens, chunk_size)
+        PrefillState::over(decoder, kv, text_chunks(prompt_tokens), chunk_size)
+    }
+
+    /// A prefill of a prompt that holds an image, its chunks encoded.
+    pub(super) fn new_media(
+        decoder: Arc<Decoder>,
+        chunks: Arc<[Chunk]>,
+        chunk_size: usize,
+    ) -> Self {
+        let kv = RowKv::Contiguous(decoder.config.new_kv_caches());
+        PrefillState::over(decoder, kv, chunks, chunk_size)
     }
 
     /// A prefill whose KV lives in a shared paged store, with its
@@ -73,7 +92,12 @@ impl PrefillState {
         chunk_size: usize,
         lease: PagedLease,
     ) -> Self {
-        PrefillState::over(decoder, RowKv::Paged(lease), prompt_tokens, chunk_size)
+        PrefillState::over(
+            decoder,
+            RowKv::Paged(lease),
+            text_chunks(prompt_tokens),
+            chunk_size,
+        )
     }
 
     /// The ONE place a prefill's starting position is decided, for
@@ -86,36 +110,29 @@ impl PrefillState {
     /// #37 happened -- a paged lease that had adopted a cached prefix
     /// re-ran the whole prompt on top of it -- so there is no second
     /// constructor, and no literal to get wrong.
-    fn over(
-        decoder: Arc<Decoder>,
-        mut kv: RowKv,
-        prompt_tokens: &[usize],
-        chunk_size: usize,
-    ) -> Self {
+    fn over(decoder: Arc<Decoder>, mut kv: RowKv, chunks: Arc<[Chunk]>, chunk_size: usize) -> Self {
         assert!(chunk_size > 0, "prefill chunk size must be positive");
-        let tokens = if prompt_tokens.is_empty() {
-            vec![0]
-        } else {
-            prompt_tokens.to_vec()
-        };
-        let tokens_processed = kv.positions_written();
+        let total = CacheRows(prompt_rows(&chunks));
+        let done = kv.rows_written();
         // `acquire_paged_caches` backs the adopted prefix off by a page
         // so that at least one token is left to run: a prefill with
         // nothing to run produces no logits, and the first sampled
         // token has nowhere to come from. This is the assertion that
         // holds that back-off and this loop to the same story.
         debug_assert!(
-            tokens_processed < tokens.len(),
+            done < total,
             "a prefill must have at least one token left to run, \
-             got {tokens_processed} already done of {} -- the adopted \
+             got {} already done of {} -- the adopted \
              prefix was not backed off",
-            tokens.len()
+            done.0,
+            total.0
         );
         PrefillState {
             decoder,
             kv,
-            tokens,
-            tokens_processed,
+            chunks,
+            total,
+            run: ChunkRun::past_text(done),
             logits: Vec::new(),
             taps: Vec::new(),
             features: Vec::new(),
@@ -123,17 +140,22 @@ impl PrefillState {
         }
     }
 
-    /// Prompt positions already in this row's KV. Includes any prefix
+    /// Prompt rows already in this row's KV. Includes any prefix
     /// the lease adopted from the radix tree: those positions are
     /// computed and resident, they were just computed by an earlier
     /// request.
     pub fn tokens_processed(&self) -> usize {
-        self.tokens_processed
+        self.run.at().rows.0
     }
 
-    /// Prompt tokens still to run.
+    /// Whether the prompt holds an image.
+    pub(super) fn holds_image(&self) -> bool {
+        self.chunks.iter().any(|c| matches!(c, Chunk::Image(_)))
+    }
+
+    /// Prompt rows still to run.
     pub fn tokens_remaining(&self) -> usize {
-        self.tokens.len() - self.tokens_processed
+        self.total.0 - self.tokens_processed()
     }
 
     pub fn is_done(&self) -> bool {
@@ -146,7 +168,7 @@ impl PrefillState {
     /// Contiguous only; a DFlash draft is refused beside the paged
     /// store.
     pub(super) fn tap(&mut self, layers: &[usize]) {
-        debug_assert_eq!(self.tokens_processed, 0, "tapped after a chunk ran");
+        debug_assert_eq!(self.tokens_processed(), 0, "tapped after a chunk ran");
         debug_assert!(matches!(self.kv, RowKv::Contiguous(_)));
         self.taps = layers.to_vec();
     }
@@ -164,34 +186,55 @@ impl PrefillState {
         self.chunk_size
     }
 
-    /// Runs at most `budget` further prompt tokens. Returns `true`
-    /// once the whole prompt has been processed. Calling it again after
-    /// that is a no-op that still returns `true`.
+    /// Runs at most `budget` further prompt rows, and none past the end
+    /// of the chunk it is in. Returns `true` once the whole prompt has
+    /// been processed. Calling it again after that is a no-op that still
+    /// returns `true`.
     ///
-    /// The KV position of each token is the row the KV will write it
-    /// into, so resuming across chunk boundaries is exactly the
-    /// sequential `forward_token` loop it replaces, split at different
-    /// points.
+    /// An image whose rows attend to each other is the exception: it runs
+    /// up to `n_batch` rows whatever the budget, because cutting it would
+    /// change its answer ([`frink_models::mmproj::cursor`]). Every
+    /// decoding row waits that one forward out, as on llama-server.
+    ///
+    /// An error is this prompt's own: rows its model cannot take, or a
+    /// prompt with no token after its last image.
     ///
     /// The budget is an ARGUMENT rather than the `chunk_size` field it
     /// used to read, because how much prompt a tick may run depends on
     /// how many rows are decoding in the same tick -- a fact this type
     /// does not have and the worker does. See
     /// [`super::step_budget`].
-    pub fn step_chunk(&mut self, budget: usize) -> bool {
+    pub fn step_chunk(&mut self, budget: usize, n_batch: usize) -> Result<bool, DecodeError> {
         debug_assert!(budget > 0, "a zero prefill budget cannot make progress");
-        let end = (self.tokens_processed + budget).min(self.tokens.len());
-        if self.tokens_processed >= end {
-            return self.is_done();
-        }
-        // The position comes from the KV every chunk, never from a
-        // counter kept alongside it.
-        let pos = self.kv.positions_written();
         debug_assert_eq!(
-            pos, self.tokens_processed,
+            self.kv.rows_written(),
+            self.run.at().rows,
             "the KV write cursor and the prompt cursor diverged"
         );
-        let chunk = &self.tokens[self.tokens_processed..end];
+        let chunks = Arc::clone(&self.chunks);
+        let chunk = match self.run.next(&chunks, budget, n_batch) {
+            None => return Ok(true),
+            Some(Batch::Image(slice)) => {
+                let RowKv::Contiguous(caches) = &mut self.kv else {
+                    return Err(DecodeError::Unsupported(
+                        "an image prompt beside the paged KV store (FRINK_PAGED_KV_BLOCKS) is \
+                         not implemented (docs/plans/multimodal.md)"
+                            .into(),
+                    ));
+                };
+                // Host rows, for the batched decode that reads them next.
+                self.run
+                    .decode_image(&self.decoder, &chunks, slice, true, caches)
+                    .map_err(DecodeError::Unsupported)?;
+                self.logits = Vec::new();
+                return match self.is_done() {
+                    true => Err(DecodeError::Unsupported(ENDS_WITH_AN_IMAGE.into())),
+                    false => Ok(false),
+                };
+            }
+            Some(Batch::Text(ids)) => ids,
+        };
+        let pos = self.run.at().next.0;
         self.logits = match &mut self.kv {
             // Batched decode reads host K/V via `forward_multi_seq`, and a
             // Metal prefill that keeps the rows on the device leaves the host
@@ -215,14 +258,16 @@ impl PrefillState {
                     .expect("the row's pages were reserved at admission")
             }
         };
-        self.tokens_processed = end;
-        self.is_done()
+        self.run.text_decoded(&chunks, chunk.len());
+        Ok(self.is_done())
     }
 
     /// Consumes a finished prefill into the pieces a decode row needs:
-    /// KV caches, the logits the first token is sampled from, and the
-    /// position the first generated token occupies.
-    /// Hands the row over to decode, returning the prompt ids too.
+    /// KV caches, the logits the first token is sampled from, and where
+    /// the first generated token goes.
+    ///
+    /// Hands the row over to decode, returning the prompt as run
+    /// too.
     ///
     /// The ids used to be dropped here, which is why the batched path
     /// could ADOPT a radix prefix and never PUBLISH one: publishing
@@ -230,10 +275,25 @@ impl PrefillState {
     /// private generate loop kept them and published; the batcher did
     /// not, so prefix sharing under `FRINK_CONTINUOUS_BATCHING=1` was
     /// adopt-only against a tree nothing filled.
-    pub(super) fn into_decode_start(self) -> (RowKv, Vec<f32>, usize, Vec<usize>) {
+    pub(super) fn into_decode_start(self) -> (RowKv, Vec<f32>, Cursor, BatchPrompt) {
         debug_assert!(self.is_done(), "prefill must finish before decoding");
-        (self.kv, self.logits, self.tokens_processed, self.tokens)
+        let at = self.run.at();
+        let prompt = if self.holds_image() {
+            self.chunks.into()
+        } else {
+            text_tokens(&self.chunks).into()
+        };
+        (self.kv, self.logits, at, prompt)
     }
+}
+
+/// A text prompt as the one chunk it is.
+fn text_chunks(tokens: &[usize]) -> Arc<[Chunk]> {
+    let ids = match tokens {
+        [] => vec![0],
+        _ => tokens.to_vec(),
+    };
+    Arc::new([Chunk::Text(ids)])
 }
 
 /// An accepted job whose prompt is still being prefilled: the
@@ -279,18 +339,14 @@ impl Prefill {
             mut answer,
             drafter,
         } = self;
-        let (kv, logits, pos, mut prompt_ids) = state.into_decode_start();
+        let (kv, logits, at, mut prompt) = state.into_decode_start();
         // A resumed prefill ran the prompt AND what the row had already
         // generated. The row's prompt is the part before that, so the
         // radix publish and the penalties window see the same split an
         // un-preempted row would.
-        let prompt_len = prompt_ids.len() - answer.generated_ids.len();
-        debug_assert_eq!(
-            &prompt_ids[prompt_len..],
-            &answer.generated_ids[..],
-            "a resumed prefill must end with the tokens its row generated"
-        );
-        prompt_ids.truncate(prompt_len);
+        if !answer.generated_ids.is_empty() {
+            prompt = prompt.before(&answer.generated_ids);
+        }
         // The handover IS the end of prefill, so it is marked here
         // rather than at the call site: every path from a prompt to a
         // decode row goes through this function. Only the first one
@@ -298,10 +354,10 @@ impl Prefill {
         answer.clock.prefill_finished();
         Slot {
             kv,
-            pos,
+            at,
             logits,
             answer,
-            prompt_ids,
+            prompt,
             max_tokens: params.max_tokens,
             stop_tokens,
             params,

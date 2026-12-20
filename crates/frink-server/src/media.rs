@@ -1,7 +1,7 @@
-//! Images on the chat routes (docs/plans/multimodal.md, step 5b): the
-//! projector `--mmproj` loads, how a content part's URL becomes bytes,
-//! and how a rendered prompt holding an image becomes the chunks the
-//! decode prefills.
+//! Images on the chat routes and `/completion` (docs/plans/multimodal.md,
+//! step 5b): the projector `--mmproj` loads, how a content part's URL or
+//! a `multimodal_data` entry becomes an image, and how a prompt holding
+//! one becomes the chunks the decode prefills.
 //!
 //! Upstream at `752103e9`, and what this mirrors:
 //!
@@ -18,6 +18,13 @@
 //! - **Marker.** Drawn per request (`get_media_marker(false)`,
 //!   `server-common.cpp:199`), so no text a client sends can be read as
 //!   an image.
+//! - **`/completion`.** `{"prompt_string", "multimodal_data"}`
+//!   (`tokenize_input_subprompt`, `server-common.cpp:1245`): the client
+//!   writes the markers itself, so they are the process's one marker
+//!   ([`server_marker`], on `/props`), and each entry is raw base64,
+//!   never a URL ([`raw_prompt`]).
+//! - **Counts.** As many markers as images, else a 400
+//!   ([`check_markers`]).
 //! - **URLs.** `handle_media` (`server-common.cpp:1387`): `http...`
 //!   is fetched, `file://` is read under `--media-path` only and after
 //!   `fs_validate_filename`, `data:` must be `data:image/`, `video/` or
@@ -41,26 +48,35 @@
 //!   several, each part loaded in order with the request's one marker in
 //!   its place; upstream has no limit on the count and neither does this.
 //! - **No audio or video** (#855).
-//! - **CPU and Metal builds only** until the rest of step 6, and only
-//!   on the private decode loop: `--mmproj` is refused at startup
-//!   beside continuous batching, the KV pool, the paged store and a
-//!   draft model. On Metal the encoder runs on the device unless
+//! - **CPU and Metal builds only** until the rest of step 6, on the
+//!   private decode loop and the batch scheduler, each request's KV
+//!   contiguous: `--mmproj` is refused at startup beside the KV pool, the
+//!   paged store and a draft model. On Metal the encoder runs on the
+//!   device unless
 //!   `--no-mmproj-offload` or `-dev cpu` keeps it on the host
 //!   ([`encoder_device`]).
+
+mod encode;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use frink_core::cache::KvCache;
-use frink_models::mmproj::config::VisionTower;
+use frink_models::decoder::RowLayout;
+use frink_models::mmproj::config::{MmprojError, VisionTower};
+use frink_models::mmproj::cursor::Cursor;
 use frink_models::mmproj::decode::{
-    eval_chunks, image_backend_refusal, prompt_rows, tokenize, Chunk, EncoderDevice, Evaluated,
-    PromptText, TextVocab,
+    after_rows, eval_chunks, image_backend_refusal, prompt_key, prompt_rows, text_tokens, tokenize,
+    Chunk, EncoderDevice, Evaluated, PlannedPart, PromptText, TextVocab,
 };
 use frink_models::mmproj::image::{decode_image, ImageError};
+use frink_models::mmproj::preprocess::RgbImage;
 use frink_models::tokenizer::SpecialTokens;
-use frink_models::Decoder;
+use frink_models::{Decoder, HeldPrefix, ImageId, PromptKey};
 
+pub(crate) use encode::ImageEncoder;
+
+use crate::cancel::CancelToken;
 use crate::generate::DecodeError;
 use crate::prompt_input::{Prompt, RenderedPrompt, RequestMedia};
 use crate::{invalid_request, unsupported_feature, ApiError, ChatMessage, MessageContent};
@@ -77,7 +93,7 @@ const PLAN: &str = "docs/plans/multimodal.md";
 /// The projector `--mmproj` loaded, and the checkpoint it was checked
 /// against at startup. Set once, before the port is bound.
 struct Projector {
-    tower: Arc<VisionTower>,
+    encoder: Arc<ImageEncoder>,
     model_path: PathBuf,
 }
 
@@ -86,7 +102,6 @@ static PROJECTOR: OnceLock<Projector> = OnceLock::new();
 /// What else the server was started with that an image prompt cannot
 /// run beside.
 pub(crate) struct Conflicts {
-    pub(crate) continuous_batching: bool,
     pub(crate) kv_pool: bool,
     pub(crate) paged_kv: bool,
     pub(crate) draft: bool,
@@ -113,13 +128,13 @@ pub(crate) fn install(
     let tower = check(loaded, model_path.as_deref(), &path, conflicts)?;
     let model_path = canonical(Path::new(&model_path.unwrap_or_default()));
     tracing::info!(
-        "multimodal projector {path}: image input on the chat routes for {}, encoder on {}",
+        "multimodal projector {path}: image input for {}, encoder on {}",
         model_path.display(),
         encoder_device().as_str()
     );
     PROJECTOR
         .set(Projector {
-            tower: Arc::new(tower),
+            encoder: Arc::new(ImageEncoder::new(tower)),
             model_path,
         })
         .map_err(|_| anyhow::anyhow!("--mmproj was installed twice"))
@@ -152,19 +167,15 @@ fn check(
         ),
     };
     for (on, what) in [
-        (
-            conflicts.continuous_batching,
-            "continuous batching (--cont-batching / --parallel / FRINK_CONTINUOUS_BATCHING)",
-        ),
         (conflicts.kv_pool, "FRINK_KV_POOL_BLOCKS"),
         (conflicts.paged_kv, "FRINK_PAGED_KV_BLOCKS"),
         (conflicts.draft, "a draft model (--model-draft)"),
     ] {
         if on {
             anyhow::bail!(
-                "--mmproj cannot run beside {what}: an image prompt is decoded on the \
-                 private loop into a contiguous cache of its own, because its positions run \
-                 behind its cache rows ({PLAN}). Drop one of the two"
+                "--mmproj cannot run beside {what}: an image prompt is decoded into \
+                 a contiguous cache of its own, because its positions run behind its cache \
+                 rows ({PLAN}). Drop one of the two"
             );
         }
     }
@@ -186,10 +197,10 @@ fn check(
 /// loaded, when `path` is the model it was checked against at startup.
 /// A model `/admin/models/load` swaps in gets none, since nothing
 /// checked the projector against it.
-pub(crate) fn projector_for(path: Option<&str>) -> Option<Arc<VisionTower>> {
+pub(crate) fn projector_for(path: Option<&str>) -> Option<Arc<ImageEncoder>> {
     let projector = PROJECTOR.get()?;
     let path = canonical(Path::new(path?));
-    (path == projector.model_path).then(|| Arc::clone(&projector.tower))
+    (path == projector.model_path).then(|| Arc::clone(&projector.encoder))
 }
 
 /// Where a projector's encoder runs: `--mmproj-offload` and `-dev` as
@@ -215,6 +226,24 @@ pub(crate) fn check_media_path(path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("--media-path: not a directory: {}", path.display());
     }
     Ok(())
+}
+
+/// llama-server's variable that fixes [`server_marker`].
+const MARKER_ENV: &str = "LLAMA_MEDIA_MARKER";
+
+/// The marker a `/completion` client writes into its `prompt_string`
+/// where each image goes (`get_media_marker()`, `server-common.cpp:199`):
+/// `LLAMA_MEDIA_MARKER` when it is set to something, else one drawn when
+/// first asked for. The same for the life of the process, and reported
+/// as `/props`' `media_marker`. The chat routes draw their own per
+/// request ([`new_marker`]).
+pub(crate) fn server_marker() -> &'static str {
+    static MARKER: OnceLock<String> = OnceLock::new();
+    MARKER.get_or_init(|| marker_or_new(std::env::var(MARKER_ENV).ok()))
+}
+
+fn marker_or_new(given: Option<String>) -> String {
+    given.filter(|m| !m.is_empty()).unwrap_or_else(new_marker)
 }
 
 /// A marker no client text can spell: drawn per request, as
@@ -299,7 +328,11 @@ pub(crate) fn take_images(
                             )
                         })?;
                     let bytes = load_url(url, media_path)?;
-                    images.push(decode_image(&bytes).map_err(image_error)?);
+                    images.push(
+                        LoadedImage::decode(&bytes).map_err(|e| {
+                            image_error(e, "image_url", "messages.content.image_url")
+                        })?,
+                    );
                     pieces.push((true, marker.clone()));
                 }
                 "input_audio" => {
@@ -324,7 +357,7 @@ pub(crate) fn take_images(
         }
         message.content = Some(MessageContent::Text(join_parts(&pieces)));
     }
-    Ok(Some((out, RequestMedia { marker, images })))
+    Ok(Some((out, RequestMedia::new(marker, images))))
 }
 
 /// `concat_content_parts`: parts joined with `"\n"`, none before or
@@ -345,14 +378,85 @@ fn join_parts(pieces: &[(bool, String)]) -> String {
 
 /// An image frink will not decode is the client's bytes, refused by
 /// what they are: a format named (GIF, WebP, audio, ...) is a 501, a
-/// file that is not an image at all a 400.
-fn image_error(e: ImageError) -> ApiError {
+/// file that is not an image at all a 400. `what` held it, at `param`.
+fn image_error(e: ImageError, what: &str, param: &str) -> ApiError {
     match e {
-        ImageError::Refused(_) => unsupported_feature(&format!("image_url: {e}")),
-        ImageError::Invalid(_) => {
-            invalid_request(&format!("image_url: {e}"), "messages.content.image_url")
-        }
+        ImageError::Refused(_) => unsupported_feature(&format!("{what}: {e}")),
+        ImageError::Invalid(_) => invalid_request(&format!("{what}: {e}"), param),
     }
+}
+
+/// `tokenize_chat_prompt`'s check, in its words: a marker for every
+/// image. A chat template that drops or repeats a message's content
+/// fails it as a `/completion` client that miscounts does.
+pub(crate) fn check_markers(
+    text: &str,
+    marker: &str,
+    images: usize,
+    param: &str,
+) -> Result<(), ApiError> {
+    let markers = text.matches(marker).count();
+    if markers != images {
+        return Err(invalid_request(
+            &format!(
+                "number of media markers in the prompt ({markers}) does not match number of \
+                 media files ({images})"
+            ),
+            param,
+        ));
+    }
+    Ok(())
+}
+
+/// A chat render with the images its markers stand for.
+pub(crate) fn attach(
+    rendered: RenderedPrompt,
+    media: RequestMedia,
+) -> Result<RenderedPrompt, ApiError> {
+    check_markers(
+        rendered.text(),
+        &media.marker,
+        media.images().len(),
+        "messages",
+    )?;
+    Ok(rendered.with_media(Some(media)))
+}
+
+/// `/completion`'s `{"prompt_string": text, "multimodal_data": data}`:
+/// `text` holding [`server_marker`] where each entry of `data` goes. An
+/// entry is the image's bytes in raw base64; upstream reads no URL here,
+/// and neither does this. A lone string is one entry, as upstream's
+/// loop over the JSON value reads it.
+///
+/// Refused before the data is read when `model` has no projector, as
+/// upstream refuses the key itself.
+pub(crate) fn raw_prompt(
+    model: &crate::Model,
+    text: &str,
+    data: &serde_json::Value,
+) -> Result<RenderedPrompt, ApiError> {
+    const PARAM: &str = "prompt.multimodal_data";
+    projector(model).map_err(crate::decode_error_response)?;
+    let entries = match data {
+        serde_json::Value::Array(entries) => entries.as_slice(),
+        serde_json::Value::Null => &[],
+        one => std::slice::from_ref(one),
+    };
+    let images = entries
+        .iter()
+        .map(|entry| {
+            let entry = entry.as_str().ok_or_else(|| {
+                invalid_request(
+                    "`prompt.multimodal_data` must be a list of base64 strings",
+                    PARAM,
+                )
+            })?;
+            LoadedImage::decode(&base64_decode(entry)).map_err(|e| image_error(e, PARAM, PARAM))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    check_markers(text, server_marker(), images.len(), PARAM)?;
+    let media = RequestMedia::new(server_marker().to_string(), images);
+    Ok(RenderedPrompt::new(text.to_string(), 0).with_media(Some(media)))
 }
 
 /// `handle_media`, without the remote fetch.
@@ -494,29 +598,106 @@ fn validate_filename(name: &str) -> bool {
 // Decode side: the rendered prompt to chunks, and the prefill
 // ---------------------------------------------------------------------
 
-/// What a request may use: the deployment's context ceiling and the
-/// output the request asks for.
-#[derive(Clone, Copy)]
-pub(crate) struct Budget<'a> {
-    pub(crate) ceiling: Option<&'a crate::budget::ContextCeiling>,
-    pub(crate) max_tokens: usize,
+/// What the text model says about an image prompt.
+pub(crate) struct TextSide<'a> {
+    pub(crate) tokenizer: &'a crate::ServerTokenizer,
+    pub(crate) bos_id: Option<usize>,
+    layout: RowLayout,
 }
 
-/// The chunks of a chat prompt that holds an image, or `None` for any
-/// other prompt. Refused by name: a model with no projector, a
-/// dedicated engine, and the batch scheduler.
-pub(crate) fn prompt_chunks(
+impl<'a> TextSide<'a> {
+    /// Refused for a model that decodes no image rows.
+    pub(crate) fn of(
+        decoder: &Decoder,
+        tokenizer: &'a crate::ServerTokenizer,
+        bos_id: Option<usize>,
+    ) -> Result<Self, DecodeError> {
+        let spec = decoder.embedding_rows().map_err(DecodeError::Unsupported)?;
+        Ok(TextSide {
+            tokenizer,
+            bos_id,
+            layout: spec.layout,
+        })
+    }
+}
+
+/// A request's image, decoded, and the file it came from.
+pub(crate) struct LoadedImage {
+    pixels: RgbImage,
+    file: ImageId,
+}
+
+impl LoadedImage {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, ImageError> {
+        use sha2::Digest;
+        Ok(LoadedImage {
+            pixels: decode_image(bytes)?,
+            // SHA-256 as upstream, "to prevent cache poisoning": a client
+            // that could make two files collide would be answered about
+            // the other one.
+            file: ImageId(sha2::Sha256::digest(bytes).into()),
+        })
+    }
+
+    pub(crate) fn into_parts(self) -> (RgbImage, ImageId) {
+        (self.pixels, self.file)
+    }
+}
+
+/// An image prompt ready to decode.
+#[derive(Debug)]
+pub(crate) struct MediaPrompt {
+    /// Its text's ids, BOS included.
+    pub(crate) ids: Vec<usize>,
+    /// What its KV is stored under, and how many rows it has in all.
+    pub(crate) key: PromptKey,
+    /// Where the decode starts: past what `held` holds.
+    pub(crate) start: Cursor,
+    held: Option<HeldPrefix>,
+    /// From `start` on.
+    pub(crate) chunks: Arc<[Chunk]>,
+}
+
+/// What [`prompt_chunks`] made of a prompt admitted as `T`.
+pub(crate) enum ImagePrompt<T> {
+    /// It holds no image.
+    None,
+    Ready(MediaPrompt, T),
+    /// Cancelled before its images were encoded, its admission given back; `rows` is what the
+    /// prompt would have held.
+    Cancelled {
+        rows: usize,
+    },
+}
+
+/// The chunks of a prompt that holds an image. Refused by name: a model
+/// with no projector and a dedicated engine. `admit` is [`chunks`]'s.
+pub(crate) fn prompt_chunks<T>(
     model: &crate::Model,
-    batched: bool,
     prompt: Prompt<'_>,
-    budget: Budget<'_>,
-) -> Result<Option<Vec<Chunk>>, DecodeError> {
+    cancel: Option<&CancelToken>,
+    admit: impl FnOnce(&PromptKey) -> Result<(T, Option<HeldPrefix>), DecodeError>,
+) -> Result<ImagePrompt<T>, DecodeError> {
     let Prompt::Chat(rendered) = prompt else {
-        return Ok(None);
+        return Ok(ImagePrompt::None);
     };
     let Some(media) = rendered.media() else {
-        return Ok(None);
+        return Ok(ImagePrompt::None);
     };
+    let (m, encoder) = projector(model)?;
+    chunks(
+        encoder,
+        &TextSide::of(&m.decoder, &m.tokenizer, m.bos_id)?,
+        rendered,
+        media,
+        cancel,
+        admit,
+    )
+}
+
+/// `model` and the projector that reads images for it, or the refusal
+/// naming why it has none.
+fn projector(model: &crate::Model) -> Result<(&crate::GgufModel, &ImageEncoder), DecodeError> {
     let crate::Model::Gguf(m) = model else {
         return Err(DecodeError::Unsupported(
             "image input: the loaded model runs on a dedicated engine, which has no \
@@ -524,7 +705,7 @@ pub(crate) fn prompt_chunks(
                 .into(),
         ));
     };
-    let Some(tower) = m.mmproj.as_deref() else {
+    let Some(encoder) = m.mmproj.as_deref() else {
         return Err(DecodeError::Unsupported(match image_backend_refusal() {
             Some(why) => format!("image input is not supported: {why}"),
             None => "image input is not supported: no multimodal projector is loaded for \
@@ -534,37 +715,110 @@ pub(crate) fn prompt_chunks(
             .into(),
         }));
     };
-    if batched {
-        return Err(DecodeError::Unsupported(
-            "image input decodes on the private loop, and this server runs the batch \
-             scheduler"
-                .into(),
-        ));
+    Ok((m, encoder))
+}
+
+/// A prompt as a decode of it will count it.
+pub(crate) struct PromptSize {
+    /// Its text's ids, BOS included.
+    pub(crate) text_ids: Vec<usize>,
+    /// Its cache rows, every image's included: `usage.prompt_tokens`.
+    pub(crate) rows: usize,
+}
+
+/// [`PromptSize`] of `prompt`. An image is sized, never resized or
+/// encoded, as upstream counts a placeholder bitmap
+/// (`handle_count_tokens`, `server-context.cpp:7554`).
+pub(crate) fn prompt_size(
+    model: &crate::Model,
+    prompt: Prompt<'_>,
+) -> Result<PromptSize, DecodeError> {
+    if let Prompt::Chat(rendered) = prompt {
+        if let Some(media) = rendered.media() {
+            let (m, encoder) = projector(model)?;
+            let chunks = planned(&encoder.tower, &m.tokenizer, m.bos_id, rendered, media)?;
+            return Ok(PromptSize {
+                text_ids: text_tokens(&chunks),
+                rows: prompt_rows(&chunks),
+            });
+        }
     }
-    chunks(tower, &m.tokenizer, m.bos_id, rendered, media, budget).map(Some)
+    let text_ids = prompt.tokens(model, model.bos_id());
+    Ok(PromptSize {
+        rows: text_ids.len(),
+        text_ids,
+    })
 }
 
 /// `tokenize_chat_prompt` with a projector: the render split at its
 /// marker, text tokenized with special tokens parsed and BOS in front
 /// where the vocabulary adds one, each image cut as `tower` cuts it and
-/// its parts encoded. A prompt past the context ceiling is refused
-/// before any image is resized or encoded: a small image may be dozens
-/// of tiles, and upstream sets no limit on how many images one request
-/// holds.
+/// its parts encoded. `admit` is given the prompt before any image is
+/// resized or encoded, and may refuse it: a small image may be dozens of
+/// tiles, and upstream sets no limit on how many images one request
+/// holds. It returns what the request holds through the encode, which
+/// waits its turn ([`encode`]), and the stored prefix it starts from: an
+/// image inside that prefix is not encoded at all.
 ///
 /// No EOS at the end: the server's text prompts get none either
 /// (`prompt_input::Prompt::tokens`), and neither the Qwen-VL nor the
 /// Gemma 3 vocabularies add one.
-pub(crate) fn chunks(
+pub(crate) fn chunks<T>(
+    encoder: &ImageEncoder,
+    text: &TextSide<'_>,
+    rendered: &RenderedPrompt,
+    media: &RequestMedia,
+    cancel: Option<&CancelToken>,
+    admit: impl FnOnce(&PromptKey) -> Result<(T, Option<HeldPrefix>), DecodeError>,
+) -> Result<ImagePrompt<T>, DecodeError> {
+    let tower = &encoder.tower;
+    let chunks = planned(tower, text.tokenizer, text.bos_id, rendered, media)?;
+    let key = prompt_key(&chunks, media.files());
+    let ids = text_tokens(&chunks);
+    let (seat, held) = admit(&key)?;
+    let start = held.as_ref().map_or_else(Cursor::default, |held| {
+        key.cursor_at(held.resume(), text.layout)
+    });
+    let chunks = after_rows(chunks, start.rows);
+    // Without one there is nothing to wait for.
+    let has_image = chunks.iter().any(|c| matches!(c, Chunk::Image(_)));
+    let encode = |stopped: &dyn Fn() -> bool| {
+        tower.encode_chunks(chunks, media.images(), encoder_device(), stopped)
+    };
+    let encoded = if has_image {
+        encode::in_turn(&encoder.turns, seat, cancel, encode)?
+    } else {
+        Some((encode(&|| false).map_err(projector_error)?, seat))
+    };
+    Ok(match encoded {
+        Some((chunks, seat)) => ImagePrompt::Ready(
+            MediaPrompt {
+                ids,
+                key,
+                start,
+                held,
+                chunks: chunks.into(),
+            },
+            seat,
+        ),
+        None => ImagePrompt::Cancelled { rows: key.rows().0 },
+    })
+}
+
+fn projector_error(e: MmprojError) -> DecodeError {
+    DecodeError::Unsupported(format!("the projector: {e}"))
+}
+
+/// [`chunks`] before anything is encoded: the one tokenization of an
+/// image prompt, which the decode and [`prompt_size`] share.
+fn planned(
     tower: &VisionTower,
     tokenizer: &crate::ServerTokenizer,
     bos_id: Option<usize>,
     rendered: &RenderedPrompt,
     media: &RequestMedia,
-    budget: Budget<'_>,
-) -> Result<Vec<Chunk>, DecodeError> {
-    let unsupported = |e| DecodeError::Unsupported(format!("the projector: {e}"));
-    let images = tower.plan(&media.images).map_err(unsupported)?;
+) -> Result<Vec<Chunk<PlannedPart>>, DecodeError> {
+    let images = tower.plan(media.images()).map_err(projector_error)?;
     let text = PromptText {
         text: rendered.text(),
         marker: &media.marker,
@@ -576,30 +830,29 @@ pub(crate) fn chunks(
         encode: &|t, s| tokenizer.encode(t, s),
         find: &|t| tokenizer.find_piece(t),
     };
-    let chunks = tokenize(&text, images, &tower.image_markers(), &vocab)
-        .map_err(DecodeError::Unsupported)?;
-    // `generate::generate` asks the same ceiling the same question and
-    // clamps `max_tokens` by the answer; here only its refusal counts.
-    if let Some(ceiling) = budget.ceiling {
-        ceiling.fit(prompt_rows(&chunks), budget.max_tokens)?;
-    }
-    tower
-        .encode_chunks(chunks, &media.images, encoder_device())
-        .map_err(unsupported)
+    tokenize(&text, images, &tower.image_markers(), &vocab).map_err(DecodeError::Unsupported)
 }
 
-/// `mtmd_helper_eval_chunks` from position 0 into fresh caches, at the
-/// server's `n_batch` (`-b`). Returns the caches, the last token's
-/// logits and the position the next token goes at.
+/// `mtmd_helper_eval_chunks` from where `prompt` starts, into a copy of
+/// the prefix it holds or fresh caches, at the server's `n_batch` (`-b`).
+/// Returns the caches, the last token's logits and the position the next
+/// token goes at.
 pub(crate) fn prefill(
     decoder: &Decoder,
-    chunks: &[Chunk],
+    prompt: &MediaPrompt,
 ) -> Result<(Vec<KvCache>, Vec<f32>, usize), DecodeError> {
-    let mut caches = decoder.config.new_kv_caches();
+    let mut caches = match &prompt.held {
+        Some(held) => held.restore(),
+        None => decoder.config.new_kv_caches(),
+    };
+    let start = prompt.start.next.0;
+    if let Some(logits) = prompt.held.as_ref().and_then(HeldPrefix::pending_logits) {
+        return Ok((caches, logits.clone(), start));
+    }
     let Evaluated { logits, n_past } = eval_chunks(
         decoder,
-        chunks,
-        0,
+        &prompt.chunks,
+        start,
         crate::prefill_batch::logical_batch(),
         &mut caches,
     )

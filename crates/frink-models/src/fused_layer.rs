@@ -379,7 +379,7 @@ impl<'a> LayerFfnParts<'a> {
                     router: &layer.moe.router,
                     packed,
                     routing,
-                    shared_gate: shared_expert_gate.as_ref(),
+                    shared_gate: shared_expert_gate.as_ref().map(|g| &g.row),
                 }),
             })
         }

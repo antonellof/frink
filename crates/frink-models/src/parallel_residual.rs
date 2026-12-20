@@ -41,8 +41,9 @@
 //!
 //! The sequential bodies already compute `h = x + attn(attn_norm(x))`
 //! and then `h + ffn(normed2)`; `(x + attn) + ffn` IS the three-term
-//! sum, so the parallel shape differs from the sequential one in
-//! exactly one thing: WHAT `normed2` is. Sequential: `ffn_norm(h)`.
+//! sum, so the parallel shape differs from the sequential one in two
+//! things: WHAT `normed2` is, and the order the terms are added in
+//! ([`SumOrder`], #932). Sequential: `ffn_norm(h)`.
 //! Parallel: a norm of `x`, the LAYER INPUT, which attention has
 //! already been added on top of by the time the FFN body runs. So the
 //! FFN input is captured BEFORE attention, at the same point
@@ -52,6 +53,9 @@
 //! layer of every host body, so a body cannot take one and forget the
 //! other. `MoeWeights::parallel` is the per-layer fact (the `stablelm`
 //! row is decided per layer, as `stablelm.cpp:129` decides it), and
+//! where the order is not the sequential one, `Decoder::add_attention`
+//! hands attention's output to those same `BranchInputs` in place of
+//! adding it, and `Decoder::close_layer` adds all three;
 //! for a `SharedNorm` layer the pre-FFN slot is `NormOp::None`,
 //! because there is no tensor and the norm was applied when attention
 //! took its input. `ModelConfig::parallel_residual` is the model-level
@@ -72,6 +76,9 @@
 
 use frink_gguf::TensorSource;
 
+use crate::residual_form::ResidualAdd;
+use crate::scalar_multipliers::residual_add;
+
 /// Which normed input the FFN reads in a parallel layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParallelNorm {
@@ -79,6 +86,62 @@ pub enum ParallelNorm {
     SharedNorm,
     /// The FFN reads its own norm of the layer input (`ffn_norm(x)`).
     TwoNorms,
+}
+
+/// The order a parallel layer adds its three terms in. f32 addition is
+/// not associative, so each order has its own last bits. A row states
+/// its graph's (no default), and the FFN bodies close the layer in it
+/// (`Decoder::close_layer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SumOrder {
+    /// `ffn + (attn + x)`: the sequential layer's two adds.
+    AttnThenFfn,
+    /// `(ffn + x) + attn`.
+    FfnThenAttn,
+    /// `(ffn + attn) + x`.
+    BranchesThenInput,
+}
+
+impl SumOrder {
+    /// The layer's output over `x`, its input: each branch is its output
+    /// and the scales it is added with. `ffn`'s buffer may be used up.
+    pub(crate) fn close(
+        self,
+        x: &mut [f32],
+        (attn, attn_add): (&[f32], ResidualAdd<'_>),
+        (ffn, ffn_add): (&mut [f32], ResidualAdd<'_>),
+    ) {
+        match self {
+            Self::AttnThenFfn => {
+                residual_add(x, attn, attn_add);
+                residual_add(x, ffn, ffn_add);
+            }
+            Self::FfnThenAttn => {
+                residual_add(x, ffn, ffn_add);
+                residual_add(x, attn, attn_add);
+            }
+            Self::BranchesThenInput => {
+                debug_assert_eq!(ffn.len(), attn.len());
+                // The branches are one by the time `x` is added, so there
+                // is one add, the FFN's. None of the three graphs scales
+                // or gates attention; one that did would need its add
+                // applied here.
+                debug_assert_eq!(attn_add, ResidualAdd::PLAIN);
+                for (f, a) in ffn.iter_mut().zip(attn) {
+                    *f += a;
+                }
+                residual_add(x, ffn, ffn_add);
+            }
+        }
+    }
+}
+
+/// How one parallel layer runs: what its FFN reads, and the order of
+/// its sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParallelLayer {
+    pub norm: ParallelNorm,
+    pub order: SumOrder,
 }
 
 /// How a graph decides that a layer is parallel.
@@ -106,6 +169,8 @@ pub struct ParallelResidual {
     /// feeding the FFN (`crate::norm_sites::ATTN_NORM_2_FEEDS_ATTENTION`
     /// crosses the two slots on such a layer).
     pub second_norm: Option<&'static str>,
+    /// The order of the two `ggml_add`s.
+    pub order: SumOrder,
     pub lines: &'static str,
 }
 
@@ -115,6 +180,7 @@ pub const STABLELM: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::SharedNorm,
     when: ParallelWhen::FfnNormAbsent,
     second_norm: None,
+    order: SumOrder::AttnThenFfn,
     lines: "src/models/stablelm.cpp:38-39,129-138,147",
 };
 
@@ -124,6 +190,7 @@ pub const GPTNEOX: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::TwoNorms,
     when: ParallelWhen::ParallelResidualKey,
     second_norm: None,
+    order: SumOrder::FfnThenAttn,
     lines: "src/models/gptneox.cpp:5,143-166",
 };
 
@@ -133,6 +200,7 @@ pub const PHI2: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::SharedNorm,
     when: ParallelWhen::Always,
     second_norm: None,
+    order: SumOrder::BranchesThenInput,
     lines: "src/models/phi2.cpp:67,108,116-117",
 };
 
@@ -142,6 +210,7 @@ pub const FALCON: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::SharedNorm,
     when: ParallelWhen::Always,
     second_norm: Some("attn_norm_2"),
+    order: SumOrder::BranchesThenInput,
     lines: "src/models/falcon.cpp:35-36,79-85,124-135",
 };
 
@@ -151,6 +220,7 @@ pub const PLAMO: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::SharedNorm,
     when: ParallelWhen::Always,
     second_norm: None,
+    order: SumOrder::BranchesThenInput,
     lines: "src/models/plamo.cpp:59-64,97-98,111-112",
 };
 
@@ -160,6 +230,7 @@ pub const COMMAND_R: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::SharedNorm,
     when: ParallelWhen::Always,
     second_norm: None,
+    order: SumOrder::FfnThenAttn,
     lines: "src/models/command-r.cpp:68,106-119",
 };
 
@@ -169,6 +240,7 @@ pub const COHERE2: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::SharedNorm,
     when: ParallelWhen::Always,
     second_norm: None,
+    order: SumOrder::FfnThenAttn,
     lines: "src/models/cohere2.cpp:120-134",
 };
 
@@ -178,6 +250,7 @@ pub const COHERE2MOE: ParallelResidual = ParallelResidual {
     norm: ParallelNorm::SharedNorm,
     when: ParallelWhen::Always,
     second_norm: None,
+    order: SumOrder::FfnThenAttn,
     lines: "src/models/cohere2moe.cpp:222-266",
 };
 
@@ -223,20 +296,20 @@ pub fn layer_is_parallel_for(
     }
 }
 
-/// The FFN input rule for layer `l` of `arch` in `file`: `Some(norm)`
+/// How layer `l` of `arch` in `file` runs in parallel: `Some`
 /// for a parallel layer, `None` for a sequential one (every graph not in
 /// the table, and a table row whose rule does not fire on this layer).
-pub fn layer_parallel_norm(file: &impl TensorSource, arch: &str, l: usize) -> Option<ParallelNorm> {
-    layer_parallel_norm_for(file, arch, parallel_residual(arch), l)
+pub fn parallel_layer(file: &impl TensorSource, arch: &str, l: usize) -> Option<ParallelLayer> {
+    parallel_layer_for(file, arch, parallel_residual(arch), l)
 }
 
-/// [`layer_parallel_norm`] given the row (`ArchFacts`).
-pub fn layer_parallel_norm_for(
+/// [`parallel_layer`] given the row (`ArchFacts`).
+pub fn parallel_layer_for(
     file: &impl TensorSource,
     arch: &str,
     row: Option<&ParallelResidual>,
     l: usize,
-) -> Option<ParallelNorm> {
+) -> Option<ParallelLayer> {
     if !layer_is_parallel_for(file, arch, row, l) {
         return None;
     }
@@ -245,10 +318,14 @@ pub fn layer_parallel_norm_for(
         file.find_tensor(&format!("blk.{l}.{name}.weight"))
             .is_some()
     });
-    Some(if has_second {
+    let norm = if has_second {
         ParallelNorm::TwoNorms
     } else {
         row.norm
+    };
+    Some(ParallelLayer {
+        norm,
+        order: row.order,
     })
 }
 
@@ -325,7 +402,7 @@ mod tests {
     fn a_sequential_graph_is_never_parallel() {
         let file = crate::test_source::StubSource::with_tensors(&[]);
         assert!(!layer_is_parallel(&file, "llama", 0));
-        assert_eq!(layer_parallel_norm(&file, "llama", 0), None);
+        assert_eq!(parallel_layer(&file, "llama", 0).map(|p| p.norm), None);
         assert!(!model_has_parallel_layer(&file, "llama", 4));
     }
 
@@ -336,20 +413,51 @@ mod tests {
         use crate::test_source::StubSource;
         let sequential =
             StubSource::with_tensors(&["blk.0.ffn_norm.weight", "blk.1.ffn_norm.weight"]);
-        assert_eq!(layer_parallel_norm(&sequential, "stablelm", 0), None);
-        assert_eq!(layer_parallel_norm(&sequential, "stablelm", 1), None);
+        assert_eq!(
+            parallel_layer(&sequential, "stablelm", 0).map(|p| p.norm),
+            None
+        );
+        assert_eq!(
+            parallel_layer(&sequential, "stablelm", 1).map(|p| p.norm),
+            None
+        );
         assert!(!model_has_parallel_layer(&sequential, "stablelm", 2));
 
         let mixed = StubSource::with_tensors(&["blk.0.ffn_norm.weight"]);
-        assert_eq!(layer_parallel_norm(&mixed, "stablelm", 0), None);
+        assert_eq!(parallel_layer(&mixed, "stablelm", 0).map(|p| p.norm), None);
         assert_eq!(
-            layer_parallel_norm(&mixed, "stablelm", 1),
+            parallel_layer(&mixed, "stablelm", 1).map(|p| p.norm),
             Some(ParallelNorm::SharedNorm)
         );
         assert!(model_has_parallel_layer(&mixed, "stablelm", 2));
         // The trunk length bounds the scan: a parallel block past it is
         // not this loader's layer.
         assert!(!model_has_parallel_layer(&mixed, "stablelm", 1));
+    }
+
+    /// Each order is the graph's two `ggml_add`s, on values where all
+    /// three round apart.
+    #[test]
+    fn each_order_adds_as_its_graph_writes_it() {
+        use crate::residual_form::{ResidualForm, Sublayer};
+        let add = |site| ResidualForm::Sum.add(None, 0, site, None);
+        let (x, attn, ffn) = (1.0f32, -0.8f32, -0.4f32);
+        let run = |order: SumOrder| {
+            let (mut h, mut f) = ([x], [ffn]);
+            let attn = (&[attn][..], add(Sublayer::Attention));
+            order.close(&mut h, attn, (&mut f, add(Sublayer::Ffn)));
+            h[0]
+        };
+        let want = [
+            (SumOrder::AttnThenFfn, ffn + (attn + x)),
+            (SumOrder::FfnThenAttn, (ffn + x) + attn),
+            (SumOrder::BranchesThenInput, (ffn + attn) + x),
+        ];
+        for (order, sum) in want {
+            assert_eq!(run(order), sum, "{order:?}");
+        }
+        let [a, b, c] = want.map(|w| w.1);
+        assert!(a != b && b != c && a != c, "{want:?}");
     }
 
     /// The other three rules, on the rows that carry them, so the
@@ -364,25 +472,25 @@ mod tests {
         let neox_par = StubSource::with_tensors(&["blk.0.ffn_norm.weight"])
             .with_key("gptneox.use_parallel_residual", GgufValue::Bool(true));
         assert_eq!(
-            layer_parallel_norm(&neox_par, "gptneox", 0),
+            parallel_layer(&neox_par, "gptneox", 0).map(|p| p.norm),
             Some(ParallelNorm::TwoNorms)
         );
 
         // Every Falcon layer is parallel; `attn_norm_2` picks the arm.
         let falcon_7b = StubSource::with_tensors(&["blk.0.attn_norm.weight"]);
         assert_eq!(
-            layer_parallel_norm(&falcon_7b, "falcon", 0),
+            parallel_layer(&falcon_7b, "falcon", 0).map(|p| p.norm),
             Some(ParallelNorm::SharedNorm)
         );
         let falcon_40b = StubSource::with_tensors(&["blk.0.attn_norm_2.weight"]);
 
         let phi2 = StubSource::with_tensors(&["blk.0.ffn_norm.weight"]);
         assert_eq!(
-            layer_parallel_norm(&phi2, "phi2", 0),
+            parallel_layer(&phi2, "phi2", 0).map(|p| p.norm),
             Some(ParallelNorm::SharedNorm)
         );
         assert_eq!(
-            layer_parallel_norm(&falcon_40b, "falcon", 0),
+            parallel_layer(&falcon_40b, "falcon", 0).map(|p| p.norm),
             Some(ParallelNorm::TwoNorms)
         );
     }

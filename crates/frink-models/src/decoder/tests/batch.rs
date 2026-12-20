@@ -121,16 +121,21 @@ fn forward_batch_matches_sequential_forward_token_to_one_ulp() {
 /// `forward_batch_last` exists to skip the vocabulary projection for
 /// every position but the last, so the one thing that must hold is
 /// that the row it *does* produce is the same row `forward_batch`
-/// would have produced. Bit for bit on these f32 weights, whose batch
-/// and one-row kernels agree; on a quantized FFN the trimmed last
-/// layer may differ in the last bit, as libllama's does
+/// would have produced. Bit for bit on these f32 weights, none of which
+/// has a multiple of 4 rows after the last layer's attention: ggml's F32
+/// `tinyBLAS` takes those from two columns on, and the trimmed row is one
+/// (`ggml_f32::takes_sgemm`, #918). There, and on a quantized FFN, the
+/// last row may differ in the last bit, as libllama's does
 /// (`tests/last_layer_output_rows.rs`). It must also leave the KV cache in the same
 /// state -- prefill's whole purpose -- which is checked by decoding
 /// one more token from each cache and comparing.
 #[test]
 fn forward_batch_last_matches_the_final_row_of_forward_batch() {
-    let cfg = tiny_test_config();
-    let vocab = 16;
+    let mut cfg = tiny_test_config();
+    cfg.hidden_dim = 18;
+    cfg.moe.hidden_dim = 18;
+    cfg.moe.expert_ffn_dim = 7;
+    let vocab = 15;
     let tokens = vec![1usize, 4, 7, 2, 9];
 
     let decoder_a = host_decoder(cfg.clone(), 2, vocab);

@@ -29,6 +29,13 @@
 //! positions, so chunk size never changes the logits or the sampled
 //! tokens (asserted by `prefill_chunking_does_not_change_logits`).
 //!
+//! **Images.** A prompt may hold images ([`BatchPrompt`]), over contiguous
+//! KV only. Their rows are prefilled a slice per tick like text, except
+//! that rows which attend to each other are not cut at the budget, and a
+//! row holding one is never preempted. Rows written and RoPE position are
+//! two types, because an image can move them apart
+//! ([`frink_models::mmproj::cursor`]).
+//!
 //! **Keyed row state.** In-flight rows live in a `HashMap<Uid, Slot>`
 //! with a separate admission-ordered `Vec<Uid>`, never in a `Vec<Slot>`
 //! addressed by batch position. Batch membership changes on almost
@@ -152,8 +159,11 @@
 //! holds its queue slot until it is *admitted*, not until the worker
 //! pulls it off the channel: with a block budget a job can sit in the
 //! worker's own admission queue for a while, and a cap that stopped
-//! counting it there would stop bounding anything.
+//! counting it there would stop bounding anything. An image request takes
+//! its slot before its images are encoded ([`ContinuousBatcher::reserve`]),
+//! so a full queue refuses it before that work.
 
+mod accept;
 mod answer;
 mod batcher;
 mod block_budget;
@@ -164,6 +174,7 @@ mod counters;
 mod growth;
 mod preempt;
 mod prefill;
+mod prompt;
 mod queue;
 mod row;
 mod speculate;
@@ -176,4 +187,5 @@ mod tests;
 
 pub(crate) use batcher::ContinuousBatcher;
 pub(crate) use config::BatcherConfig;
+pub(crate) use prompt::BatchPrompt;
 pub(crate) use status::PoolUsage;

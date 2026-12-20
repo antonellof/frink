@@ -69,7 +69,8 @@ oracle makes each of these cheap to verify.
    ARM, with i8mm or DotProd alone, so is every Q2_K to Q6_K, Q4_1 and
    Q5_1 product, whatever the row count and for routed experts too
    (#899). Left are Q2_K on AVX-512, x86 hosts with AVX and no AVX2,
-   Q5_0 on ARM, and the MoE router's F32 product and softmax (#918).
+   and Q5_0 on ARM. A MoE router's F32 product and softmax are ggml's
+   too (#918).
    On Metal, the vision tower's batches of up to 16 rows still take a
    half-staged GEMM where ggml-metal runs f32 kernels; every other
    matmul follows ggml's rules (`frink_metal::few_row`, #902, #909), but
@@ -154,9 +155,9 @@ without a rental.
     positions, decoded with causal attention off), then Pixtral
     (`pixtral`: Mistral Small 3.1 and 3.2, Pixtral 12B), then LLaVA 1.5
     (`mlp`, Yi-VL's normed form included), then Idefics3 (`idefics3`:
-    SmolVLM, SmolVLM2), InternVL (`internvl`: 2.5 and 3 over `qwen2`)
-    and LLaVA 1.6 (`mlp` with pinpoints), whose images are cut into
-    tiles, all on the CPU and Metal; `minicpmv` is next.
+    SmolVLM, SmolVLM2), InternVL (`internvl`: 2.5 and 3 over `qwen2`),
+    LLaVA 1.6 (`mlp` with pinpoints) and MiniCPM-V (`resampler`: 2.5 to
+    4.5), whose images are cut into tiles, all on the CPU and Metal.
     CUDA, ROCm and Vulkan decoding, then a CUDA encoder, are the rest of
     step 6.
 

@@ -221,12 +221,12 @@ impl NormOp {
         match self {
             Self::Rms(w) => rms_norm(x, w, eps),
             Self::RmsNoParams => rms_norm_no_params(x, eps),
-            Self::LayerNormNoParams => layer_norm_no_params(x, eps),
+            Self::LayerNormNoParams => frink_core::ggml_f32::norm(x, eps),
             Self::LayerNorm(w) => {
                 // `build_norm` (llama-graph.cpp): `ggml_norm`, then
                 // `ggml_mul(cur, mw)` -- the same centred vector as the
                 // parameterless variant, scaled per element.
-                let mut out = layer_norm_no_params(x, eps);
+                let mut out = frink_core::ggml_f32::norm(x, eps);
                 debug_assert_eq!(out.len(), w.len());
                 for (o, w) in out.iter_mut().zip(w.iter()) {
                     *o *= w;
@@ -236,7 +236,7 @@ impl NormOp {
             Self::LayerNormBias { weight, bias } => {
                 // The same, then `ggml_add(cur, mb)`: the bias lands
                 // AFTER the multiply, so it is not scaled by `w`.
-                let mut out = layer_norm_no_params(x, eps);
+                let mut out = frink_core::ggml_f32::norm(x, eps);
                 debug_assert_eq!(out.len(), weight.len());
                 debug_assert_eq!(out.len(), bias.len());
                 for ((o, w), b) in out.iter_mut().zip(weight.iter()).zip(bias.iter()) {
@@ -467,34 +467,11 @@ pub fn grouped_rms_function(
     }
 }
 
-/// `(x - mean) / sqrt(var + eps)`, with the BIASED variance.
-///
-/// `ggml_compute_forward_norm_f32` (`ggml/src/ggml-cpu/ops.cpp:3716-3745`)
-/// divides the sum of squared deviations by `ne00`, not by `ne00 - 1`.
-/// Bessel's correction on a 4096-wide hidden state is a factor of
-/// 1.00012, which is far too small to fail a smoke test and far too
-/// large to be right.
 /// `ggml_rms_norm` with no multiply after it: `x * rsqrt(mean(x^2) + eps)`.
 pub fn rms_norm_no_params(x: &[f32], eps: f32) -> Vec<f32> {
     debug_assert!(!x.is_empty(), "a norm site with no elements");
     let scale = frink_core::matmul::rms_scale(x, eps);
     x.iter().map(|v| v * scale).collect()
-}
-
-fn layer_norm_no_params(x: &[f32], eps: f32) -> Vec<f32> {
-    let n = x.len() as f32;
-    debug_assert!(n > 0.0, "a norm site with no elements");
-    let mean = x.iter().sum::<f32>() / n;
-    // The deviations are computed once and reused, which is also what
-    // ggml does: it writes `x - mean` into the destination and takes
-    // the variance from there.
-    let mut out: Vec<f32> = x.iter().map(|v| v - mean).collect();
-    let var = out.iter().map(|d| d * d).sum::<f32>() / n;
-    let scale = 1.0 / (var + eps).sqrt();
-    for v in out.iter_mut() {
-        *v *= scale;
-    }
-    out
 }
 
 // There is deliberately no `is_present()` beside `rms_weights()`.

@@ -190,6 +190,14 @@ pub(crate) fn lease(model: &Model, scales: Option<&[f32]>) -> LoraLease {
     }
 }
 
+/// The scales in force between requests that override them, or `None` for
+/// a model with no adapter. Waits for such a request to end.
+pub(crate) fn applied(model: &Model) -> Option<Vec<f32>> {
+    let _read = GATE.read().unwrap_or_else(|e| e.into_inner());
+    let scales = model.gguf_decoder()?.lora_scales();
+    (!scales.is_empty()).then_some(scales)
+}
+
 /// Resolves a request's `lora` field against the model into the FULL
 /// per-id scale vector the generation runs under: the request's own
 /// (unnamed adapters at 0) when it sent one, else the scales currently
@@ -345,14 +353,21 @@ mod tests {
 
     #[test]
     fn a_lease_without_an_override_is_shared_and_restores_nothing() {
-        // Two shared leases coexist: the gate is a reader lock.
-        let a = LoraLease {
-            _guard: Guard::Read(GATE.read().unwrap()),
+        // Two shared leases coexist: the gate is a reader lock. Never a
+        // blocking second read on this thread: another test's writer
+        // queued between the two would wait for the first guard and the
+        // second read for the writer, and every test on the gate with them.
+        let lease = |guard| LoraLease {
+            _guard: Guard::Read(guard),
             restore: None,
         };
-        let b = LoraLease {
-            _guard: Guard::Read(GATE.read().unwrap()),
-            restore: None,
+        let (a, b) = loop {
+            let first = GATE.read().unwrap();
+            if let Ok(second) = GATE.try_read() {
+                break (lease(first), lease(second));
+            }
+            drop(first);
+            std::thread::yield_now();
         };
         // While either is held, the write side is not available.
         assert!(GATE.try_write().is_err());
@@ -371,7 +386,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod http_tests {
+pub(crate) mod http_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -433,6 +448,111 @@ mod http_tests {
             model,
             ResponseCache::new(16, Duration::from_secs(60)),
         )))
+    }
+
+    /// A model whose first layer writes other values into the KV by
+    /// `delta`: as an adapter `lora` can scale, or as weights of its own.
+    pub(crate) fn model_with_values(delta: f32, adapter: Option<&std::path::Path>) -> Model {
+        let mut cfg = frink_models::config::test_dense_fixture();
+        cfg.vocab_size = 256;
+        let mut d = Decoder::new_random_small(cfg, 2, 256);
+        let values = &mut d.layers[0].attn.v_proj;
+        let (rows, cols) = (values.rows(), values.cols());
+        let scale = LoraScale::new(1.0);
+        let a = (0..cols).map(|i| (i as f32 * 0.7).cos()).collect();
+        let b = (0..rows).map(|i| delta * (i as f32).sin()).collect();
+        values.attach_lora(LoraDelta::new(a, b, 1, rows, cols, 0.0, scale.clone()).unwrap());
+        if let Some(path) = adapter {
+            d.lora_adapters.push(LoraAttached {
+                path: path.into(),
+                alpha: 0.0,
+                task_name: String::new(),
+                prompt_prefix: String::new(),
+                scale,
+                n_tensors: 1,
+            });
+        }
+        Model::Gguf(GgufModel {
+            decoder: Arc::new(d),
+            tokenizer: Arc::new(ServerTokenizer::Byte),
+            stop_tokens: StopTokens::default(),
+            bos_id: None,
+            facts: crate::model::GgufFacts::default(),
+            is_synthetic: true,
+            chat_template: chat_template::PromptTemplate::plain(),
+            draft: None,
+            mmproj: None,
+        })
+    }
+
+    fn state_with_prefix_cache(model: Model) -> Arc<crate::AppState> {
+        let mut state = test_state(model, ResponseCache::new(16, Duration::from_secs(60)));
+        let cache = frink_models::PrefixCache::new(4);
+        state.prefix_cache = Some(Arc::new(std::sync::Mutex::new(cache)));
+        Arc::new(state)
+    }
+
+    /// A chat request's answer and the prompt tokens it reused.
+    async fn chat(state: &Arc<crate::AppState>, text: &str, scale: Option<f32>) -> (String, u64) {
+        let mut body = serde_json::json!({
+            "model": "m", "max_tokens": 16, "temperature": 0.0,
+            "messages": [{"role": "user", "content": text}],
+        });
+        if let Some(scale) = scale {
+            body["lora"] = serde_json::json!([{"id": 0, "scale": scale}]);
+        }
+        let app = test_app_with_state(Arc::clone(state));
+        let (status, body) = post_json_uri(&app, "/v1/chat/completions", body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let content = body["choices"][0]["message"]["content"].as_str().unwrap();
+        let cached = body["usage"]["cached_tokens"].as_u64().unwrap();
+        (content.into(), cached)
+    }
+
+    const FIRST: &str = "the quick brown fox jumps over";
+    const THEN: &str = "the quick brown fox jumps over the lazy dog";
+
+    /// Sabotage: leave `lora` out of `frink_models::Scope::of`; red.
+    #[tokio::test]
+    async fn a_request_under_other_lora_scales_reuses_no_stored_prefix() {
+        let state = state_with_prefix_cache(model_with_values(40.0, Some("values.gguf".as_ref())));
+        chat(&state, FIRST, Some(1.0)).await;
+        let (same, reused) = chat(&state, THEN, Some(1.0)).await;
+        assert!(reused > 0, "the same scales share a prefix");
+
+        let state = state_with_prefix_cache(model_with_values(40.0, Some("values.gguf".as_ref())));
+        chat(&state, FIRST, Some(1.0)).await;
+        let got = chat(&state, THEN, Some(-1.0)).await;
+        let fresh = state_with_prefix_cache(model_with_values(40.0, Some("values.gguf".as_ref())));
+        let want = chat(&fresh, THEN, Some(-1.0)).await;
+        assert_ne!(want.0, same, "the scales change the answer");
+        assert_eq!(got, want, "(answer, cached tokens)");
+        assert_eq!(got.1, 0);
+    }
+
+    /// The swap `/admin/models/load` ends in.
+    ///
+    /// Sabotage: leave the cache alone in `swap_active` and `model` out
+    /// of `frink_models::Scope::of`; red.
+    #[tokio::test]
+    async fn a_request_after_a_model_swap_reuses_no_stored_prefix() {
+        let state = state_with_prefix_cache(model_with_values(40.0, None));
+        let (old, _) = chat(&state, THEN, None).await;
+        state.swap_active(Some(Arc::new(crate::ActiveModel {
+            id: Some("other".into()),
+            loaded: crate::Loaded::Generative(Arc::new(model_with_values(-40.0, None))),
+            batcher: None,
+            ceiling: None,
+            checkpoint_path: None,
+            sampling: Default::default(),
+        })));
+        let text = format!("{THEN} again");
+        let got = chat(&state, &text, None).await;
+        let fresh = state_with_prefix_cache(model_with_values(-40.0, None));
+        let want = chat(&fresh, &text, None).await;
+        assert_ne!(chat(&fresh, THEN, None).await.0, old, "the models differ");
+        assert_eq!(got, want, "(answer, cached tokens)");
+        assert_eq!(got.1, 0);
     }
 
     #[tokio::test]

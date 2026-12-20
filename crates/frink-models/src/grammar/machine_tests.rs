@@ -13,6 +13,7 @@
 //! [`the_empty_piece_is_the_one_case_the_two_paths_read_differently`].
 
 use super::candidates::{accepts_token, reject_candidates, Candidate};
+use super::element::{GrammarElement, GrammarRule, GreType};
 use super::error::GrammarError;
 use super::grammars::{ARITHMETIC_GBNF, JAPANESE_GBNF, JSON_GBNF, LIST_GBNF, SHIPPED_GRAMMARS};
 use super::machine::Grammar;
@@ -469,4 +470,105 @@ fn the_two_acceptance_paths_agree() {
         }
     }
     assert!(checked > 500, "only {checked} comparisons ran");
+}
+
+/// llama.cpp's `llama_grammar_detect_left_recursion` as it stands, which
+/// recurses and searches a finished rule again.
+fn upstream_search(
+    rules: &[GrammarRule],
+    index: usize,
+    visited: &mut [bool],
+    in_progress: &mut [bool],
+    may_be_empty: &mut [bool],
+) -> bool {
+    if in_progress[index] {
+        return true;
+    }
+    in_progress[index] = true;
+    let mut at_rule_start = true;
+    for e in &rules[index] {
+        if e.is_end_of_sequence() {
+            if at_rule_start {
+                may_be_empty[index] = true;
+                break;
+            }
+            at_rule_start = true;
+        } else {
+            at_rule_start = false;
+        }
+    }
+    let mut leftmost = true;
+    for e in &rules[index] {
+        if e.gtype == GreType::RuleRef && leftmost {
+            let target = e.value as usize;
+            if upstream_search(rules, target, visited, in_progress, may_be_empty) {
+                return true;
+            }
+            leftmost = may_be_empty[target];
+        } else {
+            leftmost = e.is_end_of_sequence();
+        }
+    }
+    in_progress[index] = false;
+    visited[index] = true;
+    false
+}
+
+/// The search that reads each rule once finds what upstream's does, in the
+/// same rule.
+///
+/// Sabotage: let `at.leftmost` stay true, or turn false, after a finished
+/// rule; red.
+#[test]
+fn left_recursion_is_found_where_upstream_finds_it() {
+    let mut state = 1u64;
+    let mut below = |n: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % n
+    };
+    let (mut found, mut clean) = (0, 0);
+    for _ in 0..50_000 {
+        let n = 1 + below(7);
+        let rules: Vec<GrammarRule> = (0..n)
+            .map(|_| {
+                let mut rule = GrammarRule::new();
+                for alternate in 0..1 + below(3) {
+                    if alternate > 0 {
+                        rule.push(GrammarElement::new(GreType::Alt, 0));
+                    }
+                    for _ in 0..below(4) {
+                        rule.push(match below(3) {
+                            0 => GrammarElement::new(GreType::Char, 97),
+                            _ => GrammarElement::new(GreType::RuleRef, below(n) as u32),
+                        });
+                    }
+                }
+                rule.push(GrammarElement::new(GreType::End, 0));
+                rule
+            })
+            .collect();
+        let (mut visited, mut in_progress, mut may_be_empty) =
+            (vec![false; 8], vec![false; 8], vec![false; 8]);
+        let theirs = (0..rules.len()).find(|&i| {
+            !visited[i]
+                && upstream_search(&rules, i, &mut visited, &mut in_progress, &mut may_be_empty)
+        });
+        let ours = match super::machine::detect_left_recursion_all(&rules, &|_| None) {
+            Ok(()) => None,
+            Err(GrammarError::LeftRecursion { rule_id, .. }) => Some(rule_id as usize),
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(ours, theirs, "{rules:?}");
+        *if ours.is_some() {
+            &mut found
+        } else {
+            &mut clean
+        } += 1;
+    }
+    assert!(
+        found > 5_000 && clean > 5_000,
+        "{found} found, {clean} clean"
+    );
 }

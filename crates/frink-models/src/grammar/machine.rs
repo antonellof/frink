@@ -634,7 +634,7 @@ pub(crate) fn accept_chr(
 // -- left recursion --
 
 /// `llama_grammar_detect_left_recursion`, run over every rule.
-fn detect_left_recursion_all(
+pub(super) fn detect_left_recursion_all(
     rules: &[GrammarRule],
     name_of: &impl Fn(u32) -> Option<String>,
 ) -> Result<(), GrammarError> {
@@ -656,6 +656,13 @@ fn detect_left_recursion_all(
     Ok(())
 }
 
+/// Whether a rule can reach itself before it consumes anything.
+///
+/// Upstream recurses into each leftmost rule, also into one it is done
+/// with. This keeps its own stack, for a chain of rules as long as a client
+/// makes it, and reads each rule once: `a ::= b | b`, `b ::= c | c` and so
+/// on doubles the work at every rule otherwise. A finished rule cannot lead
+/// back to an open one, which would have been finished with it.
 fn detect_left_recursion(
     rules: &[GrammarRule],
     rule_index: usize,
@@ -663,51 +670,64 @@ fn detect_left_recursion(
     in_progress: &mut [bool],
     may_be_empty: &mut [bool],
 ) -> bool {
-    if in_progress[rule_index] {
-        return true;
+    struct Open {
+        rule: usize,
+        next: usize,
+        leftmost: bool,
     }
-    in_progress[rule_index] = true;
-
-    let rule = &rules[rule_index];
-
-    // First: can this rule produce the empty string? An alternate whose
-    // very first element ends the sequence is empty.
-    let mut at_rule_start = true;
-    for e in rule {
-        if e.is_end_of_sequence() {
-            if at_rule_start {
-                may_be_empty[rule_index] = true;
-                break;
-            }
-            at_rule_start = true;
-        } else {
-            at_rule_start = false;
+    let mut open: Vec<Open> = Vec::new();
+    let mut enter = Some(rule_index);
+    loop {
+        if let Some(rule) = enter.take() {
+            in_progress[rule] = true;
+            may_be_empty[rule] = has_empty_alternate(&rules[rule]);
+            open.push(Open {
+                rule,
+                next: 0,
+                leftmost: true,
+            });
         }
-    }
-
-    // Second: recurse into leftmost non-terminals, and into the next one
-    // along for as long as the previous one may be empty.
-    let mut recurse_into_nonterminal = true;
-    for e in rule {
-        if e.gtype == GreType::RuleRef && recurse_into_nonterminal {
+        let Some(at) = open.last_mut() else {
+            return false;
+        };
+        let Some(e) = rules[at.rule].get(at.next) else {
+            in_progress[at.rule] = false;
+            visited[at.rule] = true;
+            open.pop();
+            continue;
+        };
+        if e.gtype == GreType::RuleRef && at.leftmost {
+            // Into leftmost rules, and into the next one along for as long
+            // as the one before may be empty.
             let target = e.value as usize;
-            if target >= rules.len() {
-                continue;
-            }
-            if detect_left_recursion(rules, target, visited, in_progress, may_be_empty) {
-                return true;
-            }
-            if !may_be_empty[target] {
-                recurse_into_nonterminal = false;
+            if target < rules.len() {
+                if in_progress[target] {
+                    return true;
+                }
+                if !visited[target] {
+                    // Back to this element once the target is finished.
+                    enter = Some(target);
+                    continue;
+                }
+                at.leftmost = may_be_empty[target];
             }
         } else {
             // A new alternate starts fresh; anything else has consumed
             // input, so nothing after it is leftmost any more.
-            recurse_into_nonterminal = e.is_end_of_sequence();
+            at.leftmost = e.is_end_of_sequence();
         }
+        at.next += 1;
     }
+}
 
-    in_progress[rule_index] = false;
-    visited[rule_index] = true;
+/// Whether the very first element of an alternate ends the sequence.
+fn has_empty_alternate(rule: &GrammarRule) -> bool {
+    let mut at_start = true;
+    for e in rule {
+        if e.is_end_of_sequence() && at_start {
+            return true;
+        }
+        at_start = e.is_end_of_sequence();
+    }
     false
 }

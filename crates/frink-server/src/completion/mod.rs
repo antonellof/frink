@@ -243,10 +243,10 @@ const UNSUPPORTED: &[Unsupported] = &[
 /// and are ignored, which is what upstream does with them too.
 #[derive(Debug, Deserialize)]
 pub(crate) struct CompletionRequest {
-    /// String prompts only. `[int]`, mixed arrays, multiple prompts and
-    /// the `{"prompt_string": …, "multimodal_data": […]}` object are all
-    /// real llama.cpp shapes and are refused by name below rather than
-    /// dying as a serde type error.
+    /// A string, or `{"prompt_string": …, "multimodal_data": […]}`.
+    /// `[int]`, mixed arrays and multiple prompts are real llama.cpp
+    /// shapes too, and are refused by name below rather than dying as a
+    /// serde type error.
     #[serde(default)]
     prompt: Value,
     /// llama.cpp's `max_tokens`. `-1` (and absent) means "until the
@@ -351,12 +351,6 @@ impl CompletionRequest {
                  shapes this server does not implement; the response would have to be an \
                  array, which no part of this engine produces",
             )),
-            Value::Object(fields) if fields.contains_key("multimodal_data") => {
-                Err(unsupported_feature(
-                    "`prompt.multimodal_data` is not implemented: this server has no \
-                     multimodal projector, so image or audio input cannot reach the model",
-                ))
-            }
             Value::Object(fields) => match fields.get("prompt_string") {
                 Some(Value::String(s)) => Ok(s),
                 _ => Err(crate::invalid_request(
@@ -373,6 +367,12 @@ impl CompletionRequest {
                 "prompt",
             )),
         }
+    }
+
+    /// `prompt.multimodal_data`, whatever it holds: upstream asks only
+    /// whether the key is there. Read by `crate::media::raw_prompt`.
+    fn multimodal_data(&self) -> Option<&Value> {
+        self.prompt.as_object()?.get("multimodal_data")
     }
 
     /// This request's sampler knobs, in frink's names.
@@ -543,7 +543,11 @@ pub(crate) async fn completion(
     let handles = DecodeHandles::take(&state, &active)?;
     req.validate(handles.has_prefix_cache())?;
 
-    let prompt = CompletionPrompt::text(handles.model(), req.prompt_text()?);
+    let text = req.prompt_text()?;
+    let prompt = match req.multimodal_data() {
+        Some(data) => CompletionPrompt::media(handles.model(), text, data)?,
+        None => CompletionPrompt::text(handles.model(), text),
+    };
     serve(state, active, handles, req, prompt, arrival).await
 }
 
@@ -860,7 +864,7 @@ mod tests {
         for body in [
             json!({"prompt": [12, 34, 56]}),
             json!({"prompt": ["one", "two"]}),
-            json!({"prompt": {"prompt_string": "hi", "multimodal_data": ["AAA"]}}),
+            json!({"prompt": [{"prompt_string": "hi", "multimodal_data": ["AAA"]}]}),
         ] {
             let (status, _) = request(body.clone())
                 .prompt_text()

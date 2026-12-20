@@ -5,7 +5,11 @@ use crate::server_draft::{DraftKind, ServerDraft};
 /// One layer of `tiny_decoder`'s two, same seed: right often enough to
 /// be accepted and wrong often enough to be cut.
 fn partial_draft() -> ServerDraft {
-    let cfg = test_dense_fixture();
+    partial_draft_of(test_dense_fixture())
+}
+
+/// One layer of the decoder `cfg` makes.
+fn partial_draft_of(cfg: frink_models::ModelConfig) -> ServerDraft {
     let vocab = cfg.vocab_size;
     ServerDraft {
         kind: DraftKind::Model(frink_models::DraftWeights::new(Decoder::new_random_small(
@@ -339,7 +343,7 @@ fn assert_blocks_have_the_bits_of_steps(decoder: &Decoder) {
 /// beside a row with no grammar.
 #[test]
 fn a_grammar_row_drafts_and_answers_as_it_does_undrafted() {
-    let decoder = tiny_decoder();
+    let decoder = one_kernel_decoder();
     assert_blocks_have_the_bits_of_steps(&decoder);
     let eager = r#"root ::= [A-PR-Z]+"#;
     let lazy = r#"root ::= "C" [A-M] [A-PR-Z]*"#;
@@ -375,7 +379,7 @@ fn a_grammar_row_drafts_and_answers_as_it_does_undrafted() {
     assert!(bound > 8, "only {bound} answers reached the trigger");
 
     for paged in [false, true] {
-        for draft in [Some(partial_draft()), None] {
+        for draft in [Some(partial_draft_of(one_kernel_config())), None] {
             let label = format!("paged: {paged}, model: {}", draft.is_some());
             let config = BatcherConfig {
                 prefill_chunk: 1,

@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use frink_models::mmproj::cursor::CacheRows;
 use frink_models::tokenizer::StopTokens;
 use frink_models::Decoder;
 
@@ -19,7 +20,8 @@ use crate::policy::anchor::WindowPolicy;
 use super::block_budget::BlockBudget;
 use super::config::{BatcherConfig, BatcherEvent, DecodeFn};
 use super::counters::{BatcherStats, Counters};
-use super::queue::{AbortInbox, QueueGate};
+use super::prompt::BatchPrompt;
+use super::queue::{AbortInbox, QueueGate, QueueSlot};
 use super::row::Job;
 use super::worker::worker_loop;
 
@@ -48,6 +50,18 @@ pub struct ContinuousBatcher {
     /// `-np` and `-ub` verifiable from outside the process rather than
     /// only assertable from inside it.
     config: BatcherConfig,
+}
+
+/// A place in the queue, taken before the job exists
+/// ([`ContinuousBatcher::reserve`]), and what the prompt's size settled.
+/// Dropped unsent, the place is free again.
+pub(crate) struct Seat {
+    slot: QueueSlot,
+    /// The rows it was priced for.
+    rows: CacheRows,
+    /// The request's `max_tokens`, cut to what the context leaves.
+    max_tokens: usize,
+    blocks: usize,
 }
 
 pub(super) struct WorkerGuard {
@@ -199,24 +213,41 @@ impl ContinuousBatcher {
     /// Submit one generation job and block until it finishes. Safe to
     /// call from many `spawn_blocking` tasks concurrently -- they
     /// serialize only on the shared decode worker, which is the point.
+    ///
+    /// For tests: the server calls [`Self::reserve`] itself, before an
+    /// image prompt is encoded, and then [`Self::generate_seated`].
+    #[cfg(test)]
     pub fn generate(
         &self,
-        prompt_tokens: Vec<usize>,
+        prompt: impl Into<BatchPrompt>,
         params: GenerationParams,
         stop_tokens: StopTokens,
     ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
-        self.generate_streaming(prompt_tokens, params, stop_tokens, None::<fn(&str)>)
+        self.generate_streaming(prompt, params, stop_tokens, None::<fn(&str)>)
     }
 
     /// Like [`Self::generate`], but invokes `on_chunk` on the worker
     /// thread for each detokenized piece as it becomes visible.
+    #[cfg(test)]
     pub fn generate_streaming(
         &self,
-        prompt_tokens: Vec<usize>,
+        prompt: impl Into<BatchPrompt>,
         params: GenerationParams,
         stop_tokens: StopTokens,
-        mut on_chunk: Option<impl FnMut(&str)>,
+        on_chunk: Option<impl FnMut(&str)>,
     ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
+        let prompt = prompt.into();
+        let seat = self.reserve(prompt.rows(), params.max_tokens)?;
+        self.generate_seated(seat, prompt, params, stop_tokens, on_chunk)
+    }
+
+    /// Takes a place in the queue for a prompt of `rows` rows, or refuses
+    /// it: everything that can be refused from its size. Apart from
+    /// [`Self::generate_seated`] because an image prompt's size is known
+    /// before its images are encoded, and encoding one for a request the
+    /// queue then refuses would be the dearest work an overloaded server
+    /// does.
+    pub fn reserve(&self, rows: CacheRows, max_tokens: usize) -> Result<Seat, DecodeError> {
         // A request that could never fit is refused first, and refused
         // with the ceiling named: queueing it would only make it wait
         // for capacity that will never be enough. This is the
@@ -227,12 +258,11 @@ impl ContinuousBatcher {
         // budget remains, rather than refused over a `max_tokens` the
         // caller never sent (`ContextCeiling::fit`). Only the prompt's
         // own size and an unrepresentable sum refuse here.
-        let mut params = params;
-        params.max_tokens = self
-            .budget
-            .ceiling
-            .fit(prompt_tokens.len(), params.max_tokens)?;
-        let max_seq_len = prompt_tokens.len().saturating_add(params.max_tokens);
+        //
+        // Rows, not ids: an image holds KV and no id.
+        let prompt_rows = rows.0;
+        let max_tokens = self.budget.ceiling.fit(prompt_rows, max_tokens)?;
+        let max_seq_len = prompt_rows.saturating_add(max_tokens);
         // What this request will HOLD, which is its whole length unless
         // a sliding window gives the tail back as it goes. The ceiling
         // is still checked against the full length below: a window
@@ -240,7 +270,7 @@ impl ContinuousBatcher {
         // deployment that caps context at 8k means 8k either way.
         let positions = paged_hold_positions(
             max_seq_len,
-            prompt_tokens.len(),
+            prompt_rows,
             self.budget.block_size,
             self.paged_window.as_ref(),
         );
@@ -250,19 +280,48 @@ impl ContinuousBatcher {
         }
         // Refuse before allocating a queue slot for the prompt, so a
         // retry storm costs a rejection rather than memory.
-        self.queue
-            .try_reserve()
-            .map_err(|queued| DecodeError::QueueFull {
-                queued,
-                cap: self.queue.cap,
-            })?;
+        let slot = self.queue.slot().map_err(|queued| DecodeError::QueueFull {
+            queued,
+            cap: self.queue.cap,
+        })?;
+        Ok(Seat {
+            slot,
+            rows,
+            max_tokens,
+            blocks,
+        })
+    }
+
+    /// Runs a prompt whose place was taken by [`Self::reserve`].
+    pub fn generate_seated(
+        &self,
+        seat: Seat,
+        prompt: BatchPrompt,
+        mut params: GenerationParams,
+        stop_tokens: StopTokens,
+        mut on_chunk: Option<impl FnMut(&str)>,
+    ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
+        let Seat {
+            slot,
+            rows,
+            max_tokens,
+            blocks,
+        } = seat;
+        if rows != prompt.rows() {
+            return Err(DecodeError::Unsupported(format!(
+                "a prompt of {} rows was given the queue place of one of {}",
+                prompt.rows().0,
+                rows.0
+            )));
+        }
+        params.max_tokens = max_tokens;
         let (reply_tx, reply_rx) = mpsc::channel::<BatcherEvent>();
         let abort = self.aborts.next_id();
         let cancel = params.cancel.clone();
         if self
             .tx
             .send(Job {
-                prompt_tokens,
+                prompt,
                 params,
                 stop_tokens,
                 reply: reply_tx,
@@ -275,10 +334,10 @@ impl ContinuousBatcher {
             .is_err()
         {
             // The worker is gone, so nothing will ever dequeue this
-            // reservation: release it here or the gate leaks a slot.
-            self.queue.release();
+            // job: `slot` gives its place back.
             return Err(DecodeError::KvPoolExhausted);
         }
+        slot.sent();
         // Registered after the send, so an id only ever reaches the
         // inbox for a job the worker will actually see. `on_cancel`
         // fires immediately if the token is already cancelled, so the

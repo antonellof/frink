@@ -17,7 +17,7 @@ use frink_core::cache::{
 };
 use frink_models::sampling::SamplingParams;
 use frink_models::tokenizer::StopTokens;
-use frink_models::{Decoder, Engine, PrefixCache, TextTokenizer};
+use frink_models::{Decoder, Engine, PrefixCache, Scope, TextTokenizer};
 
 use crate::budget::ContextCeiling;
 
@@ -2162,6 +2162,25 @@ pub(crate) struct Generated {
     pub(crate) usage: Usage,
 }
 
+impl Generated {
+    /// What a request cancelled before its prompt of `rows` rows ran
+    /// answers with: `n` empty choices that say so.
+    pub(crate) fn cancelled(rows: usize, n: usize) -> Self {
+        let choice = || GeneratedChoice {
+            finish: FinishReason::Cancelled,
+            text: String::new(),
+            logprobs: Vec::new(),
+        };
+        Generated {
+            choices: std::iter::repeat_with(choice).take(n.max(1)).collect(),
+            prompt_rows: Vec::new(),
+            prompt_ids: Vec::new(),
+            truncated_prompt: None,
+            usage: Usage::new(rows, 0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GeneratedChoice {
     pub(crate) finish: FinishReason,
@@ -2227,9 +2246,10 @@ pub fn generate<'p>(
     // A prompt holding an image (`crate::media`). `tokens` is its text;
     // its cache rows are that and the image's rows, and its positions
     // run behind its rows, so it is prefilled into a contiguous cache
-    // of its own and shares nothing with another request's.
-    let image_chunks = prompt.media_chunks();
-    if image_chunks.is_some() {
+    // of its own. What it starts from in the prefix cache was looked up
+    // before its images were encoded.
+    let media = prompt.media();
+    if media.is_some() {
         let refused = [
             (
                 params.truncate_prompt_tokens.is_some(),
@@ -2252,7 +2272,6 @@ pub fn generate<'p>(
             )));
         }
     }
-    let prefix_cache = prefix_cache.filter(|_| image_chunks.is_none());
     // Before anything is prefilled, so the truncated sequence is the
     // only one that ever exists: the KV, the usage, the prefix cache
     // and `echo` all read the prompt that was ANSWERED.
@@ -2263,9 +2282,7 @@ pub fn generate<'p>(
         }
         _ => None,
     };
-    let prompt_tokens = image_chunks.map_or(tokens.len(), |c| {
-        frink_models::mmproj::decode::prompt_rows(c)
-    });
+    let prompt_tokens = media.map_or(tokens.len(), |m| m.key.rows().0);
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         return Err(DecodeError::TokenOutOfVocab {
             token: bad,
@@ -2359,12 +2376,13 @@ pub fn generate<'p>(
         }
     }
 
-    let restored = if kv_pool.is_none() {
+    let restored = if kv_pool.is_none() && media.is_none() {
         prefix_cache.and_then(|pc| {
+            let scope = Scope::of(decoder, params.lora.as_deref(), params.cache_salt);
             let m = pc
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .find_longest_prefix_salted(&tokens, params.cache_salt);
+                .find_longest_prefix_scoped(&tokens.as_slice().into(), &scope);
             (m.matched_len > 0).then_some(m)
         })
     } else {
@@ -2378,6 +2396,7 @@ pub fn generate<'p>(
     let cached_tokens = restored
         .as_ref()
         .map(|m| m.matched_len)
+        .or_else(|| media.map(|m| m.start.rows.0).filter(|rows| *rows > 0))
         .or_else(|| (prefix_cache.is_some() && kv_pool.is_none()).then_some(0));
 
     // A DFlash draft reads the target's layer inputs at every prompt
@@ -2385,7 +2404,7 @@ pub fn generate<'p>(
     // brings K/V without them (the prefix cache is refused beside a
     // DFlash draft at startup, so that is a drift). `None` otherwise,
     // and for every other drafter.
-    let mut dflash_base = (restored.is_none() && image_chunks.is_none())
+    let mut dflash_base = (restored.is_none() && media.is_none())
         .then(|| draft.and_then(|d| d.dflash(decoder)))
         .flatten();
 
@@ -2455,12 +2474,12 @@ pub fn generate<'p>(
             pos = m.matched_len + suffix.len();
             prefilled = suffix.len();
         }
-    } else if let Some(chunks) = image_chunks {
-        let (caches, last, n_past) = crate::media::prefill(decoder, chunks)?;
+    } else if let Some(media) = media {
+        let (caches, last, n_past) = crate::media::prefill(decoder, media)?;
         kv = Kv::Contiguous(caches);
         logits = last;
         pos = n_past;
-        prefilled = prompt_tokens;
+        prefilled = prompt_tokens - media.start.rows.0;
     } else {
         kv = match (paged_kv, kv_pool) {
             (Some(config), _) => Kv::Paged(
@@ -2590,7 +2609,7 @@ pub fn generate<'p>(
     // An image prompt drafts nothing: a rejected draft is rolled
     // back by truncating the cache to a POSITION, and after an image the
     // positions run behind the rows.
-    let draft_max = if image_chunks.is_some() {
+    let draft_max = if media.is_some() {
         0
     } else {
         draft.map_or(crate::sampling_loop::DEFAULT_DRAFT_MAX, |d| d.max)
@@ -2832,7 +2851,7 @@ pub fn generate<'p>(
         kv_pool_configured: kv_pool.is_some(),
         radix_enabled: paged_kv.is_some_and(|c| c.radix.is_some()),
         prefix_cache,
-        cache_salt: params.cache_salt,
+        media,
     }
     .finish();
 
@@ -4766,9 +4785,12 @@ mod tests {
         for (pos, tok) in [1usize, 2, 3].into_iter().enumerate() {
             decoder.forward_token(tok, pos, &mut caches);
         }
-        pc.lock()
-            .unwrap()
-            .store_maybe_logits(vec![1, 2, 3], caches, None, None);
+        pc.lock().unwrap().store_scoped(
+            vec![1, 2, 3].into(),
+            caches,
+            None,
+            Scope::of(&decoder, None, None),
+        );
 
         let run = |cache: Option<&Mutex<PrefixCache>>| {
             let mut out = String::new();

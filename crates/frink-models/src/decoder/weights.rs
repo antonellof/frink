@@ -207,7 +207,10 @@ pub struct MoeWeights {
     /// not a `WeightMatrix`. `None` for every other architecture
     /// (DeepSeek-V3's shared experts, for one real confirmed contrast,
     /// add unconditionally with no gate at all).
-    pub shared_expert_gate: Option<std::sync::Arc<[f32]>>,
+    ///
+    /// The dot and each graph's spelling of the sigmoid are
+    /// `crate::shared_gate`'s.
+    pub shared_expert_gate: Option<crate::shared_gate::SharedExpertGate>,
     /// The PRE-FFN norm, or [`NormOp::None`] for the post-norm-only
     /// topology (`olmo2` / `exaone4`), which runs the FFN on the raw
     /// post-attention residual. See [`crate::norm`].
@@ -272,15 +275,16 @@ pub struct MoeWeights {
     /// Applied by the FFN bodies to the whole branch output before the
     /// post-FFN norm.
     pub parallel_sum_scale: Option<f32>,
-    /// `Some` when this layer is a PARALLEL residual, `x + attn(norm(x))
-    /// + ffn(norm(x))`, and under which norm the FFN reads the layer
+    /// `Some` when this layer is a PARALLEL residual, the sum of `x`,
+    /// `attn(norm(x))` and `ffn(norm(x))`, and under which norm the FFN reads the layer
     /// input (`crate::parallel_residual`): the vector attention read
     /// (`SharedNorm`, and then `norm_weight` is `NormOp::None` because
     /// there is no tensor) or its own `ffn_norm` of the layer input
     /// (`TwoNorms`). `None` is the sequential layer, `ffn_norm(h)` over
-    /// the post-attention residual. Read by ONE constructor,
-    /// `Decoder::branch_inputs`, before attention runs.
-    pub parallel: Option<crate::parallel_residual::ParallelNorm>,
+    /// the post-attention residual. With it, the order of the three
+    /// terms. Read by ONE constructor, `Decoder::branch_inputs`, before
+    /// attention runs.
+    pub parallel: Option<crate::parallel_residual::ParallelLayer>,
     /// How many times each routed expert (index into `experts`) has been
     /// selected by `route_top_k` across every `forward_token`/
     /// `forward_batch` call so far. Real observed hotness, not a

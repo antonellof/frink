@@ -457,11 +457,18 @@ fn a_prefill_the_stores_cannot_hold_refuses_before_writing_any_layer() {
 /// This is the case the part-full tail block breaks if
 /// `to_contiguous` or the reservation is wrong, and it is how the
 /// serving path actually prefills long prompts.
+///
+/// Both chunks have four rows or more, so every F32 product here takes
+/// the kernel the whole prompt's does: ggml's `tinyBLAS` starts at four
+/// columns on ARM (a host without i8mm) and at two on x86
+/// (`ggml_f32::takes_sgemm`, #918). A shorter chunk may differ in the
+/// last bit, as libllama's does. The first chunk is odd, so it leaves a
+/// block of two half full.
 #[test]
 fn two_paged_prefill_chunks_equal_one_call_over_the_whole_prompt() {
     let decoder = host_decoder(tiny_test_config(), 2, 10);
-    let prompt = [3usize, 1, 4, 1, 5, 9, 2];
-    let split = 3;
+    let prompt = [3usize, 1, 4, 1, 5, 9, 2, 6, 5];
+    let split = 5;
 
     let run = |chunks: &[&[usize]]| {
         let mut caches: Vec<PagedKvCache> = (0..2).map(|_| PagedKvCache::new()).collect();

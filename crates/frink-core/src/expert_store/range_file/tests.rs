@@ -11,13 +11,17 @@ mod page_cache;
 use page_cache::{evict, pages_cached};
 
 /// A file under `target/` (a real disk, where `/tmp` may be tmpfs),
-/// removed on drop.
+/// removed on drop. In a hidden directory, which Spotlight does not
+/// index: on macOS it reads the first and last MiB of a new file through
+/// the page cache (#893, #935).
 struct TempFile(PathBuf);
 
 impl TempFile {
     fn new(tag: &str, bytes: &[u8]) -> Self {
         let exe = std::env::current_exe().expect("the test binary has a path");
-        let path = exe.with_file_name(format!("range_file_{tag}-{}.bin", std::process::id()));
+        let dir = exe.with_file_name(".unindexed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("range_file_{tag}-{}.bin", std::process::id()));
         let mut f = File::create(&path).unwrap();
         io::Write::write_all(&mut f, bytes).unwrap();
         f.sync_all().unwrap();
@@ -192,4 +196,37 @@ fn an_uncached_read_leaves_no_pages_in_the_file_cache() {
     // The control: the same read through the cache fills it.
     cached.read_exact_at(&mut got, 0).unwrap();
     assert_eq!(cached_now(), pages);
+}
+
+/// Where Linux refuses `O_DIRECT`, a run of small reads leaves no page
+/// behind either: not its own, and none the kernel read ahead.
+/// Skips, saying so, where the pages cannot be evicted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_file_keeps_no_page_of_what_is_read() {
+    let want = pattern(256 * ALIGN);
+    let tmp = TempFile::new("refused-pages", &want);
+    let file = File::open(&tmp.0).unwrap();
+    // SAFETY: a read-only mapping of a file only this test writes.
+    let map = unsafe { memmap2::Mmap::map(&file) }.unwrap();
+    let f = RangeFile::open(&tmp.0, ExpertIo::Direct).unwrap();
+    evict(&file, &map);
+    if pages_cached(&map).contains(&true) {
+        eprintln!("skipped: pages stay cached on this filesystem");
+        return;
+    }
+    let refuse = |_: &mut [u8], _: u64| Err(io::Error::from_raw_os_error(libc::EINVAL));
+    for start in [0, 40 * ALIGN, 100 * ALIGN + 64] {
+        for row in 0..100 {
+            let (mut got, at) = ([0u8; 128], start + row * 128);
+            f.read_with(refuse, &mut got, at as u64).unwrap();
+            assert!(got == want[at..at + 128]);
+        }
+    }
+    let cached = pages_cached(&map);
+    let left: Vec<usize> = (0..cached.len()).filter(|&p| cached[p]).collect();
+    assert!(
+        left.is_empty(),
+        "pages in core after refused reads: {left:?}"
+    );
 }

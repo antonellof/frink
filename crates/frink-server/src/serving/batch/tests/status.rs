@@ -23,7 +23,7 @@ fn a_prefill_line_counts_the_tokens_the_batch_is_about_to_compute() {
         replies.push(rx);
         queue.try_reserve().expect("room in the queue");
         waiting.push_back(Job {
-            prompt_tokens: prompt.clone(),
+            prompt: prompt.clone().into(),
             params: greedy_params(4, 1),
             stop_tokens: StopTokens::default(),
             reply: tx,

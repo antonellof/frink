@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Bounds the number of jobs waiting for admission.
 ///
@@ -47,6 +47,14 @@ impl QueueGate {
         }
     }
 
+    /// [`Self::try_reserve`], held by a guard.
+    pub(super) fn slot(self: &Arc<Self>) -> Result<QueueSlot, usize> {
+        self.try_reserve()?;
+        Ok(QueueSlot {
+            gate: Some(Arc::clone(self)),
+        })
+    }
+
     /// Frees a slot: the worker has taken the job off the channel, or
     /// the send failed and the job never joined the queue at all.
     pub(super) fn release(&self) {
@@ -73,8 +81,32 @@ impl QueueGate {
     }
 }
 
+/// A queue slot whose job has not been sent. Dropping it gives the slot
+/// back, so a submission that ends early on any path, an unwind
+/// included, leaks none.
+pub(super) struct QueueSlot {
+    gate: Option<Arc<QueueGate>>,
+}
+
+impl QueueSlot {
+    /// The job is sent: the slot is the job's now, and the worker releases
+    /// it. The depth does not move, so the request is counted once
+    /// whichever of the two threads goes first.
+    pub(super) fn sent(mut self) {
+        self.gate = None;
+    }
+}
+
+impl Drop for QueueSlot {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.gate {
+            gate.release();
+        }
+    }
+}
+
 /// Identifies one submitted job for cancellation. Handed out by
-/// [`ContinuousBatcher::generate`] before the job is sent, so a cancel
+/// [`ContinuousBatcher::generate_seated`] before the job is sent, so a cancel
 /// racing the submission has something to name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct AbortId(pub(super) u64);

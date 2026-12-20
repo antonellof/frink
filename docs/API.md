@@ -22,7 +22,7 @@ implement it), with a message that names the field or the problem.
 | `POST /v1/embeddings` | Supported. A BERT/BGE encoder when one is loaded, otherwise a pool of a GGUF decoder's hidden states (see [Embeddings](#embeddings)) |
 | `POST /v1/rerank` · `POST /rerank` | Cross-encoder reranking with the checkpoint's own classification head (see [Reranking](#reranking)) |
 | `POST /v1/messages` | Anthropic Messages, streaming and buffered |
-| `POST /v1/messages/count_tokens` | Anthropic prompt sizing, no generation |
+| `POST /v1/messages/count_tokens` | Anthropic prompt sizing, no generation: the `usage.input_tokens` the same body would report, BOS and image rows included |
 | `POST /v1/responses` | OpenAI Responses surface (what `codex` speaks), streaming and buffered |
 | `GET /v1/responses/{id}` · `POST /v1/responses/{id}/cancel` | Always 404: no responses are stored. Cancel a live generation with `POST /v1/cancel` |
 | `GET /v1/stats` · `GET /v1/requests` | Live telemetry and a page of the request ring (see [Serving telemetry](#serving-telemetry)) |
@@ -713,9 +713,9 @@ the buffered body and in the terminal `message_delta`. Except:
 
 Both ways set the same server-side flag:
 
-1. Drop the connection. A streaming path stops at the next token,
-   unless the stream was opened with `stream_resumable` (see
-   [Resumable streams](#resumable-streams)).
+1. Drop the connection, streamed or buffered. The generation stops at
+   the next token, unless the stream was opened with `stream_resumable`
+   (see [Resumable streams](#resumable-streams)).
 2. `POST /v1/cancel` with the request's id, behind `FRINK_API_KEY`. From
    a browser, send it with `keepalive: true` so it survives page unload.
 
@@ -733,14 +733,15 @@ A cancelled stream ends with `finish_reason: "cancelled"` (not an OpenAI
 value). Tokens already decoded are kept and counted in `usage`.
 Continuous-batching requests stop wherever they are (queued,
 mid-prefill or decoding) at the scheduler's next step. The flag is read
-between tokens, so a forward pass already running completes.
+between tokens, so a forward pass already running completes. It is also
+read before each image, or tile of one, is encoded.
 
 | Route | Id the cancel takes |
 |---|---|
 | `/v1/chat/completions`, streamed | the `chatcmpl-…` id in the first chunk |
 | `/v1/messages`, streamed | the `request-id` response header; the `message_start` id is a per-message `msg_…` the cancel registry does not know |
 | `/v1/responses`, `/completion`, streamed | registered, but neither wire states the id; drop the connection |
-| `/v1/completions` | none; it is buffered |
+| `/v1/completions` | none; it is buffered: drop the connection |
 
 ## Keepalives
 
@@ -943,6 +944,16 @@ Differences from llama.cpp:
   integer) and echoed.
 - `save` takes a `prompt` to prefill (tokenized with BOS as a completion
   would be), instead of saving what the slot last served.
+- A prompt with images (`multimodal_data`) is a `400`: a slot file holds
+  text tokens only. llama-server writes its media chunks to the file.
+- The file names the LoRA adapters it was computed under, in order, by
+  file contents and scale, and a restore under any others is refused as
+  `slot_model_mismatch`. llama-server records none, and takes a restored
+  slot as computed under the scales of the last request it ran. Both
+  actions use the scales in force on the server and wait for a request
+  that runs under its own `lora`.
+- A file written before adapters were recorded (format version 1) is
+  refused as `invalid_slot_file`: save it again.
 
 `action=erase` answers llama.cpp's `{"id_slot": 0, "n_erased": 83}`
 (`0` if the slot held nothing) and drops the prefix cache entry for the
@@ -1257,7 +1268,7 @@ implies, resolved the same way on `/v1/chat/completions`,
 
 `frink-server -m qwen2-vl.gguf --mmproj mmproj.gguf` decodes an image
 in a chat request through the Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Gemma 3,
-Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM) or InternVL projector, as llama-server does
+Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM), InternVL or MiniCPM-V projector, as llama-server does
 ([`plans/multimodal.md`](plans/multimodal.md), step 5b):
 
 ```json
@@ -1271,7 +1282,27 @@ Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM) or InternVL projector, as llama
   in a message's content, and `/v1/messages` an `image` block whose
   `source` is `{"type": "base64", "media_type", "data"}` (`image/jpeg`
   when no type is named) or `{"type": "url", "url"}`. Both become the
-  `image_url` part above.
+  `image_url` part above. So do the images in a Messages `tool_result`
+  and in the `output` list of a Responses `function_call_output`, in
+  their place among the result's text.
+- `/completion` (and `/completions`) takes images in its `prompt`
+  object, as llama-server does:
+
+  ```json
+  {"prompt": {"prompt_string": "What is this? <__media_...__>",
+              "multimodal_data": ["iVBORw0..."]}}
+  ```
+
+  Each entry is an image's bytes in raw base64 (no `data:` URI, no
+  `file://`), and `prompt_string` holds the server's media marker where
+  each one goes. The marker is `/props`' `media_marker`: drawn when the
+  process first needs it and the same until it exits, or the value of
+  `LLAMA_MEDIA_MARKER`. `/v1/completions` does not read
+  `multimodal_data`, as in llama-server: a 400 that names `/completion`.
+- A prompt needs as many markers as images. Another count is a 400,
+  `number of media markers in the prompt (2) does not match number of
+  media files (1)`, also on the chat routes when the chat template
+  drops or repeats a message's content.
 - The URL is a `data:image/...;base64,` URI, raw base64, or `file://NAME`
   read from `--media-path` (`FRINK_MEDIA_PATH`); without
   `--media-path`, and for a name with `..`, `:`, `*`, `?`, `"`, `<`,
@@ -1281,22 +1312,37 @@ Pixtral, LLaVA (1.5 and 1.6), Idefics3 (SmolVLM) or InternVL projector, as llama
   and bytes that are no image a 400.
 - A message holding an image is one string to the template: its parts
   joined with a newline, none before or after the image, as
-  llama-server joins them. The image's place is a marker drawn for the
-  request, so no text a client sends can stand in for an image.
+  llama-server joins them. On the chat routes the image's place is a
+  marker drawn for the request, so no text a client sends can stand in
+  for an image.
 - Several images, in one message or across messages, are each a part
   of their own and reach the model in the order the parts come, with
   no limit on the count, as llama-server takes them (one marker per
   request, every part's file in one list). Each is encoded on its own
   and decoded at the running position, which it advances by its longer
   side (Qwen) or by its row count (Gemma 3, Pixtral, LLaVA).
-- Through SmolVLM's, InternVL's or LLaVA 1.6's projector one image is several: a grid of tiles and
+- Through SmolVLM's, InternVL's, LLaVA 1.6's or MiniCPM-V's projector one image is several: a grid of tiles and
   an overview, each with its own rows and markers, so a small picture can
   fill more than a thousand positions. A prompt whose images do not fit
   the context is refused as any prompt too long is, before an image is
   encoded.
 - `usage.prompt_tokens` counts every image's rows in the cache, every
-  tile's included.
-  `/props` reports `modalities.vision: true`.
+  tile's included. `/v1/messages/count_tokens` gives the same number
+  without encoding the image. `/props` reports `modalities.vision: true`.
+- With `FRINK_PREFIX_CACHE_ENTRIES` set, a follow-up turn does not encode
+  the images of the turn before it again, and `cached_tokens` counts their
+  rows. An image is known by its file's bytes. Without it every turn
+  encodes every image of the chat, which llama-server does not do by
+  default (#940).
+- One request's images are encoded at a time, in order of arrival, with
+  or without `--parallel`. A request whose client leaves stops waiting.
+- Under `--parallel` / `-cb` an image request shares the batch like any
+  other, with the same tokens. It takes its place in the queue first, so
+  a full queue (`FRINK_CB_MAX_QUEUE`) answers `503` before its image is
+  encoded. The other rows do not wait for the encoder, only while the
+  image's rows are decoded: a slice per tick, or for Gemma 3, whose image
+  rows attend to each other, all of them in one. With `FRINK_CB_PREEMPT_AFTER_TICKS` set it holds the KV
+  of its whole answer from the start and is never preempted.
 - On a Metal build the vision encoder runs on Metal, as
   llama-server's `--mmproj-offload` default puts it on the GPU;
   `--no-mmproj-offload` (`LLAMA_ARG_MMPROJ_OFFLOAD=0`), `-dev cpu` or
@@ -1316,14 +1362,14 @@ the bytes as a `data:` URI, or put the file under `--media-path`.
 Refused by name: audio and video parts (501), an image when the model has no projector (501,
 naming `--mmproj`; a projector serves the model the server started
 with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
-or `prompt_logprobs` with an image, and `/v1/messages/count_tokens`
-with an image (501). At startup `--mmproj` is refused on a CUDA, ROCm
-or Vulkan build, on a dedicated engine, beside continuous batching,
+or `prompt_logprobs` with an image (501), and a Responses content part
+that is neither text nor an image beside an image (400). At startup
+`--mmproj` is refused on a CUDA, ROCm
+or Vulkan build, on a dedicated engine, beside
 `FRINK_KV_POOL_BLOCKS`, `FRINK_PAGED_KV_BLOCKS` or a draft model, and
 when the projector's rows are not the model's width. An image prompt
-skips the prefix and response caches and does not draft, which leaves
-its tokens unchanged. An image inside a Messages `tool_result` is
-dropped with the result's other non-text blocks.
+skips the response cache and does not draft, which leaves its tokens
+unchanged.
 
 The request body cap (2 MiB, [Authentication](#authentication)) holds
 for an image too, base64 included.
@@ -1363,7 +1409,8 @@ grammar and stop machinery as `/v1/completions`.
 
 ### What it honours
 
-`prompt` (string, or `{"prompt_string": "…"}`) · `n_predict` ·
+`prompt` (string, or `{"prompt_string": "…"}`, with `multimodal_data`
+for [images](#image-input)) · `n_predict` ·
 `stream` · `stop` · `temperature` · `top_p` · `min_p` · `top_k` ·
 `typical_p` · `top_n_sigma` · `xtc_probability` · `xtc_threshold` ·
 `dry_multiplier` · `dry_base` · `dry_allowed_length` ·
@@ -1381,7 +1428,8 @@ grammar and stop machinery as `/v1/completions`.
   real vocabulary (synthetic weights) `dry_multiplier` is refused; send
   `dry_sequence_breakers: []` to run DRY with no breakers on purpose.
 - `n_predict` absent is `-1`, resolved against the context ceiling
-  minus the prompt. With no ceiling (model not priced), `-1` is a 501
+  minus the prompt, its images' rows included. With no ceiling (model
+  not priced), `-1` is a 501
   naming `n_predict` and `FRINK_CB_MAX_CONTEXT`. `n_predict: 0`
   generates nothing.
 - `repeat_last_n: -1` ("the whole context") is refused.
@@ -1420,8 +1468,8 @@ oversized request rather than shifting context) · `n_cmpl` ·
 `response_fields` · `return_progress` · `timings_per_token` ·
 `sse_ping_interval` (the keepalive is fixed at 15 s).
 
-Also refused: token-id prompts, multiple prompts, `prompt.multimodal_data`,
-and the fields the chat table marks as 501 on this route, such as `n`
+Also refused: token-id prompts, multiple prompts, and the fields the
+chat table marks as 501 on this route, such as `n`
 above 1. Parameters of a switched-off sampler (`mirostat_tau`,
 `mirostat_eta`) are accepted. A field llama.cpp
 does not define is ignored, as upstream.
@@ -1506,6 +1554,7 @@ field frink has no value for is left out rather than defaulted.
 | `model_ftype` | `general.file_type` in llama.cpp's words (`Q4_K - Medium`), for the generic GGUF decoder |
 | `model_path` | The checkpoint path |
 | `modalities` | `vision` `true` when the model has a projector (`--mmproj`); `video` and `audio` `false` |
+| `media_marker` | What a `/completion` `prompt_string` holds where an [image](#image-input) goes: `LLAMA_MEDIA_MARKER`, else drawn once per process |
 | `endpoint_slots` | `false` under `--no-slots` |
 | `endpoint_props` | `false`: there is no `--props` |
 | `endpoint_metrics` | `true` |
@@ -1529,7 +1578,7 @@ Left out:
   `bos_token`, `eos_token` when the deployment lacks them (no ceiling,
   no `-np`, unknown file type or a dedicated engine, no file on disk, a
   builtin template, no named BOS or EOS).
-- `media_marker`, `ui_settings`, `chat_template_caps`,
+- `ui_settings`, `chat_template_caps`,
   `chat_template_tool_use`, `connect_code`.
 
 An encoder model's `/props` carries only the model and server fields.
@@ -1586,6 +1635,16 @@ once per request and enforced per token by a stack machine.
   400, here and in a tool's `parameters` (there with the tool's name and
   the code `schema_too_large`, counted over all the tools). A `type` that
   lists several types counts once for each, with all that is nested in it.
+  So is one with schemas more than 256 deep, `$ref`s followed; with a
+  `pattern` of more than 200 groups in one another; or with `$ref`s to more
+  than 16 MiB, each counted whole. llama.cpp has none of these limits.
+- The GBNF parser refuses a rule that repeats 2,000 others, as llama.cpp's
+  does, and groups more than 1,000 deep, which is frink's own limit. Both
+  hold for a `grammar` too. In a schema, a `maxLength`, `minLength`,
+  `maxItems` or `minItems` of 2,000 or more reaches the first, and so do
+  some hundred optional properties in a nested object. A property name of
+  more than 1,000 characters beside `additionalProperties` that are not
+  `false` reaches the second. All are a 400.
 - A schema the converter will not compile is a 400 naming the keyword
   and its subschema. This is stricter than llama.cpp, which drops
   untested keywords (`{"type": "string", "pattern": "^[a-z]+$"}`

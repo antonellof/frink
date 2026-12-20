@@ -130,6 +130,9 @@ fn insert_server_flags(out: &mut Map<String, Value>, vision: bool) {
         "modalities".into(),
         json!({"vision": vision, "video": false, "audio": false}),
     );
+    // What a `/completion` prompt holds where an image goes; upstream
+    // reports it with or without a projector.
+    out.insert("media_marker".into(), json!(crate::media::server_marker()));
     out.insert(
         "endpoint_slots".into(),
         json!(crate::slots::listing::endpoint_enabled()),

@@ -217,7 +217,10 @@ fn the_loaded_layers_are_the_graph() {
     assert_eq!(d.config.rope_theta, 50_000.0);
     assert!(d.config.parallel_residual);
     for layer in &d.layers {
-        assert_eq!(layer.moe.parallel, Some(ParallelNorm::SharedNorm));
+        assert_eq!(
+            layer.moe.parallel.map(|p| p.norm),
+            Some(ParallelNorm::SharedNorm)
+        );
         assert!(matches!(layer.attn.norm_weight, NormOp::LayerNorm(_)));
         assert!(matches!(layer.moe.norm_weight, NormOp::None));
     }

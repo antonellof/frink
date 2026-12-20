@@ -11,8 +11,10 @@
 //!
 //! Where the filesystem refuses (tmpfs, some network and FUSE mounts, a
 //! block size above [`ALIGN`]), the file is read through the cache from
-//! then on, and on Linux each read's pages are dropped after it. The
-//! bytes are the same whichever way they came.
+//! then on. On Linux each read's pages are dropped after it, and the
+//! descriptor has read-ahead off ([`no_read_ahead`]), or the pages the
+//! kernel read past the range would stay. The bytes are the same
+//! whichever way they came.
 //!
 //! A page some mapping of the same file has already faulted in stays
 //! cached: neither flag evicts it. `docs/plans/out-of-core-moe.md` says
@@ -78,6 +80,11 @@ pub struct RangeFile {
 impl RangeFile {
     pub fn open(path: &Path, io: ExpertIo) -> io::Result<Self> {
         let cached = File::open(path)?;
+        // Only a fallback then, so none of its pages are wanted.
+        #[cfg(target_os = "linux")]
+        if io == ExpertIo::Direct {
+            no_read_ahead(&cached);
+        }
         let (direct, refused) = match io {
             ExpertIo::Cached => (None, false),
             ExpertIo::Direct => match open_direct(path) {
@@ -280,6 +287,18 @@ fn open_direct(_: &Path) -> io::Result<File> {
     return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
     #[cfg(not(unix))]
     return Err(io::ErrorKind::Unsupported.into());
+}
+
+/// Turns read-ahead off for `file`: a cached read then brings in the
+/// pages it asks for and no others, still in requests as large as the
+/// device takes (`force_page_cache_ra` in Linux's `mm/readahead.c`).
+/// Advice: a refusal costs cache, never bytes.
+#[cfg(target_os = "linux")]
+fn no_read_ahead(file: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: advice on a descriptor `file` keeps open across the call;
+    // it reads and writes no memory of this process.
+    unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
 }
 
 /// Asks the kernel to forget the pages a cached read of this range
