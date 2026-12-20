@@ -933,6 +933,16 @@ impl ContentPart {
         }
     }
 
+    /// A part that carries only its type, for [`crate::media`] to refuse
+    /// by it.
+    pub(crate) fn bare(kind: &str) -> Self {
+        ContentPart {
+            kind: kind.to_string(),
+            text: None,
+            image_url: None,
+        }
+    }
+
     /// `{"type": "image_url", "image_url": {"url": url}}`, the part
     /// Responses' `input_image` and Messages' `image` blocks become
     /// (`server-chat.cpp:105`, `:461`).

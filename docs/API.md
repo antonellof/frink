@@ -1418,8 +1418,17 @@ the bytes as a `data:` URI, or put the file under `--media-path`.
 Refused by name: audio and video parts (501), an image when the model has no projector (501,
 naming `--mmproj`; a projector serves the model the server started
 with, not one `/admin/models/load` swaps in), `truncate_prompt_tokens`
-or `prompt_logprobs` with an image (501), and a Responses content part
-that is neither text nor an image beside an image (400). At startup
+or `prompt_logprobs` with an image (501), and an image in a Responses
+`system` or `developer` item (501).
+
+A content part of a type the prompt would not show is refused by that type
+with or without an image: any unknown one on `/v1/chat/completions` and
+`/v1/responses` (400, as upstream), and a `tool_reference` there or in a
+Messages `tool_result` (501: upstream passes it to the chat template, which
+may write the tool's definition in its place). A block `/v1/messages` does
+not know is skipped, as upstream.
+
+At startup
 `--mmproj` is refused on a CUDA, ROCm
 or Vulkan build, on a dedicated engine, beside a draft model, and
 when the projector's rows are not the model's width. An image prompt

@@ -10,6 +10,8 @@ use serde_json::json;
 
 use super::*;
 
+mod unknown_parts;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../frink-models/tests/fixtures")
 }

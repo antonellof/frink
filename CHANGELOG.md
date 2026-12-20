@@ -124,6 +124,11 @@ are the ones worth reading twice.
   pages back. A load of a model whose KV rows do not fit the store is
   refused by name; it used to be swapped in, and then every request
   failed.
+- **A content part of an unknown type is a 400 that names it (#954)** on
+  `/v1/chat/completions` and `/v1/responses`. It was dropped and the request
+  answered 200 unless the same message held an image. A `tool_reference`, and
+  an image in a Responses `system` or `developer` item, were dropped too and
+  are a 501.
 - **Qwen3.5 and Mamba blocks run ggml's SiLU and key norm** (#927). On
   the CPU the gated delta net, KDA and the three Mamba blocks took libm's
   `exp` for every SiLU, and the delta net kept its epsilon outside the
