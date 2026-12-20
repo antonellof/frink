@@ -1,0 +1,15 @@
+<|message_system|>tool_declare<|content_xml|>[{"description":"Weather for a city","name":"get_weather","parameters":{"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"},"type":"function"}]<|end_message|><|message_system|><|content_text|>
+ Be brief. 
+
+<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>  Weather	<|end_message|><|message_user|><|content_text|> 
+ <|end_message|><|message_user|><|content_text|>
+in Rome? <|end_message|><|message_model|><|content_thinking|>
+ I need the tool.
+
+<|end_message|><|message_model|><|content_text|> Looking. 
+<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{"name":"get_weather","args":{"city":"Rome"}}<|end_message|><|content_model_end_sampling|><|message_tool|>get_weather<|content_text|> 18 C
+<|end_message|><|message_model|><|content_thinking|> 
+ <|end_message|><|message_model|><|content_text|>
+
+It is 18 C. <|end_message|><|content_model_end_sampling|><|message_user|><|content_text|> And	tomorrow?
+<|end_message|><|message_model|>

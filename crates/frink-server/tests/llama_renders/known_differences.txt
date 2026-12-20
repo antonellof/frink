@@ -181,3 +181,12 @@ llama-cpp-rwkv-world/thought_text_tool deviation:tool-preamble
 microsoft-Phi-3.5-mini-instruct/thought_text_tool deviation:tool-preamble
 Qwen3-ASR/thought_text_tool deviation:tool-preamble
 upstage-Solar-Open-100B/thought_text_tool deviation:reasoning-key
+CohereForAI-c4ai-command-r-plus-tool_use/whitespace deviation:string-plus-undefined
+deepseek-ai-DeepSeek-R1-Distill-Llama-8B/whitespace deviation:tool-preamble
+deepseek-ai-DeepSeek-R1-Distill-Qwen-32B/whitespace deviation:tool-preamble
+deepseek-ai-DeepSeek-V3.1/whitespace deviation:tool-preamble
+fireworks-ai-llama-3-firefunction-v2/whitespace deviation:string-plus-undefined
+HuggingFaceTB-SmolLM3-3B/whitespace deviation:tool-preamble
+llama-cpp-rwkv-world/whitespace deviation:tool-preamble
+microsoft-Phi-3.5-mini-instruct/whitespace deviation:tool-preamble
+Qwen3-ASR/whitespace deviation:tool-preamble

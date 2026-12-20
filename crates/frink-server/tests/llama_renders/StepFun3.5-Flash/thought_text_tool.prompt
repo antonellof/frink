@@ -1,0 +1,50 @@
+<s><|im_start|>system
+# Tools
+
+You have access to the following functions in JSONSchema format:
+
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Weather for a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
+</tools>
+
+If you choose to call a function ONLY reply in the following format with NO suffix:
+
+<tool_call>
+<function=example_function_name>
+<parameter=example_parameter_1>
+value_1
+</parameter>
+<parameter=example_parameter_2>
+This is the value for the second parameter
+that can span
+multiple lines
+</parameter>
+</function>
+</tool_call>
+
+<IMPORTANT>
+Reminder:
+- Function calls MUST follow the specified format: an inner <function=...>
+...
+</function> block must be nested within <tool_call>
+...
+</tool_call> XML tags
+- Required parameters MUST be specified
+</IMPORTANT><|im_end|>
+<|im_start|>user
+Weather in Rome?<|im_end|>
+<|im_start|>assistant
+<think>
+I need the tool.
+</think>
+Let me look.<tool_call>
+<function=get_weather>
+<parameter=city>
+Rome
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool_response
+<tool_response>18 C</tool_response><|im_end|>
+<|im_start|>assistant
+<think>

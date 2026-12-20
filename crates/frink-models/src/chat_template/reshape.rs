@@ -1,8 +1,10 @@
 //! What llama.cpp does to a conversation before it renders it, for the
 //! templates that need it (`common/chat.cpp`, `common_chat_templates_apply_jinja`).
 //!
-//! Four kinds, applied in upstream's order:
+//! Five kinds, applied in upstream's order:
 //!
+//! 0. StepFun 3.5 gets every text without the whitespace around it
+//!    ([`trim_all_content`]).
 //! 1. Content is given as the string or the list of parts the template
 //!    reads ([`ContentShape`]).
 //! 2. A system turn the template will not show is folded into the next
@@ -91,6 +93,8 @@ impl Family {
 /// How one template's conversations are reshaped. Learned at load.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Reshape {
+    /// Texts lose the whitespace around them ([`trim_all_content`]).
+    pub trim: bool,
     pub content: ContentShape,
     /// The template does not show a system turn's content (llama.cpp's
     /// `supports_system_role` is false).
@@ -106,6 +110,7 @@ impl Reshape {
     /// learned once, by rendering it.
     pub fn for_template(template: &ChatTemplate, bos: Option<&str>, eos: Option<&str>) -> Self {
         Self {
+            trim: template.source().is_some_and(|s| s.contains(STEPFUN)),
             content: ContentShape::of(template, bos, eos),
             fold_system: !shows_system(template, bos, eos),
             object_arguments: reads_object_arguments(template, bos, eos),
@@ -121,6 +126,9 @@ impl Reshape {
         messages: &mut Vec<Value>,
         kwargs: &Map<String, Value>,
     ) -> Result<(), String> {
+        if self.trim {
+            trim_all_content(messages);
+        }
         self.content.apply(messages);
         if self.fold_system {
             fold_system(messages);
@@ -138,6 +146,43 @@ impl Reshape {
             None => {}
         }
         Ok(())
+    }
+}
+
+/// What upstream knows StepFun 3.5's template by.
+const STEPFUN: &str = "You have access to the following functions in JSONSchema format";
+
+/// `workaround::trim_all_content`: each message's text, each of its text
+/// parts and its replayed thought, before the parts are joined. Left there,
+/// the whitespace drives StepFun 3.5 into reasoning loops. A thought of
+/// whitespace alone is then no thought.
+fn trim_all_content(messages: &mut [Value]) {
+    fn trim(text: &mut Value) {
+        if let Value::String(s) = text {
+            // C's `isspace`.
+            let trimmed = s.trim_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+            *s = trimmed.to_string();
+        }
+    }
+    for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+        match message.get_mut("content") {
+            Some(Value::Array(parts)) => {
+                for part in parts.iter_mut().filter(|part| part["type"] == "text") {
+                    trim(&mut part["text"]);
+                }
+            }
+            Some(text) => trim(text),
+            None => {}
+        }
+        for key in ["reasoning_content", "reasoning", "thinking"] {
+            let Some(thought) = message.get_mut(key) else {
+                continue;
+            };
+            trim(thought);
+            if thought == "" {
+                message.remove(key);
+            }
+        }
     }
 }
 
@@ -492,6 +537,7 @@ mod tests {
             panic!("messages are a list, kwargs a map")
         };
         Reshape {
+            trim: false,
             content: ContentShape::default(),
             fold_system,
             object_arguments: false,
@@ -547,6 +593,37 @@ mod tests {
             None
         );
         assert_eq!(Family::detect("{{ messages }}"), None);
+    }
+
+    /// C's whitespace goes from around each text, part and thought, what is
+    /// inside stays, and a thought of nothing else is no thought.
+    ///
+    /// Sabotage: keep an empty thought in `trim_all_content`; red.
+    #[test]
+    fn trimming_reaches_every_text_and_drops_an_empty_thought() {
+        let mut messages = vec![
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "\u{b} a b\r\n"},
+                {"type": "media_marker", "text": " m "},
+            ]}),
+            json!({"role": "assistant", "content": "\tc\u{a0}",
+                   "reasoning_content": " d\n", "thinking": " d\n"}),
+            json!({"role": "assistant", "content": " ",
+                   "reasoning_content": " \n", "reasoning": " \n"}),
+        ];
+        trim_all_content(&mut messages);
+        assert_eq!(
+            messages,
+            [
+                json!({"role": "user", "content": [
+                    {"type": "text", "text": "a b"},
+                    {"type": "media_marker", "text": " m "},
+                ]}),
+                json!({"role": "assistant", "content": "c\u{a0}",
+                       "reasoning_content": "d", "thinking": "d"}),
+                json!({"role": "assistant", "content": ""}),
+            ]
+        );
     }
 
     /// The thought stays and the text goes, and only on a turn with both a
@@ -762,6 +839,7 @@ mod tests {
                 unreachable!()
             };
             Reshape {
+                trim: false,
                 content: ContentShape::default(),
                 fold_system: false,
                 object_arguments,
@@ -802,6 +880,7 @@ mod tests {
             unreachable!()
         };
         let refused = Reshape {
+            trim: false,
             content: ContentShape::default(),
             fold_system: false,
             object_arguments: false,
