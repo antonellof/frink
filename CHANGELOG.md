@@ -15,6 +15,8 @@ are the ones worth reading twice.
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-20
+
 ### Added
 
 - **Several API keys, and a highest `priority` for each** (#880).
