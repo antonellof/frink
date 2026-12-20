@@ -17,6 +17,39 @@ are the ones worth reading twice.
 
 ### Added
 
+- **Gemma 4's tool calls under `tool_choice: "auto"` match the shape of
+  their schema** (#898), under llama.cpp's own grammar. The template
+  selects the format, so a Gemma 4 file served under any name has its
+  thoughts and its calls read. A nested object or array in a call comes
+  back as JSON; it came back as a string of Gemma's markup. A string may
+  hold `<tool_call|>`. A call made inside an open thought is returned,
+  and a thought after text goes to the reasoning.
+
+### Changed
+
+- **A forced Gemma 4 tool call no longer enforces scalar types** (#898).
+  `tool_choice: "required"` and a named one now use llama.cpp's grammar,
+  as `auto` does. An argument declared `integer` may come back as a
+  string, and `enum` and bounds are not enforced: check the values.
+  `object` and `array` arguments, which were a 400, now work, and their
+  shape is enforced. A schema with an unknown `type` or a `$ref` to
+  nothing leaves that tool's arguments free instead of a 400.
+
+### Fixed
+
+- **A schema whose `$ref` leads only to itself is a 400** (#898), as in
+  llama-server, in `response_format` as in a tool's `parameters`, where it
+  names the tool. It was a 500.
+- **A forced Gemma 4 call can follow a continued thought** (#898). With a
+  thought to continue and a forced `tool_choice`, the model could not go
+  on with it: it had to open another or call at once. Where the continued
+  message already holds text, a forced call cannot follow, and the request
+  is a 400, as llama-server refuses it.
+
+## [0.80.0] - 2026-12-20
+
+### Added
+
 - **Several API keys, and a highest `priority` for each** (#880).
   `--api-key` and `FRINK_API_KEY` take a comma-separated list,
   `--api-key-file` takes one key per line with `#` comments, and they
@@ -76,13 +109,6 @@ are the ones worth reading twice.
   read; the first came back without the call and the second as thought.
   Arguments stream as they arrive, spaced as the model wrote them. A turn
   returns one call, and nothing after it or after the final message.
-- **Gemma 4's tool calls under `tool_choice: "auto"` match the shape of
-  their schema** (#898), under llama.cpp's own grammar. The template
-  selects the format, so a Gemma 4 file served under any name has its
-  thoughts and its calls read. A nested object or array in a call comes
-  back as JSON; it came back as a string of Gemma's markup. A string may
-  hold `<tool_call|>`. A call made inside an open thought is returned,
-  and a thought after text goes to the reasoning.
 - **Tool calls and reasoning of Ministral 3 and Mistral 5** (#885):
   `[TOOL_CALLS]name[ARGS]{...}` comes back as tool calls and
   `[THINK]...[/THINK]` as reasoning, whole and streamed, on chat
@@ -501,13 +527,6 @@ are the ones worth reading twice.
   loads** (#842), as upstream does now. The attention temperature and
   the Q/K norm follow the layers the file names. A declared zero is full
   attention on every layer, with no temperature. Both were refused.
-- **A forced Gemma 4 tool call no longer enforces scalar types** (#898).
-  `tool_choice: "required"` and a named one now use llama.cpp's grammar,
-  as `auto` does. An argument declared `integer` may come back as a
-  string, and `enum` and bounds are not enforced: check the values.
-  `object` and `array` arguments, which were a 400, now work, and their
-  shape is enforced. A schema with an unknown `type` or a `$ref` to
-  nothing leaves that tool's arguments free instead of a 400.
 - **`/v1/messages/count_tokens` counts the BOS** (#407) on a model that
   adds one. It was one token below the `usage.input_tokens` the same
   body reported.
@@ -745,14 +764,6 @@ are the ones worth reading twice.
   the calls started over instead of reading what the message held, so the
   turn could end with the call half written. It now reads the continued
   text first, as llama.cpp's does.
-- **A schema whose `$ref` leads only to itself is a 400** (#898), as in
-  llama-server, in `response_format` as in a tool's `parameters`, where it
-  names the tool. It was a 500.
-- **A forced Gemma 4 call can follow a continued thought** (#898). With a
-  thought to continue and a forced `tool_choice`, the model could not go
-  on with it: it had to open another or call at once. Where the continued
-  message already holds text, a forced call cannot follow, and the request
-  is a 400, as llama-server refuses it.
 
 ## [0.79.0] - 2026-12-12
 
