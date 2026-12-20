@@ -26,7 +26,7 @@ OUT="$ROOT/crates/frink-quant/src/ggml_vectors"
 # harness <libggml build dir> <binary>
 harness() {
   cc -O2 -std=c11 "$ROOT/tools/ggml_mul_mat_vectors.c" -I"$WORK/src/ggml/include" \
-    -L"$1/bin" -lggml -lggml-base -lggml-cpu -Wl,-rpath,"$1/bin" -o "$2"
+    -L"$1/bin" -lggml -lggml-base -lggml-cpu -lm -Wl,-rpath,"$1/bin" -o "$2"
 }
 
 case "$(uname -m)" in

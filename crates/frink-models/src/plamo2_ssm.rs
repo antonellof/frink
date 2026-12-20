@@ -321,6 +321,7 @@ impl Plamo2Ssm {
                 &b,
                 &c,
                 &mut y,
+                r,
             );
             // :333-335: y + x * D (D per head), then silu(z) * y.
             for (hh, &d) in self.d.iter().enumerate().take(h.n_heads) {
