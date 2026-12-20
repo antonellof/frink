@@ -47,7 +47,7 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     // Continuous batching.
     (
         "crates/frink-server/src/serving/batch/worker.rs",
-        66,
+        70,
         "fn admit",
     ),
     // Paged KV.
@@ -114,7 +114,7 @@ const CITATIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/frink-server/src/serving/batch/row.rs",
-        311,
+        312,
         "fn into_parts",
     ),
 ];

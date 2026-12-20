@@ -183,7 +183,7 @@ pub(super) mod step_budget;
 mod worker;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use batcher::ContinuousBatcher;
 pub(crate) use config::BatcherConfig;

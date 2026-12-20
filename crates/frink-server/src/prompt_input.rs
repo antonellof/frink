@@ -48,6 +48,36 @@ pub(crate) enum Prompt<'a> {
         rendered: &'a RenderedPrompt,
         media: &'a MediaPrompt,
     },
+    /// Another prompt's last ids ([`Prompt::cut`]), with that prompt's
+    /// generation prompt.
+    Cut {
+        ids: &'a [usize],
+        generation_prompt: &'a str,
+    },
+}
+
+/// What `truncate_prompt_tokens` left of a prompt, and its text, which is
+/// what `echo` returns: after a cut the caller's own string is a prompt
+/// the model never saw.
+#[derive(Debug)]
+pub(crate) struct CutPrompt {
+    ids: Vec<usize>,
+    pub(crate) text: String,
+}
+
+impl CutPrompt {
+    /// `whole` with these ids in place of its own.
+    pub(crate) fn of<'a>(&'a self, whole: Prompt<'a>) -> Prompt<'a> {
+        Prompt::Cut {
+            ids: &self.ids,
+            generation_prompt: whole.generation_prompt(),
+        }
+    }
+}
+
+/// The last `k` of `ids`: `truncate_prompt_tokens`' rule.
+pub(crate) fn last_tokens(ids: &[usize], k: usize) -> &[usize] {
+    &ids[ids.len().saturating_sub(k)..]
 }
 
 /// The images of one request, decoded, and the marker that stands for
@@ -173,6 +203,26 @@ impl RenderedPrompt {
 }
 
 impl<'a> Prompt<'a> {
+    /// Keeps the prompt's last `k` tokens, or `None` when it has no more
+    /// than that.
+    ///
+    /// Done once, in `run_generation_emit`, before anything is priced or
+    /// prefilled, so every loop and every store sees only the prompt that
+    /// is answered.
+    pub(crate) fn cut<T: TextTokenizer + ?Sized>(
+        self,
+        tokenizer: &T,
+        bos_id: Option<usize>,
+        k: usize,
+    ) -> Option<CutPrompt> {
+        let ids = self.tokens(tokenizer, bos_id);
+        let kept = last_tokens(&ids, k);
+        (kept.len() < ids.len()).then(|| CutPrompt {
+            ids: kept.to_vec(),
+            text: tokenizer.decode(kept),
+        })
+    }
+
     /// The ids the decode prefills.
     pub(crate) fn tokens<T: TextTokenizer + ?Sized>(
         self,
@@ -186,7 +236,7 @@ impl<'a> Prompt<'a> {
                 tokens
             }
             Prompt::Chat(rendered) => Prompt::Text(rendered.text()).tokens(tokenizer, bos_id),
-            Prompt::Ids(ids) => ids.to_vec(),
+            Prompt::Ids(ids) | Prompt::Cut { ids, .. } => ids.to_vec(),
             // The text ids only, BOS included: what the repetition
             // penalties and the stop machinery read. The cache holds the
             // image rows too, which [`Self::media`] carries.
@@ -223,6 +273,9 @@ impl<'a> Prompt<'a> {
         match self {
             Prompt::Text(text) => text,
             Prompt::Chat(rendered) | Prompt::Media { rendered, .. } => rendered.generation_prompt(),
+            Prompt::Cut {
+                generation_prompt, ..
+            } => generation_prompt,
             Prompt::Ids(_) => "",
         }
     }

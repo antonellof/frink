@@ -7,16 +7,20 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use frink_core::cache::{KvCache, PagedKvCache};
+use frink_models::speculative::Drawn;
 use frink_models::MultiSeqKv;
 use frink_models::{Decoder, Scope};
 
+use crate::answer_tokens::{StepContext, Took};
 use crate::generate::{FinishReason, PagedKvConfig, Usage};
-use crate::stop::StopStep;
 
 use super::accept::{accept, Accepted};
+use super::answer::Answer;
 use super::block_budget::BlockBudget;
 use super::cache_aware;
-use super::config::{decode_log_interval_from_env, send_finished, BatcherConfig, DecodeFn};
+use super::config::{
+    decode_log_interval_from_env, send_finished, BatcherConfig, BatcherEvent, DecodeFn, Finished,
+};
 use super::counters::Counters;
 use super::growth::{self, Reservation};
 use super::preempt;
@@ -270,12 +274,13 @@ pub(super) fn apply_aborts(
                 Some(answer) => answer.reply(&job.reply, FinishReason::Cancelled, None),
                 None => send_finished(
                     &job.reply,
-                    Ok((
-                        FinishReason::Cancelled,
-                        Vec::new(),
-                        String::new(),
-                        Usage::new(job.prompt.rows().0, 0),
-                    )),
+                    Ok(Finished {
+                        finish: FinishReason::Cancelled,
+                        ids: Vec::new(),
+                        text: String::new(),
+                        probs: Vec::new(),
+                        usage: Usage::new(job.prompt.rows().0, 0),
+                    }),
                 ),
             }
             stopped += 1;
@@ -539,10 +544,7 @@ pub(super) fn worker_loop(
             // Moved out, not copied: the forward below replaces them,
             // and a row that ends here never reads them again.
             let logits = std::mem::take(&mut slot.logits);
-            let Some(next) = draw(slot, &logits, &decode) else {
-                continue;
-            };
-            if !commit_token(slot, next, &decode) {
+            if let Drawn::Ended(_) = draw(slot, &logits, &decode) {
                 continue;
             }
             active.push(uid);
@@ -581,7 +583,16 @@ pub(super) fn worker_loop(
             // the table changes shape between steps.
             let tokens: Vec<usize> = active
                 .iter()
-                .map(|&uid| *rows.get(uid).unwrap().answer.generated_ids.last().unwrap())
+                .map(|&uid| {
+                    *rows
+                        .get(uid)
+                        .unwrap()
+                        .answer
+                        .tokens
+                        .generated_ids
+                        .last()
+                        .unwrap()
+                })
                 .collect();
             let positions: Vec<usize> = active
                 .iter()
@@ -600,6 +611,7 @@ pub(super) fn worker_loop(
                 let held = slot.at.rows.0;
                 let token = *slot
                     .answer
+                    .tokens
                     .generated_ids
                     .last()
                     .expect("an active row has a token");
@@ -712,7 +724,7 @@ pub(super) fn worker_loop(
                 // checked after that forward, as for any other token.
                 if slot.pending.is_none()
                     && slot.finish.is_none()
-                    && slot.answer.generated_ids.len() >= slot.max_tokens
+                    && slot.answer.tokens.generated_ids.len() >= slot.max_tokens
                 {
                     slot.finish = Some(FinishReason::Length);
                 }
@@ -723,41 +735,47 @@ pub(super) fn worker_loop(
     }
 }
 
-/// Draws this row's next token from `logits`, or `None` when the row
-/// ended instead: a complete grammar with nothing legal after it, or a
-/// constraint the row cannot satisfy (the row fails, the batch goes on).
+/// Draws this row's next token from `logits` and commits it to the row's
+/// answer, streaming its text. A row that ends here, on a terminator, a
+/// finished grammar or a constraint it cannot satisfy, is marked so.
 ///
-/// Through `sample_step`, the same call the private decode loop makes.
-/// Calling `Sampler` directly here is what dropped
-/// `response_format: {"type": "json_object"}` for every batched
-/// request: an env var the caller cannot see
-/// (`FRINK_CONTINUOUS_BATCHING`) decided a per-request feature, and the
-/// only visible symptom was the final `validate_json_object_output`
-/// turning into a 400.
-pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Option<usize> {
-    match crate::sample_step::sample_next(
-        &mut slot.answer.sample,
-        logits,
-        &slot.params,
+/// [`AnswerTokens::draw`] is the private loop's own step: an env var the
+/// caller cannot see (`FRINK_CONTINUOUS_BATCHING`) must not decide what a
+/// request's fields mean.
+///
+/// [`AnswerTokens::draw`]: crate::answer_tokens::AnswerTokens::draw
+pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Drawn {
+    let Answer {
+        tokens,
+        visible,
+        clock,
+        ..
+    } = &mut slot.answer;
+    let ctx = StepContext {
+        params: &slot.params,
         // The row already keeps its prompt, for the radix publish. The
         // penalties window is the tail of `prompt ++ generated`, so it
         // needs the same slice.
-        slot.prompt.ids(),
-        &slot.answer.generated_ids,
-        &slot.stop_tokens,
+        prompt_ids: slot.prompt.ids(),
+        stop_tokens: &slot.stop_tokens,
         // Text, for the grammar and single-token stop decisions. Lossy
-        // per token, which is what those callers have always had; the
-        // EMITTED text below is what #124 was about and it goes through
-        // the row's own UTF-8 buffer.
-        &|id| String::from_utf8_lossy(&decode(&[id])).into_owned(),
-    ) {
-        Ok(crate::sample_step::Step::Token { id, .. }) => Some(id),
-        // A complete grammar with nothing legal after it: this row is
-        // finished, exactly as the private loop treats it, and for the
-        // same reason.
-        Ok(crate::sample_step::Step::GrammarComplete) => {
-            slot.finish = Some(FinishReason::Stop);
-            None
+        // per token; the EMITTED text goes through the row's own UTF-8
+        // buffer (#124).
+        decode_token: &|id| String::from_utf8_lossy(&decode(&[id])).into_owned(),
+    };
+    let before = tokens.generated_ids.len();
+    let took = tokens.draw(logits, &ctx, &mut |ids| decode(ids), &mut |text: &str| {
+        visible.push_str(text);
+        let _ = slot.reply.send(BatcherEvent::Chunk(text.to_string()));
+    });
+    if tokens.generated_ids.len() > before {
+        clock.token();
+    }
+    match took {
+        Ok(Took::Live(next)) => Drawn::Live(next),
+        Ok(Took::Ended(next, reason)) => {
+            slot.finish = Some(reason);
+            Drawn::Ended(next)
         }
         // A constraint this row cannot satisfy. It is this ROW's failure
         // and nobody else's, so it is answered with an error and the
@@ -766,61 +784,7 @@ pub(super) fn draw(slot: &mut Slot, logits: &[f32], decode: &DecodeFn) -> Option
         // one generation it is running.
         Err(e) => {
             slot.fail(e);
-            None
-        }
-    }
-}
-
-/// Commits a drawn token to this row's answer: ends the row on a
-/// terminator, otherwise appends it and streams its text. Returns
-/// whether the row is still live.
-pub(super) fn commit_token(slot: &mut Slot, next: usize, decode: &DecodeFn) -> bool {
-    // Three ways this token ends the answer, and they compose: the
-    // model's own end-of-generation set (not `eos_id` alone -- gemma-2
-    // ends on `<end_of_turn>`), and a single-token stop the caller asked
-    // for. All of them mean the token is a terminator and not part of
-    // the output.
-    //
-    // `ignore_eos` suppresses the MODEL's set and only that, so both
-    // decode paths agree: a benchmark asking to run past EOS is not
-    // withdrawing its own fence, and the private `generate` loop makes
-    // the same distinction.
-    let model_eos = !slot.params.ignore_eos && slot.stop_tokens.contains(next);
-    if model_eos || slot.answer.stops.is_stop_token(next) {
-        slot.finish = Some(FinishReason::Stop);
-        return false;
-    }
-    slot.answer.generated_ids.push(next);
-    slot.answer.clock.token();
-    // The same count the private loop keeps in `ChoiceStream::keep`:
-    // a committed token, the ones a speculative block settles included.
-    if let Some(feed) = &slot.params.serving {
-        feed.decoded(1);
-    }
-    let piece = slot.answer.utf8.push(&decode(&[next]));
-    // An empty piece means the token was the middle of a character.
-    // Nothing to show, and nothing a stop string could match yet.
-    !(!piece.is_empty() && apply_stop_buffer(slot, &piece))
-}
-
-/// Feeds `piece` through this row's stop matcher. Returns true when a
-/// stop matched and the row should leave the active batch.
-pub(super) fn apply_stop_buffer(slot: &mut Slot, piece: &str) -> bool {
-    match slot.answer.stops.push(piece) {
-        StopStep::Emit(text) => {
-            if !text.is_empty() {
-                slot.answer.visible.push_str(&text);
-                let _ = slot.reply.send(super::config::BatcherEvent::Chunk(text));
-            }
-            false
-        }
-        StopStep::Matched { text, stop } => {
-            if !text.is_empty() {
-                slot.answer.visible.push_str(&text);
-                let _ = slot.reply.send(super::config::BatcherEvent::Chunk(text));
-            }
-            slot.finish = Some(FinishReason::StopSequence(stop));
-            true
+            Drawn::Ended(None)
         }
     }
 }

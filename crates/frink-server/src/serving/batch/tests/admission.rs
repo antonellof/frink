@@ -570,7 +570,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
 
     let params = greedy_params(8, 1);
     let mut answer = Answer::fresh(&params, 3, None);
-    answer.generated_ids.extend([5, 6]);
+    answer.tokens.generated_ids.extend([5, 6]);
     let (tx, rx) = mpsc::channel();
     let (fresh_tx, fresh_rx) = mpsc::channel();
     let mut waiting: VecDeque<Job> = VecDeque::new();
@@ -636,7 +636,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
         .answer
         .as_ref()
         .expect("its answer came back with it");
-    assert_eq!(back.generated_ids, vec![5, 6]);
+    assert_eq!(back.tokens.generated_ids, vec![5, 6]);
     assert_eq!(
         waiting[0].prompt.ids(),
         vec![1, 2, 3],
@@ -661,7 +661,7 @@ fn a_resumed_row_the_paged_store_cannot_seat_waits_instead_of_failing() {
     );
     assert_eq!(prefills.len(), 2, "with pages free both are admitted");
     assert_eq!(
-        prefills[0].answer.generated_ids,
+        prefills[0].answer.tokens.generated_ids,
         vec![5, 6],
         "the resumed row continues its answer"
     );

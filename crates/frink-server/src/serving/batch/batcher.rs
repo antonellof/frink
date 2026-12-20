@@ -12,13 +12,15 @@ use frink_models::Decoder;
 
 use crate::budget::ContextCeiling;
 use crate::generate::{
-    paged_hold_positions, paged_window_policy, DecodeError, FinishReason, GenerationParams,
-    PagedKvConfig, PagedRoom, Usage,
+    paged_hold_positions, paged_window_policy, DecodeError, GenerationParams, PagedKvConfig,
+    PagedRoom,
 };
+#[cfg(test)]
+use crate::generate::{FinishReason, Usage};
 use crate::policy::anchor::WindowPolicy;
 
 use super::block_budget::BlockBudget;
-use super::config::{BatcherConfig, BatcherEvent, DecodeFn};
+use super::config::{BatcherConfig, BatcherEvent, DecodeFn, Finished};
 use super::counters::{BatcherStats, Counters};
 use super::prompt::BatchPrompt;
 use super::queue::{AbortInbox, QueueGate, QueueSlot};
@@ -244,6 +246,7 @@ impl ContinuousBatcher {
         let prompt = prompt.into();
         let seat = self.reserve(prompt.rows(), !prompt.recomputable(), params.max_tokens)?;
         self.generate_seated(seat, prompt, params, stop_tokens, on_chunk)
+            .map(|f| (f.finish, f.ids, f.text, f.usage))
     }
 
     /// Takes a place in the queue for a prompt of `rows` rows, or refuses
@@ -350,7 +353,7 @@ impl ContinuousBatcher {
         mut params: GenerationParams,
         stop_tokens: StopTokens,
         mut on_chunk: Option<impl FnMut(&str)>,
-    ) -> Result<(FinishReason, Vec<usize>, String, Usage), DecodeError> {
+    ) -> Result<Finished, DecodeError> {
         let Seat {
             slot,
             rows,

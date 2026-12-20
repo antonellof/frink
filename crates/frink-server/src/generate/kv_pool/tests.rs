@@ -11,7 +11,7 @@ use super::*;
 use crate::generate::tests::{greedy_params, pool_config};
 use crate::generate::{generate, FinishReason};
 use crate::model::ServerTokenizer;
-use crate::sampling_loop::PerTokenProbs;
+use crate::token_probs::PerTokenProbs;
 
 const WINDOW: usize = 16;
 const N_LAYERS: usize = 4;
@@ -48,7 +48,7 @@ fn run(
     let mut params = greedy_params(max_tokens);
     params.wants_logprobs = true;
     let mut text = String::new();
-    let (mut finish, _rows, _ids, _truncated, usage) = generate(
+    let (mut finish, _rows, _ids, usage) = generate(
         decoder,
         &ServerTokenizer::Byte,
         &StopTokens::default(),

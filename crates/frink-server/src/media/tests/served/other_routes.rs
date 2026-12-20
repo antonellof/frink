@@ -239,6 +239,34 @@ async fn n_predict_minus_one_leaves_room_for_the_images_rows() {
     assert_eq!(body["input_tokens"], rows);
 }
 
+/// A prompt with an image is not cut: its rows are not tokens to count.
+/// Refused before the image is encoded, on chat and on `/completion`.
+///
+/// Sabotage: drop the check in `run_generation_emit`; red.
+#[tokio::test]
+async fn a_prompt_with_an_image_refuses_truncation_by_name() {
+    let (app, _) = app_with(TWO, "{{ messages[0]['content'] }}", None);
+    let image = json!({"type": "image_url", "image_url": {"url": png_data_uri("small")}});
+    let messages = json!([{"role": "user", "content": [image]}]);
+    for (uri, body) in [
+        (
+            "/completion",
+            json!({"prompt": raw_prompt(TWO), "n_predict": 2}),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"model": "m", "messages": messages, "max_tokens": 2}),
+        ),
+    ] {
+        let mut body = body;
+        body["truncate_prompt_tokens"] = json!(3);
+        let (status, answer) = post_json_uri(&app, uri, body).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}: {answer}");
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.contains("truncate_prompt_tokens"), "{message}");
+    }
+}
+
 /// A text prompt's count holds the BOS its generation puts first, on a
 /// model whose vocabulary adds one.
 ///

@@ -187,7 +187,8 @@ impl Rows {
                 // the budget is checked after its forward.
                 self.state.get(uid).is_some_and(|s| {
                     s.finish.is_none()
-                        && (s.pending.is_some() || s.answer.generated_ids.len() < s.max_tokens)
+                        && (s.pending.is_some()
+                            || s.answer.tokens.generated_ids.len() < s.max_tokens)
                 })
             })
             .collect()
@@ -220,7 +221,7 @@ impl Rows {
                 publish_row(
                     &mut slot.kv,
                     &slot.prompt,
-                    &slot.answer.generated_ids,
+                    &slot.answer.tokens.generated_ids,
                     slot.at.rows,
                 );
                 reply_finished(slot);

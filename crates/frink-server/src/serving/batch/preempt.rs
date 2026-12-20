@@ -80,7 +80,7 @@ impl Slot {
         let held = self.blocks;
         debug_assert_eq!(
             written.0 + usize::from(self.pending.is_some()),
-            self.prompt.rows().0 + self.answer.generated_ids.len(),
+            self.prompt.rows().0 + self.answer.tokens.generated_ids.len(),
             "a preempted row's KV must cover its prompt and every token it fed"
         );
         let SlotParts {
@@ -98,7 +98,7 @@ impl Slot {
             .answer
             .as_mut()
             .expect("an admitted row always carries its answer");
-        publish_row(&mut kv, &job.prompt, &answer.generated_ids, written);
+        publish_row(&mut kv, &job.prompt, &answer.tokens.generated_ids, written);
         // The lease returns its pages here, after the tree has retained
         // the ones it kept.
         drop(kv);

@@ -33,6 +33,7 @@
 //! worker emits the same incremental chunks as the private decode loop.
 
 mod admin;
+mod answer_tokens;
 mod anthropic;
 mod api_keys;
 mod apply_template;
@@ -57,6 +58,7 @@ mod draft_tally;
 mod embeddings;
 #[cfg(test)]
 mod engine_serve_tests;
+mod field_support;
 mod generate;
 mod grammar_request;
 mod health;
@@ -114,6 +116,7 @@ mod stream_events;
 mod tasks;
 mod thought_tags;
 mod token_mask;
+mod token_probs;
 mod tool_grammar;
 mod unimplemented_fields;
 mod unsupported_sampling;
@@ -1430,7 +1433,7 @@ impl ChatCompletionRequest {
     /// as an implied `true`, because guessing which of two fields the
     /// caller meant is how a server answers a question nobody asked.
     fn n_logprobs(&self) -> Result<Option<usize>, ApiError> {
-        const MAX: u32 = 20;
+        const MAX: u32 = token_probs::MOST_REPORTED as u32;
         match (self.logprobs, self.top_logprobs) {
             (Some(true), Some(n)) if n > MAX => Err(invalid_request(
                 &format!(
@@ -1712,7 +1715,13 @@ impl ChatCompletionRequest {
         // Served (`crate::logprobs::render_chat`); what is refused is
         // a `top_logprobs` above upstream's cap, which is a 400 on the
         // value rather than a 501 on the field.
-        self.n_logprobs()?;
+        let n_logprobs = self.n_logprobs()?;
+        if self.stream == Some(true) {
+            field_support::refuse_on_chat_stream(
+                n_logprobs.is_some(),
+                self.unimplemented.ranks_candidates(),
+            )?;
+        }
         // `n` moved into `crate::unimplemented_fields` with the rest of
         // the surface: it was refused HERE and dropped on
         // `/v1/completions`, which is the split that module exists for.
@@ -2487,6 +2496,14 @@ fn run_generation_emit(
                 .to_string(),
         ));
     }
+    field_support::refuse_unserved(model, continuous_batcher.is_some(), params)?;
+    if prompt.holds_images() && params.truncate_prompt_tokens.is_some() {
+        return Err(generate::DecodeError::Unsupported(
+            "truncate_prompt_tokens with an image in the prompt is not implemented \
+             (docs/plans/multimodal.md)"
+                .to_string(),
+        ));
+    }
     // The scales an image prompt looks its prefix up under are the ones
     // it runs under, though it takes the lease only once it is encoded.
     let image_lora = match (&params.lora, prefix_cache) {
@@ -2551,6 +2568,10 @@ fn run_generation_emit(
         }
         _ => prompt,
     };
+    let cut = params
+        .truncate_prompt_tokens
+        .and_then(|k| prompt.cut(model, model.bos_id(), k));
+    let prompt = cut.as_ref().map_or(prompt, |cut| cut.of(prompt));
     // Held for the whole generation: a `POST /lora-adapters`, or a
     // request whose `lora` field overrides the scales, waits for this
     // one to finish rather than changing the weights under it. See
@@ -2639,7 +2660,7 @@ fn run_generation_emit(
             )?
         };
     }
-    let (finishes, prompt_rows, prompt_ids, truncated_prompt, usage) = match model {
+    let (finishes, prompt_rows, prompt_ids, usage) = match model {
         Model::Gguf(m) => {
             // Set when the pages an image prompt was to start from were
             // evicted while it waited for the encoder: the same prompt,
@@ -2676,39 +2697,24 @@ fn run_generation_emit(
                                 }
                             }),
                         )
-                        .map(|(finish, generated_ids, text, usage)| {
-                            if !text.is_empty() && chunks[0].is_empty() {
-                                chunks[0].push(text);
+                        .map(|batched| {
+                            if !batched.text.is_empty() && chunks[0].is_empty() {
+                                chunks[0].push(batched.text);
                             }
                             // Priced here, beside the tokenizer and the rendered
                             // prompt the worker thread never sees, by the same
                             // counter the private loop uses.
                             let usage = reasoning_tokens::priced(
-                                usage,
+                                batched.usage,
                                 params.reasoning,
                                 prompt.generation_prompt(),
-                                &generated_ids,
+                                &batched.ids,
                                 |ids| m.tokenizer.decode(ids),
                             );
-                            // One choice: the batch scheduler serves `n = 1` only,
-                            // and `crate::unimplemented_fields` refuses the rest on
-                            // the wire.
-                            // The batch scheduler serves one choice and publishes
-                            // no distributions; `wants_logprobs` is refused for a
-                            // batched request at the route.
-                            // No prompt rows: the batch scheduler serves one
-                            // choice and `prompt_logprobs` is refused for it at
-                            // the route.
-                            // The batch scheduler tokenizes its own prompt and
-                            // `truncate_prompt_tokens` is not wired through it, so
-                            // there is no truncation for `echo` to report.
-                            (
-                                vec![(finish, Vec::new())],
-                                Vec::new(),
-                                Vec::new(),
-                                None,
-                                usage,
-                            )
+                            // One answer and no prompt rows: more are
+                            // refused above (`field_support`).
+                            let answer = (batched.finish, batched.probs);
+                            (vec![answer], Vec::new(), Vec::new(), usage)
                         })
                 } else {
                     generate::generate(
@@ -2819,7 +2825,7 @@ fn run_generation_emit(
         choices: out,
         prompt_rows,
         prompt_ids,
-        truncated_prompt,
+        truncated_prompt: cut.map(|cut| cut.text),
         usage,
     })
 }
@@ -3208,7 +3214,7 @@ async fn chat_completions_full(
     // Per choice, alongside `completion`: a cache HIT carries none,
     // and cannot -- which is safe only because a request that asked
     // for logprobs is uncacheable (`is_cacheable`).
-    let mut generated_logprobs: Vec<crate::sampling_loop::PerTokenProbs> = Vec::new();
+    let mut generated_logprobs: Vec<crate::token_probs::PerTokenProbs> = Vec::new();
     // Parsed before the generation so a bad `top_logprobs` is a 400
     // rather than a wasted decode.
     let n_logprobs = req.n_logprobs()?;
@@ -3374,14 +3380,6 @@ async fn chat_completions_stream(
     attribution: attribution::Attribution,
 ) -> Result<Response, ApiError> {
     // Streaming requests are never served from or written to the response cache.
-    //
-    // And they serve one choice. Emitting choice 0 to its end and then
-    // choice 1 is not what a client reading `choices[].index` expects,
-    // and interleaving them round-robin needs a sampler that can be
-    // stepped one token at a time per choice
-    // (`bc5074aa:docs/plans/done/several-completions-per-request.md`). Refused by
-    // name rather than silently collapsed to one, which is the whole
-    // argument of `crate::unimplemented_fields`.
     let tools_active = req.tools_active();
     // See `chat_completions_full`: the handle is taken once and the
     // whole stream runs against it, so a mid-stream model swap cannot
@@ -3416,6 +3414,9 @@ async fn chat_completions_stream(
     // nowhere else: a buffered request collects in an order nobody can
     // observe, and the interleaved schedule costs it the drafter.
     params.interleave_choices = params.n > 1;
+    // Asked here too, while the refusal can still be the status.
+    field_support::refuse_unserved(&model, batcher.is_some(), &params)
+        .map_err(decode_error_response)?;
     let stats_state = Arc::clone(&state);
     // Read now, off the handle this stream will decode against. Read
     // later it would name whatever a swap had made current by then.

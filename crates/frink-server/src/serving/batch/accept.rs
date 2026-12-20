@@ -92,7 +92,7 @@ pub(super) fn accept(
     let mut run = prompt.ids().to_vec();
     let prompt_len = run.len();
     if let Some(a) = answer.as_ref() {
-        run.extend_from_slice(&a.generated_ids);
+        run.extend_from_slice(&a.tokens.generated_ids);
     }
 
     // Set beside the lease that decides it. Read HERE rather than when

@@ -348,7 +348,7 @@ pub(super) struct Prefill {
     ///
     /// Fresh for a new request. For one re-admitted after a preemption
     /// it is the answer the evicted row held, and `state` is running
-    /// the prompt followed by `answer.generated_ids`.
+    /// the prompt followed by `answer.tokens.generated_ids`.
     ///
     /// Its clock was started at FIRST admission and spans prefill AND
     /// decode. Two clocks handed over at this seam would be two things
@@ -378,8 +378,8 @@ impl Prefill {
         // generated. The row's prompt is the part before that, so the
         // radix publish and the penalties window see the same split an
         // un-preempted row would.
-        if !answer.generated_ids.is_empty() {
-            prompt = prompt.before(&answer.generated_ids);
+        if !answer.tokens.generated_ids.is_empty() {
+            prompt = prompt.before(&answer.tokens.generated_ids);
         }
         // The handover IS the end of prefill, so it is marked here
         // rather than at the call site: every path from a prompt to a

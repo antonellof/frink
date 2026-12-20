@@ -21,7 +21,7 @@ request that arrives mid-generation is admitted on the next tick and
 joins the same decode step as the rows already running; it does not
 wait for them to finish.
 
-- Admission: `worker.rs:66` (`admit`), capped by both a sequence count
+- Admission: `worker.rs:70` (`admit`), capped by both a sequence count
   and a block budget (`block_budget.rs`). A head job that does not fit
   stops the line rather than being skipped, because skipping on SIZE
   is a starvation bug. Among the first eight waiting jobs, request
@@ -79,7 +79,7 @@ followed by every token it had generated, then carries on.
   sampler's RNG position, the grammar parse, the reasoning budget, the
   stop matcher's withheld tail, the UTF-8 tail, the text already
   streamed, and the clock. The row is split by `Slot::into_parts`
-  (`row.rs:311`), whose destructure has no `..`, so a field added to
+  (`row.rs:312`), whose destructure has no `..`, so a field added to
   `Slot` does not compile until it is classified as carried or
   recomputed. New and resumed jobs go through the same `admit` and
   `accept`; a resumed one differs only in what its prefill runs.

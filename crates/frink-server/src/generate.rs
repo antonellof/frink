@@ -2155,13 +2155,9 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_> {
 /// a day -- see `Generated`, which is this plus the text the emit
 /// callback collected.
 pub(crate) type GenerationOutput = (
-    Vec<(FinishReason, crate::sampling_loop::PerTokenProbs)>,
+    Vec<(FinishReason, crate::token_probs::PerTokenProbs)>,
     Vec<Vec<f32>>,
     Vec<usize>,
-    // The prompt that was ANSWERED, when `truncate_prompt_tokens`
-    // made it differ from the one that was sent. See
-    // `Generated::truncated_prompt`.
-    Option<String>,
     Usage,
 );
 
@@ -2237,7 +2233,7 @@ pub(crate) struct GeneratedChoice {
     pub(crate) text: String,
     /// Per-token `(id, distribution it was drawn from)`, EMPTY unless
     /// the request set `GenerationParams::wants_logprobs`.
-    pub(crate) logprobs: crate::sampling_loop::PerTokenProbs,
+    pub(crate) logprobs: crate::token_probs::PerTokenProbs,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2291,38 +2287,20 @@ pub fn generate<'p>(
     // `parse_special = true`. See `Model::encode`. An id prompt
     // (`/infill`) is prefilled as its route assembled it.
     let prompt: crate::prompt_input::Prompt<'_> = prompt.into();
-    let mut tokens = prompt.tokens(tokenizer, bos_id);
+    let tokens = prompt.tokens(tokenizer, bos_id);
     let generation_prompt = prompt.generation_prompt();
     // A prompt holding an image (`crate::media`). `tokens` is its text;
     // its cache rows are that and the image's rows, and its positions
     // run behind its rows. What it starts from in the prefix cache or the
     // paged store was looked up before its images were encoded.
     let media = prompt.media();
-    if media.is_some() {
-        let refused = [
-            (
-                params.truncate_prompt_tokens.is_some(),
-                "truncate_prompt_tokens",
-            ),
-            (params.prompt_logprobs.is_some(), "prompt_logprobs"),
-        ];
-        if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
-            return Err(DecodeError::Unsupported(format!(
-                "{what} with an image in the prompt is not implemented \
-                 (docs/plans/multimodal.md)"
-            )));
-        }
+    if media.is_some() && params.prompt_logprobs.is_some() {
+        return Err(DecodeError::Unsupported(
+            "prompt_logprobs with an image in the prompt is not implemented \
+             (docs/plans/multimodal.md)"
+                .to_string(),
+        ));
     }
-    // Before anything is prefilled, so the truncated sequence is the
-    // only one that ever exists: the KV, the usage, the prefix cache
-    // and `echo` all read the prompt that was ANSWERED.
-    let truncated_prompt = match params.truncate_prompt_tokens {
-        Some(k) if k < tokens.len() => {
-            tokens.drain(..tokens.len() - k);
-            Some(tokenizer.decode(&tokens))
-        }
-        _ => None,
-    };
     let prompt_tokens = media.map_or(tokens.len(), |m| m.key.rows().0);
     if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
         return Err(DecodeError::TokenOutOfVocab {
@@ -2680,7 +2658,7 @@ pub fn generate<'p>(
     // choice was drawn from. EMPTY vectors when the request did not
     // ask for logprobs, which is every request until a route wires
     // `wants_logprobs`.
-    let mut choice_logprobs: Vec<crate::sampling_loop::PerTokenProbs> = Vec::with_capacity(n);
+    let mut choice_logprobs: Vec<crate::token_probs::PerTokenProbs> = Vec::with_capacity(n);
     let mut completion_tokens = 0usize;
     let mut speculation = (
         0usize,
@@ -2883,7 +2861,6 @@ pub fn generate<'p>(
         finishes.into_iter().zip(choice_logprobs).collect(),
         prompt_rows,
         scored_ids,
-        truncated_prompt,
         usage,
     ))
 }
@@ -2919,20 +2896,9 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     // A `Vec` for the same reason `generate` returns one: two shapes
     // for "what this request produced" is one more chance for a caller
     // to handle the simple case and forget the other. These engines
-    // hold a recurrent state that collapses history irreversibly, so
-    // they cannot fork a prefix and always answer with exactly one.
+    // cannot fork a prefix and always answer with exactly one
+    // (`crate::field_support` refuses more).
 ) -> Result<GenerationOutput, DecodeError> {
-    // These engines cannot fork: a KDA / MLA recurrent state is a
-    // reduction over the whole prefix, so there is no cache to clone
-    // into a second choice. Refused by name rather than served as one.
-    if params.n > 1 {
-        return Err(DecodeError::Unsupported(
-            "`n` > 1 needs a forkable KV cache, and this checkpoint runs on an engine whose \
-             state collapses history irreversibly. Send the request n times."
-                .to_string(),
-        ));
-    }
-
     let vocab_size = engine.vocab_size();
     // `Parse`, as the GGUF path above. See `Model::encode`.
     let tokens = prompt.tokens(tokenizer, bos_id);
@@ -2971,7 +2937,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
     // decode, and Kimi/MLA prefill is sequential (one forward per prompt
     // token), so the two phases differ by more here, not less.
     let mut first_token_at: Option<std::time::Instant> = None;
-    let (finish, generated_ids, _final_logits, _probs) = crate::sampling_loop::sample_until_stop(
+    let (finish, generated_ids, _final_logits, probs) = crate::sampling_loop::sample_until_stop(
         logits,
         pos,
         &tokens,
@@ -3004,18 +2970,7 @@ pub fn generate_engine<E: Engine, T: TextTokenizer>(
         &generated_ids,
         |ids| tokenizer.decode(ids),
     );
-    // No distributions: these engines refuse `n` > 1 above and their
-    // logprobs row is not wired either.
-    // `generate_engine` takes the prompt verbatim: the engines it
-    // serves tokenize inside themselves, so there is no token list
-    // here to truncate.
-    Ok((
-        vec![(finish, Vec::new())],
-        Vec::new(),
-        Vec::new(),
-        None,
-        usage,
-    ))
+    Ok((vec![(finish, probs)], Vec::new(), Vec::new(), usage))
 }
 
 #[cfg(test)]
@@ -3179,7 +3134,7 @@ mod tests {
         let prompt = "abcabcabcabcabcabc";
 
         let mut one_text = String::new();
-        let (one_finish, _rows, _ids, _truncated, one_usage) = generate(
+        let (one_finish, _rows, _ids, one_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3199,7 +3154,7 @@ mod tests {
         let mut four = greedy_params(6);
         four.n = 4;
         let mut per_choice = vec![String::new(); 4];
-        let (finishes, _rows, _ids, _truncated, usage) = generate(
+        let (finishes, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3303,7 +3258,7 @@ mod tests {
         // Repetition is what a prompt-lookup drafter matches on, and
         // the byte tokenizer makes the text the token ids.
         let mut text = String::new();
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3361,7 +3316,7 @@ mod tests {
         // happily propose from it, and does not get the chance.
         let single = greedy_params(1);
         let mut one_text = String::new();
-        let (_, _rows, _ids, _truncated, one_usage) = generate(
+        let (_, _rows, _ids, one_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3439,7 +3394,7 @@ mod tests {
         let prompt = "The quick brown fox jumps over";
         let run = |params: &GenerationParams, draft: Option<&crate::server_draft::ServerDraft>| {
             let mut text = String::new();
-            let (finish, _rows, _ids, _truncated, usage) = generate(
+            let (finish, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -3542,7 +3497,7 @@ mod tests {
                 .expect("plain decoding");
 
                 let mut text = String::new();
-                let (_finish, _rows, _ids, _truncated, usage) = generate(
+                let (_finish, _rows, _ids, usage) = generate(
                     &decoder,
                     &ServerTokenizer::Byte,
                     &StopTokens::default(),
@@ -3605,7 +3560,7 @@ mod tests {
         .expect("configured");
         let run = |params: &GenerationParams, draft: Option<&crate::server_draft::ServerDraft>| {
             let mut text = String::new();
-            let (finish, _rows, _ids, _truncated, usage) = generate(
+            let (finish, _rows, _ids, usage) = generate(
                 &decoder,
                 &tokenizer,
                 &StopTokens::default(),
@@ -3871,7 +3826,7 @@ mod tests {
         let decoder = small_decoder();
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
         let mut chunks = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3903,7 +3858,7 @@ mod tests {
 
         let mut chunks = String::new();
         let mut emitted = 0usize;
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -3949,7 +3904,7 @@ mod tests {
         let mut params = greedy_params(5);
         params.cancel = Some(crate::cancel::CancelToken::new());
 
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4004,7 +3959,7 @@ mod tests {
         // exactly the same state as this direct computation.
         let eos = greedy_next_token_after(&decoder, &prompt_ids);
 
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::from_eos(Some(eos)),
@@ -4043,7 +3998,7 @@ mod tests {
         let never_sampled = (turn_ender + 1) % decoder.config.vocab_size;
 
         let stop = StopTokens::from_eos(Some(never_sampled)).with_id(Some(turn_ender));
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &stop,
@@ -4078,7 +4033,7 @@ mod tests {
         let prompt = String::from_utf8(vec![1u8]).unwrap();
 
         let mut baseline = String::new();
-        let (baseline_finish, _rows, _ids, _truncated, _usage) = generate(
+        let (baseline_finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4095,7 +4050,7 @@ mod tests {
         .unwrap();
 
         let mut with_unmatchable_stop = String::new();
-        let (stop_finish, _rows, _ids, _truncated, _usage2) = generate(
+        let (stop_finish, _rows, _ids, _usage2) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4582,7 +4537,7 @@ mod tests {
         }
 
         let mut truncated = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4630,7 +4585,7 @@ mod tests {
     fn usage_reports_both_phases_and_a_time_to_first_token() {
         let decoder = small_decoder();
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
-        let (_finish, _rows, _ids, _truncated, usage) = generate(
+        let (_finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4666,7 +4621,7 @@ mod tests {
         let decoder = small_decoder();
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
 
-        let (_f, _rows, _ids, _truncated, no_cache) = generate(
+        let (_f, _rows, _ids, no_cache) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4684,7 +4639,7 @@ mod tests {
         assert_eq!(no_cache.cached_tokens, None, "no prefix cache configured");
 
         let pc = Mutex::new(PrefixCache::new(4));
-        let (_f, _rows, _ids, _truncated, miss) = generate(
+        let (_f, _rows, _ids, miss) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -4703,7 +4658,7 @@ mod tests {
 
         // Second turn extends the first: three prompt tokens are reused.
         let longer = String::from_utf8(vec![1u8, 2, 3, 9]).unwrap();
-        let (_f, _rows, _ids, _truncated, hit) = generate(
+        let (_f, _rows, _ids, hit) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -5066,7 +5021,7 @@ mod tests {
                    paged: Option<&PagedKvConfig>,
                    draft: Option<&crate::server_draft::ServerDraft>| {
             let mut text = String::new();
-            let (finish, _rows, _ids, _truncated, usage) = generate(
+            let (finish, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -5129,7 +5084,7 @@ mod tests {
         let prompt = String::from_utf8(vec![1u8, 2, 3]).unwrap();
 
         let mut contiguous = String::new();
-        let (finish_a, _rows, _ids, _truncated, usage_a) = generate(
+        let (finish_a, _rows, _ids, usage_a) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -5147,7 +5102,7 @@ mod tests {
 
         let config = paged_config(&decoder, /* block_size = */ 4, /* blocks = */ 64);
         let mut paged = String::new();
-        let (finish_b, _rows, _ids, _truncated, usage_b) = generate(
+        let (finish_b, _rows, _ids, usage_b) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -5232,7 +5187,7 @@ mod tests {
         let run = |prompt_logprobs: Option<usize>| {
             let mut params = greedy_params(4);
             params.prompt_logprobs = prompt_logprobs;
-            let (_finishes, rows, ids, _truncated, _usage) = generate(
+            let (_finishes, rows, ids, _usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -5302,7 +5257,7 @@ mod tests {
 
         let run = |paged: Option<&PagedKvConfig>, params: &GenerationParams| {
             let mut per_choice = vec![String::new(); 4];
-            let (finishes, _rows, _ids, _truncated, usage) = generate(
+            let (finishes, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -5760,7 +5715,7 @@ mod tests {
 
         let win_config = paged_config(&windowed, block_size, blocks);
         let mut out = String::new();
-        let (_, _rows, _ids, _truncated, usage) = generate(
+        let (_, _rows, _ids, usage) = generate(
             &windowed,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6187,7 +6142,7 @@ mod tests {
             // What the SECOND request adopted, which on a fresh tree is
             // only ever what the first published.
             let mut probe = String::new();
-            let (_, _rows, _ids, _truncated, usage) = generate(
+            let (_, _rows, _ids, usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -6286,7 +6241,7 @@ mod tests {
         // contiguous prefix cache uses for the same meaning.
         let cfg2 = paged_config_with_radix(&decoder, 4, 64, true);
         let mut sink = String::new();
-        let (_f, _rows, _ids, _truncated, first_usage) = generate(
+        let (_f, _rows, _ids, first_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6306,7 +6261,7 @@ mod tests {
             Some(0),
             "a cold tree reuses nothing"
         );
-        let (_f, _rows, _ids, _truncated, second_usage) = generate(
+        let (_f, _rows, _ids, second_usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6441,7 +6396,7 @@ mod tests {
         let config = pool_config(pool.clone(), Duration::ZERO);
 
         let mut out = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6485,7 +6440,7 @@ mod tests {
         let pool = Arc::new(Mutex::new(KvBlockPool::new(block_size, 12)));
         let config = pool_config(pool.clone(), Duration::ZERO);
 
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6611,7 +6566,7 @@ mod tests {
         let config = pool_config(pool.clone(), Duration::ZERO);
 
         for _ in 0..3 {
-            let (finish, _rows, _ids, _truncated, _usage) = generate(
+            let (finish, _rows, _ids, _usage) = generate(
                 &decoder,
                 &ServerTokenizer::Byte,
                 &StopTokens::default(),
@@ -6767,7 +6722,7 @@ mod tests {
         let ceiling = ContextCeiling::new(Some(4), shape);
 
         let mut emitted = 0usize;
-        let (finish, _rows, _ids, _truncated, usage) = generate(
+        let (finish, _rows, _ids, usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6801,7 +6756,7 @@ mod tests {
         let ceiling = ContextCeiling::new(Some(7), shape);
 
         let mut with = String::new();
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),
@@ -6858,7 +6813,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(15));
 
         let config = pool_config(pool.clone(), Duration::from_millis(500));
-        let (finish, _rows, _ids, _truncated, _usage) = generate(
+        let (finish, _rows, _ids, _usage) = generate(
             &decoder,
             &ServerTokenizer::Byte,
             &StopTokens::default(),

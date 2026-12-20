@@ -31,7 +31,8 @@
 
 use crate::choice_stream::{ChoiceStream, StepContext};
 use crate::generate::{DecodeError, FinishReason};
-use crate::sampling_loop::{DecodeEngine, PerTokenProbs};
+use crate::sampling_loop::DecodeEngine;
+use crate::token_probs::PerTokenProbs;
 
 /// What one completion produced.
 pub(crate) type ChoiceOutcome = (FinishReason, Vec<usize>, Vec<f32>, PerTokenProbs);

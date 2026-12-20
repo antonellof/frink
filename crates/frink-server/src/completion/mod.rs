@@ -92,8 +92,11 @@ enum Inert {
 impl Unsupported {
     fn is_inert(&self, value: &Value) -> bool {
         match &self.inert {
+            // Upstream reads `null` as absent and a switch as 0 or 1.
+            Inert::Num(_) if value.is_null() => true,
             Inert::Num(off) => value
                 .as_f64()
+                .or_else(|| value.as_bool().map(|on| f64::from(u8::from(on))))
                 .is_some_and(|v| (v - off).abs() < f64::EPSILON),
             Inert::False => value.as_bool() == Some(false),
             Inert::EmptyList => match value {
@@ -163,6 +166,12 @@ const UNSUPPORTED: &[Unsupported] = &[
         0.0,
         "per-token logprobs are not implemented; the sampler does not publish the \
          candidate distribution",
+    ),
+    off_at(
+        "logprobs",
+        0.0,
+        "llama-server's other name for `n_probs`, per-token logprobs, which are not implemented \
+         here; use /v1/completions or /v1/chat/completions",
     ),
     off_when_false(
         "post_sampling_probs",
@@ -778,6 +787,7 @@ mod tests {
         let asking: &[(&str, Value)] = &[
             ("mirostat", json!(2)),
             ("n_probs", json!(5)),
+            ("logprobs", json!(5)),
             ("post_sampling_probs", json!(true)),
             ("min_keep", json!(1)),
             ("return_tokens", json!(true)),

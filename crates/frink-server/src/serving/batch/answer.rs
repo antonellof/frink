@@ -20,31 +20,19 @@
 
 use std::sync::mpsc::Sender;
 
+use crate::answer_tokens::AnswerTokens;
 use crate::generate::{DecodeError, FinishReason, GenerationParams};
-use crate::sample_step::SampleState;
-use crate::stop::StopMatcher;
-use crate::utf8_stream::Utf8Stream;
 
 use super::clock::RowClock;
-use super::config::{send_finished, BatcherEvent};
+use super::config::{send_finished, BatcherEvent, Finished};
 
 pub(super) struct Answer {
-    /// The seeded sampler AND this row's live grammar parse, in one
-    /// value: a row that could hold the first without the second is a
-    /// row that can sample a token its grammar forbids. See
-    /// [`crate::sample_step`].
-    pub(super) sample: SampleState,
-    pub(super) generated_ids: Vec<usize>,
+    /// The sampler, the stop rules, the ids and what `logprobs` reports of
+    /// them: the same type the private loop holds per answer.
+    pub(super) tokens: AnswerTokens,
     /// Detokenized text already safe to expose (past the stop
     /// hold-back), and therefore already sent to a streaming client.
     pub(super) visible: String,
-    /// Both stop layers for this row, including the text it is
-    /// withholding against a stop string that may still complete.
-    pub(super) stops: StopMatcher,
-    /// This row's half-finished character, if a token ended inside one.
-    /// Per row: rows interleave, and one shared buffer would splice one
-    /// answer's bytes into another's.
-    pub(super) utf8: Utf8Stream,
     /// The row's own clock, started at FIRST admission. A preempted row
     /// keeps it, so its `Usage` spans the whole request and its TTFT is
     /// the one the client actually waited.
@@ -85,11 +73,8 @@ impl Answer {
         cached_tokens: Option<usize>,
     ) -> Self {
         Answer {
-            sample: SampleState::new(params.seed),
-            generated_ids: Vec::with_capacity(params.max_tokens),
+            tokens: AnswerTokens::new(params),
             visible: String::new(),
-            stops: StopMatcher::new(&params.stop, &params.stop_token_ids),
-            utf8: Utf8Stream::default(),
             clock: RowClock::start(),
             prompt_tokens,
             cached_tokens,
@@ -119,24 +104,16 @@ impl Answer {
             send_finished(reply, Err(error));
             return;
         }
-        // Text withheld against a stop that never arrived is ordinary
-        // output; dropping it would truncate every answer whose tail
-        // looks like the start of a stop string.
-        // A row cut off mid-character cannot finish it, so the held
-        // bytes surface as U+FFFD instead of vanishing -- through the
-        // stop matcher, like any other text this row produced.
-        let partial = self.utf8.flush();
-        if !partial.is_empty() {
-            self.stops.push(&partial);
-        }
-        let tail = self.stops.flush();
-        if !tail.is_empty() {
-            self.visible.push_str(&tail);
-            let _ = reply.send(BatcherEvent::Chunk(tail));
-        }
+        let Answer {
+            tokens, visible, ..
+        } = &mut self;
+        tokens.flush(&mut |text: &str| {
+            visible.push_str(text);
+            let _ = reply.send(BatcherEvent::Chunk(text.to_string()));
+        });
         let mut usage = self.clock.usage(
             self.prompt_tokens,
-            self.generated_ids.len(),
+            self.tokens.generated_ids.len(),
             self.cached_tokens,
         );
         // Absent for a row that never drafted, as on the private loop: a
@@ -149,6 +126,15 @@ impl Answer {
                 self.positions.rates(),
             );
         }
-        send_finished(reply, Ok((finish, self.generated_ids, self.visible, usage)));
+        send_finished(
+            reply,
+            Ok(Finished {
+                finish,
+                ids: self.tokens.generated_ids,
+                text: self.visible,
+                probs: self.tokens.probs,
+                usage,
+            }),
+        );
     }
 }

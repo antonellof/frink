@@ -89,6 +89,9 @@ pub struct GenerationKey {
     /// Whether the end-of-generation marker is part of the answer.
     /// KEYED: it changes the text.
     pub keep_special_tokens: bool,
+    /// How many of the prompt's last tokens were answered. KEYED: the
+    /// prompt beside this key is the uncut one.
+    pub truncate_prompt_tokens: Option<usize>,
     /// Per-token additive shifts. KEYED: they change which token is
     /// drawn.
     pub logit_bias: crate::logit_bias::LogitBias,
@@ -205,12 +208,9 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // `GenerationKey::token_mask` below, which carries the
         // resolved sets. Two requests that forbid different words are
         // two different questions.
-        // NOT KEYED as a field: it changes the PROMPT, and the
-        // prompt is already the cache key's main component
-        // (`CacheKey::prompt`). Two requests with the same prompt and
-        // different truncations are two different prompts by the time
-        // a key is built, so keying this as well would add a field
-        // that can never differ when the rest matches.
+        // KEYED: `CacheKey::prompt` is the caller's whole prompt, and two
+        // cuts of it are two different prompts.
+        truncate_prompt_tokens,
         // KEYED: it changes the TEXT that comes back, so a request
         // that wants the end marker must not be served an answer
         // stored without it.
@@ -219,7 +219,6 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         // That was one of the three blockers the refusal named.
         logit_bias,
         keep_special_tokens,
-        truncate_prompt_tokens: _,
         token_mask,
         cache_salt,
         sampling,
@@ -261,6 +260,7 @@ pub fn generation_key(params: &GenerationParams) -> GenerationKey {
         n: *n,
         token_mask: token_mask.clone(),
         keep_special_tokens: *keep_special_tokens,
+        truncate_prompt_tokens: *truncate_prompt_tokens,
         logit_bias: logit_bias.clone(),
         sampling: sampling_key(sampling),
         stop: stop.clone(),
